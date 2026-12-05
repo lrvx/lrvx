@@ -1,0 +1,49 @@
+{
+ "universe": [
+  {
+   "szDecimals": 4,
+   "name": "xyz:XYZ100",
+   "maxLeverage": 30,
+   "marginTableId": 30,
+   "growthMode": "enabled",
+   "lastFeeScaleChangeTime": "2025-11-23T17:37:10.033211662",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "szDecimals": 3,
+   "name": "xyz:HOOD",
+   "maxLeverage": 10,
+   "marginTableId": 10,
+   "onlyIsolated": true,
+   "marginMode": "noCross",
+   "growthMode": "enabled",
+   "lastFeeScaleChangeTime": "2025-11-23T17:37:10.033211662",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "szDecimals": 1,
+   "name": "xyz:YMTC",
+   "maxLeverage": 5,
+   "marginTableId": 5,
+   "onlyIsolated": true,
+   "isDelisted": true,
+   "marginMode": "strictIsolated",
+   "deployerFeeScale": "1.0"
+  }
+ ],
+ "marginTables": [
+  [
+   50,
+   {
+    "description": "",
+    "marginTiers": [
+     {
+      "lowerBound": "0.0",
+      "maxLeverage": 50
+     }
+    ]
+   }
+  ]
+ ],
+ "collateralToken": 0
+}

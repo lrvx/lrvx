@@ -1,0 +1,95 @@
+{
+  "dailyUserVlm": [
+    {
+      "date": "2026-11-21",
+      "userCross": "0.0",
+      "userAdd": "0.0",
+      "exchange": "8802194254.5799999237"
+    },
+    {
+      "date": "2026-11-22",
+      "userCross": "0.0",
+      "userAdd": "0.0",
+      "exchange": "5290301723.7299995422"
+    },
+    {
+      "date": "2026-11-23",
+      "userCross": "0.0",
+      "userAdd": "0.0",
+      "exchange": "9806490934.2800006866"
+    }
+  ],
+  "feeSchedule": {
+    "cross": "0.00045",
+    "add": "0.00015",
+    "spotCross": "0.0007",
+    "spotAdd": "0.0004",
+    "tiers": {
+      "vip": [
+        {
+          "ntlCutoff": "5000000.0",
+          "cross": "0.0004",
+          "add": "0.00012",
+          "spotCross": "0.0006",
+          "spotAdd": "0.0003"
+        },
+        {
+          "ntlCutoff": "25000000.0",
+          "cross": "0.00035",
+          "add": "0.00008",
+          "spotCross": "0.0005",
+          "spotAdd": "0.0002"
+        },
+        {
+          "ntlCutoff": "100000000.0",
+          "cross": "0.0003",
+          "add": "0.00004",
+          "spotCross": "0.0004",
+          "spotAdd": "0.0001"
+        }
+      ],
+      "mm": [
+        {
+          "makerFractionCutoff": "0.005",
+          "add": "-0.00001"
+        },
+        {
+          "makerFractionCutoff": "0.015",
+          "add": "-0.00002"
+        },
+        {
+          "makerFractionCutoff": "0.03",
+          "add": "-0.00003"
+        }
+      ]
+    },
+    "referralDiscount": "0.04",
+    "stakingDiscountTiers": [
+      {
+        "bpsOfMaxSupply": "0.0",
+        "discount": "0.0"
+      },
+      {
+        "bpsOfMaxSupply": "0.0001",
+        "discount": "0.05"
+      },
+      {
+        "bpsOfMaxSupply": "0.001",
+        "discount": "0.1"
+      }
+    ]
+  },
+  "userCrossRate": "0.00035",
+  "userAddRate": "0.00008",
+  "userSpotCrossRate": "0.0005",
+  "userSpotAddRate": "0.0002",
+  "activeReferralDiscount": "0.0",
+  "trial": null,
+  "feeTrialEscrow": "0.0",
+  "nextTrialAvailableTimestamp": null,
+  "stakingLink": null,
+  "activeStakingDiscount": {
+    "bpsOfMaxSupply": "0.0",
+    "discount": "0.0"
+  }
+}

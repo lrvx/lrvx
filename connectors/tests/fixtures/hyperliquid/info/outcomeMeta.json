@@ -1,0 +1,94 @@
+{
+  "outcomes": [
+    {
+      "outcome": 58044,
+      "name": "Recurring",
+      "description": "class:priceBinary|underlying:BTC|expiry:20261205-0600|targetPrice:51504|period:1d",
+      "sideSpecs": [{"name": "Yes"}, {"name": "No"}],
+      "quoteToken": "USDC"
+    },
+    {
+      "outcome": 55676,
+      "name": "template:sportsContestParticipant2",
+      "description": "participant:Bournemouth AFC",
+      "sideSpecs": [{"name": "Yes"}, {"name": "No"}],
+      "quoteToken": "USDC",
+      "venue": "out",
+      "deployerFeeScale": "1.0"
+    },
+    {
+      "outcome": 59236,
+      "name": "template:binaryPrice",
+      "description": "perp:xyz:CL|priceDescription:the Hyperliquid xyz:CL perp 15-minute candle close reference|seconds:1|threshold:82.5|time:20261205-0315",
+      "sideSpecs": [{"name": "template:Yes"}, {"name": "template:No"}],
+      "quoteToken": "USDC",
+      "venue": "fox"
+    }
+  ],
+  "questions": [
+    {
+      "question": 778,
+      "name": "Recurring",
+      "description": "class:priceBucket|underlying:BTC|expiry:20261205-0600|priceThresholds:50473,52534|period:1d",
+      "fallbackOutcome": 58049,
+      "namedOutcomes": [58050, 58051, 58052],
+      "settledNamedOutcomes": []
+    },
+    {
+      "question": 761,
+      "name": "template:sportsContestResult",
+      "description": "competition:English Premier League|contestType:Match|countedPlay:regulation time, 90 minutes plus stoppage time|officialSource:premierleague.com|participantA:Bournemouth AFC|participantB:Hull City|resolutionDeadline:20270305-1500|scheduledStart:20261205-1500|season:2026/27|sport:Soccer|stage:Matchday 14",
+      "fallbackOutcome": 55675,
+      "namedOutcomes": [55676, 55677, 55678],
+      "settledNamedOutcomes": []
+    }
+  ],
+  "deployers": [
+    {
+      "deployer": "0x000000000000000000000000000000000000000d",
+      "venue": "skew",
+      "subDeployers": [
+        [
+          "registerAndAssociateNamedOutcomeFromTemplate",
+          ["0x000000000000000000000000000000000000000e"]
+        ],
+        ["registerQuestionFromTemplate", ["0x000000000000000000000000000000000000000e"]],
+        [
+          "registerStandaloneOutcomeFromTemplate",
+          ["0x000000000000000000000000000000000000000e"]
+        ]
+      ]
+    },
+    {
+      "deployer": "0x000000000000000000000000000000000000000f",
+      "venue": "out",
+      "subDeployers": [
+        [
+          "registerAndAssociateNamedOutcomeFromTemplate",
+          [
+            "0x0000000000000000000000000000000000000010",
+            "0x0000000000000000000000000000000000000011",
+            "0x0000000000000000000000000000000000000012"
+          ]
+        ],
+        [
+          "registerQuestionFromTemplate",
+          [
+            "0x0000000000000000000000000000000000000010",
+            "0x0000000000000000000000000000000000000011",
+            "0x0000000000000000000000000000000000000012"
+          ]
+        ],
+        [
+          "registerStandaloneOutcomeFromTemplate",
+          [
+            "0x0000000000000000000000000000000000000010",
+            "0x0000000000000000000000000000000000000011",
+            "0x0000000000000000000000000000000000000012"
+          ]
+        ]
+      ]
+    }
+  ],
+  "feeScale": "1.0"
+}

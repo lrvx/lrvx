@@ -1,0 +1,17 @@
+{
+  "spec": {
+    "outcome": 58050,
+    "name": "Recurring Named Outcome",
+    "description": "index:0",
+    "sideSpecs": [{"name": "Yes", "token": 580500}, {"name": "No", "token": 580501}],
+    "quoteToken": "USDC",
+    "deployer": "0x000000000000000000000000000000000000000d"
+  },
+  "settleFraction": "0.0",
+  "details": "price:52100",
+  "question": {
+    "question": {"settled": 778},
+    "name": "Recurring",
+    "description": "class:priceBucket|underlying:BTC|expiry:20261205-0600|priceThresholds:50473,52534|period:1d"
+  }
+}

@@ -36,12 +36,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace lrvx::hl
@@ -394,7 +396,60 @@ void submitInsideTheBudgetIsNotReported()
   }
 }
 
+// Under WAIT a deferred request runs on the sender thread, and a request the
+// executor refuses answers onResult on that thread. Destroying the executor
+// from that answer calls stop() on the sender thread itself: stop() must not
+// self-join, and a request queued behind it must be refused, not sent.
+void destroyedFromADeferredResult()
+{
+  using Exec = HyperliquidOrderExecutorWithRateLimit;
+  RateLimitConfig cfg = limitConfig(1, 20);
+  cfg.policy = RateLimitPolicy::WAIT;
+  Harness<Exec> h("hl_rl_self_destroy.log", std::move(cfg));
+
+  std::mutex m;
+  std::condition_variable cv;
+  bool destroyed = false;
+  std::optional<std::pair<bool, std::string>> queuedResult;
+
+  h.executor->setLeverage(h.symbol, 5, true);
+  ASSERT_EQ(h.transport->calls.size(), 1u) << "the first request holds the only token";
+
+  h.executor->setLeverage(h.symbol, 0, true,
+                          [&](bool, const std::string&)
+                          {
+                            h.executor.reset();
+                            std::lock_guard lk(m);
+                            destroyed = true;
+                            cv.notify_all();
+                          });
+  h.executor->setLeverage(h.symbol, 0, true,
+                          [&](bool ok, const std::string& detail)
+                          {
+                            std::lock_guard lk(m);
+                            queuedResult.emplace(ok, detail);
+                            cv.notify_all();
+                          });
+
+  std::unique_lock lk(m);
+  ASSERT_TRUE(cv.wait_for(lk, std::chrono::seconds(5),
+                          [&]
+                          {
+                            return destroyed && queuedResult.has_value();
+                          }))
+      << "the deferred request never ran, or the one queued behind it was never answered";
+  EXPECT_FALSE(queuedResult->first);
+  EXPECT_EQ(queuedResult->second, "client-side rate limit")
+      << "the request queued behind the destroying one must be refused by the limiter, not "
+         "carried out by an executor that no longer exists";
+}
+
 }  // namespace
+
+TEST(HyperliquidRateLimitReject, ExecutorDestroyedFromADeferredResultOnTheSenderThread)
+{
+  destroyedFromADeferredResult();
+}
 
 TEST(HyperliquidRateLimitReject, RejectedSubmitIsReported)
 {

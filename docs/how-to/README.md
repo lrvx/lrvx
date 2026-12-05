@@ -82,6 +82,7 @@ Solve specific problems. Assumes you know the basics.
 | [Extended TIF and reduce-only](order-tif-flags.md) | `ioc` / `fok` / `gtd` / `post_only` and the reduce-only flag |
 | [Replace a leg of an active OrderGroup](order-group-replace.md) | Re-price one basket leg without tearing down the group |
 | [Multi-exchange trading](multi-exchange-trading.md) | Aggregate books and route across venues |
+| [Trade on Hyperliquid from C++](hyperliquid.md) | Orders, TWAP, trailing stop and dead man's switch through the executor; the private user stream; every info request, exchange action and websocket feed |
 | [Price a DEX swap](price-a-dex-swap.md) | Constant-product and concentrated-liquidity quote maths |
 | [Route, arb, and ingest DEX pools](route-and-arb-dex-pools.md) | Multi-hop routing, arb detection, and pool-tape replay |
 | [Price and backtest DEX pools on Node](dex-on-node.md) | The same AMM surface from the Node binding |

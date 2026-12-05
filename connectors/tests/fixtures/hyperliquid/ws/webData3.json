@@ -1,0 +1,27 @@
+{
+  "userState": {
+    "agentAddress": "0x0000000000000000000000000000000000000007",
+    "agentValidUntil": 1797299503101,
+    "cumLedger": "3183204.4300000002",
+    "serverTime": 1796440784279,
+    "isVault": false,
+    "user": "0x0000000000000000000000000000000000000001",
+    "abstraction": "unifiedAccount"
+  },
+  "perpDexStates": [
+    {
+      "totalVaultEquity": "0.000011",
+      "perpsAtOpenInterestCap": [
+        "CANTO",
+        "FTM",
+        "JELLY"
+      ]
+    },
+    {
+      "totalVaultEquity": "0.0"
+    },
+    {
+      "totalVaultEquity": "0.0"
+    }
+  ]
+}

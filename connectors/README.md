@@ -6,7 +6,7 @@ Adapters in this directory:
 
 - **Bybit V5** — WebSocket + REST executor.
 - **Bitget V2** — WebSocket + classic account REST executor.
-- **Hyperliquid** — WebSocket + REST executor (uses `utils/hl_signerd.py` as the signing daemon).
+- **Hyperliquid** — the full info and exchange API, typed websocket feeds, an executor and a private user stream; signs in process, or through `utils/hl_signerd.py` for the executor's older constructors.
 - **Polymarket** — WebSocket + Rust FFI executor.
 
 ## The live fill contract
@@ -55,16 +55,16 @@ To register them with `ctest` (still requires network access at runtime):
 cmake -B build ... -DLRVX_RUN_CONNECTOR_INTEGRATION_TESTS=ON
 ```
 
-## Hyperliquid signing daemon
+## Hyperliquid signing
 
-Hyperliquid orders are signed via a small Python daemon that wraps the official [`hyperliquid-python-sdk`](https://github.com/hyperliquid-dex/hyperliquid-python-sdk):
+The client constructor of the Hyperliquid executor takes any `hl::ISigner`; `hl::makeLocalSigner` signs in this process (Keccak-256 and secp256k1 through OpenSSL, the same signatures as the official Python SDK). The executor's older constructors keep signing through a small Python daemon that wraps the official [`hyperliquid-python-sdk`](https://github.com/hyperliquid-dex/hyperliquid-python-sdk):
 
 ```bash
 pip install git+https://github.com/hyperliquid-dex/hyperliquid-python-sdk.git
 python3 connectors/utils/hl_signerd.py
 ```
 
-The C++ executor talks to it over a local socket; see `hyperliquid_order_executor.h` for the protocol.
+The daemon signs L1 actions only (orders, cancels, leverage); actions the account itself must sign (transfers, agent approval) need a local signer. [Hyperliquid](../docs/how-to/hyperliquid.md) covers both.
 
 ## Polymarket configuration
 

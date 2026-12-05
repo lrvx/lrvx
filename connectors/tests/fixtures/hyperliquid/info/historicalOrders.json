@@ -1,0 +1,90 @@
+[
+  {
+    "order": {
+      "coin": "BTC",
+      "side": "B",
+      "limitPx": "47495.0",
+      "sz": "0.0",
+      "oid": 625729548640,
+      "timestamp": 1796440247971,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Market",
+      "origSz": "0.5",
+      "tif": "FrontendMarket",
+      "cloid": null
+    },
+    "status": "filled",
+    "statusTimestamp": 1796440247971
+  },
+  {
+    "order": {
+      "coin": "BTC",
+      "side": "A",
+      "limitPx": "39330.0",
+      "sz": "0.0",
+      "oid": 625722697515,
+      "timestamp": 1796439825560,
+      "triggerCondition": "Price below 43700",
+      "isTrigger": true,
+      "triggerPx": "43700.0",
+      "children": [],
+      "isPositionTpsl": true,
+      "reduceOnly": true,
+      "orderType": "Stop Market",
+      "origSz": "0.0",
+      "tif": null,
+      "cloid": null
+    },
+    "status": "canceled",
+    "statusTimestamp": 1796439990716
+  },
+  {
+    "order": {
+      "coin": "BTC",
+      "side": "A",
+      "limitPx": "46300.0",
+      "sz": "0.13285",
+      "oid": 625564551917,
+      "timestamp": 1796431667588,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": true,
+      "orderType": "Limit",
+      "origSz": "0.2",
+      "tif": "Gtc",
+      "cloid": null
+    },
+    "status": "reduceOnlyCanceled",
+    "statusTimestamp": 1796434562863
+  },
+  {
+    "order": {
+      "coin": "BTC",
+      "side": "B",
+      "limitPx": "61177.0",
+      "sz": "0.0",
+      "oid": 624513398467,
+      "timestamp": 1796373198678,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": true,
+      "orderType": "Market",
+      "origSz": "0.38395",
+      "tif": "LiquidationMarket",
+      "cloid": null
+    },
+    "status": "filled",
+    "statusTimestamp": 1796373198678
+  }
+]

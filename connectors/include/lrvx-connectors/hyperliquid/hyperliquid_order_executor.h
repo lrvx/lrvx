@@ -10,6 +10,13 @@
 #pragma once
 
 #include "lrvx-connectors/execution/executor_policies.h"
+#include "lrvx-connectors/execution/timeout_order_tracker.h"
+#include "lrvx-connectors/hyperliquid/hl_actions.h"
+#include "lrvx-connectors/hyperliquid/hl_exchange_client.h"
+#include "lrvx-connectors/hyperliquid/hl_info_client.h"
+#include "lrvx-connectors/hyperliquid/hl_info_types_account.h"
+#include "lrvx-connectors/hyperliquid/hyperliquid_order_ledger.h"
+#include "lrvx-connectors/util/rate_limit_config.h"
 
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/bus/order_execution_bus.h>
@@ -17,11 +24,14 @@
 #include <lrvx/log/abstract_logger.h>
 #include <lrvx/net/abstract_transport.h>
 
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -30,18 +40,129 @@
 namespace lrvx
 {
 
-// Hyperliquid has no market-order primitive. Its own SDK (Exchange.market_open
-// -> _slippage_price in hyperliquid-python-sdk exchange.py) sends an IOC limit
+// Hyperliquid has no market-order primitive: a market order is an IOC limit
 // at reference * (1 + slippage) for a buy and reference * (1 - slippage) for a
-// sell, rounded to 5 significant figures. This is the same computation, so a
-// caller that wants a market order sets order.type = MARKET and
-// order.price = marketPriceWithSlippage(mid, side, 0.05) (0.05 is the SDK's
-// DEFAULT_SLIPPAGE). Prices of 100000 and above are rounded to an integer
+// sell, rounded to 5 significant figures. A caller that wants a market order
+// sets order.type = MARKET and order.price = marketPriceWithSlippage(mid,
+// side, 0.05). Prices of 100000 and above are rounded to an integer
 // instead, which HL accepts regardless of significant figures. The executor
-// still clamps the decimals to the asset's 6 - szDecimals when it sends.
-// Returns a zero Price when reference is not positive or slippage is outside
-// [0, 1), which submitOrder then rejects as an unpriced market order.
+// still clamps the decimals to the asset's 6 - szDecimals (8 - szDecimals on
+// a spot pair) when it sends.
+//
+// The arithmetic is exact fixed point: slippage is rounded to the nearest
+// 1e-8, and a result exactly halfway between two allowed prices goes up for a
+// buy and down for a sell. A market trigger's limit price uses the same rule.
+//
+// Returns a zero Price when reference is not positive, slippage is outside
+// [0, 1) or rounds to 1, or the result is zero or does not fit a Price;
+// submitOrder rejects that as an unpriced market order.
 Price marketPriceWithSlippage(Price reference, Side side, double slippage);
+
+// The venue's kinds of tradable asset, each with its own asset numbering,
+// price precision and metadata. The spelling of the engine symbol
+// (SymbolInfo::symbol) selects the class:
+//
+//  - Perp: a coin of the first perp dex as `meta` names it ("BTC"), with no
+//    '/', ':', '@' or '#'. Asset: the coin's index in meta's universe.
+//  - BuilderPerp: a name with ':', as the builder dex names the coin
+//    ("xyz:XYZ100"). Asset: 100000 + 10000 * the dex's index in `perpDexs` +
+//    the coin's index in that dex's universe.
+//  - Spot: a name with '/' or starting with '@'. Either the pair's coin as
+//    `spotMeta` names it ("PURR/USDC", "@107"), or BASE/QUOTE in token names
+//    ("HYPE/USDC"); a BASE/QUOTE that matches more than one pair is refused.
+//    Asset: 10000 + the pair's `index` field (not its position). Sizes follow
+//    the base token's szDecimals.
+//
+// A name starting with '#' is an outcome side, which is not traded. Prices
+// have at most 5 significant figures (an integer is always allowed) and at
+// most 6 - szDecimals decimals on a perp, 8 - szDecimals on a spot pair.
+//
+// The venue does not support these on a spot pair, so they are refused
+// locally with the venue's wording in the reason: reduce-only orders (single,
+// batch leg, modify or TWAP), trigger orders and placePosTpsl, TRAILING_STOP,
+// setLeverage and updateIsolatedMargin.
+enum class HyperliquidAssetClass : uint8_t
+{
+  Perp,
+  BuilderPerp,
+  Spot,
+};
+
+// Each class enabled costs a weight-20 request at construction (two for
+// BuilderPerp).
+struct HyperliquidAssetClasses
+{
+  bool perp{true};
+  bool builderPerp{false};
+  bool spot{false};
+
+  static constexpr HyperliquidAssetClasses all() { return {true, true, true}; }
+  constexpr bool has(HyperliquidAssetClass c) const
+  {
+    return c == HyperliquidAssetClass::Perp          ? perp
+           : c == HyperliquidAssetClass::BuilderPerp ? builderPerp
+                                                     : spot;
+  }
+};
+
+// Settings for the constructor that takes ready clients. Move-only (the
+// policy settings hold move-only callbacks).
+struct HyperliquidExecutorOptions
+{
+  // The vault or subaccount every action is for. Unset or empty trades the
+  // signer's account (for an API wallet, its master account).
+  std::optional<std::string> vaultAddress;
+  // Shared with HyperliquidUserStream, so a fill reported by both is
+  // published once. nullptr: the executor keeps its own.
+  std::shared_ptr<HyperliquidOrderLedger> ledger;
+  // A builder fee on every "order" action (submitOrder, submitOrders,
+  // placePosTpsl). The venue caps it at 100 tenths of a basis point (0.1%) on
+  // a perp and 1000 (1%) on a spot pair; an order whose class cap the fee
+  // exceeds is refused locally.
+  std::optional<hl::action::Builder> builder;
+  // Priority rate in 1e-8 of notional, put on order actions where the venue
+  // allows it: all orders IOC (MARKET counts), or all non-reduce-only ALO.
+  std::optional<uint64_t> priorityRate;
+  // Every action carries expiresAfter = send time + this, so the venue
+  // refuses a late action instead of executing it. A refused action costs
+  // five times the usual address-based rate limit.
+  std::optional<std::chrono::milliseconds> expiresAfter;
+  // Use the venue's fast cancel flag. A fast cancel cannot reach a trigger
+  // order, so trigger-order cancels never carry it.
+  bool fastCancel{true};
+  // Used by the policies the executor type enables, ignored otherwise. Unset
+  // takes the policy's defaults.
+  std::optional<RateLimitConfig> rateLimit;
+  std::optional<OrderTimeoutConfig> timeout;
+  // Default: perps of the first dex only. The constructor reads the asset map
+  // of each enabled class (`meta`; `perpDexs` and `allPerpMetas`; `spotMeta`).
+  // A symbol of a class not enabled is refused without a request.
+  HyperliquidAssetClasses assetClasses{};
+  // The account the signer trades for when vaultAddress is unset (an API
+  // wallet's master, or the key's own address). The executor queries the
+  // venue for this account (or vaultAddress) after a lost order answer and
+  // after a modify (see submitOrder, replaceOrder); with neither address it
+  // makes no such query.
+  std::optional<std::string> accountAddress;
+  // The wait before each of those queries, one attempt per entry. After the
+  // last unsettled attempt an error is logged and the order is left as is.
+  std::vector<std::chrono::milliseconds> venueQueryBackoff{
+      std::chrono::milliseconds{500}, std::chrono::milliseconds{1000},
+      std::chrono::milliseconds{2000}, std::chrono::milliseconds{4000},
+      std::chrono::milliseconds{8000}};
+};
+
+// The venue slices a TWAP over `minutes` (5 to 1440). Slice fills reach the
+// user stream, not this executor, tagged with the TWAP id.
+struct HyperliquidTwapRequest
+{
+  SymbolId symbol{};
+  Side side{Side::BUY};
+  Quantity quantity{};
+  bool reduceOnly{false};
+  int minutes{0};
+  bool randomize{false};
+};
 
 template <typename Policies = NoPolicies>
 class HyperliquidOrderExecutorT
@@ -50,6 +171,13 @@ class HyperliquidOrderExecutorT
   using RateLimitPolicy = typename Policies::RateLimitType;
   using TimeoutPolicy = typename Policies::TimeoutType;
 
+  // Actions are signed by the key and executed for the key's account (an API
+  // wallet's master) or for vaultAddress (empty is none). accountAddress is
+  // as in HyperliquidExecutorOptions; empty is none.
+  //
+  // restUrl is the /exchange endpoint or the API base; the asset map is read
+  // from /info on the same base. `mainnet` must agree with that host when it
+  // is one of the venue's two (see the constructor taking clients).
   HyperliquidOrderExecutorT(std::string restUrl, std::string privateKeyHex,
                             SymbolRegistry* registry, OrderTracker* orderTracker,
                             std::shared_ptr<ILogger> logger, std::string accountAddress,
@@ -81,20 +209,18 @@ class HyperliquidOrderExecutorT
                             OrderTracker* orderTracker, std::shared_ptr<ILogger> logger,
                             std::string accountAddress, std::optional<std::string> vaultAddress,
                             bool mainnet, RateLimitConfig rateLimitConfig)
-      : _url(std::move(restUrl)),
-        _privateKey(std::move(privateKeyHex)),
-        _accountAddress(std::move(accountAddress)),
-        _vaultAddress(std::move(vaultAddress)),
-        _mainnet(mainnet),
-        _registry(registry),
-        _orderTracker(orderTracker),
-        _logger(std::move(logger)),
-        _transport(std::move(transport))
+      : HyperliquidOrderExecutorT(
+            LegacySetup{std::shared_ptr<ITransport>(std::move(transport)), std::move(restUrl),
+                        std::move(privateKeyHex), std::move(accountAddress),
+                        std::move(vaultAddress), mainnet, std::move(rateLimitConfig), std::nullopt},
+            registry, orderTracker, std::move(logger))
   {
-    _policies.rateLimit.init(std::move(rateLimitConfig));
-    loadAssetIds();
   }
 
+  // Safe to call from inside one of this executor's callbacks (on the
+  // transport's thread). The clients are released on a separate thread once
+  // the running callbacks return, since a transport destroyed on its own
+  // thread would join itself. Callbacks that answer later are no-ops.
   ~HyperliquidOrderExecutorT();
 
   template <typename P = Policies, typename = std::enable_if_t<P::RateLimitType::enabled>>
@@ -119,27 +245,156 @@ class HyperliquidOrderExecutorT
                             std::optional<std::string> vaultAddress, bool mainnet,
                             RateLimitConfig rateLimitConfig, OrderTimeoutConfig timeoutConfig);
 
-  // Outcome of setLeverage. ok is true only when the venue answered
-  // {"status":"ok"}; detail carries the venue's error text, the transport
-  // error, or the reason the request never left the process.
-  using LeverageCallback = std::function<void(bool ok, const std::string& detail)>;
+  // Takes ready clients, so the caller picks the transport (HTTPS or the
+  // websocket post channel) and the signer. Reads the asset map of every
+  // enabled class through `info` before returning, waiting up to 15 s in all.
+  // The constructors above build an HTTPS transport, sign through hl_signerd
+  // and trade first-dex perps only.
+  //
+  // Both clients must address the same network, since asset numbering
+  // differs between networks. When their hosts differ, or a host is the
+  // mainnet or testnet API while `exchange` signs for the other network, no
+  // asset map is read and every call is refused with that reason, which is
+  // logged once and returned by assetLoadError().
+  HyperliquidOrderExecutorT(std::shared_ptr<hl::ExchangeClient> exchange,
+                            std::shared_ptr<hl::InfoClient> info, SymbolRegistry* registry,
+                            OrderTracker* orderTracker, std::shared_ptr<ILogger> logger,
+                            HyperliquidExecutorOptions options = {});
+
+  // ok is true only when the venue answered {"status":"ok"}; detail carries
+  // the venue's error, the transport error, or why the request was not sent.
+  // Any callback handed to a method below may destroy the executor.
+  using ResultCallback = std::function<void(bool ok, const std::string& detail)>;
+  using LeverageCallback = ResultCallback;
 
   // submitOrder sends HL's "limit" order object for LIMIT and MARKET (MARKET
   // is an IOC limit at order.price, which must be set -- see
   // marketPriceWithSlippage) and HL's "trigger" object for STOP_MARKET,
   // STOP_LIMIT, TAKE_PROFIT_MARKET and TAKE_PROFIT_LIMIT, with
-  // order.triggerPrice as triggerPx. TRAILING_STOP and ICEBERG have no HL
-  // primitive and are rejected with a REJECTED event. A trigger order that
-  // the venue accepts rests until it triggers; it is published as SUBMITTED
-  // followed by PENDING_TRIGGER and stays cancellable through cancelOrder.
+  // order.triggerPrice as triggerPx. A market trigger still carries a limit
+  // price on the wire: the trigger moved 10% to the aggressive side, then
+  // onto the price grid in the same direction; order.price is ignored. An
+  // accepted trigger order is published SUBMITTED, then PENDING_TRIGGER, and
+  // stays cancellable.
+  //
+  // Time in force: GTC is "Gtc", IOC is "Ioc", flags.postOnly makes "Alo";
+  // FOK and GTD are rejected.
+  //
+  // TRAILING_STOP goes out as HL's trailingStop action: a retracement of
+  // order.trailingOffset in price, or of order.trailingCallbackRate basis
+  // points when the offset is zero (exactly one must be set), activated at
+  // order.triggerPrice when set. Published SUBMITTED, then PENDING_TRIGGER.
+  // ICEBERG is rejected.
+  //
+  // Every order is registered in the ledger under its cloid before it is
+  // sent, so a fill reported by both the answer and the user stream is
+  // published once. A trailing stop has no cloid on the wire: it is
+  // registered under a local one and bound to the answer's oid.
+  //
+  // An order enters the tracker when the venue acknowledges it, with the
+  // answer's oid as its exchange id; a refused order never enters. The
+  // tracker is told each published fill quantity exactly once, whichever
+  // door published it. A fill without a usable avgPx is neither published
+  // nor told; the user stream's priced fills of it are.
+  //
+  // A failure that proves the request never left the process (a local
+  // refusal, a signing failure, or a transport error reported before
+  // post() returned) publishes REJECTED. A later transport error may come
+  // after the venue took the order, so the order stays pending: it enters
+  // the tracker by cloid (cancelOrder reaches it) and the executor polls
+  // orderStatus by cloid (see HyperliquidExecutorOptions::venueQueryBackoff):
+  //  - "unknownOid": REJECTED, naming the transport error;
+  //  - an oid that belongs to another order: settles nothing; when the
+  //    ledger holds an oid of the order's own, orderStatus is asked by that
+  //    oid instead;
+  //  - a replace committed meanwhile: the order ends with its REPLACED;
+  //  - a rejected status: REJECTED;
+  //  - otherwise the oid goes to the tracker, SUBMITTED is published, then
+  //    PENDING_TRIGGER, TRIGGERED or CANCELED as the status says, or for
+  //    "filled" the filled size without a fill (orderStatus has no price).
+  // While unsettled, the order stays pending and an error is logged. A
+  // trailing stop's lost answer cannot be queried (no cloid): an error is
+  // logged and it never enters the tracker.
+  //
+  // The executor and the user stream both publish status events, each
+  // claiming them in the ledger under the order's turn
+  // (HyperliquidOrderLedger::claimStatus, ::turn), so the bus sees at most
+  // one terminal status per order, in claim order. Every order the venue had
+  // starts with exactly one SUBMITTED, from whichever door spoke first; an
+  // order it never had is REJECTED alone. A fill that completes an order is
+  // FILLED when that claim succeeds, else PARTIALLY_FILLED at the full
+  // quantity. Events about an order the ledger never held go out unclaimed.
+  // A refused cancel's REJECTED claims nothing and is dropped once a
+  // terminal status was claimed.
+  //
+  // A cancel or modify goes by the venue's oid when known, by cloid
+  // otherwise. A successful cancel moves the tracker to CANCELED; the
+  // CANCELED event comes from the user stream.
+  //
+  // Every call that places an order refuses a delisted coin locally (cancels,
+  // setLeverage and updateIsolatedMargin still go out), and every "order"
+  // action refuses a builder fee above the asset class's cap.
   void submitOrder(const Order& order);
+
+  // Several orders in one signed action: one IP weight unit per 40 orders
+  // (each still counts against the address budget). Each is published as if
+  // submitted alone; symbols may be mixed. The venue prioritises ALO-only
+  // batches, but the batch is sent as given. Trigger and trailing-stop orders
+  // cannot be batched and are rejected; the rest still go out.
+  void submitOrders(std::span<const Order> orders);
+
+  // Several cancels in one action. Each one is reported as cancelOrder
+  // reports it. Cancels of trigger orders (a fast cancel cannot reach them)
+  // and cancels by cloid go in actions of their own.
+  void cancelOrders(std::span<const OrderId> ids);
   void cancelOrder(OrderId id);
   // Sends HL's modify action, addressed by the venue's oid or, when the venue
   // acknowledged the order without one, by its cloid. HL's modify without
   // always_place (which this connector does not send) takes a non-trigger
   // order only, with tif Alo or a Gtc that would not execute, which the venue
-  // overrides to Alo; a trigger order passed as n is rejected with a REJECTED
-  // event, cancel it and submit a new one instead.
+  // overrides to Alo; a trigger order passed as n is refused locally with
+  // REPLACE_REJECTED, cancel it and submit a new one instead.
+  //
+  // The venue carries out a modify by cancelling the order and placing the
+  // replacement under the same cloid with a new oid, which the answer does
+  // not carry. The user stream reports both in one orderUpdates message,
+  // often before the answer. Afterwards orderStatus by cloid still returns
+  // the old order, while openOrders and cancelByCloid reach the replacement.
+  //
+  // The replacement is announced to the ledger before sending
+  // (HyperliquidOrderLedger::beginReplace) and takes the new oid from the
+  // stream or the answer, whichever comes first. On success the ledger hands
+  // the cloid to the replacement (commitReplace); the old order keeps its
+  // oids, so its late fills stay its own. When the new oid is not known yet,
+  // the replacement enters the tracker by cloid and the executor polls
+  // openOrders for it (see HyperliquidExecutorOptions::venueQueryBackoff).
+  // An old order sent without a cloid gives its replacement no handle: it
+  // cannot be cancelled through the tracker, which is logged as an error.
+  // On a refusal or lost answer the replacement is given up (abortReplace)
+  // and REPLACE_REJECTED is published, unless the stream already bound a new
+  // oid: the venue issues one only for a modify it carried out, so the
+  // replacement stands. A lost answer whose stream message comes later is
+  // not recognised, and the venue's new order is foreign.
+  //
+  // n.id must be a new engine order id. An id the tracker or ledger already
+  // holds, or a modify of an order whose previous modify is in flight or
+  // that has ended, is refused locally with REPLACE_REJECTED.
+  //
+  // A carried-out modify ends the old order with exactly one REPLACED
+  // (listeners get onOrderReplaced(old, new)). It is claimed when the replace
+  // commits and published by the door that committed it, ahead of every
+  // event of the replacement (HyperliquidOrderLedger::takeReplace): by the
+  // executor on the answer's thread, or by the user stream when the frame's
+  // new oid commits it. The tracker records the replace when the answer
+  // arrives, so the bus may show REPLACED while the tracker still holds the
+  // old order live. No SUBMITTED is published for the replacement; its
+  // events come from the user stream. Late fills of the old order are
+  // published but do not change its REPLACED tracker entry.
+  //
+  // A refusal is REPLACE_REJECTED with the live order and n; the client-side
+  // rate limit's is REJECTED_RATE_LIMIT on the live order. An oldId the
+  // tracker does not know is REPLACE_REJECTED with n as both orders and
+  // reason kRejectUnknownOrder.
   void replaceOrder(OrderId oldId, const Order& n);
 
   // Position-attached stop-loss and take-profit, the HL counterpart of
@@ -148,68 +403,249 @@ class HyperliquidOrderExecutorT
   // "positionTpsl", so the venue ties them to the position and cancels them
   // when the position is closed by other means. positionSide is the side of
   // the open position (BUY = long); the legs trade the opposite side. Pass a
-  // zero trigger to skip that leg. qty must be positive: HL documents a
-  // position TP/SL without a size as closing the whole position, but the
-  // wire form of that is not in the API docs, so this connector does not
-  // guess it. slLocalId / tpLocalId are the engine order ids the legs are
-  // tracked and published under; cancelOrder works on them like on any
-  // other order.
+  // zero trigger to skip that leg. qty must be positive; the legs are sent
+  // as fixed-size reduce-only triggers, never the whole-position size "0"
+  // form. slLocalId / tpLocalId are the engine order ids the legs are
+  // tracked and published under; cancelOrder works on them. Refused on a
+  // spot pair.
   void placePosTpsl(SymbolId symbol, Side positionSide, Price slTrigger, Price tpTrigger,
                     Quantity qty, OrderId slLocalId, OrderId tpLocalId);
 
   // Sends HL's updateLeverage action for the symbol's asset, signed like
   // every other L1 action. The answer is logged and handed to onResult (on
   // the transport's thread, or inline when the request is refused before it
-  // is sent) so a caller knows whether the leverage is in effect.
+  // is sent) so a caller knows whether the leverage is in effect. Refused on
+  // a spot pair, and with isCross on a perp whose meta entry rules out cross
+  // margin (marginMode "noCross" or "strictIsolated", or onlyIsolated).
   void setLeverage(SymbolId symbol, int leverage, bool isCross, LeverageCallback onResult = {});
 
-  // Without this the executor was mute: it held no bus and published no
-  // OrderEvent on any path, so a fill Hyperliquid returned inline with the
-  // submit reached no listener and a venue rejection was not even parsed --
-  // the order was handed to the tracker as submitted and the strategy went on
-  // believing a resting order existed. Same hook BybitOrderExecutorT has.
+  // Adds (amount > 0) or removes (amount < 0) USDC margin on the symbol's
+  // isolated position. The amount must be a non-zero whole number of 1e-6
+  // USDC. Refused on a spot pair; removal is refused on a "strictIsolated"
+  // coin. The venue refuses removal down to the initial margin; that refusal
+  // reaches onResult.
+  void updateIsolatedMargin(SymbolId symbol, Volume amount, ResultCallback onResult = {});
+
+  // The venue's dead man's switch: at `at` (wall clock) it cancels every open
+  // order of the account; nullopt removes it. A time less than 5 s ahead is
+  // refused locally. Calling again with a later time moves the deadline. The
+  // venue allows 10 triggers a day and refuses a time until the account has
+  // traded $1,000,000; that refusal reaches onResult.
+  void scheduleCancel(std::optional<UnixNanos> at, ResultCallback onResult = {});
+
+  using TwapCallback = std::function<void(hl::Result<uint64_t> twapId)>;
+  // Starts a TWAP order; the callback gets the venue's TWAP id or why there
+  // is none. A size that is not positive at the coin's szDecimals, minutes
+  // outside 5..1440, or reduce-only on a spot pair is refused locally. The
+  // venue's $100 minimum value is left to the venue.
+  void submitTwap(const HyperliquidTwapRequest& request, TwapCallback onResult);
+  void cancelTwap(SymbolId symbol, uint64_t twapId, ResultCallback onResult = {});
+
+  // The ledger orders are registered in, to hand to the user stream.
+  std::shared_ptr<HyperliquidOrderLedger> ledger() const { return _ledger; }
+
+  // The bus every OrderEvent of this executor goes to. Without one, inline
+  // fills and venue rejections reach no listener. Same hook
+  // BybitOrderExecutorT has.
+  //
+  // A publish on a full bus waits for every required consumer. A consumer
+  // that calls into (or destroys) this executor from its callback while the
+  // bus is full can therefore block for good, waiting for room only it can
+  // make. Either avoid that when the bus can fill, or size the bus for the
+  // largest burst the executor and the user stream can publish.
   void setOrderBus(OrderExecutionBus* bus) { _orderBus = bus; }
 
-  // True once the venue's asset map (coin -> asset index, szDecimals) has
-  // been fetched. Until then every order, cancel, TP/SL and leverage call is
-  // refused, and each one starts a new fetch, at most once every 2 s, without
-  // waiting for it; a caller that must not run without the map checks this
-  // after construction.
+  // True once the asset map of every enabled class is loaded. Classes load
+  // and fail independently. Until a class loads, every call naming one of its
+  // symbols is refused with the class and its last failure, and starts a new
+  // fetch (at most once every 2 s, not waited for). A class is loaded once
+  // its answers decode and list at least one asset.
   bool assetsLoaded() const;
+  // Whether that class's map is loaded; false for a class not enabled.
+  bool assetsLoaded(HyperliquidAssetClass assetClass) const;
+  // Why that class's map is not loaded ("spotMeta: Transport error: ..."),
+  // "not enabled" for a class the options leave out, empty once loaded.
+  std::string assetLoadError(HyperliquidAssetClass assetClass) const;
 
  private:
-  // One order of an "order" action: the engine order it stands for, its
-  // serialized HL order wire and the cloid it was sent with.
+  // Lets a response that arrives after destruction began find the executor
+  // gone instead of touching freed members: the clients, and so their
+  // transport, may be shared with code that outlives the executor.
+  struct Lifeline;
+
+  // What the constructors that build their own clients were given.
+  struct LegacySetup
+  {
+    std::shared_ptr<ITransport> transport;
+    std::string restUrl;
+    std::string privateKeyHex;
+    std::string accountAddress;
+    std::optional<std::string> vaultAddress;
+    bool mainnet{true};
+    std::optional<RateLimitConfig> rateLimit;
+    std::optional<OrderTimeoutConfig> timeout;
+  };
+
+  HyperliquidOrderExecutorT(LegacySetup setup, SymbolRegistry* registry, OrderTracker* orderTracker,
+                            std::shared_ptr<ILogger> logger);
+
+  // One order of an "order" action: the engine order it stands for, its HL
+  // order wire and the cloid it was registered under.
   struct OrderLeg
   {
     Order order;
-    std::string wire;
+    hl::action::OrderWire wire;
     std::string cloid;
   };
 
-  // Constructor-time fetch: waits up to 15 s for the venue's answer.
-  void loadAssetIds();
-  // Lazy retry while the map is still empty, throttled to one attempt per
-  // kAssetRetryInterval. Never waits for the answer; true when the map is
-  // loaded on return.
-  bool ensureAssetIds();
-  // One meta request to _infoUrl, waiting up to `wait` for its answer, or
-  // not at all without one. True when the map is loaded on return.
-  bool fetchAssetIds(std::optional<std::chrono::milliseconds> wait);
-  // Why no asset index is known for coin: the map is not loaded yet, or it
-  // does not list the coin.
-  std::string assetMissingReason(const std::string& coin) const;
-  int assetIdFor(std::string_view coin);
-  // szDecimals from the venue's meta response, -1 when the meta carried none.
-  int szDecimalsFor(std::string_view coin);
+  // A cancel resolved against the tracker and the asset map.
+  struct CancelTarget
+  {
+    Order order;
+    int asset{-1};
+    std::optional<uint64_t> oid;
+    std::string cloid;
+    bool trigger{false};
+  };
 
-  // Signs actionJson as an L1 action and wraps it in the /exchange request
-  // body; nullopt when signing failed.
-  std::optional<std::string> signedBody(const std::string& actionJson, uint64_t nonceMs);
-  void sendOrderAction(std::vector<OrderLeg> legs, std::string_view grouping);
+  // The symbol's registry entry, its asset class, asset index and size
+  // decimals (-1 when the venue's metadata carried none), or why the symbol
+  // cannot be sent.
+  struct AssetRef
+  {
+    SymbolInfo info;
+    HyperliquidAssetClass assetClass{HyperliquidAssetClass::Perp};
+    int asset{-1};
+    int szDecimals{-1};
+    bool delisted{false};
+    std::string isolatedOnly;
+    bool strictIsolated{false};
+    std::string error;
+  };
+
+  // One asset as a class's map holds it. delisted and isolatedOnly come from
+  // a perp's meta entry: isolatedOnly names the entry's member that rules out
+  // cross margin, empty when the coin takes it; strictIsolated is marginMode
+  // "strictIsolated", under which margin cannot be removed.
+  struct VenueAsset
+  {
+    int asset{-1};
+    int szDecimals{-1};
+    bool delisted{false};
+    std::string isolatedOnly;
+    bool strictIsolated{false};
+  };
+
+  // The map of one asset class and the state of its fetch.
+  struct AssetClassState
+  {
+    // Every spelling the class accepts (see HyperliquidAssetClass).
+    std::unordered_map<std::string, VenueAsset> assets;
+    // Spot BASE/QUOTE spellings that name more than one pair.
+    std::unordered_map<std::string, std::string> ambiguous;
+    bool loaded{false};
+    bool attempted{false};
+    std::chrono::steady_clock::time_point lastAttempt{};
+    std::string lastError{"not fetched yet"};
+  };
+
+  static constexpr size_t kAssetClassCount = 3;
+
+  // Shared tail of every constructor. Unset policy settings take the
+  // policy's defaults when defaultPolicies is set, and leave the policy
+  // uninitialised otherwise.
+  void setUp(HyperliquidExecutorOptions options, bool defaultPolicies);
+
+  // Constructor-time fetch of every enabled class: waits up to 15 s in all.
+  void loadAssetIds();
+  // Lazy retry while the class's map is still empty, throttled to one
+  // attempt per kAssetRetryInterval. Never waits for the answer; true when
+  // the map is loaded on return.
+  bool ensureAssetClass(HyperliquidAssetClass assetClass);
+  // Sends the requests of the given classes, waiting up to `wait` for all
+  // their answers, or not at all without one.
+  void fetchAssetClasses(const std::vector<HyperliquidAssetClass>& classes,
+                         std::optional<std::chrono::milliseconds> wait);
+  // Installs a class's map, or records why it could not be read.
+  void setClassLoaded(HyperliquidAssetClass assetClass, AssetClassState loaded);
+  void setClassFailed(HyperliquidAssetClass assetClass, const std::string& error);
+  AssetRef resolveAsset(SymbolId symbol);
+  // Why no order may go out on the asset (see submitOrder), empty when it may.
+  // carriesBuilder: the order goes in an "order" action, which carries
+  // options.builder.
+  std::string orderRefusal(const AssetRef& ref, bool carriesBuilder) const;
+
+  // Runs caller code (a result callback). False when the executor was
+  // destroyed while it ran, by that code or by another thread: the handler
+  // must then return without touching a member.
+  template <typename F, typename... Args>
+  [[nodiscard]] bool callUser(const F& f, Args&&... args);
+
+  hl::SendOptions sendOptions() const;
+  // Posts a signed body; onAnswer gets the raw answer or the transport's
+  // error, unless the executor is being destroyed by then.
+  void post(std::string body, std::function<void(hl::Result<std::string>)> onAnswer);
+  // post() for an order request. `sent` is false when the transport reported
+  // its error before its post() returned, on the calling thread: the request
+  // never left the process (see submitOrder).
+  void postOrder(std::string body,
+                 std::function<void(hl::Result<std::string>, bool sent)> onAnswer);
+
+  // Why the two clients do not belong together (see the constructor taking
+  // clients), empty when they do.
+  std::string clientMismatch() const;
+  // The user the venue queries are for: vaultAddress, else accountAddress;
+  // empty with neither.
+  std::string queryUser() const;
+  // Sends `request` after each wait of options.venueQueryBackoff, on a thread
+  // of its own, until `settle` returns true for an answer; then `giveUp`
+  // with the last failure. Both run under the lifeline and are skipped once
+  // the executor is being destroyed.
+  template <typename R>
+  void pollVenue(R request, std::function<bool(const hl::Result<typename R::Response>&)> settle,
+                 std::function<void(const std::string& lastFailure)> giveUp);
+  // The answer to an order request was lost after it was sent: the legs stay
+  // pending, enter the tracker by cloid, and the venue is asked about them.
+  void onLostOrderAnswer(const std::vector<OrderLeg>& legs, const std::string& error);
+  // Settles a pending order from the venue's orderStatus answer; false when
+  // the answer settles nothing.
+  bool settleLostOrder(const OrderLeg& leg, const std::string& error,
+                       const hl::OrderStatusResponse& answer);
+  // Asks orderStatus by the order's own oid, after the answer by its cloid
+  // named another order.
+  void askLostOrderByOid(const OrderLeg& leg, uint64_t oid);
+  bool settleLostOrderByOid(const OrderLeg& leg, uint64_t oid,
+                            const hl::OrderStatusResponse& answer);
+  // Applies the venue's status of an oid that is the order's own.
+  void applyLostOrderStatus(const Order& order, const hl::OrderWithStatus& found);
+  // Reads the replacement's oid from openOrders when no one has bound it.
+  void learnReplacementOid(const Order& replacement, const std::string& cloid,
+                           std::optional<uint64_t> oldOid, std::string dex);
+  // Signs and posts an action whose answer is DefaultResponse, and reports
+  // it to onResult.
+  template <typename A>
+  void sendForResult(const A& action, const std::string& logLine, ResultCallback onResult);
+
+  // Registers each leg in the ledger, rejecting the ones it refuses, and
+  // returns the rest.
+  std::vector<OrderLeg> registerLegs(std::vector<OrderLeg> legs);
+  // Enters an order the venue acknowledged into the tracker, with the
+  // quantity the user stream published for it meanwhile.
+  void enterTracker(const Order& order, std::string_view oid, std::string_view cloid);
+  // The venue's oid of an order: the tracker's exchange order id, or the
+  // one the ledger learnt since (from the user stream).
+  std::optional<uint64_t> venueOid(OrderId id, const std::string& exchangeOrderId) const;
+  void sendOrderAction(std::vector<OrderLeg> legs, hl::action::Grouping grouping);
+  void onOrderAnswer(const std::vector<OrderLeg>& legs, const hl::Result<std::string>& raw);
+  void onOrderStatus(const OrderLeg& leg, const hl::Json& status);
+  void sendTrailingStop(const Order& order);
   void sendPlacePosTpsl(SymbolId symbol, Side positionSide, Price slTrigger, Price tpTrigger,
                         Quantity qty, OrderId slLocalId, OrderId tpLocalId);
   void sendSetLeverage(SymbolId symbol, int leverage, bool isCross, LeverageCallback onResult);
+  void sendUpdateIsolatedMargin(SymbolId symbol, Volume amount, ResultCallback onResult);
+  void sendScheduleCancel(std::optional<UnixNanos> at, ResultCallback onResult);
+  void sendTwap(const HyperliquidTwapRequest& request, TwapCallback onResult);
+  void sendCancelTwap(SymbolId symbol, uint64_t twapId, ResultCallback onResult);
 
   // What the rate-limit gate runs once the venue budget allows the request:
   // inline on the caller when a token was there, on the policy's sender
@@ -217,43 +653,62 @@ class HyperliquidOrderExecutorT
   // after its entry point returned, so it re-reads the tracker instead of
   // borrowing state from the caller's frame.
   void sendSubmitOrder(const Order& order);
-  void sendCancelOrder(OrderId localId);
+  void sendSubmitOrders(const std::vector<Order>& orders);
+  void sendCancels(const std::vector<OrderId>& localIds);
+  void sendCancelGroup(std::vector<CancelTarget> targets, bool byOid, bool fast);
   void sendReplaceOrder(OrderId oldLocalId, const Order& n);
 
+  // Whether a status event about the order may go out: claimed in the
+  // ledger, or about an order the ledger does not know (see submitOrder).
+  bool mayPublish(OrderId id, OrderEventStatus status);
+  // The order's publishing turn in the ledger (HyperliquidOrderLedger::turn);
+  // a wait that ran out is logged.
+  HyperliquidOrderLedger::Turn takeTurn(OrderId id);
+  // REJECTED for an order the ledger does not hold: a refusal before it was
+  // registered. Claims nothing.
   void publishRejection(const Order& order, const std::string& reason);
-  void publishRateLimited(const Order& order);
+  // REJECTED for an order registered in the ledger, claimed there.
+  void publishRegisteredRejection(const Order& order, const std::string& reason);
+  // REJECTED_RATE_LIMIT. `live`: the refused request was a cancel or modify
+  // of a live order (claimed when the ledger holds it), not a new order.
+  void publishRateLimited(const Order& order, bool live);
   // A cancel the venue refused, or that never reached it: REJECTED on the
   // order the cancel targeted, as the simulator reports a cancel it cannot
   // carry out. The tracker is left alone, because the order is still live.
+  // Not claimed (see submitOrder), and not published once the order has a
+  // terminal status claimed.
   void publishCancelRejected(const Order& order, const std::string& reason);
   // A modify the venue refused, or that never reached it: REPLACE_REJECTED
   // with the order that stays live and the replacement that was refused.
   void publishReplaceRejected(const Order& order, const Order& newOrder, const std::string& reason);
-  void publishSubmitted(const Order& order);
-  void publishPendingTrigger(const Order& order);
-  void publishFill(const Order& order, Quantity fillQty, Price fillPrice);
-
-  std::string _url;
-  std::string _privateKey;
-  std::string _accountAddress;
-  std::optional<std::string> _vaultAddress;
-  bool _mainnet{true};
+  // The old order's REPLACED. publishReplaced publishes it unclaimed (an old
+  // order the ledger never held); publishDueReplaced publishes it when the
+  // ledger hands it over (takeReplace). The caller holds the old order's
+  // turn, and the replacement's when it can.
+  void publishReplaced(const Order& order, const Order& newOrder);
+  void publishDueReplaced(OrderId oldId);
+  // A status event without a fill, claimed (mayPublish).
+  void publishStatus(const Order& order, OrderEventStatus status, const std::string& reason = {});
+  void publishFill(const Order& order, Quantity fillQty, Price fillPrice, Quantity cumulative,
+                   bool complete);
+  void publishUnpricedFill(const Order& order, Quantity filled);
 
   SymbolRegistry* _registry;
   OrderTracker* _orderTracker;
   std::shared_ptr<ILogger> _logger;
-  std::unique_ptr<ITransport> _transport;
   OrderExecutionBus* _orderBus = nullptr;
 
-  // Thread-safe asset ID cache
+  std::shared_ptr<hl::ExchangeClient> _exchange;
+  std::shared_ptr<hl::InfoClient> _info;
+  std::shared_ptr<HyperliquidOrderLedger> _ledger;
+  HyperliquidExecutorOptions _options;
+  std::shared_ptr<Lifeline> _lifeline;
+  // Set once at construction (clientMismatch); every call is refused with it.
+  std::string _setupError;
+
   mutable std::mutex _assetMutex;
-  std::unordered_map<std::string, int> _assetIds;
-  std::unordered_map<std::string, int> _szDecimals;
-  bool _assetsLoaded{false};
-  // The /info endpoint next to _url; set by the first loadAssetIds.
-  std::string _infoUrl;
-  std::chrono::steady_clock::time_point _lastAssetAttempt{};
-  bool _assetAttempted{false};
+  // Indexed by HyperliquidAssetClass.
+  std::array<AssetClassState, kAssetClassCount> _assetClasses;
 
   Policies _policies;
 };

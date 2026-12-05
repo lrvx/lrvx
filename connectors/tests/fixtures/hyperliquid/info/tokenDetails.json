@@ -1,0 +1,18 @@
+{
+ "name": "USDC",
+ "maxSupply": "1000000000000.0",
+ "totalSupply": "71742552.0303200036",
+ "circulatingSupply": "71742552.0303200036",
+ "szDecimals": 8,
+ "weiDecimals": 0,
+ "midPx": "1.0",
+ "markPx": "1.0",
+ "prevDayPx": "1.0",
+ "genesis": null,
+ "deployer": null,
+ "deployGas": null,
+ "deployTime": null,
+ "seededUsdc": "0.0",
+ "nonCirculatingUserBalances": [],
+ "futureEmissions": "0.0"
+}

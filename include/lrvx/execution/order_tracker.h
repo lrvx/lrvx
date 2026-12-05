@@ -69,6 +69,12 @@ class OrderTracker
   bool onRejected(OrderId id, std::string_view reason);
   bool onReplaced(OrderId oldId, const Order& newOrder, std::string_view newExchangeId, std::string_view newClientOrderId = "");
 
+  /// Sets and indexes the exchange order id of an order entered without one
+  /// (a lost answer, or an amend whose answer carries no new id), in any
+  /// status. Returns true when set or already equal; false, changing nothing,
+  /// when the order is unknown, the id is empty, or it already has another.
+  bool onExchangeOrderId(OrderId id, std::string_view exchangeOrderId);
+
   std::optional<OrderState> get(OrderId id) const;
 
   /// The local id that onSubmitted / onReplaced recorded the given exchange

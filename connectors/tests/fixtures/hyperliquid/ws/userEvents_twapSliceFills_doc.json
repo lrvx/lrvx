@@ -1,0 +1,24 @@
+{
+  "twapSliceFills": [
+    {
+      "fill": {
+        "coin": "BTC",
+        "px": "77722.0",
+        "sz": "0.00025",
+        "side": "B",
+        "time": 1789042652014,
+        "startPosition": "9.7019",
+        "dir": "Open Long",
+        "closedPnl": "0.0",
+        "hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "oid": 541191825165,
+        "crossed": true,
+        "fee": "0.008743",
+        "tid": 694260668855648,
+        "feeToken": "USDC",
+        "twapId": null
+      },
+      "twapId": 2203348
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "status": "order",
+  "order": {
+    "order": {
+      "coin": "BTC",
+      "side": "B",
+      "limitPx": "47495.0",
+      "sz": "0.0",
+      "oid": 625729548640,
+      "timestamp": 1796440247971,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Market",
+      "origSz": "0.5",
+      "tif": "FrontendMarket",
+      "cloid": null
+    },
+    "status": "filled",
+    "statusTimestamp": 1796440247971
+  }
+}

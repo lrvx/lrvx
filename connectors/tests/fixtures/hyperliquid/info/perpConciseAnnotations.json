@@ -1,0 +1,29 @@
+[
+ [
+  "flx:BTC",
+  {
+   "category": "crypto"
+  }
+ ],
+ [
+  "io:AAPL",
+  {
+   "category": "stocks",
+   "displayName": "AAPL",
+   "keywords": [
+    "apple",
+    "aapl"
+   ]
+  }
+ ],
+ [
+  "mkts:US500",
+  {
+   "category": "indices",
+   "keywords": [
+    "S&P500",
+    "SPY"
+   ]
+  }
+ ]
+]

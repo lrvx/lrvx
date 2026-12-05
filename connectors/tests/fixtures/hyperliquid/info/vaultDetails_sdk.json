@@ -1,0 +1,35 @@
+{
+  "name": "Hyperliquidity Provider (HLP)",
+  "vaultAddress": "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+  "leader": "0x677d831aef5328190852e24f13c46cac05f984e7",
+  "description": "This community-owned vault provides liquidity to Hyperliquid through multiple market making strategies, performs liquidations, and accrues platform fees.",
+  "portfolio": [
+    [
+      "day",
+      {
+        "accountValueHistory": [[1796352687193, "158388770.3868460059"]],
+        "pnlHistory": [[1796352687193, "0.0"]],
+        "vlm": "0.0"
+      }
+    ]
+  ],
+  "apr": 0.08907765118994189,
+  "followerState": {
+    "user": "0x0000000000000000000000000000000000000001",
+    "vaultEquity": "317410.675214765",
+    "pnl": "67410.675213765",
+    "allTimePnl": "74863.529700765",
+    "daysFollowing": 713,
+    "vaultEntryTime": 1734786976034,
+    "lockupUntil": 1747658825285
+  },
+  "leaderFraction": 0.00245946781314878,
+  "leaderCommission": 0.0,
+  "followers": [],
+  "maxDistributable": 9630979.83864,
+  "maxWithdrawable": 0.0,
+  "isClosed": false,
+  "relationship": {"type": "normal"},
+  "allowDeposits": true,
+  "alwaysCloseOnWithdraw": false
+}

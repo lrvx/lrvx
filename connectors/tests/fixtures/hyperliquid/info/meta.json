@@ -1,0 +1,73 @@
+{
+ "universe": [
+  {
+   "szDecimals": 5,
+   "name": "BTC",
+   "maxLeverage": 40,
+   "marginTableId": 56
+  },
+  {
+   "szDecimals": 1,
+   "name": "MATIC",
+   "maxLeverage": 20,
+   "marginTableId": 20,
+   "isDelisted": true
+  },
+  {
+   "szDecimals": 0,
+   "name": "HPOS",
+   "maxLeverage": 3,
+   "marginTableId": 3,
+   "onlyIsolated": true,
+   "isDelisted": true,
+   "marginMode": "strictIsolated"
+  }
+ ],
+ "marginTables": [
+  [
+   50,
+   {
+    "description": "",
+    "marginTiers": [
+     {
+      "lowerBound": "0.0",
+      "maxLeverage": 50
+     }
+    ]
+   }
+  ],
+  [
+   51,
+   {
+    "description": "tiered 10x",
+    "marginTiers": [
+     {
+      "lowerBound": "0.0",
+      "maxLeverage": 10
+     },
+     {
+      "lowerBound": "3000000.0",
+      "maxLeverage": 5
+     }
+    ]
+   }
+  ],
+  [
+   56,
+   {
+    "description": "tiered 40x",
+    "marginTiers": [
+     {
+      "lowerBound": "0.0",
+      "maxLeverage": 40
+     },
+     {
+      "lowerBound": "150000000.0",
+      "maxLeverage": 20
+     }
+    ]
+   }
+  ]
+ ],
+ "collateralToken": 0
+}

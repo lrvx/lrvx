@@ -1,0 +1,43 @@
+[
+  {
+    "order": {
+      "coin": "BTC",
+      "side": "B",
+      "limitPx": "44000.0",
+      "sz": "0.01",
+      "oid": 625731154721,
+      "timestamp": 1796440345665,
+      "origSz": "0.01",
+      "cloid": "0x00000000000000000000000000000001"
+    },
+    "status": "open",
+    "statusTimestamp": 1796440345665
+  },
+  {
+    "order": {
+      "coin": "ETH",
+      "side": "A",
+      "limitPx": "1390.0",
+      "sz": "0.0",
+      "oid": 625731154722,
+      "timestamp": 1796440345700,
+      "origSz": "1.5",
+      "reduceOnly": true
+    },
+    "status": "filled",
+    "statusTimestamp": 1796440346000
+  },
+  {
+    "order": {
+      "coin": "@107",
+      "side": "B",
+      "limitPx": "58.5",
+      "sz": "2.0",
+      "oid": 625731154723,
+      "timestamp": 1796440345800,
+      "origSz": "2.0"
+    },
+    "status": "reduceOnlyCanceled",
+    "statusTimestamp": 1796440347000
+  }
+]

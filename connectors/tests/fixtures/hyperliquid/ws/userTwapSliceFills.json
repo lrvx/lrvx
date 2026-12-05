@@ -1,0 +1,66 @@
+{
+  "isSnapshot": true,
+  "user": "0x0000000000000000000000000000000000000001",
+  "twapSliceFills": [
+    {
+      "fill": {
+        "coin": "BTC",
+        "px": "77722.0",
+        "sz": "0.00025",
+        "side": "B",
+        "time": 1789042652014,
+        "startPosition": "9.7019",
+        "dir": "Open Long",
+        "closedPnl": "0.0",
+        "hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "oid": 541191825165,
+        "crossed": true,
+        "fee": "0.008743",
+        "tid": 694260668855648,
+        "feeToken": "USDC",
+        "twapId": null
+      },
+      "twapId": 2203348
+    },
+    {
+      "fill": {
+        "coin": "BTC",
+        "px": "77722.0",
+        "sz": "0.00229",
+        "side": "B",
+        "time": 1789042652014,
+        "startPosition": "9.70215",
+        "dir": "Open Long",
+        "closedPnl": "0.0",
+        "hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "oid": 541191825165,
+        "crossed": true,
+        "fee": "0.080092",
+        "tid": 677828455327687,
+        "feeToken": "USDC",
+        "twapId": null
+      },
+      "twapId": 2203348
+    },
+    {
+      "fill": {
+        "coin": "BTC",
+        "px": "77723.0",
+        "sz": "0.00049",
+        "side": "B",
+        "time": 1789042652014,
+        "startPosition": "9.70444",
+        "dir": "Open Long",
+        "closedPnl": "0.0",
+        "hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "oid": 541191825165,
+        "crossed": true,
+        "fee": "0.017137",
+        "tid": 646702923665152,
+        "feeToken": "USDC",
+        "twapId": null
+      },
+      "twapId": 2203348
+    }
+  ]
+}

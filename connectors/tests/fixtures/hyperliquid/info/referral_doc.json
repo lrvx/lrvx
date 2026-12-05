@@ -1,0 +1,44 @@
+{
+  "referredBy": {
+    "referrer": "0x0000000000000000000000000000000000000013",
+    "code": "TESTNET"
+  },
+  "cumVlm": "149428030.6628420055",
+  "unclaimedRewards": "11.047361",
+  "claimedRewards": "22.743781",
+  "builderRewards": "0.027802",
+  "tokenToState": [
+    [
+      0,
+      {
+        "cumVlm": "149428030.6628420055",
+        "unclaimedRewards": "11.047361",
+        "claimedRewards": "22.743781",
+        "builderRewards": "0.027802"
+      }
+    ]
+  ],
+  "referrerState": {
+    "stage": "ready",
+    "data": {
+      "code": "TEST",
+      "referralStates": [
+        {
+          "cumVlm": "960652.017122",
+          "cumRewardedFeesSinceReferred": "196.838825",
+          "cumFeesRewardedToReferrer": "19.683748",
+          "timeJoined": 1679425029416,
+          "user": "0x0000000000000000000000000000000000000014"
+        },
+        {
+          "cumVlm": "438278.672653",
+          "cumRewardedFeesSinceReferred": "97.628107",
+          "cumFeesRewardedToReferrer": "9.762562",
+          "timeJoined": 1679423947882,
+          "user": "0x0000000000000000000000000000000000000015"
+        }
+      ]
+    }
+  },
+  "rewardHistory": []
+}

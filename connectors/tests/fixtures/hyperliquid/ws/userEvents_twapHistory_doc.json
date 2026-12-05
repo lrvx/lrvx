@@ -1,0 +1,24 @@
+{
+  "twapHistory": [
+    {
+      "time": 1759885035,
+      "state": {
+        "coin": "XPL",
+        "user": "0x0000000000000000000000000000000000000001",
+        "side": "B",
+        "sz": "10000.0",
+        "executedSz": "10000.0",
+        "executedNtl": "9024.0177",
+        "minutes": 30,
+        "reduceOnly": false,
+        "randomize": true,
+        "timestamp": 1759883233928,
+        "trigger": null,
+        "stopPx": null
+      },
+      "status": {
+        "status": "finished"
+      }
+    }
+  ]
+}

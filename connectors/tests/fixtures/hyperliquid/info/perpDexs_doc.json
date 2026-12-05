@@ -1,0 +1,30 @@
+[
+ null,
+ {
+  "name": "test",
+  "fullName": "test dex",
+  "deployer": "0x5e89b26d8d66da9888c835c9bfcc2aa51813e152",
+  "oracleUpdater": null,
+  "feeRecipient": null,
+  "assetToStreamingOiCap": [
+   [
+    "COIN1",
+    "100000.0"
+   ],
+   [
+    "COIN2",
+    "200000.0"
+   ]
+  ],
+  "assetToFundingMultiplier": [
+   [
+    "COIN1",
+    "1.0"
+   ],
+   [
+    "COIN2",
+    "2.0"
+   ]
+  ]
+ }
+]

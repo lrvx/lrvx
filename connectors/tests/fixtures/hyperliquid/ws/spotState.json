@@ -1,0 +1,27 @@
+{
+  "user": "0x0000000000000000000000000000000000000001",
+  "spotState": {
+    "balances": [
+      {
+        "coin": "USDC",
+        "token": 0,
+        "total": "25043.96118315",
+        "hold": "25043.96118315",
+        "entryNtl": "0.0"
+      },
+      {
+        "coin": "HYPE",
+        "token": 150,
+        "total": "0.00055655",
+        "hold": "0.0",
+        "entryNtl": "0.0216175"
+      }
+    ],
+    "tokenToAvailableAfterMaintenance": [
+      [
+        0,
+        "22498.67956615"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "isSnapshot": true,
+  "user": "0x0000000000000000000000000000000000000001",
+  "fundings": [
+    {
+      "time": 1789516800000,
+      "coin": "BTC",
+      "usdc": "-37.041346",
+      "szi": "3.64056",
+      "fundingRate": "0.0000122656",
+      "nSamples": 11
+    },
+    {
+      "time": 1796090400017,
+      "coin": "BTC",
+      "usdc": "-4.360227",
+      "szi": "5.87236",
+      "fundingRate": "0.0000125",
+      "nSamples": null
+    },
+    {
+      "time": 1796094000033,
+      "coin": "BTC",
+      "usdc": "-20.382567",
+      "szi": "27.08188",
+      "fundingRate": "0.0000125",
+      "nSamples": null
+    }
+  ]
+}

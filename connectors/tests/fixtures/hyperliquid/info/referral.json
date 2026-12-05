@@ -1,0 +1,98 @@
+{
+  "referredBy": null,
+  "cumVlm": "7049.82",
+  "unclaimedRewards": "1.44870553",
+  "claimedRewards": "1.799226",
+  "builderRewards": "0.0",
+  "referrerState": {
+    "stage": "ready",
+    "data": {
+      "code": "TESTCODE",
+      "nReferrals": 3,
+      "referralStates": [
+        {
+          "cumVlm": "2548226.8300000001",
+          "cumRewardedFeesSinceReferred": "16.413687",
+          "cumFeesRewardedToReferrer": "0.922274",
+          "timeJoined": 1775271678880,
+          "user": "0x000000000000000000000000000000000000000d",
+          "tokenToState": [
+            [
+              0,
+              {
+                "cumVlm": "2548226.8300000001",
+                "cumRewardedFeesSinceReferred": "16.413687",
+                "cumFeesRewardedToReferrer": "0.922274"
+              }
+            ]
+          ]
+        },
+        {
+          "cumVlm": "187.37",
+          "cumRewardedFeesSinceReferred": "0.07647963",
+          "cumFeesRewardedToReferrer": "0.00711153",
+          "timeJoined": 1790681474064,
+          "user": "0x000000000000000000000000000000000000000e",
+          "tokenToState": [
+            [
+              0,
+              {
+                "cumVlm": "187.37",
+                "cumRewardedFeesSinceReferred": "0.07647963",
+                "cumFeesRewardedToReferrer": "0.00711153"
+              }
+            ]
+          ]
+        },
+        {
+          "cumVlm": "100307.16",
+          "cumRewardedFeesSinceReferred": "0.0",
+          "cumFeesRewardedToReferrer": "0.0",
+          "timeJoined": 1780974799030,
+          "user": "0x000000000000000000000000000000000000000f",
+          "tokenToState": [
+            [
+              0,
+              {
+                "cumVlm": "100307.16",
+                "cumRewardedFeesSinceReferred": "0.0",
+                "cumFeesRewardedToReferrer": "0.0"
+              }
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "rewardHistory": [
+    {
+      "earned": "0.24564",
+      "vlm": "3541.88913",
+      "referralVlm": "0.0",
+      "time": 1686181525632
+    },
+    {
+      "earned": "0.024132",
+      "vlm": "203.10533",
+      "referralVlm": "0.0",
+      "time": 1684368297002
+    },
+    {
+      "earned": "0.249548",
+      "vlm": "1969.54376",
+      "referralVlm": "0.0",
+      "time": 1683765303715
+    }
+  ],
+  "tokenToState": [
+    [
+      0,
+      {
+        "cumVlm": "7049.82",
+        "unclaimedRewards": "1.44870553",
+        "claimedRewards": "1.799226",
+        "builderRewards": "0.0"
+      }
+    ]
+  ]
+}

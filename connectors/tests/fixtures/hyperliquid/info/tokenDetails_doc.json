@@ -1,0 +1,30 @@
+{
+ "name": "TEST",
+ "maxSupply": "1852229076.12716007",
+ "totalSupply": "851681534.05516005",
+ "circulatingSupply": "851681534.05516005",
+ "szDecimals": 0,
+ "weiDecimals": 5,
+ "midPx": "3.2049",
+ "markPx": "3.2025",
+ "prevDayPx": "3.2025",
+ "genesis": {
+  "userBalances": [
+   [
+    "0x0000000000000000000000000000000000000001",
+    "1000000000.0"
+   ],
+   [
+    "0xffffffffffffffffffffffffffffffffffffffff",
+    "1000000000.0"
+   ]
+  ],
+  "existingTokenBalances": []
+ },
+ "deployer": "0x0000000000000000000000000000000000000001",
+ "deployGas": "100.0",
+ "deployTime": "2024-06-05T10:50:59.434",
+ "seededUsdc": "0.0",
+ "nonCirculatingUserBalances": [],
+ "futureEmissions": "0.0"
+}

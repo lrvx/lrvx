@@ -1,0 +1,10 @@
+{
+  "borrowYearlyRate": "0.05",
+  "supplyYearlyRate": "0.0255194062",
+  "balance": "262547662.5461539924",
+  "utilization": "0.5670979145",
+  "oraclePx": "1.0",
+  "ltv": "0.0",
+  "totalSupplied": "606482459.5524314642",
+  "totalBorrowed": "343934937.9864796996"
+}

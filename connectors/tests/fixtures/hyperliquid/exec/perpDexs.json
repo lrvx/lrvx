@@ -1,0 +1,134 @@
+[
+ null,
+ {
+  "name": "xyz",
+  "fullName": "XYZ",
+  "deployer": "0x88806a71d74ad0a510b350545c9ae490912f0888",
+  "oracleUpdater": null,
+  "feeRecipient": "0x83ffcfb1f2ad843c474b2e28df86c721cb869d3a",
+  "assetToStreamingOiCap": [
+   [
+    "xyz:AAOI",
+    "25000000.0"
+   ],
+   [
+    "xyz:AAPL",
+    "200000000.0"
+   ],
+   [
+    "xyz:ACN",
+    "25000000.0"
+   ]
+  ],
+  "subDeployers": [
+   [
+    "registerAsset",
+    [
+     "0x7d16f116d252db609c56d27d6c9605eb03e16657",
+     "0x8c4190018486a2dbac2629d688136e8990170ff2",
+     "0xc0892b4f864807ec26dde6ad8dad6914e079059d"
+    ]
+   ],
+   [
+    "setOracle",
+    [
+     "0x1234567890545d1df9ee64b35fdd16966e08acec"
+    ]
+   ],
+   [
+    "setFeeRecipient",
+    [
+     "0x7d16f116d252db609c56d27d6c9605eb03e16657",
+     "0xc0892b4f864807ec26dde6ad8dad6914e079059d"
+    ]
+   ]
+  ],
+  "assetToFundingMultiplier": [
+   [
+    "xyz:AAOI",
+    "0.5"
+   ],
+   [
+    "xyz:AAPL",
+    "0.5"
+   ],
+   [
+    "xyz:ACN",
+    "0.5"
+   ]
+  ],
+  "assetToFundingInterestRate": [
+   [
+    "xyz:EUR",
+    "0.0"
+   ],
+   [
+    "xyz:GBP",
+    "0.0"
+   ],
+   [
+    "xyz:JPY",
+    "0.0"
+   ]
+  ],
+  "assetToFundingClamp": []
+ },
+ {
+  "name": "flx",
+  "fullName": "Felix Exchange",
+  "deployer": "0x2fab552502a6d45920d5741a2f3ebf4c35536352",
+  "oracleUpdater": "0x94757f8dcb4bf73b850195660e959d1105cfedd5",
+  "feeRecipient": "0xe2872b5ae7dcbba40cc4510d08c8bbea95b42d43",
+  "assetToStreamingOiCap": [
+   [
+    "flx:COIN",
+    "8000000.0"
+   ],
+   [
+    "flx:COPPER",
+    "5000000.0"
+   ],
+   [
+    "flx:CRCL",
+    "5000000.0"
+   ]
+  ],
+  "subDeployers": [
+   [
+    "registerAsset",
+    [
+     "0xd0d4ef34424af3da883672b8cdeca751293655a5"
+    ]
+   ],
+   [
+    "setOracle",
+    [
+     "0x94757f8dcb4bf73b850195660e959d1105cfedd5",
+     "0xd0d4ef34424af3da883672b8cdeca751293655a5"
+    ]
+   ],
+   [
+    "insertMarginTable",
+    [
+     "0xd0d4ef34424af3da883672b8cdeca751293655a5"
+    ]
+   ]
+  ],
+  "assetToFundingMultiplier": [
+   [
+    "flx:COIN",
+    "0.0"
+   ],
+   [
+    "flx:COPPER",
+    "0.0"
+   ],
+   [
+    "flx:CRCL",
+    "0.0"
+   ]
+  ],
+  "assetToFundingInterestRate": [],
+  "assetToFundingClamp": []
+ }
+]

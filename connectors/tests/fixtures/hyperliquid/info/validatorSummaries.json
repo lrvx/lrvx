@@ -1,0 +1,53 @@
+[
+  {
+    "validator": "0x0000000000000000000000000000000000000008",
+    "signer": "0x0000000000000000000000000000000000000009",
+    "name": "B-Harvest",
+    "description": "Provides secure validation services for dPoS networks(https://bharvest.io)",
+    "nRecentBlocks": 1,
+    "stake": 514272942741192,
+    "isJailed": false,
+    "unjailableAfter": null,
+    "isActive": true,
+    "commission": "0.05",
+    "stats": [
+      ["day", {"uptimeFraction": "1.0", "predictedApr": "0.0213249154", "nSamples": 1440}],
+      ["week", {"uptimeFraction": "1.0", "predictedApr": "0.0213249154", "nSamples": 10080}],
+      ["month", {"uptimeFraction": "1.0", "predictedApr": "0.0213249154", "nSamples": 43200}]
+    ]
+  },
+  {
+    "validator": "0x000000000000000000000000000000000000000a",
+    "signer": "0x000000000000000000000000000000000000000a",
+    "name": "HyperCN X hlscan",
+    "description": "CN community Explorer & RPC",
+    "nRecentBlocks": 0,
+    "stake": 10300000000,
+    "isJailed": true,
+    "unjailableAfter": 0,
+    "isActive": false,
+    "commission": "0.01",
+    "stats": [
+      ["day", {"uptimeFraction": "0.0", "predictedApr": "0.0", "nSamples": 1440}],
+      ["week", {"uptimeFraction": "0.0", "predictedApr": "0.0", "nSamples": 10080}],
+      ["month", {"uptimeFraction": "0.0", "predictedApr": "0.0", "nSamples": 43200}]
+    ]
+  },
+  {
+    "validator": "0x000000000000000000000000000000000000000b",
+    "signer": "0x000000000000000000000000000000000000000c",
+    "name": "Meria",
+    "description": "Meria is an institutional-grade staking service provider running blockchain infrastructure on more than +35 networks.",
+    "nRecentBlocks": 0,
+    "stake": 127559751782,
+    "isJailed": false,
+    "unjailableAfter": null,
+    "isActive": false,
+    "commission": "0.029",
+    "stats": [
+      ["day", {"uptimeFraction": "0.0", "predictedApr": "0.0", "nSamples": 1440}],
+      ["week", {"uptimeFraction": "0.0", "predictedApr": "0.0", "nSamples": 10080}],
+      ["month", {"uptimeFraction": "0.0", "predictedApr": "0.0", "nSamples": 43200}]
+    ]
+  }
+]

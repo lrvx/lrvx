@@ -278,6 +278,35 @@ bool OrderTracker::onReplaced(OrderId oldId, const Order& newOrder, std::string_
   return true;
 }
 
+bool OrderTracker::onExchangeOrderId(OrderId id, std::string_view exchangeOrderId)
+{
+  LRVX_PROFILE_SCOPE("OrderTracker::onExchangeOrderId");
+
+  if (exchangeOrderId.empty())
+  {
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(_mutex);
+
+  auto it = _orders.find(id);
+  if (it == _orders.end())
+  {
+    LRVX_LOG_WARN("[OrderTracker] onExchangeOrderId for unknown orderId=" << id);
+    return false;
+  }
+
+  auto& state = it->second;
+  if (!state.exchangeOrderId.empty())
+  {
+    return state.exchangeOrderId == exchangeOrderId;
+  }
+  state.exchangeOrderId = std::string(exchangeOrderId);
+  state.lastUpdate = now();
+  indexExchangeIdLocked(state.exchangeOrderId, id);
+  return true;
+}
+
 std::optional<OrderState> OrderTracker::get(OrderId id) const
 {
   LRVX_PROFILE_SCOPE("OrderTracker::get");

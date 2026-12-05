@@ -1,0 +1,28 @@
+[
+  {
+    "name": "Hyperliquidity Provider (HLP)",
+    "vaultAddress": "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+    "leader": "0x677d831aef5328190852e24f13c46cac05f984e7",
+    "tvl": "158388770.386846",
+    "isClosed": false,
+    "relationship": {
+      "type": "parent",
+      "data": {
+        "childAddresses": [
+          "0x010461c14e146ac35fe42271bdc1134ee31c703a",
+          "0x2e3d94f0562703b25c83308a05046ddaf9a8dd14"
+        ]
+      }
+    },
+    "createTimeMillis": 1677710700131
+  },
+  {
+    "name": "Test",
+    "vaultAddress": "0x010461c14e146ac35fe42271bdc1134ee31c703a",
+    "leader": "0x677d831aef5328190852e24f13c46cac05f984e7",
+    "tvl": "0.0",
+    "isClosed": true,
+    "relationship": {"type": "child"},
+    "createTimeMillis": 1683243596849
+  }
+]

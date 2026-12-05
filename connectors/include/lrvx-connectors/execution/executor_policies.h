@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -71,6 +72,10 @@ struct NoRateLimitPolicy
 /// refused through onRejected instead of queueing without limit. Deferred
 /// actions run after gate() returned, so they must own everything they touch;
 /// both callbacks are stored by value.
+///
+/// A deferred action or refusal may destroy the owner, and this policy, from
+/// the sender thread. The queue, lock and limiter live in a state the sender
+/// thread co-owns, so the thread can safely outlive the policy.
 class ActiveRateLimitPolicy
 {
  public:
@@ -83,25 +88,35 @@ class ActiveRateLimitPolicy
   ~ActiveRateLimitPolicy() { stop(); }
 
   // Joins the sender thread and refuses every request still queued, through
-  // its onRejected. No deferred action runs once this returns, so an owner
+  // its onRejected. No deferred action starts once this returns, so an owner
   // calls it before tearing down anything a deferred action touches. Safe to
   // call more than once.
+  //
+  // Called on the sender thread itself, it detaches that thread instead of
+  // joining it; the thread ends once the call in progress returns.
   void stop()
   {
     {
-      std::lock_guard<std::mutex> lock(_mutex);
-      _stopping = true;
+      std::lock_guard<std::mutex> lock(_state->mutex);
+      _state->stopping = true;
     }
-    _cv.notify_all();
+    _state->cv.notify_all();
     if (_sender.joinable())
     {
-      _sender.join();
+      if (_sender.get_id() == std::this_thread::get_id())
+      {
+        _sender.detach();
+      }
+      else
+      {
+        _sender.join();
+      }
     }
 
     std::deque<Deferred> leftovers;
     {
-      std::lock_guard<std::mutex> lock(_mutex);
-      leftovers.swap(_deferred);
+      std::lock_guard<std::mutex> lock(_state->mutex);
+      leftovers.swap(_state->deferred);
     }
     for (auto& item : leftovers)
     {
@@ -115,7 +130,7 @@ class ActiveRateLimitPolicy
     _config = std::move(config);
     if (_config.isValid())
     {
-      _limiter.emplace(_config.toRateLimiterConfig());
+      _state->limiter.emplace(_config.toRateLimiterConfig());
     }
   }
 
@@ -129,22 +144,23 @@ class ActiveRateLimitPolicy
   template <typename Action, typename OnRejected>
   void gate(OrderId orderId, Action&& action, OnRejected&& onRejected)
   {
+    auto& limiter = _state->limiter;
     // Fail-open: an invalid config leaves no limiter, and an unlimited
     // executor is the documented outcome of a misconfiguration, not a mute
     // one.
-    if (!_limiter)
+    if (!limiter)
     {
       action();
       return;
     }
 
-    if (_limiter->tryAcquire())
+    if (limiter->tryAcquire())
     {
       action();
       return;
     }
 
-    const auto waitTime = _limiter->timeUntilAvailable();
+    const auto waitTime = limiter->timeUntilAvailable();
 
     switch (_config.policy)
     {
@@ -179,6 +195,15 @@ class ActiveRateLimitPolicy
     std::function<void()> onRejected;
   };
 
+  struct State
+  {
+    std::optional<RateLimiter> limiter;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<Deferred> deferred;
+    bool stopping{false};
+  };
+
   // Deep enough that a burst against a venue budget rides through, shallow
   // enough that a venue which stops draining is noticed instead of being
   // absorbed into memory.
@@ -191,14 +216,14 @@ class ActiveRateLimitPolicy
   void defer(OrderId orderId, std::function<void()> action, std::function<void()> onRejected)
   {
     {
-      std::unique_lock<std::mutex> lock(_mutex);
-      if (_stopping)
+      std::unique_lock<std::mutex> lock(_state->mutex);
+      if (_state->stopping)
       {
         lock.unlock();
         onRejected();
         return;
       }
-      if (_deferred.size() >= kMaxDeferred)
+      if (_state->deferred.size() >= kMaxDeferred)
       {
         lock.unlock();
         LRVX_LOG_WARN("[RateLimit] Deferral queue full, rejecting orderId=" << orderId);
@@ -210,37 +235,39 @@ class ActiveRateLimitPolicy
         // Started on the first deferral: a WAIT-configured executor that never
         // hits its budget pays for no thread.
         _sender = lrvx::makeThread("rate-limit-sender",
-                                   [this]
+                                   [state = _state]
                                    {
-                                     senderLoop();
+                                     senderLoop(*state);
                                    });
       }
-      _deferred.push_back(Deferred{orderId, std::move(action), std::move(onRejected)});
+      _state->deferred.push_back(Deferred{orderId, std::move(action), std::move(onRejected)});
     }
-    _cv.notify_one();
+    _state->cv.notify_one();
   }
 
-  void senderLoop()
+  // Touches only the state: the policy may be gone by the time an action or
+  // a refusal returns.
+  static void senderLoop(State& state)
   {
     for (;;)
     {
       Deferred item;
       {
-        std::unique_lock<std::mutex> lock(_mutex);
-        _cv.wait(lock,
-                 [this]
-                 {
-                   return _stopping || !_deferred.empty();
-                 });
-        if (_stopping)
+        std::unique_lock<std::mutex> lock(state.mutex);
+        state.cv.wait(lock,
+                      [&state]
+                      {
+                        return state.stopping || !state.deferred.empty();
+                      });
+        if (state.stopping)
         {
           return;
         }
-        item = std::move(_deferred.front());
-        _deferred.pop_front();
+        item = std::move(state.deferred.front());
+        state.deferred.pop_front();
       }
 
-      if (!waitForToken())
+      if (!waitForToken(state))
       {
         item.onRejected();
         continue;
@@ -254,16 +281,16 @@ class ActiveRateLimitPolicy
   // refused instead. The budget is re-checked after every sleep rather than
   // assumed: several deferred requests wake into the same refill and only the
   // one that actually takes the token may send.
-  bool waitForToken()
+  static bool waitForToken(State& state)
   {
     for (;;)
     {
-      if (_limiter->tryAcquire())
+      if (state.limiter->tryAcquire())
       {
         return true;
       }
 
-      const auto wait = _limiter->timeUntilAvailable();
+      const auto wait = state.limiter->timeUntilAvailable();
       if (wait == RateLimiter::Duration::max())
       {
         // A bucket that never refills cannot be waited out.
@@ -271,17 +298,17 @@ class ActiveRateLimitPolicy
       }
 
       const auto slice = std::min<std::chrono::nanoseconds>(wait, kMaxSleepSlice);
-      std::unique_lock<std::mutex> lock(_mutex);
-      if (_stopping)
+      std::unique_lock<std::mutex> lock(state.mutex);
+      if (state.stopping)
       {
         return false;
       }
-      _cv.wait_for(lock, slice,
-                   [this]
-                   {
-                     return _stopping;
-                   });
-      if (_stopping)
+      state.cv.wait_for(lock, slice,
+                        [&state]
+                        {
+                          return state.stopping;
+                        });
+      if (state.stopping)
       {
         return false;
       }
@@ -289,12 +316,7 @@ class ActiveRateLimitPolicy
   }
 
   RateLimitConfig _config{};
-  std::optional<RateLimiter> _limiter;
-
-  std::mutex _mutex;
-  std::condition_variable _cv;
-  std::deque<Deferred> _deferred;
-  bool _stopping{false};
+  std::shared_ptr<State> _state{std::make_shared<State>()};
   std::thread _sender;
 };
 

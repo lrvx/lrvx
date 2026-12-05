@@ -1,0 +1,18 @@
+{
+  "user": "0x0000000000000000000000000000000000000010",
+  "coin": "xyz:XYZ100",
+  "leverage": {
+    "type": "isolated",
+    "value": 20,
+    "rawUsd": "0.0"
+  },
+  "maxTradeSzs": [
+    "0.0",
+    "0.0"
+  ],
+  "availableToTrade": [
+    "0.0",
+    "0.0"
+  ],
+  "markPx": "25451.0"
+}
