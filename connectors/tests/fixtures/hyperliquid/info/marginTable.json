@@ -1,0 +1,9 @@
+{
+ "description": "",
+ "marginTiers": [
+  {
+   "lowerBound": "0.0",
+   "maxLeverage": 50
+  }
+ ]
+}

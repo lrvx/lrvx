@@ -23947,6 +23947,11 @@
         },
         {
           "kind": "method",
+          "name": "onExchangeOrderId",
+          "parent": "OrderTracker"
+        },
+        {
+          "kind": "method",
           "name": "onExpired",
           "parent": "OrderTracker"
         },

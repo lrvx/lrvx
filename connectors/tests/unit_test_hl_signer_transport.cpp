@@ -78,7 +78,24 @@ class FramedServer
 
   ~FramedServer() { stop(); }
 
+  // The port is the client's fixed fallback, so it cannot be chosen freely.
+  // A parallel run of this suite may hold it briefly, so a busy port is
+  // waited for rather than reported as a failure.
   bool listenTcp(uint16_t port)
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!tryListenTcp(port))
+    {
+      if (std::chrono::steady_clock::now() >= deadline)
+      {
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
+  }
+
+  bool tryListenTcp(uint16_t port)
   {
     _fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (_fd < 0)
@@ -228,9 +245,20 @@ HlSignParams params()
 
 std::string tempSocketPath(const char* name)
 {
-  auto dir = std::filesystem::temp_directory_path() / "lrvx_hl_signer_test";
-  std::filesystem::create_directories(dir);
-  return (dir / name).string();
+  // Per process, so parallel runs never share or delete each other's sockets.
+  struct Dir
+  {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                 ("lrvx_hl_signer_test_" + std::to_string(::getpid()));
+    Dir() { std::filesystem::create_directories(path); }
+    ~Dir()
+    {
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
+    }
+  };
+  static const Dir dir;
+  return (dir.path / name).string();
 }
 
 // Peak resident set of this process, in bytes.

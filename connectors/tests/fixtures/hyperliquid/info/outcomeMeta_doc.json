@@ -1,0 +1,10 @@
+{
+  "outcomes": [
+    {
+      "outcome": 123,
+      "name": "Recurring",
+      "description": "class:priceBinary|underlying:HYPE|expiry:20260310-1100|targetPrice:34.5|period:3m",
+      "sideSpecs": [{"name": "Yes"}, {"name": "No"}]
+    }
+  ]
+}

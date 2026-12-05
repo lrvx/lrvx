@@ -1,0 +1,57 @@
+{
+  "portfolioMarginEnabled": true,
+  "balances": [
+    {
+      "coin": "USDC",
+      "token": 0,
+      "total": "-120.5",
+      "hold": "0.0",
+      "entryNtl": "0.0",
+      "spotHold": "0.0",
+      "ltv": "0.0",
+      "borrowed": "120.5",
+      "supplied": "0.0"
+    },
+    {
+      "coin": "HYPE",
+      "token": 150,
+      "total": "10.0",
+      "hold": "1.0",
+      "entryNtl": "245.0",
+      "spotHold": "1.0",
+      "ltv": "0.5",
+      "borrowed": "0.0",
+      "supplied": "10.0"
+    }
+  ],
+  "evmEscrows": [
+    {
+      "coin": "HYPE",
+      "token": 150,
+      "total": "2.5"
+    }
+  ],
+  "portfolioMarginRatio": "0.125",
+  "tokenToPortfolioBorrowRatio": [
+    [
+      0,
+      "0.05"
+    ]
+  ],
+  "tokenToPortfolioSupplyRatio": [
+    [
+      150,
+      "0.5"
+    ]
+  ],
+  "tokenToAvailableAfterMaintenance": [
+    [
+      0,
+      "100.0"
+    ],
+    [
+      150,
+      "8.0"
+    ]
+  ]
+}

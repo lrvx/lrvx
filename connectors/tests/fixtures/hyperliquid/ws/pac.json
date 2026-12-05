@@ -1,0 +1,42 @@
+[
+  [
+    "",
+    [
+      {
+        "funding": "0.0000125",
+        "openInterest": "48680.7958399999",
+        "prevDayPx": "52360.0",
+        "dayNtlVlm": "13926910483.2271957397",
+        "oraclePx": "44211.0",
+        "markPx": "44213.0",
+        "midPx": "44207.5",
+        "dayBaseVlm": "288984.0020500005"
+      },
+      {
+        "funding": "0.0",
+        "openInterest": "0.0",
+        "prevDayPx": "0.37621",
+        "dayNtlVlm": "0.0",
+        "oraclePx": "0.3754",
+        "markPx": "0.37621",
+        "midPx": null,
+        "dayBaseVlm": "0.0"
+      }
+    ]
+  ],
+  [
+    "xyz",
+    [
+      {
+        "funding": "0.0000889373",
+        "openInterest": "13030.3814",
+        "prevDayPx": "27162.0",
+        "dayNtlVlm": "635170128.6064002514",
+        "oraclePx": "26717.0",
+        "markPx": "26770.0",
+        "midPx": "26784.5",
+        "dayBaseVlm": "23552.168"
+      }
+    ]
+  ]
+]

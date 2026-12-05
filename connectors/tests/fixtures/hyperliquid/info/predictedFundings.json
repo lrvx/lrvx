@@ -1,0 +1,80 @@
+[
+ [
+  "AI",
+  [
+   [
+    "BinPerp",
+    {
+     "fundingRate": "0.0",
+     "nextFundingTime": 1796443200000
+    }
+   ],
+   [
+    "HlPerp",
+    {
+     "fundingRate": "0.0",
+     "nextFundingTime": 1796436000000,
+     "fundingIntervalHours": 1
+    }
+   ],
+   [
+    "BybitPerp",
+    null
+   ]
+  ]
+ ],
+ [
+  "APEX",
+  [
+   [
+    "BinPerp",
+    null
+   ],
+   [
+    "HlPerp",
+    {
+     "fundingRate": "0.0000125",
+     "nextFundingTime": 1796436000000,
+     "fundingIntervalHours": 1
+    }
+   ],
+   [
+    "BybitPerp",
+    {
+     "fundingRate": "0.00005",
+     "nextFundingTime": 1796443200000,
+     "fundingIntervalHours": 4
+    }
+   ]
+  ]
+ ],
+ [
+  "BTC",
+  [
+   [
+    "BinPerp",
+    {
+     "fundingRate": "0.0001",
+     "nextFundingTime": 1796457600000,
+     "fundingIntervalHours": 8
+    }
+   ],
+   [
+    "HlPerp",
+    {
+     "fundingRate": "0.0000125",
+     "nextFundingTime": 1796436000000,
+     "fundingIntervalHours": 1
+    }
+   ],
+   [
+    "BybitPerp",
+    {
+     "fundingRate": "0.0001",
+     "nextFundingTime": 1796457600000,
+     "fundingIntervalHours": 8
+    }
+   ]
+  ]
+ ]
+]

@@ -8,18 +8,26 @@
  */
 
 #include "lrvx-connectors/hyperliquid/hyperliquid_order_executor.h"
+
+#include <lrvx/util/concurrency/thread_body.h>
 #include "lrvx-connectors/execution/order_tif.h"
 #include "lrvx-connectors/execution/venue_price.h"
+#include "lrvx-connectors/hyperliquid/hl_exchange_types.h"
+#include "lrvx-connectors/hyperliquid/hl_info_requests_account.h"
+#include "lrvx-connectors/hyperliquid/hl_info_requests_market.h"
+#include "lrvx-connectors/hyperliquid/hl_json.h"
 #include "lrvx-connectors/hyperliquid/hl_signer.h"
 #include "lrvx-connectors/net/curl_transport.h"
-#include "lrvx-connectors/util/safe_parse.h"
 
 #include <lrvx/execution/events/order_event.h>
 #include <lrvx/log/log.h>
-
-#include <simdjson.h>
+#include <lrvx/util/base/time.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -27,31 +35,263 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iomanip>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <random>
 #include <sstream>
 #include <string>
+#include <system_error>
+#include <thread>
+#include <tuple>
+#include <unordered_map>
+#include <variant>
 #include <vector>
 
 namespace lrvx
 {
 
-template <typename Policies>
-HyperliquidOrderExecutorT<Policies>::~HyperliquidOrderExecutorT()
+namespace hl
 {
-  // A request deferred by the rate limit runs on the policy's sender thread
-  // and posts through the transport, so that thread is joined first. The
-  // transport's sender threads then run response callbacks that touch the
-  // asset map and the timeout policy, all declared after it and so destroyed
-  // before it would be. Stopping it next lets an in-flight response (a late
-  // meta retry above all) finish against live members.
-  _policies.rateLimit.stop();
-  _transport.reset();
-}
+namespace
+{
+
+// The part of the meta answer the executor uses. Read with a table of its
+// own rather than as PerpMeta: an entry without szDecimals still gives the
+// coin its index (its size precision is then unknown), and an entry without
+// a name keeps its slot so the indices after it stay right.
+struct MetaCoin
+{
+  std::optional<std::string> name;
+  std::optional<int> szDecimals;
+  std::optional<bool> isDelisted;
+  std::optional<bool> onlyIsolated;
+  std::optional<std::string> marginMode;
+};
+
+struct MetaUniverse
+{
+  std::vector<MetaCoin> universe;
+};
+
+// An entry of perpDexs: only the name is used, so an entry whose other
+// members change shape still gives the dex its index.
+struct DexName
+{
+  std::optional<std::string> name;
+};
+
+// The part of spotMeta the executor uses, read as leniently as MetaCoin: a
+// pair or token missing a member is skipped instead of failing the answer.
+struct SpotPairRef
+{
+  std::optional<std::pair<int, int>> tokens;
+  std::optional<std::string> name;
+  std::optional<int> index;
+};
+
+struct SpotTokenRef
+{
+  std::optional<std::string> name;
+  std::optional<int> szDecimals;
+  std::optional<int> index;
+};
+
+struct SpotUniverse
+{
+  std::vector<SpotPairRef> universe;
+  std::vector<SpotTokenRef> tokens;
+};
+
+// The statuses of an order answer, each kept as JSON so one status the
+// typed reader refuses does not take the others down with it.
+struct RawOrderStatuses
+{
+  std::vector<Json> statuses;
+};
+
+// A "filled" status the typed reader refuses, most likely for want of
+// avgPx: the size traded, the price is not known.
+struct UnpricedFill
+{
+  std::optional<Decimal> totalSz;
+  std::optional<uint64_t> oid;
+};
+
+struct UnpricedFillStatus
+{
+  std::optional<UnpricedFill> filled;
+};
+
+}  // namespace
+
+template <>
+struct Schema<MetaCoin>
+{
+  static constexpr auto fields =
+      std::tuple{LRVX_HL_FIELD(MetaCoin, name), LRVX_HL_FIELD(MetaCoin, szDecimals),
+                 LRVX_HL_FIELD(MetaCoin, isDelisted), LRVX_HL_FIELD(MetaCoin, onlyIsolated),
+                 LRVX_HL_FIELD(MetaCoin, marginMode)};
+};
+
+template <>
+struct Schema<MetaUniverse>
+{
+  static constexpr auto fields = std::tuple{LRVX_HL_FIELD(MetaUniverse, universe)};
+};
+
+template <>
+struct Schema<DexName>
+{
+  static constexpr auto fields = std::tuple{LRVX_HL_FIELD(DexName, name)};
+};
+
+template <>
+struct Schema<SpotPairRef>
+{
+  static constexpr auto fields =
+      std::tuple{LRVX_HL_FIELD(SpotPairRef, tokens), LRVX_HL_FIELD(SpotPairRef, name),
+                 LRVX_HL_FIELD(SpotPairRef, index)};
+};
+
+template <>
+struct Schema<SpotTokenRef>
+{
+  static constexpr auto fields =
+      std::tuple{LRVX_HL_FIELD(SpotTokenRef, name), LRVX_HL_FIELD(SpotTokenRef, szDecimals),
+                 LRVX_HL_FIELD(SpotTokenRef, index)};
+};
+
+template <>
+struct Schema<SpotUniverse>
+{
+  static constexpr auto fields =
+      std::tuple{LRVX_HL_FIELD(SpotUniverse, universe), LRVX_HL_FIELD(SpotUniverse, tokens)};
+};
+
+template <>
+struct Schema<RawOrderStatuses>
+{
+  static constexpr auto fields = std::tuple{LRVX_HL_FIELD(RawOrderStatuses, statuses)};
+};
+
+template <>
+struct Schema<UnpricedFill>
+{
+  static constexpr auto fields =
+      std::tuple{LRVX_HL_FIELD(UnpricedFill, totalSz), LRVX_HL_FIELD(UnpricedFill, oid)};
+};
+
+template <>
+struct Schema<UnpricedFillStatus>
+{
+  static constexpr auto fields = std::tuple{LRVX_HL_FIELD(UnpricedFillStatus, filled)};
+};
+
+}  // namespace hl
+
+template <typename Policies>
+struct HyperliquidOrderExecutorT<Policies>::Lifeline
+{
+  std::mutex mutex;
+  std::condition_variable idle;
+  std::condition_variable closing;
+  // One entry per callback running, naming its thread (a thread can run
+  // callbacks nested in one another).
+  std::vector<std::thread::id> inFlight;
+  bool open{true};
+
+  // Waits `d`, or less when the lifeline closes meanwhile; false when it has.
+  bool sleepFor(std::chrono::milliseconds d)
+  {
+    std::unique_lock lock(mutex);
+    closing.wait_for(lock, d,
+                     [&]
+                     {
+                       return !open;
+                     });
+    return open;
+  }
+
+  bool enter()
+  {
+    std::lock_guard lock(mutex);
+    if (!open)
+    {
+      return false;
+    }
+    inFlight.push_back(std::this_thread::get_id());
+    return true;
+  }
+
+  void leave()
+  {
+    std::lock_guard lock(mutex);
+    inFlight.erase(std::find(inFlight.begin(), inFlight.end(), std::this_thread::get_id()));
+    idle.notify_all();
+  }
+
+  // After this returns no callback runs on another thread and none will
+  // start. It does not wait for callbacks of the calling thread, which are
+  // below it on the stack. Returns whether it was called from inside one.
+  bool close()
+  {
+    std::unique_lock lock(mutex);
+    open = false;
+    closing.notify_all();
+    const auto self = std::this_thread::get_id();
+    idle.wait(lock,
+              [&]
+              {
+                return std::all_of(inFlight.begin(), inFlight.end(),
+                                   [&](std::thread::id t)
+                                   {
+                                     return t == self;
+                                   });
+              });
+    return !inFlight.empty();
+  }
+
+  bool isOpen()
+  {
+    std::lock_guard lock(mutex);
+    return open;
+  }
+
+  void awaitIdle()
+  {
+    std::unique_lock lock(mutex);
+    idle.wait(lock,
+              [&]
+              {
+                return inFlight.empty();
+              });
+  }
+};
 
 namespace
 {
+
+template <typename Life>
+struct LifelineLease
+{
+  Life* life;
+  ~LifelineLease() { life->leave(); }
+};
+
+template <typename Life, typename F>
+auto guarded(std::shared_ptr<Life> life, F f)
+{
+  return [life = std::move(life), f = std::move(f)](auto&&... args) mutable
+  {
+    if (!life->enter())
+    {
+      return;
+    }
+    LifelineLease<Life> lease{life.get()};
+    f(std::forward<decltype(args)>(args)...);
+  };
+}
 
 std::string genCloid128()
 {
@@ -65,46 +305,65 @@ std::string genCloid128()
   return oss.str();
 }
 
-// Hyperliquid's tif token spelling for the "limit" order-type object. Alo =
-// Add Liquidity Only, HL's post-only. There is no native FOK or
-// good-till-date tif on this venue.
-std::string_view hlTifToken(NormalizedTif tif)
+uint64_t wallClockMs()
+{
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch())
+                                   .count());
+}
+
+std::optional<uint64_t> parseOid(std::string_view text)
+{
+  uint64_t v = 0;
+  const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
+  if (text.empty() || ec != std::errc{} || end != text.data() + text.size())
+  {
+    return std::nullopt;
+  }
+  return v;
+}
+
+std::string transportError(const std::string& err) { return "Transport error: " + err; }
+
+std::string idList(const std::vector<OrderId>& ids)
+{
+  std::string out;
+  for (OrderId id : ids)
+  {
+    if (!out.empty())
+    {
+      out += ",";
+    }
+    out += std::to_string(id);
+  }
+  return out;
+}
+
+std::optional<hl::action::Tif> hlTif(NormalizedTif tif)
 {
   switch (tif)
   {
     case NormalizedTif::GTC:
-      return "Gtc";
+      return hl::action::Tif::Gtc;
     case NormalizedTif::IOC:
-      return "Ioc";
+      return hl::action::Tif::Ioc;
     case NormalizedTif::POST_ONLY:
-      return "Alo";
+      return hl::action::Tif::Alo;
     case NormalizedTif::FOK:
     case NormalizedTif::UNSUPPORTED:
-      return "";
+      return std::nullopt;
   }
-  return "";
+  return std::nullopt;
 }
 
-// Hyperliquid wire conventions this file relies on, from the exchange
-// endpoint docs
-// (https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint)
-// and the official hyperliquid-python-sdk (utils/signing.py
-// order_request_to_order_wire / order_type_to_wire, exchange.py):
+// Hyperliquid wire conventions this file relies on:
 //
-//  - an order wire is {"a","b","p","s","r","t","c"} in that key order; the
-//    action is signed as msgpack of the JSON as written, so the key order is
-//    part of the signature and must match the SDK's.
-//  - "t" is either {"limit":{"tif":"Alo"|"Ioc"|"Gtc"}} or
-//    {"trigger":{"isMarket":bool,"triggerPx":"...","tpsl":"tp"|"sl"}}.
-//  - the order action is {"type":"order","orders":[...],"grouping":g} with g
-//    one of "na", "normalTpsl", "positionTpsl".
-//  - each order's status in the response is {"resting":{"oid"}},
-//    {"filled":{"totalSz","avgPx","oid"}} or {"error":"..."}; orders in a TP/SL
-//    grouping may instead answer with a bare string such as
-//    "waitingForTrigger" / "waitingForFill" (the SDK's response types), which
-//    carries no oid.
+//  - each order's status in an order answer is {"resting":{"oid"}},
+//    {"filled":{"totalSz","avgPx","oid"}} or {"error":"..."}; orders in a
+//    TP/SL grouping may instead answer with a bare string such as
+//    "waitingForTrigger" / "waitingForFill", which carries no oid.
 //
-// Precision (docs: for-developers/api/tick-and-lot-size): a size has at most
+// Precision: a size has at most
 // szDecimals decimals (szDecimals comes from the meta response); a perp
 // price has at most 5 significant figures and at most 6 - szDecimals
 // decimals, except that an integer price is always accepted. HL refuses
@@ -115,20 +374,23 @@ std::string_view hlTifToken(NormalizedTif tif)
 // for; a price this connector computes (the limit of a market order or of a
 // market trigger, which only bounds the fill) is moved onto the grid on the
 // side worse for the order's owner. With szDecimals unknown only the
-// significant-figure half is checked. A size is never changed either: the
-// docs give 1.0001 at szDecimals 3 as a size that is not valid, so one that
-// is not a whole number of 10^-szDecimals is refused here with
+// significant-figure half is checked. A spot pair allows 8 - szDecimals
+// decimals, with the base token's szDecimals. A size is never changed either: one that
+// is not a whole number of 10^-szDecimals (1.0001 at szDecimals 3) is refused here with
 // quantity_off_lot, the reason the simulator gives for the same order
 // (execution/order_price_rule.h), and so is one off the lot the registry
 // entry declares. SymbolInfo::tickSize is not used here: the registry can
 // hold one increment, and HL's depends on the price.
 constexpr int kPerpMaxDecimals = 6;
+constexpr int kSpotMaxDecimals = 8;
 constexpr int kUnknownPrecisionDecimals = 8;
 constexpr int kMaxSigFigs = 5;
 
-int maxPriceDecimals(int szDecimals)
+// The most decimals a price may have, -1 when szDecimals is unknown.
+int maxPriceDecimals(HyperliquidAssetClass assetClass, int szDecimals)
 {
-  return szDecimals >= 0 ? std::max(0, kPerpMaxDecimals - szDecimals) : -1;
+  const int base = assetClass == HyperliquidAssetClass::Spot ? kSpotMaxDecimals : kPerpMaxDecimals;
+  return szDecimals >= 0 ? std::max(0, base - szDecimals) : -1;
 }
 
 int64_t pow10Raw(int exp)
@@ -152,8 +414,8 @@ int decimalDigits(int64_t v)
   return n;
 }
 
-// Whether HL accepts this price as it is.
-bool onHlGrid(Price p, int szDecimals)
+// Whether HL accepts this price as it is. maxDec as maxPriceDecimals gives it.
+bool onHlGrid(Price p, int maxDec)
 {
   int64_t raw = p.raw();
   if (raw <= 0)
@@ -170,7 +432,6 @@ bool onHlGrid(Price p, int szDecimals)
     raw /= 10;
     --decimals;
   }
-  const int maxDec = maxPriceDecimals(szDecimals);
   if (maxDec >= 0 && decimals > maxDec)
   {
     return false;
@@ -181,16 +442,15 @@ bool onHlGrid(Price p, int szDecimals)
 // A computed price moved onto HL's grid at its magnitude, up for a buy and
 // down for a sell, so the bound it sets is never tighter than the one asked
 // for.
-Price snapToHlGrid(Price p, int szDecimals, Side side)
+Price snapToHlGrid(Price p, int maxDec, Side side)
 {
   const int64_t raw = p.raw();
-  if (raw <= 0 || onHlGrid(p, szDecimals))
+  if (raw <= 0 || onHlGrid(p, maxDec))
   {
     return p;
   }
   int64_t step = pow10Raw(std::max(0, decimalDigits(raw) - kMaxSigFigs));
   step = std::min<int64_t>(step, Price::Scale);
-  const int maxDec = maxPriceDecimals(szDecimals);
   if (maxDec >= 0)
   {
     step = std::max(step, pow10Raw(venue_price::kScaleDigits - maxDec));
@@ -198,28 +458,68 @@ Price snapToHlGrid(Price p, int szDecimals, Side side)
   return Price::fromRaw(snapAgainstOwner(raw, step, side));
 }
 
-// Market TP/SL on HL carries a 10% slippage tolerance (docs: trading/
-// take-profit-and-stop-loss-orders-tp-sl). A market trigger still needs a
-// limit price on the wire; the SDK's own TP/SL example passes one with room
-// on the far side of the trigger, and this is that room.
-constexpr double kTriggerMarketSlippage = 0.10;
+// Slippage as a whole number of this many parts of the reference.
+constexpr int64_t kSlippageUnit = 100'000'000;
 
-// 5 significant figures, or an integer from 100000 up (HL accepts any
-// integer price).
-double roundPxSigFigs(double px)
+// Market TP/SL on HL carries a 10% slippage tolerance. A market trigger
+// still needs a limit price on the wire, with room on the far side of the
+// trigger; this is that room.
+constexpr int64_t kTriggerMarketSlippage = kSlippageUnit / 10;
+
+// reference * (1 +/- slip / kSlippageUnit), rounded to 5 significant figures
+// (from 100000 up to an integer), a tie going up for a buy and down for a
+// sell. Zero when the result is zero or does not fit.
+Price slippedPrice(Price reference, Side side, int64_t slip)
 {
-  if (px >= 100000.0)
+  const int64_t raw = reference.raw();
+  if (raw <= 0 || slip < 0 || slip >= kSlippageUnit)
   {
-    return std::round(px);
+    return Price{};
   }
-  char buf[64];
-  std::snprintf(buf, sizeof(buf), "%.5g", px);
-  return std::strtod(buf, nullptr);
-}
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  const int64_t factor = side == Side::BUY ? kSlippageUnit + slip : kSlippageUnit - slip;
 
-// Only called on a price already on HL's grid, so the exact decimal is the
-// venue's own form.
-std::string formatHlPx(Price px) { return venue_price::trimmedDecimal(px); }
+  // raw * factor / kSlippageUnit split so no product leaves int64: the
+  // exact value is whole + frac / kSlippageUnit raw units.
+  const int64_t high = raw / kSlippageUnit;
+  const int64_t lowProduct = (raw % kSlippageUnit) * factor;
+  if (high > (kMax - lowProduct / kSlippageUnit) / factor)
+  {
+    return Price{};
+  }
+  const int64_t whole = high * factor + lowProduct / kSlippageUnit;
+  const int64_t frac = lowProduct % kSlippageUnit;
+
+  constexpr int64_t kIntegerFrom = int64_t{100'000} * Price::Scale;
+  const int64_t step = whole < kIntegerFrom
+                           ? pow10Raw(std::max(0, decimalDigits(whole) - kMaxSigFigs))
+                           : Price::Scale;
+
+  // The part below the step, compared with half a step. With a step of 10 or
+  // more the half is a whole raw unit, so frac only matters at a step of 1.
+  const int64_t below = whole % step;
+  bool up = false;
+  if (step == 1)
+  {
+    const int64_t twice = 2 * frac;
+    up = twice > kSlippageUnit || (twice == kSlippageUnit && side == Side::BUY);
+  }
+  else
+  {
+    const int64_t half = step / 2;
+    up = below > half || (below == half && (frac > 0 || side == Side::BUY));
+  }
+  int64_t rounded = whole - below;
+  if (up)
+  {
+    if (rounded > kMax - step)
+    {
+      return Price{};
+    }
+    rounded += step;
+  }
+  return Price::fromRaw(rounded);
+}
 
 constexpr int kQuantityScaleDecimals = 8;
 static_assert(Quantity::Scale == 100'000'000, "HL sizes assume 8 fixed-point decimals");
@@ -239,93 +539,122 @@ int64_t hlSizeStepRaw(int szDecimals)
   return step;
 }
 
-// The exact decimal of the fixed-point value, trailing zeros removed. Only
-// called on a size already on HL's step.
-std::string formatHlSz(Quantity qty)
-{
-  constexpr int kScaleDecimals = kQuantityScaleDecimals;
-  const int64_t raw = std::max<int64_t>(qty.raw(), 0);
-
-  std::string out = std::to_string(raw / Quantity::Scale);
-  int64_t frac = raw % Quantity::Scale;
-  if (frac != 0)
-  {
-    std::string digits = std::to_string(frac);
-    digits.insert(0, kScaleDecimals - digits.size(), '0');
-    while (!digits.empty() && digits.back() == '0')
-    {
-      digits.pop_back();
-    }
-    out += "." + digits;
-  }
-  return out;
-}
-
 bool isTriggerType(OrderType t)
 {
   return t == OrderType::STOP_MARKET || t == OrderType::STOP_LIMIT ||
          t == OrderType::TAKE_PROFIT_MARKET || t == OrderType::TAKE_PROFIT_LIMIT;
 }
 
-// The "t" object for a non-trigger order: HL's "limit" object, used both for
-// resting limit orders and, per HL's own SDK convention, IOC-priced market
-// orders. Empty when the order has no HL shape: trailing stops and icebergs
-// have no server-side primitive on HL, and FOK / good-till-date have no tif.
-// Such an order is rejected rather than sent as a plain resting Gtc limit,
-// which would leave the caller believing an order existed on the venue that
-// is not the one resting there.
-std::optional<std::string_view> hlLimitTifOrReject(const Order& order)
+// An order the venue keeps untriggered until a price is reached: a fast
+// cancel cannot reach it and a modify cannot produce it.
+bool restsUntriggered(OrderType t) { return isTriggerType(t) || t == OrderType::TRAILING_STOP; }
+
+// The tif for a non-trigger order: HL's "limit" object, used both for
+// resting limit orders and IOC-priced market
+// orders. Empty for ICEBERG (no HL primitive), TRAILING_STOP (its own
+// action), FOK and GTD (no tif); such an order is rejected, never sent as a
+// plain Gtc limit.
+std::optional<hl::action::Tif> hlLimitTifOrReject(const Order& order)
 {
   if (order.type == OrderType::TRAILING_STOP || order.type == OrderType::ICEBERG)
   {
     return std::nullopt;
   }
-
   if (order.type == OrderType::MARKET)
   {
-    // HL has no distinct market-order primitive; the standard SDK
-    // convention is an IOC limit at a slippage-adjusted price, which the
-    // caller supplies via order.price (see marketPriceWithSlippage).
-    return "Ioc";
+    return hl::action::Tif::Ioc;
   }
-
-  const NormalizedTif tif = normalizeTif(order.timeInForce, order.flags.postOnly);
-  const auto token = hlTifToken(tif);
-  if (token.empty())
-  {
-    return std::nullopt;
-  }
-  return token;
+  return hlTif(normalizeTif(order.timeInForce, order.flags.postOnly));
 }
 
-struct OrderWire
+// What the venue answers to the actions it does not take on a spot pair.
+constexpr std::string_view kVenueSpotReduceOnly = "Reduce-only is invalid for spot trading.";
+constexpr std::string_view kVenueSpotTrigger =
+    "Placing trigger orders is not enabled on spot trading yet.";
+constexpr std::string_view kVenueSpotTrailing =
+    "Placing trailing stop orders is not enabled on spot trading yet.";
+constexpr std::string_view kVenueSpotNoMargin = "Spot not supported";
+
+std::string spotRefusal(std::string_view what, const std::string& symbol,
+                        std::string_view venueAnswer)
 {
-  std::string wire;
+  return std::string{what} + " is not available on the spot pair " + symbol +
+         " (the venue answers \"" + std::string{venueAnswer} + "\")";
+}
+
+// The most a builder may charge on one order, in tenths of a basis point of
+// its notional: 0.1% on a perp, 1% on a spot pair.
+constexpr int kBuilderFeeCapPerp = 100;
+constexpr int kBuilderFeeCapSpot = 1000;
+
+std::string builderFeeRefusal(const std::optional<hl::action::Builder>& builder,
+                              HyperliquidAssetClass assetClass)
+{
+  if (!builder)
+  {
+    return {};
+  }
+  const bool spot = assetClass == HyperliquidAssetClass::Spot;
+  const int cap = spot ? kBuilderFeeCapSpot : kBuilderFeeCapPerp;
+  if (builder->fee <= cap)
+  {
+    return {};
+  }
+  return "the builder fee of " + std::to_string(builder->fee) +
+         " tenths of a basis point is above the venue's cap for a " + (spot ? "spot" : "perp") +
+         " order, " + std::to_string(cap) + " (" + (spot ? "1%" : "0.1%") + ")";
+}
+
+struct WireBuild
+{
+  hl::action::OrderWire wire;
   std::string error;  // non-empty: the order has no valid HL wire, reject it
 };
 
-OrderWire buildOrderWire(const Order& order, const SymbolInfo& info, int asset, int szDecimals,
-                         const std::string& cloid)
+// The quantity checks every order shares: positive, on the registry entry's
+// lot, and a whole number of the venue's size step.
+const char* sizeRejection(const Order& order, const SymbolInfo& info, int szDecimals)
 {
-  OrderWire out;
-  std::string typeObj;
-  Price limitPx = order.price;
-
   if (order.quantity.raw() <= 0)
   {
-    out.error = "order size is not positive";
-    return out;
+    return "order size is not positive";
   }
-  // The registry's lot first (the caller's, or the venue's as applied at
-  // start()), then the venue's own step as this executor read it.
   if (const char* offLot = venue_price::offLotReason(order, info))
   {
-    out.error = offLot;
-    return out;
+    return offLot;
   }
   if (order.quantity.raw() % hlSizeStepRaw(szDecimals) != 0)
   {
-    out.error = kRejectQuantityOffLot;
+    return kRejectQuantityOffLot;
+  }
+  return nullptr;
+}
+
+WireBuild buildOrderWire(const Order& order, const SymbolInfo& info,
+                         HyperliquidAssetClass assetClass, int asset, int szDecimals,
+                         const std::string& cloid)
+{
+  WireBuild out;
+  Price limitPx = order.price;
+  const int maxDec = maxPriceDecimals(assetClass, szDecimals);
+
+  if (assetClass == HyperliquidAssetClass::Spot)
+  {
+    if (isTriggerType(order.type))
+    {
+      out.error = spotRefusal("a trigger order", info.symbol, kVenueSpotTrigger);
+      return out;
+    }
+    if (order.flags.reduceOnly != 0)
+    {
+      out.error = spotRefusal("reduce-only", info.symbol, kVenueSpotReduceOnly);
+      return out;
+    }
+  }
+
+  if (const char* bad = sizeRejection(order, info, szDecimals))
+  {
+    out.error = bad;
     return out;
   }
 
@@ -339,7 +668,7 @@ OrderWire buildOrderWire(const Order& order, const SymbolInfo& info, int asset, 
     const bool isMarket =
         order.type == OrderType::STOP_MARKET || order.type == OrderType::TAKE_PROFIT_MARKET;
     const bool isStop = order.type == OrderType::STOP_MARKET || order.type == OrderType::STOP_LIMIT;
-    if (!onHlGrid(order.triggerPrice, szDecimals))
+    if (!onHlGrid(order.triggerPrice, maxDec))
     {
       out.error = kRejectTriggerOffTick;
       return out;
@@ -349,23 +678,22 @@ OrderWire buildOrderWire(const Order& order, const SymbolInfo& info, int asset, 
       // Always derived from the trigger, never taken from order.price: a
       // caller that sets price = trigger for a stop-market (which the
       // backtester ignores) would otherwise send a stop with no room to fill.
-      limitPx = snapToHlGrid(
-          marketPriceWithSlippage(order.triggerPrice, order.side, kTriggerMarketSlippage),
-          szDecimals, order.side);
+      limitPx = snapToHlGrid(slippedPrice(order.triggerPrice, order.side, kTriggerMarketSlippage),
+                             maxDec, order.side);
     }
     else if (order.price.raw() <= 0)
     {
       out.error = "conditional limit order without a limit price";
       return out;
     }
-    else if (!onHlGrid(order.price, szDecimals))
+    else if (!onHlGrid(order.price, maxDec))
     {
       out.error = kRejectPriceOffTick;
       return out;
     }
-    typeObj = std::string("{\"trigger\":{\"isMarket\":") + (isMarket ? "true" : "false") +
-              ",\"triggerPx\":\"" + formatHlPx(order.triggerPrice) + "\",\"tpsl\":\"" +
-              (isStop ? "sl" : "tp") + "\"}}";
+    out.wire.type =
+        hl::action::TriggerOrderType{isMarket, hl::wireDecimal(order.triggerPrice),
+                                     isStop ? hl::action::Tpsl::Sl : hl::action::Tpsl::Tp};
   }
   else
   {
@@ -388,14 +716,14 @@ OrderWire buildOrderWire(const Order& order, const SymbolInfo& info, int asset, 
     {
       // The IOC limit of a market order bounds the fill; it is not a price
       // the order rests at, so it is moved onto the grid rather than refused.
-      limitPx = snapToHlGrid(order.price, szDecimals, order.side);
+      limitPx = snapToHlGrid(order.price, maxDec, order.side);
     }
-    else if (!onHlGrid(order.price, szDecimals))
+    else if (!onHlGrid(order.price, maxDec))
     {
       out.error = kRejectPriceOffTick;
       return out;
     }
-    typeObj = "{\"limit\":{\"tif\":\"" + std::string(*tif) + "\"}}";
+    out.wire.type = hl::action::LimitOrderType{*tif};
   }
 
   if (limitPx.raw() <= 0)
@@ -404,86 +732,235 @@ OrderWire buildOrderWire(const Order& order, const SymbolInfo& info, int asset, 
     return out;
   }
 
-  const std::string sz = formatHlSz(order.quantity);
-
-  out.wire.reserve(192);
-  out.wire += "{\"a\":" + std::to_string(asset);
-  out.wire += ",\"b\":" + std::string(order.side == Side::BUY ? "true" : "false");
-  out.wire += ",\"p\":\"" + formatHlPx(limitPx) + "\"";
-  out.wire += ",\"s\":\"" + sz + "\"";
-  out.wire += ",\"r\":" + std::string(order.flags.reduceOnly ? "true" : "false");
-  out.wire += ",\"t\":" + typeObj;
-  out.wire += ",\"c\":\"" + cloid + "\"}";
+  out.wire.asset = asset;
+  out.wire.isBuy = order.side == Side::BUY;
+  out.wire.price = hl::wireDecimal(limitPx);
+  out.wire.size = hl::wireDecimal(order.quantity);
+  out.wire.reduceOnly = order.flags.reduceOnly != 0;
+  if (!cloid.empty())
+  {
+    out.wire.cloid = cloid;
+  }
   return out;
 }
 
-// The answer to a cancel or modify action. HL answers HTTP 200 whatever
-// happens: {"status":"err","response":"..."} for an action refused as a
-// whole, and {"status":"ok","response":{"type":...,"data":{"statuses":[...]}}}
-// otherwise, where a status may itself be {"error":"..."} -- a cancel of an
-// order that already filled answers that way (exchange endpoint docs, "Cancel
-// order(s)"). A body of neither shape is reported as a refusal: the action's
-// fate is then unknown.
-struct HlActionAck
+const hl::action::Tif* limitTifOf(const hl::action::OrderWire& wire)
 {
-  bool ok{false};
-  std::string reason;
-};
+  const auto* limit = std::get_if<hl::action::LimitOrderType>(&wire.type);
+  return limit ? &limit->tif : nullptr;
+}
 
-HlActionAck readHlActionAck(std::string_view resp)
+// The venue takes an order priority only when every order of the action is
+// Ioc, or every order is an Alo that is not reduce-only.
+template <typename Legs>
+bool priorityAllowed(const Legs& legs)
 {
-  HlActionAck out;
-  simdjson::dom::parser parser;
-  simdjson::padded_string padded(resp);
-  auto parsed = parser.parse(padded);
-  if (parsed.error())
+  const bool allIoc = std::all_of(legs.begin(), legs.end(),
+                                  [](const auto& leg)
+                                  {
+                                    const auto* tif = limitTifOf(leg.wire);
+                                    return tif && *tif == hl::action::Tif::Ioc;
+                                  });
+  const bool allPlainAlo =
+      std::all_of(legs.begin(), legs.end(),
+                  [](const auto& leg)
+                  {
+                    const auto* tif = limitTifOf(leg.wire);
+                    return tif && *tif == hl::action::Tif::Alo && !leg.wire.reduceOnly;
+                  });
+  return allIoc || allPlainAlo;
+}
+
+std::string_view groupingName(
+    const std::variant<hl::action::Grouping, hl::action::OrderPriority>& g)
+{
+  if (const auto* grouping = std::get_if<hl::action::Grouping>(&g))
   {
-    out.reason = "unparseable response: " + std::string(resp.substr(0, 200));
-    return out;
-  }
-  auto doc = parsed.value();
-  std::string_view status;
-  if (doc["status"].get_string().get(status) || status != "ok")
-  {
-    std::string_view why;
-    if (doc["response"].get_string().get(why) || why.empty())
+    switch (*grouping)
     {
-      out.reason = std::string(resp.substr(0, 200));
-    }
-    else
-    {
-      out.reason = std::string(why);
-    }
-    return out;
-  }
-  auto statuses = doc["response"]["data"]["statuses"].get_array();
-  if (!statuses.error())
-  {
-    for (auto st : statuses.value_unsafe())
-    {
-      std::string_view err;
-      if (!st["error"].get_string().get(err))
-      {
-        out.reason = std::string(err);
-        return out;
-      }
+      case hl::action::Grouping::Na:
+        return "na";
+      case hl::action::Grouping::NormalTpsl:
+        return "normalTpsl";
+      case hl::action::Grouping::PositionTpsl:
+        return "positionTpsl";
     }
   }
-  out.ok = true;
+  return "priority";
+}
+
+// A retracement in basis points as the venue's percent string: 125 is
+// "1.25%", 100 is "1%".
+std::string percentOfBasisPoints(int32_t bps)
+{
+  std::string out = std::to_string(bps / 100);
+  const int frac = bps % 100;
+  if (frac != 0)
+  {
+    out += '.';
+    out += static_cast<char>('0' + frac / 10);
+    if (frac % 10 != 0)
+    {
+      out += static_cast<char>('0' + frac % 10);
+    }
+  }
+  return out + "%";
+}
+
+// The first per-order error of an answer that carries statuses, for actions
+// whose answer is otherwise read as a plain success.
+std::optional<std::string> firstStatusError(std::string_view raw)
+{
+  auto statuses = hl::decodeExchangeResponse<hl::RawOrderStatuses>(raw);
+  if (!statuses)
+  {
+    return std::nullopt;
+  }
+  for (const auto& json : statuses.value.statuses)
+  {
+    auto st = hl::parse<hl::OrderStatus>(json.text);
+    if (st && st.value.error)
+    {
+      return *st.value.error;
+    }
+  }
+  return std::nullopt;
+}
+
+// Neither setLeverage nor the other account actions carry an OrderId to
+// report against; kNoOrderId only names that for the rate-limit gate.
+constexpr OrderId kNoOrderId = 0;
+
+constexpr std::string_view kExchangeSuffix = "/exchange";
+
+bool endsWithExchange(const std::string& url)
+{
+  return url.size() > kExchangeSuffix.size() && std::string_view(url).ends_with(kExchangeSuffix);
+}
+
+std::string stripExchange(const std::string& url)
+{
+  return url.substr(0, url.size() - kExchangeSuffix.size());
+}
+
+// The API base an /exchange URL belongs to. Any other URL is taken as the
+// base itself, and actions then go to <url>/exchange. The asset map is read
+// from <base>/info: asset indices differ between the two networks, and an
+// order signed with the other network's index goes to the wrong market.
+std::string apiBaseOf(const std::string& restUrl)
+{
+  return endsWithExchange(restUrl) ? stripExchange(restUrl) : restUrl;
+}
+
+// The authority of a URL (host and port), lowercase.
+std::string hostOf(std::string_view url)
+{
+  const size_t scheme = url.find("://");
+  if (scheme != std::string_view::npos)
+  {
+    url.remove_prefix(scheme + 3);
+  }
+  url = url.substr(0, url.find_first_of("/?#"));
+  std::string out{url};
+  std::transform(out.begin(), out.end(), out.begin(),
+                 [](unsigned char c)
+                 {
+                   return static_cast<char>(std::tolower(c));
+                 });
   return out;
 }
+
+bool isCancelStatus(std::string_view s)
+{
+  return s == "canceled" || s.ends_with("Canceled") || s == "scheduledCancel" ||
+         s == "internalCancel";
+}
+
+bool isRejectStatus(std::string_view s) { return s == "rejected" || s.ends_with("Rejected"); }
+
+// The dex an openOrders request names for a symbol: the builder dex's name,
+// "" for the first perp dex and spot.
+std::string dexOf(HyperliquidAssetClass assetClass, const std::string& symbol)
+{
+  return assetClass == HyperliquidAssetClass::BuilderPerp ? symbol.substr(0, symbol.find(':'))
+                                                          : std::string{};
+}
+
+// The asset map has to be there before the first order is serialized. The
+// constructor waits for it this long. A retry from the order path does not
+// wait at all: it starts the request and refuses the action that found the
+// map empty, and the response loads the map for the actions that follow.
+constexpr auto kInitialMetaWait = std::chrono::milliseconds(15000);
+constexpr auto kAssetRetryInterval = std::chrono::milliseconds(2000);
+
+// The venue refuses a scheduled cancel less than this far ahead.
+constexpr int64_t kMinScheduleCancelLeadMs = 5000;
+
+constexpr int kTwapMinMinutes = 5;
+constexpr int kTwapMaxMinutes = 1440;
+
+// updateIsolatedMargin counts in 1e-6 USDC.
+constexpr int64_t kMicroUsdRaw = Volume::Scale / 1'000'000;
+static_assert(Volume::Scale % 1'000'000 == 0);
 
 }  // namespace
 
 Price marketPriceWithSlippage(Price reference, Side side, double slippage)
 {
-  if (reference.raw() <= 0 || !(slippage >= 0.0 && slippage < 1.0))
+  if (!(slippage >= 0.0 && slippage < 1.0))
   {
     return Price{};
   }
-  const double px =
-      reference.toDouble() * (side == Side::BUY ? (1.0 + slippage) : (1.0 - slippage));
-  return Price::fromDouble(roundPxSigFigs(px));
+  return slippedPrice(reference, side, std::llround(slippage * static_cast<double>(kSlippageUnit)));
+}
+
+template <typename Policies>
+HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
+    std::shared_ptr<hl::ExchangeClient> exchange, std::shared_ptr<hl::InfoClient> info,
+    SymbolRegistry* registry, OrderTracker* orderTracker, std::shared_ptr<ILogger> logger,
+    HyperliquidExecutorOptions options)
+    : _registry(registry),
+      _orderTracker(orderTracker),
+      _logger(std::move(logger)),
+      _exchange(std::move(exchange)),
+      _info(std::move(info)),
+      _lifeline(std::make_shared<Lifeline>())
+{
+  setUp(std::move(options), true);
+}
+
+template <typename Policies>
+HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(LegacySetup setup,
+                                                               SymbolRegistry* registry,
+                                                               OrderTracker* orderTracker,
+                                                               std::shared_ptr<ILogger> logger)
+    : _registry(registry),
+      _orderTracker(orderTracker),
+      _logger(std::move(logger)),
+      _exchange(std::make_shared<hl::ExchangeClient>(
+          setup.transport, apiBaseOf(setup.restUrl),
+          hl::makeDaemonSigner(std::move(setup.privateKeyHex)), setup.mainnet)),
+      _info(std::make_shared<hl::InfoClient>(setup.transport, apiBaseOf(setup.restUrl))),
+      _lifeline(std::make_shared<Lifeline>())
+{
+  if (!endsWithExchange(setup.restUrl))
+  {
+    _logger->warn("[HL] rest url " + setup.restUrl +
+                  " does not end with /exchange; reading the asset map from " + _info->url() +
+                  " and sending actions to " + _exchange->url());
+  }
+  HyperliquidExecutorOptions options;
+  if (setup.vaultAddress && !setup.vaultAddress->empty())
+  {
+    options.vaultAddress = std::move(setup.vaultAddress);
+  }
+  if (!setup.accountAddress.empty())
+  {
+    options.accountAddress = std::move(setup.accountAddress);
+  }
+  options.rateLimit = std::move(setup.rateLimit);
+  options.timeout = std::move(setup.timeout);
+  setUp(std::move(options), false);
 }
 
 template <typename Policies>
@@ -491,17 +968,12 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
     std::string url, std::string privateKey, SymbolRegistry* registry, OrderTracker* orderTracker,
     std::shared_ptr<ILogger> logger, std::string accountAddress,
     std::optional<std::string> vaultAddress, bool mainnet)
-    : _url(std::move(url)),
-      _privateKey(std::move(privateKey)),
-      _registry(registry),
-      _orderTracker(orderTracker),
-      _logger(std::move(logger)),
-      _transport(std::make_unique<CurlTransport>()),
-      _accountAddress(std::move(accountAddress)),
-      _vaultAddress(std::move(vaultAddress)),
-      _mainnet(mainnet)
+    : HyperliquidOrderExecutorT(
+          LegacySetup{std::make_shared<CurlTransport>(), std::move(url), std::move(privateKey),
+                      std::move(accountAddress), std::move(vaultAddress), mainnet, std::nullopt,
+                      std::nullopt},
+          registry, orderTracker, std::move(logger))
 {
-  loadAssetIds();
 }
 
 template <typename Policies>
@@ -509,17 +981,12 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
     std::unique_ptr<ITransport> transport, std::string url, std::string privateKey,
     SymbolRegistry* registry, OrderTracker* orderTracker, std::shared_ptr<ILogger> logger,
     std::string accountAddress, std::optional<std::string> vaultAddress, bool mainnet)
-    : _url(std::move(url)),
-      _privateKey(std::move(privateKey)),
-      _registry(registry),
-      _orderTracker(orderTracker),
-      _logger(std::move(logger)),
-      _transport(std::move(transport)),
-      _accountAddress(std::move(accountAddress)),
-      _vaultAddress(std::move(vaultAddress)),
-      _mainnet(mainnet)
+    : HyperliquidOrderExecutorT(
+          LegacySetup{std::shared_ptr<ITransport>(std::move(transport)), std::move(url),
+                      std::move(privateKey), std::move(accountAddress), std::move(vaultAddress),
+                      mainnet, std::nullopt, std::nullopt},
+          registry, orderTracker, std::move(logger))
 {
-  loadAssetIds();
 }
 
 template <typename Policies>
@@ -528,18 +995,12 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
     std::string url, std::string privateKey, SymbolRegistry* registry, OrderTracker* orderTracker,
     std::shared_ptr<ILogger> logger, std::string accountAddress,
     std::optional<std::string> vaultAddress, bool mainnet, RateLimitConfig rateLimitConfig)
-    : _url(std::move(url)),
-      _privateKey(std::move(privateKey)),
-      _registry(registry),
-      _orderTracker(orderTracker),
-      _logger(std::move(logger)),
-      _transport(std::make_unique<CurlTransport>()),
-      _accountAddress(std::move(accountAddress)),
-      _vaultAddress(std::move(vaultAddress)),
-      _mainnet(mainnet)
+    : HyperliquidOrderExecutorT(
+          LegacySetup{std::make_shared<CurlTransport>(), std::move(url), std::move(privateKey),
+                      std::move(accountAddress), std::move(vaultAddress), mainnet,
+                      std::move(rateLimitConfig), std::nullopt},
+          registry, orderTracker, std::move(logger))
 {
-  _policies.rateLimit.init(std::move(rateLimitConfig));
-  loadAssetIds();
 }
 
 template <typename Policies>
@@ -548,19 +1009,12 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
     std::string url, std::string privateKey, SymbolRegistry* registry, OrderTracker* orderTracker,
     std::shared_ptr<ILogger> logger, std::string accountAddress,
     std::optional<std::string> vaultAddress, bool mainnet, OrderTimeoutConfig timeoutConfig)
-    : _url(std::move(url)),
-      _privateKey(std::move(privateKey)),
-      _registry(registry),
-      _orderTracker(orderTracker),
-      _logger(std::move(logger)),
-      _transport(std::make_unique<CurlTransport>()),
-      _accountAddress(std::move(accountAddress)),
-      _vaultAddress(std::move(vaultAddress)),
-      _mainnet(mainnet)
+    : HyperliquidOrderExecutorT(
+          LegacySetup{std::make_shared<CurlTransport>(), std::move(url), std::move(privateKey),
+                      std::move(accountAddress), std::move(vaultAddress), mainnet, std::nullopt,
+                      std::move(timeoutConfig)},
+          registry, orderTracker, std::move(logger))
 {
-  _policies.timeout.init(std::move(timeoutConfig));
-  _policies.timeout.start();
-  loadAssetIds();
 }
 
 template <typename Policies>
@@ -570,225 +1024,856 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
     std::shared_ptr<ILogger> logger, std::string accountAddress,
     std::optional<std::string> vaultAddress, bool mainnet, RateLimitConfig rateLimitConfig,
     OrderTimeoutConfig timeoutConfig)
-    : _url(std::move(url)),
-      _privateKey(std::move(privateKey)),
-      _registry(registry),
-      _orderTracker(orderTracker),
-      _logger(std::move(logger)),
-      _transport(std::make_unique<CurlTransport>()),
-      _accountAddress(std::move(accountAddress)),
-      _vaultAddress(std::move(vaultAddress)),
-      _mainnet(mainnet)
+    : HyperliquidOrderExecutorT(
+          LegacySetup{std::make_shared<CurlTransport>(), std::move(url), std::move(privateKey),
+                      std::move(accountAddress), std::move(vaultAddress), mainnet,
+                      std::move(rateLimitConfig), std::move(timeoutConfig)},
+          registry, orderTracker, std::move(logger))
 {
-  _policies.rateLimit.init(std::move(rateLimitConfig));
-  _policies.timeout.init(std::move(timeoutConfig));
-  _policies.timeout.start();
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::setUp(HyperliquidExecutorOptions options,
+                                                bool defaultPolicies)
+{
+  _ledger = options.ledger ? std::move(options.ledger) : std::make_shared<HyperliquidOrderLedger>();
+
+  if (options.rateLimit)
+  {
+    _policies.rateLimit.init(std::move(*options.rateLimit));
+  }
+  else if (defaultPolicies)
+  {
+    _policies.rateLimit.init(RateLimitConfig{});
+  }
+  if (options.timeout || defaultPolicies)
+  {
+    _policies.timeout.init(options.timeout ? std::move(*options.timeout) : OrderTimeoutConfig{});
+    _policies.timeout.start();
+  }
+  options.rateLimit.reset();
+  options.timeout.reset();
+  _options = std::move(options);
+
+  _setupError = clientMismatch();
+  if (!_setupError.empty())
+  {
+    _logger->error("[HL] " + _setupError + "; the executor refuses every call");
+    std::lock_guard lock(_assetMutex);
+    for (auto& st : _assetClasses)
+    {
+      st.lastError = _setupError;
+    }
+    return;
+  }
   loadAssetIds();
 }
 
-// The /info endpoint that belongs to an /exchange URL: same host, so a
-// testnet executor reads the testnet's asset indices. Asset indices differ
-// between the two networks, and an order signed with the other network's
-// index goes to the wrong market.
-constexpr std::string_view kExchangeSuffix = "/exchange";
-constexpr const char* kMainnetInfoUrl = "https://api.hyperliquid.xyz/info";
+template <typename Policies>
+std::string HyperliquidOrderExecutorT<Policies>::clientMismatch() const
+{
+  if (!_exchange || !_info)
+  {
+    return {};
+  }
+  const std::string exchangeHost = hostOf(_exchange->url());
+  const std::string infoHost = hostOf(_info->url());
+  if (exchangeHost != infoHost)
+  {
+    return "the exchange client sends to " + exchangeHost + " but the info client reads " +
+           infoHost + ": the asset numbering it reads need not be the one the venue applies";
+  }
+  const bool mainnetHost = infoHost == hostOf(hl::kMainnetApiUrl);
+  const bool testnetHost = infoHost == hostOf(hl::kTestnetApiUrl);
+  if (_exchange->isMainnet() && testnetHost)
+  {
+    return "the exchange client signs for mainnet but its clients are on the testnet host " +
+           infoHost;
+  }
+  if (!_exchange->isMainnet() && mainnetHost)
+  {
+    return "the exchange client signs for the testnet but its clients are on the mainnet host " +
+           infoHost;
+  }
+  return {};
+}
 
-// The asset map has to be there before the first order is serialized. The
-// constructor waits for it this long. A retry from the order path does not
-// wait at all: it starts the request and refuses the action that found the
-// map empty, and the response loads the map for the actions that follow.
-constexpr auto kInitialMetaWait = std::chrono::milliseconds(15000);
-constexpr auto kAssetRetryInterval = std::chrono::milliseconds(2000);
+template <typename Policies>
+std::string HyperliquidOrderExecutorT<Policies>::queryUser() const
+{
+  if (_options.vaultAddress && !_options.vaultAddress->empty())
+  {
+    return *_options.vaultAddress;
+  }
+  return _options.accountAddress.value_or(std::string{});
+}
+
+template <typename Policies>
+HyperliquidOrderExecutorT<Policies>::~HyperliquidOrderExecutorT()
+{
+  // Deferred requests post through the clients, so the sender thread stops
+  // first. Closing the lifeline waits out answers handled on other threads
+  // and turns later ones into no-ops; an answer on this thread checks the
+  // lifeline after the caller's callback returns (callUser).
+  _policies.rateLimit.stop();
+  if (!_lifeline->close())
+  {
+    _exchange.reset();
+    _info.reset();
+    return;
+  }
+  // This thread may be the transport's own, and these may be the last
+  // references to the transport: its destructor would join this thread.
+  try
+  {
+    makeThread(
+        "hl-executor-release",
+        [life = _lifeline, exchange = std::move(_exchange), info = std::move(_info)]() mutable
+        {
+          life->awaitIdle();
+          exchange.reset();
+          info.reset();
+        })
+        .detach();
+  }
+  catch (const std::system_error&)
+  {
+    // No thread to release them on: keeping the clients alive for good is a
+    // leak, releasing them here could be a self-join.
+    new std::pair<std::shared_ptr<hl::ExchangeClient>, std::shared_ptr<hl::InfoClient>>(
+        std::move(_exchange), std::move(_info));
+  }
+}
+
+namespace
+{
+
+constexpr std::array<HyperliquidAssetClass, 3> kAllAssetClasses{
+    HyperliquidAssetClass::Perp, HyperliquidAssetClass::BuilderPerp, HyperliquidAssetClass::Spot};
+
+size_t classIndex(HyperliquidAssetClass c) { return static_cast<size_t>(c); }
+
+const char* className(HyperliquidAssetClass c)
+{
+  switch (c)
+  {
+    case HyperliquidAssetClass::Perp:
+      return "perp";
+    case HyperliquidAssetClass::BuilderPerp:
+      return "builder-dex perp";
+    case HyperliquidAssetClass::Spot:
+      return "spot";
+  }
+  return "?";
+}
+
+// The class an engine symbol names by its spelling (see HyperliquidAssetClass),
+// or nothing with the reason in why.
+std::optional<HyperliquidAssetClass> classOfSymbol(std::string_view symbol, std::string& why)
+{
+  if (symbol.starts_with("#"))
+  {
+    why = std::string{symbol} + " is an outcome side, which this executor does not trade";
+    return std::nullopt;
+  }
+  if (symbol.starts_with("@") || symbol.find('/') != std::string_view::npos)
+  {
+    return HyperliquidAssetClass::Spot;
+  }
+  if (symbol.find(':') != std::string_view::npos)
+  {
+    return HyperliquidAssetClass::BuilderPerp;
+  }
+  return HyperliquidAssetClass::Perp;
+}
+
+// The readers below fill a class's map (State::assets, and State::ambiguous
+// for spot) and return why the answer gives no map, empty when it does.
+
+// A perp's entry in the map. marginMode "noCross" allows isolated margin
+// only, "strictIsolated" also forbids removing margin from an open position,
+// and the deprecated onlyIsolated means one of the two.
+template <typename Asset>
+Asset perpAsset(const hl::MetaCoin& coin, int asset)
+{
+  Asset out;
+  out.asset = asset;
+  out.szDecimals = coin.szDecimals.value_or(-1);
+  out.delisted = coin.isDelisted.value_or(false);
+  if (coin.marginMode == "noCross" || coin.marginMode == "strictIsolated")
+  {
+    out.isolatedOnly = "marginMode \"" + *coin.marginMode + "\"";
+    out.strictIsolated = coin.marginMode == "strictIsolated";
+  }
+  else if (coin.onlyIsolated.value_or(false))
+  {
+    out.isolatedOnly = "onlyIsolated";
+  }
+  return out;
+}
+
+template <typename State>
+std::string readPerpMeta(std::string_view text, State& out)
+{
+  auto meta = hl::parse<hl::MetaUniverse>(text);
+  if (!meta)
+  {
+    return "meta: not readable (" + meta.error + ")";
+  }
+  for (size_t idx = 0; idx < meta.value.universe.size(); ++idx)
+  {
+    const auto& coin = meta.value.universe[idx];
+    if (coin.name)
+    {
+      out.assets[*coin.name] = perpAsset<typename decltype(out.assets)::mapped_type>(
+          coin, hl::perpAssetId(static_cast<int>(idx)));
+    }
+  }
+  return out.assets.empty() ? "meta: listed no coins" : "";
+}
+
+// Dex i of perpDexs is entry i of allPerpMetas. The two are separate answers,
+// so a dex is taken only when every coin of its entry carries the name
+// perpDexs gives it: an entry under the wrong index would send orders to
+// another dex's market. Dexes left out are described in `skipped`.
+template <typename State>
+std::string readBuilderDexes(std::string_view dexsText, std::string_view metasText, State& out,
+                             std::string& skipped)
+{
+  auto dexs = hl::parse<std::vector<std::optional<hl::DexName>>>(dexsText);
+  if (!dexs)
+  {
+    return "perpDexs: not readable (" + dexs.error + ")";
+  }
+  auto metas = hl::parse<std::vector<hl::MetaUniverse>>(metasText);
+  if (!metas)
+  {
+    return "allPerpMetas: not readable (" + metas.error + ")";
+  }
+  auto skip = [&](const std::string& what)
+  {
+    skipped += (skipped.empty() ? "" : "; ") + what;
+  };
+  if (dexs.value.size() != metas.value.size())
+  {
+    skip("perpDexs lists " + std::to_string(dexs.value.size()) + " dexes, allPerpMetas " +
+         std::to_string(metas.value.size()));
+  }
+  constexpr size_t kAssetsPerDex = 10000;
+  const size_t count = std::min(dexs.value.size(), metas.value.size());
+  for (size_t i = 1; i < count; ++i)
+  {
+    const auto& universe = metas.value[i].universe;
+    const auto& dex = dexs.value[i];
+    if (!dex || !dex->name || dex->name->empty())
+    {
+      if (!universe.empty())
+      {
+        skip("dex " + std::to_string(i) + " has no name in perpDexs");
+      }
+      continue;
+    }
+    if (universe.size() > kAssetsPerDex)
+    {
+      skip("dex " + *dex->name + " lists more than 10000 coins");
+      continue;
+    }
+    const std::string prefix = *dex->name + ":";
+    const auto stray = std::find_if(universe.begin(), universe.end(),
+                                    [&](const hl::MetaCoin& c)
+                                    {
+                                      return c.name && !c.name->starts_with(prefix);
+                                    });
+    if (stray != universe.end())
+    {
+      skip("dex " + std::to_string(i) + " is " + *dex->name +
+           " in perpDexs but allPerpMetas lists " + *stray->name + " there");
+      continue;
+    }
+    for (size_t j = 0; j < universe.size(); ++j)
+    {
+      if (universe[j].name)
+      {
+        out.assets[*universe[j].name] = perpAsset<typename decltype(out.assets)::mapped_type>(
+            universe[j], hl::builderPerpAssetId(static_cast<int>(i), static_cast<int>(j)));
+      }
+    }
+  }
+  return out.assets.empty() ? "perpDexs/allPerpMetas: listed no builder-deployed perp" : "";
+}
+
+// Each pair under its coin, and under BASE/QUOTE in token names when that
+// spelling is not a coin itself and names this pair only.
+template <typename State>
+std::string readSpotMeta(std::string_view text, State& out)
+{
+  auto meta = hl::parse<hl::SpotUniverse>(text);
+  if (!meta)
+  {
+    return "spotMeta: not readable (" + meta.error + ")";
+  }
+  std::unordered_map<int, const hl::SpotTokenRef*> tokens;
+  for (const auto& t : meta.value.tokens)
+  {
+    if (t.index)
+    {
+      tokens[*t.index] = &t;
+    }
+  }
+  auto token = [&](int index) -> const hl::SpotTokenRef*
+  {
+    auto it = tokens.find(index);
+    return it == tokens.end() ? nullptr : it->second;
+  };
+
+  std::unordered_map<std::string, std::vector<std::string>> spellings;
+  for (const auto& pair : meta.value.universe)
+  {
+    if (!pair.name || !pair.index)
+    {
+      continue;
+    }
+    const auto* base = pair.tokens ? token(pair.tokens->first) : nullptr;
+    const auto* quote = pair.tokens ? token(pair.tokens->second) : nullptr;
+    auto& asset = out.assets[*pair.name];
+    asset.asset = hl::spotAssetId(*pair.index);
+    asset.szDecimals = base ? base->szDecimals.value_or(-1) : -1;
+    if (base && quote && base->name && quote->name)
+    {
+      spellings[*base->name + "/" + *quote->name].push_back(*pair.name);
+    }
+  }
+  for (const auto& [spelling, coins] : spellings)
+  {
+    const bool isCoin = std::find(coins.begin(), coins.end(), spelling) != coins.end() ||
+                        out.assets.contains(spelling);
+    if (isCoin)
+    {
+      continue;
+    }
+    if (coins.size() == 1)
+    {
+      out.assets[spelling] = out.assets.at(coins.front());
+      continue;
+    }
+    std::string list;
+    for (const auto& c : coins)
+    {
+      list += (list.empty() ? "" : ", ") + c;
+    }
+    out.ambiguous[spelling] = list;
+  }
+  return out.assets.empty() ? "spotMeta: listed no pairs" : "";
+}
+
+}  // namespace
 
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::loadAssetIds()
 {
-  if (_infoUrl.empty())
+  std::vector<HyperliquidAssetClass> classes;
+  for (auto c : kAllAssetClasses)
   {
-    if (_url.size() > kExchangeSuffix.size() && std::string_view(_url).ends_with(kExchangeSuffix))
+    if (_options.assetClasses.has(c))
     {
-      _infoUrl = _url.substr(0, _url.size() - kExchangeSuffix.size()) + "/info";
-    }
-    else
-    {
-      _infoUrl = kMainnetInfoUrl;
-      _logger->warn("[HL] rest url " + _url +
-                    " does not end with /exchange; reading the asset map from " + _infoUrl);
+      classes.push_back(c);
     }
   }
-  fetchAssetIds(kInitialMetaWait);
+  fetchAssetClasses(classes, kInitialMetaWait);
 }
 
 template <typename Policies>
 bool HyperliquidOrderExecutorT<Policies>::assetsLoaded() const
 {
   std::lock_guard lock(_assetMutex);
-  return _assetsLoaded;
+  for (auto c : kAllAssetClasses)
+  {
+    if (_options.assetClasses.has(c) && !_assetClasses[classIndex(c)].loaded)
+    {
+      return false;
+    }
+  }
+  return true;
 }
 
 template <typename Policies>
-bool HyperliquidOrderExecutorT<Policies>::ensureAssetIds()
+bool HyperliquidOrderExecutorT<Policies>::assetsLoaded(HyperliquidAssetClass assetClass) const
+{
+  std::lock_guard lock(_assetMutex);
+  return _options.assetClasses.has(assetClass) && _assetClasses[classIndex(assetClass)].loaded;
+}
+
+template <typename Policies>
+std::string HyperliquidOrderExecutorT<Policies>::assetLoadError(
+    HyperliquidAssetClass assetClass) const
+{
+  if (!_options.assetClasses.has(assetClass))
+  {
+    return "not enabled";
+  }
+  std::lock_guard lock(_assetMutex);
+  const auto& st = _assetClasses[classIndex(assetClass)];
+  return st.loaded ? std::string{} : st.lastError;
+}
+
+template <typename Policies>
+bool HyperliquidOrderExecutorT<Policies>::ensureAssetClass(HyperliquidAssetClass assetClass)
 {
   {
     std::lock_guard lock(_assetMutex);
-    if (_assetsLoaded)
+    auto& st = _assetClasses[classIndex(assetClass)];
+    if (st.loaded)
     {
       return true;
     }
     // Checked and claimed under one lock, so threads that all find the map
     // empty send one request between them, not one each.
     const auto now = std::chrono::steady_clock::now();
-    if (_assetAttempted && now - _lastAssetAttempt < kAssetRetryInterval)
+    if (st.attempted && now - st.lastAttempt < kAssetRetryInterval)
     {
       return false;
     }
-    _assetAttempted = true;
-    _lastAssetAttempt = now;
+    st.attempted = true;
+    st.lastAttempt = now;
   }
-  return fetchAssetIds(std::nullopt);
+  fetchAssetClasses({assetClass}, std::nullopt);
+  return assetsLoaded(assetClass);
 }
 
 template <typename Policies>
-bool HyperliquidOrderExecutorT<Policies>::fetchAssetIds(
+void HyperliquidOrderExecutorT<Policies>::setClassLoaded(HyperliquidAssetClass assetClass,
+                                                         AssetClassState loaded)
+{
+  const size_t count = loaded.assets.size();
+  {
+    std::lock_guard lock(_assetMutex);
+    auto& st = _assetClasses[classIndex(assetClass)];
+    st.assets = std::move(loaded.assets);
+    st.ambiguous = std::move(loaded.ambiguous);
+    st.loaded = true;
+    st.lastError.clear();
+  }
+  _logger->info("[HL] asset map " + std::string{className(assetClass)} + " " +
+                std::to_string(count));
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::setClassFailed(HyperliquidAssetClass assetClass,
+                                                         const std::string& error)
+{
+  {
+    std::lock_guard lock(_assetMutex);
+    _assetClasses[classIndex(assetClass)].lastError = error;
+  }
+  _logger->error("[HL] " + std::string{className(assetClass)} + " asset map not loaded (" + error +
+                 "), will retry");
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::fetchAssetClasses(
+    const std::vector<HyperliquidAssetClass>& classes,
     std::optional<std::chrono::milliseconds> wait)
 {
-  static constexpr char BODY[] = R"({"type":"meta"})";
-  std::vector<std::pair<std::string_view, std::string_view>> hdr = {
-      {"Content-Type", "application/json"}};
+  if (classes.empty())
+  {
+    return;
+  }
+  if (!_info)
+  {
+    _logger->error("[HL] no info client; asset map not loaded");
+    for (auto c : classes)
+    {
+      setClassFailed(c, "no info client");
+    }
+    return;
+  }
 
-  // The transport answers on its own sender thread (or inline, for a fake),
+  // The client answers on the transport's thread (or inline, for a fake),
   // hence the shared state and the bound: a venue that never answers must not
   // hold the caller for longer than `wait`, and without a `wait` the caller is
-  // not held at all. The map is marked loaded only by a response that parsed
-  // and carried at least one coin; anything else leaves it empty and a later
-  // use retries.
-  struct MetaFetch
+  // not held at all. An answer that arrives after the wait still loads its
+  // class's map.
+  struct Pending
   {
     std::mutex mutex;
     std::condition_variable cv;
-    bool done{false};
-    bool ok{false};
+    size_t left{0};
 
-    void finish(bool success)
+    void done()
     {
       {
         std::lock_guard<std::mutex> lock(mutex);
-        done = true;
-        ok = success;
+        --left;
       }
       cv.notify_all();
     }
   };
-  auto fetch = std::make_shared<MetaFetch>();
+  auto pending = std::make_shared<Pending>();
+  pending->left = classes.size();
 
-  _transport->post(
-      _infoUrl, BODY, hdr,
-      [this, fetch](std::string_view resp)
+  auto install = [this](HyperliquidAssetClass c, AssetClassState state, const std::string& error)
+  {
+    if (error.empty())
+    {
+      setClassLoaded(c, std::move(state));
+    }
+    else
+    {
+      setClassFailed(c, error);
+    }
+  };
+
+  for (auto c : classes)
+  {
+    switch (c)
+    {
+      case HyperliquidAssetClass::Perp:
+        _info->sendRaw(hl::info::Meta{}.body(),
+                       guarded(_lifeline,
+                               [install, pending](hl::Result<std::string> raw)
+                               {
+                                 AssetClassState state;
+                                 std::string error =
+                                     raw ? readPerpMeta(raw.value, state) : "meta: " + raw.error;
+                                 install(HyperliquidAssetClass::Perp, std::move(state), error);
+                                 pending->done();
+                               }));
+        break;
+      case HyperliquidAssetClass::Spot:
+        _info->sendRaw(hl::info::SpotMeta{}.body(),
+                       guarded(_lifeline,
+                               [install, pending](hl::Result<std::string> raw)
+                               {
+                                 AssetClassState state;
+                                 std::string error = raw ? readSpotMeta(raw.value, state)
+                                                         : "spotMeta: " + raw.error;
+                                 install(HyperliquidAssetClass::Spot, std::move(state), error);
+                                 pending->done();
+                               }));
+        break;
+      case HyperliquidAssetClass::BuilderPerp:
       {
-        std::unordered_map<std::string, int> ids;
-        std::unordered_map<std::string, int> szDecimals;
-
-        simdjson::ondemand::parser p;
-        simdjson::padded_string ps(resp);
-        auto doc = p.iterate(ps);
-        auto univ = doc["universe"].get_array();
-        if (univ.error())
+        // Two answers make one map: whichever arrives second reads both.
+        struct Pair
         {
-          _logger->error("[HL] meta response has no universe; asset map not loaded, will retry");
-          fetch->finish(false);
-          return;
-        }
-        size_t idx = 0;
-        for (auto c : univ.value())
+          std::mutex mutex;
+          std::optional<hl::Result<std::string>> dexs;
+          std::optional<hl::Result<std::string>> metas;
+        };
+        auto both = std::make_shared<Pair>();
+        auto arrive = [this, install, pending, both](bool isDexs, hl::Result<std::string> raw)
         {
-          auto name = c["name"].get_string();
-          if (!name.error())
+          hl::Result<std::string> dexs;
+          hl::Result<std::string> metas;
           {
-            std::string coin(name.value_unsafe());
-            ids[coin] = static_cast<int>(idx);
-            auto szDec = c["szDecimals"].get_int64();
-            if (!szDec.error())
+            std::lock_guard lock(both->mutex);
+            (isDexs ? both->dexs : both->metas) = std::move(raw);
+            if (!both->dexs || !both->metas)
             {
-              szDecimals[coin] = static_cast<int>(szDec.value_unsafe());
+              return;
             }
+            dexs = std::move(*both->dexs);
+            metas = std::move(*both->metas);
           }
-          ++idx;
-        }
-        if (ids.empty())
-        {
-          _logger->error("[HL] meta response listed no coins; asset map not loaded, will retry");
-          fetch->finish(false);
-          return;
-        }
-
-        const size_t count = ids.size();
-        {
-          std::lock_guard lock(_assetMutex);
-          _assetIds = std::move(ids);
-          _szDecimals = std::move(szDecimals);
-          _assetsLoaded = true;
-        }
-        _logger->info("[HL] asset map " + std::to_string(count));
-        fetch->finish(true);
-      },
-      [this, fetch](std::string_view e)
-      {
-        _logger->error(std::string("[HL] meta fetch failed: ") + std::string(e) +
-                       "; asset map not loaded, will retry");
-        fetch->finish(false);
-      });
+          AssetClassState state;
+          std::string error;
+          std::string skipped;
+          if (!dexs)
+          {
+            error = "perpDexs: " + dexs.error;
+          }
+          if (!metas)
+          {
+            error += (error.empty() ? "" : "; ") + ("allPerpMetas: " + metas.error);
+          }
+          if (error.empty())
+          {
+            error = readBuilderDexes(dexs.value, metas.value, state, skipped);
+          }
+          if (!skipped.empty())
+          {
+            _logger->warn("[HL] builder-dex perps left out: " + skipped);
+          }
+          install(HyperliquidAssetClass::BuilderPerp, std::move(state), error);
+          pending->done();
+        };
+        _info->sendRaw(hl::info::PerpDexs{}.body(),
+                       guarded(_lifeline,
+                               [arrive](hl::Result<std::string> raw) mutable
+                               {
+                                 arrive(true, std::move(raw));
+                               }));
+        _info->sendRaw(hl::info::AllPerpMetas{}.body(),
+                       guarded(_lifeline,
+                               [arrive](hl::Result<std::string> raw) mutable
+                               {
+                                 arrive(false, std::move(raw));
+                               }));
+        break;
+      }
+    }
+  }
 
   if (!wait)
   {
-    return assetsLoaded();
+    return;
   }
-
-  std::unique_lock<std::mutex> lock(fetch->mutex);
-  if (!fetch->cv.wait_for(lock, *wait,
-                          [&fetch]
-                          {
-                            return fetch->done;
-                          }))
+  std::unique_lock<std::mutex> lock(pending->mutex);
+  if (!pending->cv.wait_for(lock, *wait,
+                            [&pending]
+                            {
+                              return pending->left == 0;
+                            }))
   {
-    _logger->error("[HL] meta fetch did not answer in time; asset map not loaded, will retry");
-    return false;
+    _logger->error("[HL] asset metadata did not answer in time; will retry the classes missing");
   }
-  return fetch->ok;
 }
 
 template <typename Policies>
-int HyperliquidOrderExecutorT<Policies>::assetIdFor(std::string_view coin)
+typename HyperliquidOrderExecutorT<Policies>::AssetRef
+HyperliquidOrderExecutorT<Policies>::resolveAsset(SymbolId symbol)
 {
+  AssetRef ref;
+  auto info = _registry->getSymbolInfo(symbol);
+  if (!_setupError.empty())
+  {
+    if (info)
+    {
+      ref.info = *info;
+    }
+    ref.error = _setupError;
+    return ref;
+  }
+  if (!info)
+  {
+    ref.error = "unknown symbol id";
+    return ref;
+  }
+  ref.info = *info;
+  const std::string& name = info->symbol;
+  std::string why;
+  const auto assetClass = classOfSymbol(name, why);
+  if (!assetClass)
+  {
+    ref.error = why;
+    return ref;
+  }
+  ref.assetClass = *assetClass;
+  const std::string cls = className(*assetClass);
+  if (!_options.assetClasses.has(*assetClass))
+  {
+    ref.error = name + " is a " + cls +
+                " symbol and that class is not enabled (HyperliquidExecutorOptions::assetClasses)";
+    return ref;
+  }
+  if (!ensureAssetClass(*assetClass))
   {
     std::lock_guard lock(_assetMutex);
-    if (_assetsLoaded)
-    {
-      auto it = _assetIds.find(std::string(coin));
-      return it == _assetIds.end() ? -1 : it->second;
-    }
+    ref.error = cls + " asset map not loaded (" + _assetClasses[classIndex(*assetClass)].lastError +
+                "); no asset index for " + name;
+    return ref;
   }
-  if (!ensureAssetIds())
+  std::lock_guard lock(_assetMutex);
+  const auto& st = _assetClasses[classIndex(*assetClass)];
+  if (auto it = st.assets.find(name); it != st.assets.end())
   {
-    return -1;
+    ref.asset = it->second.asset;
+    ref.szDecimals = it->second.szDecimals;
+    ref.delisted = it->second.delisted;
+    ref.isolatedOnly = it->second.isolatedOnly;
+    ref.strictIsolated = it->second.strictIsolated;
+    return ref;
   }
-  std::lock_guard lock(_assetMutex);
-  auto it = _assetIds.find(std::string(coin));
-  return it == _assetIds.end() ? -1 : it->second;
+  if (auto it = st.ambiguous.find(name); it != st.ambiguous.end())
+  {
+    ref.error =
+        name + " names more than one spot pair (" + it->second + "); name the pair by its coin";
+    return ref;
+  }
+  ref.error = "the " + cls + " asset map does not list " + name;
+  return ref;
 }
 
 template <typename Policies>
-int HyperliquidOrderExecutorT<Policies>::szDecimalsFor(std::string_view coin)
+std::string HyperliquidOrderExecutorT<Policies>::orderRefusal(const AssetRef& ref,
+                                                              bool carriesBuilder) const
 {
-  std::lock_guard lock(_assetMutex);
-  auto it = _szDecimals.find(std::string(coin));
-  return it == _szDecimals.end() ? -1 : it->second;
+  if (ref.delisted)
+  {
+    return ref.info.symbol + " is delisted (isDelisted in its meta entry); no order is sent on it";
+  }
+  return carriesBuilder ? builderFeeRefusal(_options.builder, ref.assetClass) : std::string{};
 }
 
 template <typename Policies>
-std::string HyperliquidOrderExecutorT<Policies>::assetMissingReason(const std::string& coin) const
+template <typename F, typename... Args>
+bool HyperliquidOrderExecutorT<Policies>::callUser(const F& f, Args&&... args)
 {
-  return assetsLoaded() ? "assetId not cached for " + coin
-                        : "asset map not loaded; no asset index for " + coin;
+  // Taken before the call: the executor may be gone after it.
+  const std::shared_ptr<Lifeline> life = _lifeline;
+  if (f)
+  {
+    f(std::forward<Args>(args)...);
+  }
+  return life->isOpen();
+}
+
+template <typename Policies>
+hl::SendOptions HyperliquidOrderExecutorT<Policies>::sendOptions() const
+{
+  hl::SendOptions o;
+  if (_options.vaultAddress && !_options.vaultAddress->empty())
+  {
+    o.vaultAddress = *_options.vaultAddress;
+  }
+  if (_options.expiresAfter)
+  {
+    o.expiresAfterMs = wallClockMs() + static_cast<uint64_t>(_options.expiresAfter->count());
+  }
+  return o;
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::post(
+    std::string body, std::function<void(hl::Result<std::string>)> onAnswer)
+{
+  _exchange->post(std::move(body), guarded(_lifeline, std::move(onAnswer)));
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::postOrder(
+    std::string body, std::function<void(hl::Result<std::string>, bool sent)> onAnswer)
+{
+  // An answer on another thread, or on this one after post() returned, is
+  // the transport's report of a request it sent.
+  auto returned = std::make_shared<std::atomic<bool>>(false);
+  const std::thread::id caller = std::this_thread::get_id();
+  _exchange->post(
+      std::move(body),
+      guarded(_lifeline,
+              [returned, caller, onAnswer = std::move(onAnswer)](hl::Result<std::string> raw)
+              {
+                const bool sent = returned->load() || std::this_thread::get_id() != caller;
+                onAnswer(std::move(raw), sent);
+              }));
+  returned->store(true);
+}
+
+template <typename Policies>
+template <typename R>
+void HyperliquidOrderExecutorT<Policies>::pollVenue(
+    R request, std::function<bool(const hl::Result<typename R::Response>&)> settle,
+    std::function<void(const std::string& lastFailure)> giveUp)
+{
+  if (!_info)
+  {
+    giveUp("no info client");
+    return;
+  }
+  // The thread holds the info client itself and enters the lifeline only to
+  // act on an answer, so destruction never waits for a request in flight.
+  auto run = [life = _lifeline, info = _info, schedule = _options.venueQueryBackoff,
+              request = std::move(request), settle = std::move(settle), giveUp = std::move(giveUp)]
+  {
+    std::string last = "no attempt was made";
+    for (const auto wait : schedule)
+    {
+      if (!life->sleepFor(wait))
+      {
+        return;
+      }
+      const auto answer = info->call(request);
+      if (!life->enter())
+      {
+        return;
+      }
+      LifelineLease lease{life.get()};
+      if (settle(answer))
+      {
+        return;
+      }
+      last = answer ? std::string{"the answer did not settle it"} : answer.error;
+    }
+    if (!life->enter())
+    {
+      return;
+    }
+    LifelineLease lease{life.get()};
+    giveUp(last);
+  };
+  try
+  {
+    makeThread("hl-venue-query", std::move(run)).detach();
+  }
+  catch (const std::system_error& e)
+  {
+    _logger->error(std::string{"[HL] no thread to ask the venue on: "} + e.what());
+  }
+}
+
+template <typename Policies>
+template <typename A>
+void HyperliquidOrderExecutorT<Policies>::sendForResult(const A& action, const std::string& what,
+                                                        ResultCallback onResult)
+{
+  auto fail = [&](const std::string& reason)
+  {
+    LRVX_LOG_ERROR("[HL] " << what << ": " << reason);
+    std::ignore = callUser(onResult, false, reason);
+  };
+
+  auto body = _exchange->signedBody(action, sendOptions());
+  if (!body)
+  {
+    fail(body.error);
+    return;
+  }
+  _logger->info("[HL] " + what + " action=" + action.json(hl::ActionContext{}));
+
+  post(std::move(body.value),
+       [this, what, onResult](hl::Result<std::string> raw)
+       {
+         std::string reason;
+         if (!raw)
+         {
+           reason = transportError(raw.error);
+         }
+         else if (auto r = hl::decodeExchangeResponse<typename A::Response>(raw.value); !r)
+         {
+           reason = r.error;
+         }
+         if (reason.empty())
+         {
+           _logger->info("[HL] " + what + " accepted");
+         }
+         else
+         {
+           _logger->error("[HL] " + what + " failed: " + reason);
+         }
+         if (!callUser(onResult, reason.empty(), reason))
+         {
+           return;
+         }
+       });
+}
+
+template <typename Policies>
+bool HyperliquidOrderExecutorT<Policies>::mayPublish(OrderId id, OrderEventStatus status)
+{
+  return _ledger->claimStatus(id, status) || !_ledger->knows(id);
+}
+
+template <typename Policies>
+HyperliquidOrderLedger::Turn HyperliquidOrderExecutorT<Policies>::takeTurn(OrderId id)
+{
+  HyperliquidOrderLedger::Turn turn = _ledger->turn(id);
+  if (!turn.held())
+  {
+    _logger->warn("[HL] order " + std::to_string(id) +
+                  ": the user stream held the order's publishing turn past the ledger's wait; "
+                  "its events go out without it and may reach the bus out of order");
+  }
+  return turn;
 }
 
 template <typename Policies>
@@ -809,11 +1894,26 @@ void HyperliquidOrderExecutorT<Policies>::publishRejection(const Order& order,
 }
 
 template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::publishRegisteredRejection(const Order& order,
+                                                                     const std::string& reason)
+{
+  const auto turn = takeTurn(order.id);
+  if (!_ledger->claimStatus(order.id, OrderEventStatus::REJECTED))
+  {
+    LRVX_LOG_WARN("[HL] " << reason << " (orderId=" << order.id
+                          << "): not published, the order's end was reported already");
+    return;
+  }
+  publishRejection(order, reason);
+}
+
+template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::publishCancelRejected(const Order& order,
                                                                 const std::string& reason)
 {
   LRVX_LOG_ERROR("[HL] cancel rejected: " << reason << " (orderId=" << order.id << ")");
-  if (!_orderBus)
+  const auto turn = takeTurn(order.id);
+  if (!_orderBus || _ledger->terminalStatus(order.id))
   {
     return;
   }
@@ -831,7 +1931,8 @@ void HyperliquidOrderExecutorT<Policies>::publishReplaceRejected(const Order& or
                                                                  const std::string& reason)
 {
   LRVX_LOG_ERROR("[HL] replace rejected: " << reason << " (orderId=" << order.id << ")");
-  if (!_orderBus)
+  const auto turn = takeTurn(order.id);
+  if (!_orderBus || !mayPublish(order.id, OrderEventStatus::REPLACE_REJECTED))
   {
     return;
   }
@@ -844,16 +1945,50 @@ void HyperliquidOrderExecutorT<Policies>::publishReplaceRejected(const Order& or
   _orderBus->publish(std::move(ev));
 }
 
-// A client-side rate-limit refusal never reached the venue and used to leave
-// no trace at all: no transport call, no event, and for a cancel a tracker
-// that goes on reporting the order live. Deliberately does not touch
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::publishReplaced(const Order& order, const Order& newOrder)
+{
+  if (!_orderBus)
+  {
+    return;
+  }
+  OrderEvent ev;
+  ev.status = OrderEventStatus::REPLACED;
+  ev.order = order;
+  ev.newOrder = newOrder;
+  ev.publishNs = nowMonoNanos();
+  _orderBus->publish(std::move(ev));
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::publishDueReplaced(OrderId oldId)
+{
+  std::optional<HyperliquidOrderLedger::Replace> replace = _ledger->takeReplace(oldId);
+  if (!replace)
+  {
+    return;
+  }
+  if (replace->submitted && _orderBus)
+  {
+    OrderEvent ev;
+    ev.status = OrderEventStatus::SUBMITTED;
+    ev.order = replace->order;
+    ev.publishNs = nowMonoNanos();
+    _orderBus->publish(std::move(ev));
+  }
+  publishReplaced(replace->order, replace->newOrder);
+}
+
+// A client-side rate-limit refusal never reached the venue; this event is
+// its only trace. Deliberately does not touch
 // OrderTracker -- unlike publishRejection there was no submission attempt to
 // mark rejected. Same shape as the Bitget executor's.
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishRateLimited(const Order& order)
+void HyperliquidOrderExecutorT<Policies>::publishRateLimited(const Order& order, bool live)
 {
   LRVX_LOG_WARN("[HL] client-side rate limit refused orderId=" << order.id);
-  if (!_orderBus)
+  const auto turn = live ? takeTurn(order.id) : HyperliquidOrderLedger::Turn{};
+  if (!_orderBus || (live && !mayPublish(order.id, OrderEventStatus::REJECTED_RATE_LIMIT)))
   {
     return;
   }
@@ -866,85 +2001,88 @@ void HyperliquidOrderExecutorT<Policies>::publishRateLimited(const Order& order)
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishSubmitted(const Order& order)
+void HyperliquidOrderExecutorT<Policies>::publishStatus(const Order& order, OrderEventStatus status,
+                                                        const std::string& reason)
 {
-  if (!_orderBus)
+  const auto turn = takeTurn(order.id);
+  if (!_orderBus || !mayPublish(order.id, status))
   {
     return;
   }
   OrderEvent ev;
-  ev.status = OrderEventStatus::SUBMITTED;
+  ev.status = status;
   ev.order = order;
-  ev.publishNs = nowMonoNanos();
-  _orderBus->publish(std::move(ev));
-}
-
-// A trigger order the venue accepted rests there untriggered. The backtester
-// publishes SUBMITTED, ACCEPTED and then PENDING_TRIGGER for a conditional
-// order; this connector does not publish ACCEPTED (HL's "resting" is the
-// only acknowledgement and it goes out as SUBMITTED), so a trigger order is
-// SUBMITTED followed by PENDING_TRIGGER: a listener that only knows
-// onOrderSubmitted still sees the order live, and one that tells stops apart
-// gets onOrderPendingTrigger as in a backtest.
-template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishPendingTrigger(const Order& order)
-{
-  if (!_orderBus)
-  {
-    return;
-  }
-  OrderEvent ev;
-  ev.status = OrderEventStatus::PENDING_TRIGGER;
-  ev.order = order;
+  ev.rejectReason = reason;
   ev.publishNs = nowMonoNanos();
   _orderBus->publish(std::move(ev));
 }
 
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::publishFill(const Order& order, Quantity fillQty,
-                                                      Price fillPrice)
+                                                      Price fillPrice, Quantity cumulative,
+                                                      bool complete)
 {
-  // The same rule the Bybit and Bitget connectors follow: a fill the venue has
-  // not priced is never published as a fill. Price has no unset state, so a
-  // zero fillPrice is indistinguishable from a fill that traded at zero and a
-  // position tracker builds the cost basis there. avgPx is a required field of
-  // a "filled" status, so a missing one is a malformed response and is logged
-  // as such; unlike Bybit and Bitget there is no later report to hold the
-  // increment for, so the quantity still goes out -- on the order, not as a
-  // position-moving fill.
-  if (fillPrice.raw() <= 0)
-  {
-    _logger->error(
-        "[HL] venue reported a fill with no usable avgPx; publishing the order state without a "
-        "fill rather than booking a position at price 0");
-    if (_orderBus)
-    {
-      OrderEvent held;
-      held.status = OrderEventStatus::ACCEPTED;
-      held.order = order;
-      held.order.filledQuantity = fillQty;
-      held.publishNs = nowMonoNanos();
-      _orderBus->publish(std::move(held));
-    }
-    return;
-  }
-
   if (!_orderBus)
   {
     return;
   }
+  const auto turn = takeTurn(order.id);
+  // A completing fill is FILLED unless another terminal status went out
+  // first; then it still goes out, as PARTIALLY_FILLED.
+  const bool filled = complete && mayPublish(order.id, OrderEventStatus::FILLED);
   OrderEvent ev;
-  // Hyperliquid has no private order stream in this connector, so the submit
-  // response is the only place a fill is ever reported; the order is complete
-  // when the venue says the whole size traded.
-  ev.status = (fillQty.raw() >= order.quantity.raw()) ? OrderEventStatus::FILLED
-                                                      : OrderEventStatus::PARTIALLY_FILLED;
+  ev.status = filled ? OrderEventStatus::FILLED : OrderEventStatus::PARTIALLY_FILLED;
   ev.order = order;
-  ev.order.filledQuantity = fillQty;
+  ev.order.filledQuantity = cumulative;
   ev.fillQty = fillQty;
   ev.fillPrice = fillPrice;
   ev.publishNs = nowMonoNanos();
   _orderBus->publish(std::move(ev));
+}
+
+// A fill the venue has not priced is never published as a fill: Price has no
+// unset state, so a position tracker would book the cost basis at zero. The
+// missing avgPx is logged as a malformed response; the quantity still goes
+// out on the order, not as a position-moving fill.
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::publishUnpricedFill(const Order& order, Quantity filled)
+{
+  _logger->error(
+      "[HL] venue reported a fill with no usable avgPx; publishing the order state without a "
+      "fill rather than booking a position at price 0");
+  const auto turn = takeTurn(order.id);
+  if (!_orderBus || !mayPublish(order.id, OrderEventStatus::ACCEPTED))
+  {
+    return;
+  }
+  OrderEvent held;
+  held.status = OrderEventStatus::ACCEPTED;
+  held.order = order;
+  held.order.filledQuantity = filled;
+  held.publishNs = nowMonoNanos();
+  _orderBus->publish(std::move(held));
+}
+
+template <typename Policies>
+std::optional<uint64_t> HyperliquidOrderExecutorT<Policies>::venueOid(
+    OrderId id, const std::string& exchangeOrderId) const
+{
+  if (auto oid = parseOid(exchangeOrderId))
+  {
+    return oid;
+  }
+  return _ledger->oidOf(id);
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::enterTracker(const Order& order, std::string_view oid,
+                                                       std::string_view cloid)
+{
+  _orderTracker->onSubmitted(order, oid, cloid);
+  if (const Quantity early = _ledger->track(order.id); early.raw() > 0)
+  {
+    _orderTracker->onFilled(order.id, early);
+  }
 }
 
 template <typename Policies>
@@ -958,121 +2096,175 @@ void HyperliquidOrderExecutorT<Policies>::submitOrder(const Order& order)
       },
       [this, order]
       {
-        publishRateLimited(order);
+        publishRateLimited(order, false);
       });
 }
 
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
 {
-  auto info = _registry->getSymbolInfo(order.symbol);
-  if (!info)
+  if (order.type == OrderType::TRAILING_STOP)
   {
-    publishRejection(order, "unknown symbol id");
+    sendTrailingStop(order);
     return;
   }
-  int asset = assetIdFor(info->symbol);
-  if (asset < 0)
+  const AssetRef ref = resolveAsset(order.symbol);
+  if (!ref.error.empty())
   {
-    publishRejection(order, assetMissingReason(info->symbol));
+    publishRejection(order, ref.error);
     return;
   }
-
+  if (auto why = orderRefusal(ref, true); !why.empty())
+  {
+    publishRejection(order, why);
+    return;
+  }
   OrderLeg leg{order, {}, genCloid128()};
-  auto wire = buildOrderWire(order, *info, asset, szDecimalsFor(info->symbol), leg.cloid);
-  if (!wire.error.empty())
+  auto built =
+      buildOrderWire(order, ref.info, ref.assetClass, ref.asset, ref.szDecimals, leg.cloid);
+  if (!built.error.empty())
   {
-    publishRejection(order, wire.error);
+    publishRejection(order, built.error);
     return;
   }
-  leg.wire = std::move(wire.wire);
+  leg.wire = std::move(built.wire);
 
   std::vector<OrderLeg> legs;
   legs.push_back(std::move(leg));
-  sendOrderAction(std::move(legs), "na");
+  sendOrderAction(std::move(legs), hl::action::Grouping::Na);
 }
 
 template <typename Policies>
-std::optional<std::string> HyperliquidOrderExecutorT<Policies>::signedBody(
-    const std::string& actionJson, uint64_t nonceMs)
+void HyperliquidOrderExecutorT<Policies>::submitOrders(std::span<const Order> orders)
 {
-  // The vault address goes into both the signature and the body, or into
-  // neither: the venue hashes the action, the nonce and the vault address
-  // together to recover the signer, so a body and a signature that disagree
-  // on the vault recover the wrong signer and the action is refused.
-  const bool hasVault = _vaultAddress && !_vaultAddress->empty();
-
-  hl::HlSignParams sp;
-  sp.actionJson = actionJson;
-  sp.nonceMs = static_cast<long long>(nonceMs);
-  sp.isMainnet = _mainnet;
-  sp.privateKeyHex = _privateKey;
-  // activePoolJson is spliced into the signer request as a JSON value, so
-  // the address goes in as a quoted string.
-  sp.activePoolJson =
-      hasVault ? std::optional<std::string>("\"" + *_vaultAddress + "\"") : std::nullopt;
-  sp.expiresAfterMs = std::nullopt;
-
-  auto sigOpt = hl::hl_sign_with_sdk(sp);
-  if (!sigOpt)
+  if (orders.empty())
   {
-    return std::nullopt;
+    return;
   }
-  const auto& sig = *sigOpt;
+  std::vector<Order> batch(orders.begin(), orders.end());
+  const OrderId gateId = batch.front().id;
+  _policies.rateLimit.gate(
+      gateId,
+      [this, batch]
+      {
+        sendSubmitOrders(batch);
+      },
+      [this, batch]
+      {
+        for (const auto& order : batch)
+        {
+          publishRateLimited(order, false);
+        }
+      });
+}
 
-  std::string body;
-  body.reserve(actionJson.size() + 256);
-  body += "{\"action\":" + actionJson;
-  body += ",\"nonce\":" + std::to_string(nonceMs);
-  if (hasVault)
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::sendSubmitOrders(const std::vector<Order>& orders)
+{
+  std::vector<OrderLeg> legs;
+  for (const auto& order : orders)
   {
-    body += ",\"vaultAddress\":\"" + *_vaultAddress + "\"";
+    if (restsUntriggered(order.type))
+    {
+      publishRejection(order,
+                       "a trigger or trailing-stop order cannot be sent in a batch; submit it "
+                       "alone");
+      continue;
+    }
+    const AssetRef ref = resolveAsset(order.symbol);
+    if (!ref.error.empty())
+    {
+      publishRejection(order, ref.error);
+      continue;
+    }
+    if (auto why = orderRefusal(ref, true); !why.empty())
+    {
+      publishRejection(order, why);
+      continue;
+    }
+    OrderLeg leg{order, {}, genCloid128()};
+    auto built =
+        buildOrderWire(order, ref.info, ref.assetClass, ref.asset, ref.szDecimals, leg.cloid);
+    if (!built.error.empty())
+    {
+      publishRejection(order, built.error);
+      continue;
+    }
+    leg.wire = std::move(built.wire);
+    legs.push_back(std::move(leg));
   }
-  body += ",\"signature\":{";
-  body += "\"r\":\"" + sig.r + "\",";
-  body += "\"s\":\"" + sig.s + "\",";
-  body += "\"v\":" + std::to_string(sig.v);
-  body += "}}";
-  return body;
+  if (!legs.empty())
+  {
+    sendOrderAction(std::move(legs), hl::action::Grouping::Na);
+  }
+}
+
+template <typename Policies>
+std::vector<typename HyperliquidOrderExecutorT<Policies>::OrderLeg>
+HyperliquidOrderExecutorT<Policies>::registerLegs(std::vector<OrderLeg> legs)
+{
+  std::vector<OrderLeg> out;
+  out.reserve(legs.size());
+  for (auto& leg : legs)
+  {
+    if (!_ledger->registerOrder(leg.cloid, leg.order, false))
+    {
+      // The user stream resolves fills through the ledger: an order it does
+      // not know would have its fills reported as someone else's.
+      publishRejection(leg.order, "order id " + std::to_string(leg.order.id) +
+                                      " is already registered in the order ledger");
+      continue;
+    }
+    out.push_back(std::move(leg));
+  }
+  return out;
 }
 
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::sendOrderAction(std::vector<OrderLeg> legs,
-                                                          std::string_view grouping)
+                                                          hl::action::Grouping grouping)
 {
-  std::string actionJson = "{\"type\":\"order\",\"orders\":[";
-  for (size_t i = 0; i < legs.size(); ++i)
+  legs = registerLegs(std::move(legs));
+  if (legs.empty())
   {
-    if (i)
-    {
-      actionJson += ",";
-    }
-    actionJson += legs[i].wire;
+    return;
   }
-  actionJson += "],\"grouping\":\"" + std::string(grouping) + "\"}";
 
-  auto body = signedBody(actionJson, hl::nextNonceMs());
+  hl::action::Order action;
+  action.orders.reserve(legs.size());
+  for (const auto& leg : legs)
+  {
+    action.orders.push_back(leg.wire);
+  }
+  if (grouping == hl::action::Grouping::Na && _options.priorityRate && priorityAllowed(legs))
+  {
+    action.grouping = hl::action::OrderPriority{*_options.priorityRate};
+  }
+  else
+  {
+    action.grouping = grouping;
+  }
+  action.builder = _options.builder;
+
+  auto body = _exchange->signedBody(action, sendOptions());
   if (!body)
   {
     for (const auto& leg : legs)
     {
-      publishRejection(leg.order, "signing via SDK helper failed");
+      publishRegisteredRejection(leg.order, body.error);
+      _ledger->complete(leg.order.id);
     }
     return;
   }
 
-  // The signed body carries the signature; the log gets the action only.
-  std::string localIds;
+  std::vector<OrderId> ids;
   for (const auto& leg : legs)
   {
-    if (!localIds.empty())
-    {
-      localIds += ",";
-    }
-    localIds += std::to_string(leg.order.id);
+    ids.push_back(leg.order.id);
   }
-  _logger->info("[HL] order grouping=" + std::string(grouping) + " localIds=" + localIds +
-                " action=" + actionJson);
+  // The signed body carries the signature; the log gets the action only.
+  _logger->info("[HL] order grouping=" + std::string(groupingName(action.grouping)) +
+                " localIds=" + idList(ids) + " action=" + action.json(hl::ActionContext{}));
 
   for (const auto& leg : legs)
   {
@@ -1080,156 +2272,466 @@ void HyperliquidOrderExecutorT<Policies>::sendOrderAction(std::vector<OrderLeg> 
   }
 
   auto sharedLegs = std::make_shared<std::vector<OrderLeg>>(std::move(legs));
+  postOrder(std::move(body.value),
+            [this, sharedLegs](hl::Result<std::string> raw, bool sent)
+            {
+              for (const auto& leg : *sharedLegs)
+              {
+                _policies.timeout.clearPending(leg.order.id);
+              }
+              if (!raw && sent)
+              {
+                onLostOrderAnswer(*sharedLegs, transportError(raw.error));
+                return;
+              }
+              onOrderAnswer(*sharedLegs, raw);
+            });
+}
 
-  _transport->post(
-      _url, *body, {{"Content-Type", "application/json"}},
-      [this, sharedLegs](std::string_view resp)
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::onOrderAnswer(const std::vector<OrderLeg>& legs,
+                                                        const hl::Result<std::string>& raw)
+{
+  auto rejectAll = [&](const std::string& reason)
+  {
+    for (const auto& leg : legs)
+    {
+      publishRegisteredRejection(leg.order, reason);
+      _ledger->complete(leg.order.id);
+    }
+  };
+
+  if (!raw)
+  {
+    rejectAll(transportError(raw.error));
+    return;
+  }
+  // The venue answers HTTP 200 regardless: a top-level "err", or one status
+  // per submitted order, in send order.
+  auto answer = hl::decodeExchangeResponse<hl::RawOrderStatuses>(raw.value);
+  if (!answer)
+  {
+    rejectAll(answer.error);
+    return;
+  }
+  const auto& statuses = answer.value.statuses;
+  for (size_t i = 0; i < legs.size(); ++i)
+  {
+    if (i >= statuses.size())
+    {
+      publishRegisteredRejection(legs[i].order, "Order response carried no status");
+      _ledger->complete(legs[i].order.id);
+      continue;
+    }
+    onOrderStatus(legs[i], statuses[i]);
+  }
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::onOrderStatus(const OrderLeg& leg, const hl::Json& status)
+{
+  const Order& order = leg.order;
+  const bool trigger = isTriggerType(order.type);
+  // All of the answer's events for the order go out under one turn, so the
+  // stream's events come entirely before or after them.
+  const auto turn = takeTurn(order.id);
+
+  auto decoded = hl::parse<hl::OrderStatus>(status.text);
+  if (!decoded)
+  {
+    auto unpriced = hl::parse<hl::UnpricedFillStatus>(status.text);
+    if (unpriced && unpriced.value.filled)
+    {
+      const auto& fill = *unpriced.value.filled;
+      const Quantity filled =
+          fill.totalSz ? fill.totalSz->quantity().value_or(Quantity{}) : Quantity{};
+      std::string oid;
+      if (fill.oid)
       {
-        const auto& legs = *sharedLegs;
-        for (const auto& leg : legs)
+        _ledger->bindOid(leg.cloid, *fill.oid);
+        oid = std::to_string(*fill.oid);
+      }
+      // No fill is published, so the tracker learns none: the user stream's
+      // fills of the order carry prices and reach it through the ledger.
+      enterTracker(order, oid, leg.cloid);
+      publishStatus(order, OrderEventStatus::SUBMITTED);
+      publishUnpricedFill(order, filled);
+      return;
+    }
+    // An unknown status shape: the order may be live at the venue, so it is
+    // recorded and cancellable by its cloid.
+    _logger->warn("[HL] unrecognised order status in submit response: " + decoded.error);
+    enterTracker(order, "", leg.cloid);
+    publishStatus(order, OrderEventStatus::SUBMITTED);
+    return;
+  }
+
+  const hl::OrderStatus& st = decoded.value;
+  if (st.state)
+  {
+    // A TP/SL leg acknowledged with a bare string ("waitingForTrigger",
+    // "waitingForFill"): live, no oid yet, cancellable by its cloid.
+    enterTracker(order, "", leg.cloid);
+    publishStatus(order, OrderEventStatus::SUBMITTED);
+    if (trigger)
+    {
+      publishStatus(order, OrderEventStatus::PENDING_TRIGGER);
+    }
+    return;
+  }
+
+  if (st.error)
+  {
+    // The order never existed at the venue, so it never enters the tracker.
+    // It did reach the venue, so its sequence still starts with SUBMITTED.
+    publishStatus(order, OrderEventStatus::SUBMITTED);
+    publishRegisteredRejection(order, *st.error);
+    _ledger->complete(order.id);
+    return;
+  }
+
+  if (st.filled)
+  {
+    const auto& fill = *st.filled;
+    _ledger->bindOid(leg.cloid, fill.oid);
+    enterTracker(order, std::to_string(fill.oid), leg.cloid);
+    publishStatus(order, OrderEventStatus::SUBMITTED);
+    const auto qty = fill.totalSz.quantity();
+    const auto avgPx = fill.avgPx.price();
+    if (!qty || qty->raw() <= 0 || !avgPx || avgPx->raw() <= 0)
+    {
+      publishUnpricedFill(order, qty.value_or(Quantity{}));
+      return;
+    }
+    // The bus and the tracker get only what the user stream has not
+    // published already.
+    if (auto inc = _ledger->onInlineTotal(order.id, *qty, *avgPx))
+    {
+      if (inc->tracked)
+      {
+        _orderTracker->onFilled(order.id, inc->qty);
+      }
+      publishFill(order, inc->qty, inc->price, inc->cumulative, inc->complete);
+      if (inc->complete)
+      {
+        _ledger->complete(order.id);
+      }
+    }
+    return;
+  }
+
+  // Resting; a trigger order also answers "resting" until it triggers, and
+  // gets PENDING_TRIGGER after SUBMITTED, as in a backtest.
+  const uint64_t oid = st.resting->oid;
+  _ledger->bindOid(leg.cloid, oid);
+  enterTracker(order, std::to_string(oid), leg.cloid);
+  publishStatus(order, OrderEventStatus::SUBMITTED);
+  if (trigger)
+  {
+    publishStatus(order, OrderEventStatus::PENDING_TRIGGER);
+  }
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::onLostOrderAnswer(const std::vector<OrderLeg>& legs,
+                                                            const std::string& error)
+{
+  const std::string user = queryUser();
+  for (const auto& leg : legs)
+  {
+    _logger->warn("[HL] the answer to order " + std::to_string(leg.order.id) + " (cloid " +
+                  leg.cloid + ") was lost after it was sent (" + error +
+                  "); it stays pending and is cancellable by its cloid");
+    enterTracker(leg.order, "", leg.cloid);
+    if (user.empty())
+    {
+      _logger->error("[HL] order " + std::to_string(leg.order.id) +
+                     ": no account address (HyperliquidExecutorOptions::accountAddress or "
+                     "vaultAddress) to ask the venue about it with; it stays pending");
+      continue;
+    }
+    pollVenue(
+        hl::info::OrderStatus{user, leg.cloid},
+        [this, leg, error](const hl::Result<hl::OrderStatusResponse>& answer)
         {
-          _policies.timeout.clearPending(leg.order.id);
-        }
-
-        // Hyperliquid answers HTTP 200 whatever happens and reports the
-        // outcome in the body: a top-level "err", or one status object per
-        // submitted order, in the order they were sent. Each status is read
-        // in full, so a rejection is published as one and an inline fill
-        // reaches the bus. dom rather than ondemand because these branches
-        // read the same status object several times over.
-        simdjson::dom::parser parser;
-        simdjson::padded_string padded(resp);
-        auto parsed = parser.parse(padded);
-        if (parsed.error())
+          return answer && settleLostOrder(leg, error, answer.value);
+        },
+        [this, leg](const std::string& last)
         {
-          for (const auto& leg : legs)
-          {
-            publishRejection(leg.order, "Unparseable order response from venue");
-          }
-          return;
-        }
-        auto doc = parsed.value();
+          _logger->error("[HL] order " + std::to_string(leg.order.id) + " (cloid " + leg.cloid +
+                         "): the venue's orderStatus did not tell what became of it (" + last +
+                         "); it stays pending");
+        });
+  }
+}
 
-        auto asString = [](auto element) -> std::string_view
-        {
-          if (element.error())
-          {
-            return {};
-          }
-          auto sv = element.get_string();
-          return sv.error() ? std::string_view{} : sv.value_unsafe();
-        };
+template <typename Policies>
+bool HyperliquidOrderExecutorT<Policies>::settleLostOrder(const OrderLeg& leg,
+                                                          const std::string& error,
+                                                          const hl::OrderStatusResponse& answer)
+{
+  const Order& order = leg.order;
+  const auto turn = takeTurn(order.id);
+  if (answer.status == "unknownOid")
+  {
+    publishRegisteredRejection(order, "the order never reached the venue (" + error +
+                                          "; orderStatus by cloid: unknownOid)");
+    _orderTracker->onRejected(order.id, "never reached the venue");
+    _ledger->complete(order.id);
+    return true;
+  }
+  if (!answer.order)
+  {
+    _logger->warn("[HL] orderStatus of order " + std::to_string(order.id) +
+                  " answered in a shape this connector does not know: " + answer.raw.text);
+    return false;
+  }
+  const auto& found = *answer.order;
+  const std::string& status = found.status;
+  const uint64_t oid = found.order.oid;
+  // Once replaced, the cloid names the replacement in the ledger: a bind
+  // through it would hand this order's oid to the replacement.
+  if (!_ledger->replaced(order.id))
+  {
+    _ledger->bindOid(leg.cloid, oid);
+  }
+  // A modify went through while the answer was lost (possibly committed by
+  // the bind above). The order's end is the replace; the status under the
+  // cloid is the replacement's, not this order's.
+  if (_ledger->replaced(order.id))
+  {
+    _logger->info("[HL] order " + std::to_string(order.id) +
+                  " whose answer was lost has been replaced");
+    publishDueReplaced(order.id);
+    return true;
+  }
+  // The venue keeps naming that order under the cloid, so asking by it again
+  // cannot tell more; only an oid of the order's own can.
+  if (const auto owner = _ledger->findByOid(oid); !owner || owner->id != order.id)
+  {
+    const std::string named =
+        "(cloid " + leg.cloid + "): orderStatus by its cloid names oid " + std::to_string(oid) +
+        " (" + status + "), which is " +
+        (owner
+             ? "order " + std::to_string(owner->id) + "'s"
+             : std::string{"refused for this order by the ledger (a modify of it was given up)"}) +
+        ", not this order's";
+    if (const auto own = _ledger->oidOf(order.id))
+    {
+      _logger->warn("[HL] order " + std::to_string(order.id) + " " + named +
+                    "; asking for it by its own oid " + std::to_string(*own));
+      askLostOrderByOid(leg, *own);
+      return true;
+    }
+    _logger->error("[HL] order " + std::to_string(order.id) + " " + named +
+                   "; it has no oid of its own to ask by and stays pending");
+    return true;
+  }
+  applyLostOrderStatus(order, found);
+  return true;
+}
 
-        if (asString(doc["status"]) == "err")
-        {
-          std::string_view reason = asString(doc["response"]);
-          for (const auto& leg : legs)
-          {
-            publishRejection(leg.order, reason.empty() ? std::string("Venue rejected the order")
-                                                       : std::string(reason));
-          }
-          return;
-        }
-
-        auto oidOf = [](auto element) -> std::string
-        {
-          auto oid = element["oid"].get_uint64();
-          return oid.error() ? std::string{} : std::to_string(oid.value_unsafe());
-        };
-
-        auto statuses = doc["response"]["data"]["statuses"];
-        for (size_t i = 0; i < legs.size(); ++i)
-        {
-          const Order& order = legs[i].order;
-          const std::string& cloid = legs[i].cloid;
-          const bool trigger = isTriggerType(order.type);
-
-          auto st = statuses.at(i);
-          if (st.error())
-          {
-            publishRejection(order, "Order response carried no status");
-            continue;
-          }
-
-          // A TP/SL leg can be acknowledged with a bare string
-          // ("waitingForTrigger", "waitingForFill") instead of an object.
-          // It is live at the venue and cancellable by its cloid, but has
-          // no oid yet.
-          if (std::string_view bare = asString(st); !bare.empty())
-          {
-            _orderTracker->onSubmitted(order, "", cloid);
-            publishSubmitted(order);
-            if (trigger)
-            {
-              publishPendingTrigger(order);
-            }
-            continue;
-          }
-
-          if (std::string_view reason = asString(st["error"]); !reason.empty())
-          {
-            // The order never came into existence at the venue, so it is not
-            // handed to the tracker at all -- same convention as the Bybit
-            // executor, whose rejected submits leave no tracker record either.
-            publishRejection(order, std::string(reason));
-            continue;
-          }
-
-          if (auto filled = st["filled"]; !filled.error())
-          {
-            Quantity fillQty{};
-            Price fillPrice{};
-            if (auto totalSz = asString(filled["totalSz"]); !totalSz.empty())
-            {
-              if (auto q = util::parseQty(totalSz))
-              {
-                fillQty = *q;
-              }
-            }
-            if (auto avgPx = asString(filled["avgPx"]); !avgPx.empty())
-            {
-              if (auto px = util::parsePrice(avgPx))
-              {
-                fillPrice = *px;
-              }
-            }
-
-            _orderTracker->onSubmitted(order, oidOf(filled.value()), cloid);
-            _orderTracker->onFilled(order.id, fillQty);
-            publishFill(order, fillQty, fillPrice);
-            continue;
-          }
-
-          if (auto resting = st["resting"]; !resting.error())
-          {
-            // A trigger order answers "resting" too: it rests until its
-            // trigger price is hit. The oid goes to the tracker either way so
-            // cancelOrder can find it.
-            _orderTracker->onSubmitted(order, oidOf(resting.value()), cloid);
-            publishSubmitted(order);
-            if (trigger)
-            {
-              publishPendingTrigger(order);
-            }
-            continue;
-          }
-
-          // A status shape this connector does not know. The order may well be
-          // live at the venue, so it is recorded, and its cloid is enough for
-          // cancelOrder.
-          _logger->warn("[HL] unrecognised order status in submit response");
-          _orderTracker->onSubmitted(order, "", cloid);
-          publishSubmitted(order);
-        }
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::askLostOrderByOid(const OrderLeg& leg, uint64_t oid)
+{
+  pollVenue(
+      hl::info::OrderStatus{queryUser(), oid},
+      [this, leg, oid](const hl::Result<hl::OrderStatusResponse>& answer)
+      {
+        return answer && settleLostOrderByOid(leg, oid, answer.value);
       },
-      [this, sharedLegs](std::string_view err)
+      [this, leg, oid](const std::string& last)
       {
-        for (const auto& leg : *sharedLegs)
-        {
-          _policies.timeout.clearPending(leg.order.id);
-          publishRejection(leg.order, std::string("Transport error: ") + std::string(err));
-        }
+        _logger->error("[HL] order " + std::to_string(leg.order.id) + " (oid " +
+                       std::to_string(oid) +
+                       "): the venue's orderStatus by its oid did not tell what became of it (" +
+                       last + "); it stays pending");
       });
+}
+
+template <typename Policies>
+bool HyperliquidOrderExecutorT<Policies>::settleLostOrderByOid(
+    const OrderLeg& leg, uint64_t oid, const hl::OrderStatusResponse& answer)
+{
+  const Order& order = leg.order;
+  const auto turn = takeTurn(order.id);
+  if (_ledger->replaced(order.id))
+  {
+    _logger->info("[HL] order " + std::to_string(order.id) +
+                  " whose answer was lost has been replaced");
+    publishDueReplaced(order.id);
+    return true;
+  }
+  if (!answer.order || answer.order->order.oid != oid)
+  {
+    _logger->warn("[HL] orderStatus of order " + std::to_string(order.id) + " by its oid " +
+                  std::to_string(oid) + " does not describe that oid: " +
+                  (answer.raw.text.empty() ? answer.status : answer.raw.text));
+    return false;
+  }
+  applyLostOrderStatus(order, *answer.order);
+  return true;
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::applyLostOrderStatus(const Order& order,
+                                                               const hl::OrderWithStatus& found)
+{
+  const std::string& status = found.status;
+  const uint64_t oid = found.order.oid;
+  _logger->info("[HL] order " + std::to_string(order.id) + " whose answer was lost is " + status +
+                " at the venue (oid " + std::to_string(oid) + ")");
+  if (isRejectStatus(status))
+  {
+    publishStatus(order, OrderEventStatus::SUBMITTED);
+    publishRegisteredRejection(order, status);
+    _orderTracker->onRejected(order.id, status);
+    _ledger->complete(order.id);
+    return;
+  }
+
+  _orderTracker->onExchangeOrderId(order.id, std::to_string(oid));
+  publishStatus(order, OrderEventStatus::SUBMITTED);
+  if (status == "open")
+  {
+    if (isTriggerType(order.type))
+    {
+      publishStatus(order, OrderEventStatus::PENDING_TRIGGER);
+    }
+  }
+  else if (status == "triggered")
+  {
+    publishStatus(order, OrderEventStatus::TRIGGERED);
+  }
+  else if (isCancelStatus(status))
+  {
+    _orderTracker->onCanceled(order.id);
+    publishStatus(order, OrderEventStatus::CANCELED, status);
+    _ledger->complete(order.id);
+  }
+  else if (status == "filled")
+  {
+    const auto orig = found.order.origSz.quantity();
+    const auto left = found.order.sz.quantity();
+    publishUnpricedFill(order, orig && left ? *orig - *left : order.quantity);
+    _ledger->complete(order.id);
+  }
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::sendTrailingStop(const Order& order)
+{
+  const AssetRef ref = resolveAsset(order.symbol);
+  if (!ref.error.empty())
+  {
+    publishRejection(order, ref.error);
+    return;
+  }
+  if (auto why = orderRefusal(ref, false); !why.empty())
+  {
+    publishRejection(order, why);
+    return;
+  }
+  if (ref.assetClass == HyperliquidAssetClass::Spot)
+  {
+    publishRejection(order, spotRefusal("a trailing stop", ref.info.symbol, kVenueSpotTrailing));
+    return;
+  }
+  if (const char* bad = sizeRejection(order, ref.info, ref.szDecimals))
+  {
+    publishRejection(order, bad);
+    return;
+  }
+  const bool byPrice = order.trailingOffset.raw() > 0;
+  const bool byRate = order.trailingCallbackRate > 0;
+  if (byPrice == byRate || order.trailingOffset.raw() < 0 || order.trailingCallbackRate < 0)
+  {
+    publishRejection(order,
+                     "a trailing stop needs exactly one of a positive trailingOffset and a "
+                     "positive trailingCallbackRate");
+    return;
+  }
+  if (order.triggerPrice.raw() < 0 ||
+      (order.triggerPrice.raw() > 0 &&
+       !onHlGrid(order.triggerPrice, maxPriceDecimals(ref.assetClass, ref.szDecimals))))
+  {
+    publishRejection(order, kRejectTriggerOffTick);
+    return;
+  }
+
+  hl::action::TrailingStop action;
+  action.asset = ref.asset;
+  action.isBuy = order.side == Side::BUY;
+  action.sz = hl::wireDecimal(order.quantity);
+  action.reduceOnly = order.flags.reduceOnly != 0;
+  if (byPrice)
+  {
+    action.retracement = hl::action::RetracementPx{hl::wireDecimal(order.trailingOffset)};
+  }
+  else
+  {
+    action.retracement =
+        hl::action::RetracementPct{percentOfBasisPoints(order.trailingCallbackRate)};
+  }
+  if (order.triggerPrice.raw() > 0)
+  {
+    action.activationPx = hl::wireDecimal(order.triggerPrice);
+  }
+
+  // The wire has no cloid, so the ledger gets one of this executor's making;
+  // the stream resolves the order by the oid bound to it below.
+  const std::string cloid = genCloid128();
+  if (!_ledger->registerOrder(cloid, order, false))
+  {
+    publishRejection(order, "order id " + std::to_string(order.id) +
+                                " is already registered in the order ledger");
+    return;
+  }
+
+  auto body = _exchange->signedBody(action, sendOptions());
+  if (!body)
+  {
+    publishRegisteredRejection(order, body.error);
+    _ledger->complete(order.id);
+    return;
+  }
+  _logger->info("[HL] trailingStop localIds=" + std::to_string(order.id) +
+                " action=" + action.json(hl::ActionContext{}));
+  _policies.timeout.trackSubmit(order.id);
+
+  postOrder(std::move(body.value),
+            [this, order, cloid](hl::Result<std::string> raw, bool sent)
+            {
+              _policies.timeout.clearPending(order.id);
+              if (!raw && sent)
+              {
+                _logger->error("[HL] the answer to trailing stop " + std::to_string(order.id) +
+                               " was lost after it was sent (" + transportError(raw.error) +
+                               "); it may rest at the venue, which cannot be asked about it "
+                               "without a cloid: look for it in frontendOpenOrders");
+                return;
+              }
+              if (!raw)
+              {
+                publishRegisteredRejection(order, transportError(raw.error));
+                _ledger->complete(order.id);
+                return;
+              }
+              auto answer = hl::decodeExchangeResponse<hl::TrailingStopResponse>(raw.value);
+              if (!answer)
+              {
+                publishRegisteredRejection(order, answer.error);
+                _ledger->complete(order.id);
+                return;
+              }
+              const uint64_t oid = answer.value.oid;
+              _ledger->bindOid(cloid, oid);
+              // The cloid is not the venue's: the tracker gets the oid only.
+              enterTracker(order, std::to_string(oid), "");
+              const auto turn = takeTurn(order.id);
+              publishStatus(order, OrderEventStatus::SUBMITTED);
+              publishStatus(order, OrderEventStatus::PENDING_TRIGGER);
+            });
 }
 
 template <typename Policies>
@@ -1260,7 +2762,7 @@ void HyperliquidOrderExecutorT<Policies>::placePosTpsl(SymbolId symbol, Side pos
           o.triggerPrice = trigger;
           o.quantity = qty;
           o.flags.reduceOnly = 1;
-          publishRateLimited(o);
+          publishRateLimited(o, false);
         };
         if (slTrigger.raw() > 0)
         {
@@ -1294,7 +2796,7 @@ void HyperliquidOrderExecutorT<Policies>::sendPlacePosTpsl(SymbolId symbol, Side
     o.flags.reduceOnly = 1;
     legs.push_back(OrderLeg{o, {}, genCloid128()});
   };
-  // SL first, then TP: the order the SDK's TP/SL example lists them in.
+  // SL first, then TP.
   if (slTrigger.raw() > 0)
   {
     addLeg(slLocalId, OrderType::STOP_MARKET, slTrigger);
@@ -1344,37 +2846,518 @@ void HyperliquidOrderExecutorT<Policies>::sendPlacePosTpsl(SymbolId symbol, Side
     }
   }
 
-  auto info = _registry->getSymbolInfo(symbol);
-  if (!info)
+  const AssetRef ref = resolveAsset(symbol);
+  if (!ref.error.empty())
   {
-    rejectAll("unknown symbol id");
+    rejectAll(ref.error);
     return;
   }
-  int asset = assetIdFor(info->symbol);
-  if (asset < 0)
+  if (ref.assetClass == HyperliquidAssetClass::Spot)
   {
-    rejectAll(assetMissingReason(info->symbol));
+    rejectAll(spotRefusal("a position TP/SL", ref.info.symbol, kVenueSpotTrigger));
     return;
   }
-  const int szDecimals = szDecimalsFor(info->symbol);
+  if (auto why = orderRefusal(ref, true); !why.empty())
+  {
+    rejectAll(why);
+    return;
+  }
 
   for (auto& leg : legs)
   {
-    auto wire = buildOrderWire(leg.order, *info, asset, szDecimals, leg.cloid);
-    if (!wire.error.empty())
+    auto built =
+        buildOrderWire(leg.order, ref.info, ref.assetClass, ref.asset, ref.szDecimals, leg.cloid);
+    if (!built.error.empty())
     {
-      rejectAll(wire.error);
+      rejectAll(built.error);
       return;
     }
-    leg.wire = std::move(wire.wire);
+    leg.wire = std::move(built.wire);
   }
 
-  sendOrderAction(std::move(legs), "positionTpsl");
+  sendOrderAction(std::move(legs), hl::action::Grouping::PositionTpsl);
 }
 
-// Neither setLeverage nor a refusal of it carries an OrderId to report
-// against; kNoOrderId only names that for the rate-limit gate.
-static constexpr OrderId kNoOrderId = 0;
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::cancelOrder(OrderId localId)
+{
+  // Resolved before the gate so a refused cancel is reported against the
+  // order it targeted instead of vanishing while the tracker keeps reporting
+  // that order live.
+  auto target = _orderTracker->get(localId);
+  if (!target)
+  {
+    LRVX_LOG_ERROR("[HL] cancelOrder: no orderState for localId " << localId);
+    return;
+  }
+
+  Order local = target->localOrder;
+  _policies.rateLimit.gate(
+      localId,
+      [this, localId]
+      {
+        sendCancels({localId});
+      },
+      [this, local]
+      {
+        publishRateLimited(local, true);
+      });
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::cancelOrders(std::span<const OrderId> ids)
+{
+  std::vector<OrderId> known;
+  std::vector<Order> locals;
+  for (OrderId id : ids)
+  {
+    auto target = _orderTracker->get(id);
+    if (!target)
+    {
+      LRVX_LOG_ERROR("[HL] cancelOrders: no orderState for localId " << id);
+      continue;
+    }
+    known.push_back(id);
+    locals.push_back(target->localOrder);
+  }
+  if (known.empty())
+  {
+    return;
+  }
+  const OrderId gateId = known.front();
+  _policies.rateLimit.gate(
+      gateId,
+      [this, known]
+      {
+        sendCancels(known);
+      },
+      [this, locals]
+      {
+        for (const auto& local : locals)
+        {
+          publishRateLimited(local, true);
+        }
+      });
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::sendCancels(const std::vector<OrderId>& localIds)
+{
+  // [by oid][fast]: a fast cancel cannot reach a trigger order, and one action
+  // names its orders either by oid or by cloid.
+  std::vector<CancelTarget> groups[2][2];
+  for (OrderId id : localIds)
+  {
+    auto state = _orderTracker->get(id);
+    if (!state)
+    {
+      LRVX_LOG_ERROR("[HL] cancel: no orderState for localId " << id);
+      continue;
+    }
+    CancelTarget t;
+    t.order = state->localOrder;
+    const AssetRef ref = resolveAsset(t.order.symbol);
+    if (!ref.error.empty())
+    {
+      publishCancelRejected(t.order, ref.error);
+      continue;
+    }
+    t.asset = ref.asset;
+    t.oid = venueOid(id, state->exchangeOrderId);
+    t.cloid = state->clientOrderId;
+    if (!t.oid && t.cloid.empty())
+    {
+      publishCancelRejected(t.order, "neither an exchange order id nor a cloid is known for it");
+      continue;
+    }
+    t.trigger = restsUntriggered(t.order.type);
+    const bool fast = _options.fastCancel && !t.trigger;
+    groups[t.oid ? 1 : 0][fast ? 1 : 0].push_back(std::move(t));
+  }
+  sendCancelGroup(std::move(groups[1][1]), true, true);
+  sendCancelGroup(std::move(groups[1][0]), true, false);
+  sendCancelGroup(std::move(groups[0][1]), false, true);
+  sendCancelGroup(std::move(groups[0][0]), false, false);
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::sendCancelGroup(std::vector<CancelTarget> targets,
+                                                          bool byOid, bool fast)
+{
+  if (targets.empty())
+  {
+    return;
+  }
+
+  hl::Result<std::string> body;
+  std::string actionJson;
+  std::string_view type;
+  if (byOid)
+  {
+    hl::action::Cancel action;
+    action.fast = fast;
+    for (const auto& t : targets)
+    {
+      action.cancels.push_back({t.asset, *t.oid});
+    }
+    body = _exchange->signedBody(action, sendOptions());
+    actionJson = action.json(hl::ActionContext{});
+    type = hl::action::Cancel::type;
+  }
+  else
+  {
+    hl::action::CancelByCloid action;
+    action.fast = fast;
+    for (const auto& t : targets)
+    {
+      action.cancels.push_back({t.asset, t.cloid});
+    }
+    body = _exchange->signedBody(action, sendOptions());
+    actionJson = action.json(hl::ActionContext{});
+    type = hl::action::CancelByCloid::type;
+  }
+  if (!body)
+  {
+    for (const auto& t : targets)
+    {
+      publishCancelRejected(t.order, body.error);
+    }
+    return;
+  }
+
+  std::vector<OrderId> ids;
+  for (const auto& t : targets)
+  {
+    ids.push_back(t.order.id);
+    _policies.timeout.trackCancel(t.order.id);
+  }
+  _logger->info("[HL] " + std::string(type) + " localId=" + idList(ids) + " action=" + actionJson);
+
+  auto shared = std::make_shared<std::vector<CancelTarget>>(std::move(targets));
+  post(std::move(body.value),
+       [this, shared](hl::Result<std::string> raw)
+       {
+         const auto& targets = *shared;
+         for (const auto& t : targets)
+         {
+           _policies.timeout.clearPending(t.order.id);
+         }
+         if (!raw)
+         {
+           for (const auto& t : targets)
+           {
+             publishCancelRejected(t.order, transportError(raw.error));
+           }
+           return;
+         }
+         // A top-level "ok" alone is not a cancel: each order's own status can
+         // still be an error, and that order then stays live at the venue.
+         auto answer = hl::decodeExchangeResponse<hl::CancelResponse>(raw.value);
+         if (!answer)
+         {
+           for (const auto& t : targets)
+           {
+             publishCancelRejected(t.order, answer.error);
+           }
+           return;
+         }
+         const auto& statuses = answer.value.statuses;
+         for (size_t i = 0; i < targets.size(); ++i)
+         {
+           const auto& t = targets[i];
+           if (i >= statuses.size())
+           {
+             publishCancelRejected(t.order, "the answer carried no status for this cancel");
+             continue;
+           }
+           if (statuses[i].isSuccess())
+           {
+             _orderTracker->onCanceled(t.order.id);
+             _ledger->complete(t.order.id);
+           }
+           else
+           {
+             publishCancelRejected(t.order, statuses[i].error);
+           }
+         }
+       });
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::replaceOrder(OrderId oldLocalId, const Order& n)
+{
+  auto target = _orderTracker->get(oldLocalId);
+  if (!target)
+  {
+    LRVX_LOG_ERROR("[HL] replaceOrder: no orderState for oldLocalId " << oldLocalId);
+    publishReplaceRejected(n, n, kRejectUnknownOrder);
+    return;
+  }
+
+  Order local = target->localOrder;
+  _policies.rateLimit.gate(
+      oldLocalId,
+      [this, oldLocalId, n]
+      {
+        sendReplaceOrder(oldLocalId, n);
+      },
+      [this, local]
+      {
+        publishRateLimited(local, true);
+      });
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldLocalId, const Order& n)
+{
+  auto orderState = _orderTracker->get(oldLocalId);
+  if (!orderState)
+  {
+    LRVX_LOG_ERROR("[HL] replaceOrder: no orderState for oldLocalId " << oldLocalId);
+    publishReplaceRejected(n, n, kRejectUnknownOrder);
+    return;
+  }
+
+  const std::string exId = orderState->exchangeOrderId;
+  const std::string cloid = orderState->clientOrderId;
+  const Order current = orderState->localOrder;
+
+  // The tracker and the ledger tell the old order from its replacement by
+  // engine id. An id the ledger alone holds is an order whose submit is not
+  // answered yet; the tracker would take the replacement under it and then
+  // refuse the order the id was submitted for.
+  if (_orderTracker->get(n.id) || _ledger->knows(n.id))
+  {
+    publishReplaceRejected(current, n,
+                           "replaceOrder: the replacement needs an engine order id of its own; " +
+                               std::to_string(n.id) + " already names an order");
+    return;
+  }
+
+  // HL's modify without always_place takes a non-trigger order only, with
+  // tif Alo or a Gtc that would not execute, which the venue overrides to
+  // Alo. This connector does not
+  // send always_place: it places the new order even when the cancel of the
+  // old one failed, which for a stop means two of them. A trigger order is
+  // therefore replaced by cancelling it and submitting a new one, and a
+  // modify that names one is refused here rather than by the venue.
+  if (restsUntriggered(n.type))
+  {
+    publishReplaceRejected(current, n,
+                           "replaceOrder: Hyperliquid's modify takes a non-trigger order; cancel "
+                           "the trigger order and submit a new one (oldLocalId " +
+                               std::to_string(oldLocalId) + ")");
+    return;
+  }
+
+  const AssetRef ref = resolveAsset(n.symbol);
+  if (!ref.error.empty())
+  {
+    publishReplaceRejected(current, n, ref.error);
+    return;
+  }
+  if (auto why = orderRefusal(ref, false); !why.empty())
+  {
+    publishReplaceRejected(current, n, why);
+    return;
+  }
+  auto built = buildOrderWire(n, ref.info, ref.assetClass, ref.asset, ref.szDecimals, cloid);
+  if (!built.error.empty())
+  {
+    publishReplaceRejected(current, n, built.error);
+    return;
+  }
+
+  hl::action::Modify action;
+  action.order = std::move(built.wire);
+  const std::optional<uint64_t> oldOid = venueOid(oldLocalId, exId);
+  if (oldOid)
+  {
+    action.oid = *oldOid;
+  }
+  else if (!cloid.empty())
+  {
+    // A leg the venue acknowledged without an oid (a bare "waitingForFill",
+    // or a status shape this connector does not know) is addressed by cloid.
+    action.oid = cloid;
+  }
+  else
+  {
+    publishReplaceRejected(current, n,
+                           "replaceOrder: neither an exchange order id nor a cloid is known for "
+                           "localId " +
+                               std::to_string(oldLocalId));
+    return;
+  }
+
+  // Announced before the request leaves: the venue's frame for the modify
+  // can come before its answer, and its new oid must reach the replacement.
+  if (!cloid.empty() && !_ledger->beginReplace(cloid, n))
+  {
+    publishReplaceRejected(
+        current, n,
+        "replaceOrder: the order ledger cannot take the replacement of localId " +
+            std::to_string(oldLocalId) +
+            " (the order has ended there, or a modify of it is in flight)");
+    return;
+  }
+
+  auto body = _exchange->signedBody(action, sendOptions());
+  if (!body)
+  {
+    if (!cloid.empty())
+    {
+      _ledger->abortReplace(cloid);
+    }
+    publishReplaceRejected(current, n, body.error);
+    return;
+  }
+
+  _logger->info("[HL] modify localId=" + std::to_string(oldLocalId) + " newLocalId=" +
+                std::to_string(n.id) + " action=" + action.json(hl::ActionContext{}));
+
+  _policies.timeout.trackReplace(oldLocalId);
+
+  post(std::move(body.value),
+       [this, oldLocalId, oldOid, n, cloid, current,
+        dex = dexOf(ref.assetClass, ref.info.symbol)](hl::Result<std::string> raw)
+       {
+         _policies.timeout.clearPending(oldLocalId);
+         std::optional<std::string> refusal;
+         if (!raw)
+         {
+           refusal = transportError(raw.error);
+         }
+         else if (auto answer = hl::decodeExchangeResponse<hl::action::Modify::Response>(raw.value);
+                  !answer)
+         {
+           refusal = answer.error;
+         }
+         else
+         {
+           refusal = firstStatusError(raw.value);
+         }
+         // A refusal or a lost answer gives the replacement up, unless the
+         // venue's frame already bound its new oid: the venue issues one only
+         // for a modify it carried out.
+         bool stands = false;
+         if (refusal && !cloid.empty() && !_ledger->abortReplace(cloid))
+         {
+           const std::optional<Order> named = _ledger->findByCloid(cloid);
+           stands = named && named->id == n.id;
+         }
+         if (refusal && !stands)
+         {
+           publishReplaceRejected(current, n, *refusal);
+           return;
+         }
+         if (refusal)
+         {
+           _logger->warn("[HL] modify localId=" + std::to_string(oldLocalId) +
+                         " newLocalId=" + std::to_string(n.id) + ": " + *refusal +
+                         "; the venue had already reported the replacement, which stands");
+         }
+         // Both turns: a REPLACED the stream published is out first, and no
+         // event of the replacement goes out before the REPLACED published here.
+         std::string newExchangeId;
+         {
+           const auto oldTurn = takeTurn(oldLocalId);
+           const auto newTurn = takeTurn(n.id);
+           if (!cloid.empty())
+           {
+             _ledger->commitReplace(cloid);
+           }
+           // The modify's answer carries no oid; the stream may have bound it
+           // already. The old oid is never the replacement's.
+           if (auto oid = _ledger->oidOf(n.id))
+           {
+             newExchangeId = std::to_string(*oid);
+           }
+           _orderTracker->onReplaced(oldLocalId, n, newExchangeId, cloid);
+           if (cloid.empty())
+           {
+             publishReplaced(current, n);
+           }
+           else
+           {
+             publishDueReplaced(oldLocalId);
+           }
+         }
+         if (cloid.empty())
+         {
+           _logger->error("[HL] modify localId=" + std::to_string(oldLocalId) +
+                          " newLocalId=" + std::to_string(n.id) +
+                          ": the order had no cloid, so its replacement has neither an oid nor "
+                          "a cloid here and cannot be cancelled through this executor");
+           return;
+         }
+         if (const Quantity early = _ledger->track(n.id); early.raw() > 0)
+         {
+           _orderTracker->onFilled(n.id, early);
+         }
+         if (newExchangeId.empty())
+         {
+           learnReplacementOid(n, cloid, oldOid, dex);
+         }
+       });
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::learnReplacementOid(const Order& replacement,
+                                                              const std::string& cloid,
+                                                              std::optional<uint64_t> oldOid,
+                                                              std::string dex)
+{
+  const std::string user = queryUser();
+  if (user.empty())
+  {
+    _logger->warn("[HL] replacement " + std::to_string(replacement.id) +
+                  ": no account address to read its oid from openOrders with; it is addressed "
+                  "by its cloid until the user stream reports the oid");
+    return;
+  }
+  const OrderId id = replacement.id;
+  pollVenue(
+      hl::info::OpenOrders{user, std::move(dex)},
+      [this, id, cloid, oldOid](const hl::Result<std::vector<hl::OpenOrder>>& answer)
+      {
+        if (const auto bound = _ledger->oidOf(id))
+        {
+          _orderTracker->onExchangeOrderId(id, std::to_string(*bound));
+          return true;
+        }
+        const auto state = _orderTracker->get(id);
+        if (!state || state->isTerminal())
+        {
+          return true;
+        }
+        if (!answer)
+        {
+          return false;
+        }
+        for (const auto& o : answer.value)
+        {
+          if (o.cloid != cloid || o.oid == oldOid)
+          {
+            continue;
+          }
+          if (_ledger->bindOid(cloid, o.oid) && _ledger->oidOf(id) == o.oid)
+          {
+            _orderTracker->onExchangeOrderId(id, std::to_string(o.oid));
+            _logger->info("[HL] replacement " + std::to_string(id) + " is oid " +
+                          std::to_string(o.oid) + " (openOrders)");
+            return true;
+          }
+        }
+        return false;
+      },
+      [this, id, cloid](const std::string& last)
+      {
+        _logger->error("[HL] replacement " + std::to_string(id) + " (cloid " + cloid +
+                       "): its oid did not show in openOrders (" + last +
+                       "); it is addressed by its cloid");
+      });
+}
 
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::setLeverage(SymbolId symbol, int leverage, bool isCross,
@@ -1404,10 +3387,7 @@ void HyperliquidOrderExecutorT<Policies>::sendSetLeverage(SymbolId symbol, int l
   auto fail = [&](const std::string& reason)
   {
     LRVX_LOG_ERROR("[HL] setLeverage: " << reason);
-    if (onResult)
-    {
-      onResult(false, reason);
-    }
+    std::ignore = callUser(onResult, false, reason);
   };
 
   if (leverage < 1)
@@ -1415,319 +3395,319 @@ void HyperliquidOrderExecutorT<Policies>::sendSetLeverage(SymbolId symbol, int l
     fail("leverage must be at least 1, got " + std::to_string(leverage));
     return;
   }
-  auto info = _registry->getSymbolInfo(symbol);
-  if (!info)
+  const AssetRef ref = resolveAsset(symbol);
+  if (!ref.error.empty())
   {
-    fail("unknown symbol id");
+    fail(ref.error);
     return;
   }
-  int asset = assetIdFor(info->symbol);
-  if (asset < 0)
+  if (ref.assetClass == HyperliquidAssetClass::Spot)
   {
-    fail(assetMissingReason(info->symbol));
+    fail(spotRefusal("leverage", ref.info.symbol, kVenueSpotNoMargin));
     return;
   }
-
-  // Key order as in the SDK's Exchange.update_leverage; it is signed.
-  const std::string action = "{\"type\":\"updateLeverage\",\"asset\":" + std::to_string(asset) +
-                             ",\"isCross\":" + (isCross ? "true" : "false") +
-                             ",\"leverage\":" + std::to_string(leverage) + "}";
-
-  auto body = signedBody(action, hl::nextNonceMs());
-  if (!body)
+  if (isCross && !ref.isolatedOnly.empty())
   {
-    fail("signing via SDK helper failed");
+    fail(ref.info.symbol + " takes isolated margin only (" + ref.isolatedOnly +
+         " in its meta entry); set its leverage with isCross false");
     return;
   }
+  hl::action::UpdateLeverage action;
+  action.asset = ref.asset;
+  action.isCross = isCross;
+  action.leverage = leverage;
+  sendForResult(action, "updateLeverage " + ref.info.symbol, std::move(onResult));
+}
 
-  _logger->info("[HL] updateLeverage " + info->symbol + " action=" + action);
-
-  const std::string coin = info->symbol;
-  _transport->post(
-      _url, *body, {{"Content-Type", "application/json"}},
-      [coin, leverage, isCross, onResult](std::string_view resp)
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::updateIsolatedMargin(SymbolId symbol, Volume amount,
+                                                               ResultCallback onResult)
+{
+  _policies.rateLimit.gate(
+      kNoOrderId,
+      [this, symbol, amount, onResult]
       {
-        // Success is {"status":"ok","response":{"type":"default"}}; a
-        // refusal is {"status":"err","response":"<reason>"}.
-        simdjson::dom::parser parser;
-        simdjson::padded_string padded(resp);
-        auto parsed = parser.parse(padded);
-        std::string_view status;
-        if (!parsed.error())
-        {
-          auto st = parsed.value()["status"].get_string();
-          if (!st.error())
-          {
-            status = st.value_unsafe();
-          }
-        }
-        if (status == "ok")
-        {
-          LRVX_LOG_INFO("[HL] leverage set to "
-                        << leverage << "x " << (isCross ? "cross" : "isolated") << " for " << coin);
-          if (onResult)
-          {
-            onResult(true, "");
-          }
-          return;
-        }
-        std::string reason;
-        if (!parsed.error())
-        {
-          auto r = parsed.value()["response"].get_string();
-          if (!r.error())
-          {
-            reason = std::string(r.value_unsafe());
-          }
-        }
-        if (reason.empty())
-        {
-          reason = std::string(resp);
-        }
-        LRVX_LOG_ERROR("[HL] setLeverage failed for " << coin << ": " << reason);
+        sendUpdateIsolatedMargin(symbol, amount, onResult);
+      },
+      [onResult]
+      {
         if (onResult)
         {
-          onResult(false, reason);
+          onResult(false, "client-side rate limit");
         }
-      },
-      [coin, onResult](std::string_view err)
+      });
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::sendUpdateIsolatedMargin(SymbolId symbol, Volume amount,
+                                                                   ResultCallback onResult)
+{
+  auto fail = [&](const std::string& reason)
+  {
+    LRVX_LOG_ERROR("[HL] updateIsolatedMargin: " << reason);
+    std::ignore = callUser(onResult, false, reason);
+  };
+
+  if (amount.raw() == 0 || amount.raw() % kMicroUsdRaw != 0)
+  {
+    fail("the amount must be a nonzero whole number of 0.000001 USDC");
+    return;
+  }
+  const AssetRef ref = resolveAsset(symbol);
+  if (!ref.error.empty())
+  {
+    fail(ref.error);
+    return;
+  }
+  if (ref.assetClass == HyperliquidAssetClass::Spot)
+  {
+    fail(spotRefusal("isolated margin", ref.info.symbol, kVenueSpotNoMargin));
+    return;
+  }
+  if (amount.raw() < 0 && ref.strictIsolated)
+  {
+    fail(ref.info.symbol +
+         " is marginMode \"strictIsolated\" in its meta entry: margin cannot be removed from its "
+         "position");
+    return;
+  }
+  hl::action::UpdateIsolatedMargin action;
+  action.asset = ref.asset;
+  action.isBuy = true;
+  action.ntli = amount.raw() / kMicroUsdRaw;
+  sendForResult(action, "updateIsolatedMargin " + ref.info.symbol, std::move(onResult));
+}
+
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::scheduleCancel(std::optional<UnixNanos> at,
+                                                         ResultCallback onResult)
+{
+  _policies.rateLimit.gate(
+      kNoOrderId,
+      [this, at, onResult]
       {
-        LRVX_LOG_ERROR("[HL] setLeverage transport error for " << coin << ": " << err);
+        sendScheduleCancel(at, onResult);
+      },
+      [onResult]
+      {
         if (onResult)
         {
-          onResult(false, std::string("Transport error: ") + std::string(err));
+          onResult(false, "client-side rate limit");
         }
       });
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::cancelOrder(OrderId localId)
+void HyperliquidOrderExecutorT<Policies>::sendScheduleCancel(std::optional<UnixNanos> at,
+                                                             ResultCallback onResult)
 {
-  // Resolved before the gate so a refused cancel is reported against the
-  // order it targeted instead of vanishing while the tracker keeps reporting
-  // that order live.
-  auto target = _orderTracker->get(localId);
-  if (!target)
+  if (!_setupError.empty())
   {
-    LRVX_LOG_ERROR("[HL] cancelOrder: no orderState for localId " << localId);
+    LRVX_LOG_ERROR("[HL] scheduleCancel: " << _setupError);
+    std::ignore = callUser(onResult, false, _setupError);
     return;
   }
+  hl::action::ScheduleCancel action;
+  if (at)
+  {
+    const int64_t atMs = at->raw() / kNsPerMs;
+    const int64_t earliest = static_cast<int64_t>(wallClockMs()) + kMinScheduleCancelLeadMs;
+    if (atMs < earliest)
+    {
+      const std::string reason = "a scheduled cancel must be at least 5 s ahead";
+      LRVX_LOG_ERROR("[HL] scheduleCancel: " << reason);
+      std::ignore = callUser(onResult, false, reason);
+      return;
+    }
+    action.time = static_cast<uint64_t>(atMs);
+  }
+  sendForResult(action, "scheduleCancel", std::move(onResult));
+}
 
-  Order local = target->localOrder;
+template <typename Policies>
+void HyperliquidOrderExecutorT<Policies>::submitTwap(const HyperliquidTwapRequest& request,
+                                                     TwapCallback onResult)
+{
   _policies.rateLimit.gate(
-      localId,
-      [this, localId]
+      kNoOrderId,
+      [this, request, onResult]
       {
-        sendCancelOrder(localId);
+        sendTwap(request, onResult);
       },
-      [this, local]
+      [onResult]
       {
-        publishRateLimited(local);
+        if (onResult)
+        {
+          onResult(hl::Result<uint64_t>{{}, "client-side rate limit"});
+        }
       });
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::sendCancelOrder(OrderId localId)
+void HyperliquidOrderExecutorT<Policies>::sendTwap(const HyperliquidTwapRequest& request,
+                                                   TwapCallback onResult)
 {
-  auto orderState = _orderTracker->get(localId);
-  if (!orderState)
+  auto fail = [&](const std::string& reason)
   {
-    LRVX_LOG_ERROR("[HL] cancelOrder: no orderState for localId " << localId);
+    LRVX_LOG_ERROR("[HL] twapOrder: " << reason);
+    std::ignore = callUser(onResult, hl::Result<uint64_t>{{}, reason});
+  };
+
+  if (request.minutes < kTwapMinMinutes || request.minutes > kTwapMaxMinutes)
+  {
+    fail("TWAP minutes must be within 5..1440, got " + std::to_string(request.minutes));
     return;
   }
-  const Order target = orderState->localOrder;
-  if (orderState->clientOrderId.empty())
+  const AssetRef ref = resolveAsset(request.symbol);
+  if (!ref.error.empty())
   {
-    publishCancelRejected(target, "no cloid known for the order");
+    fail(ref.error);
+    return;
+  }
+  if (auto why = orderRefusal(ref, false); !why.empty())
+  {
+    fail(why);
+    return;
+  }
+  if (ref.assetClass == HyperliquidAssetClass::Spot && request.reduceOnly)
+  {
+    fail(spotRefusal("a reduce-only TWAP", ref.info.symbol, kVenueSpotReduceOnly));
+    return;
+  }
+  if (request.quantity.raw() <= 0)
+  {
+    fail("TWAP size is not positive");
+    return;
+  }
+  if (request.quantity.raw() % hlSizeStepRaw(ref.szDecimals) != 0)
+  {
+    fail(kRejectQuantityOffLot);
     return;
   }
 
-  auto symbol = target.symbol;
-  auto info = _registry->getSymbolInfo(symbol);
-  if (!info)
-  {
-    publishCancelRejected(target, "unknown symbol id");
-    return;
-  }
+  hl::action::TwapOrder action;
+  action.asset = ref.asset;
+  action.isBuy = request.side == Side::BUY;
+  action.size = hl::wireDecimal(request.quantity);
+  action.reduceOnly = request.reduceOnly;
+  action.minutes = request.minutes;
+  action.randomize = request.randomize;
 
-  int asset = assetIdFor(info->symbol);
-  if (asset < 0)
-  {
-    publishCancelRejected(target, assetMissingReason(info->symbol));
-    return;
-  }
-
-  std::string action;
-  action.reserve(128);
-  action += "{\"type\":\"cancelByCloid\",\"cancels\":[{\"asset\":" + std::to_string(asset) +
-            ",\"cloid\":\"" + orderState->clientOrderId + "\"}]}";
-
-  auto body = signedBody(action, hl::nextNonceMs());
+  auto body = _exchange->signedBody(action, sendOptions());
   if (!body)
   {
-    publishCancelRejected(target, "signing via SDK helper failed");
+    fail(body.error);
     return;
   }
+  _logger->info("[HL] twapOrder " + ref.info.symbol +
+                " action=" + action.json(hl::ActionContext{}));
 
-  _logger->info("[HL] cancelByCloid localId=" + std::to_string(localId) + " action=" + action);
-
-  _policies.timeout.trackCancel(localId);
-
-  _transport->post(
-      _url, *body, {{"Content-Type", "application/json"}},
-      [this, localId, target](std::string_view resp)
-      {
-        _policies.timeout.clearPending(localId);
-
-        // A top-level "ok" alone is not a cancel: the order's own status can
-        // still be an error, and the order then stays live at the venue.
-        const HlActionAck ack = readHlActionAck(resp);
-        if (ack.ok)
-        {
-          _orderTracker->onCanceled(localId);
-        }
-        else
-        {
-          publishCancelRejected(target, ack.reason);
-        }
-      },
-      [this, localId, target](std::string_view err)
-      {
-        _policies.timeout.clearPending(localId);
-        publishCancelRejected(target, "Transport error: " + std::string(err));
-      });
+  post(std::move(body.value),
+       [this, onResult](hl::Result<std::string> raw)
+       {
+         hl::Result<uint64_t> out;
+         if (!raw)
+         {
+           out.error = transportError(raw.error);
+         }
+         else if (auto answer = hl::decodeExchangeResponse<hl::TwapOrderResponse>(raw.value);
+                  !answer)
+         {
+           out.error = answer.error;
+         }
+         else if (answer.value.status.error)
+         {
+           out.error = *answer.value.status.error;
+         }
+         else
+         {
+           out.value = *answer.value.status.twapId();
+         }
+         if (!out.ok())
+         {
+           _logger->error("[HL] twapOrder failed: " + out.error);
+         }
+         if (!callUser(onResult, std::move(out)))
+         {
+           return;
+         }
+       });
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::replaceOrder(OrderId oldLocalId, const Order& n)
+void HyperliquidOrderExecutorT<Policies>::cancelTwap(SymbolId symbol, uint64_t twapId,
+                                                     ResultCallback onResult)
 {
-  auto target = _orderTracker->get(oldLocalId);
-  if (!target)
-  {
-    LRVX_LOG_ERROR("[HL] replaceOrder: no orderState for oldLocalId " << oldLocalId);
-    return;
-  }
-
-  Order local = target->localOrder;
   _policies.rateLimit.gate(
-      oldLocalId,
-      [this, oldLocalId, n]
+      kNoOrderId,
+      [this, symbol, twapId, onResult]
       {
-        sendReplaceOrder(oldLocalId, n);
+        sendCancelTwap(symbol, twapId, onResult);
       },
-      [this, local]
+      [onResult]
       {
-        publishRateLimited(local);
+        if (onResult)
+        {
+          onResult(false, "client-side rate limit");
+        }
       });
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldLocalId, const Order& n)
+void HyperliquidOrderExecutorT<Policies>::sendCancelTwap(SymbolId symbol, uint64_t twapId,
+                                                         ResultCallback onResult)
 {
-  auto orderState = _orderTracker->get(oldLocalId);
-  if (!orderState)
+  auto fail = [&](const std::string& reason)
   {
-    LRVX_LOG_ERROR("[HL] replaceOrder: no orderState for oldLocalId " << oldLocalId);
+    LRVX_LOG_ERROR("[HL] twapCancel: " << reason);
+    std::ignore = callUser(onResult, false, reason);
+  };
+
+  const AssetRef ref = resolveAsset(symbol);
+  if (!ref.error.empty())
+  {
+    fail(ref.error);
     return;
   }
+  hl::action::TwapCancel action;
+  action.asset = ref.asset;
+  action.twapId = twapId;
 
-  auto exId = orderState->exchangeOrderId;
-  auto cloid = orderState->clientOrderId;
-  const Order current = orderState->localOrder;
-
-  // HL's modify without always_place takes a non-trigger order only, with
-  // tif Alo or a Gtc that would not execute, which the venue overrides to
-  // Alo (exchange endpoint docs, "Modify an order"). This connector does not
-  // send always_place: it places the new order even when the cancel of the
-  // old one failed, which for a stop means two of them. A trigger order is
-  // therefore replaced by cancelling it and submitting a new one, and a
-  // modify that names one is refused here rather than by the venue.
-  if (isTriggerType(n.type))
-  {
-    publishReplaceRejected(current, n,
-                           "replaceOrder: Hyperliquid's modify takes a non-trigger order; cancel "
-                           "the trigger order and submit a new one (oldLocalId " +
-                               std::to_string(oldLocalId) + ")");
-    return;
-  }
-
-  auto info = _registry->getSymbolInfo(n.symbol);
-  if (!info)
-  {
-    publishReplaceRejected(current, n, "unknown symbol id");
-    return;
-  }
-  int asset = assetIdFor(info->symbol);
-  if (asset < 0)
-  {
-    publishReplaceRejected(current, n, assetMissingReason(info->symbol));
-    return;
-  }
-
-  auto wire = buildOrderWire(n, *info, asset, szDecimalsFor(info->symbol), cloid);
-  if (!wire.error.empty())
-  {
-    publishReplaceRejected(current, n, wire.error);
-    return;
-  }
-  const std::string& orderObj = wire.wire;
-
-  // HL's modify takes the order as an oid (a number) or a cloid (a string).
-  // A leg the venue acknowledged without an oid (a bare "waitingForTrigger",
-  // or a status shape this connector does not know) is addressed by cloid.
-  std::string target;
-  if (!exId.empty())
-  {
-    target = exId;
-  }
-  else if (!cloid.empty())
-  {
-    target = "\"" + cloid + "\"";
-  }
-  else
-  {
-    publishReplaceRejected(current, n,
-                           "replaceOrder: neither an exchange order id nor a cloid is known for "
-                           "localId " +
-                               std::to_string(oldLocalId));
-    return;
-  }
-
-  std::string action = "{\"type\":\"modify\",\"oid\":" + target + ",\"order\":" + orderObj + "}";
-
-  auto body = signedBody(action, hl::nextNonceMs());
+  auto body = _exchange->signedBody(action, sendOptions());
   if (!body)
   {
-    publishReplaceRejected(current, n, "signing via SDK helper failed");
+    fail(body.error);
     return;
   }
+  _logger->info("[HL] twapCancel " + ref.info.symbol +
+                " action=" + action.json(hl::ActionContext{}));
 
-  _logger->info("[HL] modify localId=" + std::to_string(oldLocalId) +
-                " newLocalId=" + std::to_string(n.id) + " action=" + action);
-
-  _policies.timeout.trackReplace(oldLocalId);
-
-  _transport->post(
-      _url, *body, {{"Content-Type", "application/json"}},
-      [this, oldLocalId, exId, n, cloid, current](std::string_view resp)
-      {
-        _policies.timeout.clearPending(oldLocalId);
-
-        const HlActionAck ack = readHlActionAck(resp);
-        if (ack.ok)
-        {
-          _orderTracker->onReplaced(oldLocalId, n, exId, cloid);
-        }
-        else
-        {
-          publishReplaceRejected(current, n, ack.reason);
-        }
-      },
-      [this, oldLocalId, n, current](std::string_view err)
-      {
-        _policies.timeout.clearPending(oldLocalId);
-        publishReplaceRejected(current, n, "Transport error: " + std::string(err));
-      });
+  post(std::move(body.value),
+       [this, onResult](hl::Result<std::string> raw)
+       {
+         std::string reason;
+         if (!raw)
+         {
+           reason = transportError(raw.error);
+         }
+         else if (auto answer = hl::decodeExchangeResponse<hl::TwapCancelResponse>(raw.value);
+                  !answer)
+         {
+           reason = answer.error;
+         }
+         else if (!answer.value.status.isSuccess())
+         {
+           reason = answer.value.status.error;
+         }
+         if (!reason.empty())
+         {
+           _logger->error("[HL] twapCancel failed: " + reason);
+         }
+         if (!callUser(onResult, reason.empty(), reason))
+         {
+           return;
+         }
+       });
 }
 
 template class HyperliquidOrderExecutorT<NoPolicies>;

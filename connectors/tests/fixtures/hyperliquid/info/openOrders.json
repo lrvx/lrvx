@@ -1,0 +1,30 @@
+[
+  {
+    "coin": "BTC",
+    "side": "A",
+    "limitPx": "44250.0",
+    "sz": "0.2",
+    "oid": 625731154720,
+    "timestamp": 1796440345665,
+    "origSz": "0.2"
+  },
+  {
+    "coin": "BTC",
+    "side": "A",
+    "limitPx": "44225.0",
+    "sz": "0.2",
+    "oid": 625731154719,
+    "timestamp": 1796440345665,
+    "origSz": "0.2"
+  },
+  {
+    "coin": "BTC",
+    "side": "A",
+    "limitPx": "39242.0",
+    "sz": "0.0",
+    "oid": 625725493587,
+    "timestamp": 1796439990716,
+    "origSz": "0.0",
+    "reduceOnly": true
+  }
+]

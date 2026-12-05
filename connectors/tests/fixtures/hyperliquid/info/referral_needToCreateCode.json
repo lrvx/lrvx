@@ -1,0 +1,22 @@
+{
+  "referredBy": null,
+  "cumVlm": "3091501265.9299998283",
+  "unclaimedRewards": "0.0",
+  "claimedRewards": "0.0",
+  "builderRewards": "0.0",
+  "referrerState": {
+    "stage": "needToCreateCode"
+  },
+  "rewardHistory": [],
+  "tokenToState": [
+    [
+      0,
+      {
+        "cumVlm": "3091501265.9299998283",
+        "unclaimedRewards": "0.0",
+        "claimedRewards": "0.0",
+        "builderRewards": "0.0"
+      }
+    ]
+  ]
+}

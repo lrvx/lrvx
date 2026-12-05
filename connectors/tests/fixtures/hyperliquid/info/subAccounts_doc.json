@@ -1,0 +1,36 @@
+[
+  {
+    "name": "Test",
+    "subAccountUser": "0x0000000000000000000000000000000000000011",
+    "master": "0x0000000000000000000000000000000000000012",
+    "clearinghouseState": {
+      "marginSummary": {
+        "accountValue": "29.78001",
+        "totalNtlPos": "0.0",
+        "totalRawUsd": "29.78001",
+        "totalMarginUsed": "0.0"
+      },
+      "crossMarginSummary": {
+        "accountValue": "29.78001",
+        "totalNtlPos": "0.0",
+        "totalRawUsd": "29.78001",
+        "totalMarginUsed": "0.0"
+      },
+      "crossMaintenanceMarginUsed": "0.0",
+      "withdrawable": "29.78001",
+      "assetPositions": [],
+      "time": 1733968369395
+    },
+    "spotState": {
+      "balances": [
+        {
+          "coin": "USDC",
+          "token": 0,
+          "total": "0.22",
+          "hold": "0.0",
+          "entryNtl": "0.0"
+        }
+      ]
+    }
+  }
+]

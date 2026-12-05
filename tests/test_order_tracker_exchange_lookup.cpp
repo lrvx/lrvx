@@ -129,3 +129,67 @@ TEST(OrderTrackerExchangeLookup, CapacityEvictionDropsIndexEntriesWithTheirOrder
   ASSERT_TRUE(hit.has_value());
   EXPECT_EQ(*hit, 3u);
 }
+
+TEST(OrderTrackerExchangeLookup, AnIdLearntAfterEntryIsSetAndIndexed)
+{
+  OrderTracker tracker;
+
+  // Entered before the venue named its id.
+  tracker.onSubmitted(makeOrder(3), "", "cloid-3");
+  EXPECT_FALSE(tracker.findLocalIdByExchangeOrderId("x-300").has_value());
+
+  EXPECT_TRUE(tracker.onExchangeOrderId(3, "x-300"));
+  EXPECT_EQ(tracker.get(3)->exchangeOrderId, "x-300");
+  EXPECT_EQ(tracker.get(3)->clientOrderId, "cloid-3");
+  auto hit = tracker.findLocalIdByExchangeOrderId("x-300");
+  ASSERT_TRUE(hit.has_value());
+  EXPECT_EQ(*hit, 3u);
+
+  // The same id again is not a change.
+  EXPECT_TRUE(tracker.onExchangeOrderId(3, "x-300"));
+}
+
+TEST(OrderTrackerExchangeLookup, AnIdLearntNeverOverwritesOne)
+{
+  OrderTracker tracker;
+  tracker.onSubmitted(makeOrder(4), "x-400");
+
+  EXPECT_FALSE(tracker.onExchangeOrderId(4, "x-401"));
+  EXPECT_EQ(tracker.get(4)->exchangeOrderId, "x-400");
+  EXPECT_FALSE(tracker.findLocalIdByExchangeOrderId("x-401").has_value());
+}
+
+TEST(OrderTrackerExchangeLookup, AnIdLearntForNothingOrEmptyChangesNothing)
+{
+  OrderTracker tracker;
+  EXPECT_FALSE(tracker.onExchangeOrderId(5, "x-500"));
+  EXPECT_FALSE(tracker.findLocalIdByExchangeOrderId("x-500").has_value());
+
+  tracker.onSubmitted(makeOrder(6), "");
+  EXPECT_FALSE(tracker.onExchangeOrderId(6, ""));
+  EXPECT_TRUE(tracker.get(6)->exchangeOrderId.empty());
+}
+
+TEST(OrderTrackerExchangeLookup, AnIdLearntForAReplacementAndATerminalOrder)
+{
+  OrderTracker tracker;
+  tracker.onSubmitted(makeOrder(1), "old-id", "c");
+  tracker.onReplaced(1, makeOrder(2), "", "c");
+
+  EXPECT_TRUE(tracker.onExchangeOrderId(2, "new-id"));
+  EXPECT_EQ(*tracker.findLocalIdByExchangeOrderId("new-id"), 2u);
+  EXPECT_EQ(*tracker.findLocalIdByExchangeOrderId("old-id"), 1u);
+
+  // A late answer can name the id of an order that has ended meanwhile.
+  tracker.onSubmitted(makeOrder(8), "");
+  tracker.onCanceled(8);
+  EXPECT_TRUE(tracker.onExchangeOrderId(8, "x-800"));
+  EXPECT_EQ(*tracker.findLocalIdByExchangeOrderId("x-800"), 8u);
+  EXPECT_EQ(tracker.getStatus(8), OrderEventStatus::CANCELED);
+
+  // Pruned with its entry.
+  tracker.pruneTerminal();
+  EXPECT_FALSE(tracker.findLocalIdByExchangeOrderId("x-800").has_value());
+  EXPECT_FALSE(tracker.findLocalIdByExchangeOrderId("old-id").has_value());
+  EXPECT_EQ(*tracker.findLocalIdByExchangeOrderId("new-id"), 2u);
+}

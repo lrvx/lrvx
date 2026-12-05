@@ -1,0 +1,17 @@
+{
+  "tokenToState": [
+    [
+      0,
+      {
+        "borrow": {"basis": "0.0", "value": "0.0"},
+        "supply": {"basis": "44.69295862", "value": "44.69692314"}
+      }
+    ],
+    [
+      1105,
+      {"borrow": {"basis": "0.0", "value": "0.0"}, "supply": {"basis": "0.0", "value": "0.0"}}
+    ]
+  ],
+  "health": "healthy",
+  "healthFactor": null
+}

@@ -1,0 +1,9 @@
+{
+ "category": "indices",
+ "description": "XYZ100 tracks a modified market-capitalization-weighted index of 100 of the largest, most actively-traded, non-financial companies that are listed on a U.S. stock exchange, serving as a benchmark for large-cap U.S. technology and growth equities.",
+ "displayName": "XYZ100",
+ "keywords": [
+  "nasdaq",
+  "qqq"
+ ]
+}

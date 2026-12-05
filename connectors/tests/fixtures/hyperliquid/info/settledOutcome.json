@@ -1,0 +1,11 @@
+{
+  "spec": {
+    "outcome": 1,
+    "name": "Recurring",
+    "description": "class:priceBinary|underlying:BTC|expiry:20260504-0600|targetPrice:78213|period:1d",
+    "sideSpecs": [{"name": "Yes"}, {"name": "No"}],
+    "quoteToken": "USDH"
+  },
+  "settleFraction": "1.0",
+  "details": "price:79980"
+}

@@ -381,8 +381,10 @@ TEST(UnpricedFill, HyperliquidDoesNotPublishAnInlineFillWithoutAnAveragePrice)
   EXPECT_TRUE(listener.fills().empty())
       << "the venue reported no avgPx; publishing the fill anyway books the position at price 0";
   EXPECT_FALSE(listener.anyEventCarriedFillQty());
-  ASSERT_EQ(listener.statuses().size(), 1u) << "the order's state still reaches the engine";
-  EXPECT_EQ(listener.statuses()[0], OrderEventStatus::ACCEPTED);
+  // SUBMITTED leads, as for every acknowledged order.
+  ASSERT_EQ(listener.statuses().size(), 2u) << "the order's state still reaches the engine";
+  EXPECT_EQ(listener.statuses()[0], OrderEventStatus::SUBMITTED);
+  EXPECT_EQ(listener.statuses()[1], OrderEventStatus::ACCEPTED);
 
   orderBus.stop();
 }

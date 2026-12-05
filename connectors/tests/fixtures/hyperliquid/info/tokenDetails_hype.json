@@ -1,0 +1,48 @@
+{
+ "name": "HYPE",
+ "maxSupply": "1000000000.0",
+ "totalSupply": "998610513.0035494566",
+ "circulatingSupply": "300749111.4293755889",
+ "szDecimals": 2,
+ "weiDecimals": 8,
+ "midPx": "58.4555",
+ "markPx": "58.462",
+ "prevDayPx": "64.038",
+ "genesis": {
+  "userBalances": [
+   [
+    "0x0000000000000000000000000000000000000001",
+    "1819.26"
+   ],
+   [
+    "0x0000000000000000000000000000000000000002",
+    "8197.37"
+   ],
+   [
+    "0x0000000000000000000000000000000000000003",
+    "149.82"
+   ]
+  ],
+  "existingTokenBalances": [],
+  "blacklistUsers": []
+ },
+ "deployer": null,
+ "deployGas": "0.0",
+ "deployTime": "2024-11-29T06:45:52.532",
+ "seededUsdc": "0.0",
+ "nonCirculatingUserBalances": [
+  [
+   "0x0000000000000000000000000000000000000004",
+   "238503496.7485038042"
+  ],
+  [
+   "0xfefefefefefefefefefefefefefefefefefefefe",
+   "49978658.5047392324"
+  ],
+  [
+   "0x0000000000000000000000000000000000000000",
+   "1673.78676325"
+  ]
+ ],
+ "futureEmissions": "409377569.4876851439"
+}

@@ -1,0 +1,96 @@
+{
+  "name": "Hyperliquidity Provider (HLP)",
+  "vaultAddress": "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+  "leader": "0x677d831aef5328190852e24f13c46cac05f984e7",
+  "description": "This community-owned vault provides liquidity to Hyperliquid through multiple market making strategies, performs liquidations, and accrues platform fees.",
+  "portfolio": [
+    [
+      "day",
+      {
+        "accountValueHistory": [
+          [1796352687193, "158388770.3868460059"],
+          [1796354286668, "158389526.2275780141"],
+          [1796356174297, "158390692.5302059948"]
+        ],
+        "pnlHistory": [[1796352687193, "0.0"], [1796354286668, "864.600732"], [1796356174297, "2122.59336"]],
+        "vlm": "0.0"
+      }
+    ],
+    [
+      "week",
+      {
+        "accountValueHistory": [
+          [1795834382775, "151716125.9893240035"],
+          [1795845277780, "151718595.3103199899"],
+          [1795856040372, "151762367.396243006"]
+        ],
+        "pnlHistory": [[1795834382775, "0.0"], [1795845277780, "-951.709004"], [1795856040372, "146.426919"]],
+        "vlm": "0.0"
+      }
+    ],
+    [
+      "month",
+      {
+        "accountValueHistory": [
+          [1793836353903, "151216308.0327180028"],
+          [1793923005149, "150875043.8037590086"],
+          [1794009008555, "150745821.5988219976"]
+        ],
+        "pnlHistory": [
+          [1793836353903, "0.0"],
+          [1793923005149, "38892.591041"],
+          [1794009008555, "64819.896104"]
+        ],
+        "vlm": "0.0"
+      }
+    ]
+  ],
+  "apr": 0.08907765118994189,
+  "followerState": null,
+  "leaderFraction": 0.00245946781314878,
+  "leaderCommission": 0.0,
+  "followers": [
+    {
+      "user": "0x0000000000000000000000000000000000000001",
+      "vaultEquity": "317410.675214765",
+      "pnl": "67410.675213765",
+      "allTimePnl": "74863.529700765",
+      "daysFollowing": 713,
+      "vaultEntryTime": 1734786976034,
+      "lockupUntil": 1747658825285
+    },
+    {
+      "user": "0x0000000000000000000000000000000000000002",
+      "vaultEquity": "967208.908556233",
+      "pnl": "414700.9475472331",
+      "allTimePnl": "498457.582843233",
+      "daysFollowing": 1100,
+      "vaultEntryTime": 1701343962388,
+      "lockupUntil": 1733743542040
+    },
+    {
+      "user": "Leader",
+      "vaultEquity": "368469.7721928225",
+      "pnl": "279739.6649248225",
+      "allTimePnl": "279743.5561168225",
+      "daysFollowing": 1310,
+      "vaultEntryTime": 1683243596849,
+      "lockupUntil": 1687702696528
+    }
+  ],
+  "maxDistributable": 9630979.83864,
+  "maxWithdrawable": 0.0,
+  "isClosed": false,
+  "relationship": {
+    "type": "parent",
+    "data": {
+      "childAddresses": [
+        "0x010461c14e146ac35fe42271bdc1134ee31c703a",
+        "0x2e3d94f0562703b25c83308a05046ddaf9a8dd14",
+        "0x2ed5c4484ea3ff8b57d5f2fb152a40d9f2b68308"
+      ]
+    }
+  },
+  "allowDeposits": true,
+  "alwaysCloseOnWithdraw": false
+}

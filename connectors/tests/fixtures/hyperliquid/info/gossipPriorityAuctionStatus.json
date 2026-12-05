@@ -1,0 +1,30 @@
+[
+ [
+  "192.0.2.1",
+  "198.51.100.2",
+  null
+ ],
+ [
+  {
+   "startTimeSeconds": 1796439600,
+   "durationSeconds": 180,
+   "startGas": "52.2085331",
+   "currentGas": "36.09541669",
+   "endGas": null
+  },
+  {
+   "startTimeSeconds": 1796439600,
+   "durationSeconds": 180,
+   "startGas": "2.9710606",
+   "currentGas": "2.08326486",
+   "endGas": null
+  },
+  {
+   "startTimeSeconds": 1796439600,
+   "durationSeconds": 180,
+   "startGas": "0.1",
+   "currentGas": "0.1",
+   "endGas": null
+  }
+ ]
+]

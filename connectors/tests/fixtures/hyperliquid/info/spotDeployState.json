@@ -1,0 +1,10 @@
+{
+ "states": [],
+ "gasAuction": {
+  "startTimeSeconds": 1796425200,
+  "durationSeconds": 111600,
+  "startGas": "1092.5598835",
+  "currentGas": "1015.8575729",
+  "endGas": null
+ }
+}

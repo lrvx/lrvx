@@ -1,0 +1,80 @@
+[
+  {
+    "name": "Swing long",
+    "subAccountUser": "0x0000000000000000000000000000000000000006",
+    "master": "0x0000000000000000000000000000000000000001",
+    "clearinghouseState": {
+      "marginSummary": {
+        "accountValue": "0.0",
+        "totalNtlPos": "0.0",
+        "totalRawUsd": "0.0",
+        "totalMarginUsed": "0.0"
+      },
+      "crossMarginSummary": {
+        "accountValue": "0.0",
+        "totalNtlPos": "0.0",
+        "totalRawUsd": "0.0",
+        "totalMarginUsed": "0.0"
+      },
+      "crossMaintenanceMarginUsed": "0.0",
+      "withdrawable": "0.0",
+      "assetPositions": [],
+      "time": 1796440379287
+    },
+    "spotState": {
+      "balances": []
+    }
+  },
+  {
+    "name": "ZEC long",
+    "subAccountUser": "0x0000000000000000000000000000000000000007",
+    "master": "0x0000000000000000000000000000000000000001",
+    "clearinghouseState": {
+      "marginSummary": {
+        "accountValue": "0.0",
+        "totalNtlPos": "0.0",
+        "totalRawUsd": "0.0",
+        "totalMarginUsed": "0.0"
+      },
+      "crossMarginSummary": {
+        "accountValue": "0.0",
+        "totalNtlPos": "0.0",
+        "totalRawUsd": "0.0",
+        "totalMarginUsed": "0.0"
+      },
+      "crossMaintenanceMarginUsed": "0.0",
+      "withdrawable": "0.0",
+      "assetPositions": [],
+      "time": 1796440379287
+    },
+    "spotState": {
+      "balances": []
+    }
+  },
+  {
+    "name": "MON long",
+    "subAccountUser": "0x0000000000000000000000000000000000000008",
+    "master": "0x0000000000000000000000000000000000000001",
+    "clearinghouseState": {
+      "marginSummary": {
+        "accountValue": "0.0",
+        "totalNtlPos": "0.0",
+        "totalRawUsd": "0.0",
+        "totalMarginUsed": "0.0"
+      },
+      "crossMarginSummary": {
+        "accountValue": "0.0",
+        "totalNtlPos": "0.0",
+        "totalRawUsd": "0.0",
+        "totalMarginUsed": "0.0"
+      },
+      "crossMaintenanceMarginUsed": "0.0",
+      "withdrawable": "0.0",
+      "assetPositions": [],
+      "time": 1796440379287
+    },
+    "spotState": {
+      "balances": []
+    }
+  }
+]

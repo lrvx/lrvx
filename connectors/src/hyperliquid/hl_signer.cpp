@@ -1,5 +1,7 @@
 #include "lrvx-connectors/hyperliquid/hl_signer.h"
 
+#include "lrvx-connectors/hyperliquid/hl_crypto.h"
+
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -167,10 +169,8 @@ static socket_t connect_unix(const char* path, int timeout_ms = kSignerTimeoutMs
 
 }  // namespace
 
-static std::string escape_json(const std::string& s)
+static void append_escaped(std::string& o, const std::string& s)
 {
-  std::string o;
-  o.reserve(s.size() + 16);
   for (char c : s)
   {
     switch (c)
@@ -201,17 +201,25 @@ static std::string escape_json(const std::string& s)
         break;
     }
   }
-  return o;
 }
 
-static std::string build_request_json(const HlSignParams& p)
+// The request carries the raw key, so it is written straight into j, never
+// through a temporary, and j is reserved for the longest possible request: a
+// reallocation would free a buffer holding the key without wiping it.
+// Escaping at most doubles a string; the rest fits in the slack.
+static void build_request_json(const HlSignParams& p, std::string& j)
 {
-  std::string j = "{";
-  j += "\"action_json\":\"" + escape_json(p.actionJson) + "\"";
-  j += ",\"nonce\":" + std::to_string(p.nonceMs);
-  j += ",\"is_mainnet\":" + std::string(p.isMainnet ? "true" : "false");
-  j += ",\"private_key\":\"" + escape_json(p.privateKeyHex) + "\"";
-  j += ",\"active_pool\":";
+  const size_t pool = p.activePoolJson ? p.activePoolJson->size() : 0;
+  j.reserve(2 * p.actionJson.size() + 2 * p.privateKeyHex.size() + pool + 256);
+  j += "{\"action_json\":\"";
+  append_escaped(j, p.actionJson);
+  j += "\",\"nonce\":";
+  j += std::to_string(p.nonceMs);
+  j += ",\"is_mainnet\":";
+  j += p.isMainnet ? "true" : "false";
+  j += ",\"private_key\":\"";
+  append_escaped(j, p.privateKeyHex);
+  j += "\",\"active_pool\":";
   if (p.activePoolJson && !p.activePoolJson->empty())
   {
     j += *p.activePoolJson;
@@ -230,8 +238,26 @@ static std::string build_request_json(const HlSignParams& p)
     j += "null";
   }
   j += "}";
-  return j;
 }
+
+// Wipes a string's whole buffer when it leaves scope, whichever way it leaves.
+class WipedString
+{
+ public:
+  WipedString() = default;
+  ~WipedString()
+  {
+    _s.resize(_s.capacity());
+    detail::cleanse(_s.data(), _s.size());
+  }
+  WipedString(const WipedString&) = delete;
+  WipedString& operator=(const WipedString&) = delete;
+
+  std::string& get() noexcept { return _s; }
+
+ private:
+  std::string _s;
+};
 
 // Where hl_signerd listens, overridable because /dev/shm is Linux-only.
 static constexpr const char* HL_SIGNER_DEFAULT_SOCKET = "/dev/shm/hl_sign.sock";
@@ -265,7 +291,9 @@ std::optional<HlSig> hl_sign_with_sdk(const HlSignParams& p)
 
   // Built only once the transport is known to be trustworthy: no reason to
   // have the key in a buffer we might never be allowed to send.
-  const std::string req = build_request_json(p);
+  WipedString request;
+  build_request_json(p, request.get());
+  const std::string& req = request.get();
 
   socket_t fd = connect_unix(path.c_str(), kSignerTimeoutMs);
   if (fd == INVALID_SOCK)

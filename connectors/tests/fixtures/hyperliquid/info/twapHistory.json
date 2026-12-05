@@ -1,0 +1,65 @@
+[
+  {
+    "time": 1789043162,
+    "state": {
+      "coin": "ETH",
+      "user": "0x0000000000000000000000000000000000000001",
+      "side": "B",
+      "sz": "10.0",
+      "executedSz": "10.0",
+      "executedNtl": "24624.00449",
+      "minutes": 90,
+      "reduceOnly": false,
+      "randomize": false,
+      "timestamp": 1789037760857,
+      "trigger": null,
+      "stopPx": null
+    },
+    "status": {
+      "status": "finished"
+    },
+    "twapId": 2203356
+  },
+  {
+    "time": 1759886354,
+    "state": {
+      "coin": "ZEC",
+      "user": "0x0000000000000000000000000000000000000001",
+      "side": "B",
+      "sz": "30.0",
+      "executedSz": "5.15",
+      "executedNtl": "658.515",
+      "minutes": 180,
+      "reduceOnly": false,
+      "randomize": true,
+      "timestamp": 1759884492127,
+      "trigger": null,
+      "stopPx": null
+    },
+    "status": {
+      "status": "error",
+      "description": "Insufficient margin to place order."
+    }
+  },
+  {
+    "time": 1782324547,
+    "state": {
+      "coin": "BTC",
+      "user": "0x0000000000000000000000000000000000000001",
+      "side": "B",
+      "sz": "4.0",
+      "executedSz": "2.54545",
+      "executedNtl": "151246.6153",
+      "minutes": 60,
+      "reduceOnly": false,
+      "randomize": false,
+      "timestamp": 1782322246274,
+      "trigger": null,
+      "stopPx": null
+    },
+    "status": {
+      "status": "terminated"
+    },
+    "twapId": 1967569
+  }
+]

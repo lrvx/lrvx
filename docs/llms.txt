@@ -45,6 +45,7 @@ Documentation is grouped below by Diátaxis category — pick the section matchi
 
 - [How-to index](https://docs.lrvx.dev/how-to/): Task-oriented recipes
 - [Strategy class shapes](https://docs.lrvx.dev/how-to/strategy-classes/): Strategy, SignalStrategy, when to pick which
+- [Hyperliquid](https://docs.lrvx.dev/how-to/hyperliquid/): Every info request, exchange action and websocket feed; executor, user stream, native signing
 - [Read the touch from a strategy](https://docs.lrvx.dev/how-to/read-the-touch/): Best bid / ask that follow top-of-book frames; last_touch_ns versus last_update_ns
 - [Run a backtest](https://docs.lrvx.dev/how-to/backtest/): Replay-driven backtest setup
 - [Realistic fills](https://docs.lrvx.dev/how-to/backtest-realistic-fills/): Slippage and queue simulation

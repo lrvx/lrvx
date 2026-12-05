@@ -33,7 +33,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
 #include <filesystem>
+#include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -198,7 +204,8 @@ struct Harness
   std::unique_ptr<HyperliquidOrderExecutor> executor;
 
   explicit Harness(const char* logName, std::string restUrl = "https://unused.invalid/exchange",
-                   int metaFailures = 0, std::optional<std::string> vaultAddress = std::nullopt)
+                   int metaFailures = 0, std::optional<std::string> vaultAddress = std::nullopt,
+                   bool mainnet = true)
   {
     gSignedActions.clear();
     gSignedActivePools.clear();
@@ -217,7 +224,7 @@ struct Harness
 
     executor = std::make_unique<HyperliquidOrderExecutor>(
         std::move(owner), std::move(restUrl), "aa", &registry, &tracker, makeLogger(logName),
-        "0xacct", std::move(vaultAddress), true);
+        "0xacct", std::move(vaultAddress), mainnet);
     bus.subscribe(&log);
     bus.start();
     executor->setOrderBus(&bus);
@@ -378,6 +385,37 @@ TEST(HyperliquidTriggerOrders, RestingTriggerIsPendingTriggerAndCancellable)
   ASSERT_EQ(cloids.size(), 1u);
   EXPECT_EQ(st->clientOrderId, cloids[0]);
 
+  // The oid is known, so the cancel goes by it; a trigger order's cancel
+  // never carries the fast flag.
+  h.transport->responses.push_back(
+      R"({"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}})");
+  h.executor->cancelOrder(10);
+  ASSERT_EQ(h.transport->calls.size(), 2u);
+  EXPECT_EQ(actionOf(h.transport->calls[1]), R"({"type":"cancel","cancels":[{"a":0,"o":777}]})");
+  EXPECT_FALSE(h.tracker.isActive(10));
+}
+
+// A trigger order the venue acknowledged without an oid is cancelled by its
+// cloid.
+TEST(HyperliquidTriggerOrders, RestingTriggerWithoutAnOidIsCancelledByCloid)
+{
+  Harness h("hl_trig_rest_cloid.log");
+  h.transport->responses.push_back(
+      R"({"status":"ok","response":{"type":"order","data":{"statuses":["waitingForTrigger"]}}})");
+  h.executor->submitOrder(stopMarketSell(h.btc));
+
+  auto evs = h.events();
+  EXPECT_EQ(statusesFor(evs, 10),
+            (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
+                                           OrderEventStatus::PENDING_TRIGGER}));
+  auto st = h.tracker.get(10);
+  ASSERT_TRUE(st.has_value());
+  EXPECT_TRUE(st->exchangeOrderId.empty());
+  ASSERT_EQ(h.transport->calls.size(), 1u);
+  const auto cloids = cloidsIn(h.transport->calls[0]);
+  ASSERT_EQ(cloids.size(), 1u);
+  EXPECT_EQ(st->clientOrderId, cloids[0]);
+
   h.transport->responses.push_back(
       R"({"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}})");
   h.executor->cancelOrder(10);
@@ -407,7 +445,27 @@ TEST(HyperliquidTriggerOrders, TriggerWithoutTriggerPriceIsRejected)
   EXPECT_FALSE(h.tracker.exists(14));
 }
 
-TEST(HyperliquidTriggerOrders, TrailingAndIcebergAreRejectedOnTheBus)
+TEST(HyperliquidTriggerOrders, IcebergIsRejectedOnTheBus)
+{
+  Harness h("hl_trig_ice.log");
+  Order ice;
+  ice.id = 16;
+  ice.symbol = h.btc;
+  ice.side = Side::SELL;
+  ice.type = OrderType::ICEBERG;
+  ice.price = Price::fromDouble(59000.0);
+  ice.quantity = Quantity::fromDouble(1.0);
+  ice.trailingCallbackRate = 100;
+  h.executor->submitOrder(ice);
+
+  EXPECT_TRUE(h.transport->calls.empty());
+  EXPECT_TRUE(gSignedActions.empty());
+  auto evs = h.events();
+  EXPECT_EQ(statusesFor(evs, 16), (std::vector<OrderEventStatus>{OrderEventStatus::REJECTED}));
+  EXPECT_FALSE(h.tracker.exists(16));
+}
+
+TEST(HyperliquidTriggerOrders, TrailingStopIsSentAndPendingTrigger)
 {
   Harness h("hl_trig_trail.log");
   Order o;
@@ -418,17 +476,21 @@ TEST(HyperliquidTriggerOrders, TrailingAndIcebergAreRejectedOnTheBus)
   o.price = Price::fromDouble(59000.0);
   o.quantity = Quantity::fromDouble(1.0);
   o.trailingCallbackRate = 100;
+  h.transport->responses.push_back(
+      R"({"status":"ok","response":{"type":"trailingStop","data":{"oid":4321}}})");
   h.executor->submitOrder(o);
 
-  Order ice = o;
-  ice.id = 16;
-  ice.type = OrderType::ICEBERG;
-  h.executor->submitOrder(ice);
-
-  EXPECT_TRUE(h.transport->calls.empty());
+  ASSERT_EQ(h.transport->calls.size(), 1u);
+  EXPECT_EQ(actionOf(h.transport->calls[0]).rfind(R"({"type":"trailingStop",)", 0), 0u)
+      << actionOf(h.transport->calls[0]);
+  ASSERT_EQ(gSignedActions.size(), 1u);
+  EXPECT_EQ(gSignedActions[0], actionOf(h.transport->calls[0]));
   auto evs = h.events();
-  EXPECT_EQ(statusesFor(evs, 15), (std::vector<OrderEventStatus>{OrderEventStatus::REJECTED}));
-  EXPECT_EQ(statusesFor(evs, 16), (std::vector<OrderEventStatus>{OrderEventStatus::REJECTED}));
+  EXPECT_EQ(statusesFor(evs, 15),
+            (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
+                                           OrderEventStatus::PENDING_TRIGGER}));
+  ASSERT_TRUE(h.tracker.get(15).has_value());
+  EXPECT_EQ(h.tracker.get(15)->exchangeOrderId, "4321");
 }
 
 TEST(HyperliquidTriggerOrders, VenueErrorOnTriggerIsRejected)
@@ -439,9 +501,11 @@ TEST(HyperliquidTriggerOrders, VenueErrorOnTriggerIsRejected)
       R"({"error":"Reduce only order would increase position."}]}}})");
   h.executor->submitOrder(stopMarketSell(h.btc));
 
+  // A venue refusal is still the venue's answer, so SUBMITTED leads.
   auto evs = h.events();
-  ASSERT_EQ(statusesFor(evs, 10), (std::vector<OrderEventStatus>{OrderEventStatus::REJECTED}));
-  EXPECT_EQ(evs[0].rejectReason, "Reduce only order would increase position.");
+  ASSERT_EQ(statusesFor(evs, 10), (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
+                                                                 OrderEventStatus::REJECTED}));
+  EXPECT_EQ(evs[1].rejectReason, "Reduce only order would increase position.");
   EXPECT_FALSE(h.tracker.exists(10));
 }
 
@@ -512,7 +576,8 @@ TEST(HyperliquidPositionTpsl, BareWaitingStatusesAndPerLegErrors)
   EXPECT_EQ(statusesFor(evs, 24),
             (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
                                            OrderEventStatus::PENDING_TRIGGER}));
-  EXPECT_EQ(statusesFor(evs, 25), (std::vector<OrderEventStatus>{OrderEventStatus::REJECTED}));
+  EXPECT_EQ(statusesFor(evs, 25), (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
+                                                                 OrderEventStatus::REJECTED}));
   ASSERT_TRUE(h.tracker.get(24).has_value());
   EXPECT_FALSE(h.tracker.get(24)->clientOrderId.empty()) << "cancellable by cloid";
   EXPECT_FALSE(h.tracker.exists(25));
@@ -634,6 +699,76 @@ TEST(HyperliquidMarketPrice, SlippageGoesOnTheAggressiveSide)
   EXPECT_EQ(marketPriceWithSlippage(Price::fromDouble(100.0), Side::SELL, 1.0).raw(), 0);
 }
 
+// The arithmetic is exact, so a value halfway between two 5-significant-figure
+// prices goes to the aggressive side: up for a buy, down for a sell.
+TEST(HyperliquidMarketPrice, ExactHalfwayValueGoesToTheAggressiveSide)
+{
+  // 947.3 * 1.05 = 994.665.
+  EXPECT_EQ(marketPriceWithSlippage(Price::fromRaw(94'730'000'000), Side::BUY, 0.05).raw(),
+            99'467'000'000);
+  // 6891.5 * 0.9 = 6202.35.
+  EXPECT_EQ(marketPriceWithSlippage(Price::fromRaw(689'150'000'000), Side::SELL, 0.10).raw(),
+            620'230'000'000);
+  // The integer rounding from 100000 up follows the same rule.
+  EXPECT_EQ(marketPriceWithSlippage(Price::fromRaw(10'000'050'000'000), Side::BUY, 0.0).raw(),
+            10'000'100'000'000);
+  EXPECT_EQ(marketPriceWithSlippage(Price::fromRaw(10'000'050'000'000), Side::SELL, 0.0).raw(),
+            10'000'000'000'000);
+}
+
+// Slippage is rounded to 8 decimals: one that rounds to 1 is outside [0, 1)
+// and refused, as is a result that does not fit a Price.
+TEST(HyperliquidMarketPrice, SlippageRoundingToOneOrAnOverflowIsRefused)
+{
+  EXPECT_EQ(marketPriceWithSlippage(Price::fromRaw(10'000'000'000), Side::SELL, 0.999999999).raw(),
+            0);
+  EXPECT_EQ(marketPriceWithSlippage(Price::fromRaw(10'000'000'000), Side::BUY, 0.999999999).raw(),
+            0);
+  // 0.99999999 is the largest slippage there is: 100 * 1.99999999 is 200.00.
+  EXPECT_EQ(marketPriceWithSlippage(Price::fromRaw(10'000'000'000), Side::BUY, 0.99999999).raw(),
+            20'000'000'000);
+  EXPECT_EQ(
+      marketPriceWithSlippage(Price::fromRaw(std::numeric_limits<int64_t>::max()), Side::BUY, 0.5)
+          .raw(),
+      0);
+}
+
+// A market trigger's limit is the trigger moved 10% to the aggressive side,
+// with the same exact arithmetic.
+TEST(HyperliquidTriggerOrders, MarketTriggerLimitIsExactAtAHalfwayValue)
+{
+  Harness h("hl_trig_tie.log");
+  Order sell;
+  sell.id = 14;
+  sell.symbol = h.btc;
+  sell.side = Side::SELL;
+  sell.type = OrderType::STOP_MARKET;
+  sell.triggerPrice = Price::fromRaw(689'150'000'000);  // 6891.5; 0.9 of it is 6202.35
+  sell.quantity = Quantity::fromDouble(0.5);
+  sell.flags.reduceOnly = 1;
+  h.executor->submitOrder(sell);
+
+  Order buy;
+  buy.id = 15;
+  buy.symbol = h.pepe;
+  buy.side = Side::BUY;
+  buy.type = OrderType::TAKE_PROFIT_MARKET;
+  buy.triggerPrice = Price::fromRaw(860'550'000);  // 8.6055; 1.1 of it is 9.46605
+  buy.quantity = Quantity::fromDouble(10.0);
+  buy.flags.reduceOnly = 1;
+  h.executor->submitOrder(buy);
+
+  ASSERT_EQ(h.transport->calls.size(), 2u);
+  EXPECT_EQ(maskCloids(actionOf(h.transport->calls[0])),
+            R"({"type":"order","orders":[{"a":0,"b":false,"p":"6202.3","s":"0.5","r":true,)"
+            R"("t":{"trigger":{"isMarket":true,"triggerPx":"6891.5","tpsl":"sl"}},)"
+            R"("c":"CLOID"}],"grouping":"na"})");
+  EXPECT_EQ(maskCloids(actionOf(h.transport->calls[1])),
+            R"({"type":"order","orders":[{"a":2,"b":true,"p":"9.4661","s":"10","r":true,)"
+            R"("t":{"trigger":{"isMarket":true,"triggerPx":"8.6055","tpsl":"tp"}},)"
+            R"("c":"CLOID"}],"grouping":"na"})");
+}
+
 TEST(HyperliquidMarketPrice, UnpricedMarketOrderIsRejectedNotSentAtZero)
 {
   Harness h("hl_mkt_zero.log");
@@ -683,9 +818,9 @@ TEST(HyperliquidPrecision, PricesAndSizesFollowSzDecimalsAndFiveSigFigs)
 }
 
 // A limit price off HL's grid -- six significant figures, or more decimals
-// than 6 - szDecimals -- used to be rounded to nearest, which for a buy can
-// be a better price than the strategy asked for. It is refused with the
-// simulator's reason instead, before anything is signed or sent.
+// than 6 - szDecimals -- is refused with the simulator's reason, never
+// rounded to a price the strategy did not ask for, and nothing is signed or
+// sent.
 TEST(HyperliquidPrecision, LimitPriceOffTheGridIsRefusedNotRounded)
 {
   Harness h("hl_prec_off.log");
@@ -882,16 +1017,78 @@ TEST(HyperliquidAssetMap, LoadedOnFirstFetchReportsLoaded)
 // /info endpoint next to the executor's rest URL.
 TEST(HyperliquidAssetMap, InfoUrlIsDerivedFromTheRestUrl)
 {
-  Harness h("hl_assets_testnet.log", "https://api.hyperliquid-testnet.xyz/exchange");
+  Harness h("hl_assets_testnet.log", "https://api.hyperliquid-testnet.xyz/exchange", 0,
+            std::nullopt, /*mainnet=*/false);
   ASSERT_EQ(h.transport->infoUrls.size(), 1u);
   EXPECT_EQ(h.transport->infoUrls[0], "https://api.hyperliquid-testnet.xyz/info");
 }
 
-TEST(HyperliquidAssetMap, RestUrlWithoutExchangeSuffixFallsBackToMainnetInfo)
+// A URL without "/exchange" reads /info on the same base, so a testnet setup
+// never gets the mainnet asset ids.
+TEST(HyperliquidAssetMap, RestUrlWithoutExchangeSuffixReadsInfoOnTheSameBase)
 {
-  Harness h("hl_assets_fallback.log", "http://127.0.0.1:9/custom");
+  Harness h("hl_assets_base.log", "http://127.0.0.1:9/custom");
   ASSERT_EQ(h.transport->infoUrls.size(), 1u);
-  EXPECT_EQ(h.transport->infoUrls[0], "https://api.hyperliquid.xyz/info");
+  EXPECT_EQ(h.transport->infoUrls[0], "http://127.0.0.1:9/custom/info");
+
+  Harness testnet("hl_assets_testnet_base.log", "https://api.hyperliquid-testnet.xyz", 0,
+                  std::nullopt, /*mainnet=*/false);
+  ASSERT_EQ(testnet.transport->infoUrls.size(), 1u);
+  EXPECT_EQ(testnet.transport->infoUrls[0], "https://api.hyperliquid-testnet.xyz/info");
+  EXPECT_TRUE(testnet.executor->assetsLoaded());
+}
+
+// The network the key signs for and the host the asset map comes from must
+// agree: a mismatch reads no map and refuses every call with the reason.
+TEST(HyperliquidAssetMap, ANetworkThatDisagreesWithTheHostRefusesEveryCall)
+{
+  for (const bool mainnet : {true, false})
+  {
+    const std::string url = mainnet ? "https://api.hyperliquid-testnet.xyz/exchange"
+                                    : "https://api.hyperliquid.xyz/exchange";
+    Harness h("hl_assets_network.log", url, 0, std::nullopt, mainnet);
+    EXPECT_TRUE(h.transport->infoUrls.empty()) << url;
+    EXPECT_FALSE(h.executor->assetsLoaded());
+    const std::string why = h.executor->assetLoadError(HyperliquidAssetClass::Perp);
+    EXPECT_NE(why.find(mainnet ? "signs for mainnet" : "signs for the testnet"), std::string::npos)
+        << why;
+
+    Order o;
+    o.id = 5;
+    o.symbol = h.btc;
+    o.side = Side::BUY;
+    o.type = OrderType::LIMIT;
+    o.price = Price::fromDouble(60000.0);
+    o.quantity = Quantity::fromDouble(0.001);
+    o.timeInForce = TimeInForce::GTC;
+    h.executor->submitOrder(o);
+
+    std::optional<std::pair<bool, std::string>> leverage;
+    h.executor->setLeverage(h.btc, 3, true,
+                            [&](bool ok, const std::string& detail)
+                            {
+                              leverage.emplace(ok, detail);
+                            });
+    std::optional<std::pair<bool, std::string>> scheduled;
+    h.executor->scheduleCancel(std::nullopt,
+                               [&](bool ok, const std::string& detail)
+                               {
+                                 scheduled.emplace(ok, detail);
+                               });
+
+    EXPECT_TRUE(h.transport->calls.empty()) << "nothing may be sent";
+    EXPECT_TRUE(h.transport->infoUrls.empty()) << "no map may be read";
+    const auto events = h.events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].status, OrderEventStatus::REJECTED);
+    EXPECT_EQ(events[0].rejectReason, why);
+    ASSERT_TRUE(leverage);
+    EXPECT_FALSE(leverage->first);
+    EXPECT_EQ(leverage->second, why);
+    ASSERT_TRUE(scheduled);
+    EXPECT_FALSE(scheduled->first);
+    EXPECT_EQ(scheduled->second, why);
+  }
 }
 
 // ---------------------------------------------------------------- logging
@@ -967,7 +1164,7 @@ TEST(HyperliquidLogging, ActionsAreLoggedWithoutTheirSignature)
   };
   EXPECT_TRUE(has("[HL] order grouping=na localIds=80 "));
   EXPECT_TRUE(has("[HL] modify localId=80 newLocalId=81 "));
-  EXPECT_TRUE(has("[HL] cancelByCloid localId=80 "));
+  EXPECT_TRUE(has("[HL] cancel localId=80 action="));
   EXPECT_TRUE(has("[HL] updateLeverage BTC "));
   EXPECT_TRUE(has("[HL] order grouping=positionTpsl localIds=82,83 "));
 }
@@ -1083,7 +1280,7 @@ TEST(HyperliquidVaultAddress, LeverageAndPositionTpslCarryTheVault)
   }
 }
 
-TEST(HyperliquidAssetMap, MainnetFallbackIsLoggedAsAWarning)
+TEST(HyperliquidAssetMap, ARestUrlWithoutExchangeSuffixIsLoggedAsAWarning)
 {
   auto owner = std::make_unique<FakeTransport>();
   SymbolRegistry registry;
@@ -1096,17 +1293,15 @@ TEST(HyperliquidAssetMap, MainnetFallbackIsLoggedAsAWarning)
                           [](const std::string& l)
                           {
                             return l.find("does not end with /exchange") != std::string::npos &&
-                                   l.find("https://api.hyperliquid.xyz/info") != std::string::npos;
+                                   l.find("http://127.0.0.1:9/custom/info") != std::string::npos;
                           }));
 }
 
 // ---------------------------------------------------------------- precision boundaries
 
-// HL does not accept a size finer than szDecimals (its docs: at szDecimals 3,
-// 1.0001 is not a valid size). The executor used to truncate such a size and
-// send an order the strategy did not ask for, while a backtest of the same
-// order rejected it. It is refused with the simulator's reason, and nothing
-// is sent.
+// HL does not accept a size finer than szDecimals (at szDecimals 3, 1.0001
+// is not a valid size). Such a size is refused with the simulator's reason,
+// never truncated, and nothing is sent.
 TEST(HyperliquidPrecision, SizeOffTheStepIsRefusedNotTruncated)
 {
   Harness h("hl_sz_boundary.log");
@@ -1531,4 +1726,157 @@ TEST(HyperliquidRateLimit, DestructionWithAQueuedRequestNeverTouchesTheTransport
   EXPECT_EQ(statusesFor(log.events(), 131),
             (std::vector<OrderEventStatus>{OrderEventStatus::REJECTED_RATE_LIMIT}));
   bus.stop();
+}
+
+// ---------------------------------------------------------------- lifetime
+
+namespace
+{
+
+struct OwnThreadProbe
+{
+  std::mutex m;
+  std::condition_variable cv;
+  bool destroyed{false};
+  bool destroyedOnOwnThread{false};
+};
+
+// Answers every request on its own thread and joins it when destroyed, like
+// CurlTransport. Destroyed on that thread, it records the fault and detaches,
+// so the test fails instead of aborting.
+class OwnThreadTransport final : public ITransport
+{
+ public:
+  explicit OwnThreadTransport(std::shared_ptr<OwnThreadProbe> probe)
+      : _probe(std::move(probe)), _state(std::make_shared<State>())
+  {
+    _worker = std::thread(
+        [state = _state]
+        {
+          run(*state);
+        });
+  }
+
+  ~OwnThreadTransport() override
+  {
+    {
+      std::lock_guard lock(_state->m);
+      _state->stopping = true;
+    }
+    _state->cv.notify_all();
+    const bool own = std::this_thread::get_id() == _worker.get_id();
+    if (own)
+    {
+      _worker.detach();
+    }
+    else
+    {
+      _worker.join();
+    }
+    {
+      std::lock_guard lock(_probe->m);
+      _probe->destroyed = true;
+      _probe->destroyedOnOwnThread = own;
+    }
+    _probe->cv.notify_all();
+  }
+
+  void post(std::string_view url, std::string_view,
+            const std::vector<std::pair<std::string_view, std::string_view>>&,
+            MoveOnlyFunction<void(std::string_view)> onSuccess,
+            MoveOnlyFunction<void(std::string_view)>) override
+  {
+    std::string reply =
+        url.ends_with("/info") ? kMeta : R"({"status":"ok","response":{"type":"default"}})";
+    {
+      std::lock_guard lock(_state->m);
+      _state->queue.emplace_back(std::move(onSuccess), std::move(reply));
+    }
+    _state->cv.notify_all();
+  }
+
+ private:
+  struct State
+  {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<std::pair<MoveOnlyFunction<void(std::string_view)>, std::string>> queue;
+    bool stopping{false};
+  };
+
+  static void run(State& s)
+  {
+    for (;;)
+    {
+      std::unique_lock lock(s.m);
+      s.cv.wait(lock,
+                [&]
+                {
+                  return s.stopping || !s.queue.empty();
+                });
+      if (s.stopping)
+      {
+        return;
+      }
+      auto [onSuccess, reply] = std::move(s.queue.front());
+      s.queue.pop_front();
+      lock.unlock();
+      if (onSuccess)
+      {
+        onSuccess(reply);
+      }
+    }
+  }
+
+  std::shared_ptr<OwnThreadProbe> _probe;
+  std::shared_ptr<State> _state;
+  std::thread _worker;
+};
+
+}  // namespace
+
+// Destroyed inside a result callback (on the transport's thread), the executor
+// holds the last reference to its owned transport. Releasing it there would
+// make the transport join its own thread, so it is released elsewhere.
+TEST(HyperliquidExecutorLifetime, DestroyedInsideItsCallbackItReleasesAnOwnedTransportElsewhere)
+{
+  auto probe = std::make_shared<OwnThreadProbe>();
+  SymbolRegistry registry;
+  SymbolInfo info;
+  info.exchange = "hyperliquid";
+  info.symbol = "BTC";
+  info.type = InstrumentType::Future;
+  const SymbolId btc = registry.registerSymbol(info);
+  OrderTracker tracker;
+  auto executor = std::make_unique<HyperliquidOrderExecutor>(
+      std::make_unique<OwnThreadTransport>(probe), "https://unused.invalid/exchange", "aa",
+      &registry, &tracker, makeLogger("hl_own_thread.log"), "0xacct", std::nullopt, true);
+  ASSERT_TRUE(executor->assetsLoaded());
+
+  std::promise<bool> outcome;
+  auto delivered = outcome.get_future();
+  executor->setLeverage(btc, 5, true,
+                        [&](bool ok, const std::string&)
+                        {
+                          executor.reset();
+                          outcome.set_value(ok);
+                        });
+  if (delivered.wait_for(std::chrono::seconds{10}) != std::future_status::ready)
+  {
+    std::fprintf(stderr, "the executor destroyed from inside its own callback never returned\n");
+    std::fflush(nullptr);
+    std::_Exit(1);
+  }
+  EXPECT_TRUE(delivered.get());
+  EXPECT_EQ(executor, nullptr);
+
+  std::unique_lock lock(probe->m);
+  ASSERT_TRUE(probe->cv.wait_for(lock, std::chrono::seconds{10},
+                                 [&]
+                                 {
+                                   return probe->destroyed;
+                                 }))
+      << "the transport was never released";
+  EXPECT_FALSE(probe->destroyedOnOwnThread)
+      << "the transport was destroyed on its own thread, inside the callback";
 }

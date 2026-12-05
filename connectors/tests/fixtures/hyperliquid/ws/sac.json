@@ -1,0 +1,18 @@
+{
+  "#580501": {
+    "prevDayPx": "0.99933",
+    "dayNtlVlm": "10.01464",
+    "markPx": "0.010335",
+    "midPx": "0.49866",
+    "dayBaseVlm": "109.0",
+    "circulatingSupply": "105.0"
+  },
+  "@1107": {
+    "prevDayPx": "0.0",
+    "dayNtlVlm": "0.0",
+    "markPx": "0.005",
+    "midPx": null,
+    "dayBaseVlm": "0.0",
+    "circulatingSupply": "184467440737095.53125"
+  }
+}

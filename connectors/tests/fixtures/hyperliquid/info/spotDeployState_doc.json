@@ -1,0 +1,38 @@
+{
+ "states": [
+  {
+   "token": 150,
+   "spec": {
+    "name": "HYPE",
+    "szDecimals": 2,
+    "weiDecimals": 8
+   },
+   "fullName": "Hyperliquid",
+   "spots": [
+    107
+   ],
+   "maxSupply": 1000000000,
+   "hyperliquidityGenesisBalance": "120000",
+   "totalGenesisBalanceWei": "100000000000000000",
+   "userGenesisBalances": [
+    [
+     "0xdddddddddddddddddddddddddddddddddddddddd",
+     "428062211"
+    ]
+   ],
+   "existingTokenGenesisBalances": [
+    [
+     1,
+     "0"
+    ]
+   ]
+  }
+ ],
+ "gasAuction": {
+  "startTimeSeconds": 1733929200,
+  "durationSeconds": 111600,
+  "startGas": "181305.90046",
+  "currentGas": null,
+  "endGas": "181291.247358"
+ }
+}

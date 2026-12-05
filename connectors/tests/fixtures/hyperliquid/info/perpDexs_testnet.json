@@ -1,0 +1,55 @@
+[
+ null,
+ {
+  "name": "hl3",
+  "fullName": "HIP-3 star test",
+  "deployer": "0x000000000000000000000000000000000000000b",
+  "oracleUpdater": "0x000000000000000000000000000000000000000c",
+  "feeRecipient": "0x000000000000000000000000000000000000000b",
+  "assetToStreamingOiCap": [
+   [
+    "hl3:BTC",
+    "1000000.0"
+   ]
+  ],
+  "subDeployers": [
+   [
+    "registerAsset",
+    [
+     "0x000000000000000000000000000000000000000b"
+    ]
+   ],
+   [
+    {
+     "hip3Star": "setOracle"
+    },
+    [
+     "0x000000000000000000000000000000000000000c",
+     "0x000000000000000000000000000000000000000d"
+    ]
+   ],
+   [
+    "setOracle",
+    [
+     "0x000000000000000000000000000000000000000c"
+    ]
+   ],
+   [
+    {
+     "hip3Star": "modifyApproval"
+    },
+    [
+     "0x000000000000000000000000000000000000000b"
+    ]
+   ]
+  ],
+  "assetToFundingMultiplier": [
+   [
+    "hl3:BTC",
+    "1.0"
+   ]
+  ],
+  "assetToFundingInterestRate": [],
+  "assetToFundingClamp": []
+ }
+]

@@ -1,0 +1,9 @@
+{
+  "liquidation": {
+    "lid": 1234567,
+    "liquidator": "0x0000000000000000000000000000000000000021",
+    "liquidated_user": "0x0000000000000000000000000000000000000001",
+    "liquidated_ntl_pos": "203622.52937",
+    "liquidated_account_value": "4800.25"
+  }
+}

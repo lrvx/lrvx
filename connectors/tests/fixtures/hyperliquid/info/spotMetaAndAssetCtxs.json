@@ -1,0 +1,98 @@
+[
+ {
+  "universe": [
+   {
+    "tokens": [
+     1,
+     0
+    ],
+    "name": "PURR/USDC",
+    "index": 0,
+    "isCanonical": true
+   },
+   {
+    "tokens": [
+     870,
+     0
+    ],
+    "name": "@1154",
+    "index": 1154,
+    "isCanonical": false
+   }
+  ],
+  "tokens": [
+   {
+    "name": "USDC",
+    "szDecimals": 8,
+    "weiDecimals": 8,
+    "index": 0,
+    "tokenId": "0x6d1e7cde53ba9467b783cb7c530ce054",
+    "isCanonical": true,
+    "evmContract": {
+     "address": "0x6b9e773128f453f5c2c60935ee2de2cbc5390a24",
+     "evm_extra_wei_decimals": -2
+    },
+    "fullName": null,
+    "deployerTradingFeeShare": "0.0"
+   },
+   {
+    "name": "PURR",
+    "szDecimals": 0,
+    "weiDecimals": 5,
+    "index": 1,
+    "tokenId": "0xc1fb593aeffbeb02f85e0308e9956a90",
+    "isCanonical": true,
+    "evmContract": {
+     "address": "0x9b498c3c8a0b8cd8ba1d9851d40d186f1872b44e",
+     "evm_extra_wei_decimals": 13
+    },
+    "fullName": null,
+    "deployerTradingFeeShare": "0.0"
+   },
+   {
+    "name": "SL",
+    "szDecimals": 2,
+    "weiDecimals": 8,
+    "index": 870,
+    "tokenId": "0xb7cd6c85fcf8b649aaa159b374cfda6e",
+    "isCanonical": false,
+    "evmContract": null,
+    "fullName": "SASEUL",
+    "deployerTradingFeeShare": "1.0",
+    "deployerLabel": "sl"
+   }
+  ]
+ },
+ [
+  {
+   "prevDayPx": "0.071171",
+   "dayNtlVlm": "3330667.8831780003",
+   "markPx": "0.058447",
+   "midPx": "0.058537",
+   "circulatingSupply": "594548390.9377800226",
+   "coin": "PURR/USDC",
+   "totalSupply": "594548402.2443000078",
+   "dayBaseVlm": "52471216.0"
+  },
+  {
+   "prevDayPx": "0.0",
+   "dayNtlVlm": "0.0",
+   "markPx": "0.5",
+   "midPx": null,
+   "circulatingSupply": "5051.0",
+   "coin": "#556630",
+   "totalSupply": "184467440737095.53125",
+   "dayBaseVlm": "0.0"
+  },
+  {
+   "prevDayPx": "0.001678",
+   "dayNtlVlm": "3625.77760916",
+   "markPx": "0.001639",
+   "midPx": "0.001639",
+   "circulatingSupply": "5499999999.8412866592",
+   "coin": "@1154",
+   "totalSupply": "5499999999.8412866592",
+   "dayBaseVlm": "2197279.48"
+  }
+ ]
+]

@@ -1,0 +1,23 @@
+{
+  "userState": {
+    "agentAddress": null,
+    "agentValidUntil": null,
+    "serverTime": 1796440784279,
+    "cumLedger": "1250.5",
+    "isVault": false,
+    "user": "0x0000000000000000000000000000000000000001",
+    "optOutOfSpotDusting": true,
+    "dexAbstractionEnabled": false
+  },
+  "perpDexStates": [
+    {
+      "totalVaultEquity": "412345.67",
+      "leadingVaults": [
+        {
+          "address": "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+          "name": "Hyperliquidity Provider (HLP)"
+        }
+      ]
+    }
+  ]
+}

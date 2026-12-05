@@ -1,0 +1,110 @@
+{
+  "isSnapshot": true,
+  "user": "0x0000000000000000000000000000000000000001",
+  "history": [
+    {
+      "time": 1759885035,
+      "state": {
+        "coin": "XPL",
+        "user": "0x0000000000000000000000000000000000000001",
+        "side": "B",
+        "sz": "10000.0",
+        "executedSz": "10000.0",
+        "executedNtl": "9024.0177",
+        "minutes": 30,
+        "reduceOnly": false,
+        "randomize": true,
+        "timestamp": 1759883233928,
+        "trigger": null,
+        "stopPx": null
+      },
+      "status": {
+        "status": "finished"
+      }
+    },
+    {
+      "time": 1759886354,
+      "state": {
+        "coin": "ZEC",
+        "user": "0x0000000000000000000000000000000000000001",
+        "side": "B",
+        "sz": "30.0",
+        "executedSz": "5.15",
+        "executedNtl": "658.515",
+        "minutes": 180,
+        "reduceOnly": false,
+        "randomize": true,
+        "timestamp": 1759884492127,
+        "trigger": null,
+        "stopPx": null
+      },
+      "status": {
+        "status": "error",
+        "description": "Insufficient margin to place order."
+      }
+    },
+    {
+      "time": 1772769486,
+      "state": {
+        "coin": "BTC",
+        "user": "0x0000000000000000000000000000000000000001",
+        "side": "B",
+        "sz": "5.0",
+        "executedSz": "0.0",
+        "executedNtl": "0.0",
+        "minutes": 90,
+        "reduceOnly": true,
+        "randomize": true,
+        "timestamp": 1772769486028,
+        "trigger": null,
+        "stopPx": null
+      },
+      "status": {
+        "status": "activated"
+      },
+      "twapId": 1649499
+    },
+    {
+      "time": 1772770848,
+      "state": {
+        "coin": "BTC",
+        "user": "0x0000000000000000000000000000000000000001",
+        "side": "B",
+        "sz": "5.0",
+        "executedSz": "5.0",
+        "executedNtl": "354657.90011",
+        "minutes": 15,
+        "reduceOnly": true,
+        "randomize": true,
+        "timestamp": 1772769946435,
+        "trigger": null,
+        "stopPx": null
+      },
+      "status": {
+        "status": "finished"
+      },
+      "twapId": 1649506
+    },
+    {
+      "time": 1782324547,
+      "state": {
+        "coin": "BTC",
+        "user": "0x0000000000000000000000000000000000000001",
+        "side": "B",
+        "sz": "4.0",
+        "executedSz": "2.54545",
+        "executedNtl": "151246.6153",
+        "minutes": 60,
+        "reduceOnly": false,
+        "randomize": false,
+        "timestamp": 1782322246274,
+        "trigger": null,
+        "stopPx": null
+      },
+      "status": {
+        "status": "terminated"
+      },
+      "twapId": 1967569
+    }
+  ]
+}

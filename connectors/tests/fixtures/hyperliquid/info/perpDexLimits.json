@@ -1,0 +1,19 @@
+{
+ "totalOiCap": "10000000000.0",
+ "oiSzCapPerPerp": "20000000000.0",
+ "maxTransferNtl": "3000000000.0",
+ "coinToOiCap": [
+  [
+   "xyz:AAOI",
+   "25000000.0"
+  ],
+  [
+   "xyz:AAPL",
+   "200000000.0"
+  ],
+  [
+   "xyz:ACN",
+   "25000000.0"
+  ]
+ ]
+}

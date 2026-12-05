@@ -86,6 +86,7 @@ SECTIONS: list[tuple[str, list[Entry]]] = [
     ("How-to: strategy and backtest", [
         ("docs/how-to/README.md", "How-to index", "Task-oriented recipes"),
         ("docs/how-to/strategy-classes.md", "Strategy class shapes", "Strategy, SignalStrategy, when to pick which"),
+        ("docs/how-to/hyperliquid.md", "Hyperliquid", "Every info request, exchange action and websocket feed; executor, user stream, native signing"),
         ("docs/how-to/read-the-touch.md", "Read the touch from a strategy", "Best bid / ask that follow top-of-book frames; last_touch_ns versus last_update_ns"),
         ("docs/how-to/backtest.md", "Run a backtest", "Replay-driven backtest setup"),
         ("docs/how-to/backtest-realistic-fills.md", "Realistic fills", "Slippage and queue simulation"),

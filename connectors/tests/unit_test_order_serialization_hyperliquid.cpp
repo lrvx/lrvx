@@ -29,6 +29,9 @@
 
 #include <lrvx/common.h>
 #include <lrvx/engine/symbol_registry.h>
+#include <lrvx/execution/abstract_execution_listener.h>
+#include <lrvx/execution/bus/order_execution_bus.h>
+#include <lrvx/execution/events/order_event.h>
 #include <lrvx/execution/order.h>
 #include <lrvx/execution/order_tracker.h>
 #include <lrvx/log/atomic_logger.h>
@@ -37,6 +40,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -107,6 +111,36 @@ std::shared_ptr<AtomicLogger> makeLogger(const char* name)
   logOpts.basename = name;
   return std::make_shared<AtomicLogger>(logOpts);
 }
+
+class StatusLog final : public IOrderExecutionListener
+{
+ public:
+  StatusLog() : IOrderExecutionListener(41) {}
+
+  void onOrderEvent(const OrderEvent& ev) override
+  {
+    std::lock_guard<std::mutex> lk(_m);
+    _events.push_back(ev);
+  }
+
+  std::vector<OrderEventStatus> statusesFor(OrderId id)
+  {
+    std::lock_guard<std::mutex> lk(_m);
+    std::vector<OrderEventStatus> out;
+    for (const auto& e : _events)
+    {
+      if (e.order.id == id)
+      {
+        out.push_back(e.status);
+      }
+    }
+    return out;
+  }
+
+ private:
+  std::mutex _m;
+  std::vector<OrderEvent> _events;
+};
 
 }  // namespace
 
@@ -247,9 +281,8 @@ TEST(HyperliquidOrderSerialization, PostOnlyMapsToAlo)
   EXPECT_NE(raw->calls[0].body.find(R"("tif":"Alo")"), std::string::npos) << raw->calls[0].body;
 }
 
-// A market order has no distinct HL primitive; the standard convention
-// (also used by HL's own SDK) is an IOC limit at the caller-supplied
-// (slippage-adjusted) price, not a resting Gtc order.
+// A market order has no distinct HL primitive; it is an IOC limit at the
+// caller-supplied (slippage-adjusted) price, not a resting Gtc order.
 TEST(HyperliquidOrderSerialization, MarketOrderUsesIocRegardlessOfRequestedTif)
 {
   auto transport = std::make_unique<FakeTransport>();
@@ -282,13 +315,9 @@ TEST(HyperliquidOrderSerialization, MarketOrderUsesIocRegardlessOfRequestedTif)
   EXPECT_NE(raw->calls[0].body.find(R"("tif":"Ioc")"), std::string::npos) << raw->calls[0].body;
 }
 
-// A stop/take-profit/trailing order has no implementation in this
-// connector (it only ever builds the "limit" order-type object). Before
-// the fix, such an order silently went out as a plain resting Gtc limit
-// with the trigger price and trailing rate dropped entirely -- the
-// strategy believed a stop existed when nothing protective was on the
-// exchange. The fix rejects it instead.
-TEST(HyperliquidOrderSerialization, UnsupportedOrderTypesAreRejectedNotSilentlyDowngraded)
+// ICEBERG has no Hyperliquid primitive. A plain Gtc limit in its place would
+// misrepresent the order, so it is rejected before reaching the exchange.
+TEST(HyperliquidOrderSerialization, IcebergIsRejectedNotSilentlyDowngraded)
 {
   auto transport = std::make_unique<FakeTransport>();
   auto* raw = transport.get();
@@ -305,6 +334,57 @@ TEST(HyperliquidOrderSerialization, UnsupportedOrderTypesAreRejectedNotSilentlyD
       std::move(transport), "https://unused.invalid", "aa", &registry, &tracker,
       makeLogger("hl_unsup.log"), "0xacct", std::nullopt, true);
 
+  StatusLog log;
+  OrderExecutionBus bus;
+  bus.subscribe(&log);
+  bus.start();
+  executor.setOrderBus(&bus);
+
+  Order order;
+  order.id = 6;
+  order.symbol = sym;
+  order.side = Side::SELL;
+  order.type = OrderType::ICEBERG;
+  order.price = Price::fromDouble(59000.0);
+  order.quantity = Quantity::fromDouble(1.0);
+  order.trailingCallbackRate = 100;
+
+  executor.submitOrder(order);
+
+  EXPECT_EQ(raw->calls.size(), 0u)
+      << "an unimplemented order type must never reach the exchange as a fake resting limit";
+  EXPECT_FALSE(tracker.exists(6));
+  bus.flush();
+  EXPECT_EQ(log.statusesFor(6), (std::vector<OrderEventStatus>{OrderEventStatus::REJECTED}));
+  bus.stop();
+}
+
+// TRAILING_STOP goes out as the venue's own trailingStop action, never as a
+// plain limit, and rests until it triggers.
+TEST(HyperliquidOrderSerialization, TrailingStopIsSentAsTheVenuesTrailingStop)
+{
+  auto transport = std::make_unique<FakeTransport>();
+  auto* raw = transport.get();
+  raw->nextResponse = R"({"status":"ok","response":{"type":"trailingStop","data":{"oid":4321}}})";
+
+  SymbolRegistry registry;
+  OrderTracker tracker;
+  SymbolInfo info;
+  info.exchange = "hyperliquid";
+  info.symbol = "BTC";
+  info.type = InstrumentType::Future;
+  SymbolId sym = registry.registerSymbol(info);
+
+  HyperliquidOrderExecutorT<NoPolicies> executor(
+      std::move(transport), "https://unused.invalid", "aa", &registry, &tracker,
+      makeLogger("hl_trail.log"), "0xacct", std::nullopt, true);
+
+  StatusLog log;
+  OrderExecutionBus bus;
+  bus.subscribe(&log);
+  bus.start();
+  executor.setOrderBus(&bus);
+
   Order order;
   order.id = 6;
   order.symbol = sym;
@@ -316,7 +396,14 @@ TEST(HyperliquidOrderSerialization, UnsupportedOrderTypesAreRejectedNotSilentlyD
 
   executor.submitOrder(order);
 
-  EXPECT_EQ(raw->calls.size(), 0u)
-      << "an unimplemented order type must never reach the exchange as a fake resting limit";
-  EXPECT_FALSE(tracker.exists(6));
+  ASSERT_EQ(raw->calls.size(), 1u);
+  EXPECT_NE(raw->calls[0].body.find(R"({"action":{"type":"trailingStop",)"), std::string::npos)
+      << raw->calls[0].body;
+  EXPECT_EQ(raw->calls[0].body.find(R"("limit")"), std::string::npos) << raw->calls[0].body;
+  bus.flush();
+  EXPECT_EQ(log.statusesFor(6), (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
+                                                               OrderEventStatus::PENDING_TRIGGER}));
+  ASSERT_TRUE(tracker.get(6).has_value());
+  EXPECT_EQ(tracker.get(6)->exchangeOrderId, "4321");
+  bus.stop();
 }
