@@ -42,10 +42,7 @@ def pca(values: np.ndarray, n_components: int | None = None) -> PCAResult:
     total_variance = all_eigenvalues.sum()
 
     eigenvalues = all_eigenvalues[:k]
-    if total_variance == 0:
-        explained_variance_ratio = np.zeros(k, dtype=float)
-    else:
-        explained_variance_ratio = eigenvalues / total_variance
+    explained_variance_ratio = eigenvalues / total_variance
 
     loadings = vt[:k].T.copy()
 

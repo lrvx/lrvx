@@ -10,7 +10,7 @@ def test_rank_one_matrix():
     values = base * np.array([1.0, 2.5, -3.0, 0.5])
 
     result = pca(values)
-    assert np.isclose(result.explained_variance_ratio[0], 1.0, atol=1e-12)
+    assert np.isclose(result.explained_variance_ratio[0], 1.0, rtol=0, atol=1e-12)
 
 
 def test_two_factor_returns():
@@ -32,8 +32,8 @@ def test_matches_numpy_cov():
     result = pca(values)
     cov_eigs = np.linalg.eigvalsh(np.cov(values, rowvar=False))[::-1]
 
-    np.testing.assert_allclose(result.eigenvalues, cov_eigs, atol=1e-10)
-    assert np.isclose(result.explained_variance_ratio.sum(), 1.0, atol=1e-12)
+    np.testing.assert_allclose(result.eigenvalues, cov_eigs, rtol=0, atol=1e-10)
+    assert np.isclose(result.explained_variance_ratio.sum(), 1.0, rtol=0, atol=1e-12)
 
 
 def test_sign_invariance():
@@ -43,7 +43,21 @@ def test_sign_invariance():
     res_pos = pca(values)
     res_neg = pca(-values)
 
-    np.testing.assert_allclose(res_pos.loadings, res_neg.loadings, atol=1e-12)
+    np.testing.assert_allclose(res_pos.loadings, res_neg.loadings, rtol=0, atol=1e-12)
+
+
+def test_n_components_subset():
+    rng = np.random.default_rng(99)
+    values = rng.normal(size=(100, 5))
+
+    full = pca(values)
+    sub = pca(values, n_components=2)
+
+    np.testing.assert_allclose(sub.eigenvalues, full.eigenvalues[:2], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        sub.explained_variance_ratio, full.explained_variance_ratio[:2], rtol=0, atol=1e-12
+    )
+    assert sub.loadings.shape == (5, 2)
 
 
 @pytest.mark.parametrize(
