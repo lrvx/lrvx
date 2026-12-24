@@ -212,6 +212,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         p.print_help()
         return 0
 
+    if raw and raw[0] in ("--version", "-V"):
+        from lrvx_mcp import __version__
+        print(f"lrvx-mcp {__version__}")
+        return 0
+
     # Back-compat: bare invocation = serve. That's what every MCP client
     # config in the wild does.
     if not raw or raw[0] not in ("init", "serve"):
