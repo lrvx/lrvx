@@ -76,3 +76,11 @@ def test_n_components_subset():
 def test_invalid_inputs(values, n_components):
     with pytest.raises(ValueError):
         pca(values, n_components=n_components)
+
+def test_input_not_modified():
+    rng = np.random.default_rng(11)
+    values = rng.normal(size=(20, 4))
+    original = values.copy()
+
+    pca(values)
+    np.testing.assert_array_equal(values, original)
