@@ -47,19 +47,36 @@ def _reached(side: str, high: float, low: float, stop: float) -> bool:
     return low <= stop if side == "long" else high >= stop
 
 
+def _positive_finite(rule: str, name: str, value: float) -> float:
+    v = float(value)
+    if not (math.isfinite(v) and v > 0.0):
+        raise ValueError(f"{rule}: {name} must be finite and > 0; got {value!r}")
+    return v
+
+
+def _non_negative_finite(rule: str, name: str, value: float) -> float:
+    v = float(value)
+    if not (math.isfinite(v) and v >= 0.0):
+        raise ValueError(f"{rule}: {name} must be finite and >= 0; got {value!r}")
+    return v
+
+
 class AtrStop:
     """A stop a fixed number of ATRs from the entry, frozen there."""
 
     def __init__(self, atr_multiple: float) -> None:
-        self.atr_multiple = float(atr_multiple)
+        self.atr_multiple = _positive_finite("AtrStop", "atr_multiple", atr_multiple)
         self._side = "long"
         self.stop = math.nan
         self.armed = False
 
     def arm(self, side: str, entry_price: float, atr: float) -> None:
-        self._side = _side(side)
-        d = self.atr_multiple * atr
-        self.stop = entry_price - d if self._side == "long" else entry_price + d
+        s = _side(side)
+        entry = _positive_finite("AtrStop", "entry_price", entry_price)
+        a = _non_negative_finite("AtrStop", "atr", atr)
+        self._side = s
+        d = self.atr_multiple * a
+        self.stop = entry - d if s == "long" else entry + d
         self.armed = True
 
     def update(self, high: float, low: float, atr: float) -> bool:
@@ -80,16 +97,19 @@ class ChandelierExit:
 
     def __init__(self, lookback: int, atr_multiple: float) -> None:
         self.lookback = int(lookback)
-        self.atr_multiple = float(atr_multiple)
+        self.atr_multiple = _positive_finite("ChandelierExit", "atr_multiple", atr_multiple)
         self._side = "long"
         self._extremes: Deque[float] = deque()
         self.stop = math.nan
         self.armed = False
 
     def arm(self, side: str, entry_price: float, atr: float) -> None:
-        self._side = _side(side)
-        d = self.atr_multiple * atr
-        self.stop = entry_price - d if self._side == "long" else entry_price + d
+        s = _side(side)
+        entry = _positive_finite("ChandelierExit", "entry_price", entry_price)
+        a = _non_negative_finite("ChandelierExit", "atr", atr)
+        self._side = s
+        d = self.atr_multiple * a
+        self.stop = entry - d if s == "long" else entry + d
         self._extremes.clear()
         self.armed = True
 
@@ -122,9 +142,9 @@ class BreakEvenTrail:
     current bar's ATR). The stop only moves in the position's favour."""
 
     def __init__(self, hard_stop_atr: float, break_even_atr: float, trail_atr: float) -> None:
-        self.hard_stop_atr = float(hard_stop_atr)
-        self.break_even_atr = float(break_even_atr)
-        self.trail_atr = float(trail_atr)
+        self.hard_stop_atr = _positive_finite("BreakEvenTrail", "hard_stop_atr", hard_stop_atr)
+        self.break_even_atr = _positive_finite("BreakEvenTrail", "break_even_atr", break_even_atr)
+        self.trail_atr = _positive_finite("BreakEvenTrail", "trail_atr", trail_atr)
         self._side = "long"
         self._entry = 0.0
         self._trigger_distance = 0.0
@@ -134,12 +154,15 @@ class BreakEvenTrail:
         self.armed = False
 
     def arm(self, side: str, entry_price: float, atr: float) -> None:
-        self._side = _side(side)
-        self._entry = float(entry_price)
-        self._trigger_distance = self.break_even_atr * atr
-        d = self.hard_stop_atr * atr
-        self.stop = entry_price - d if self._side == "long" else entry_price + d
-        self._best = float(entry_price)
+        s = _side(side)
+        entry = _positive_finite("BreakEvenTrail", "entry_price", entry_price)
+        a = _non_negative_finite("BreakEvenTrail", "atr", atr)
+        self._side = s
+        self._entry = entry
+        self._trigger_distance = self.break_even_atr * a
+        d = self.hard_stop_atr * a
+        self.stop = entry - d if s == "long" else entry + d
+        self._best = entry
         self.at_break_even = False
         self.armed = True
 
@@ -186,11 +209,13 @@ class PercentStop:
         self.armed = False
 
     def arm(self, side: str, entry_price: float) -> None:
-        self._side = _side(side)
-        if self._side == "long":
-            self.stop = entry_price * (1.0 - self.pct / 100.0)
+        s = _side(side)
+        entry = _positive_finite("PercentStop", "entry_price", entry_price)
+        self._side = s
+        if s == "long":
+            self.stop = entry * (1.0 - self.pct / 100.0)
         else:
-            self.stop = entry_price * (1.0 + self.pct / 100.0)
+            self.stop = entry * (1.0 + self.pct / 100.0)
         self.armed = True
 
     def update(self, high: float, low: float) -> bool:
@@ -216,11 +241,13 @@ class TakeProfit:
         self.armed = False
 
     def arm(self, side: str, entry_price: float) -> None:
-        self._side = _side(side)
-        if self._side == "long":
-            self.target = entry_price * (1.0 + self.pct / 100.0)
+        s = _side(side)
+        entry = _positive_finite("TakeProfit", "entry_price", entry_price)
+        self._side = s
+        if s == "long":
+            self.target = entry * (1.0 + self.pct / 100.0)
         else:
-            self.target = entry_price * (1.0 - self.pct / 100.0)
+            self.target = entry * (1.0 - self.pct / 100.0)
         self.armed = True
 
     def update(self, high: float, low: float) -> bool:

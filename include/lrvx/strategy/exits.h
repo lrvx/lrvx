@@ -70,16 +70,39 @@ inline double requirePositivePct(double pct, const char* rule)
   return pct;
 }
 
+inline double requirePositiveFinite(double value, const char* rule, const char* name)
+{
+  if (!std::isfinite(value) || !(value > 0.0))
+  {
+    throw std::invalid_argument(std::string(rule) + ": " + name + " must be finite and > 0");
+  }
+  return value;
+}
+
+inline double requireNonNegativeFinite(double value, const char* rule, const char* name)
+{
+  if (!std::isfinite(value) || !(value >= 0.0))
+  {
+    throw std::invalid_argument(std::string(rule) + ": " + name + " must be finite and >= 0");
+  }
+  return value;
+}
+
 }  // namespace detail
 
 // A stop a fixed number of ATRs from the entry, frozen there.
 class AtrStop
 {
  public:
-  explicit AtrStop(double atrMultiple) noexcept : _multiple(atrMultiple) {}
-
-  void arm(Side side, double entryPrice, double atr) noexcept
+  explicit AtrStop(double atrMultiple)
+      : _multiple(detail::requirePositiveFinite(atrMultiple, "AtrStop", "atrMultiple"))
   {
+  }
+
+  void arm(Side side, double entryPrice, double atr)
+  {
+    detail::requirePositiveFinite(entryPrice, "AtrStop", "entryPrice");
+    detail::requireNonNegativeFinite(atr, "AtrStop", "atr");
     _side = side;
     _stop = side == Side::BUY ? entryPrice - _multiple * atr : entryPrice + _multiple * atr;
     _armed = true;
@@ -118,13 +141,16 @@ class AtrStop
 class ChandelierExit
 {
  public:
-  ChandelierExit(std::size_t lookback, double atrMultiple) noexcept
-      : _lookback(lookback), _multiple(atrMultiple)
+  ChandelierExit(std::size_t lookback, double atrMultiple)
+      : _lookback(lookback),
+        _multiple(detail::requirePositiveFinite(atrMultiple, "ChandelierExit", "atrMultiple"))
   {
   }
 
-  void arm(Side side, double entryPrice, double atr) noexcept
+  void arm(Side side, double entryPrice, double atr)
   {
+    detail::requirePositiveFinite(entryPrice, "ChandelierExit", "entryPrice");
+    detail::requireNonNegativeFinite(atr, "ChandelierExit", "atr");
     _side = side;
     _stop = side == Side::BUY ? entryPrice - _multiple * atr : entryPrice + _multiple * atr;
     _extremes.clear();
@@ -182,13 +208,17 @@ class ChandelierExit
 class BreakEvenTrail
 {
  public:
-  BreakEvenTrail(double hardStopAtr, double breakEvenAtr, double trailAtr) noexcept
-      : _hard(hardStopAtr), _trigger(breakEvenAtr), _trail(trailAtr)
+  BreakEvenTrail(double hardStopAtr, double breakEvenAtr, double trailAtr)
+      : _hard(detail::requirePositiveFinite(hardStopAtr, "BreakEvenTrail", "hardStopAtr")),
+        _trigger(detail::requirePositiveFinite(breakEvenAtr, "BreakEvenTrail", "breakEvenAtr")),
+        _trail(detail::requirePositiveFinite(trailAtr, "BreakEvenTrail", "trailAtr"))
   {
   }
 
-  void arm(Side side, double entryPrice, double atr) noexcept
+  void arm(Side side, double entryPrice, double atr)
   {
+    detail::requirePositiveFinite(entryPrice, "BreakEvenTrail", "entryPrice");
+    detail::requireNonNegativeFinite(atr, "BreakEvenTrail", "atr");
     _side = side;
     _entry = entryPrice;
     _triggerDistance = _trigger * atr;
@@ -265,8 +295,9 @@ class PercentStop
  public:
   explicit PercentStop(double pct) : _pct(detail::requirePositivePct(pct, "PercentStop")) {}
 
-  void arm(Side side, double entryPrice) noexcept
+  void arm(Side side, double entryPrice)
   {
+    detail::requirePositiveFinite(entryPrice, "PercentStop", "entryPrice");
     _side = side;
     _stop = side == Side::BUY ? entryPrice * (1.0 - _pct / 100.0)
                               : entryPrice * (1.0 + _pct / 100.0);
@@ -303,8 +334,9 @@ class TakeProfit
  public:
   explicit TakeProfit(double pct) : _pct(detail::requirePositivePct(pct, "TakeProfit")) {}
 
-  void arm(Side side, double entryPrice) noexcept
+  void arm(Side side, double entryPrice)
   {
+    detail::requirePositiveFinite(entryPrice, "TakeProfit", "entryPrice");
     _side = side;
     _target = side == Side::BUY ? entryPrice * (1.0 + _pct / 100.0)
                                 : entryPrice * (1.0 - _pct / 100.0);

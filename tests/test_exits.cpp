@@ -171,3 +171,95 @@ TEST(BreakEvenTrail, ShortMirrorsTheLong)
   EXPECT_DOUBLE_EQ(exitRule.stop(), 97.0);  // 94 + 3
   EXPECT_TRUE(exitRule.update(97.5, 95.0, 2.0)) << "high 97.5 >= 97";
 }
+
+TEST(AtrExitsValidation, ConstructorsRefuseNonPositiveOrNonFiniteMultiples)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  for (double bad : {0.0, -1.0, nan, inf, -inf})
+  {
+    EXPECT_THROW((AtrStop(bad)), std::invalid_argument);
+    EXPECT_THROW(ChandelierExit(0, bad), std::invalid_argument);
+    EXPECT_THROW(BreakEvenTrail(bad, 2.0, 1.5), std::invalid_argument);
+    EXPECT_THROW(BreakEvenTrail(2.0, bad, 1.5), std::invalid_argument);
+    EXPECT_THROW(BreakEvenTrail(2.0, 2.0, bad), std::invalid_argument);
+  }
+}
+
+TEST(AtrExitsValidation, ArmRefusesBadEntryAndBadAtrAndLeavesRuleUnchanged)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+
+  auto checkRule = [&](auto makeRule)
+  {
+    // Disarmed: refused arm leaves rule disarmed with NaN stop.
+    auto r = makeRule();
+    for (double badEntry : {0.0, -10.0, nan, inf, -inf})
+    {
+      EXPECT_THROW(r.arm(Side::BUY, badEntry, 2.0), std::invalid_argument);
+      EXPECT_FALSE(r.armed());
+      EXPECT_TRUE(std::isnan(r.stop()));
+    }
+    for (double badAtr : {-0.01, -2.0, nan, inf, -inf})
+    {
+      EXPECT_THROW(r.arm(Side::BUY, 100.0, badAtr), std::invalid_argument);
+      EXPECT_FALSE(r.armed());
+      EXPECT_TRUE(std::isnan(r.stop()));
+    }
+
+    // Already armed: refused arm leaves the prior stop and side intact.
+    r.arm(Side::BUY, 100.0, 2.0);
+    const double prevStop = r.stop();
+    EXPECT_TRUE(r.armed());
+    EXPECT_THROW(r.arm(Side::SELL, 100.0, nan), std::invalid_argument);
+    EXPECT_TRUE(r.armed());
+    EXPECT_DOUBLE_EQ(r.stop(), prevStop);
+    EXPECT_THROW(r.arm(Side::SELL, 0.0, 2.0), std::invalid_argument);
+    EXPECT_TRUE(r.armed());
+    EXPECT_DOUBLE_EQ(r.stop(), prevStop);
+    EXPECT_FALSE(r.update(101.0, prevStop + 0.5, 2.0));
+    EXPECT_TRUE(r.update(101.0, prevStop, 2.0)) << "still armed as long";
+
+    // Zero ATR is allowed: flat market puts the stop at the entry.
+    r.arm(Side::BUY, 100.0, 0.0);
+    EXPECT_TRUE(r.armed());
+    EXPECT_DOUBLE_EQ(r.stop(), 100.0);
+    r.arm(Side::SELL, 100.0, 0.0);
+    EXPECT_TRUE(r.armed());
+    EXPECT_DOUBLE_EQ(r.stop(), 100.0);
+  };
+
+  checkRule([]
+            { return AtrStop(3.0); });
+  checkRule([]
+            { return ChandelierExit(2, 3.0); });
+  checkRule([]
+            { return BreakEvenTrail(2.0, 3.0, 1.5); });
+}
+
+TEST(AtrExitsValidation, RefusedArmPreservesChandelierExtremesAndBreakEvenFlag)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+
+  ChandelierExit ch(2, 3.0);
+  ch.arm(Side::BUY, 100.0, 2.0);
+  EXPECT_FALSE(ch.update(110.0, 105.0, 2.0));  // stop = 104
+  EXPECT_DOUBLE_EQ(ch.stop(), 104.0);
+  EXPECT_THROW(ch.arm(Side::SELL, 100.0, nan), std::invalid_argument);
+  EXPECT_TRUE(ch.armed());
+  EXPECT_DOUBLE_EQ(ch.stop(), 104.0);
+  // Next bar with lower high 108 keeps 110 in the lookback window -> 104.
+  EXPECT_FALSE(ch.update(108.0, 105.0, 2.0));
+  EXPECT_DOUBLE_EQ(ch.stop(), 104.0);
+
+  BreakEvenTrail be(2.0, 3.0, 1.5);
+  be.arm(Side::BUY, 100.0, 2.0);
+  EXPECT_FALSE(be.update(106.0, 102.0, 2.0));
+  EXPECT_TRUE(be.atBreakEven());
+  EXPECT_DOUBLE_EQ(be.stop(), 103.0);
+  EXPECT_THROW(be.arm(Side::SELL, -1.0, 2.0), std::invalid_argument);
+  EXPECT_TRUE(be.armed());
+  EXPECT_TRUE(be.atBreakEven());
+  EXPECT_DOUBLE_EQ(be.stop(), 103.0);
+}

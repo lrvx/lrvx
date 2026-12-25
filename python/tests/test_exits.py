@@ -112,3 +112,77 @@ def test_break_even_trail_short_mirrors_the_long() -> None:
     assert rule.update(98.0, 94.0, 2.0) is False
     assert rule.at_break_even and rule.stop == 97.0
     assert rule.update(97.5, 95.0, 2.0) is True
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, math.nan, math.inf, -math.inf])
+def test_atr_exit_constructors_refuse_non_positive_or_non_finite_multiples(bad: float) -> None:
+    with pytest.raises(ValueError):
+        AtrStop(bad)
+    with pytest.raises(ValueError):
+        ChandelierExit(0, bad)
+    with pytest.raises(ValueError):
+        BreakEvenTrail(bad, 2.0, 1.5)
+    with pytest.raises(ValueError):
+        BreakEvenTrail(2.0, bad, 1.5)
+    with pytest.raises(ValueError):
+        BreakEvenTrail(2.0, 2.0, bad)
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        lambda: AtrStop(3.0),
+        lambda: ChandelierExit(2, 3.0),
+        lambda: BreakEvenTrail(2.0, 3.0, 1.5),
+    ],
+    ids=["AtrStop", "ChandelierExit", "BreakEvenTrail"],
+)
+def test_atr_exit_arm_refuses_bad_entry_or_atr_and_leaves_rule_unchanged(factory) -> None:
+    rule = factory()
+    for bad_entry in (0.0, -10.0, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError):
+            rule.arm("long", bad_entry, 2.0)
+        assert not rule.armed and math.isnan(rule.stop)
+
+    for bad_atr in (-0.01, -2.0, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError):
+            rule.arm("long", 100.0, bad_atr)
+        assert not rule.armed and math.isnan(rule.stop)
+
+    # Already armed: a refused arm leaves the prior stop and side intact.
+    rule.arm("long", 100.0, 2.0)
+    prev_stop = rule.stop
+    with pytest.raises(ValueError):
+        rule.arm("short", 100.0, math.nan)
+    assert rule.armed and rule.stop == prev_stop
+    with pytest.raises(ValueError):
+        rule.arm("short", 0.0, 2.0)
+    assert rule.armed and rule.stop == prev_stop
+    assert rule.update(101.0, prev_stop + 0.5, 2.0) is False
+    assert rule.update(101.0, prev_stop, 2.0) is True
+
+    # Zero ATR is allowed: flat market places the stop at the entry.
+    rule.arm("long", 100.0, 0.0)
+    assert rule.armed and rule.stop == 100.0
+    rule.arm("short", 100.0, 0.0)
+    assert rule.armed and rule.stop == 100.0
+
+
+def test_refused_arm_preserves_chandelier_extremes_and_break_even_state() -> None:
+    ch = ChandelierExit(2, 3.0)
+    ch.arm("long", 100.0, 2.0)
+    assert ch.update(110.0, 105.0, 2.0) is False
+    assert ch.stop == 104.0
+    with pytest.raises(ValueError):
+        ch.arm("short", 100.0, math.nan)
+    assert ch.armed and ch.stop == 104.0
+    assert ch.update(108.0, 105.0, 2.0) is False
+    assert ch.stop == 104.0
+
+    be = BreakEvenTrail(2.0, 3.0, 1.5)
+    be.arm("long", 100.0, 2.0)
+    assert be.update(106.0, 102.0, 2.0) is False
+    assert be.at_break_even and be.stop == 103.0
+    with pytest.raises(ValueError):
+        be.arm("short", -1.0, 2.0)
+    assert be.armed and be.at_break_even and be.stop == 103.0

@@ -1538,6 +1538,10 @@ static JSValue js_exit_rule_arm(JSContext* ctx, JSValueConst, int, JSValueConst*
   {
     return JS_ThrowTypeError(ctx, "exit rule: destroyed");
   }
+  if (!JS_IsNumber(argv[2]) || !JS_IsNumber(argv[3]))
+  {
+    return JS_ThrowRangeError(ctx, "exit rule arm: entryPrice and atr must be numbers");
+  }
   lrvx_clear_last_error();
   lrvx_exit_rule_arm(h, static_cast<uint8_t>(toUint32(ctx, argv[1])), toDouble(ctx, argv[2]),
                      toDouble(ctx, argv[3]));
