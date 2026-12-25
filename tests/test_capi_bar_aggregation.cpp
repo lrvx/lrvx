@@ -204,6 +204,84 @@ TEST(CapiBarAggregationTest, RenkoTakesABrickSizeOfOneRawPriceUnit)
   EXPECT_EQ(lrvx_last_error_code(), 0) << lrvx_last_error_message();
 }
 
+// A tick count, a volume threshold or a range size of zero makes the close test
+// hold on every trade, so each trade after the first would close a bar. The
+// raw size is what is checked, as for Renko.
+TEST(CapiBarAggregationTest, TickRefusesACountOfZero)
+{
+  const GapTape tape;
+  std::vector<LrvxBar> bars(8);
+
+  lrvx_clear_last_error();
+  EXPECT_EQ(lrvx_aggregate_tick_bars(tape.ts.data(), tape.px.data(), tape.qty.data(),
+                                     tape.isBuy.data(), tape.ts.size(), 0, bars.data(), 8),
+            0u);
+  const std::string message = lrvx_last_error_message();
+  EXPECT_NE(message.find("tick_count"), std::string::npos) << message;
+  EXPECT_NE(message.find("got 0"), std::string::npos) << message;
+}
+
+TEST(CapiBarAggregationTest, VolumeRefusesAThresholdBelowOneRawUnit)
+{
+  const GapTape tape;
+  std::vector<LrvxBar> bars(8);
+
+  const std::pair<double, const char*> sizes[] = {{0.0, "got 0"}, {-5.0, "got -5"}, {4e-9, "got 4e-09"}};
+  for (const auto& [size, got] : sizes)
+  {
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_aggregate_volume_bars(tape.ts.data(), tape.px.data(), tape.qty.data(),
+                                         tape.isBuy.data(), tape.ts.size(), size, bars.data(), 8),
+              0u)
+        << size;
+    const std::string message = lrvx_last_error_message();
+    EXPECT_NE(message.find("volume_threshold"), std::string::npos) << message;
+    EXPECT_NE(message.find(got), std::string::npos) << message;
+  }
+}
+
+TEST(CapiBarAggregationTest, RangeRefusesASizeBelowOneRawPriceUnit)
+{
+  const GapTape tape;
+  std::vector<LrvxBar> bars(8);
+
+  const std::pair<double, const char*> sizes[] = {{0.0, "got 0"}, {-1.0, "got -1"}, {4e-9, "got 4e-09"}};
+  for (const auto& [size, got] : sizes)
+  {
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_aggregate_range_bars(tape.ts.data(), tape.px.data(), tape.qty.data(),
+                                        tape.isBuy.data(), tape.ts.size(), size, bars.data(), 8),
+              0u)
+        << size;
+    const std::string message = lrvx_last_error_message();
+    EXPECT_NE(message.find("range_size"), std::string::npos) << message;
+    EXPECT_NE(message.find(got), std::string::npos) << message;
+  }
+}
+
+// The limit of that rule: the smallest size of each policy still makes bars.
+TEST(CapiBarAggregationTest, TickVolumeAndRangeTakeTheSmallestSize)
+{
+  const std::vector<int64_t> ts{0, 1'000'000'000, 2'000'000'000};
+  const std::vector<double> px{1.0, 1.00000001, 1.00000002};
+  const std::vector<double> qty{1.0, 1.0, 1.0};
+  const std::vector<uint8_t> isBuy{1, 1, 1};
+
+  std::vector<LrvxBar> bars(4);
+  lrvx_clear_last_error();
+  EXPECT_EQ(lrvx_aggregate_tick_bars(ts.data(), px.data(), qty.data(), isBuy.data(), ts.size(), 1,
+                                     bars.data(), 4),
+            2u);
+  EXPECT_EQ(lrvx_aggregate_volume_bars(ts.data(), px.data(), qty.data(), isBuy.data(), ts.size(),
+                                       1e-8, bars.data(), 4),
+            2u);
+  // The first bar needs its second trade to span one raw price unit.
+  EXPECT_EQ(lrvx_aggregate_range_bars(ts.data(), px.data(), qty.data(), isBuy.data(), ts.size(),
+                                      1e-8, bars.data(), 4),
+            1u);
+  EXPECT_EQ(lrvx_last_error_code(), 0) << lrvx_last_error_message();
+}
+
 // doAggregateC is the third copy of the close path and the one every binding
 // beyond Python goes through, so the late-trade rule has to hold here too:
 // the [60,120) bar must not take its close from a trade stamped inside

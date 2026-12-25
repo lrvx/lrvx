@@ -2994,7 +2994,7 @@ uint32_t lrvx_aggregate_tick_bars(const int64_t* ts, const double* px, const dou
                                   LrvxBar* bars_out, uint32_t max_bars)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  TickBarPolicy policy(tick_count);
+  auto policy = TickBarPolicy::fromCaller(tick_count);
   return doAggregateC(policy, ts, px, qty, ib, len, bars_out, max_bars);
   LRVX_CAPI_LEAVE;
 }
@@ -3004,7 +3004,7 @@ uint32_t lrvx_aggregate_volume_bars(const int64_t* ts, const double* px, const d
                                     LrvxBar* bars_out, uint32_t max_bars)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  auto policy = VolumeBarPolicy::fromDouble(volume_threshold);
+  auto policy = VolumeBarPolicy::fromCallerDouble(volume_threshold);
   return doAggregateC(policy, ts, px, qty, ib, len, bars_out, max_bars);
   LRVX_CAPI_LEAVE;
 }
@@ -4280,7 +4280,7 @@ uint32_t lrvx_aggregate_range_bars(const int64_t* ts, const double* px, const do
                                    LrvxBar* bars_out, uint32_t max_bars)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  auto policy = RangeBarPolicy::fromDouble(range_size);
+  auto policy = RangeBarPolicy::fromCallerDouble(range_size);
   return doAggregateC(policy, ts, px, qty, ib, len, bars_out, max_bars);
   LRVX_CAPI_LEAVE;
 }
