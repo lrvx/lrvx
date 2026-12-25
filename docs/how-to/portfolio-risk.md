@@ -132,6 +132,11 @@ reports, so an operator reading the snapshot can see why an order was refused.
 * `"reduce"` always counts as risk-reducing, whatever the book looks like. Use
   it when you know the order closes something and do not want to reason about
   direction.
+* `"buy"`, `"sell"`, and `"reduce"` are accepted case-insensitively.
+  Any other side returns an `invalid_order` breach; it is never interpreted as
+  a buy.
+* A non-finite `notional` (NaN or positive/negative infinity) also returns an
+  `invalid_order` breach. The breach detail identifies the invalid input.
 * `"buy"` and `"sell"` are read against the strategy's `net_exposure`. An order
   that shrinks `|net|` reduces risk.
 * If you have never reported a `net_exposure` for that strategy, its gross
