@@ -21,6 +21,7 @@ These tests execute the scaffold the way a user does.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -164,6 +165,131 @@ class EveryTemplateHasAReachableExit(unittest.TestCase):
             sorted(set(offenders)), [],
             "template(s) pair an is_flat() entry with an is_flat() exit; the "
             "exit branch can never run: " + ", ".join(sorted(set(offenders))))
+
+
+@unittest.skipUnless(_HAVE_EXT, "needs the compiled lrvx extension")
+class LiveTemplateRuns(unittest.TestCase):
+    _HARNESS = """
+import asyncio
+import dataclasses
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+@dataclasses.dataclass
+class LiveConfig:
+    exchange: str = "binance"
+    sandbox: bool = True
+    env_prefix: str = "LIVEBOT"
+    dry_run: bool = True
+    symbols: tuple = ("BTC/USDT",)
+    streams: tuple = ("trades", "orders")
+    book_depth: int = 20
+    reconcile_positions: bool = False
+    fast_period: int = 2
+    slow_period: int = 4
+    order_qty: float = 0.001
+    retry_initial_delay: float = 0.01
+    retry_max_delay: float = 0.05
+    retry_multiplier: float = 2.0
+    log_level: str = "INFO"
+
+cfg_mod = types.ModuleType("config")
+cfg_mod.LiveConfig = LiveConfig
+cfg_mod.load_config = lambda: LiveConfig()
+sys.modules["config"] = cfg_mod
+
+mode = sys.argv[1]
+
+class FakeBroker:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def add_symbol(self, sym):
+        return 1
+
+    def add_strategy(self, strat):
+        self.strat = strat
+
+    async def run(self, **kwargs):
+        if mode == "raise":
+            await asyncio.sleep(0.05)
+            raise RuntimeError("broker crashed: bad trade price")
+        print("BROKER_READY", flush=True)
+        await asyncio.Future()
+
+import lrvx.ccxt as ccxt_mod
+ccxt_mod.CcxtBroker = FakeBroker
+
+spec = importlib.util.spec_from_file_location("live_main", Path("main.py"))
+assert spec is not None and spec.loader is not None
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.main()
+"""
+
+    def test_broker_run_error_exits_nonzero_and_logs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _scaffold(tmp, "livebot", template="live")
+            r = subprocess.run(
+                [sys.executable, "-c", self._HARNESS, "raise"],
+                cwd=proj,
+                env=_subprocess_env(),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(
+                r.returncode, 0,
+                f"expected non-zero exit when broker.run() raises; stdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+            )
+            combined = r.stdout + r.stderr
+            self.assertIn("ERROR", combined)
+            self.assertIn("broker crashed: bad trade price", combined)
+
+    @unittest.skipIf(os.name != "posix", "POSIX signal delivery test")
+    def test_sigint_and_sigterm_stop_cleanly(self) -> None:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig.name), tempfile.TemporaryDirectory() as tmp:
+                proj = _scaffold(tmp, "livebot", template="live")
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", self._HARNESS, "wait"],
+                    cwd=proj,
+                    env=_subprocess_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    assert proc.stdout is not None
+                    seen = []
+                    for line in proc.stdout:
+                        seen.append(line)
+                        if "BROKER_READY" in line:
+                            break
+                    self.assertTrue(
+                        any("BROKER_READY" in ln for ln in seen),
+                        f"broker never became ready: {''.join(seen)}",
+                    )
+                    proc.send_signal(sig)
+                    rest_out, err = proc.communicate(timeout=15)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+                full_out = "".join(seen) + rest_out
+                self.assertEqual(
+                    proc.returncode, 0,
+                    f"{sig.name} did not exit cleanly (rc={proc.returncode}):\nstdout:\n{full_out}\nstderr:\n{err}",
+                )
+                self.assertIn("shutdown signal received", full_out)
 
 
 if __name__ == "__main__":

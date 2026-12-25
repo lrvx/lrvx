@@ -126,15 +126,30 @@ async def run(config: LiveConfig) -> None:
             broker.run(streams=tuple(config.streams),
                        book_depth=config.book_depth,
                        reconcile=config.reconcile_positions))
+        stop_task = asyncio.create_task(stop_event.wait())
 
         try:
-            await stop_event.wait()
-        finally:
-            run_task.cancel()
-            try:
+            done, _ = await asyncio.wait(
+                {run_task, stop_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if run_task in done:
                 await run_task
-            except asyncio.CancelledError:
-                pass
+                if not stop_event.is_set():
+                    raise RuntimeError("broker stopped unexpectedly")
+        finally:
+            for task in (stop_task, run_task):
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    loop.remove_signal_handler(sig)
+                except (NotImplementedError, RuntimeError):
+                    pass
 
 
 def _setup_logging(level: str) -> None:
@@ -158,6 +173,9 @@ def main() -> None:
         asyncio.run(run(config))
     except KeyboardInterrupt:
         pass
+    except Exception:
+        logger.exception("broker stopped with an error")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
