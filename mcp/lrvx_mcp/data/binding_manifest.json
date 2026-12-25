@@ -24932,6 +24932,11 @@
         },
         {
           "kind": "method",
+          "name": "fromCallerDouble",
+          "parent": "RangeBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "fromDouble",
           "parent": "RangeBarPolicy"
         },
@@ -27862,6 +27867,11 @@
         },
         {
           "kind": "method",
+          "name": "fromCaller",
+          "parent": "TickBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "initBar",
           "parent": "TickBarPolicy"
         },
@@ -28639,6 +28649,11 @@
           "kind": "method",
           "name": "totalVariance",
           "parent": "VolSurface"
+        },
+        {
+          "kind": "method",
+          "name": "fromCallerDouble",
+          "parent": "VolumeBarPolicy"
         },
         {
           "kind": "method",

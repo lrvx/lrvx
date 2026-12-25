@@ -215,7 +215,7 @@ inline void bindAggregators(py::module_& m)
          py::array_t<double, py::array::c_style | py::array::forcecast> px,
          py::array_t<double, py::array::c_style | py::array::forcecast> qty,
          py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, uint32_t tick_count)
-      { return aggregateBars(lrvx::TickBarPolicy(tick_count), ts, px, qty, is_buy); },
+      { return aggregateBars(lrvx::TickBarPolicy::fromCaller(tick_count), ts, px, qty, is_buy); },
       "Aggregate trades into tick bars",
       py::arg("timestamps"), py::arg("prices"), py::arg("quantities"),
       py::arg("is_buy"), py::arg("tick_count"));
@@ -226,7 +226,7 @@ inline void bindAggregators(py::module_& m)
          py::array_t<double, py::array::c_style | py::array::forcecast> px,
          py::array_t<double, py::array::c_style | py::array::forcecast> qty,
          py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double volume_threshold)
-      { return aggregateBars(lrvx::VolumeBarPolicy::fromDouble(volume_threshold), ts, px, qty, is_buy); },
+      { return aggregateBars(lrvx::VolumeBarPolicy::fromCallerDouble(volume_threshold), ts, px, qty, is_buy); },
       "Aggregate trades into volume bars",
       py::arg("timestamps"), py::arg("prices"), py::arg("quantities"),
       py::arg("is_buy"), py::arg("volume_threshold"));
@@ -237,7 +237,7 @@ inline void bindAggregators(py::module_& m)
          py::array_t<double, py::array::c_style | py::array::forcecast> px,
          py::array_t<double, py::array::c_style | py::array::forcecast> qty,
          py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double range_size)
-      { return aggregateBars(lrvx::RangeBarPolicy::fromDouble(range_size), ts, px, qty, is_buy); },
+      { return aggregateBars(lrvx::RangeBarPolicy::fromCallerDouble(range_size), ts, px, qty, is_buy); },
       "Aggregate trades into range bars",
       py::arg("timestamps"), py::arg("prices"), py::arg("quantities"),
       py::arg("is_buy"), py::arg("range_size"));

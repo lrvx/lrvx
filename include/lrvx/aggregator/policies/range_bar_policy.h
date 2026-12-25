@@ -11,6 +11,9 @@
 
 #include "lrvx/aggregator/aggregation_policy.h"
 
+#include <sstream>
+#include <stdexcept>
+
 namespace lrvx
 {
 
@@ -29,6 +32,23 @@ class RangeBarPolicy
   static RangeBarPolicy fromDouble(double rangeSize) noexcept
   {
     return RangeBarPolicy(Price::fromDouble(rangeSize).raw());
+  }
+
+  // The same for a size that comes from a caller of the library, which must be
+  // at least one raw price unit: below that, shouldClose() holds on every
+  // trade. The raw value is what is checked, so a positive size that rounds to
+  // zero is refused too.
+  static RangeBarPolicy fromCallerDouble(double rangeSize)
+  {
+    const auto policy = fromDouble(rangeSize);
+    if (policy._rangeSizeRaw <= 0)
+    {
+      std::ostringstream message;
+      message << "range_size must be at least " << Price::fromRaw(1).toDouble() << ", got "
+              << rangeSize;
+      throw std::invalid_argument(message.str());
+    }
+    return policy;
   }
 
   constexpr uint64_t param() const noexcept

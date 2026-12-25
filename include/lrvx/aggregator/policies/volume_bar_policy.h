@@ -11,6 +11,9 @@
 
 #include "lrvx/aggregator/aggregation_policy.h"
 
+#include <sstream>
+#include <stdexcept>
+
 namespace lrvx
 {
 
@@ -29,6 +32,23 @@ class VolumeBarPolicy
   static VolumeBarPolicy fromDouble(double threshold) noexcept
   {
     return VolumeBarPolicy(Volume::fromDouble(threshold).raw());
+  }
+
+  // The same for a threshold that comes from a caller of the library, which
+  // must be at least one raw volume unit: below that, shouldClose() holds on
+  // every trade. The raw value is what is checked, so a positive threshold that
+  // rounds to zero is refused too.
+  static VolumeBarPolicy fromCallerDouble(double threshold)
+  {
+    const auto policy = fromDouble(threshold);
+    if (policy._thresholdRaw <= 0)
+    {
+      std::ostringstream message;
+      message << "volume_threshold must be at least " << Volume::fromRaw(1).toDouble() << ", got "
+              << threshold;
+      throw std::invalid_argument(message.str());
+    }
+    return policy;
   }
 
   constexpr uint64_t param() const noexcept
