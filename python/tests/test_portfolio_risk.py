@@ -165,6 +165,42 @@ class CheckOrderTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result.rule, "kill_switch_active")
 
+    def test_side_is_case_insensitive_and_unknown_sides_are_rejected(self) -> None:
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_gross_exposure=1_000),
+        )
+        agg.update("short", gross_exposure=1_000, net_exposure=-1_000)
+
+        sell = agg.check_order(strategy="short", notional=500, side="SeLl")
+        self.assertIsNotNone(sell)
+        self.assertEqual(sell.rule, "max_gross_exposure")
+        self.assertIsNone(
+            agg.check_order(strategy="short", notional=500, side="BuY")
+        )
+        self.assertIsNone(
+            agg.check_order(strategy="short", notional=500, side="ReDuCe")
+        )
+
+        for side in ("short", "", "purchase"):
+            with self.subTest(side=side):
+                invalid = agg.check_order(
+                    strategy="short", notional=1, side=side
+                )
+                self.assertIsNotNone(invalid)
+                self.assertEqual(invalid.rule, "invalid_order")
+                self.assertIn(side, invalid.detail)
+
+    def test_non_finite_notional_is_rejected(self) -> None:
+        agg = pr.PortfolioRiskAggregator()
+        for notional in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(notional=notional):
+                invalid = agg.check_order(
+                    strategy="strategy", notional=notional, side="buy"
+                )
+                self.assertIsNotNone(invalid)
+                self.assertEqual(invalid.rule, "invalid_order")
+                self.assertIn("notional", invalid.detail)
+
 
 class ResetTests(unittest.TestCase):
     def test_reset_clears_switch_until_next_breach(self) -> None:
