@@ -20,7 +20,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <limits>
 #include <stdexcept>
+#include <string>
 
 using namespace lrvx::risk;
 
@@ -229,4 +232,107 @@ TEST(PortfolioRiskGate, DrawdownIsClampedToOne)
   const auto snap = agg.snapshot();
   EXPECT_LE(snap.drawdown_pct, 1.0);
   EXPECT_GT(snap.drawdown_pct, 0.99);
+}
+
+// A NaN or infinite value from one strategy used to reach every portfolio
+// total, and every comparison with NaN is false, so no limit fired for any
+// strategy (#724). update() now refuses it before writing anything.
+namespace
+{
+
+struct NumericField
+{
+  uint8_t bit;
+  const char* name;
+  double StrategyAccount::*member;
+};
+
+const NumericField kNumericFields[] = {
+    {field_mask::REALIZED_PNL, "realized_pnl", &StrategyAccount::realized_pnl},
+    {field_mask::UNREALIZED_PNL, "unrealized_pnl", &StrategyAccount::unrealized_pnl},
+    {field_mask::FEES, "fees", &StrategyAccount::fees},
+    {field_mask::GROSS_EXPOSURE, "gross_exposure", &StrategyAccount::gross_exposure},
+    {field_mask::NET_EXPOSURE, "net_exposure", &StrategyAccount::net_exposure},
+};
+
+const double kNotFinite[] = {std::numeric_limits<double>::quiet_NaN(),
+                             std::numeric_limits<double>::infinity(),
+                             -std::numeric_limits<double>::infinity()};
+
+}  // namespace
+
+TEST(PortfolioRiskUpdate, RefusesANonFiniteValueAndKeepsTheLastGoodRow)
+{
+  for (const auto& field : kNumericFields)
+  {
+    for (const double bad : kNotFinite)
+    {
+      PortfolioRiskAggregator agg(RiskRules{}, 100'000.0);
+      StrategyAccount good;
+      good.*field.member = 250.0;
+      agg.update("b", good, field.bit);
+
+      StrategyAccount next;
+      next.*field.member = bad;
+      try
+      {
+        agg.update("b", next, field.bit);
+        ADD_FAILURE() << field.name << " = " << bad << " was accepted";
+      }
+      catch (const std::invalid_argument& e)
+      {
+        const std::string what = e.what();
+        EXPECT_NE(what.find(field.name), std::string::npos) << what;
+        EXPECT_NE(what.find("\"b\""), std::string::npos) << what;
+      }
+
+      const auto snap = agg.snapshot();
+      ASSERT_EQ(snap.accounts.size(), 1u) << field.name;
+      EXPECT_EQ(snap.accounts.front().*field.member, 250.0) << field.name << " = " << bad;
+    }
+  }
+}
+
+TEST(PortfolioRiskUpdate, RefusedValueDoesNotCreateAStrategy)
+{
+  PortfolioRiskAggregator agg(RiskRules{}, 100'000.0);
+  StrategyAccount bad;
+  bad.unrealized_pnl = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(agg.update("new", bad, field_mask::UNREALIZED_PNL), std::invalid_argument);
+  EXPECT_TRUE(agg.snapshot().accounts.empty());
+}
+
+TEST(PortfolioRiskUpdate, FieldsOutsideTheMaskAreNotChecked)
+{
+  PortfolioRiskAggregator agg(RiskRules{}, 100'000.0);
+  StrategyAccount a;
+  a.realized_pnl = 10.0;
+  a.unrealized_pnl = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_NO_THROW(agg.update("a", a, field_mask::REALIZED_PNL));
+  EXPECT_EQ(agg.snapshot().total_daily_pnl, 10.0);
+}
+
+// The issue's case: A's loss has to trip the kill switch and keep an order
+// out, whatever B reported after it.
+TEST(PortfolioRiskUpdate, ALossStillTripsTheKillSwitchAfterARefusedUpdate)
+{
+  RiskRules rules;
+  rules.max_daily_loss = 100.0;
+  rules.max_drawdown_pct = 0.1;
+  rules.max_gross_exposure = 1'000.0;
+  PortfolioRiskAggregator agg(rules, 10'000.0);
+
+  StrategyAccount a;
+  a.unrealized_pnl = -9'000.0;
+  a.gross_exposure = 5'000.0;
+  agg.update("a", a, field_mask::UNREALIZED_PNL | field_mask::GROSS_EXPOSURE);
+
+  StrategyAccount b;
+  b.unrealized_pnl = std::numeric_limits<double>::quiet_NaN();
+  b.gross_exposure = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(agg.update("b", b, field_mask::UNREALIZED_PNL | field_mask::GROSS_EXPOSURE),
+               std::invalid_argument);
+
+  EXPECT_TRUE(agg.snapshot().kill_switch_active);
+  EXPECT_TRUE(agg.checkOrder("b", 1'000'000.0, "buy").has_value());
 }

@@ -476,6 +476,47 @@ class GateAgreesWithSnapshotTests(unittest.TestCase):
             agg.check_order(strategy="a", notional=100, side="buy"))
 
 
+class NonFiniteUpdateTests(unittest.TestCase):
+    """``update`` refuses NaN and infinite values (#724)."""
+
+    FIELDS = ("realized_pnl", "unrealized_pnl", "fees",
+              "gross_exposure", "net_exposure")
+    BAD = (float("nan"), float("inf"), float("-inf"))
+
+    def test_each_field_refuses_nan_and_infinity(self) -> None:
+        for field in self.FIELDS:
+            for bad in self.BAD:
+                with self.subTest(field=field, value=bad):
+                    agg = pr.PortfolioRiskAggregator(initial_equity=100_000)
+                    agg.update("b", **{field: 250.0})
+                    with self.assertRaises(ValueError) as caught:
+                        agg.update("b", **{field: bad})
+                    self.assertIn(field, str(caught.exception))
+                    self.assertIn('"b"', str(caught.exception))
+                    row = agg.snapshot().accounts[0]
+                    self.assertEqual(getattr(row, field), 250.0)
+
+    def test_refused_update_does_not_create_a_strategy(self) -> None:
+        agg = pr.PortfolioRiskAggregator(initial_equity=100_000)
+        with self.assertRaises(ValueError):
+            agg.update("new", unrealized_pnl=float("nan"))
+        self.assertEqual(agg.snapshot().accounts, [])
+
+    def test_loss_still_trips_the_kill_switch_after_a_refused_update(self) -> None:
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_daily_loss=100, max_drawdown_pct=0.1,
+                               max_gross_exposure=1_000),
+            initial_equity=10_000,
+        )
+        agg.update("a", unrealized_pnl=-9_000, gross_exposure=5_000)
+        with self.assertRaises(ValueError):
+            agg.update("b", unrealized_pnl=float("nan"),
+                       gross_exposure=float("nan"))
+        self.assertTrue(agg.snapshot().kill_switch_active)
+        self.assertIsNotNone(
+            agg.check_order(strategy="b", notional=1_000_000, side="buy"))
+
+
 class DrawdownCapitalBaseTests(unittest.TestCase):
     def test_drawdown_rule_needs_a_capital_base(self) -> None:
         # Left at the default initial equity of zero the rule did nothing:

@@ -34,6 +34,31 @@ void PortfolioRiskAggregator::update(const std::string& name,
                                      const StrategyAccount& fields,
                                      uint8_t field_mask)
 {
+  // A NaN or infinite value would reach every portfolio total, and every
+  // comparison with NaN is false, so no limit would fire for any strategy.
+  // Checked before anything is written: the strategy keeps its last good row,
+  // and an unknown name does not get one.
+  const struct
+  {
+    uint8_t bit;
+    const char* field;
+    double value;
+  } checked[] = {
+      {field_mask::REALIZED_PNL, "realized_pnl", fields.realized_pnl},
+      {field_mask::UNREALIZED_PNL, "unrealized_pnl", fields.unrealized_pnl},
+      {field_mask::FEES, "fees", fields.fees},
+      {field_mask::GROSS_EXPOSURE, "gross_exposure", fields.gross_exposure},
+      {field_mask::NET_EXPOSURE, "net_exposure", fields.net_exposure},
+  };
+  for (const auto& c : checked)
+  {
+    if ((field_mask & c.bit) && !std::isfinite(c.value))
+    {
+      throw std::invalid_argument("portfolio risk: " + std::string(c.field) + " for strategy \"" + name +
+                                  "\" is " + std::to_string(c.value) + ", not a finite number");
+    }
+  }
+
   std::lock_guard<std::mutex> guard(_mutex);
   auto& row = _accounts[name];
   row.name = name;
