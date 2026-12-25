@@ -340,6 +340,9 @@ class BreachCallbackTests(unittest.TestCase):
                 started.set()
                 if not release.wait(timeout=5):
                     raise RuntimeError("timed out waiting for test release")
+                # This stale attempt fails after reset and a newer attempt
+                # has already succeeded. It must not undo the newer state.
+                raise RuntimeError("first callback failed after reset")
 
         agg = pr.PortfolioRiskAggregator(
             rules=pr.RiskRules(max_daily_loss=100),
@@ -353,20 +356,24 @@ class BreachCallbackTests(unittest.TestCase):
                 thread_errors.append(exc)
 
         worker = threading.Thread(target=first_update)
-        worker.start()
-        try:
-            self.assertTrue(started.wait(timeout=5))
-            agg.reset_kill_switch()
-            # Reset permits a new activation and callback while the first
-            # callback is still running.
-            agg.update("a", realized_pnl=-101)
-            self.assertEqual(len(calls), 2)
-        finally:
-            release.set()
-            worker.join(timeout=5)
+        with self.assertLogs("lrvx.portfolio_risk", level="ERROR") as logs:
+            worker.start()
+            try:
+                self.assertTrue(started.wait(timeout=5))
+                agg.reset_kill_switch()
+                # Reset permits a new activation and callback while the first
+                # callback is still running.
+                agg.update("a", realized_pnl=-101)
+                self.assertEqual(len(calls), 2)
+            finally:
+                release.set()
+                worker.join(timeout=5)
 
         self.assertFalse(worker.is_alive())
         self.assertEqual(thread_errors, [])
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("first callback failed after reset", logs.output[0])
+        # The stale failure must not clear the handled state from attempt 2.
         agg.update("a", trade_count=1)
         self.assertEqual(len(calls), 2)
 
