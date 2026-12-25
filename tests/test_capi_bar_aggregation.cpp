@@ -25,7 +25,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -185,6 +187,57 @@ TEST(CapiBarAggregationTest, RenkoRefusesABrickSizeBelowOneRawPriceUnit)
     const std::string message = lrvx_last_error_message();
     EXPECT_NE(message.find("brick_size"), std::string::npos) << message;
     EXPECT_NE(message.find(got), std::string::npos) << message;
+  }
+}
+
+// An interval that converts to zero nanoseconds would divide by zero when
+// the first trade is aligned to its bucket. Non-finite and oversized values
+// cannot be converted to an int64_t duration safely either.
+TEST(CapiBarAggregationTest, HeikinAshiRefusesInvalidIntervals)
+{
+  const GapTape tape;
+  std::vector<LrvxBar> bars(8);
+  const double intervals[] = {0.0, -60.0, 1e-10, std::nextafter(1e-9, 0.0), 1e10, 0x1p63 / 1e9,
+                              std::numeric_limits<double>::quiet_NaN(),
+                              std::numeric_limits<double>::infinity(),
+                              -std::numeric_limits<double>::infinity()};
+  for (const double interval : intervals)
+  {
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_aggregate_heikin_ashi_bars(tape.ts.data(), tape.px.data(), tape.qty.data(),
+                                              tape.isBuy.data(), tape.ts.size(), interval, bars.data(), 8),
+              0u)
+        << interval;
+    const std::string message = lrvx_last_error_message();
+    EXPECT_NE(message.find("interval_seconds"), std::string::npos) << message;
+    const auto pos = message.find("got ");
+    EXPECT_NE(pos, std::string::npos) << message;
+    if (pos != std::string::npos)
+    {
+      const double reported = std::stod(message.substr(pos + 4));
+      if (std::isnan(interval))
+      {
+        EXPECT_TRUE(std::isnan(reported));
+      }
+      else
+      {
+        EXPECT_EQ(reported, interval);
+      }
+    }
+  }
+}
+
+TEST(CapiBarAggregationTest, HeikinAshiAcceptsNanosecondAndMicrosecondIntervals)
+{
+  const GapTape tape;
+  std::vector<LrvxBar> bars(8);
+  for (const double interval : {1e-9, 1e-6})
+  {
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_aggregate_heikin_ashi_bars(tape.ts.data(), tape.px.data(), tape.qty.data(),
+                                              tape.isBuy.data(), tape.ts.size(), interval, bars.data(), 8),
+              1u)
+        << interval;
   }
 }
 
