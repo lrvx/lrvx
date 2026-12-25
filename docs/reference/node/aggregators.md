@@ -19,6 +19,9 @@ function here closes at most one bar per input trade.
 | `aggregateRenkoBars(ts, px, qty, ib, brickSize)` | brick size | Renko bars |
 | `aggregateHeikinAshiBars(ts, px, qty, ib, intervalSeconds)` | seconds | Heikin-Ashi |
 
+A `param` that the library refuses, such as a brick size of `0`, throws a `RangeError` that names
+the argument and the value.
+
 Each returned bar object:
 
 | Key | Type | Description |
