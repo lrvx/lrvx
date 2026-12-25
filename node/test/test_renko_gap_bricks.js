@@ -120,7 +120,22 @@ check('aggregateTickBars refuses a tick count of 0 instead of crashing', () => {
   );
 });
 
-const TOTAL = 8;
+// The other four refuse a size of 0 too, since #716, #717 and #718.
+for (const [fn, arg] of [
+  ['aggregateTimeBars', 'interval_seconds'],
+  ['aggregateVolumeBars', 'volume_threshold'],
+  ['aggregateRangeBars', 'range_size'],
+  ['aggregateHeikinAshiBars', 'interval_seconds'],
+]) {
+  check(`${fn} refuses a size of 0 with a RangeError naming ${arg}`, () => {
+    assert.throws(
+      () => lrvx[fn](...renkoTape(), 0),
+      (e) => e instanceof RangeError && e.message.includes(arg),
+    );
+  });
+}
+
+const TOTAL = 12;
 if (passed === TOTAL && process.exitCode === undefined) {
   console.log(`${passed}/${TOTAL} passed`);
 }
