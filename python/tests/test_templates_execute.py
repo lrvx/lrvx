@@ -166,5 +166,184 @@ class EveryTemplateHasAReachableExit(unittest.TestCase):
             "exit branch can never run: " + ", ".join(sorted(set(offenders))))
 
 
+@unittest.skipUnless(_HAVE_EXT, "needs the compiled lrvx extension")
+class LiveTemplateRuns(unittest.TestCase):
+    """The live template strategy must send one order per signal even when the
+    exchange takes longer to answer than the gap between incoming trades."""
+
+    @staticmethod
+    def _load_live_strategy_class(proj: Path):
+        import importlib.util
+        import types
+
+        # The scaffold's config.py depends on pydantic, which is not a core
+        # test dependency. Stub `config` so main.py's strategy class can be
+        # imported in any environment.
+        stub_cfg = types.ModuleType("config")
+        stub_cfg.LiveConfig = object  # type: ignore[attr-defined]
+        stub_cfg.load_config = lambda: None  # type: ignore[attr-defined]
+        prev_cfg = sys.modules.get("config")
+        sys.modules["config"] = stub_cfg
+        try:
+            spec = importlib.util.spec_from_file_location("_scaffolded_live_main",
+                                                          proj / "main.py")
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod.liveprobe_strategy
+        finally:
+            if prev_cfg is None:
+                sys.modules.pop("config", None)
+            else:
+                sys.modules["config"] = prev_cfg
+
+    def test_live_template_sends_one_order_in_flight_on_delayed_exchange(self) -> None:
+        import asyncio
+        from lrvx.ccxt import CcxtBroker
+
+        class _DelayedExchange:
+            def __init__(self, answer_delay: float = 0.05) -> None:
+                self.markets = {"BTC/USDT": {"precision": {"price": 0.01}}}
+                self.precisionMode = None
+                self.answer_delay = answer_delay
+                self.buys = 0
+                self.sells = 0
+                self._next_id = 100
+                self._last_price = 100.0
+                self._trades_q: asyncio.Queue = asyncio.Queue()
+                self._orders_q: asyncio.Queue = asyncio.Queue()
+
+            async def load_markets(self):
+                return self.markets
+
+            async def fetch_balance(self):
+                return {}
+
+            async def fetch_positions(self):
+                return []
+
+            async def watch_trades(self, symbol):
+                return await self._trades_q.get()
+
+            async def watch_orders(self):
+                return await self._orders_q.get()
+
+            async def _fill(self, sym: str, side: str, qty: float):
+                if side == "buy":
+                    self.buys += 1
+                else:
+                    self.sells += 1
+                oid = str(self._next_id)
+                self._next_id += 1
+                await asyncio.sleep(self.answer_delay)
+                return {
+                    "id": oid,
+                    "symbol": sym,
+                    "type": "market",
+                    "side": side,
+                    "amount": qty,
+                    "filled": qty,
+                    "remaining": 0.0,
+                    "average": self._last_price,
+                    "status": "closed",
+                    "timestamp": 1_700_000_000_000,
+                }
+
+            async def create_market_buy_order(self, sym: str, qty: float):
+                return await self._fill(sym, "buy", qty)
+
+            async def create_market_sell_order(self, sym: str, qty: float):
+                return await self._fill(sym, "sell", qty)
+
+            async def close(self):
+                pass
+
+            def feed_trade(self, price: float, ts_ms: int) -> None:
+                self._last_price = price
+                self._trades_q.put_nowait([{
+                    "price": price,
+                    "amount": 1.0,
+                    "side": "buy",
+                    "timestamp": ts_ms,
+                }])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _scaffold(tmp, "liveprobe", template="live")
+            strat_cls = self._load_live_strategy_class(proj)
+
+            async def run_scenario():
+                fake = _DelayedExchange(answer_delay=0.05)
+                errors = []
+                broker = CcxtBroker(
+                    "binance",
+                    exchange=fake,
+                    on_error=lambda where, e: errors.append((where, repr(e))),
+                )
+                btc = await broker.add_symbol("BTC/USDT")
+                strat = strat_cls([btc], fast=3, slow=6, qty=0.001, dry_run=False)
+                broker.add_strategy(strat)
+                run_task = asyncio.create_task(
+                    broker.run(streams=("trades",), reconcile=False))
+                await asyncio.sleep(0.01)
+
+                # Warm up flat, then push price up (buy signal) and then down
+                # (sell signal) with trades arriving every 5 ms while the
+                # exchange takes 50 ms to answer each order.
+                prices = (
+                    [100.0] * 6
+                    + [101.0 + i for i in range(15)]
+                    + [115.0 - i * 2.0 for i in range(20)]
+                )
+                ts_ms = 1_700_000_000_000
+                for p in prices:
+                    fake.feed_trade(p, ts_ms)
+                    ts_ms += 5
+                    await asyncio.sleep(0.005)
+                await asyncio.sleep(0.08)
+
+                final_pos = strat.position()
+                pending = strat.pending_order_id
+                await broker.stop()
+                try:
+                    await run_task
+                except asyncio.CancelledError:
+                    pass
+                return fake, final_pos, pending, errors
+
+            fake, final_pos, pending, errors = asyncio.run(run_scenario())
+            self.assertEqual(errors, [])
+            self.assertEqual(fake.buys, 1, f"expected 1 buy, got {fake.buys}")
+            self.assertEqual(fake.sells, 1, f"expected 1 sell, got {fake.sells}")
+            self.assertAlmostEqual(final_pos, 0.0, places=9)
+            self.assertIsNone(pending)
+
+    def test_live_template_clears_pending_on_terminal_order_updates(self) -> None:
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _scaffold(tmp, "liveprobe", template="live")
+            strat_cls = self._load_live_strategy_class(proj)
+            reg = lrvx.SymbolRegistry()
+            btc = reg.add_symbol("binance", "BTC/USDT", 0.01)
+            strat = strat_cls([btc], fast=3, slow=6, qty=0.001, dry_run=False)
+            ctx = SimpleNamespace(position=0.0)
+
+            for status in ("CANCELED", "REJECTED", "EXPIRED"):
+                strat.pending_order_id = 42
+                strat.on_order_update(ctx, SimpleNamespace(order_id=99, status=status))
+                self.assertEqual(strat.pending_order_id, 42)
+                strat.on_order_update(ctx, SimpleNamespace(order_id=42, status=status))
+                self.assertIsNone(strat.pending_order_id)
+
+            # Partial fill leaves the guard set; full fill clears it.
+            strat.pending_order_id = 42
+            strat.on_fill(ctx, SimpleNamespace(
+                order_id=42, status="PARTIALLY_FILLED", fill_qty=0.0005, fill_price=100.0))
+            self.assertEqual(strat.pending_order_id, 42)
+            strat.on_fill(ctx, SimpleNamespace(
+                order_id=42, status="FILLED", fill_qty=0.0005, fill_price=100.0))
+            self.assertIsNone(strat.pending_order_id)
+
+
 if __name__ == "__main__":
     unittest.main()

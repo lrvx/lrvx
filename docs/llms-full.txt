@@ -2481,7 +2481,7 @@ Each language has a small bit of boilerplate to register your symbols and run th
 
 - Keep callbacks fast and non-blocking
 - Filter or short-circuit on the first line if the event isn't relevant
-- Let `ctx.is_flat()` / `ctx.position` decide entries — don't track position state yourself
+- Let `ctx.is_flat()` / `ctx.position` decide entries — don't track position state yourself. In live trading, also wait for any order in flight before sending the next one.
 - Use the strategy emit helpers (`market_buy(qty)`) — they wire fees, queue position, and reduce-only flags correctly
 
 **Don't**:
