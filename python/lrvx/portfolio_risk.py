@@ -170,7 +170,6 @@ class PortfolioRiskAggregator:
             _build_native_rules(self._rules), float(initial_equity),
         )
         self._kill_switch_seen = False
-        self._callback_in_progress = False
         self._callback_lock = threading.Lock()
 
     def update(self, name: str, **fields: float) -> None:
@@ -241,24 +240,18 @@ class PortfolioRiskAggregator:
         if not snap.kill_switch_active or not snap.breaches:
             return
         with self._callback_lock:
-            if self._kill_switch_seen or self._callback_in_progress:
+            if self._kill_switch_seen:
                 return
-            self._callback_in_progress = True
+            self._kill_switch_seen = True
 
-        callback_succeeded = False
         try:
             self._on_breach(list(snap.breaches))
         except Exception:
+            with self._callback_lock:
+                self._kill_switch_seen = False
             _LOGGER.exception(
                 "on_breach callback failed; it will be retried on the next update"
             )
-        else:
-            callback_succeeded = True
-        finally:
-            with self._callback_lock:
-                if callback_succeeded:
-                    self._kill_switch_seen = True
-                self._callback_in_progress = False
 
 
 __all__ = [

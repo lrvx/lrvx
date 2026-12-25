@@ -207,6 +207,24 @@ class BreachCallbackTests(unittest.TestCase):
         self.assertIsNotNone(logs.records[0].exc_info)
         self.assertIn("cancel_all failed", logs.output[0])
 
+    def test_reset_during_callback_allows_next_breach_callback(self) -> None:
+        calls: List[List[pr.Breach]] = []
+
+        def callback(breaches: List[pr.Breach]) -> None:
+            calls.append(breaches)
+            if len(calls) == 1:
+                agg.reset_kill_switch()
+
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_daily_loss=100),
+            on_breach=callback,
+        )
+
+        agg.update("a", realized_pnl=-200)
+        agg.update("a", realized_pnl=-300)
+
+        self.assertEqual(len(calls), 2)
+
     def test_successful_callback_runs_once_across_updates(self) -> None:
         calls: List[List[pr.Breach]] = []
         agg = pr.PortfolioRiskAggregator(
