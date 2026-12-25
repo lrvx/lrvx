@@ -247,6 +247,20 @@ class CliHelpTests(unittest.TestCase):
                 self.assertIn("init", out.getvalue())
                 self.assertIn("serve", out.getvalue())
 
+    def test_version_prints_version_and_does_not_start_the_server(
+            self) -> None:
+        import contextlib
+        import io
+        from lrvx_mcp import __version__
+
+        for flag in ("--version", "-V"):
+            with self.subTest(flag=flag):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = cli.main([flag])
+                self.assertEqual(rc, 0)
+                self.assertEqual(out.getvalue().strip(), f"lrvx-mcp {__version__}")
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
