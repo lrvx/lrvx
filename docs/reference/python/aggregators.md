@@ -108,7 +108,7 @@ bars = lrvx.aggregate_renko_bars(timestamps, prices, quantities, is_buy,
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `brick_size` | `float` | Renko brick size |
+| `brick_size` | `float` | Renko brick size. At least one raw price unit (`1e-8`), otherwise `ValueError` |
 
 ### `aggregate_heikin_ashi_bars(..., interval_seconds)`
 

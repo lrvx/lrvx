@@ -84,6 +84,18 @@ class RenkoGapBricksTest(unittest.TestCase):
         np.testing.assert_allclose(bars["open_raw"] / PRICE_SCALE, [100.0])
         np.testing.assert_allclose(bars["close_raw"] / PRICE_SCALE, [110.0])
 
+    def test_brick_size_below_one_raw_price_unit_is_refused(self) -> None:
+        # 4e-9 is positive but rounds to a raw size of zero, the divisor.
+        ts = np.array([0, 1_000_000_000], dtype=np.int64)
+        px = np.array([100.0, 155.0], dtype=np.float64)
+        qty = np.array([1.0, 1.0], dtype=np.float64)
+        is_buy = np.array([1, 1], dtype=np.uint8)
+
+        for size, got in ((0.0, "got 0"), (-10.0, "got -10"), (4e-9, "got 4e-09")):
+            with self.subTest(brick_size=size):
+                with self.assertRaisesRegex(ValueError, f"brick_size.*{got}$"):
+                    lrvx.aggregate_renko_bars(ts, px, qty, is_buy, brick_size=size)
+
 
 class TimeBarLateTradeTest(unittest.TestCase):
     """A trade whose interval precedes the live bar's is dropped, not folded in.

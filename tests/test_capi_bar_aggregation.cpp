@@ -26,6 +26,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -162,6 +164,44 @@ TEST(CapiBarAggregationTest, RenkoGapIsBounded)
                                                    ts.size(), 0.01, bars.data(), 4);
 
   EXPECT_LE(count, 1024u) << "one trade produced " << count << " bricks";
+}
+
+// closeAndReopen divides by the raw brick size. A size below one raw price unit
+// rounds to zero on the way there, and a negative one closes a bar on every
+// trade, so all three are refused before a trade is read.
+TEST(CapiBarAggregationTest, RenkoRefusesABrickSizeBelowOneRawPriceUnit)
+{
+  const GapTape tape;
+  std::vector<LrvxBar> bars(8);
+
+  const std::pair<double, const char*> sizes[] = {{0.0, "got 0"}, {-10.0, "got -10"}, {4e-9, "got 4e-09"}};
+  for (const auto& [size, got] : sizes)
+  {
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_aggregate_renko_bars(tape.ts.data(), tape.px.data(), tape.qty.data(),
+                                        tape.isBuy.data(), tape.ts.size(), size, bars.data(), 8),
+              0u)
+        << size;
+    const std::string message = lrvx_last_error_message();
+    EXPECT_NE(message.find("brick_size"), std::string::npos) << message;
+    EXPECT_NE(message.find(got), std::string::npos) << message;
+  }
+}
+
+// The limit of that rule: one raw price unit is a brick like any other.
+TEST(CapiBarAggregationTest, RenkoTakesABrickSizeOfOneRawPriceUnit)
+{
+  const std::vector<int64_t> ts{0, 1'000'000'000};
+  const std::vector<double> px{1.0, 1.00000002};
+  const std::vector<double> qty{1.0, 1.0};
+  const std::vector<uint8_t> isBuy{1, 1};
+
+  std::vector<LrvxBar> bars(4);
+  lrvx_clear_last_error();
+  EXPECT_EQ(lrvx_aggregate_renko_bars(ts.data(), px.data(), qty.data(), isBuy.data(), ts.size(),
+                                      1e-8, bars.data(), 4),
+            2u);
+  EXPECT_EQ(lrvx_last_error_code(), 0) << lrvx_last_error_message();
 }
 
 // doAggregateC is the third copy of the close path and the one every binding

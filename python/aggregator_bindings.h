@@ -248,7 +248,7 @@ inline void bindAggregators(py::module_& m)
          py::array_t<double, py::array::c_style | py::array::forcecast> px,
          py::array_t<double, py::array::c_style | py::array::forcecast> qty,
          py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double brick_size)
-      { return aggregateBars(lrvx::RenkoBarPolicy::fromDouble(brick_size), ts, px, qty, is_buy); },
+      { return aggregateBars(lrvx::RenkoBarPolicy::fromCallerDouble(brick_size), ts, px, qty, is_buy); },
       "Aggregate trades into renko bars",
       py::arg("timestamps"), py::arg("prices"), py::arg("quantities"),
       py::arg("is_buy"), py::arg("brick_size"));
