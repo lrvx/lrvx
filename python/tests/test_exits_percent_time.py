@@ -68,6 +68,21 @@ def test_an_unknown_side_is_rejected(cls) -> None:
     assert not rule.armed
 
 
+@pytest.mark.parametrize("cls, attr", [(PercentStop, "stop"), (TakeProfit, "target")])
+@pytest.mark.parametrize("bad", [0.0, -10.0, math.nan, math.inf, -math.inf])
+def test_arm_refuses_invalid_entry_and_leaves_rule_unchanged(cls, attr, bad) -> None:
+    rule = cls(5.0)
+    with pytest.raises(ValueError):
+        rule.arm("long", bad)
+    assert not rule.armed and math.isnan(getattr(rule, attr))
+
+    rule.arm("long", 200.0)
+    prev = getattr(rule, attr)
+    with pytest.raises(ValueError):
+        rule.arm("short", bad)
+    assert rule.armed and getattr(rule, attr) == prev
+
+
 def test_take_profit_long_is_entry_times_one_plus_pct() -> None:
     tp = TakeProfit(25.0)
     assert not tp.armed and math.isnan(tp.target)

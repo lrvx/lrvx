@@ -228,5 +228,47 @@ section('every property reads back what it was built with', () => {
   check(ts.armed === false && ts.bars === 0, `TimeStop before arm: bars ${ts.bars}`);
 });
 
+section('refuses NaN / bad ATR, invalid entryPrice, and bad ATR multiples', () => {
+  for (const bad of [0, -1, NaN, Infinity, -Infinity]) {
+    throws(() => new lrvx.AtrStop(bad), RangeError, `AtrStop(${bad}) rejected`);
+    throws(() => new lrvx.ChandelierExit(0, bad), RangeError, `ChandelierExit(0, ${bad}) rejected`);
+    throws(() => new lrvx.BreakEvenTrail(bad, 2, 1.5), RangeError, `BreakEvenTrail(${bad},...) rejected`);
+    throws(() => new lrvx.BreakEvenTrail(2, bad, 1.5), RangeError, `BreakEvenTrail(...,${bad},...) rejected`);
+    throws(() => new lrvx.BreakEvenTrail(2, 2, bad), RangeError, `BreakEvenTrail(...,${bad}) rejected`);
+  }
+
+  for (const [name, make] of [
+    ['AtrStop', () => new lrvx.AtrStop(3.0)],
+    ['ChandelierExit', () => new lrvx.ChandelierExit(2, 3.0)],
+    ['BreakEvenTrail', () => new lrvx.BreakEvenTrail(2.0, 3.0, 1.5)],
+  ]) {
+    const r = make();
+    throws(() => r.arm('long', 100.0, NaN), RangeError, `${name}.arm with NaN ATR throws`);
+    check(r.armed === false && Number.isNaN(r.stop), `${name} stays disarmed after NaN ATR`);
+    throws(() => r.arm('long', 100.0, -1.0), RangeError, `${name}.arm with negative ATR throws`);
+    throws(() => r.arm('long', 100.0, Infinity), RangeError, `${name}.arm with Inf ATR throws`);
+    throws(() => r.arm('long', 0.0, 2.0), RangeError, `${name}.arm with zero entry throws`);
+    throws(() => r.arm('long', NaN, 2.0), RangeError, `${name}.arm with NaN entry throws`);
+
+    r.arm('long', 100.0, 2.0);
+    const prev = r.stop;
+    throws(() => r.arm('short', 100.0, NaN), RangeError, `${name} armed: NaN ATR throws`);
+    check(r.armed === true && r.stop === prev, `${name} armed: refused arm leaves state unchanged`);
+
+    r.arm('long', 100.0, 0.0);
+    check(r.armed === true && r.stop === 100.0, `${name} allows zero ATR (stop at entry)`);
+  }
+
+  const ps = new lrvx.PercentStop(5);
+  throws(() => ps.arm('long', 0.0), RangeError, 'PercentStop.arm(0) throws');
+  throws(() => ps.arm('long', NaN), RangeError, 'PercentStop.arm(NaN) throws');
+  check(ps.armed === false, 'PercentStop stays disarmed');
+
+  const tp = new lrvx.TakeProfit(10);
+  throws(() => tp.arm('long', -5.0), RangeError, 'TakeProfit.arm(-5) throws');
+  throws(() => tp.arm('long', Infinity), RangeError, 'TakeProfit.arm(Inf) throws');
+  check(tp.armed === false, 'TakeProfit stays disarmed');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

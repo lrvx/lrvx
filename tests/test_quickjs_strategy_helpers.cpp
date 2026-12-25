@@ -316,6 +316,49 @@ section('TimeStop', function () {
                 9);
 }
 
+TEST(JsExitRules, RefusesNaNAtrBadEntryAndBadMultiples)
+{
+  runUnitScript(R"(
+section('AtrExitsValidation', function () {
+  var bads = [0, -1, NaN, Infinity, -Infinity];
+  for (var i = 0; i < bads.length; i++) {
+    var b = bads[i];
+    check(throws(function () { new AtrStop(b); }), 'AtrStop(' + b + ') refused');
+    check(throws(function () { new ChandelierExit(0, b); }), 'ChandelierExit(0,' + b + ') refused');
+    check(throws(function () { new BreakEvenTrail(b, 2, 1.5); }), 'BreakEvenTrail(' + b + ',2,1.5) refused');
+    check(throws(function () { new BreakEvenTrail(2, b, 1.5); }), 'BreakEvenTrail(2,' + b + ',1.5) refused');
+    check(throws(function () { new BreakEvenTrail(2, 2, b); }), 'BreakEvenTrail(2,2,' + b + ') refused');
+  }
+  var rules = [new AtrStop(3.0), new ChandelierExit(2, 3.0), new BreakEvenTrail(2.0, 3.0, 1.5)];
+  for (var k = 0; k < rules.length; k++) {
+    var r = rules[k];
+    check(throws(function () { r.arm('long', 100, NaN); }), 'arm with NaN ATR throws');
+    check(throws(function () { r.arm('long', 100, null); }), 'arm with null ATR throws');
+    check(throws(function () { r.arm('long', 100, -1); }), 'arm with negative ATR throws');
+    check(throws(function () { r.arm('long', 0, 2); }), 'arm with zero entry throws');
+    check(r.armed === false && absent(r.stop), 'refused arm leaves rule disarmed');
+    r.arm('long', 100, 2);
+    var prev = r.stop;
+    check(throws(function () { r.arm('short', 100, NaN); }), 'armed: NaN ATR throws');
+    check(r.armed === true && r.stop === prev, 'armed: refused arm leaves state intact');
+    r.arm('long', 100, 0);
+    check(r.armed === true && r.stop === 100, 'zero ATR allowed (stop at entry)');
+    if (typeof r.destroy === 'function') r.destroy();
+  }
+  var ps = new PercentStop(5);
+  check(throws(function () { ps.arm('long', 0); }), 'PercentStop.arm(0) throws');
+  check(throws(function () { ps.arm('long', NaN); }), 'PercentStop.arm(NaN) throws');
+  check(ps.armed === false, 'PercentStop stays disarmed');
+  var tp = new TakeProfit(10);
+  check(throws(function () { tp.arm('long', -5); }), 'TakeProfit.arm(-5) throws');
+  check(throws(function () { tp.arm('long', Infinity); }), 'TakeProfit.arm(Inf) throws');
+  check(tp.armed === false, 'TakeProfit stays disarmed');
+  [ps, tp].forEach(function (x) { if (typeof x.destroy === 'function') x.destroy(); });
+});
+)",
+                50);
+}
+
 // ============================================================
 // History and crossings
 // ============================================================

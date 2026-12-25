@@ -10,6 +10,7 @@
 #include "lrvx/risk/portfolio_risk.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <stdexcept>
 
@@ -108,6 +109,31 @@ std::optional<Breach> PortfolioRiskAggregator::checkOrder(const std::string& str
                                                           const std::string& side) const
 {
   std::lock_guard<std::mutex> guard(_mutex);
+
+  std::string normalized_side = side;
+  std::transform(normalized_side.begin(), normalized_side.end(),
+                 normalized_side.begin(), [](unsigned char c)
+                 { return static_cast<char>(std::tolower(c)); });
+  const bool valid_side = normalized_side == "buy" ||
+                          normalized_side == "sell" ||
+                          normalized_side == "reduce";
+  if (!valid_side || !std::isfinite(notional))
+  {
+    std::string detail = "invalid order";
+    if (!valid_side)
+    {
+      detail += ": unknown side '" + side +
+                "' (expected buy, sell, or reduce)";
+    }
+    if (!std::isfinite(notional))
+    {
+      detail += (valid_side ? ": " : "; ");
+      detail += "notional " + std::to_string(notional) +
+                " must be finite";
+    }
+    return Breach{"invalid_order", notional, 0.0, std::move(detail)};
+  }
+
   if (_kill_switch_active)
   {
     return Breach{"kill_switch_active", 1.0, 0.0,
@@ -126,13 +152,13 @@ std::optional<Breach> PortfolioRiskAggregator::checkOrder(const std::string& str
   const double absNotional = std::abs(notional);
 
   bool reducesExposure = false;
-  if (side == "reduce" || side == "REDUCE")
+  if (normalized_side == "reduce")
   {
     reducesExposure = true;
   }
   else if (haveRow)
   {
-    const double delta = (side == "sell" || side == "SELL") ? -absNotional : absNotional;
+    const double delta = normalized_side == "sell" ? -absNotional : absNotional;
     if (it->second.net_exposure_reported)
     {
       const double curNet = it->second.net_exposure;

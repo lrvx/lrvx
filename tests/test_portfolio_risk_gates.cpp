@@ -336,3 +336,47 @@ TEST(PortfolioRiskUpdate, ALossStillTripsTheKillSwitchAfterARefusedUpdate)
   EXPECT_TRUE(agg.snapshot().kill_switch_active);
   EXPECT_TRUE(agg.checkOrder("b", 1'000'000.0, "buy").has_value());
 }
+
+// The side is a closed input set. Treat every spelling of the three valid
+// values identically, and never turn an unknown side into a buy.
+TEST(PortfolioRiskGate, CheckOrderValidatesSideCaseInsensitively)
+{
+  RiskRules rules;
+  rules.max_gross_exposure = 1'000.0;
+  PortfolioRiskAggregator agg(rules, 10'000.0);
+
+  StrategyAccount shortAccount = gross(1'000.0);
+  shortAccount.net_exposure = -1'000.0;
+  agg.update("short", shortAccount,
+             field_mask::GROSS_EXPOSURE | field_mask::NET_EXPOSURE);
+
+  const auto sell = agg.checkOrder("short", 500.0, "SeLl");
+  ASSERT_TRUE(sell.has_value());
+  EXPECT_EQ(sell->rule, "max_gross_exposure");
+
+  EXPECT_FALSE(agg.checkOrder("short", 500.0, "BuY").has_value());
+  EXPECT_FALSE(agg.checkOrder("short", 500.0, "ReDuCe").has_value());
+
+  for (const std::string side : {"short", "", "purchase"})
+  {
+    const auto invalid = agg.checkOrder("short", 1.0, side);
+    ASSERT_TRUE(invalid.has_value());
+    EXPECT_EQ(invalid->rule, "invalid_order");
+    EXPECT_NE(invalid->detail.find(side), std::string::npos);
+  }
+}
+
+TEST(PortfolioRiskGate, CheckOrderRejectsNonFiniteNotional)
+{
+  PortfolioRiskAggregator agg({}, 10'000.0);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+
+  for (const double notional : {nan, inf, -inf})
+  {
+    const auto invalid = agg.checkOrder("strategy", notional, "buy");
+    ASSERT_TRUE(invalid.has_value());
+    EXPECT_EQ(invalid->rule, "invalid_order");
+    EXPECT_NE(invalid->detail.find("notional"), std::string::npos);
+  }
+}
