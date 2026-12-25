@@ -13,9 +13,9 @@ Coverage:
     ``runner.on_trade`` / ``runner.on_book_snapshot`` / strategy's
     ``on_order_update``.
   * Outbound order routing for every supported ``order_type``:
-    MARKET, LIMIT, STOP_MARKET, STOP_LIMIT, TAKE_PROFIT_MARKET,
-    TAKE_PROFIT_LIMIT, TRAILING_STOP, TRAILING_STOP_PERCENT,
-    CLOSE_POSITION, CANCEL, CANCEL_ALL, MODIFY.
+    MARKET, LIMIT, STOP_MARKET, STOP_LIMIT, tp_market, tp_limit,
+    TRAILING_STOP, TRAILING_STOP_PERCENT, CLOSE_POSITION, CANCEL,
+    CANCEL_ALL, MODIFY.
   * Unsupported order_type goes through ``on_error`` as
     ``UnsupportedOrderType``, no exchange call.
   * Position reconciliation calls strategy's
@@ -38,8 +38,8 @@ sys.path.insert(0, os.path.abspath(build_dir))
 
 import lrvx
 from lrvx.ccxt import (
-    CcxtBroker, UnsupportedOrderType, _market_tick_size, _precision_digits,
-    _precision_step,
+    CcxtBroker, UnsupportedOrderType, _LRVX_ORDER_TYPE, _market_tick_size,
+    _precision_digits, _precision_step,
 )
 
 
@@ -448,13 +448,13 @@ class CcxtBrokerTests(unittest.TestCase):
 
     def test_take_profit_market_routes(self):
         calls, _, _ = self._route(dict(
-            order_type="TAKE_PROFIT_MARKET", side="sell",
+            order_type="tp_market", side="sell",
             quantity=0.1, trigger_price=120.0))
         self.assertEqual(calls[0][1][1], "take_profit_market")
 
     def test_take_profit_limit_routes(self):
         calls, _, _ = self._route(dict(
-            order_type="TAKE_PROFIT_LIMIT", side="sell",
+            order_type="tp_limit", side="sell",
             quantity=0.1, price=121.0, trigger_price=120.0))
         self.assertEqual(calls[0][1][1], "take_profit_limit")
         self.assertEqual(calls[0][1][4], 121.0)
@@ -652,6 +652,111 @@ class CcxtBrokerTests(unittest.TestCase):
         cancels = [c for c in fake.calls if c[0] == "cancel_order"]
         self.assertEqual(len(cancels), 1, fake.calls)
         self.assertEqual(cancels[0][1], ("1", "BTC/USDT"))
+
+    def _run_strategy_take_profit(self, place):
+        """A real strategy places a take-profit order; returns (fake, errors, events).
+
+        The signals are the ones the engine emits for ``take_profit_market`` /
+        ``take_profit_limit`` (``tp_market`` / ``tp_limit``), and the events are
+        the ``(status, order_type)`` pairs the strategy's ``on_order_update``
+        receives for the exchange's answer.
+        """
+        fake = FakeCcxtExchange()
+        errors = []
+        events = []
+        broker = CcxtBroker("binance", exchange=fake,
+                            on_error=lambda sym, e: errors.append((sym, e)))
+
+        class S(lrvx.Strategy):
+            def on_order_update(self, ctx, event):
+                events.append((str(event.status), event.order_type))
+
+        async def go():
+            btc = await broker.add_symbol("BTC/USDT")
+            strat = S([btc])
+            broker.add_strategy(strat)
+            fake.init_queues()
+            run_task = asyncio.create_task(broker.run(streams=(), reconcile=False))
+            await asyncio.sleep(0)
+            place(strat)
+            await asyncio.sleep(0.02)
+            await broker.stop()
+            try:
+                await run_task
+            except (asyncio.CancelledError, ValueError):
+                pass
+
+        asyncio.run(go())
+        return fake, errors, events
+
+    def test_strategy_take_profit_market_reaches_exchange_and_is_accepted(self):
+        fake, errors, events = self._run_strategy_take_profit(
+            lambda s: s.take_profit_market("sell", 120.0, 0.1))
+        self.assertEqual(errors, [])
+        creates = [c for c in fake.calls if c[0] == "create_order"]
+        self.assertEqual(len(creates), 1, fake.calls)
+        self.assertEqual(creates[0][1], ("BTC/USDT", "take_profit_market", "sell", 0.1, None))
+        self.assertEqual(creates[0][2]["params"], {"stopPrice": 120.0})
+        self.assertEqual(events, [("ACCEPTED", "tp_market")])
+
+    def test_strategy_take_profit_limit_reaches_exchange_and_is_accepted(self):
+        fake, errors, events = self._run_strategy_take_profit(
+            lambda s: s.take_profit_limit("sell", 120.0, 121.0, 0.1))
+        self.assertEqual(errors, [])
+        creates = [c for c in fake.calls if c[0] == "create_order"]
+        self.assertEqual(len(creates), 1, fake.calls)
+        self.assertEqual(creates[0][1], ("BTC/USDT", "take_profit_limit", "sell", 0.1, 121.0))
+        self.assertEqual(creates[0][2]["params"], {"stopPrice": 120.0})
+        self.assertEqual(events, [("ACCEPTED", "tp_limit")])
+
+    def test_lrvx_order_type_values_are_engine_names(self):
+        for ccxt_type, lrvx_name in _LRVX_ORDER_TYPE.items():
+            with self.subTest(ccxt_type=ccxt_type):
+                self.assertIn(lrvx_name, lrvx.ORDER_TYPE_NAMES)
+
+    def _exchange_take_profit_update(self, ccxt_type):
+        """An order update for an order placed outside the broker, as the
+        orders stream reports it; returns (errors, events)."""
+        fake = FakeCcxtExchange()
+        errors = []
+        events = []
+        broker = CcxtBroker("binance", exchange=fake,
+                            on_error=lambda sym, e: errors.append((sym, e)))
+
+        class S(lrvx.Strategy):
+            def on_order_update(self, ctx, event):
+                events.append((str(event.status), event.order_type))
+
+        async def go():
+            btc = await broker.add_symbol("BTC/USDT")
+            broker.add_strategy(S([btc]))
+            fake.init_queues()
+            fake.feed_orders([{
+                "id": "ext-1", "symbol": "BTC/USDT", "type": ccxt_type,
+                "side": "sell", "status": "open", "filled": 0.0, "average": 0.0,
+                "timestamp": 1_700_000_000_000,
+            }])
+            run_task = asyncio.create_task(
+                broker.run(streams=("orders",), reconcile=False))
+            await asyncio.sleep(0.05)
+            await broker.stop()
+            try:
+                await run_task
+            except asyncio.CancelledError:
+                pass
+
+        asyncio.run(go())
+        return errors, events
+
+    def test_exchange_take_profit_updates_reach_strategy_with_engine_names(self):
+        for ccxt_type, lrvx_name in [
+            ("take_profit_market", "tp_market"),
+            ("take_profit_limit", "tp_limit"),
+        ]:
+            with self.subTest(ccxt_type=ccxt_type):
+                errors, events = self._exchange_take_profit_update(ccxt_type)
+                self.assertEqual(errors, [])
+                self.assertEqual(events, [("ACCEPTED", lrvx_name)])
 
     def test_modify_after_cancel_is_reported(self):
         def then(s, oid):
