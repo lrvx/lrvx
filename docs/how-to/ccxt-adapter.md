@@ -167,7 +167,13 @@ Order types outside the table dispatch to `on_error(sym, UnsupportedOrderType(..
 
 The seed is signed: a position ccxt reports with `side: "short"` is negative (`qty` in the callback is the size the exchange reports, as before). A runner keeps a position per strategy and an account's position names none, so the seed goes to the one attached strategy that trades the symbol. With several strategies on the symbol none is seeded and `on_error` reports it; call `broker.runner.seed_position(strategy, symbol, position, avg_entry_price)` for the one that holds the position, from `on_initial_position` or after `run()` has started the runner.
 
-`fetch_positions` is a derivatives concept. Spot exchanges raise `NotSupported`; the broker swallows it and proceeds with an empty position list.
+Failure handling at startup:
+
+- `fetch_positions` on `ccxt.NetworkError` (including timeouts): reported via `on_error("positions", ...)` and retried with the stream backoff delays (`retry_initial_delay`, `retry_multiplier`, `retry_max_delay`). Streams start only after positions are known.
+- `fetch_positions` on `NotSupported` (spot-only exchanges): swallowed and startup continues with an empty position list.
+- `fetch_positions` on any other error (for example a key without permission): `run()` raises it.
+- `fetch_balance`: best-effort; failures go to `on_error("balance", ...)` and do not block startup.
+- Pass `run(reconcile=False)` to skip startup reconciliation altogether.
 
 ## Backoff
 
