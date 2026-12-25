@@ -2,7 +2,7 @@ import warnings
 import numpy as np
 import pytest
 
-from lrvx.cross_sectional import demean, zscore
+from lrvx.cross_sectional import demean, rank, zscore
 
 def test_examples_from_issue():
     data = np.array(
@@ -91,3 +91,65 @@ def test_invalid_dimensions_raise_value_error():
         demean(np.array([1.0, 2.0, 3.0]))
     with pytest.raises(ValueError):
         zscore(np.zeros((2, 2, 2)))
+
+@pytest.mark.parametrize(
+    "method, expected",
+    [
+        ("average", [1.5, 3.0, 1.5, 4.0]),
+        ("min", [1.0, 3.0, 1.0, 4.0]),
+        ("max", [2.0, 3.0, 2.0, 4.0]),
+        ("dense", [1.0, 2.0, 1.0, 3.0]),
+        ("ordinal", [1.0, 3.0, 2.0, 4.0]),
+    ],
+)
+def test_rank_methods(method, expected):
+    ranks = rank(np.array([[10.0, 20.0, 10.0, 30.0]]), method=method)
+    assert ranks.dtype == np.float64
+    np.testing.assert_array_equal(ranks, [expected])
+
+def test_rank_default_method_is_average():
+    np.testing.assert_array_equal(
+        rank(np.array([[10.0, 20.0, 10.0, 30.0]])), [[1.5, 3.0, 1.5, 4.0]]
+    )
+
+def test_rank_rows_are_ranked_separately():
+    data = np.array([[3.0, 1.0, 2.0], [1.0, 2.0, 3.0]])
+    np.testing.assert_array_equal(rank(data), [[3.0, 1.0, 2.0], [1.0, 2.0, 3.0]])
+
+def test_rank_leaves_nan_out():
+    np.testing.assert_array_equal(
+        rank(np.array([[3.0, np.nan, 1.0]])), [[2.0, np.nan, 1.0]]
+    )
+
+def test_rank_treats_infinity_as_a_value():
+    np.testing.assert_array_equal(
+        rank(np.array([[1.0, -np.inf, np.inf, 1.0]])), [[2.5, 1.0, 4.0, 2.5]]
+    )
+
+@pytest.mark.parametrize("method", ["average", "min", "max", "dense", "ordinal"])
+def test_rank_all_nan_row_without_warnings(method):
+    data = np.array([[np.nan, np.nan, np.nan], [2.0, 1.0, np.nan]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ranks = rank(data, method=method)
+    assert np.all(np.isnan(ranks[0]))
+    np.testing.assert_array_equal(ranks[1], [2.0, 1.0, np.nan])
+
+def test_rank_single_column_and_empty_array():
+    np.testing.assert_array_equal(
+        rank(np.array([[5.0], [np.nan], [-1.0]])), [[1.0], [np.nan], [1.0]]
+    )
+    empty = rank(np.empty((0, 5), dtype=np.float64))
+    assert empty.shape == (0, 5) and empty.dtype == np.float64
+
+def test_rank_rejects_bad_input():
+    with pytest.raises(ValueError):
+        rank(np.array([1.0, 2.0, 3.0]))
+    with pytest.raises(ValueError):
+        rank(np.array([[1.0, 2.0]]), method="descending")
+
+def test_rank_does_not_modify_input():
+    data = np.array([[10.0, np.nan, 10.0, 30.0]])
+    original = data.copy()
+    rank(data, method="ordinal")
+    np.testing.assert_array_equal(data, original)
