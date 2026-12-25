@@ -59,3 +59,38 @@ def pca(values: np.ndarray, n_components: int | None = None) -> PCAResult:
         loadings=loadings,
         mean=mean,
     )
+
+
+def _values_array(values: np.ndarray, result: PCAResult) -> np.ndarray:
+    arr = np.asarray(values, dtype=float)
+    s_cols = result.loadings.shape[0]
+    if arr.ndim != 2 or arr.shape[1] != s_cols:
+        raise ValueError(f"values must be a 2D array with {s_cols} columns")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("values must not contain NaN or infinity")
+    return arr
+
+
+def transform(values: np.ndarray, result: PCAResult) -> np.ndarray:
+    arr = _values_array(values, result)
+    return (arr - result.mean) @ result.loadings
+
+
+def reconstruct(scores: np.ndarray, result: PCAResult) -> np.ndarray:
+    arr = np.asarray(scores, dtype=float)
+    n = result.loadings.shape[1]
+    if arr.ndim != 2 or not (1 <= arr.shape[1] <= n):
+        raise ValueError(f"scores must be a 2D array with 1 to {n} columns")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("scores must not contain NaN or infinity")
+    return arr @ result.loadings[:, : arr.shape[1]].T + result.mean
+
+
+def residuals(values: np.ndarray, result: PCAResult, k: int | None = None) -> np.ndarray:
+    arr = _values_array(values, result)
+    n = result.loadings.shape[1]
+    if k is None:
+        k = n
+    elif not (1 <= k <= n):
+        raise ValueError(f"k must be between 1 and {n}")
+    return arr - reconstruct(transform(arr, result)[:, :k], result)
