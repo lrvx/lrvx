@@ -12,9 +12,13 @@ dataclass shape it always had.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 _FIELD_TO_BIT: Dict[str, int] = {
@@ -166,6 +170,8 @@ class PortfolioRiskAggregator:
             _build_native_rules(self._rules), float(initial_equity),
         )
         self._kill_switch_seen = False
+        self._pending_breaches: List[Breach] = []
+        self._callback_generation = 0
         self._callback_lock = threading.Lock()
 
     def update(self, name: str, **fields: float) -> None:
@@ -195,9 +201,11 @@ class PortfolioRiskAggregator:
         self._maybe_fire_breach()
 
     def reset_kill_switch(self) -> None:
-        self._native.reset_kill_switch()
         with self._callback_lock:
+            self._native.reset_kill_switch()
             self._kill_switch_seen = False
+            self._pending_breaches.clear()
+            self._callback_generation += 1
 
     def check_order(
         self,
@@ -232,17 +240,48 @@ class PortfolioRiskAggregator:
     def _maybe_fire_breach(self) -> None:
         if self._on_breach is None:
             return
-        snap = self.snapshot()
-        if not snap.kill_switch_active or not snap.breaches:
-            return
+
         with self._callback_lock:
-            if self._kill_switch_seen:
+            snap = self.snapshot()
+            if not snap.kill_switch_active or self._kill_switch_seen:
                 return
+
+            # A latched kill switch can outlive the active breach list. Keep
+            # the last failed payload so recovery below the limit does not
+            # silently discard a callback retry.
+            source = snap.breaches or self._pending_breaches
+            if not source:
+                return
+
+            # Keep a separate copy: callbacks receive mutable Breach objects
+            # and must not be able to alter the payload retained for retry.
+            retry_breaches = [
+                Breach(rule=b.rule, value=b.value, limit=b.limit, detail=b.detail)
+                for b in source
+            ]
+            callback_breaches = [
+                Breach(rule=b.rule, value=b.value, limit=b.limit, detail=b.detail)
+                for b in source
+            ]
             self._kill_switch_seen = True
+            generation = self._callback_generation
+
         try:
-            self._on_breach(list(snap.breaches))
+            self._on_breach(callback_breaches)
         except Exception:
-            pass
+            with self._callback_lock:
+                # A reset invalidates this attempt. Do not re-arm stale
+                # breaches or overwrite state established after that reset.
+                if generation == self._callback_generation:
+                    self._pending_breaches = retry_breaches
+                    self._kill_switch_seen = False
+            _LOGGER.exception(
+                "on_breach callback failed; it will be retried on the next update"
+            )
+        else:
+            with self._callback_lock:
+                if generation == self._callback_generation:
+                    self._pending_breaches.clear()
 
 
 __all__ = [

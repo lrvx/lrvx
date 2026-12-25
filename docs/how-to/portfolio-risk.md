@@ -177,11 +177,31 @@ stays halted until `reset_kill_switch()`.
 
 `reset_kill_switch()` is the explicit operator action that re-enables trading. The aggregator does not auto-reset; that is intentional. The next `update` re-evaluates and re-trips the switch if the underlying cause (drawdown, gross exposure, concentration) is still present, so resetting without addressing the cause buys you nothing. Read the breach detail, decide whether to flatten manually, and only then reset.
 
+If `on_breach` is configured, the callback is considered handled only after it
+returns normally. If it raises an exception, the aggregator logs the exception
+with its traceback at error level and retains the breach payload passed to that
+attempt. While the kill switch remains active, the next `update()` or
+`remove()` retries the callback with the current breaches, or with the retained
+payload when the current breach list is empty. The callback exception does not
+propagate from `update()` or `remove()`. A successful return clears the
+retained payload and prevents another callback for that kill-switch activation.
+Calling `reset_kill_switch()` clears any retained retry payload.
+
+Because a callback may fail after performing some side effects, make it
+idempotent where possible. For example, a retry of a kill-switch callback
+should tolerate orders that were already cancelled during an earlier attempt.
+
 ## Thread safety
 
 Every public method takes the aggregator's internal lock. Update from inside `on_fill` callbacks, `check_order` from inside `RiskManager.preTradeCheck`, and `snapshot` from a background reporter thread; none of those need extra synchronization on the call site.
 
-The optional `on_breach` callback fires inside the aggregator's lock to keep the breach state consistent across observers. Keep your callback cheap. If you want to do heavy work on a breach (page the operator, open a ticket), enqueue and process on a separate thread.
+The optional `on_breach` callback runs after the native state update completes and
+without holding the Python callback lock. The callback guard prevents overlapping
+attempts until `reset_kill_switch()` is called. A reset during a slow callback
+re-arms the callback, so a later update can start another attempt before the
+earlier callback returns. Callbacks should therefore be safe to run concurrently
+when a reset occurs. They still run inline on the thread that called `update()`
+or `remove()`, so keep work bounded; enqueue slower work separately.
 
 ## What's not here
 
