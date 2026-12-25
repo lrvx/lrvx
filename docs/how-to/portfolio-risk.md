@@ -177,6 +177,8 @@ stays halted until `reset_kill_switch()`.
 
 `reset_kill_switch()` is the explicit operator action that re-enables trading. The aggregator does not auto-reset; that is intentional. The next `update` re-evaluates and re-trips the switch if the underlying cause (drawdown, gross exposure, concentration) is still present, so resetting without addressing the cause buys you nothing. Read the breach detail, decide whether to flatten manually, and only then reset.
 
+If `on_breach` raises an exception, `update()` logs the error with its traceback at error level and does not re-raise. The breach counts as handled only after the callback returns cleanly, so the next `update()` calls `on_breach` again; once a call succeeds, it is not called again for that breach until `reset_kill_switch()`.
+
 ## Thread safety
 
 Every public method takes the aggregator's internal lock. Update from inside `on_fill` callbacks, `check_order` from inside `RiskManager.preTradeCheck`, and `snapshot` from a background reporter thread; none of those need extra synchronization on the call site.

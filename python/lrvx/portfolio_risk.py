@@ -12,9 +12,12 @@ dataclass shape it always had.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 _FIELD_TO_BIT: Dict[str, int] = {
@@ -242,7 +245,9 @@ class PortfolioRiskAggregator:
         try:
             self._on_breach(list(snap.breaches))
         except Exception:
-            pass
+            logger.exception("on_breach callback failed")
+            with self._callback_lock:
+                self._kill_switch_seen = False
 
 
 __all__ = [

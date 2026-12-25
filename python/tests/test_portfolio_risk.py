@@ -285,5 +285,59 @@ class DrawdownCapitalBaseTests(unittest.TestCase):
         self.assertLessEqual(agg.snapshot().drawdown_pct, 1.0)
 
 
+class OnBreachCallbackTests(unittest.TestCase):
+    def test_failed_callback_logs_error_and_retries_until_success(self) -> None:
+        calls: List[List[pr.Breach]] = []
+
+        def flaky_on_breach(breaches: List[pr.Breach]) -> None:
+            calls.append(breaches)
+            if len(calls) == 1:
+                raise RuntimeError("cancel_all failed")
+
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_daily_loss=1_000),
+            on_breach=flaky_on_breach,
+        )
+
+        # First update trips the limit; callback raises but update() does not.
+        with self.assertLogs("lrvx.portfolio_risk", level="ERROR") as logs:
+            agg.update("a", realized_pnl=-1_500)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(logs.records[0].levelname, "ERROR")
+        self.assertIsNotNone(logs.records[0].exc_info)
+        self.assertIn("cancel_all failed", "\n".join(logs.output))
+        self.assertIn("Traceback", "\n".join(logs.output))
+
+        # Second update retries the callback, which now succeeds.
+        with self.assertNoLogs("lrvx.portfolio_risk", level="ERROR"):
+            agg.update("a", realized_pnl=-1_600)
+        self.assertEqual(len(calls), 2)
+
+        # Further updates do not invoke the callback again for the same breach.
+        agg.update("a", realized_pnl=-1_700)
+        self.assertEqual(len(calls), 2)
+
+        # Resetting the kill switch allows a subsequent breach to fire again.
+        agg.reset_kill_switch()
+        agg.update("a", realized_pnl=-1_800)
+        self.assertEqual(len(calls), 3)
+
+    def test_successful_callback_runs_once_across_updates(self) -> None:
+        calls: List[List[pr.Breach]] = []
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_daily_loss=1_000),
+            on_breach=lambda breaches: calls.append(breaches),
+        )
+
+        agg.update("a", realized_pnl=-1_500)
+        agg.update("a", realized_pnl=-1_600)
+        agg.update("a", realized_pnl=-1_700)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0].rule, "max_daily_loss")
+
+
 if __name__ == "__main__":
     unittest.main()
