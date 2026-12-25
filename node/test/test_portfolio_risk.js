@@ -145,6 +145,25 @@ console.log('=== drawdown needs a capital base ===');
   check(ok, 'other rules still construct with no initial equity');
 }
 
+// A NaN or infinite value is refused, and the strategy keeps its last good
+// numbers (#724). The C call only records the refusal, so the binding has to
+// read it back and throw.
+{
+  const agg = new lrvx.PortfolioRiskAggregator({ initialEquity: 100_000 });
+  agg.update('b', { unrealizedPnl: 250 });
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    let error = null;
+    try {
+      agg.update('b', { unrealizedPnl: bad });
+    } catch (e) {
+      error = e;
+    }
+    check(error instanceof RangeError && /unrealized_pnl/.test(error.message) && /"b"/.test(error.message),
+      `update with unrealizedPnl=${bad} throws a RangeError naming the field and strategy`);
+  }
+  check(agg.snapshot().totalDailyPnl === 250, 'a refused update keeps the last good row');
+}
+
 if (failed > 0) {
   console.error(`\n${failed} check(s) failed`);
   process.exit(1);

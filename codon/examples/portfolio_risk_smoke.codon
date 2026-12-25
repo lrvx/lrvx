@@ -1,5 +1,7 @@
 # Smoke test: portfolio risk aggregator compiles + drives the C API.
 
+import math
+
 from lrvx.portfolio_risk import (
     PortfolioRiskAggregator, RiskRules, StrategyFields,
 )
@@ -36,6 +38,27 @@ if loss_agg.kill_switch_active():
 else:
     print("FAIL drawdown breach did not trip")
 
+# A NaN or infinite value is refused, and the strategy keeps its last good
+# numbers (#724). The C call only records the refusal, so the binding has to
+# read it back and raise.
+nan_agg = PortfolioRiskAggregator(RiskRules(0.0, 0.0, 0.0, 0.0), False, False, False, False, 100000.0)
+nan_agg.update("b", StrategyFields(0.0, 250.0, 0.0, 0.0, 0.0, 0), 0x02)
+for bad in [math.nan, math.inf, -math.inf]:
+    raised = False
+    try:
+        nan_agg.update("b", StrategyFields(0.0, bad, 0.0, 0.0, 0.0, 0), 0x02)
+    except ValueError as e:
+        raised = "unrealized_pnl" in str(e)
+    if raised:
+        print("ok  update with unrealized_pnl =", bad, "raises ValueError")
+    else:
+        print("FAIL update with unrealized_pnl =", bad, "did not raise")
+if abs(nan_agg.summary().total_daily_pnl - 250.0) < 1e-9:
+    print("ok  a refused update keeps the last good row")
+else:
+    print("FAIL daily PnL after refused update =", nan_agg.summary().total_daily_pnl)
+
 agg.destroy()
 loss_agg.destroy()
+nan_agg.destroy()
 print("done")
