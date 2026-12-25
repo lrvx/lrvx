@@ -11,6 +11,8 @@
 
 #include "lrvx/aggregator/aggregation_policy.h"
 
+#include <stdexcept>
+
 namespace lrvx
 {
 
@@ -22,6 +24,17 @@ class TickBarPolicy
   explicit constexpr TickBarPolicy(uint32_t tickCount) noexcept
       : _tickCount(tickCount)
   {
+  }
+
+  // The same for a count that comes from a caller of the library, which must be
+  // at least one: with zero, shouldClose() holds on every trade.
+  static TickBarPolicy fromCaller(uint32_t tickCount)
+  {
+    if (tickCount == 0)
+    {
+      throw std::invalid_argument("tick_count must be at least 1, got 0");
+    }
+    return TickBarPolicy(tickCount);
   }
 
   constexpr uint64_t param() const noexcept

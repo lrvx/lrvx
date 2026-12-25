@@ -66,7 +66,7 @@ bars = lrvx.aggregate_tick_bars(timestamps, prices, quantities, is_buy,
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `tick_count` | `int` | Trades per bar |
+| `tick_count` | `int` | Trades per bar. At least 1, otherwise `ValueError` |
 
 ### `aggregate_volume_bars(..., volume_threshold)`
 
@@ -79,7 +79,7 @@ bars = lrvx.aggregate_volume_bars(timestamps, prices, quantities, is_buy,
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `volume_threshold` | `float` | Volume per bar |
+| `volume_threshold` | `float` | Volume per bar. At least one raw volume unit (`1e-8`), otherwise `ValueError` |
 
 ### `aggregate_range_bars(..., range_size)`
 
@@ -92,7 +92,7 @@ bars = lrvx.aggregate_range_bars(timestamps, prices, quantities, is_buy,
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `range_size` | `float` | Maximum price range per bar |
+| `range_size` | `float` | Maximum price range per bar. At least one raw price unit (`1e-8`), otherwise `ValueError` |
 
 ### `aggregate_renko_bars(..., brick_size)`
 
