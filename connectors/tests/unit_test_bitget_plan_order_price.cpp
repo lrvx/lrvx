@@ -326,6 +326,22 @@ TEST(BitgetPlanOrderPrice, ModifyPosTpslTriggerKeepsInstrumentPrecision)
       << "walking a stop to a price the instrument supports must not round it: " << body;
 }
 
+// The size of the same request. It used to be rounded to four decimals, so a
+// position of 0.00012 had its stop modified with a size of 0.0001. It is
+// written the way every other Bitget body writes a size.
+TEST(BitgetPlanOrderPrice, ModifyPosTpslSizeIsNotRoundedToFourDecimals)
+{
+  Harness h;
+  SymbolId sym = registerSymbol(h.registry, "BTCUSDT", 0.1);
+
+  h.executor->modifyPosTpsl(sym, "BG-TPSL-1", 58000.0, 0.00012);
+
+  ASSERT_EQ(h.transport->calls.size(), 1u);
+  const std::string& body = h.transport->calls[0].body;
+  EXPECT_NE(body.find(R"("size":"0.000120")"), std::string::npos)
+      << "the size reached the venue changed: " << body;
+}
+
 // Control: on an instrument that really does quote to 0.1 an on-tick trigger
 // goes out at that precision, unchanged.
 TEST(BitgetPlanOrderPrice, PosTpslTriggerOnACoarseInstrumentIsUnchanged)
