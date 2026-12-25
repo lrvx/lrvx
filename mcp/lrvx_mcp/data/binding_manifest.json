@@ -19922,6 +19922,11 @@
         },
         {
           "kind": "method",
+          "name": "fromCallerSeconds",
+          "parent": "HeikinAshiBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "initBar",
           "parent": "HeikinAshiBarPolicy"
         },
