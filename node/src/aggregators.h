@@ -3,6 +3,7 @@
 #pragma once
 #include <napi.h>
 #include <cstring>
+#include <string>
 #include <vector>
 #include "bindings_common.h"
 #include "lrvx/capi/lrvx_capi.h"
@@ -102,13 +103,34 @@ inline TradeArrays extractTrades(const Napi::CallbackInfo& info)
   return {std::move(tsVec), px.Data(), qty.Data(), ib.Data(), n};
 }
 
+// A C aggregator that refuses its size (a Renko brick below one raw price
+// unit, for example) returns 0 bars and records why. 0 is also what an empty
+// input gives, so only the recorded error tells the two apart. A successful
+// call does not clear an earlier error, so it is cleared first, as
+// SetDefaultSlippage does in backtest.h. Throws a RangeError named after the
+// JavaScript function, with the reason the C function gave.
+template <typename Aggregate>
+inline uint32_t runAggregator(const Napi::CallbackInfo& info, const char* name, Aggregate aggregate)
+{
+  lrvx_clear_last_error();
+  const uint32_t count = aggregate();
+  // extractTrades() may already have armed a length-mismatch error; that one
+  // is the caller's real mistake, so it is left to surface.
+  if (lrvx_last_error_code() != 0 && !info.Env().IsExceptionPending())
+  {
+    throw Napi::RangeError::New(info.Env(), std::string(name) + ": " + capiReason());
+  }
+  return count;
+}
+
 inline Napi::Value agg_time_bars(const Napi::CallbackInfo& info)
 {
   auto t = extractTrades(info);
   double interval = argNumber(info[4], "aggregateTimeBars: intervalSeconds");
   uint32_t maxBars = t.n;
   std::vector<LrvxBar> bars(maxBars);
-  uint32_t count = lrvx_aggregate_time_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, interval, bars.data(), maxBars);
+  uint32_t count = runAggregator(info, "aggregateTimeBars", [&]
+                                 { return lrvx_aggregate_time_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, interval, bars.data(), maxBars); });
   return barsToJs(info.Env(), bars.data(), count);
 }
 
@@ -116,9 +138,12 @@ inline Napi::Value agg_tick_bars(const Napi::CallbackInfo& info)
 {
   auto t = extractTrades(info);
   uint32_t tickCount = argUint32(info[4], "aggregateTickBars: tickCount");
-  uint32_t maxBars = t.n / tickCount + 1;
+  // A tick count of 0 is refused by the C function; size nothing for it
+  // rather than dividing by it here first.
+  uint32_t maxBars = tickCount > 0 ? t.n / tickCount + 1 : 0;
   std::vector<LrvxBar> bars(maxBars);
-  uint32_t count = lrvx_aggregate_tick_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, tickCount, bars.data(), maxBars);
+  uint32_t count = runAggregator(info, "aggregateTickBars", [&]
+                                 { return lrvx_aggregate_tick_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, tickCount, bars.data(), maxBars); });
   return barsToJs(info.Env(), bars.data(), count);
 }
 
@@ -128,7 +153,8 @@ inline Napi::Value agg_volume_bars(const Napi::CallbackInfo& info)
   double threshold = argNumber(info[4], "aggregateVolumeBars: threshold");
   uint32_t maxBars = t.n;
   std::vector<LrvxBar> bars(maxBars);
-  uint32_t count = lrvx_aggregate_volume_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, threshold, bars.data(), maxBars);
+  uint32_t count = runAggregator(info, "aggregateVolumeBars", [&]
+                                 { return lrvx_aggregate_volume_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, threshold, bars.data(), maxBars); });
   return barsToJs(info.Env(), bars.data(), count);
 }
 
@@ -138,7 +164,8 @@ inline Napi::Value agg_range_bars(const Napi::CallbackInfo& info)
   double range = argNumber(info[4], "aggregateRangeBars: rangeSize");
   uint32_t maxBars = t.n;
   std::vector<LrvxBar> bars(maxBars);
-  uint32_t count = lrvx_aggregate_range_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, range, bars.data(), maxBars);
+  uint32_t count = runAggregator(info, "aggregateRangeBars", [&]
+                                 { return lrvx_aggregate_range_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, range, bars.data(), maxBars); });
   return barsToJs(info.Env(), bars.data(), count);
 }
 
@@ -159,11 +186,13 @@ inline Napi::Value agg_renko_bars(const Napi::CallbackInfo& info)
   // the call with a buffer sized to the real count instead.
   uint32_t maxBars = t.n;
   std::vector<LrvxBar> bars(maxBars);
-  uint32_t count = lrvx_aggregate_renko_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, brick, bars.data(), maxBars);
+  uint32_t count = runAggregator(info, "aggregateRenkoBars", [&]
+                                 { return lrvx_aggregate_renko_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, brick, bars.data(), maxBars); });
   if (count > maxBars)
   {
     bars.assign(count, LrvxBar{});
-    count = lrvx_aggregate_renko_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, brick, bars.data(), count);
+    count = runAggregator(info, "aggregateRenkoBars", [&]
+                          { return lrvx_aggregate_renko_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, brick, bars.data(), count); });
   }
   return barsToJs(info.Env(), bars.data(), count);
 }
@@ -174,7 +203,8 @@ inline Napi::Value agg_heikin_ashi_bars(const Napi::CallbackInfo& info)
   double interval = argNumber(info[4], "aggregateHeikinAshiBars: intervalSeconds");
   uint32_t maxBars = t.n;
   std::vector<LrvxBar> bars(maxBars);
-  uint32_t count = lrvx_aggregate_heikin_ashi_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, interval, bars.data(), maxBars);
+  uint32_t count = runAggregator(info, "aggregateHeikinAshiBars", [&]
+                                 { return lrvx_aggregate_heikin_ashi_bars(t.ts.data(), t.px, t.qty, t.ib, t.n, interval, bars.data(), maxBars); });
   return barsToJs(info.Env(), bars.data(), count);
 }
 
