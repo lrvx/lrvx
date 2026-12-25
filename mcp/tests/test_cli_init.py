@@ -251,6 +251,7 @@ class CliHelpTests(unittest.TestCase):
             self) -> None:
         import contextlib
         import io
+        from lrvx_mcp import __version__
 
         for flag in ("--version", "-V"):
             with self.subTest(flag=flag):
@@ -258,7 +259,7 @@ class CliHelpTests(unittest.TestCase):
                 with contextlib.redirect_stdout(out):
                     rc = cli.main([flag])
                 self.assertEqual(rc, 0)
-                self.assertRegex(out.getvalue().strip(), r"^lrvx-mcp \S+")
+                self.assertEqual(out.getvalue().strip(), f"lrvx-mcp {__version__}")
 
 
 if __name__ == "__main__":  # pragma: no cover
