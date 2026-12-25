@@ -241,7 +241,7 @@ TEST(OnTickRequestPins, Bitget)
       R"({"planType":"normal_plan","symbol":"BTCUSDT","productType":"USDT-FUTURES","marginMode":"crossed","marginCoin":"USDT","size":"1.000000","triggerPrice":"58000.1","triggerType":"mark_price","side":"sell","orderType":"limit","price":"57990.3","clientOid":"3"})",
       R"({"orderId":"BG-1","symbol":"BTCUSDT","productType":"USDT-FUTURES","marginCoin":"USDT","newPrice":"60001.400000","newSize":"0.020000","newClientOid":"4"})",
       R"({"symbol":"BTCUSDT","productType":"USDT-FUTURES","marginCoin":"USDT","holdSide":"long","planType":"profit_loss","stopLossTriggerPrice":"58000.1","stopLossTriggerType":"mark_price","stopSurplusTriggerPrice":"65000.7","stopSurplusTriggerType":"mark_price","clientOid":"5"})",
-      R"({"orderId":"TP-1","symbol":"BTCUSDT","productType":"USDT-FUTURES","marginCoin":"USDT","size":"1","triggerPrice":"58100.2","triggerType":"mark_price"})",
+      R"({"orderId":"TP-1","symbol":"BTCUSDT","productType":"USDT-FUTURES","marginCoin":"USDT","size":"1.000000","triggerPrice":"58100.2","triggerType":"mark_price"})",
   };
   EXPECT_EQ(bitgetBodies(std::nullopt), expected);
   EXPECT_EQ(bitgetBodies(0.1), expected);

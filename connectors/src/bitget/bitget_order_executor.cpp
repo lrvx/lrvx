@@ -20,9 +20,6 @@
 
 #include <simdjson.h>
 
-#include <cmath>
-#include <cstdio>
-
 namespace lrvx
 {
 
@@ -37,35 +34,6 @@ static constexpr std::string_view kPathModify = "/api/v2/mix/order/modify-order"
 static constexpr std::string_view kPathSetLeverage = "/api/v2/mix/account/set-leverage";
 static constexpr std::string_view kPathPosTpsl = "/api/v2/mix/order/place-pos-tpsl";
 static constexpr std::string_view kPathModifyTpsl = "/api/v2/mix/order/modify-tpsl-order";
-
-// Format a double as a fixed-point decimal with up to `max_decimals` fractional
-// digits, rounded to nearest, trailing zeros stripped. Only the size of a
-// position TP/SL modify still goes through it; prices never do (see below).
-static std::string trimDouble(double v, int max_decimals)
-{
-  // Round to max_decimals first.
-  double scale = 1.0;
-  for (int i = 0; i < max_decimals; ++i)
-  {
-    scale *= 10.0;
-  }
-  double rounded = std::round(v * scale) / scale;
-  char buf[64];
-  std::snprintf(buf, sizeof(buf), "%.*f", max_decimals, rounded);
-  std::string s(buf);
-  if (s.find('.') != std::string::npos)
-  {
-    while (!s.empty() && s.back() == '0')
-    {
-      s.pop_back();
-    }
-    if (!s.empty() && s.back() == '.')
-    {
-      s.pop_back();
-    }
-  }
-  return s;
-}
 
 // Prices are not rounded here at all. Bitget refuses a price with more digits
 // than the instrument quotes, so the digit count is a property of the
@@ -1078,7 +1046,7 @@ void BitgetOrderExecutorT<Policies>::sendModifyPosTpsl(SymbolId symbol,
       .append(_params.marginCoin)
       .append("\",")
       .append("\"size\":\"")
-      .append(trimDouble(qty, /*max_decimals=*/4))
+      .append(moved.quantity.toString())
       .append("\",")
       .append("\"triggerPrice\":\"")
       .append(venue_price::trimmedDecimal(moved.triggerPrice))
