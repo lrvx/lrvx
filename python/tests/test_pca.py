@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from lrvx.pca import pca
+from lrvx.pca import pca, reconstruct, residuals, transform
 
 
 def test_rank_one_matrix():
@@ -84,3 +84,91 @@ def test_input_not_modified():
 
     pca(values)
     np.testing.assert_array_equal(values, original)
+
+
+def _random_full():
+    values = np.random.default_rng(21).normal(size=(60, 5))
+    return values, pca(values)
+
+
+def test_transform_scores_have_eigenvalue_variances():
+    values, result = _random_full()
+
+    cov = np.cov(transform(values, result), rowvar=False, ddof=1)
+
+    np.testing.assert_allclose(np.diag(cov), result.eigenvalues, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(cov - np.diag(np.diag(cov)), 0.0, rtol=0, atol=1e-10)
+
+
+def test_reconstruct_inverts_transform():
+    values, result = _random_full()
+
+    rebuilt = reconstruct(transform(values, result), result)
+    np.testing.assert_allclose(rebuilt, values, rtol=0, atol=1e-10)
+
+
+def test_residuals_with_all_components_are_zero():
+    values, result = _random_full()
+
+    np.testing.assert_allclose(residuals(values, result), 0.0, rtol=0, atol=1e-10)
+
+
+def test_residuals_plus_partial_reconstruction_is_values():
+    values, result = _random_full()
+    scores = transform(values, result)
+
+    total = residuals(values, result, k=2) + reconstruct(scores[:, :2], result)
+    np.testing.assert_allclose(total, values, rtol=0, atol=1e-10)
+
+
+def test_rank_one_residuals_are_zero():
+    base = np.random.default_rng(3).normal(size=(50, 1))
+    values = base * np.array([1.0, 2.5, -3.0, 0.5])
+
+    out = residuals(values, pca(values, n_components=1))
+    np.testing.assert_allclose(out, 0.0, rtol=0, atol=1e-10)
+
+
+def test_shapes_with_two_of_four_components():
+    values = np.random.default_rng(5).normal(size=(30, 4))
+    result = pca(values, n_components=2)
+
+    scores = transform(values, result)
+    assert scores.shape == (30, 2)
+    assert reconstruct(scores, result).shape == (30, 4)
+
+
+_RESULT = pca(np.random.default_rng(8).normal(size=(10, 3)), n_components=2)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: transform(np.ones(3), _RESULT),                         # 1D
+        lambda: transform(np.ones((4, 2)), _RESULT),                    # wrong column count
+        lambda: transform(np.array([[1.0, np.nan, 0.0]]), _RESULT),     # NaN
+        lambda: residuals(np.array([[np.inf, 0.0, 0.0]]), _RESULT),     # inf
+        lambda: reconstruct(np.ones(2), _RESULT),                       # 1D
+        lambda: reconstruct(np.ones((4, 0)), _RESULT),                  # 0 columns
+        lambda: reconstruct(np.ones((4, 3)), _RESULT),                  # more than n columns
+        lambda: reconstruct(np.array([[np.nan, 0.0]]), _RESULT),        # NaN
+        lambda: residuals(np.ones((4, 3)), _RESULT, k=0),               # k < 1
+        lambda: residuals(np.ones((4, 3)), _RESULT, k=3),               # k > n
+    ],
+)
+def test_projection_invalid_inputs(call):
+    with pytest.raises(ValueError):
+        call()
+
+
+def test_projection_inputs_not_modified():
+    values, result = _random_full()
+    scores = transform(values, result)
+    copies = [values.copy(), scores.copy(), result.mean.copy(), result.loadings.copy()]
+
+    transform(values, result)
+    reconstruct(scores, result)
+    residuals(values, result, k=2)
+
+    for before, after in zip(copies, [values, scores, result.mean, result.loadings]):
+        np.testing.assert_array_equal(after, before)
