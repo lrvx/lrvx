@@ -26,6 +26,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -202,6 +203,51 @@ TEST(CapiBarAggregationTest, RenkoTakesABrickSizeOfOneRawPriceUnit)
                                       1e-8, bars.data(), 4),
             2u);
   EXPECT_EQ(lrvx_last_error_code(), 0) << lrvx_last_error_message();
+}
+
+// alignToUnixInterval divides by the interval in nanoseconds. An interval below
+// one nanosecond is zero by then, a negative one gives bars that mean nothing,
+// and NaN or infinity cannot be converted at all, so all five are refused
+// before a trade is read.
+TEST(CapiBarAggregationTest, TimeBarsRefuseAnIntervalBelowOneNanosecond)
+{
+  const GapTape tape;
+  std::vector<LrvxBar> bars(8);
+
+  const std::pair<double, const char*> intervals[] = {{0.0, "got 0"},
+                                                      {-60.0, "got -60"},
+                                                      {1e-10, "got 1e-10"},
+                                                      {std::numeric_limits<double>::quiet_NaN(), "got nan"},
+                                                      {std::numeric_limits<double>::infinity(), "got inf"}};
+  for (const auto& [interval, got] : intervals)
+  {
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_aggregate_time_bars(tape.ts.data(), tape.px.data(), tape.qty.data(),
+                                       tape.isBuy.data(), tape.ts.size(), interval, bars.data(), 8),
+              0u)
+        << interval;
+    const std::string message = lrvx_last_error_message();
+    EXPECT_NE(message.find("interval_seconds"), std::string::npos) << message;
+    EXPECT_NE(message.find(got), std::string::npos) << message;
+  }
+}
+
+// The limit of that rule: one microsecond is an interval like any other.
+TEST(CapiBarAggregationTest, TimeBarsTakeAnIntervalOfOneMicrosecond)
+{
+  const std::vector<int64_t> ts{0, 1'000, 2'000};
+  const std::vector<double> px{1.0, 2.0, 3.0};
+  const std::vector<double> qty{1.0, 1.0, 1.0};
+  const std::vector<uint8_t> isBuy{1, 1, 1};
+
+  std::vector<LrvxBar> bars(4);
+  lrvx_clear_last_error();
+  ASSERT_EQ(lrvx_aggregate_time_bars(ts.data(), px.data(), qty.data(), isBuy.data(), ts.size(),
+                                     1e-6, bars.data(), 4),
+            2u);
+  EXPECT_EQ(lrvx_last_error_code(), 0) << lrvx_last_error_message();
+  EXPECT_EQ(bars[0].start_time_ns, 0);
+  EXPECT_EQ(bars[1].start_time_ns, 1'000);
 }
 
 // doAggregateC is the third copy of the close path and the one every binding

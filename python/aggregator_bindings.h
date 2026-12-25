@@ -200,9 +200,7 @@ inline void bindAggregators(py::module_& m)
          py::array_t<double, py::array::c_style | py::array::forcecast> qty,
          py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double interval_seconds)
       {
-        auto policy = lrvx::TimeBarPolicy(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::duration<double>(interval_seconds)));
+        auto policy = lrvx::TimeBarPolicy::fromCallerSeconds(interval_seconds);
         return aggregateBars(std::move(policy), ts, px, qty, is_buy);
       },
       "Aggregate trades into time bars",
