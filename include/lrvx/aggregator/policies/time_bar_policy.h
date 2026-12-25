@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -40,6 +41,17 @@ class TimeBarPolicy
     if (!std::isfinite(intervalSeconds))
     {
       throw std::invalid_argument(intervalMessage("must be finite", intervalSeconds));
+    }
+    // Converting to int64_t nanoseconds is undefined outside its range, so the
+    // range is checked on the double first.
+    constexpr double maxSeconds = static_cast<double>(std::numeric_limits<int64_t>::max()) / 1e9;
+    if (intervalSeconds >= maxSeconds)
+    {
+      throw std::invalid_argument(intervalMessage("must be below 9.2e+09", intervalSeconds));
+    }
+    if (intervalSeconds <= 0.0)
+    {
+      throw std::invalid_argument(intervalMessage("must be at least 1e-09", intervalSeconds));
     }
     const TimeBarPolicy policy{std::chrono::duration<double>{intervalSeconds}};
     if (policy._interval.count() < 1)

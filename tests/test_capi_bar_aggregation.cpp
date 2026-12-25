@@ -207,8 +207,8 @@ TEST(CapiBarAggregationTest, RenkoTakesABrickSizeOfOneRawPriceUnit)
 
 // alignToUnixInterval divides by the interval in nanoseconds. An interval below
 // one nanosecond is zero by then, a negative one gives bars that mean nothing,
-// and NaN or infinity cannot be converted at all, so all five are refused
-// before a trade is read.
+// and NaN, infinity or an interval past int64_t nanoseconds cannot be converted
+// at all, so all six are refused before a trade is read.
 TEST(CapiBarAggregationTest, TimeBarsRefuseAnIntervalBelowOneNanosecond)
 {
   const GapTape tape;
@@ -218,7 +218,8 @@ TEST(CapiBarAggregationTest, TimeBarsRefuseAnIntervalBelowOneNanosecond)
                                                       {-60.0, "got -60"},
                                                       {1e-10, "got 1e-10"},
                                                       {std::numeric_limits<double>::quiet_NaN(), "got nan"},
-                                                      {std::numeric_limits<double>::infinity(), "got inf"}};
+                                                      {std::numeric_limits<double>::infinity(), "got inf"},
+                                                      {1e10, "got 1e+10"}};
   for (const auto& [interval, got] : intervals)
   {
     lrvx_clear_last_error();

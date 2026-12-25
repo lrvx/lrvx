@@ -33,6 +33,7 @@ class TimeBarIntervalTest(unittest.TestCase):
             (1e-10, "1e-10"),
             (math.nan, "nan"),
             (math.inf, "inf"),
+            (1e10, "1e\\+10"),
         ):
             with self.subTest(interval_seconds=interval):
                 with self.assertRaisesRegex(ValueError, f"interval_seconds.*got {got}$"):
