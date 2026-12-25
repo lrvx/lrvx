@@ -79,6 +79,7 @@ class ExitRuleWrap : public Napi::ObjectWrap<Derived>
 
   Napi::Value Arm(const Napi::CallbackInfo& info)
   {
+    lrvx_clear_last_error();
     if constexpr (Kind == ExitKind::Time)
     {
       lrvx_exit_rule_arm(_h, 0, 0.0, 0.0);
@@ -89,6 +90,10 @@ class ExitRuleWrap : public Napi::ObjectWrap<Derived>
       const double entry = argNumber(info[1], "arm: entryPrice");
       const double atr = Kind == ExitKind::Atr ? argNumber(info[2], "arm: atr") : 0.0;
       lrvx_exit_rule_arm(_h, side, entry, atr);
+    }
+    if (lrvx_last_error_code() != 0)
+    {
+      throw Napi::RangeError::New(info.Env(), lrvx_last_error_message());
     }
     return info.Env().Undefined();
   }

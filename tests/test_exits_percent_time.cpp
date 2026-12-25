@@ -175,3 +175,41 @@ TEST(TimeStop, ArmWhileArmedRestartsTheCount)
 }
 
 TEST(TimeStop, RejectsZeroBars) { EXPECT_THROW(TimeStop(0), std::invalid_argument); }
+
+TEST(PercentStop, ArmRefusesInvalidEntryAndLeavesRuleUnchanged)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  PercentStop stop(5.0);
+  for (double bad : {0.0, -10.0, nan, inf, -inf})
+  {
+    EXPECT_THROW(stop.arm(Side::BUY, bad), std::invalid_argument);
+    EXPECT_FALSE(stop.armed());
+    EXPECT_TRUE(std::isnan(stop.stop()));
+  }
+  stop.arm(Side::BUY, 200.0);
+  EXPECT_DOUBLE_EQ(stop.stop(), 190.0);
+  EXPECT_THROW(stop.arm(Side::SELL, nan), std::invalid_argument);
+  EXPECT_TRUE(stop.armed());
+  EXPECT_DOUBLE_EQ(stop.stop(), 190.0);
+  EXPECT_TRUE(stop.update(205.0, 190.0)) << "still armed as long at 190";
+}
+
+TEST(TakeProfit, ArmRefusesInvalidEntryAndLeavesRuleUnchanged)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  TakeProfit tp(25.0);
+  for (double bad : {0.0, -10.0, nan, inf, -inf})
+  {
+    EXPECT_THROW(tp.arm(Side::BUY, bad), std::invalid_argument);
+    EXPECT_FALSE(tp.armed());
+    EXPECT_TRUE(std::isnan(tp.target()));
+  }
+  tp.arm(Side::BUY, 200.0);
+  EXPECT_DOUBLE_EQ(tp.target(), 250.0);
+  EXPECT_THROW(tp.arm(Side::SELL, -1.0), std::invalid_argument);
+  EXPECT_TRUE(tp.armed());
+  EXPECT_DOUBLE_EQ(tp.target(), 250.0);
+  EXPECT_TRUE(tp.update(250.0, 205.0)) << "still armed as long at 250";
+}

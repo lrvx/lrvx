@@ -174,6 +174,80 @@ one = TimeStop(1)
 one.arm()
 check(one.update(), "TimeStop(1): the first update fires")
 
+# ── Refusal of NaN / bad ATR, invalid entry_price, bad multiples ──────
+for bad in (0.0, -1.0, math.nan, math.inf, -math.inf):
+    for label, idx in (("AtrStop", 0), ("ChandelierExit", 1),
+                       ("BreakEvenTrail hard", 2), ("BreakEvenTrail be", 3),
+                       ("BreakEvenTrail trail", 4)):
+        refused = False
+        try:
+            if idx == 0:
+                AtrStop(bad)
+            elif idx == 1:
+                ChandelierExit(0, bad)
+            elif idx == 2:
+                BreakEvenTrail(bad, 2.0, 1.5)
+            elif idx == 3:
+                BreakEvenTrail(2.0, bad, 1.5)
+            else:
+                BreakEvenTrail(2.0, 2.0, bad)
+        except ValueError:
+            refused = True
+        check(refused, f"{label}({bad}) is refused")
+
+a_val = AtrStop(3.0)
+refused = False
+try:
+    a_val.arm("long", 100.0, math.nan)
+except ValueError:
+    refused = True
+check(refused and not a_val.armed and math.isnan(a_val.stop),
+      "AtrStop: arm with NaN ATR raises and stays disarmed")
+
+a_val.arm("long", 100.0, 2.0)
+refused = False
+try:
+    a_val.arm("short", 100.0, math.nan)
+except ValueError:
+    refused = True
+check(refused and a_val.armed and a_val.stop == 94.0,
+      "AtrStop: refused arm leaves armed rule unchanged")
+
+a_val.arm("long", 100.0, 0.0)
+check(a_val.armed and a_val.stop == 100.0, "AtrStop: zero ATR is allowed")
+
+ch_val = ChandelierExit(2, 3.0)
+refused = False
+try:
+    ch_val.arm("long", 100.0, math.nan)
+except ValueError:
+    refused = True
+check(refused and not ch_val.armed, "ChandelierExit: arm with NaN ATR raises")
+
+be_val = BreakEvenTrail(2.0, 3.0, 1.5)
+refused = False
+try:
+    be_val.arm("long", 100.0, math.nan)
+except ValueError:
+    refused = True
+check(refused and not be_val.armed, "BreakEvenTrail: arm with NaN ATR raises")
+
+ps_val = PercentStop(5.0)
+refused = False
+try:
+    ps_val.arm("long", 0.0)
+except ValueError:
+    refused = True
+check(refused and not ps_val.armed, "PercentStop: arm with zero entry raises")
+
+tp_val = TakeProfit(10.0)
+refused = False
+try:
+    tp_val.arm("long", math.nan)
+except ValueError:
+    refused = True
+check(refused and not tp_val.armed, "TakeProfit: arm with NaN entry raises")
+
 if failed:
     print(f"{failed} check(s) failed")
     raise ValueError("exit_rules_smoke failed")

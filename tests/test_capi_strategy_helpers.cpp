@@ -719,6 +719,7 @@ TEST(CapiExitRules, TimeStopCountsUpdatesSinceArm)
 
 TEST(CapiExitRules, CreateRejectsBadArguments)
 {
+  const double inf = std::numeric_limits<double>::infinity();
   lrvx_clear_last_error();
   EXPECT_EQ(lrvx_exit_percent_stop_create(0.0), nullptr);
   EXPECT_EQ(lrvx_last_error_code(), 2);
@@ -732,6 +733,25 @@ TEST(CapiExitRules, CreateRejectsBadArguments)
   EXPECT_EQ(lrvx_exit_time_stop_create(0), nullptr);
   EXPECT_EQ(lrvx_last_error_code(), 2);
   lrvx_clear_last_error();
+  for (double bad : {0.0, -1.0, kNaN, inf, -inf})
+  {
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_exit_atr_stop_create(bad), nullptr);
+    EXPECT_EQ(lrvx_last_error_code(), 2);
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_exit_chandelier_create(0, bad), nullptr);
+    EXPECT_EQ(lrvx_last_error_code(), 2);
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_exit_break_even_trail_create(bad, 2.0, 1.5), nullptr);
+    EXPECT_EQ(lrvx_last_error_code(), 2);
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_exit_break_even_trail_create(2.0, bad, 1.5), nullptr);
+    EXPECT_EQ(lrvx_last_error_code(), 2);
+    lrvx_clear_last_error();
+    EXPECT_EQ(lrvx_exit_break_even_trail_create(2.0, 2.0, bad), nullptr);
+    EXPECT_EQ(lrvx_last_error_code(), 2);
+  }
+  lrvx_clear_last_error();
 }
 
 TEST(CapiExitRules, ArmRejectsAnUnknownSide)
@@ -741,6 +761,29 @@ TEST(CapiExitRules, ArmRejectsAnUnknownSide)
   lrvx_exit_rule_arm(r.get(), 2, 200.0, 0.0);
   EXPECT_EQ(lrvx_last_error_code(), 2);
   EXPECT_EQ(lrvx_exit_rule_armed(r.get()), 0) << "a refused arm leaves the rule as it was";
+  lrvx_clear_last_error();
+}
+
+TEST(CapiExitRules, ArmRejectsInvalidEntryOrAtrAndLeavesRuleUnchanged)
+{
+  Rule a(lrvx_exit_atr_stop_create(3.0));
+  lrvx_clear_last_error();
+  lrvx_exit_rule_arm(a.get(), 0, 100.0, kNaN);
+  EXPECT_EQ(lrvx_last_error_code(), 2);
+  EXPECT_EQ(lrvx_exit_rule_armed(a.get()), 0);
+  EXPECT_TRUE(std::isnan(lrvx_exit_rule_level(a.get())));
+
+  lrvx_clear_last_error();
+  lrvx_exit_rule_arm(a.get(), 0, 100.0, 0.0);
+  EXPECT_EQ(lrvx_last_error_code(), 0);
+  EXPECT_EQ(lrvx_exit_rule_armed(a.get()), 1);
+  EXPECT_DOUBLE_EQ(lrvx_exit_rule_level(a.get()), 100.0);
+
+  Rule p(lrvx_exit_percent_stop_create(5.0));
+  lrvx_clear_last_error();
+  lrvx_exit_rule_arm(p.get(), 0, 0.0, 0.0);
+  EXPECT_EQ(lrvx_last_error_code(), 2);
+  EXPECT_EQ(lrvx_exit_rule_armed(p.get()), 0);
   lrvx_clear_last_error();
 }
 

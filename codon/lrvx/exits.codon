@@ -34,6 +34,8 @@ from C import lrvx_exit_rule_armed(cobj) -> u8
 from C import lrvx_exit_rule_disarm(cobj)
 from C import lrvx_exit_rule_at_break_even(cobj) -> u8
 from C import lrvx_exit_rule_bars(cobj) -> u32
+from C import lrvx_clear_last_error()
+from C import lrvx_last_error_code() -> i32
 from C import lrvx_last_error_message() -> cobj
 
 
@@ -49,6 +51,13 @@ def _require(h: cobj) -> cobj:
     if h == cobj():
         raise ValueError(str.from_ptr(lrvx_last_error_message()))
     return h
+
+
+def _arm(h: cobj, side: u8, entry_price: float, atr: float):
+    lrvx_clear_last_error()
+    lrvx_exit_rule_arm(h, side, entry_price, atr)
+    if int(lrvx_last_error_code()) != 0:
+        raise ValueError(str.from_ptr(lrvx_last_error_message()))
 
 
 def _positive_pct(rule: str, pct: float) -> float:
@@ -75,7 +84,7 @@ class AtrStop:
             self._h = cobj()
 
     def arm(self, side: str, entry_price: float, atr: float):
-        lrvx_exit_rule_arm(self._h, _side(side), entry_price, atr)
+        _arm(self._h, _side(side), entry_price, atr)
 
     def update(self, high: float, low: float, atr: float) -> bool:
         return lrvx_exit_rule_update(self._h, high, low, atr) != u8(0)
@@ -114,7 +123,7 @@ class ChandelierExit:
             self._h = cobj()
 
     def arm(self, side: str, entry_price: float, atr: float):
-        lrvx_exit_rule_arm(self._h, _side(side), entry_price, atr)
+        _arm(self._h, _side(side), entry_price, atr)
 
     def update(self, high: float, low: float, atr: float) -> bool:
         return lrvx_exit_rule_update(self._h, high, low, atr) != u8(0)
@@ -148,7 +157,7 @@ class BreakEvenTrail:
             self._h = cobj()
 
     def arm(self, side: str, entry_price: float, atr: float):
-        lrvx_exit_rule_arm(self._h, _side(side), entry_price, atr)
+        _arm(self._h, _side(side), entry_price, atr)
 
     def update(self, high: float, low: float, atr: float) -> bool:
         return lrvx_exit_rule_update(self._h, high, low, atr) != u8(0)
@@ -185,7 +194,7 @@ class PercentStop:
             self._h = cobj()
 
     def arm(self, side: str, entry_price: float):
-        lrvx_exit_rule_arm(self._h, _side(side), entry_price, 0.0)
+        _arm(self._h, _side(side), entry_price, 0.0)
 
     def update(self, high: float, low: float) -> bool:
         return lrvx_exit_rule_update(self._h, high, low, 0.0) != u8(0)
@@ -220,7 +229,7 @@ class TakeProfit:
             self._h = cobj()
 
     def arm(self, side: str, entry_price: float):
-        lrvx_exit_rule_arm(self._h, _side(side), entry_price, 0.0)
+        _arm(self._h, _side(side), entry_price, 0.0)
 
     def update(self, high: float, low: float) -> bool:
         return lrvx_exit_rule_update(self._h, high, low, 0.0) != u8(0)
@@ -256,7 +265,7 @@ class TimeStop:
             self._h = cobj()
 
     def arm(self):
-        lrvx_exit_rule_arm(self._h, u8(0), 0.0, 0.0)
+        _arm(self._h, u8(0), 0.0, 0.0)
 
     def update(self) -> bool:
         return lrvx_exit_rule_update(self._h, 0.0, 0.0, 0.0) != u8(0)
