@@ -179,10 +179,13 @@ stays halted until `reset_kill_switch()`.
 
 If `on_breach` is configured, the callback is considered handled only after it
 returns normally. If it raises an exception, the aggregator logs the exception
-with its traceback at error level, keeps the callback pending, and retries it on
-the next `update()` that evaluates the still-active breach. The callback
-exception does not propagate from `update()`. After a successful return, the
-callback is not invoked again for that breach.
+with its traceback at error level and retains the breach payload passed to that
+attempt. While the kill switch remains active, the next `update()` or
+`remove()` retries the callback with the current breaches, or with the retained
+payload when the current breach list is empty. The callback exception does not
+propagate from `update()` or `remove()`. A successful return clears the
+retained payload and prevents another callback for that kill-switch activation.
+Calling `reset_kill_switch()` clears any retained retry payload.
 
 Because a callback may fail after performing some side effects, make it
 idempotent where possible. For example, a retry of a kill-switch callback
@@ -194,8 +197,11 @@ Every public method takes the aggregator's internal lock. Update from inside `on
 
 The optional `on_breach` callback runs after the native state update completes and
 without holding the Python callback lock. The callback guard prevents overlapping
-attempts. It still runs inline on the thread that called `update()` or `remove()`,
-so keep work bounded; enqueue slower work separately.
+attempts until `reset_kill_switch()` is called. A reset during a slow callback
+re-arms the callback, so a later update can start another attempt before the
+earlier callback returns. Callbacks should therefore be safe to run concurrently
+when a reset occurs. They still run inline on the thread that called `update()`
+or `remove()`, so keep work bounded; enqueue slower work separately.
 
 ## What's not here
 
