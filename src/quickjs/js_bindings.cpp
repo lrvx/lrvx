@@ -7424,7 +7424,15 @@ static JSValue doAgg(JSContext* c, JSValueConst* a, AggTimeFn fn, double param)
   uint32_t n = static_cast<uint32_t>(ts.size());
   std::vector<uint8_t> side = aggSides(c, a[3], n);
   std::vector<LrvxBar> bars(n);
+  // A refused argument returns 0, the same count an empty input gives. Only
+  // the recorded error tells them apart, and a successful call leaves an
+  // earlier one in place, so clear it first.
+  lrvx_clear_last_error();
   uint32_t got = fn(ts.data(), px.data(), qty.data(), side.data(), n, param, bars.data(), n);
+  if (lrvx_last_error_code() != 0)
+  {
+    return JS_ThrowRangeError(c, "%s", lrvx_last_error_message());
+  }
   // Every aggregator routed through doAgg() except Renko closes at most one
   // bar per input trade, so `n` is always a safe upper bound and `got` is
   // never more than that. Renko can synthesize several bricks from a
@@ -7479,8 +7487,13 @@ static JSValue js_agg_tick(JSContext* c, JSValueConst, int, JSValueConst* a)
   uint32_t n = static_cast<uint32_t>(ts.size());
   std::vector<uint8_t> side = aggSides(c, a[3], n);
   std::vector<LrvxBar> bars(n);
+  lrvx_clear_last_error();
   uint32_t got = lrvx_aggregate_tick_bars(ts.data(), px.data(), qty.data(), side.data(),
                                           n, toUint32(c, a[4]), bars.data(), n);
+  if (lrvx_last_error_code() != 0)
+  {
+    return JS_ThrowRangeError(c, "%s", lrvx_last_error_message());
+  }
   bars.resize(got);
   return barsToJsArray(c, bars);
 }

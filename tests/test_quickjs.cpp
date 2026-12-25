@@ -3619,6 +3619,62 @@ TEST(JsBarAggregatorUnits, TimeBarsIntervalSurvivesADivisionThatDoesNotRoundBack
   EXPECT_EQ(globalAsString(jsStrat, "closes"), "11,12");
 }
 
+// A C function that refuses its bar size returns 0 bars and records why. The
+// wrapper used to drop the reason, so a script got the same empty array that
+// an empty tape gives.
+TEST(JsBarAggregatorUnits, RefusedBarSizeThrowsARangeError)
+{
+  TempJsFile script(R"(
+    var ts  = [1000000000, 2000000000, 3000000000, 4000000000];
+    var px  = [100.0, 101.0, 102.0, 103.0];
+    var qty = [1.0, 1.0, 1.0, 1.0];
+    var side = [0, 0, 0, 0];
+
+    function refusal(aggregate, size) {
+      try {
+        return "no error, " + aggregate(ts, px, qty, side, size).length + " bars";
+      } catch (e) {
+        return (e instanceof RangeError ? "RangeError: " : "other error: ") + e.message;
+      }
+    }
+
+    var renkoZero = refusal(lrvx.renkoBars, 0);
+    // Straight after a refusal: the recorded error must not leak into a valid call.
+    var renkoAfter = refusal(lrvx.renkoBars, 1);
+    var renkoNegative = refusal(lrvx.renkoBars, -10);
+    var renkoTiny = refusal(lrvx.renkoBars, 4e-9);
+    var tickZero = refusal(lrvx.tickBars, 0);
+    var tickAfter = refusal(lrvx.tickBars, 2);
+    var volumeZero = refusal(lrvx.volumeBars, 0);
+    var rangeZero = refusal(lrvx.rangeBars, 0);
+    var heikinZero = refusal(lrvx.heikinBars, 0);
+    var emptyTape = lrvx.renkoBars([], [], [], [], 1).length;
+  )");
+
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+
+  auto expectRefusal = [&](const char* name, const std::string& argument, const std::string& value)
+  {
+    const std::string got = globalAsString(jsStrat, name);
+    EXPECT_EQ(got.rfind("RangeError: ", 0), 0u) << name << ": " << got;
+    EXPECT_NE(got.find(argument), std::string::npos) << name << ": " << got;
+    EXPECT_NE(got.find(value), std::string::npos) << name << ": " << got;
+  };
+  expectRefusal("renkoZero", "brick_size", "0");
+  expectRefusal("renkoNegative", "brick_size", "-10");
+  expectRefusal("renkoTiny", "brick_size", "4e-09");
+  expectRefusal("tickZero", "tick_count", "0");
+  expectRefusal("volumeZero", "volume_threshold", "0");
+  expectRefusal("rangeZero", "range_size", "0");
+  expectRefusal("heikinZero", "interval", "0");
+
+  EXPECT_EQ(globalAsString(jsStrat, "renkoAfter"), "no error, 3 bars");
+  EXPECT_EQ(globalAsString(jsStrat, "tickAfter"), "no error, 1 bars")
+      << "the second bar is still open when the tape ends";
+  EXPECT_EQ(globalAsString(jsStrat, "emptyTape"), "0");
+}
+
 // ============================================================
 // The shipped example, checked on its numbers
 // ============================================================
