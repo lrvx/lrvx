@@ -232,7 +232,6 @@ TEST(PortfolioRiskGate, DrawdownIsClampedToOne)
   EXPECT_GT(snap.drawdown_pct, 0.99);
 }
 
-
 // The side is a closed input set. Treat every spelling of the three valid
 // values identically, and never turn an unknown side into a buy.
 TEST(PortfolioRiskGate, CheckOrderValidatesSideCaseInsensitively)
