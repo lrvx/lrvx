@@ -150,6 +150,14 @@ def build_dataset(
             trades = trades[trades["symbol_id"] == symbol]
         if len(trades) == 0:
             raise ValueError("no trades in the selected range/symbol")
+        if symbol is None:
+            symbol_ids = np.unique(trades["symbol_id"])
+            if len(symbol_ids) > 1:
+                ids = ", ".join(str(int(s)) for s in symbol_ids)
+                raise ValueError(
+                    f"selected trades contain multiple symbol_ids ({ids}); "
+                    "pass symbol= to select one"
+                )
         ext_bars = _bars_from_trades(trades, interval_seconds)
         arrays = _bars_to_arrays(ext_bars)
     else:

@@ -12,6 +12,7 @@ Two contracts under test:
 
 import os
 import sys
+import tempfile
 
 build_dir = os.path.join(os.path.dirname(__file__), '..', '..', 'build', 'python')
 sys.path.insert(0, os.path.abspath(build_dir))
@@ -149,11 +150,104 @@ def test_input_validation():
         check(True, "oversized horizon rejected")
 
 
+def _write_tape(tape_dir, symbol_prices, n_minutes=8):
+    """Write synthetic trades for each (symbol_id, base_price) pair."""
+    writer = lrvx.DataWriter(str(tape_dir))
+    trade_id = 1
+    for minute in range(n_minutes):
+        for offset_sec in (5, 35):
+            ts = (minute * 60 + offset_sec) * 1_000_000_000
+            for sym_id, base_price in symbol_prices:
+                price = base_price + minute * 0.5 + (0.1 if offset_sec == 35 else 0.0)
+                writer.write_trade(ts, ts, price, 1.0, trade_id, sym_id, 0)
+                trade_id += 1
+    writer.flush()
+    del writer
+
+
+def test_multi_symbol_requires_symbol_for_data_dir_and_trades():
+    with tempfile.TemporaryDirectory() as tmp:
+        _write_tape(tmp, [(1, 60_000.0), (2, 3_000.0)])
+        trades = lrvx.DataReader(tmp).read_trades()
+
+        for label, kwargs in (
+            ("data_dir", {"data_dir": tmp}),
+            ("trades", {"trades": trades}),
+        ):
+            try:
+                build_dataset(
+                    interval_seconds=60,
+                    features=["atr_3"],
+                    **kwargs,
+                )
+                check(False, f"{label}: multi-symbol without symbol= must raise")
+            except ValueError as exc:
+                msg = str(exc)
+                check(
+                    "1" in msg and "2" in msg and "symbol=" in msg,
+                    f"{label}: ValueError lists symbol ids and mentions symbol=: {msg}",
+                )
+
+            ds_sym2 = build_dataset(
+                interval_seconds=60,
+                features=["atr_3"],
+                symbol=2,
+                **kwargs,
+            )
+            check(len(ds_sym2["close"]) > 0, f"{label}: two symbols with symbol=2 produces rows")
+            check(
+                np.all(ds_sym2["close"] < 4_000.0),
+                f"{label}: symbol=2 close stays near 3000",
+            )
+            check(
+                np.all(ds_sym2["X"][:, 0] < 10.0),
+                f"{label}: symbol=2 atr_3 is not polluted by symbol 1",
+            )
+
+            ds_sym1 = build_dataset(
+                interval_seconds=60,
+                features=["atr_3"],
+                symbol=1,
+                **kwargs,
+            )
+            check(
+                np.all(ds_sym1["close"] > 50_000.0),
+                f"{label}: symbol=1 close stays near 60000",
+            )
+            check(
+                np.all(ds_sym1["X"][:, 0] < 10.0),
+                f"{label}: symbol=1 atr_3 is not polluted by symbol 2",
+            )
+
+
+def test_single_symbol_does_not_require_symbol_for_data_dir_and_trades():
+    with tempfile.TemporaryDirectory() as tmp:
+        _write_tape(tmp, [(7, 3_000.0)])
+        trades = lrvx.DataReader(tmp).read_trades()
+
+        for label, kwargs in (
+            ("data_dir", {"data_dir": tmp}),
+            ("trades", {"trades": trades}),
+        ):
+            ds = build_dataset(
+                interval_seconds=60,
+                features=["atr_3"],
+                **kwargs,
+            )
+            check(len(ds["close"]) > 0, f"{label}: single symbol without symbol= succeeds")
+            check(
+                np.all(ds["close"] < 4_000.0) and np.all(ds["close"] > 2_000.0),
+                f"{label}: single symbol close matches trade prices",
+            )
+
+
 if __name__ == "__main__":
     test_basic_shape()
     test_point_in_time_no_lookahead()
     test_online_offline_parity()
     test_labels_are_forward_returns()
     test_input_validation()
+    test_multi_symbol_requires_symbol_for_data_dir_and_trades()
+    test_single_symbol_does_not_require_symbol_for_data_dir_and_trades()
     print(f"\n{_passed} passed, {_failed} failed")
     sys.exit(1 if _failed else 0)
