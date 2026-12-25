@@ -25237,6 +25237,11 @@
         },
         {
           "kind": "method",
+          "name": "fromCallerDouble",
+          "parent": "RenkoBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "fromDouble",
           "parent": "RenkoBarPolicy"
         },
