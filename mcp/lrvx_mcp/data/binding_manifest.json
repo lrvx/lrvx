@@ -27897,7 +27897,17 @@
         },
         {
           "kind": "method",
+          "name": "fromCallerSeconds",
+          "parent": "TimeBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "initBar",
+          "parent": "TimeBarPolicy"
+        },
+        {
+          "kind": "method",
+          "name": "intervalMessage",
           "parent": "TimeBarPolicy"
         },
         {

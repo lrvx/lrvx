@@ -2983,8 +2983,7 @@ uint32_t lrvx_aggregate_time_bars(const int64_t* ts, const double* px, const dou
                                   LrvxBar* bars_out, uint32_t max_bars)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  TimeBarPolicy policy(std::chrono::nanoseconds(
-      static_cast<int64_t>(interval_seconds * 1'000'000'000.0)));
+  auto policy = TimeBarPolicy::fromCallerSeconds(interval_seconds);
   return doAggregateC(policy, ts, px, qty, ib, len, bars_out, max_bars);
   LRVX_CAPI_LEAVE;
 }

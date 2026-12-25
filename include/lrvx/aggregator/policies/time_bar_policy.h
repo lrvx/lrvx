@@ -12,6 +12,11 @@
 #include "lrvx/aggregator/aggregation_policy.h"
 
 #include <chrono>
+#include <cmath>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
 
 namespace lrvx
 {
@@ -25,6 +30,35 @@ class TimeBarPolicy
   explicit constexpr TimeBarPolicy(std::chrono::duration<Rep, Period> interval) noexcept
       : _interval(std::chrono::duration_cast<std::chrono::nanoseconds>(interval))
   {
+  }
+
+  // The interval for a caller of the library, in seconds. alignToUnixInterval()
+  // divides by it in nanoseconds, so it must be at least one nanosecond after
+  // the conversion. NaN and infinity are refused before it, because converting
+  // them to nanoseconds is undefined.
+  static TimeBarPolicy fromCallerSeconds(double intervalSeconds)
+  {
+    if (!std::isfinite(intervalSeconds))
+    {
+      throw std::invalid_argument(intervalMessage("must be finite", intervalSeconds));
+    }
+    // Converting to int64_t nanoseconds is undefined outside its range, so the
+    // range is checked on the double first.
+    constexpr double maxSeconds = static_cast<double>(std::numeric_limits<int64_t>::max()) / 1e9;
+    if (intervalSeconds >= maxSeconds)
+    {
+      throw std::invalid_argument(intervalMessage("must be below 9.2e+09", intervalSeconds));
+    }
+    if (intervalSeconds <= 0.0)
+    {
+      throw std::invalid_argument(intervalMessage("must be at least 1e-09", intervalSeconds));
+    }
+    const TimeBarPolicy policy{std::chrono::duration<double>{intervalSeconds}};
+    if (policy._interval.count() < 1)
+    {
+      throw std::invalid_argument(intervalMessage("must be at least 1e-09", intervalSeconds));
+    }
+    return policy;
   }
 
   /// Returns interval in nanoseconds
@@ -88,6 +122,13 @@ class TimeBarPolicy
   }
 
  private:
+  static std::string intervalMessage(const char* rule, double intervalSeconds)
+  {
+    std::ostringstream message;
+    message << "interval_seconds " << rule << ", got " << intervalSeconds;
+    return message.str();
+  }
+
   TimePoint alignToInterval(TimePoint tp) const noexcept
   {
     return alignToUnixInterval(tp, _interval.count());
