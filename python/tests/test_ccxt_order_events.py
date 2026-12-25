@@ -325,3 +325,191 @@ def test_runner_on_order_event_refuses_names_it_does_not_know():
         with pytest.raises(ValueError) as excinfo:
             runner.on_order_event(1, sym, **kwargs)
         assert word in str(excinfo.value)
+
+
+# ── refused placements vs unknown outcomes (#728) ────────────────────
+
+
+class _FakeExchangeError(Exception):
+    pass
+
+
+class ExchangeError(_FakeExchangeError):
+    pass
+
+
+class InsufficientFunds(ExchangeError):
+    pass
+
+
+class InvalidOrder(ExchangeError):
+    pass
+
+
+class NetworkError(Exception):
+    pass
+
+
+class RequestTimeout(NetworkError):
+    pass
+
+
+class _RefusingExchange(FakeOrderExchange):
+    """FakeOrderExchange whose create / cancel / edit can raise a configured error."""
+
+    def __init__(self, *, create_error=None, cancel_error=None, edit_error=None):
+        super().__init__()
+        self.create_error = create_error
+        self.cancel_error = cancel_error
+        self.edit_error = edit_error
+
+    def _place(self, sym, type_, side, qty, price):
+        if self.create_error is not None:
+            raise self.create_error
+        return super()._place(sym, type_, side, qty, price)
+
+    async def cancel_order(self, oid, sym=None):
+        if self.cancel_error is not None:
+            raise self.cancel_error
+        return await super().cancel_order(oid, sym)
+
+    async def edit_order(self, oid, sym, type_, side, qty, price=None, params=None):
+        if self.edit_error is not None:
+            raise self.edit_error
+        return await super().edit_order(oid, sym, type_, side, qty, price, params)
+
+
+class _RecordingReasons(Recording):
+    def __init__(self, symbols, act=None):
+        super().__init__(symbols, act=act)
+        self.reasons = []
+
+    def on_order_update(self, ctx, event):
+        super().on_order_update(ctx, event)
+        self.reasons.append((event.order_id, event.status, event.reject_reason))
+
+
+def _drive_with_closed_spy(fake, make_strategy, script=_nothing):
+    errors = []
+    closed = []
+    broker = CcxtBroker("binance", exchange=fake,
+                        on_error=lambda where, e: errors.append((where, e)))
+    out = {}
+
+    async def go():
+        btc = await broker.add_symbol("BTC/USDT")
+        strategy = make_strategy([btc])
+        broker.add_strategy(strategy)
+        out["strategy"] = strategy
+        run = asyncio.create_task(broker.run(streams=("trades",), reconcile=False))
+        await asyncio.sleep(0)
+        broker._runner = _ClosedSpy(broker._runner, closed)
+        fake.feed_trades([{"price": 100.0, "amount": 1.0, "side": "buy",
+                           "timestamp": 1_700_000_000_000}])
+        await asyncio.sleep(0.02)
+        await script(fake, strategy, broker)
+        await asyncio.sleep(0.02)
+        await broker.stop()
+        try:
+            await run
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(go())
+    return out["strategy"], broker, errors, closed
+
+
+@pytest.mark.parametrize("exc, reason_text", [
+    (InsufficientFunds("not enough USDT"), "not enough USDT"),
+    (InvalidOrder("order notional below minimum"), "order notional below minimum"),
+])
+def test_exchange_refusal_reports_rejected_and_closes_order(exc, reason_text):
+    fake = _RefusingExchange(create_error=exc)
+    strategy, _, errors, closed = _drive_with_closed_spy(
+        fake, lambda syms: _RecordingReasons(syms, lambda s: s.limit_buy(99.0, 1.0)))
+
+    assert len(errors) == 1 and errors[0][0] == "BTC/USDT" and errors[0][1] is exc
+    assert strategy.reasons == [(strategy.order_id, "REJECTED", reason_text)]
+    assert closed == [strategy.order_id]
+
+
+@pytest.mark.parametrize("act, reason_word", [
+    (lambda s: s.market_buy(0.0), "non-positive quantity"),
+    (lambda s: s.limit_buy(0.0, 1.0), "non-positive price"),
+])
+def test_local_validation_refusal_reports_rejected_and_closes_order(act, reason_word):
+    fake = _RefusingExchange()
+    strategy, _, errors, closed = _drive_with_closed_spy(
+        fake, lambda syms: _RecordingReasons(syms, act))
+
+    assert fake.calls == []
+    assert len(errors) == 1 and isinstance(errors[0][1], ValueError)
+    assert len(strategy.reasons) == 1
+    oid, status, reason = strategy.reasons[0]
+    assert oid == strategy.order_id and status == "REJECTED"
+    assert reason_word in reason
+    assert closed == [strategy.order_id]
+
+
+def test_unsupported_order_type_reports_rejected_and_closes_order():
+    fake = _RefusingExchange()
+
+    class _SynthSig:
+        symbol = 1
+        order_type = "ICEBERG"
+        side = "buy"
+        quantity = 1.0
+        order_id = 777
+
+    async def script(fake, strategy, broker):
+        _SynthSig.symbol = int(broker._ccxt_to_sym["BTC/USDT"])
+        broker._on_signal(_SynthSig())
+
+    strategy, _, errors, closed = _drive_with_closed_spy(
+        fake, lambda syms: _RecordingReasons(syms, lambda s: 0), script)
+
+    assert fake.calls == []
+    assert len(errors) == 1 and "UnsupportedOrderType" in type(errors[0][1]).__name__
+    assert len(strategy.reasons) == 1
+    oid, status, reason = strategy.reasons[0]
+    assert oid == 777 and status == "REJECTED" and "ICEBERG" in reason
+    assert closed == [777]
+
+
+@pytest.mark.parametrize("exc", [
+    RequestTimeout("timed out waiting for response"),
+    NetworkError("connection reset"),
+    TimeoutError("socket timeout"),
+])
+def test_timeout_or_network_error_produces_no_rejected(exc):
+    fake = _RefusingExchange(create_error=exc)
+    strategy, _, errors, closed = _drive_with_closed_spy(
+        fake, lambda syms: _RecordingReasons(syms, lambda s: s.limit_buy(99.0, 1.0)))
+
+    assert len(errors) == 1 and errors[0][1] is exc
+    assert strategy.reasons == []
+    assert closed == []
+
+
+@pytest.mark.parametrize("action", ["cancel", "modify"])
+def test_failed_cancel_or_modify_does_not_reject_or_close_order(action):
+    exc = InvalidOrder("cannot change order right now")
+    fake = _RefusingExchange(
+        cancel_error=exc if action == "cancel" else None,
+        edit_error=exc if action == "modify" else None,
+    )
+
+    async def script(fake, strategy, broker):
+        if action == "cancel":
+            strategy.cancel_order(strategy.order_id)
+        else:
+            strategy.modify_order(strategy.order_id, 98.0, 1.0)
+
+    strategy, broker, errors, closed = _drive_with_closed_spy(
+        fake, lambda syms: _RecordingReasons(syms, lambda s: s.limit_buy(99.0, 1.0)), script)
+
+    assert len(errors) == 1 and errors[0][1] is exc
+    assert all(status != "REJECTED" for _, status, _ in strategy.reasons)
+    assert closed == []
+    assert strategy.order_id in broker._lrvx_to_ccxt_order
+

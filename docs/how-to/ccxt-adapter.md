@@ -129,6 +129,16 @@ does. `Runner.order_closed` is called for it at the same moment. A
 `cancel_order` or `modify_order` for an order that has left is not sent; it is
 reported through `on_error`.
 
+When a placement is refused by the exchange (`ccxt.ExchangeError` and its
+subclasses, such as `InsufficientFunds` or `InvalidOrder`) or by the broker
+before sending (bad quantity, bad price, unsupported order type), `on_error` is
+called, the strategy receives `REJECTED` in `on_order_update` with the error
+text as `reject_reason`, and `Runner.order_closed` is called for the order.
+When a placement fails with an unknown outcome (`ccxt.NetworkError`, including
+timeouts), `on_error` is called and no `REJECTED` event is emitted because the
+order may be live on the exchange. This applies to placements only: a failed
+cancel or modify calls `on_error` and does not end the order.
+
 `trades` and `book` yield a snapshot per call. `bbo` yields a touch-only
 frame: it lands in the strategy's touch fields without replacing the depth
 book `book` maintains, so the touch stays fresh between (often throttled)
@@ -159,7 +169,7 @@ A `CANCEL` or `MODIFY` signal names an order id and nothing else, so the broker 
 
 Stop, take-profit, and trailing parameter shapes differ across exchanges. The broker uses ccxt's unified-API defaults. If your exchange wants a different params dict (Binance futures uses `triggerPrice` instead of `stopPrice`, OKX uses `triggerPx`), subclass and override `_place_stop_market`, `_place_trailing`, etc.
 
-Order types outside the table dispatch to `on_error(sym, UnsupportedOrderType(...))`. The exchange call is skipped.
+Order types outside the table dispatch to `on_error(sym, UnsupportedOrderType(...))` and report `REJECTED` to the strategy. The exchange call is skipped.
 
 ## Position reconciliation
 
