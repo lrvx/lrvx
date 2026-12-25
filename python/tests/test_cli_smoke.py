@@ -120,6 +120,21 @@ def test_templates_lists_something() -> None:
     assert "research" in r.stdout
 
 
+def test_version_prints_the_package_version() -> None:
+    lrvx = pytest.importorskip("lrvx")
+    r = _run(["--version"])
+    _assert_no_wiring_error(["--version"], r)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == f"lrvx {lrvx.__version__}\n"
+
+
+def test_no_command_is_still_a_usage_error() -> None:
+    r = _run([])
+    _assert_no_wiring_error([], r)
+    assert r.returncode == 2
+    assert "the following arguments are required: command" in r.stderr
+
+
 def test_new_scaffolds_a_project() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         r = _run(["new", "smoke_proj"], cwd=tmp)

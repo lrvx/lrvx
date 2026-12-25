@@ -1088,6 +1088,9 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="lrvx",
         description="lrvx project scaffolding & utilities.",
     )
+    from . import __version__
+
+    p.add_argument("--version", action="version", version=f"lrvx {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     p_new = sub.add_parser("new", help="Scaffold a new lrvx project.")
