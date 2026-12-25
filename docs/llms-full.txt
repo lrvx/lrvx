@@ -20234,6 +20234,9 @@ Every other helper here closes at most one bar per input trade.
 | `lrvx.renkoBars(ts, px, qty, sides, brickSize)` | Brick size |
 | `lrvx.heikinBars(ts, px, qty, sides, intervalNs)` | Interval in nanoseconds |
 
+A `param` that the library refuses, such as a brick size of `0`, throws a `RangeError` that names
+the argument and the value.
+
 A nanosecond interval may be a `Number` or a `BigInt`. Each bar comes back
 with `ts` (the bar start, a nanosecond `BigInt`), `open`, `high`, `low`,
 `close`, `volume`, `buyVolume` and `trades`. Only closed bars are returned:
