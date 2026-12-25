@@ -177,11 +177,25 @@ stays halted until `reset_kill_switch()`.
 
 `reset_kill_switch()` is the explicit operator action that re-enables trading. The aggregator does not auto-reset; that is intentional. The next `update` re-evaluates and re-trips the switch if the underlying cause (drawdown, gross exposure, concentration) is still present, so resetting without addressing the cause buys you nothing. Read the breach detail, decide whether to flatten manually, and only then reset.
 
+If `on_breach` is configured, the callback is considered handled only after it
+returns normally. If it raises an exception, the aggregator logs the exception
+with its traceback at error level, keeps the callback pending, and retries it on
+the next `update()` that evaluates the still-active breach. The callback
+exception does not propagate from `update()`. After a successful return, the
+callback is not invoked again for that breach.
+
+Because a callback may fail after performing some side effects, make it
+idempotent where possible. For example, a retry of a kill-switch callback
+should tolerate orders that were already cancelled during an earlier attempt.
+
 ## Thread safety
 
 Every public method takes the aggregator's internal lock. Update from inside `on_fill` callbacks, `check_order` from inside `RiskManager.preTradeCheck`, and `snapshot` from a background reporter thread; none of those need extra synchronization on the call site.
 
-The optional `on_breach` callback fires inside the aggregator's lock to keep the breach state consistent across observers. Keep your callback cheap. If you want to do heavy work on a breach (page the operator, open a ticket), enqueue and process on a separate thread.
+The optional `on_breach` callback runs after the native state update completes and
+without holding the Python callback lock. The callback guard prevents overlapping
+attempts. It still runs inline on the thread that called `update()` or `remove()`,
+so keep work bounded; enqueue slower work separately.
 
 ## What's not here
 

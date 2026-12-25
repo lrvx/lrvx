@@ -179,6 +179,48 @@ class ResetTests(unittest.TestCase):
         self.assertTrue(agg.snapshot().kill_switch_active)
 
 
+class BreachCallbackTests(unittest.TestCase):
+    def test_callback_retries_after_exception(self) -> None:
+        calls = 0
+
+        def callback(_breaches: List[pr.Breach]) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("cancel_all failed")
+
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_daily_loss=100),
+            on_breach=callback,
+        )
+
+        with self.assertLogs("lrvx.portfolio_risk", level="ERROR") as logs:
+            # The first callback failure is logged and does not escape update().
+            agg.update("a", realized_pnl=-200)
+            # The next update retries the still-active breach; this call succeeds.
+            agg.update("a", trade_count=1)
+            # A successful callback is not repeated for the same breach.
+            agg.update("a", trade_count=2)
+
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIsNotNone(logs.records[0].exc_info)
+        self.assertIn("cancel_all failed", logs.output[0])
+
+    def test_successful_callback_runs_once_across_updates(self) -> None:
+        calls: List[List[pr.Breach]] = []
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_daily_loss=100),
+            on_breach=lambda breaches: calls.append(breaches),
+        )
+
+        agg.update("a", realized_pnl=-200)
+        agg.update("a", trade_count=1)
+        agg.update("a", unrealized_pnl=-10)
+
+        self.assertEqual(len(calls), 1)
+
+
 class ConcurrencyTests(unittest.TestCase):
     def test_concurrent_updates_do_not_corrupt(self) -> None:
         agg = pr.PortfolioRiskAggregator()
