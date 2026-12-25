@@ -43,6 +43,8 @@ There is no `setup()` hook. The strategy hooks are `on_start`, `on_stop`, `on_tr
 
 Nodes have **no arithmetic operators** — `*`, `+`, `-`, `/` on a node raise `TypeError`. Only comparison and boolean composition are overloaded.
 
+Evaluating a condition directly as a Python boolean (`if cond:`, `and`, `or`, `not`, or chained comparisons like `a < b < c`) raises `TypeError` — call `.value()` for the result and combine conditions with `&`, `|`, `~`.
+
 ## Cross-symbol pair trade
 
 Because there is no arithmetic on nodes, a scaled comparison is done on the resolved values:
