@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace lrvx
@@ -45,6 +47,22 @@ class RenkoBarPolicy
   static RenkoBarPolicy fromDouble(double brickSize) noexcept
   {
     return RenkoBarPolicy(Price::fromDouble(brickSize).raw());
+  }
+
+  // The same for a size that comes from a caller of the library, which must be
+  // at least one raw price unit: closeAndReopen() divides by it. The raw value
+  // is what is checked, so a positive size that rounds to zero is refused too.
+  static RenkoBarPolicy fromCallerDouble(double brickSize)
+  {
+    const auto policy = fromDouble(brickSize);
+    if (policy._brickSizeRaw <= 0)
+    {
+      std::ostringstream message;
+      message << "brick_size must be at least " << Price::fromRaw(1).toDouble() << ", got "
+              << brickSize;
+      throw std::invalid_argument(message.str());
+    }
+    return policy;
   }
 
   constexpr uint64_t param() const noexcept

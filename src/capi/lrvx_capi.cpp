@@ -4290,7 +4290,7 @@ uint32_t lrvx_aggregate_renko_bars(const int64_t* ts, const double* px, const do
                                    LrvxBar* bars_out, uint32_t max_bars)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  auto policy = RenkoBarPolicy::fromDouble(brick_size);
+  auto policy = RenkoBarPolicy::fromCallerDouble(brick_size);
   return doAggregateC(policy, ts, px, qty, ib, len, bars_out, max_bars);
   LRVX_CAPI_LEAVE;
 }
