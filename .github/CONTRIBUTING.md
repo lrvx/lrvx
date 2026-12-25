@@ -6,10 +6,10 @@ This page covers only how issues are taken and what a pull request needs.
 
 ## Taking an issue
 
-- Open a draft pull request that references the issue. The first draft
-  pull request holds it. There is no need to ask in the comments first.
-- One open issue per person at a time.
-- A draft with no new commits for 14 days releases the issue.
+- Open a pull request that references the issue, draft or not. The first
+  one opened holds the issue. There is no need to ask in the comments first.
+- A pull request that waits on its author for 7 days, with no new commits
+  and no reply, releases the issue.
 
 ## What a pull request needs
 
