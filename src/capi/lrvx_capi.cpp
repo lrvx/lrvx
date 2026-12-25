@@ -4597,8 +4597,7 @@ uint32_t lrvx_aggregate_heikin_ashi_bars(const int64_t* ts, const double* px, co
                                          LrvxBar* bars_out, uint32_t max_bars)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  HeikinAshiBarPolicy policy(
-      std::chrono::nanoseconds(static_cast<int64_t>(interval_seconds * 1e9)));
+  auto policy = HeikinAshiBarPolicy::fromCallerSeconds(interval_seconds);
   return doAggregateC(policy, ts, px, qty, ib, len, bars_out, max_bars);
   LRVX_CAPI_LEAVE;
 }

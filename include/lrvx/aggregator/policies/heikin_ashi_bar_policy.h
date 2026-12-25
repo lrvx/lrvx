@@ -13,6 +13,12 @@
 #include "lrvx/strategy/symbol_state_map.h"
 
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
 
 namespace lrvx
 {
@@ -35,6 +41,28 @@ class HeikinAshiBarPolicy
   explicit constexpr HeikinAshiBarPolicy(std::chrono::duration<Rep, Period> interval) noexcept
       : _interval(std::chrono::duration_cast<std::chrono::nanoseconds>(interval))
   {
+  }
+
+  // Caller-supplied intervals must fit in nanoseconds and be nonzero after
+  // conversion, because aligning a trade divides by the interval.
+  static HeikinAshiBarPolicy fromCallerSeconds(double intervalSeconds)
+  {
+    constexpr double kNsPerSecond = 1e9;
+    constexpr double kNsLimit = 0x1p63;  // Exclusive int64_t upper bound.
+    if (std::isfinite(intervalSeconds) && intervalSeconds >= 1e-9 &&
+        intervalSeconds < kNsLimit / kNsPerSecond)
+    {
+      const double ns = intervalSeconds * kNsPerSecond;
+      if (ns >= 1.0 && ns < kNsLimit)
+      {
+        return HeikinAshiBarPolicy(std::chrono::nanoseconds(static_cast<int64_t>(ns)));
+      }
+    }
+
+    std::ostringstream message;
+    message << "interval_seconds must be finite and fit in positive int64 nanoseconds, got "
+            << std::setprecision(std::numeric_limits<double>::max_digits10) << intervalSeconds;
+    throw std::invalid_argument(message.str());
   }
 
   /// Returns interval in nanoseconds
