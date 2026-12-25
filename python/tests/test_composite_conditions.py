@@ -106,3 +106,54 @@ def test_not_ready_when_one_side_warmup() -> None:
     # Calling .value() on a not-ready node returns nan, so the bool is
     # well-defined but the strategy must guard with .is_ready().
     assert math.isnan(cond._l.value())  # type: ignore[attr-defined]
+
+
+def test_condition_truthiness_raises_type_error() -> None:
+    s = StubStrategy()
+    for c in (50.0, 60.0, 70.0):
+        s.push(1, TIME_BARS, H1, c)
+
+    close = when(s, 1, TIME_BARS, H1).close()
+    sma = when(s, 1, TIME_BARS, H1).sma(3)
+    cond_false = close < 50.0
+    cond_true = close > 50.0
+
+    for expr in (
+        lambda: bool(cond_false),
+        lambda: bool(cond_true),
+        lambda: bool(cond_false & cond_true),
+        lambda: bool(cond_false | cond_true),
+        lambda: bool(~cond_false),
+    ):
+        with pytest.raises(TypeError) as exc_info:
+            expr()
+        msg = str(exc_info.value)
+        assert ".value()" in msg
+        assert "&" in msg and "|" in msg and "~" in msg
+
+    with pytest.raises(TypeError):
+        if cond_false:  # pragma: no cover - must raise before body
+            pass
+
+    with pytest.raises(TypeError):
+        _ = cond_false and cond_true
+
+    with pytest.raises(TypeError):
+        _ = cond_false or cond_true
+
+    with pytest.raises(TypeError):
+        _ = not cond_false
+
+    with pytest.raises(TypeError):
+        _ = 50.0 < sma < close
+
+    with pytest.raises(TypeError):
+        _ = sma < close < 100.0
+
+    # Explicit operators and methods keep working as before.
+    assert cond_false.is_ready() is True
+    assert cond_false.value() is False
+    assert cond_true.value() is True
+    assert (cond_false & cond_true).value() is False
+    assert (cond_false | cond_true).value() is True
+    assert (~cond_false).value() is True

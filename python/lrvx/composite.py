@@ -167,6 +167,12 @@ class _Condition:
     def is_ready(self) -> bool: raise NotImplementedError
     def value(self) -> bool: raise NotImplementedError
 
+    def __bool__(self) -> bool:
+        raise TypeError(
+            "the truth value of a composite condition is ambiguous; "
+            "use .value() for the result, and &, |, ~ instead of and, or, not"
+        )
+
     def __and__(self, other: "_Condition") -> "_Condition":
         return _And(self, other)
     def __or__(self, other: "_Condition") -> "_Condition":
