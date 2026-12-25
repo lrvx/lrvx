@@ -1064,13 +1064,16 @@ class CcxtBroker:
             raise ValueError(
                 f"CANCEL: no ccxt order id tracked for lrvx order_id={lrvx_id}"
             )
-        placed = self._placed_orders.pop(lrvx_id, None)
+        placed = self._placed_orders.get(lrvx_id)
         if not sym and placed is not None:
             sym = placed.symbol
         res = await self.exchange.cancel_order(ccxt_id, sym)
         self._lrvx_to_ccxt_order.pop(lrvx_id, None)
+        self._placed_orders.pop(lrvx_id, None)
         if sym and sym in self._ccxt_orders_by_sym:
             self._ccxt_orders_by_sym[sym].discard(ccxt_id)
+            if not self._ccxt_orders_by_sym[sym]:
+                del self._ccxt_orders_by_sym[sym]
         self._report_cancelled(ccxt_id, res)
         if self._runner is not None:
             self._runner.order_closed(lrvx_id)

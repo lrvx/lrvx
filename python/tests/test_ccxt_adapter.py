@@ -663,6 +663,104 @@ class CcxtBrokerTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("MODIFY", str(errors[0][1]))
 
+    def test_failed_cancel_keeps_order_tracked_for_retry_and_clears_on_success(self):
+        class FailFirstCancel(FakeCcxtExchange):
+            def __init__(self):
+                super().__init__()
+                self._failed_once = False
+
+            async def cancel_order(self, oid, sym=None):
+                self.calls.append(("cancel_order", (oid, sym), {}))
+                if not self._failed_once:
+                    self._failed_once = True
+                    raise TimeoutError("cancel timed out")
+                if sym is None:
+                    raise ValueError("ArgumentsRequired: symbol is required")
+                return {"id": oid, "status": "canceled"}
+
+        fake = FailFirstCancel()
+        errors = []
+        broker = CcxtBroker("binance", exchange=fake,
+                            on_error=lambda sym, e: errors.append((sym, e)))
+
+        async def go():
+            btc = await broker.add_symbol("BTC/USDT")
+            strat = lrvx.Strategy([btc])
+            broker.add_strategy(strat)
+            fake.init_queues()
+            run_task = asyncio.create_task(broker.run(streams=(), reconcile=False))
+            await asyncio.sleep(0)
+            oid = strat.limit_sell(101.0, 0.5)
+            await asyncio.sleep(0.02)
+            # First cancel fails with timeout.
+            strat.cancel_order(oid)
+            await asyncio.sleep(0.02)
+            # Order must still be tracked in all maps.
+            self.assertIn(oid, broker._lrvx_to_ccxt_order)
+            self.assertIn(oid, broker._placed_orders)
+            self.assertEqual(broker._ccxt_orders_by_sym, {"BTC/USDT": {"1"}})
+            # Second cancel sends the same id and symbol and succeeds.
+            strat.cancel_order(oid)
+            await asyncio.sleep(0.02)
+            await broker.stop()
+            try:
+                await run_task
+            except (asyncio.CancelledError, ValueError):
+                pass
+
+        asyncio.run(go())
+        cancels = [c for c in fake.calls if c[0] == "cancel_order"]
+        self.assertEqual(len(cancels), 2, fake.calls)
+        self.assertEqual(cancels[0][1], ("1", "BTC/USDT"))
+        self.assertEqual(cancels[1][1], ("1", "BTC/USDT"))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIsInstance(errors[0][1], TimeoutError)
+        # After successful cancel, all tracking maps are cleared.
+        self.assertEqual(broker._lrvx_to_ccxt_order, {})
+        self.assertEqual(broker._placed_orders, {})
+        self.assertEqual(broker._ccxt_orders_by_sym, {})
+        self.assertEqual(broker._order_progress, {})
+
+    def test_modify_after_failed_cancel_preserves_side_and_type(self):
+        class FailCancel(FakeCcxtExchange):
+            async def cancel_order(self, oid, sym=None):
+                self.calls.append(("cancel_order", (oid, sym), {}))
+                raise TimeoutError("cancel timed out")
+
+        fake = FailCancel()
+        errors = []
+        broker = CcxtBroker("binance", exchange=fake,
+                            on_error=lambda sym, e: errors.append((sym, e)))
+
+        async def go():
+            btc = await broker.add_symbol("BTC/USDT")
+            strat = lrvx.Strategy([btc])
+            broker.add_strategy(strat)
+            fake.init_queues()
+            run_task = asyncio.create_task(broker.run(streams=(), reconcile=False))
+            await asyncio.sleep(0)
+            oid = strat.stop_limit("sell", 99.0, 98.9, 0.5)
+            await asyncio.sleep(0.02)
+            strat.cancel_order(oid)
+            await asyncio.sleep(0.02)
+            strat.modify_order(oid, 98.8, 0.4)
+            await asyncio.sleep(0.02)
+            await broker.stop()
+            try:
+                await run_task
+            except (asyncio.CancelledError, ValueError):
+                pass
+
+        asyncio.run(go())
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIsInstance(errors[0][1], TimeoutError)
+        edits = [c for c in fake.calls if c[0] == "edit_order"]
+        self.assertEqual(len(edits), 1, fake.calls)
+        self.assertEqual(
+            edits[0][1], ("1", "BTC/USDT", "stop_limit", "sell", 0.4, 98.8),
+        )
+        self.assertEqual(edits[0][2]["params"], {"stopPrice": 99.0})
+
     def test_a_terminal_order_update_is_passed_to_the_runner(self):
         """The orders stream is where the broker learns an order is finished;
         it tells the runner, by lrvx order id, so the runner's record of
