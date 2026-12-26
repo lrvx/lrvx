@@ -1126,7 +1126,62 @@ declare class SimulatedExecutor {
     setDefaultSlippage(model: SlippageModelName, ticks?: number, tickSize?: number, bps?: number, impactCoeff?: number): void;
     setSymbolSlippage(symbol: number, model: SlippageModelName, ticks?: number, tickSize?: number, bps?: number, impactCoeff?: number): void;
     setQueueModel(model: QueueModelName, depth?: number): void;
+    /** For "pro_rata_with_fifo": how many orders at the front of a level fill
+     *  first-come before the rest is split pro rata. */
+    setQueueFifoTopN(topN: number): void;
+    /** `null` detaches the model. */
+    setVenueAvailability(availability: VenueAvailability | null): void;
+    submitBracket(opts: BracketOptions): void;
+    cancelBracket(bracketId: number): void;
+    bracketState(bracketId: number): BracketState;
+    /** Only `visible` of `total` rests in the book; the rest refills it. */
+    submitIceberg(id: number, side: "buy" | "sell", price: number, total: number,
+                  visible: number, symbol?: number): void;
+    setIcebergRefreshLatency(latencyNs: bigint | number): void;
+    /** Hidden quantity left, raw fixed-point; 0 for an unknown order. */
+    icebergHiddenRemainingRaw(id: number): number;
     readonly fillCount: number;
+    /** The C handle, as BacktestResult.ingestExecutor takes it. */
+    readonly handle: unknown;
+}
+
+declare type BracketOrderType = "limit" | "market" | "stop_market" | "stop_limit";
+declare type BracketState = "pending_entry" | "entry_filled" | "tp_filled" | "stop_filled" | "canceled";
+
+/** A leg with no type is a limit order. */
+declare interface BracketOptions {
+    bracketId: number;
+    /** Default 1. */
+    symbol?: number;
+    entrySide: "buy" | "sell";
+    entryType?: BracketOrderType;
+    entryPrice: number;
+    quantity: number;
+    tpSide: "buy" | "sell";
+    tpType?: BracketOrderType;
+    tpPrice: number;
+    stopSide: "buy" | "sell";
+    stopType?: BracketOrderType;
+    stopTriggerPrice: number;
+}
+
+/** What an outage does to the orders that are open when it starts. */
+declare type OutagePolicy = "cancel_all" | "hold" | "expire_gtc_after";
+
+/** Outages for `SimulatedExecutor.setVenueAvailability`. */
+declare class VenueAvailability {
+    constructor();
+    destroy(): void;
+    /** `onOpenOrders` defaults to "cancel_all"; `gtcTtlNs` is read only under
+     *  "expire_gtc_after". */
+    scheduleOutage(startNs: bigint | number, durationNs: bigint | number,
+                   onOpenOrders?: OutagePolicy, gtcTtlNs?: bigint | number): void;
+    /** `perDay` outages expected in a day, exponential around `meanDurationNs`. */
+    autoRandomOutages(perDay: number, meanDurationNs: bigint | number,
+                      onOpenOrders?: OutagePolicy, seed?: number): void;
+    isUp(nowNs: bigint | number): boolean;
+    /** The C handle, as SimulatedExecutor.setVenueAvailability takes it. */
+    readonly handle: unknown;
 }
 
 declare interface BacktestStats {
@@ -1201,6 +1256,44 @@ declare class BacktestResult {
     openPositions(): OpenPosition[];
     equityCurve(): EquityPoint[];
     writeEquityCurveCsv(path: string): boolean;
+}
+
+interface BacktestSignal {
+    readonly tsNs: bigint;
+    /** 0 buy, 1 sell. */
+    readonly side: 0 | 1;
+    readonly qty: number;
+    /** 0 for a market order. */
+    readonly price: number;
+    /** 0 market, 1 limit. */
+    readonly orderType: 0 | 1;
+    readonly symbol: string;
+}
+
+/** Orders for `Engine.run`. A timestamp is in nanoseconds; an order without a
+ *  symbol goes to the first one loaded. */
+declare class SignalBuilder {
+    constructor();
+    buy(tsNs: bigint | number, qty: number, symbol?: string): void;
+    sell(tsNs: bigint | number, qty: number, symbol?: string): void;
+    limitBuy(tsNs: bigint | number, price: number, qty: number, symbol?: string): void;
+    limitSell(tsNs: bigint | number, price: number, qty: number, symbol?: string): void;
+    readonly length: number;
+    clear(): void;
+    /** A copy in time order. */
+    sorted(): BacktestSignal[];
+}
+
+/** Replays signals against bars from CSV files. */
+declare class Engine {
+    /** Defaults: 100000 and 0.0001, a fraction of the traded value. */
+    constructor(initialCapital?: number, feeRate?: number);
+    /** Columns ts,open,high,low,close,volume. A second file for the same symbol
+     *  is merged into the first by time. */
+    loadCsv(path: string, symbol?: string): void;
+    /** Bars loaded, over every symbol. */
+    readonly barCount: number;
+    run(signals: SignalBuilder): BacktestStats;
 }
 
 declare class PositionTracker {
@@ -1318,8 +1411,8 @@ declare class CompositeBook {
                   askPrices: number[], askQtys: number[], recvNs: bigint | number): void;
     applyDelta(exchange: number, symbol: number, bidPrices: number[], bidQtys: number[],
                askPrices: number[], askQtys: number[], recvNs: bigint | number): void;
-    bestBid(symbol: number): { price: number; quantity: number } | null;
-    bestAsk(symbol: number): { price: number; quantity: number } | null;
+    bestBid(symbol: number): { price: number; qty: number } | null;
+    bestAsk(symbol: number): { price: number; qty: number } | null;
     hasArbitrage(symbol: number): boolean;
     markStale(exchange: number, symbol: number): void;
     checkStaleness(nowNs: bigint | number, thresholdNs: bigint | number): void;
@@ -1343,14 +1436,14 @@ declare class DataWriter {
     /** `maxSegmentSize` is megabytes; 0 or omitted is the 256 MB default. */
     constructor(dir: string, maxSegmentSize?: number, exchangeId?: number);
     destroy(): void;
-    writeTrade(timestampNs: bigint | number, exchangeNs: bigint | number,
+    writeTrade(exchangeTsNs: bigint | number, recvTsNs: bigint | number,
                price: number, qty: number,
                tradeId: number, symbolId: number, isBuy: boolean): boolean;
     // bidsBuf / asksBuf carry raw int64 levels laid out [price_raw, qty_raw, ...].
     // updateType is the record byte (0 snapshot, 1 delta, 2 top) and decides
     // when given; isSnapshot is the older two-way form.
-    writeBook(timestampNs: bigint | number, exchangeNs: bigint | number,
-              seqNs: bigint | number, symbolId: number,
+    writeBook(exchangeTsNs: bigint | number, recvTsNs: bigint | number,
+              seq: bigint | number, symbolId: number,
               isSnapshot: boolean, bidsBuf: BigInt64Array | null,
               asksBuf: BigInt64Array | null, updateType?: 0 | 1 | 2): boolean;
     flush(): void;
@@ -1381,6 +1474,100 @@ interface TapeBookUpdate {
     readonly eventType: number;
     readonly bids: TapeBookLevel[];
     readonly asks: TapeBookLevel[];
+}
+
+/** The best bid and ask of one recorded book update. */
+interface TapeBboRecord {
+    readonly exchangeTsNs: bigint;
+    readonly recvTsNs: bigint;
+    readonly seq: number;
+    readonly symbolId: number;
+    /** The record byte: 0 snapshot, 1 delta, 2 top-of-book. */
+    readonly eventType: number;
+    readonly bidPrice: number;
+    readonly bidQty: number;
+    readonly askPrice: number;
+    readonly askQty: number;
+}
+
+interface DataReaderSummary {
+    readonly firstEventNs: bigint;
+    readonly lastEventNs: bigint;
+    readonly totalEvents: number;
+    readonly segmentCount: number;
+    readonly totalBytes: number;
+    readonly durationSeconds: number;
+}
+
+interface DataReaderStats {
+    readonly filesRead: number;
+    readonly eventsRead: number;
+    readonly tradesRead: number;
+    readonly bookUpdatesRead: number;
+    readonly bytesRead: number;
+    readonly crcErrors: number;
+    /** Events dropped for arriving past the reorder window. */
+    readonly lateDropped: number;
+    readonly unknownFramesSkipped: number;
+    readonly segmentsSkipped: number;
+    readonly segmentsReordered: number;
+    readonly segmentsInterleaved: number;
+    readonly segmentsTruncated: number;
+}
+
+interface DataReaderOpts {
+    dir: string;
+    fromNs?: bigint | number;
+    toNs?: bigint | number;
+    symbols?: number[];
+    /** 0 or omitted keeps the 10 s default. */
+    reorderWindowNs?: bigint | number;
+    /** Stop at the first event past the reorder window instead of dropping it. */
+    strictOrdering?: boolean;
+    /** Default true. */
+    orderSegmentsByTime?: boolean;
+    /** Default true. */
+    skipSegmentsByTime?: boolean;
+}
+
+declare class DataReader {
+    constructor(dirOrOpts: string | DataReaderOpts);
+    destroy(): void;
+    /** Total events on the tape. */
+    readonly count: number;
+    summary(): DataReaderSummary;
+    stats(): DataReaderStats;
+    // A maximum of 0, or none, reads everything.
+    readTrades(maxTrades?: number): TapeTradeRecord[];
+    readTradesFrom(startTsNs: bigint | number, maxTrades?: number): TapeTradeRecord[];
+    readBBO(maxEvents?: number): TapeBboRecord[];
+    readBBOFrom(startTsNs: bigint | number, maxEvents?: number): TapeBboRecord[];
+    readBookUpdates(): TapeBookUpdate[];
+    readBookUpdatesFrom(startTsNs: bigint | number): TapeBookUpdate[];
+}
+
+interface TapePartition {
+    readonly partitionId: number;
+    readonly fromNs: bigint;
+    readonly toNs: bigint;
+    /** `fromNs` less the warmup asked for. */
+    readonly warmupFromNs: bigint;
+    readonly estimatedEvents: number;
+    readonly estimatedBytes: number;
+}
+
+/** Splits a recorded dataset into ranges to be replayed separately. */
+declare class Partitioner {
+    constructor(dataDir: string);
+    destroy(): void;
+    /** `numPartitions` defaults to 2. */
+    byTime(numPartitions?: number, warmupNs?: bigint | number): TapePartition[];
+    byDuration(durationNs: bigint | number, warmupNs?: bigint | number): TapePartition[];
+    /** `unit`: 0 hour (default), 1 day, 2 week, 3 month. */
+    byCalendar(unit?: 0 | 1 | 2 | 3, warmupNs?: bigint | number): TapePartition[];
+    bySymbol(numPartitions: number): TapePartition[];
+    perSymbol(): TapePartition[];
+    byEventCount(numPartitions: number): TapePartition[];
 }
 
 interface MergedSymbol {

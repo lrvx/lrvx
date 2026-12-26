@@ -263,3 +263,66 @@ class BarRing extends Strategy {
     }
 }
 void BarRing;
+
+// The top of a composite book is { price, qty }.
+const composite = new CompositeBook();
+const topQty: number | undefined = composite.bestBid(1)?.qty ?? composite.bestAsk(1)?.qty;
+// @ts-expect-error the field is qty
+composite.bestBid(1)?.quantity;
+composite.destroy();
+
+// The global classes that had no typing.
+const tapeOut = new DataWriter('/tmp/tape');
+const wrote: boolean = tapeOut.writeTrade(1n, 2n, 100, 1, 1, 1, true);
+tapeOut.destroy();
+const tape = new DataReader({ dir: '/tmp/tape', fromNs: 1n, symbols: [1], strictOrdering: true });
+const firstNs: bigint = tape.summary().firstEventNs;
+const late: number = tape.count + tape.stats().lateDropped;
+const tradeSide: 'buy' | 'sell' | undefined = tape.readTrades(10)[0]?.side;
+const spreadNow: number[] = tape.readBBOFrom(1n).map((b) => b.askPrice - b.bidPrice);
+const topLevel: number | undefined = tape.readBookUpdatesFrom(1n)[0]?.bids[0]?.qty;
+tape.destroy();
+new DataReader('/tmp/tape').destroy();
+// @ts-expect-error the directory is required
+new DataReader({ fromNs: 1n });
+
+const parts = new Partitioner('/tmp/tape');
+const halves: bigint[] = parts.byTime().map((p) => p.toNs - p.warmupFromNs);
+parts.byCalendar(1, 60n);
+parts.bySymbol(2);
+// @ts-expect-error bySymbol takes how many partitions, not which symbols
+parts.bySymbol([1, 2]);
+// @ts-expect-error a unit is a number, 0 hour to 3 month
+parts.byCalendar('day');
+parts.destroy();
+
+const orders = new SignalBuilder();
+orders.buy(1n, 1);
+orders.limitSell(2n, 101, 1, 'BTCUSDT');
+const firstOrder: bigint | undefined = orders.sorted()[0]?.tsNs;
+const csvRun = new Engine(1000, 0.0004);
+csvRun.loadCsv('/tmp/bars.csv');
+const netPnl: number = csvRun.barCount > 0 ? csvRun.run(orders).netPnl : 0;
+
+const outages = new VenueAvailability();
+outages.scheduleOutage(1n, 10n, 'expire_gtc_after', 5n);
+outages.autoRandomOutages(2, 1000);
+// @ts-expect-error not a policy
+outages.scheduleOutage(1n, 10n, 'drop');
+const up: boolean = outages.isUp(1n);
+const sim = new SimulatedExecutor();
+sim.setVenueAvailability(outages);
+sim.setVenueAvailability(null);
+sim.setQueueModel('pro_rata_with_fifo');
+sim.setQueueFifoTopN(1);
+sim.submitBracket({ bracketId: 1, entrySide: 'buy', entryPrice: 100, quantity: 1, tpSide: 'sell',
+                    tpPrice: 110, stopSide: 'sell', stopType: 'stop_market', stopTriggerPrice: 90 });
+const filled: boolean = sim.bracketState(1) === 'entry_filled';
+sim.cancelBracket(1);
+sim.submitIceberg(2, 'buy', 100, 10, 1);
+sim.setIcebergRefreshLatency(1000);
+const hidden: number = sim.icebergHiddenRemainingRaw(2);
+sim.destroy();
+outages.destroy();
+void [topQty, wrote, firstNs, late, tradeSide, spreadNow, topLevel, halves, firstOrder, netPnl, up,
+      filled, hidden];

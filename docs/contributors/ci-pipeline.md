@@ -78,7 +78,7 @@ Checks that need no build, in sequence, then a build and the lrvx-mcp suite:
 | `check_codon_examples_coverage.py` | Every `codon/examples/*.codon` is built and run in CI | Add it to `codon/CMakeLists.txt` and to the "Run Codon smoke examples" step |
 | `check_quickjs_examples_coverage.py` | Every `quickjs/examples/*.js` is run in CI | Add it to the "Verify QuickJS runner" step |
 | `check_quickjs_registration.py` | Every `__lrvx_*` global the JS layer calls has an `addGlobalFunc` registration | Register the global in `js_bindings.cpp` |
-| `check_quickjs_lrvx_typings.py` | Every member of the QuickJS `lrvx` object has a typing in `quickjs/types/lrvx.d.ts`, and every typed member exists | Add the typing to the `declare const lrvx` block, or remove the stale one |
+| `check_quickjs_lrvx_typings.py` | Every member of the QuickJS `lrvx` object and of each global class in the prelude has a typing in `quickjs/types/lrvx.d.ts`, and every typed member exists | Add the typing to the `declare const lrvx` block or to the `declare class`, or remove the stale one |
 | `check_quickjs_tocstring.py` | String conversions in `src/quickjs/` go through `JsCString` and are tested before use | Use the holder from `js_cstring.h` |
 | `gen_api_index.py --check` | `docs/reference/python/_api_index.md` matches `.pyi` | Run `python3 scripts/gen_api_index.py` |
 | `check_doc_snippets.py` | Doc snippets follow `--8<--` include pattern | Refactor inline snippets into includes |
