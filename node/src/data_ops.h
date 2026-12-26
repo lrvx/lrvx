@@ -1227,20 +1227,10 @@ inline Napi::Value seg_merge_dir(const Napi::CallbackInfo& info)
 
 inline Napi::Value seg_split(const Napi::CallbackInfo& info)
 {
-  uint8_t mode = 0;  // time
-  std::string m = given(info[2]) ? argString(info[2], "split: mode") : "time";
-  if (m == "event_count")
-  {
-    mode = 1;
-  }
-  else if (m == "size")
-  {
-    mode = 2;
-  }
-  else if (m == "symbol")
-  {
-    mode = 3;
-  }
+  static const NamedCode kModes[] = {
+      {"time", 0}, {"event_count", 1}, {"size", 2}, {"symbol", 3}};
+  const std::string m = given(info[2]) ? argString(info[2], "split: mode") : "time";
+  const uint8_t mode = codeForName(info.Env(), "split: mode", m, kModes);
   auto r = lrvx_segment_split(
       argString(info[0], "split: inputPath").c_str(),
       argString(info[1], "split: outputDir").c_str(),
@@ -1256,22 +1246,12 @@ inline Napi::Value seg_split(const Napi::CallbackInfo& info)
 
 inline Napi::Value seg_export(const Napi::CallbackInfo& info)
 {
+  static const NamedCode kFormats[] = {{"binary", 3}, {"json", 1}, {"jsonlines", 2}};
   uint8_t fmt = 0;
   if (given(info[2]))
   {
-    std::string f = argString(info[2], "exportData: format");
-    if (f == "json")
-    {
-      fmt = 1;
-    }
-    else if (f == "jsonlines")
-    {
-      fmt = 2;
-    }
-    else if (f == "binary")
-    {
-      fmt = 3;
-    }
+    fmt = codeForName(info.Env(), "exportData: format", argString(info[2], "exportData: format"),
+                      kFormats);
   }
   auto r = lrvx_segment_export(
       argString(info[0], "exportData: inputPath").c_str(),

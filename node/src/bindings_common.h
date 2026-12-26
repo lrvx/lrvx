@@ -179,6 +179,37 @@ inline std::string argString(const Napi::Value& v, const char* what)
   return v.As<Napi::String>().Utf8Value();
 }
 
+// One accepted name of a string argument and the code it stands for.
+struct NamedCode
+{
+  const char* name;
+  uint8_t code;
+};
+
+// Returns the code of `value` from `table`. A name that is not in the table
+// throws, and the message gives the name that was passed and every allowed name.
+// Matching is exact: case and spelling must match.
+template <size_t N>
+inline uint8_t codeForName(Napi::Env env, const char* what, const std::string& value,
+                           const NamedCode (&table)[N])
+{
+  for (const NamedCode& row : table)
+  {
+    if (value == row.name)
+    {
+      return row.code;
+    }
+  }
+  std::string allowed;
+  for (size_t i = 0; i < N; ++i)
+  {
+    allowed += (i == 0 ? "" : ", ");
+    allowed += table[i].name;
+  }
+  throw Napi::TypeError::New(env, std::string(what) + ": unknown name \"" + value +
+                                      "\", allowed names: " + allowed);
+}
+
 inline bool argBool(const Napi::Value& v, const char* what)
 {
   if (!v.IsBoolean())

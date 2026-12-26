@@ -467,24 +467,13 @@ class SimulatedExecutorWrap : public Napi::ObjectWrap<SimulatedExecutorWrap>
   }
   void SetSTPMode(const Napi::CallbackInfo& info)
   {
-    std::string mode = argString(info[0], "setSTPMode: mode");
-    uint8_t m = 0;
-    if (mode == "cancel_newest")
-    {
-      m = 1;
-    }
-    else if (mode == "cancel_oldest")
-    {
-      m = 2;
-    }
-    else if (mode == "cancel_both")
-    {
-      m = 3;
-    }
-    else if (mode == "decrement")
-    {
-      m = 4;
-    }
+    static const NamedCode kModes[] = {{"none", 0},
+                                       {"cancel_newest", 1},
+                                       {"cancel_oldest", 2},
+                                       {"cancel_both", 3},
+                                       {"decrement", 4}};
+    const std::string mode = argString(info[0], "setSTPMode: mode");
+    const uint8_t m = codeForName(info.Env(), "setSTPMode: mode", mode, kModes);
     lrvx_simulated_executor_set_stp_mode(_h, m);
   }
   void SetStpGroupMembership(const Napi::CallbackInfo& info)
@@ -501,12 +490,9 @@ class SimulatedExecutorWrap : public Napi::ObjectWrap<SimulatedExecutorWrap>
   }
   void SetFokMode(const Napi::CallbackInfo& info)
   {
-    std::string mode = argString(info[0], "setFokMode: mode");
-    uint8_t m = 0;
-    if (mode == "single_price")
-    {
-      m = 1;
-    }
+    static const NamedCode kModes[] = {{"any_price", 0}, {"single_price", 1}};
+    const std::string mode = argString(info[0], "setFokMode: mode");
+    const uint8_t m = codeForName(info.Env(), "setFokMode: mode", mode, kModes);
     lrvx_simulated_executor_set_fok_mode(_h, m);
   }
   Napi::Value FokMode(const Napi::CallbackInfo& info)
@@ -587,9 +573,10 @@ class SimulatedExecutorWrap : public Napi::ObjectWrap<SimulatedExecutorWrap>
   }
   void SetBracketChildArmMode(const Napi::CallbackInfo& info)
   {
+    static const NamedCode kModes[] = {{"on_full_fill", 0}, {"on_partial_fill", 1}};
     const std::string mode = argString(info[0], "setBracketChildArmMode: mode");
     lrvx_simulated_executor_set_bracket_child_arm_mode(
-        _h, mode == "on_partial_fill" ? 1 : 0);
+        _h, codeForName(info.Env(), "setBracketChildArmMode: mode", mode, kModes));
   }
   void SubmitIceberg(const Napi::CallbackInfo& info)
   {
@@ -621,8 +608,10 @@ class SimulatedExecutorWrap : public Napi::ObjectWrap<SimulatedExecutorWrap>
   }
   void SetIcebergPriorityMode(const Napi::CallbackInfo& info)
   {
+    static const NamedCode kModes[] = {{"back", 0}, {"retain", 1}};
     const std::string mode = argString(info[0], "setIcebergPriorityMode: mode");
-    lrvx_simulated_executor_set_iceberg_priority_mode(_h, mode == "retain" ? 1 : 0);
+    lrvx_simulated_executor_set_iceberg_priority_mode(
+        _h, codeForName(info.Env(), "setIcebergPriorityMode: mode", mode, kModes));
   }
   void SetIcebergJitterSeed(const Napi::CallbackInfo& info)
   {
