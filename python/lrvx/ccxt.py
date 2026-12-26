@@ -78,6 +78,9 @@ What the broker does
   exponential backoff (configurable via ``retry_initial_delay``,
   ``retry_max_delay``, ``retry_multiplier``). Delay resets to
   ``retry_initial_delay`` after each successful yield.
+- When the orders stream has failed and is subscribed again, the broker
+  calls ``fetch_order`` once for every order it tracks, so a fill or a
+  cancel the exchange does not replay still reaches the strategy.
 
 Order types
 -----------
@@ -428,6 +431,7 @@ class CcxtBroker:
     # ccxt ids of finished orders, oldest first, at most _FINISHED_ORDERS_KEPT.
     _finished_orders: Any = field(default_factory=OrderedDict, init=False, repr=False)
     _orders_task: Any = field(default=None, init=False, repr=False)
+    _warned_no_fetch_order: bool = field(default=False, init=False, repr=False)
     # Bound four-argument on_order_update methods (see "Compatibility").
     _legacy_order_updates: list = field(default_factory=list, init=False, repr=False)
     _tasks: list = field(default_factory=list, init=False, repr=False)
@@ -723,6 +727,7 @@ class CcxtBroker:
         fn: Callable[..., Any],
         context: str,
         *args: Any,
+        on_reconnect: Optional[Callable[[], Any]] = None,
         **kwargs: Any,
     ):
         """Async generator: yield results from ``fn`` with backoff retry.
@@ -731,21 +736,49 @@ class CcxtBroker:
         ``delay`` by ``retry_multiplier`` (capped at
         ``retry_max_delay``), retry. Reset to ``retry_initial_delay``
         after each successful yield.
+
+        ``on_reconnect`` is awaited once for each subscription that follows
+        a failure (see ``_resubscribe``).
         """
         delay = self.retry_initial_delay
+        failed = False
         while True:
             try:
-                result = await fn(*args, **kwargs)
+                if failed and on_reconnect is not None:
+                    result = await self._resubscribe(fn(*args, **kwargs), on_reconnect)
+                else:
+                    result = await fn(*args, **kwargs)
             except asyncio.CancelledError:
                 raise
             except BaseException as e:
+                failed = True
                 if self.on_error:
                     self.on_error(context, e)
                 await asyncio.sleep(delay)
                 delay = min(delay * self.retry_multiplier, self.retry_max_delay)
                 continue
             delay = self.retry_initial_delay
+            failed = False
             yield result
+
+    async def _resubscribe(self, subscription: Any, on_reconnect: Callable[[], Any]) -> Any:
+        """Await ``subscription``, and ``on_reconnect`` while it is open.
+
+        The subscription goes first: what happens after it is open arrives
+        on it, and what happened before is there for ``on_reconnect`` to
+        find. ccxt does not say when a subscription is open, so it is given
+        ``retry_initial_delay`` seconds. One that fails within that time is
+        a failed attempt, not a reconnect, and ``on_reconnect`` is not
+        called for it.
+        """
+        task = asyncio.ensure_future(subscription)
+        try:
+            await asyncio.wait({task}, timeout=self.retry_initial_delay)
+            if not task.done() or task.exception() is None:
+                await on_reconnect()
+            return await task
+        finally:
+            task.cancel()
 
     async def _trades_loop(self, ccxt_sym: str, lrvx_sym: Any) -> None:
         sym_id = int(lrvx_sym)
@@ -810,9 +843,48 @@ class CcxtBroker:
             )
 
     async def _orders_loop(self) -> None:
-        async for orders in self._stream(self.exchange.watch_orders, "orders"):
+        async for orders in self._stream(
+            self.exchange.watch_orders, "orders", on_reconnect=self._check_tracked_orders
+        ):
             for o in orders:
                 self._dispatch_order_update(o)
+
+    async def _check_tracked_orders(self) -> None:
+        """Ask the exchange where every tracked order stands, and handle
+        each answer like an update of the orders stream.
+
+        For the updates sent while the stream was down. What was reported
+        before is not reported again, so an update that arrives here and on
+        the stream counts once.
+        """
+        tracked = [(sym, ccxt_id) for sym, ids in self._ccxt_orders_by_sym.items()
+                   for ccxt_id in ids]
+        if not tracked:
+            return
+        fetch = getattr(self.exchange, "fetch_order", None)
+        # Every ccxt exchange has the method; `has` says whether it works.
+        has = getattr(self.exchange, "has", None)
+        if isinstance(has, Mapping) and not has.get("fetchOrder", True):
+            fetch = None
+        if fetch is None:
+            if not self._warned_no_fetch_order:
+                self._warned_no_fetch_order = True
+                logger.warning(
+                    "%s does not support fetch_order: order updates sent while the "
+                    "orders stream was down may be missed", self.exchange_id)
+            return
+        for sym, ccxt_id in tracked:
+            try:
+                o = await fetch(ccxt_id, sym)
+                # Cancelled or replaced while the request was under way: that
+                # answer has been reported, and this one is older.
+                if ccxt_id in self._ccxt_orders_by_sym.get(sym, ()):
+                    self._dispatch_order_update({**o, "id": ccxt_id})
+            except asyncio.CancelledError:
+                raise
+            except BaseException as e:
+                if self.on_error:
+                    self.on_error(sym, e)
 
     def _ensure_orders_stream(self) -> None:
         """Start the orders stream unless it is running.
