@@ -20,8 +20,11 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-PY_PKG = HERE.parent
-sys.path.insert(0, str(PY_PKG))
+for cand in ("build/python", "build-py312/python"):
+    p = HERE.parents[1] / cand
+    if p.is_dir():
+        sys.path.insert(0, str(p))
+        break
 
 try:
     import mlflow  # noqa: F401
