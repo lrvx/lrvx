@@ -16,6 +16,7 @@ Covers:
   * Bad alignment mode raises.
   * `tape_paths={}` (explicit per-symbol path mapping) works alongside
     the default `tape_root/SYMBOL` layout.
+  * `t_from` / `t_to` limit the trades, inside a bar and on its edge.
 
 Run from repo root:
     PYTHONPATH=build/python python3 python/tests/test_panel.py
@@ -195,6 +196,83 @@ class PanelBuilderTests(unittest.TestCase):
                 bucket_ns=_BUCKET_NS, tape_root=self.tmp,
                 align="bogus",
             )
+
+
+class TimeLimitTests(unittest.TestCase):
+    """`t_from` and `t_to` limit the trades, not the finished bars."""
+
+    SECOND = 1_000_000_000
+    START = 1_700_000_040 * SECOND  # the start of a minute
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="panel-limits-"))
+        # Two bars: trades at 5 s, 20 s, 50 s and at 60 s, 70 s.
+        self._write("A", [(5, 100.0), (20, 90.0), (50, 150.0),
+                          (60, 200.0), (70, 210.0)])
+
+    def _write(self, symbol: str, trades: list[tuple[int, float]]) -> None:
+        w = lrvx.DataWriter(str(self.tmp / symbol))
+        for i, (second, price) in enumerate(trades):
+            ts = self.START + second * self.SECOND
+            w.write_trade(ts, ts, price, 1.0, i + 1, 1, 0)
+        w.close()
+
+    def _limits(self, t_from: int | None, t_to: int | None) -> dict:
+        return {name: None if second is None
+                else self.START + second * self.SECOND
+                for name, second in (("t_from", t_from), ("t_to", t_to))}
+
+    def _close(self, t_from: int | None, t_to: int | None):
+        p = panel_mod.build_close_panel(
+            ["A"], bucket_ns=_BUCKET_NS, tape_root=self.tmp,
+            **self._limits(t_from, t_to))
+        return self._bars(p.ts), p.values.ravel().tolist()
+
+    def _ohlc(self, t_from: int | None, t_to: int | None):
+        p = panel_mod.build_ohlc_panel(
+            ["A"], bucket_ns=_BUCKET_NS, tape_root=self.tmp,
+            **self._limits(t_from, t_to))
+        rows = np.hstack([p.open, p.high, p.low, p.close])
+        return self._bars(p.ts), rows.tolist()
+
+    def _bars(self, ts: np.ndarray) -> list[int]:
+        return ((ts - self.START) // self.SECOND).tolist()
+
+    def test_t_to_inside_a_bar(self) -> None:
+        self.assertEqual(self._close(None, 10), ([0], [100.0]))
+        self.assertEqual(self._ohlc(None, 30),
+                         ([0], [[100.0, 100.0, 90.0, 90.0]]))
+
+    def test_t_from_inside_a_bar(self) -> None:
+        self.assertEqual(self._close(55, None), ([60], [210.0]))
+        self.assertEqual(self._close(65, None), ([60], [210.0]))
+        self.assertEqual(
+            self._ohlc(30, None),
+            ([0, 60], [[150.0, 150.0, 150.0, 150.0],
+                       [200.0, 210.0, 200.0, 210.0]]))
+
+    def test_a_trade_on_a_limit(self) -> None:
+        # The trade at t_from is in, the one at t_to is out.
+        self.assertEqual(self._close(20, 50), ([0], [90.0]))
+
+    def test_limits_on_bar_edges(self) -> None:
+        self.assertEqual(self._close(0, 60), ([0], [150.0]))
+        self.assertEqual(self._close(60, 120), ([60], [210.0]))
+        self.assertEqual(self._ohlc(0, 60),
+                         ([0], [[100.0, 150.0, 90.0, 150.0]]))
+        self.assertEqual(self._close(0, 120), self._close(None, None))
+
+    def test_no_trade_within_the_limits(self) -> None:
+        self.assertEqual(self._close(21, 50), ([], []))
+        self.assertEqual(self._close(20, 20), ([], []))
+
+    def test_a_later_trade_does_not_add_a_bar_to_a_union(self) -> None:
+        self._write("B", [(5, 10.0), (30, 11.0), (65, 12.0)])
+        p = panel_mod.build_close_panel(
+            ["A", "B"], bucket_ns=_BUCKET_NS, tape_root=self.tmp,
+            align="union_ffill", **self._limits(None, 25))
+        self.assertEqual(self._bars(p.ts), [0])
+        self.assertEqual(p.values.tolist(), [[90.0, 10.0]])
 
 
 if __name__ == "__main__":

@@ -49,7 +49,12 @@ The column order in `values` and the entries in `symbols` mirror the input list 
 
 ## Time bounds
 
-`t_from` and `t_to` (nanoseconds, half-open `[t_from, t_to)`) clip every per-symbol series before alignment. The clip happens inside the aggregator output so empty rows never reach the alignment join.
+`t_from` and `t_to` (nanoseconds, half-open `[t_from, t_to)`) limit the trades that are read from every tape. A trade before `t_from`, or at or after `t_to`, changes no value of the panel.
+
+A limit can fall inside a bar. The bar stays, and is built only from its trades within the limits:
+
+- With `t_to` at 10:00:10 and one-minute bars, the 10:00 bar closes with the last trade before 10:00:10.
+- With `t_from` at 10:00:10, the 10:00 bar opens with the first trade at or after 10:00:10. Its timestamp in `ts` is still 10:00:00, which is before `t_from`.
 
 ## When this is not the right primitive
 
