@@ -48,7 +48,7 @@ struct Order
   // Metadata
   uint64_t clientOrderId{0};
   uint16_t strategyId{0};
-  uint16_t orderTag{0};  // for OCO grouping
+  uint16_t orderTag{0};  // caller-defined tag; does not link orders
 
   // Iceberg
   Quantity visibleQuantity{};  // visible size (0 = full)
@@ -119,7 +119,7 @@ struct Order
 | ------------- | ----------------------------------------------- |
 | clientOrderId | User-defined ID for correlation.                |
 | strategyId    | ID of the strategy that created the order.      |
-| orderTag      | Tag for order grouping (e.g., OCO pairs).       |
+| orderTag      | Caller-defined tag carried with the order. It does not link orders or enable OCO behaviour.       |
 | accountId     | STP account routing. Zero = the default account. `SimulatedExecutor` applies self-trade prevention only between orders sharing an `accountId`; extend the match across accounts with `setSTPGroupMembership`. |
 
 ## Iceberg Orders
@@ -134,4 +134,4 @@ struct Order
 * All timestamps are based on `steady_clock` for monotonic sequencing.
 * Immutable once submitted; all updates produce new events and/or replacement orders.
 * Advanced fields support conditional orders (stop-loss, take-profit, trailing stop).
-* `orderTag` enables OCO (one-cancels-other) order grouping.
+* `orderTag` is a caller-defined tag only. It does not link a stop and a target, and it does not enable OCO (one-cancels-other) behaviour. Giving two orders the same tag does not make one cancel the other.
