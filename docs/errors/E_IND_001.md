@@ -29,6 +29,10 @@ function both refuse them. The rolling `vwap` window is checked the same way.
 | `Skewness` | `period` 3 |
 | `Kurtosis` | `period` 4 |
 
+The functions in `lrvx.targets` refuse a `horizon` that is too short in the same
+way: the smallest one is 1 for `future_return` and `future_linear_slope`, and 2
+for `future_ctc_volatility`. The C++ target classes throw it too.
+
 The table is `include/lrvx/indicator/params.h`. How the refusal surfaces:
 
 - Python and Node: an `LrvxError` (Node: an `Error` with `code`) carrying
@@ -39,7 +43,7 @@ The table is `include/lrvx/indicator/params.h`. How the refusal surfaces:
   record code 2 with the text in `lrvx_last_error_message`; clear the error
   before a batch call to tell a refusal apart.
 
-The C++ classes themselves accept any value and return NaN for a window they
+The C++ indicator classes themselves accept any value and return NaN for a window they
 cannot fill, so their `compute()` is safe on any input.
 
 ## How to fix

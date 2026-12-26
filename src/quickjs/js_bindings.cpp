@@ -1776,7 +1776,7 @@ static JSValue js_target_future_return(JSContext* ctx, JSValueConst, int, JSValu
   uint32_t horizon = toUint32(ctx, argv[1]);
   size_t len = close.size();
   std::vector<double> output(len);
-  lrvx_target_future_return(close.data(), len, horizon, output.data());
+  LRVX_JS_INDICATOR_CALL(ctx, lrvx_target_future_return(close.data(), len, horizon, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1787,7 +1787,7 @@ static JSValue js_target_future_ctc_volatility(JSContext* ctx, JSValueConst, int
   uint32_t horizon = toUint32(ctx, argv[1]);
   size_t len = close.size();
   std::vector<double> output(len);
-  lrvx_target_future_ctc_volatility(close.data(), len, horizon, output.data());
+  LRVX_JS_INDICATOR_CALL(ctx, lrvx_target_future_ctc_volatility(close.data(), len, horizon, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1798,7 +1798,7 @@ static JSValue js_target_future_linear_slope(JSContext* ctx, JSValueConst, int,
   uint32_t horizon = toUint32(ctx, argv[1]);
   size_t len = close.size();
   std::vector<double> output(len);
-  lrvx_target_future_linear_slope(close.data(), len, horizon, output.data());
+  LRVX_JS_INDICATOR_CALL(ctx, lrvx_target_future_linear_slope(close.data(), len, horizon, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 

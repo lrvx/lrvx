@@ -15,7 +15,8 @@ namespace lrvx::target
 // `horizon` close-to-close log returns r_i = ln(close[t+i+1] / close[t+i])
 // for i in [0, horizon). Uses the `(n-1)` denominator (sample stddev).
 //
-// horizon must be >= 2 (need at least two log-returns for sample stddev).
+// horizon must be >= 2 (need at least two log-returns for sample stddev);
+// a smaller one throws LrvxError.
 //
 // Tail (n - horizon, ..., n - 1) is NaN.
 class FutureCTCVolatility
@@ -23,9 +24,9 @@ class FutureCTCVolatility
  public:
   static constexpr bool is_target = true;
 
-  explicit FutureCTCVolatility(size_t horizon) noexcept : _horizon(horizon)
+  explicit FutureCTCVolatility(size_t horizon)
+      : _horizon(requireHorizon("future_ctc_volatility", horizon, 2))
   {
-    assert(horizon >= 2);
   }
 
   std::vector<double> compute(std::span<const double> close) const

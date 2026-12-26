@@ -1,7 +1,11 @@
 #pragma once
 
+#include "lrvx/error/lrvx_error.h"
+
 #include <concepts>
+#include <cstddef>
 #include <span>
+#include <string>
 #include <vector>
 
 // Targets are forward-looking labels (e.g. future return, future volatility).
@@ -22,5 +26,18 @@ concept BatchTarget = requires(const T& t, std::span<const double> input) {
   { t.horizon() } noexcept -> std::convertible_to<size_t>;
   { T::is_target } -> std::convertible_to<bool>;
 } && (T::is_target == true);
+
+// Returns the horizon, or throws LrvxError E_IND_001 when it is below the
+// smallest one the target has a value for.
+inline size_t requireHorizon(const char* target, size_t horizon, size_t min)
+{
+  if (horizon < min)
+  {
+    throw LrvxError("E_IND_001", std::string(target) + ": horizon must be at least " +
+                                     std::to_string(min) + ", got " + std::to_string(horizon) +
+                                     ".");
+  }
+  return horizon;
+}
 
 }  // namespace lrvx::target

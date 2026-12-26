@@ -31,4 +31,22 @@ print("future_linear_slope linear[0] =", sl[0])
 check("future_linear_slope recovers the exact slope of a linear series",
       abs(sl[0] - 0.5) < 1e-9)
 
+
+def refused(fn) -> bool:
+    try:
+        fn()
+        return False
+    except ValueError as e:
+        return "horizon must be at least" in e.message
+
+
+check("future_return refuses a horizon of 0", refused(lambda: future_return(close, 0)))
+check("future_ctc_volatility refuses a horizon of 1",
+      refused(lambda: future_ctc_volatility(close, 1)))
+check("future_linear_slope refuses a horizon of 0",
+      refused(lambda: future_linear_slope(close, 0)))
+check("the smallest horizons work",
+      len(future_return(close, 1)) == 5 and len(future_ctc_volatility(close, 2)) == 5
+      and len(future_linear_slope(close, 1)) == 5)
+
 print("codon targets smoke ok")
