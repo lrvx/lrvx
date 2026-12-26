@@ -48,6 +48,37 @@ const USDC = new dex.Token('USDC', 6);
     pc.quote('10 WETH').exactWei === lrvx.ammCurveAmountOut(rawPc, 0, 1, 10n * 10n ** 18n));
 })();
 
+// -- V2 fee without feeDen: exact, and the same amounts as Python (#757) --
+(function testV2FeeExact() {
+  const A = new dex.Token('AAA', 6), B = new dex.Token('BBB', 6);
+  const reserves = ['1000000 AAA', '1000000 BBB'];
+  // fee, fee in wei on 1000 AAA, keep num/den, amount out in wei:
+  // python/tests/test_dex.py has the same table.
+  const table = [
+    ['0.30%', 3000000n, 997, 1000, 996006981n],
+    ['0.25%', 2500000n, 9975, 10000, 996505985n],
+    ['0.05%', 500000n, 9995, 10000, 998501997n],
+    ['0.01%', 100000n, 9999, 10000, 998901198n],
+  ];
+  for (const [fee, feeWei, num, den, outWei] of table) {
+    const q = new dex.UniswapV2(A, B, { reserves, fee }).quote('1000 AAA');
+    check(`${fee} fee to the wei`, q.fee.wei === feeWei);
+    check(`${fee} amount out to the wei`, q.exactWei === outWei);
+    const raw = lrvx.ammCurveConstantProduct(10n ** 12n, 10n ** 12n, num, den);
+    check(`${fee} matches the raw curve`, q.exactWei === lrvx.ammCurveAmountOut(raw, 0, 1, 10n ** 9n));
+  }
+  check('float fee read the same way',
+    new dex.UniswapV2(A, B, { reserves, fee: 0.0025 }).quote('1000 AAA').fee.wei === 2500000n);
+  const thrown = (opts) => { try { new dex.UniswapV2(A, B, { reserves, ...opts }); } catch (e) { return e; } return null; };
+  const e1 = thrown({ fee: '0.25%', feeDen: 1000 });
+  check('fee that feeDen cannot write throws a RangeError',
+    e1 instanceof RangeError && e1.message.includes('0.25%') && e1.message.includes('feeDen=1000'));
+  const e2 = thrown({ fee: '0.005%' });
+  check('fee finer than 0.01% without feeDen throws', e2 instanceof RangeError && e2.message.includes('0.005%'));
+  check('a feeDen that writes the fee still works',
+    new dex.UniswapV2(A, B, { reserves, fee: '0.005%', feeDen: 100000 }).quote('1000 AAA').fee.wei === 50000n);
+})();
+
 // -- uniswap v3 read-back + from_price --
 (function testV3() {
   const v3 = new dex.UniswapV3(USDC, WETH,
