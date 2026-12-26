@@ -9,7 +9,10 @@
 
 #pragma once
 
+#include "lrvx/error/lrvx_error.h"
+
 #include <cstdint>
+#include <string>
 
 // Trading calendar: when is a market open? Crypto runs 24/7; equities and
 // futures trade only during a session. A backtest that fills an equity order at
@@ -33,8 +36,20 @@ class TradingCalendar
 
   // A weekday session window in UTC minutes-of-day [openMinUtc, closeMinUtc),
   // active on weekdayMask (bit 0 = Sunday, bit 1 = Monday, ... bit 6 = Saturday).
+  // When the close is earlier than the open, the session goes on into the next
+  // day. The mask means the day on which the session opens: with Monday to
+  // Friday, 22:00-05:00 is open early on Saturday, and closed early on Monday.
+  // Throws when open and close are equal, or outside 0 to 1440.
   static TradingCalendar session(int openMinUtc, int closeMinUtc, uint8_t weekdayMask)
   {
+    if (openMinUtc < 0 || openMinUtc > 1440 || closeMinUtc < 0 || closeMinUtc > 1440 ||
+        openMinUtc == closeMinUtc)
+    {
+      throw LrvxError("E_VAL_002",
+                      "TradingCalendar::session: open and close must be different minutes from 0 to "
+                      "1440, got open=" +
+                          std::to_string(openMinUtc) + ", close=" + std::to_string(closeMinUtc));
+    }
     TradingCalendar c;
     c._always = false;
     c._openMin = openMinUtc;
@@ -51,7 +66,7 @@ class TradingCalendar
 
   // True when the market is open at the given UTC timestamp (nanoseconds since
   // the Unix epoch). A 24/7 calendar is always open; a session calendar checks
-  // weekday membership and the minute-of-day window.
+  // the minute-of-day window and the weekday on which that session opened.
   bool isOpen(int64_t tsNs) const
   {
     if (_always)
@@ -68,14 +83,18 @@ class TradingCalendar
     const int64_t minuteOfDay = (tsNs % kNsPerDay) / kNsPerMinute;
     // 1970-01-01 was a Thursday; with Sunday = 0 that is weekday 4.
     const int dow = static_cast<int>(((days % 7) + 4) % 7);
-    if ((_weekdayMask & (1u << dow)) == 0)
+    if (_openMin < _closeMin)
     {
-      return false;
+      return opensOn(dow) && minuteOfDay >= _openMin && minuteOfDay < _closeMin;
     }
-    return minuteOfDay >= _openMin && minuteOfDay < _closeMin;
+    // Over midnight: the evening of today's session, or the rest of yesterday's.
+    return (minuteOfDay >= _openMin && opensOn(dow)) ||
+           (minuteOfDay < _closeMin && opensOn((dow + 6) % 7));
   }
 
  private:
+  bool opensOn(int dow) const { return (_weekdayMask & (1u << dow)) != 0; }
+
   bool _always{true};
   int _openMin{0};
   int _closeMin{1440};
