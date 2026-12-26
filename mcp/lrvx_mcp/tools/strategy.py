@@ -2,8 +2,8 @@
 
 The check is intentionally **static** (no exec): AST-parse the source,
 verify it imports `lrvx` (or a known alias), defines at least one
-class/function that looks like a strategy hook (on_trade / on_bar /
-on_book), and contains no obvious unsafe constructs. AI agents call
+function named like a callback of `lrvx.Strategy`, and contains no obvious
+unsafe constructs. AI agents call
 this before suggesting code; a passing check is necessary but not
 sufficient for the strategy to actually work — `run_backtest` (future
 tool) is the runtime check.
@@ -11,13 +11,37 @@ tool) is the runtime check.
 from __future__ import annotations
 
 import ast
+import difflib
 from typing import Iterable
+
+from . import _data, indicators
 
 
 _FORBIDDEN_NAMES = {"eval", "exec", "compile", "__import__", "globals", "open"}
-_KNOWN_HOOKS = {
-    "on_trade", "on_bar", "on_book", "on_book_update", "on_touch", "on_start", "on_stop",
-}
+
+
+def _strategy_hooks() -> set[str]:
+    """The `on_*` callbacks of `lrvx.Strategy`, read from the binding stubs.
+
+    Without stubs (no binding installed) the bundled binding manifest,
+    which is generated from the same stubs, has the same methods.
+    """
+    pyi = indicators._find_pyi()
+    if pyi is not None:
+        for node in ast.parse(pyi.read_text()).body:
+            if isinstance(node, ast.ClassDef) and node.name == "Strategy":
+                return {
+                    b.name
+                    for b in node.body
+                    if isinstance(b, ast.FunctionDef) and b.name.startswith("on_")
+                }
+    manifest = _data.load_binding_manifest() or {}
+    symbols = manifest.get("bindings", {}).get("pybind11", {}).get("symbols", [])
+    return {
+        s["name"]
+        for s in symbols
+        if s.get("parent") == "Strategy" and s["name"].startswith("on_")
+    }
 
 
 def _flatten_attrs(node: ast.AST) -> list[str]:
@@ -42,22 +66,36 @@ def _imports_lrvx(tree: ast.Module) -> bool:
     return False
 
 
-def _hooks_defined(tree: ast.Module) -> set[str]:
-    found: set[str] = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.FunctionDef) and n.name in _KNOWN_HOOKS:
-            found.add(n.name)
-    return found
+def _function_names(tree: ast.Module) -> set[str]:
+    return {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
 
 def _forbidden_calls(tree: ast.Module) -> Iterable[tuple[int, str]]:
+    """Calls of the forbidden built-ins, bare or through `builtins`."""
+    builtins_names = {"builtins", "__builtins__"}
+    shadowed: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            builtins_names.update(
+                a.asname for a in n.names if a.name == "builtins" and a.asname
+            )
+        elif isinstance(n, ast.ImportFrom) and n.module != "builtins":
+            # `from re import compile` is not the built-in `compile`.
+            shadowed.update(a.asname or a.name for a in n.names)
+
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             target = n.func
-            if isinstance(target, ast.Name) and target.id in _FORBIDDEN_NAMES:
-                yield n.lineno, target.id
-            elif isinstance(target, ast.Attribute) and target.attr in _FORBIDDEN_NAMES:
-                yield n.lineno, target.attr
+            if isinstance(target, ast.Name):
+                if target.id in _FORBIDDEN_NAMES - shadowed:
+                    yield n.lineno, target.id
+            elif (
+                isinstance(target, ast.Attribute)
+                and target.attr in _FORBIDDEN_NAMES
+                and isinstance(target.value, ast.Name)
+                and target.value.id in builtins_names
+            ):
+                yield n.lineno, f"{target.value.id}.{target.attr}"
 
 
 def validate_strategy(code: str) -> str:
@@ -74,15 +112,26 @@ def validate_strategy(code: str) -> str:
             "detected — strategies normally need bindings."
         )
 
-    hooks = _hooks_defined(tree)
+    known = _strategy_hooks()
+    defined = _function_names(tree)
+    hooks = defined & known
     if not hooks:
         findings.append(
-            "WARN: no recognized hook (on_trade / on_bar / on_book / "
-            "on_book_update / on_touch / on_start / on_stop) defined. Strategies "
-            "need at least one entry point."
+            f"WARN: no recognized hook ({' / '.join(sorted(known))}) defined. "
+            "Strategies need at least one entry point."
         )
     else:
         findings.append(f"hooks defined: {', '.join(sorted(hooks))}")
+
+    for name in sorted(defined - known):
+        if not name.startswith("on_"):
+            continue
+        close = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.8)
+        if close:
+            findings.append(
+                f"WARN: `{name}` is not a callback of `lrvx.Strategy` and is "
+                f"never called. Did you mean `{close[0]}`?"
+            )
 
     forbidden = list(_forbidden_calls(tree))
     if forbidden:
