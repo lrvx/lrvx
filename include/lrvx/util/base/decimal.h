@@ -302,6 +302,38 @@ class Decimal
     return out;
   }
 
+  // Every digit of the stored value, without zeros at the end: "98765.43",
+  // "0.00000001", "100". toString() above is the venue format, which rounds to
+  // six fractional digits; this one is for logs and other text for people.
+  std::string toExactString() const
+  {
+    static_assert(isPowerOfTen(Scale), "only a power of ten has an exact decimal form here");
+
+    const uint64_t magnitude =
+        _raw < 0 ? (0ULL - static_cast<uint64_t>(_raw)) : static_cast<uint64_t>(_raw);
+    const uint64_t scale = static_cast<uint64_t>(Scale);
+
+    std::string out;
+    out.reserve(24);
+    if (_raw < 0)
+    {
+      out.push_back('-');
+    }
+    out.append(std::to_string(magnitude / scale));
+    uint64_t remainder = magnitude % scale;
+    if (remainder != 0)
+    {
+      out.push_back('.');
+    }
+    while (remainder != 0)
+    {
+      remainder *= 10;
+      out.push_back(static_cast<char>('0' + remainder / scale));
+      remainder %= scale;
+    }
+    return out;
+  }
+
   // Construct a value carrying an explicit runtime scale. In release the
   // scale argument is ignored and this is just Decimal(raw).
   static constexpr Decimal withScale(int64_t raw, [[maybe_unused]] int64_t s)
@@ -314,6 +346,15 @@ class Decimal
   }
 
  private:
+  static constexpr bool isPowerOfTen(int value)
+  {
+    while (value % 10 == 0)
+    {
+      value /= 10;
+    }
+    return value == 1;
+  }
+
   int64_t _raw;
 #if LRVX_SCALE_CHECKS
   int64_t _scale{Scale};
@@ -323,7 +364,9 @@ class Decimal
 template <typename Tag, int Scale_, int64_t TickSize_>
 std::ostream& operator<<(std::ostream& os, const Decimal<Tag, Scale_, TickSize_>& value)
 {
-  return os << value.toDouble();
+  // A string, so the precision, number format and locale of the stream do not
+  // apply. A width still does.
+  return os << value.toExactString();
 }
 
 }  // namespace lrvx
