@@ -241,5 +241,90 @@ class FillReportingTests(unittest.TestCase):
             algo.report_fill(-1.0)
 
 
+class _FailOnceExecutor(_RecordingExecutor):
+    """Fails once on a specific order id, then succeeds on retry."""
+
+    def __init__(self, fail_order_id: int) -> None:
+        super().__init__()
+        self._fail_order_id = fail_order_id
+        self._failed = False
+
+    def submit_order(self, id_, side, price, qty, type, symbol):  # noqa: A002
+        if int(id_) == self._fail_order_id and not self._failed:
+            self._failed = True
+            raise RuntimeError(f"submit failed for order {id_}")
+        super().submit_order(id_, side, price, qty, type, symbol)
+
+
+class SubmitFailureTests(unittest.TestCase):
+    def _assert_fail_once_twap(self, fail_id: int, expected_retry_ids: List[int]) -> None:
+        algo = ea.TWAPExecutor(
+            target_qty=4.0, side="buy", symbol=1,
+            duration_ns=4_000_000_000, slice_count=4, start_time_ns=0,
+        )
+        ex = _FailOnceExecutor(fail_order_id=fail_id)
+
+        with self.assertRaisesRegex(RuntimeError, f"submit failed for order {fail_id}"):
+            algo.step(10_000_000_000, ex)
+
+        # Retry submits only the failed order and those queued behind it.
+        retried = algo.step(10_000_000_000, ex)
+        self.assertEqual([o.order_id for o in retried], expected_retry_ids)
+        self.assertEqual([c["id"] for c in ex.calls], [1, 2, 3, 4])
+        self.assertAlmostEqual(sum(c["qty"] for c in ex.calls), 4.0)
+
+        # Nothing remains queued on a subsequent step.
+        self.assertEqual(algo.step(11_000_000_000, ex), [])
+
+    def test_twap_failure_on_first_middle_and_last(self) -> None:
+        self._assert_fail_once_twap(fail_id=1, expected_retry_ids=[1, 2, 3, 4])
+        self._assert_fail_once_twap(fail_id=2, expected_retry_ids=[2, 3, 4])
+        self._assert_fail_once_twap(fail_id=4, expected_retry_ids=[4])
+
+    def test_twap_queued_orders_precede_newly_emitted_slices(self) -> None:
+        algo = ea.TWAPExecutor(
+            target_qty=4.0, side="buy", symbol=1,
+            duration_ns=4_000_000_000, slice_count=4, start_time_ns=0,
+        )
+        ex = _FailOnceExecutor(fail_order_id=2)
+
+        # Slices 1, 2, 3 due at t=2s; slice 1 succeeds, slice 2 fails.
+        with self.assertRaises(RuntimeError):
+            algo.step(2_000_000_000, ex)
+        self.assertEqual([c["id"] for c in ex.calls], [1])
+
+        # At t=3s slice 4 also becomes due; 2 and 3 must go out ahead of 4.
+        submitted = algo.step(3_000_000_000, ex)
+        self.assertEqual([o.order_id for o in submitted], [2, 3, 4])
+        self.assertEqual([c["id"] for c in ex.calls], [1, 2, 3, 4])
+        self.assertAlmostEqual(sum(c["qty"] for c in ex.calls), 4.0)
+
+    def _assert_fail_once_vwap(self, fail_id: int, expected_retry_ids: List[int]) -> None:
+        algo = ea.VWAPExecutor(
+            target_qty=600.0, side="sell", symbol=1,
+            volume_curve=[
+                (1_000, 100.0),
+                (2_000, 200.0),
+                (3_000, 200.0),
+                (4_000, 100.0),
+            ],
+        )
+        ex = _FailOnceExecutor(fail_order_id=fail_id)
+
+        with self.assertRaisesRegex(RuntimeError, f"submit failed for order {fail_id}"):
+            algo.step(5_000, ex)
+
+        retried = algo.step(5_000, ex)
+        self.assertEqual([o.order_id for o in retried], expected_retry_ids)
+        self.assertEqual([c["id"] for c in ex.calls], [1, 2, 3, 4])
+        self.assertAlmostEqual(sum(c["qty"] for c in ex.calls), 600.0)
+        self.assertEqual(algo.step(6_000, ex), [])
+
+    def test_vwap_failure_on_first_middle_and_last(self) -> None:
+        self._assert_fail_once_vwap(fail_id=1, expected_retry_ids=[1, 2, 3, 4])
+        self._assert_fail_once_vwap(fail_id=2, expected_retry_ids=[2, 3, 4])
+        self._assert_fail_once_vwap(fail_id=4, expected_retry_ids=[4])
+
+
 if __name__ == "__main__":
     unittest.main()

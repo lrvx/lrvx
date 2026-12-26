@@ -8,8 +8,9 @@ orders through the user-supplied ``executor.submit_order`` API.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence
+from typing import Any, Deque, List, Optional, Sequence
 
 
 _VALID_SIDES = {"buy", "sell"}
@@ -56,25 +57,35 @@ def _type_enum(t: str) -> Any:
     return _ExecOrderType.Market if t == "market" else _ExecOrderType.Limit
 
 
-def _drain_pending(native: Any, executor: Any, side: str,
-                   symbol: int) -> List[ChildOrder]:
-    """Pull child orders the engine emitted on the last `step`, ship
-    them through the user's executor, then clear the engine buffer."""
-    out: List[ChildOrder] = []
+def _drain_pending(native: Any, queue: Deque[ChildOrder], executor: Any,
+                   side: str, symbol: int) -> List[ChildOrder]:
+    """Pull child orders the engine emitted on the last `step` into `queue`,
+    clear the engine buffer, then ship queued orders through the executor.
+
+    Each order is popped as soon as `submit_order` returns so an accepted
+    order is never submitted again. If `submit_order` raises, the failing
+    order and any orders queued behind it stay at the front of `queue` for
+    the next `step`.
+    """
     for entry in native.pending():
-        rec = ChildOrder(
+        queue.append(ChildOrder(
             order_id=int(entry["order_id"]),
             timestamp_ns=int(entry["timestamp_ns"]),
             qty=float(entry["qty"]),
             price=float(entry["price"]),
             type=str(entry["type"]),
-        )
+        ))
+    native.clear_pending()
+
+    out: List[ChildOrder] = []
+    while queue:
+        rec = queue[0]
         executor.submit_order(
             rec.order_id, side, rec.price, rec.qty,
             type=rec.type, symbol=int(symbol),
         )
+        queue.popleft()
         out.append(rec)
-    native.clear_pending()
     return out
 
 
@@ -84,6 +95,10 @@ class _AlgoBase:
 
     side: str
     symbol: int
+    _native: Any
+
+    def __init__(self) -> None:
+        self._queued: Deque[ChildOrder] = deque()
 
     @property
     def submitted_qty(self) -> float:
@@ -105,7 +120,9 @@ class _AlgoBase:
 
     def step(self, now_ns: int, executor: Any) -> List[ChildOrder]:
         self._native.step(int(now_ns))
-        return _drain_pending(self._native, executor, self.side, self.symbol)
+        return _drain_pending(
+            self._native, self._queued, executor, self.side, self.symbol,
+        )
 
 
 class TWAPExecutor(_AlgoBase):
@@ -121,6 +138,7 @@ class TWAPExecutor(_AlgoBase):
         start_time_ns: int = 0,
     ) -> None:
         from lrvx._lrvx import _TWAPExecutorNative  # type: ignore[attr-defined]
+        super().__init__()
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -160,6 +178,7 @@ class VWAPExecutor(_AlgoBase):
         volume_curve: Optional[Sequence[tuple]] = None,
     ) -> None:
         from lrvx._lrvx import _VWAPExecutorNative  # type: ignore[attr-defined]
+        super().__init__()
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -187,6 +206,7 @@ class IcebergExecutor(_AlgoBase):
         visible_qty: float = 0.0,
     ) -> None:
         from lrvx._lrvx import _IcebergExecutorNative  # type: ignore[attr-defined]
+        super().__init__()
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -215,6 +235,7 @@ class POVExecutor(_AlgoBase):
         min_slice_qty: float = 0.0,
     ) -> None:
         from lrvx._lrvx import _POVExecutorNative  # type: ignore[attr-defined]
+        super().__init__()
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
