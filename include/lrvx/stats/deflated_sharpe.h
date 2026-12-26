@@ -33,6 +33,7 @@
 // DSR the probabilistic Sharpe ratio against zero.
 
 #include "lrvx/stats/normal.h"
+#include "lrvx/stats/require_finite.h"
 
 #include <cmath>
 #include <cstddef>
@@ -53,11 +54,14 @@ struct DeflatedSharpeResult
 // returns: the selected strategy's per-period returns, numPeriods of them.
 // trialSharpes: the per-period Sharpe ratio of every trial the selection
 // ran over, numTrials of them (the selected one included). Every field is
-// NaN with fewer than 2 periods or a zero return variance.
+// NaN with fewer than 2 periods or a zero return variance. A NaN or an
+// infinite value in either array throws LrvxError E_VAL_002.
 inline DeflatedSharpeResult deflatedSharpeRatio(const double* returns, std::size_t numPeriods,
                                                 const double* trialSharpes,
                                                 std::size_t numTrials)
 {
+  requireFinite("deflated_sharpe", "returns", returns, numPeriods);
+  requireFinite("deflated_sharpe", "trial_sharpes", trialSharpes, numTrials);
   const double nan = std::numeric_limits<double>::quiet_NaN();
   DeflatedSharpeResult out{nan, nan, nan, nan, nan};
   if (returns == nullptr || numPeriods < 2)

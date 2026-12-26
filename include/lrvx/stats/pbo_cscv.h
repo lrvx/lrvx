@@ -37,7 +37,9 @@
 //
 // returns is row-major, trials x periods, the layout whitesRealityCheck
 // takes. numBlocks is S; 16 gives 12 870 splits. The result is deterministic:
-// nothing is sampled.
+// nothing is sampled. A NaN or an infinite return throws LrvxError E_VAL_002.
+
+#include "lrvx/stats/require_finite.h"
 
 #include <cmath>
 #include <cstddef>
@@ -69,6 +71,7 @@ inline PboResult pboCscv(const double* returns, std::size_t numTrials, std::size
   const std::size_t N = numTrials;
   const std::size_t T = numPeriods;
   const std::size_t S = numBlocks;
+  requireFinite("pbo_cscv", "returns", returns, N * T, T);
   if (returns == nullptr || N < 2 || S < 2 || S > 32 || (S % 2) != 0 || T < S)
   {
     return {nan, 0, nan, nan};
