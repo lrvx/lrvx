@@ -1,6 +1,8 @@
 # Advanced orders
 
-Stop orders, take-profit, trailing stops, and execution flags. Python, Codon and C++ strategies can emit every order type below. A Node.js strategy emits market and limit orders only: it has no stop, take-profit or trailing methods and has to watch those levels itself.
+Stop orders, take-profit, trailing stops, and execution flags. Python, Codon, C++ and QuickJS strategies can emit every order type below except `ICEBERG`, which is submitted to an executor. A Node.js strategy emits market and limit orders only: it has no stop, take-profit or trailing methods and has to watch those levels itself.
+
+The examples below have no QuickJS tab. Its methods have the same names as in C++ without the `emit` prefix and take one options object, for example `this.stopMarket({ side: 'sell', trigger: 95.0, qty: 1 })`. The full list is in the [QuickJS strategy reference](../reference/quickjs/strategy.md).
 
 ## Order types
 
