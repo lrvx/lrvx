@@ -61,6 +61,10 @@ struct WalkForwardFold
   BacktestStats testStats{};
 };
 
+/// Throws std::invalid_argument, naming the option and the value, for a size
+/// WalkForwardRunner refuses. For code that uses a config without a runner.
+void validateWalkForwardConfig(const WalkForwardConfig& config);
+
 /// Walk-forward orchestrator over a sequence of OHLCV close bars.
 ///
 /// The runner builds a fresh BacktestRunner per fold and asks the user

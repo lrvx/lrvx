@@ -156,7 +156,7 @@ class WalkForwardRunnerNode
       {
         throw Napi::RangeError::New(v.Env(), std::string(what) +
                                                  (least > 0 ? " must be a whole number above zero; got "
-                                                            : " must be a whole number, zero or above; got ") +
+                                                            : " must be a whole number, zero or more; got ") +
                                                  v.ToString().Utf8Value());
       }
       return static_cast<int64_t>(d);
@@ -167,7 +167,7 @@ class WalkForwardRunnerNode
     {
       throw Napi::RangeError::New(v.Env(), std::string(what) +
                                                (least > 0 ? " must be a whole number above zero; got "
-                                                          : " must be a whole number, zero or above; got ") +
+                                                          : " must be a whole number, zero or more; got ") +
                                                std::to_string(n));
     }
     return n;

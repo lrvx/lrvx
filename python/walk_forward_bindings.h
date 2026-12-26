@@ -280,7 +280,7 @@ class PyWalkForwardRunner
     }
     throw py::value_error(std::string("WalkForwardRunner: ") + name +
                           (least > 0 ? " must be a whole number above zero; got "
-                                     : " must be a whole number, zero or above; got ") +
+                                     : " must be a whole number, zero or more; got ") +
                           py::repr(value).cast<std::string>());
   }
 

@@ -29,21 +29,27 @@ void checkSize(const char* name, std::size_t value, bool zeroAllowed)
   if (value > static_cast<std::size_t>(INT64_MAX) || (value == 0 && !zeroAllowed))
   {
     throw std::invalid_argument(std::string("WalkForwardRunner: ") + name +
-                                " must be a whole number above zero; got " +
+                                (zeroAllowed ? " must be a whole number, zero or more; got "
+                                             : " must be a whole number above zero; got ") +
                                 std::to_string(static_cast<int64_t>(value)));
   }
 }
 
 }  // namespace
 
+void validateWalkForwardConfig(const WalkForwardConfig& config)
+{
+  checkSize("trainSize", config.trainSize, config.mode == WalkForwardMode::Anchored);
+  checkSize("testSize", config.testSize, false);
+  checkSize("step", config.step, true);
+  checkSize("minTrainSize", config.minTrainSize, true);
+}
+
 WalkForwardRunner::WalkForwardRunner(const BacktestConfig& backtestConfig,
                                      const WalkForwardConfig& wfConfig)
     : _backtestConfig(backtestConfig), _wfConfig(wfConfig)
 {
-  checkSize("trainSize", _wfConfig.trainSize, _wfConfig.mode == WalkForwardMode::Anchored);
-  checkSize("testSize", _wfConfig.testSize, false);
-  checkSize("step", _wfConfig.step, true);
-  checkSize("minTrainSize", _wfConfig.minTrainSize, true);
+  validateWalkForwardConfig(_wfConfig);
 }
 
 void WalkForwardRunner::setParameterGrid(std::vector<std::vector<double>> axes)
