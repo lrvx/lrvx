@@ -52,6 +52,52 @@ const emptyStrat = fakeStrat([]);
 const emptyFast = when(emptyStrat, 1, BAR_TYPE_TIME, M1).ema(3);
 check('empty ring not ready', !emptyFast.isReady());
 
+// Warm-up contract: value() of a condition is false until every indicator in
+// its tree is ready. `ready` has one leaf, `waiting` needs a second bar.
+function conditions(strat) {
+  const close = when(strat, 1, BAR_TYPE_TIME, M1).close();
+  const sma = when(strat, 1, BAR_TYPE_TIME, M1).sma(2);
+  const ready = close.gt(0);
+  const waiting = close.gt(sma);
+  return {
+    lt: close.lt(sma),
+    le: close.le(sma),
+    gt: waiting,
+    ge: close.ge(sma),
+    eq: close.eq(sma),
+    ne: close.ne(sma),
+    'not': waiting.not(),
+    'not not': waiting.not().not(),
+    'a.and(b)': ready.and(waiting),
+    'a.or(b)': ready.or(waiting),
+    'b.or(a)': waiting.or(ready),
+    'a.and(b).not()': ready.and(waiting).not(),
+    'a.or(b).not()': ready.or(waiting).not(),
+    'a.and(b.not())': ready.and(waiting.not()),
+    'a.or(b.not())': ready.or(waiting.not()),
+  };
+}
+
+const oneBar = conditions(fakeStrat([makeBar(100)]));
+for (const [name, cond] of Object.entries(oneBar)) {
+  check(`one bar: ${name} not ready`, cond.isReady() === false);
+  check(`one bar: ${name} is false`, cond.value() === false);
+}
+
+// Two bars, close 102 and sma(2) 101.
+const twoBars = conditions(fakeStrat([makeBar(100), makeBar(102)]));
+const expected = {
+  lt: false, le: false, gt: true, ge: true, eq: false, ne: true,
+  'not': false, 'not not': true,
+  'a.and(b)': true, 'a.or(b)': true, 'b.or(a)': true,
+  'a.and(b).not()': false, 'a.or(b).not()': false,
+  'a.and(b.not())': false, 'a.or(b.not())': true,
+};
+for (const [name, cond] of Object.entries(twoBars)) {
+  check(`two bars: ${name} ready`, cond.isReady() === true);
+  check(`two bars: ${name} is ${expected[name]}`, cond.value() === expected[name]);
+}
+
 // Indicator-grid sugar.
 const { grid } = require('../lib/composite');
 const H1 = 3600 * 1000000000;

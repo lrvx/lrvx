@@ -61,7 +61,7 @@ def spread_short(self) -> bool:
 
 ## Warmup contract
 
-A node returns `nan` for `.value()` when it does not yet have the bars it needs. In Python, a condition returns `False` for `.value()` until every leaf in its tree is ready. This includes `~cond`, `!=` and `a | b` with only one side ready. `False` before the warmup does not mean that the condition was checked, so guard with `.is_ready()` when the difference matters.
+A node returns `nan` for `.value()` when it does not yet have the bars it needs. A condition returns `False` for `.value()` until every leaf in its tree is ready. This includes `~cond`, `!=` and `a | b` with only one side ready, and `not()`, `ne()` and `a.or(b)` in Node and QuickJS. `False` before the warmup does not mean that the condition was checked, so guard with `.is_ready()` when the difference matters.
 
 ## Performance
 

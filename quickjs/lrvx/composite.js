@@ -109,7 +109,10 @@ function when(strategy, symbol, barType, param) {
 
 class _Condition {
     isReady() { throw new Error('abstract'); }
-    value() { throw new Error('abstract'); }
+    // false until every indicator in the tree has enough bars. Without the
+    // check, ne() (NaN !== x) and not() are true before the warm-up.
+    value() { return this.isReady() && Boolean(this._evaluate()); }
+    _evaluate() { throw new Error('abstract'); }
     and(other) { return new _And(this, other); }
     or(other) { return new _Or(this, other); }
     not() { return new _Not(this); }
@@ -118,25 +121,25 @@ class _Condition {
 class _Compare extends _Condition {
     constructor(lhs, rhs, op) { super(); this._l = lhs; this._r = rhs; this._op = op; }
     isReady() { return this._l.isReady() && this._r.isReady(); }
-    value() { return Boolean(this._op(this._l.value(), this._r.value())); }
+    _evaluate() { return this._op(this._l.value(), this._r.value()); }
 }
 
 class _And extends _Condition {
     constructor(l, r) { super(); this._l = l; this._r = r; }
     isReady() { return this._l.isReady() && this._r.isReady(); }
-    value() { return Boolean(this._l.value() && this._r.value()); }
+    _evaluate() { return this._l._evaluate() && this._r._evaluate(); }
 }
 
 class _Or extends _Condition {
     constructor(l, r) { super(); this._l = l; this._r = r; }
     isReady() { return this._l.isReady() && this._r.isReady(); }
-    value() { return Boolean(this._l.value() || this._r.value()); }
+    _evaluate() { return this._l._evaluate() || this._r._evaluate(); }
 }
 
 class _Not extends _Condition {
     constructor(inner) { super(); this._inner = inner; }
     isReady() { return this._inner.isReady(); }
-    value() { return !Boolean(this._inner.value()); }
+    _evaluate() { return !this._inner._evaluate(); }
 }
 
 // ---------------------------------------------------------------------------
