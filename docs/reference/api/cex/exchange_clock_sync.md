@@ -59,7 +59,7 @@ offset = exchangeTs - (localSend + oneWay)
 
 Samples are smoothed using EMA (alpha = 0.1):
 ```cpp
-offset = (offset * 9 + rawOffset) / 10;
+offset += (rawOffset - offset) / 10;
 latency = (latency * 9 + oneWay) / 10;
 ```
 
@@ -69,6 +69,12 @@ Samples are rejected if:
 - RTT ≤ 0 (impossible)
 - RTT > 10 seconds (network issue)
 - Exchange time > 1 hour behind local (clock drift)
+- Offset of the sample > 1 hour from the current estimate, in either direction
+
+The local time can come from `steady_clock` or `system_clock`. With `steady_clock`
+the offset is the whole distance to the exchange time, so the first sample is
+never refused for being ahead. If the local or the exchange clock really moves by
+more than an hour, or the first sample was wrong, call `reset()` for that exchange.
 
 ```cpp
 bool accepted = sync.recordSample(exchange, localSend, exchangeTs, localRecv);
@@ -152,8 +158,8 @@ router.setRoutingStrategy(RoutingStrategy::LowestLatency);
 The confidence interval is calculated as 2σ of the offset variance:
 
 ```cpp
-// Variance accumulator (EMA)
-int64_t diff = rawOffset - offset;
+// Variance accumulator (EMA), kept as a double
+double diff = rawOffset - offset;
 varianceAcc = (varianceAcc * 9 + diff * diff) / 10;
 
 // Confidence = 2 * sqrt(variance)
