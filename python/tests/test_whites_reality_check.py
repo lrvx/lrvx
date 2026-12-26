@@ -120,7 +120,7 @@ class WhitesRealityCheckTests(unittest.TestCase):
     def test_refuses_a_non_finite_input(self):
         returns = np.random.default_rng(3).normal(0, 0.01, (5, 100))
         for bad in (np.nan, np.inf, -np.inf):
-            with self.assertRaisesRegex(lrvx.LrvxError, r"avg_block_size\[0\]"):
+            with self.assertRaisesRegex(lrvx.LrvxError, "avg_block_size is "):
                 lrvx.whites_reality_check(returns, num_bootstrap=10, avg_block_size=bad)
             broken = returns.copy()
             broken[2, 10] = bad

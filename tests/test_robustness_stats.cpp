@@ -366,7 +366,7 @@ TEST(NonFiniteInput, IsRefusedWithItsPlace)
               std::string::npos);
     EXPECT_NE(refusal([&]
                       { whitesRealityCheck(m.data(), 4, 32, 10, bad); })
-                  .find("avg_block_size[0]"),
+                  .find("avg_block_size is "),
               std::string::npos);
     m[2 * 32 + 10] = bad;
     EXPECT_NE(refusal([&]

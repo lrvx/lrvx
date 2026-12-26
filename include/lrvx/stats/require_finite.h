@@ -21,6 +21,16 @@
 namespace lrvx::stats
 {
 
+// Throws LrvxError E_VAL_002 when `value` is not finite.
+inline void requireFinite(const char* function, const std::string& argument, double value)
+{
+  if (!std::isfinite(value))
+  {
+    throw lrvx::LrvxError("E_VAL_002", std::string(function) + ": " + argument + " is " +
+                                           std::to_string(value) + ", every value must be finite");
+  }
+}
+
 // Throws LrvxError E_VAL_002 naming the first value of `values` that is not
 // finite. A row-major matrix gives its row length as `columns`, and the error
 // names the row and the column; 0 means a plain array, named by its index.
@@ -39,9 +49,7 @@ inline void requireFinite(const char* function, const char* argument, const doub
           columns == 0 ? "[" + std::to_string(i) + "]"
                        : " at row " + std::to_string(i / columns) + ", column " +
                              std::to_string(i % columns);
-      throw lrvx::LrvxError("E_VAL_002", std::string(function) + ": " + argument + where +
-                                             " is " + std::to_string(values[i]) +
-                                             ", every value must be finite");
+      requireFinite(function, argument + where, values[i]);
     }
   }
 }

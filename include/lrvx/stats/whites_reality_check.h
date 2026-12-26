@@ -63,7 +63,7 @@ inline WhitesRealityCheckResult whitesRealityCheck(
 {
   requireFinite("whites_reality_check", "returns", returns, numStrategies * numPeriods,
                 numPeriods);
-  requireFinite("whites_reality_check", "avg_block_size", &avgBlockSize, 1);
+  requireFinite("whites_reality_check", "avg_block_size", avgBlockSize);
   if (numStrategies == 0 || numPeriods == 0 || numBootstrap == 0)
   {
     return {1.0, 0.0, -1};
