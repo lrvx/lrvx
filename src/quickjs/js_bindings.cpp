@@ -5668,7 +5668,14 @@ static JSValue js_portfolio_risk_update(JSContext* ctx, JSValueConst, int argc,
   putDouble("grossExposure", 1u << 3, f.gross_exposure);
   putDouble("netExposure", 1u << 4, f.net_exposure);
   putInt("tradeCount", 1u << 5, f.trade_count);
+  // The C function returns nothing and only records a refusal, such as a NaN
+  // in a field (#724), so read the recorded error after the call.
+  lrvx_clear_last_error();
   lrvx_portfolio_risk_update(h, name, &f, mask);
+  if (lrvx_last_error_code() != 0)
+  {
+    return JS_ThrowRangeError(ctx, "%s", lrvx_last_error_message());
+  }
   return JS_UNDEFINED;
 }
 

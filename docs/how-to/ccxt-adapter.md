@@ -146,8 +146,8 @@ When a strategy emits a signal (via `self.market_buy(...)` etc.), the broker's s
 | `LIMIT`                     | `create_limit_<side>_order(sym, qty, price)`                                      |
 | `STOP_MARKET`               | `create_order(sym, "stop_market", side, qty, None, {"stopPrice": trigger})`       |
 | `STOP_LIMIT`                | `create_order(sym, "stop_limit", side, qty, limit, {"stopPrice": trigger})`       |
-| `TAKE_PROFIT_MARKET`        | `create_order(sym, "take_profit_market", side, qty, None, {"stopPrice": ...})`    |
-| `TAKE_PROFIT_LIMIT`         | `create_order(sym, "take_profit_limit", side, qty, limit, {"stopPrice": ...})`    |
+| `TP_MARKET`                 | `create_order(sym, "take_profit_market", side, qty, None, {"stopPrice": ...})`    |
+| `TP_LIMIT`                  | `create_order(sym, "take_profit_limit", side, qty, limit, {"stopPrice": ...})`    |
 | `TRAILING_STOP` with `trailing_bps > 0` (`trailing_stop_percent`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"callbackRate": bps/100})` |
 | `TRAILING_STOP` with `trailing_offset > 0` (`trailing_stop`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"trailingDelta": offset})` |
 | `CLOSE_POSITION`            | `create_order(sym, "market", side, qty, None, {"reduceOnly": True})`              |

@@ -88,8 +88,8 @@ Mapped to ccxt's unified ``create_order`` API:
   ``LIMIT``                   → ``create_limit_<side>_order``
   ``STOP_MARKET``             → ``create_order(type='stop_market', params={'stopPrice': trigger})``
   ``STOP_LIMIT``              → ``create_order(type='stop_limit',  params={'stopPrice': trigger}, price=limit)``
-  ``TAKE_PROFIT_MARKET``      → ``create_order(type='take_profit_market', params={'stopPrice': trigger})``
-  ``TAKE_PROFIT_LIMIT``       → ``create_order(type='take_profit_limit',  params={'stopPrice': trigger}, price=limit)``
+  ``TP_MARKET``               → ``create_order(type='take_profit_market', params={'stopPrice': trigger})``
+  ``TP_LIMIT``                → ``create_order(type='take_profit_limit',  params={'stopPrice': trigger}, price=limit)``
   ``TRAILING_STOP``           → ``create_order(type='trailing_stop_market', params=...)`` with
                                 ``{'callbackRate': bps/100}`` when ``trailing_bps`` > 0,
                                 else ``{'trailingDelta': offset}`` from ``trailing_offset``
@@ -268,8 +268,8 @@ _CCXT_ORDER_TYPE = {
     "LIMIT": "limit",
     "STOP_MARKET": "stop_market",
     "STOP_LIMIT": "stop_limit",
-    "TAKE_PROFIT_MARKET": "take_profit_market",
-    "TAKE_PROFIT_LIMIT": "take_profit_limit",
+    "TP_MARKET": "take_profit_market",
+    "TP_LIMIT": "take_profit_limit",
     "TRAILING_STOP": "trailing_stop_market",
     "CLOSE_POSITION": "market",
 }
@@ -288,8 +288,8 @@ _LRVX_ORDER_TYPE = {
     "limit": "limit",
     "stop_market": "stop_market",
     "stop_limit": "stop_limit",
-    "take_profit_market": "take_profit_market",
-    "take_profit_limit": "take_profit_limit",
+    "take_profit_market": "tp_market",
+    "take_profit_limit": "tp_limit",
     "trailing_stop_market": "trailing_stop",
 }
 
@@ -885,9 +885,9 @@ class CcxtBroker:
                 await self._place_stop_market(ccxt_sym, side, sig)
             elif order_type == "STOP_LIMIT":
                 await self._place_stop_limit(ccxt_sym, side, sig)
-            elif order_type == "TAKE_PROFIT_MARKET":
+            elif order_type == "TP_MARKET":
                 await self._place_tp_market(ccxt_sym, side, sig)
-            elif order_type == "TAKE_PROFIT_LIMIT":
+            elif order_type == "TP_LIMIT":
                 await self._place_tp_limit(ccxt_sym, side, sig)
             elif order_type == "TRAILING_STOP":
                 await self._place_trailing(ccxt_sym, side, sig)
@@ -1013,7 +1013,7 @@ class CcxtBroker:
 
     async def _place_tp_market(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("TAKE_PROFIT_MARKET requires a tracked symbol")
+            raise ValueError("TP_MARKET requires a tracked symbol")
         res = await self.exchange.create_order(
             sym, "take_profit_market", side, self._qty(sig), None,
             {"stopPrice": self._trigger(sig)},
@@ -1022,7 +1022,7 @@ class CcxtBroker:
 
     async def _place_tp_limit(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("TAKE_PROFIT_LIMIT requires a tracked symbol")
+            raise ValueError("TP_LIMIT requires a tracked symbol")
         res = await self.exchange.create_order(
             sym, "take_profit_limit", side, self._qty(sig), self._price(sig),
             {"stopPrice": self._trigger(sig)},
