@@ -165,6 +165,7 @@ struct AffinityConfig
   int realTimePriority = config::DEFAULT_REALTIME_PRIORITY;
   bool enableNumaAwareness = true;
   bool preferIsolatedCores = true;
+  performance::RtSpinPolicy rtSpinPolicy = performance::RtSpinPolicy::DOWNGRADE;
 };
 ```
 
@@ -173,9 +174,23 @@ struct AffinityConfig
 | `setAffinityConfig(cfg)`      | Configure CPU affinity and RT priority.               |
 | `setCoreAssignment(assign)`   | Manually set core assignment.                         |
 | `setupOptimalConfiguration()` | Auto-configure for component type.                    |
-| `verifyIsolatedCoreConfiguration()` | Verify isolated core setup.                     |
+| `verifyIsolatedCoreConfiguration()` | Whether the cores assigned to critical components are isolated. |
+| `consumerPlacement(i)`        | What consumer `i`'s thread got: `performance::ThreadPlacement`. |
 
 Consumer threads are distributed across available cores using round-robin assignment.
+
+The system may refuse to pin a thread or to raise its priority. The bus logs a warning and runs on, and `consumerPlacement(i)` reports it once `start()` has returned:
+
+| `ThreadPlacement` field | Meaning |
+| --- | --- |
+| `pinning`, `realTime` | `PlacementOutcome::NOT_REQUESTED`, `APPLIED` or `NOT_APPLIED`. |
+| `core` | The core asked for, -1 if the component type has none. |
+| `realTimePriority` | The priority asked for, isolated core boost included. |
+| `backoffMode` | The backoff the consumer runs with. |
+| `spinGuardTriggered` | `AGGRESSIVE` backoff at real-time priority was asked for on a core that is not isolated; `rtSpinPolicy` decided which of the two to drop. |
+| `complete()` | False if either outcome is `NOT_APPLIED`. |
+
+A bus stepped with `pollConsumer()` has no consumer threads, so nothing is requested.
 
 ## Design Highlights
 

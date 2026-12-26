@@ -1086,6 +1086,108 @@ TEST_F(CpuAffinityTest, EventBusComponentTypes)
   }
 }
 
+namespace
+{
+
+// What the kernel says about the thread the handler runs on, next to which the
+// bus's own report is checked. Whether this process may pin a thread or raise
+// its priority depends on the host, so the tests compare the two instead of
+// expecting either answer.
+struct PlacementProbe : public IMarketDataSubscriber
+{
+  void onTrade(const TradeEvent&) override
+  {
+    cores = createCpuAffinity()->getCurrentAffinity();
+    int policy = 0;
+    sched_param param{};
+    if (pthread_getschedparam(pthread_self(), &policy, &param) == 0 && policy == SCHED_FIFO)
+    {
+      fifoPriority = param.sched_priority;
+    }
+  }
+  SubscriberId id() const override { return 1; }
+
+  std::vector<int> cores;
+  int fifoPriority = 0;
+};
+
+ThreadPlacement runAndReport(TradeBus& bus, PlacementProbe& probe)
+{
+  EXPECT_TRUE(bus.subscribe(&probe));
+  bus.start();
+  const auto placement = bus.consumerPlacement(0);
+  bus.publish(TradeEvent{});
+  bus.flush();
+  bus.stop();
+  return placement;
+}
+
+}  // namespace
+
+TEST_F(CpuAffinityTest, EventBusReportsWhatTheKernelGranted)
+{
+  TradeBus bus;
+  bus.setupOptimalConfiguration(TradeBus::ComponentType::MARKET_DATA);
+  PlacementProbe probe;
+  const auto placement = runAndReport(bus, probe);
+
+  ASSERT_GE(placement.core, 0);
+  EXPECT_EQ(placement.pinning == PlacementOutcome::APPLIED,
+            probe.cores == std::vector<int>{placement.core});
+  EXPECT_NE(placement.realTime, PlacementOutcome::NOT_REQUESTED);
+  EXPECT_EQ(placement.realTime == PlacementOutcome::APPLIED,
+            probe.fifoPriority == placement.realTimePriority);
+}
+
+// No kernel grants a priority above 99, whatever the privileges.
+TEST_F(CpuAffinityTest, EventBusReportsARefusedPriority)
+{
+  TradeBus bus;
+  bus.setAffinityConfig(TradeBus::AffinityConfig(TradeBus::ComponentType::MARKET_DATA, 200));
+  PlacementProbe probe;
+
+  testing::internal::CaptureStdout();
+  testing::internal::CaptureStderr();
+  const auto placement = runAndReport(bus, probe);
+  const auto log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(placement.realTime, PlacementOutcome::NOT_APPLIED);
+  EXPECT_FALSE(placement.complete());
+  EXPECT_NE(probe.fifoPriority, placement.realTimePriority);
+  EXPECT_NE(log.find("refused real-time priority 20"), std::string::npos) << log;
+}
+
+// A host with fewer cores than component types leaves some of them without one.
+TEST_F(CpuAffinityTest, EventBusReportsAComponentWithoutACore)
+{
+  CoreAssignment assignment;
+  assignment.marketDataCores = {0};
+  TradeBus bus;
+  bus.setCoreAssignment(assignment);  // GENERAL, which has no core here
+  PlacementProbe probe;
+
+  testing::internal::CaptureStdout();
+  testing::internal::CaptureStderr();
+  const auto placement = runAndReport(bus, probe);
+  const auto log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(placement.core, -1);
+  EXPECT_EQ(placement.pinning, PlacementOutcome::NOT_APPLIED);
+  EXPECT_FALSE(placement.complete());
+  EXPECT_NE(log.find("no core is assigned"), std::string::npos) << log;
+}
+
+TEST_F(CpuAffinityTest, EventBusWithoutAffinityReportsNothingRequested)
+{
+  TradeBus bus;
+  PlacementProbe probe;
+  const auto placement = runAndReport(bus, probe);
+
+  EXPECT_EQ(placement.pinning, PlacementOutcome::NOT_REQUESTED);
+  EXPECT_EQ(placement.realTime, PlacementOutcome::NOT_REQUESTED);
+  EXPECT_TRUE(placement.complete());
+}
+
 /**
  * @brief Test multiple EventBus instances with different component types
  */

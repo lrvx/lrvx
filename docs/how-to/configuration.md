@@ -78,9 +78,10 @@ the risk path; it is not part of `EngineConfig`.
 
 ## Compile-time defaults
 
-`engine_config.h` also defines the constants in `lrvx::config` — event-bus
-capacity, connector pool capacity, order-tracker capacity, the CPU-affinity
-priorities — each overridable with a preprocessor define. See
+`engine_config.h` also defines the constants in `lrvx::config`: event-bus
+capacity and consumer limit, connector pool capacity, order-tracker capacity,
+the CPU-affinity priorities. Each can be set with a
+[CMake option](../build/feature-flags.md#capacity-and-priority-options). See
 [EngineConfig](../reference/api/engine/engine_config.md) for the full list and
 the pool-vs-bus sizing rule.
 

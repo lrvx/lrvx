@@ -73,6 +73,8 @@ tradeBus.setupOptimalConfiguration(
 
 Higher priority components get first choice of isolated cores.
 
+The numbers are defaults. Change them for the whole build with [CMake options](../build/feature-flags.md#capacity-and-priority-options), or for one bus with `realTimePriority` as [below](#per-bus-configuration).
+
 ### Manual Configuration
 
 ```cpp
@@ -164,11 +166,9 @@ echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governo
 ## 7. Verify Configuration
 
 ```cpp
-// Check if isolated cores are properly configured
-if (tradeBus.verifyIsolatedCoreConfiguration()) {
-    std::cout << "Verified: running on isolated cores" << std::endl;
-} else {
-    std::cerr << "Warning: not running on isolated cores" << std::endl;
+// Are the cores assigned to critical components isolated?
+if (!tradeBus.verifyIsolatedCoreConfiguration()) {
+    std::cerr << "Warning: critical cores are not isolated" << std::endl;
 }
 
 // Print assignment
@@ -179,6 +179,24 @@ if (assignment) {
     std::cout << std::endl;
 }
 ```
+
+That is the plan. The system can still refuse to pin a thread or to raise its priority, and the bus then runs on without it and logs a warning. Ask what each consumer got once `start()` has returned:
+
+```cpp
+tradeBus.start();
+
+using lrvx::performance::PlacementOutcome;
+
+auto placement = tradeBus.consumerPlacement(0);  // first subscriber
+if (placement.pinning == PlacementOutcome::NOT_APPLIED) {
+    std::cerr << "Not pinned to core " << placement.core << std::endl;
+}
+if (placement.realTime == PlacementOutcome::NOT_APPLIED) {
+    std::cerr << "No real-time priority " << placement.realTimePriority << std::endl;
+}
+```
+
+`placement.complete()` is false when anything the configuration asked for is missing. A `core` of -1 means that no core was left for the component type, which happens on a host with fewer cores than component types.
 
 ## 8. Full Example
 
@@ -236,9 +254,9 @@ sudo yum install numactl-devel  # RHEL/CentOS
 - Verify you have enough isolated cores for all critical threads
 - Check for IRQ affinity conflicts (`cat /proc/interrupts`)
 
-### "Permission denied" setting real-time priority
+### "the system refused real-time priority"
 
-Run as root or add capability:
+The bus logs this when a consumer thread could not get its SCHED_FIFO priority. The priority has to be 1 to 99 with the isolated core boost added, and the process needs the right to set it. Run as root or add capability:
 ```bash
 sudo setcap cap_sys_nice+ep ./your_binary
 ```

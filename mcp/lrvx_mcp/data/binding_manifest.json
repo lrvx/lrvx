@@ -15071,6 +15071,16 @@
           "name": "ThreadAffinityGuard"
         },
         {
+          "header": "include/lrvx/util/performance/thread_placement.h",
+          "kind": "type",
+          "name": "ThreadPlacement"
+        },
+        {
+          "header": "include/lrvx/util/performance/thread_placement.h",
+          "kind": "type",
+          "name": "ThreadPlacementRequest"
+        },
+        {
           "header": "include/lrvx/aggregator/policies/tick_bar_policy.h",
           "kind": "type",
           "name": "TickBarPolicy"
@@ -18657,6 +18667,11 @@
         },
         {
           "kind": "method",
+          "name": "componentCores",
+          "parent": "EventBus"
+        },
+        {
+          "kind": "method",
           "name": "consumedThrough",
           "parent": "EventBus"
         },
@@ -18688,6 +18703,11 @@
         {
           "kind": "method",
           "name": "consumerLoop",
+          "parent": "EventBus"
+        },
+        {
+          "kind": "method",
+          "name": "consumerPlacement",
           "parent": "EventBus"
         },
         {
@@ -18768,6 +18788,11 @@
         {
           "kind": "method",
           "name": "parkNetInterval",
+          "parent": "EventBus"
+        },
+        {
+          "kind": "method",
+          "name": "placeConsumer",
           "parent": "EventBus"
         },
         {
@@ -27864,6 +27889,11 @@
           "kind": "method",
           "name": "setCpuGovernor",
           "parent": "ThreadAffinityGuard"
+        },
+        {
+          "kind": "method",
+          "name": "complete",
+          "parent": "ThreadPlacement"
         },
         {
           "kind": "method",

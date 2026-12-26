@@ -49,10 +49,10 @@ Default: 4096 events. For high-frequency feeds, increase:
 
 ```bash
 cmake .. -DLRVX_DEFAULT_EVENTBUS_CAPACITY=16384 \
-         -DCMAKE_CXX_FLAGS="-DLRVX_DEFAULT_CONNECTOR_POOL_CAPACITY=32767"
+         -DLRVX_DEFAULT_CONNECTOR_POOL_CAPACITY=32767
 ```
 
-The first flag does not compile without the second. The connector pool must hold more events than the bus has slots, and its default is 8191. It has no CMake option of its own, so code that links the library needs the same define.
+Raise the two together. The connector pool must hold more events than the bus has slots, its default is 8191, and a build where it is not larger does not compile.
 
 Or per-bus:
 ```cpp

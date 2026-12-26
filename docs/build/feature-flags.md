@@ -56,6 +56,29 @@ The empty string (the default) means "all venues currently in `connectors/src/`"
 | `LRVX_NATIVE` | **ON** | Add `-march=native` to Release builds. Fastest on the build host, but the resulting `.so` / `.a` will fault with SIGILL on any CPU lacking an instruction the build host had (e.g. AVX-512 → consumer x86). When OFF on x86_64, falls back to `-march=x86-64-v3` (AVX2/BMI2/FMA baseline, supported since ~2015); on arm64 the compiler default is used. Distribution paths (wheels, prebuilt binaries) must build with `LRVX_NATIVE=OFF`. |
 | `LRVX_LTO` | **ON** | Link-time optimisation in Release builds: `-flto` on GCC and Clang, `/GL` + `/LTCG` on MSVC. Every executable that links the static library redoes the whole-program step at link time, so a build with `LRVX_BUILD_TESTS=ON` pays it once per test binary and ccache cannot help (it caches compiles, not links). Turn it OFF for build-and-test runs; keep it ON for anything you ship or measure. The per-push Linux CI jobs and the flag matrix run with it OFF; macOS, MSVC, the wheels and the nightly benchmarks keep it ON. |
 
+## Capacity and priority options
+
+These set the constants of `lrvx::config`. CMake passes the value to the library and to everything that links it. Left empty, the default applies.
+
+| Flag | Default | Effect |
+|---|---|---|
+| `LRVX_DEFAULT_EVENTBUS_CAPACITY` | 4096 | Slots in an `EventBus` ring. A power of 2. |
+| `LRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS` | 128 | Consumers one `EventBus` accepts. |
+| `LRVX_DEFAULT_CONNECTOR_POOL_CAPACITY` | 8191 | Book events a connector's pool holds. Must be greater than the bus capacity, or the build fails; see [Sizing Pools](../explanation/memory-model.md#sizing-pools). |
+| `LRVX_DEFAULT_ORDER_TRACKER_CAPACITY` | 4096 | Orders a default-constructed `OrderTracker` holds before it recycles finished ones. |
+
+The priorities are SCHED_FIFO priorities of bus consumer threads and matter only with `LRVX_ENABLE_CPU_AFFINITY`. Each must be at least 1 and, with the boost added, at most 99, or the build fails. To change one bus at run time, set `AffinityConfig::realTimePriority` instead ([CPU affinity](../how-to/cpu-affinity.md#per-bus-configuration)).
+
+| Flag | Default | Effect |
+|---|---|---|
+| `LRVX_DEFAULT_MARKET_DATA_PRIORITY` | 90 | `MARKET_DATA` buses set up with `setupOptimalConfiguration`. |
+| `LRVX_DEFAULT_EXECUTION_PRIORITY` | 85 | `EXECUTION` buses. |
+| `LRVX_DEFAULT_STRATEGY_PRIORITY` | 80 | `STRATEGY` buses. |
+| `LRVX_DEFAULT_RISK_PRIORITY` | 75 | `RISK` buses. |
+| `LRVX_DEFAULT_GENERAL_PRIORITY` | 70 | `GENERAL` buses. `setupOptimalConfiguration` leaves real-time scheduling off for them. |
+| `LRVX_DEFAULT_REALTIME_PRIORITY` | 80 | An `AffinityConfig` that names no priority, and a bus given its cores with `setCoreAssignment`. |
+| `LRVX_DEFAULT_ISOLATED_CORE_PRIORITY_BOOST` | 5 | Added when the consumer is pinned to an isolated core. |
+
 ## Build type, and why it is not a neutral choice
 
 `CMAKE_BUILD_TYPE` **defaults to `Release`**. Leaving it unset used to be the

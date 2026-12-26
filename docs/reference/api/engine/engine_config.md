@@ -52,7 +52,6 @@ namespace config
   // CPU Affinity Priority Constants
   inline constexpr int ISOLATED_CORE_PRIORITY_BOOST = 5;
   inline constexpr int DEFAULT_REALTIME_PRIORITY = 80;
-  inline constexpr int FALLBACK_REALTIME_PRIORITY = 90;
 
   // Component-specific priority constants
   inline constexpr int MARKET_DATA_PRIORITY = 90;
@@ -67,12 +66,19 @@ namespace config
 }
 ```
 
-These can be overridden via preprocessor defines:
+All of them can be overridden. Each has a CMake option of the same name, which also passes the value to everything that links the library ([Capacity and priority options](../../../build/feature-flags.md#capacity-and-priority-options)). Without CMake, give the define to every target:
 
 - `LRVX_DEFAULT_EVENTBUS_CAPACITY`
 - `LRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS`
 - `LRVX_DEFAULT_ORDER_TRACKER_CAPACITY`
 - `LRVX_DEFAULT_CONNECTOR_POOL_CAPACITY`
+- `LRVX_DEFAULT_ISOLATED_CORE_PRIORITY_BOOST`
+- `LRVX_DEFAULT_REALTIME_PRIORITY`
+- `LRVX_DEFAULT_MARKET_DATA_PRIORITY`
+- `LRVX_DEFAULT_EXECUTION_PRIORITY`
+- `LRVX_DEFAULT_STRATEGY_PRIORITY`
+- `LRVX_DEFAULT_RISK_PRIORITY`
+- `LRVX_DEFAULT_GENERAL_PRIORITY`
 
 **Important:** `DEFAULT_CONNECTOR_POOL_CAPACITY` must be greater than `DEFAULT_EVENTBUS_CAPACITY`. EventBus only reclaims events on wrap-around, so if pool capacity ≤ bus capacity, the pool will exhaust before any events are returned.
 
