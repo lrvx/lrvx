@@ -53,7 +53,7 @@ class DataWriterWrap : public Napi::ObjectWrap<DataWriterWrap>
     // documented form.
     const int64_t exchTs = toInt64Ns(info[0], "writeTrade: exchangeTsNs");
     const int64_t recvTs = toInt64Ns(info[1], "writeTrade: recvTsNs");
-    const int64_t tradeId = toInt64Ns(info[4], "writeTrade: tradeId");
+    const uint64_t tradeId = argUint64(info[4], "writeTrade: tradeId");
 
     uint32_t side = 0;
     if (info[6].IsString())
@@ -345,7 +345,8 @@ class DataReaderWrap : public Napi::ObjectWrap<DataReaderWrap>
       o.Set("recvTsNs", Napi::BigInt::New(env, t.recv_ts_ns));
       o.Set("price", (double)t.price_raw / 1e8);
       o.Set("qty", (double)t.qty_raw / 1e8);
-      o.Set("tradeId", (double)t.trade_id);
+      // Unsigned 64 bits; a Number is exact up to 2^53 only.
+      o.Set("tradeId", Napi::BigInt::New(env, t.trade_id));
       o.Set("symbolId", t.symbol_id);
       // TradeRecord.side is declared "buy" | "sell", not a number.
       o.Set("side", Napi::String::New(env, t.side == 0 ? "buy" : "sell"));
@@ -899,7 +900,7 @@ class MergedTapeReaderWrap : public Napi::ObjectWrap<MergedTapeReaderWrap>
       o.Set("recvTsNs", Napi::BigInt::New(env, trades[i].recv_ts_ns));
       o.Set("price", (double)trades[i].price_raw / 1e8);
       o.Set("qty", (double)trades[i].qty_raw / 1e8);
-      o.Set("tradeId", (double)trades[i].trade_id);
+      o.Set("tradeId", Napi::BigInt::New(env, trades[i].trade_id));
       o.Set("symbolId", trades[i].symbol_id);
       o.Set("side", Napi::String::New(env, trades[i].side == 0 ? "buy" : "sell"));
       arr.Set((uint32_t)i, o);

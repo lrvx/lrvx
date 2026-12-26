@@ -1436,9 +1436,10 @@ declare class DataWriter {
     /** `maxSegmentSize` is megabytes; 0 or omitted is the 256 MB default. */
     constructor(dir: string, maxSegmentSize?: number, exchangeId?: number);
     destroy(): void;
+    // tradeId is an integer from 0 to 2^64 - 1; pass a bigint above 2^53.
     writeTrade(exchangeTsNs: bigint | number, recvTsNs: bigint | number,
                price: number, qty: number,
-               tradeId: number, symbolId: number, isBuy: boolean): boolean;
+               tradeId: bigint | number, symbolId: number, isBuy: boolean): boolean;
     // bidsBuf / asksBuf carry raw int64 levels laid out [price_raw, qty_raw, ...].
     // updateType is the record byte (0 snapshot, 1 delta, 2 top) and decides
     // when given; isSnapshot is the older two-way form.
@@ -1456,7 +1457,7 @@ interface TapeTradeRecord {
     readonly recvTsNs: bigint;
     readonly price: number;
     readonly qty: number;
-    readonly tradeId: number;
+    readonly tradeId: bigint;
     readonly symbolId: number;
     readonly side: "buy" | "sell";
 }

@@ -74,7 +74,7 @@ def trade_rows(trades) -> list:
             "recvTsNs": int(t["recv_ts_ns"]),
             "price": int(t["price_raw"]) / 1e8,
             "qty": int(t["qty_raw"]) / 1e8,
-            "tradeId": float(t["trade_id"]),
+            "tradeId": int(t["trade_id"]),
             "symbolId": int(t["symbol_id"]),
             "side": "buy" if t["side"] == 0 else "sell",
         }
@@ -375,7 +375,8 @@ def main() -> int:
         # itself (see node/CMakeLists.txt), so compressed demo segments work
         # on every platform. mid_ts is passed as BigInt — JS Numbers are
         # float64 and silently round nanosecond timestamps past 2^53. For the
-        # same reason the BigInt clock readings come back as strings.
+        # same reason the BigInt clock readings and trade ids come back as
+        # strings.
         node_script = (
             f"const lrvx = require('.');\n"
             f"const r = new lrvx.DataReader({json.dumps(str(sample))});\n"
@@ -405,12 +406,10 @@ def main() -> int:
             js_v = node_out[name]
             if name != "count":
                 for row in js_v:
-                    for key in ("exchangeTsNs", "recvTsNs"):
-                        row[key] = int(row[key])
-                    # Node's tradeId is a number (a double), so ids above
-                    # 2^53 can only be compared to that precision.
-                    if "tradeId" in row:
-                        row["tradeId"] = float(row["tradeId"])
+                    # Node's bigint fields, written as text by the script above.
+                    for key in ("exchangeTsNs", "recvTsNs", "tradeId"):
+                        if key in row:
+                            row[key] = int(row[key])
                 if len(py_v) != len(js_v):
                     print(f"  FAIL  DataReader.{name} rows: py={len(py_v)}  js={len(js_v)}")
             found = list(differences(f"DataReader.{name}", py_v, js_v))

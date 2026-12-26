@@ -4309,6 +4309,61 @@ TEST(JsIntegrationTest, DataWriterWritesEachUpdateType)
   std::filesystem::remove_all(dir);
 }
 
+// A trade id is an unsigned 64-bit number. A JS Number is exact up to 2^53
+// only, so the readers return a bigint, which must not turn negative at 2^63.
+TEST(JsIntegrationTest, TradeIdsComeBackExact)
+{
+  const auto dir = std::filesystem::temp_directory_path() / "lrvx_test_qjs_trade_ids";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "tape");
+  std::filesystem::create_directories(dir / "copy");
+  const std::string script = "var root = '" + dir.string() + "';" + R"(
+    var IDS = [1n, 2n ** 53n + 1n, 2n ** 63n, 2n ** 64n - 1n];
+    function write(name, ids) {
+      var w = new DataWriter(root + '/' + name, 4, 0);
+      ids.forEach(function (id, i) { w.writeTrade(BigInt(i + 1), BigInt(i + 1), 100, 1, id, 1, true); });
+      w.close();
+      w.destroy();
+    }
+    function ids(trades) { return trades.map(function (t) { return t.tradeId; }); }
+    function same(got) { return got.length === 4 && got.every(function (id, i) { return id === IDS[i]; }); }
+    write('tape', IDS);
+    var r = new DataReader(root + '/tape');
+    var read = ids(r.readTrades());
+    var readOk = same(read);
+    var fromOk = same(ids(r.readTradesFrom(1n)));
+    r.destroy();
+    write('copy', read);
+    var c = new DataReader(root + '/copy');
+    var copyOk = same(ids(c.readTrades()));
+    c.destroy();
+
+    var refused = 0;
+    var w = new DataWriter(root + '/copy', 4, 0);
+    [-1, -1n, 1.5, 2 ** 53 + 2, 2n ** 64n].forEach(function (id) {
+      try { w.writeTrade(9n, 9n, 100, 1, id, 1, true); }
+      catch (e) { if (e instanceof TypeError && e.message.indexOf('writeTrade: tradeId') === 0) refused++; }
+    });
+    var numberOk = w.writeTrade(9n, 9n, 100, 1, 7, 1, true) && w.writeTrade(10n, 10n, 100, 1, undefined, 1, true);
+    w.close();
+    w.destroy();
+
+    class S extends Strategy {
+      constructor() { super({ exchange: "Test", symbols: ["BTCUSDT"] }); }
+    }
+    lrvx.register(new S());
+  )";
+  TempJsFile file(script);
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(file.path(), registry);
+  EXPECT_EQ(readGlobalInt32(jsStrat, "readOk"), 1);
+  EXPECT_EQ(readGlobalInt32(jsStrat, "fromOk"), 1);
+  EXPECT_EQ(readGlobalInt32(jsStrat, "copyOk"), 1);
+  EXPECT_EQ(readGlobalInt32(jsStrat, "refused"), 5);
+  EXPECT_EQ(readGlobalInt32(jsStrat, "numberOk"), 1);
+  std::filesystem::remove_all(dir);
+}
+
 TEST(JsExecutorThreadingTest, ExecutorForwardsTouch)
 {
   TempJsFile script(kTouchStrategyScript);

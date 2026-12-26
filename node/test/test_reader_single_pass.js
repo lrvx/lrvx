@@ -124,7 +124,7 @@ function main()
       const r = new lrvx.DataReader(dir);
       const got = r.readTrades(10);
       check(got.length === 10, 'readTrades(10) returns 10 trades');
-      check(got[9].tradeId === 9, 'readTrades(10) returns the first ten in order');
+      check(got[9].tradeId === 9n, 'readTrades(10) returns the first ten in order');
       check(r.stats().eventsRead < want.eventsRead, 'readTrades(10) stops the walk early');
       const bbo = new lrvx.DataReader(dir).readBBO(7);
       check(bbo.length === 7, 'readBBO(7) returns 7 rows');
@@ -134,7 +134,7 @@ function main()
     {
       const r = new lrvx.DataReader(dir);
       const t = r.readTrades();
-      check(t[0].tradeId === 0 && t[0].price === 100 && t[0].side === 'buy', 'first trade fields');
+      check(t[0].tradeId === 0n && t[0].price === 100 && t[0].side === 'buy', 'first trade fields');
       check(t[1].side === 'sell', 'second trade is a sell');
       const b = new lrvx.DataReader(dir).readBookUpdates();
       check(b[0].bids.length === 2 && b[0].asks.length === 1, 'first book: 2 bids, 1 ask');

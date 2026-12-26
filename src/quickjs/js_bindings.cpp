@@ -6460,10 +6460,15 @@ static JSValue js_dw_destroy(JSContext* c, JSValueConst, int, JSValueConst* a)
 
 static JSValue js_dw_write_trade(JSContext* c, JSValueConst, int, JSValueConst* a)
 {
+  uint64_t tradeId = 0;
+  if (!toIdOrThrow(c, a[5], tradeId, "writeTrade: tradeId"))
+  {
+    return JS_EXCEPTION;
+  }
   return JS_NewBool(c, lrvx_data_writer_write_trade(
                            static_cast<LrvxDataWriterHandle>(getHandle(c, a[0])),
                            toInt64(c, a[1]), toInt64(c, a[2]), toDouble(c, a[3]), toDouble(c, a[4]),
-                           static_cast<uint64_t>(toInt64(c, a[5])), toUint32(c, a[6]),
+                           tradeId, toUint32(c, a[6]),
                            static_cast<uint8_t>(toUint32(c, a[7]))));
 }
 
@@ -6846,7 +6851,8 @@ static JSValue js_dr_build_trades_array(JSContext* c, const std::vector<LrvxTrad
     JS_SetPropertyStr(c, o, "recvTsNs", JS_NewBigInt64(c, t.recv_ts_ns));
     JS_SetPropertyStr(c, o, "price", JS_NewFloat64(c, static_cast<double>(t.price_raw) / 1e8));
     JS_SetPropertyStr(c, o, "qty", JS_NewFloat64(c, static_cast<double>(t.qty_raw) / 1e8));
-    JS_SetPropertyStr(c, o, "tradeId", JS_NewInt64(c, static_cast<int64_t>(t.trade_id)));
+    // Unsigned 64 bits; a Number is exact up to 2^53 only.
+    JS_SetPropertyStr(c, o, "tradeId", JS_NewBigUint64(c, t.trade_id));
     JS_SetPropertyStr(c, o, "symbolId", JS_NewUint32(c, t.symbol_id));
     JS_SetPropertyStr(c, o, "side", JS_NewString(c, t.side == 0 ? "buy" : "sell"));
     JS_SetPropertyUint32(c, arr, static_cast<uint32_t>(i), o);
