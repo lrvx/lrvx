@@ -561,6 +561,44 @@ TEST(VWAP, NaNInputSkipped)
   EXPECT_NEAR(result[6], 40.0, 1e-10);
 }
 
+TEST(VWAP, WindowWithoutVolumeReturnsLastClose)
+{
+  VWAP vwap(3);
+  std::vector<double> close = {100.1, 100.2, 100.3, 100.1, 100.2, 100.3};
+  std::vector<double> volume = {0.1, 0.2, 0.3, 0.0, 0.0, 0.0};
+  auto result = vwap.compute(close, volume);
+  ASSERT_EQ(result.size(), close.size());
+  EXPECT_DOUBLE_EQ(result[5], 100.3);
+}
+
+TEST(VWAP, StaysInsideTheCloseRangeOfTheWindow)
+{
+  std::mt19937 rng(20261226);
+  std::uniform_real_distribution<double> price(90.0, 110.0);
+  std::uniform_real_distribution<double> exponent(-8.0, 8.0);
+  std::bernoulli_distribution traded(0.2);
+
+  std::vector<double> close(5000);
+  std::vector<double> volume(close.size());
+  for (size_t i = 0; i < close.size(); ++i)
+  {
+    close[i] = price(rng);
+    volume[i] = traded(rng) ? std::pow(10.0, exponent(rng)) : 0.0;
+  }
+
+  for (size_t window : {1, 2, 5, 20})
+  {
+    auto result = VWAP(window).compute(close, volume);
+    for (size_t i = window - 1; i < close.size(); ++i)
+    {
+      const auto first = close.begin() + static_cast<std::ptrdiff_t>(i + 1 - window);
+      const auto [low, high] = std::minmax_element(first, first + static_cast<std::ptrdiff_t>(window));
+      EXPECT_GE(result[i], *low - 1e-9) << "window " << window << ", bar " << i;
+      EXPECT_LE(result[i], *high + 1e-9) << "window " << window << ", bar " << i;
+    }
+  }
+}
+
 TEST(VWAP, ZeroWindowIsSafeNotOutOfBounds)
 {
   VWAP vwap(0);
