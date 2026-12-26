@@ -77,6 +77,17 @@ def on_bar(self, ctx, bar):
 
 Cap the upper bound at the current index (`bar.history[i - 100:i]`) and the lint stays quiet. A literal lower bound is a different idiom, not a lookahead, and is not flagged: `buf = buf[1:]` (drop the oldest entry) and `last20 = buf[-20:]` (a fixed tail window) both read clean regardless of callback depth.
 
+### Slices inside a tuple index
+
+`forward_slice` and `open_upper_slice_in_callback` also check a slice that is one part of a tuple index. For `.iloc` and `.loc` only the first part is checked, because the second one selects columns. For any other object every part is checked.
+
+```python
+df.iloc[i:i+3, 0]        # flagged: the next two rows of one column
+df.loc[i:, 'close']      # flagged inside a per-bar callback
+arr[0, i:i+3]            # flagged
+df.iloc[i, j:j+3]        # not flagged: j selects columns
+```
+
 ### `future_attr_name`
 
 Attributes named `next_*`, `future_*`, or `lookahead_*` look like deliberate future references. The lint flags them so you confirm by hand. Some are legitimate (`next_funding_time` is published in advance by the exchange); the warning exists so the read is intentional, not accidental.

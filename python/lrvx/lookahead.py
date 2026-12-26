@@ -25,6 +25,10 @@ Patterns that fire (N is always a positive integer literal):
   bound and a bare name as the lower bound, inside a function named
   like a per-bar callback (``_PER_BAR_CALLBACKS``). A literal lower
   bound (``buf[1:]``, ``buf[-20:]``) is not flagged.
+
+  Both slice rules also check a slice inside a tuple index
+  (``arr[0, i:i + 3]``). For ``.iloc`` and ``.loc`` only the first part,
+  the rows, is checked (``df.iloc[i:i + 3, 0]``).
 * ``future_attr_name``: any attribute named ``next_*``, ``future_*``
   or ``lookahead_*``.
 
@@ -233,27 +237,34 @@ class _Visitor(ast.NodeVisitor):
         is_read = isinstance(node.ctx, ast.Load)
         slc = node.slice
 
-        if is_read and isinstance(slc, ast.Slice):
-            # Open-upper slice like `bar.history[i:]` in a per-bar
-            # callback spans every future row -- but only when the
-            # lower bound is itself a variable that plausibly tracks
-            # "the current position" (`i`, `idx`, ...). A literal lower
-            # bound (`buf[1:]`, a ring-buffer eviction; `buf[-20:]`, a
-            # fixed tail window) has no relationship to "the current
-            # bar" at all and is not a lookahead pattern -- treating it
-            # as one was the detector's worst false-positive source.
-            if (
-                self._in_callback_depth > 0
-                and slc.upper is None
-                and isinstance(slc.lower, ast.Name)
-            ):
-                self._add(
-                    "open_upper_slice_in_callback",
-                    "Open-upper slice inside a per-bar callback "
-                    "includes future rows. Cap the upper bound at "
-                    "the current bar index.",
-                    node,
-                )
+        indexer = node.value.attr if isinstance(node.value, ast.Attribute) else None
+        is_loc = indexer == "loc"
+        # The slices to check: the index itself, or the slices inside a
+        # tuple index. In `.iloc[rows, cols]` and `.loc[rows, cols]` only
+        # the rows are time; the second part selects columns.
+        parts = slc.elts if isinstance(slc, ast.Tuple) else [slc]
+        if indexer in ("iloc", "loc"):
+            parts = parts[:1]
+        slices = [p for p in parts if isinstance(p, ast.Slice)] if is_read else []
+
+        # Open-upper slice like `bar.history[i:]` in a per-bar
+        # callback spans every future row -- but only when the
+        # lower bound is itself a variable that plausibly tracks
+        # "the current position" (`i`, `idx`, ...). A literal lower
+        # bound (`buf[1:]`, a ring-buffer eviction; `buf[-20:]`, a
+        # fixed tail window) has no relationship to "the current
+        # bar" at all and is not a lookahead pattern -- treating it
+        # as one was the detector's worst false-positive source.
+        if self._in_callback_depth > 0 and any(
+            s.upper is None and isinstance(s.lower, ast.Name) for s in slices
+        ):
+            self._add(
+                "open_upper_slice_in_callback",
+                "Open-upper slice inside a per-bar callback "
+                "includes future rows. Cap the upper bound at "
+                "the current bar index.",
+                node,
+            )
         # Forward slice like `close[i:i+3]`: the upper bound itself
         # walks past the current index, so this is a lookahead read
         # regardless of callback depth (the tape replay convention that
@@ -262,26 +273,23 @@ class _Visitor(ast.NodeVisitor):
         # excludes its upper bound, so `i + 1` ends at the current row
         # (`close[i-19:i+1]`, the last 20 bars) and only `i + N` with N
         # of 2 or more reads a future row. A `.loc` slice includes its
-        # upper bound, so there `i + 1` already reads row i + 1; for
-        # `.loc[rows, cols]` the row slice is checked.
-        is_loc = isinstance(node.value, ast.Attribute) and node.value.attr == "loc"
-        row_slice = slc
-        if is_loc and isinstance(slc, ast.Tuple) and slc.elts and isinstance(slc.elts[0], ast.Slice):
-            row_slice = slc.elts[0]
-        if is_read and isinstance(row_slice, ast.Slice) and row_slice.upper is not None:
-            min_step = 1 if is_loc else 2
-            for cand in self._forward_index_candidates(row_slice.upper):
-                if isinstance(cand.op, ast.Add):
-                    n = _is_positive_int_literal(cand.right) or _is_positive_int_literal(cand.left)
-                    if n is not None and n >= min_step:
-                        self._add(
-                            "forward_slice",
-                            f"Slice upper bound `... + {n}` walks "
-                            "forward from the current index; this "
-                            "reads future rows.",
-                            node,
-                        )
-                        break
+        # upper bound, so there `i + 1` already reads row i + 1.
+        min_step = 1 if is_loc else 2
+        for cand in (
+            c for s in slices if s.upper is not None
+            for c in self._forward_index_candidates(s.upper)
+        ):
+            if isinstance(cand.op, ast.Add):
+                n = _is_positive_int_literal(cand.right) or _is_positive_int_literal(cand.left)
+                if n is not None and n >= min_step:
+                    self._add(
+                        "forward_slice",
+                        f"Slice upper bound `... + {n}` walks "
+                        "forward from the current index; this "
+                        "reads future rows.",
+                        node,
+                    )
+                    break
 
         # Detect i + N (or N + i) where N is a positive int literal as
         # the index expression. Includes plain subscripts, BinOp Adds,

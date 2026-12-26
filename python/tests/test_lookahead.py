@@ -284,6 +284,32 @@ class MissedFormsTests(unittest.TestCase):
                 report = lookahead.analyze_source(f"def signal(df, i):\n    return {expr}\n")
                 self.assertEqual([f.rule for f in report.findings], [])
 
+    def test_slice_inside_a_tuple_index_matches_the_slice_alone(self) -> None:
+        cases = {
+            "df.iloc[i:i+3, 0]": ["forward_slice"],
+            "arr[i:i+3, 0]": ["forward_slice"],
+            "arr[0, i:i+3]": ["forward_slice"],
+            "df.loc[i-19:i+1, 'close']": ["forward_slice"],
+            "df.iloc[i:, 0]": ["open_upper_slice_in_callback"],
+            "df.loc[i:, 'close']": ["open_upper_slice_in_callback"],
+            "arr[0, i:]": ["open_upper_slice_in_callback"],
+            "df.iloc[i-19:i+1, 0]": [],
+            "df.iloc[:i, 0]": [],
+            "df.iloc[0:, 0]": [],
+            "df.iloc[i, j:j+3]": [],
+            "df.iloc[i, j:]": [],
+        }
+        for expr, rules in cases.items():
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def on_bar(df, arr, i, j):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], rules)
+
+    def test_write_to_a_slice_inside_a_tuple_index_is_not_flagged(self) -> None:
+        for expr in ("df.iloc[i:i+3, 0]", "arr[0, i:]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def on_bar(df, arr, i):\n    {expr} = 0\n")
+                self.assertEqual(report.findings, [])
+
     def test_index_one_past_the_current_bar_is_still_flagged(self) -> None:
         report = lookahead.analyze_source("def signal(close, i):\n    return close[i + 1]\n")
         self.assertEqual([f.rule for f in report.findings], ["forward_index_add"])
