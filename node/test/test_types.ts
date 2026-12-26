@@ -92,6 +92,7 @@ import {
   // Constants
   POSITION_AVG_COST,
   POSITION_FIFO,
+  POSITION_LIFO,
   QUEUE_FULL,
   QUEUE_NONE,
   QUEUE_TOB,
@@ -757,6 +758,7 @@ void QUEUE_NONE;
 void QUEUE_TOB;
 void QUEUE_FULL;
 void POSITION_FIFO;
+void POSITION_LIFO;
 void POSITION_AVG_COST;
 
 console.log(`test_types: ${_passed} passed, ${_failed} failed`);

@@ -90,11 +90,12 @@ result = cb.best_bid(symbol_id)  # Optional[Tuple[float, float]]
 
 ### PositionTracker
 
-FIFO/average-cost position tracking.
+Position tracking with first-in first-out, last-in first-out or average cost.
 
 ```codon
 tracker = PositionTracker()          # FIFO (default)
-tracker = PositionTracker(1)         # average cost
+tracker = PositionTracker(1)         # last-in first-out
+tracker = PositionTracker(2)         # average cost
 
 tracker.on_fill(symbol, "buy", price, qty)
 pos = tracker.position(symbol)

@@ -93,7 +93,7 @@ export type QueueModel =
   | "pro_rata_with_priority";
 
 /** Position cost-basis mode accepted by `PositionTracker`. */
-export type PositionMode = 0 | 1;
+export type PositionMode = 0 | 1 | 2;
 
 /** OHLCV bar emitted by the C++ aggregators / fed via `Runner.onBar`. */
 export interface BarData {
@@ -2973,7 +2973,8 @@ export const QUEUE_TOB: number;
 export const QUEUE_FULL: number;
 
 export const POSITION_FIFO: 0;
-export const POSITION_AVG_COST: 1;
+export const POSITION_LIFO: 1;
+export const POSITION_AVG_COST: 2;
 
 // ── Heatmap renderer ──────────────────────────────────────────────────
 

@@ -20,7 +20,7 @@ class PositionTrackerWrap : public Napi::ObjectWrap<PositionTrackerWrap>
                         InstanceMethod("totalRealizedPnl", &PositionTrackerWrap::TotalPnl)});
   }
   PositionTrackerWrap(const Napi::CallbackInfo& info) : Napi::ObjectWrap<PositionTrackerWrap>(info),
-                                                        _h(lrvx_position_tracker_create(given(info[0]) ? argUint32(info[0], "PositionTracker: mode") : 0)) {}
+                                                        _h(lrvx_position_tracker_create(modeArg(info))) {}
   ~PositionTrackerWrap()
   {
     if (_h)
@@ -30,6 +30,16 @@ class PositionTrackerWrap : public Napi::ObjectWrap<PositionTrackerWrap>
   }
 
  private:
+  // The values of lrvx::CostBasisMethod.
+  static uint8_t modeArg(const Napi::CallbackInfo& info)
+  {
+    const uint32_t mode = given(info[0]) ? argUint32(info[0], "PositionTracker: mode") : 0;
+    if (mode > 2)
+    {
+      throw Napi::RangeError::New(info.Env(), "PositionTracker: mode must be POSITION_FIFO (0), POSITION_LIFO (1) or POSITION_AVG_COST (2), got " + std::to_string(mode));
+    }
+    return static_cast<uint8_t>(mode);
+  }
   void OnFill(const Napi::CallbackInfo& info)
   {
     std::string side = argString(info[1], "onFill: side");
@@ -290,7 +300,8 @@ inline void registerPositions(Napi::Env env, Napi::Object exports)
   exports.Set("OrderTracker", OrderTrackerWrap::Init(env));
   exports.Set("OrderJourneyTracer", OrderJourneyTracerWrap::Init(env));
   exports.Set("POSITION_FIFO", Napi::Number::New(env, 0));
-  exports.Set("POSITION_AVG_COST", Napi::Number::New(env, 1));
+  exports.Set("POSITION_LIFO", Napi::Number::New(env, 1));
+  exports.Set("POSITION_AVG_COST", Napi::Number::New(env, 2));
 }
 
 }  // namespace node_lrvx
