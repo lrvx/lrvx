@@ -32,7 +32,8 @@ function approx(a, b, eps = 1e-6) {
 
 console.log('=== Constants ===');
 check(lrvx.POSITION_FIFO === 0, 'POSITION_FIFO === 0');
-check(lrvx.POSITION_AVG_COST === 1, 'POSITION_AVG_COST === 1');
+check(lrvx.POSITION_LIFO === 1, 'POSITION_LIFO === 1');
+check(lrvx.POSITION_AVG_COST === 2, 'POSITION_AVG_COST === 2');
 check(lrvx.SLIPPAGE_NONE === 0, 'SLIPPAGE_NONE === 0');
 check(lrvx.SLIPPAGE_FIXED_TICKS === 1, 'SLIPPAGE_FIXED_TICKS === 1');
 check(lrvx.SLIPPAGE_FIXED_BPS === 2, 'SLIPPAGE_FIXED_BPS === 2');
@@ -237,6 +238,28 @@ pt2.onFill(0, 'buy', 100.0, 2.0);
 pt2.onFill(1, 'sell', 200.0, 3.0);
 check(approx(pt2.position(0), 2.0), 'symbol 0 position == 2.0');
 check(approx(pt2.position(1), -3.0), 'symbol 1 position == -3.0');
+
+// Buy at 100 and at 110, sell one at 120: each method closes a different cost.
+for (const [name, pnl, entry] of [
+  ['POSITION_FIFO', 20.0, 110.0],
+  ['POSITION_LIFO', 10.0, 100.0],
+  ['POSITION_AVG_COST', 15.0, 105.0],
+]) {
+  const tracker = new lrvx.PositionTracker(lrvx[name]);
+  tracker.onFill(1, 'buy', 100.0, 1.0);
+  tracker.onFill(1, 'buy', 110.0, 1.0);
+  tracker.onFill(1, 'sell', 120.0, 1.0);
+  check(approx(tracker.realizedPnl(1), pnl), `${name}: realizedPnl == ${pnl}`);
+  check(approx(tracker.avgEntryPrice(1), entry), `${name}: avgEntryPrice == ${entry}`);
+}
+
+let unknownMode = null;
+try {
+  new lrvx.PositionTracker(7);
+} catch (e) {
+  unknownMode = e;
+}
+check(unknownMode instanceof RangeError, 'PositionTracker(7) throws a RangeError');
 
 // ── OrderTracker ──────────────────────────────────────────────────────
 

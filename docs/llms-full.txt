@@ -17559,17 +17559,23 @@ two methods.
 
 ## PositionTracker
 
-FIFO/average-cost position tracking.
+Position tracking with first-in first-out, last-in first-out or average cost.
 
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `lrvx.POSITION_FIFO` | `0` | First-in first-out (default) |
-| `lrvx.POSITION_AVG_COST` | `1` | Average cost basis |
+| `lrvx.POSITION_LIFO` | `1` | Last-in first-out |
+| `lrvx.POSITION_AVG_COST` | `2` | Average cost basis |
+
+The value of `POSITION_AVG_COST` was `1` before, which selected last-in first-out: the realized PnL and entry price of partly closed positions change for code that uses it.
 
 ```javascript
 const tracker = new lrvx.PositionTracker(lrvx.POSITION_FIFO);
+const tracker = new lrvx.PositionTracker(lrvx.POSITION_LIFO);
 const tracker = new lrvx.PositionTracker(lrvx.POSITION_AVG_COST);
 ```
+
+Any other number throws a `RangeError`.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
@@ -19388,11 +19394,12 @@ result = cb.best_bid(symbol_id)  # Optional[Tuple[float, float]]
 
 ### PositionTracker
 
-FIFO/average-cost position tracking.
+Position tracking with first-in first-out, last-in first-out or average cost.
 
 ```codon
 tracker = PositionTracker()          # FIFO (default)
-tracker = PositionTracker(1)         # average cost
+tracker = PositionTracker(1)         # last-in first-out
+tracker = PositionTracker(2)         # average cost
 
 tracker.on_fill(symbol, "buy", price, qty)
 pos = tracker.position(symbol)
