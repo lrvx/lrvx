@@ -148,20 +148,23 @@ def _resolve_capi(ir: dict, name: str) -> Optional[dict]:
     return None
 
 
-def _indicator_wrapper(ir_match: Optional[dict],
-                       symbols: Dict[str, dict]) -> Optional[dict]:
-    """The binding function that wraps ``lrvx_indicator_<name>``: the camel
-    case form where the binding has it, else ``<name>``."""
-    prefix = "lrvx_indicator_"
-    if ir_match is None or not ir_match["name"].startswith(prefix):
+def _function_wrapper(ir_match: Optional[dict],
+                      symbols: Dict[str, dict]) -> Optional[dict]:
+    """The binding function that wraps the C function ``lrvx_indicator_<name>``
+    or ``lrvx_<name>``: the camel case form where the binding has it, else
+    ``<name>``."""
+    if ir_match is None or ir_match["kind"] != "function":
         return None
-    snake = ir_match["name"][len(prefix):]
-    head, *rest = snake.split("_")
-    camel = head + "".join(part.capitalize() for part in rest)
-    for local in (camel, snake):
-        entry = symbols.get(local)
-        if entry is not None and entry.get("kind") == "function":
-            return entry
+    for prefix in ("lrvx_indicator_", "lrvx_"):
+        if not ir_match["name"].startswith(prefix):
+            continue
+        snake = ir_match["name"][len(prefix):]
+        head, *rest = snake.split("_")
+        camel = head + "".join(part.capitalize() for part in rest)
+        for local in (camel, snake):
+            entry = symbols.get(local)
+            if entry is not None and entry.get("kind") == "function":
+                return entry
     return None
 
 
@@ -182,7 +185,7 @@ def _resolve_python(name: str, manifest: dict, ir_match: Optional[dict]) -> Opti
         # The manifest carries the real kind; guessing it from capitalisation
         # reported every method as a "function" and dropped its owner.
         return _describe(sym[name])
-    wrapper = _indicator_wrapper(ir_match, sym)
+    wrapper = _function_wrapper(ir_match, sym)
     if wrapper is not None:
         return _describe(wrapper)
     # Fallback: scan the inverted class→group index. Catches polyglot
@@ -201,7 +204,7 @@ def _resolve_node(name: str, manifest: dict, ir_match: Optional[dict]) -> Option
         # The manifest carries the real kind; guessing it from capitalisation
         # reported every method as a "function" and dropped its owner.
         return _describe(sym[name])
-    wrapper = _indicator_wrapper(ir_match, sym)
+    wrapper = _function_wrapper(ir_match, sym)
     if wrapper is not None:
         return _describe(wrapper)
     napi_idx = _class_to_group_index(manifest, _NAPI_KEY)

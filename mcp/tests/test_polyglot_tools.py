@@ -110,10 +110,28 @@ def test_lookup_symbol_names_the_wrapper_of_each_indicator():
         assert "No exact match" not in out
 
 
-def test_indicator_wrapper_takes_the_camel_case_form():
+@pytest.mark.parametrize("binding, name", [
+    ("python", "aggregate_range_bars"),
+    ("node", "aggregateRangeBars"),
+])
+def test_lookup_symbol_names_the_wrapper_outside_the_indicators(binding, name):
+    for language in (None, binding):
+        out = lookup.lookup_symbol("lrvx_aggregate_range_bars", language=language)
+        assert _row(out, binding) == name
+        assert "No exact match" not in out
+
+
+@pytest.mark.parametrize("kind", ["struct", "macro"])
+def test_function_wrapper_is_for_functions_only(kind):
+    match = {"kind": kind, "name": "lrvx_version"}
+    symbols = {"version": {"name": "version", "kind": "function"}}
+    assert lookup._function_wrapper(match, symbols) is None
+
+
+def test_function_wrapper_takes_the_camel_case_form():
     match = {"kind": "function", "name": "lrvx_indicator_rolling_zscore"}
     symbols = {"rollingZscore": {"name": "rollingZscore", "kind": "function"}}
-    assert lookup._indicator_wrapper(match, symbols) is symbols["rollingZscore"]
+    assert lookup._function_wrapper(match, symbols) is symbols["rollingZscore"]
 
 
 @pytest.mark.parametrize("language", [None, "python", "node"])
