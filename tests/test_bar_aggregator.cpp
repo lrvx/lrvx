@@ -15,6 +15,7 @@
 #include "lrvx/aggregator/custom/volume_profile.h"
 #include "lrvx/aggregator/events/bar_event.h"
 #include "lrvx/aggregator/multi_timeframe_aggregator.h"
+#include "lrvx/aggregator/policies/bps_range_bar_policy.h"
 #include "lrvx/aggregator/policies/heikin_ashi_bar_policy.h"
 #include "lrvx/aggregator/policies/range_bar_policy.h"
 #include "lrvx/aggregator/policies/renko_bar_policy.h"
@@ -582,6 +583,87 @@ TEST(RangeBarPolicyTest, ClosesOnRangeBreak)
   EXPECT_EQ(result[0].low, Price::fromDouble(95.0));
   EXPECT_GE((result[0].high - result[0].low).toDouble(), 10.0)
       << "closed range bar must reach the configured threshold";
+}
+
+// ============================================================================
+// BpsRangeBarPolicy Tests
+// ============================================================================
+
+namespace
+{
+
+// Runs one trade per price through a BPS range aggregator and returns every
+// bar, the last one being the unfinished bar that stop() flushes.
+std::vector<Bar> bpsRangeBars(double bps, const std::vector<double>& prices)
+{
+  std::vector<Bar> result;
+  BarBus bus;
+  bus.enableDrainOnStop();
+  BpsRangeBarAggregator aggregator(BpsRangeBarPolicy(bps), &bus);
+  auto strat = std::make_unique<TestStrategy>(result);
+  bus.subscribe(strat.get());
+  bus.start();
+  aggregator.start();
+
+  int second = 0;
+  for (double price : prices)
+  {
+    aggregator.onTrade(makeTrade(SYMBOL, price, 1, second++));
+  }
+
+  aggregator.stop();
+  bus.stop();
+  return result;
+}
+
+}  // namespace
+
+TEST(BpsRangeBarPolicyTest, SlowMoveClosesOnlyAfterReachingThreshold)
+{
+  // 20 bps of an open of 100 is 0.20. The 100.25 trade reaches it, so it
+  // belongs to the first bar and the next trade opens the second one.
+  const auto bars = bpsRangeBars(20.0, {100.0, 100.1, 100.25, 100.3});
+
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].open, Price::fromDouble(100.0));
+  EXPECT_EQ(bars[0].high, Price::fromDouble(100.25));
+  EXPECT_EQ(bars[0].low, Price::fromDouble(100.0));
+  EXPECT_EQ(bars[0].close, Price::fromDouble(100.25));
+  EXPECT_EQ(bars[0].volume, Volume::fromDouble(100.0 + 100.1 + 100.25));
+  EXPECT_EQ(bars[1].open, Price::fromDouble(100.3));
+}
+
+TEST(BpsRangeBarPolicyTest, JumpOverSeveralThresholdsStaysInOneBar)
+{
+  // The 101 trade moves 100 bps at once, five times the threshold.
+  const auto bars = bpsRangeBars(20.0, {100.0, 101.0, 101.05});
+
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].high, Price::fromDouble(101.0));
+  EXPECT_EQ(bars[0].low, Price::fromDouble(100.0));
+  EXPECT_EQ(bars[1].open, Price::fromDouble(101.05));
+}
+
+TEST(BpsRangeBarPolicyTest, ThresholdReachedExactlyClosesBar)
+{
+  // The low side reaches exactly 0.20, and 100.0 would not widen the range.
+  const auto bars = bpsRangeBars(20.0, {100.0, 99.81, 99.8, 100.0});
+
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].high, Price::fromDouble(100.0));
+  EXPECT_EQ(bars[0].low, Price::fromDouble(99.8));
+  EXPECT_EQ(bars[1].open, Price::fromDouble(100.0));
+}
+
+TEST(BpsRangeBarPolicyTest, ExactThresholdIsNotLostToRounding)
+{
+  // 3 bps of 100 is exactly 0.03, but 0.03 / 100 * 10000 is just below 3 in
+  // double precision.
+  const auto bars = bpsRangeBars(3.0, {100.0, 100.03, 100.02});
+
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].high, Price::fromDouble(100.03));
+  EXPECT_EQ(bars[1].open, Price::fromDouble(100.02));
 }
 
 // ============================================================================

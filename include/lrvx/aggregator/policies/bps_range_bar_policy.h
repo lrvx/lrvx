@@ -33,16 +33,18 @@ class BpsRangeBarPolicy
 
   [[nodiscard]] bool shouldClose(const TradeEvent& trade, const Bar& bar) const noexcept
   {
-    const auto newHigh = std::max(bar.high, trade.trade.price);
-    const auto newLow = std::min(bar.low, trade.trade.price);
     if (bar.open.raw() <= 0)
     {
       return false;
     }
-    // (high - low) / open in bps
-    const double range = static_cast<double>(newHigh.raw() - newLow.raw());
+    // Looks at the bar's own range, as RangeBarPolicy does: the trade that
+    // reaches the threshold is already in the bar, and this one opens the next.
+    //
+    // range / open >= bps / 1e4 without the division, whose rounding misses a
+    // threshold that is reached exactly (3 bps, for example).
+    const double range = static_cast<double>(bar.high.raw() - bar.low.raw());
     const double openD = static_cast<double>(bar.open.raw());
-    return (range / openD) * 1e4 >= _bps;
+    return range * 1e4 >= _bps * openD;
   }
 
   void update(const TradeEvent& trade, Bar& bar) noexcept
