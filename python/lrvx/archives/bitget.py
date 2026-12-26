@@ -482,8 +482,6 @@ def range_to_lrvx(
     _range.check_workers(workers)
     check_symbol(symbol, market)
     days = _range.days_between(date_from, date_to)
-    if not days:
-        return ConvertStats()
     mirror = _cache.exchange_dir("bitget", mirror)
 
     pairs = _range.fetch_days(

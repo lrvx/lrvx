@@ -62,6 +62,7 @@ The range forms share one download policy:
 - A timeout, a dropped connection, a 5xx answer, a body shorter than its `Content-Length`, and a body that does not open as the zip or gzip it should be are retried, three attempts in all with a growing pause; if all fail the import stops with the URL and the last error.
 - Without `--skip-missing`, a missing day stops the range with an error naming its URL. With `--skip-missing` the range steps over days the archive does not publish; a download that keeps failing for another reason still stops it.
 - A range in which no day is published fails, with or without `--skip-missing`, naming the symbol, market and dates and the first URL tried. The CLI exits with status 1.
+- A range whose `--from` is later than its `--to` raises `ValueError` with both dates before anything is downloaded. The CLI exits with status 2.
 
 ## Conversion in worker processes
 
