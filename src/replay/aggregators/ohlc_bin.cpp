@@ -59,6 +59,12 @@ bool OHLCBinAggregator::symbolAllowed(uint32_t symbol_id) const noexcept
   return std::binary_search(_symbol_filter.begin(), _symbol_filter.end(), symbol_id);
 }
 
+void OHLCBinAggregator::reset()
+{
+  _cells.clear();
+  _rows.clear();
+}
+
 void OHLCBinAggregator::onEvent(const ReplayEvent& ev)
 {
   if (ev.type != EventType::Trade)

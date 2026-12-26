@@ -1760,6 +1760,14 @@ bool BinaryLogReader::run(std::span<IAggregator* const> aggregators,
     return true;
   }
 
+  for (auto* agg : aggregators)
+  {
+    if (agg != nullptr)
+    {
+      agg->reset();
+    }
+  }
+
   // Explicit single-thread path. Routes through streamForEach so
   // segments without the Sorted flag stay O(1) memory thanks to the
   // bounded reorder buffer.

@@ -742,6 +742,14 @@ bool MergedTapeReader::run(std::span<IAggregator* const> aggregators)
     return true;
   }
 
+  for (auto* agg : aggregators)
+  {
+    if (agg != nullptr)
+    {
+      agg->reset();
+    }
+  }
+
   const bool walked = streamEvents(
       [&aggregators](uint32_t /*tape_index*/, const ReplayEvent& ev) -> bool
       {
