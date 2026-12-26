@@ -75,6 +75,59 @@ def test_lookup_symbol_indicator_class_name():
     assert "python" in out
 
 
+def _indicator_functions() -> list[str]:
+    prefix = "lrvx_indicator_"
+    return [fn["name"][len(prefix):]
+            for fn in _data.load_ir_snapshot()["functions"]
+            if fn["name"].startswith(prefix)
+            and not fn["name"].startswith(prefix + "graph_")]
+
+
+def _row(out: str, binding: str) -> str | None:
+    """The local name in the table row of one binding."""
+    for line in out.splitlines():
+        if line.startswith(f"| {binding} | "):
+            return line.split("`")[1]
+    return None
+
+
+def test_lookup_symbol_names_the_wrapper_of_each_indicator():
+    """`lrvx_indicator_macd` is `macd`, not the first name of the group."""
+    manifest = _data.load_binding_manifest()
+    python = {s["name"] for s in manifest["bindings"]["pybind11"]["symbols"]
+              if s["kind"] == "function"}
+    node = {s["name"] for s in manifest["bindings"]["napi"]["symbols"]
+            if s["kind"] == "function"}
+    names = _indicator_functions()
+    assert "macd" in names and "parkinson_vol" in names
+    for name in names:
+        out = lookup.lookup_symbol(f"lrvx_indicator_{name}")
+        assert _row(out, "python") == name
+        assert name in python
+        in_node = _row(out, "node")
+        assert in_node in node
+        assert in_node.replace("_", "").lower() == name.replace("_", "")
+        assert "No exact match" not in out
+
+
+def test_indicator_wrapper_takes_the_camel_case_form():
+    match = {"kind": "function", "name": "lrvx_indicator_rolling_zscore"}
+    symbols = {"rollingZscore": {"name": "rollingZscore", "kind": "function"}}
+    assert lookup._indicator_wrapper(match, symbols) is symbols["rollingZscore"]
+
+
+@pytest.mark.parametrize("language", [None, "python", "node"])
+def test_lookup_symbol_without_a_wrapper_lists_candidates(language):
+    """A C function without a wrapper of its own: the names of its group are
+    candidates, not the answer."""
+    out = lookup.lookup_symbol("lrvx_indicator_graph_step", language=language)
+    for binding in ("python", "node"):
+        assert _row(out, binding) is None
+        listed = f"- **{binding}**: no exact match" in out
+        assert listed == (language in (None, binding))
+    assert "Candidates from the group `indicatorgraph`: `IndicatorGraph`" in out
+
+
 def test_lookup_symbol_unknown():
     out = lookup.lookup_symbol("ThisSymbolDoesNotExist_xyz")
     assert "no match" in out.lower()
