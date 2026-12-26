@@ -27,6 +27,10 @@ import numpy as np
 
 ArrayLike = Union[np.ndarray, "list[float]"]
 
+# np.partition copies its input, so the windows are processed in blocks of
+# about this many bytes. A block always holds at least one window.
+_BLOCK_BYTES = 512 * 1024
+
 
 def top_k_threshold(
     values: ArrayLike,
@@ -56,6 +60,8 @@ def top_k_threshold(
     out_dtype
         Optional dtype for the returned array. Defaults to
         ``values.dtype`` (promoted to float64 for ints so NaN fits).
+        An integer or boolean dtype raises ``ValueError``, because the
+        warm-up slots cannot hold NaN.
 
     Returns
     -------
@@ -64,10 +70,11 @@ def top_k_threshold(
 
     Notes
     -----
-    Uses ``np.lib.stride_tricks.sliding_window_view`` + a single
-    ``np.partition`` along the window axis. One C-level pass over
-    ``(n - window) × window`` elements. Memory cost is the view (no
-    copy) plus an O(n) output array.
+    Uses ``np.lib.stride_tricks.sliding_window_view`` + ``np.partition``
+    along the window axis, over ``(n - window) × window`` elements in
+    total. ``np.partition`` copies the windows, so they are processed in
+    blocks: the extra memory is about 0.5 MB, or one window if that is
+    larger, plus an O(n) output array.
 
     Benchmarks (`bench/rolling_top_k.py`): 17,520 bars (BTC 1h × 2y),
     ``window=720`` (30 days), ``k=3`` — ~25 ms end-to-end vs ~7 s for
@@ -82,7 +89,12 @@ def top_k_threshold(
         raise ValueError(f"k must be in [1, window]={window}, got {k}")
 
     n = v.shape[0]
-    dtype = out_dtype or (np.float64 if not np.issubdtype(v.dtype, np.floating) else v.dtype)
+    if out_dtype is None:
+        dtype = v.dtype if np.issubdtype(v.dtype, np.floating) else np.dtype(np.float64)
+    else:
+        dtype = np.dtype(out_dtype)
+        if dtype.kind in "iub":
+            raise ValueError(f"out_dtype must be able to hold NaN, got {dtype}")
     out = np.full(n, np.nan, dtype=dtype)
     if n <= window:
         return out
@@ -97,8 +109,10 @@ def top_k_threshold(
     # K-th largest = element at sorted position (window - k) when sorted
     # ascending. np.partition leaves that element in place.
     kth_index = window - k
-    part = np.partition(windows, kth_index, axis=1)
-    out[window:] = part[:, kth_index].astype(dtype, copy=False)
+    step = max(1, _BLOCK_BYTES // (window * v.itemsize))
+    for start in range(0, n - window, step):
+        block = windows[start : start + step]
+        out[window + start : window + start + step] = np.partition(block, kth_index, axis=1)[:, kth_index]
     return out
 
 

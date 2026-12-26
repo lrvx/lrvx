@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sys
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -91,6 +92,43 @@ class TopKThresholdTests(unittest.TestCase):
             rolling.top_k_threshold(v, window=10, k=11)
         with self.assertRaises(ValueError):
             rolling.top_k_threshold(np.ones((3, 3)), window=2, k=1)
+
+    def test_matches_naive_loop_bit_for_bit(self) -> None:
+        rng = np.random.default_rng(3)
+        clean = rng.standard_normal(3_000)
+        with_nan = clean.copy()
+        with_nan[rng.choice(clean.size, 5, replace=False)] = np.nan
+        # window=700 needs several blocks, window=2_999 leaves one output.
+        for values in (clean, with_nan):
+            for window in (1, 7, 700, 2_999):
+                for k in sorted({1, min(3, window), window}):
+                    with self.subTest(window=window, k=k):
+                        np.testing.assert_array_equal(
+                            rolling.top_k_threshold(values, window=window, k=k),
+                            _naive_top_k(values, window=window, k=k),
+                        )
+
+    def test_memory_does_not_grow_with_the_windows(self) -> None:
+        values = np.random.default_rng(4).random(20_000)
+        for window in (500, 2_000):  # 78 MB and 288 MB of windows
+            tracemalloc.start()
+            try:
+                rolling.top_k_threshold(values, window=window, k=3)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertLess(peak, 2_000_000, f"window={window}")
+
+    def test_out_dtype(self) -> None:
+        values = np.arange(50, dtype=np.float64)
+        for dtype in (np.int64, np.uint8, bool, "int32"):
+            for n in (5, 50):  # also when the window does not fit
+                with self.assertRaises(ValueError):
+                    rolling.top_k_threshold(values[:n], window=10, out_dtype=dtype)
+        out = rolling.top_k_threshold(values, window=10, out_dtype=np.float32)
+        self.assertEqual(out.dtype, np.float32)
+        self.assertTrue(np.isnan(out[:10]).all())
+        np.testing.assert_array_equal(out[10:], values[9:-1])
 
     def test_perf_budget(self) -> None:
         # 17,520 bars = BTC 1h × 2y. Bench in the tracker is < 100 ms;
