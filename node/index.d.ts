@@ -1166,7 +1166,9 @@ export class FeeSchedule {
   loadProfile(name: string): void;
   recordFill(tsNs: number | bigint, notional: number): void;
   feeFor(tsNs: number | bigint, notional: number, isMaker: boolean): number;
-  currentTierIndex(): number;
+  /** The tier at `nowNs`; without it, at the latest time seen in
+   *  `recordFill` or `feeFor`. */
+  currentTierIndex(nowNs?: number | bigint): number;
   rollingNotional30d(): number;
   /** The `tsNs` of each fill that moved the schedule to another tier. */
   tierTransitions(): bigint[];

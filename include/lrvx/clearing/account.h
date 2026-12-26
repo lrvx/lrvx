@@ -158,6 +158,8 @@ class Account
   // the large one took the total negative, at which point it was rewritten as
   // zero and every fill still inside the window was gone.
   Volume rollingNotional30d() const noexcept { return _rollingTotal; }
+  // The same sum as it stands at `nowNs`, without dropping anything.
+  Volume rollingNotional30dAt(int64_t nowNs) const;
   // Per-symbol rolling notional within the current 30d window.
   // Symbols never seen by recordFill (or whose fills have all been
   // evicted) are absent from the result. The fallback `symbol = 0`

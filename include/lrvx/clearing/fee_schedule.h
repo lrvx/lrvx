@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -46,7 +47,8 @@ struct FeeTier
 //
 // `recordFill` pushes the notional into a 30-day rolling window; the
 // next `feeFor` / `currentTierIndex` call resolves the active tier
-// from the rolling sum.
+// from the rolling sum at the time it is asked about. Only `recordFill`
+// drops fills from the window.
 class FeeSchedule
 {
  public:
@@ -79,6 +81,7 @@ class FeeSchedule
   // Note: notional is unsigned. Sum into the 30-day rolling window.
   void recordFill(int64_t tsNs, double notional)
   {
+    seeTime(tsNs);
     if (_boundAccount != nullptr)
     {
       _boundAccount->recordFill(tsNs, notional);
@@ -89,7 +92,8 @@ class FeeSchedule
       _rollingTotal += notional;
       evictExpired(tsNs);
     }
-    const size_t newTier = resolveTierIndex();
+    const size_t newTier =
+        tierIndexFor(_boundAccount != nullptr ? rollingNotional30d() : _rollingTotal);
     if (_tiers.empty())
     {
       _currentTier = 0;
@@ -103,14 +107,11 @@ class FeeSchedule
   }
 
   // Look up the (makerBps, takerBps) pair for the tier active at
-  // `nowNs`. Evicts expired entries first.
+  // `nowNs`. The volume is not changed.
   std::pair<double, double> currentBps(int64_t nowNs)
   {
-    if (_boundAccount == nullptr)
-    {
-      evictExpired(nowNs);
-    }
-    size_t idx = resolveTierIndex();
+    seeTime(nowNs);
+    const size_t idx = tierIndexFor(rollingNotionalAt(nowNs));
     if (_tiers.empty())
     {
       return {0.0, 0.0};
@@ -128,16 +129,13 @@ class FeeSchedule
     return notional * bps * 1e-4;
   }
 
-  size_t currentTierIndex() const
+  // The tier at `nowNs`. Without a time, the tier at the latest time this
+  // schedule has seen in `recordFill`, `feeFor` or `currentBps`. A time
+  // before the last fill answers as `feeFor` does at that time.
+  size_t currentTierIndex(std::optional<int64_t> nowNs = std::nullopt) const
   {
-    // When bound to an account the cached `_currentTier` may be stale
-    // — another schedule sharing the same account could have pushed
-    // notional in between recordFill calls. Resolve on-demand.
-    if (_boundAccount != nullptr)
-    {
-      return resolveTierIndex();
-    }
-    return _currentTier;
+    const std::optional<int64_t> at = nowNs ? nowNs : _latestNs;
+    return tierIndexFor(at ? rollingNotionalAt(*at) : rollingNotional30d());
   }
   size_t tierCount() const noexcept { return _tiers.size(); }
   const std::vector<FeeTier>& tiers() const noexcept { return _tiers; }
@@ -149,8 +147,11 @@ class FeeSchedule
   // account's fixed-point total is read as one here.
   double rollingNotional30d() const noexcept
   {
-    return _boundAccount != nullptr ? _boundAccount->rollingNotional30d().toDouble()
-                                    : _rollingTotal;
+    if (_boundAccount != nullptr)
+    {
+      return _boundAccount->rollingNotional30d().toDouble();
+    }
+    return _latestNs ? rollingNotionalAt(*_latestNs) : _rollingTotal;
   }
 
   // Canned profiles. Numbers approximate published rules; tune for
@@ -211,19 +212,45 @@ class FeeSchedule
     _rolling.clear();
     _rollingTotal = 0.0;
     _currentTier = 0;
+    _latestNs.reset();
     _tierTransitions.clear();
   }
 
  private:
-  size_t resolveTierIndex() const
+  void seeTime(int64_t tsNs) noexcept
+  {
+    if (!_latestNs || tsNs > *_latestNs)
+    {
+      _latestNs = tsNs;
+    }
+  }
+
+  // The window's volume as it stands at `nowNs`, without dropping anything.
+  double rollingNotionalAt(int64_t nowNs) const noexcept
+  {
+    if (_boundAccount != nullptr)
+    {
+      return _boundAccount->rollingNotional30dAt(nowNs).toDouble();
+    }
+    const int64_t cutoff = nowNs - kThirtyDaysNs;
+    double total = _rollingTotal;
+    for (const auto& [tsNs, notional] : _rolling)
+    {
+      if (tsNs > cutoff)
+      {
+        break;
+      }
+      total -= notional;
+    }
+    return std::max(total, 0.0);
+  }
+
+  size_t tierIndexFor(double rolling) const
   {
     if (_tiers.empty())
     {
       return 0;
     }
-    const double rolling = (_boundAccount != nullptr)
-                               ? _boundAccount->rollingNotional30d().toDouble()
-                               : _rollingTotal;
     size_t idx = 0;
     for (size_t i = 0; i < _tiers.size(); ++i)
     {
@@ -257,6 +284,7 @@ class FeeSchedule
   std::deque<std::pair<int64_t, double>> _rolling;
   double _rollingTotal{0.0};
   size_t _currentTier{0};
+  std::optional<int64_t> _latestNs;
   std::vector<int64_t> _tierTransitions;
   Account* _boundAccount{nullptr};
 };

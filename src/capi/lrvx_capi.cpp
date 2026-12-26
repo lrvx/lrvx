@@ -13642,6 +13642,13 @@ extern "C" uint32_t lrvx_fee_schedule_current_tier(LrvxFeeScheduleHandle h)
   return static_cast<uint32_t>(toFee(h)->currentTierIndex());
   LRVX_CAPI_LEAVE;
 }
+extern "C" uint32_t lrvx_fee_schedule_current_tier_at(LrvxFeeScheduleHandle h, int64_t now_ns)
+{
+  LRVX_CAPI_ENTER(h);
+  return static_cast<uint32_t>(toFee(h)->currentTierIndex(now_ns));
+  LRVX_CAPI_LEAVE;
+}
+
 extern "C" double lrvx_fee_schedule_rolling_notional(LrvxFeeScheduleHandle h)
 {
   LRVX_CAPI_ENTER(h);
