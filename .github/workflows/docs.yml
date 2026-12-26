@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# Every run pushes to gh-pages, so two at once race and one fails. A run in
+# progress finishes; of the waiting ones GitHub keeps only the newest.
+concurrency:
+  group: docs-deploy
+  cancel-in-progress: false
+
 env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
