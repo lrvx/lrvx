@@ -67,6 +67,17 @@ bool QuantileAggregator::symbolAllowed(uint32_t symbol_id) const noexcept
   return std::binary_search(_symbol_filter.begin(), _symbol_filter.end(), symbol_id);
 }
 
+void QuantileAggregator::reset()
+{
+  for (auto& scale : _scales)
+  {
+    scale.sliding.clear();
+    scale.histogram.clear();
+    scale.total_observations = 0;
+  }
+  _rows.clear();
+}
+
 void QuantileAggregator::onEvent(const ReplayEvent& ev)
 {
   if (ev.type != EventType::Trade)

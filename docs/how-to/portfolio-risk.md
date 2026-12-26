@@ -89,6 +89,13 @@ Multi-process aggregation through shared state is a Phase 2 concern. The public 
     });
     ```
 
+Every number given to `update` has to be finite. A NaN or infinite value would
+spread into every portfolio total and switch off every limit, so it is refused
+before anything is written: `ValueError` in Python and Codon, a `RangeError` in
+Node and QuickJS, and a recorded error through the C ABI. The strategy keeps
+its last good numbers. A PnL computed from a mark price that has not arrived
+yet is the usual way to get one.
+
 ## The four rules
 
 | Rule | Trips when |

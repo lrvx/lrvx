@@ -19,7 +19,8 @@ namespace detail
 // absolute deviation of tp from that SMA over the window. O(period) per step
 // (the deviation depends on the current SMA, so it is summed afresh over the
 // window). A NaN anywhere in the window gives NaN for that window, through
-// the SMA's NaN contract. A zero period has no well-defined window and never
+// the SMA's NaN contract. A flat window (all typical prices equal) gives 0. A
+// zero period has no well-defined window and never
 // produces a value.
 class CciKernel
 {
@@ -33,6 +34,10 @@ class CciKernel
     if (_period == 0 || std::isnan(mean))
     {
       return std::nan("");
+    }
+    if (isFlat(_sma.window()))
+    {
+      return 0.0;
     }
     double md = 0.0;
     for (double v : _sma.window())

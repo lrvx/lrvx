@@ -247,16 +247,34 @@ def _pct(spec: Union[str, float, Decimal]) -> Decimal:
     return Decimal(str(spec))
 
 
+def _fee_fraction(fee: Union[str, float], fee_den: Optional[int]) -> Tuple[int, int]:
+    """The part of the input a V2 pool keeps, as ``(fee_num, fee_den)``.
+
+    Exact or refused, never rounded: ``0.25%`` with ``fee_den=1000`` would
+    need 997.5. With no ``fee_den`` the denominator is 1000 when the fee is
+    a whole number of tenths of a percent (``0.30%`` stays 997/1000) and
+    10000 when it is in hundredths (``0.25%`` is 9975/10000).
+    """
+    keep = 1 - _pct(fee)                         # 0.30% -> keep 99.70%
+    for den in (fee_den,) if fee_den is not None else (1000, 10000):
+        num = keep * den
+        if num == num.to_integral_value():
+            return int(num), den
+    if fee_den is not None:
+        raise ValueError(f"fee {fee!r} cannot be written with fee_den={fee_den}; "
+                         f"it would need fee_num={num.normalize()}")
+    raise ValueError(f"fee {fee!r} is finer than 0.01% and cannot be written with fee_den=10000; "
+                     "pass a fee_den that writes it exactly")
+
+
 class UniswapV2(Pool):
     venue = "UniswapV2"
 
     def __init__(self, token0: Token, token1: Token, reserves, fee: Union[str, float] = "0.30%",
-                 fee_den: int = 1000):
+                 fee_den: Optional[int] = None):
         r0, r1 = (Amount.parse(r, {token0.symbol: token0, token1.symbol: token1})
                   for r in reserves)
-        f = _pct(fee)                            # 0.30% -> keep 99.70%
-        self._fee_num = int((1 - f) * fee_den)
-        self._fee_den = fee_den
+        self._fee_num, self._fee_den = _fee_fraction(fee, fee_den)
         super().__init__(token0, token1,
                          AmmCurve.constant_product(r0.wei, r1.wei, self._fee_num, self._fee_den))
 

@@ -15,8 +15,8 @@ namespace detail
 
 // Sample excess kurtosis of the last `period` inputs. O(period) per step: an
 // exact two-pass computation over the ring, not a running-moment update. A
-// NaN in the window gives NaN for that window; a zero-variance window gives
-// NaN.
+// NaN in the window gives NaN for that window; a flat window (all
+// values equal) gives NaN.
 class KurtosisKernel
 {
  public:
@@ -30,6 +30,10 @@ class KurtosisKernel
       return std::nan("");
     }
     const auto w = _win.window();
+    if (isFlat(w))
+    {
+      return std::nan("");
+    }
     const double p = static_cast<double>(_period);
 
     double mean = 0;

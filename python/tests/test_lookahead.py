@@ -249,6 +249,71 @@ class MissedFormsTests(unittest.TestCase):
         report = lookahead.analyze_source("future_window = df.iloc[i:i+3]\n")
         self.assertIn("forward_slice", [f.rule for f in report.findings])
 
+    def test_slice_ending_at_the_current_bar_is_not_flagged(self) -> None:
+        # The upper bound is exclusive, so `i + 1` stops at the current
+        # row: these read nothing from the future (#758).
+        for expr in ("close[i-19:i+1]", "close[:i+1]", "close[i-19:1+i]", "close[i:i+1]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(close, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], [])
+
+    def test_slice_ending_two_or_more_past_the_current_bar_is_flagged(self) -> None:
+        for expr in ("close[i:i+3]", "close[i-19:i+2]", "close[i:2+i]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(close, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], ["forward_slice"])
+
+    def test_loc_slice_ending_at_i_plus_1_is_flagged(self) -> None:
+        # A .loc slice includes its upper bound, so i + 1 is a future row.
+        for expr in ("df.loc[:i+1]", "df.loc[i-19:i+1]", "df.close.loc[:i+1]",
+                     'df.loc[i-19:i+1, "close"]', "df.loc[:1+i]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(df, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], ["forward_slice"])
+
+    def test_loc_slice_ending_at_the_current_bar_is_not_flagged(self) -> None:
+        for expr in ("df.loc[:i]", "df.loc[i-19:i]", 'df.loc[i-19:i, "close"]'):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(df, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], [])
+
+    def test_iloc_slice_ending_at_i_plus_1_is_not_flagged(self) -> None:
+        # .iloc excludes its upper bound, like a plain array.
+        for expr in ("df.iloc[:i+1]", "df.iloc[i-19:i+1]", "df.close.iloc[:i+1]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(df, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], [])
+
+    def test_slice_inside_a_tuple_index_matches_the_slice_alone(self) -> None:
+        cases = {
+            "df.iloc[i:i+3, 0]": ["forward_slice"],
+            "arr[i:i+3, 0]": ["forward_slice"],
+            "arr[0, i:i+3]": ["forward_slice"],
+            "df.loc[i-19:i+1, 'close']": ["forward_slice"],
+            "df.iloc[i:, 0]": ["open_upper_slice_in_callback"],
+            "df.loc[i:, 'close']": ["open_upper_slice_in_callback"],
+            "arr[0, i:]": ["open_upper_slice_in_callback"],
+            "df.iloc[i-19:i+1, 0]": [],
+            "df.iloc[:i, 0]": [],
+            "df.iloc[0:, 0]": [],
+            "df.iloc[i, j:j+3]": [],
+            "df.iloc[i, j:]": [],
+        }
+        for expr, rules in cases.items():
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def on_bar(df, arr, i, j):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], rules)
+
+    def test_write_to_a_slice_inside_a_tuple_index_is_not_flagged(self) -> None:
+        for expr in ("df.iloc[i:i+3, 0]", "arr[0, i:]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def on_bar(df, arr, i):\n    {expr} = 0\n")
+                self.assertEqual(report.findings, [])
+
+    def test_index_one_past_the_current_bar_is_still_flagged(self) -> None:
+        report = lookahead.analyze_source("def signal(close, i):\n    return close[i + 1]\n")
+        self.assertEqual([f.rule for f in report.findings], ["forward_index_add"])
+
     def test_forward_index_write_target_is_not_flagged(self) -> None:
         # A write is not a lookahead read.
         report = lookahead.analyze_source("out[i + 1] = v\n")

@@ -6,7 +6,7 @@ The "why" behind the C ABI / pybind11 / NAPI / Codon split. Adapted from the int
 
 A single source of truth for the lrvx public API surface so that:
 
-- `lrvx_capi.h` is generated, not hand-edited.
+- `lrvx_capi.h` is checked against the spec: signatures, macros and struct fields.
 - Codon bindings are generated.
 - ABI snapshot diffing is mechanical.
 - Stub artifacts (`.pyi`, `.d.ts`, `llms.txt`, MCP context) stay in sync with the shipped surface.
@@ -61,12 +61,14 @@ Same as B, but the annotations live on a dedicated **spec header** (`include/lrv
 
 Out of the spec header, the codegen pipeline emits:
 
-- `include/lrvx/capi/lrvx_capi.h` (the live header bindings consume)
 - `tools/codegen/golden/lrvx_capi.{h,codon,md}` (golden reference + Codon FFI + Markdown)
+- `include/lrvx/capi/lrvx_capi_layout.h` and `codon/lrvx/layout.codon` (struct layouts)
 - `.api/c-api.snapshot` (signature snapshot for ABI gating)
 - `mcp/lrvx_mcp/data/c-api.snapshot` (data the lrvx-mcp server bundles)
 
 Run `bash tools/codegen/scripts/regenerate.sh` to rebuild all of those atomically. CI verifies they're in sync.
+
+`include/lrvx/capi/lrvx_capi.h`, the live header bindings consume, is kept by hand next to the spec, because it carries the calling contract and per-function comments. CI compares its signatures, macros and struct fields with the golden header.
 
 ## What is *not* generated (and why)
 
@@ -89,8 +91,8 @@ If a future use case appears for "C ABI from Python via ctypes" (e.g. for a bind
 
 The diagram in [architecture-overview.md](architecture-overview.md) shows the runtime layout. From an IDL-spec-edit perspective:
 
-1. You edit `lrvx_capi_spec.hpp`.
-2. `regenerate.sh` derives `lrvx_capi.h`, the Codon golden file, the markdown reference, and the snapshots.
+1. You edit `lrvx_capi_spec.hpp` and make the same change in `lrvx_capi.h`.
+2. `regenerate.sh` derives the golden header, the Codon golden file, the markdown reference, and the snapshots.
 3. You implement the C++ side in `src/capi/lrvx_capi.cpp`.
 4. You **hand-write** the pybind11 wrapper in `python/` and the NAPI wrapper in `node/src/`.
 5. The [parity gate](parity-gate.md) catches it if you forget steps 4.

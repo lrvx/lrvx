@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import sys
@@ -182,6 +184,118 @@ class CliInitTests(unittest.TestCase):
             cli.cmd_init(_ns())
         self.assertIn("not valid JSON", str(ctx.exception))
 
+    def _print(self, **kwargs) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.cmd_init(_ns(print=True, **kwargs)), 0)
+        return out.getvalue()
+
+    def test_print_shows_exactly_what_init_writes(self) -> None:
+        target = Path(self.tmp) / ".mcp.json"
+        other = {"command": "x"}
+        flox = {"command": "flox-mcp", "env": {"FLOX_CONTROL_TOKEN": "old"}}
+        cases = (
+            ("no file", None, {}),
+            ("another server", {"other": other}, {}),
+            ("a flox entry", {"other": other, "flox": flox}, {}),
+            ("an lrvx entry", {"lrvx": other}, {"overwrite": True}),
+        )
+        for name, servers, flags in cases:
+            with self.subTest(name):
+                target.unlink(missing_ok=True)
+                if servers is not None:
+                    target.write_text(json.dumps({"mcpServers": servers}))
+                before = target.read_text() if servers is not None else None
+                printed = self._print(**flags)
+                after = target.read_text() if target.exists() else None
+                self.assertEqual(after, before)
+                self.assertEqual(cli.cmd_init(_ns(**flags)), 0)
+                self.assertEqual(printed, target.read_text())
+
+    def test_print_refuses_what_init_refuses(self) -> None:
+        target = Path(self.tmp) / ".mcp.json"
+        target.write_text(json.dumps({"mcpServers": {"lrvx": {}}}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.cmd_init(_ns(print=True)), 2)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_wrong_shape_is_a_clear_error_and_keeps_the_file(self) -> None:
+        target = Path(self.tmp) / ".mcp.json"
+        for text in (
+            "null",
+            "[]",
+            '{"mcpServers": null}',
+            '{"mcpServers": []}',
+            '{"mcpServers": {"flox": {"command": "flox-mcp", "env": "x"}}}',
+        ):
+            for flags in ({}, {"print": True}):
+                with self.subTest(text=text, **flags):
+                    target.write_text(text)
+                    with self.assertRaises(SystemExit) as ctx:
+                        cli.cmd_init(_ns(**flags))
+                    # Not the bare name: the path has to say which file.
+                    self.assertIn(str(Path.cwd() / ".mcp.json"),
+                                  str(ctx.exception))
+                    self.assertEqual(target.read_text(), text)
+
+    def test_keeps_a_flox_entry_with_args_that_are_no_list(self) -> None:
+        odd = {"command": "flox-mcp", "args": 5}
+        target = Path(self.tmp) / ".mcp.json"
+        target.write_text(json.dumps({"mcpServers": {"flox": odd}}))
+        self.assertEqual(cli.cmd_init(_ns()), 0)
+        self.assertEqual(
+            json.loads(target.read_text())["mcpServers"]["flox"], odd)
+
+
+@unittest.skipUnless(os.name == "posix", "file modes are a POSIX feature")
+class ConfigFileModeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="lrvx-mcp-mode-")
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        self.addCleanup(os.umask, os.umask(0o022))
+        os.chdir(tmp.name)
+        self.target = Path(tmp.name) / ".mcp.json"
+
+    def _mode(self) -> int:
+        return self.target.stat().st_mode & 0o777
+
+    def test_new_file_with_a_token_is_private(self) -> None:
+        self.assertEqual(cli.cmd_init(_ns(token="secret")), 0)
+        self.assertEqual(self._mode(), 0o600)
+
+    def test_new_file_is_private_from_the_moment_it_is_created(self) -> None:
+        modes = []
+        real_open = os.open
+
+        def spy(*args, **kwargs) -> int:
+            fd = real_open(*args, **kwargs)
+            modes.append(os.fstat(fd).st_mode & 0o777)
+            return fd
+
+        with patch.object(cli.os, "open", spy):
+            cli.cmd_init(_ns(token="secret"))
+        self.assertEqual(modes, [0o600])
+
+    def test_existing_file_becomes_private_with_a_token(self) -> None:
+        self.target.write_text('{"mcpServers": {}}')
+        self.target.chmod(0o644)
+        self.assertEqual(cli.cmd_init(_ns(token="secret")), 0)
+        self.assertEqual(self._mode(), 0o600)
+
+    def test_token_of_a_replaced_flox_entry_makes_the_file_private(
+            self) -> None:
+        self.target.write_text(json.dumps({"mcpServers": {"flox": {
+            "command": "flox-mcp", "env": {"FLOX_CONTROL_TOKEN": "old"}}}}))
+        self.target.chmod(0o644)
+        self.assertEqual(cli.cmd_init(_ns()), 0)
+        self.assertEqual(self._mode(), 0o600)
+
+    def test_file_without_a_token_keeps_the_usual_mode(self) -> None:
+        self.assertEqual(cli.cmd_init(_ns()), 0)
+        self.assertEqual(self._mode(), 0o644)
+
 
 class DispatcherTests(unittest.TestCase):
     """The `lrvx-mcp` entry point preserves back-compat: bare invocation
@@ -220,6 +334,20 @@ class DispatcherTests(unittest.TestCase):
             rc = cli.main(["serve"])
         self.assertEqual(rc, 0)
         mock_serve.assert_called_once()
+
+    def test_unknown_command_is_an_error_and_does_not_start_the_server(
+            self) -> None:
+        for command in ("int", "--serve"):
+            with self.subTest(command=command), patch.object(
+                    sys.modules["lrvx_mcp.server"], "main",
+                    return_value=0) as mock_serve:
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), \
+                        self.assertRaises(SystemExit) as ctx:
+                    cli.main([command])
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("lrvx-mcp", err.getvalue())
+                mock_serve.assert_not_called()
 
     def test_python_dash_m_runs_the_cli(self) -> None:
         # `init --print` needs no MCP SDK and writes nothing.

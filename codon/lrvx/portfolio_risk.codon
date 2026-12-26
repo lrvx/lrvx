@@ -13,6 +13,9 @@ from lrvx.abi import check_abi_version
 from C import lrvx_portfolio_risk_create(cobj, f64) -> cobj
 from C import lrvx_portfolio_risk_destroy(cobj)
 from C import lrvx_portfolio_risk_update(cobj, cobj, cobj, u8)
+from C import lrvx_clear_last_error()
+from C import lrvx_last_error_code() -> i32
+from C import lrvx_last_error_message() -> cobj
 from C import lrvx_portfolio_risk_remove(cobj, cobj)
 from C import lrvx_portfolio_risk_reset_kill_switch(cobj)
 from C import lrvx_portfolio_risk_check_order(cobj, cobj, f64, cobj, cobj) -> u8
@@ -116,8 +119,13 @@ class PortfolioRiskAggregator:
 
     def update(self, name: str, fields: StrategyFields, field_mask: int):
         buf = _build_fields_struct(fields)
+        # The C function returns nothing and only records a refusal, such as
+        # a NaN in a field (#724), so read the recorded error after the call.
+        lrvx_clear_last_error()
         lrvx_portfolio_risk_update(self._h, name.c_str(), cobj(buf),
                                    u8(field_mask))
+        if int(lrvx_last_error_code()) != 0:
+            raise ValueError(str.from_ptr(lrvx_last_error_message()))
 
     def remove(self, name: str):
         lrvx_portfolio_risk_remove(self._h, name.c_str())

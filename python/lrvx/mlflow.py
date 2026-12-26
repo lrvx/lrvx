@@ -24,7 +24,7 @@ import math
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 
 # Subset of stats keys that are numerically meaningful as MLflow
@@ -54,31 +54,58 @@ def _import_mlflow():
         ) from exc
 
 
-def _equity_csv_bytes(equity_curve: Sequence[Mapping[str, Any]]) -> bytes:
+# What ``equity_curve`` and ``trades`` accept: the dict of equal-length
+# columns that ``BacktestRunner`` returns, or a list with one dict per row.
+Table = Union[Mapping[str, Sequence[Any]], Sequence[Mapping[str, Any]]]
+
+
+def _rows(table: Optional[Table]) -> List[Mapping[str, Any]]:
+    """The rows of ``table``, in either of the two shapes."""
+    if table is None:
+        return []
+    if not isinstance(table, Mapping):
+        return list(table)
+    columns: Dict[str, List[Any]] = {
+        # tolist() turns numpy values into plain Python numbers.
+        name: col.tolist() if hasattr(col, "tolist") else list(col)
+        for name, col in table.items()
+    }
+    lengths = {name: len(col) for name, col in columns.items()}
+    if len(set(lengths.values())) > 1:
+        raise ValueError(f"columns have different lengths: {lengths}")
+    return [dict(zip(columns, values)) for values in zip(*columns.values())]
+
+
+def _equity_csv_bytes(equity_curve: Table) -> bytes:
     """Serialize the equity curve to CSV.
 
-    Accepts the list-of-dicts shape returned by ``BacktestRunner.equity_curve()``
-    (keys: ``timestamp_ns``, ``equity``, ``drawdown_pct``).
+    Accepts the dict of columns returned by ``BacktestRunner.equity_curve()``
+    (keys: ``timestamp_ns``, ``equity``, ``drawdown_pct``) or a list of dicts
+    with these keys.
     """
-    if not equity_curve:
+    rows = _rows(equity_curve)
+    if not rows:
         return b""
-    fieldnames = list(equity_curve[0].keys())
+    fieldnames = list(rows[0].keys())
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=fieldnames)
     writer.writeheader()
-    for row in equity_curve:
+    for row in rows:
         writer.writerow(row)
     return buf.getvalue().encode("utf-8")
 
 
-def _trades_csv_bytes(trades: Sequence[Mapping[str, Any]]) -> bytes:
-    if not trades:
+def _trades_csv_bytes(trades: Table) -> bytes:
+    """Serialize the trades to CSV. Accepts the dict of columns returned by
+    ``BacktestRunner.trades()`` or a list with one dict per trade."""
+    rows = _rows(trades)
+    if not rows:
         return b""
     # Use a stable column order: any keys in the first trade come first,
     # any extra keys in later rows append in observed order.
-    fieldnames: List[str] = list(trades[0].keys())
+    fieldnames: List[str] = list(rows[0].keys())
     seen = set(fieldnames)
-    for row in trades[1:]:
+    for row in rows[1:]:
         for k in row.keys():
             if k not in seen:
                 fieldnames.append(k)
@@ -86,18 +113,17 @@ def _trades_csv_bytes(trades: Sequence[Mapping[str, Any]]) -> bytes:
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=fieldnames)
     writer.writeheader()
-    for row in trades:
+    for row in rows:
         writer.writerow(row)
     return buf.getvalue().encode("utf-8")
 
 
-def _equity_png_bytes(
-    equity_curve: Sequence[Mapping[str, Any]]
-) -> Optional[bytes]:
+def _equity_png_bytes(equity_curve: Table) -> Optional[bytes]:
     """Render a small equity-curve PNG via matplotlib if it's available.
 
-    Returns None if matplotlib is not installed — the CSV artifact is
-    always logged anyway, so the MLflow run is still useful.
+    Accepts the same shapes as :func:`_equity_csv_bytes`. Returns None if
+    matplotlib is not installed — the CSV artifact is always logged
+    anyway, so the MLflow run is still useful.
     """
     try:
         import matplotlib  # type: ignore
@@ -105,11 +131,12 @@ def _equity_png_bytes(
         import matplotlib.pyplot as plt  # type: ignore
     except ImportError:
         return None
-    if not equity_curve:
+    rows = _rows(equity_curve)
+    if not rows:
         return None
 
-    xs = [row.get("timestamp_ns", i) for i, row in enumerate(equity_curve)]
-    ys = [row.get("equity") for row in equity_curve]
+    xs = [row.get("timestamp_ns", i) for i, row in enumerate(rows)]
+    ys = [row.get("equity") for row in rows]
     if any(y is None for y in ys):
         return None
 
@@ -129,25 +156,25 @@ def _equity_png_bytes(
 def _flush_artifacts_to(
     mlflow,
     *,
-    equity_curve: Optional[Sequence[Mapping[str, Any]]],
-    trades: Optional[Sequence[Mapping[str, Any]]],
+    equity_curve: Optional[Table],
+    trades: Optional[Table],
     html_report: Optional[str],
 ) -> None:
     """Write artifacts via temporary files (``mlflow.log_artifact``
     expects a real path)."""
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
-        if equity_curve:
-            (td_path / "equity_curve.csv").write_bytes(
-                _equity_csv_bytes(equity_curve)
-            )
+        equity_csv = _equity_csv_bytes(equity_curve or [])
+        if equity_csv:
+            (td_path / "equity_curve.csv").write_bytes(equity_csv)
             mlflow.log_artifact(str(td_path / "equity_curve.csv"))
             png = _equity_png_bytes(equity_curve)
             if png is not None:
                 (td_path / "equity_curve.png").write_bytes(png)
                 mlflow.log_artifact(str(td_path / "equity_curve.png"))
-        if trades:
-            (td_path / "trades.csv").write_bytes(_trades_csv_bytes(trades))
+        trades_csv = _trades_csv_bytes(trades or [])
+        if trades_csv:
+            (td_path / "trades.csv").write_bytes(trades_csv)
             mlflow.log_artifact(str(td_path / "trades.csv"))
         if html_report:
             html_path = Path(html_report)
@@ -183,8 +210,8 @@ def _log_stats(mlflow, stats: Mapping[str, Any]) -> None:
 def log_backtest(
     stats: Mapping[str, Any],
     *,
-    equity_curve: Optional[Sequence[Mapping[str, Any]]] = None,
-    trades: Optional[Sequence[Mapping[str, Any]]] = None,
+    equity_curve: Optional[Table] = None,
+    trades: Optional[Table] = None,
     params: Optional[Mapping[str, Any]] = None,
     run_name: Optional[str] = None,
     experiment: Optional[str] = None,
@@ -202,7 +229,9 @@ def log_backtest(
     are logged via ``log_param`` so MLflow displays them in the run
     overview. ``equity_curve`` and ``trades`` are written to CSV
     (plus a PNG of the equity curve when matplotlib is installed) and
-    attached as artifacts. ``html_report`` is a path to the file
+    attached as artifacts. Both accept the dict of columns that
+    ``BacktestRunner`` returns, or a list of dicts, one per row. An
+    empty one writes no artifact. ``html_report`` is a path to the file
     written by :func:`lrvx.report.write_html` and is attached as
     an artifact verbatim.
     """
@@ -254,11 +283,14 @@ class MlflowLogger:
         self,
         stats: Mapping[str, Any],
         *,
-        equity_curve: Optional[Sequence[Mapping[str, Any]]] = None,
-        trades: Optional[Sequence[Mapping[str, Any]]] = None,
+        equity_curve: Optional[Table] = None,
+        trades: Optional[Table] = None,
         params: Optional[Mapping[str, Any]] = None,
         html_report: Optional[str] = None,
     ) -> None:
+        """Log a finished backtest in this run. The arguments are those of
+        :func:`log_backtest`; ``equity_curve`` and ``trades`` are a dict of
+        columns or a list of dicts."""
         if params:
             self.log_params(params)
         _log_stats(self._mlflow, stats)

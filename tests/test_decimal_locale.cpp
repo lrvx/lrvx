@@ -19,7 +19,10 @@
 #include <gtest/gtest.h>
 
 #include <clocale>
+#include <iomanip>
+#include <limits>
 #include <locale>
+#include <sstream>
 #include <string>
 
 using namespace lrvx;
@@ -101,4 +104,64 @@ TEST(DecimalToString, RoundsTheSeventhDigitRatherThanTruncating)
   EXPECT_EQ(Price::fromRaw(199).toString(), "0.000002");
   EXPECT_EQ(Price::fromRaw(-199).toString(), "-0.000002");
   EXPECT_EQ(Price::fromRaw(99999999).toString(), "1.000000");
+}
+
+namespace
+{
+
+template <typename T>
+std::string streamed(const T& value)
+{
+  std::ostringstream os;
+  os << value;
+  return os.str();
+}
+
+// Comma for the decimal point, a dot between groups of three. A facet of our
+// own, so the test does not depend on the locales of the host.
+struct CommaDecimal : std::numpunct<char>
+{
+  char do_decimal_point() const override { return ','; }
+  char do_thousands_sep() const override { return '.'; }
+  std::string do_grouping() const override { return "\3"; }
+};
+
+}  // namespace
+
+TEST(DecimalStream, PrintsEveryDigitWithoutTrailingZeros)
+{
+  EXPECT_EQ(streamed(Price::fromDouble(98765.43)), "98765.43");
+  EXPECT_EQ(streamed(Quantity::fromDouble(1234567.25)), "1234567.25");
+  EXPECT_EQ(streamed(Price::fromRaw(1)), "0.00000001");
+  EXPECT_EQ(streamed(Price::fromRaw(-1)), "-0.00000001");
+  EXPECT_EQ(streamed(Price::fromDouble(-1.5)), "-1.5");
+  EXPECT_EQ(streamed(Price::fromDouble(100.0)), "100");
+  EXPECT_EQ(streamed(Price::fromRaw(0)), "0");
+}
+
+TEST(DecimalStream, PrintsTheEndsOfTheRange)
+{
+  EXPECT_EQ(streamed(Price::fromRaw(std::numeric_limits<int64_t>::max())), "92233720368.54775807");
+  EXPECT_EQ(streamed(Price::fromRaw(std::numeric_limits<int64_t>::min())), "-92233720368.54775808");
+}
+
+TEST(DecimalStream, IgnoresTheStateOfTheStreamAndLeavesItAlone)
+{
+  std::ostringstream os;
+  os.imbue(std::locale(std::locale::classic(), new CommaDecimal));
+  os << std::setprecision(2) << std::scientific << std::showpos;
+  const auto flags = os.flags();
+
+  os << Price::fromDouble(98765.43);
+
+  EXPECT_EQ(os.str(), "98765.43");
+  EXPECT_EQ(os.precision(), 2);
+  EXPECT_EQ(os.flags(), flags);
+}
+
+TEST(DecimalStream, KeepsTheWidth)
+{
+  std::ostringstream os;
+  os << std::setw(6) << Price::fromDouble(1.5) << '|' << Price::fromDouble(1.5);
+  EXPECT_EQ(os.str(), "   1.5|1.5");
 }

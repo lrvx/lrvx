@@ -36,7 +36,9 @@ flat `fee_rate`.
 Funding and liquidation are not applied: both are driven by explicit calls
 (`FundingSchedule` settlement, `LiquidationEngine.on_marks`), not by the
 replay loop. Read the result as "this venue's fill mechanics and fees",
-not "this venue's full economics".
+not "this venue's full economics". To liquidate inside a replay the
+strategy has to mirror its fills into the stack's account first; see
+[Liquidation in a replay](../how-to/realistic-backtest.md#liquidation-in-a-replay).
 
 See [Realistic backtest in one call](../how-to/realistic-backtest.md)
 and [Cross-margin accounts](../how-to/cross-margin.md).

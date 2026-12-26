@@ -96,6 +96,9 @@ for (const [name, [Cls, floor, batch]] of Object.entries(ROWS)) {
   }
 }
 refused(() => lrvx.kama(c, 0), 'kama batch (0)');
+// Not in the registry (three series), so it has no class.
+refused(() => lrvx.adx(h, l, c, 0), 'adx batch (0)');
+works(() => lrvx.adx(h, l, c, 1), 'adx batch (1)');
 
 // The refused constructor left no half-built object behind.
 const sma = new lrvx.SMA(3);

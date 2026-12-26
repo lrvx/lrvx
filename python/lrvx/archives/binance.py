@@ -291,7 +291,7 @@ def _write_metadata(
     meta_path = out_tape / "metadata.json"
     if meta_path.exists():
         try:
-            existing = json.loads(meta_path.read_text())
+            existing = json.loads(meta_path.read_text(encoding="utf-8"))
             # Merge: widen time range, sum trades, dedup symbols.
             old_start = existing.get("recording_start") or meta["recording_start"]
             old_end = existing.get("recording_end") or meta["recording_end"]
@@ -321,7 +321,7 @@ def _write_metadata(
             pass
 
     out_tape.mkdir(parents=True, exist_ok=True)
-    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True))
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
 
 
 # ── Single-day conversion ───────────────────────────────────────────
@@ -492,8 +492,6 @@ def range_to_lrvx(
     _range.check_workers(workers)
     check_symbol(symbol, market)
     days = _range.days_between(date_from, date_to)
-    if not days:
-        return ConvertStats()
     mirror = _cache.exchange_dir("binance", mirror)
 
     def _ensure(day: date) -> Path:
@@ -1106,7 +1104,7 @@ def _write_book_metadata(out_tape: Path, *,
     if not meta_path.exists():
         return
     try:
-        meta = json.loads(meta_path.read_text())
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
     meta["has_book_snapshots"] = True
@@ -1114,7 +1112,7 @@ def _write_book_metadata(out_tape: Path, *,
     meta["total_book_updates"] = int(meta.get("total_book_updates", 0)) + int(updates_added)
     if int(meta.get("book_depth", 0)) < depth:
         meta["book_depth"] = int(depth)
-    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True))
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
 
 
 # ── Multi-day book range ────────────────────────────────────────────
@@ -1158,8 +1156,6 @@ def range_book_to_lrvx(
     check_symbol(symbol, market)
 
     days = _range.days_between(date_from, date_to)
-    if not days:
-        return BookConvertStats()
     mirror = _cache.exchange_dir("binance", mirror)
 
     def _ensure(day: date) -> Path:

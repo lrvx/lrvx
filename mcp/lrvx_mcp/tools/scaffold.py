@@ -76,7 +76,7 @@ def scaffold_strategy(language: Optional[str] = None,
             f"This is a packaging bug — reinstall lrvx-mcp or report it."
         )
 
-    raw = tmpl_path.read_text()
+    raw = tmpl_path.read_text(encoding="utf-8")
     rendered = string.Template(raw).safe_substitute(name=name)
 
     fence_lang = {

@@ -244,6 +244,12 @@ class ImbalanceBarPolicy
 };
 ```
 
+`_threshold` is set once and never changes. If your policy keeps state that
+changes from bar to bar, such as the previous bar's close, give it a
+`void reset() noexcept` that clears it. `BarAggregator::start()` calls
+`reset()` when the policy has one, so a second run doesn't start from the
+state the first run left behind. `HeikinAshiBarPolicy` works this way.
+
 ## Using with MultiTimeframeAggregator
 
 Custom policies work with `MultiTimeframeAggregator` via the variant-based interface:

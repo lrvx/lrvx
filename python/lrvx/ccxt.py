@@ -91,10 +91,11 @@ Mapped to ccxt's unified ``create_order`` API:
   ``LIMIT``                   → ``create_limit_<side>_order``
   ``STOP_MARKET``             → ``create_order(type='stop_market', params={'stopPrice': trigger})``
   ``STOP_LIMIT``              → ``create_order(type='stop_limit',  params={'stopPrice': trigger}, price=limit)``
-  ``TAKE_PROFIT_MARKET``      → ``create_order(type='take_profit_market', params={'stopPrice': trigger})``
-  ``TAKE_PROFIT_LIMIT``       → ``create_order(type='take_profit_limit',  params={'stopPrice': trigger}, price=limit)``
-  ``TRAILING_STOP``           → ``create_order(type='trailing_stop_market', params={'trailingDelta': offset})``
-  ``TRAILING_STOP_PERCENT``   → ``create_order(type='trailing_stop_market', params={'callbackRate': bps/100})``
+  ``TP_MARKET``               → ``create_order(type='take_profit_market', params={'stopPrice': trigger})``
+  ``TP_LIMIT``                → ``create_order(type='take_profit_limit',  params={'stopPrice': trigger}, price=limit)``
+  ``TRAILING_STOP``           → ``create_order(type='trailing_stop_market', params=...)`` with
+                                ``{'callbackRate': bps/100}`` when ``trailing_bps`` > 0,
+                                else ``{'trailingDelta': offset}`` from ``trailing_offset``
   ``CLOSE_POSITION``          → ``create_order(type='market', params={'reduceOnly': True})``
   ``CANCEL``                  → ``cancel_order(ccxt_id, ccxt_sym)``
   ``CANCEL_ALL``              → ``cancel_order`` for every tracked id on this symbol
@@ -113,7 +114,8 @@ defaults. To customise per exchange, subclass and override the
 relevant ``_place_*`` method.
 
 Order types outside the table dispatch to ``on_error`` as
-``UnsupportedOrderType``. The exchange call is skipped.
+``UnsupportedOrderType`` and report ``REJECTED`` to the strategy. The
+exchange call is skipped.
 
 Order updates
 -------------
@@ -126,6 +128,15 @@ produces and handed to ``Runner.on_order_event``:
   ``filled`` grew, order still working           → ``PARTIALLY_FILLED`` → ``on_fill``
   ``filled`` grew, ``closed`` or nothing remains → ``FILLED``    → ``on_fill``
   ``canceled`` / ``expired`` / ``rejected``      → ``CANCELED`` / ``EXPIRED`` / ``REJECTED`` → ``on_order_update``
+
+When a placement is refused by the exchange (``ccxt.ExchangeError`` and its
+subclasses) or by the broker before sending (invalid quantity or price,
+unsupported order type), ``on_error`` is called, the strategy receives
+``REJECTED`` with the reason in ``on_order_update``, and ``Runner.order_closed``
+is called for the order. When a placement fails with an unknown outcome
+(``ccxt.NetworkError``, including timeouts), ``on_error`` is called and no
+``REJECTED`` is emitted because the order may still be live. Failed cancels
+and modifies call ``on_error`` without ending the order.
 
 ccxt reports an order's running totals. ``event.fill_qty`` is the
 quantity of this fill alone (the growth of ``filled`` since the last
@@ -270,10 +281,9 @@ _CCXT_ORDER_TYPE = {
     "LIMIT": "limit",
     "STOP_MARKET": "stop_market",
     "STOP_LIMIT": "stop_limit",
-    "TAKE_PROFIT_MARKET": "take_profit_market",
-    "TAKE_PROFIT_LIMIT": "take_profit_limit",
+    "TP_MARKET": "take_profit_market",
+    "TP_LIMIT": "take_profit_limit",
     "TRAILING_STOP": "trailing_stop_market",
-    "TRAILING_STOP_PERCENT": "trailing_stop_market",
     "CLOSE_POSITION": "market",
 }
 
@@ -291,8 +301,8 @@ _LRVX_ORDER_TYPE = {
     "limit": "limit",
     "stop_market": "stop_market",
     "stop_limit": "stop_limit",
-    "take_profit_market": "take_profit_market",
-    "take_profit_limit": "take_profit_limit",
+    "take_profit_market": "tp_market",
+    "take_profit_limit": "tp_limit",
     "trailing_stop_market": "trailing_stop",
 }
 
@@ -303,6 +313,90 @@ _FINISHED_ORDERS_KEPT = 4096
 # Types with a trigger and no limit price.
 _TRIGGER_AT_MARKET_TYPES = frozenset(
     {"stop_market", "take_profit_market", "trailing_stop_market"})
+
+# Signals that act on existing orders rather than placing a new one.
+_NON_PLACEMENT_ORDER_TYPES = frozenset({"CANCEL", "CANCEL_ALL", "MODIFY"})
+
+# Exception class names from ccxt's base hierarchy, used when ccxt is not
+# installed (or when tests inject fake exchange errors without importing it).
+_CCXT_NETWORK_ERROR_NAMES = frozenset({
+    "NetworkError",
+    "DDoSProtection",
+    "RateLimitExceeded",
+    "ExchangeNotAvailable",
+    "OnMaintenance",
+    "InvalidNonce",
+    "ChecksumError",
+    "RequestTimeout",
+})
+
+_CCXT_EXCHANGE_ERROR_NAMES = frozenset({
+    "ExchangeError",
+    "AuthenticationError",
+    "PermissionDenied",
+    "AccountNotEnabled",
+    "AccountSuspended",
+    "ArgumentsRequired",
+    "BadRequest",
+    "BadSymbol",
+    "OperationRejected",
+    "NoChange",
+    "MarginModeAlreadySet",
+    "MarketClosed",
+    "ManualInteractionNeeded",
+    "RestrictedLocation",
+    "InsufficientFunds",
+    "InvalidAddress",
+    "AddressPending",
+    "InvalidOrder",
+    "OrderNotFound",
+    "OrderNotCached",
+    "OrderImmediatelyFillable",
+    "OrderNotFillable",
+    "DuplicateOrderId",
+    "ContractUnavailable",
+    "NotSupported",
+    "InvalidProxySettings",
+    "ExchangeClosedByUser",
+})
+
+
+def _ccxt_error_class(name: str) -> Optional[type]:
+    try:
+        import ccxt  # type: ignore
+    except ImportError:
+        return None
+    cls = getattr(ccxt, name, None)
+    return cls if isinstance(cls, type) else None
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return True
+    net_cls = _ccxt_error_class("NetworkError")
+    if net_cls is not None and isinstance(exc, net_cls):
+        return True
+    return any(cls.__name__ in _CCXT_NETWORK_ERROR_NAMES for cls in type(exc).__mro__)
+
+
+def _is_exchange_error(exc: BaseException) -> bool:
+    if _is_network_error(exc):
+        return False
+    ex_cls = _ccxt_error_class("ExchangeError")
+    if ex_cls is not None and isinstance(exc, ex_cls):
+        return True
+    return any(cls.__name__ in _CCXT_EXCHANGE_ERROR_NAMES for cls in type(exc).__mro__)
+
+
+class _PreSendValidationError(ValueError):
+    """Raised by CcxtBroker's pre-send checks before calling the exchange."""
+
+
+def _is_placement_refusal(exc: BaseException) -> bool:
+    return (
+        isinstance(exc, (_PreSendValidationError, UnsupportedOrderType))
+        or _is_exchange_error(exc)
+    )
 
 
 @dataclass
@@ -363,6 +457,8 @@ _BOOK_DEPTH_OVERRIDE = {
 # acknowledges that only the last 500 orders can be asked for.
 _FETCH_ORDER_PARAMS = {
     "bybit": {"acknowledged": True},
+    "bybiteu": {"acknowledged": True},
+    "bybitid": {"acknowledged": True},
 }
 
 
@@ -973,12 +1069,12 @@ class CcxtBroker:
                 await self._place_stop_market(ccxt_sym, side, sig)
             elif order_type == "STOP_LIMIT":
                 await self._place_stop_limit(ccxt_sym, side, sig)
-            elif order_type == "TAKE_PROFIT_MARKET":
+            elif order_type == "TP_MARKET":
                 await self._place_tp_market(ccxt_sym, side, sig)
-            elif order_type == "TAKE_PROFIT_LIMIT":
+            elif order_type == "TP_LIMIT":
                 await self._place_tp_limit(ccxt_sym, side, sig)
-            elif order_type in ("TRAILING_STOP", "TRAILING_STOP_PERCENT"):
-                await self._place_trailing(ccxt_sym, side, sig, order_type)
+            elif order_type == "TRAILING_STOP":
+                await self._place_trailing(ccxt_sym, side, sig)
             elif order_type == "CLOSE_POSITION":
                 await self._place_close(ccxt_sym, side, sig)
             elif order_type == "CANCEL":
@@ -996,6 +1092,39 @@ class CcxtBroker:
         except BaseException as e:
             if self.on_error:
                 self.on_error(str(ccxt_sym or "?"), e)
+            if (order_type not in _NON_PLACEMENT_ORDER_TYPES
+                    and _is_placement_refusal(e)):
+                self._report_rejected(ccxt_sym, sig, order_type, side, e)
+
+    def _report_rejected(
+        self,
+        ccxt_sym: Optional[str],
+        sig: Any,
+        order_type: str,
+        side: str,
+        exc: BaseException,
+    ) -> None:
+        """Report a refused placement as REJECTED and close it in the runner."""
+        if self._runner is None:
+            return
+        lrvx_id = int(getattr(sig, "order_id", 0) or 0)
+        sym = self._ccxt_to_sym.get(ccxt_sym) if ccxt_sym else None
+        if sym is not None and side in ("buy", "sell"):
+            lrvx_type = _LRVX_ORDER_TYPE.get(
+                _CCXT_ORDER_TYPE.get(order_type, "limit"), "limit")
+            reason = str(exc) or type(exc).__name__
+            try:
+                self._runner.on_order_event(
+                    lrvx_id, int(sym), side, "REJECTED",
+                    order_type=lrvx_type,
+                    ts_ns=time.time_ns(),
+                    reject_reason=reason,
+                )
+            except BaseException as err:
+                if self.on_error:
+                    self.on_error(str(ccxt_sym or "?"), err)
+        if lrvx_id:
+            self._runner.order_closed(lrvx_id)
 
     # ── Order placement helpers ───────────────────────────────────────
 
@@ -1003,21 +1132,21 @@ class CcxtBroker:
     def _qty(sig: Any) -> float:
         q = float(getattr(sig, "quantity", 0.0))
         if q <= 0:
-            raise ValueError(f"non-positive quantity {q!r} on signal")
+            raise _PreSendValidationError(f"non-positive quantity {q!r} on signal")
         return q
 
     @staticmethod
     def _price(sig: Any) -> float:
         p = float(getattr(sig, "price", 0.0))
         if p <= 0:
-            raise ValueError(f"non-positive price {p!r} on signal")
+            raise _PreSendValidationError(f"non-positive price {p!r} on signal")
         return p
 
     @staticmethod
     def _trigger(sig: Any) -> float:
         p = float(getattr(sig, "trigger_price", 0.0))
         if p <= 0:
-            raise ValueError(f"non-positive trigger_price {p!r} on signal")
+            raise _PreSendValidationError(f"non-positive trigger_price {p!r} on signal")
         return p
 
     def _track_order(self, ccxt_sym: Optional[str], sig: Any, res: Any) -> None:
@@ -1058,19 +1187,19 @@ class CcxtBroker:
 
     async def _place_market(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("MARKET order requires a tracked symbol")
+            raise _PreSendValidationError("MARKET order requires a tracked symbol")
         qty = self._qty(sig)
         if side == "buy":
             res = await self.exchange.create_market_buy_order(sym, qty)
         elif side == "sell":
             res = await self.exchange.create_market_sell_order(sym, qty)
         else:
-            raise ValueError(f"unknown side {side!r}")
+            raise _PreSendValidationError(f"unknown side {side!r}")
         self._track_order(sym, sig, res)
 
     async def _place_limit(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("LIMIT order requires a tracked symbol")
+            raise _PreSendValidationError("LIMIT order requires a tracked symbol")
         qty = self._qty(sig)
         price = self._price(sig)
         if side == "buy":
@@ -1078,12 +1207,12 @@ class CcxtBroker:
         elif side == "sell":
             res = await self.exchange.create_limit_sell_order(sym, qty, price)
         else:
-            raise ValueError(f"unknown side {side!r}")
+            raise _PreSendValidationError(f"unknown side {side!r}")
         self._track_order(sym, sig, res)
 
     async def _place_stop_market(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("STOP_MARKET requires a tracked symbol")
+            raise _PreSendValidationError("STOP_MARKET requires a tracked symbol")
         res = await self.exchange.create_order(
             sym, "stop_market", side, self._qty(sig), None,
             {"stopPrice": self._trigger(sig)},
@@ -1092,7 +1221,7 @@ class CcxtBroker:
 
     async def _place_stop_limit(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("STOP_LIMIT requires a tracked symbol")
+            raise _PreSendValidationError("STOP_LIMIT requires a tracked symbol")
         res = await self.exchange.create_order(
             sym, "stop_limit", side, self._qty(sig), self._price(sig),
             {"stopPrice": self._trigger(sig)},
@@ -1101,7 +1230,7 @@ class CcxtBroker:
 
     async def _place_tp_market(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("TAKE_PROFIT_MARKET requires a tracked symbol")
+            raise _PreSendValidationError("TP_MARKET requires a tracked symbol")
         res = await self.exchange.create_order(
             sym, "take_profit_market", side, self._qty(sig), None,
             {"stopPrice": self._trigger(sig)},
@@ -1110,7 +1239,7 @@ class CcxtBroker:
 
     async def _place_tp_limit(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("TAKE_PROFIT_LIMIT requires a tracked symbol")
+            raise _PreSendValidationError("TP_LIMIT requires a tracked symbol")
         res = await self.exchange.create_order(
             sym, "take_profit_limit", side, self._qty(sig), self._price(sig),
             {"stopPrice": self._trigger(sig)},
@@ -1118,20 +1247,22 @@ class CcxtBroker:
         self._track_order(sym, sig, res)
 
     async def _place_trailing(
-        self, sym: Optional[str], side: str, sig: Any, kind: str,
+        self, sym: Optional[str], side: str, sig: Any,
     ) -> None:
         if not sym:
-            raise ValueError(f"{kind} requires a tracked symbol")
-        if kind == "TRAILING_STOP_PERCENT":
-            bps = int(getattr(sig, "trailing_bps", 0) or 0)
-            if bps <= 0:
-                raise ValueError(f"non-positive trailing_bps {bps!r}")
+            raise _PreSendValidationError("TRAILING_STOP requires a tracked symbol")
+        # trailing_stop() and trailing_stop_percent() send the same
+        # order_type; only the field that is set tells them apart.
+        bps = int(getattr(sig, "trailing_bps", 0) or 0)
+        offset = float(getattr(sig, "trailing_offset", 0.0) or 0.0)
+        if bps > 0:
             params = {"callbackRate": bps / 100.0}
-        else:
-            offset = float(getattr(sig, "trailing_offset", 0.0) or 0.0)
-            if offset <= 0:
-                raise ValueError(f"non-positive trailing_offset {offset!r}")
+        elif offset > 0:
             params = {"trailingDelta": offset}
+        else:
+            raise _PreSendValidationError(
+                "TRAILING_STOP needs a positive trailing_offset or "
+                f"trailing_bps, got trailing_offset={offset!r}, trailing_bps={bps!r}")
         res = await self.exchange.create_order(
             sym, "trailing_stop_market", side, self._qty(sig), None, params,
         )
@@ -1139,7 +1270,7 @@ class CcxtBroker:
 
     async def _place_close(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
-            raise ValueError("CLOSE_POSITION requires a tracked symbol")
+            raise _PreSendValidationError("CLOSE_POSITION requires a tracked symbol")
         res = await self.exchange.create_order(
             sym, "market", side, self._qty(sig), None, {"reduceOnly": True},
         )

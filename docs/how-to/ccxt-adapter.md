@@ -137,6 +137,16 @@ yours takes longer, because a fill between the check and that moment is missed. 
 reported through `on_error`. On an exchange without `fetch_order` nothing is checked, and the broker
 logs one warning.
 
+When a placement is refused by the exchange (`ccxt.ExchangeError` and its
+subclasses, such as `InsufficientFunds` or `InvalidOrder`) or by the broker
+before sending (bad quantity, bad price, unsupported order type), `on_error` is
+called, the strategy receives `REJECTED` in `on_order_update` with the error
+text as `reject_reason`, and `Runner.order_closed` is called for the order.
+When a placement fails with an unknown outcome (`ccxt.NetworkError`, including
+timeouts), `on_error` is called and no `REJECTED` event is emitted because the
+order may be live on the exchange. This applies to placements only: a failed
+cancel or modify calls `on_error` and does not end the order.
+
 `trades` and `book` yield a snapshot per call. `bbo` yields a touch-only
 frame: it lands in the strategy's touch fields without replacing the depth
 book `book` maintains, so the touch stays fresh between (often throttled)
@@ -154,10 +164,10 @@ When a strategy emits a signal (via `self.market_buy(...)` etc.), the broker's s
 | `LIMIT`                     | `create_limit_<side>_order(sym, qty, price)`                                      |
 | `STOP_MARKET`               | `create_order(sym, "stop_market", side, qty, None, {"stopPrice": trigger})`       |
 | `STOP_LIMIT`                | `create_order(sym, "stop_limit", side, qty, limit, {"stopPrice": trigger})`       |
-| `TAKE_PROFIT_MARKET`        | `create_order(sym, "take_profit_market", side, qty, None, {"stopPrice": ...})`    |
-| `TAKE_PROFIT_LIMIT`         | `create_order(sym, "take_profit_limit", side, qty, limit, {"stopPrice": ...})`    |
-| `TRAILING_STOP`             | `create_order(sym, "trailing_stop_market", side, qty, None, {"trailingDelta": offset})` |
-| `TRAILING_STOP_PERCENT`     | `create_order(sym, "trailing_stop_market", side, qty, None, {"callbackRate": bps/100})` |
+| `TP_MARKET`                 | `create_order(sym, "take_profit_market", side, qty, None, {"stopPrice": ...})`    |
+| `TP_LIMIT`                  | `create_order(sym, "take_profit_limit", side, qty, limit, {"stopPrice": ...})`    |
+| `TRAILING_STOP` with `trailing_bps > 0` (`trailing_stop_percent`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"callbackRate": bps/100})` |
+| `TRAILING_STOP` with `trailing_offset > 0` (`trailing_stop`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"trailingDelta": offset})` |
 | `CLOSE_POSITION`            | `create_order(sym, "market", side, qty, None, {"reduceOnly": True})`              |
 | `CANCEL`                    | `cancel_order(ccxt_id, ccxt_sym)` using the id and symbol tracked from the original signal |
 | `CANCEL_ALL`                | `cancel_order` for every tracked id on the symbol                                 |
@@ -167,7 +177,7 @@ A `CANCEL` or `MODIFY` signal names an order id and nothing else, so the broker 
 
 Stop, take-profit, and trailing parameter shapes differ across exchanges. The broker uses ccxt's unified-API defaults. If your exchange wants a different params dict (Binance futures uses `triggerPrice` instead of `stopPrice`, OKX uses `triggerPx`), subclass and override `_place_stop_market`, `_place_trailing`, etc.
 
-Order types outside the table dispatch to `on_error(sym, UnsupportedOrderType(...))`. The exchange call is skipped.
+Order types outside the table dispatch to `on_error(sym, UnsupportedOrderType(...))` and report `REJECTED` to the strategy. The exchange call is skipped.
 
 ## Position reconciliation
 

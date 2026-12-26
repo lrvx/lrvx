@@ -1,5 +1,6 @@
 #include "lrvx/indicator/adx.h"
 #include "lrvx/indicator/atr.h"
+#include "lrvx/indicator/autocorrelation.h"
 #include "lrvx/indicator/bar_fields.h"
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
@@ -475,6 +476,88 @@ TEST(SMA, NaNInMiddleRecovers)
   EXPECT_NEAR(result[9], 9.0, 1e-10);  // window [8,9,10]
 }
 
+static void expectSmaStreamMatches(const std::vector<double>& input, const std::vector<double>& batch)
+{
+  SMA stream(3);
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    stream.update(input[i]);
+    if (std::isnan(batch[i]))
+    {
+      EXPECT_TRUE(std::isnan(stream.value()));
+    }
+    else
+    {
+      EXPECT_SAME_VALUE(stream.value(), batch[i]);
+    }
+  }
+}
+
+// An infinite value is treated as missing, like NaN: windows that hold it give
+// NaN, and the average comes back once it slides out.
+TEST(SMA, InfinityInMiddleRecovers)
+{
+  SMA sma(3);
+  std::vector<double> input = {1, 2, 4, std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = sma.compute(input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_FALSE(std::isnan(result[6]));
+  EXPECT_NEAR(result[6], 5.0, 1e-10);
+  EXPECT_NEAR(result[7], 7.0, 1e-10);
+
+  expectSmaStreamMatches(input, result);
+}
+
+TEST(SMA, NegativeInfinityInMiddleRecovers)
+{
+  SMA sma(3);
+  std::vector<double> input = {1, 2, 4, -std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = sma.compute(input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_FALSE(std::isnan(result[6]));
+  EXPECT_NEAR(result[6], 5.0, 1e-10);
+  EXPECT_NEAR(result[7], 7.0, 1e-10);
+
+  expectSmaStreamMatches(input, result);
+}
+
+TEST(SMA, OppositeInfinitiesInWindowRecovers)
+{
+  SMA sma(3);
+  std::vector<double> input = {1, 2, 4, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = sma.compute(input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_TRUE(std::isnan(result[6]));
+  EXPECT_NEAR(result[7], 5.0, 1e-10);
+  EXPECT_NEAR(result[8], 7.0, 1e-10);
+
+  expectSmaStreamMatches(input, result);
+}
+
+TEST(SMA, InfinityAtStartRecovers)
+{
+  SMA sma(3);
+  std::vector<double> input = {std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = sma.compute(input);
+  EXPECT_TRUE(std::isnan(result[0]));
+  EXPECT_TRUE(std::isnan(result[1]));
+  EXPECT_TRUE(std::isnan(result[2]));
+  EXPECT_FALSE(std::isnan(result[3]));
+  EXPECT_NEAR(result[3], 5.0, 1e-10);
+  EXPECT_NEAR(result[4], 7.0, 1e-10);
+
+  expectSmaStreamMatches(input, result);
+}
+
 TEST(SMA, ZeroPeriodIsSafeNotOutOfBounds)
 {
   // period=0 has no well-defined window. Before the fix, `_period - 1`
@@ -535,6 +618,68 @@ TEST(Bollinger, NaNInputSkipped)
   EXPECT_FALSE(std::isnan(result.middle[6]));
 }
 
+// The bands are NaN in [firstNan, recovered) and correct from `recovered` on.
+static void expectBollingerRecovers(const std::vector<double>& input, size_t firstNan, size_t recovered)
+{
+  const auto batch = Bollinger(3, 2.0).compute(input);
+  for (size_t i = firstNan; i < recovered; ++i)
+  {
+    EXPECT_TRUE(std::isnan(batch.upper[i]));
+    EXPECT_TRUE(std::isnan(batch.middle[i]));
+    EXPECT_TRUE(std::isnan(batch.lower[i]));
+  }
+
+  const double width = 2.0 * std::sqrt(8.0 / 3.0);
+  EXPECT_NEAR(batch.upper[recovered], 5.0 + width, 1e-10);
+  EXPECT_NEAR(batch.middle[recovered], 5.0, 1e-10);
+  EXPECT_NEAR(batch.lower[recovered], 5.0 - width, 1e-10);
+  EXPECT_NEAR(batch.upper[recovered + 1], 7.0 + width, 1e-10);
+  EXPECT_NEAR(batch.middle[recovered + 1], 7.0, 1e-10);
+  EXPECT_NEAR(batch.lower[recovered + 1], 7.0 - width, 1e-10);
+
+  Bollinger stream(3, 2.0);
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    stream.update(input[i]);
+    if (std::isnan(batch.middle[i]))
+    {
+      EXPECT_TRUE(std::isnan(stream.upperValue()));
+      EXPECT_TRUE(std::isnan(stream.middleValue()));
+      EXPECT_TRUE(std::isnan(stream.lowerValue()));
+    }
+    else
+    {
+      EXPECT_SAME_VALUE(stream.upperValue(), batch.upper[i]);
+      EXPECT_SAME_VALUE(stream.middleValue(), batch.middle[i]);
+      EXPECT_SAME_VALUE(stream.lowerValue(), batch.lower[i]);
+    }
+  }
+}
+
+TEST(Bollinger, InfinityInMiddleRecovers)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  expectBollingerRecovers({1, 2, 4, inf, 3, 7, 5, 9, 6}, 3, 6);
+}
+
+TEST(Bollinger, NegativeInfinityInMiddleRecovers)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  expectBollingerRecovers({1, 2, 4, -inf, 3, 7, 5, 9, 6}, 3, 6);
+}
+
+TEST(Bollinger, OppositeInfinitiesInWindowRecovers)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  expectBollingerRecovers({1, 2, 4, inf, -inf, 3, 7, 5, 9, 6}, 3, 7);
+}
+
+TEST(Bollinger, InfinityAtStartRecovers)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  expectBollingerRecovers({inf, 3, 7, 5, 9, 6}, 0, 3);
+}
+
 TEST(Bollinger, ZeroPeriodIsSafeNotOutOfBounds)
 {
   Bollinger bb(0, 2.0);
@@ -559,6 +704,44 @@ TEST(VWAP, NaNInputSkipped)
   EXPECT_NEAR(result[4], 20.0, 1e-10);  // vwap(10,20,30) equal volumes
   EXPECT_NEAR(result[5], 30.0, 1e-10);
   EXPECT_NEAR(result[6], 40.0, 1e-10);
+}
+
+TEST(VWAP, WindowWithoutVolumeReturnsLastClose)
+{
+  VWAP vwap(3);
+  std::vector<double> close = {100.1, 100.2, 100.3, 100.1, 100.2, 100.3};
+  std::vector<double> volume = {0.1, 0.2, 0.3, 0.0, 0.0, 0.0};
+  auto result = vwap.compute(close, volume);
+  ASSERT_EQ(result.size(), close.size());
+  EXPECT_DOUBLE_EQ(result[5], 100.3);
+}
+
+TEST(VWAP, StaysInsideTheCloseRangeOfTheWindow)
+{
+  std::mt19937 rng(20261226);
+  std::uniform_real_distribution<double> price(90.0, 110.0);
+  std::uniform_real_distribution<double> exponent(-8.0, 8.0);
+  std::bernoulli_distribution traded(0.2);
+
+  std::vector<double> close(5000);
+  std::vector<double> volume(close.size());
+  for (size_t i = 0; i < close.size(); ++i)
+  {
+    close[i] = price(rng);
+    volume[i] = traded(rng) ? std::pow(10.0, exponent(rng)) : 0.0;
+  }
+
+  for (size_t window : {1, 2, 5, 20})
+  {
+    auto result = VWAP(window).compute(close, volume);
+    for (size_t i = window - 1; i < close.size(); ++i)
+    {
+      const auto first = close.begin() + static_cast<std::ptrdiff_t>(i + 1 - window);
+      const auto [low, high] = std::minmax_element(first, first + static_cast<std::ptrdiff_t>(window));
+      EXPECT_GE(result[i], *low - 1e-9) << "window " << window << ", bar " << i;
+      EXPECT_LE(result[i], *high + 1e-9) << "window " << window << ", bar " << i;
+    }
+  }
 }
 
 TEST(VWAP, ZeroWindowIsSafeNotOutOfBounds)
@@ -586,6 +769,86 @@ TEST(CCI, NaNInputSkipped)
   EXPECT_TRUE(std::isnan(result[3]));
   ASSERT_FALSE(std::isnan(result[4]));
   EXPECT_FALSE(std::isnan(result[6]));
+}
+
+static void expectCciStreamMatches(const std::vector<double>& input, const std::vector<double>& batch)
+{
+  CCI stream(3);
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    stream.update(input[i], input[i], input[i]);
+    if (std::isnan(batch[i]))
+    {
+      EXPECT_TRUE(std::isnan(stream.value()));
+    }
+    else
+    {
+      EXPECT_SAME_VALUE(stream.value(), batch[i]);
+    }
+  }
+}
+
+TEST(CCI, InfinityInMiddleRecovers)
+{
+  CCI cci(3);
+  std::vector<double> input = {1, 2, 4, std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = cci.compute(input, input, input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_FALSE(std::isnan(result[6]));
+  EXPECT_NEAR(result[6], 0.0, 1e-10);
+  EXPECT_NEAR(result[7], 100.0, 1e-10);
+
+  expectCciStreamMatches(input, result);
+}
+
+TEST(CCI, NegativeInfinityInMiddleRecovers)
+{
+  CCI cci(3);
+  std::vector<double> input = {1, 2, 4, -std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = cci.compute(input, input, input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_FALSE(std::isnan(result[6]));
+  EXPECT_NEAR(result[6], 0.0, 1e-10);
+  EXPECT_NEAR(result[7], 100.0, 1e-10);
+
+  expectCciStreamMatches(input, result);
+}
+
+TEST(CCI, OppositeInfinitiesInWindowRecovers)
+{
+  CCI cci(3);
+  std::vector<double> input = {1, 2, 4, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = cci.compute(input, input, input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_TRUE(std::isnan(result[6]));
+  EXPECT_NEAR(result[7], 0.0, 1e-10);
+  EXPECT_NEAR(result[8], 100.0, 1e-10);
+
+  expectCciStreamMatches(input, result);
+}
+
+TEST(CCI, InfinityAtStartRecovers)
+{
+  CCI cci(3);
+  std::vector<double> input = {std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = cci.compute(input, input, input);
+  EXPECT_TRUE(std::isnan(result[0]));
+  EXPECT_TRUE(std::isnan(result[1]));
+  EXPECT_TRUE(std::isnan(result[2]));
+  EXPECT_FALSE(std::isnan(result[3]));
+  EXPECT_NEAR(result[3], 0.0, 1e-10);
+  EXPECT_NEAR(result[4], 100.0, 1e-10);
+
+  expectCciStreamMatches(input, result);
 }
 
 TEST(CCI, ZeroPeriodIsSafeNotOutOfBounds)
@@ -1676,6 +1939,169 @@ TEST(Correlation, EmptyInput)
   Correlation corr(3);
   auto result = corr.compute(std::span<const double>{}, std::span<const double>{});
   EXPECT_TRUE(result.empty());
+}
+
+// Flat windows: every value equal. The mean of equal prices is often one
+// rounding error away from the price, so each indicator is run over many prices.
+
+namespace
+{
+
+constexpr size_t kFlatPeriod = 20;
+constexpr size_t kFlatRun = 40;
+
+// 30 moving values, 40 equal ones, 30 moving values.
+std::vector<double> moveFlatMove(double price)
+{
+  std::vector<double> out;
+  for (size_t i = 0; i < 100; ++i)
+  {
+    const bool flat = i >= 30 && i < 30 + kFlatRun;
+    out.push_back(flat ? price : price * (1.0 + 0.01 * std::sin(static_cast<double>(i))));
+  }
+  return out;
+}
+
+std::vector<double> flatPrices()
+{
+  std::vector<double> out = {100.0, 0.1, 0.3, 67123.45, 1e-8, 1.1e9, -0.7, 0.0};
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> u(0.0001, 100000.0);
+  for (int i = 0; i < 200; ++i)
+  {
+    out.push_back(u(rng));
+  }
+  return out;
+}
+
+// `step` feeds input i to the streaming instance and returns its value. The
+// windows that end in [firstFlat, lastFlat] are flat. `check` gets the output
+// of each of them.
+template <typename Step, typename Check>
+void expectFlatWindows(const std::vector<double>& batch, size_t firstFlat, size_t lastFlat,
+                       bool moves, Step step, Check check)
+{
+  for (size_t i = 0; i < batch.size(); ++i)
+  {
+    const double streamed = step(i);
+    if (i >= firstFlat && i <= lastFlat)
+    {
+      check(batch[i]);
+      check(streamed);
+    }
+    else if (moves && i >= 2 * kFlatPeriod && i > lastFlat)
+    {
+      EXPECT_TRUE(std::isfinite(batch[i])) << "index " << i;
+      EXPECT_TRUE(std::isfinite(streamed)) << "index " << i;
+    }
+  }
+}
+
+template <typename Indicator>
+void expectNanOnFlatWindows()
+{
+  for (double price : flatPrices())
+  {
+    SCOPED_TRACE(price);
+    const auto input = moveFlatMove(price);
+    Indicator live(kFlatPeriod);
+    expectFlatWindows(
+        Indicator(kFlatPeriod).compute(input), 30 + kFlatPeriod - 1, 30 + kFlatRun - 1,
+        price != 0.0,
+        [&](size_t i)
+        {
+          live.update(input[i]);
+          return live.value();
+        },
+        [](double v)
+        { EXPECT_TRUE(std::isnan(v)) << v; });
+  }
+}
+
+}  // namespace
+
+TEST(FlatWindow, RollingZScoreIsNaN) { expectNanOnFlatWindows<RollingZScore>(); }
+TEST(FlatWindow, SkewnessIsNaN) { expectNanOnFlatWindows<Skewness>(); }
+TEST(FlatWindow, KurtosisIsNaN) { expectNanOnFlatWindows<Kurtosis>(); }
+
+TEST(FlatWindow, AutoCorrelationIsNaNWhenEitherSideIsFlat)
+{
+  constexpr size_t kLag = 3;
+  for (double price : flatPrices())
+  {
+    SCOPED_TRACE(price);
+    const auto input = moveFlatMove(price);
+    AutoCorrelation live(kFlatPeriod, kLag);
+    // The lagged side stays flat for `kLag` more steps than the current one.
+    expectFlatWindows(
+        AutoCorrelation(kFlatPeriod, kLag).compute(input), 30 + kFlatPeriod - 1,
+        30 + kFlatRun - 1 + kLag, price != 0.0,
+        [&](size_t i)
+        {
+          live.update(input[i]);
+          return live.value();
+        },
+        [](double v)
+        { EXPECT_TRUE(std::isnan(v)) << v; });
+  }
+}
+
+TEST(FlatWindow, CorrelationIsNaNWhenEitherInputIsFlat)
+{
+  std::vector<double> moving;
+  for (size_t i = 0; i < 100; ++i)
+  {
+    moving.push_back(50.0 + std::cos(static_cast<double>(i)));
+  }
+  for (double price : flatPrices())
+  {
+    SCOPED_TRACE(price);
+    const auto input = moveFlatMove(price);
+    for (bool flatFirst : {true, false})
+    {
+      const auto& x = flatFirst ? input : moving;
+      const auto& y = flatFirst ? moving : input;
+      Correlation live(kFlatPeriod);
+      expectFlatWindows(
+          Correlation(kFlatPeriod).compute(x, y), 30 + kFlatPeriod - 1, 30 + kFlatRun - 1,
+          price != 0.0,
+          [&](size_t i)
+          {
+            live.update(x[i], y[i]);
+            return live.value();
+          },
+          [](double v)
+          { EXPECT_TRUE(std::isnan(v)) << v; });
+    }
+  }
+}
+
+TEST(FlatWindow, CciIsZero)
+{
+  for (double price : flatPrices())
+  {
+    SCOPED_TRACE(price);
+    const auto input = moveFlatMove(price);
+    CCI live(kFlatPeriod);
+    expectFlatWindows(
+        CCI(kFlatPeriod).compute(input, input, input), 30 + kFlatPeriod - 1, 30 + kFlatRun - 1,
+        price != 0.0,
+        [&](size_t i)
+        {
+          live.update(input[i], input[i], input[i]);
+          return live.value();
+        },
+        [](double v)
+        { EXPECT_EQ(v, 0.0); });
+  }
+}
+
+TEST(FlatWindow, NearlyFlatWindowStillHasAValue)
+{
+  std::vector<double> input(kFlatPeriod, 100.0);
+  input.back() = 100.01;
+  EXPECT_NEAR(RollingZScore(kFlatPeriod).compute(input).back(), 4.2485, 1e-3);
+  EXPECT_GT(CCI(kFlatPeriod).compute(input, input, input).back(), 0.0);
 }
 
 // Contract tests: warmup NaN for all single-input indicators

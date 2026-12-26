@@ -1485,7 +1485,7 @@ uint32_t lrvx_partitioner_by_event_count(LrvxPartitionerHandle p, uint32_t num_p
                                           LrvxPartition* partitions_out, uint32_t max);
 ```
 
-`LrvxPartition` fields: `partition_id`, `from_ns`, `to_ns`, `warmup_from_ns`, `estimated_events`, `estimated_bytes`.
+`LrvxPartition` fields: `partition_id`, `from_ns`, `to_ns`, `warmup_from_ns`, `estimated_events`, `estimated_bytes`. `to_ns` is the last nanosecond that belongs to the partition.
 
 ---
 

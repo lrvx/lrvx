@@ -52,6 +52,36 @@ struct EngineConfig
 #define LRVX_DEFAULT_CONNECTOR_POOL_CAPACITY 8191
 #endif
 
+// SCHED_FIFO priorities of bus consumer threads (LRVX_ENABLE_CPU_AFFINITY). The
+// boost is added to a consumer pinned to an isolated core.
+#ifndef LRVX_DEFAULT_ISOLATED_CORE_PRIORITY_BOOST
+#define LRVX_DEFAULT_ISOLATED_CORE_PRIORITY_BOOST 5
+#endif
+
+#ifndef LRVX_DEFAULT_REALTIME_PRIORITY
+#define LRVX_DEFAULT_REALTIME_PRIORITY 80
+#endif
+
+#ifndef LRVX_DEFAULT_MARKET_DATA_PRIORITY
+#define LRVX_DEFAULT_MARKET_DATA_PRIORITY 90
+#endif
+
+#ifndef LRVX_DEFAULT_EXECUTION_PRIORITY
+#define LRVX_DEFAULT_EXECUTION_PRIORITY 85
+#endif
+
+#ifndef LRVX_DEFAULT_STRATEGY_PRIORITY
+#define LRVX_DEFAULT_STRATEGY_PRIORITY 80
+#endif
+
+#ifndef LRVX_DEFAULT_RISK_PRIORITY
+#define LRVX_DEFAULT_RISK_PRIORITY 75
+#endif
+
+#ifndef LRVX_DEFAULT_GENERAL_PRIORITY
+#define LRVX_DEFAULT_GENERAL_PRIORITY 70
+#endif
+
 namespace config
 {
 
@@ -66,16 +96,27 @@ static_assert(DEFAULT_CONNECTOR_POOL_CAPACITY > DEFAULT_EVENTBUS_CAPACITY,
               "Connector pool capacity must be greater than EventBus capacity to prevent exhaustion");
 
 // CPU Affinity Priority Constants
-inline constexpr int ISOLATED_CORE_PRIORITY_BOOST = 5;
-inline constexpr int DEFAULT_REALTIME_PRIORITY = 80;
-inline constexpr int FALLBACK_REALTIME_PRIORITY = 90;
+inline constexpr int ISOLATED_CORE_PRIORITY_BOOST = LRVX_DEFAULT_ISOLATED_CORE_PRIORITY_BOOST;
+inline constexpr int DEFAULT_REALTIME_PRIORITY = LRVX_DEFAULT_REALTIME_PRIORITY;
 
 // Component-specific priority constants
-inline constexpr int MARKET_DATA_PRIORITY = 90;
-inline constexpr int EXECUTION_PRIORITY = 85;
-inline constexpr int STRATEGY_PRIORITY = 80;
-inline constexpr int RISK_PRIORITY = 75;
-inline constexpr int GENERAL_PRIORITY = 70;
+inline constexpr int MARKET_DATA_PRIORITY = LRVX_DEFAULT_MARKET_DATA_PRIORITY;
+inline constexpr int EXECUTION_PRIORITY = LRVX_DEFAULT_EXECUTION_PRIORITY;
+inline constexpr int STRATEGY_PRIORITY = LRVX_DEFAULT_STRATEGY_PRIORITY;
+inline constexpr int RISK_PRIORITY = LRVX_DEFAULT_RISK_PRIORITY;
+inline constexpr int GENERAL_PRIORITY = LRVX_DEFAULT_GENERAL_PRIORITY;
+
+// The kernel takes SCHED_FIFO priorities 1 to 99 and refuses the rest.
+constexpr bool isValidPriority(int priority)
+{
+  return priority >= 1 && priority + ISOLATED_CORE_PRIORITY_BOOST <= 99;
+}
+
+static_assert(ISOLATED_CORE_PRIORITY_BOOST >= 0, "Isolated core priority boost must not be negative");
+static_assert(isValidPriority(DEFAULT_REALTIME_PRIORITY) && isValidPriority(MARKET_DATA_PRIORITY) &&
+                  isValidPriority(EXECUTION_PRIORITY) && isValidPriority(STRATEGY_PRIORITY) &&
+                  isValidPriority(RISK_PRIORITY) && isValidPriority(GENERAL_PRIORITY),
+              "Real-time priorities must be at least 1 and, with the isolated core boost, at most 99");
 
 // Order tracker capacity
 inline constexpr int ORDER_TRACKER_CAPACITY = LRVX_DEFAULT_ORDER_TRACKER_CAPACITY;

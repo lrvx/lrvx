@@ -23,6 +23,9 @@ namespace detail
 // once the NaN slides out, matching the NaN-tolerant contract EMA/RSI have
 // (see NaNInputSkipped / NaNInputHandled). A zero period has no well-defined
 // window and never produces a value.
+//
+// Infinite values are counted and left out of the sum the same way, since
+// inf - inf would otherwise leave the sum NaN for good.
 class SmaKernel
 {
  public:
@@ -40,6 +43,10 @@ class SmaKernel
       {
         ++_nanCount;
       }
+      else if (std::isinf(incoming))
+      {
+        ++_infCount;
+      }
       else
       {
         _sum += incoming;
@@ -49,13 +56,17 @@ class SmaKernel
       {
         return std::nan("");
       }
-      return _nanCount == 0 ? _sum / static_cast<double>(_period) : std::nan("");
+      return (_nanCount == 0 && _infCount == 0) ? _sum / static_cast<double>(_period) : std::nan("");
     }
 
     const double outgoing = _window.oldest();
     if (std::isnan(incoming))
     {
       ++_nanCount;
+    }
+    else if (std::isinf(incoming))
+    {
+      ++_infCount;
     }
     else
     {
@@ -65,12 +76,16 @@ class SmaKernel
     {
       --_nanCount;
     }
+    else if (std::isinf(outgoing))
+    {
+      --_infCount;
+    }
     else
     {
       _sum -= outgoing;
     }
     _window.push(incoming);
-    return _nanCount == 0 ? _sum / static_cast<double>(_period) : std::nan("");
+    return (_nanCount == 0 && _infCount == 0) ? _sum / static_cast<double>(_period) : std::nan("");
   }
 
   // The last `period` inputs, oldest first; complete once the first output
@@ -82,6 +97,7 @@ class SmaKernel
     _window.clear();
     _sum = 0.0;
     _nanCount = 0;
+    _infCount = 0;
   }
 
  private:
@@ -89,6 +105,7 @@ class SmaKernel
   Ring _window;
   double _sum = 0.0;
   size_t _nanCount = 0;
+  size_t _infCount = 0;
 };
 
 }  // namespace detail

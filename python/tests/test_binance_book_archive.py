@@ -54,6 +54,7 @@ import lrvx  # noqa: E402
 from support import archive_network as net  # noqa: E402
 from lrvx import orderbook  # noqa: E402
 from lrvx.archives import binance as bnc  # noqa: E402
+from lrvx.archives._dedup import TapeReadError  # noqa: E402
 
 
 # bookTicker rows: update_id, bid_p, bid_q, ask_p, ask_q,
@@ -154,6 +155,20 @@ class T1Tests(unittest.TestCase):
         self.assertEqual(second.rows_skipped, 3)
         events = _read_events(self.tape)
         self.assertEqual(len(events), 2)  # unchanged from first run
+
+    def test_append_stops_when_the_tape_cannot_be_read(self) -> None:
+        _build_t1_zip(self.zip_path)
+        bnc.t1_to_lrvx(self.zip_path, self.tape, symbol_id=7,
+                       symbol_name="BTCUSDT", market="um-futures")
+        before = sorted(p.name for p in self.tape.iterdir())
+        with mock.patch.object(lrvx, "DataReader",
+                               side_effect=OSError("disk error")):
+            with self.assertRaises(TapeReadError) as caught:
+                bnc.t1_to_lrvx(self.zip_path, self.tape, symbol_id=7,
+                               symbol_name="BTCUSDT", market="um-futures")
+        self.assertIn(str(self.tape), str(caught.exception))
+        self.assertEqual(sorted(p.name for p in self.tape.iterdir()), before)
+        self.assertEqual(len(_read_events(self.tape)), 2)
 
 
 class T1LayoutTests(unittest.TestCase):

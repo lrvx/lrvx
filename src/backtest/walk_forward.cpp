@@ -12,13 +12,44 @@
 #include "lrvx/backtest/backtest_runner.h"
 #include "lrvx/log/log.h"
 
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+
 namespace lrvx
 {
+
+namespace
+{
+
+// A negative size arrives here as a value above INT64_MAX, and is printed as
+// the negative number the caller wrote.
+void checkSize(const char* name, std::size_t value, bool zeroAllowed)
+{
+  if (value > static_cast<std::size_t>(INT64_MAX) || (value == 0 && !zeroAllowed))
+  {
+    throw std::invalid_argument(std::string("WalkForwardRunner: ") + name +
+                                (zeroAllowed ? " must be a whole number, zero or more; got "
+                                             : " must be a whole number above zero; got ") +
+                                std::to_string(static_cast<int64_t>(value)));
+  }
+}
+
+}  // namespace
+
+void validateWalkForwardConfig(const WalkForwardConfig& config)
+{
+  checkSize("trainSize", config.trainSize, config.mode == WalkForwardMode::Anchored);
+  checkSize("testSize", config.testSize, false);
+  checkSize("step", config.step, true);
+  checkSize("minTrainSize", config.minTrainSize, true);
+}
 
 WalkForwardRunner::WalkForwardRunner(const BacktestConfig& backtestConfig,
                                      const WalkForwardConfig& wfConfig)
     : _backtestConfig(backtestConfig), _wfConfig(wfConfig)
 {
+  validateWalkForwardConfig(_wfConfig);
 }
 
 void WalkForwardRunner::setParameterGrid(std::vector<std::vector<double>> axes)
@@ -194,11 +225,6 @@ std::vector<WalkForwardFold> WalkForwardRunner::run(
     LRVX_LOG_ERROR("WalkForwardRunner: no strategy factory set");
     return folds;
   }
-  if (_wfConfig.testSize == 0)
-  {
-    LRVX_LOG_ERROR("WalkForwardRunner: testSize must be > 0");
-    return folds;
-  }
   const std::size_t step = _wfConfig.step == 0 ? _wfConfig.testSize : _wfConfig.step;
   const std::size_t n = bars.size();
   const std::vector<std::vector<double>> points = gridPoints();
@@ -252,11 +278,6 @@ std::vector<WalkForwardFold> WalkForwardRunner::run(
   }
   else  // Sliding
   {
-    if (_wfConfig.trainSize == 0)
-    {
-      LRVX_LOG_ERROR("WalkForwardRunner: sliding mode requires trainSize > 0");
-      return folds;
-    }
     for (std::size_t trainStart = 0;
          trainStart + _wfConfig.trainSize + _wfConfig.testSize <= n;
          trainStart += step)
@@ -321,11 +342,6 @@ std::vector<WalkForwardFold> WalkForwardRunner::run(
     LRVX_LOG_ERROR("WalkForwardRunner: no strategy factory set");
     return folds;
   }
-  if (_wfConfig.testSize == 0)
-  {
-    LRVX_LOG_ERROR("WalkForwardRunner: testSize must be > 0");
-    return folds;
-  }
   const std::size_t step = _wfConfig.step == 0 ? _wfConfig.testSize : _wfConfig.step;
   const std::size_t n = bars.size();
   const std::vector<std::vector<double>> points = gridPoints();
@@ -379,11 +395,6 @@ std::vector<WalkForwardFold> WalkForwardRunner::run(
   }
   else  // Sliding
   {
-    if (_wfConfig.trainSize == 0)
-    {
-      LRVX_LOG_ERROR("WalkForwardRunner: sliding mode requires trainSize > 0");
-      return folds;
-    }
     for (std::size_t trainStart = 0;
          trainStart + _wfConfig.trainSize + _wfConfig.testSize <= n;
          trainStart += step)

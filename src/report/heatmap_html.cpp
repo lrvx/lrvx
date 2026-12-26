@@ -112,7 +112,12 @@ std::string renderHeatmapHtml(const HeatmapData& d)
     zmin = std::min(zmin, v);
     zmax = std::max(zmax, v);
   }
-  if (!std::isfinite(zmin) || !std::isfinite(zmax) || zmax <= zmin)
+  // When every finite value is the same (or there is only one), a cell has
+  // no place between the smallest and the largest value. It takes the middle
+  // of the scale: zero would paint an all-equal grid in the colour of the
+  // worst value.
+  const bool flat = !std::isfinite(zmin) || !std::isfinite(zmax) || zmax <= zmin;
+  if (flat)
   {
     zmax = zmin + 1.0;
   }
@@ -173,7 +178,7 @@ std::string renderHeatmapHtml(const HeatmapData& d)
     for (std::size_t c = 0; c < cols; ++c)
     {
       const double v = d.z[r * cols + c];
-      double t = (v - zmin) / (zmax - zmin);
+      double t = flat ? 0.5 : (v - zmin) / (zmax - zmin);
       if (!std::isfinite(t))
       {
         t = 0.5;

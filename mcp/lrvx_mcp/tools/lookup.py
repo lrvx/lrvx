@@ -148,18 +148,46 @@ def _resolve_capi(ir: dict, name: str) -> Optional[dict]:
     return None
 
 
+def _function_wrapper(ir_match: Optional[dict],
+                      symbols: Dict[str, dict]) -> Optional[dict]:
+    """The binding function that wraps the C function ``lrvx_indicator_<name>``
+    or ``lrvx_<name>``: the camel case form where the binding has it, else
+    ``<name>``."""
+    if ir_match is None or ir_match["kind"] != "function":
+        return None
+    for prefix in ("lrvx_indicator_", "lrvx_"):
+        if not ir_match["name"].startswith(prefix):
+            continue
+        snake = ir_match["name"][len(prefix):]
+        head, *rest = snake.split("_")
+        camel = head + "".join(part.capitalize() for part in rest)
+        for local in (camel, snake):
+            entry = symbols.get(local)
+            if entry is not None and entry.get("kind") == "function":
+                return entry
+    return None
+
+
+def _group_candidates(language: str, manifest: dict,
+                      ir_match: Optional[dict]) -> List[str]:
+    """Every name the binding has in the group of a C symbol."""
+    if ir_match is None or not ir_match.get("group"):
+        return []
+    names_for = {"python": _python_local_name_for,
+                 "node": _node_local_name_for}[language]
+    classes, fns = names_for(ir_match["group"], manifest)
+    return classes + fns
+
+
 def _resolve_python(name: str, manifest: dict, ir_match: Optional[dict]) -> Optional[dict]:
     sym = _by_name(manifest, "pybind11")
     if name in sym:
         # The manifest carries the real kind; guessing it from capitalisation
         # reported every method as a "function" and dropped its owner.
         return _describe(sym[name])
-    if ir_match is not None and ir_match.get("group"):
-        classes, fns = _python_local_name_for(ir_match["group"], manifest)
-        for c in classes:
-            return {"name": c, "kind": "class", "from_group": ir_match["group"]}
-        for f in fns:
-            return {"name": f, "kind": "function", "from_group": ir_match["group"]}
+    wrapper = _function_wrapper(ir_match, sym)
+    if wrapper is not None:
+        return _describe(wrapper)
     # Fallback: scan the inverted class→group index. Catches polyglot
     # classes like Account / VenueStack / LiquidationEngine that
     # have no C-ABI symbol by that spelling.
@@ -176,12 +204,9 @@ def _resolve_node(name: str, manifest: dict, ir_match: Optional[dict]) -> Option
         # The manifest carries the real kind; guessing it from capitalisation
         # reported every method as a "function" and dropped its owner.
         return _describe(sym[name])
-    if ir_match is not None and ir_match.get("group"):
-        classes, fns = _node_local_name_for(ir_match["group"], manifest)
-        for c in classes:
-            return {"name": c, "kind": "class", "from_group": ir_match["group"]}
-        for f in fns:
-            return {"name": f, "kind": "function", "from_group": ir_match["group"]}
+    wrapper = _function_wrapper(ir_match, sym)
+    if wrapper is not None:
+        return _describe(wrapper)
     napi_idx = _class_to_group_index(manifest, _NAPI_KEY)
     if name in napi_idx:
         return {"name": name, "kind": "class",
@@ -299,6 +324,20 @@ def lookup_symbol(name: str, language: Optional[str] = None) -> str:
         if qj_match is not None:
             rows.append(("quickjs", qj_match))
 
+    # Without an exact match, list the names of the group as candidates and do
+    # not present any of them as the answer.
+    unmatched: List[str] = []
+    for binding, match in (("python", py_match), ("node", nd_match)):
+        if match is not None or language not in (None, binding):
+            continue
+        names = _group_candidates(binding, manifest, capi_match)
+        if names:
+            unmatched.append(
+                f"- **{binding}**: no exact match for `{capi_match['name']}`. "
+                f"Candidates from the group `{capi_match['group']}`: "
+                + ", ".join(f"`{n}`" for n in names)
+            )
+
     gotchas = _collect_gotchas(name, rows)
 
     if not rows:
@@ -308,6 +347,8 @@ def lookup_symbol(name: str, language: Optional[str] = None) -> str:
             f"{' (filtered to ' + language + ')' if language else ''}."
             f" Use `list_bindings(language=...)` to browse the surface."
         )
+        if unmatched:
+            body += "\n\n## No exact match\n\n" + "\n".join(unmatched)
         if gotchas:
             body += "\n\n## Gotchas\n\n" + _format_gotchas(gotchas)
         return body
@@ -322,6 +363,9 @@ def lookup_symbol(name: str, language: Optional[str] = None) -> str:
             f"`{sig}` |" if sig else
             f"| {binding} | `{m.get('name', '')}` | {m.get('kind', '')} |  |"
         )
+
+    if unmatched:
+        out += ["", "## No exact match", "", *unmatched]
 
     if gotchas:
         out.append("")

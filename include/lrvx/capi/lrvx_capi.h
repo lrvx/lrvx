@@ -6,9 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full
  * license information.
  *
- * GENERATED — do not edit by hand.
- * Source: include/lrvx/capi/lrvx_capi_spec.hpp
- * Tool:   tools/codegen/lrvx_codegen/emit_capi.py
+ * Kept by hand. A change here goes into include/lrvx/capi/lrvx_capi_spec.hpp
+ * too; CI compares the two through tools/codegen/golden/lrvx_capi.h.
  */
 
 #pragma once
@@ -1732,6 +1731,7 @@ extern "C"
   double lrvx_fee_schedule_fee_for(LrvxFeeScheduleHandle h, int64_t ts_ns, double notional,
                                    uint8_t is_maker);
   uint32_t lrvx_fee_schedule_current_tier(LrvxFeeScheduleHandle h);
+  uint32_t lrvx_fee_schedule_current_tier_at(LrvxFeeScheduleHandle h, int64_t now_ns);
   double lrvx_fee_schedule_rolling_notional(LrvxFeeScheduleHandle h);
   uint32_t lrvx_fee_schedule_tier_transitions(LrvxFeeScheduleHandle h, int64_t* out_buf,
                                               uint32_t max_events);

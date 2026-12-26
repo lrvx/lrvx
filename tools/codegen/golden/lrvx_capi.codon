@@ -322,6 +322,7 @@ from C import lrvx_fee_schedule_load_profile(cobj, cobj) -> int
 from C import lrvx_fee_schedule_record_fill(cobj, i64, float)
 from C import lrvx_fee_schedule_fee_for(cobj, i64, float, u8) -> float
 from C import lrvx_fee_schedule_current_tier(cobj) -> u32
+from C import lrvx_fee_schedule_current_tier_at(cobj, i64) -> u32
 from C import lrvx_fee_schedule_rolling_notional(cobj) -> float
 from C import lrvx_fee_schedule_tier_transitions(cobj, Ptr[i64], u32) -> u32
 from C import lrvx_fee_schedule_reset_rolling(cobj)

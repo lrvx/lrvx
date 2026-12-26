@@ -38,14 +38,24 @@ struct SecondOrderGreeks
   double charm = 0.0;  // d(delta)/d(time), per year
 };
 
-// First-order greeks. Degenerate inputs (t<=0 or vol<=0) return zeros except a
-// best-effort delta of the discounted intrinsic boundary.
+// First-order greeks. At t<=0 or vol<=0 only delta is set, the others are zero.
+// It is the slope of the discounted forward intrinsic that bsPrice returns
+// there: e^((b-r)t) for a call in the money, -e^((b-r)t) for a put in the money,
+// 0 out of the money. Exactly at the strike it is half of that.
 inline Greeks greeks(OptionType type, double spot, double strike, double t, double rate,
                      double carry, double vol) noexcept
 {
   Greeks g;
-  if (spot <= 0.0 || strike <= 0.0 || t <= 0.0 || vol <= 0.0)
+  if (spot <= 0.0 || strike <= 0.0)
   {
+    return g;
+  }
+  if (t <= 0.0 || vol <= 0.0)
+  {
+    const double fwd = spot * std::exp(carry * t);
+    const double callSide = fwd > strike ? 1.0 : (fwd < strike ? 0.0 : 0.5);
+    g.delta = std::exp((carry - rate) * t) *
+              (type == OptionType::CALL ? callSide : callSide - 1.0);
     return g;
   }
 

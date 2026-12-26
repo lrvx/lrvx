@@ -104,6 +104,27 @@ function check(cond, msg) {
     check(threw, 'maxDrawdownPct without initialEquity is refused');
 }
 
+// A NaN or infinite value is refused, and the strategy keeps its last good
+// numbers (#724). The C call only records the refusal, so the binding has to
+// read it back and throw.
+{
+    var agg = new lrvx.PortfolioRiskAggregator({ initialEquity: 100000 });
+    agg.update('b', { unrealizedPnl: 250 });
+    var bads = [NaN, Infinity, -Infinity];
+    for (var i = 0; i < bads.length; i++) {
+        var error = null;
+        try {
+            agg.update('b', { unrealizedPnl: bads[i] });
+        } catch (e) {
+            error = e;
+        }
+        check(error instanceof RangeError && /unrealized_pnl/.test(error.message),
+              'update with unrealizedPnl=' + bads[i] + ' throws a RangeError');
+    }
+    check(agg.snapshot().totalDailyPnl === 250, 'a refused update keeps the last good row');
+    agg.destroy();
+}
+
 if (failed > 0) {
     console.log('\n' + failed + ' check(s) failed');
     throw new Error('portfolio risk smoke test failed');

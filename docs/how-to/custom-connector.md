@@ -127,26 +127,28 @@ Connect the connector to your buses:
 auto tradeBus = std::make_unique<TradeBus>();
 auto bookBus = std::make_unique<BookUpdateBus>();
 
-// Create pool for book events
-pool::Pool<BookUpdateEvent, 128> bookPool;
+// Create pool for book events. It must hold more events than the bus can
+// queue (see "Pooled Book Events" below), and it is too big for the stack.
+auto bookPool = std::make_unique<
+    pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY>>();
 
 // Create connector
 auto connector = std::make_shared<MyExchangeConnector>("BTCUSD", symbolId);
 
-// Wire callbacks
+// Wire callbacks. Capture the buses by pointer: step 3 moves the owners away.
 connector->setCallbacks(
   // Book update callback
-  [&bookBus, &bookPool](const BookUpdateEvent& ev) {
+  [bus = bookBus.get(), pool = bookPool.get()](const BookUpdateEvent& ev) {
     // Acquire from pool for variable-size events
-    if (auto handle = bookPool.acquire()) {
+    if (auto handle = pool->acquire()) {
       (*handle)->update = ev.update;
       (*handle)->recvNs = ev.recvNs;
-      bookBus->publish(std::move(handle));
+      bus->publish(std::move(*handle));
     }
   },
   // Trade callback
-  [&tradeBus](const TradeEvent& ev) {
-    tradeBus->publish(ev);
+  [bus = tradeBus.get()](const TradeEvent& ev) {
+    bus->publish(ev);
   }
 );
 ```
@@ -300,12 +302,12 @@ void pollFeedHealth(MonoNanos now) override {
 
 ### Pooled Book Events
 
-For high-frequency book updates, use pooled events:
+For high-frequency book updates, use pooled events. Size the pool above the bus capacity: the bus keeps a reference to every event in its ring until the slot is reused, so a pool no larger than the ring runs dry and `acquire()` returns nothing from then on. `config::DEFAULT_CONNECTOR_POOL_CAPACITY` (8191) is the size that goes with the default bus (4096 slots).
 
 ```cpp
 class MyExchangeConnector : public IExchangeConnector
 {
-  pool::Pool<BookUpdateEvent, 64> _bookPool;
+  pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;
 
   void handleBookUpdate(const Message& msg) {
     auto evOpt = _bookPool.acquire();
@@ -403,7 +405,7 @@ private:
   TradeBus& _tradeBus;
   BookUpdateBus& _bookBus;
 
-  pool::Pool<BookUpdateEvent, 64> _bookPool;
+  pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;
 
   std::atomic<bool> _running{false};
   std::thread _thread;

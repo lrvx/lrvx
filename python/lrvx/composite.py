@@ -165,7 +165,13 @@ class _Condition:
     """A boolean expression. Combine with `&`, `|`, `~`."""
 
     def is_ready(self) -> bool: raise NotImplementedError
-    def value(self) -> bool: raise NotImplementedError
+    def _evaluate(self) -> bool:
+        """The result once every leaf is ready."""
+        raise NotImplementedError
+
+    def value(self) -> bool:
+        """The result, or False while `is_ready()` is False."""
+        return self.is_ready() and self._evaluate()
 
     def __bool__(self) -> bool:
         raise TypeError(
@@ -190,7 +196,7 @@ class _Compare(_Condition):
     def is_ready(self) -> bool:
         return self._l.is_ready() and self._r.is_ready()
 
-    def value(self) -> bool:
+    def _evaluate(self) -> bool:
         return bool(self._op(self._l.value(), self._r.value()))
 
 
@@ -200,8 +206,8 @@ class _And(_Condition):
         self._r = r
     def is_ready(self) -> bool:
         return self._l.is_ready() and self._r.is_ready()
-    def value(self) -> bool:
-        return bool(self._l.value() and self._r.value())
+    def _evaluate(self) -> bool:
+        return self._l._evaluate() and self._r._evaluate()
 
 
 class _Or(_Condition):
@@ -210,15 +216,15 @@ class _Or(_Condition):
         self._r = r
     def is_ready(self) -> bool:
         return self._l.is_ready() and self._r.is_ready()
-    def value(self) -> bool:
-        return bool(self._l.value() or self._r.value())
+    def _evaluate(self) -> bool:
+        return self._l._evaluate() or self._r._evaluate()
 
 
 class _Not(_Condition):
     def __init__(self, inner: _Condition) -> None:
         self._inner = inner
     def is_ready(self) -> bool: return self._inner.is_ready()
-    def value(self) -> bool: return not bool(self._inner.value())
+    def _evaluate(self) -> bool: return not self._inner._evaluate()
 
 
 # ---------------------------------------------------------------------------

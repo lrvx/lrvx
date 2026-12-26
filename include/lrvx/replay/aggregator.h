@@ -28,9 +28,11 @@ enum class AggregatorEventFilter : uint8_t
   Both = 3,       // both kinds
 };
 
-// Streaming aggregator contract. The reader walks the tape once,
-// dispatches each ReplayEvent to every attached aggregator's onEvent,
-// and calls finalize() once at the end of the walk.
+// Streaming aggregator contract. The reader calls reset() on every
+// attached aggregator, walks the tape once, dispatches each ReplayEvent
+// to every aggregator's onEvent, and calls finalize() once at the end of
+// the walk. A run therefore starts from zero: using one instance for a
+// second run replaces its result.
 //
 // Implementations MUST be self-contained — no I/O, no allocations on
 // the hot path, no Python crossings. Filters (event-type, symbol)
@@ -40,6 +42,11 @@ class IAggregator
 {
  public:
   virtual ~IAggregator() = default;
+
+  // Drop the accumulated state and the result, keeping the configuration.
+  // Called by the reader before the first onEvent of a run. The default
+  // does nothing, so an implementation that accumulates must override it.
+  virtual void reset() {}
 
   // Called once per ReplayEvent in (exchange_ts_ns, segment-order) order.
   // On a partitioned run(panel, n) each clone is called for a contiguous

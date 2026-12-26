@@ -10,6 +10,7 @@
 
 #include <napi.h>
 
+#include "bindings_common.h"
 #include "error_translator.h"
 #include "lrvx/capi/lrvx_capi.h"
 
@@ -146,7 +147,14 @@ class PortfolioRiskWrap : public Napi::ObjectWrap<PortfolioRiskWrap>
     putDouble("grossExposure", 1u << 3, f.gross_exposure);
     putDouble("netExposure", 1u << 4, f.net_exposure);
     putUint64("tradeCount", 1u << 5, f.trade_count);
+    // The C function returns nothing and only records a refusal, such as a
+    // NaN in a field (#724), so read the recorded error after the call.
+    lrvx_clear_last_error();
     lrvx_portfolio_risk_update(_h, name.c_str(), &f, mask);
+    if (lrvx_last_error_code() != 0)
+    {
+      throw Napi::RangeError::New(info.Env(), "update: " + capiReason());
+    }
   }
 
   void Remove(const Napi::CallbackInfo& info)

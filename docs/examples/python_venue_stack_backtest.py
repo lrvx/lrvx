@@ -9,6 +9,7 @@ the account's 30-day notional resolves to, maker or taker by the fill's
 is_maker, not at the runner's fee_rate. Funding and liquidation are driven
 by explicit calls rather than the replay loop, so read the result as "this
 venue's fill mechanics and fees", not "this venue's full economics".
+python_venue_stack_liquidation.py adds liquidation to such a run.
 """
 import pathlib
 from collections import deque

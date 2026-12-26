@@ -72,7 +72,10 @@ def _is_legacy_entry(entry: Any) -> bool:
     """True when ``entry`` launches this server under its FLOX name."""
     if not isinstance(entry, dict):
         return False
-    args = [str(a) for a in entry.get("args") or []]
+    args = entry.get("args") or []
+    if not isinstance(args, list):
+        return False
+    args = [str(a) for a in args]
     if Path(str(entry.get("command", ""))).name in _LEGACY_SCRIPTS:
         return args in ([], ["serve"])
     return len(args) >= 2 and args[0] == "-m" and args[1] in _LEGACY_MODULES
@@ -99,27 +102,53 @@ def _read_existing(path: Path) -> Dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text())
+        config = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise SystemExit(
             f"lrvx-mcp init: existing {path} is not valid JSON ({exc}). "
             f"Fix or remove it before running init."
         )
+    if not isinstance(config, dict):
+        raise _wrong_shape(path, "the top level")
+    if not isinstance(config.get("mcpServers", {}), dict):
+        raise _wrong_shape(path, "`mcpServers`")
+    return config
+
+
+def _wrong_shape(path: Path, what: str) -> SystemExit:
+    return SystemExit(
+        f"lrvx-mcp init: {what} in existing {path} is not a JSON object. "
+        f"Fix or remove it before running init."
+    )
 
 
 def _render(config: Dict[str, Any]) -> str:
     return json.dumps(config, indent=2, sort_keys=True) + "\n"
 
 
+def _write_config(path: Path, text: str, private: bool) -> None:
+    """Write the config; a private one is never readable by other users.
+
+    A new file gets its mode when it is created and an existing one before
+    the text is written, so there is no moment at which others can read it."""
+    if private and path.exists():
+        path.chmod(0o600)
+
+    def opener(name: str, flags: int) -> int:
+        return os.open(name, flags, 0o600 if private else 0o666)
+
+    with open(path, "w", encoding="utf-8", opener=opener) as config_file:
+        config_file.write(text)
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     target = _global_config_path() if args.global_ else _local_config_path()
 
     lrvx_entry = _build_lrvx_entry(args.engine_url, args.token)
-    new_config: Dict[str, Any] = _read_existing(target) if not args.print else {}
+    new_config: Dict[str, Any] = _read_existing(target)
     new_config.setdefault("mcpServers", {})
 
-    if "lrvx" in new_config["mcpServers"] and not args.overwrite \
-            and not args.print:
+    if "lrvx" in new_config["mcpServers"] and not args.overwrite:
         print(
             f"lrvx-mcp init: {target} already has an `mcpServers.lrvx` "
             f"entry. Re-run with --overwrite to replace it.",
@@ -133,8 +162,10 @@ def cmd_init(args: argparse.Namespace) -> int:
     legacy = new_config["mcpServers"].get(_LEGACY_KEY)
     replaced = _is_legacy_entry(legacy)
     if replaced:
-        del new_config["mcpServers"][_LEGACY_KEY]
         legacy_env = legacy.get("env") or {}
+        if not isinstance(legacy_env, dict):
+            raise _wrong_shape(target, f"`mcpServers.{_LEGACY_KEY}.env`")
+        del new_config["mcpServers"][_LEGACY_KEY]
         for name, given in (("CONTROL_URL", args.engine_url),
                             ("CONTROL_TOKEN", args.token)):
             if not given and legacy_env.get("FLOX_" + name):
@@ -147,7 +178,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         return 0
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(rendered)
+    _write_config(target, rendered,
+                  private="LRVX_CONTROL_TOKEN" in lrvx_entry["env"])
     if replaced:
         print(f"replaced the mcpServers.{_LEGACY_KEY} entry (flox-mcp) "
               f"with mcpServers.lrvx")
@@ -189,7 +221,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     init_p.add_argument(
         "--print", action="store_true",
-        help="Print the merged config to stdout, write nothing.",
+        help="Print what init would write to stdout, write nothing.",
     )
     init_p.add_argument(
         "--engine-url",
@@ -219,7 +251,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # Back-compat: bare invocation = serve. That's what every MCP client
     # config in the wild does.
-    if not raw or raw[0] not in ("init", "serve"):
+    if not raw:
         from lrvx_mcp.server import main as serve_main
         return serve_main() or 0
 

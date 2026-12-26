@@ -6,6 +6,7 @@
 //   - validateSegmentFull(path) with the flags left out turned both checks
 //     off; a flag left out is on, and one that is given is honoured
 //   - mergeDir returns outputPath and errors beside its counts
+//   - writeTrade returned undefined; it returns whether the trade was written
 
 let passed = 0;
 let failed = 0;
@@ -32,6 +33,11 @@ writeTape(zero, 0, [10n, 11n, 12n]);
 var dz = lrvx.validateDataset(zero);
 check(dz.totalSegments === 1, 'DataWriter(dir, 0, 0) writes one segment (got ' + dz.totalSegments + ')');
 check(dz.totalEvents === 3, 'holding the three events (got ' + dz.totalEvents + ')');
+
+var answered = new DataWriter(root + '/answered');
+check(answered.writeTrade(10n * SEC, 10n * SEC, 100.0, 1.0, 1, 1, true) === true,
+      'writeTrade says the trade was written');
+answered.destroy();
 
 var omitted = root + '/omitted';
 writeTape(omitted, undefined, [10n, 11n, 12n]);

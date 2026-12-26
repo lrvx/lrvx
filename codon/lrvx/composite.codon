@@ -130,6 +130,9 @@ class Compare[I]:
         return self._ind.is_ready()
 
     def value(self) -> bool:
+        # Before the warm-up the indicator is NaN, and NaN != x is true.
+        if not self.is_ready():
+            return False
         v = self._ind.value()
         if self._op == "lt": return v < self._rhs
         if self._op == "le": return v <= self._rhs

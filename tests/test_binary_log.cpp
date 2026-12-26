@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <sstream>
 
@@ -2880,6 +2881,169 @@ TEST_F(BinaryLogTest, PartitionerBySymbol)
     all_symbols.insert(p.symbols.begin(), p.symbols.end());
   }
   EXPECT_EQ(all_symbols.size(), 5u);
+}
+
+namespace
+{
+
+constexpr int64_t kSecond = 1'000'000'000LL;
+constexpr int64_t kHour = 3600 * kSecond;
+constexpr int64_t kDay = 24 * kHour;
+
+// One trade at each time, all in one segment. The trade id is the position.
+void writeTrades(const std::filesystem::path& dir, const std::vector<int64_t>& times,
+                 uint64_t first_id = 0, const std::string& filename = "")
+{
+  WriterConfig config{.output_dir = dir};
+  if (!filename.empty())
+  {
+    config.output_filename = filename;
+  }
+  BinaryLogWriter writer(config);
+  for (size_t i = 0; i < times.size(); ++i)
+  {
+    TradeRecord trade{};
+    trade.exchange_ts_ns = times[i];
+    trade.trade_id = first_id + i;
+    trade.symbol_id = static_cast<uint32_t>(1 + i % 3);
+    writer.writeTrade(trade);
+  }
+  writer.close();
+}
+
+// Reads every partition as a user does and expects each trade id once.
+void expectEveryTradeOnce(const std::filesystem::path& dir, const std::vector<Partition>& parts,
+                          size_t num_trades, const std::string& what)
+{
+  std::vector<int> seen(num_trades, 0);
+  for (const Partition& p : parts)
+  {
+    EXPECT_LE(p.from_ns, p.to_ns) << what;
+    ReaderConfig config{.data_dir = dir};
+    config.from_ns = p.from_ns;
+    config.to_ns = p.to_ns;
+    config.symbols = p.symbols;
+    BinaryLogReader reader(config);
+    reader.forEach(
+        [&](const ReplayEvent& event)
+        {
+          ++seen.at(event.trade.trade_id);
+          return true;
+        });
+  }
+  for (size_t id = 0; id < num_trades; ++id)
+  {
+    EXPECT_EQ(seen[id], 1) << what << ", trade " << id;
+  }
+}
+
+void expectEveryWayGivesEachTradeOnce(const std::filesystem::path& dir, size_t num_trades)
+{
+  using Unit = Partitioner::CalendarUnit;
+  const Partitioner p(dir);
+  for (uint32_t n : {1u, 2u, 3u, 4u, 7u})
+  {
+    const std::string count = std::to_string(n);
+    expectEveryTradeOnce(dir, p.partitionByTime(n), num_trades, "time " + count);
+    expectEveryTradeOnce(dir, p.partitionBySymbol(n), num_trades, "symbol " + count);
+    expectEveryTradeOnce(dir, p.partitionByEventCount(n), num_trades, "event count " + count);
+  }
+  const int64_t span = p.manifest().lastTimestamp() - p.manifest().firstTimestamp();
+  for (int64_t duration : {std::max<int64_t>(1, span / 4), std::max<int64_t>(1, span / 14), kDay,
+                           std::numeric_limits<int64_t>::max()})
+  {
+    expectEveryTradeOnce(dir, p.partitionByDuration(duration), num_trades,
+                         "duration " + std::to_string(duration));
+  }
+  for (Unit unit : {Unit::Hour, Unit::Day, Unit::Week, Unit::Month})
+  {
+    expectEveryTradeOnce(dir, p.partitionByCalendar(unit), num_trades,
+                         "calendar " + std::to_string(static_cast<int>(unit)));
+  }
+  expectEveryTradeOnce(dir, p.partitionPerSymbol(), num_trades, "per symbol");
+}
+
+}  // namespace
+
+// 101 trades, one per second: the borders of 4 parts are on trades.
+TEST_F(BinaryLogTest, PartitionerGivesEveryTradeOnce)
+{
+  std::vector<int64_t> times;
+  for (int64_t i = 0; i <= 100; ++i)
+  {
+    times.push_back(1'700'000'000 * kSecond + i * kSecond);
+  }
+  writeTrades(_test_dir, times);
+  expectEveryWayGivesEachTradeOnce(_test_dir, times.size());
+  EXPECT_EQ(Partitioner(_test_dir).partitionByTime(4).size(), 4u);
+}
+
+TEST_F(BinaryLogTest, PartitionerTapeWithOneTrade)
+{
+  writeTrades(_test_dir, {1'700'000'000 * kSecond});
+  expectEveryWayGivesEachTradeOnce(_test_dir, 1);
+}
+
+// The second segment starts at the time of the last trade of the first one,
+// and the third one is inside the second one.
+TEST_F(BinaryLogTest, PartitionerSegmentsThatTouchAndOverlap)
+{
+  const int64_t t = 1'700'000'000 * kSecond;
+  writeTrades(_test_dir, {t, t + 1, t + 2, t + 2}, 0, "a.lrvx");
+  writeTrades(_test_dir, {t + 2, t + 5, t + 9}, 4, "b.lrvx");
+  writeTrades(_test_dir, {t + 5, t + 6}, 7, "c.lrvx");
+  expectEveryWayGivesEachTradeOnce(_test_dir, 9);
+  EXPECT_EQ(Partitioner(_test_dir).partitionByEventCount(3).size(), 3u);
+}
+
+// The tape starts on Wednesday 2024-01-31 at 13:37 and ends on 2024-03-02.
+TEST_F(BinaryLogTest, PartitionerCalendarBordersAreUtc)
+{
+  using Unit = Partitioner::CalendarUnit;
+  constexpr int64_t midnight = 1'706'659'200 * kSecond;
+  constexpr int64_t first = midnight + 13 * kHour + 37 * 60 * kSecond;
+  constexpr int64_t last = midnight + 31 * kDay + kHour;
+  // The day borders, and the last nanosecond before each.
+  std::vector<int64_t> times{first};
+  for (int64_t day = 1; day <= 31; ++day)
+  {
+    times.push_back(midnight + day * kDay - 1);
+    times.push_back(midnight + day * kDay);
+  }
+  times.push_back(last);
+  writeTrades(_test_dir, times);
+  expectEveryWayGivesEachTradeOnce(_test_dir, times.size());
+
+  const Partitioner p(_test_dir);
+  const auto starts = [&](Unit unit)
+  {
+    std::vector<int64_t> out;
+    for (const Partition& part : p.partitionByCalendar(unit))
+    {
+      out.push_back(part.from_ns);
+    }
+    return out;
+  };
+
+  const auto hours = starts(Unit::Hour);
+  EXPECT_EQ(hours[1], midnight + 14 * kHour);
+  EXPECT_EQ(hours.back(), last);
+
+  const auto days = starts(Unit::Day);
+  ASSERT_EQ(days.size(), 32u);
+  EXPECT_EQ(days[0], first);
+  for (int64_t day = 1; day <= 31; ++day)
+  {
+    EXPECT_EQ(days[day], midnight + day * kDay);
+  }
+
+  // Mondays: February 5, 12, 19 and 26.
+  EXPECT_EQ(starts(Unit::Week),
+            (std::vector<int64_t>{first, midnight + 5 * kDay, midnight + 12 * kDay,
+                                  midnight + 19 * kDay, midnight + 26 * kDay}));
+  // February 1 and March 1. February 2024 has 29 days.
+  EXPECT_EQ(starts(Unit::Month),
+            (std::vector<int64_t>{first, midnight + kDay, midnight + 30 * kDay}));
 }
 
 TEST_F(BinaryLogTest, PartitionSerialization)

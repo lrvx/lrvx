@@ -181,9 +181,19 @@ def _cmd_check(args: argparse.Namespace) -> int:
             print(f"  {n}", file=sys.stderr)
 
     if extra:
-        print("extra in codegen (informational):", file=sys.stderr)
-        for n in extra:
-            print(f"  {n}", file=sys.stderr)
+        if args.require_full_coverage:
+            rc = 1
+            print("EXTRA IN CODEGEN (missing from lrvx_capi.h):", file=sys.stderr)
+            for n in extra:
+                print(f"  {n}", file=sys.stderr)
+            print(
+                "Add these declarations to include/lrvx/capi/lrvx_capi.h.",
+                file=sys.stderr,
+            )
+        else:
+            print("extra in codegen (informational):", file=sys.stderr)
+            for n in extra:
+                print(f"  {n}", file=sys.stderr)
 
     if rc == 0:
         # On success, summarize for human-friendly CI logs.
@@ -284,8 +294,9 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("-I", "--include-dir", action="append",
                     help="Pass-through -I dir (repeatable)")
     pc.add_argument("--require-full-coverage", action="store_true",
-                    help=("Fail when expected has functions absent from actual. "
-                          "Off by default during prototype; turned on once codegen is authoritative."))
+                    help=("Fail when the generated output and reference header "
+                          "do not have full function, macro, and struct coverage. "
+                          "Off by default during prototype."))
     pc.set_defaults(func=_cmd_check)
 
     px = sub.add_parser("extract", help="Print IR as JSON (debug).")

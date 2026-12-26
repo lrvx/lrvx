@@ -165,7 +165,7 @@ inline Napi::Value batch_adx(const Napi::CallbackInfo& info)
   {
     return info.Env().Undefined();
   }
-  auto r = lrvx::indicator::ADX(p).compute({h.Data(), n}, {l.Data(), n}, {c.Data(), n});
+  auto r = checkedIndicator<lrvx::indicator::ADX>(info.Env(), "adx", p).compute({h.Data(), n}, {l.Data(), n}, {c.Data(), n});
   auto o = Napi::Object::New(info.Env());
   o.Set("adx", vec2arr(info.Env(), r.adx));
   o.Set("plusDi", vec2arr(info.Env(), r.plus_di));

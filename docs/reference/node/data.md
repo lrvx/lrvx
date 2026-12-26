@@ -134,13 +134,13 @@ const partitioner = new lrvx.Partitioner(dataDir);
 const partitions = partitioner.byTime(numPartitions, warmupNs);
 ```
 
-All methods return an array of partition objects `{ partitionId, fromNs, toNs, warmupFromNs, estimatedEvents, estimatedBytes }`. `fromNs`, `toNs` and `warmupFromNs` are `bigint` and go straight back into `new DataReader(dataDir, fromNs, toNs)`. Pass `0` as `warmupNs` if no warmup period is needed.
+All methods return an array of partition objects `{ partitionId, fromNs, toNs, warmupFromNs, estimatedEvents, estimatedBytes }`. `fromNs`, `toNs` and `warmupFromNs` are `bigint` and go straight back into `new DataReader(dataDir, fromNs, toNs)`. `toNs` is the last nanosecond that belongs to the partition, and every event is in exactly one of them. Pass `0` as `warmupNs` if no warmup period is needed.
 
 | Method | Description |
 |--------|-------------|
 | `byTime(numPartitions, warmupNs)` | Split into N equal time slices |
 | `byDuration(durationNs, warmupNs)` | Split by fixed duration |
-| `byCalendar(unit, warmupNs)` | Split by calendar unit: `"hour"`, `"day"`, `"week"`, `"month"` |
+| `byCalendar(unit, warmupNs)` | Split at the UTC borders of a calendar unit: `"hour"`, `"day"`, `"week"`, `"month"` |
 | `bySymbol(numPartitions)` | Split by symbol group |
 | `perSymbol()` | One partition per symbol |
 | `byEventCount(numPartitions)` | Split by event count |

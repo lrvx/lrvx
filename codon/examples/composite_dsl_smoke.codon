@@ -89,6 +89,15 @@ def run():
     empty_fast = when(empty, 1, BAR_TYPE_TIME, M1).ema(3)
     check("empty ring not ready", not empty_fast.is_ready())
 
+    # ne is false before the warm-up too, although NaN != x.
+    one = FakeStrat([make_bar(100.0)])
+    ne_cold = when(one, 1, BAR_TYPE_TIME, M1).sma(2).ne(50.0)
+    check("ne not ready on one bar", not ne_cold.is_ready())
+    check("ne false on one bar", not ne_cold.value())
+    ne_warm = when(strat, 1, BAR_TYPE_TIME, M1).sma(2).ne(50.0)
+    check("ne ready after the warm-up", ne_warm.is_ready())
+    check("ne true after the warm-up", ne_warm.value())
+
     # Indicator-grid sugar.
     from lrvx.composite import grid
     H1 = 3600_000_000_000

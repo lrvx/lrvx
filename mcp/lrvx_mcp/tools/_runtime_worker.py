@@ -96,7 +96,7 @@ def _run_bars_from_csv(bt, dataset_path: str, symbol: str):
     closes: list[float] = []
     volumes: list[float] = []
 
-    with open(dataset_path) as f:
+    with open(dataset_path, encoding="utf-8") as f:
         reader = csv.reader(f)
         first = next(reader, None)
         if first is None:
@@ -143,7 +143,7 @@ def _run_bars_from_csv(bt, dataset_path: str, symbol: str):
 
 def _write_result(path: Path, payload: dict) -> None:
     try:
-        path.write_text(json.dumps(payload))
+        path.write_text(json.dumps(payload), encoding="utf-8")
     except OSError:
         # If even writing the JSON exceeds the FSIZE rlimit, fall back
         # to stdout so the parent's structured error covers it.
@@ -179,7 +179,7 @@ def main() -> int:
         })
         return 1
 
-    code_text = Path(args.code).read_text()
+    code_text = Path(args.code).read_text(encoding="utf-8")
     namespace: dict = {"lrvx": lrvx, "lrvx": lrvx, "__name__": "_strategy_module"}
 
     try:

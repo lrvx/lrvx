@@ -38,6 +38,11 @@ def main():
             (BTC, 50_000.0 + 50.0 * i),
             (ETH, 3_000.0 - 5.0 * i),
         ]
+        # The engine closes a liquidated position through the stack's
+        # executor, which fills only at a price it has been given.
+        for symbol, price in marks:
+            stack.executor().on_bar(symbol, price)
+
         # on_marks does the atomic multi-symbol update and then
         # walks attached accounts for cross-margin liquidation.
         out = liq.on_marks(marks, ts_ns=ts)

@@ -170,6 +170,13 @@
     },
     {
       "language": "python",
+      "path": "docs/examples/python_manual_bracket.py",
+      "sha256": "a358ef845fa2f67231da7081087aa1a6e6da5d8d8535a33672c6890df36d11d5",
+      "size_bytes": 2947,
+      "topic": "strategy"
+    },
+    {
+      "language": "python",
       "path": "docs/examples/python_market_position.py",
       "sha256": "62b5d0eb8aa249673eab999efccd87e837f864b6fb9835bb163cb57690706db3",
       "size_bytes": 655,
@@ -185,8 +192,8 @@
     {
       "language": "python",
       "path": "docs/examples/python_multi_symbol_cross_margin.py",
-      "sha256": "125ad36da82919ced273cbb7c0836981f8f0e1955467dbaa0bdeb09b912f297b",
-      "size_bytes": 2275,
+      "sha256": "4d68cbd878bc16349883cb5c9ffeb46a16bb5d6a52e7039a9bba73178af98112",
+      "size_bytes": 2500,
       "topic": "strategy"
     },
     {
@@ -255,8 +262,8 @@
     {
       "language": "python",
       "path": "docs/examples/python_realistic_backtest.py",
-      "sha256": "c3c2350e83fc6797281cddea6a49b5527912d9d6f8414b7d8c2ec6b40975e4ba",
-      "size_bytes": 2242,
+      "sha256": "aa6d4729dc55a8f3e6addc53b58e9460454580cd04380f6cb4dd74d4e85d5402",
+      "size_bytes": 2467,
       "topic": "backtest"
     },
     {
@@ -285,6 +292,13 @@
       "path": "docs/examples/python_run_tape_bars.py",
       "sha256": "9f3f278335875a4e80be3c2d9ac962a92e217cd24cadd3f074cbec6728d36936",
       "size_bytes": 3268,
+      "topic": "strategy"
+    },
+    {
+      "language": "python",
+      "path": "docs/examples/python_stp_accounts.py",
+      "sha256": "608464137c96fd6e4b6236c68a745b65428910a450ff24b1588b617ca7ceef86",
+      "size_bytes": 1437,
       "topic": "strategy"
     },
     {
@@ -325,9 +339,16 @@
     {
       "language": "python",
       "path": "docs/examples/python_venue_stack_backtest.py",
-      "sha256": "5703755a67f936c1690e5afff47b0e5627a3e0bbba24bf2386f750416ff642cc",
-      "size_bytes": 1966,
+      "sha256": "acaff099460ed7069f986571591dfbca1cadd6a5db86e0786feef1bb5fa0bd3d",
+      "size_bytes": 2032,
       "topic": "backtest"
+    },
+    {
+      "language": "python",
+      "path": "docs/examples/python_venue_stack_liquidation.py",
+      "sha256": "c28f681eee9c16d90849f17a9d8edc0d2158db901c9549cf9d00ea87fa6cf93f",
+      "size_bytes": 4255,
+      "topic": "strategy"
     },
     {
       "language": "python",

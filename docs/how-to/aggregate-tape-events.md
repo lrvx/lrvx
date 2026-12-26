@@ -14,6 +14,10 @@ The seven native aggregators:
 | `PeakAggregator` | Top-N busiest fixed-width windows per scale | Finding bursts at chosen scales |
 | `QuantileAggregator` | Window-count distribution to quantiles | Activity baseline at a given scale |
 
+Every `run()` starts each aggregator from zero. Using one instance again, on
+the same tape or another, replaces its result instead of adding to it;
+`result()` returns the data of the last run.
+
 The filter parameters work the same way on all seven:
 
 - `event_filter`: `Trades`, `BooksOnly`, or `Both`. Aggregators that only make sense for trades (volume, OHLC, peaks, quantiles) default to `Trades`; `BookSnapshotBin` defaults to `BooksOnly`.

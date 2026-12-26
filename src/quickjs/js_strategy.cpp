@@ -495,15 +495,15 @@ void LrvxJsStrategy::loadStdlib()
       destroy() { __lrvx_dw_destroy(this._h); }
       // C ABI order: (exchange_ts_ns, recv_ts_ns, price, qty, trade_id,
       // symbol_id, side). The JS surface keeps the same shape.
-      writeTrade(timestampNs, exchangeNs, price, qty, tradeId, symbolId, isBuy) {
-        __lrvx_dw_write_trade(this._h, timestampNs, exchangeNs,
-                              price, qty, tradeId || 0,
-                              symbolId, isBuy ? 0 : 1);
+      writeTrade(exchangeTsNs, recvTsNs, price, qty, tradeId, symbolId, isBuy) {
+        return __lrvx_dw_write_trade(this._h, exchangeTsNs, recvTsNs,
+                                     price, qty, tradeId || 0,
+                                     symbolId, isBuy ? 0 : 1);
       }
       // bidsBuf / asksBuf are BigInt64Array buffers laid out [price_raw, qty_raw, ...].
       // updateType is the record byte (0 snapshot, 1 delta, 2 top) and decides
       // when given; the C writer takes the recorder's byte (1, 0, 2).
-      writeBook(timestampNs, exchangeNs, seqNs, symbolId, isSnapshot, bidsBuf, asksBuf, updateType) {
+      writeBook(exchangeTsNs, recvTsNs, seq, symbolId, isSnapshot, bidsBuf, asksBuf, updateType) {
         var kind = isSnapshot ? 1 : 0;
         if (updateType !== undefined) {
           if (updateType !== 0 && updateType !== 1 && updateType !== 2)
@@ -514,7 +514,7 @@ void LrvxJsStrategy::loadStdlib()
         }
         var nBids = bidsBuf ? (bidsBuf.length >> 1) : 0;
         var nAsks = asksBuf ? (asksBuf.length >> 1) : 0;
-        return __lrvx_dw_write_book(this._h, timestampNs, exchangeNs, seqNs || 0,
+        return __lrvx_dw_write_book(this._h, exchangeTsNs, recvTsNs, seq || 0,
                                     symbolId, kind,
                                     bidsBuf || null, nBids,
                                     asksBuf || null, nAsks);
@@ -639,10 +639,10 @@ void LrvxJsStrategy::loadStdlib()
       byCalendar(unit, warmupNs) {
         return __lrvx_part_by_calendar(this._h, unit || 0, warmupNs || 0);
       }
-      bySymbol(symbols) { return __lrvx_part_by_symbol(this._h, symbols || []); }
+      bySymbol(numPartitions) { return __lrvx_part_by_symbol(this._h, numPartitions || 0); }
       perSymbol() { return __lrvx_part_per_symbol(this._h); }
-      byEventCount(eventsPerPartition) {
-        return __lrvx_part_by_event_count(this._h, eventsPerPartition);
+      byEventCount(numPartitions) {
+        return __lrvx_part_by_event_count(this._h, numPartitions);
       }
     }
 

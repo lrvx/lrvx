@@ -17,9 +17,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 HERE = Path(__file__).resolve().parent
-PY_PKG = HERE.parent
-sys.path.insert(0, str(PY_PKG))
+for cand in ("build/python", "build-py312/python"):
+    p = HERE.parents[1] / cand
+    if p.is_dir():
+        sys.path.insert(0, str(p))
+        break
 
 try:
     import mlflow  # noqa: F401
@@ -27,6 +32,29 @@ try:
     HAS_MLFLOW = True
 except ImportError:
     HAS_MLFLOW = False
+
+
+def _finished_backtest():
+    """A small backtest that opens and closes positions."""
+    import lrvx
+
+    class Flip(lrvx.Strategy):
+        count = 0
+
+        def on_trade(self, ctx, trade):
+            self.count += 1
+            if self.count % 2:
+                self.market_buy(1)
+            else:
+                self.close_position()
+
+    registry = lrvx.SymbolRegistry()
+    btc = registry.add_symbol("exchange", "BTCUSDT", tick_size=0.01)
+    bt = lrvx.BacktestRunner(registry, fee_rate=0.0004, initial_capital=10_000)
+    bt.set_strategy(Flip([btc]))
+    bt.run_ohlcv(1_700_000_000_000 + np.arange(20) * 60_000,
+                 100.0 + np.arange(20), "BTCUSDT")
+    return bt
 
 
 @unittest.skipUnless(HAS_MLFLOW, "mlflow not installed")
@@ -123,6 +151,50 @@ class MlflowIntegrationTests(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[1]["equity"], "10100.0")
 
+    def _artifact_rows(self, run_id: str, name: str) -> list[dict]:
+        run = self._client().get_run(run_id)
+        artifact_dir = Path(run.info.artifact_uri.replace("file:", ""))
+        with (artifact_dir / name).open(newline="") as f:
+            return list(csv.DictReader(f))
+
+    def test_log_backtest_takes_what_the_backtest_returns(self) -> None:
+        from lrvx import mlflow as lrvx_mlflow
+
+        bt = _finished_backtest()
+        equity, trades = bt.equity_curve(), bt.trades()
+        self.assertGreater(len(equity["equity"]), 0)
+        self.assertGreater(len(trades["pnl"]), 0)
+        run_id = lrvx_mlflow.log_backtest(
+            stats={"total_trades": len(trades["pnl"])},
+            equity_curve=equity,
+            trades=trades,
+            run_name="test-columns",
+            tracking_uri=self.uri,
+            experiment="lrvx-test",
+        )
+        for name, table in (("equity_curve.csv", equity),
+                            ("trades.csv", trades)):
+            rows = self._artifact_rows(run_id, name)
+            self.assertEqual(list(rows[0]), list(table))
+            self.assertEqual(len(rows), len(next(iter(table.values()))))
+        logged = self._artifact_rows(run_id, "equity_curve.csv")
+        self.assertEqual([float(r["equity"]) for r in logged],
+                         list(equity["equity"]))
+
+    def test_log_backtest_without_rows_writes_no_artifact(self) -> None:
+        from lrvx import mlflow as lrvx_mlflow
+
+        for equity, trades in (({"equity": []}, {"pnl": []}), ({}, {}),
+                               ([], []), (None, None)):
+            run_id = lrvx_mlflow.log_backtest(
+                stats={"return_pct": 0.0},
+                equity_curve=equity,
+                trades=trades,
+                tracking_uri=self.uri,
+                experiment="lrvx-test",
+            )
+            self.assertEqual(self._client().list_artifacts(run_id), [])
+
     def test_log_backtest_attaches_html_report(self) -> None:
         from lrvx import mlflow as lrvx_mlflow
 
@@ -212,6 +284,41 @@ class MlflowIntegrationTests(unittest.TestCase):
             run_id = run.run_id
         names = {a.path for a in self._client().list_artifacts(run_id)}
         self.assertIn("notes.txt", names)
+
+
+class TableShapeTests(unittest.TestCase):
+    """The two shapes of ``equity_curve`` and ``trades``. These do not need
+    mlflow."""
+
+    def test_columns_and_rows_give_the_same_csv(self) -> None:
+        from lrvx import mlflow as lrvx_mlflow
+
+        columns = {"timestamp_ns": np.array([1, 2]),
+                   "equity": np.array([100.0, 101.5])}
+        rows = [{"timestamp_ns": 1, "equity": 100.0},
+                {"timestamp_ns": 2, "equity": 101.5}]
+        expected = b"timestamp_ns,equity\r\n1,100.0\r\n2,101.5\r\n"
+        for to_csv in (lrvx_mlflow._equity_csv_bytes,
+                       lrvx_mlflow._trades_csv_bytes):
+            self.assertEqual(to_csv(columns), expected)
+            self.assertEqual(to_csv(rows), expected)
+
+    def test_png_from_a_dict_of_columns(self) -> None:
+        from lrvx import mlflow as lrvx_mlflow
+        try:
+            import matplotlib  # noqa: F401
+        except ImportError:
+            self.skipTest("matplotlib not installed")
+
+        png = lrvx_mlflow._equity_png_bytes(_finished_backtest().equity_curve())
+        self.assertTrue(png.startswith(b"\x89PNG"))
+        self.assertIsNone(lrvx_mlflow._equity_png_bytes({"equity": []}))
+
+    def test_columns_of_different_lengths_raise(self) -> None:
+        from lrvx import mlflow as lrvx_mlflow
+
+        with self.assertRaisesRegex(ValueError, "different lengths"):
+            lrvx_mlflow._trades_csv_bytes({"pnl": [1.0, 2.0], "fee": [0.1]})
 
 
 class OptionalDependencyTests(unittest.TestCase):

@@ -230,11 +230,16 @@ Partition datasets for parallel processing or walk-forward backtesting.
 part = lrvx.Partitioner(data_dir="./data")
 ```
 
+Every event is in exactly one partition of a call. `to_ns` is the last
+nanosecond that belongs to the partition, so both bounds can go straight into
+`DataReader(data_dir, from_ns=..., to_ns=...)`.
+
 ### Methods
 
 #### `partition_by_time(num_partitions, warmup_ns=0) -> list[dict]`
 
-Split into N equal time-based partitions.
+Split into N equal time-based partitions. A tape with fewer than N nanoseconds,
+such as a tape with one trade, gives fewer.
 
 ```python
 partitions = part.partition_by_time(num_partitions=4, warmup_ns=3600_000_000_000)
@@ -246,13 +251,14 @@ Partition by fixed time duration.
 
 #### `partition_by_calendar(unit, warmup_ns=0) -> list[dict]`
 
-Partition by calendar unit.
+Partition by calendar unit, at UTC borders. The first and the last partition can
+be shorter than the unit.
 
 | Unit | Description |
 |------|-------------|
 | `"hour"` | Hourly partitions |
 | `"day"` | Daily partitions |
-| `"week"` | Weekly partitions |
+| `"week"` | Weekly partitions, from Monday |
 | `"month"` | Monthly partitions |
 
 #### `partition_by_symbol(num_partitions) -> list[dict]`
@@ -275,7 +281,7 @@ Each partition is a dict:
 |-----|------|-------------|
 | `partition_id` | `int` | Partition index |
 | `from_ns` | `int` | Start timestamp |
-| `to_ns` | `int` | End timestamp |
+| `to_ns` | `int` | End timestamp, included |
 | `warmup_from_ns` | `int` | Warmup start timestamp |
 | `estimated_events` | `int` | Estimated event count |
 | `estimated_bytes` | `int` | Estimated data size |

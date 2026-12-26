@@ -12,6 +12,7 @@
 #include "lrvx/replay/ops/manifest.h"
 
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <vector>
 
@@ -23,7 +24,7 @@ struct Partition
   uint32_t partition_id{0};
 
   int64_t from_ns{0};
-  int64_t to_ns{0};
+  int64_t to_ns{0};  // the last nanosecond that belongs to the partition
   int64_t warmup_from_ns{0};
 
   std::vector<SegmentInfo> segments;
@@ -40,6 +41,8 @@ struct Partition
   bool hasSymbolFilter() const { return !symbols.empty(); }
 };
 
+// Every event of the tape is in exactly one of the partitions that a
+// partition*() call returns.
 class Partitioner
 {
  public:
@@ -57,6 +60,8 @@ class Partitioner
     Week,
     Month
   };
+  // Borders are at UTC. A week starts on Monday. The first and the last
+  // partition can be shorter than the unit.
   std::vector<Partition> partitionByCalendar(CalendarUnit unit, int64_t warmup_ns = 0) const;
 
   std::vector<Partition> partitionBySymbol(uint32_t num_partitions) const;
@@ -74,6 +79,10 @@ class Partitioner
  private:
   SegmentManifest _manifest;
 
+  // next_border(from_ns) returns the start of the partition after the one that
+  // starts at from_ns.
+  std::vector<Partition> partitionAtBorders(const std::function<int64_t(int64_t)>& next_border,
+                                            int64_t warmup_ns) const;
   void assignSegmentsToPartition(Partition& partition) const;
   void estimatePartitionStats(Partition& partition) const;
 };

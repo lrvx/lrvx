@@ -49,17 +49,20 @@ No allocation happens — the event is copied into pre-allocated storage.
 For large events like `BookUpdateEvent` (contains vectors of bid/ask levels), lrvx uses pools:
 
 ```cpp
-// Pool pre-allocates N objects at startup
-pool::Pool<BookUpdateEvent, 128> bookPool;
+// Pool pre-allocates N objects at startup. N must exceed the bus capacity
+// (see "Sizing Pools" below), which makes the pool too big for the stack.
+auto bookPool = std::make_unique<
+    pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY>>();
 
-// Acquire returns a Handle (reference-counted smart pointer)
-auto handle = bookPool.acquire();
+// Acquire returns std::optional<Handle>; the Handle is a reference-counted
+// smart pointer
+auto handle = bookPool->acquire();
 if (handle) {
   (*handle)->update.symbol = symbolId;
   (*handle)->update.bids = {...};
 
   // Publish the handle, not the event
-  bookBus.publish(std::move(handle));
+  bookBus.publish(std::move(*handle));
 }
 ```
 
@@ -236,14 +239,11 @@ Atomic operations ensure thread safety across bus consumers.
 
 ```cpp
 // Acquire from pool, move into bus
-if (auto handle = bookPool.acquire()) {
+if (auto handle = bookPool->acquire()) {
   (*handle)->update = buildUpdate();
-  bookBus.publish(std::move(handle));
-}
-
-// Handle pool exhaustion
-if (!handle) {
-  // Log warning, skip event, or use fallback
+  bookBus.publish(std::move(*handle));
+} else {
+  // Pool exhausted: log a warning, skip the event, or use a fallback
 }
 ```
 
@@ -266,21 +266,20 @@ void onBookUpdate(const BookUpdateEvent& ev) {
 
 ## Sizing Pools
 
-Pool size = max concurrent uses + headroom:
+A pool that feeds an `EventBus` must hold more events than the bus has slots:
 
 ```cpp
-// If 3 consumers each take ~10ms to process, and events arrive at 1000/sec:
-// In-flight events ≈ 3 consumers × 10ms × 1000/sec = 30
-// Add headroom: 64 or 128
-
-pool::Pool<BookUpdateEvent, 128> bookPool;
+// 8191 events for the default bus of 4096 slots
+auto bookPool = std::make_unique<
+    pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY>>();
 ```
+
+The size does not depend on how fast the consumers are. The bus keeps its reference to an event until the slot is written again, one full turn of the ring later. A pool no larger than the ring is empty before the first slot comes round, and nothing is ever returned to it. Handles you keep outside the bus come on top.
 
 Signs your pool is too small:
 
-- `acquire()` returns `nullopt`
-- High latency spikes
-- Dropped events
+- `acquire()` returns `nullopt`, and `exhaustionCount()` grows
+- Consumers get as many events as the pool holds, then nothing
 
 ## Memory Layout
 

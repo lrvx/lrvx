@@ -1,6 +1,8 @@
 # Advanced orders
 
-Stop orders, take-profit, trailing stops, and execution flags. Every order type below is exposed through every binding — only the method name differs.
+Stop orders, take-profit, trailing stops, and execution flags. Python, Codon, C++ and QuickJS strategies can emit every order type below except `ICEBERG`, which is submitted to an executor. A Node.js strategy emits market and limit orders only: it has no stop, take-profit or trailing methods and has to watch those levels itself.
+
+The examples below have no QuickJS tab. Its methods have the same names as in C++ without the `emit` prefix and take one options object, for example `this.stopMarket({ side: 'sell', trigger: 95.0, qty: 1 })`. The full list is in the [QuickJS strategy reference](../reference/quickjs/strategy.md).
 
 ## Order types
 
@@ -31,10 +33,7 @@ Stop trigger logic: SELL stop fires when `price <= trigger`; BUY stop fires when
 
 === "Node.js"
 
-    ```javascript
-    emit.stopMarket("sell", 95.0, qty);
-    emit.stopLimit("sell", 95.0, 94.5, qty);
-    ```
+    `EmitMethods` has no stop orders. Watch the level in `onTrade` and leave with `emit.closePosition()`, as the [manual bracket](#manual-tpsl-bracket) below does.
 
 === "Codon"
 
@@ -64,10 +63,7 @@ SELL TP fires when `price >= trigger` (lock profit on a long); BUY TP fires when
 
 === "Node.js"
 
-    ```javascript
-    emit.takeProfitMarket("sell", 110.0, qty);
-    emit.takeProfitLimit ("sell", 110.0, 109.5, qty);
-    ```
+    `EmitMethods` has no take-profit orders. Watch the level in `onTrade` and leave with `emit.closePosition()`, as the [manual bracket](#manual-tpsl-bracket) below does.
 
 === "Codon"
 
@@ -100,9 +96,19 @@ SELL trailing trigger follows price up; when price drops to trigger, the order e
 
 === "Node.js"
 
+    `EmitMethods` has no trailing stop. Keep the high yourself:
+
     ```javascript
-    emit.trailingStop("sell", 5.0, qty);
-    emit.trailingStopPercent("sell", 200, qty);   // 200 bps = 2%
+    let peak = 0;
+
+    function onTrade(ctx, trade, emit) {
+      if (ctx.position <= 0) { peak = 0; return; }
+      peak = Math.max(peak, trade.price);
+      if (trade.price <= peak * 0.98) {   // 2% below the high
+        peak = 0;
+        emit.closePosition();
+      }
+    }
     ```
 
 === "Codon"
@@ -189,55 +195,87 @@ SELL trailing trigger follows price up; when price drops to trigger, the order e
 
 ## Manual TP/SL bracket
 
-A common pattern: on entry-fill, place TP and SL; cancel one when the other fills.
+A common pattern: when the entry fills, place a take-profit and a stop; when one of them fills, cancel the other. The callback that reports a fill is `on_fill` (`onFill` in Node.js, `onSymbolFill` in C++). A method under any other name is never called, and the position then runs without a stop.
 
 === "Python"
 
     ```python
-    def on_order_filled(self, order):
-        if order.id == self.entry_id:
-            entry = order.price
-            self.tp_id = self.take_profit_market("sell", trigger=entry * 1.06, qty=order.quantity)
-            self.sl_id = self.stop_market       ("sell", trigger=entry * 0.98, qty=order.quantity)
-        elif order.id == self.tp_id:
-            self.cancel_order(self.sl_id)
-        elif order.id == self.sl_id:
-            self.cancel_order(self.tp_id)
+    --8<-- "examples/python_manual_bracket.py"
     ```
 
 === "Node.js"
 
     ```javascript
-    onOrderFilled(order, emit) {
-      if (order.id === this.entryId) {
-        const entry = order.price;
-        this.tpId = emit.takeProfitMarket("sell", entry * 1.06, order.quantity);
-        this.slId = emit.stopMarket       ("sell", entry * 0.98, order.quantity);
-      } else if (order.id === this.tpId) {
-        emit.cancel(this.slId);
-      } else if (order.id === this.slId) {
-        emit.cancel(this.tpId);
-      }
+    // A Node.js strategy cannot rest a stop order, so it watches both levels.
+    function manualBracket(symbol) {
+      let entered = false;
+      let takeProfit = null;
+      let stop = null;
+
+      return {
+        symbols: [symbol],
+
+        onFill(ctx, ev, emit) {
+          if (ev.side === 'buy') {
+            takeProfit = ev.fillPrice * 1.06;
+            stop = ev.fillPrice * 0.98;
+          }
+        },
+
+        onTrade(ctx, trade, emit) {
+          if (!entered) {
+            entered = true;
+            emit.marketBuy(1);
+          } else if (stop !== null && (trade.price <= stop || trade.price >= takeProfit)) {
+            stop = takeProfit = null;
+            emit.closePosition();
+          }
+        },
+      };
     }
     ```
 
 === "C++"
 
     ```cpp
-    void onOrderFilled(const Order& order) {
-      if (order.id == _entryId) {
-        auto entry = order.price.toDouble();
-        _tpId = emitTakeProfitMarket(order.symbol, Side::SELL,
-                                      Price::fromDouble(entry * 1.06), order.quantity);
-        _slId = emitStopMarket      (order.symbol, Side::SELL,
-                                      Price::fromDouble(entry * 0.98), order.quantity);
-      } else if (order.id == _tpId) {
-        emitCancel(_slId);
-      } else if (order.id == _slId) {
-        emitCancel(_tpId);
+    void onSymbolFill(SymbolContext& ctx, const OrderEvent& ev) override {
+      if (ev.order.side == Side::BUY) {
+        cancelExits();
+        const Price tick = ctx.book.tickSize();
+        auto onTick = [&](double price) {
+          const auto px = Price::fromDouble(price);
+          return Price::fromRaw(px.raw() - px.raw() % tick.raw());
+        };
+        const double entry = ev.fillPrice.toDouble();
+        _tpId = emitTakeProfitMarket(ev.order.symbol, Side::SELL,
+                                     onTick(entry * 1.06), ctx.position);
+        _slId = emitStopMarket(ev.order.symbol, Side::SELL,
+                               onTick(entry * 0.98), ctx.position);
+      } else if (ctx.position.isZero()) {
+        cancelExits(ev.order.id);
       }
     }
+
+    void cancelExits(OrderId filled = 0) {
+      for (OrderId id : {_tpId, _slId}) {
+        if (id != 0 && id != filled) {
+          emitCancel(id);
+        }
+      }
+      _tpId = _slId = 0;
+    }
+
+    OrderId _tpId = 0;
+    OrderId _slId = 0;
     ```
+
+Things that break this recipe quietly:
+
+- **Off-tick triggers.** A trigger between two ticks is rejected with `trigger_off_tick`, and the position stays unprotected. Round the level first, as the examples do.
+- **Ids in a backtest.** A market entry can fill inside the call that sends it, before `market_buy` returns the id. Comparing `ev.order_id` with a stored entry id misses that fill; compare the side instead.
+- **An exit that fills in pieces.** The other exit is cancelled only when the position is flat. Until then it carries the full size, and if it triggers in between it sells more than is left.
+
+The Node.js version holds its levels in the strategy, not at the venue: they stop working when the process does, and the exit is a market order sent after the level has traded. If you drive a `SimulatedExecutor` yourself, [`submit_bracket`](bracket-orders.md) links the three orders for you.
 
 ## Checking exchange capabilities
 

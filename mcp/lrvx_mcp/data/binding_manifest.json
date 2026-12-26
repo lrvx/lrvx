@@ -1165,6 +1165,11 @@
         {
           "group": "fee_schedule",
           "kind": "function",
+          "name": "lrvx_fee_schedule_current_tier_at"
+        },
+        {
+          "group": "fee_schedule",
+          "kind": "function",
           "name": "lrvx_fee_schedule_destroy"
         },
         {
@@ -10457,6 +10462,10 @@
         },
         {
           "kind": "c_import",
+          "name": "lrvx_fee_schedule_current_tier_at"
+        },
+        {
+          "kind": "c_import",
           "name": "lrvx_fee_schedule_destroy"
         },
         {
@@ -15071,6 +15080,16 @@
           "name": "ThreadAffinityGuard"
         },
         {
+          "header": "include/lrvx/util/performance/thread_placement.h",
+          "kind": "type",
+          "name": "ThreadPlacement"
+        },
+        {
+          "header": "include/lrvx/util/performance/thread_placement.h",
+          "kind": "type",
+          "name": "ThreadPlacementRequest"
+        },
+        {
           "header": "include/lrvx/aggregator/policies/tick_bar_policy.h",
           "kind": "type",
           "name": "TickBarPolicy"
@@ -15438,6 +15457,11 @@
         {
           "kind": "method",
           "name": "rollingNotional30d",
+          "parent": "Account"
+        },
+        {
+          "kind": "method",
+          "name": "rollingNotional30dAt",
           "parent": "Account"
         },
         {
@@ -16547,6 +16571,11 @@
         },
         {
           "kind": "method",
+          "name": "reset",
+          "parent": "BinCountAggregator"
+        },
+        {
+          "kind": "method",
           "name": "result",
           "parent": "BinCountAggregator"
         },
@@ -17118,6 +17147,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "BookSnapshotBinAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "BookSnapshotBinAggregator"
         },
         {
@@ -18422,6 +18456,11 @@
         },
         {
           "kind": "method",
+          "name": "isPowerOfTen",
+          "parent": "Decimal"
+        },
+        {
+          "kind": "method",
           "name": "isZero",
           "parent": "Decimal"
         },
@@ -18458,6 +18497,11 @@
         {
           "kind": "method",
           "name": "toDouble",
+          "parent": "Decimal"
+        },
+        {
+          "kind": "method",
+          "name": "toExactString",
           "parent": "Decimal"
         },
         {
@@ -18657,6 +18701,11 @@
         },
         {
           "kind": "method",
+          "name": "componentCores",
+          "parent": "EventBus"
+        },
+        {
+          "kind": "method",
           "name": "consumedThrough",
           "parent": "EventBus"
         },
@@ -18688,6 +18737,11 @@
         {
           "kind": "method",
           "name": "consumerLoop",
+          "parent": "EventBus"
+        },
+        {
+          "kind": "method",
+          "name": "consumerPlacement",
           "parent": "EventBus"
         },
         {
@@ -18742,6 +18796,11 @@
         },
         {
           "kind": "method",
+          "name": "listenerAffinityConfig",
+          "parent": "EventBus"
+        },
+        {
+          "kind": "method",
           "name": "minConsumed",
           "parent": "EventBus"
         },
@@ -18768,6 +18827,11 @@
         {
           "kind": "method",
           "name": "parkNetInterval",
+          "parent": "EventBus"
+        },
+        {
+          "kind": "method",
+          "name": "placeConsumer",
           "parent": "EventBus"
         },
         {
@@ -18953,6 +19017,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "EventTypeStatsAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "EventTypeStatsAggregator"
         },
         {
@@ -19242,17 +19311,27 @@
         },
         {
           "kind": "method",
-          "name": "resolveTierIndex",
-          "parent": "FeeSchedule"
-        },
-        {
-          "kind": "method",
           "name": "rollingNotional30d",
           "parent": "FeeSchedule"
         },
         {
           "kind": "method",
+          "name": "rollingNotionalAt",
+          "parent": "FeeSchedule"
+        },
+        {
+          "kind": "method",
+          "name": "seeTime",
+          "parent": "FeeSchedule"
+        },
+        {
+          "kind": "method",
           "name": "tierCount",
+          "parent": "FeeSchedule"
+        },
+        {
+          "kind": "method",
+          "name": "tierIndexFor",
           "parent": "FeeSchedule"
         },
         {
@@ -19937,6 +20016,11 @@
         },
         {
           "kind": "method",
+          "name": "reset",
+          "parent": "HeikinAshiBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "shouldClose",
           "parent": "HeikinAshiBarPolicy"
         },
@@ -20003,6 +20087,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "IAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "IAggregator"
         },
         {
@@ -23272,6 +23361,11 @@
         },
         {
           "kind": "method",
+          "name": "reset",
+          "parent": "OHLCBinAggregator"
+        },
+        {
+          "kind": "method",
           "name": "result",
           "parent": "OHLCBinAggregator"
         },
@@ -24162,6 +24256,11 @@
         },
         {
           "kind": "method",
+          "name": "partitionAtBorders",
+          "parent": "Partitioner"
+        },
+        {
+          "kind": "method",
           "name": "partitionByCalendar",
           "parent": "Partitioner"
         },
@@ -24243,6 +24342,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "PeakAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "PeakAggregator"
         },
         {
@@ -24878,6 +24982,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "QuantileAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "QuantileAggregator"
         },
         {
@@ -27867,6 +27976,11 @@
         },
         {
           "kind": "method",
+          "name": "complete",
+          "parent": "ThreadPlacement"
+        },
+        {
+          "kind": "method",
           "name": "fromCaller",
           "parent": "TickBarPolicy"
         },
@@ -28407,6 +28521,11 @@
         },
         {
           "kind": "method",
+          "name": "opensOn",
+          "parent": "TradingCalendar"
+        },
+        {
+          "kind": "method",
           "name": "session",
           "parent": "TradingCalendar"
         },
@@ -28708,6 +28827,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "VolumeBinAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "VolumeBinAggregator"
         },
         {
@@ -43466,6 +43590,10 @@
         },
         {
           "kind": "global",
+          "name": "__lrvx_fee_schedule_current_tier_at"
+        },
+        {
+          "kind": "global",
           "name": "__lrvx_fee_schedule_destroy"
         },
         {
@@ -46123,6 +46251,7 @@
         "lrvx_fee_schedule_clear_account_binding",
         "lrvx_fee_schedule_create",
         "lrvx_fee_schedule_current_tier",
+        "lrvx_fee_schedule_current_tier_at",
         "lrvx_fee_schedule_destroy",
         "lrvx_fee_schedule_fee_for",
         "lrvx_fee_schedule_load_profile",
@@ -46157,6 +46286,7 @@
           "__lrvx_fee_schedule_clear_account_binding",
           "__lrvx_fee_schedule_create",
           "__lrvx_fee_schedule_current_tier",
+          "__lrvx_fee_schedule_current_tier_at",
           "__lrvx_fee_schedule_destroy",
           "__lrvx_fee_schedule_fee_for",
           "__lrvx_fee_schedule_load_profile",

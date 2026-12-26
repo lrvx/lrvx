@@ -54,12 +54,16 @@ Subtraction (`i - N`) is fine; the lint only fires on a positive integer literal
 
 ### `forward_slice`
 
-A slice whose upper bound is itself `index + N` walks past the current row the same way `forward_index_add` does, in or out of a per-bar callback.
+A slice whose upper bound is itself `index + N`, with `N` of 2 or more, walks past the current row the same way `forward_index_add` does, in or out of a per-bar callback.
 
 ```python
 # bug
 future_window = close[i:i+3]
 ```
+
+The upper bound of a slice is exclusive, so `index + 1` stops at the current row and is not flagged. `close[i-19:i+1]` (the last 20 bars), `close[:i+1]` and `df.iloc[:i+1]` read clean. An index of `i + 1`, as in `close[i + 1]`, is still a future row and is reported as `forward_index_add`.
+
+A pandas `.loc` slice includes its upper bound, so `df.loc[:i+1]` reads row `i + 1` and is reported, as are `df.close.loc[i-19:i+1]` and the row slice of `df.loc[i-19:i+1, "close"]`.
 
 ### `open_upper_slice_in_callback`
 
@@ -72,6 +76,17 @@ def on_bar(self, ctx, bar):
 ```
 
 Cap the upper bound at the current index (`bar.history[i - 100:i]`) and the lint stays quiet. A literal lower bound is a different idiom, not a lookahead, and is not flagged: `buf = buf[1:]` (drop the oldest entry) and `last20 = buf[-20:]` (a fixed tail window) both read clean regardless of callback depth.
+
+### Slices inside a tuple index
+
+`forward_slice` and `open_upper_slice_in_callback` also check a slice that is one part of a tuple index. For `.iloc` and `.loc` only the first part is checked, because the second one selects columns. For any other object every part is checked.
+
+```python
+df.iloc[i:i+3, 0]        # flagged: the next two rows of one column
+df.loc[i:, 'close']      # flagged inside a per-bar callback
+arr[0, i:i+3]            # flagged
+df.iloc[i, j:j+3]        # not flagged: j selects columns
+```
 
 ### `future_attr_name`
 

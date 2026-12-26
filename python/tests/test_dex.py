@@ -42,6 +42,49 @@ def test_constant_product_human_and_exact():
         1000*10**18, 2_000_000*10**6, 9975, 10000).amount_out(0, 1, 10*10**18)
 
 
+# Without fee_den, a fee in hundredths of a percent is priced exactly, and
+# Node gives the same amounts (node/test/test_dex.js has the same table).
+# Before #757 the default 1000 rounded 0.25% to 0.30% and 0.01% to 0.10%.
+_AAA, _BBB = dex.Token("AAA", 6), dex.Token("BBB", 6)
+_FEE_TABLE = (  # fee, fee in wei on 1000 AAA, keep num/den, amount out in wei
+    ("0.30%", 3_000_000, 997, 1000, 996_006_981),
+    ("0.25%", 2_500_000, 9975, 10000, 996_505_985),
+    ("0.05%", 500_000, 9995, 10000, 998_501_997),
+    ("0.01%", 100_000, 9999, 10000, 998_901_198),
+)
+
+
+def test_v2_fee_without_fee_den_is_exact():
+    for fee, fee_wei, num, den, out_wei in _FEE_TABLE:
+        pool = dex.UniswapV2(_AAA, _BBB, reserves=("1000000 AAA", "1000000 BBB"), fee=fee)
+        q = pool.quote("1000 AAA")
+        assert q.fee.wei == fee_wei, fee
+        assert q.exact_wei == out_wei, fee
+        assert q.exact_wei == lrvx.AmmCurve.constant_product(
+            10**12, 10**12, num, den).amount_out(0, 1, 10**9), fee
+    # A float fee is read the same way.
+    pool = dex.UniswapV2(_AAA, _BBB, reserves=("1000000 AAA", "1000000 BBB"), fee=0.0025)
+    assert pool.quote("1000 AAA").fee.wei == 2_500_000
+
+
+def _v2_error(**kwargs) -> str:
+    try:
+        dex.UniswapV2(_AAA, _BBB, reserves=("1000000 AAA", "1000000 BBB"), **kwargs)
+    except ValueError as e:
+        return str(e)
+    raise AssertionError(f"expected a ValueError for {kwargs}")
+
+
+def test_v2_fee_that_does_not_fit_fee_den_is_refused():
+    message = _v2_error(fee="0.25%", fee_den=1000)
+    assert "0.25%" in message and "fee_den=1000" in message, message
+    assert "0.005%" in _v2_error(fee="0.005%")
+    # A fee_den that writes the fee still works.
+    pool = dex.UniswapV2(_AAA, _BBB, reserves=("1000000 AAA", "1000000 BBB"), fee="0.005%",
+                         fee_den=100000)
+    assert pool.quote("1000 AAA").fee.wei == 50_000
+
+
 def test_uniswap_v3_readback_and_from_price():
     # token0=USDC(6), token1=WETH(18) -- the live 0.05% snapshot.
     v3 = dex.UniswapV3(USDC, WETH, 1959100328691929984878240664321702, 2580696918646962643, "0.05%")
@@ -101,6 +144,7 @@ def test_cross_venue_and_arb_one_liners():
 
 if __name__ == "__main__":
     for fn in (test_amount_and_token, test_constant_product_human_and_exact,
+               test_v2_fee_without_fee_den_is_exact, test_v2_fee_that_does_not_fit_fee_den_is_refused,
                test_uniswap_v3_readback_and_from_price, test_raydium_cp_fee,
                test_guardrail_kills_the_footgun, test_clone_and_depth,
                test_cross_venue_and_arb_one_liners):

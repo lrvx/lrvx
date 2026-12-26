@@ -51,7 +51,7 @@ All four track `target_qty`, `submitted_qty`, `filled_qty`, and `remaining_qty`.
 
     function onTick(nowNs) {
       const children = twap.step(nowNs);
-      for (const c of children) sim.submitOrder(c.orderId, 'buy', c.price, c.qty);
+      for (const c of children) sim.submitOrder(c.orderId, 'buy', c.price, c.qty, c.type, 1);
       if (twap.isDone()) console.log(twap.submittedQty(), twap.filledQty());
     }
 
@@ -80,6 +80,8 @@ All four track `target_qty`, `submitted_qty`, `filled_qty`, and `remaining_qty`.
     ```
 
 The same pattern works for the other three algos. The only differences are the constructor arguments and what each one needs to know to make its decisions.
+
+In Node.js you submit the children yourself. A child carries `orderId`, `price`, `qty` and `type`; the side and the symbol are the ones you gave the algo. Always pass `c.type`: without it `submitOrder` sends a market order, and an iceberg slice meant to rest at its limit price takes the book instead.
 
 ## VWAP volume curve
 

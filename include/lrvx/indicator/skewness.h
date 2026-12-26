@@ -16,7 +16,8 @@ namespace detail
 // Sample skewness of the last `period` inputs. O(period) per step: an exact
 // two-pass computation over the ring (mean, then central moments), not a
 // running-moment update, so values do not drift over long series. A NaN in
-// the window gives NaN for that window; a zero-variance window gives NaN.
+// the window gives NaN for that window; a flat window (all values
+// equal) gives NaN.
 class SkewnessKernel
 {
  public:
@@ -30,6 +31,10 @@ class SkewnessKernel
       return std::nan("");
     }
     const auto w = _win.window();
+    if (isFlat(w))
+    {
+      return std::nan("");
+    }
     const double p = static_cast<double>(_period);
 
     double mean = 0;

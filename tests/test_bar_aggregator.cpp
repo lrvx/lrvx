@@ -15,6 +15,7 @@
 #include "lrvx/aggregator/custom/volume_profile.h"
 #include "lrvx/aggregator/events/bar_event.h"
 #include "lrvx/aggregator/multi_timeframe_aggregator.h"
+#include "lrvx/aggregator/policies/bps_range_bar_policy.h"
 #include "lrvx/aggregator/policies/heikin_ashi_bar_policy.h"
 #include "lrvx/aggregator/policies/range_bar_policy.h"
 #include "lrvx/aggregator/policies/renko_bar_policy.h"
@@ -27,6 +28,13 @@
 #include "lrvx/strategy/abstract_strategy.h"
 
 #include <gtest/gtest.h>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 using namespace lrvx;
 
@@ -585,6 +593,120 @@ TEST(RangeBarPolicyTest, ClosesOnRangeBreak)
 }
 
 // ============================================================================
+// BpsRangeBarPolicy Tests
+// ============================================================================
+
+namespace
+{
+
+// Runs one trade per price through a BPS range aggregator and returns every
+// bar, the last one being the unfinished bar that stop() flushes.
+std::vector<Bar> bpsRangeBars(double bps, const std::vector<double>& prices)
+{
+  std::vector<Bar> result;
+  BarBus bus;
+  bus.enableDrainOnStop();
+  BpsRangeBarAggregator aggregator(BpsRangeBarPolicy(bps), &bus);
+  auto strat = std::make_unique<TestStrategy>(result);
+  bus.subscribe(strat.get());
+  bus.start();
+  aggregator.start();
+
+  int second = 0;
+  for (double price : prices)
+  {
+    aggregator.onTrade(makeTrade(SYMBOL, price, 1, second++));
+  }
+
+  aggregator.stop();
+  bus.stop();
+  return result;
+}
+
+}  // namespace
+
+TEST(BpsRangeBarPolicyTest, SlowMoveClosesOnlyAfterReachingThreshold)
+{
+  // 20 bps of an open of 100 is 0.20. The 100.25 trade reaches it, so it
+  // belongs to the first bar and the next trade opens the second one.
+  const auto bars = bpsRangeBars(20.0, {100.0, 100.1, 100.25, 100.3});
+
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].open, Price::fromDouble(100.0));
+  EXPECT_EQ(bars[0].high, Price::fromDouble(100.25));
+  EXPECT_EQ(bars[0].low, Price::fromDouble(100.0));
+  EXPECT_EQ(bars[0].close, Price::fromDouble(100.25));
+  EXPECT_EQ(bars[0].volume, Volume::fromDouble(100.0 + 100.1 + 100.25));
+  EXPECT_EQ(bars[1].open, Price::fromDouble(100.3));
+}
+
+TEST(BpsRangeBarPolicyTest, JumpOverSeveralThresholdsStaysInOneBar)
+{
+  // The 101 trade moves 100 bps at once, five times the threshold.
+  const auto bars = bpsRangeBars(20.0, {100.0, 101.0, 101.05});
+
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].high, Price::fromDouble(101.0));
+  EXPECT_EQ(bars[0].low, Price::fromDouble(100.0));
+  EXPECT_EQ(bars[1].open, Price::fromDouble(101.05));
+}
+
+TEST(BpsRangeBarPolicyTest, ThresholdReachedExactlyClosesBar)
+{
+  // The low side reaches exactly 0.20, and 100.0 would not widen the range.
+  const auto bars = bpsRangeBars(20.0, {100.0, 99.81, 99.8, 100.0});
+
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].high, Price::fromDouble(100.0));
+  EXPECT_EQ(bars[0].low, Price::fromDouble(99.8));
+  EXPECT_EQ(bars[1].open, Price::fromDouble(100.0));
+}
+
+TEST(BpsRangeBarPolicyTest, ExactThresholdIsNotLostToRounding)
+{
+  // 3 bps of 100 is exactly 0.03, but 0.03 / 100 * 10000 is just below 3 in
+  // double precision.
+  const auto bars = bpsRangeBars(3.0, {100.0, 100.03, 100.02});
+
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].high, Price::fromDouble(100.03));
+  EXPECT_EQ(bars[1].open, Price::fromDouble(100.02));
+}
+
+TEST(BpsRangeBarPolicyTest, FractionalThresholdClosesExactlyButNotOneRawUnitShort)
+{
+  const auto open = makeTrade(SYMBOL, 250.0, 1, 0);
+  for (const auto& [bps, high] : {std::pair{1.1, 250.0275}, {2.2, 250.055}, {8.3, 250.2075}})
+  {
+    SCOPED_TRACE(bps);
+    BpsRangeBarPolicy policy(bps);
+    Bar bar;
+    policy.initBar(open, bar);
+    auto shortTrade = makeTrade(SYMBOL, high, 1, 1);
+    shortTrade.trade.price = Price::fromRaw(shortTrade.trade.price.raw() - 1);
+    policy.update(shortTrade, bar);
+    EXPECT_FALSE(policy.shouldClose(open, bar));
+
+    policy.update(makeTrade(SYMBOL, high, 1, 2), bar);
+    EXPECT_TRUE(policy.shouldClose(open, bar));
+  }
+}
+
+TEST(BpsRangeBarPolicyTest, FinerThresholdIsNotRoundedToTheBarParameter)
+{
+  // 1.125 bps is encoded as 113, but the bar closes at 1.125, not 1.13.
+  const auto bars = bpsRangeBars(1.125, {100.0, 100.01125, 100.0});
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].high, Price::fromDouble(100.01125));
+}
+
+TEST(BpsRangeBarPolicyTest, ParamRoundsToHundredthsOfABasisPoint)
+{
+  EXPECT_EQ(BpsRangeBarPolicy(0.29).param(), 29u);
+  EXPECT_EQ(BpsRangeBarPolicy(0.57).param(), 57u);
+}
+
+// ============================================================================
 // HeikinAshiBarPolicy Tests
 // ============================================================================
 
@@ -703,6 +825,99 @@ TEST(HeikinAshiBarPolicyTest, ChainedBarsUsesPreviousHAValues)
   // First bar: HA_Close = (100+110+100+110)/4 = 105, HA_Open = (100+110)/2 = 105
   // Second bar: HA_Open = (prev_HA_Open + prev_HA_Close)/2 = (105+105)/2 = 105
   EXPECT_EQ(result[1].open, Price::fromDouble(105.0));
+}
+
+// The policy keeps each symbol's previous bar. start() used to leave it in
+// place, so the first bar of a second run opened at the price of the first
+// run (#808). The second run now gives the same bars as a new aggregator.
+namespace
+{
+using HaTrade = std::tuple<SymbolId, double, int>;  // symbol, price, second
+
+}  // namespace
+
+TEST(HeikinAshiBarPolicyTest, StartForgetsThePreviousRun)
+{
+  constexpr SymbolId SYM_A = 1;
+  constexpr SymbolId SYM_B = 2;
+  const std::vector<HaTrade> firstRun = {
+      {SYM_A, 100, 0},
+      {SYM_B, 50, 1},
+      {SYM_A, 100, 61},
+      {SYM_B, 50, 62},
+      {SYM_A, 100, 121},
+      {SYM_B, 50, 122},
+  };
+  const std::vector<HaTrade> secondRun = {
+      {SYM_A, 200, 1000},
+      {SYM_B, 80, 1001},
+      {SYM_A, 210, 1070},
+      {SYM_B, 90, 1071},
+  };
+
+  std::vector<Bar> reusedBars;
+  std::vector<SymbolId> reusedSymbols;
+  // On the heap: a BarBus is about 750 KB, and two of them on the stack
+  // overflow the 1 MB stack of a Windows thread.
+  auto reusedBus = std::make_unique<BarBus>();
+  reusedBus->enableDrainOnStop();
+  auto reusedStrat = std::make_unique<TestStrategy>(reusedBars, &reusedSymbols);
+  reusedBus->subscribe(reusedStrat.get());
+  reusedBus->start();
+  HeikinAshiBarAggregator reused(HeikinAshiBarPolicy(INTERVAL), reusedBus.get());
+  reused.start();
+  for (const auto& [symbol, price, second] : firstRun)
+  {
+    reused.onTrade(makeTrade(symbol, price, 1, second));
+  }
+  reused.stop();
+  reused.start();
+  for (const auto& [symbol, price, second] : secondRun)
+  {
+    reused.onTrade(makeTrade(symbol, price, 1, second));
+  }
+  reused.stop();
+  reusedBus->stop();
+
+  std::vector<Bar> freshBars;
+  std::vector<SymbolId> freshSymbols;
+  auto freshBus = std::make_unique<BarBus>();
+  freshBus->enableDrainOnStop();
+  auto freshStrat = std::make_unique<TestStrategy>(freshBars, &freshSymbols);
+  freshBus->subscribe(freshStrat.get());
+  freshBus->start();
+  HeikinAshiBarAggregator fresh(HeikinAshiBarPolicy(INTERVAL), freshBus.get());
+  fresh.start();
+  for (const auto& [symbol, price, second] : secondRun)
+  {
+    fresh.onTrade(makeTrade(symbol, price, 1, second));
+  }
+  fresh.stop();
+  freshBus->stop();
+
+  // The bus delivers bars after the aggregator hands them over, so the runs
+  // are told apart by time: the first run ends at 122 s, the second starts at 1000 s.
+  std::vector<Bar> againBars;
+  std::vector<SymbolId> againSymbols;
+  for (std::size_t i = 0; i < reusedBars.size(); ++i)
+  {
+    if (reusedBars[i].startTime >= ts(500))
+    {
+      againBars.push_back(reusedBars[i]);
+      againSymbols.push_back(reusedSymbols[i]);
+    }
+  }
+  ASSERT_GT(reusedBars.size(), againBars.size());  // the first run made bars too
+  ASSERT_EQ(freshBars.size(), 4u);                 // two bars for each symbol
+  ASSERT_EQ(againBars.size(), freshBars.size());
+  for (std::size_t i = 0; i < freshBars.size(); ++i)
+  {
+    EXPECT_EQ(againSymbols[i], freshSymbols[i]) << i;
+    EXPECT_EQ(againBars[i].open, freshBars[i].open) << i;
+    EXPECT_EQ(againBars[i].high, freshBars[i].high) << i;
+    EXPECT_EQ(againBars[i].low, freshBars[i].low) << i;
+    EXPECT_EQ(againBars[i].close, freshBars[i].close) << i;
+  }
 }
 
 TEST(HeikinAshiBarPolicyTest, SmoothsTrends)
@@ -1306,6 +1521,78 @@ TEST(MultiTimeframeAggregatorTest, MaxSlotsReachedReturnsMaxIndex)
   EXPECT_EQ(idx1, 1);
   EXPECT_EQ(idx2, 2);  // Returns MaxTimeframes (out of bounds indicator)
   EXPECT_EQ(aggregator.numTimeframes(), 2);
+}
+
+// A zero, negative or non-finite interval used to be accepted: a tick count or
+// volume of zero closed a bar on every trade, and a time interval of zero
+// divided by zero on the first trade (#809). Each is now refused before it
+// takes a slot, so a good interval after it gets slot 0.
+namespace
+{
+template <typename Fn>
+std::string refusalOf(Fn&& add)
+{
+  try
+  {
+    add();
+  }
+  catch (const std::invalid_argument& e)
+  {
+    return e.what();
+  }
+  return "";
+}
+}  // namespace
+
+TEST(MultiTimeframeAggregatorTest, RefusesAZeroOrNegativeTimeInterval)
+{
+  BarBus bus;
+  MultiTimeframeAggregator<4> aggregator(&bus);
+  for (const auto seconds : {0, -60})
+  {
+    const std::string message = refusalOf([&]
+                                          { aggregator.addTimeInterval(std::chrono::seconds(seconds)); });
+    EXPECT_NE(message.find("interval"), std::string::npos) << seconds;
+    EXPECT_NE(message.find(std::to_string(seconds)), std::string::npos) << message;
+  }
+  EXPECT_EQ(aggregator.numTimeframes(), 0u);
+  EXPECT_EQ(aggregator.addTimeInterval(std::chrono::seconds(60)), 0u);
+}
+
+TEST(MultiTimeframeAggregatorTest, RefusesAZeroTickCount)
+{
+  BarBus bus;
+  MultiTimeframeAggregator<4> aggregator(&bus);
+  const std::string message = refusalOf([&]
+                                        { aggregator.addTickInterval(0); });
+  EXPECT_NE(message.find("tick_count"), std::string::npos) << message;
+  EXPECT_EQ(aggregator.numTimeframes(), 0u);
+  EXPECT_EQ(aggregator.addTickInterval(5), 0u);
+}
+
+TEST(MultiTimeframeAggregatorTest, RefusesAZeroNegativeOrNonFiniteVolume)
+{
+  BarBus bus;
+  MultiTimeframeAggregator<4> aggregator(&bus);
+  for (const double threshold :
+       {0.0, -10.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+  {
+    const std::string message = refusalOf([&]
+                                          { aggregator.addVolumeInterval(threshold); });
+    EXPECT_NE(message.find("volume_threshold"), std::string::npos) << threshold << ": " << message;
+  }
+  EXPECT_EQ(aggregator.numTimeframes(), 0u);
+  EXPECT_EQ(aggregator.addVolumeInterval(1000.0), 0u);
+}
+
+TEST(MultiTimeframeAggregatorTest, AFullTableStillReturnsMaxTimeframes)
+{
+  BarBus bus;
+  MultiTimeframeAggregator<1> aggregator(&bus);
+  EXPECT_EQ(aggregator.addTickInterval(5), 0u);
+  EXPECT_EQ(aggregator.addTimeInterval(std::chrono::seconds(60)), 1u);
+  EXPECT_EQ(aggregator.addVolumeInterval(1000.0), 1u);
+  EXPECT_EQ(aggregator.numTimeframes(), 1u);
 }
 
 TEST(MultiTimeframeAggregatorTest, AllVolumeSlots)

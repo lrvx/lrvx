@@ -96,7 +96,7 @@ indicator sanity check; not enough to decide on live capital.
 ```javascript
 const stack = lrvx.VenueStack.binanceUmFutures(42, 10_000);
 // stack.accountOpenPosition(symbolId, qty, entry)
-// stack.liquidationOnMark(symbolId, mark)
+// stack.accountSetMark(symbolId, mark)
 // stack.feesRecordFill(tsNs, notional)
 ```
 

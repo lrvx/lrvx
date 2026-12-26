@@ -23,6 +23,8 @@ Covers:
   * A range in which every day is missing fails, naming the range and
     the first URL tried, with or without ``skip_missing``; the CLI
     exits 1.
+  * A range whose first day is later than its last raises before any
+    request, with both dates in the error; the CLI exits 2.
   * The CLI summary carries the first and last trade written, in UTC,
     and says that OKX and Bitget days are UTC+8.
   * With LRVX_ARCHIVE_NETWORK_TESTS=1, a day no exchange has published
@@ -58,7 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import archive_network as net  # noqa: E402
 from lrvx import cli  # noqa: E402
-from lrvx.archives import binance, bitget, bybit, okx  # noqa: E402
+from lrvx.archives import _range, binance, bitget, bybit, okx  # noqa: E402
 
 
 # ── fixtures ────────────────────────────────────────────────────────
@@ -658,6 +660,56 @@ class EmptyRangeTests(_ServerCase):
         self.assertIn("produced no files", err.getvalue())
         self.assertIn(self.server.base + "/trading/BTCUSDT/BTCUSDT2024-01-15.csv.gz",
                       err.getvalue())
+
+
+# ── Date order ──────────────────────────────────────────────────────
+
+
+class DateOrderTests(unittest.TestCase):
+    """A range whose first day is later than its last is refused."""
+
+    # exchange, symbol, extra arguments
+    COMMANDS = (
+        ("binance", "BTCUSDT", ()),
+        ("binance", "BTCUSDT", ("--book", "t1")),
+        ("bybit", "BTCUSDT", ()),
+        ("bitget", "BTCUSDT", ()),
+        ("okx", "BTC-USDT-SWAP", ()),
+    )
+
+    def test_days_between(self) -> None:
+        first, second = date(2024, 1, 15), date(2024, 1, 16)
+        self.assertEqual(_range.days_between(first, second), [first, second])
+        self.assertEqual(_range.days_between(first, first), [first])
+        for date_from, date_to in ((second, first),
+                                   ("2024-01-16", "2024-01-15")):
+            with self.subTest(date_from=date_from):
+                with self.assertRaises(ValueError) as cm:
+                    _range.days_between(date_from, date_to)
+                self.assertIn("2024-01-16", str(cm.exception))
+                self.assertIn("2024-01-15", str(cm.exception))
+
+    def test_cli_exits_2_without_a_request(self) -> None:
+        for exchange, symbol, extra in self.COMMANDS:
+            with self.subTest(exchange=exchange, extra=extra), \
+                    tempfile.TemporaryDirectory() as tmp:
+                tape = Path(tmp) / "tape"
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err), \
+                        mock.patch("urllib.request.urlopen",
+                                   side_effect=AssertionError("a request")):
+                    code = cli.main(["archive", exchange, "--symbol", symbol,
+                                     "--from", "2024-01-16",
+                                     "--to", "2024-01-15",
+                                     "--out", str(tape),
+                                     "--mirror", str(Path(tmp) / "mirror"),
+                                     *extra])
+                self.assertEqual(code, 2)
+                self.assertIn("2024-01-16", err.getvalue())
+                self.assertIn("2024-01-15", err.getvalue())
+                self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertFalse(tape.exists())
 
 
 # ── CLI summary ─────────────────────────────────────────────────────

@@ -75,6 +75,77 @@ def test_lookup_symbol_indicator_class_name():
     assert "python" in out
 
 
+def _indicator_functions() -> list[str]:
+    prefix = "lrvx_indicator_"
+    return [fn["name"][len(prefix):]
+            for fn in _data.load_ir_snapshot()["functions"]
+            if fn["name"].startswith(prefix)
+            and not fn["name"].startswith(prefix + "graph_")]
+
+
+def _row(out: str, binding: str) -> str | None:
+    """The local name in the table row of one binding."""
+    for line in out.splitlines():
+        if line.startswith(f"| {binding} | "):
+            return line.split("`")[1]
+    return None
+
+
+def test_lookup_symbol_names_the_wrapper_of_each_indicator():
+    """`lrvx_indicator_macd` is `macd`, not the first name of the group."""
+    manifest = _data.load_binding_manifest()
+    python = {s["name"] for s in manifest["bindings"]["pybind11"]["symbols"]
+              if s["kind"] == "function"}
+    node = {s["name"] for s in manifest["bindings"]["napi"]["symbols"]
+            if s["kind"] == "function"}
+    names = _indicator_functions()
+    assert "macd" in names and "parkinson_vol" in names
+    for name in names:
+        out = lookup.lookup_symbol(f"lrvx_indicator_{name}")
+        assert _row(out, "python") == name
+        assert name in python
+        in_node = _row(out, "node")
+        assert in_node in node
+        assert in_node.replace("_", "").lower() == name.replace("_", "")
+        assert "No exact match" not in out
+
+
+@pytest.mark.parametrize("binding, name", [
+    ("python", "aggregate_range_bars"),
+    ("node", "aggregateRangeBars"),
+])
+def test_lookup_symbol_names_the_wrapper_outside_the_indicators(binding, name):
+    for language in (None, binding):
+        out = lookup.lookup_symbol("lrvx_aggregate_range_bars", language=language)
+        assert _row(out, binding) == name
+        assert "No exact match" not in out
+
+
+@pytest.mark.parametrize("kind", ["struct", "macro"])
+def test_function_wrapper_is_for_functions_only(kind):
+    match = {"kind": kind, "name": "lrvx_version"}
+    symbols = {"version": {"name": "version", "kind": "function"}}
+    assert lookup._function_wrapper(match, symbols) is None
+
+
+def test_function_wrapper_takes_the_camel_case_form():
+    match = {"kind": "function", "name": "lrvx_indicator_rolling_zscore"}
+    symbols = {"rollingZscore": {"name": "rollingZscore", "kind": "function"}}
+    assert lookup._function_wrapper(match, symbols) is symbols["rollingZscore"]
+
+
+@pytest.mark.parametrize("language", [None, "python", "node"])
+def test_lookup_symbol_without_a_wrapper_lists_candidates(language):
+    """A C function without a wrapper of its own: the names of its group are
+    candidates, not the answer."""
+    out = lookup.lookup_symbol("lrvx_indicator_graph_step", language=language)
+    for binding in ("python", "node"):
+        assert _row(out, binding) is None
+        listed = f"- **{binding}**: no exact match" in out
+        assert listed == (language in (None, binding))
+    assert "Candidates from the group `indicatorgraph`: `IndicatorGraph`" in out
+
+
 def test_lookup_symbol_unknown():
     out = lookup.lookup_symbol("ThisSymbolDoesNotExist_xyz")
     assert "no match" in out.lower()
@@ -362,6 +433,49 @@ def test_docs_search_explicit_phrase_still_works():
     out = docs_search_tool.docs_search('"walk forward"', k=3)
     assert "walk forward" in out.lower() or "walk-forward" in out.lower()
     assert "docs/" in out
+
+
+@pytest.mark.parametrize("query, words", [
+    ("on_trade", "on_trade"),
+    ("lrvx::venue", "lrvx venue"),
+    ("C++ API (stable)", "C API stable"),
+    ("tape: record", "tape record"),
+    ("record AND (tape", "record tape"),
+    ('"walk forward', "walk forward"),
+])
+def test_docs_search_punctuation_falls_back_to_plain_words(query, words):
+    """Text that is not a valid FTS5 expression finds what its words find."""
+    def hits(text):
+        out = docs_search_tool.docs_search(text, k=5)
+        return [line for line in out.splitlines() if line.startswith("## `")]
+
+    assert hits(query)
+    assert hits(query) == hits(words)
+
+
+@pytest.mark.parametrize("query", [
+    '"walk forward"',
+    "tape AND record",
+    "walkforward OR tape",
+    "tape NOT bracket",
+    "backtest*",
+    "title: tape",
+])
+def test_docs_search_operators_reach_fts5_unchanged(query, monkeypatch):
+    seen = []
+    search = docs_search_tool._search
+    monkeypatch.setattr(docs_search_tool, "_search",
+                        lambda db, q, k: seen.append(q) or search(db, q, k))
+    out = docs_search_tool.docs_search(query, k=3)
+    assert seen == [query]
+    assert "docs/" in out
+
+
+@pytest.mark.parametrize("query", ["???", "(", ":: *", "NOT"])
+def test_docs_search_without_words_gives_a_short_message(query):
+    out = docs_search_tool.docs_search(query)
+    assert "no words" in out
+    assert "fts5" not in out.lower()
 
 
 def test_docs_search_unknown_query_is_friendly():

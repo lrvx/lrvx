@@ -254,5 +254,21 @@ class WalkForwardRunBarsTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, "E_LEN_001")
 
 
+class WalkForwardSizeTests(unittest.TestCase):
+
+    def test_sizes_must_be_whole_numbers_above_zero(self):
+        reg = lrvx.SymbolRegistry()
+        good = {"mode": "sliding", "train_size": 50, "test_size": 25, "step": 25}
+        for name in ("train_size", "test_size", "step"):
+            for bad in (0, -5, 2.5, float("nan"), 2**70):
+                with self.subTest(name=name, bad=bad):
+                    with self.assertRaisesRegex(ValueError, f"{name} .*got"):
+                        lrvx.WalkForwardRunner(reg, **{**good, name: bad})
+
+    def test_test_size_is_required(self):
+        with self.assertRaisesRegex(ValueError, "test_size .*got None"):
+            lrvx.WalkForwardRunner(lrvx.SymbolRegistry())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

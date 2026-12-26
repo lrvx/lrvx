@@ -19,6 +19,8 @@
 #include <map>
 #include <numeric>
 #include <sstream>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace node_lrvx
@@ -400,6 +402,21 @@ class EngineWrap : public Napi::ObjectWrap<EngineWrap>
       auto cl = argFloat64Array(obj.Get("close"), "loadOhlcv: close");
       auto vo = argFloat64Array(obj.Get("volume"), "loadOhlcv: volume");
       size_t n = ts.ElementLength();
+      // The bar count comes from ts, so a shorter array would be read past
+      // its end. Checked before getOrCreate: a refused call adds no data.
+      const std::pair<const char*, size_t> columns[] = {
+          {"open", op.ElementLength()},   {"high", hi.ElementLength()},  {"low", lo.ElementLength()},
+          {"close", cl.ElementLength()}, {"volume", vo.ElementLength()},
+      };
+      for (const auto& [column, length] : columns)
+      {
+        if (length != n)
+        {
+          throw Napi::RangeError::New(info.Env(), "loadOhlcv: " + std::string(column) + " has " +
+                                                      std::to_string(length) + " values, ts has " +
+                                                      std::to_string(n));
+        }
+      }
       auto& sd = getOrCreate(sym);
       sd.bars.resize(n);
       for (size_t i = 0; i < n; ++i)

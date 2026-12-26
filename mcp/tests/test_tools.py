@@ -1,8 +1,13 @@
 """Unit tests for the framework-agnostic tool functions."""
 from __future__ import annotations
 
+import ast
+import re
 import sys
+import types
 from pathlib import Path
+
+import pytest
 
 # Make `lrvx_mcp` importable when running pytest from the repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -81,6 +86,85 @@ def test_validate_strategy_forbidden_eval():
     assert "eval" in out
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        're.compile("BTC.*")',
+        'df.eval("a + b")',
+        "self.position.open()",
+    ],
+)
+def test_validate_strategy_method_with_a_builtin_name(line):
+    code = f"import lrvx\ndef on_trade(ctx, t):\n    {line}\n"
+    assert "validate_strategy: OK" in strategy.validate_strategy(code)
+
+
+def test_validate_strategy_imported_name_is_not_the_builtin():
+    code = (
+        "import lrvx\nfrom re import compile\n"
+        "def on_trade(ctx, t):\n    compile('BTC.*')\n"
+    )
+    assert "validate_strategy: OK" in strategy.validate_strategy(code)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "eval('1+1')",
+        "builtins.exec('x = 1')",
+        "builtins.eval('1+1')",
+        "b.exec('x = 1')",
+    ],
+)
+def test_validate_strategy_builtin_is_refused(line):
+    code = (
+        "import lrvx\nimport builtins\nimport builtins as b\n"
+        f"def on_trade(ctx, t):\n    {line}\n"
+    )
+    out = strategy.validate_strategy(code)
+    assert "validate_strategy: REJECT" in out
+    assert "DENY at line 5" in out
+
+
+def _stub_callbacks():
+    """The `on_*` methods of `class Strategy` in the binding stubs."""
+    pyi = Path(__file__).resolve().parents[2] / "python/lrvx/_lrvx/__init__.pyi"
+    cls = next(
+        n for n in ast.parse(pyi.read_text()).body
+        if isinstance(n, ast.ClassDef) and n.name == "Strategy"
+    )
+    return sorted(
+        {f.name for f in cls.body
+         if isinstance(f, ast.FunctionDef) and f.name.startswith("on_")}
+    )
+
+
+@pytest.mark.parametrize("hook", _stub_callbacks())
+def test_validate_strategy_knows_every_callback(hook):
+    code = f"import lrvx\nclass S(lrvx.Strategy):\n    def {hook}(self, *a):\n        pass\n"
+    out = strategy.validate_strategy(code)
+    assert "validate_strategy: OK" in out
+    assert f"hooks defined: {hook}" in out
+
+
+def test_validate_strategy_misspelled_callback():
+    code = (
+        "import lrvx\nclass S(lrvx.Strategy):\n"
+        "    def on_trades(self, ctx, trade):\n        pass\n"
+        "    def on_start(self):\n        pass\n"
+    )
+    out = strategy.validate_strategy(code)
+    assert "validate_strategy: REVIEW" in out
+    assert "`on_trades`" in out
+    assert "Did you mean `on_trade`?" in out
+
+
+def test_validate_strategy_callbacks_without_stubs(monkeypatch):
+    """Without the binding, the bundled manifest names the callbacks."""
+    monkeypatch.setattr(indicators, "_find_pyi", lambda: None)
+    assert sorted(strategy._strategy_hooks()) == _stub_callbacks()
+
+
 def test_validate_strategy_syntax_error():
     out = strategy.validate_strategy("def on_trade(\n")
     assert "SyntaxError" in out
@@ -131,3 +215,55 @@ def test_list_indicators_filter():
     if "Could not locate" not in out:
         # filter='ema' should keep EMA, drop SMA
         assert "EMA" in out
+
+
+def _indicator_rows(filter: str | None = None) -> list[tuple[str, str]]:
+    """The class and the batch function of every row, "—" where there is none."""
+    rows = [r.split("|") for r in indicators.list_indicators(filter).splitlines()
+            if r.startswith("| `") or r.startswith("| —")]
+    # A constructor can hold a "|" of its own, so the last cells count from the end.
+    return [(r[1].strip(" `"), r[-3].strip(" `")) for r in rows]
+
+
+@pytest.mark.parametrize("filter,row", [
+    ("adx", ("—", "adx")),
+    ("OBV", ("—", "obv")),
+    ("vwap", ("—", "vwap")),
+    ("zscore", ("RollingZScore", "rolling_zscore")),
+    ("rolling_zscore", ("RollingZScore", "rolling_zscore")),
+    ("RollingZScore", ("RollingZScore", "rolling_zscore")),
+])
+def test_list_indicators_finds_batch_functions(filter: str, row: tuple[str, str]):
+    assert _indicator_rows(filter) == [row]
+
+
+def test_list_indicators_pairs_correlation_with_its_rolling_function():
+    # lrvx.correlation is the single-number coefficient, not an indicator.
+    assert ("Correlation", "rolling_correlation") in _indicator_rows()
+    assert "correlation" not in [batch for _, batch in _indicator_rows()]
+
+
+# Module functions that take arrays and are not indicators. A new function has
+# to be in this set or in the list.
+_NOT_INDICATORS = {
+    "aggregate_heikin_ashi_bars", "aggregate_range_bars", "aggregate_renko_bars",
+    "aggregate_tick_bars", "aggregate_time_bars", "aggregate_volume_bars",
+    "bar_returns", "bootstrap_ci", "correlation", "deflated_sharpe",
+    "grid_neighborhood", "pbo_cscv", "permutation_test", "prices_to_double",
+    "profit_factor", "quantities_to_double", "trade_pnl", "volumes_to_double",
+    "whites_reality_check", "win_rate",
+}
+
+
+def test_list_indicators_matches_the_module():
+    lrvx = pytest.importorskip("lrvx")
+    takes_arrays = {
+        name for name, obj in vars(lrvx).items()
+        if isinstance(obj, types.BuiltinFunctionType)
+        and re.search(r"numpy\.typing\.ArrayLike|numpy\.ndarray", (obj.__doc__ or "").partition("->")[0])
+    }
+    rows = _indicator_rows()
+    listed = [batch for _, batch in rows if batch != "—"]
+    assert len(listed) == len(set(listed))
+    assert set(listed) == takes_arrays - _NOT_INDICATORS
+    assert {cls for cls, _ in rows if cls != "—"} == set(lrvx.list_indicators())

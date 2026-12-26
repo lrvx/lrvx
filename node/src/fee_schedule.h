@@ -80,6 +80,12 @@ class FeeScheduleWrap : public Napi::ObjectWrap<FeeScheduleWrap>
   }
   Napi::Value CurrentTier(const Napi::CallbackInfo& info)
   {
+    if (given(info[0]))
+    {
+      return Napi::Number::New(info.Env(),
+                               lrvx_fee_schedule_current_tier_at(
+                                   _h, toInt64Ns(info[0], "currentTierIndex: nowNs")));
+    }
     return Napi::Number::New(info.Env(), lrvx_fee_schedule_current_tier(_h));
   }
   Napi::Value RollingNotional(const Napi::CallbackInfo& info)

@@ -108,30 +108,23 @@ def _ohlc_for_symbol(
     t_to: Optional[int],
 ) -> np.ndarray:
     """Return the OHLCBinAggregator structured-array result for one
-    tape directory. Optional time bounds clip the result before
-    alignment so we never align empty rows."""
+    tape directory, built only from the trades in ``[t_from, t_to)``."""
     import lrvx
 
     if not tape_path.exists():
         raise FileNotFoundError(tape_path)
-    reader = lrvx.DataReader(str(tape_path))
+    reader = lrvx.DataReader(
+        str(tape_path),
+        from_ns=None if t_from is None else int(t_from),
+        # The reader includes its upper limit, the panel does not.
+        to_ns=None if t_to is None else int(t_to) - 1,
+    )
     agg = lrvx.OHLCBinAggregator(
         bucket_ns=int(bucket_ns),
         by_symbol=False,
     )
     reader.run([agg])
-    out = agg.result()
-    if out.size == 0:
-        return out
-    if t_from is not None or t_to is not None:
-        ts = np.asarray(out["bucket_ts_ns"])
-        mask = np.ones(ts.size, dtype=bool)
-        if t_from is not None:
-            mask &= ts >= int(t_from)
-        if t_to is not None:
-            mask &= ts < int(t_to)
-        out = out[mask]
-    return out
+    return agg.result()
 
 
 # ── Alignment primitive ─────────────────────────────────────────────
@@ -217,7 +210,13 @@ def build_close_panel(
     t_from: Optional[int] = None,
     t_to: Optional[int] = None,
 ) -> Panel:
-    """Aligned (T × S) close panel over multiple lrvx tapes."""
+    """Aligned (T × S) close panel over multiple lrvx tapes.
+
+    ``t_from`` and ``t_to`` (nanoseconds, ``[t_from, t_to)``) limit the
+    trades, not the finished bars. A limit inside a bar keeps the bar,
+    built only from its trades within the limits. ``ts`` is still the
+    start of the bar, so the first one can be before ``t_from``.
+    """
     _validate_mode(align)
     syms = list(symbols)
 
@@ -250,7 +249,13 @@ def build_ohlc_panel(
     t_from: Optional[int] = None,
     t_to: Optional[int] = None,
 ) -> OHLCPanel:
-    """Aligned (T × S) open / high / low / close / volume panels."""
+    """Aligned (T × S) open / high / low / close / volume panels.
+
+    ``t_from`` and ``t_to`` (nanoseconds, ``[t_from, t_to)``) limit the
+    trades, not the finished bars. A limit inside a bar keeps the bar,
+    built only from its trades within the limits. ``ts`` is still the
+    start of the bar, so the first one can be before ``t_from``.
+    """
     _validate_mode(align)
     syms = list(symbols)
 
@@ -299,7 +304,11 @@ def build_returns_panel(
     t_from: Optional[int] = None,
     t_to: Optional[int] = None,
 ) -> ReturnsPanel:
-    """Aligned (T × S) simple-return panel over ``lookback_n`` bars."""
+    """Aligned (T × S) simple-return panel over ``lookback_n`` bars.
+
+    ``t_from`` and ``t_to`` limit the trades as in
+    :func:`build_close_panel`.
+    """
     if lookback_n < 1:
         raise ValueError(f"lookback_n must be >= 1, got {lookback_n}")
     p = build_close_panel(

@@ -119,11 +119,11 @@ def _copy_template(template: str, dest: Path, project_name: str) -> int:
                 # files (data, images) shouldn't appear in templates;
                 # fall back to a raw copy if decoding fails.
                 try:
-                    text = child.read_text()
+                    text = child.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
                     child_target.write_bytes(child.read_bytes())
                     continue
-                child_target.write_text(_subst(text))
+                child_target.write_text(_subst(text), encoding="utf-8")
 
     _walk(src_root, dest)
     return 0
@@ -174,7 +174,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     from . import report as report_mod
 
     try:
-        with open(args.stats) as f:
+        with open(args.stats, encoding="utf-8") as f:
             stats = json.load(f)
     except OSError as e:
         print(f"lrvx report: cannot read stats file '{args.stats}': {e}",
@@ -184,7 +184,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     equity = None
     if args.equity:
         try:
-            with open(args.equity) as f:
+            with open(args.equity, encoding="utf-8") as f:
                 equity = json.load(f)
         except OSError as e:
             print(f"lrvx report: cannot read equity file: {e}", file=sys.stderr)
@@ -193,7 +193,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     trades = None
     if args.trades:
         try:
-            with open(args.trades) as f:
+            with open(args.trades, encoding="utf-8") as f:
                 trades = json.load(f)
         except OSError as e:
             print(f"lrvx report: cannot read trades file: {e}", file=sys.stderr)
@@ -658,7 +658,7 @@ def _materialize_merged_tape(paths: list[Path], out_dir: Path) -> None:
             "Merged view of: " + ", ".join(str(p) for p in paths)
         ),
     }
-    (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2))
+    (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 
 def cmd_tape_view(args: argparse.Namespace) -> int:
@@ -765,14 +765,17 @@ def _archive_command(label: str):
     """Report an import that cannot proceed (unknown CSV layout, a file
     with no parsable row, a day missing from the archive, a range with
     no file at all, a failed download, a bad market or symbol) as one
-    line on stderr and exit 1, instead of a traceback."""
+    line on stderr and exit 1, instead of a traceback. A range whose
+    ``--from`` is later than its ``--to`` exits 2."""
     def wrap(fn):
         def run(args: argparse.Namespace) -> int:
             try:
                 return fn(args)
             except (ValueError, FileNotFoundError, RuntimeError) as exc:
+                from .archives import _range
+
                 print(f"lrvx archive {label}: {exc}", file=sys.stderr)
-                return 1
+                return 2 if isinstance(exc, _range.DateOrderError) else 1
         run.__name__ = fn.__name__
         run.__doc__ = fn.__doc__
         return run

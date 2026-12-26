@@ -72,6 +72,12 @@ concept DetectsLateTrades = requires(const T& policy, const TradeEvent& trade, c
   } noexcept -> std::same_as<bool>;
 };
 
+// The policy keeps state across bars (Heikin-Ashi keeps each symbol's
+// previous bar). BarAggregator::start() calls reset() so a new run builds its
+// first bar as a fresh policy would; a policy without state needs no reset().
+template <typename T>
+concept ResetsState = requires(T& policy) { policy.reset(); };
+
 // Common OHLCV update - free function, inlined
 // Call this from policy.update() to update bar with trade data
 inline void updateOHLCV(const TradeEvent& trade, Bar& bar) noexcept

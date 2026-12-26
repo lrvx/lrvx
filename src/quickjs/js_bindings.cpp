@@ -1207,8 +1207,7 @@ static JSValue js_indicator_adx(JSContext* ctx, JSValueConst, int, JSValueConst*
   uint32_t period = toUint32(ctx, argv[3]);
   size_t len = high.size();
   std::vector<double> adxOut(len), plusDi(len), minusDi(len);
-  lrvx_indicator_adx(high.data(), low.data(), close.data(), len, period, adxOut.data(),
-                     plusDi.data(), minusDi.data());
+  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_adx(high.data(), low.data(), close.data(), len, period, adxOut.data(), plusDi.data(), minusDi.data()));
   JSValue result = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, result, "adx", jsArrayFromDoubles(ctx, adxOut));
   JS_SetPropertyStr(ctx, result, "plusDi", jsArrayFromDoubles(ctx, plusDi));
@@ -3838,6 +3837,13 @@ static JSValue js_fee_schedule_current_tier(JSContext* ctx, JSValueConst, int,
                                static_cast<LrvxFeeScheduleHandle>(
                                    getHandle(ctx, argv[0]))));
 }
+static JSValue js_fee_schedule_current_tier_at(JSContext* ctx, JSValueConst, int,
+                                               JSValueConst* argv)
+{
+  return JS_NewUint32(ctx, lrvx_fee_schedule_current_tier_at(
+                               static_cast<LrvxFeeScheduleHandle>(getHandle(ctx, argv[0])),
+                               toInt64(ctx, argv[1])));
+}
 static JSValue js_fee_schedule_rolling_notional(JSContext* ctx, JSValueConst, int,
                                                 JSValueConst* argv)
 {
@@ -5668,7 +5674,14 @@ static JSValue js_portfolio_risk_update(JSContext* ctx, JSValueConst, int argc,
   putDouble("grossExposure", 1u << 3, f.gross_exposure);
   putDouble("netExposure", 1u << 4, f.net_exposure);
   putInt("tradeCount", 1u << 5, f.trade_count);
+  // The C function returns nothing and only records a refusal, such as a NaN
+  // in a field (#724), so read the recorded error after the call.
+  lrvx_clear_last_error();
   lrvx_portfolio_risk_update(h, name, &f, mask);
+  if (lrvx_last_error_code() != 0)
+  {
+    return JS_ThrowRangeError(ctx, "%s", lrvx_last_error_message());
+  }
   return JS_UNDEFINED;
 }
 
@@ -8248,6 +8261,8 @@ bool registerLrvxBindings(JSContext* ctx)
   addGlobalFunc(ctx, "__lrvx_fee_schedule_fee_for", js_fee_schedule_fee_for, 4);
   addGlobalFunc(ctx, "__lrvx_fee_schedule_current_tier",
                 js_fee_schedule_current_tier, 1);
+  addGlobalFunc(ctx, "__lrvx_fee_schedule_current_tier_at",
+                js_fee_schedule_current_tier_at, 2);
   addGlobalFunc(ctx, "__lrvx_fee_schedule_rolling_notional",
                 js_fee_schedule_rolling_notional, 1);
   addGlobalFunc(ctx, "__lrvx_fee_schedule_reset_rolling", js_fee_schedule_reset, 1);

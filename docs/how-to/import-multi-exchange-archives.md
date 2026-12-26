@@ -62,6 +62,7 @@ The range forms share one download policy:
 - A timeout, a dropped connection, a 5xx answer, a body shorter than its `Content-Length`, and a body that does not open as the zip or gzip it should be are retried, three attempts in all with a growing pause; if all fail the import stops with the URL and the last error.
 - Without `--skip-missing`, a missing day stops the range with an error naming its URL. With `--skip-missing` the range steps over days the archive does not publish; a download that keeps failing for another reason still stops it.
 - A range in which no day is published fails, with or without `--skip-missing`, naming the symbol, market and dates and the first URL tried. The CLI exits with status 1.
+- A range whose `--from` is later than its `--to` raises `ValueError` with both dates before anything is downloaded. The CLI exits with status 2.
 
 ## Conversion in worker processes
 
@@ -83,7 +84,7 @@ On a 14-core Mac, the 92 Bybit BTCUSDT linear days from 2026-08-01 to 2026-10-31
 
 ## Append and dedup
 
-All four trade importers append by default and dedup the same way: a row is skipped when its trade id is already on the tape for the same symbol within the incoming file's time range. A trade keeps its exchange timestamp, so only that range can hold a copy of it, and the dedup read covers that range instead of the whole tape. Re-importing a day adds nothing, a new day lands in full, an overlapping range keeps each trade once, and days may be imported in any order (a later day first, or a day that fills a gap). `--no-append` turns the check off.
+All four trade importers append by default and dedup the same way: a row is skipped when its trade id is already on the tape for the same symbol within the incoming file's time range. A trade keeps its exchange timestamp, so only that range can hold a copy of it, and the dedup read covers that range instead of the whole tape. Re-importing a day adds nothing, a new day lands in full, an overlapping range keeps each trade once, and days may be imported in any order (a later day first, or a day that fills a gap). When the tape cannot be read, for example because a segment is damaged, the import stops with an error that names the tape directory and writes no row of that file. `--no-append` turns the check off.
 
 Each import writes new segments named by the time of the import, so a tape filled out of order lists its segments out of time order. Readers and `run_tape` order segments by their first event, so the tape still replays forward in time.
 

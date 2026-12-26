@@ -5247,6 +5247,21 @@
     },
     {
       "group": "fee_schedule",
+      "name": "lrvx_fee_schedule_current_tier_at",
+      "params": [
+        {
+          "name": "h",
+          "type": "LrvxFeeScheduleHandle"
+        },
+        {
+          "name": "now_ns",
+          "type": "int64_t"
+        }
+      ],
+      "return_type": "uint32_t"
+    },
+    {
+      "group": "fee_schedule",
       "name": "lrvx_fee_schedule_destroy",
       "params": [
         {

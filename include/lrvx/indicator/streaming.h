@@ -111,6 +111,23 @@ class Ring
   size_t _size = 0;
 };
 
+// True when every value of the window is the same, that is when its largest
+// value equals its smallest. The spread computed around a mean cannot tell:
+// the mean of equal prices is often one rounding error away from the price,
+// which leaves a deviation of about 1e-17 instead of zero. A window with a NaN
+// is not flat.
+inline bool isFlat(std::span<const double> window) noexcept
+{
+  for (double v : window)
+  {
+    if (!(v == window.front()))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Shared state of every single-value streaming mixin.
 template <typename Kernel>
 class StreamingCore

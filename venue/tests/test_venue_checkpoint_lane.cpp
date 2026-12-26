@@ -218,13 +218,13 @@ TEST(VenueCheckpointLane, AutomaticCheckpointSkipsRatherThanWaits)
   }
   const bool keptMatching = sink.count.load() >= want;
   const uint64_t skipped = s->checkpointsSkippedBusy();
+  const uint64_t takenWhileBusy = s->checkpointsTaken();
 
   lane.leave();  // whatever happened above, do not leave the lane taken
 
   EXPECT_TRUE(keptMatching) << "matching stopped while another shard held the lane";
   EXPECT_GT(skipped, 0u) << "the automatic checkpoint was never even attempted";
-  EXPECT_EQ(lane.skipped(), skipped);
-  EXPECT_EQ(s->checkpointsTaken(), 0u);
+  EXPECT_EQ(takenWhileBusy, 0u);
 
   // The lane is free again: the threshold is still crossed, so the next sweep
   // takes the checkpoint that was skipped, without anybody asking twice.
@@ -240,6 +240,9 @@ TEST(VenueCheckpointLane, AutomaticCheckpointSkipsRatherThanWaits)
   EXPECT_GT(s->checkpointsTaken(), 0u);
 
   s->stop();
+  // Only now are both counts final: a sweep hands its checkpoint to the
+  // consumer, which may still be counting a skip after sweepOnce() returned.
+  EXPECT_EQ(lane.skipped(), s->checkpointsSkippedBusy());
   s.reset();
   cleanFiles(base);
 }

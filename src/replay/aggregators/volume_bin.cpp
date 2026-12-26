@@ -60,6 +60,12 @@ bool VolumeBinAggregator::symbolAllowed(uint32_t symbol_id) const noexcept
   return std::binary_search(_symbol_filter.begin(), _symbol_filter.end(), symbol_id);
 }
 
+void VolumeBinAggregator::reset()
+{
+  _qtys.clear();
+  _rows.clear();
+}
+
 void VolumeBinAggregator::onEvent(const ReplayEvent& ev)
 {
   // Only trades carry the kind of qty this aggregator sums. The

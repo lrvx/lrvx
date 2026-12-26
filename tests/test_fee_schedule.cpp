@@ -94,6 +94,50 @@ TEST(FeeSchedule, RollingWindowEvictsAfter30Days)
   EXPECT_EQ(s.currentTierIndex(), 0u);
 }
 
+TEST(FeeSchedule, TierIndexAnswersForTheAskedTime)
+{
+  FeeSchedule s;
+  s.addTier(0, 2.0, 4.0);
+  s.addTier(1'000'000, 1.0, 3.0);
+  s.recordFill(40 * DAY, 1'200'000.0);
+
+  EXPECT_EQ(s.currentTierIndex(), 1u);          // right after the fill
+  EXPECT_EQ(s.currentTierIndex(69 * DAY), 1u);  // 29 days later
+  EXPECT_EQ(s.currentTierIndex(71 * DAY), 0u);  // 31 days later
+  EXPECT_EQ(s.currentTierIndex(39 * DAY), 1u);  // before the last fill
+  EXPECT_EQ(s.currentTierIndex(), 1u);          // asking with a time changes nothing
+}
+
+TEST(FeeSchedule, FeeForMovesTheLatestTimeButKeepsTheVolume)
+{
+  FeeSchedule s;
+  s.addTier(0, 2.0, 4.0);
+  s.addTier(1'000'000, 1.0, 3.0);
+  s.recordFill(SEC, 1'200'000.0);
+
+  EXPECT_NEAR(s.feeFor(SEC + 31 * DAY, 1000.0, false), 0.4, 1e-9);
+  EXPECT_EQ(s.currentTierIndex(), 0u);
+  EXPECT_EQ(s.rollingNotional30d(), 0.0);
+  EXPECT_EQ(s.currentTierIndex(SEC + 29 * DAY), 1u);
+  EXPECT_NEAR(s.feeFor(SEC + 29 * DAY, 1000.0, false), 0.3, 1e-9);
+}
+
+TEST(FeeSchedule, BoundAccountTierAnswersForTheAskedTime)
+{
+  Account account(1, 0.0);
+  FeeSchedule s;
+  s.addTier(0, 2.0, 4.0);
+  s.addTier(1'000'000, 1.0, 3.0);
+  s.bindAccount(&account);
+  s.recordFill(SEC, 1'200'000.0);
+
+  EXPECT_EQ(s.currentTierIndex(), 1u);
+  EXPECT_EQ(s.currentTierIndex(SEC + 29 * DAY), 1u);
+  EXPECT_EQ(s.currentTierIndex(SEC + 31 * DAY), 0u);
+  EXPECT_NEAR(s.feeFor(SEC + 31 * DAY, 1000.0, false), 0.4, 1e-9);
+  EXPECT_EQ(s.currentTierIndex(), 0u);
+}
+
 TEST(FeeSchedule, CannedBinanceProfile)
 {
   auto s = FeeSchedule::binance_um_futures();

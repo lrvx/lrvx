@@ -78,6 +78,16 @@ bool PeakAggregator::symbolAllowed(uint32_t symbol_id) const noexcept
   return std::binary_search(_symbol_filter.begin(), _symbol_filter.end(), symbol_id);
 }
 
+void PeakAggregator::reset()
+{
+  for (auto& scale : _scales)
+  {
+    scale.sliding.clear();
+    scale.heap.clear();
+  }
+  _rows.clear();
+}
+
 void PeakAggregator::onEvent(const ReplayEvent& ev)
 {
   // Peaks are a trade-only metric — book snapshots are typically at a

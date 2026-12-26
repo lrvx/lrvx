@@ -93,7 +93,7 @@ export type QueueModel =
   | "pro_rata_with_priority";
 
 /** Position cost-basis mode accepted by `PositionTracker`. */
-export type PositionMode = 0 | 1;
+export type PositionMode = 0 | 1 | 2;
 
 /** OHLCV bar emitted by the C++ aggregators / fed via `Runner.onBar`. */
 export interface BarData {
@@ -1166,7 +1166,9 @@ export class FeeSchedule {
   loadProfile(name: string): void;
   recordFill(tsNs: number | bigint, notional: number): void;
   feeFor(tsNs: number | bigint, notional: number, isMaker: boolean): number;
-  currentTierIndex(): number;
+  /** The tier at `nowNs`; without it, at the latest time seen in
+   *  `recordFill` or `feeFor`. */
+  currentTierIndex(nowNs?: number | bigint): number;
   rollingNotional30d(): number;
   /** The `tsNs` of each fill that moved the schedule to another tier. */
   tierTransitions(): bigint[];
@@ -2973,7 +2975,8 @@ export const QUEUE_TOB: number;
 export const QUEUE_FULL: number;
 
 export const POSITION_FIFO: 0;
-export const POSITION_AVG_COST: 1;
+export const POSITION_LIFO: 1;
+export const POSITION_AVG_COST: 2;
 
 // ── Heatmap renderer ──────────────────────────────────────────────────
 
@@ -3876,9 +3879,9 @@ export namespace composite {
   interface Condition {
     /** True once every leaf under this node is ready. */
     isReady(): boolean;
-    /** The boolean result. Evaluated even when `isReady()` is false — an
-     *  unready leaf yields `NaN`, which makes `lt` / `le` / `gt` / `ge` /
-     *  `eq` false but `ne` **true**. Always guard with `isReady()`. */
+    /** The boolean result, or `false` while `isReady()` is false. This
+     *  includes `ne` and `not()`. Guard with `isReady()` when "not warmed
+     *  up" and "false" have to be told apart. */
     value(): boolean;
     /** Logical AND. `other` must already be a node (a plain number is not
      *  lifted here, unlike in the comparison operators). */
@@ -4107,7 +4110,10 @@ export namespace dex {
     reserves: [AmountSpec, AmountSpec];
     /** Swap fee as `"0.30%"` or `0.003`. Default `"0.30%"`. */
     fee?: string | number;
-    /** Denominator the pool's integer fee math uses. Default `1000`. */
+    /** Denominator the pool's integer fee math uses. By default 1000 for a
+     *  fee in tenths of a percent and 10000 for one in hundredths, so the
+     *  fee is priced exactly. A fee that the given `feeDen` cannot write
+     *  throws a `RangeError`. */
     feeDen?: number;
   }
 

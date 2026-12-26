@@ -96,6 +96,48 @@ TEST(Greeks, DeltaBoundsAndSigns)
   EXPECT_LT(dPut, 0.0);
 }
 
+TEST(Greeks, DeltaAtExpiryMatchesTheLimit)
+{
+  for (auto type : {OptionType::CALL, OptionType::PUT})
+  {
+    for (double spot : {50.0, 99.0, 101.0, 200.0})
+    {
+      for (double rate : {0.0, 0.05})
+      {
+        for (double carry : {0.0, 0.03})
+        {
+          const auto g = greeks(type, spot, K, 0.0, rate, carry, 0.6);
+          EXPECT_NEAR(g.delta, greeks(type, spot, K, 1e-9, rate, carry, 0.6).delta, 1e-6)
+              << "spot " << spot << ", rate " << rate << ", carry " << carry;
+          EXPECT_EQ(g.gamma, 0.0);
+          EXPECT_EQ(g.vega, 0.0);
+          EXPECT_EQ(g.theta, 0.0);
+        }
+      }
+    }
+  }
+}
+
+TEST(Greeks, DeltaWithoutVolComparesTheForwardWithTheStrike)
+{
+  // Spot is below the strike, the forward 98 * e^0.05 = 103.02 is above it.
+  for (auto type : {OptionType::CALL, OptionType::PUT})
+  {
+    for (double spot : {90.0, 98.0, 110.0})
+    {
+      EXPECT_NEAR(greeks(type, spot, K, T, 0.08, B, 0.0).delta,
+                  greeks(type, spot, K, T, 0.08, B, 1e-6).delta, 1e-9)
+          << "spot " << spot;
+    }
+  }
+}
+
+TEST(Greeks, DeltaAtExpiryExactlyAtTheStrikeIsHalf)
+{
+  EXPECT_EQ(greeks(OptionType::CALL, K, K, 0.0, R, B, V).delta, 0.5);
+  EXPECT_EQ(greeks(OptionType::PUT, K, K, 0.0, R, B, V).delta, -0.5);
+}
+
 TEST(SecondOrderGreeks, VannaMatchesFiniteDifference)
 {
   const double h = 1e-5;

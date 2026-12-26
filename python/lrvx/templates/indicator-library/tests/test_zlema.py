@@ -17,7 +17,7 @@ SAMPLE_CSV = HERE / "data" / "btcusdt_sample.csv"
 
 def _load_closes() -> list[float]:
     closes: list[float] = []
-    with SAMPLE_CSV.open() as f:
+    with SAMPLE_CSV.open(encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
             closes.append(float(row["close"]))

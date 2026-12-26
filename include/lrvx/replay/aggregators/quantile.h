@@ -56,6 +56,7 @@ class QuantileAggregator final : public IAggregator
       AggregatorEventFilter event_filter = AggregatorEventFilter::Trades,
       std::vector<uint32_t> symbol_filter = {});
 
+  void reset() override;
   void onEvent(const ReplayEvent& ev) override;
   void finalize() override;
   std::unique_ptr<IAggregator> cloneEmpty() const override;

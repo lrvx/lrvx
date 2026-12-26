@@ -115,7 +115,7 @@ class AuditLogger:
         self._fh = None
         if sink is not None:
             sink.parent.mkdir(parents=True, exist_ok=True)
-            self._fh = sink.open("a", buffering=1)  # line-buffered
+            self._fh = sink.open("a", buffering=1, encoding="utf-8")  # line-buffered
 
     def emit(self, record: AuditRecord) -> None:
         line = record.to_json() + "\n"

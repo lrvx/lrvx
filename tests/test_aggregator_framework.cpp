@@ -10,6 +10,7 @@
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/replay/aggregator.h"
 #include "lrvx/replay/aggregators/bin_count.h"
+#include "lrvx/replay/aggregators/book_snapshot_bin.h"
 #include "lrvx/replay/aggregators/event_type_stats.h"
 #include "lrvx/replay/aggregators/ohlc_bin.h"
 #include "lrvx/replay/aggregators/peak.h"
@@ -2018,4 +2019,112 @@ TEST_F(AggregatorFrameworkTest, OhlcBinParallelMatchesSingleThread)
     EXPECT_EQ(o1->result()[i].low_raw, o4->result()[i].low_raw);
     EXPECT_EQ(o1->result()[i].close_raw, o4->result()[i].close_raw);
   }
+}
+
+// A second run() of one instance used to add its events to the first run's.
+TEST_F(AggregatorFrameworkTest, EveryAggregatorStartsEachRunFromZero)
+{
+  {
+    WriterConfig config{.output_dir = _test_dir,
+                        .index_interval = 20,
+                        .compression = CompressionType::LZ4};
+    BinaryLogWriter writer(config);
+    for (int i = 0; i < 400; ++i)
+    {
+      TradeRecord trade{};
+      trade.exchange_ts_ns = 1'000'000'000LL + i * 1'000'000LL;
+      trade.recv_ts_ns = trade.exchange_ts_ns;
+      trade.price_raw = 100 + i;
+      trade.qty_raw = 1;
+      trade.symbol_id = 1;
+      ASSERT_TRUE(writer.writeTrade(trade));
+
+      BookRecordHeader book{};
+      book.exchange_ts_ns = trade.exchange_ts_ns;
+      book.recv_ts_ns = trade.exchange_ts_ns;
+      book.symbol_id = 1;
+      book.type = 0;
+      book.bid_count = 1;
+      book.ask_count = 1;
+      const std::array<BookLevel, 1> bids{BookLevel{99, 2}};
+      const std::array<BookLevel, 1> asks{BookLevel{101, 3}};
+      ASSERT_TRUE(writer.writeBook(book, bids, asks));
+    }
+    writer.close();
+  }
+
+  constexpr int64_t kBucket = 100'000'000LL;
+  BinCountAggregator count(kBucket);
+  VolumeBinAggregator volume(kBucket);
+  EventTypeStatsAggregator stats;
+  OHLCBinAggregator ohlc(kBucket);
+  PeakAggregator peak({10'000'000LL});
+  QuantileAggregator quantile({10'000'000LL}, {0.5, 1.0});
+  BookSnapshotBinAggregator book(kBucket, 1);
+
+  const auto snapshot = [&]
+  {
+    std::vector<int64_t> out;
+    const auto add = [&out](auto... v)
+    { (out.push_back(static_cast<int64_t>(v)), ...); };
+    for (const auto& r : count.result())
+    {
+      add(r.bucket_ts_ns, r.count);
+    }
+    for (const auto& r : volume.result())
+    {
+      add(r.bucket_ts_ns, r.qty_raw);
+    }
+    for (const auto& r : stats.result())
+    {
+      add(r.symbol_id, r.trades, r.book_snapshots);
+    }
+    for (const auto& r : ohlc.result())
+    {
+      add(r.bucket_ts_ns, r.open_raw, r.high_raw, r.low_raw, r.close_raw);
+    }
+    for (const auto& r : peak.result())
+    {
+      add(r.window_ns, r.count, r.start_ns);
+    }
+    for (const auto& r : quantile.result())
+    {
+      add(r.window_ns, r.count);
+    }
+    for (const auto& r : book.result())
+    {
+      add(r.bucket_ts_ns, r.bid_price_raw, r.ask_price_raw);
+    }
+    return out;
+  };
+
+  const std::array<IAggregator*, 7> all{&count, &volume, &stats, &ohlc, &peak, &quantile, &book};
+  BinaryLogReader reader(ReaderConfig{.data_dir = _test_dir});
+  ASSERT_TRUE(reader.run(all, 1));
+  const auto first = snapshot();
+  ASSERT_FALSE(first.empty());
+  ASSERT_TRUE(reader.run(all, 1));
+  EXPECT_EQ(snapshot(), first);
+
+  // Parallel: the book aggregator cannot be partitioned, the other six can.
+  const std::array<IAggregator*, 6> parallel{&count, &volume, &stats, &ohlc, &peak, &quantile};
+  ASSERT_TRUE(reader.run(parallel, 4));
+  const auto firstParallel = snapshot();
+  ASSERT_TRUE(reader.run(parallel, 4));
+  EXPECT_EQ(snapshot(), firstParallel);
+  // Sums and counts do not depend on the partition seams.
+  EXPECT_EQ(stats.result().at(0).trades, 400u);
+  uint64_t counted = 0;
+  for (const auto& r : count.result())
+  {
+    counted += r.count;
+  }
+  EXPECT_EQ(counted, 800u);
+
+  writeTapeMetadata(_test_dir, "test", 1, "BTCUSDT");
+  MergedTapeReader merged(MergedTapeReaderConfig{.tape_dirs = {_test_dir}});
+  ASSERT_TRUE(merged.run(all));
+  const auto firstMerged = snapshot();
+  ASSERT_TRUE(merged.run(all));
+  EXPECT_EQ(snapshot(), firstMerged);
 }

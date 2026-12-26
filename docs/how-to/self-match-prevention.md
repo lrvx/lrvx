@@ -5,9 +5,9 @@ real venues prevent the match — both to avoid fee-wash and to comply
 with regulatory wash-trade rules. lrvx simulator now applies one of
 four STP modes at order submission.
 
-The simulator currently treats every order on one `SimulatedExecutor`
-as belonging to one logical account. Cross-account STP (institutional
-master + sub-accounts) is filed as a follow-up.
+An order belongs to account 0 unless it says otherwise, so by default
+every order on one `SimulatedExecutor` is one account's. For a master
+account with sub-accounts see [Multi-account STP](#multi-account-stp).
 
 ## Modes
 
@@ -68,25 +68,35 @@ Master / sub-account topologies use the group mechanism: every
 sub-account opts into the same group id, and crossings between any
 two sub-accounts in that group count as self-trade.
 
+The group only says whose orders count as "self". What happens when they
+cross is the mode's business, and the mode is `none` until you set one.
+The first order also has to rest: `submit_order` sends a market order
+when `type` is left out, even if a price is given, so it fills against the
+book at once and leaves the second one nothing to cross.
+
 === "Python"
 
     ```python
-    exec.set_stp_group_membership(42, 100)
-    exec.set_stp_group_membership(43, 100)
-    # Submit with account_id keyword:
-    exec.submit_order(id=1, side='buy', price=50000, quantity=1,
-                       symbol=1, account_id=42)
-    exec.submit_order(id=2, side='sell', price=50000, quantity=1,
-                       symbol=1, account_id=43)
-    # → STP fires (same group 100)
+    --8<-- "examples/python_stp_accounts.py"
     ```
 
-=== "Node.js"
+=== "C++"
 
-    ```javascript
-    exec.setSTPGroupMembership(42, 100);
-    exec.setSTPGroupMembership(43, 100);
+    ```cpp
+    sim.setSTPMode(lrvx::STPMode::CancelNewest);
+    sim.setSTPGroupMembership(42, 100);
+    sim.setSTPGroupMembership(43, 100);
+
+    order.type = lrvx::OrderType::LIMIT;
+    order.accountId = 42;
+    sim.submitOrder(order);
     ```
+
+Only Python and C++ can put an account on an order. In Node.js, Codon and
+QuickJS every order stays on account 0, so `setSTPGroupMembership` changes
+nothing there: with a mode set, all orders on one executor are kept from
+trading with each other. Give accounts that may trade with each other
+separate executors.
 
 ## Notes
 

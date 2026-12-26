@@ -36,7 +36,7 @@ class ADX
     result.plus_di.resize(n, std::nan(""));
     result.minus_di.resize(n, std::nan(""));
 
-    if (n < 2 * p)
+    if (p == 0 || n < 2 * p)
     {
       return result;
     }

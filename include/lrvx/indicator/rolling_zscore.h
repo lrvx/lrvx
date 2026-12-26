@@ -17,7 +17,7 @@ namespace detail
 // per step: mean and stdev are recomputed exactly over the ring each step
 // rather than kept as running sums, which would lose precision on long,
 // trending series. A NaN in the window gives NaN for that window; a
-// zero-stdev window gives NaN.
+// flat window (all values equal) gives NaN.
 class RollingZScoreKernel
 {
  public:
@@ -31,6 +31,10 @@ class RollingZScoreKernel
       return std::nan("");
     }
     const auto w = _win.window();
+    if (isFlat(w))
+    {
+      return std::nan("");
+    }
     const double p = static_cast<double>(_period);
 
     double mean = 0;

@@ -245,17 +245,31 @@ set(LRVX ${PROJECT_NAME})
 add_library(${LRVX} STATIC ${SRC_FILES})
 add_library(lrvx::${LRVX} ALIAS ${LRVX})
 
-# Global EventBus sizing knobs. The headers guard these with #ifndef, but they
-# only take effect if forwarded as compile definitions -- passing them as -D
-# cache vars alone did nothing. Documented in docs/how-to/optimize-performance.md.
+# Capacity and priority knobs, one per #ifndef LRVX_DEFAULT_* in
+# engine_config.h. They only take effect if forwarded as compile definitions --
+# passing them as -D cache vars alone did nothing. PUBLIC, because the headers
+# use them, some to size types: whatever links the library must see the same
+# values. Documented in docs/build/feature-flags.md.
 set(LRVX_DEFAULT_EVENTBUS_CAPACITY "" CACHE STRING "Default EventBus ring capacity (power of 2)")
 set(LRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS "" CACHE STRING "Default EventBus max consumers")
-if(LRVX_DEFAULT_EVENTBUS_CAPACITY)
-  target_compile_definitions(${LRVX} PUBLIC LRVX_DEFAULT_EVENTBUS_CAPACITY=${LRVX_DEFAULT_EVENTBUS_CAPACITY})
-endif()
-if(LRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS)
-  target_compile_definitions(${LRVX} PUBLIC LRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS=${LRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS})
-endif()
+set(LRVX_DEFAULT_CONNECTOR_POOL_CAPACITY "" CACHE STRING "Default connector event pool capacity (greater than the EventBus capacity)")
+set(LRVX_DEFAULT_ORDER_TRACKER_CAPACITY "" CACHE STRING "Default OrderTracker capacity")
+set(LRVX_DEFAULT_ISOLATED_CORE_PRIORITY_BOOST "" CACHE STRING "Priority added on an isolated core")
+set(LRVX_DEFAULT_REALTIME_PRIORITY "" CACHE STRING "Default real-time priority of a bus consumer")
+set(LRVX_DEFAULT_MARKET_DATA_PRIORITY "" CACHE STRING "Priority of MARKET_DATA buses")
+set(LRVX_DEFAULT_EXECUTION_PRIORITY "" CACHE STRING "Priority of EXECUTION buses")
+set(LRVX_DEFAULT_STRATEGY_PRIORITY "" CACHE STRING "Priority of STRATEGY buses")
+set(LRVX_DEFAULT_RISK_PRIORITY "" CACHE STRING "Priority of RISK buses")
+set(LRVX_DEFAULT_GENERAL_PRIORITY "" CACHE STRING "Priority of GENERAL buses")
+foreach(knob
+    EVENTBUS_CAPACITY EVENTBUS_MAX_CONSUMERS CONNECTOR_POOL_CAPACITY ORDER_TRACKER_CAPACITY
+    ISOLATED_CORE_PRIORITY_BOOST REALTIME_PRIORITY MARKET_DATA_PRIORITY
+    EXECUTION_PRIORITY STRATEGY_PRIORITY RISK_PRIORITY GENERAL_PRIORITY)
+  # Compared with the empty string, not by truth: 0 is a valid boost.
+  if(NOT "${LRVX_DEFAULT_${knob}}" STREQUAL "")
+    target_compile_definitions(${LRVX} PUBLIC LRVX_DEFAULT_${knob}=${LRVX_DEFAULT_${knob}})
+  endif()
+endforeach()
 
 # 128-bit arithmetic needs runtime helpers -- __divti3, __floattidf, __fixdfti
 # -- and where they come from is a property of the toolchain, not of the

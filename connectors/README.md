@@ -7,7 +7,9 @@ Adapters in this directory:
 - **Bybit V5** — WebSocket + REST executor.
 - **Bitget V2** — WebSocket + classic account REST executor.
 - **Hyperliquid** — the full info and exchange API, typed websocket feeds, an executor and a private user stream; signs in process, or through `utils/hl_signerd.py` for the executor's older constructors.
-- **Polymarket** — WebSocket + Rust FFI executor.
+- **Polymarket** — WebSocket market data. The Rust FFI executor signs an order version the venue no longer accepts.
+
+Bybit and Bitget order handling has gaps that matter for real money (reduce-only on Bitget, fills on Bybit's private stream, lost answers on both). Read [Known gaps in order handling](../docs/explanation/connectors.md#known-gaps-in-order-handling) before trading through them.
 
 ## The live fill contract
 
@@ -68,7 +70,9 @@ The daemon signs L1 actions only (orders, cancels, leverage); actions the accoun
 
 ## Polymarket configuration
 
-Polymarket trading requires a proxy-wallet setup:
+The executor signs V1 orders, and the venue [stopped accepting those](https://docs.polymarket.com/v2-migration) on 28 April 2026, so the setup below does not get an order filled today. Market data needs none of it.
+
+The executor expects a proxy wallet:
 
 1. Connect a wallet at <https://polymarket.com> and enable trading. This creates a proxy wallet on Polygon.
 2. Deposit USDC to fund the proxy wallet.

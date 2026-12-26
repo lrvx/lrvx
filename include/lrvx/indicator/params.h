@@ -10,7 +10,9 @@
 // instead, so a construction or a batch call with such an argument fails with
 // E_IND_001 rather than returning an all-NaN result nobody asked for.
 //
-// Rows are named as in registry.def (snake case). Arguments are given in the
+// Rows are named as in registry.def (snake case). ADX is here too: it is not in
+// the registry, because compute() returns three series, but it takes a period.
+// Arguments are given in the
 // row's order, integer arguments only (Bollinger's multiplier is a double and
 // is not range-checked here).
 
@@ -56,6 +58,7 @@ inline constexpr RowParamFloors kRowParamFloors[] = {
     {"highest", {{{"period", 1}}}, 1},
     {"lowest", {{{"period", 1}}}, 1},
     {"atr", {{{"period", 1}}}, 1},
+    {"adx", {{{"period", 1}}}, 1},
     {"cci", {{{"period", 1}}}, 1},
     {"chop", {{{"period", 2}}}, 1},
     {"stochastic", {{{"k_period", 1}, {"d_period", 1}}}, 2},

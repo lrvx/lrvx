@@ -55,6 +55,7 @@ import lrvx  # noqa: E402
 from support import archive_network as net  # noqa: E402
 from lrvx import cli  # noqa: E402
 from lrvx.archives import binance as bnc  # noqa: E402
+from lrvx.archives._dedup import TapeReadError  # noqa: E402
 
 
 # Synthetic rows mirroring the public archive layout. The third column
@@ -141,6 +142,43 @@ class SingleDayConvertTests(unittest.TestCase):
         self.assertEqual(second.rows_skipped, 4)
         trades = lrvx.DataReader(str(self.tape)).read_trades()
         self.assertEqual(int(trades.size), 4)
+
+    def test_append_stops_when_the_tape_cannot_be_read(self) -> None:
+        self._convert(with_header=False)
+        before = sorted(p.name for p in self.tape.iterdir())
+        with mock.patch.object(lrvx, "DataReader",
+                               side_effect=OSError("disk error")):
+            with self.assertRaises(TapeReadError) as caught:
+                self._convert(with_header=False)
+        self.assertIn(str(self.tape), str(caught.exception))
+        self.assertIn("disk error", str(caught.exception))
+        self.assertEqual(sorted(p.name for p in self.tape.iterdir()), before)
+        self._assert_tape_matches()
+
+    def test_append_stops_on_a_segment_the_reader_leaves_out(self) -> None:
+        self._convert(with_header=False)
+        segment = next(self.tape.glob("*.lrvx"))
+        good = segment.read_bytes()
+        segment.write_bytes(b"\0" * 64 + good[64:])
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            rc = cli.main(["archive", "binance", "--csv", str(self.zip_path),
+                           "--out", str(self.tape), "--symbol-id", "7",
+                           "--symbol", "BTCUSDT", "--market", "um-futures"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+        self.assertIn(str(self.tape), err.getvalue())
+        self.assertIn(segment.name, err.getvalue())
+        self.assertEqual(list(self.tape.glob("*.lrvx")), [segment])
+        segment.write_bytes(good)
+        self._assert_tape_matches()
+
+    def test_append_to_a_directory_without_segments(self) -> None:
+        self.tape.mkdir()
+        (self.tape / "notes.txt").write_text("not a segment")
+        (self.tape / "0.lrvx").touch()  # a writer that stopped at once
+        self.assertEqual(self._convert(with_header=False).trades_written, 4)
+        self._assert_tape_matches()
 
     def test_metadata_emitted(self) -> None:
         self._convert(with_header=False)

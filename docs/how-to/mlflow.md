@@ -50,6 +50,10 @@ What ends up where:
 | `html_report` (path to a file) | the file attached as an artifact |
 | `tags` | run tags |
 
+`equity_curve` and `trades` take what `bt.equity_curve()` and `bt.trades()`
+return, a dict of columns. A list of dicts, one per row, works too. When
+there are no rows, no artifact is written.
+
 NaN and Inf are not valid MLflow metrics. The integration records
 them as tag strings instead so the value is still visible in the UI.
 
