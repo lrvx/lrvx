@@ -20271,10 +20271,15 @@ tracker.totalRealizedPnl();
 
 // Group tracking
 const groups = new PositionGroupTracker();
-const pid = groups.openPosition(symbolId, groupId, 'buy', 50000, 1.0);
+const pid = groups.openPosition(orderId, symbolId, 'buy', 50000, 1.0);
+groups.netPosition(symbolId);      // 1
 groups.closePosition(pid, 50500);
+groups.realizedPnl(symbolId);      // 500
 groups.totalRealizedPnl();
 ```
+
+`openPosition` returns the id of the new position. `closePosition` takes that
+id, not the order id.
 
 ---
 
@@ -20407,7 +20412,7 @@ Record shapes:
 
 ```javascript
 const writer = new DataWriter('./out', maxSegmentMb, exchangeId);
-writer.writeTrade(exchangeTsNs, recvTsNs, price, qty, tradeId, symbolId, side);
+writer.writeTrade(exchangeTsNs, recvTsNs, price, qty, tradeId, symbolId, isBuy);  // isBuy: true for a buy
 // Raw int64 book levels — flat BigInt64Array as [price_raw, qty_raw, ...]
 writer.writeBook(exchangeTsNs, recvTsNs, seqNs, symbolId, isSnapshot, bidsBuf, asksBuf);
 // updateType, optional, is the record byte above (0, 1, 2) and decides when given
