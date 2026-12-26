@@ -226,6 +226,18 @@ def test_explain_event_names_the_fields_the_struct_does_not_have():
     assert "It does not have these fields of the event: `venue`." in out
 
 
+def test_explain_event_maps_binding_names_to_the_c_fields():
+    out = events.explain_event(event={"symbol": 1, "price": 1.0, "qty": 2.0, "is_buy": True})
+    assert out.splitlines()[0] == "# LrvxTradeData"
+    assert "`qty` is `quantity_raw`" in out
+    out = events.explain_event(event={"position": 1.0, "best_bid": 99.0, "unrealized_pnl": 5.0})
+    assert out.splitlines()[0] == "# LrvxSymbolContext"
+    assert "`best_bid` is in `book`" in out
+    assert "`unrealized_pnl` is computed by the binding" in out
+    out = events.explain_event(event={"symbol": 1, "price_raw": 1, "quantity_raw": 1, "is_buy": 1})
+    assert "Python and Node use other names" not in out
+
+
 def test_explain_event_describes_every_field_of_the_snapshot():
     structs = events._struct_fields()
     for struct, described in events._DESCRIPTIONS.items():
