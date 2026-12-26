@@ -12,6 +12,9 @@ day filling a gap between days already on the tape, land in full.
 Book importers use the same rule on a book record's ``seq``
 (``existing_book_seqs``).
 
+When the tape cannot be read, what it holds is unknown and the import
+stops with ``TapeReadError`` before it writes any row of the file.
+
 Trade importers go through ``TradeFile``: the CSV is parsed once, in
 batches of ``_BATCH_ROWS`` rows, into numpy records spilled to a
 temporary file, so the file's time range is known before the first
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
@@ -31,13 +35,52 @@ from typing import Callable, Iterable, Iterator, Optional
 # Rows parsed, deduplicated and written per step. Tests patch it smaller.
 _BATCH_ROWS = 16_384
 
+_SEGMENT_SUFFIXES = (".lrvx", ".floxlog")
+
+
+class TapeReadError(RuntimeError):
+    """The records already on the tape cannot be read, so an append
+    cannot tell which rows it would write twice."""
+
+
+@contextmanager
+def _reading(out_tape: Path) -> Iterator[None]:
+    """Turn any failure of the block into a ``TapeReadError`` that names
+    the tape directory."""
+    try:
+        yield
+    except Exception as exc:
+        raise TapeReadError(
+            f"import stopped: cannot read which rows the tape in {out_tape} "
+            f"already has: {exc}") from exc
+
+
+def _open_reader(out_tape: Path, symbol_id: int, from_ns: int, to_ns: int):
+    """A reader over the tape, bounded to one symbol and time range.
+
+    The reader leaves out a segment that does not open or has a damaged
+    header without an error; here that raises. An empty file holds no
+    record and does not count."""
+    import lrvx
+
+    on_disk = {p.name for p in out_tape.iterdir()
+               if p.suffix in _SEGMENT_SUFFIXES and p.is_file()
+               and p.stat().st_size}
+    reader = lrvx.DataReader(str(out_tape), from_ns=from_ns, to_ns=to_ns,
+                             symbols=[int(symbol_id)])
+    unread = on_disk - {Path(f).name for f in reader.segment_files()}
+    if unread:
+        raise OSError(f"unreadable segment {', '.join(sorted(unread))}")
+    return reader
+
 
 def existing_trade_ids(out_tape: Path, symbol_id: int,
                        from_ns: int, to_ns: int, *,
                        windows: int = 1) -> "object":
     """Return the trade ids on the tape for ``symbol_id`` with an
     exchange timestamp in ``[from_ns, to_ns]``, as a sorted numpy uint64
-    array (empty when the tape is missing or unreadable).
+    array (empty when the tape is missing or has no segments). Raises
+    ``TapeReadError`` when the tape cannot be read.
 
     ``windows`` splits the range into that many consecutive inclusive
     time windows read one after another, so the reader never holds more
@@ -51,21 +94,16 @@ def existing_trade_ids(out_tape: Path, symbol_id: int,
     windows = max(1, int(windows))
     width = (to_ns - from_ns) // windows + 1
     parts = []
-    try:
-        import lrvx
-
+    with _reading(out_tape):
         lo = from_ns
         while lo <= to_ns:
             hi = min(to_ns, lo + width - 1)
-            reader = lrvx.DataReader(str(out_tape), from_ns=lo, to_ns=hi,
-                                     symbols=[int(symbol_id)])
+            reader = _open_reader(out_tape, symbol_id, lo, hi)
             trades = reader.read_trades()
             if trades.size:
                 parts.append(trades["trade_id"].astype(np.uint64))
             del trades, reader
             lo = hi + 1
-    except Exception:
-        return empty
     if not parts:
         return empty
     ids = parts[0] if len(parts) == 1 else np.concatenate(parts)
@@ -77,24 +115,20 @@ def existing_book_seqs(out_tape: Path, symbol_id: int,
                        from_ns: int, to_ns: int) -> "object":
     """Return the ``seq`` of every book record on the tape for
     ``symbol_id`` with an exchange timestamp in ``[from_ns, to_ns]``, as
-    a sorted numpy uint64 array (empty when the tape is missing or
-    unreadable)."""
+    a sorted numpy uint64 array (empty when the tape is missing or has
+    no segments). Raises ``TapeReadError`` when the tape cannot be
+    read."""
     import numpy as np
 
     empty = np.empty(0, dtype=np.uint64)
     if not out_tape.exists():
         return empty
-    try:
-        import lrvx
-
-        reader = lrvx.DataReader(str(out_tape), from_ns=int(from_ns),
-                                 to_ns=int(to_ns), symbols=[int(symbol_id)])
+    with _reading(out_tape):
+        reader = _open_reader(out_tape, symbol_id, int(from_ns), int(to_ns))
         headers, _ = reader.read_book_updates()
-        if headers.size == 0:
-            return empty
-        return np.unique(np.asarray(headers["seq"], dtype=np.uint64))
-    except Exception:
+    if headers.size == 0:
         return empty
+    return np.unique(np.asarray(headers["seq"], dtype=np.uint64))
 
 
 def trade_dtype(id_type: str = "u8", extra: Iterable[str] = ()) -> "object":

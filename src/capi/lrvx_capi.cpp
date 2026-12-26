@@ -10901,6 +10901,8 @@ struct LrvxWalkForwardResultImpl
   std::vector<WalkForwardFold> folds;
 };
 
+// Throws for a size the runner refuses, so that a call that only counts the
+// folds, and one over an empty file, refuse it as a run does.
 WalkForwardConfig toWalkForwardConfig(const LrvxWalkForwardConfig& cfg)
 {
   WalkForwardConfig wcfg{};
@@ -10909,6 +10911,7 @@ WalkForwardConfig toWalkForwardConfig(const LrvxWalkForwardConfig& cfg)
   wcfg.testSize = cfg.test_size;
   wcfg.step = cfg.step;
   wcfg.minTrainSize = cfg.min_train_size;
+  validateWalkForwardConfig(wcfg);
   return wcfg;
 }
 
@@ -13642,6 +13645,13 @@ extern "C" uint32_t lrvx_fee_schedule_current_tier(LrvxFeeScheduleHandle h)
   return static_cast<uint32_t>(toFee(h)->currentTierIndex());
   LRVX_CAPI_LEAVE;
 }
+extern "C" uint32_t lrvx_fee_schedule_current_tier_at(LrvxFeeScheduleHandle h, int64_t now_ns)
+{
+  LRVX_CAPI_ENTER(h);
+  return static_cast<uint32_t>(toFee(h)->currentTierIndex(now_ns));
+  LRVX_CAPI_LEAVE;
+}
+
 extern "C" double lrvx_fee_schedule_rolling_notional(LrvxFeeScheduleHandle h)
 {
   LRVX_CAPI_ENTER(h);

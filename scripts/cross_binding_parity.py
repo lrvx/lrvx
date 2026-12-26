@@ -21,9 +21,8 @@ import math
 import os
 import subprocess
 import sys
+from itertools import zip_longest
 from pathlib import Path
-
-import numpy as np
 
 REPO = Path(__file__).resolve().parent.parent
 NODE_DIR = REPO / "node"
@@ -45,7 +44,91 @@ def run_node(script: str) -> dict:
     return json.loads(last)
 
 
+MISSING = "<missing>"
+
+
+def differences(where: str, py, js):
+    """Yield one line for every value that differs between two nested
+    structures of lists and dicts, naming its place and both values."""
+    if isinstance(py, list) and isinstance(js, list):
+        for i, (a, b) in enumerate(zip_longest(py, js, fillvalue=MISSING)):
+            yield from differences(f"{where}[{i}]", a, b)
+    elif isinstance(py, dict) and isinstance(js, dict):
+        for key in {**py, **js}:
+            yield from differences(
+                f"{where}.{key}", py.get(key, MISSING), js.get(key, MISSING)
+            )
+    elif py != js:
+        yield f"{where}: py={py!r}  js={js!r}"
+
+
+# The readers' rows under the names Node gives the fields, so that both sides
+# compare key by key. Both scale the fixed-point values by the same division,
+# so equal records give equal doubles.
+
+
+def trade_rows(trades) -> list:
+    return [
+        {
+            "exchangeTsNs": int(t["exchange_ts_ns"]),
+            "recvTsNs": int(t["recv_ts_ns"]),
+            "price": int(t["price_raw"]) / 1e8,
+            "qty": int(t["qty_raw"]) / 1e8,
+            "tradeId": float(t["trade_id"]),
+            "symbolId": int(t["symbol_id"]),
+            "side": "buy" if t["side"] == 0 else "sell",
+        }
+        for t in trades
+    ]
+
+
+def _book_header(h) -> dict:
+    return {
+        "exchangeTsNs": int(h["exchange_ts_ns"]),
+        "recvTsNs": int(h["recv_ts_ns"]),
+        "seq": int(h["seq"]),
+        "symbolId": int(h["symbol_id"]),
+        "eventType": int(h["event_type"]),
+    }
+
+
+def bbo_rows(bbos) -> list:
+    return [
+        {
+            **_book_header(b),
+            "bidPrice": int(b["bid_price_raw"]) / 1e8,
+            "bidQty": int(b["bid_qty_raw"]) / 1e8,
+            "askPrice": int(b["ask_price_raw"]) / 1e8,
+            "askQty": int(b["ask_qty_raw"]) / 1e8,
+        }
+        for b in bbos
+    ]
+
+
+def book_rows(headers, levels) -> list:
+    def side(start: int, n: int) -> list:
+        return [
+            {"price": int(v["price_raw"]) / 1e8, "qty": int(v["qty_raw"]) / 1e8}
+            for v in levels[start : start + n]
+        ]
+
+    rows = []
+    for h in headers:
+        first_bid = int(h["level_offset"])
+        first_ask = first_bid + int(h["bid_count"])
+        rows.append(
+            {
+                **_book_header(h),
+                "bids": side(first_bid, int(h["bid_count"])),
+                "asks": side(first_ask, int(h["ask_count"])),
+            }
+        )
+    return rows
+
+
 def main() -> int:
+    import numpy as np
+
     sys.path.insert(0, str(REPO / "build" / "python"))
     try:
         import lrvx  # noqa
@@ -263,8 +346,8 @@ def main() -> int:
         ok += 1
 
     # ── DataReader parity: read_book_updates / read_bbo / read_trades
-    #    + their *_from variants must return identical row counts and per-row
-    #    fields between Python and Node on the same .lrvx dataset.
+    #    + their *_from variants must return identical rows, field by field,
+    #    between Python and Node on the same .lrvx dataset.
     print("\n  DataReader parity (Python vs Node):")
     sample = REPO / "demo" / "data"
     if not sample.exists():
@@ -284,47 +367,62 @@ def main() -> int:
         else:
             mid_ts = 0
 
-        py_book_from_h, _ = reader_py.read_book_updates_from(mid_ts)
+        py_book_from_h, py_book_from_l = reader_py.read_book_updates_from(mid_ts)
         py_bbo_from       = reader_py.read_bbo_from(mid_ts)
         py_trades_from    = reader_py.read_trades_from(mid_ts)
 
-        # Node side: emit counts to compare. The Node binding now links lz4
+        # Node side: emit every row. The Node binding now links lz4
         # itself (see node/CMakeLists.txt), so compressed demo segments work
         # on every platform. mid_ts is passed as BigInt — JS Numbers are
-        # float64 and silently round nanosecond timestamps past 2^53.
+        # float64 and silently round nanosecond timestamps past 2^53. For the
+        # same reason the BigInt clock readings come back as strings.
         node_script = (
             f"const lrvx = require('.');\n"
             f"const r = new lrvx.DataReader({json.dumps(str(sample))});\n"
-            f"const tr = r.readTrades(), bu = r.readBookUpdates(), bb = r.readBBO();\n"
-            f"const trF = r.readTradesFrom({mid_ts}n);\n"
-            f"const buF = r.readBookUpdatesFrom({mid_ts}n);\n"
-            f"const bbF = r.readBBOFrom({mid_ts}n);\n"
-            f"process.stdout.write(JSON.stringify({{\n"
-            f"  count: r.count, trades: tr.length, bbo: bb.length, book: bu.length,\n"
-            f"  tradesFrom: trF.length, bboFrom: bbF.length, bookFrom: buF.length,\n"
-            f"  trade0_price: tr.length ? tr[0].price : null,\n"
-            f"  bbo0_bid:     bb.length ? bb[0].bidPrice : null,\n"
-            f"  book0_bidcnt: bu.length ? bu[0].bids.length : null,\n"
-            f"}}));\n"
+            f"const out = {{\n"
+            f"  count: r.count,\n"
+            f"  trades: r.readTrades(), bbo: r.readBBO(), book: r.readBookUpdates(),\n"
+            f"  tradesFrom: r.readTradesFrom({mid_ts}n),\n"
+            f"  bboFrom: r.readBBOFrom({mid_ts}n),\n"
+            f"  bookFrom: r.readBookUpdatesFrom({mid_ts}n),\n"
+            f"}};\n"
+            f"process.stdout.write(JSON.stringify(out,\n"
+            f"  (k, v) => typeof v === 'bigint' ? v.toString() : v));\n"
         )
         node_out = run_node(node_script)
 
-        checks = [
-            ("count",        node_out["count"],       py_count_total),
-            ("trades",       node_out["trades"],      len(py_trades)),
-            ("bbo",          node_out["bbo"],         len(py_bbo)),
-            ("book",         node_out["book"],        len(py_book_h)),
-            ("tradesFrom",   node_out["tradesFrom"],  len(py_trades_from)),
-            ("bboFrom",      node_out["bboFrom"],     len(py_bbo_from)),
-            ("bookFrom",     node_out["bookFrom"],    len(py_book_from_h)),
-        ]
+        py_out = {
+            "count":      py_count_total,
+            "trades":     trade_rows(py_trades),
+            "bbo":        bbo_rows(py_bbo),
+            "book":       book_rows(py_book_h, py_book_l),
+            "tradesFrom": trade_rows(py_trades_from),
+            "bboFrom":    bbo_rows(py_bbo_from),
+            "bookFrom":   book_rows(py_book_from_h, py_book_from_l),
+        }
         all_match = True
-        for name, js_v, py_v in checks:
-            if js_v != py_v:
-                print(f"  FAIL  DataReader.{name}: py={py_v}  js={js_v}")
+        for name, py_v in py_out.items():
+            js_v = node_out[name]
+            if name != "count":
+                for row in js_v:
+                    for key in ("exchangeTsNs", "recvTsNs"):
+                        row[key] = int(row[key])
+                    # Node's tradeId is a number (a double), so ids above
+                    # 2^53 can only be compared to that precision.
+                    if "tradeId" in row:
+                        row["tradeId"] = float(row["tradeId"])
+                if len(py_v) != len(js_v):
+                    print(f"  FAIL  DataReader.{name} rows: py={len(py_v)}  js={len(js_v)}")
+            found = list(differences(f"DataReader.{name}", py_v, js_v))
+            if found:
                 all_match = False
+                for line in found[:5]:
+                    print(f"  FAIL  {line}")
+                if len(found) > 5:
+                    print(f"        ... and {len(found) - 5} more")
         if all_match:
-            print(f"  ok    DataReader: counts match across all 6 read methods")
+            rows = ", ".join(f"{len(v)} {k}" for k, v in py_out.items() if k != "count")
+            print(f"  ok    DataReader: every value matches ({rows})")
             ok += 1
         else:
             bad += 1

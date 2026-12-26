@@ -1731,6 +1731,7 @@ extern "C"
   double lrvx_fee_schedule_fee_for(LrvxFeeScheduleHandle h, int64_t ts_ns, double notional,
                                    uint8_t is_maker);
   uint32_t lrvx_fee_schedule_current_tier(LrvxFeeScheduleHandle h);
+  uint32_t lrvx_fee_schedule_current_tier_at(LrvxFeeScheduleHandle h, int64_t now_ns);
   double lrvx_fee_schedule_rolling_notional(LrvxFeeScheduleHandle h);
   uint32_t lrvx_fee_schedule_tier_transitions(LrvxFeeScheduleHandle h, int64_t* out_buf,
                                               uint32_t max_events);

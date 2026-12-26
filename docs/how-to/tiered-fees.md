@@ -135,6 +135,10 @@ A run with no venue attached is unchanged: it charges the flat
 
 - The rolling window is exactly 30 days (`30 * 24 * 3600 * 1e9` ns).
   Notional ages out on the next call after the cutoff.
+- `current_tier_index(now_ns)` answers for `now_ns`. Without an argument it
+  answers for the latest time the schedule has seen in `record_fill` or
+  `fee_for`. A time before the last fill gives what `fee_for` uses for that
+  time. `fee_for` does not change the volume.
 - Tiers are stored sorted ascending by `min_notional_30d`. Insert
   order does not matter; the schedule sorts on every `add_tier`.
 - The active tier is resolved on every `fee_for` / `current_tier_index`

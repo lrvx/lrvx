@@ -3837,6 +3837,13 @@ static JSValue js_fee_schedule_current_tier(JSContext* ctx, JSValueConst, int,
                                static_cast<LrvxFeeScheduleHandle>(
                                    getHandle(ctx, argv[0]))));
 }
+static JSValue js_fee_schedule_current_tier_at(JSContext* ctx, JSValueConst, int,
+                                               JSValueConst* argv)
+{
+  return JS_NewUint32(ctx, lrvx_fee_schedule_current_tier_at(
+                               static_cast<LrvxFeeScheduleHandle>(getHandle(ctx, argv[0])),
+                               toInt64(ctx, argv[1])));
+}
 static JSValue js_fee_schedule_rolling_notional(JSContext* ctx, JSValueConst, int,
                                                 JSValueConst* argv)
 {
@@ -8254,6 +8261,8 @@ bool registerLrvxBindings(JSContext* ctx)
   addGlobalFunc(ctx, "__lrvx_fee_schedule_fee_for", js_fee_schedule_fee_for, 4);
   addGlobalFunc(ctx, "__lrvx_fee_schedule_current_tier",
                 js_fee_schedule_current_tier, 1);
+  addGlobalFunc(ctx, "__lrvx_fee_schedule_current_tier_at",
+                js_fee_schedule_current_tier_at, 2);
   addGlobalFunc(ctx, "__lrvx_fee_schedule_rolling_notional",
                 js_fee_schedule_rolling_notional, 1);
   addGlobalFunc(ctx, "__lrvx_fee_schedule_reset_rolling", js_fee_schedule_reset, 1);

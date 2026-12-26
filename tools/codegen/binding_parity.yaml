@@ -251,6 +251,7 @@ groups:
         lrvx_fee_schedule_clear_account_binding: __lrvx_fee_schedule_clear_account_binding
         lrvx_fee_schedule_create: __lrvx_fee_schedule_create
         lrvx_fee_schedule_current_tier: __lrvx_fee_schedule_current_tier
+        lrvx_fee_schedule_current_tier_at: __lrvx_fee_schedule_current_tier_at
         lrvx_fee_schedule_destroy: __lrvx_fee_schedule_destroy
         lrvx_fee_schedule_fee_for: __lrvx_fee_schedule_fee_for
         lrvx_fee_schedule_load_profile: __lrvx_fee_schedule_load_profile
@@ -1615,6 +1616,7 @@ allowlist_functions:
     lrvx_fee_schedule_clear_account_binding: *cpp_direct
     lrvx_fee_schedule_create: *cpp_direct
     lrvx_fee_schedule_current_tier: *cpp_direct
+    lrvx_fee_schedule_current_tier_at: *cpp_direct
     lrvx_fee_schedule_destroy: *cpp_direct
     lrvx_fee_schedule_fee_for: *cpp_direct
     lrvx_fee_schedule_load_profile: *cpp_direct

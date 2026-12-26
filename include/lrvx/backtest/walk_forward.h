@@ -61,6 +61,10 @@ struct WalkForwardFold
   BacktestStats testStats{};
 };
 
+/// Throws std::invalid_argument, naming the option and the value, for a size
+/// WalkForwardRunner refuses. For code that uses a config without a runner.
+void validateWalkForwardConfig(const WalkForwardConfig& config);
+
 /// Walk-forward orchestrator over a sequence of OHLCV close bars.
 ///
 /// The runner builds a fresh BacktestRunner per fold and asks the user
@@ -82,6 +86,9 @@ class WalkForwardRunner
       MoveOnlyFunction<IStrategy*(std::size_t foldIndex,
                                   const std::vector<double>& params)>;
 
+  /// Throws std::invalid_argument for a zero testSize, a zero trainSize in
+  /// sliding mode, or any size above INT64_MAX (a negative number that was
+  /// converted to std::size_t). A zero step still means testSize.
   WalkForwardRunner(const BacktestConfig& backtestConfig,
                     const WalkForwardConfig& wfConfig);
 

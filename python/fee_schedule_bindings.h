@@ -39,7 +39,10 @@ inline void bindFeeSchedule(py::module_& m)
       .def("fee_for", &lrvx::FeeSchedule::feeFor, py::arg("ts_ns"),
            py::arg("notional"), py::arg("is_maker"))
       .def("current_bps", &lrvx::FeeSchedule::currentBps, py::arg("now_ns"))
-      .def("current_tier_index", &lrvx::FeeSchedule::currentTierIndex)
+      .def("current_tier_index", &lrvx::FeeSchedule::currentTierIndex,
+           py::arg("now_ns") = py::none(),
+           "The tier at now_ns; without it, at the latest time seen in "
+           "record_fill or fee_for.")
       .def("tier_count", &lrvx::FeeSchedule::tierCount)
       .def("tiers", &lrvx::FeeSchedule::tiers)
       .def("tier_transition_ts_ns", &lrvx::FeeSchedule::tierTransitionTsNs)

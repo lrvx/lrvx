@@ -750,7 +750,7 @@ Exponential per component, parameterised by mean. Heavy right tail by default.
 - `bind_account(self, account: Account) -> None`
 - `clear_account_binding(self) -> None`
 - `current_bps(self, now_ns: typing.SupportsInt | typing.SupportsIndex) -> tuple[float, float]`
-- `current_tier_index(self) -> int`
+- `current_tier_index(self, now_ns: typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
 - `fee_for(self, ts_ns: typing.SupportsInt | typing.SupportsIndex, notional: typing.SupportsFloat | typing.SupportsIndex, is_maker: bool) -> float`
 - `record_fill(self, ts_ns: typing.SupportsInt | typing.SupportsIndex, notional: typing.SupportsFloat | typing.SupportsIndex) -> None`
 - `reset_rolling(self) -> None`
@@ -2418,7 +2418,7 @@ Volume Profile aggregator. Tracks volume distribution across price levels.
 
 **Constructor**
 
-- `WalkForwardRunner(registry: typing.Any, fee_rate: typing.SupportsFloat | typing.SupportsIndex = 0.0004, initial_capital: typing.SupportsFloat | typing.SupportsIndex = 10000.0, mode: str = 'anchored', train_size: typing.SupportsInt | typing.SupportsIndex = 0, test_size: typing.SupportsInt | typing.SupportsIndex = 0, step: typing.SupportsInt | typing.SupportsIndex = 0, min_train_size: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
+- `WalkForwardRunner(registry: typing.Any, fee_rate: typing.SupportsFloat | typing.SupportsIndex = 0.0004, initial_capital: typing.SupportsFloat | typing.SupportsIndex = 10000.0, mode: str = 'anchored', train_size: typing.Any = None, test_size: typing.Any = None, step: typing.Any = None, min_train_size: typing.Any = 0) -> None`
 
 **Members**
 

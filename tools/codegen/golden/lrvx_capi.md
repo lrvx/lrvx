@@ -2,7 +2,7 @@
 
 Generated from `include/lrvx/capi/lrvx_capi_spec.hpp`. Source of truth for FFI consumers (Codon, QuickJS, Rust, Go cgo, Python ctypes). The pybind11 (Python) and NAPI (Node) bindings wrap this surface but expose richer language-native APIs that live in `python/` and `node/` respectively — see those for the Python/TS-flavored interfaces.
 
-**Surface:** 826 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
+**Surface:** 827 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
 
 ## Opaque handles
 
@@ -1242,6 +1242,7 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 - `void lrvx_fee_schedule_record_fill(LrvxFeeScheduleHandle h, int64_t ts_ns, double notional)`
 - `double lrvx_fee_schedule_fee_for(LrvxFeeScheduleHandle h, int64_t ts_ns, double notional, uint8_t is_maker)`
 - `uint32_t lrvx_fee_schedule_current_tier(LrvxFeeScheduleHandle h)`
+- `uint32_t lrvx_fee_schedule_current_tier_at(LrvxFeeScheduleHandle h, int64_t now_ns)`
 - `double lrvx_fee_schedule_rolling_notional(LrvxFeeScheduleHandle h)`
 - `uint32_t lrvx_fee_schedule_tier_transitions(LrvxFeeScheduleHandle h, int64_t * out_buf, uint32_t max_events)`
 - `void lrvx_fee_schedule_reset_rolling(LrvxFeeScheduleHandle h)`

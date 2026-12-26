@@ -860,6 +860,93 @@ TEST(JsIntegrationTest, CompositeDslLogicalOps)
   JS_FreeValue(ctx, nv);
 }
 
+// Until every indicator in the tree has enough bars, value() of a condition is
+// false. This includes ne() (NaN !== x) and not(). Same cases as in
+// node/test/test_composite.js.
+TEST(JsIntegrationTest, CompositeDslIsFalseBeforeTheWarmUp)
+{
+  TempJsFile script(R"(
+    var failures = "";
+    var bars = 0;
+
+    // close > sma(2), which is true once there are two bars of the climb.
+    var expected = {
+      lt: false, le: false, gt: true, ge: true, eq: false, ne: true,
+      not: false, notNot: true, and: true, or: true, orReversed: true,
+      notAnd: false, notOr: false, andNot: false, orNot: true
+    };
+
+    class TestStrat extends Strategy {
+      constructor() { super({ exchange: "Test", symbols: ["BTCUSDT"] }); }
+      onBar(ctx, bar) {
+        bars++;
+        var M1 = 60 * 1000000000;
+        var close = when(this, "BTCUSDT", 0, M1).close();
+        var sma = when(this, "BTCUSDT", 0, M1).sma(2);
+        var ready = close.gt(0);
+        var waiting = close.gt(sma);
+        var conds = {
+          lt: close.lt(sma), le: close.le(sma), gt: waiting,
+          ge: close.ge(sma), eq: close.eq(sma), ne: close.ne(sma),
+          not: waiting.not(), notNot: waiting.not().not(),
+          and: ready.and(waiting), or: ready.or(waiting),
+          orReversed: waiting.or(ready),
+          notAnd: ready.and(waiting).not(), notOr: ready.or(waiting).not(),
+          andNot: ready.and(waiting.not()), orNot: ready.or(waiting.not())
+        };
+        var warm = bars >= 2;
+        for (var name in conds) {
+          var want = warm && expected[name];
+          if (conds[name].isReady() !== warm || conds[name].value() !== want) {
+            failures += name + " at bar " + bars + "; ";
+          }
+        }
+      }
+    }
+    lrvx.register(new TestStrat());
+  )");
+
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+  auto callbacks = jsStrat.getCallbacks();
+  auto symIds = jsStrat.symbolIds();
+
+  auto bridge = std::make_unique<BridgeStrategy>(
+      1, std::vector<SymbolId>(symIds.begin(), symIds.end()), registry, callbacks);
+  jsStrat.injectHandle(static_cast<LrvxStrategyHandle>(bridge.get()));
+
+  const uint64_t M1_NS = 60ull * 1'000'000'000ull;
+  for (int i = 0; i < 3; ++i)
+  {
+    BarEvent ev{};
+    ev.symbol = symIds[0];
+    ev.barType = BarType::Time;
+    ev.barTypeParam = M1_NS;
+    const auto price = Price::fromDouble(100.0 + i * 2.0);
+    ev.bar.open = price;
+    ev.bar.high = price;
+    ev.bar.low = price;
+    ev.bar.close = price;
+    ev.bar.startTime = TimePoint{std::chrono::nanoseconds{static_cast<int64_t>(M1_NS) * i}};
+    ev.bar.endTime = TimePoint{std::chrono::nanoseconds{static_cast<int64_t>(M1_NS) * (i + 1)}};
+    bridge->onBar(ev);
+  }
+
+  auto* ctx = jsStrat.engine().context();
+
+  JSValue bars = jsStrat.engine().getGlobalProperty("bars");
+  int32_t barCount = 0;
+  JS_ToInt32(ctx, &barCount, bars);
+  EXPECT_EQ(barCount, 3);
+  JS_FreeValue(ctx, bars);
+
+  JSValue failures = jsStrat.engine().getGlobalProperty("failures");
+  const char* text = JS_ToCString(ctx, failures);
+  EXPECT_STREQ(text, "");
+  JS_FreeCString(ctx, text);
+  JS_FreeValue(ctx, failures);
+}
+
 // ============================================================
 // Multi-feed clock
 // ============================================================

@@ -45,7 +45,7 @@ def _load_state(state_path: Optional[str]) -> Dict[str, Any]:
     p = _resolve_path(state_path)
     if not p.exists():
         raise _NoSnapshot(str(p))
-    raw = p.read_text()
+    raw = p.read_text(encoding="utf-8")
     if not raw.strip():
         # Empty file is the same shape of "engine hasn't written yet"
         # as a missing file — treat it the same way.

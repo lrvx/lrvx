@@ -1166,7 +1166,9 @@ export class FeeSchedule {
   loadProfile(name: string): void;
   recordFill(tsNs: number | bigint, notional: number): void;
   feeFor(tsNs: number | bigint, notional: number, isMaker: boolean): number;
-  currentTierIndex(): number;
+  /** The tier at `nowNs`; without it, at the latest time seen in
+   *  `recordFill` or `feeFor`. */
+  currentTierIndex(nowNs?: number | bigint): number;
   rollingNotional30d(): number;
   /** The `tsNs` of each fill that moved the schedule to another tier. */
   tierTransitions(): bigint[];
@@ -3877,9 +3879,9 @@ export namespace composite {
   interface Condition {
     /** True once every leaf under this node is ready. */
     isReady(): boolean;
-    /** The boolean result. Evaluated even when `isReady()` is false — an
-     *  unready leaf yields `NaN`, which makes `lt` / `le` / `gt` / `ge` /
-     *  `eq` false but `ne` **true**. Always guard with `isReady()`. */
+    /** The boolean result, or `false` while `isReady()` is false. This
+     *  includes `ne` and `not()`. Guard with `isReady()` when "not warmed
+     *  up" and "false" have to be told apart. */
     value(): boolean;
     /** Logical AND. `other` must already be a node (a plain number is not
      *  lifted here, unlike in the comparison operators). */

@@ -57,9 +57,9 @@ for the full set of flags.
 | *(default)* | Writes `./.mcp.json` in the current directory. Merges with an existing file. |
 | `--global` | Writes `~/.config/claude/.mcp.json` instead. |
 | `--overwrite` | Replace an existing `mcpServers.lrvx` entry instead of refusing. |
-| `--print` | Print the merged config to stdout, don't write. |
+| `--print` | Print exactly what `init` would write, including the servers and tokens already in the file, don't write. |
 | `--engine-url URL` | Sets `LRVX_CONTROL_URL` (tier-5/6 wiring). |
-| `--token T` | Sets `LRVX_CONTROL_TOKEN` (printed by `lrvx engine sim`). |
+| `--token T` | Sets `LRVX_CONTROL_TOKEN` (printed by `lrvx engine sim`). The file is then readable only by you (mode 0600). |
 
 An existing `mcpServers.flox` entry that launches `flox-mcp`, the server's
 FLOX-era name, is replaced by the `lrvx` entry instead of kept next to it.

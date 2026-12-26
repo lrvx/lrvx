@@ -144,6 +144,65 @@ TEST_F(CapiPathErrors, WalkForwardRefusesAnUnknownSymbol)
   EXPECT_EQ(g_factoryCalls, 0);
 }
 
+TEST_F(CapiPathErrors, WalkForwardCountRefusesTheSizesARunRefuses)
+{
+  std::string body = "timestamp,open,high,low,close,volume\n";
+  const std::string empty = writeCsv("empty.csv", body);
+  for (int i = 1; i <= 100; ++i)
+  {
+    body += std::to_string(i) + ",1,1,1,100,1\n";
+  }
+  const std::string csv = writeCsv("ok.csv", body);
+
+  struct Case
+  {
+    const char* what;
+    const char* reason;
+    LrvxWalkForwardConfig cfg;
+  };
+  std::vector<Case> cases;
+  const auto add = [&](const char* what, const char* reason, uint8_t mode, auto field, int64_t value)
+  {
+    LrvxWalkForwardConfig cfg = foldConfig();
+    cfg.mode = mode;
+    cfg.*field = static_cast<uint64_t>(value);
+    cases.push_back({what, reason, cfg});
+  };
+  add("test 0", "testSize must be a whole number above zero; got 0", 1,
+      &LrvxWalkForwardConfig::test_size, 0);
+  add("test -5", "testSize must be a whole number above zero; got -5", 1,
+      &LrvxWalkForwardConfig::test_size, -5);
+  add("train -5", "trainSize must be a whole number above zero; got -5", 1,
+      &LrvxWalkForwardConfig::train_size, -5);
+  add("train 0", "trainSize must be a whole number above zero; got 0", 1,
+      &LrvxWalkForwardConfig::train_size, 0);
+  add("anchored train -5", "trainSize must be a whole number, zero or more; got -5", 0,
+      &LrvxWalkForwardConfig::train_size, -5);
+  add("step -1", "step must be a whole number, zero or more; got -1", 1,
+      &LrvxWalkForwardConfig::step, -1);
+  add("min train -3", "minTrainSize must be a whole number, zero or more; got -3", 0,
+      &LrvxWalkForwardConfig::min_train_size, -3);
+
+  std::vector<LrvxWalkForwardFold> folds(8);
+  for (const Case& c : cases)
+  {
+    for (const std::string& path : {csv, empty})
+    {
+      SCOPED_TRACE(std::string(c.what) + " " + path);
+      lrvx_clear_last_error();
+      EXPECT_EQ(lrvx_walk_forward_run_csv(_registry, path.c_str(), "BTCUSDT", 0.0, 1000.0, &c.cfg,
+                                          countingFactory, nullptr, nullptr, 0),
+                0u);
+      expectReason(c.reason);
+      lrvx_clear_last_error();
+      EXPECT_EQ(lrvx_walk_forward_run_csv(_registry, path.c_str(), "BTCUSDT", 0.0, 1000.0, &c.cfg,
+                                          countingFactory, nullptr, folds.data(), 8),
+                0u);
+      expectReason(c.reason);
+    }
+  }
+}
+
 TEST_F(CapiPathErrors, WalkForwardNamesAMissingArgument)
 {
   const uint32_t n = lrvx_walk_forward_run_csv(_registry, _missing.c_str(), "BTCUSDT", 0.0, 1000.0,

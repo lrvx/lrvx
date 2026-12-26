@@ -44,7 +44,7 @@ def list_capi_functions(filter: Optional[str] = None, limit: int = 50) -> str:
             "lrvx_mcp/data/; reinstalling should restore it."
         )
 
-    fns = _parse(path.read_text())
+    fns = _parse(path.read_text(encoding="utf-8"))
     if filter:
         f = filter.lower()
         fns = [t for t in fns if f in t[0].lower()]
