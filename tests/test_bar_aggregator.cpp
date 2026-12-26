@@ -28,6 +28,9 @@
 #include "lrvx/strategy/abstract_strategy.h"
 
 #include <gtest/gtest.h>
+#include <limits>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 using namespace lrvx;
@@ -1422,6 +1425,78 @@ TEST(MultiTimeframeAggregatorTest, MaxSlotsReachedReturnsMaxIndex)
   EXPECT_EQ(idx1, 1);
   EXPECT_EQ(idx2, 2);  // Returns MaxTimeframes (out of bounds indicator)
   EXPECT_EQ(aggregator.numTimeframes(), 2);
+}
+
+// A zero, negative or non-finite interval used to be accepted: a tick count or
+// volume of zero closed a bar on every trade, and a time interval of zero
+// divided by zero on the first trade (#809). Each is now refused before it
+// takes a slot, so a good interval after it gets slot 0.
+namespace
+{
+template <typename Fn>
+std::string refusalOf(Fn&& add)
+{
+  try
+  {
+    add();
+  }
+  catch (const std::invalid_argument& e)
+  {
+    return e.what();
+  }
+  return "";
+}
+}  // namespace
+
+TEST(MultiTimeframeAggregatorTest, RefusesAZeroOrNegativeTimeInterval)
+{
+  BarBus bus;
+  MultiTimeframeAggregator<4> aggregator(&bus);
+  for (const auto seconds : {0, -60})
+  {
+    const std::string message = refusalOf([&]
+                                          { aggregator.addTimeInterval(std::chrono::seconds(seconds)); });
+    EXPECT_NE(message.find("interval"), std::string::npos) << seconds;
+    EXPECT_NE(message.find(std::to_string(seconds)), std::string::npos) << message;
+  }
+  EXPECT_EQ(aggregator.numTimeframes(), 0u);
+  EXPECT_EQ(aggregator.addTimeInterval(std::chrono::seconds(60)), 0u);
+}
+
+TEST(MultiTimeframeAggregatorTest, RefusesAZeroTickCount)
+{
+  BarBus bus;
+  MultiTimeframeAggregator<4> aggregator(&bus);
+  const std::string message = refusalOf([&]
+                                        { aggregator.addTickInterval(0); });
+  EXPECT_NE(message.find("tick_count"), std::string::npos) << message;
+  EXPECT_EQ(aggregator.numTimeframes(), 0u);
+  EXPECT_EQ(aggregator.addTickInterval(5), 0u);
+}
+
+TEST(MultiTimeframeAggregatorTest, RefusesAZeroNegativeOrNonFiniteVolume)
+{
+  BarBus bus;
+  MultiTimeframeAggregator<4> aggregator(&bus);
+  for (const double threshold :
+       {0.0, -10.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+  {
+    const std::string message = refusalOf([&]
+                                          { aggregator.addVolumeInterval(threshold); });
+    EXPECT_NE(message.find("volume_threshold"), std::string::npos) << threshold << ": " << message;
+  }
+  EXPECT_EQ(aggregator.numTimeframes(), 0u);
+  EXPECT_EQ(aggregator.addVolumeInterval(1000.0), 0u);
+}
+
+TEST(MultiTimeframeAggregatorTest, AFullTableStillReturnsMaxTimeframes)
+{
+  BarBus bus;
+  MultiTimeframeAggregator<1> aggregator(&bus);
+  EXPECT_EQ(aggregator.addTickInterval(5), 0u);
+  EXPECT_EQ(aggregator.addTimeInterval(std::chrono::seconds(60)), 1u);
+  EXPECT_EQ(aggregator.addVolumeInterval(1000.0), 1u);
+  EXPECT_EQ(aggregator.numTimeframes(), 1u);
 }
 
 TEST(MultiTimeframeAggregatorTest, AllVolumeSlots)
