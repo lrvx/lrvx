@@ -16557,6 +16557,11 @@
         },
         {
           "kind": "method",
+          "name": "reset",
+          "parent": "BinCountAggregator"
+        },
+        {
+          "kind": "method",
           "name": "result",
           "parent": "BinCountAggregator"
         },
@@ -17128,6 +17133,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "BookSnapshotBinAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "BookSnapshotBinAggregator"
         },
         {
@@ -18987,6 +18997,11 @@
         },
         {
           "kind": "method",
+          "name": "reset",
+          "parent": "EventTypeStatsAggregator"
+        },
+        {
+          "kind": "method",
           "name": "result",
           "parent": "EventTypeStatsAggregator"
         },
@@ -20033,6 +20048,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "IAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "IAggregator"
         },
         {
@@ -23302,6 +23322,11 @@
         },
         {
           "kind": "method",
+          "name": "reset",
+          "parent": "OHLCBinAggregator"
+        },
+        {
+          "kind": "method",
           "name": "result",
           "parent": "OHLCBinAggregator"
         },
@@ -24277,6 +24302,11 @@
         },
         {
           "kind": "method",
+          "name": "reset",
+          "parent": "PeakAggregator"
+        },
+        {
+          "kind": "method",
           "name": "result",
           "parent": "PeakAggregator"
         },
@@ -24908,6 +24938,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "QuantileAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "QuantileAggregator"
         },
         {
@@ -28743,6 +28778,11 @@
         {
           "kind": "method",
           "name": "onEvent",
+          "parent": "VolumeBinAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
           "parent": "VolumeBinAggregator"
         },
         {

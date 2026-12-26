@@ -106,6 +106,12 @@ void BookSnapshotBinAggregator::emitCell(uint32_t symbol_id, const SymState& st)
   }
 }
 
+void BookSnapshotBinAggregator::reset()
+{
+  _states.clear();
+  _rows.clear();
+}
+
 void BookSnapshotBinAggregator::onEvent(const ReplayEvent& ev)
 {
   // BookTop is skipped on purpose: it carries the touch, not book depth,

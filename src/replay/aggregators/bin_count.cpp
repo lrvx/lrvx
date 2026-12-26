@@ -65,6 +65,12 @@ bool BinCountAggregator::symbolAllowed(uint32_t symbol_id) const noexcept
   return std::binary_search(_symbol_filter.begin(), _symbol_filter.end(), symbol_id);
 }
 
+void BinCountAggregator::reset()
+{
+  _counts.clear();
+  _rows.clear();
+}
+
 void BinCountAggregator::onEvent(const ReplayEvent& ev)
 {
   uint32_t symbol_id = 0;
