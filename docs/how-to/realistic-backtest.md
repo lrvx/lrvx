@@ -28,7 +28,8 @@ defaults.
 
     const stack = VenueStack.binanceUmFutures(42, 10_000);
     stack.accountOpenPosition(1, 5.0, 50_000);
-    const n = stack.liquidationOnMark(1, 47_000);
+    stack.accountSetMark(1, 49_000);
+    stack.accountTotalUnrealisedPnl();   // -5000
     ```
 
 === "Codon"
@@ -70,9 +71,13 @@ The factory returns a fully-wired stack. From there:
 acct.open_position(symbol=BTC, quantity=5.0, entry_price=50_000.0)
 
 # On every tick of the strategy loop:
-#   1) update marks (one per symbol you hold; the engine sets the
+#   1) give the executor the price. The engine closes a liquidated
+#      position with a market order through it, and an executor that
+#      has never seen a price cannot fill one.
+#   2) update marks (one per symbol you hold; the engine sets the
 #      mark for the called symbol automatically).
-#   2) run the liquidation walk.
+#   3) run the liquidation walk.
+exec_.on_bar(BTC, 48_000.0)
 acct.set_mark(BTC, 48_000.0)
 outcome = liq.on_mark(BTC, 48_000.0)
 if outcome["liquidations_count"] > 0:
@@ -80,7 +85,10 @@ if outcome["liquidations_count"] > 0:
 
 # Multi-symbol: on_marks updates every attached account's mark for
 # each (symbol, price) pair atomically, then walks liquidations once
-# per symbol. Same aggregated outcome dict.
+# per symbol. Same aggregated outcome dict. The executor still
+# needs its own price for each symbol.
+exec_.on_bar(BTC, 48_000.0)
+exec_.on_bar(ETH, 2_900.0)
 outcome = liq.on_marks([(BTC, 48_000.0), (ETH, 2_900.0)], ts_ns=now)
 
 # Record fills through the fee schedule so the 30-day VIP tier
@@ -89,6 +97,17 @@ outcome = liq.on_marks([(BTC, 48_000.0), (ETH, 2_900.0)], ts_ns=now)
 fees.record_fill(ts_ns=now, notional=100_000.0)
 fee_paid = fees.fee_for(ts_ns=now, notional=100_000.0, is_maker=False)
 ```
+
+Skip step 1 and nothing is ever liquidated: the closing order gets no
+fill, the position stays open and `liquidations_count` is 0 however far
+the mark has fallen. The other way out is `liq.set_executor(None)`,
+which makes the engine close at the mark plus the profile's slippage
+and ask no executor.
+
+The Node.js `VenueStack` offers neither. It has no call that feeds the
+executor a price and none that detaches it, so `liquidationOnMark`
+always returns 0. Use a [`LiquidationEngine`](liquidation-and-adl.md)
+of your own there; it closes at the mark plus slippage.
 
 ## Why this is the default
 
@@ -128,9 +147,30 @@ rate limits — rather than an instant-fill assumption. Fees come from
 the stack's `FeeSchedule` as well: each fill is billed at the tier
 the account's 30-day notional resolves to, with the fill's
 maker/taker flag picking the side, instead of the flat `fee_rate`.
-Funding and liquidation stay driven by explicit calls to `liq` and
-`funding`, not by the replay loop. Pass `None` to revert to the
-built-in executor.
+Pass `None` to revert to the built-in executor.
+
+### Liquidation in a replay
+
+The runner does not touch the stack's account. It starts with the
+equity you gave it and no position, and it stays that way until the
+strategy writes its fills there. Calling `liq.on_mark` from the
+strategy is therefore not enough: an account with no position is never
+liquidated, and a losing run carries on below zero.
+
+This strategy keeps the account in step and stops when it is
+liquidated. It works on trades and on bars:
+
+```python
+--8<-- "examples/python_venue_stack_liquidation.py"
+```
+
+After a liquidation read the result from `stack.account().equity()`.
+The runner's own statistics book the closing trade at the market
+price and know nothing about margin or the insurance fund, so their
+`final_equity` differs and can be negative.
+
+Funding works the same way: call `funding.tick(...)` from the strategy
+and add the payments to the account.
 
 `BacktestRunner.set_executor(...)` refuses a bare venue executor
 (`lrvx.VenueExecutor`) with a pointer back to this page: the executor

@@ -42,6 +42,11 @@ def main():
             (ETH, 3_000.0 - 30.0 * i),    # ETH dropping
         ]
 
+        # The engine closes a liquidated position through the stack's
+        # executor, which fills only at a price it has been given.
+        for symbol, price in marks:
+            stack.executor().on_bar(symbol, price)
+
         # on_marks refreshes every attached account's marks and walks
         # the liquidation check in one pass, so the freshness assertion
         # belongs after it: before the first call no mark has ever been
