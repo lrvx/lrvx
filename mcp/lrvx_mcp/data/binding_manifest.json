@@ -24256,6 +24256,11 @@
         },
         {
           "kind": "method",
+          "name": "partitionAtBorders",
+          "parent": "Partitioner"
+        },
+        {
+          "kind": "method",
           "name": "partitionByCalendar",
           "parent": "Partitioner"
         },
