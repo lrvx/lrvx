@@ -1851,10 +1851,12 @@ class Partitioner:
 
     _h: cobj
 
-    # Calendar units matching LrvxPartitioner::CalendarUnit
-    CALENDAR_DAILY: int = 0
-    CALENDAR_WEEKLY: int = 1
-    CALENDAR_MONTHLY: int = 2
+    # Calendar units, numbered as Partitioner::CalendarUnit in
+    # include/lrvx/replay/ops/partitioner.h
+    CALENDAR_HOURLY: ClassVar[int] = 0
+    CALENDAR_DAILY: ClassVar[int] = 1
+    CALENDAR_WEEKLY: ClassVar[int] = 2
+    CALENDAR_MONTHLY: ClassVar[int] = 3
 
     def __init__(self, data_dir: str):
         self._h = lrvx_partitioner_create(data_dir.c_str())
@@ -1913,8 +1915,10 @@ class Partitioner:
             cobj(buf.arr.ptr), u32(n))
         return self._read_partitions(n, buf)
 
-    def by_calendar(self, unit: int = 2, warmup_ns: int = 0) -> List[Partition]:
-        """Split by calendar unit (daily=0, weekly=1, monthly=2)."""
+    # The default is CALENDAR_MONTHLY, written as a number: Codon reads a
+    # default before it sets the class variable, and would take 0, an hour.
+    def by_calendar(self, unit: int = 3, warmup_ns: int = 0) -> List[Partition]:
+        """Split by calendar unit (hourly=0, daily=1, weekly=2, monthly=3)."""
         n = int(lrvx_partitioner_by_calendar(
             self._h, u8(unit), i64(warmup_ns), cobj(), u32(0)))
         if n == 0:
