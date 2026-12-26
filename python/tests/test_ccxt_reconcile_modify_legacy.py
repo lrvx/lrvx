@@ -142,6 +142,172 @@ def test_seed_position_refuses_a_strategy_of_another_runner_and_a_second_seed():
     assert mine.position() == -3.0
 
 
+class _NetworkError(Exception):
+    pass
+
+
+class RequestTimeout(_NetworkError):
+    pass
+
+
+class NetworkError(Exception):
+    pass
+
+
+class NotSupported(Exception):
+    pass
+
+
+class PermissionDenied(Exception):
+    pass
+
+
+class _ScriptedPositionsExchange(FakeOrderExchange):
+    """FakeOrderExchange whose fetch_positions / fetch_balance follow a script."""
+
+    def __init__(self, *, position_outcomes, balance_error=None):
+        super().__init__()
+        self._position_outcomes = list(position_outcomes)
+        self._balance_error = balance_error
+        self.events = []
+
+    async def fetch_balance(self):
+        self.events.append("fetch_balance")
+        if self._balance_error is not None:
+            raise self._balance_error
+        return {}
+
+    async def fetch_positions(self):
+        self.events.append("fetch_positions")
+        outcome = self._position_outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return [dict(p) for p in outcome]
+
+    async def watch_trades(self, symbol):
+        self.events.append("watch_trades")
+        return await super().watch_trades(symbol)
+
+
+def test_fetch_positions_timeout_retries_with_backoff_before_streams_start(monkeypatch):
+    pos = [{"symbol": "BTC/USDT", "contracts": 2.0, "side": "long", "entryPrice": 100.0}]
+    fake = _ScriptedPositionsExchange(
+        position_outcomes=[
+            RequestTimeout("first timeout"),
+            NetworkError("transient drop"),
+            pos,
+        ]
+    )
+    # Pre-queue a trade so it would fire immediately if streams started early.
+    fake.feed_trades([{"price": 100.0, "amount": 1.0, "side": "buy",
+                       "timestamp": 1_700_000_000_000}])
+
+    sleeps = []
+    real_sleep = asyncio.sleep
+
+    async def record_sleep(delay):
+        sleeps.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", record_sleep)
+
+    errors = []
+    broker = CcxtBroker(
+        "binance",
+        exchange=fake,
+        retry_initial_delay=0.25,
+        retry_max_delay=1.0,
+        retry_multiplier=2.0,
+        on_error=lambda where, e: errors.append((where, type(e).__name__)),
+    )
+
+    async def go():
+        btc = await broker.add_symbol("BTC/USDT")
+        strat = Holding([btc])
+        broker.add_strategy(strat)
+        run = asyncio.create_task(broker.run(streams=("trades",)))
+        for _ in range(20):
+            if strat.read:
+                break
+            await real_sleep(0.005)
+        await broker.stop()
+        try:
+            await run
+        except asyncio.CancelledError:
+            pass
+        return strat
+
+    strategy = asyncio.run(go())
+
+    assert strategy.read == [(2.0, 2.0)], "strategy must see 2.0 before its first trade"
+    assert strategy.initial == [("BTC/USDT", 2.0, 100.0)]
+    assert errors == [("positions", "RequestTimeout"), ("positions", "NetworkError")]
+    assert sleeps[:2] == [0.25, 0.5]
+    # All three fetch_positions attempts happened before watch_trades started.
+    assert fake.events.index("watch_trades") > max(
+        i for i, ev in enumerate(fake.events) if ev == "fetch_positions"
+    )
+
+
+def test_fetch_positions_not_supported_continues_with_no_positions():
+    fake = _ScriptedPositionsExchange(
+        position_outcomes=[NotSupported("fetch_positions is not supported on spot")]
+    )
+    (strategy,), _, errors = _drive(fake, lambda syms: [Holding(syms)])
+
+    assert errors == []
+    assert strategy.initial == []
+    assert strategy.read == [(0.0, 0.0)]
+
+
+def test_fetch_positions_permission_error_raises_from_run():
+    fake = _ScriptedPositionsExchange(
+        position_outcomes=[PermissionDenied("api key lacks futures read permission")]
+    )
+    errors = []
+    broker = CcxtBroker(
+        "binance",
+        exchange=fake,
+        on_error=lambda where, e: errors.append((where, e)),
+    )
+
+    async def go():
+        btc = await broker.add_symbol("BTC/USDT")
+        broker.add_strategy(Holding([btc]))
+        try:
+            with pytest.raises(PermissionDenied, match="futures read permission"):
+                await broker.run(streams=("trades",))
+        finally:
+            await broker.close()
+
+    asyncio.run(go())
+    assert "watch_trades" not in fake.events, "streams must not start after a permission error"
+    assert errors == []
+
+
+def test_reconcile_false_skips_fetch_positions_and_failed_balance_does_not_block():
+    # reconcile=False skips fetch_positions completely.
+    fake_skip = _ScriptedPositionsExchange(
+        position_outcomes=[PermissionDenied("should not be called")]
+    )
+    (strategy_skip,), _, errors_skip = _drive(
+        fake_skip, lambda syms: [Holding(syms)], reconcile=False
+    )
+    assert errors_skip == []
+    assert "fetch_positions" not in fake_skip.events
+    assert strategy_skip.read == [(0.0, 0.0)]
+
+    # A failed fetch_balance reports to on_error("balance", ...) and does not block startup.
+    pos = [{"symbol": "BTC/USDT", "contracts": 2.0, "side": "long", "entryPrice": 100.0}]
+    fake_bal = _ScriptedPositionsExchange(
+        position_outcomes=[pos],
+        balance_error=PermissionDenied("balance endpoint disabled"),
+    )
+    (strategy_bal,), _, errors_bal = _drive(fake_bal, lambda syms: [Holding(syms)])
+    assert len(errors_bal) == 1 and errors_bal[0][0] == "balance"
+    assert strategy_bal.read == [(2.0, 2.0)]
+
+
 # ── the answer to an edit ────────────────────────────────────────────
 
 
