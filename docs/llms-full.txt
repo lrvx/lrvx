@@ -12934,7 +12934,7 @@ Volume Profile aggregator. Tracks volume distribution across price levels.
 
 **Constructor**
 
-- `WalkForwardRunner(registry: typing.Any, fee_rate: typing.SupportsFloat | typing.SupportsIndex = 0.0004, initial_capital: typing.SupportsFloat | typing.SupportsIndex = 10000.0, mode: str = 'anchored', train_size: typing.SupportsInt | typing.SupportsIndex = 0, test_size: typing.SupportsInt | typing.SupportsIndex = 0, step: typing.SupportsInt | typing.SupportsIndex = 0, min_train_size: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
+- `WalkForwardRunner(registry: typing.Any, fee_rate: typing.SupportsFloat | typing.SupportsIndex = 0.0004, initial_capital: typing.SupportsFloat | typing.SupportsIndex = 10000.0, mode: str = 'anchored', train_size: typing.Any = None, test_size: typing.Any = None, step: typing.Any = None, min_train_size: typing.Any = 0) -> None`
 
 **Members**
 

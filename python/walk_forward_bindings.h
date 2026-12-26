@@ -117,8 +117,8 @@ class PyWalkForwardRunner
   PyWalkForwardRunner(lrvx::SymbolRegistry* reg,
                       double feeRate, double initialCapital,
                       const std::string& mode,
-                      std::size_t trainSize, std::size_t testSize,
-                      std::size_t step, std::size_t minTrainSize)
+                      const py::object& trainSize, const py::object& testSize,
+                      const py::object& step, const py::object& minTrainSize)
       : _reg(reg)
   {
     _bcfg.feeRate = feeRate;
@@ -128,10 +128,17 @@ class PyWalkForwardRunner
         "walk-forward mode", mode,
         {{"anchored", lrvx::WalkForwardMode::Anchored},
          {"sliding", lrvx::WalkForwardMode::Sliding}});
-    _wcfg.trainSize = trainSize;
-    _wcfg.testSize = testSize;
-    _wcfg.step = step;
-    _wcfg.minTrainSize = minTrainSize;
+    // train_size and step may be left out; test_size may not.
+    if (!trainSize.is_none())
+    {
+      _wcfg.trainSize = windowSize("train_size", trainSize, 1);
+    }
+    _wcfg.testSize = windowSize("test_size", testSize, 1);
+    if (!step.is_none())
+    {
+      _wcfg.step = windowSize("step", step, 1);
+    }
+    _wcfg.minTrainSize = windowSize("min_train_size", minTrainSize, 0);
   }
 
   void set_strategy_factory(py::object factory)
@@ -258,6 +265,25 @@ class PyWalkForwardRunner
   }
 
  private:
+  static std::size_t windowSize(const char* name, const py::object& value, long long least)
+  {
+    // PyIndex_Check: int and NumPy integers, not float.
+    if (PyIndex_Check(value.ptr()) != 0)
+    {
+      int overflow = 0;
+      py::int_ number(value);
+      const long long n = PyLong_AsLongLongAndOverflow(number.ptr(), &overflow);
+      if (overflow == 0 && n >= least)
+      {
+        return static_cast<std::size_t>(n);
+      }
+    }
+    throw py::value_error(std::string("WalkForwardRunner: ") + name +
+                          (least > 0 ? " must be a whole number above zero; got "
+                                     : " must be a whole number, zero or above; got ") +
+                          py::repr(value).cast<std::string>());
+  }
+
   lrvx::SymbolId resolveSymbolId(const std::string& symbol)
   {
     auto opt = _reg->getSymbolId("", symbol);
@@ -320,8 +346,8 @@ inline void bindWalkForward(py::module_& m)
   py::class_<PyWalkForwardRunner>(m, "WalkForwardRunner")
       .def(py::init([](lrvx::SymbolRegistry* reg, double feeRate,
                        double initialCapital, const std::string& mode,
-                       std::size_t trainSize, std::size_t testSize,
-                       std::size_t step, std::size_t minTrainSize)
+                       const py::object& trainSize, const py::object& testSize,
+                       const py::object& step, const py::object& minTrainSize)
                     { return std::make_unique<PyWalkForwardRunner>(
                           reg, feeRate, initialCapital, mode,
                           trainSize, testSize, step, minTrainSize); }),
@@ -329,9 +355,9 @@ inline void bindWalkForward(py::module_& m)
            py::arg("fee_rate") = 0.0004,
            py::arg("initial_capital") = 10000.0,
            py::arg("mode") = "anchored",
-           py::arg("train_size") = 0,
-           py::arg("test_size") = 0,
-           py::arg("step") = 0,
+           py::arg("train_size") = py::none(),
+           py::arg("test_size") = py::none(),
+           py::arg("step") = py::none(),
            py::arg("min_train_size") = 0,
            py::keep_alive<1, 2>())
       .def("set_strategy_factory",

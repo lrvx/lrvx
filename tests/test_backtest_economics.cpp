@@ -1877,3 +1877,30 @@ TEST(BacktestEconomics, AGridSetOnAnIndexOnlyFactoryIsReportedAndIgnored)
     EXPECT_NEAR(f.testStats.totalPnl, kIndexOnlyPnl, 1e-6) << "fold " << f.foldIndex;
   }
 }
+
+// A negative size reaches the std::size_t field as a very large one. (A
+// fraction cannot be written into it.)
+TEST(WalkForwardSizes, RefusesZeroAndNegativeWindows)
+{
+  const auto build = [](WalkForwardMode mode, long long train, long long test, long long step)
+  {
+    WalkForwardConfig wf;
+    wf.mode = mode;
+    wf.trainSize = static_cast<std::size_t>(train);
+    wf.testSize = static_cast<std::size_t>(test);
+    wf.step = static_cast<std::size_t>(step);
+    WalkForwardRunner runner(walkForwardConfig(), wf);
+  };
+  constexpr auto kSliding = WalkForwardMode::Sliding;
+  constexpr auto kAnchored = WalkForwardMode::Anchored;
+
+  EXPECT_THROW(build(kSliding, 0, 4, 4), std::invalid_argument);
+  EXPECT_THROW(build(kSliding, -5, 4, 4), std::invalid_argument);
+  EXPECT_THROW(build(kSliding, 6, 0, 4), std::invalid_argument);
+  EXPECT_THROW(build(kSliding, 6, -5, 4), std::invalid_argument);
+  EXPECT_THROW(build(kSliding, 6, 4, -5), std::invalid_argument);
+  EXPECT_THROW(build(kAnchored, -5, 4, 4), std::invalid_argument);
+  // Left unset: no train window in anchored mode, step falls back to testSize.
+  EXPECT_NO_THROW(build(kAnchored, 0, 4, 0));
+  EXPECT_NO_THROW(build(kSliding, 6, 4, 0));
+}
