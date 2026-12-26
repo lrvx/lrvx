@@ -81,7 +81,8 @@ struct RecordingMetadata
   /// Save metadata to JSON file
   bool save(const std::filesystem::path& path) const;
 
-  /// Load metadata from JSON file
+  /// Load metadata from JSON file. nullopt when the file cannot be opened;
+  /// throws LrvxError E_INPUT_002 when it is not valid JSON.
   static std::optional<RecordingMetadata> load(const std::filesystem::path& path);
 
   /// Get default metadata path for a data directory

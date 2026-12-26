@@ -7,6 +7,7 @@
  * license information.
  */
 
+#include "lrvx/error/lrvx_error.h"
 #include "lrvx/replay/recording_metadata.h"
 
 #include <gtest/gtest.h>
@@ -147,6 +148,101 @@ TEST_F(RecordingMetadataTest, MultipleSymbols)
   EXPECT_NE(content.find("\"symbols\":"), std::string::npos);
   EXPECT_NE(content.find("\"SYM0\""), std::string::npos);
   EXPECT_NE(content.find("\"SYM4\""), std::string::npos);
+}
+
+TEST_F(RecordingMetadataTest, SymbolNamesComeBackAsWritten)
+{
+  const std::vector<std::string> names = {
+      "A[1]", "]", "{B}", "}", "C\"D", "E\\", "\\\"F", "G,\"symbol_id\": 9", "tab\tnew\nline",
+      "\xD0\x91\xD0\xA2\xD0\xA6-\xE2\x82\xBF-\xF0\x9F\x9A\x80", "", "LAST"};
+  RecordingMetadata meta;
+  meta.exchange = "test";
+  for (size_t i = 0; i < names.size(); ++i)
+  {
+    SymbolInfo sym;
+    sym.symbol_id = static_cast<uint32_t>(i + 1);
+    sym.name = names[i];
+    sym.base_asset = names[i];
+    sym.quote_asset = "USD";
+    sym.price_precision = 2;
+    sym.qty_precision = -3;
+    meta.symbols.push_back(sym);
+  }
+  const auto path = _testDir / "names.json";
+  ASSERT_TRUE(meta.save(path));
+
+  const auto loaded = RecordingMetadata::load(path);
+  ASSERT_TRUE(loaded.has_value());
+  ASSERT_EQ(loaded->symbols.size(), names.size());
+  for (size_t i = 0; i < names.size(); ++i)
+  {
+    const SymbolInfo& sym = loaded->symbols[i];
+    EXPECT_EQ(sym.symbol_id, i + 1);
+    EXPECT_EQ(sym.name, names[i]);
+    EXPECT_EQ(sym.base_asset, names[i]);
+    EXPECT_EQ(sym.quote_asset, "USD");
+    EXPECT_EQ(sym.price_precision, 2);
+    EXPECT_EQ(sym.qty_precision, -3);
+  }
+}
+
+// Python writes the file sorted, with \\u escapes, nested custom values and
+// members this version does not know.
+TEST_F(RecordingMetadataTest, ReadsWhatOtherWritersWrite)
+{
+  const auto path = _testDir / "python.json";
+  std::ofstream(path) << R"({"custom": {"exchange": "wrong", "list": [1, {"a": null}], "x": 1.5e3},
+    "exchange": "binance", "future": [[], {}], "has_trades": true, "hostname": null,
+    "symbols": [{"extra": [true], "name": "\u0411\ud83d\ude80\/", "symbol_id": 7}],
+    "total_trades": 12})";
+
+  const auto loaded = RecordingMetadata::load(path);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->exchange, "binance");
+  EXPECT_TRUE(loaded->has_trades);
+  EXPECT_EQ(loaded->hostname, "");
+  EXPECT_EQ(loaded->total_trades, 12u);
+  EXPECT_EQ(loaded->price_scale, 100000000);
+  ASSERT_EQ(loaded->symbols.size(), 1u);
+  EXPECT_EQ(loaded->symbols[0].symbol_id, 7u);
+  EXPECT_EQ(loaded->symbols[0].name, "\xD0\x91\xF0\x9F\x9A\x80/");
+}
+
+TEST_F(RecordingMetadataTest, AFileThatIsNotJsonIsAnErrorWithItsPath)
+{
+  RecordingMetadata meta;
+  meta.exchange = "test";
+  meta.symbols.push_back(SymbolInfo{.symbol_id = 1, .name = "A"});
+  const auto path = _testDir / "cut.json";
+  ASSERT_TRUE(meta.save(path));
+  std::string whole;
+  {
+    std::ifstream file(path);
+    whole.assign(std::istreambuf_iterator<char>(file), {});
+  }
+
+  // Cut after every byte that is before the closing brace.
+  std::vector<std::string> broken;
+  for (size_t n = 0; n <= whole.rfind('}'); ++n)
+  {
+    broken.push_back(whole.substr(0, n));
+  }
+  broken.insert(broken.end(), {"[]", "{} x", R"({"a": tru})", R"({"a": 1 2})", R"({"symbols": 5})",
+                               R"({"symbols": ["A"]})", "{\"a\": " + std::string(5000, '[')});
+  for (const std::string& text : broken)
+  {
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+    try
+    {
+      RecordingMetadata::load(path);
+      ADD_FAILURE() << "accepted: " << text.substr(0, 200);
+    }
+    catch (const lrvx::LrvxError& e)
+    {
+      EXPECT_EQ(e.code(), "E_INPUT_002");
+      EXPECT_NE(e.message().find("cut.json"), std::string::npos) << e.message();
+    }
+  }
 }
 
 TEST_F(RecordingMetadataTest, JsonFormat)
