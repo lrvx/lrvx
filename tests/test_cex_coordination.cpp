@@ -7,10 +7,10 @@
  * full license information.
  */
 
-#include <cstdlib>
-#include <cmath>
-#include <chrono>
 #include <gtest/gtest.h>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
 
 #include "lrvx/book/composite_book_matrix.h"
 #include "lrvx/engine/symbol_registry.h"
