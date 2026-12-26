@@ -150,7 +150,8 @@ def run_backtest(
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=wall_timeout_s,
             )
         except subprocess.TimeoutExpired as exc:

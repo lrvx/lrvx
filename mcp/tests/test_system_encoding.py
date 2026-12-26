@@ -66,6 +66,16 @@ def test_init_keeps_other_servers(tmp_path):
     assert set(servers) == {name, "lrvx"}
 
 
+def _run_backtest(strategy: str, cwd: Path) -> str:
+    dataset = REPO_ROOT / "docs" / "examples" / "data" / "btcusdt_1m.csv"
+    return _run(
+        f"from lrvx_mcp.tools import runtime\n"
+        f"print(ascii(runtime.run_backtest(strategy_code={ascii(strategy)}, "
+        f"dataset_path={str(dataset)!r}, wall_timeout_s=30)))",
+        cwd,
+    )
+
+
 @pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
 def test_run_backtest_takes_a_comment_in_russian(tmp_path):
     strategy = (
@@ -77,11 +87,19 @@ def test_run_backtest_takes_a_comment_in_russian(tmp_path):
         "        pass\n"
         "STRATEGY = S\n"
     )
-    dataset = REPO_ROOT / "docs" / "examples" / "data" / "btcusdt_1m.csv"
-    out = _run(
-        f"from lrvx_mcp.tools import runtime\n"
-        f"print(ascii(runtime.run_backtest(strategy_code={ascii(strategy)}, "
-        f"dataset_path={str(dataset)!r}, wall_timeout_s=30)))",
-        tmp_path,
-    )
+    out = _run_backtest(strategy, tmp_path)
     assert "run_backtest: OK" in out, out
+
+
+@pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
+def test_run_backtest_reports_an_exception_in_russian(tmp_path):
+    message = "\u041e\u0448\u0438\u0431\u043a\u0430 \u0410"
+    strategy = (
+        "import lrvx\n"
+        "class S(lrvx.Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        f"        raise ValueError({message!r})\n"
+        "STRATEGY = S\n"
+    )
+    out = _run_backtest(strategy, tmp_path)
+    assert out.startswith("'# run_backtest:"), out
