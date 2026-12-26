@@ -217,9 +217,9 @@ Record shapes:
 const writer = new DataWriter('./out', maxSegmentMb, exchangeId);
 writer.writeTrade(exchangeTsNs, recvTsNs, price, qty, tradeId, symbolId, side);
 // Raw int64 book levels — flat BigInt64Array as [price_raw, qty_raw, ...]
-writer.writeBook(exchangeTsNs, recvTsNs, seqNs, symbolId, isSnapshot, bidsBuf, asksBuf);
+writer.writeBook(exchangeTsNs, recvTsNs, seq, symbolId, isSnapshot, bidsBuf, asksBuf);
 // updateType, optional, is the record byte above (0, 1, 2) and decides when given
-writer.writeBook(exchangeTsNs, recvTsNs, seqNs, symbolId, false, bidsBuf, asksBuf, 2);
+writer.writeBook(exchangeTsNs, recvTsNs, seq, symbolId, false, bidsBuf, asksBuf, 2);
 writer.flush();
 writer.close();
 writer.stats();          // { bytesWritten, eventsWritten, segmentsCreated, tradesWritten }

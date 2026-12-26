@@ -84,6 +84,11 @@ cmake --build build
 # bars_3600s.bin (1h)
 ```
 
+A timeframe is a whole number of seconds greater than zero. The input directory holds
+the trades of one symbol, because a bar file does not record which symbol it belongs to;
+the tool refuses a directory with more than one. A second run replaces the files of the
+timeframes it is given.
+
 Same tool for every binding — it's a standalone CLI binary.
 
 ## 3. Load bars for backtesting

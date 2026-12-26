@@ -320,9 +320,9 @@ MUTATIONS: list[Mutation] = [
         old="          trade.trade.isBuy = (ev.trade.side == 0);",
         new="          trade.trade.isBuy = (ev.trade.side == 1);",
         targets=[SIDE],
-        not_built="LRVX_BUILD_TOOLS is OFF in the mandated configuration, and no test "
-                  "binary anywhere in the tree links tools/preagg_bars.cpp -- the "
-                  "fourth decoder of the side byte has no test at all",
+        not_built="LRVX_BUILD_TOOLS is OFF in the mandated configuration, so neither "
+                  "the tool nor tests/test_preagg_bars.cpp, which covers this byte, is "
+                  "built here",
     ),
     # ---- 2. the synthetic bar sources --------------------------------------
     Mutation(
