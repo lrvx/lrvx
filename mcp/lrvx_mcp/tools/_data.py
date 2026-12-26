@@ -35,7 +35,7 @@ def _load_json(name: str) -> Optional[dict]:
     p = _data_path(name)
     if p is None:
         return None
-    return json.loads(p.read_text())
+    return json.loads(p.read_text(encoding="utf-8"))
 
 
 @functools.lru_cache(maxsize=1)

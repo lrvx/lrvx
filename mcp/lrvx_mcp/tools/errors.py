@@ -50,4 +50,4 @@ def lookup_error_code(code: str) -> str:
         return (
             f"No page for {code}. Known codes:\n  - " + "\n  - ".join(listed)
         )
-    return page.read_text()
+    return page.read_text(encoding="utf-8")

@@ -28,7 +28,7 @@ def _strategy_hooks() -> set[str]:
     """
     pyi = indicators._find_pyi()
     if pyi is not None:
-        for node in ast.parse(pyi.read_text()).body:
+        for node in ast.parse(pyi.read_text(encoding="utf-8")).body:
             if isinstance(node, ast.ClassDef) and node.name == "Strategy":
                 return {
                     b.name

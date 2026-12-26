@@ -27,10 +27,10 @@ def _read_example(rel_path: str) -> Optional[str]:
     show up), fall back to wheel-bundled copy."""
     p = _REPO_ROOT_GUESS / rel_path
     if p.exists():
-        return p.read_text()
+        return p.read_text(encoding="utf-8")
     bundled = _data._data_path(rel_path)  # noqa: SLF001
     if bundled is not None and bundled.exists():
-        return bundled.read_text()
+        return bundled.read_text(encoding="utf-8")
     return None
 
 

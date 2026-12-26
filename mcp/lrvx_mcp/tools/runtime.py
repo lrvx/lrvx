@@ -131,7 +131,7 @@ def run_backtest(
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
         code_file = td_path / "strategy.py"
-        code_file.write_text(strategy_code)
+        code_file.write_text(strategy_code, encoding="utf-8")
         out_file = td_path / "result.json"
 
         cmd = [
@@ -165,7 +165,7 @@ def run_backtest(
         result_payload: Optional[dict] = None
         if out_file.is_file():
             try:
-                result_payload = json.loads(out_file.read_text())
+                result_payload = json.loads(out_file.read_text(encoding="utf-8"))
             except Exception:
                 result_payload = None
 

@@ -99,7 +99,7 @@ def _read_existing(path: Path) -> Dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise SystemExit(
             f"lrvx-mcp init: existing {path} is not valid JSON ({exc}). "
@@ -147,7 +147,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         return 0
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(rendered)
+    target.write_text(rendered, encoding="utf-8")
     if replaced:
         print(f"replaced the mcpServers.{_LEGACY_KEY} entry (flox-mcp) "
               f"with mcpServers.lrvx")

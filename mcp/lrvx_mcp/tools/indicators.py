@@ -71,7 +71,7 @@ def _format_init(cls: ast.ClassDef) -> str:
 
 
 def _scan(pyi_path: Path) -> list[dict]:
-    tree = ast.parse(pyi_path.read_text())
+    tree = ast.parse(pyi_path.read_text(encoding="utf-8"))
     out: list[dict] = []
     func_names = {b.name for b in tree.body if isinstance(b, ast.FunctionDef)}
 
