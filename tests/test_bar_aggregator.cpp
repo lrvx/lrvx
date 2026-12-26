@@ -28,6 +28,7 @@
 #include "lrvx/strategy/abstract_strategy.h"
 
 #include <gtest/gtest.h>
+#include <utility>
 
 using namespace lrvx;
 
@@ -664,6 +665,39 @@ TEST(BpsRangeBarPolicyTest, ExactThresholdIsNotLostToRounding)
   ASSERT_EQ(bars.size(), 2);
   EXPECT_EQ(bars[0].high, Price::fromDouble(100.03));
   EXPECT_EQ(bars[1].open, Price::fromDouble(100.02));
+}
+
+TEST(BpsRangeBarPolicyTest, FractionalThresholdClosesExactlyButNotOneRawUnitShort)
+{
+  const auto open = makeTrade(SYMBOL, 250.0, 1, 0);
+  for (const auto& [bps, high] : {std::pair{1.1, 250.0275}, {2.2, 250.055}, {8.3, 250.2075}})
+  {
+    SCOPED_TRACE(bps);
+    BpsRangeBarPolicy policy(bps);
+    Bar bar;
+    policy.initBar(open, bar);
+    auto shortTrade = makeTrade(SYMBOL, high, 1, 1);
+    shortTrade.trade.price = Price::fromRaw(shortTrade.trade.price.raw() - 1);
+    policy.update(shortTrade, bar);
+    EXPECT_FALSE(policy.shouldClose(open, bar));
+
+    policy.update(makeTrade(SYMBOL, high, 1, 2), bar);
+    EXPECT_TRUE(policy.shouldClose(open, bar));
+  }
+}
+
+TEST(BpsRangeBarPolicyTest, FinerThresholdIsNotRoundedToTheBarParameter)
+{
+  // 1.125 bps is encoded as 113, but the bar closes at 1.125, not 1.13.
+  const auto bars = bpsRangeBars(1.125, {100.0, 100.01125, 100.0});
+  ASSERT_EQ(bars.size(), 2);
+  EXPECT_EQ(bars[0].high, Price::fromDouble(100.01125));
+}
+
+TEST(BpsRangeBarPolicyTest, ParamRoundsToHundredthsOfABasisPoint)
+{
+  EXPECT_EQ(BpsRangeBarPolicy(0.29).param(), 29u);
+  EXPECT_EQ(BpsRangeBarPolicy(0.57).param(), 57u);
 }
 
 // ============================================================================
