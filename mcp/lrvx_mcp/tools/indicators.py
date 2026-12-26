@@ -13,7 +13,15 @@ from typing import Optional
 
 # Indicator class names ship in the binding's __all__; we don't enumerate
 # them here. Heuristics: a streaming class has both update() and value;
-# a batch counterpart is the same name lowercased (sma → SMA).
+# a batch counterpart has the same name apart from case and underscores
+# (SMA → sma, RollingZScore → rolling_zscore).
+
+# Batch indicators without a class. Nothing in the stubs tells them apart from
+# other functions that take arrays, so they are named here; test_tools.py
+# fails when the module has one that is missing.
+_BATCH_ONLY = frozenset({
+    "adf", "adx", "cvd", "hurst_dfa", "obv", "rolling_hurst", "vwap",
+})
 
 _PYI_CANDIDATES = [
     # Editable install: the binding sits next to this MCP package.
@@ -70,25 +78,47 @@ def _format_init(cls: ast.ClassDef) -> str:
     return "()"
 
 
+def _key(name: str) -> str:
+    return name.lower().replace("_", "")
+
+
+def _batch_function(class_name: str, functions: dict[str, ast.FunctionDef]) -> Optional[str]:
+    """The batch counterpart of a class, or None.
+
+    A `rolling_` function comes first: `correlation` is the coefficient of two
+    whole series, and the batch form of `Correlation` is `rolling_correlation`.
+    """
+    by_key = {_key(name): name for name in functions}
+    key = _key(class_name)
+    return by_key.get("rolling" + key) or by_key.get(key)
+
+
 def _scan(pyi_path: Path) -> list[dict]:
     tree = ast.parse(pyi_path.read_text(encoding="utf-8"))
     out: list[dict] = []
-    func_names = {b.name for b in tree.body if isinstance(b, ast.FunctionDef)}
+    functions = {b.name: b for b in tree.body if isinstance(b, ast.FunctionDef)}
 
     for node in tree.body:
         if not isinstance(node, ast.ClassDef):
             continue
         if not _is_streaming_class(node):
             continue
-        # Batch counterpart: lowercased class name as a free function.
-        batch_name = node.name.lower()
         out.append({
             "class": node.name,
             "constructor": _format_init(node),
-            "batch_function": batch_name if batch_name in func_names else None,
+            "batch_function": _batch_function(node.name, functions),
             "shape": _shape_hint(node),
         })
-    out.sort(key=lambda d: d["class"].lower())
+    for name in _BATCH_ONLY & functions.keys():
+        arrays = [a for a in functions[name].args.args
+                  if a.annotation and "numpy" in ast.unparse(a.annotation)]
+        out.append({
+            "class": None,
+            "constructor": None,
+            "batch_function": name,
+            "shape": _shape(len(arrays)),
+        })
+    out.sort(key=lambda d: (d["class"] or d["batch_function"]).lower())
     return out
 
 
@@ -96,14 +126,17 @@ def _shape_hint(cls: ast.ClassDef) -> str:
     """Heuristic shape detection from update() signature."""
     for b in cls.body:
         if isinstance(b, ast.FunctionDef) and b.name == "update":
-            n = len(b.args.args) - 1  # minus self
-            if n == 1:
-                return "single_input"
-            if n == 3:
-                return "ohlc_or_hlc"
-            if n >= 4:
-                return "multi_input"
-            return "unknown"
+            return _shape(len(b.args.args) - 1)  # minus self
+    return "unknown"
+
+
+def _shape(inputs: int) -> str:
+    if inputs == 1:
+        return "single_input"
+    if inputs == 3:
+        return "ohlc_or_hlc"
+    if inputs >= 4:
+        return "multi_input"
     return "unknown"
 
 
@@ -118,9 +151,9 @@ def list_indicators(filter: Optional[str] = None) -> str:
         )
     rows = _scan(pyi_path)
     if filter is not None:
-        f = filter.lower()
-        rows = [r for r in rows if f in r["class"].lower()
-                or (r["batch_function"] and f in r["batch_function"])]
+        f = _key(filter)
+        rows = [r for r in rows if f in _key(r["class"] or "")
+                or f in _key(r["batch_function"] or "")]
 
     if not rows:
         return f"No indicators match filter {filter!r}."
@@ -133,6 +166,7 @@ def list_indicators(filter: Optional[str] = None) -> str:
     ]
     for r in rows:
         batch = r["batch_function"] or "—"
-        lines.append(f"| `{r['class']}` | `{r['class']}{r['constructor']}` "
-                     f"| `{batch}` | {r['shape']} |")
+        cls = f"`{r['class']}`" if r["class"] else "—"
+        constructor = f"`{r['class']}{r['constructor']}`" if r["class"] else "—"
+        lines.append(f"| {cls} | {constructor} | `{batch}` | {r['shape']} |")
     return "\n".join(lines)

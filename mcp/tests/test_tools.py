@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -213,3 +215,55 @@ def test_list_indicators_filter():
     if "Could not locate" not in out:
         # filter='ema' should keep EMA, drop SMA
         assert "EMA" in out
+
+
+def _indicator_rows(filter: str | None = None) -> list[tuple[str, str]]:
+    """The class and the batch function of every row, "—" where there is none."""
+    rows = [r.split("|") for r in indicators.list_indicators(filter).splitlines()
+            if r.startswith("| `") or r.startswith("| —")]
+    # A constructor can hold a "|" of its own, so the last cells count from the end.
+    return [(r[1].strip(" `"), r[-3].strip(" `")) for r in rows]
+
+
+@pytest.mark.parametrize("filter,row", [
+    ("adx", ("—", "adx")),
+    ("OBV", ("—", "obv")),
+    ("vwap", ("—", "vwap")),
+    ("zscore", ("RollingZScore", "rolling_zscore")),
+    ("rolling_zscore", ("RollingZScore", "rolling_zscore")),
+    ("RollingZScore", ("RollingZScore", "rolling_zscore")),
+])
+def test_list_indicators_finds_batch_functions(filter: str, row: tuple[str, str]):
+    assert _indicator_rows(filter) == [row]
+
+
+def test_list_indicators_pairs_correlation_with_its_rolling_function():
+    # lrvx.correlation is the single-number coefficient, not an indicator.
+    assert ("Correlation", "rolling_correlation") in _indicator_rows()
+    assert "correlation" not in [batch for _, batch in _indicator_rows()]
+
+
+# Module functions that take arrays and are not indicators. A new function has
+# to be in this set or in the list.
+_NOT_INDICATORS = {
+    "aggregate_heikin_ashi_bars", "aggregate_range_bars", "aggregate_renko_bars",
+    "aggregate_tick_bars", "aggregate_time_bars", "aggregate_volume_bars",
+    "bar_returns", "bootstrap_ci", "correlation", "deflated_sharpe",
+    "grid_neighborhood", "pbo_cscv", "permutation_test", "prices_to_double",
+    "profit_factor", "quantities_to_double", "trade_pnl", "volumes_to_double",
+    "whites_reality_check", "win_rate",
+}
+
+
+def test_list_indicators_matches_the_module():
+    lrvx = pytest.importorskip("lrvx")
+    takes_arrays = {
+        name for name, obj in vars(lrvx).items()
+        if isinstance(obj, types.BuiltinFunctionType)
+        and re.search(r"numpy\.typing\.ArrayLike|numpy\.ndarray", (obj.__doc__ or "").partition("->")[0])
+    }
+    rows = _indicator_rows()
+    listed = [batch for _, batch in rows if batch != "—"]
+    assert len(listed) == len(set(listed))
+    assert set(listed) == takes_arrays - _NOT_INDICATORS
+    assert {cls for cls, _ in rows if cls != "—"} == set(lrvx.list_indicators())
