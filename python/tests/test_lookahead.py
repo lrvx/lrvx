@@ -263,6 +263,27 @@ class MissedFormsTests(unittest.TestCase):
                 report = lookahead.analyze_source(f"def signal(close, i):\n    return {expr}\n")
                 self.assertEqual([f.rule for f in report.findings], ["forward_slice"])
 
+    def test_loc_slice_ending_at_i_plus_1_is_flagged(self) -> None:
+        # A .loc slice includes its upper bound, so i + 1 is a future row.
+        for expr in ("df.loc[:i+1]", "df.loc[i-19:i+1]", "df.close.loc[:i+1]",
+                     'df.loc[i-19:i+1, "close"]', "df.loc[:1+i]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(df, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], ["forward_slice"])
+
+    def test_loc_slice_ending_at_the_current_bar_is_not_flagged(self) -> None:
+        for expr in ("df.loc[:i]", "df.loc[i-19:i]", 'df.loc[i-19:i, "close"]'):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(df, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], [])
+
+    def test_iloc_slice_ending_at_i_plus_1_is_not_flagged(self) -> None:
+        # .iloc excludes its upper bound, like a plain array.
+        for expr in ("df.iloc[:i+1]", "df.iloc[i-19:i+1]", "df.close.iloc[:i+1]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(df, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], [])
+
     def test_index_one_past_the_current_bar_is_still_flagged(self) -> None:
         report = lookahead.analyze_source("def signal(close, i):\n    return close[i + 1]\n")
         self.assertEqual([f.rule for f in report.findings], ["forward_index_add"])

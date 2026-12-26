@@ -61,7 +61,9 @@ A slice whose upper bound is itself `index + N`, with `N` of 2 or more, walks pa
 future_window = close[i:i+3]
 ```
 
-The upper bound of a slice is exclusive, so `index + 1` stops at the current row and is not flagged. `close[i-19:i+1]` (the last 20 bars) and `close[:i+1]` read clean. An index of `i + 1`, as in `close[i + 1]`, is still a future row and is reported as `forward_index_add`.
+The upper bound of a slice is exclusive, so `index + 1` stops at the current row and is not flagged. `close[i-19:i+1]` (the last 20 bars), `close[:i+1]` and `df.iloc[:i+1]` read clean. An index of `i + 1`, as in `close[i + 1]`, is still a future row and is reported as `forward_index_add`.
+
+A pandas `.loc` slice includes its upper bound, so `df.loc[:i+1]` reads row `i + 1` and is reported, as are `df.close.loc[i-19:i+1]` and the row slice of `df.loc[i-19:i+1, "close"]`.
 
 ### `open_upper_slice_in_callback`
 
