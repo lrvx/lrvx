@@ -27,12 +27,12 @@ the comparison platform-invariant: macOS resolves `int64_t` to `long long`
 and Linux x86_64 resolves it to `long`, but both just say `int64_t` when
 we read the spelling without forcing canonical resolution.
 
-Declarations present in `expected` but missing from `actual` are reported
-as errors when `require_full_coverage` is set (full-coverage mode), informational
-otherwise. Declarations in `actual` but not `expected` are always
-informational — the codegen output may legitimately cover a subset of the
-live header during the prototype phase. Field/value mismatches on a
-declaration present in both are always blocking, coverage flag or not.
+The CLI reports declarations present in `expected` but missing from `actual`
+as errors when `require_full_coverage` is set, and informational otherwise.
+Declarations in `actual` but not `expected` are informational during the
+prototype phase; with full coverage required, they are errors because the
+generated output contains declarations missing from the live header. Field or
+value mismatches on a declaration present in both are always blocking.
 """
 from __future__ import annotations
 
@@ -362,9 +362,8 @@ def check(
     """High-level: parse both headers and diff functions, macros, and structs.
 
     Returns (mismatches, missing_from_actual, extra_in_actual), pooled across
-    all three declaration kinds. `mismatches` is always blocking.
-    `missing_from_actual` is blocking only when `require_full_coverage` is
-    True (i.e. full-coverage mode).
+    all three declaration kinds. The CLI always blocks on `mismatches`, and
+    blocks on both coverage lists only when `require_full_coverage` is True.
     """
     expected_funcs = _index_header(expected_header, include_dirs=include_dirs)
     actual_funcs = _index_header(actual_header, include_dirs=include_dirs)

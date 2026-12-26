@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from lrvx_codegen import check_signatures
+import pytest
+
+from lrvx_codegen import check_signatures, cli
 
 
 def _write_header(p: Path, body: str) -> Path:
@@ -81,6 +83,41 @@ def test_extra_function_is_informational(tmp_path):
     assert mismatches == []
     assert missing == []
     assert extra == ["lrvx_b"]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "name"),
+    [
+        ("void lrvx_probe(void);\n", "lrvx_probe"),
+        ("#define LRVX_PROBE 1\n", "LRVX_PROBE"),
+        ("typedef struct { uint64_t id; } LrvxProbe;\n", "LrvxProbe"),
+    ],
+    ids=("function", "macro", "struct"),
+)
+@pytest.mark.parametrize("require_full_coverage", [False, True], ids=("informational", "strict"))
+def test_cli_extra_generated_declaration_obeys_full_coverage(
+    tmp_path, capsys, declaration, name, require_full_coverage
+):
+    live = _write_header(tmp_path / "live.h", "void lrvx_existing(void);\n")
+    generated = _write_header(
+        tmp_path / "generated.h", "void lrvx_existing(void);\n" + declaration
+    )
+    argv = ["check", "--expected", str(live), "--actual", str(generated)]
+    if require_full_coverage:
+        argv.append("--require-full-coverage")
+
+    result = cli.main(argv)
+    captured = capsys.readouterr()
+
+    if require_full_coverage:
+        assert result == 1
+        assert "EXTRA IN CODEGEN (missing from lrvx_capi.h):" in captured.err
+        assert name in captured.err
+        assert "Add these declarations to include/lrvx/capi/lrvx_capi.h." in captured.err
+    else:
+        assert result == 0
+        assert "extra in codegen (informational):" in captured.err
+        assert name in captured.err
 
 
 # check() used to index function
