@@ -147,10 +147,12 @@ Every producer uses the same names: `sharpeRatio`, `sortinoRatio` and `calmarRat
 const stack = lrvx.VenueStack.binanceUmFutures(42, 10_000);
 
 stack.accountOpenPosition(btc, 5.0, 50_000);
-stack.accountSetMark(btc, 47_000);
-const liquidated = stack.liquidationOnMark(btc, 47_000);
+stack.accountSetMark(btc, 49_000);
+stack.accountTotalUnrealisedPnl();   // -5000
 stack.feesRecordFill(tsNs, 20_000);
 ```
+
+`liquidationOnMark` does not liquidate anything from Node.js yet: it closes through the stack's own executor, and this class has no way to give that executor a price. It returns 0 whatever the mark. Use a standalone `LiquidationEngine` for liquidations.
 
 One call wires the cross-margin account, MM tiers and ADL, the VIP fee schedule, funding settlement, rate limits, and the venue-availability hook. Other factories: `bybitLinear`, `okxSwap`, `deribit`, plus `VenueStack.fromVenue(name, accountId, equity)`.
 

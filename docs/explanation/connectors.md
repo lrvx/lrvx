@@ -8,10 +8,12 @@ The module is gated by `LRVX_BUILD_CONNECTORS` in CMake. It is **off** by defaul
 
 | Venue | Trades | BBO | Book | Orders |
 |---|---|---|---|---|
-| Bybit (V5) | ✓ | ✓ | ✓ | ✓ |
-| Bitget (V2) | ✓ | ✓ | ✓ | ✓ |
+| Bybit (V5) | ✓ | ✓ | ✓ | partial |
+| Bitget (V2) | ✓ | ✓ | ✓ | partial |
 | Hyperliquid | ✓ | ✓ | ✓ | ✓ |
-| Polymarket | ✓ | ✓ | — | ✓ |
+| Polymarket | ✓ | ✓ | — | — |
+
+"Partial" means orders are sent and cancelled, with gaps that matter for real money. Read [Known gaps in order handling](#known-gaps-in-order-handling) before you trade through Bybit, Bitget or Polymarket.
 
 Hyperliquid goes beyond the four columns. Its connector covers the venue's whole API: a typed client for every request of the `/info` endpoint, every action of the `/exchange` endpoint under both of the venue's signing schemes, a websocket client with every feed, and a private user stream that turns the account's order updates and fills into order events. It is also the only connector that reads positions: `ClearinghouseState` on the info client, and the user stream's `onClearinghouseState` / `onSpotState` handlers. No connector turns venue positions into engine position events; the owner reconciles from them. [Trade on Hyperliquid from C++](../how-to/hyperliquid.md) shows each layer in use.
 
@@ -21,15 +23,41 @@ Each adapter sits under `connectors/src/<venue>/` with public headers under `con
 
 ### Order-type and flag coverage
 
-The "Orders" column above means "submit/cancel/replace exists," not "every `OrderType` and flag is supported." Coverage differs per venue and is enforced at submit time — an order the connector cannot serialize correctly is rejected rather than sent as an approximation:
+The "Orders" column above means "submit/cancel/replace exists," not "every `OrderType` and flag is supported." Coverage differs per venue. An order type or flag the connector does not support is rejected at submit time rather than sent as an approximation, except where [Known gaps](#known-gaps-in-order-handling) says otherwise:
 
-- `TimeInForce` and reduce-only are serialized on all four venues. Post-only maps to the venue's maker-only token (Bybit `PostOnly`, Bitget `post_only`, Hyperliquid `Alo`); `GTD` has no native equivalent on any of the four and is rejected rather than silently downgraded to `GTC`. Hyperliquid has no `FOK` either and rejects it the same way.
+- `TimeInForce` is serialized on Bybit, Bitget and Hyperliquid, and so is reduce-only, except on Bitget in one-way mode. Post-only maps to the venue's maker-only token (Bybit `PostOnly`, Bitget `post_only`, Hyperliquid `Alo`); `GTD` has no native equivalent on any of the three and is rejected rather than silently downgraded to `GTC`. Hyperliquid has no `FOK` either and rejects it the same way.
 - Stop-market, stop-limit, take-profit-market and take-profit-limit route through Bitget's plan-order endpoint, Bybit's conditional-order fields on the regular order endpoint, and Hyperliquid's `trigger` order object (see [Hyperliquid executor](#hyperliquid-executor) below).
 - A conditional order carries its execution price. Bitget's plan-order endpoint takes an order type of its own, so `STOP_LIMIT` and `TAKE_PROFIT_LIMIT` are sent as plan orders of type `limit` with the `price` field the strategy asked for; the market variants are sent as `market` with no price at all. A limit-typed conditional order with no limit price is rejected rather than downgraded to a stop-market, which would silently remove the bound on what it may fill at.
 - Prices follow the simulator's tick rule ([order prices and the tick](#order-prices-and-the-tick) below): with the instrument's tick known, an off-tick limit price, trigger or trailing distance is refused before anything is sent, with the simulator's reason; an on-tick price is sent exactly. No executor rounds a price the strategy chose.
 - `TRAILING_STOP` is native on Hyperliquid only, through the venue's `trailingStop` action (see [Hyperliquid executor](#hyperliquid-executor)). Bybit and Bitget reject it at submit time; Bybit's trailing stop lives on a different endpoint (`/v5/position/trading-stop`) than the rest of order submission, which that connector does not call. `ICEBERG` is rejected on all three CEX connectors, and Polymarket has no order-side concept of either.
 
-A rejected order publishes `OrderEventStatus::REJECTED` on the venue's `OrderExecutionBus` with a reason string identifying the unsupported type or flag — it never reaches the exchange as a same-looking order with the unsupported part silently dropped.
+A rejected order publishes `OrderEventStatus::REJECTED` on the venue's `OrderExecutionBus` with a reason string identifying the unsupported type or flag. Apart from the gaps listed below, it never reaches the exchange as a same-looking order with the unsupported part dropped.
+
+### Known gaps in order handling
+
+**Bitget**
+
+- In one-way position mode, which is the default, `reduceOnly` is left out of the request and the order is not refused, so `close_position()` goes out as a plain market order. One larger than the position opens the opposite side.
+- In hedge mode a closing order carries the side of the trade, where the V2 API expects the side of the position: closing a long goes out as `sell` + `close`, which names the short. The private stream does not read `tradeSide` either, so a close can be counted as an opening trade.
+- A stop cancel the venue lists under `failureList` is taken as done. The tracker drops the stop while the venue still holds it.
+
+**Bybit**
+
+- The private stream drops order and execution frames. It reads `updatedTime` and `execTime` as numbers, and the venue sends them as strings, so fills do not reach the strategy.
+- Hedge mode is not supported: `positionIdx` is never sent.
+- A spot stop is sent without `orderFilter`, the field that [marks a spot order as conditional](https://bybit-exchange.github.io/docs/v5/order/create-order) (`StopOrder`; the default is `Order`). What the venue does with it has not been tried.
+- Inverse contracts and a book depth of 1000 are refused by the config check.
+
+**Bybit and Bitget**
+
+- A submit whose answer is lost (a timeout, a reset connection) is published as `REJECTED`, although the venue may hold the order. Check open orders at the venue before sending it again.
+- A quantity is sent with six decimals. An instrument with a finer size step gets a rounded quantity.
+- The `closePosition` order flag is ignored.
+
+**Polymarket**
+
+- `PolymarketOrderExecutor` is a separate class, not an engine executor. It has its own `buy`, `sell`, `limitBuy`, `limitSell` and `cancel` calls, takes no `Order`, `TimeInForce` or reduce-only, and publishes nothing on an `OrderExecutionBus`.
+- It signs V1 orders, and the venue [stopped accepting those](https://docs.polymarket.com/v2-migration) on 28 April 2026. Use the connector for market data only.
 
 ### Order prices and the tick
 
@@ -44,7 +72,7 @@ Each connector reads the instrument metadata of its configured symbols from the 
 
 The base URL is `<Config>::instrumentInfoUrl` (the venue's public REST host by default; empty skips the load) and the request goes through `<Config>::instrumentFetch` (libcurl by default), so a test answers with a recorded body. The size step goes into the registry entry as `SymbolInfo::lotSize` under the rule the tick follows: an entry that declares no lot takes the venue's (`SymbolRegistry::applyVenueLot`), one that declares a different lot keeps it, and the disagreement is logged as an error and kept in `instrumentInfoError()`, naming both lots, in the same per-symbol entry a tick disagreement uses. No Polymarket endpoint publishes a size step per market: the CLOB documentation gives two size decimals at every tick size (the Size decimals column under "Calculate the Order Amounts"), so a token whose tick was read gets a lot of 0.01 (`instrument_info::kPolymarketSizeStep`), including one whose tick first arrives in a `tick_size_change` message. The smallest order a market takes (`min_order_size` on `GET /book`) is a separate rule and is not read. The connector also exposes the venue's values through `instrumentSpec(symbol)`.
 
-With the lot in the registry, the Bybit, Bitget and Hyperliquid executors refuse an order whose quantity is not a whole number of it locally, with `REJECTED` and `quantity_off_lot` (a modify with `REPLACE_REJECTED`), the reason a backtest and paper mode give, so the same order is refused alike in all three. The quantity is never changed on the way out.
+With the lot in the registry, the Bybit, Bitget and Hyperliquid executors refuse an order whose quantity is not a whole number of it locally, with `REJECTED` and `quantity_off_lot` (a modify with `REPLACE_REJECTED`), the reason a backtest and paper mode give, so the same order is refused alike in all three. Hyperliquid sends the quantity as given; Bybit and Bitget write it with six decimals, which rounds a finer one.
 
 Hyperliquid's rule is its own documentation's: a size has at most `szDecimals` decimals, and "if `szDecimals = 3` then `1.001` is a valid size but `1.0001` is not" ([docs](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size)). The venue does not accept such a size, so the executor does not send a truncated one in its place: a size that is not a whole number of 10^-`szDecimals`, as the executor read it from `meta`, is refused with `quantity_off_lot`, and so is one off the lot the registry entry holds (the venue's step as the connector applied it, or a coarser one the caller declared).
 

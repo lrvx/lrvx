@@ -359,7 +359,7 @@ One call wires the cross-margin account, MM tiers and ADL, the VIP fee schedule 
 Two ways to use a `VenueStack`:
 
 - **Standalone.** Drive the returned subsystems directly — `acct.open_position(...)`, `liq.on_marks(...)`, `fees.record_fill(...)`, `funding.tick(...)`, `exec_.submit_order(...)`. See `docs/examples/python_realistic_backtest.py`.
-- **Attached to `BacktestRunner`.** Call `runner.set_venue_stack(stack)` before `run_csv`/`run_bars`/`run_tape(s)`. The runner then feeds the stack's executor market data and harvests its fills, so the run picks up the venue's fill mechanics — queue model and depth, iceberg refresh latency, venue availability, and rate limits — instead of the flat `fee_rate` fill model. Fees come from the stack's `FeeSchedule` too: each fill is billed at the tier the account's 30-day notional resolves to, with the fill's maker/taker flag picking the side. Funding and liquidation stay driven by explicit calls, not the replay loop. Pass `None` to revert to the built-in executor. Passing a bare `VenueExecutor` to `set_executor` is refused with a pointer back here, because the executor alone does not carry the clock the runner has to advance. Full walkthrough: [Realistic backtest in one call](../how-to/realistic-backtest.md#attach-a-venuestack-to-backtestrunner).
+- **Attached to `BacktestRunner`.** Call `runner.set_venue_stack(stack)` before `run_csv`/`run_bars`/`run_tape(s)`. The runner then feeds the stack's executor market data and harvests its fills, so the run picks up the venue's fill mechanics — queue model and depth, iceberg refresh latency, venue availability, and rate limits — instead of the flat `fee_rate` fill model. Fees come from the stack's `FeeSchedule` too: each fill is billed at the tier the account's 30-day notional resolves to, with the fill's maker/taker flag picking the side. Funding and liquidation stay driven by explicit calls, not the replay loop, and the stack's account holds no position until the strategy writes its fills there ([how](../how-to/realistic-backtest.md#liquidation-in-a-replay)). Pass `None` to revert to the built-in executor. Passing a bare `VenueExecutor` to `set_executor` is refused with a pointer back here, because the executor alone does not carry the clock the runner has to advance. Full walkthrough: [Realistic backtest in one call](../how-to/realistic-backtest.md#attach-a-venuestack-to-backtestrunner).
 
 Full pattern and pieces: [Realistic backtest in one call](../how-to/realistic-backtest.md), [Cross-margin accounts](../how-to/cross-margin.md), [Liquidation and ADL](../how-to/liquidation-and-adl.md).
 
@@ -667,10 +667,12 @@ Every producer uses the same names: `sharpeRatio`, `sortinoRatio` and `calmarRat
 const stack = lrvx.VenueStack.binanceUmFutures(42, 10_000);
 
 stack.accountOpenPosition(btc, 5.0, 50_000);
-stack.accountSetMark(btc, 47_000);
-const liquidated = stack.liquidationOnMark(btc, 47_000);
+stack.accountSetMark(btc, 49_000);
+stack.accountTotalUnrealisedPnl();   // -5000
 stack.feesRecordFill(tsNs, 20_000);
 ```
+
+`liquidationOnMark` does not liquidate anything from Node.js yet: it closes through the stack's own executor, and this class has no way to give that executor a price. It returns 0 whatever the mark. Use a standalone `LiquidationEngine` for liquidations.
 
 One call wires the cross-margin account, MM tiers and ADL, the VIP fee schedule, funding settlement, rate limits, and the venue-availability hook. Other factories: `bybitLinear`, `okxSwap`, `deribit`, plus `VenueStack.fromVenue(name, accountId, equity)`.
 
@@ -1917,7 +1919,7 @@ indicator sanity check; not enough to decide on live capital.
 ```javascript
 const stack = lrvx.VenueStack.binanceUmFutures(42, 10_000);
 // stack.accountOpenPosition(symbolId, qty, entry)
-// stack.liquidationOnMark(symbolId, mark)
+// stack.accountSetMark(symbolId, mark)
 // stack.feesRecordFill(tsNs, notional)
 ```
 
@@ -3202,7 +3204,9 @@ flat `fee_rate`.
 Funding and liquidation are not applied: both are driven by explicit calls
 (`FundingSchedule` settlement, `LiquidationEngine.on_marks`), not by the
 replay loop. Read the result as "this venue's fill mechanics and fees",
-not "this venue's full economics".
+not "this venue's full economics". To liquidate inside a replay the
+strategy has to mirror its fills into the stack's account first; see
+[Liquidation in a replay](../how-to/realistic-backtest.md#liquidation-in-a-replay).
 
 See [Realistic backtest in one call](../how-to/realistic-backtest.md)
 and [Cross-margin accounts](../how-to/cross-margin.md).
@@ -6445,7 +6449,9 @@ A rule's parameters are numbers, so they go on a grid axis like any other: a `Ch
 
 # Advanced orders
 
-Stop orders, take-profit, trailing stops, and execution flags. Every order type below is exposed through every binding — only the method name differs.
+Stop orders, take-profit, trailing stops, and execution flags. Python, Codon, C++ and QuickJS strategies can emit every order type below except `ICEBERG`, which is submitted to an executor. A Node.js strategy emits market and limit orders only: it has no stop, take-profit or trailing methods and has to watch those levels itself.
+
+The examples below have no QuickJS tab. Its methods have the same names as in C++ without the `emit` prefix and take one options object, for example `this.stopMarket({ side: 'sell', trigger: 95.0, qty: 1 })`. The full list is in the [QuickJS strategy reference](../reference/quickjs/strategy.md).
 
 ## Order types
 
@@ -6476,10 +6482,7 @@ Stop trigger logic: SELL stop fires when `price <= trigger`; BUY stop fires when
 
 === "Node.js"
 
-    ```javascript
-    emit.stopMarket("sell", 95.0, qty);
-    emit.stopLimit("sell", 95.0, 94.5, qty);
-    ```
+    `EmitMethods` has no stop orders. Watch the level in `onTrade` and leave with `emit.closePosition()`, as the [manual bracket](#manual-tpsl-bracket) below does.
 
 === "Codon"
 
@@ -6509,10 +6512,7 @@ SELL TP fires when `price >= trigger` (lock profit on a long); BUY TP fires when
 
 === "Node.js"
 
-    ```javascript
-    emit.takeProfitMarket("sell", 110.0, qty);
-    emit.takeProfitLimit ("sell", 110.0, 109.5, qty);
-    ```
+    `EmitMethods` has no take-profit orders. Watch the level in `onTrade` and leave with `emit.closePosition()`, as the [manual bracket](#manual-tpsl-bracket) below does.
 
 === "Codon"
 
@@ -6545,9 +6545,19 @@ SELL trailing trigger follows price up; when price drops to trigger, the order e
 
 === "Node.js"
 
+    `EmitMethods` has no trailing stop. Keep the high yourself:
+
     ```javascript
-    emit.trailingStop("sell", 5.0, qty);
-    emit.trailingStopPercent("sell", 200, qty);   // 200 bps = 2%
+    let peak = 0;
+
+    function onTrade(ctx, trade, emit) {
+      if (ctx.position <= 0) { peak = 0; return; }
+      peak = Math.max(peak, trade.price);
+      if (trade.price <= peak * 0.98) {   // 2% below the high
+        peak = 0;
+        emit.closePosition();
+      }
+    }
     ```
 
 === "Codon"
@@ -6634,55 +6644,87 @@ SELL trailing trigger follows price up; when price drops to trigger, the order e
 
 ## Manual TP/SL bracket
 
-A common pattern: on entry-fill, place TP and SL; cancel one when the other fills.
+A common pattern: when the entry fills, place a take-profit and a stop; when one of them fills, cancel the other. The callback that reports a fill is `on_fill` (`onFill` in Node.js, `onSymbolFill` in C++). A method under any other name is never called, and the position then runs without a stop.
 
 === "Python"
 
     ```python
-    def on_order_filled(self, order):
-        if order.id == self.entry_id:
-            entry = order.price
-            self.tp_id = self.take_profit_market("sell", trigger=entry * 1.06, qty=order.quantity)
-            self.sl_id = self.stop_market       ("sell", trigger=entry * 0.98, qty=order.quantity)
-        elif order.id == self.tp_id:
-            self.cancel_order(self.sl_id)
-        elif order.id == self.sl_id:
-            self.cancel_order(self.tp_id)
+    --8<-- "examples/python_manual_bracket.py"
     ```
 
 === "Node.js"
 
     ```javascript
-    onOrderFilled(order, emit) {
-      if (order.id === this.entryId) {
-        const entry = order.price;
-        this.tpId = emit.takeProfitMarket("sell", entry * 1.06, order.quantity);
-        this.slId = emit.stopMarket       ("sell", entry * 0.98, order.quantity);
-      } else if (order.id === this.tpId) {
-        emit.cancel(this.slId);
-      } else if (order.id === this.slId) {
-        emit.cancel(this.tpId);
-      }
+    // A Node.js strategy cannot rest a stop order, so it watches both levels.
+    function manualBracket(symbol) {
+      let entered = false;
+      let takeProfit = null;
+      let stop = null;
+
+      return {
+        symbols: [symbol],
+
+        onFill(ctx, ev, emit) {
+          if (ev.side === 'buy') {
+            takeProfit = ev.fillPrice * 1.06;
+            stop = ev.fillPrice * 0.98;
+          }
+        },
+
+        onTrade(ctx, trade, emit) {
+          if (!entered) {
+            entered = true;
+            emit.marketBuy(1);
+          } else if (stop !== null && (trade.price <= stop || trade.price >= takeProfit)) {
+            stop = takeProfit = null;
+            emit.closePosition();
+          }
+        },
+      };
     }
     ```
 
 === "C++"
 
     ```cpp
-    void onOrderFilled(const Order& order) {
-      if (order.id == _entryId) {
-        auto entry = order.price.toDouble();
-        _tpId = emitTakeProfitMarket(order.symbol, Side::SELL,
-                                      Price::fromDouble(entry * 1.06), order.quantity);
-        _slId = emitStopMarket      (order.symbol, Side::SELL,
-                                      Price::fromDouble(entry * 0.98), order.quantity);
-      } else if (order.id == _tpId) {
-        emitCancel(_slId);
-      } else if (order.id == _slId) {
-        emitCancel(_tpId);
+    void onSymbolFill(SymbolContext& ctx, const OrderEvent& ev) override {
+      if (ev.order.side == Side::BUY) {
+        cancelExits();
+        const Price tick = ctx.book.tickSize();
+        auto onTick = [&](double price) {
+          const auto px = Price::fromDouble(price);
+          return Price::fromRaw(px.raw() - px.raw() % tick.raw());
+        };
+        const double entry = ev.fillPrice.toDouble();
+        _tpId = emitTakeProfitMarket(ev.order.symbol, Side::SELL,
+                                     onTick(entry * 1.06), ctx.position);
+        _slId = emitStopMarket(ev.order.symbol, Side::SELL,
+                               onTick(entry * 0.98), ctx.position);
+      } else if (ctx.position.isZero()) {
+        cancelExits(ev.order.id);
       }
     }
+
+    void cancelExits(OrderId filled = 0) {
+      for (OrderId id : {_tpId, _slId}) {
+        if (id != 0 && id != filled) {
+          emitCancel(id);
+        }
+      }
+      _tpId = _slId = 0;
+    }
+
+    OrderId _tpId = 0;
+    OrderId _slId = 0;
     ```
+
+Things that break this recipe quietly:
+
+- **Off-tick triggers.** A trigger between two ticks is rejected with `trigger_off_tick`, and the position stays unprotected. Round the level first, as the examples do.
+- **Ids in a backtest.** A market entry can fill inside the call that sends it, before `market_buy` returns the id. Comparing `ev.order_id` with a stored entry id misses that fill; compare the side instead.
+- **An exit that fills in pieces.** The other exit is cancelled only when the position is flat. Until then it carries the full size, and if it triggers in between it sells more than is left.
+
+The Node.js version holds its levels in the strategy, not at the venue: they stop working when the process does, and the exit is a market order sent after the level has traded. If you drive a `SimulatedExecutor` yourself, [`submit_bracket`](bracket-orders.md) links the three orders for you.
 
 ## Checking exchange capabilities
 
@@ -8587,8 +8629,11 @@ ship or measure. See [Build feature flags](../build/feature-flags.md#compiler-op
 Default: 4096 events. For high-frequency feeds, increase:
 
 ```bash
-cmake .. -DLRVX_DEFAULT_EVENTBUS_CAPACITY=16384
+cmake .. -DLRVX_DEFAULT_EVENTBUS_CAPACITY=16384 \
+         -DLRVX_DEFAULT_CONNECTOR_POOL_CAPACITY=32767
 ```
+
+Raise the two together. The connector pool must hold more events than the bus has slots, its default is 8191, and a build where it is not larger does not compile.
 
 Or per-bus:
 ```cpp
@@ -8609,21 +8654,20 @@ cmake .. -DLRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS=256
 
 ### Pre-allocate Pools
 
-Size pools to handle peak load without exhaustion:
+Size a pool above the capacity of the bus it feeds. The bus holds every event until its slot is written again, so a smaller pool runs dry whatever the load ([Sizing Pools](../explanation/memory-model.md#sizing-pools)):
 
 ```cpp
-// For 3 consumers at 10ms processing, 1000 events/sec:
-// In-flight ≈ 3 × 10ms × 1000/sec = 30 events
-// Add headroom: 64-128
-
-pool::Pool<BookUpdateEvent, 128> bookPool;
+// 8191 events for the default bus of 4096 slots
+auto bookPool = std::make_unique<
+    pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY>>();
 ```
 
-Monitor pool usage:
+If you raise the bus capacity, raise the pool with it, as [above](#capacity).
+
+Watch for exhaustion, not for usage. Once the ring has filled, `inUse()` stays at the bus capacity or above, and that is normal:
 ```cpp
-size_t inUse = bookPool.inUse();
-if (inUse > threshold) {
-  LRVX_LOG("Warning: pool usage high: " << inUse);
+if (bookPool->exhaustionCount() > 0) {
+  LRVX_LOG("Warning: book pool ran dry " << bookPool->exhaustionCount() << " times");
 }
 ```
 
@@ -8916,6 +8960,8 @@ tradeBus.setupOptimalConfiguration(
 
 Higher priority components get first choice of isolated cores.
 
+The numbers are defaults. Change them for the whole build with [CMake options](../build/feature-flags.md#capacity-and-priority-options), or for one bus with `realTimePriority` as [below](#per-bus-configuration).
+
 ### Manual Configuration
 
 ```cpp
@@ -8938,9 +8984,22 @@ tradeBus.setCoreAssignment(assignment);
 
 // Verify configuration
 if (tradeBus.verifyIsolatedCoreConfiguration()) {
-    std::cout << "CPU affinity configured correctly" << std::endl;
+    std::cout << "Critical cores are isolated" << std::endl;
 }
 ```
+
+To choose the cores yourself, fill in the lists you need:
+
+```cpp
+CoreAssignment assignment;
+assignment.marketDataCores = {2, 3};
+assignment.executionCores = {4};
+
+tradeBus.setCoreAssignment(assignment);  // Runs on cores 2 and 3
+execBus.setCoreAssignment(assignment);   // Runs on core 4
+```
+
+A bus with no `AffinityConfig` takes the component type and priority of its listeners: `MARKET_DATA` for `TradeBus`, `BookUpdateBus` and `BarBus`, `EXECUTION` for `OrderExecutionBus`, and `GENERAL` at priority 80 for a bus with a listener type of your own. To use another type, call `setAffinityConfig` too, in either order: the cores you gave stay in force.
 
 ### Per-Bus Configuration
 
@@ -8973,10 +9032,13 @@ struct CoreAssignment
   std::vector<int> strategyCores;    // For strategy threads
   std::vector<int> riskCores;        // For risk management
   std::vector<int> generalCores;     // For non-critical threads
-  std::vector<int> allIsolatedCores; // All isolated cores
   bool hasIsolatedCores{false};      // True if system has isolated cores
+  std::vector<int> allIsolatedCores; // All isolated cores
+  std::vector<int> criticalCores;    // Every core above except the general ones
 };
 ```
+
+`setCoreAssignment` reads the isolated cores from the system if `allIsolatedCores` is empty.
 
 ## 5. NUMA Awareness
 
@@ -9007,11 +9069,9 @@ echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governo
 ## 7. Verify Configuration
 
 ```cpp
-// Check if isolated cores are properly configured
-if (tradeBus.verifyIsolatedCoreConfiguration()) {
-    std::cout << "Verified: running on isolated cores" << std::endl;
-} else {
-    std::cerr << "Warning: not running on isolated cores" << std::endl;
+// Are the cores assigned to critical components isolated?
+if (!tradeBus.verifyIsolatedCoreConfiguration()) {
+    std::cerr << "Warning: critical cores are not isolated" << std::endl;
 }
 
 // Print assignment
@@ -9022,6 +9082,24 @@ if (assignment) {
     std::cout << std::endl;
 }
 ```
+
+That is the plan. The system can still refuse to pin a thread or to raise its priority, and the bus then runs on without it and logs a warning. Ask what each consumer got once `start()` has returned:
+
+```cpp
+tradeBus.start();
+
+using lrvx::performance::PlacementOutcome;
+
+auto placement = tradeBus.consumerPlacement(0);  // first subscriber
+if (placement.pinning == PlacementOutcome::NOT_APPLIED) {
+    std::cerr << "Not pinned to core " << placement.core << std::endl;
+}
+if (placement.realTime == PlacementOutcome::NOT_APPLIED) {
+    std::cerr << "No real-time priority " << placement.realTimePriority << std::endl;
+}
+```
+
+`placement.complete()` is false when anything the configuration asked for is missing. A `core` of -1 means that no core was left for the component type, which happens on a host with fewer cores than component types.
 
 ## 8. Full Example
 
@@ -9079,9 +9157,9 @@ sudo yum install numactl-devel  # RHEL/CentOS
 - Verify you have enough isolated cores for all critical threads
 - Check for IRQ affinity conflicts (`cat /proc/interrupts`)
 
-### "Permission denied" setting real-time priority
+### "the system refused real-time priority"
 
-Run as root or add capability:
+The bus logs this when a consumer thread could not get its SCHED_FIFO priority. The priority has to be 1 to 99 with the isolated core boost added, and the process needs the right to set it. Run as root or add capability:
 ```bash
 sudo setcap cap_sys_nice+ep ./your_binary
 ```
@@ -9414,26 +9492,28 @@ Connect the connector to your buses:
 auto tradeBus = std::make_unique<TradeBus>();
 auto bookBus = std::make_unique<BookUpdateBus>();
 
-// Create pool for book events
-pool::Pool<BookUpdateEvent, 128> bookPool;
+// Create pool for book events. It must hold more events than the bus can
+// queue (see "Pooled Book Events" below), and it is too big for the stack.
+auto bookPool = std::make_unique<
+    pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY>>();
 
 // Create connector
 auto connector = std::make_shared<MyExchangeConnector>("BTCUSD", symbolId);
 
-// Wire callbacks
+// Wire callbacks. Capture the buses by pointer: step 3 moves the owners away.
 connector->setCallbacks(
   // Book update callback
-  [&bookBus, &bookPool](const BookUpdateEvent& ev) {
+  [bus = bookBus.get(), pool = bookPool.get()](const BookUpdateEvent& ev) {
     // Acquire from pool for variable-size events
-    if (auto handle = bookPool.acquire()) {
+    if (auto handle = pool->acquire()) {
       (*handle)->update = ev.update;
       (*handle)->recvNs = ev.recvNs;
-      bookBus->publish(std::move(handle));
+      bus->publish(std::move(*handle));
     }
   },
   // Trade callback
-  [&tradeBus](const TradeEvent& ev) {
-    tradeBus->publish(ev);
+  [bus = tradeBus.get()](const TradeEvent& ev) {
+    bus->publish(ev);
   }
 );
 ```
@@ -9587,12 +9667,12 @@ void pollFeedHealth(MonoNanos now) override {
 
 ### Pooled Book Events
 
-For high-frequency book updates, use pooled events:
+For high-frequency book updates, use pooled events. Size the pool above the bus capacity: the bus keeps a reference to every event in its ring until the slot is reused, so a pool no larger than the ring runs dry and `acquire()` returns nothing from then on. `config::DEFAULT_CONNECTOR_POOL_CAPACITY` (8191) is the size that goes with the default bus (4096 slots).
 
 ```cpp
 class MyExchangeConnector : public IExchangeConnector
 {
-  pool::Pool<BookUpdateEvent, 64> _bookPool;
+  pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;
 
   void handleBookUpdate(const Message& msg) {
     auto evOpt = _bookPool.acquire();
@@ -9690,7 +9770,7 @@ private:
   TradeBus& _tradeBus;
   BookUpdateBus& _bookBus;
 
-  pool::Pool<BookUpdateEvent, 64> _bookPool;
+  pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;
 
   std::atomic<bool> _running{false};
   std::thread _thread;
@@ -9793,9 +9873,10 @@ the risk path; it is not part of `EngineConfig`.
 
 ## Compile-time defaults
 
-`engine_config.h` also defines the constants in `lrvx::config` — event-bus
-capacity, connector pool capacity, order-tracker capacity, the CPU-affinity
-priorities — each overridable with a preprocessor define. See
+`engine_config.h` also defines the constants in `lrvx::config`: event-bus
+capacity and consumer limit, connector pool capacity, order-tracker capacity,
+the CPU-affinity priorities. Each can be set with a
+[CMake option](../build/feature-flags.md#capacity-and-priority-options). See
 [EngineConfig](../reference/api/engine/engine_config.md) for the full list and
 the pool-vs-bus sizing rule.
 
@@ -24121,17 +24202,20 @@ No allocation happens — the event is copied into pre-allocated storage.
 For large events like `BookUpdateEvent` (contains vectors of bid/ask levels), lrvx uses pools:
 
 ```cpp
-// Pool pre-allocates N objects at startup
-pool::Pool<BookUpdateEvent, 128> bookPool;
+// Pool pre-allocates N objects at startup. N must exceed the bus capacity
+// (see "Sizing Pools" below), which makes the pool too big for the stack.
+auto bookPool = std::make_unique<
+    pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY>>();
 
-// Acquire returns a Handle (reference-counted smart pointer)
-auto handle = bookPool.acquire();
+// Acquire returns std::optional<Handle>; the Handle is a reference-counted
+// smart pointer
+auto handle = bookPool->acquire();
 if (handle) {
   (*handle)->update.symbol = symbolId;
   (*handle)->update.bids = {...};
 
   // Publish the handle, not the event
-  bookBus.publish(std::move(handle));
+  bookBus.publish(std::move(*handle));
 }
 ```
 
@@ -24308,14 +24392,11 @@ Atomic operations ensure thread safety across bus consumers.
 
 ```cpp
 // Acquire from pool, move into bus
-if (auto handle = bookPool.acquire()) {
+if (auto handle = bookPool->acquire()) {
   (*handle)->update = buildUpdate();
-  bookBus.publish(std::move(handle));
-}
-
-// Handle pool exhaustion
-if (!handle) {
-  // Log warning, skip event, or use fallback
+  bookBus.publish(std::move(*handle));
+} else {
+  // Pool exhausted: log a warning, skip the event, or use a fallback
 }
 ```
 
@@ -24338,21 +24419,20 @@ void onBookUpdate(const BookUpdateEvent& ev) {
 
 ## Sizing Pools
 
-Pool size = max concurrent uses + headroom:
+A pool that feeds an `EventBus` must hold more events than the bus has slots:
 
 ```cpp
-// If 3 consumers each take ~10ms to process, and events arrive at 1000/sec:
-// In-flight events ≈ 3 consumers × 10ms × 1000/sec = 30
-// Add headroom: 64 or 128
-
-pool::Pool<BookUpdateEvent, 128> bookPool;
+// 8191 events for the default bus of 4096 slots
+auto bookPool = std::make_unique<
+    pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY>>();
 ```
+
+The size does not depend on how fast the consumers are. The bus keeps its reference to an event until the slot is written again, one full turn of the ring later. A pool no larger than the ring is empty before the first slot comes round, and nothing is ever returned to it. Handles you keep outside the bus come on top.
 
 Signs your pool is too small:
 
-- `acquire()` returns `nullopt`
-- High latency spikes
-- Dropped events
+- `acquire()` returns `nullopt`, and `exhaustionCount()` grows
+- Consumers get as many events as the pool holds, then nothing
 
 ## Memory Layout
 

@@ -22,6 +22,7 @@
 #include <optional>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 #include "lrvx/engine/abstract_subsystem.h"
 #include "lrvx/engine/engine_config.h"
@@ -37,10 +38,14 @@
 #if LRVX_CPU_AFFINITY_ENABLED
 #include "lrvx/util/performance/cpu_affinity.h"
 #include "lrvx/util/performance/rt_spin_guard.h"
+#include "lrvx/util/performance/thread_placement.h"
 #endif
 
 namespace lrvx
 {
+
+class IMarketDataSubscriber;
+class IOrderExecutionListener;
 
 template <typename T>
 struct ListenerType
@@ -170,6 +175,10 @@ class EventBus : public ISubsystem
     alignas(64) std::atomic<int64_t> seq{-1};  // last handled seq, published
     std::optional<jthread> thread{};
     uint32_t coreIndex{0};  // index for core distribution
+#if LRVX_CPU_AFFINITY_ENABLED
+    // Written by the consumer's thread before start() returns.
+    performance::ThreadPlacement placement{};
+#endif
     // Set when the listener threw: the slot is out of service, whoever drives
     // it stops driving it, and health reports it dead. Deliberately NOT "the
     // loop is running": a consumer stepped by a shared executor has no loop of
@@ -628,6 +637,9 @@ class EventBus : public ISubsystem
       auto& slot = _consumers[i];
       slot.next = -1;
       slot.failed.store(false, std::memory_order_relaxed);
+#if LRVX_CPU_AFFINITY_ENABLED
+      slot.placement = {};
+#endif
       slot.dropBehind = !slot.required && _healthCfg.dropBehindOptional;
       // Drop-behind lag is only examined at the top of a step, so cap the run
       // for such consumers: with an uncapped run the consumer re-checks only
@@ -654,72 +666,9 @@ class EventBus : public ISubsystem
                                    {
          auto effectiveBackoff = backoffMode;
 #if LRVX_CPU_AFFINITY_ENABLED
-         auto threadCpuAffinity = performance::createCpuAffinity();
          if (_coreAssignment.has_value() && _affinityConfig.has_value())
          {
-           auto& assignment = _coreAssignment.value();
-           auto& config     = _affinityConfig.value();
-           std::vector<int> targetCores;
-           switch (config.componentType)
-           {
-             case ComponentType::MARKET_DATA: targetCores = assignment.marketDataCores; break;
-             case ComponentType::EXECUTION:   targetCores = assignment.executionCores;  break;
-             case ComponentType::STRATEGY:    targetCores = assignment.strategyCores;   break;
-             case ComponentType::RISK:        targetCores = assignment.riskCores;       break;
-             case ComponentType::GENERAL:     targetCores = assignment.generalCores;    break;
-           }
-           if (!targetCores.empty())
-           {
-             // Distribute consumers across available cores using round-robin
-             const auto coreId = targetCores[coreIdx % targetCores.size()];
-             const auto pinned = threadCpuAffinity->pinToCore(coreId);
-             const bool isolated = pinned && assignment.hasIsolatedCores &&
-                                   std::find(assignment.allIsolatedCores.begin(),
-                                             assignment.allIsolatedCores.end(), coreId) != assignment.allIsolatedCores.end();
-             const auto guard = performance::resolveRtSpinGuard(
-                 config.enableRealTimePriority, isolated, effectiveBackoff, config.rtSpinPolicy);
-             if (guard.guardTriggered)
-             {
-               effectiveBackoff = guard.backoffMode;
-               LRVX_LOG_WARN("EventBus consumer " << i << ": RT priority with AGGRESSIVE backoff on non-isolated core "
-                                                  << coreId << "; "
-                                                  << (guard.applyRtPriority ? "backoff downgraded to ADAPTIVE"
-                                                                            : "RT priority refused"));
-             }
-             if (guard.applyRtPriority && config.enableRealTimePriority)
-             {
-               auto pr = config.realTimePriority;
-               if (isolated)
-               {
-                 pr += config::ISOLATED_CORE_PRIORITY_BOOST;
-               }
-               threadCpuAffinity->setRealTimePriority(pr);
-             }
-           }
-         }
-         else if (_coreAssignment.has_value())
-         {
-           auto& assignment = _coreAssignment.value();
-           if (!assignment.marketDataCores.empty())
-           {
-             // Distribute across market data cores
-             const auto coreId = assignment.marketDataCores[coreIdx % assignment.marketDataCores.size()];
-             const auto pinned = threadCpuAffinity->pinToCore(coreId);
-             const bool isolated = pinned && assignment.hasIsolatedCores &&
-                                   std::find(assignment.allIsolatedCores.begin(),
-                                             assignment.allIsolatedCores.end(), coreId) != assignment.allIsolatedCores.end();
-             const auto guard = performance::resolveRtSpinGuard(true, isolated, effectiveBackoff);
-             if (guard.guardTriggered)
-             {
-               effectiveBackoff = guard.backoffMode;
-               LRVX_LOG_WARN("EventBus consumer " << i << ": fallback RT priority with AGGRESSIVE backoff on non-isolated core "
-                                                  << coreId << "; backoff downgraded to ADAPTIVE");
-             }
-             if (guard.applyRtPriority)
-             {
-               threadCpuAffinity->setRealTimePriority(config::FALLBACK_REALTIME_PRIORITY);
-             }
-           }
+           effectiveBackoff = placeConsumer(i, coreIdx, backoffMode);
          }
 #endif
          {
@@ -1184,6 +1133,10 @@ class EventBus : public ISubsystem
   void setAffinityConfig(const AffinityConfig& cfg)
   {
     _affinityConfig = cfg;
+    if (_coresGiven)
+    {
+      return;
+    }
 
     performance::CriticalComponentConfig coreCfg;
     coreCfg.preferIsolatedCores = cfg.preferIsolatedCores;
@@ -1200,14 +1153,34 @@ class EventBus : public ISubsystem
     }
   }
 
+  // Cores given here stay in force whether the config is set before or after
+  // them. Without a config the bus takes the component type of its listeners.
   void setCoreAssignment(const performance::CoreAssignment& assignment)
   {
     _coreAssignment = assignment;
-    _affinityConfig = AffinityConfig{ComponentType::GENERAL, config::DEFAULT_REALTIME_PRIORITY};
+    _coresGiven = true;
+    if (_coreAssignment->allIsolatedCores.empty())
+    {
+      _coreAssignment->allIsolatedCores = _cpuAffinity->getIsolatedCores();
+    }
+    _coreAssignment->hasIsolatedCores = !_coreAssignment->allIsolatedCores.empty();
+    if (!_affinityConfig)
+    {
+      _affinityConfig = listenerAffinityConfig();
+    }
   }
 
   std::optional<performance::CoreAssignment> getCoreAssignment() const { return _coreAssignment; }
   std::optional<AffinityConfig> getAffinityConfig() const { return _affinityConfig; }
+
+  // Whether consumer i's thread got the core and the priority it was configured
+  // for. The system may refuse either one, for lack of privileges most often,
+  // and the bus runs on without it. Read it once start() has returned; a
+  // consumer stepped from outside has no thread to place.
+  performance::ThreadPlacement consumerPlacement(uint32_t i) const
+  {
+    return i < MaxConsumers ? _consumers[i].placement : performance::ThreadPlacement{};
+  }
 
   bool setupOptimalConfiguration(ComponentType componentType, bool enablePerformanceOptimizations = false)
   {
@@ -1237,9 +1210,11 @@ class EventBus : public ISubsystem
     }
     setAffinityConfig(cfg);
 
-    if (enablePerformanceOptimizations)
+    if (enablePerformanceOptimizations && !_cpuAffinity->disableCpuFrequencyScaling())
     {
-      _cpuAffinity->disableCpuFrequencyScaling();
+      LRVX_LOG_WARN(
+          "EventBus: CPU frequency scaling is still on for at least one core (writing "
+          "the cpufreq governor needs root)");
     }
     return _coreAssignment.has_value();
   }
@@ -1255,6 +1230,99 @@ class EventBus : public ISubsystem
 #endif
 
  private:
+#if LRVX_CPU_AFFINITY_ENABLED
+  static AffinityConfig listenerAffinityConfig()
+  {
+    if constexpr (std::is_same_v<Listener, IMarketDataSubscriber>)
+    {
+      return {ComponentType::MARKET_DATA, config::MARKET_DATA_PRIORITY};
+    }
+    else if constexpr (std::is_same_v<Listener, IOrderExecutionListener>)
+    {
+      return {ComponentType::EXECUTION, config::EXECUTION_PRIORITY};
+    }
+    else
+    {
+      return {ComponentType::GENERAL, config::DEFAULT_REALTIME_PRIORITY};
+    }
+  }
+
+  const std::vector<int>& componentCores() const
+  {
+    switch (_affinityConfig->componentType)
+    {
+      case ComponentType::MARKET_DATA:
+        return _coreAssignment->marketDataCores;
+      case ComponentType::EXECUTION:
+        return _coreAssignment->executionCores;
+      case ComponentType::STRATEGY:
+        return _coreAssignment->strategyCores;
+      case ComponentType::RISK:
+        return _coreAssignment->riskCores;
+      case ComponentType::GENERAL:
+        break;
+    }
+    return _coreAssignment->generalCores;
+  }
+
+  // Runs on the consumer's own thread. Returns the backoff it may use there.
+  BackoffMode placeConsumer(uint32_t i, uint32_t coreIdx, BackoffMode backoffMode)
+  {
+    performance::ThreadPlacementRequest request;
+    request.backoffMode = backoffMode;
+    request.rtSpinPolicy = _affinityConfig->rtSpinPolicy;
+    request.isolatedCoreBoost = config::ISOLATED_CORE_PRIORITY_BOOST;
+    if (_affinityConfig->enableRealTimePriority)
+    {
+      request.realTimePriority = _affinityConfig->realTimePriority;
+    }
+    if (const auto& cores = componentCores(); !cores.empty())
+    {
+      // Distribute consumers across available cores using round-robin
+      request.core = cores[coreIdx % cores.size()];
+      const auto& isolated = _coreAssignment->allIsolatedCores;
+      request.coreIsolated =
+          _coreAssignment->hasIsolatedCores &&
+          std::find(isolated.begin(), isolated.end(), *request.core) != isolated.end();
+    }
+
+    const auto affinity = performance::createCpuAffinity();
+    const auto placement = performance::placeCurrentThread(*affinity, request);
+    _consumers[i].placement = placement;
+
+    if (!request.core)
+    {
+      LRVX_LOG_WARN("EventBus consumer " << i << ": no core is assigned to its component type, the "
+                                         << "thread is not pinned and its priority is not raised");
+      return placement.backoffMode;
+    }
+    if (placement.pinning == performance::PlacementOutcome::NOT_APPLIED)
+    {
+      LRVX_LOG_WARN("EventBus consumer " << i << ": could not be pinned to core " << placement.core);
+    }
+    if (placement.spinGuardTriggered)
+    {
+      const bool downgraded = request.rtSpinPolicy == performance::RtSpinPolicy::DOWNGRADE;
+      LRVX_LOG_WARN("EventBus consumer " << i << ": RT priority with AGGRESSIVE backoff on non-isolated core "
+                                         << placement.core << "; "
+                                         << (downgraded ? "backoff downgraded to ADAPTIVE"
+                                                        : "RT priority refused"));
+      if (!downgraded)
+      {
+        return placement.backoffMode;
+      }
+    }
+    if (placement.realTime == performance::PlacementOutcome::NOT_APPLIED)
+    {
+      LRVX_LOG_WARN("EventBus consumer " << i << ": the system refused real-time priority "
+                                         << placement.realTimePriority
+                                         << " (the range is 1 to 99, and Linux requires CAP_SYS_NICE "
+                                         << "or a sufficient RLIMIT_RTPRIO)");
+    }
+    return placement.backoffMode;
+  }
+#endif
+
   bool subscribeImpl(void* listener, ConsumerRunnerFn runner, ConsumerStepFn stepper,
                      ConsumerDrainFn drainer, bool required, WaitMode wait)
   {
@@ -2026,6 +2094,7 @@ class EventBus : public ISubsystem
   std::unique_ptr<performance::CpuAffinity> _cpuAffinity;
   std::optional<performance::CoreAssignment> _coreAssignment;
   std::optional<AffinityConfig> _affinityConfig;
+  bool _coresGiven{false};
 #endif
 };
 

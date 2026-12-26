@@ -48,8 +48,11 @@ ship or measure. See [Build feature flags](../build/feature-flags.md#compiler-op
 Default: 4096 events. For high-frequency feeds, increase:
 
 ```bash
-cmake .. -DLRVX_DEFAULT_EVENTBUS_CAPACITY=16384
+cmake .. -DLRVX_DEFAULT_EVENTBUS_CAPACITY=16384 \
+         -DLRVX_DEFAULT_CONNECTOR_POOL_CAPACITY=32767
 ```
+
+Raise the two together. The connector pool must hold more events than the bus has slots, its default is 8191, and a build where it is not larger does not compile.
 
 Or per-bus:
 ```cpp
@@ -70,21 +73,20 @@ cmake .. -DLRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS=256
 
 ### Pre-allocate Pools
 
-Size pools to handle peak load without exhaustion:
+Size a pool above the capacity of the bus it feeds. The bus holds every event until its slot is written again, so a smaller pool runs dry whatever the load ([Sizing Pools](../explanation/memory-model.md#sizing-pools)):
 
 ```cpp
-// For 3 consumers at 10ms processing, 1000 events/sec:
-// In-flight ≈ 3 × 10ms × 1000/sec = 30 events
-// Add headroom: 64-128
-
-pool::Pool<BookUpdateEvent, 128> bookPool;
+// 8191 events for the default bus of 4096 slots
+auto bookPool = std::make_unique<
+    pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY>>();
 ```
 
-Monitor pool usage:
+If you raise the bus capacity, raise the pool with it, as [above](#capacity).
+
+Watch for exhaustion, not for usage. Once the ring has filled, `inUse()` stays at the bus capacity or above, and that is normal:
 ```cpp
-size_t inUse = bookPool.inUse();
-if (inUse > threshold) {
-  LRVX_LOG("Warning: pool usage high: " << inUse);
+if (bookPool->exhaustionCount() > 0) {
+  LRVX_LOG("Warning: book pool ran dry " << bookPool->exhaustionCount() << " times");
 }
 ```
 

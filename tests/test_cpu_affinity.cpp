@@ -10,9 +10,12 @@
  * On busy systems, CPU affinity tests may be flaky or show inconsistent results.
  */
 
+#include "lrvx/aggregator/bus/bar_bus.h"
+#include "lrvx/book/bus/book_update_bus.h"
 #include "lrvx/book/bus/trade_bus.h"
 #include "lrvx/book/events/trade_event.h"
 #include "lrvx/common.h"
+#include "lrvx/execution/bus/order_execution_bus.h"
 #include "lrvx/util/performance/cpu_affinity.h"
 
 #include <gtest/gtest.h>
@@ -55,7 +58,7 @@ class FakeSystemInterface : public ISystemInterface
   }
 
   int getNumCores() override { return numCores; }
-  std::vector<int> getIsolatedCores() override { return {}; }
+  std::vector<int> getIsolatedCores() override { return isolatedCores; }
 
   std::optional<std::string> readFile(const std::string&) override { return std::nullopt; }
   bool writeFile(const std::string& path, const std::string& content) override
@@ -75,6 +78,7 @@ class FakeSystemInterface : public ISystemInterface
   std::vector<std::pair<int, std::vector<int>>> getNumaNodes() override { return {}; }
 
   int numCores = 4;
+  std::vector<int> isolatedCores;
   bool priorityResult = true;
   int lastPriority = -1;
   bool writeResult = true;
@@ -1084,6 +1088,234 @@ TEST_F(CpuAffinityTest, EventBusComponentTypes)
       EXPECT_FALSE(config->enableRealTimePriority);  // General doesn't use RT priority
     }
   }
+}
+
+namespace
+{
+
+// What the kernel says about the thread the handler runs on, next to which the
+// bus's own report is checked. Whether this process may pin a thread or raise
+// its priority depends on the host, so the tests compare the two instead of
+// expecting either answer.
+struct PlacementProbe : public IMarketDataSubscriber
+{
+  void onTrade(const TradeEvent&) override
+  {
+    cores = createCpuAffinity()->getCurrentAffinity();
+    int policy = 0;
+    sched_param param{};
+    if (pthread_getschedparam(pthread_self(), &policy, &param) == 0 && policy == SCHED_FIFO)
+    {
+      fifoPriority = param.sched_priority;
+    }
+  }
+  SubscriberId id() const override { return 1; }
+
+  std::vector<int> cores;
+  int fifoPriority = 0;
+};
+
+ThreadPlacement runAndReport(TradeBus& bus, PlacementProbe& probe)
+{
+  EXPECT_TRUE(bus.subscribe(&probe));
+  bus.start();
+  const auto placement = bus.consumerPlacement(0);
+  bus.publish(TradeEvent{});
+  bus.flush();
+  bus.stop();
+  return placement;
+}
+
+}  // namespace
+
+TEST_F(CpuAffinityTest, EventBusReportsWhatTheKernelGranted)
+{
+  TradeBus bus;
+  bus.setupOptimalConfiguration(TradeBus::ComponentType::MARKET_DATA);
+  PlacementProbe probe;
+  const auto placement = runAndReport(bus, probe);
+
+  ASSERT_GE(placement.core, 0);
+  EXPECT_EQ(placement.pinning == PlacementOutcome::APPLIED,
+            probe.cores == std::vector<int>{placement.core});
+  EXPECT_NE(placement.realTime, PlacementOutcome::NOT_REQUESTED);
+  EXPECT_EQ(placement.realTime == PlacementOutcome::APPLIED,
+            probe.fifoPriority == placement.realTimePriority);
+}
+
+// No kernel grants a priority above 99, whatever the privileges.
+TEST_F(CpuAffinityTest, EventBusReportsARefusedPriority)
+{
+  TradeBus bus;
+  bus.setAffinityConfig(TradeBus::AffinityConfig(TradeBus::ComponentType::MARKET_DATA, 200));
+  PlacementProbe probe;
+
+  testing::internal::CaptureStdout();
+  testing::internal::CaptureStderr();
+  const auto placement = runAndReport(bus, probe);
+  const auto log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(placement.realTime, PlacementOutcome::NOT_APPLIED);
+  EXPECT_FALSE(placement.complete());
+  EXPECT_NE(probe.fifoPriority, placement.realTimePriority);
+  EXPECT_NE(log.find("refused real-time priority 20"), std::string::npos) << log;
+}
+
+// A host with fewer cores than component types leaves some of them without one.
+TEST_F(CpuAffinityTest, EventBusReportsAComponentWithoutACore)
+{
+  CoreAssignment assignment;
+  assignment.executionCores = {0};
+  TradeBus bus;
+  bus.setCoreAssignment(assignment);
+  PlacementProbe probe;
+
+  testing::internal::CaptureStdout();
+  testing::internal::CaptureStderr();
+  const auto placement = runAndReport(bus, probe);
+  const auto log = testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(placement.core, -1);
+  EXPECT_EQ(placement.pinning, PlacementOutcome::NOT_APPLIED);
+  EXPECT_FALSE(placement.complete());
+  EXPECT_NE(log.find("no core is assigned"), std::string::npos) << log;
+}
+
+namespace
+{
+
+struct UnrelatedEvent
+{
+  using Listener = struct IUnrelatedListener;
+};
+
+template <typename Bus>
+void expectComponentOfGivenCores(typename Bus::ComponentType type, int priority)
+{
+  Bus bus;
+  bus.setCoreAssignment(CoreAssignment{});
+  const auto config = bus.getAffinityConfig();
+  ASSERT_TRUE(config.has_value());
+  EXPECT_EQ(config->componentType, type);
+  EXPECT_EQ(config->realTimePriority, priority);
+}
+
+CoreAssignment oneCorePerComponent()
+{
+  CoreAssignment assignment;
+  assignment.generalCores = {0};
+  assignment.marketDataCores = {1};
+  assignment.executionCores = {2};
+  assignment.strategyCores = {3};
+  return assignment;
+}
+
+}  // namespace
+
+TEST_F(CpuAffinityTest, GivenCoresTakeTheComponentOfTheListeners)
+{
+  expectComponentOfGivenCores<TradeBus>(TradeBus::ComponentType::MARKET_DATA,
+                                        config::MARKET_DATA_PRIORITY);
+  expectComponentOfGivenCores<BookUpdateBus>(BookUpdateBus::ComponentType::MARKET_DATA,
+                                             config::MARKET_DATA_PRIORITY);
+  expectComponentOfGivenCores<BarBus>(BarBus::ComponentType::MARKET_DATA,
+                                      config::MARKET_DATA_PRIORITY);
+  expectComponentOfGivenCores<OrderExecutionBus>(OrderExecutionBus::ComponentType::EXECUTION,
+                                                 config::EXECUTION_PRIORITY);
+  using UnrelatedBus = EventBus<UnrelatedEvent>;
+  expectComponentOfGivenCores<UnrelatedBus>(UnrelatedBus::ComponentType::GENERAL,
+                                            config::DEFAULT_REALTIME_PRIORITY);
+}
+
+TEST_F(CpuAffinityTest, GivenCoresAreTheOnesTheConsumerRunsOn)
+{
+  TradeBus bus;
+  bus.setCoreAssignment(oneCorePerComponent());
+  PlacementProbe probe;
+  EXPECT_EQ(runAndReport(bus, probe).core, 1);
+}
+
+TEST_F(CpuAffinityTest, GivenCoresAndConfigApplyInEitherOrder)
+{
+  TradeBus::AffinityConfig config(TradeBus::ComponentType::STRATEGY, 42);
+  config.enableRealTimePriority = false;
+
+  TradeBus coresFirst;
+  coresFirst.setCoreAssignment(oneCorePerComponent());
+  coresFirst.setAffinityConfig(config);
+
+  TradeBus configFirst;
+  configFirst.setAffinityConfig(config);
+  configFirst.setCoreAssignment(oneCorePerComponent());
+
+  for (auto* bus : {&coresFirst, &configFirst})
+  {
+    EXPECT_EQ(bus->getAffinityConfig()->realTimePriority, 42);
+    PlacementProbe probe;
+    const auto placement = runAndReport(*bus, probe);
+    EXPECT_EQ(placement.core, 3);
+    EXPECT_EQ(placement.realTime, PlacementOutcome::NOT_REQUESTED);
+  }
+}
+
+// Without the isolated cores the bus would treat a dedicated core as a shared
+// one: no priority boost, and a spinning consumer slowed down.
+TEST_F(CpuAffinityTest, GivenCoresAreCheckedAgainstTheIsolatedOnes)
+{
+  const auto isolated = _cpuAffinity->getIsolatedCores();
+  auto assignment = oneCorePerComponent();
+  if (!isolated.empty())
+  {
+    assignment.marketDataCores = {isolated.front()};
+  }
+  TradeBus bus;
+  bus.setCoreAssignment(assignment);
+  EXPECT_EQ(bus.getCoreAssignment()->allIsolatedCores, isolated);
+  EXPECT_EQ(bus.getCoreAssignment()->hasIsolatedCores, !isolated.empty());
+
+  PlacementProbe probe;
+  const auto placement = runAndReport(bus, probe);
+  const bool boosted = !isolated.empty() && placement.pinning == PlacementOutcome::APPLIED;
+  EXPECT_EQ(placement.realTimePriority,
+            config::MARKET_DATA_PRIORITY + (boosted ? config::ISOLATED_CORE_PRIORITY_BOOST : 0));
+
+  assignment.allIsolatedCores = {1};
+  bus.setCoreAssignment(assignment);
+  EXPECT_EQ(bus.getCoreAssignment()->allIsolatedCores, std::vector<int>{1});
+  EXPECT_TRUE(bus.getCoreAssignment()->hasIsolatedCores);
+}
+
+TEST_F(CpuAffinityTest, IsolationCheckCoversAnAssignmentFilledInByHand)
+{
+  auto fake = std::make_unique<FakeSystemInterface>();
+  fake->isolatedCores = {2, 3};
+  CoreAssignmentManager manager(std::make_shared<CpuTopology>(std::move(fake)));
+
+  EXPECT_FALSE(manager.verifyCriticalCoreIsolation(CoreAssignment{}));
+
+  for (auto cores : {&CoreAssignment::marketDataCores, &CoreAssignment::executionCores,
+                     &CoreAssignment::strategyCores, &CoreAssignment::riskCores,
+                     &CoreAssignment::criticalCores})
+  {
+    CoreAssignment assignment;
+    assignment.generalCores = {0};
+    EXPECT_FALSE(manager.verifyCriticalCoreIsolation(assignment));
+    assignment.*cores = {2, 3};
+    EXPECT_TRUE(manager.verifyCriticalCoreIsolation(assignment));
+    assignment.*cores = {2, 1};
+    EXPECT_FALSE(manager.verifyCriticalCoreIsolation(assignment));
+  }
+}
+
+TEST_F(CpuAffinityTest, EventBusWithoutAffinityReportsNothingRequested)
+{
+  TradeBus bus;
+  PlacementProbe probe;
+  const auto placement = runAndReport(bus, probe);
+
+  EXPECT_EQ(placement.pinning, PlacementOutcome::NOT_REQUESTED);
+  EXPECT_EQ(placement.realTime, PlacementOutcome::NOT_REQUESTED);
+  EXPECT_TRUE(placement.complete());
 }
 
 /**
