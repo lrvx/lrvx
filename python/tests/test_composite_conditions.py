@@ -108,6 +108,45 @@ def test_not_ready_when_one_side_warmup() -> None:
     assert math.isnan(cond._l.value())  # type: ignore[attr-defined]
 
 
+def test_value_is_false_until_every_leaf_is_ready() -> None:
+    s = StubStrategy()
+    close = when(s, 1, TIME_BARS, H1).close()
+    sma = when(s, 1, TIME_BARS, H1).sma(3)
+    ready_first = close > 0.0  # needs 1 bar, the others need 3
+    a = close > sma
+    b = close < sma
+
+    # condition -> its value after the closes 10, 20, 30 (sma 20, close 30)
+    conditions = {
+        "gt": (close > sma, True),
+        "ge": (close >= sma, True),
+        "lt": (close < sma, False),
+        "le": (close <= sma, False),
+        "eq": (close == sma, False),
+        "ne": (close != sma, True),
+        "not": (~b, True),
+        "not not": (~~a, True),
+        "and": (a & ready_first, True),
+        "or": (ready_first | b, True),
+        "not and": (~(a & b), True),
+        "not or": (~(b | b), True),
+        "not a or b": (~a | b, False),
+        "or not": (ready_first | ~b, True),
+    }
+
+    for price in (10.0, 20.0):
+        for name, (cond, _) in conditions.items():
+            assert cond.is_ready() is False, name
+            assert cond.value() is False, name
+        s.push(1, TIME_BARS, H1, price)
+    assert ready_first.value() is True
+
+    s.push(1, TIME_BARS, H1, 30.0)
+    for name, (cond, expected) in conditions.items():
+        assert cond.is_ready() is True, name
+        assert cond.value() is expected, name
+
+
 def test_condition_truthiness_raises_type_error() -> None:
     s = StubStrategy()
     for c in (50.0, 60.0, 70.0):
