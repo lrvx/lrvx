@@ -22,6 +22,11 @@ window is too small.
 fold trains on `[t, t + train_size]`, tests on
 `[t + train_size, t + train_size + test_size]`, `t` advances by `step`.
 
+`train_size`, `test_size` and `step` are whole numbers above zero; anything
+else is refused with the name of the option and the value. `test_size` is
+required, and a `step` left out is `test_size`. In C++ a zero `step` keeps
+that meaning. Sizes that do not fit into the data give no folds.
+
 ## Python
 
 ```python

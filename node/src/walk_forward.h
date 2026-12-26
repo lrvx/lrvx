@@ -12,6 +12,7 @@
 #include "lrvx/engine/symbol_registry.h"
 #include "strategy.h"
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -134,15 +135,44 @@ class WalkForwardRunnerNode
                                      mode + "'");
     }
     _cfg.mode = (mode == "sliding") ? 1 : 0;
-    const auto count = [&](const char* key, const char* what)
-    { return given(cfg.Get(key)) ? argInteger(cfg.Get(key), what) : 0; };
-    _cfg.train_size = count("trainSize", "WalkForwardRunner: trainSize");
-    _cfg.test_size = argInteger(cfg.Get("testSize"), "WalkForwardRunner: testSize");
-    _cfg.step = count("step", "WalkForwardRunner: step");
-    _cfg.min_train_size = count("minTrainSize", "WalkForwardRunner: minTrainSize");
+    // Checked before the conversion to uint64_t, which would turn a negative
+    // number into a very large one.
+    const auto count = [&](const char* key, const char* what, int64_t least) -> int64_t
+    { return given(cfg.Get(key)) ? windowSize(cfg.Get(key), what, least) : 0; };
+    _cfg.train_size = count("trainSize", "WalkForwardRunner: trainSize", 1);
+    _cfg.test_size = windowSize(cfg.Get("testSize"), "WalkForwardRunner: testSize", 1);
+    _cfg.step = count("step", "WalkForwardRunner: step", 1);
+    _cfg.min_train_size = count("minTrainSize", "WalkForwardRunner: minTrainSize", 0);
   }
 
  private:
+  static int64_t windowSize(const Napi::Value& v, const char* what, int64_t least)
+  {
+    if (v.IsNumber())
+    {
+      const double d = v.As<Napi::Number>().DoubleValue();
+      // 2^53: the largest range where every whole number is exact.
+      if (!(d >= static_cast<double>(least) && d <= 9007199254740992.0 && d == std::floor(d)))
+      {
+        throw Napi::RangeError::New(v.Env(), std::string(what) +
+                                                 (least > 0 ? " must be a whole number above zero; got "
+                                                            : " must be a whole number, zero or more; got ") +
+                                                 v.ToString().Utf8Value());
+      }
+      return static_cast<int64_t>(d);
+    }
+    // A BigInt, or a TypeError for anything else.
+    const int64_t n = argInteger(v, what);
+    if (n < least)
+    {
+      throw Napi::RangeError::New(v.Env(), std::string(what) +
+                                               (least > 0 ? " must be a whole number above zero; got "
+                                                          : " must be a whole number, zero or more; got ") +
+                                               std::to_string(n));
+    }
+    return n;
+  }
+
   lrvx::SymbolRegistry* _reg{nullptr};
   double _fee{0.0004};
   double _cap{10000.0};

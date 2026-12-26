@@ -10901,6 +10901,8 @@ struct LrvxWalkForwardResultImpl
   std::vector<WalkForwardFold> folds;
 };
 
+// Throws for a size the runner refuses, so that a call that only counts the
+// folds, and one over an empty file, refuse it as a run does.
 WalkForwardConfig toWalkForwardConfig(const LrvxWalkForwardConfig& cfg)
 {
   WalkForwardConfig wcfg{};
@@ -10909,6 +10911,7 @@ WalkForwardConfig toWalkForwardConfig(const LrvxWalkForwardConfig& cfg)
   wcfg.testSize = cfg.test_size;
   wcfg.step = cfg.step;
   wcfg.minTrainSize = cfg.min_train_size;
+  validateWalkForwardConfig(wcfg);
   return wcfg;
 }
 
