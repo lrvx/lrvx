@@ -60,3 +60,54 @@ TEST(TradingCalendarTest, CustomSessionWindow)
   const int64_t saturday = kWedMidnight + 3LL * 86'400 * kNsPerSec;
   EXPECT_FALSE(cal.isOpen(atUtc(saturday, 9, 0)));  // weekend excluded by mask
 }
+
+// A session whose close is earlier than its open runs over midnight.
+TEST(TradingCalendarTest, SessionOverMidnightTotalForAWeek)
+{
+  const auto countOpen = [](const TradingCalendar& cal)
+  {
+    int open = 0;
+    for (int64_t minute = 0; minute < 7 * 1440; ++minute)
+    {
+      open += cal.isOpen(kWedMidnight + minute * 60 * kNsPerSec) ? 1 : 0;
+    }
+    return open;
+  };
+  EXPECT_EQ(countOpen(TradingCalendar::session(22 * 60, 5 * 60, 0x7F)), 7 * 7 * 60);
+  EXPECT_EQ(countOpen(TradingCalendar::session(22 * 60, 5 * 60, 0x3E)), 5 * 7 * 60);
+  EXPECT_EQ(countOpen(TradingCalendar::session(22 * 60, 0, 0x7F)), 7 * 2 * 60);
+}
+
+TEST(TradingCalendarTest, SessionOverMidnightEdges)
+{
+  const auto cal = TradingCalendar::session(22 * 60, 5 * 60, 0x7F);
+  EXPECT_FALSE(cal.isOpen(atUtc(kWedMidnight, 21, 59)));
+  EXPECT_TRUE(cal.isOpen(atUtc(kWedMidnight, 22, 0)));
+  EXPECT_TRUE(cal.isOpen(atUtc(kWedMidnight, 23, 59)));
+  EXPECT_TRUE(cal.isOpen(atUtc(kWedMidnight, 24, 0)));
+  EXPECT_TRUE(cal.isOpen(atUtc(kWedMidnight, 28, 59)));
+  EXPECT_FALSE(cal.isOpen(atUtc(kWedMidnight, 29, 0)));
+}
+
+// The mask means the day on which the session opens.
+TEST(TradingCalendarTest, SessionOverMidnightFirstAndLastDayOfTheMask)
+{
+  const auto cal = TradingCalendar::session(22 * 60, 5 * 60, 0x3E);
+  const int64_t monday = kWedMidnight - 2LL * 86'400 * kNsPerSec;    // 2024-01-01
+  const int64_t saturday = kWedMidnight + 3LL * 86'400 * kNsPerSec;  // 2024-01-06
+  EXPECT_FALSE(cal.isOpen(atUtc(monday, 0, 0)));
+  EXPECT_FALSE(cal.isOpen(atUtc(monday, 4, 59)));
+  EXPECT_TRUE(cal.isOpen(atUtc(monday, 22, 0)));
+  EXPECT_TRUE(cal.isOpen(atUtc(saturday, 0, 0)));
+  EXPECT_TRUE(cal.isOpen(atUtc(saturday, 4, 59)));
+  EXPECT_FALSE(cal.isOpen(atUtc(saturday, 5, 0)));
+  EXPECT_FALSE(cal.isOpen(atUtc(saturday, 22, 0)));
+}
+
+TEST(TradingCalendarTest, SessionRefusesMinutesThatMakeNoWindow)
+{
+  EXPECT_THROW(TradingCalendar::session(600, 600, 0x7F), LrvxError);
+  EXPECT_THROW(TradingCalendar::session(-1, 600, 0x7F), LrvxError);
+  EXPECT_THROW(TradingCalendar::session(600, 1441, 0x7F), LrvxError);
+  EXPECT_NO_THROW(TradingCalendar::session(0, 1440, 0x7F));
+}
