@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 
 namespace lrvx
 {
@@ -47,14 +48,21 @@ class ExchangeClockSync
     {
       return false;  // RTT > 10s or negative
     }
-    if (exchangeNs < localSendNs - 3600'000'000'000LL) [[unlikely]]
+    if (exchangeNs < localSendNs - kMaxDriftNs) [[unlikely]]
     {
-      return false;  // Clock drift > 1 hour
+      return false;  // Exchange clock > 1 hour behind
     }
 
     auto& s = _states[exchange];
     int64_t oneWay = rtt / 2;
     int64_t rawOffset = exchangeNs - (localSendNs + oneWay);
+
+    // With steady_clock the offset is decades, so only later samples can be
+    // refused for being too far ahead: by their distance to the current offset.
+    if (s.sampleCount > 0 && std::abs(rawOffset - s.offsetNs) > kMaxDriftNs) [[unlikely]]
+    {
+      return false;
+    }
 
     // EMA update (alpha = 0.1)
     if (s.sampleCount == 0)
@@ -65,11 +73,11 @@ class ExchangeClockSync
     }
     else
     {
-      s.offsetNs = (s.offsetNs * 9 + rawOffset) / 10;
+      s.offsetNs += (rawOffset - s.offsetNs) / 10;
       s.latencyNs = (s.latencyNs * 9 + oneWay) / 10;
 
       // Variance accumulator for confidence interval
-      int64_t diff = rawOffset - s.offsetNs;
+      double diff = static_cast<double>(rawOffset - s.offsetNs);
       s.varianceAcc = (s.varianceAcc * 9 + diff * diff) / 10;
     }
 
@@ -87,8 +95,7 @@ class ExchangeClockSync
     const auto& s = _states[exchange];
     return {
         .offsetNs = s.offsetNs,
-        .confidenceNs =
-            static_cast<int64_t>(2 * std::sqrt(static_cast<double>(s.varianceAcc))),
+        .confidenceNs = static_cast<int64_t>(2 * std::sqrt(s.varianceAcc)),
         .latencyNs = s.latencyNs,
         .sampleCount = s.sampleCount};
   }
@@ -142,11 +149,13 @@ class ExchangeClockSync
   void resetAll() { _states = {}; }
 
  private:
+  static constexpr int64_t kMaxDriftNs = 3600'000'000'000LL;
+
   struct ClockState
   {
     int64_t offsetNs{0};
     int64_t latencyNs{0};
-    int64_t varianceAcc{0};
+    double varianceAcc{0};
     uint32_t sampleCount{0};
   };
 

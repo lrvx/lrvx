@@ -7,6 +7,9 @@
  * full license information.
  */
 
+#include <cstdlib>
+#include <cmath>
+#include <chrono>
 #include <gtest/gtest.h>
 
 #include "lrvx/book/composite_book_matrix.h"
@@ -183,6 +186,91 @@ TEST(ExchangeClockSyncTest, RejectsLargeClockDrift)
 
   // Exchange time is more than 1 hour behind local
   EXPECT_FALSE(sync.recordSample(0, 3600'000'000'001LL, 0, 3600'000'000'002LL));
+}
+
+namespace
+{
+constexpr int64_t kSecondNs = 1'000'000'000LL;
+constexpr int64_t kHourNs = 3600 * kSecondNs;
+
+// One sample with a 20 ms round trip and the given offset.
+bool recordOffset(ExchangeClockSync<4>& sync, int64_t localNs, int64_t offsetNs)
+{
+  return sync.recordSample(0, localNs, localNs + 10'000'000 + offsetNs, localNs + 20'000'000);
+}
+}  // namespace
+
+TEST(ExchangeClockSyncTest, LargeOffsetDoesNotOverflow)
+{
+  // steady_clock: time since boot, far from the exchange time. system_clock: close to it.
+  const int64_t unixNs = 1'800'000'000 * kSecondNs;
+  for (const int64_t local : {1'000 * kSecondNs, unixNs})
+  {
+    ExchangeClockSync<4> sync;
+    for (int i = 0; i < 20; ++i)
+    {
+      ASSERT_TRUE(recordOffset(sync, local + i * kSecondNs, unixNs - local));
+    }
+    EXPECT_EQ(sync.estimate(0).offsetNs, unixNs - local);
+    EXPECT_EQ(sync.estimate(0).confidenceNs, 0);
+  }
+}
+
+TEST(ExchangeClockSyncTest, ExchangeClockJump)
+{
+  for (const int64_t jump : {4 * kSecondNs, 600 * kSecondNs, -4 * kSecondNs, -600 * kSecondNs})
+  {
+    ExchangeClockSync<4> sync;
+    ASSERT_TRUE(recordOffset(sync, 2 * kHourNs, 0));
+    ASSERT_TRUE(recordOffset(sync, 2 * kHourNs, jump));
+    EXPECT_EQ(sync.estimate(0).offsetNs, jump / 10);
+    // one tenth of (9/10 jump)^2, two sigma
+    EXPECT_NEAR(sync.estimate(0).confidenceNs, 2 * 0.9 * std::abs(jump) / std::sqrt(10.0), 2);
+  }
+}
+
+TEST(ExchangeClockSyncTest, RefusesSampleMoreThanAnHourFromTheEstimate)
+{
+  for (const int64_t start : {int64_t{0}, 500'000 * kHourNs})
+  {
+    for (const int64_t sign : {1, -1})
+    {
+      ExchangeClockSync<4> sync;
+      ASSERT_TRUE(recordOffset(sync, 2 * kHourNs, start));
+      EXPECT_FALSE(recordOffset(sync, 2 * kHourNs, start + sign * (kHourNs + 1)));
+      EXPECT_EQ(sync.estimate(0).sampleCount, 1);
+      EXPECT_EQ(sync.estimate(0).offsetNs, start);
+      EXPECT_TRUE(recordOffset(sync, 2 * kHourNs, start + sign * kHourNs));
+    }
+  }
+}
+
+TEST(ExchangeClockSyncTest, SteadyClockExampleFromReferencePage)
+{
+  ExchangeClockSync<4> sync;
+  auto serverTime = []
+  {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+  };
+  auto steadyNow = []
+  {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  };
+
+  for (int i = 0; i < 20; ++i)
+  {
+    const int64_t localSend = steadyNow();
+    const int64_t server = serverTime();
+    const int64_t localRecv = steadyNow() + 1;  // never a zero round trip
+    ASSERT_TRUE(sync.recordSample(0, localSend, server, localRecv));
+  }
+
+  EXPECT_TRUE(sync.hasReliableSync(0));
+  EXPECT_NEAR(sync.toExchangeTimeNs(0, steadyNow()), serverTime(), kSecondNs);
 }
 
 TEST(ExchangeClockSyncTest, EMASmoothing)
