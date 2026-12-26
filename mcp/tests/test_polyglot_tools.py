@@ -364,6 +364,49 @@ def test_docs_search_explicit_phrase_still_works():
     assert "docs/" in out
 
 
+@pytest.mark.parametrize("query, words", [
+    ("on_trade", "on_trade"),
+    ("lrvx::venue", "lrvx venue"),
+    ("C++ API (stable)", "C API stable"),
+    ("tape: record", "tape record"),
+    ("record AND (tape", "record tape"),
+    ('"walk forward', "walk forward"),
+])
+def test_docs_search_punctuation_falls_back_to_plain_words(query, words):
+    """Text that is not a valid FTS5 expression finds what its words find."""
+    def hits(text):
+        out = docs_search_tool.docs_search(text, k=5)
+        return [line for line in out.splitlines() if line.startswith("## `")]
+
+    assert hits(query)
+    assert hits(query) == hits(words)
+
+
+@pytest.mark.parametrize("query", [
+    '"walk forward"',
+    "tape AND record",
+    "walkforward OR tape",
+    "tape NOT bracket",
+    "backtest*",
+    "title: tape",
+])
+def test_docs_search_operators_reach_fts5_unchanged(query, monkeypatch):
+    seen = []
+    search = docs_search_tool._search
+    monkeypatch.setattr(docs_search_tool, "_search",
+                        lambda db, q, k: seen.append(q) or search(db, q, k))
+    out = docs_search_tool.docs_search(query, k=3)
+    assert seen == [query]
+    assert "docs/" in out
+
+
+@pytest.mark.parametrize("query", ["???", "(", ":: *", "NOT"])
+def test_docs_search_without_words_gives_a_short_message(query):
+    out = docs_search_tool.docs_search(query)
+    assert "no words" in out
+    assert "fts5" not in out.lower()
+
+
 def test_docs_search_unknown_query_is_friendly():
     out = docs_search_tool.docs_search("xyzpdq nonexistentterm zzzqqq")
     assert "no matches" in out.lower()
