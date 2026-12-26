@@ -110,8 +110,8 @@ class FakeOrderExchange:
             return {"id": oid}
         return dict(self.orders[oid])
 
-    async def fetch_order(self, oid, sym=None):
-        self.calls.append(("fetch", oid, sym))
+    async def fetch_order(self, oid, sym=None, params=None):
+        self.calls.append(("fetch", oid, sym, params))
         await asyncio.sleep(0)
         if oid in self.fail_fetch:
             raise RuntimeError(f"fetch of {oid} failed")

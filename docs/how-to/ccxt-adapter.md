@@ -131,8 +131,9 @@ reported through `on_error`.
 
 When the orders stream has failed and is subscribed again, the broker calls `fetch_order(id, symbol)`
 once for each of those orders and treats the answer like an update of the stream, so a fill or a
-cancel that happened in between still reaches the strategy. It does so `retry_initial_delay` seconds
-after it subscribes, to give the subscription time to open. An order that cannot be fetched is
+cancel that happened in between still reaches the strategy. It does so `orders_check_delay` seconds
+(5 by default) after it subscribes, to give the new connection time to open and sign in; raise it if
+yours takes longer, because a fill between the check and that moment is missed. An order that cannot be fetched is
 reported through `on_error`. On an exchange without `fetch_order` nothing is checked, and the broker
 logs one warning.
 
@@ -186,6 +187,7 @@ broker = CcxtBroker(
     retry_initial_delay=1.0,    # first sleep after a failure
     retry_max_delay=60.0,       # cap
     retry_multiplier=2.0,       # delay *= multiplier on each consecutive fail
+    orders_check_delay=5.0,     # from subscribing to orders again to checking them
 )
 ```
 

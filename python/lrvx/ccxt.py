@@ -358,6 +358,13 @@ _BOOK_DEPTH_OVERRIDE = {
     "bitget": 15,
 }
 
+# Per-exchange ``params`` for ``fetch_order``. On a Bybit unified account
+# ccxt raises ArgumentsRequired without sending anything unless the caller
+# acknowledges that only the last 500 orders can be asked for.
+_FETCH_ORDER_PARAMS = {
+    "bybit": {"acknowledged": True},
+}
+
 
 # ── Broker ─────────────────────────────────────────────────────────────
 
@@ -386,6 +393,11 @@ class CcxtBroker:
         ``retry_multiplier`` after each consecutive failure, caps at
         ``retry_max_delay``, and resets to the initial value after a
         successful yield.
+    orders_check_delay
+        Seconds between subscribing to the orders stream again and asking
+        the exchange for the tracked orders. The new connection has to be
+        open and authenticated by then: a fill between the check and that
+        moment is on neither.
     on_error
         Callable ``(context_str, exception) -> None`` for stream and
         order errors. ``context_str`` is the ccxt symbol or a short
@@ -405,6 +417,7 @@ class CcxtBroker:
     retry_initial_delay: float = 1.0
     retry_max_delay: float = 60.0
     retry_multiplier: float = 2.0
+    orders_check_delay: float = 5.0
 
     on_error: Optional[Callable[[str, BaseException], None]] = None
     exchange: Any = None
@@ -443,6 +456,8 @@ class CcxtBroker:
             raise ValueError("retry_initial_delay must be > 0")
         if self.retry_max_delay < self.retry_initial_delay:
             raise ValueError("retry_max_delay must be >= retry_initial_delay")
+        if self.orders_check_delay < 0:
+            raise ValueError("orders_check_delay must be >= 0")
         if self.retry_multiplier < 1.0:
             raise ValueError("retry_multiplier must be >= 1")
         if self.on_error is None:
@@ -767,13 +782,13 @@ class CcxtBroker:
         The subscription goes first: what happens after it is open arrives
         on it, and what happened before is there for ``on_reconnect`` to
         find. ccxt does not say when a subscription is open, so it is given
-        ``retry_initial_delay`` seconds. One that fails within that time is
+        ``orders_check_delay`` seconds. One that fails within that time is
         a failed attempt, not a reconnect, and ``on_reconnect`` is not
         called for it.
         """
         task = asyncio.ensure_future(subscription)
         try:
-            await asyncio.wait({task}, timeout=self.retry_initial_delay)
+            await asyncio.wait({task}, timeout=self.orders_check_delay)
             if not task.done() or task.exception() is None:
                 await on_reconnect()
             return await task
@@ -873,9 +888,10 @@ class CcxtBroker:
                     "%s does not support fetch_order: order updates sent while the "
                     "orders stream was down may be missed", self.exchange_id)
             return
+        params = _FETCH_ORDER_PARAMS.get(self.exchange_id, {})
         for sym, ccxt_id in tracked:
             try:
-                o = await fetch(ccxt_id, sym)
+                o = await fetch(ccxt_id, sym, dict(params))
                 # Cancelled or replaced while the request was under way: that
                 # answer has been reported, and this one is older.
                 if ccxt_id in self._ccxt_orders_by_sym.get(sym, ()):
