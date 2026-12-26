@@ -23,6 +23,9 @@ namespace detail
 // once the NaN slides out, matching the NaN-tolerant contract EMA/RSI have
 // (see NaNInputSkipped / NaNInputHandled). A zero period has no well-defined
 // window and never produces a value.
+//
+// Infinite values are counted and left out of the sum the same way, since
+// inf - inf would otherwise leave the sum NaN for good.
 class SmaKernel
 {
  public:

@@ -476,6 +476,88 @@ TEST(SMA, NaNInMiddleRecovers)
   EXPECT_NEAR(result[9], 9.0, 1e-10);  // window [8,9,10]
 }
 
+static void expectSmaStreamMatches(const std::vector<double>& input, const std::vector<double>& batch)
+{
+  SMA stream(3);
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    stream.update(input[i]);
+    if (std::isnan(batch[i]))
+    {
+      EXPECT_TRUE(std::isnan(stream.value()));
+    }
+    else
+    {
+      EXPECT_SAME_VALUE(stream.value(), batch[i]);
+    }
+  }
+}
+
+// An infinite value is treated as missing, like NaN: windows that hold it give
+// NaN, and the average comes back once it slides out.
+TEST(SMA, InfinityInMiddleRecovers)
+{
+  SMA sma(3);
+  std::vector<double> input = {1, 2, 4, std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = sma.compute(input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_FALSE(std::isnan(result[6]));
+  EXPECT_NEAR(result[6], 5.0, 1e-10);
+  EXPECT_NEAR(result[7], 7.0, 1e-10);
+
+  expectSmaStreamMatches(input, result);
+}
+
+TEST(SMA, NegativeInfinityInMiddleRecovers)
+{
+  SMA sma(3);
+  std::vector<double> input = {1, 2, 4, -std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = sma.compute(input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_FALSE(std::isnan(result[6]));
+  EXPECT_NEAR(result[6], 5.0, 1e-10);
+  EXPECT_NEAR(result[7], 7.0, 1e-10);
+
+  expectSmaStreamMatches(input, result);
+}
+
+TEST(SMA, OppositeInfinitiesInWindowRecovers)
+{
+  SMA sma(3);
+  std::vector<double> input = {1, 2, 4, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = sma.compute(input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_TRUE(std::isnan(result[6]));
+  EXPECT_NEAR(result[7], 5.0, 1e-10);
+  EXPECT_NEAR(result[8], 7.0, 1e-10);
+
+  expectSmaStreamMatches(input, result);
+}
+
+TEST(SMA, InfinityAtStartRecovers)
+{
+  SMA sma(3);
+  std::vector<double> input = {std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = sma.compute(input);
+  EXPECT_TRUE(std::isnan(result[0]));
+  EXPECT_TRUE(std::isnan(result[1]));
+  EXPECT_TRUE(std::isnan(result[2]));
+  EXPECT_FALSE(std::isnan(result[3]));
+  EXPECT_NEAR(result[3], 5.0, 1e-10);
+  EXPECT_NEAR(result[4], 7.0, 1e-10);
+
+  expectSmaStreamMatches(input, result);
+}
+
 TEST(SMA, ZeroPeriodIsSafeNotOutOfBounds)
 {
   // period=0 has no well-defined window. Before the fix, `_period - 1`
@@ -534,6 +616,68 @@ TEST(Bollinger, NaNInputSkipped)
   EXPECT_GT(result.upper[4], result.middle[4]);
   EXPECT_LT(result.lower[4], result.middle[4]);
   EXPECT_FALSE(std::isnan(result.middle[6]));
+}
+
+// The bands are NaN in [firstNan, recovered) and correct from `recovered` on.
+static void expectBollingerRecovers(const std::vector<double>& input, size_t firstNan, size_t recovered)
+{
+  const auto batch = Bollinger(3, 2.0).compute(input);
+  for (size_t i = firstNan; i < recovered; ++i)
+  {
+    EXPECT_TRUE(std::isnan(batch.upper[i]));
+    EXPECT_TRUE(std::isnan(batch.middle[i]));
+    EXPECT_TRUE(std::isnan(batch.lower[i]));
+  }
+
+  const double width = 2.0 * std::sqrt(8.0 / 3.0);
+  EXPECT_NEAR(batch.upper[recovered], 5.0 + width, 1e-10);
+  EXPECT_NEAR(batch.middle[recovered], 5.0, 1e-10);
+  EXPECT_NEAR(batch.lower[recovered], 5.0 - width, 1e-10);
+  EXPECT_NEAR(batch.upper[recovered + 1], 7.0 + width, 1e-10);
+  EXPECT_NEAR(batch.middle[recovered + 1], 7.0, 1e-10);
+  EXPECT_NEAR(batch.lower[recovered + 1], 7.0 - width, 1e-10);
+
+  Bollinger stream(3, 2.0);
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    stream.update(input[i]);
+    if (std::isnan(batch.middle[i]))
+    {
+      EXPECT_TRUE(std::isnan(stream.upperValue()));
+      EXPECT_TRUE(std::isnan(stream.middleValue()));
+      EXPECT_TRUE(std::isnan(stream.lowerValue()));
+    }
+    else
+    {
+      EXPECT_SAME_VALUE(stream.upperValue(), batch.upper[i]);
+      EXPECT_SAME_VALUE(stream.middleValue(), batch.middle[i]);
+      EXPECT_SAME_VALUE(stream.lowerValue(), batch.lower[i]);
+    }
+  }
+}
+
+TEST(Bollinger, InfinityInMiddleRecovers)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  expectBollingerRecovers({1, 2, 4, inf, 3, 7, 5, 9, 6}, 3, 6);
+}
+
+TEST(Bollinger, NegativeInfinityInMiddleRecovers)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  expectBollingerRecovers({1, 2, 4, -inf, 3, 7, 5, 9, 6}, 3, 6);
+}
+
+TEST(Bollinger, OppositeInfinitiesInWindowRecovers)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  expectBollingerRecovers({1, 2, 4, inf, -inf, 3, 7, 5, 9, 6}, 3, 7);
+}
+
+TEST(Bollinger, InfinityAtStartRecovers)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  expectBollingerRecovers({inf, 3, 7, 5, 9, 6}, 0, 3);
 }
 
 TEST(Bollinger, ZeroPeriodIsSafeNotOutOfBounds)
@@ -625,6 +769,86 @@ TEST(CCI, NaNInputSkipped)
   EXPECT_TRUE(std::isnan(result[3]));
   ASSERT_FALSE(std::isnan(result[4]));
   EXPECT_FALSE(std::isnan(result[6]));
+}
+
+static void expectCciStreamMatches(const std::vector<double>& input, const std::vector<double>& batch)
+{
+  CCI stream(3);
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    stream.update(input[i], input[i], input[i]);
+    if (std::isnan(batch[i]))
+    {
+      EXPECT_TRUE(std::isnan(stream.value()));
+    }
+    else
+    {
+      EXPECT_SAME_VALUE(stream.value(), batch[i]);
+    }
+  }
+}
+
+TEST(CCI, InfinityInMiddleRecovers)
+{
+  CCI cci(3);
+  std::vector<double> input = {1, 2, 4, std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = cci.compute(input, input, input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_FALSE(std::isnan(result[6]));
+  EXPECT_NEAR(result[6], 0.0, 1e-10);
+  EXPECT_NEAR(result[7], 100.0, 1e-10);
+
+  expectCciStreamMatches(input, result);
+}
+
+TEST(CCI, NegativeInfinityInMiddleRecovers)
+{
+  CCI cci(3);
+  std::vector<double> input = {1, 2, 4, -std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = cci.compute(input, input, input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_FALSE(std::isnan(result[6]));
+  EXPECT_NEAR(result[6], 0.0, 1e-10);
+  EXPECT_NEAR(result[7], 100.0, 1e-10);
+
+  expectCciStreamMatches(input, result);
+}
+
+TEST(CCI, OppositeInfinitiesInWindowRecovers)
+{
+  CCI cci(3);
+  std::vector<double> input = {1, 2, 4, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = cci.compute(input, input, input);
+  EXPECT_FALSE(std::isnan(result[2]));
+  EXPECT_TRUE(std::isnan(result[3]));
+  EXPECT_TRUE(std::isnan(result[4]));
+  EXPECT_TRUE(std::isnan(result[5]));
+  EXPECT_TRUE(std::isnan(result[6]));
+  EXPECT_NEAR(result[7], 0.0, 1e-10);
+  EXPECT_NEAR(result[8], 100.0, 1e-10);
+
+  expectCciStreamMatches(input, result);
+}
+
+TEST(CCI, InfinityAtStartRecovers)
+{
+  CCI cci(3);
+  std::vector<double> input = {std::numeric_limits<double>::infinity(), 3, 7, 5, 9, 6};
+  auto result = cci.compute(input, input, input);
+  EXPECT_TRUE(std::isnan(result[0]));
+  EXPECT_TRUE(std::isnan(result[1]));
+  EXPECT_TRUE(std::isnan(result[2]));
+  EXPECT_FALSE(std::isnan(result[3]));
+  EXPECT_NEAR(result[3], 0.0, 1e-10);
+  EXPECT_NEAR(result[4], 100.0, 1e-10);
+
+  expectCciStreamMatches(input, result);
 }
 
 TEST(CCI, ZeroPeriodIsSafeNotOutOfBounds)
