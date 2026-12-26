@@ -19967,6 +19967,11 @@
         },
         {
           "kind": "method",
+          "name": "reset",
+          "parent": "HeikinAshiBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "shouldClose",
           "parent": "HeikinAshiBarPolicy"
         },
