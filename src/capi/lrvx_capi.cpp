@@ -1164,6 +1164,7 @@ void lrvx_indicator_adx(const double* high, const double* low, const double* clo
                         size_t period, double* adx_out, double* plus_di_out, double* minus_di_out)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
+  indicator::requireParams("adx", {period});
   indicator::ADX adx(period);
   auto result = adx.compute(std::span<const double>(high, len), std::span<const double>(low, len),
                             std::span<const double>(close, len));

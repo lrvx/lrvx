@@ -11,7 +11,9 @@ the interpreter. At the floor nothing changes.
 
 from __future__ import annotations
 
+import re
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -78,6 +80,28 @@ class IndicatorParamFloorTests(unittest.TestCase):
 
     def test_kama_batch_refuses_a_zero_period(self):
         self._refused(lambda: lrvx.kama(C, 0), "kama batch 0")
+
+    def test_adx_refuses_a_zero_period(self):
+        # Not in the registry (three series), so it has no class.
+        self._refused(lambda: lrvx.adx(H, L, C, 0), "adx batch 0")
+        lrvx.adx(H, L, C, 1)
+
+    def test_every_indicator_with_a_length_has_a_floor(self):
+        # A new indicator class whose constructor takes a size_t must get a
+        # row in params.h, also when it is not in the registry.
+        include = Path(__file__).resolve().parents[2] / "include" / "lrvx" / "indicator"
+        params = (include / "params.h").read_text(encoding="utf-8")
+        rows = {row.replace("_", "") for row in re.findall(r'^    \{"(\w+)", \{', params, re.M)}
+        with_length = set()
+        for header in include.glob("*.h"):
+            text = header.read_text(encoding="utf-8")
+            for cls in re.findall(r"^class (\w+)", text, re.M):
+                if re.search(rf"^  (?:explicit )?{cls}\([^)]*\bsize_t\b", text, re.M):
+                    with_length.add(cls.lower())
+        # Building blocks of the indicators, not callable from a binding, and
+        # VWAP, whose rolling window the bindings check themselves.
+        with_length = {c for c in with_length if not c.endswith("kernel")} - {"ring", "vwap"}
+        self.assertEqual(with_length, rows)
 
     def test_at_the_floor_it_works(self):
         for name, (cls, floor, batch) in ROWS.items():

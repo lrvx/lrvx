@@ -410,9 +410,7 @@ inline void bindIndicators(py::module_& m)
         lrvx::indicator::AdxResult result;
         {
           py::gil_scoped_release release;
-          result = lrvx::indicator::ADX(period).compute(
-              std::span<const double>(h, n), std::span<const double>(l, n),
-              std::span<const double>(c, n));
+          result = checkedIndicator<lrvx::indicator::ADX>("adx", period).compute(std::span<const double>(h, n), std::span<const double>(l, n), std::span<const double>(c, n));
         }
         py::array_t<double> adx_out(n), pdi(n), ndi(n);
         fillArray(adx_out.mutable_data(), result.adx.data(), n);
