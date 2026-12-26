@@ -85,7 +85,7 @@ needed.
 | 24     | 8    | qty_raw        | Quantity (fixed-point)           |
 | 32     | 8    | trade_id       | Exchange trade ID                |
 | 40     | 4    | symbol_id      | Symbol registry ID               |
-| 44     | 1    | side           | 0=sell, 1=buy                    |
+| 44     | 1    | side           | 0=buy, 1=sell                    |
 | 45     | 1    | instrument     | Instrument type                  |
 | 46     | 2    | exchange_id    | Exchange identifier              |
 
