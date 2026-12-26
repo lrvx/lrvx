@@ -74,6 +74,11 @@ What the broker does
   the seed goes to the one attached strategy that trades the symbol;
   with several, none is seeded and ``on_error`` says so: call
   ``broker.runner.seed_position`` for the one that holds it.
+  ``fetch_positions()`` retries ``ccxt.NetworkError`` with the stream
+  backoff delays before starting streams, swallows ``NotSupported`` on
+  spot exchanges, and raises any other error out of ``run()``; a failed
+  ``fetch_balance()`` goes to ``on_error("balance", ...)`` without
+  blocking startup, and ``reconcile=False`` skips both.
 - Stream errors are reported via ``on_error`` and retried with
   exponential backoff (configurable via ``retry_initial_delay``,
   ``retry_max_delay``, ``retry_multiplier``). Delay resets to
@@ -301,6 +306,44 @@ _FINISHED_ORDERS_KEPT = 4096
 _TRIGGER_AT_MARKET_TYPES = frozenset(
     {"stop_market", "take_profit_market", "trailing_stop_market"})
 
+# Exception class names from ccxt's NetworkError branch, used when ccxt is not
+# installed (or when tests inject fake exchange errors without importing it).
+_CCXT_NETWORK_ERROR_NAMES = frozenset({
+    "NetworkError",
+    "DDoSProtection",
+    "RateLimitExceeded",
+    "ExchangeNotAvailable",
+    "OnMaintenance",
+    "InvalidNonce",
+    "ChecksumError",
+    "RequestTimeout",
+})
+
+
+def _ccxt_error_class(name: str) -> Optional[type]:
+    try:
+        import ccxt  # type: ignore
+    except ImportError:
+        return None
+    cls = getattr(ccxt, name, None)
+    return cls if isinstance(cls, type) else None
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return True
+    net_cls = _ccxt_error_class("NetworkError")
+    if net_cls is not None and isinstance(exc, net_cls):
+        return True
+    return any(cls.__name__ in _CCXT_NETWORK_ERROR_NAMES for cls in type(exc).__mro__)
+
+
+def _is_not_supported(exc: BaseException) -> bool:
+    ns_cls = _ccxt_error_class("NotSupported")
+    if ns_cls is not None and isinstance(exc, ns_cls):
+        return True
+    return any("notsupported" in cls.__name__.lower() for cls in type(exc).__mro__)
+
 
 @dataclass
 class _PlacedOrder:
@@ -433,6 +476,7 @@ class CcxtBroker:
     _tasks: list = field(default_factory=list, init=False, repr=False)
     _loop: Optional[asyncio.AbstractEventLoop] = field(default=None, init=False, repr=False)
     _markets_loaded: bool = field(default=False, init=False, repr=False)
+    _stopped: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.retry_initial_delay <= 0:
@@ -515,7 +559,8 @@ class CcxtBroker:
                         self.on_error("exchange.close", e)
 
     async def stop(self) -> None:
-        """Cancel all stream tasks. Idempotent. Does not close exchange."""
+        """Cancel all running tasks. Idempotent. Does not close exchange."""
+        self._stopped = True
         for t in self._tasks:
             t.cancel()
         if self._tasks:
@@ -660,7 +705,10 @@ class CcxtBroker:
         cancelled (typically via ``Ctrl+C`` or an outer ``async
         with`` exit).
         """
+        self._stopped = False
         await self._ensure_exchange()
+        if self._stopped:
+            return
         valid = {"trades", "book", "bbo", "orders"}
         unknown = [s for s in streams if s not in valid]
         if unknown:
@@ -686,7 +734,27 @@ class CcxtBroker:
         self._loop = asyncio.get_running_loop()
 
         if reconcile:
-            await self._reconcile_positions()
+            reconcile_task = asyncio.create_task(
+                self._reconcile_positions(),
+                name="ccxt-reconcile",
+            )
+            self._tasks.append(reconcile_task)
+            try:
+                await reconcile_task
+            except asyncio.CancelledError:
+                reconcile_task.cancel()
+                try:
+                    await reconcile_task
+                except asyncio.CancelledError:
+                    pass
+                if self._stopped:
+                    return
+                raise
+            finally:
+                if reconcile_task in self._tasks:
+                    self._tasks.remove(reconcile_task)
+            if self._stopped:
+                return
 
         if "trades" in streams:
             for ccxt_sym, lrvx_sym in self._ccxt_to_sym.items():
@@ -1173,11 +1241,21 @@ class CcxtBroker:
     # ── Position reconciliation ───────────────────────────────────────
 
     async def _reconcile_positions(self) -> None:
-        """Fetch balance / positions, dispatch to strategy callbacks.
+        """Fetch balance and positions before streams start.
 
-        Both calls are best-effort. ``fetch_positions`` is a derivatives
-        concept; spot-only exchanges raise ``NotSupported``, which the
-        broker swallows and proceeds with an empty position list.
+        ``fetch_balance`` is best-effort: failures go to ``on_error("balance",
+        ...)`` and do not block startup.
+
+        ``fetch_positions`` runs before streams start so strategies do not
+        trade from a zero position while the account already holds one:
+
+        - ``ccxt.NetworkError`` (including timeouts): reported via
+          ``on_error("positions", ...)`` and retried with the stream backoff
+          delays until it succeeds or is cancelled.
+        - ``NotSupported`` (spot-only exchanges): swallowed and startup
+          continues with an empty position list.
+        - Any other error (such as a key without permission): raised out of
+          ``run()``.
         """
         try:
             await self.exchange.fetch_balance()
@@ -1188,17 +1266,30 @@ class CcxtBroker:
                 self.on_error("balance", e)
 
         positions: list = []
-        try:
-            res = await self.exchange.fetch_positions()
-            if isinstance(res, list):
-                positions = res
-        except asyncio.CancelledError:
-            raise
-        except BaseException as e:
-            msg = str(e).lower()
-            if "notsupported" not in type(e).__name__.lower() and "not support" not in msg:
-                if self.on_error:
-                    self.on_error("positions", e)
+        delay = self.retry_initial_delay
+        while not self._stopped:
+            try:
+                res = await self.exchange.fetch_positions()
+                if isinstance(res, list):
+                    positions = res
+                break
+            except asyncio.CancelledError:
+                raise
+            except BaseException as e:
+                if self._stopped:
+                    return
+                if _is_not_supported(e):
+                    break
+                if _is_network_error(e):
+                    if self.on_error:
+                        self.on_error("positions", e)
+                    await asyncio.sleep(delay)
+                    delay = min(delay * self.retry_multiplier, self.retry_max_delay)
+                    continue
+                raise
+
+        if self._stopped or self._runner is None:
+            return
 
         for pos in positions:
             ccxt_sym = pos.get("symbol", "")
