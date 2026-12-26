@@ -39,15 +39,16 @@ class TradingCalendar
   // When the close is earlier than the open, the session goes on into the next
   // day. The mask means the day on which the session opens: with Monday to
   // Friday, 22:00-05:00 is open early on Saturday, and closed early on Monday.
-  // Throws when open and close are equal, or outside 0 to 1440.
+  // Throws when open and close are equal, when the open is outside 0 to 1439, or
+  // the close outside 0 to 1440.
   static TradingCalendar session(int openMinUtc, int closeMinUtc, uint8_t weekdayMask)
   {
-    if (openMinUtc < 0 || openMinUtc > 1440 || closeMinUtc < 0 || closeMinUtc > 1440 ||
+    if (openMinUtc < 0 || openMinUtc > 1439 || closeMinUtc < 0 || closeMinUtc > 1440 ||
         openMinUtc == closeMinUtc)
     {
       throw LrvxError("E_VAL_002",
-                      "TradingCalendar::session: open and close must be different minutes from 0 to "
-                      "1440, got open=" +
+                      "TradingCalendar::session: open must be from 0 to 1439, close from 0 to 1440, "
+                      "and they must differ, got open=" +
                           std::to_string(openMinUtc) + ", close=" + std::to_string(closeMinUtc));
     }
     TradingCalendar c;

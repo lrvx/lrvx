@@ -109,5 +109,7 @@ TEST(TradingCalendarTest, SessionRefusesMinutesThatMakeNoWindow)
   EXPECT_THROW(TradingCalendar::session(600, 600, 0x7F), LrvxError);
   EXPECT_THROW(TradingCalendar::session(-1, 600, 0x7F), LrvxError);
   EXPECT_THROW(TradingCalendar::session(600, 1441, 0x7F), LrvxError);
+  EXPECT_THROW(TradingCalendar::session(1440, 0, 0x7F), LrvxError);
+  EXPECT_NO_THROW(TradingCalendar::session(1439, 0, 0x7F));
   EXPECT_NO_THROW(TradingCalendar::session(0, 1440, 0x7F));
 }
