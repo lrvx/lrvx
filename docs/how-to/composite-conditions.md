@@ -61,7 +61,7 @@ def spread_short(self) -> bool:
 
 ## Warmup contract
 
-A node returns `nan` for `.value()` when it does not yet have the bars it needs. The condition wrapping it returns `False` for `.value()` if a leaf is not ready, but the strategy should guard with `.is_ready()` to avoid acting on a partial state.
+A node returns `nan` for `.value()` when it does not yet have the bars it needs. In Python, a condition returns `False` for `.value()` until every leaf in its tree is ready. This includes `~cond`, `!=` and `a | b` with only one side ready. `False` before the warmup does not mean that the condition was checked, so guard with `.is_ready()` when the difference matters.
 
 ## Performance
 
