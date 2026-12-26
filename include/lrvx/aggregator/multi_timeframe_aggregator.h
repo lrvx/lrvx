@@ -26,8 +26,11 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <memory>
+#include <sstream>
+#include <stdexcept>
 
 namespace lrvx
 {
@@ -82,8 +85,14 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
   LRVX_FORCE_INLINE const SlotsArray& slots() const noexcept { return *_slots; }
 
  public:
+  // Each add...Interval checks its value the way the single-timeframe
+  // policies do for a caller, before it takes a slot: a time interval of zero
+  // divides by zero on the first trade, and a tick count or volume of zero
+  // closes a bar on every trade. A refused value throws std::invalid_argument
+  // and leaves the table as it was.
   size_t addTimeInterval(std::chrono::seconds interval)
   {
+    const TimeBarPolicy policy = TimeBarPolicy::fromCallerSeconds(static_cast<double>(interval.count()));
     if (_numSlots >= MaxTimeframes)
     {
       return MaxTimeframes;
@@ -92,13 +101,14 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
     const size_t idx = _numSlots++;
     auto& slot = slots()[idx];
     slot.tag = PolicyTag::Time;
-    new (&slot.storage.time) TimeBarPolicy(interval);
+    new (&slot.storage.time) TimeBarPolicy(policy);
     slot.timeframeId = TimeframeId::time(interval);
     return idx;
   }
 
   size_t addTickInterval(uint32_t tickCount)
   {
+    const TickBarPolicy policy = TickBarPolicy::fromCaller(tickCount);
     if (_numSlots >= MaxTimeframes)
     {
       return MaxTimeframes;
@@ -107,13 +117,20 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
     const size_t idx = _numSlots++;
     auto& slot = slots()[idx];
     slot.tag = PolicyTag::Tick;
-    new (&slot.storage.tick) TickBarPolicy(tickCount);
+    new (&slot.storage.tick) TickBarPolicy(policy);
     slot.timeframeId = TimeframeId::tick(tickCount);
     return idx;
   }
 
   size_t addVolumeInterval(double volumeThreshold)
   {
+    if (!std::isfinite(volumeThreshold))
+    {
+      std::ostringstream message;
+      message << "volume_threshold must be finite, got " << volumeThreshold;
+      throw std::invalid_argument(message.str());
+    }
+    const VolumeBarPolicy policy = VolumeBarPolicy::fromCallerDouble(volumeThreshold);
     if (_numSlots >= MaxTimeframes)
     {
       return MaxTimeframes;
@@ -122,7 +139,6 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
     const size_t idx = _numSlots++;
     auto& slot = slots()[idx];
     slot.tag = PolicyTag::Volume;
-    const VolumeBarPolicy policy = VolumeBarPolicy::fromDouble(volumeThreshold);
     new (&slot.storage.volume) VolumeBarPolicy(policy);
     // Derive the TimeframeId from the policy's own param() rather than
     // recomputing it independently from volumeThreshold: that mismatch was
