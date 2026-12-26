@@ -29,6 +29,8 @@ class Decimal {
 | --------------------------- | ---------------------------------------------------------------------------- |
 | `fromDouble(double)`        | Converts a floating-point value to scaled integer with rounding.             |
 | `toDouble()`                | Converts internal `_raw` value to `double` for logging/debugging.            |
+| `toExactString()`           | Every digit of the value, without trailing zeros. `operator<<` prints this.  |
+| `toString()`                | Rounds to six fractional digits, whatever the locale.                        |
 | `raw()`                     | Returns raw internal `int64_t` value.                                        |
 | `roundToTick()`             | Rounds to the nearest multiple of `TickSize`.                                |
 | `isZero()`                  | True if `_raw == 0`.                                                         |
