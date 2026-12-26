@@ -10033,36 +10033,35 @@ A `.clang-format` file is provided in the repository. All C++ code must be forma
 
 ### clang-format Setup
 
-Install clang-format 18.x:
+CI checks formatting with one exact version, and other major versions format
+differently. Install that one:
 
 ```bash
-sudo apt install -y wget gnupg lsb-release software-properties-common
-wget https://apt.llvm.org/llvm.sh
-chmod +x llvm.sh
-sudo ./llvm.sh 18
-sudo apt install -y clang-format-18
-sudo update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/clang-format-18 100
+pip install "clang-format==18.1.8"
 ```
 
 ### Pre-commit Hook
 
-A `pre-commit` hook is installed automatically during CMake configuration. It formats all changed `.cpp` and `.h` files before each commit.
-
-To install manually:
+`scripts/pre-commit` formats the changed C++ files and regenerates the files
+that are built from other files in the repository. Turn it on once per
+checkout:
 
 ```bash
-cp scripts/pre-commit .git/hooks/pre-commit
-chmod +x .git/hooks/pre-commit
+git config core.hooksPath scripts
 ```
+
+It needs `pip install pyyaml libclang` besides clang-format. A commit that
+changes `python/*.h` or `python/*.cpp` also needs a built `_lrvx` module.
 
 ## Pull Request Process
 
 1. Fork the repository
 2. Create a feature branch from `main`
 3. Make your changes
-4. Ensure code is formatted (`clang-format`)
-5. Add tests for new functionality
-6. Run tests: `ctest --output-on-failure`
+4. Add tests for new functionality
+5. Run tests: `ctest --output-on-failure`
+6. Format the code and regenerate the derived files. The commands are in
+   [Before you push](https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#before-you-push)
 7. Submit a pull request
 
 ## Guidelines

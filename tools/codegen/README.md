@@ -71,7 +71,7 @@ tools/codegen/
 include/lrvx/capi/
 ├── lrvx_export.h                 # LRVX_EXPORT(...) macro definition
 ├── lrvx_capi_spec.hpp            # the IDL — annotated declarations
-├── lrvx_capi.h                   # the live hand-written C header (untouched for now)
+├── lrvx_capi.h                   # the live C header, kept by hand
 └── ...
 ```
 
@@ -120,10 +120,11 @@ Unknown keys are kept on the IR for emitters to consume.
 
 ## Adding a new function to the slice
 
-1. Add an annotated declaration to `lrvx_capi_spec.hpp`.
+1. Add an annotated declaration to `lrvx_capi_spec.hpp`, and the same
+   declaration to `include/lrvx/capi/lrvx_capi.h`.
 2. Run `tools/codegen/scripts/regenerate.sh`.
-3. Commit `lrvx_capi_spec.hpp` and `tools/codegen/golden/lrvx_capi.h`
-   together. CI will reject drift between them.
+3. Commit both headers and everything the script changed together. CI
+   rejects drift between them.
 
 ## Adding a new emitter
 

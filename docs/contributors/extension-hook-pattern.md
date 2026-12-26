@@ -62,13 +62,13 @@ LRVX_EXPORT(group = "your_group_name")
 void lrvx_runner_set_xxx(LrvxRunnerHandle runner, LrvxXxxHandle xxx);
 ```
 
-After editing the spec, run:
+Make the same change in `include/lrvx/capi/lrvx_capi.h`, which is kept by hand. Then run:
 
 ```bash
 bash tools/codegen/scripts/regenerate.sh
 ```
 
-This regenerates `lrvx_capi.h`, the Codon golden file, the Markdown reference, and the ABI snapshot.
+This regenerates the golden header, the Codon golden file, the Markdown reference, the struct layouts, and the ABI snapshot.
 
 ## Layer 2: C++ implementation
 

@@ -59,23 +59,33 @@ Just `./scripts/check-format.sh` — runs `clang-format --dry-run -Werror` on ev
 
 ### `verify-docs-current`
 
-Runs eight checks in sequence (each takes <5s):
+Checks that need no build, in sequence, then a build and the lrvx-mcp suite:
 
 | Step | What it does | If it fails |
 |------|--------------|-------------|
 | `gen_indicator_docs.py` | Indicator reference matches `registry.def` | Run `python3 scripts/gen_indicator_docs.py` |
 | `gen_llms_txt.py --check` | `docs/llms.txt` + `llms-full.txt` match `docs/` | Run `python3 scripts/gen_llms_txt.py` |
 | `check_dts_exports.py` | `node/index.d.ts` matches NAPI exports | Edit `.d.ts` to add/remove the listed names |
+| `check_dts_class_members.py` | Every member of a Node class is declared in `node/index.d.ts`, every member of a `quickjs/lrvx/` class in `quickjs/types/lrvx.d.ts` | Add the declaration, see [dts-class-members.md](dts-class-members.md) |
 | `check_node_argument_names.py` | No checked read in `node/src` names its argument by position | Pass `"<method>: <parameter>"` with the parameter name from `node/index.d.ts` |
 | `check_binding_parity.py` | pybind11/NAPI/Codon/QuickJS coverage matches IDL | See [parity-gate.md](parity-gate.md) |
+| `pytest scripts/tests` | The gates themselves go red on a broken miniature repository | Fix the gate or the test |
 | `check_error_codes.py` | Every error code has a doc page; pages aren't stale | Add the doc page or remove the unused code |
 | `check_test_gating.py` | Every `tests/*.cpp` is registered in CMake | Register the target — see [test-gating.md](test-gating.md) |
+| `check_thread_bodies_contained.py` | Every thread is created through `lrvx::makeThread` | Replace the bare `std::thread` |
+| `check_iteration_order.py` | Every loop over an unordered container in `venue/include` says why its order is safe | Add an `// order: ...` comment, or sort |
 | `check_suite_discovery.py` | Every Python/Node test file is reachable by the suite runners, and nobody re-listed files by hand | Rename the file to `test_*`, add cases, or drop the hand-written step |
+| `check_codon_examples_coverage.py` | Every `codon/examples/*.codon` is built and run in CI | Add it to `codon/CMakeLists.txt` and to the "Run Codon smoke examples" step |
+| `check_quickjs_examples_coverage.py` | Every `quickjs/examples/*.js` is run in CI | Add it to the "Verify QuickJS runner" step |
 | `check_quickjs_registration.py` | Every `__lrvx_*` global the JS layer calls has an `addGlobalFunc` registration | Register the global in `js_bindings.cpp` |
 | `check_quickjs_lrvx_typings.py` | Every member of the QuickJS `lrvx` object has a typing in `quickjs/types/lrvx.d.ts`, and every typed member exists | Add the typing to the `declare const lrvx` block, or remove the stale one |
+| `check_quickjs_tocstring.py` | String conversions in `src/quickjs/` go through `JsCString` and are tested before use | Use the holder from `js_cstring.h` |
 | `gen_api_index.py --check` | `docs/reference/python/_api_index.md` matches `.pyi` | Run `python3 scripts/gen_api_index.py` |
 | `check_doc_snippets.py` | Doc snippets follow `--8<--` include pattern | Refactor inline snippets into includes |
+| `check_doc_symbols.py`, `check_doc_cpp_examples.py`, `check_doc_examples.py`, `check_doc_nav.py`, `check_doc_links.py`, `check_doc_conventions.py` | Hand-written pages name real symbols, their examples compile and run, links and navigation resolve | See [doc-gates.md](doc-gates.md) |
 | `sync_mcp_data.py --check` | `mcp/lrvx_mcp/data/` matches source | Run `python3 scripts/sync_mcp_data.py` |
+| `check_dep_pins.py` | CI installs the dependency range `mcp/pyproject.toml` declares | Change both together |
+| `check_wheel_matrix.py` | A wheel is built for every Python version the package claims | Align `pyproject.toml` and `python-wheels.yml` |
 | `check_sanitizer_scan.py` | Every job that builds with `-fsanitize=` runs its tests through the transcript scan | Wrap the step in `scripts/run-with-sanitizer-scan.sh` |
 | lrvx-mcp pytest | MCP server unit tests, with the compiled binding required | Fix the broken test, or build `_lrvx` if the step reports a missing dependency |
 
@@ -180,24 +190,21 @@ that is the default under `CI`, and `LRVX_MCP_REQUIRE_DEPS=1` / `=0` forces it
 either way. A contributor who has not built the C++ side still gets the
 pure-Python half, and the count of what did not run.
 
-## The docs sync chain (eight scripts, in order)
+## The docs sync chain
 
-The "verify-docs" gates each check that a generated artifact matches what's committed. Several of those artifacts depend on each other — regenerating one re-derives the next:
+The "verify-docs" gates each check that a generated artifact matches what's committed. Several of those artifacts depend on each other, so the order matters:
 
 ```
-1. tools/codegen/scripts/regenerate.sh  → lrvx_capi.h, golden/, .api/, mcp data
-2. cmake --build build                  → liblrvx_capi + Python module
-3. scripts/gen_pyi_stubs.py             → .pyi from running pybind11
-4. scripts/gen_api_index.py             → docs/reference/python/_api_index.md from .pyi
-5. scripts/gen_llms_txt.py              → docs/llms.txt + llms-full.txt (embeds api_index)
-6. scripts/sync_mcp_data.py             → mcp/lrvx_mcp/data/ (handled by regenerate.sh, but run manually if you skipped step 1)
-7. scripts/gen_indicator_docs.py        → docs/reference/codon/indicators.md (only if you touched registry.def)
-8. python3 scripts/check_binding_parity.py  → manifests vs bindings
+1. tools/codegen/scripts/regenerate.sh  → golden/, layout files, .api/, mcp data (only if you touched lrvx_capi_spec.hpp)
+2. cmake --build build --target _lrvx   → Python module (only if you touched python/)
+3. scripts/gen_pyi_stubs.py             → .pyi from the built module (only if you touched python/)
+4. scripts/gen_indicator_docs.py        → docs/reference/{python,node,codon,quickjs}/indicators.md
+5. scripts/gen_api_index.py             → docs/reference/python/_api_index.md from .pyi
+6. scripts/gen_llms_txt.py              → docs/llms.txt + llms-full.txt (embeds the pages from 4 and 5)
+7. scripts/sync_mcp_data.py             → mcp/lrvx_mcp/data/
 ```
 
-**Skipping any one of those usually means a CI failure that takes ~30s to detect**, but the order matters — `gen_llms_txt.py` reads `_api_index.md`, so regenerating `_api_index.md` after generating `llms-full.txt` leaves them out of sync.
-
-If you've touched the IDL spec or any pybind11/NAPI code, run them all in order before committing. If you've only touched a C++ engine internal that doesn't change the public surface, you don't need to.
+Steps 4 to 7 need no build and take about two seconds together. `sync_mcp_data.py` reads the public headers, the binding sources, the type files, the error pages and `docs/examples/`, so a new type in `include/lrvx/` is enough to make its output stale. Run the four on every change; the exact commands are in [CONTRIBUTING.md](https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#before-you-push).
 
 ## What fails first (debugging guide)
 
