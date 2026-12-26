@@ -195,6 +195,9 @@ add_lrvx_test(test_portfolio_risk_gates)
 # CEX coordination tests
 add_lrvx_test(test_cex_coordination)
 
+# Heatmap report colours
+add_lrvx_test(test_heatmap_html)
+
 if(LRVX_ENABLE_ONNX)
   add_lrvx_test(test_onnx_inference)
   target_compile_definitions(test_onnx_inference PRIVATE
