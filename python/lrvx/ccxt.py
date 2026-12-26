@@ -111,7 +111,8 @@ defaults. To customise per exchange, subclass and override the
 relevant ``_place_*`` method.
 
 Order types outside the table dispatch to ``on_error`` as
-``UnsupportedOrderType``. The exchange call is skipped.
+``UnsupportedOrderType`` and report ``REJECTED`` to the strategy. The
+exchange call is skipped.
 
 Order updates
 -------------
@@ -124,6 +125,15 @@ produces and handed to ``Runner.on_order_event``:
   ``filled`` grew, order still working           → ``PARTIALLY_FILLED`` → ``on_fill``
   ``filled`` grew, ``closed`` or nothing remains → ``FILLED``    → ``on_fill``
   ``canceled`` / ``expired`` / ``rejected``      → ``CANCELED`` / ``EXPIRED`` / ``REJECTED`` → ``on_order_update``
+
+When a placement is refused by the exchange (``ccxt.ExchangeError`` and its
+subclasses) or by the broker before sending (invalid quantity or price,
+unsupported order type), ``on_error`` is called, the strategy receives
+``REJECTED`` with the reason in ``on_order_update``, and ``Runner.order_closed``
+is called for the order. When a placement fails with an unknown outcome
+(``ccxt.NetworkError``, including timeouts), ``on_error`` is called and no
+``REJECTED`` is emitted because the order may still be live. Failed cancels
+and modifies call ``on_error`` without ending the order.
 
 ccxt reports an order's running totals. ``event.fill_qty`` is the
 quantity of this fill alone (the growth of ``filled`` since the last
@@ -300,6 +310,83 @@ _FINISHED_ORDERS_KEPT = 4096
 # Types with a trigger and no limit price.
 _TRIGGER_AT_MARKET_TYPES = frozenset(
     {"stop_market", "take_profit_market", "trailing_stop_market"})
+
+# Signals that act on existing orders rather than placing a new one.
+_NON_PLACEMENT_ORDER_TYPES = frozenset({"CANCEL", "CANCEL_ALL", "MODIFY"})
+
+# Exception class names from ccxt's base hierarchy, used when ccxt is not
+# installed (or when tests inject fake exchange errors without importing it).
+_CCXT_NETWORK_ERROR_NAMES = frozenset({
+    "NetworkError",
+    "DDoSProtection",
+    "RateLimitExceeded",
+    "ExchangeNotAvailable",
+    "OnMaintenance",
+    "InvalidNonce",
+    "ChecksumError",
+    "RequestTimeout",
+})
+
+_CCXT_EXCHANGE_ERROR_NAMES = frozenset({
+    "ExchangeError",
+    "AuthenticationError",
+    "PermissionDenied",
+    "AccountNotEnabled",
+    "AccountSuspended",
+    "ArgumentsRequired",
+    "BadRequest",
+    "BadSymbol",
+    "OperationRejected",
+    "NoChange",
+    "MarginModeAlreadySet",
+    "MarketClosed",
+    "ManualInteractionNeeded",
+    "RestrictedLocation",
+    "InsufficientFunds",
+    "InvalidAddress",
+    "AddressPending",
+    "InvalidOrder",
+    "OrderNotFound",
+    "OrderNotCached",
+    "OrderImmediatelyFillable",
+    "OrderNotFillable",
+    "DuplicateOrderId",
+    "ContractUnavailable",
+    "NotSupported",
+    "InvalidProxySettings",
+    "ExchangeClosedByUser",
+})
+
+
+def _ccxt_error_class(name: str) -> Optional[type]:
+    try:
+        import ccxt  # type: ignore
+    except ImportError:
+        return None
+    cls = getattr(ccxt, name, None)
+    return cls if isinstance(cls, type) else None
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return True
+    net_cls = _ccxt_error_class("NetworkError")
+    if net_cls is not None and isinstance(exc, net_cls):
+        return True
+    return any(cls.__name__ in _CCXT_NETWORK_ERROR_NAMES for cls in type(exc).__mro__)
+
+
+def _is_exchange_error(exc: BaseException) -> bool:
+    if _is_network_error(exc):
+        return False
+    ex_cls = _ccxt_error_class("ExchangeError")
+    if ex_cls is not None and isinstance(exc, ex_cls):
+        return True
+    return any(cls.__name__ in _CCXT_EXCHANGE_ERROR_NAMES for cls in type(exc).__mro__)
+
+
+def _is_placement_refusal(exc: BaseException) -> bool:
+    return isinstance(exc, (ValueError, UnsupportedOrderType)) or _is_exchange_error(exc)
 
 
 @dataclass
@@ -908,6 +995,39 @@ class CcxtBroker:
         except BaseException as e:
             if self.on_error:
                 self.on_error(str(ccxt_sym or "?"), e)
+            if (order_type not in _NON_PLACEMENT_ORDER_TYPES
+                    and _is_placement_refusal(e)):
+                self._report_rejected(ccxt_sym, sig, order_type, side, e)
+
+    def _report_rejected(
+        self,
+        ccxt_sym: Optional[str],
+        sig: Any,
+        order_type: str,
+        side: str,
+        exc: BaseException,
+    ) -> None:
+        """Report a refused placement as REJECTED and close it in the runner."""
+        if self._runner is None:
+            return
+        lrvx_id = int(getattr(sig, "order_id", 0) or 0)
+        sym = self._ccxt_to_sym.get(ccxt_sym) if ccxt_sym else None
+        if sym is not None and side in ("buy", "sell"):
+            lrvx_type = _LRVX_ORDER_TYPE.get(
+                _CCXT_ORDER_TYPE.get(order_type, "limit"), "limit")
+            reason = str(exc) or type(exc).__name__
+            try:
+                self._runner.on_order_event(
+                    lrvx_id, int(sym), side, "REJECTED",
+                    order_type=lrvx_type,
+                    ts_ns=time.time_ns(),
+                    reject_reason=reason,
+                )
+            except BaseException as err:
+                if self.on_error:
+                    self.on_error(str(ccxt_sym or "?"), err)
+        if lrvx_id:
+            self._runner.order_closed(lrvx_id)
 
     # ── Order placement helpers ───────────────────────────────────────
 
