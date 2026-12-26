@@ -372,7 +372,7 @@ def write_html(
         trades=trades,
         title=title,
         subtitle=subtitle,
-    ))
+    ), encoding="utf-8")
     return out
 
 
@@ -425,12 +425,12 @@ def write_heatmap(
         row_labels=row_labels, col_labels=col_labels,
         title=title, x_axis_name=x_axis_name,
         y_axis_name=y_axis_name, metric_name=metric_name,
-    ))
+    ), encoding="utf-8")
     return out
 
 
 def _load_json(path: str | Path) -> Any:
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
