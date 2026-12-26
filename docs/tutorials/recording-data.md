@@ -144,7 +144,9 @@ data buses that you run yourself.
 #include "lrvx/book/bus/book_update_bus.h"
 #include "lrvx/book/bus/trade_bus.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
+#include "lrvx/util/base/time.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <vector>
@@ -168,6 +170,10 @@ public:
     record.side = ev.trade.isBuy ? 0 : 1;  // 0 = buy, 1 = sell
     record.exchange_ts_ns = ev.trade.exchangeTsNs.raw();
 
+    record.recv_ts_ns = lrvx::nowUnixNanos().raw();
+    record.trade_id = ev.trade_id;
+    record.instrument = static_cast<uint8_t>(ev.trade.instrument);
+
     _writer.writeTrade(record);
   }
 
@@ -186,6 +192,10 @@ public:
     header.bid_count = static_cast<uint16_t>(bids.size());
     header.ask_count = static_cast<uint16_t>(asks.size());
     header.exchange_ts_ns = ev.update.exchangeTsNs.raw();
+
+    header.recv_ts_ns = lrvx::nowUnixNanos().raw();
+    header.seq = ev.seq;
+    header.instrument = static_cast<uint8_t>(ev.update.instrument);
 
     _writer.writeBook(header, bids, asks);
   }
