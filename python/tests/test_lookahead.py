@@ -249,6 +249,24 @@ class MissedFormsTests(unittest.TestCase):
         report = lookahead.analyze_source("future_window = df.iloc[i:i+3]\n")
         self.assertIn("forward_slice", [f.rule for f in report.findings])
 
+    def test_slice_ending_at_the_current_bar_is_not_flagged(self) -> None:
+        # The upper bound is exclusive, so `i + 1` stops at the current
+        # row: these read nothing from the future (#758).
+        for expr in ("close[i-19:i+1]", "close[:i+1]", "close[i-19:1+i]", "close[i:i+1]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(close, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], [])
+
+    def test_slice_ending_two_or_more_past_the_current_bar_is_flagged(self) -> None:
+        for expr in ("close[i:i+3]", "close[i-19:i+2]", "close[i:2+i]"):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(close, i):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], ["forward_slice"])
+
+    def test_index_one_past_the_current_bar_is_still_flagged(self) -> None:
+        report = lookahead.analyze_source("def signal(close, i):\n    return close[i + 1]\n")
+        self.assertEqual([f.rule for f in report.findings], ["forward_index_add"])
+
     def test_forward_index_write_target_is_not_flagged(self) -> None:
         # A write is not a lookahead read.
         report = lookahead.analyze_source("out[i + 1] = v\n")

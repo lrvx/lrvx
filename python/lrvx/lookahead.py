@@ -15,8 +15,10 @@ Patterns that fire (N is always a positive integer literal):
 * ``forward_index_add``: a subscript read whose index, or one element
   of a tuple index, is ``i + N`` or ``N + i`` (``df.iloc[i + 1]``,
   ``arr[i + 5]``, ``df.iloc[i + 1, 0]``). Writes are not flagged.
-* ``forward_slice``: a slice whose upper bound is ``i + N``
-  (``close[i:i + 3]``), anywhere in the file.
+* ``forward_slice``: a slice whose upper bound is ``i + N`` with N of
+  2 or more (``close[i:i + 3]``), anywhere in the file. The upper bound
+  is exclusive, so ``i + 1`` stops at the current row and is not
+  flagged (``close[i - 19:i + 1]``, the last 20 bars).
 * ``open_upper_slice_in_callback``: ``seq[i:]`` with an open upper
   bound and a bare name as the lower bound, inside a function named
   like a per-bar callback (``_PER_BAR_CALLBACKS``). A literal lower
@@ -255,12 +257,14 @@ class _Visitor(ast.NodeVisitor):
             # lookahead read regardless of callback depth (the tape
             # replay convention that makes `future_data[i:]` dangerous
             # inside a callback does not need to hold for this to be a
-            # bug -- `i + N` as an explicit upper bound always is one).
+            # bug). The upper bound is exclusive, so `i + 1` ends at the
+            # current row (`close[i-19:i+1]`, the last 20 bars) and only
+            # `i + N` with N of 2 or more reads a future row.
             elif slc.upper is not None:
                 for cand in self._forward_index_candidates(slc.upper):
                     if isinstance(cand.op, ast.Add):
                         n = _is_positive_int_literal(cand.right) or _is_positive_int_literal(cand.left)
-                        if n is not None:
+                        if n is not None and n >= 2:
                             self._add(
                                 "forward_slice",
                                 f"Slice upper bound `... + {n}` walks "
