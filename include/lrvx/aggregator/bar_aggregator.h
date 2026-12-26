@@ -44,6 +44,12 @@ class BarAggregator : public ISubsystem, public IMarketDataSubscriber
   {
     _state.clear();
     _lateTradeCount = 0;
+    // A stateful policy (Heikin-Ashi keeps the previous bar) would otherwise
+    // open the first bar of a new run from the last run's prices.
+    if constexpr (ResetsState<Policy>)
+    {
+      _policy.reset();
+    }
   }
 
   void stop() override
