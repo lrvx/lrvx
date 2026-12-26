@@ -191,6 +191,48 @@ def test_explain_event_dict_shape_match():
     assert "LrvxBarData" in out
 
 
+@pytest.mark.parametrize("event, struct", [
+    ({"symbol": 1, "price": 100.0, "quantity": 2.0}, "LrvxTradeData"),
+    ({"symbol": 1, "open": 1.0, "high": 2.0, "low": 1.0, "close": 2.0, "volume": 5.0}, "LrvxBarData"),
+    ({"symbol": 1, "bid_price": 99.0, "ask_price": 101.0}, "LrvxBookData"),
+    ({"order_id": 1, "status": 3, "symbol": 1}, "LrvxOrderEventData"),
+    ({"orderId": 1, "symbolId": 1, "fillQty": 1.0, "fillRole": "maker"}, "LrvxOrderEventData"),
+    ({"symbol": 1, "qty": 2.0, "isBuy": True, "timestampNs": 5}, "LrvxTradeData"),
+])
+def test_explain_event_knows_python_and_node_names(event, struct):
+    out = events.explain_event(event=event)
+    assert out.splitlines()[0] == f"# {struct}"
+    assert "It does not have" not in out
+
+
+def test_explain_event_lists_every_struct_that_fits():
+    out = events.explain_event(event={"symbol": 1, "price": 100.0})
+    assert out.splitlines()[0] == "# LrvxTradeData"
+    assert "is a guess" in out
+    assert "These structs fit too, but have more fields that the event lacks: LrvxSignal." in out
+
+
+def test_explain_event_says_when_structs_fit_equally_well(monkeypatch):
+    twin = {"structs": [{"name": name, "fields": [{"name": "symbol", "type": "uint32_t"}]}
+                        for name in ("LrvxTradeData", "LrvxBookData")]}
+    monkeypatch.setattr(events._data, "load_ir_snapshot", lambda: twin)
+    out = events.explain_event(event={"symbol": 1})
+    assert "These structs fit equally well: LrvxBookData." in out
+
+
+def test_explain_event_names_the_fields_the_struct_does_not_have():
+    out = events.explain_event(event={"symbol": 1, "price": 1.0, "is_buy": True, "venue": "x"})
+    assert out.splitlines()[0] == "# LrvxTradeData"
+    assert "It does not have these fields of the event: `venue`." in out
+
+
+def test_explain_event_describes_every_field_of_the_snapshot():
+    structs = events._struct_fields()
+    for struct, described in events._DESCRIPTIONS.items():
+        assert sorted(name for name, _ in structs[struct]) == sorted(row[0] for row in described), struct
+        assert all(units and text for _, units, text in described), struct
+
+
 def test_explain_event_no_args():
     out = events.explain_event()
     assert "Pass either" in out

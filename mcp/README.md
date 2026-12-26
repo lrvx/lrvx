@@ -16,7 +16,7 @@ hosting; nothing leaves the machine.
 | `lookup_error_code` | `E_SYM_001` → full Markdown page with fix recipe, common causes, diagnostics. |
 | `list_capi_functions` | Search the lrvx C-API surface from the committed ABI snapshot. Returns `name + return type + parameter types`. |
 | `validate_strategy` | Static-analysis check on Python strategy code: AST parses, expected hooks present, no `eval`/`exec`. |
-| `explain_event` | Describe the fields of a lrvx event struct (`LrvxTradeData`, `LrvxBookData`, `LrvxBarData`, `LrvxSymbolContext`, `LrvxSignal`). Accepts a struct name or a raw event dict. |
+| `explain_event` | Describe the fields of a lrvx event struct (`LrvxTradeData`, `LrvxBookData`, `LrvxBarData`, `LrvxSymbolContext`, `LrvxSignal`, `LrvxOrderEventData`). Accepts a struct name or a raw event dict with C, Python or Node names. A match by names is a guess: the answer lists the other structs that fit and the fields that do not. |
 | `lookup_symbol` | Take any binding-local spelling (`LrvxBarData`, `BarData`, `lrvx_indicator_ema`, `ema`) and return what the symbol is called in C-API, Python, Node, and Codon. |
 | `list_bindings` | Enumerate the exports of one binding (capi, python, node, codon, quickjs). Substring filter and limit. |
 | `get_example` | Code from `docs/examples/` matching a topic (strategy, connector, indicator, event-handler, risk, backtest), optionally filtered by language. |

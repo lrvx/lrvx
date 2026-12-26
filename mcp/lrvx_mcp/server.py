@@ -168,8 +168,9 @@ def build_server() -> Server:
                 description=(
                     "Describe the fields of a lrvx event struct. Accepts a "
                     "type name ('LrvxTradeData', 'LrvxBookData', "
-                    "'LrvxBarData', 'LrvxSymbolContext', 'LrvxSignal') OR a "
-                    "raw event dict; returns each field's name, type, units, "
+                    "'LrvxBarData', 'LrvxSymbolContext', 'LrvxSignal', "
+                    "'LrvxOrderEventData') OR a raw event dict with C, Python "
+                    "or Node field names; returns each field's name, type, units, "
                     "and human description. Use when the user asks 'what's "
                     "in this event'."
                 ),
@@ -181,14 +182,15 @@ def build_server() -> Server:
                             "description":
                                 "Event struct name. One of: LrvxTradeData, "
                                 "LrvxBookData, LrvxBarData, LrvxSymbolContext, "
-                                "LrvxSignal.",
+                                "LrvxSignal, LrvxOrderEventData.",
                         },
                         "event": {
                             "type": "object",
                             "description":
                                 "Optional event dict to introspect. If "
                                 "type_name is omitted, the dict's shape is "
-                                "matched against known struct shapes.",
+                                "matched against known struct shapes, and the "
+                                "answer names the other structs that fit.",
                         },
                     },
                 },
