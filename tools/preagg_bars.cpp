@@ -26,11 +26,17 @@
 #include "lrvx/common.h"
 #include "lrvx/replay/abstract_event_reader.h"
 
+#include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <vector>
 
 using namespace lrvx;
@@ -73,18 +79,38 @@ void writeSymbolMetadata(const std::filesystem::path& dir,
   }
 }
 
+// The whole argument has to be the number: std::stoi reads "60s" as 60 and
+// "1.5" as 1.
+std::optional<int> parseTimeframeSeconds(std::string_view text)
+{
+  int seconds = 0;
+  const char* const last = text.data() + text.size();
+  const auto [end, error] = std::from_chars(text.data(), last, seconds);
+  if (error != std::errc{} || end != last || seconds <= 0)
+  {
+    return std::nullopt;
+  }
+  return seconds;
+}
+
+std::string barFilename(int timeframeSec)
+{
+  return "bars_" + std::to_string(timeframeSec) + "s.bin";
+}
+
 void printUsage(const char* progName)
 {
   std::cerr << "Usage: " << progName << " <input_dir> <output_dir> [timeframe_seconds...]\n\n";
   std::cerr << "Arguments:\n";
   std::cerr << "  input_dir   Directory containing binary log files (.bin)\n";
   std::cerr << "  output_dir  Directory to write bar files (will be created)\n";
-  std::cerr << "  timeframes  List of timeframe intervals in seconds (default: 60 300 900 3600)\n";
+  std::cerr << "  timeframes  List of timeframe intervals in whole seconds (default: 60 300 900 3600)\n";
   std::cerr << "\nExamples:\n";
   std::cerr << "  " << progName << " data/BTCUSDT bars/BTCUSDT 60 300 900\n";
   std::cerr << "  " << progName << " /path/to/trades /path/to/bars 60 300 900 1800 3600\n";
   std::cerr << "\nOutput:\n";
-  std::cerr << "  Creates files like bars_60s.bin, bars_300s.bin, etc.\n";
+  std::cerr << "  Creates files like bars_60s.bin, bars_300s.bin, etc. An existing file for a\n";
+  std::cerr << "  requested timeframe is replaced.\n";
   std::cerr << "  These files can be loaded with MmapBarStorage for backtesting.\n";
 }
 
@@ -111,14 +137,17 @@ int main(int argc, char** argv)
   {
     for (int i = 3; i < argc; ++i)
     {
-      try
+      const std::optional<int> seconds = parseTimeframeSeconds(argv[i]);
+      if (!seconds)
       {
-        timeframeSecs.push_back(std::stoi(argv[i]));
-      }
-      catch (const std::exception& e)
-      {
-        std::cerr << "Error: Invalid timeframe '" << argv[i] << "': " << e.what() << "\n";
+        std::cerr << "Error: Invalid timeframe '" << argv[i]
+                  << "': expected a whole number of seconds greater than zero\n";
         return 1;
+      }
+      // The same timeframe twice would put every bar into its file twice.
+      if (std::find(timeframeSecs.begin(), timeframeSecs.end(), *seconds) == timeframeSecs.end())
+      {
+        timeframeSecs.push_back(*seconds);
       }
     }
   }
@@ -165,6 +194,7 @@ int main(int argc, char** argv)
 
   // Create bar bus and aggregator
   BarBus bus;
+  bus.enableDrainOnStop();
   MultiTimeframeAggregator<8> aggregator(&bus);
 
   for (int tfSec : timeframeSecs)
@@ -190,12 +220,15 @@ int main(int argc, char** argv)
   std::cout << "Found " << segments.size() << " segment(s), "
             << reader->totalEvents() << " total events\n\n";
 
-  // Start aggregation
+  // Start aggregation. A bus that is not running refuses every bar.
+  bus.start();
   aggregator.start();
 
   // Process trades
   std::cout << "Processing trades...\n";
   size_t tradeCount = 0;
+  std::optional<SymbolId> symbol;
+  std::optional<SymbolId> otherSymbol;
   auto startTime = std::chrono::steady_clock::now();
 
   reader->forEach(
@@ -203,6 +236,16 @@ int main(int argc, char** argv)
       {
         if (ev.type == replay::EventType::Trade)
         {
+          if (!symbol)
+          {
+            symbol = ev.trade.symbol_id;
+          }
+          else if (*symbol != ev.trade.symbol_id)
+          {
+            otherSymbol = ev.trade.symbol_id;
+            return false;
+          }
+
           TradeEvent trade;
           trade.trade.symbol = ev.trade.symbol_id;
           trade.trade.price = Price::fromRaw(ev.trade.price_raw);
@@ -226,7 +269,29 @@ int main(int argc, char** argv)
   // Stop aggregation (flushes partial bars)
   aggregator.stop();
 
-  // Flush writer to disk
+  // Waits for the writer to take every published bar
+  bus.stop();
+
+  if (otherSymbol)
+  {
+    writer.clear();  // its destructor writes whatever is still buffered
+    std::cerr << "Error: The input holds trades of more than one symbol (ids " << *symbol
+              << " and " << *otherSymbol << ").\n";
+    std::cerr << "A bar file does not name its symbol: give each symbol its own input directory.\n";
+    return 1;
+  }
+  if (tradeCount == 0)
+  {
+    std::cerr << "Error: No trades found in: " << inputDir << "\n";
+    return 1;
+  }
+
+  // The writer appends to a file that is already there, so a second run over
+  // the same input would double its bars.
+  for (int tfSec : timeframeSecs)
+  {
+    std::filesystem::remove(outputDir / barFilename(tfSec));
+  }
   writer.flush();
 
   auto endTime = std::chrono::steady_clock::now();
@@ -242,7 +307,7 @@ int main(int argc, char** argv)
 
   for (int tfSec : timeframeSecs)
   {
-    std::string filename = "bars_" + std::to_string(tfSec) + "s.bin";
+    const std::string filename = barFilename(tfSec);
     auto path = outputDir / filename;
     if (std::filesystem::exists(path))
     {

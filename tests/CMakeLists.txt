@@ -248,6 +248,13 @@ if(LRVX_ENABLE_BACKTEST)
   add_lrvx_test(test_advanced_orders)
   add_lrvx_test(test_mmap_bar_storage)
   add_lrvx_test(test_mmap_bar_writer)
+  # Runs the built tool, through a POSIX shell.
+  if(LRVX_BUILD_TOOLS AND NOT WIN32)
+    add_lrvx_test(test_preagg_bars)
+    add_dependencies(test_preagg_bars preagg_bars)
+    target_compile_definitions(test_preagg_bars PRIVATE
+      LRVX_PREAGG_BARS_BIN="$<TARGET_FILE:preagg_bars>")
+  endif()
   add_lrvx_test(test_optimization_stats)
   add_lrvx_test(test_robustness_stats)
   add_lrvx_test(test_grid_search)
