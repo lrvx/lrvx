@@ -353,7 +353,7 @@ for part in partitions:
 p.close()
 ```
 
-`Partition` fields: `partition_id`, `from_ns`, `to_ns`, `warmup_from_ns`, `estimated_events`, `estimated_bytes`.
+`Partition` fields: `partition_id`, `from_ns`, `to_ns`, `warmup_from_ns`, `estimated_events`, `estimated_bytes`. `to_ns` is the last nanosecond that belongs to the partition.
 
 | Method | Description |
 |--------|-------------|

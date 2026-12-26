@@ -10,11 +10,49 @@
 #include "lrvx/replay/ops/partitioner.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <sstream>
 
+// A reader includes both ends of a range, so to_ns is the last nanosecond that
+// belongs to a partition and the next partition starts one nanosecond later.
+
 namespace lrvx::replay
 {
+
+namespace
+{
+
+// The first UTC border of the unit after ts_ns. A week starts on Monday.
+int64_t nextCalendarBorder(int64_t ts_ns, Partitioner::CalendarUnit unit)
+{
+  using namespace std::chrono;
+  using Ns = sys_time<nanoseconds>;
+  const Ns ts{nanoseconds(ts_ns)};
+  const sys_days day = floor<days>(ts);
+  Ns border;
+  switch (unit)
+  {
+    case Partitioner::CalendarUnit::Hour:
+      border = floor<hours>(ts) + hours(1);
+      break;
+    case Partitioner::CalendarUnit::Week:
+      border = day - (weekday(day) - Monday) + weeks(1);
+      break;
+    case Partitioner::CalendarUnit::Month:
+    {
+      const year_month_day date(day);
+      border = sys_days((date.year() / date.month() + months(1)) / 1);
+      break;
+    }
+    case Partitioner::CalendarUnit::Day:
+    default:
+      border = day + days(1);
+  }
+  return border.time_since_epoch().count();
+}
+
+}  // namespace
 
 Partitioner::Partitioner(const SegmentManifest& manifest) : _manifest(manifest) {}
 
@@ -38,14 +76,19 @@ std::vector<Partition> Partitioner::partitionByTime(
   int64_t first_ts = _manifest.firstTimestamp();
   int64_t last_ts = _manifest.lastTimestamp();
   int64_t total_duration = last_ts - first_ts;
-  int64_t slice_duration = total_duration / num_partitions;
+  // A tape with fewer nanoseconds than partitions gives one per nanosecond.
+  if (total_duration < num_partitions)
+  {
+    num_partitions = static_cast<uint32_t>(total_duration) + 1;
+  }
+  int64_t slice_duration = std::max<int64_t>(1, total_duration / num_partitions);
 
   for (uint32_t i = 0; i < num_partitions; ++i)
   {
     Partition p;
     p.partition_id = i;
     p.from_ns = first_ts + i * slice_duration;
-    p.to_ns = (i == num_partitions - 1) ? last_ts : (first_ts + (i + 1) * slice_duration);
+    p.to_ns = (i == num_partitions - 1) ? last_ts : (first_ts + (i + 1) * slice_duration - 1);
     p.warmup_from_ns = std::max(first_ts, p.from_ns - warmup_ns);
 
     assignSegmentsToPartition(p);
@@ -66,26 +109,38 @@ std::vector<Partition> Partitioner::partitionByDuration(
     return {};
   }
 
-  std::vector<Partition> partitions;
+  const int64_t last_ts = _manifest.lastTimestamp();
+  return partitionAtBorders([&](int64_t from_ns)
+                            { return from_ns > last_ts - slice_duration_ns
+                                         ? last_ts + 1
+                                         : from_ns + slice_duration_ns; },
+                            warmup_ns);
+}
 
-  int64_t first_ts = _manifest.firstTimestamp();
-  int64_t last_ts = _manifest.lastTimestamp();
+std::vector<Partition> Partitioner::partitionAtBorders(
+    const std::function<int64_t(int64_t)>& next_border, int64_t warmup_ns) const
+{
+  std::vector<Partition> partitions;
+  const int64_t first_ts = _manifest.firstTimestamp();
+  const int64_t last_ts = _manifest.lastTimestamp();
   int64_t current = first_ts;
   uint32_t id = 0;
 
-  while (current < last_ts)
+  while (current <= last_ts)
   {
+    const int64_t border = next_border(current);
+
     Partition p;
     p.partition_id = id++;
     p.from_ns = current;
-    p.to_ns = std::min(current + slice_duration_ns, last_ts);
+    p.to_ns = std::min(border - 1, last_ts);
     p.warmup_from_ns = std::max(first_ts, p.from_ns - warmup_ns);
 
     assignSegmentsToPartition(p);
     estimatePartitionStats(p);
 
     partitions.push_back(std::move(p));
-    current += slice_duration_ns;
+    current = border;
   }
 
   return partitions;
@@ -95,27 +150,14 @@ std::vector<Partition> Partitioner::partitionByCalendar(
     CalendarUnit unit,
     int64_t warmup_ns) const
 {
-  // Convert unit to nanoseconds
-  int64_t slice_ns;
-  switch (unit)
+  if (_manifest.empty())
   {
-    case CalendarUnit::Hour:
-      slice_ns = 3600LL * 1'000'000'000LL;
-      break;
-    case CalendarUnit::Day:
-      slice_ns = 24LL * 3600LL * 1'000'000'000LL;
-      break;
-    case CalendarUnit::Week:
-      slice_ns = 7LL * 24LL * 3600LL * 1'000'000'000LL;
-      break;
-    case CalendarUnit::Month:
-      slice_ns = 30LL * 24LL * 3600LL * 1'000'000'000LL;  // Approximate
-      break;
-    default:
-      slice_ns = 24LL * 3600LL * 1'000'000'000LL;
+    return {};
   }
 
-  return partitionByDuration(slice_ns, warmup_ns);
+  return partitionAtBorders([unit](int64_t from_ns)
+                            { return nextCalendarBorder(from_ns, unit); },
+                            warmup_ns);
 }
 
 std::vector<Partition> Partitioner::partitionBySymbol(uint32_t num_partitions) const
@@ -208,33 +250,34 @@ std::vector<Partition> Partitioner::partitionByEventCount(uint32_t num_partition
 
   const auto& segments = _manifest.segments();
   uint64_t current_events = 0;
-  size_t seg_start = 0;
+  int64_t from_ns = _manifest.firstTimestamp();
+  int64_t seen_to_ns = from_ns;
   uint32_t id = 0;
 
   for (size_t i = 0; i < segments.size(); ++i)
   {
     current_events += segments[i].event_count;
+    seen_to_ns = std::max(seen_to_ns, segments[i].last_event_ns);
 
     bool is_last = (i == segments.size() - 1);
     bool threshold_reached = (current_events >= events_per_partition);
     bool is_last_partition = (id == num_partitions - 1);
+    // The next partition starts with the next segment. Segments can overlap in
+    // time, so the events of this one from there on belong to the next partition.
+    int64_t border = is_last ? _manifest.lastTimestamp() + 1 : segments[i + 1].first_event_ns;
 
-    if ((threshold_reached && !is_last_partition) || is_last)
+    if ((threshold_reached && !is_last_partition && border > from_ns) || is_last)
     {
       Partition p;
       p.partition_id = id++;
-      p.from_ns = segments[seg_start].first_event_ns;
-      p.to_ns = segments[i].last_event_ns;
+      p.from_ns = from_ns;
+      p.to_ns = std::min(seen_to_ns, border - 1);
       p.warmup_from_ns = p.from_ns;
-
-      for (size_t j = seg_start; j <= i; ++j)
-      {
-        p.segments.push_back(segments[j]);
-        p.estimated_events += segments[j].event_count;
-      }
+      p.estimated_events = current_events;
+      assignSegmentsToPartition(p);
 
       partitions.push_back(std::move(p));
-      seg_start = i + 1;
+      from_ns = border;
       current_events = 0;
     }
   }
