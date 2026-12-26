@@ -13,22 +13,10 @@
 //   pool.quote('10 WETH').out.toString();   // '19743.160687 USDC'
 'use strict';
 
-const path = require('path');
-
-// Resolve the native addon the same way index.js does, so this module is
-// self-contained and usable as `require('lrvx/lib/dex')`.
-function loadNative() {
-  const key = `${process.platform}-${process.arch}`;
-  const prebuilt = path.join(__dirname, '..', 'prebuilds', key, 'lrvx_node.node');
-  const local = path.join(__dirname, '..', 'build', 'Release', 'lrvx_node.node');
-  try {
-    return require(prebuilt);
-  } catch (_) {
-    return require(local);
-  }
-}
-
-const N = loadNative();
+// The shared loader resolves and reports the native addon the same way
+// index.js does, so this module is self-contained and usable as
+// `require('lrvx/lib/dex')`.
+const N = require('./native');
 
 // ── units ─────────────────────────────────────────────────────────────
 
