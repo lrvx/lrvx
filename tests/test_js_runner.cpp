@@ -172,6 +172,33 @@ TEST_F(JsRunnerTest, ARejectionInOnStartExitsWithOne)
   EXPECT_TRUE(r.has("Error: later")) << r.output;
 }
 
+TEST_F(JsRunnerTest, ARejectionInOnStopExitsWithOne)
+{
+  const auto r = runStrategy("", "async onStop() { await null; throw new Error('at the end'); }");
+  EXPECT_EQ(r.exitCode, 1) << r.output;
+  EXPECT_TRUE(r.has("Error: at the end")) << r.output;
+}
+
+// One callback drains 100000 jobs, so the runner has to run the rest.
+TEST_F(JsRunnerTest, OnStartEndsBeforeOnStopBegins)
+{
+  const auto r = runStrategy("", R"(
+    async wait() { for (let i = 0; i < 100100; ++i) { await null; } }
+    async onStart() { await this.wait(); console.error('start ended'); }
+    async onStop() {
+      console.error('stop began');
+      await this.wait();
+      console.error('stop ended');
+    }
+  )");
+  EXPECT_EQ(r.exitCode, 0) << r.output;
+  const auto started = r.output.find("start ended");
+  const auto stopping = r.output.find("stop began");
+  EXPECT_NE(started, std::string::npos) << r.output;
+  EXPECT_LT(started, stopping) << r.output;
+  EXPECT_TRUE(r.has("stop ended")) << r.output;
+}
+
 TEST_F(JsRunnerTest, AStrategyRegisteredAfterAnAwaitStarts)
 {
   const auto r = run(R"(
