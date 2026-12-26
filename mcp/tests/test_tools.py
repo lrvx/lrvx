@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -213,3 +214,33 @@ def test_list_indicators_filter():
     if "Could not locate" not in out:
         # filter='ema' should keep EMA, drop SMA
         assert "EMA" in out
+
+
+def _listed_batch_functions(out: str) -> set[str]:
+    """The names in the "Batch fn" column."""
+    return set(re.findall(r"\| `(\w+)` \| \w+ \|$", out, re.M))
+
+
+def test_list_indicators_matches_the_module():
+    lrvx = pytest.importorskip("lrvx")
+    # Every indicator function of the module is bound in this header, next to
+    # a few functions that are not indicators.
+    header = Path(__file__).resolve().parents[2] / "python" / "indicator_bindings.h"
+    bound = set(re.findall(r'\bm\.def\(\s*"(\w+)"', header.read_text(encoding="utf-8")))
+    bound -= {"bar_returns", "list_indicators", "profit_factor", "trade_pnl", "win_rate"}
+
+    assert _listed_batch_functions(indicators.list_indicators()) == bound
+    assert {name for name in bound if not callable(getattr(lrvx, name, None))} == set()
+
+
+@pytest.mark.parametrize("filter, function", [
+    ("adx", "adx"),
+    ("obv", "obv"),
+    ("vwap", "vwap"),
+    ("zscore", "rolling_zscore"),
+    ("ParkinsonVol", "parkinson_vol"),
+    ("Correlation", "rolling_correlation"),
+])
+def test_list_indicators_finds_the_batch_function(filter, function):
+    out = indicators.list_indicators(filter=filter)
+    assert function in _listed_batch_functions(out)

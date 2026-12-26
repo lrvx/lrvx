@@ -13,7 +13,15 @@ from typing import Optional
 
 # Indicator class names ship in the binding's __all__; we don't enumerate
 # them here. Heuristics: a streaming class has both update() and value;
-# a batch counterpart is the same name lowercased (sma → SMA).
+# a batch function takes a float64 array first and returns one; the two
+# belong together when their names match without case and underscores.
+
+# Batch indicators that return a dict or one number. The statistics functions
+# (deflated_sharpe, win_rate, ...) do the same, so the types in the stub do
+# not tell them apart. test_list_indicators_matches_the_module checks this set.
+_BATCH_WITHOUT_ARRAY_RESULT = frozenset(
+    {"adf", "adx", "bollinger", "hurst_dfa", "macd", "stochastic"}
+)
 
 _PYI_CANDIDATES = [
     # Editable install: the binding sits next to this MCP package.
@@ -70,40 +78,79 @@ def _format_init(cls: ast.ClassDef) -> str:
     return "()"
 
 
+def _is_float_array(annotation: Optional[ast.expr]) -> bool:
+    text = ast.unparse(annotation) if annotation is not None else ""
+    return ("ArrayLike" in text or "NDArray" in text) and "float64" in text
+
+
+def _is_batch_indicator(fn: ast.FunctionDef) -> bool:
+    if fn.name in _BATCH_WITHOUT_ARRAY_RESULT:
+        return True
+    args = fn.args.args
+    return bool(args) and _is_float_array(args[0].annotation) and _is_float_array(fn.returns)
+
+
+def _format_call(fn: ast.FunctionDef) -> str:
+    """Parameter names and defaults; the types are the same for all of them."""
+    args = fn.args.args
+    required = len(args) - len(fn.args.defaults)
+    parts = [a.arg for a in args[:required]]
+    parts += [f"{a.arg}={ast.unparse(d)}" for a, d in zip(args[required:], fn.args.defaults)]
+    return f"({', '.join(parts)})"
+
+
+def _name_key(name: str) -> str:
+    return name.replace("_", "").lower()
+
+
 def _scan(pyi_path: Path) -> list[dict]:
     tree = ast.parse(pyi_path.read_text(encoding="utf-8"))
     out: list[dict] = []
-    func_names = {b.name for b in tree.body if isinstance(b, ast.FunctionDef)}
+    batch = {_name_key(b.name): b for b in tree.body
+             if isinstance(b, ast.FunctionDef) and _is_batch_indicator(b)}
 
     for node in tree.body:
         if not isinstance(node, ast.ClassDef):
             continue
         if not _is_streaming_class(node):
             continue
-        # Batch counterpart: lowercased class name as a free function.
-        batch_name = node.name.lower()
+        # Correlation is the class of rolling_correlation.
+        key = _name_key(node.name)
+        fn = batch.pop(key, None) or batch.pop("rolling" + key, None)
         out.append({
             "class": node.name,
-            "constructor": _format_init(node),
-            "batch_function": batch_name if batch_name in func_names else None,
+            "call": node.name + _format_init(node),
+            "batch_function": fn.name if fn else None,
             "shape": _shape_hint(node),
         })
-    out.sort(key=lambda d: d["class"].lower())
+    # What is left has no streaming class.
+    for fn in batch.values():
+        n_inputs = sum(_is_float_array(a.annotation) for a in fn.args.args)
+        out.append({
+            "class": None,
+            "call": fn.name + _format_call(fn),
+            "batch_function": fn.name,
+            "shape": _shape_of(n_inputs),
+        })
+    out.sort(key=lambda d: (d["class"] or d["batch_function"]).lower())
     return out
+
+
+def _shape_of(n_inputs: int) -> str:
+    if n_inputs == 1:
+        return "single_input"
+    if n_inputs == 3:
+        return "ohlc_or_hlc"
+    if n_inputs >= 4:
+        return "multi_input"
+    return "unknown"
 
 
 def _shape_hint(cls: ast.ClassDef) -> str:
     """Heuristic shape detection from update() signature."""
     for b in cls.body:
         if isinstance(b, ast.FunctionDef) and b.name == "update":
-            n = len(b.args.args) - 1  # minus self
-            if n == 1:
-                return "single_input"
-            if n == 3:
-                return "ohlc_or_hlc"
-            if n >= 4:
-                return "multi_input"
-            return "unknown"
+            return _shape_of(len(b.args.args) - 1)  # minus self
     return "unknown"
 
 
@@ -119,8 +166,8 @@ def list_indicators(filter: Optional[str] = None) -> str:
     rows = _scan(pyi_path)
     if filter is not None:
         f = filter.lower()
-        rows = [r for r in rows if f in r["class"].lower()
-                or (r["batch_function"] and f in r["batch_function"])]
+        rows = [r for r in rows if f in (r["class"] or "").lower()
+                or f in (r["batch_function"] or "")]
 
     if not rows:
         return f"No indicators match filter {filter!r}."
@@ -128,11 +175,10 @@ def list_indicators(filter: Optional[str] = None) -> str:
     lines = [
         f"# {len(rows)} indicators in lrvx",
         "",
-        "| Class | Constructor | Batch fn | Shape |",
+        "| Class | Call | Batch fn | Shape |",
         "|---|---|---|---|",
     ]
     for r in rows:
-        batch = r["batch_function"] or "—"
-        lines.append(f"| `{r['class']}` | `{r['class']}{r['constructor']}` "
-                     f"| `{batch}` | {r['shape']} |")
+        lines.append(f"| `{r['class'] or '—'}` | `{r['call']}` "
+                     f"| `{r['batch_function'] or '—'}` | {r['shape']} |")
     return "\n".join(lines)

@@ -12,7 +12,7 @@ hosting; nothing leaves the machine.
 
 | Tool | What it does |
 |---|---|
-| `list_indicators` | Every indicator in `lrvx` with class signature, batch fn (if any), and shape. Filter by substring. |
+| `list_indicators` | Every indicator in `lrvx`, with or without a streaming class: how to call it, its batch function, and shape. Filter by substring. |
 | `lookup_error_code` | `E_SYM_001` → full Markdown page with fix recipe, common causes, diagnostics. |
 | `list_capi_functions` | Search the lrvx C-API surface from the committed ABI snapshot. Returns `name + return type + parameter types`. |
 | `validate_strategy` | Static-analysis check on Python strategy code: AST parses, expected hooks present, no `eval`/`exec`. |
