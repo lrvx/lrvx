@@ -129,6 +129,13 @@ does. `Runner.order_closed` is called for it at the same moment. A
 `cancel_order` or `modify_order` for an order that has left is not sent; it is
 reported through `on_error`.
 
+When the orders stream has failed and is subscribed again, the broker calls `fetch_order(id, symbol)`
+once for each of those orders and treats the answer like an update of the stream, so a fill or a
+cancel that happened in between still reaches the strategy. It does so `retry_initial_delay` seconds
+after it subscribes, to give the subscription time to open. An order that cannot be fetched is
+reported through `on_error`. On an exchange without `fetch_order` nothing is checked, and the broker
+logs one warning.
+
 `trades` and `book` yield a snapshot per call. `bbo` yields a touch-only
 frame: it lands in the strategy's touch fields without replacing the depth
 book `book` maintains, so the touch stays fresh between (often throttled)

@@ -22,6 +22,9 @@ class FakeOrderExchange:
         self.calls = []
         self.orders_watched = 0
         self.fail_cancel = set()
+        self.fail_fetch = set()
+        # Called with no arguments at the start of every watch_orders().
+        self.on_watch_orders = None
         # What fetch_positions answers, as unified ccxt position dicts.
         self.positions = []
         # Applied to an order while edit_order runs: {"fill": (qty, price)}
@@ -53,7 +56,12 @@ class FakeOrderExchange:
 
     async def watch_orders(self):
         self.orders_watched += 1
-        return await self._queue("orders").get()
+        if self.on_watch_orders is not None:
+            self.on_watch_orders()
+        update = await self._queue("orders").get()
+        if isinstance(update, Exception):
+            raise update
+        return update
 
     async def fetch_balance(self):
         return {}
@@ -102,6 +110,13 @@ class FakeOrderExchange:
             return {"id": oid}
         return dict(self.orders[oid])
 
+    async def fetch_order(self, oid, sym=None):
+        self.calls.append(("fetch", oid, sym))
+        await asyncio.sleep(0)
+        if oid in self.fail_fetch:
+            raise RuntimeError(f"fetch of {oid} failed")
+        return dict(self.orders[oid])
+
     async def edit_order(self, oid, sym, type_, side, qty, price=None, params=None):
         self.calls.append(("edit", oid, sym, type_, side, qty, price))
         order = self.orders[oid]
@@ -129,6 +144,14 @@ class FakeOrderExchange:
             order["status"] = "closed"
 
     # Driven by the test.
+    def drop_orders_stream(self):
+        """Make the running watch_orders() fail, as a lost connection does."""
+        self._queue("orders").put_nowait(ConnectionError("orders stream lost"))
+
+    def fill_unseen(self, oid, qty, price):
+        """Fill `qty` of the order at `price` and deliver nothing."""
+        self._apply_fill(self.orders[oid], qty, price)
+
     def push(self, oid):
         """Deliver the order's present state on the orders stream."""
         self._queue("orders").put_nowait([dict(self.orders[oid])])
