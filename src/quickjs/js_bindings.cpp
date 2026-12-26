@@ -1207,8 +1207,7 @@ static JSValue js_indicator_adx(JSContext* ctx, JSValueConst, int, JSValueConst*
   uint32_t period = toUint32(ctx, argv[3]);
   size_t len = high.size();
   std::vector<double> adxOut(len), plusDi(len), minusDi(len);
-  lrvx_indicator_adx(high.data(), low.data(), close.data(), len, period, adxOut.data(),
-                     plusDi.data(), minusDi.data());
+  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_adx(high.data(), low.data(), close.data(), len, period, adxOut.data(), plusDi.data(), minusDi.data()));
   JSValue result = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, result, "adx", jsArrayFromDoubles(ctx, adxOut));
   JS_SetPropertyStr(ctx, result, "plusDi", jsArrayFromDoubles(ctx, plusDi));

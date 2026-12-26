@@ -319,6 +319,12 @@ TEST(JsIntegrationTest, IndicatorArgumentsBelowTheFloorThrow)
       }
       try { c[3](); } catch (e) { failures.push(c[0] + ' at the floor: ' + e); }
     }
+    // ADX has a batch call only.
+    try { ADX.compute(h, l, d, 0); failures.push('ADX batch accepted'); }
+    catch (e) {
+      if (!(e instanceof TypeError) || String(e.message).indexOf('must be at least') < 0) failures.push('ADX: ' + e);
+    }
+    try { ADX.compute(h, l, d, 1); } catch (e) { failures.push('ADX at the floor: ' + e); }
     var failure_text = failures.join('; ');
     var refusal_count = refusals;
     var case_count = cases.length;

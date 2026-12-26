@@ -351,8 +351,10 @@ def adx(high: List[float], low: List[float], close: List[float], period: int = 1
     if len(low) != n or len(close) != n:
         raise ValueError("adx: high, low, close must have the same length")
     a = [0.0] * n; pdi = [0.0] * n; ndi = [0.0] * n
+    lrvx_clear_last_error()
     lrvx_indicator_adx(high.arr.ptr, low.arr.ptr, close.arr.ptr, n, period,
                        a.arr.ptr, pdi.arr.ptr, ndi.arr.ptr)
+    _refused()
     return AdxResult(a, pdi, ndi)
 
 class AdfResult:

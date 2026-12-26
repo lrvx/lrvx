@@ -17,6 +17,7 @@
 
 #include "lrvx/capi/lrvx_capi.h"
 #include "lrvx/error/lrvx_error.h"
+#include "lrvx/indicator/adx.h"
 #include "lrvx/indicator/params.h"
 #include "lrvx/indicator/sma.h"
 
@@ -97,7 +98,9 @@ TEST(IndicatorParams, EveryRegistryRowHasAFloorPerIntegerArgument)
       EXPECT_GE(f->floors[i].min, 1u) << row.snake << " " << f->floors[i].param;
     }
   }
-  EXPECT_EQ(std::size(lrvx::indicator::kRowParamFloors), std::size(kRows));
+  // ADX takes a period but is not a registry row.
+  ASSERT_NE(findRowParamFloors("adx"), nullptr);
+  EXPECT_EQ(std::size(lrvx::indicator::kRowParamFloors), std::size(kRows) + 1);
 }
 
 TEST(IndicatorParams, BelowTheFloorThrowsE_IND_001)
@@ -126,6 +129,20 @@ TEST(IndicatorParams, CppClassesStayPermissive)
   for (double v : sma.compute(in))
   {
     EXPECT_TRUE(std::isnan(v));
+  }
+}
+
+TEST(IndicatorParams, AdxWithoutAPeriodAnswersNaN)
+{
+  const std::vector<double> in{1, 2, 3};
+  const auto result = lrvx::indicator::ADX(0).compute(in, in, in);
+  for (const auto* series : {&result.adx, &result.plus_di, &result.minus_di})
+  {
+    ASSERT_EQ(series->size(), in.size());
+    for (double v : *series)
+    {
+      EXPECT_TRUE(std::isnan(v));
+    }
   }
 }
 
@@ -198,6 +215,10 @@ TEST(IndicatorParams, BatchFunctionsWriteNothingBelowTheFloor)
        { lrvx_indicator_shannon_entropy(p, n, 4, 0, a.data()); },
        [&]
        { lrvx_indicator_shannon_entropy(p, n, 4, 2, a.data()); }},
+      {"adx", [&]
+       { lrvx_indicator_adx(p, p, p, n, 0, a.data(), b.data(), c.data()); },
+       [&]
+       { lrvx_indicator_adx(p, p, p, n, 1, a.data(), b.data(), c.data()); }},
       {"chop", [&]
        { lrvx_indicator_chop(p, p, p, n, 1, a.data()); },
        [&]
