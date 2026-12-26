@@ -6,9 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full
  * license information.
  *
- * GENERATED — do not edit by hand.
- * Source: include/lrvx/capi/lrvx_capi_spec.hpp
- * Tool:   tools/codegen/lrvx_codegen/emit_capi.py
+ * Kept by hand. A change here goes into include/lrvx/capi/lrvx_capi_spec.hpp
+ * too; CI compares the two through tools/codegen/golden/lrvx_capi.h.
  */
 
 #pragma once

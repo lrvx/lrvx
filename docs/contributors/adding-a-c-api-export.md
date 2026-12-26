@@ -8,13 +8,15 @@ If you're adding an extension hook (PnLTracker, Executor, etc.), follow [extensi
 
 ```
 include/lrvx/capi/lrvx_capi_spec.hpp     ← you edit this (the IDL)
+include/lrvx/capi/lrvx_capi.h            ← you make the same change here
         │
         │  bash tools/codegen/scripts/regenerate.sh
         ▼
-include/lrvx/capi/lrvx_capi.h            ← regenerated
-.api/c-api.snapshot                       ← regenerated (ABI signature gate)
-mcp/lrvx_mcp/data/c-api.snapshot          ← regenerated (MCP context)
 tools/codegen/golden/lrvx_capi.{h,codon,md}  ← regenerated
+include/lrvx/capi/lrvx_capi_layout.h      ← regenerated
+codon/lrvx/layout.codon                   ← regenerated
+.api/c-api.snapshot                       ← regenerated from lrvx_capi.h
+mcp/lrvx_mcp/data/                        ← regenerated (MCP context)
         │
         │  you implement in src/capi/lrvx_capi.cpp
         ▼
@@ -26,14 +28,15 @@ then bindings:
   codon/     auto-imported via golden
   quickjs/   hand-written wrapper
 
-then docs sync (the four that matter here; full eight-step chain in ci-pipeline.md):
+then docs sync (full chain in ci-pipeline.md):
   scripts/gen_pyi_stubs.py     ← regenerates Python .pyi
+  scripts/gen_indicator_docs.py ← regenerates the indicator pages
   scripts/gen_api_index.py     ← regenerates docs/reference/python/_api_index.md
   scripts/gen_llms_txt.py      ← regenerates docs/llms*.txt
   scripts/sync_mcp_data.py     ← regenerates mcp/lrvx_mcp/data/
 ```
 
-## Step 1: edit the IDL
+## Step 1: edit the IDL and the header
 
 In [`include/lrvx/capi/lrvx_capi_spec.hpp`](../../include/lrvx/capi/lrvx_capi_spec.hpp):
 
@@ -43,6 +46,12 @@ void lrvx_your_function(LrvxRunnerHandle runner,
                         uint32_t symbol,
                         double param);
 ```
+
+Make the same declaration, without `LRVX_EXPORT`, in
+[`include/lrvx/capi/lrvx_capi.h`](../../include/lrvx/capi/lrvx_capi.h). That
+header is what the bindings include. It is kept by hand, because it carries
+the calling contract and the comments on each function, and `regenerate.sh`
+does not write it.
 
 The `group = "..."` string is required — every export belongs to a group, and the [parity gate](parity-gate.md) checks per-group coverage in pybind11 / NAPI / codon.
 
@@ -55,9 +64,9 @@ bash tools/codegen/scripts/regenerate.sh
 ```
 
 This single command updates:
-- `include/lrvx/capi/lrvx_capi.h` (the live header)
 - `tools/codegen/golden/lrvx_capi.{h,codon,md}` (the golden reference)
-- `.api/c-api.snapshot` (signature snapshot for ABI gating)
+- `include/lrvx/capi/lrvx_capi_layout.h` and `codon/lrvx/layout.codon` (struct layouts)
+- `.api/c-api.snapshot` (signature snapshot for ABI gating, read from `lrvx_capi.h`)
 - `mcp/lrvx_mcp/data/*` (data the lrvx-mcp server bundles)
 
 Then verify nothing drifted:
@@ -168,15 +177,18 @@ your_group:
 
 ## Step 8: docs sync chain
 
-Three scripts re-derive documentation from the bindings — run them in order:
+Run the generators in order:
 
 ```bash
-python3 scripts/gen_pyi_stubs.py        # 1. .pyi from running pybind11
-python3 scripts/gen_api_index.py        # 2. docs/reference/python/_api_index.md from .pyi
-python3 scripts/gen_llms_txt.py         # 3. docs/llms*.txt (embeds api_index)
+python3 scripts/gen_pyi_stubs.py        # 1. .pyi from the built module
+python3 scripts/gen_indicator_docs.py   # 2. indicator pages from registry.def
+python3 scripts/gen_api_index.py        # 3. docs/reference/python/_api_index.md from .pyi
+python3 scripts/gen_llms_txt.py         # 4. docs/llms*.txt (embeds 2 and 3)
+python3 scripts/sync_mcp_data.py        # 5. mcp/lrvx_mcp/data/
 ```
 
-`sync_mcp_data.py` runs as part of `regenerate.sh`, so it's already up to date.
+`regenerate.sh` already ran `sync_mcp_data.py` in step 2, but that was before
+the bindings changed. It reads the `.pyi` and `.d.ts` files, so run it again.
 
 Verify with `--check` flags before committing:
 
@@ -184,6 +196,7 @@ Verify with `--check` flags before committing:
 python3 scripts/gen_pyi_stubs.py --check
 python3 scripts/gen_api_index.py --check
 python3 scripts/gen_llms_txt.py --check
+python3 scripts/sync_mcp_data.py --check
 ```
 
 If any drifts, the generated form differs from what's in the repo — re-run the generator without `--check` and commit the diff.
@@ -197,7 +210,9 @@ git add include/lrvx/capi/lrvx_capi.h \
         include/lrvx/capi/lrvx_capi_spec.hpp \
         src/capi/lrvx_capi.cpp \
         .api/c-api.snapshot \
-        mcp/lrvx_mcp/data/c-api.snapshot \
+        include/lrvx/capi/lrvx_capi_layout.h \
+        codon/lrvx/layout.codon \
+        mcp/lrvx_mcp/data/ \
         tools/codegen/golden/ \
         python/lrvx/_lrvx/__init__.pyi \
         docs/reference/python/_api_index.md \

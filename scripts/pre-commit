@@ -1,9 +1,7 @@
 #!/bin/sh
 #
-# scripts/pre-commit — local guard against the regen-drift class of CI
-# failures. Catches the four artifacts that ship-from-source and break
-# CI when contributors forget to re-run the generators after editing
-# the canonical input.
+# scripts/pre-commit — formats the staged C++ files and regenerates the
+# committed files that are built from others, so CI does not fail on them.
 #
 # Install (one-time, per checkout):
 #
@@ -15,13 +13,10 @@
 #
 # Triggers:
 #   *.cpp / *.h / *.inl ................... clang-format in place
-#   python/*.{h,cpp} ...................... regen .pyi + _api_index.md
-#                                           (chains into llms.txt + FTS
-#                                           via DOCS_TOUCHED below)
-#   include/lrvx/capi/lrvx_capi_spec.hpp .. full codegen regen
-#                                           (golden/ + .api/ + mcp data)
-#   docs/**/*.md | mcp/README.md .......... regen docs/llms*.txt + FTS
-#   mcp/lrvx_mcp/data/gotchas.json ........ re-sync mcp bundled data
+#   include/lrvx/capi/lrvx_capi_spec.hpp .. tools/codegen/scripts/regenerate.sh
+#   python/*.{h,cpp} ...................... .pyi stubs (needs a built _lrvx)
+#   anything a generator reads ............ indicator pages, _api_index.md,
+#                                           llms*.txt, mcp bundled data
 
 set -e
 
@@ -29,18 +24,6 @@ ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 
 FILES=$(git diff --cached --name-only --diff-filter=ACMR)
-
-# Track whether docs/ changed transitively (either by direct edit or
-# by a generator run below) so the FTS index gets re-synced once at
-# the end. The dependency chain is:
-#
-#   python/*.{h,cpp} → gen_pyi_stubs.py → __init__.pyi
-#                    → gen_api_index.py → docs/reference/python/_api_index.md
-#                    → gen_llms_txt.py  → docs/llms*.txt
-#                    → sync_mcp_data.py → mcp/lrvx_mcp/data/docs.fts.sqlite
-#
-# Each step is idempotent so re-running on every commit is cheap.
-DOCS_TOUCHED=0
 
 # ── clang-format ────────────────────────────────────────────────────
 CPP_FILES=$(echo "$FILES" | grep -E '\.(cpp|h|inl)$' || true)
@@ -60,59 +43,33 @@ if [ -n "$CPP_FILES" ]; then
   done
 fi
 
-# ── pybind11 → .pyi stubs → docs/_api_index.md ─────────────────────
-# Anything under python/*.h or the dispatcher python/lrvx.cpp can
-# change the surface the .pyi stubs describe. The generator scans the
-# compiled module so it picks up whatever pybind11 ended up exporting;
-# regen also bumps docs/reference/python/_api_index.md which is
-# auto-generated FROM the .pyi.
-if echo "$FILES" | grep -qE '^python/[^/]+\.(h|cpp)$'; then
-  echo "[pre-commit] regen .pyi stubs + _api_index.md..."
-  python3 scripts/gen_pyi_stubs.py
-  python3 scripts/gen_api_index.py
-  git add python/lrvx/__init__.pyi python/lrvx/_lrvx/*.pyi \
-          docs/reference/python/_api_index.md 2>/dev/null || true
-  DOCS_TOUCHED=1
-fi
-
-# ── lrvx_capi_spec.hpp → full codegen regen ─────────────────────────
+# ── lrvx_capi_spec.hpp → codegen output ─────────────────────────────
 if echo "$FILES" | grep -qE '^include/lrvx/capi/lrvx_capi_spec\.hpp$'; then
-  echo "[pre-commit] regen codegen + mcp bundled data..."
+  echo "[pre-commit] regen codegen..."
   bash tools/codegen/scripts/regenerate.sh > /dev/null
-  git add tools/codegen/golden/lrvx_capi.h tools/codegen/golden/lrvx_capi.codon \
-          tools/codegen/golden/lrvx_capi.md .api/c-api.snapshot \
-          mcp/lrvx_mcp/data/c-api.snapshot mcp/lrvx_mcp/data/ir.snapshot.json \
-          mcp/lrvx_mcp/data/binding_manifest.json \
-          mcp/lrvx_mcp/data/examples_index.json 2>/dev/null || true
+  git add tools/codegen/golden/ .api/c-api.snapshot \
+          include/lrvx/capi/lrvx_capi_layout.h codon/lrvx/layout.codon
 fi
 
-# ── docs/ or mcp/README.md → llms.txt + FTS re-sync ────────────────
-# llms.txt indexes user-facing prose; the README is included because
-# `gen_llms_txt.py` walks mcp/ and pulls top-level READMEs.
-# `mcp/lrvx_mcp/data/docs.fts.sqlite` indexes docs/ via sync_mcp_data.
-if echo "$FILES" | grep -qE '^docs/.*\.md$|^mcp/README\.md$'; then
-  DOCS_TOUCHED=1
+# ── pybind11 → .pyi stubs ───────────────────────────────────────────
+if echo "$FILES" | grep -qE '^python/[^/]+\.(h|cpp)$'; then
+  echo "[pre-commit] regen .pyi stubs..."
+  python3 scripts/gen_pyi_stubs.py
+  git add python/lrvx/__init__.pyi python/lrvx/_lrvx/
 fi
 
-if [ "$DOCS_TOUCHED" = "1" ]; then
-  echo "[pre-commit] regen docs/llms*.txt..."
+# ── indicator pages, API index, llms*.txt, mcp data ─────────────────
+# None of these needs a build and together they take about two seconds, so
+# they run on a change under any directory one of them reads. The order
+# matters: gen_llms_txt.py embeds the pages the first two write.
+if echo "$FILES" | grep -qE '^(\.api|codon/lrvx|docs|include/lrvx|mcp|node|python|quickjs/lrvx|src/quickjs|tools/codegen)/'; then
+  echo "[pre-commit] regen docs and mcp bundled data..."
+  python3 scripts/gen_indicator_docs.py > /dev/null
+  python3 scripts/gen_api_index.py > /dev/null
   python3 scripts/gen_llms_txt.py > /dev/null
-  git add docs/llms.txt docs/llms-full.txt 2>/dev/null || true
-
-  echo "[pre-commit] re-sync mcp bundled data..."
   python3 scripts/sync_mcp_data.py > /dev/null
-  git add mcp/lrvx_mcp/data/ 2>/dev/null || true
-fi
-
-# ── gotchas.json → re-sync mcp bundle (already covered above unless
-# gotchas.json is the *only* change, in which case docs/ wasn't
-# touched). Run idempotently so the FTS index stays consistent.
-if echo "$FILES" | grep -qE '^mcp/lrvx_mcp/data/gotchas\.json$'; then
-  if [ "$DOCS_TOUCHED" = "0" ]; then
-    echo "[pre-commit] sync mcp bundled data..."
-    python3 scripts/sync_mcp_data.py > /dev/null
-    git add mcp/lrvx_mcp/data/ 2>/dev/null || true
-  fi
+  git add docs/reference/*/indicators.md docs/reference/python/_api_index.md \
+          docs/llms.txt docs/llms-full.txt mcp/lrvx_mcp/data/
 fi
 
 exit 0
