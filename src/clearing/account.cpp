@@ -195,6 +195,21 @@ void Account::recordFill(int64_t tsNs, Volume notional, SymbolId symbol)
   evictExpired(tsNs);
 }
 
+Volume Account::rollingNotional30dAt(int64_t nowNs) const
+{
+  const int64_t cutoff = nowNs - kThirtyDaysNs;
+  int64_t total = _rollingTotal.raw();
+  for (const auto& f : _rolling)
+  {
+    if (f.tsNs > cutoff)
+    {
+      break;
+    }
+    total = checkedSubI64(total, f.notional.raw());
+  }
+  return Volume::fromRaw(total);
+}
+
 std::vector<std::pair<SymbolId, Volume>>
 Account::rollingNotionalBySymbol30d() const
 {

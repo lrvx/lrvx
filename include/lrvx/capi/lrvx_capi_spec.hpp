@@ -5183,6 +5183,8 @@ extern "C"
 
   LRVX_EXPORT(group = "fee_schedule")
   uint32_t lrvx_fee_schedule_current_tier(LrvxFeeScheduleHandle h);
+  LRVX_EXPORT(group = "fee_schedule")
+  uint32_t lrvx_fee_schedule_current_tier_at(LrvxFeeScheduleHandle h, int64_t now_ns);
 
   LRVX_EXPORT(group = "fee_schedule")
   double lrvx_fee_schedule_rolling_notional(LrvxFeeScheduleHandle h);

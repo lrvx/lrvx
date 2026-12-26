@@ -13,6 +13,7 @@ from C import lrvx_fee_schedule_load_profile(cobj, cobj) -> i32
 from C import lrvx_fee_schedule_record_fill(cobj, i64, f64)
 from C import lrvx_fee_schedule_fee_for(cobj, i64, f64, u8) -> f64
 from C import lrvx_fee_schedule_current_tier(cobj) -> u32
+from C import lrvx_fee_schedule_current_tier_at(cobj, i64) -> u32
 from C import lrvx_fee_schedule_rolling_notional(cobj) -> f64
 from C import lrvx_fee_schedule_tier_transitions(cobj, cobj, u32) -> u32
 from C import lrvx_fee_schedule_reset_rolling(cobj)
@@ -62,8 +63,11 @@ class FeeSchedule:
         return float(lrvx_fee_schedule_fee_for(
             self._h, i64(ts_ns), f64(notional), u8(1 if is_maker else 0)))
 
-    def current_tier_index(self) -> int:
-        return int(lrvx_fee_schedule_current_tier(self._h))
+    def current_tier_index(self, now_ns: Optional[int] = None) -> int:
+        """The tier at now_ns; without it, at the latest time seen."""
+        if now_ns is None:
+            return int(lrvx_fee_schedule_current_tier(self._h))
+        return int(lrvx_fee_schedule_current_tier_at(self._h, i64(now_ns)))
 
     def rolling_notional_30d(self) -> float:
         return float(lrvx_fee_schedule_rolling_notional(self._h))
