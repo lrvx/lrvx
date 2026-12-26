@@ -765,14 +765,17 @@ def _archive_command(label: str):
     """Report an import that cannot proceed (unknown CSV layout, a file
     with no parsable row, a day missing from the archive, a range with
     no file at all, a failed download, a bad market or symbol) as one
-    line on stderr and exit 1, instead of a traceback."""
+    line on stderr and exit 1, instead of a traceback. A range whose
+    ``--from`` is later than its ``--to`` exits 2."""
     def wrap(fn):
         def run(args: argparse.Namespace) -> int:
             try:
                 return fn(args)
             except (ValueError, FileNotFoundError, RuntimeError) as exc:
+                from .archives import _range
+
                 print(f"lrvx archive {label}: {exc}", file=sys.stderr)
-                return 1
+                return 2 if isinstance(exc, _range.DateOrderError) else 1
         run.__name__ = fn.__name__
         run.__doc__ = fn.__doc__
         return run

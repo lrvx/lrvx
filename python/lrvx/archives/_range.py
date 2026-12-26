@@ -39,13 +39,22 @@ class NoFilesError(FileNotFoundError):
     """No day of the requested range is published."""
 
 
+class DateOrderError(ValueError):
+    """The first day of the requested range is after its last."""
+
+
 def coerce_day(d: DateLike) -> date:
     return d if isinstance(d, date) else date.fromisoformat(d)
 
 
 def days_between(date_from: DateLike, date_to: DateLike) -> List[date]:
-    """Every day from ``date_from`` to ``date_to``, both included."""
+    """Every day from ``date_from`` to ``date_to``, both included. Raises
+    ``DateOrderError`` when ``date_from`` is the later one."""
     cur, end = coerce_day(date_from), coerce_day(date_to)
+    if cur > end:
+        raise DateOrderError(
+            f"date_from (--from) {cur.isoformat()} is later than "
+            f"date_to (--to) {end.isoformat()}")
     out = []
     while cur <= end:
         out.append(cur)
