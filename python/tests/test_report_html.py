@@ -7,6 +7,7 @@ and that the key metrics show up where expected.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -104,6 +105,34 @@ class ReportHtmlTests(unittest.TestCase):
             write_html(out, stats=_STATS, equity_curve=_EQUITY, trades=_TRADES)
             self.assertTrue(out.exists())
             self.assertGreater(out.stat().st_size, 1000)
+
+    def test_files_are_utf8_whatever_the_system_encoding(self):
+        title = "Sharpe \u2014 \u0424"
+        code = f"""
+import json, sys
+from lrvx.cli import main
+from lrvx.report import write_heatmap, write_html
+title = {ascii(title)}
+write_html("report.html", stats={{}}, title=title)
+write_heatmap("heatmap.html", [[1.0, 2.0]], title=title)
+with open("stats.json", "wb") as f:
+    f.write(json.dumps({{"strategy": title}}, ensure_ascii=False).encode("utf-8"))
+sys.exit(main(["report", "stats.json", "-o", "cli.html", "--title", title]))
+"""
+        env = {
+            **os.environ,
+            "LC_ALL": "C",
+            "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0",
+            "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [sys.executable, "-c", code], cwd=tmp, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in ("report.html", "heatmap.html", "cli.html"):
+                self.assertIn(title, (Path(tmp) / name).read_bytes().decode("utf-8"), name)
 
     def test_html_escape_in_title(self):
         html = render_html(

@@ -796,14 +796,14 @@ def replay_bundle(bundle_path: Path) -> BundleResult:
 
     work = _extract(bundle_path)
     try:
-        manifest = json.loads((work / _MANIFEST_NAME).read_text())
+        manifest = json.loads((work / _MANIFEST_NAME).read_text(encoding="utf-8"))
         if manifest.get("bundle_format_version") != BUNDLE_FORMAT_VERSION:
             raise ValueError(
                 f"bundle format {manifest.get('bundle_format_version')!r} "
                 f"is not supported by this build (expected "
                 f"{BUNDLE_FORMAT_VERSION})"
             )
-        expected = json.loads((work / _EXPECTED_OUTPUT_NAME).read_text())
+        expected = json.loads((work / _EXPECTED_OUTPUT_NAME).read_text(encoding="utf-8"))
         strat_name = manifest["strategy_filename"]
         strat_path = work / _STRATEGY_DIR / strat_name
         tape_path = work / _TAPE_DIR

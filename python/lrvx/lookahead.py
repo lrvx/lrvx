@@ -345,7 +345,7 @@ def analyze_path(path: str | Path) -> Report:
     """
     p = Path(path).expanduser()
     try:
-        source = p.read_text()
+        source = p.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return Report(
             path=str(p),

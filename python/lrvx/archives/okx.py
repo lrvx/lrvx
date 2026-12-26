@@ -276,7 +276,7 @@ def _write_metadata(out_tape: Path, *,
     meta_path = out_tape / "metadata.json"
     if meta_path.exists():
         try:
-            existing = json.loads(meta_path.read_text())
+            existing = json.loads(meta_path.read_text(encoding="utf-8"))
             old_start = existing.get("recording_start") or meta["recording_start"]
             old_end = existing.get("recording_end") or meta["recording_end"]
             if meta["recording_start"] and (not old_start or meta["recording_start"] < old_start):
@@ -303,7 +303,7 @@ def _write_metadata(out_tape: Path, *,
             pass
 
     out_tape.mkdir(parents=True, exist_ok=True)
-    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True))
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
 
 
 def _symbol_from_file(path: Path) -> str:

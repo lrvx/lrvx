@@ -172,7 +172,7 @@ class _StateWriter:
             # Atomic-ish write so a tier-4 reader never sees a partial
             # JSON document mid-flush.
             tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-            tmp.write_text(json.dumps(self._snapshot(), indent=2, sort_keys=True))
+            tmp.write_text(json.dumps(self._snapshot(), indent=2, sort_keys=True), encoding="utf-8")
             os.replace(tmp, self._path)
 
     def _run(self) -> None:

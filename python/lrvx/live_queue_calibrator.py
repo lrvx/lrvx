@@ -330,11 +330,11 @@ class LiveQueueCalibrator:
     def export(self, path: Path | str) -> None:
         """Write the latest fit to disk as JSON."""
         result = self.fit()
-        Path(path).write_text(result.to_json())
+        Path(path).write_text(result.to_json(), encoding="utf-8")
 
     @staticmethod
     def load(path: Path | str) -> CalibrationResult:
-        return CalibrationResult.from_dict(json.loads(Path(path).read_text()))
+        return CalibrationResult.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
     def apply(self, result: CalibrationResult) -> None:
         """Apply a fitted result to the estimator passed at construction.
