@@ -148,8 +148,8 @@ When a strategy emits a signal (via `self.market_buy(...)` etc.), the broker's s
 | `STOP_LIMIT`                | `create_order(sym, "stop_limit", side, qty, limit, {"stopPrice": trigger})`       |
 | `TP_MARKET`                 | `create_order(sym, "take_profit_market", side, qty, None, {"stopPrice": ...})`    |
 | `TP_LIMIT`                  | `create_order(sym, "take_profit_limit", side, qty, limit, {"stopPrice": ...})`    |
-| `TRAILING_STOP`             | `create_order(sym, "trailing_stop_market", side, qty, None, {"trailingDelta": offset})` |
-| `TRAILING_STOP_PERCENT`     | `create_order(sym, "trailing_stop_market", side, qty, None, {"callbackRate": bps/100})` |
+| `TRAILING_STOP` with `trailing_bps > 0` (`trailing_stop_percent`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"callbackRate": bps/100})` |
+| `TRAILING_STOP` with `trailing_offset > 0` (`trailing_stop`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"trailingDelta": offset})` |
 | `CLOSE_POSITION`            | `create_order(sym, "market", side, qty, None, {"reduceOnly": True})`              |
 | `CANCEL`                    | `cancel_order(ccxt_id, ccxt_sym)` using the id and symbol tracked from the original signal |
 | `CANCEL_ALL`                | `cancel_order` for every tracked id on the symbol                                 |

@@ -14,8 +14,7 @@ Coverage:
     ``on_order_update``.
   * Outbound order routing for every supported ``order_type``:
     MARKET, LIMIT, STOP_MARKET, STOP_LIMIT, tp_market, tp_limit,
-    TRAILING_STOP, TRAILING_STOP_PERCENT, CLOSE_POSITION, CANCEL,
-    CANCEL_ALL, MODIFY.
+    TRAILING_STOP, CLOSE_POSITION, CANCEL, CANCEL_ALL, MODIFY.
   * Unsupported order_type goes through ``on_error`` as
     ``UnsupportedOrderType``, no exchange call.
   * Position reconciliation calls strategy's
@@ -466,12 +465,54 @@ class CcxtBrokerTests(unittest.TestCase):
         self.assertEqual(calls[0][1][1], "trailing_stop_market")
         self.assertEqual(calls[0][2]["params"], {"trailingDelta": 0.5})
 
-    def test_trailing_stop_percent_routes_with_callback_rate(self):
-        calls, _, _ = self._route(dict(
-            order_type="TRAILING_STOP_PERCENT", side="sell",
-            quantity=0.1, trailing_bps=200))
-        self.assertEqual(calls[0][1][1], "trailing_stop_market")
-        self.assertEqual(calls[0][2]["params"], {"callbackRate": 2.0})
+    def _route_from_strategy(self, emit):
+        """Lets a real strategy emit the signal, so that the fields are the
+        ones the engine sends."""
+        fake = FakeCcxtExchange()
+        errors = []
+        broker = CcxtBroker("binance", exchange=fake,
+                            on_error=lambda ctx, e: errors.append(e))
+
+        async def go():
+            btc = await broker.add_symbol("BTC/USDT")
+            strategy = lrvx.Strategy([btc])
+            broker.add_strategy(strategy)
+            fake.init_queues()
+            run_task = asyncio.create_task(broker.run(streams=(), reconcile=False))
+            await asyncio.sleep(0)
+            emit(strategy)
+            await asyncio.sleep(0.05)
+            await broker.stop()
+            try:
+                await run_task
+            except (asyncio.CancelledError, ValueError):
+                pass
+
+        asyncio.run(go())
+        orders = [c for c in fake.calls if c[0] == "create_order"]
+        return orders, errors
+
+    def test_strategy_trailing_stop_sends_the_offset(self):
+        orders, errors = self._route_from_strategy(
+            lambda s: s.trailing_stop("sell", 1.0, 1.0))
+        self.assertEqual(errors, [])
+        self.assertEqual([c[1][1] for c in orders], ["trailing_stop_market"])
+        self.assertEqual(orders[0][2]["params"], {"trailingDelta": 1.0})
+
+    def test_strategy_trailing_stop_percent_sends_the_callback_rate(self):
+        orders, errors = self._route_from_strategy(
+            lambda s: s.trailing_stop_percent("sell", 100, 1.0))
+        self.assertEqual(errors, [])
+        self.assertEqual([c[1][1] for c in orders], ["trailing_stop_market"])
+        self.assertEqual(orders[0][2]["params"], {"callbackRate": 1.0})
+
+    def test_trailing_stop_with_neither_field_is_refused(self):
+        calls, errs, _ = self._route(dict(
+            order_type="TRAILING_STOP", side="sell", quantity=0.1))
+        self.assertEqual(calls, [])
+        self.assertTrue(any(
+            "trailing_offset" in msg and "trailing_bps" in msg for _, _, msg in errs),
+            errs)
 
     def test_close_position_uses_reduce_only(self):
         calls, _, _ = self._route(dict(
