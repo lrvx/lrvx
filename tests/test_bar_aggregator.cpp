@@ -28,6 +28,7 @@
 #include "lrvx/strategy/abstract_strategy.h"
 
 #include <gtest/gtest.h>
+#include <memory>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -853,12 +854,14 @@ TEST(HeikinAshiBarPolicyTest, StartForgetsThePreviousRun)
 
   std::vector<Bar> reusedBars;
   std::vector<SymbolId> reusedSymbols;
-  BarBus reusedBus;
-  reusedBus.enableDrainOnStop();
+  // On the heap: a BarBus is about 750 KB, and two of them on the stack
+  // overflow the 1 MB stack of a Windows thread.
+  auto reusedBus = std::make_unique<BarBus>();
+  reusedBus->enableDrainOnStop();
   auto reusedStrat = std::make_unique<TestStrategy>(reusedBars, &reusedSymbols);
-  reusedBus.subscribe(reusedStrat.get());
-  reusedBus.start();
-  HeikinAshiBarAggregator reused(HeikinAshiBarPolicy(INTERVAL), &reusedBus);
+  reusedBus->subscribe(reusedStrat.get());
+  reusedBus->start();
+  HeikinAshiBarAggregator reused(HeikinAshiBarPolicy(INTERVAL), reusedBus.get());
   reused.start();
   for (const auto& [symbol, price, second] : firstRun)
   {
@@ -871,23 +874,23 @@ TEST(HeikinAshiBarPolicyTest, StartForgetsThePreviousRun)
     reused.onTrade(makeTrade(symbol, price, 1, second));
   }
   reused.stop();
-  reusedBus.stop();
+  reusedBus->stop();
 
   std::vector<Bar> freshBars;
   std::vector<SymbolId> freshSymbols;
-  BarBus freshBus;
-  freshBus.enableDrainOnStop();
+  auto freshBus = std::make_unique<BarBus>();
+  freshBus->enableDrainOnStop();
   auto freshStrat = std::make_unique<TestStrategy>(freshBars, &freshSymbols);
-  freshBus.subscribe(freshStrat.get());
-  freshBus.start();
-  HeikinAshiBarAggregator fresh(HeikinAshiBarPolicy(INTERVAL), &freshBus);
+  freshBus->subscribe(freshStrat.get());
+  freshBus->start();
+  HeikinAshiBarAggregator fresh(HeikinAshiBarPolicy(INTERVAL), freshBus.get());
   fresh.start();
   for (const auto& [symbol, price, second] : secondRun)
   {
     fresh.onTrade(makeTrade(symbol, price, 1, second));
   }
   fresh.stop();
-  freshBus.stop();
+  freshBus->stop();
 
   // The bus delivers bars after the aggregator hands them over, so the runs
   // are told apart by time: the first run ends at 122 s, the second starts at 1000 s.
