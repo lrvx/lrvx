@@ -75,6 +75,26 @@ def _register_feature(graph, sym_id, name):
         )
 
 
+def _require_columns(name, missing_columns):
+    """Refuse a high/low-based feature when bars= has no high or low.
+
+    Filling them with close would make the high-low range zero, so the
+    feature would be a column of zeros (parkinson_vol) or numbers that only
+    look like the indicator (atr, cci, chop).
+    """
+    if not missing_columns:
+        return
+    base, sep, period = name.rpartition("_")
+    if not sep or not period.isdigit():
+        return
+    if base in _HL_BASED or base in _HLC_BASED:
+        raise ValueError(
+            f"feature '{name}' needs the {' and '.join(repr(c) for c in missing_columns)} "
+            f"column{'s' if len(missing_columns) > 1 else ''} of bars=, which "
+            f"{'are' if len(missing_columns) > 1 else 'is'} missing"
+        )
+
+
 def _bars_from_trades(trades, interval_seconds):
     prices = _core.prices_to_double(trades["price_raw"])
     quantities = _core.quantities_to_double(trades["qty_raw"])
@@ -122,7 +142,15 @@ def build_dataset(
 
     ``features`` is a list of indicator-graph node names (see
     ``list_indicators()``); ``configure(graph, symbol_id)`` may register
-    custom nodes before evaluation. Feature row ``t`` is computed strictly
+    custom nodes before evaluation.
+
+    Columns each feature needs: ``sma``, ``ema``, ``rsi`` and the other
+    close-based features need only ``close``; ``parkinson_vol`` needs
+    ``high`` and ``low``; ``atr``, ``cci`` and ``chop`` need ``high``,
+    ``low`` and ``close``. When ``bars=`` has no ``high`` or ``low``, such a
+    feature raises ``ValueError`` instead of computing from ``close``. A
+    node added through ``configure=`` that reads ``high`` or ``low`` gets
+    the ``close`` in their place, so its values are not the indicator. Feature row ``t`` is computed strictly
     from bars ``0..t`` -- the streaming-indicator property that makes
     training data match live values bit for bit.
 
@@ -145,6 +173,7 @@ def build_dataset(
         reader = _core.DataReader(data_dir, from_ns, to_ns, None, None)
         trades = reader.read_trades()
 
+    missing_columns = []
     if trades is not None:
         if symbol is not None:
             trades = trades[trades["symbol_id"] == symbol]
@@ -161,6 +190,7 @@ def build_dataset(
         ext_bars = _bars_from_trades(trades, interval_seconds)
         arrays = _bars_to_arrays(ext_bars)
     else:
+        missing_columns = [c for c in ("high", "low") if c not in bars]
         arrays = {
             "ts_ns": np.asarray(bars["ts_ns"], dtype=np.int64),
             "close": np.asarray(bars["close"], dtype=np.float64),
@@ -179,6 +209,7 @@ def build_dataset(
 
     columns = []
     for name in features:
+        _require_columns(name, missing_columns)
         try:
             _register_feature(graph, sym_id, name)
         except ValueError:

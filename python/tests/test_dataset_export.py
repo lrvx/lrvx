@@ -241,6 +241,36 @@ def test_single_symbol_does_not_require_symbol_for_data_dir_and_trades():
             )
 
 
+
+def _dataset_error(bars, features):
+    try:
+        build_dataset(bars=bars, features=features)
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+def test_high_low_features_need_the_columns():
+    # Without high and low the function used close for both, so the
+    # high-low range was zero: parkinson_vol was a column of zeros and atr,
+    # cci and chop were numbers that only looked like the indicator (#795).
+    full = synthetic_bars()
+    close_only = {"ts_ns": full["ts_ns"], "close": full["close"]}
+    for feature in ("parkinson_vol_10", "atr_14", "cci_20", "chop_14"):
+        message = _dataset_error(close_only, [feature])
+        check(message is not None and feature in message and "'high'" in message
+              and "'low'" in message,
+              f"{feature} without high and low raises, naming both columns")
+    no_low = {"ts_ns": full["ts_ns"], "close": full["close"], "high": full["high"]}
+    message = _dataset_error(no_low, ["atr_14"])
+    check(message is not None and "'low'" in message and "'high'" not in message,
+          "a missing low alone is named")
+    ds = build_dataset(bars=close_only, features=["sma_10"])
+    check(ds["X"].shape[1] == 1 and not np.isnan(ds["X"]).any(),
+          "sma works without high and low")
+    ds = build_dataset(bars=full, features=["parkinson_vol_10"])
+    check(np.unique(ds["X"]).size > 1, "parkinson_vol with high and low is not constant")
+
 if __name__ == "__main__":
     test_basic_shape()
     test_point_in_time_no_lookahead()
@@ -249,5 +279,6 @@ if __name__ == "__main__":
     test_input_validation()
     test_multi_symbol_requires_symbol_for_data_dir_and_trades()
     test_single_symbol_does_not_require_symbol_for_data_dir_and_trades()
+    test_high_low_features_need_the_columns()
     print(f"\n{_passed} passed, {_failed} failed")
     sys.exit(1 if _failed else 0)
