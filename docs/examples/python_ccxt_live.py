@@ -35,6 +35,7 @@ class SMAStrategy(lrvx.Strategy):
         self.fast = lrvx.SMA(10)
         self.slow = lrvx.SMA(30)
         self.tick_count = 0
+        self.pending_order_id: int | None = None
 
     def on_start(self):
         print(f"strategy started (dry_run={DRY_RUN})")
@@ -59,16 +60,23 @@ class SMAStrategy(lrvx.Strategy):
             elif f < s and ctx.is_long():
                 print(f"  [dry] would sell 0.001 @ ~{trade.price}")
             return
+        if self.pending_order_id is not None:
+            return
         if f > s and ctx.is_flat():
-            self.market_buy(0.001)
+            self.pending_order_id = self.market_buy(0.001) or None
         elif f < s and ctx.is_long():
-            self.market_sell(0.001)
+            self.pending_order_id = self.market_sell(0.001) or None
 
     def on_fill(self, ctx, event):
+        if event.order_id == self.pending_order_id and event.status == "FILLED":
+            self.pending_order_id = None
         print(f"  order {event.order_id} {event.status} {event.fill_qty} @ {event.fill_price}"
               f" position={ctx.position}")
 
     def on_order_update(self, ctx, event):
+        if (event.order_id == self.pending_order_id
+                and event.status in ("CANCELED", "REJECTED", "EXPIRED")):
+            self.pending_order_id = None
         print(f"  order {event.order_id} status={event.status}")
 
     def on_initial_position(self, sym, qty, avg):

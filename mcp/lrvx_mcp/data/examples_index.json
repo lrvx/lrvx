@@ -94,8 +94,8 @@
     {
       "language": "python",
       "path": "docs/examples/python_ccxt_live.py",
-      "sha256": "fec23815c530cd2c0b05b37602ac65d89d0114a5d34ae54dd988e5c25a1274df",
-      "size_bytes": 3219,
+      "sha256": "f81a253ab86c4b1d60282bba03dcfbb66d3231792d2155452e92bf09a2b354f6",
+      "size_bytes": 3686,
       "topic": "connector"
     },
     {

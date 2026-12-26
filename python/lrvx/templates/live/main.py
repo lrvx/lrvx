@@ -39,6 +39,7 @@ class __PROJECT_SLUG___strategy(lrvx.Strategy):
         self.qty = qty
         self.dry_run = dry_run
         self.tick_count = 0
+        self.pending_order_id: int | None = None
 
     def on_start(self):
         mode = "dry-run" if self.dry_run else "LIVE"
@@ -63,16 +64,23 @@ class __PROJECT_SLUG___strategy(lrvx.Strategy):
             elif f < s and ctx.is_long():
                 logger.info("[dry] would sell %.4f @ ~%.2f", self.qty, trade.price)
             return
+        if self.pending_order_id is not None:
+            return
         if f > s and ctx.is_flat():
-            self.market_buy(self.qty)
+            self.pending_order_id = self.market_buy(self.qty) or None
         elif f < s and ctx.is_long():
-            self.market_sell(self.qty)
+            self.pending_order_id = self.market_sell(self.qty) or None
 
     def on_fill(self, ctx, event):
+        if event.order_id == self.pending_order_id and event.status == "FILLED":
+            self.pending_order_id = None
         logger.info("order %s %s %s @ %s position=%s", event.order_id, event.status,
                     event.fill_qty, event.fill_price, ctx.position)
 
     def on_order_update(self, ctx, event):
+        if (event.order_id == self.pending_order_id
+                and event.status in ("CANCELED", "REJECTED", "EXPIRED")):
+            self.pending_order_id = None
         logger.info("order %s %s", event.order_id, event.status)
 
     def on_initial_position(self, sym, qty, avg):

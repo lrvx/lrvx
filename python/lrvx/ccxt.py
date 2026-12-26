@@ -20,16 +20,26 @@ Quick start
             super().__init__(symbols)
             self.fast = lrvx.SMA(10)
             self.slow = lrvx.SMA(30)
+            self.pending_order_id = None
 
         def on_trade(self, ctx, trade):
             f = self.fast.update(trade.price)
             s = self.slow.update(trade.price)
-            if f is None or s is None:
+            if f is None or s is None or self.pending_order_id is not None:
                 return
             if f > s and ctx.is_flat():
-                self.market_buy(0.001)
+                self.pending_order_id = self.market_buy(0.001) or None
             elif f < s and ctx.is_long():
-                self.market_sell(0.001)
+                self.pending_order_id = self.market_sell(0.001) or None
+
+        def on_fill(self, ctx, event):
+            if event.order_id == self.pending_order_id and event.status == "FILLED":
+                self.pending_order_id = None
+
+        def on_order_update(self, ctx, event):
+            if (event.order_id == self.pending_order_id
+                    and event.status in ("CANCELED", "REJECTED", "EXPIRED")):
+                self.pending_order_id = None
 
     async def main():
         async with CcxtBroker("binance") as broker:
