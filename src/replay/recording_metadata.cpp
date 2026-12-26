@@ -18,7 +18,9 @@
 #include <ctime>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <sstream>
+#include <string_view>
 
 namespace lrvx::replay
 {
@@ -56,6 +58,53 @@ std::string escapeJson(const std::string& s)
   return result;
 }
 
+// Whether `s` is a number by the JSON grammar. Not strtod: it takes the decimal
+// separator from the locale.
+bool isJsonNumber(std::string_view s)
+{
+  size_t i = 0;
+  const auto digits = [&]
+  {
+    const size_t start = i;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9')
+    {
+      ++i;
+    }
+    return i - start;
+  };
+  if (i < s.size() && s[i] == '-')
+  {
+    ++i;
+  }
+  const size_t start = i;
+  const size_t whole = digits();
+  if (whole == 0 || (whole > 1 && s[start] == '0'))
+  {
+    return false;
+  }
+  if (i < s.size() && s[i] == '.')
+  {
+    ++i;
+    if (digits() == 0)
+    {
+      return false;
+    }
+  }
+  if (i < s.size() && (s[i] == 'e' || s[i] == 'E'))
+  {
+    ++i;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-'))
+    {
+      ++i;
+    }
+    if (digits() == 0)
+    {
+      return false;
+    }
+  }
+  return i == s.size();
+}
+
 // Reads the document that save() writes. A member this version does not know,
 // or one with a value of another type, is skipped.
 class MetadataReader : private util::JsonText
@@ -63,7 +112,8 @@ class MetadataReader : private util::JsonText
  public:
   using JsonText::JsonText;
 
-  // False, with the reason in `why`, for a text that is not one JSON object.
+  // False, with the reason in `why`, for a text that is not one JSON object, or
+  // whose "symbols" is not an array of objects.
   bool document(RecordingMetadata& meta, std::string& why)
   {
     if (_t.starts_with("\xEF\xBB\xBF"))
@@ -71,8 +121,9 @@ class MetadataReader : private util::JsonText
       _p = 3;  // the byte order mark an editor can put there
     }
     ws();
-    const bool ok = members([&](const std::string& key)
-                            { return key == "symbols" ? symbols(meta.symbols) : field(meta, key); });
+    const bool ok = peek() != '{' ? wrongType("the document must be a JSON object")
+                                  : members([&](const std::string& key)
+                                            { return key == "symbols" ? symbols(meta.symbols) : field(meta, key); });
     if (ok)
     {
       ws();
@@ -81,11 +132,24 @@ class MetadataReader : private util::JsonText
         return true;
       }
     }
-    why = "not valid JSON at byte " + std::to_string(_p);
+    why = (_reason.empty() ? "not valid JSON" : _reason) + " at byte " + std::to_string(_p);
     return false;
   }
 
  private:
+  // Refuses the value the cursor is at. `reason` is for a value that is valid
+  // JSON, only of another type.
+  bool wrongType(const char* reason)
+  {
+    const size_t start = _p;
+    if (skip())
+    {
+      _p = start;
+      _reason = reason;
+    }
+    return false;
+  }
+
   // The object the cursor is at. value(key) reads each value.
   template <typename Value>
   bool members(Value value)
@@ -158,14 +222,7 @@ class MetadataReader : private util::JsonText
     {
       return false;
     }
-    if (text == "true" || text == "false" || text == "null")
-    {
-      return true;
-    }
-    char* end = nullptr;
-    std::strtod(text.c_str(), &end);
-    return text.find_first_not_of("+-.0123456789eE") == std::string::npos &&
-           end == text.c_str() + text.size();
+    return text == "true" || text == "false" || text == "null" || isJsonNumber(text);
   }
 
   // Any value. The depth is limited, so a hostile file cannot use up the stack.
@@ -173,6 +230,7 @@ class MetadataReader : private util::JsonText
   {
     if (depth > 64)
     {
+      _reason = "values nested too deeply";
       return false;
     }
     std::string ignored;
@@ -234,9 +292,18 @@ class MetadataReader : private util::JsonText
 
   bool symbols(std::vector<SymbolInfo>& out)
   {
+    constexpr const char* kReason = "\"symbols\" must be an array of objects";
+    if (peek() != '[')
+    {
+      return wrongType(kReason);
+    }
     return elements(
         [&]
         {
+          if (peek() != '{')
+          {
+            return wrongType(kReason);
+          }
           SymbolInfo info;
           // An entry without a precision has always been read as 0.
           info.price_precision = 0;
@@ -361,6 +428,9 @@ class MetadataReader : private util::JsonText
     }
     return skip();
   }
+
+  // Why a text was refused, when it is not simply malformed.
+  std::string _reason;
 };
 
 }  // namespace
@@ -372,6 +442,8 @@ bool RecordingMetadata::save(const std::filesystem::path& path) const
   {
     return false;
   }
+  // A global locale can group digits: 100.000.000 is not a JSON number.
+  file.imbue(std::locale::classic());
 
   file << "{\n";
   file << "  \"recording_id\": \"" << escapeJson(recording_id) << "\",\n";

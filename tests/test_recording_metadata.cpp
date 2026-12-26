@@ -12,8 +12,11 @@
 
 #include <gtest/gtest.h>
 
+#include <clocale>
 #include <filesystem>
 #include <fstream>
+#include <locale>
+#include <stdexcept>
 
 using namespace lrvx::replay;
 
@@ -27,6 +30,22 @@ class RecordingMetadataTest : public ::testing::Test
   }
 
   void TearDown() override { std::filesystem::remove_all(_testDir); }
+
+  // The message of the error that load() gives for this text.
+  std::string errorFor(const std::string& text) const
+  {
+    const auto path = _testDir / "broken.json";
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+    try
+    {
+      RecordingMetadata::load(path);
+    }
+    catch (const lrvx::LrvxError& e)
+    {
+      return e.message();
+    }
+    return "no error";
+  }
 
   std::filesystem::path _testDir;
 };
@@ -186,6 +205,104 @@ TEST_F(RecordingMetadataTest, SymbolNamesComeBackAsWritten)
   }
 }
 
+TEST_F(RecordingMetadataTest, EveryFieldComesBackInItsOwnPlace)
+{
+  RecordingMetadata meta;
+  meta.has_book_tops = true;
+  meta.total_trades = 11;
+  meta.total_book_updates = 12;
+  meta.price_scale = 100;
+  meta.qty_scale = 1000;
+  meta.hostname = "host";
+  meta.timezone = "UTC";
+  meta.lrvx_version = "1.2.3";
+  const auto path = _testDir / "fields.json";
+  ASSERT_TRUE(meta.save(path));
+
+  const auto loaded = RecordingMetadata::load(path);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_FALSE(loaded->has_trades);
+  EXPECT_FALSE(loaded->has_book_snapshots);
+  EXPECT_FALSE(loaded->has_book_deltas);
+  EXPECT_TRUE(loaded->has_book_tops);
+  EXPECT_EQ(loaded->total_trades, 11u);
+  EXPECT_EQ(loaded->total_book_updates, 12u);
+  EXPECT_EQ(loaded->price_scale, 100);
+  EXPECT_EQ(loaded->qty_scale, 1000);
+  EXPECT_EQ(loaded->hostname, "host");
+  EXPECT_EQ(loaded->timezone, "UTC");
+  EXPECT_EQ(loaded->lrvx_version, "1.2.3");
+}
+
+TEST_F(RecordingMetadataTest, TheLocaleDoesNotChangeTheNumbers)
+{
+  struct Restore
+  {
+    std::locale previous{std::locale()};
+    ~Restore()
+    {
+      std::locale::global(previous);
+      std::setlocale(LC_ALL, "C");
+    }
+  } restore;
+  bool installed = false;
+  for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"})
+  {
+    try
+    {
+      std::locale::global(std::locale(name));
+      installed = true;
+      break;
+    }
+    catch (const std::runtime_error&)
+    {
+    }
+  }
+  if (!installed)
+  {
+    GTEST_SKIP() << "no locale with a decimal comma on this machine";
+  }
+
+  const auto path = _testDir / "locale.json";
+  std::ofstream(path) << R"({"custom": {"qty_multiplier": 1.0}, "exchange": "binance"})";
+  auto loaded = RecordingMetadata::load(path);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->exchange, "binance");
+
+  ASSERT_TRUE(RecordingMetadata{}.save(path));
+  loaded = RecordingMetadata::load(path);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->price_scale, 100000000);
+}
+
+TEST_F(RecordingMetadataTest, AByteOrderMarkIsSkipped)
+{
+  const auto path = _testDir / "bom.json";
+  std::ofstream(path, std::ios::binary) << "\xEF\xBB\xBF{\"exchange\": \"binance\"}";
+  const auto loaded = RecordingMetadata::load(path);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->exchange, "binance");
+}
+
+TEST_F(RecordingMetadataTest, TheErrorNamesTheReason)
+{
+  for (const char* text : {R"({"symbols": null})", R"({"symbols": 5})", R"({"symbols": {}})",
+                           R"({"symbols": ["A"]})", R"({"symbols": [{}, null]})"})
+  {
+    EXPECT_NE(errorFor(text).find("\"symbols\" must be an array of objects"), std::string::npos)
+        << text << ": " << errorFor(text);
+  }
+  EXPECT_NE(errorFor("[]").find("must be a JSON object"), std::string::npos) << errorFor("[]");
+  const std::string deep = R"({"a": )" + std::string(5000, '[') + std::string(5000, ']') + "}";
+  EXPECT_NE(errorFor(deep).find("nested too deeply"), std::string::npos) << errorFor(deep);
+  for (const char* text : {"", R"({"symbols": nul})", R"({"symbols": [)", R"({"a": 01})",
+                           R"({"a": 1.})", R"({"a": 1,5})", R"({"a": -})", R"({"a": 1e})"})
+  {
+    EXPECT_NE(errorFor(text).find("not valid JSON"), std::string::npos)
+        << text << ": " << errorFor(text);
+  }
+}
+
 // Python writes the file sorted, with \\u escapes, nested custom values and
 // members this version does not know.
 TEST_F(RecordingMetadataTest, ReadsWhatOtherWritersWrite)
@@ -193,6 +310,7 @@ TEST_F(RecordingMetadataTest, ReadsWhatOtherWritersWrite)
   const auto path = _testDir / "python.json";
   std::ofstream(path) << R"({"custom": {"exchange": "wrong", "list": [1, {"a": null}], "x": 1.5e3},
     "exchange": "binance", "future": [[], {}], "has_trades": true, "hostname": null,
+    "numbers": [0, -1, 0.5, -2.25e-3, 1E+9],
     "symbols": [{"extra": [true], "name": "\u0411\ud83d\ude80\/", "symbol_id": 7}],
     "total_trades": 12})";
 

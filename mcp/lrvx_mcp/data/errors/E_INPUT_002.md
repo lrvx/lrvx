@@ -11,9 +11,10 @@ A consumer that needs `metadata.json` (e.g. `MergedTapeReader`) tried
 to open it from a `.lrvx` directory and got nothing back. Either
 the file is missing, unreadable, or the path itself is wrong.
 
-A `metadata.json` that is not valid JSON gives the same error, with the
-path of the file and the byte where reading stopped. A file that was cut
-in the middle is the usual reason.
+A `metadata.json` that is not valid JSON, or whose `symbols` is not an
+array of objects, gives the same error, with the path of the file and the
+byte where reading stopped. A file that was cut in the middle is the usual
+reason.
 
 ## How to fix
 
