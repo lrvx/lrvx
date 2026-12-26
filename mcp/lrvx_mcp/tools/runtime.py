@@ -24,6 +24,7 @@ safety treatment than the read-only IR / docs tools:
 from __future__ import annotations
 
 import json
+import numbers
 import os
 import shutil
 import subprocess
@@ -449,7 +450,8 @@ def compute_indicator(
     falls back to the function form (``lrvx.<name.lower()>``).
     Returns Markdown with the first 32 / last 32 output values plus
     summary stats so the agent can sanity-check the result without
-    flooding the conversation.
+    flooding the conversation. Several series (MACD, Bollinger) share
+    those 32 values; single numbers (adf) are printed as they are.
     """
     if not isinstance(name, str) or not name:
         return "compute_indicator: `name` is required and must be a string."
@@ -510,7 +512,12 @@ def compute_indicator(
     return _format_indicator_output(name, out, kwargs)
 
 
-def _format_indicator_output(name: str, out: Any, kwargs: Mapping[str, Any]) -> str:
+def _format_number(value: Any) -> str:
+    return "None" if value is None else f"{value:.6g}"
+
+
+def _format_series(out: Any, shown: int, heading: str) -> list[str]:
+    """Summary plus the first and last ``shown`` values of one series."""
     try:
         import numpy as np  # type: ignore
     except ImportError:
@@ -518,8 +525,8 @@ def _format_indicator_output(name: str, out: Any, kwargs: Mapping[str, Any]) -> 
 
     if np is not None and isinstance(out, np.ndarray):
         finite = out[np.isfinite(out)] if out.size else out
-        head = out[:32].tolist()
-        tail = out[-32:].tolist() if out.size > 32 else []
+        head = out[:shown].tolist()
+        tail = out[-shown:].tolist() if out.size > shown else []
         n_finite = int(finite.size)
         stats: dict = {"length": int(out.size), "finite": n_finite}
         if n_finite:
@@ -529,8 +536,8 @@ def _format_indicator_output(name: str, out: Any, kwargs: Mapping[str, Any]) -> 
             stats["last"] = float(out[-1]) if out.size else None
     else:
         seq = list(out) if not isinstance(out, list) else out
-        head = seq[:32]
-        tail = seq[-32:] if len(seq) > 32 else []
+        head = seq[:shown]
+        tail = seq[-shown:] if len(seq) > shown else []
         valid = [v for v in seq if isinstance(v, (int, float)) and v == v]
         stats = {"length": len(seq), "finite": len(valid)}
         if valid:
@@ -539,19 +546,39 @@ def _format_indicator_output(name: str, out: Any, kwargs: Mapping[str, Any]) -> 
             stats["mean"] = float(sum(valid) / len(valid))
             stats["last"] = seq[-1] if seq else None
 
+    lines = [f"{heading} summary", "```json",
+             json.dumps(stats, indent=2, sort_keys=True), "```", "",
+             f"{heading} first {shown}", "```",
+             ", ".join(_format_number(v) for v in head), "```"]
+    if tail:
+        lines += ["", f"{heading} last {shown}", "```",
+                  ", ".join(_format_number(v) for v in tail), "```"]
+    return lines
+
+
+def _format_indicator_output(name: str, out: Any, kwargs: Mapping[str, Any]) -> str:
     kw_repr = ", ".join(f"{k}={v}" for k, v in kwargs.items())
     title = f"# compute_indicator: `{name}`" + (f" ({kw_repr})" if kw_repr else "")
+    lines = [title, ""]
 
-    lines = [title, "", "## summary", "```json",
-             json.dumps(stats, indent=2, sort_keys=True), "```", "",
-             "## first 32"]
-    lines.append("```")
-    lines.append(", ".join("None" if v is None else f"{v:.6g}" for v in head))
-    lines.append("```")
-    if tail:
-        lines += ["", "## last 32", "```",
-                  ", ".join("None" if v is None else f"{v:.6g}" for v in tail),
-                  "```"]
+    if isinstance(out, numbers.Real):
+        lines += ["## result", "```", _format_number(out), "```"]
+    elif isinstance(out, Mapping) and all(
+        isinstance(v, numbers.Real) for v in out.values()
+    ):
+        lines += ["## result", "```"]
+        lines += [f"{key}: {_format_number(v)}" for key, v in out.items()]
+        lines.append("```")
+    elif isinstance(out, Mapping):
+        # The 32-value budget is shared by all the series.
+        shown = max(1, 32 // len(out))
+        for key, series in out.items():
+            lines += [f"## {key}", ""]
+            lines += _format_series(series, shown, "###")
+            lines.append("")
+        lines.pop()
+    else:
+        lines += _format_series(out, 32, "##")
     return "\n".join(lines)
 
 

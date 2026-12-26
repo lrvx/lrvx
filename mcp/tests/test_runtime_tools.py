@@ -117,6 +117,55 @@ def test_compute_indicator_function_form():
 
 
 @pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
+@pytest.mark.parametrize(
+    ("name", "series"),
+    [
+        ("macd", ("line", "signal", "histogram")),
+        ("bollinger", ("upper", "middle", "lower")),
+    ],
+)
+def test_compute_indicator_several_series(name, series):
+    data = [100.0 + i * 0.5 for i in range(100)]
+    out = runtime.compute_indicator(name, data)
+    for key in series:
+        section = out.split(f"## {key}\n", 1)[1].split("\n## ", 1)[0]
+        assert "### summary" in section
+        assert '"length": 100' in section
+        # 32 values are shared by the three series: 10 each.
+        for label in ("first", "last"):
+            block = section.split(f"### {label} 10\n```\n", 1)[1]
+            assert len(block.split("\n", 1)[0].split(", ")) == 10
+
+
+@pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
+def test_compute_indicator_one_series_keeps_32_values():
+    data = [100.0 + i * 0.5 for i in range(100)]
+    out = runtime.compute_indicator("SMA", data, period=10)
+    for label in ("first", "last"):
+        block = out.split(f"## {label} 32\n```\n", 1)[1]
+        assert len(block.split("\n", 1)[0].split(", ")) == 32
+
+
+@pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
+def test_compute_indicator_single_numbers():
+    data = [100.0 + ((i * 37) % 11) * 0.5 for i in range(100)]
+    out = runtime.compute_indicator("adf", data)
+    result = out.split("## result\n```\n", 1)[1].split("\n```", 1)[0]
+    values = dict(line.split(": ") for line in result.splitlines())
+    assert set(values) == {"test_stat", "p_value", "used_lag"}
+    for value in values.values():
+        float(value)
+
+
+@pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
+def test_compute_indicator_one_number():
+    data = [100.0 + ((i * 37) % 11) * 0.5 for i in range(256)]
+    out = runtime.compute_indicator("hurst_dfa", data)
+    result = out.split("## result\n```\n", 1)[1].split("\n```", 1)[0]
+    float(result)
+
+
+@pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
 def test_compute_indicator_unknown_name():
     out = runtime.compute_indicator("NotAnIndicator", [1.0, 2.0, 3.0])
     assert "no indicator" in out.lower()
