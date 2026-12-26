@@ -103,6 +103,10 @@ class HeikinAshiBarPolicy
     applyHeikinAshi(state, bar);
   }
 
+  /// Forget every symbol's previous bar, so the next bar of each symbol is
+  /// built as the first one. BarAggregator::start() calls this.
+  void reset() noexcept { _symbolState.clear(); }
+
   void initBar(const TradeEvent& trade, Bar& bar) noexcept
   {
     auto& state = _symbolState[trade.trade.symbol];
