@@ -1,8 +1,11 @@
 """Unit tests for the framework-agnostic tool functions."""
 from __future__ import annotations
 
+import ast
 import sys
 from pathlib import Path
+
+import pytest
 
 # Make `lrvx_mcp` importable when running pytest from the repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -79,6 +82,85 @@ def test_validate_strategy_forbidden_eval():
     out = strategy.validate_strategy(code)
     assert "REJECT" in out
     assert "eval" in out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        're.compile("BTC.*")',
+        'df.eval("a + b")',
+        "self.position.open()",
+    ],
+)
+def test_validate_strategy_method_with_a_builtin_name(line):
+    code = f"import lrvx\ndef on_trade(ctx, t):\n    {line}\n"
+    assert "validate_strategy: OK" in strategy.validate_strategy(code)
+
+
+def test_validate_strategy_imported_name_is_not_the_builtin():
+    code = (
+        "import lrvx\nfrom re import compile\n"
+        "def on_trade(ctx, t):\n    compile('BTC.*')\n"
+    )
+    assert "validate_strategy: OK" in strategy.validate_strategy(code)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "eval('1+1')",
+        "builtins.exec('x = 1')",
+        "builtins.eval('1+1')",
+        "b.exec('x = 1')",
+    ],
+)
+def test_validate_strategy_builtin_is_refused(line):
+    code = (
+        "import lrvx\nimport builtins\nimport builtins as b\n"
+        f"def on_trade(ctx, t):\n    {line}\n"
+    )
+    out = strategy.validate_strategy(code)
+    assert "validate_strategy: REJECT" in out
+    assert "DENY at line 5" in out
+
+
+def _stub_callbacks():
+    """The `on_*` methods of `class Strategy` in the binding stubs."""
+    pyi = Path(__file__).resolve().parents[2] / "python/lrvx/_lrvx/__init__.pyi"
+    cls = next(
+        n for n in ast.parse(pyi.read_text()).body
+        if isinstance(n, ast.ClassDef) and n.name == "Strategy"
+    )
+    return sorted(
+        {f.name for f in cls.body
+         if isinstance(f, ast.FunctionDef) and f.name.startswith("on_")}
+    )
+
+
+@pytest.mark.parametrize("hook", _stub_callbacks())
+def test_validate_strategy_knows_every_callback(hook):
+    code = f"import lrvx\nclass S(lrvx.Strategy):\n    def {hook}(self, *a):\n        pass\n"
+    out = strategy.validate_strategy(code)
+    assert "validate_strategy: OK" in out
+    assert f"hooks defined: {hook}" in out
+
+
+def test_validate_strategy_misspelled_callback():
+    code = (
+        "import lrvx\nclass S(lrvx.Strategy):\n"
+        "    def on_trades(self, ctx, trade):\n        pass\n"
+        "    def on_start(self):\n        pass\n"
+    )
+    out = strategy.validate_strategy(code)
+    assert "validate_strategy: REVIEW" in out
+    assert "`on_trades`" in out
+    assert "Did you mean `on_trade`?" in out
+
+
+def test_validate_strategy_callbacks_without_stubs(monkeypatch):
+    """Without the binding, the bundled manifest names the callbacks."""
+    monkeypatch.setattr(indicators, "_find_pyi", lambda: None)
+    assert sorted(strategy._strategy_hooks()) == _stub_callbacks()
 
 
 def test_validate_strategy_syntax_error():
