@@ -127,19 +127,19 @@ class _Compare extends _Condition {
 class _And extends _Condition {
     constructor(l, r) { super(); this._l = l; this._r = r; }
     isReady() { return this._l.isReady() && this._r.isReady(); }
-    _evaluate() { return this._l.value() && this._r.value(); }
+    _evaluate() { return this._l._evaluate() && this._r._evaluate(); }
 }
 
 class _Or extends _Condition {
     constructor(l, r) { super(); this._l = l; this._r = r; }
     isReady() { return this._l.isReady() && this._r.isReady(); }
-    _evaluate() { return this._l.value() || this._r.value(); }
+    _evaluate() { return this._l._evaluate() || this._r._evaluate(); }
 }
 
 class _Not extends _Condition {
     constructor(inner) { super(); this._inner = inner; }
     isReady() { return this._inner.isReady(); }
-    _evaluate() { return !this._inner.value(); }
+    _evaluate() { return !this._inner._evaluate(); }
 }
 
 // ---------------------------------------------------------------------------
