@@ -90,8 +90,9 @@ Mapped to ccxt's unified ``create_order`` API:
   ``STOP_LIMIT``              → ``create_order(type='stop_limit',  params={'stopPrice': trigger}, price=limit)``
   ``TAKE_PROFIT_MARKET``      → ``create_order(type='take_profit_market', params={'stopPrice': trigger})``
   ``TAKE_PROFIT_LIMIT``       → ``create_order(type='take_profit_limit',  params={'stopPrice': trigger}, price=limit)``
-  ``TRAILING_STOP``           → ``create_order(type='trailing_stop_market', params={'trailingDelta': offset})``
-  ``TRAILING_STOP_PERCENT``   → ``create_order(type='trailing_stop_market', params={'callbackRate': bps/100})``
+  ``TRAILING_STOP``           → ``create_order(type='trailing_stop_market', params=...)`` with
+                                ``{'callbackRate': bps/100}`` when ``trailing_bps`` > 0,
+                                else ``{'trailingDelta': offset}`` from ``trailing_offset``
   ``CLOSE_POSITION``          → ``create_order(type='market', params={'reduceOnly': True})``
   ``CANCEL``                  → ``cancel_order(ccxt_id, ccxt_sym)``
   ``CANCEL_ALL``              → ``cancel_order`` for every tracked id on this symbol
@@ -270,7 +271,6 @@ _CCXT_ORDER_TYPE = {
     "TAKE_PROFIT_MARKET": "take_profit_market",
     "TAKE_PROFIT_LIMIT": "take_profit_limit",
     "TRAILING_STOP": "trailing_stop_market",
-    "TRAILING_STOP_PERCENT": "trailing_stop_market",
     "CLOSE_POSITION": "market",
 }
 
@@ -889,8 +889,8 @@ class CcxtBroker:
                 await self._place_tp_market(ccxt_sym, side, sig)
             elif order_type == "TAKE_PROFIT_LIMIT":
                 await self._place_tp_limit(ccxt_sym, side, sig)
-            elif order_type in ("TRAILING_STOP", "TRAILING_STOP_PERCENT"):
-                await self._place_trailing(ccxt_sym, side, sig, order_type)
+            elif order_type == "TRAILING_STOP":
+                await self._place_trailing(ccxt_sym, side, sig)
             elif order_type == "CLOSE_POSITION":
                 await self._place_close(ccxt_sym, side, sig)
             elif order_type == "CANCEL":
@@ -1030,20 +1030,22 @@ class CcxtBroker:
         self._track_order(sym, sig, res)
 
     async def _place_trailing(
-        self, sym: Optional[str], side: str, sig: Any, kind: str,
+        self, sym: Optional[str], side: str, sig: Any,
     ) -> None:
         if not sym:
-            raise ValueError(f"{kind} requires a tracked symbol")
-        if kind == "TRAILING_STOP_PERCENT":
-            bps = int(getattr(sig, "trailing_bps", 0) or 0)
-            if bps <= 0:
-                raise ValueError(f"non-positive trailing_bps {bps!r}")
+            raise ValueError("TRAILING_STOP requires a tracked symbol")
+        # trailing_stop() and trailing_stop_percent() send the same
+        # order_type; only the field that is set tells them apart.
+        bps = int(getattr(sig, "trailing_bps", 0) or 0)
+        offset = float(getattr(sig, "trailing_offset", 0.0) or 0.0)
+        if bps > 0:
             params = {"callbackRate": bps / 100.0}
-        else:
-            offset = float(getattr(sig, "trailing_offset", 0.0) or 0.0)
-            if offset <= 0:
-                raise ValueError(f"non-positive trailing_offset {offset!r}")
+        elif offset > 0:
             params = {"trailingDelta": offset}
+        else:
+            raise ValueError(
+                "TRAILING_STOP needs a positive trailing_offset or "
+                f"trailing_bps, got trailing_offset={offset!r}, trailing_bps={bps!r}")
         res = await self.exchange.create_order(
             sym, "trailing_stop_market", side, self._qty(sig), None, params,
         )
