@@ -15,7 +15,8 @@ namespace detail
 
 // Pearson correlation of x[t] with x[t - lag] over the last `window` pairs.
 // O(window) per step: the sums are recomputed over the ring (the last
-// window + lag inputs) each step. Zero denominator gives NaN.
+// window + lag inputs) each step. NaN when either side of the pairs is flat
+// (all values equal).
 class AutoCorrelationKernel
 {
  public:
@@ -34,6 +35,10 @@ class AutoCorrelationKernel
     }
     // w[k] = x[t - window - lag + 1 + k]
     const auto w = _win.window();
+    if (isFlat(w.first(_window)) || isFlat(w.last(_window)))
+    {
+      return std::nan("");
+    }
     const double n = static_cast<double>(_window);
 
     double sx = 0, sy = 0, sxy = 0, sx2 = 0, sy2 = 0;

@@ -1,5 +1,6 @@
 #include "lrvx/indicator/adx.h"
 #include "lrvx/indicator/atr.h"
+#include "lrvx/indicator/autocorrelation.h"
 #include "lrvx/indicator/bar_fields.h"
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
@@ -1714,6 +1715,169 @@ TEST(Correlation, EmptyInput)
   Correlation corr(3);
   auto result = corr.compute(std::span<const double>{}, std::span<const double>{});
   EXPECT_TRUE(result.empty());
+}
+
+// Flat windows: every value equal. The mean of equal prices is often one
+// rounding error away from the price, so each indicator is run over many prices.
+
+namespace
+{
+
+constexpr size_t kFlatPeriod = 20;
+constexpr size_t kFlatRun = 40;
+
+// 30 moving values, 40 equal ones, 30 moving values.
+std::vector<double> moveFlatMove(double price)
+{
+  std::vector<double> out;
+  for (size_t i = 0; i < 100; ++i)
+  {
+    const bool flat = i >= 30 && i < 30 + kFlatRun;
+    out.push_back(flat ? price : price * (1.0 + 0.01 * std::sin(static_cast<double>(i))));
+  }
+  return out;
+}
+
+std::vector<double> flatPrices()
+{
+  std::vector<double> out = {100.0, 0.1, 0.3, 67123.45, 1e-8, 1.1e9, -0.7, 0.0};
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> u(0.0001, 100000.0);
+  for (int i = 0; i < 200; ++i)
+  {
+    out.push_back(u(rng));
+  }
+  return out;
+}
+
+// `step` feeds input i to the streaming instance and returns its value. The
+// windows that end in [firstFlat, lastFlat] are flat. `check` gets the output
+// of each of them.
+template <typename Step, typename Check>
+void expectFlatWindows(const std::vector<double>& batch, size_t firstFlat, size_t lastFlat,
+                       bool moves, Step step, Check check)
+{
+  for (size_t i = 0; i < batch.size(); ++i)
+  {
+    const double streamed = step(i);
+    if (i >= firstFlat && i <= lastFlat)
+    {
+      check(batch[i]);
+      check(streamed);
+    }
+    else if (moves && i >= 2 * kFlatPeriod && i > lastFlat)
+    {
+      EXPECT_TRUE(std::isfinite(batch[i])) << "index " << i;
+      EXPECT_TRUE(std::isfinite(streamed)) << "index " << i;
+    }
+  }
+}
+
+template <typename Indicator>
+void expectNanOnFlatWindows()
+{
+  for (double price : flatPrices())
+  {
+    SCOPED_TRACE(price);
+    const auto input = moveFlatMove(price);
+    Indicator live(kFlatPeriod);
+    expectFlatWindows(
+        Indicator(kFlatPeriod).compute(input), 30 + kFlatPeriod - 1, 30 + kFlatRun - 1,
+        price != 0.0,
+        [&](size_t i)
+        {
+          live.update(input[i]);
+          return live.value();
+        },
+        [](double v)
+        { EXPECT_TRUE(std::isnan(v)) << v; });
+  }
+}
+
+}  // namespace
+
+TEST(FlatWindow, RollingZScoreIsNaN) { expectNanOnFlatWindows<RollingZScore>(); }
+TEST(FlatWindow, SkewnessIsNaN) { expectNanOnFlatWindows<Skewness>(); }
+TEST(FlatWindow, KurtosisIsNaN) { expectNanOnFlatWindows<Kurtosis>(); }
+
+TEST(FlatWindow, AutoCorrelationIsNaNWhenEitherSideIsFlat)
+{
+  constexpr size_t kLag = 3;
+  for (double price : flatPrices())
+  {
+    SCOPED_TRACE(price);
+    const auto input = moveFlatMove(price);
+    AutoCorrelation live(kFlatPeriod, kLag);
+    // The lagged side stays flat for `kLag` more steps than the current one.
+    expectFlatWindows(
+        AutoCorrelation(kFlatPeriod, kLag).compute(input), 30 + kFlatPeriod - 1,
+        30 + kFlatRun - 1 + kLag, price != 0.0,
+        [&](size_t i)
+        {
+          live.update(input[i]);
+          return live.value();
+        },
+        [](double v)
+        { EXPECT_TRUE(std::isnan(v)) << v; });
+  }
+}
+
+TEST(FlatWindow, CorrelationIsNaNWhenEitherInputIsFlat)
+{
+  std::vector<double> moving;
+  for (size_t i = 0; i < 100; ++i)
+  {
+    moving.push_back(50.0 + std::cos(static_cast<double>(i)));
+  }
+  for (double price : flatPrices())
+  {
+    SCOPED_TRACE(price);
+    const auto input = moveFlatMove(price);
+    for (bool flatFirst : {true, false})
+    {
+      const auto& x = flatFirst ? input : moving;
+      const auto& y = flatFirst ? moving : input;
+      Correlation live(kFlatPeriod);
+      expectFlatWindows(
+          Correlation(kFlatPeriod).compute(x, y), 30 + kFlatPeriod - 1, 30 + kFlatRun - 1,
+          price != 0.0,
+          [&](size_t i)
+          {
+            live.update(x[i], y[i]);
+            return live.value();
+          },
+          [](double v)
+          { EXPECT_TRUE(std::isnan(v)) << v; });
+    }
+  }
+}
+
+TEST(FlatWindow, CciIsZero)
+{
+  for (double price : flatPrices())
+  {
+    SCOPED_TRACE(price);
+    const auto input = moveFlatMove(price);
+    CCI live(kFlatPeriod);
+    expectFlatWindows(
+        CCI(kFlatPeriod).compute(input, input, input), 30 + kFlatPeriod - 1, 30 + kFlatRun - 1,
+        price != 0.0,
+        [&](size_t i)
+        {
+          live.update(input[i], input[i], input[i]);
+          return live.value();
+        },
+        [](double v)
+        { EXPECT_EQ(v, 0.0); });
+  }
+}
+
+TEST(FlatWindow, NearlyFlatWindowStillHasAValue)
+{
+  std::vector<double> input(kFlatPeriod, 100.0);
+  input.back() = 100.01;
+  EXPECT_NEAR(RollingZScore(kFlatPeriod).compute(input).back(), 4.2485, 1e-3);
+  EXPECT_GT(CCI(kFlatPeriod).compute(input, input, input).back(), 0.0);
 }
 
 // Contract tests: warmup NaN for all single-input indicators

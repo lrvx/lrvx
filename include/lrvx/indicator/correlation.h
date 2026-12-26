@@ -14,8 +14,8 @@ namespace detail
 {
 
 // Pearson correlation of the last `period` (x, y) pairs. O(period) per step:
-// the sums are recomputed over the two rings each step. Zero denominator
-// gives NaN.
+// the sums are recomputed over the two rings each step. NaN when either
+// window is flat (all values equal).
 class CorrelationKernel
 {
  public:
@@ -31,6 +31,10 @@ class CorrelationKernel
     }
     const auto x = _x.window();
     const auto y = _y.window();
+    if (isFlat(x) || isFlat(y))
+    {
+      return std::nan("");
+    }
     const double p = static_cast<double>(_period);
 
     double sx = 0, sy = 0, sxy = 0, sx2 = 0, sy2 = 0;
