@@ -71,12 +71,12 @@ The priorities are SCHED_FIFO priorities of bus consumer threads and matter only
 
 | Flag | Default | Effect |
 |---|---|---|
-| `LRVX_DEFAULT_MARKET_DATA_PRIORITY` | 90 | `MARKET_DATA` buses set up with `setupOptimalConfiguration`. |
+| `LRVX_DEFAULT_MARKET_DATA_PRIORITY` | 90 | `MARKET_DATA` buses set up with `setupOptimalConfiguration`, or given their cores with `setCoreAssignment` and no config. |
 | `LRVX_DEFAULT_EXECUTION_PRIORITY` | 85 | `EXECUTION` buses. |
 | `LRVX_DEFAULT_STRATEGY_PRIORITY` | 80 | `STRATEGY` buses. |
 | `LRVX_DEFAULT_RISK_PRIORITY` | 75 | `RISK` buses. |
 | `LRVX_DEFAULT_GENERAL_PRIORITY` | 70 | `GENERAL` buses. `setupOptimalConfiguration` leaves real-time scheduling off for them. |
-| `LRVX_DEFAULT_REALTIME_PRIORITY` | 80 | An `AffinityConfig` that names no priority, and a bus given its cores with `setCoreAssignment`. |
+| `LRVX_DEFAULT_REALTIME_PRIORITY` | 80 | An `AffinityConfig` that names no priority, and a bus given its cores with `setCoreAssignment` whose listeners are neither market data nor execution. |
 | `LRVX_DEFAULT_ISOLATED_CORE_PRIORITY_BOOST` | 5 | Added when the consumer is pinned to an isolated core. |
 
 ## Build type, and why it is not a neutral choice

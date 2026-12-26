@@ -18762,6 +18762,11 @@
         },
         {
           "kind": "method",
+          "name": "listenerAffinityConfig",
+          "parent": "EventBus"
+        },
+        {
+          "kind": "method",
           "name": "minConsumed",
           "parent": "EventBus"
         },

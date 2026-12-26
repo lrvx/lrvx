@@ -8984,9 +8984,22 @@ tradeBus.setCoreAssignment(assignment);
 
 // Verify configuration
 if (tradeBus.verifyIsolatedCoreConfiguration()) {
-    std::cout << "CPU affinity configured correctly" << std::endl;
+    std::cout << "Critical cores are isolated" << std::endl;
 }
 ```
+
+To choose the cores yourself, fill in the lists you need:
+
+```cpp
+CoreAssignment assignment;
+assignment.marketDataCores = {2, 3};
+assignment.executionCores = {4};
+
+tradeBus.setCoreAssignment(assignment);  // Runs on cores 2 and 3
+execBus.setCoreAssignment(assignment);   // Runs on core 4
+```
+
+A bus with no `AffinityConfig` takes the component type and priority of its listeners: `MARKET_DATA` for `TradeBus`, `BookUpdateBus` and `BarBus`, `EXECUTION` for `OrderExecutionBus`, and `GENERAL` at priority 80 for a bus with a listener type of your own. To use another type, call `setAffinityConfig` too, in either order: the cores you gave stay in force.
 
 ### Per-Bus Configuration
 
@@ -9019,10 +9032,13 @@ struct CoreAssignment
   std::vector<int> strategyCores;    // For strategy threads
   std::vector<int> riskCores;        // For risk management
   std::vector<int> generalCores;     // For non-critical threads
-  std::vector<int> allIsolatedCores; // All isolated cores
   bool hasIsolatedCores{false};      // True if system has isolated cores
+  std::vector<int> allIsolatedCores; // All isolated cores
+  std::vector<int> criticalCores;    // Every core above except the general ones
 };
 ```
+
+`setCoreAssignment` reads the isolated cores from the system if `allIsolatedCores` is empty.
 
 ## 5. NUMA Awareness
 

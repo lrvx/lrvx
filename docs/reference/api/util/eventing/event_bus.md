@@ -171,8 +171,8 @@ struct AffinityConfig
 
 | Method                        | Description                                           |
 | ----------------------------- | ----------------------------------------------------- |
-| `setAffinityConfig(cfg)`      | Configure CPU affinity and RT priority.               |
-| `setCoreAssignment(assign)`   | Manually set core assignment.                         |
+| `setAffinityConfig(cfg)`      | Configure CPU affinity and RT priority. Picks the cores, unless `setCoreAssignment()` gave them. |
+| `setCoreAssignment(assign)`   | Give the cores by hand. Keeps the config if there is one, otherwise takes the component type of the bus's listeners. |
 | `setupOptimalConfiguration()` | Auto-configure for component type.                    |
 | `verifyIsolatedCoreConfiguration()` | Whether the cores assigned to critical components are isolated. |
 | `consumerPlacement(i)`        | What consumer `i`'s thread got: `performance::ThreadPlacement`. |

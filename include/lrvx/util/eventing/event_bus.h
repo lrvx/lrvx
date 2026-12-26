@@ -44,6 +44,9 @@
 namespace lrvx
 {
 
+class IMarketDataSubscriber;
+class IOrderExecutionListener;
+
 template <typename T>
 struct ListenerType
 {
@@ -1130,6 +1133,10 @@ class EventBus : public ISubsystem
   void setAffinityConfig(const AffinityConfig& cfg)
   {
     _affinityConfig = cfg;
+    if (_coresGiven)
+    {
+      return;
+    }
 
     performance::CriticalComponentConfig coreCfg;
     coreCfg.preferIsolatedCores = cfg.preferIsolatedCores;
@@ -1146,10 +1153,21 @@ class EventBus : public ISubsystem
     }
   }
 
+  // Cores given here stay in force whether the config is set before or after
+  // them. Without a config the bus takes the component type of its listeners.
   void setCoreAssignment(const performance::CoreAssignment& assignment)
   {
     _coreAssignment = assignment;
-    _affinityConfig = AffinityConfig{ComponentType::GENERAL, config::DEFAULT_REALTIME_PRIORITY};
+    _coresGiven = true;
+    if (_coreAssignment->allIsolatedCores.empty())
+    {
+      _coreAssignment->allIsolatedCores = _cpuAffinity->getIsolatedCores();
+    }
+    _coreAssignment->hasIsolatedCores = !_coreAssignment->allIsolatedCores.empty();
+    if (!_affinityConfig)
+    {
+      _affinityConfig = listenerAffinityConfig();
+    }
   }
 
   std::optional<performance::CoreAssignment> getCoreAssignment() const { return _coreAssignment; }
@@ -1213,6 +1231,22 @@ class EventBus : public ISubsystem
 
  private:
 #if LRVX_CPU_AFFINITY_ENABLED
+  static AffinityConfig listenerAffinityConfig()
+  {
+    if constexpr (std::is_same_v<Listener, IMarketDataSubscriber>)
+    {
+      return {ComponentType::MARKET_DATA, config::MARKET_DATA_PRIORITY};
+    }
+    else if constexpr (std::is_same_v<Listener, IOrderExecutionListener>)
+    {
+      return {ComponentType::EXECUTION, config::EXECUTION_PRIORITY};
+    }
+    else
+    {
+      return {ComponentType::GENERAL, config::DEFAULT_REALTIME_PRIORITY};
+    }
+  }
+
   const std::vector<int>& componentCores() const
   {
     switch (_affinityConfig->componentType)
@@ -2060,6 +2094,7 @@ class EventBus : public ISubsystem
   std::unique_ptr<performance::CpuAffinity> _cpuAffinity;
   std::optional<performance::CoreAssignment> _coreAssignment;
   std::optional<AffinityConfig> _affinityConfig;
+  bool _coresGiven{false};
 #endif
 };
 

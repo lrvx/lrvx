@@ -43,7 +43,7 @@ After assignment, `CoreAssignment` structure contains:
 
 * `.marketDataCores`, `.executionCores`, `.strategyCores`, `.riskCores`
 * `.generalCores` — fallback cores for non-critical components
-* `.hasIsolatedCores` — whether isolated cores were used
+* `.hasIsolatedCores`, `.allIsolatedCores` — the isolated cores of the system
 * `.criticalCores` — union of all critical components' cores
 
 ## Assignment Strategies
@@ -72,7 +72,7 @@ setupAndPinCriticalComponents(config);
 
 | Method                            | Purpose                                       |
 | --------------------------------- | --------------------------------------------- |
-| `verifyCriticalCoreIsolation()`   | Ensures all critical cores are truly isolated |
+| `verifyCriticalCoreIsolation()`   | True if every core given to a critical component is isolated, false if none is given |
 | `checkIsolatedCoreRequirements()` | Checks availability of minimum isolated cores |
 | `demonstrateIsolatedCoreUsage()`  | Logs current assignment and core layout       |
 

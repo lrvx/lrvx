@@ -342,17 +342,20 @@ inline bool CoreAssignmentManager::pinCriticalComponent(const std::string& compo
 
 inline bool CoreAssignmentManager::verifyCriticalCoreIsolation(const CoreAssignment& assignment)
 {
-  auto isolatedCores = _cpuTopology->getIsolatedCores();
+  const auto isolatedCores = _cpuTopology->getIsolatedCores();
 
-  for (int coreId : assignment.criticalCores)
+  // An assignment filled in by hand may leave criticalCores empty.
+  auto criticalCores = assignment.criticalCores;
+  for (const auto* cores : {&assignment.marketDataCores, &assignment.executionCores,
+                            &assignment.strategyCores, &assignment.riskCores})
   {
-    if (std::find(isolatedCores.begin(), isolatedCores.end(), coreId) == isolatedCores.end())
-    {
-      return false;
-    }
+    criticalCores.insert(criticalCores.end(), cores->begin(), cores->end());
   }
 
-  return true;
+  return !criticalCores.empty() &&
+         std::all_of(criticalCores.begin(), criticalCores.end(), [&](int coreId)
+                     { return std::find(isolatedCores.begin(), isolatedCores.end(), coreId) !=
+                              isolatedCores.end(); });
 }
 
 inline bool CoreAssignmentManager::setupAndPinCriticalComponents(const CriticalComponentConfig& config)
