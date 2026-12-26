@@ -88,67 +88,91 @@ Two ways to write a `.lrvx`:
 === "C++"
 
     ```cpp
+    #include "lrvx/book/book_update.h"
     #include "lrvx/replay/writers/binary_log_writer.h"
+
+    #include <cstdint>
+    #include <vector>
+
     using namespace lrvx::replay;
 
-    WriterConfig config;
-    config.output_dir = "/data/market_data";
-    config.max_segment_bytes = 256 * 1024 * 1024;
-    config.create_index = true;
-    config.compression = CompressionType::None;       // or LZ4
+    int main()
+    {
+      WriterConfig config;
+      config.output_dir = "/data/market_data";
+      config.max_segment_bytes = 256 * 1024 * 1024;
+      config.create_index = true;
+      config.compression = CompressionType::None;  // or LZ4
 
-    BinaryLogWriter writer(config);
+      BinaryLogWriter writer(config);
 
-    TradeRecord trade{ .symbol_id = 42, .price = 10050, .quantity = 100,
-                        .side = 1, .exchange_ts_ns = ts_ns };
-    writer.writeTrade(trade);
+      const int64_t ts_ns = 1'735'732'800'000'000'000;
 
-    BookRecordHeader header{ .symbol_id = 42, .update_type = static_cast<uint8_t>(BookUpdateType::SNAPSHOT),
-                              .bid_count = 5, .ask_count = 5, .exchange_ts_ns = ts_ns };
-    writer.writeBook(header, bids, asks);
+      // Prices and quantities are fixed-point integers, scaled by 1e8.
+      TradeRecord trade{.exchange_ts_ns = ts_ns,
+                        .recv_ts_ns = ts_ns,
+                        .price_raw = 10050'00000000,
+                        .qty_raw = 50000000,
+                        .symbol_id = 42,
+                        .side = 0};  // 0 = buy, 1 = sell
+      writer.writeTrade(trade);
 
-    writer.flush();
-    writer.close();
+      std::vector<BookLevel> bids{{10049'00000000, 1'00000000}};
+      std::vector<BookLevel> asks{{10051'00000000, 1'00000000}};
+      BookRecordHeader header{
+          .exchange_ts_ns = ts_ns,
+          .recv_ts_ns = ts_ns,
+          .symbol_id = 42,
+          .bid_count = static_cast<uint16_t>(bids.size()),
+          .ask_count = static_cast<uint16_t>(asks.size()),
+          .type = static_cast<uint8_t>(lrvx::BookUpdateType::SNAPSHOT)};
+      writer.writeBook(header, bids, asks);
+
+      writer.close();
+    }
     ```
 
 ## Recording from live connectors
 
-Subscribe the writer to your market data buses:
+The usual way to record a live feed is
+[`BinaryLogRecorderHook`](#using-binarylogrecorderhook), attached to your
+runner or live engine. Write your own subscriber, as below, only if the hook
+does not do what you need, for example when your connectors publish to market
+data buses that you run yourself.
 
 ```cpp
+#include "lrvx/book/bus/book_update_bus.h"
+#include "lrvx/book/bus/trade_bus.h"
+#include "lrvx/replay/writers/binary_log_writer.h"
+
+#include <filesystem>
+#include <memory>
+#include <vector>
+
 // Bespoke subscriber that writes both buses into one .lrvx.
-// Functionally equivalent to lrvx::replay::BinaryLogRecorderHook, but
-// shown here as a worked example of the underlying writer surface.
-class CustomBusRecorder : public IMarketDataSubscriber
+class CustomBusRecorder : public lrvx::IMarketDataSubscriber
 {
 public:
-  CustomBusRecorder(const std::filesystem::path& output_dir)
+  explicit CustomBusRecorder(const std::filesystem::path& output_dir)
     : _writer(createConfig(output_dir)) {}
 
-  SubscriberId id() const override {
-    return reinterpret_cast<SubscriberId>(this);
+  lrvx::SubscriberId id() const override {
+    return reinterpret_cast<lrvx::SubscriberId>(this);
   }
 
-  void onTrade(const TradeEvent& ev) override {
-    TradeRecord record;
+  void onTrade(const lrvx::TradeEvent& ev) override {
+    lrvx::replay::TradeRecord record;
     record.symbol_id = ev.trade.symbol;
-    record.price = ev.trade.price.raw();
-    record.quantity = ev.trade.quantity.raw();
-    record.side = ev.trade.isBuy ? 1 : 0;
-    record.exchange_ts_ns = ev.trade.exchangeTsNs;
+    record.price_raw = ev.trade.price.raw();
+    record.qty_raw = ev.trade.quantity.raw();
+    record.side = ev.trade.isBuy ? 0 : 1;  // 0 = buy, 1 = sell
+    record.exchange_ts_ns = ev.trade.exchangeTsNs.raw();
 
     _writer.writeTrade(record);
   }
 
-  void onBookUpdate(const BookUpdateEvent& ev) override {
-    BookRecordHeader header;
-    header.symbol_id = ev.update.symbol;
-    header.update_type = static_cast<uint8_t>(ev.update.type);
-    header.bid_count = ev.update.bids.size();
-    header.ask_count = ev.update.asks.size();
-    header.exchange_ts_ns = ev.update.exchangeTsNs;
-
-    std::vector<BookLevel> bids, asks;
+  void onBookUpdate(const lrvx::BookUpdateEvent& ev) override {
+    std::vector<lrvx::replay::BookLevel> bids, asks;
     for (const auto& b : ev.update.bids) {
       bids.push_back({b.price.raw(), b.quantity.raw()});
     }
@@ -156,29 +180,41 @@ public:
       asks.push_back({a.price.raw(), a.quantity.raw()});
     }
 
+    lrvx::replay::BookRecordHeader header;
+    header.symbol_id = ev.update.symbol;
+    header.type = static_cast<uint8_t>(ev.update.type);
+    header.bid_count = static_cast<uint16_t>(bids.size());
+    header.ask_count = static_cast<uint16_t>(asks.size());
+    header.exchange_ts_ns = ev.update.exchangeTsNs.raw();
+
     _writer.writeBook(header, bids, asks);
   }
 
   void flush() { _writer.flush(); }
   void close() { _writer.close(); }
-  WriterStats stats() const { return _writer.stats(); }
+  lrvx::replay::WriterStats stats() const { return _writer.stats(); }
 
 private:
-  static WriterConfig createConfig(const std::filesystem::path& dir) {
-    WriterConfig cfg;
+  static lrvx::replay::WriterConfig createConfig(const std::filesystem::path& dir) {
+    lrvx::replay::WriterConfig cfg;
     cfg.output_dir = dir;
     cfg.max_segment_bytes = 256 << 20;
     cfg.create_index = true;
     return cfg;
   }
 
-  BinaryLogWriter _writer;
+  lrvx::replay::BinaryLogWriter _writer;
 };
 
-// Wire it up
-auto recorder = std::make_unique<CustomBusRecorder>("/data/live");
-tradeBus->subscribe(recorder.get());
-bookBus->subscribe(recorder.get());
+// Wire it up. The recorder has to outlive the buses' delivery.
+std::unique_ptr<CustomBusRecorder> attachRecorder(lrvx::TradeBus& tradeBus,
+                                                  lrvx::BookUpdateBus& bookBus)
+{
+  auto recorder = std::make_unique<CustomBusRecorder>("/data/live");
+  tradeBus.subscribe(recorder.get());
+  bookBus.subscribe(recorder.get());
+  return recorder;
+}
 ```
 
 ## Writer configuration
