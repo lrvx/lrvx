@@ -314,7 +314,8 @@ def _build_dex_pool(dex: Any, spec: Any) -> Any:
     v = (spec.get("venue") or "").lower()
     if v in ("constant_product", "cp", "uniswap_v2"):
         return dex.UniswapV2(t0, t1, reserves=spec["reserves"],
-                             fee=spec.get("fee", "0.30%"), fee_den=int(spec.get("fee_den", 1000)))
+                             fee=spec.get("fee", "0.30%"),
+                             fee_den=int(spec["fee_den"]) if "fee_den" in spec else None)
     if v in ("raydium_cp", "raydium"):
         return dex.RaydiumCp(t0, t1, reserves=spec["reserves"],
                              trade_fee=spec.get("trade_fee", "0.25%"))

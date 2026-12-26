@@ -230,14 +230,47 @@ function pct(spec) {
   return Number(spec);
 }
 
+// A fee as an exact decimal fraction: `digits / 10n ** scale`. Float math
+// rounds 99.75% of 1000 one way and Python's Decimal the other, so the
+// fee is read from its decimal text instead ('0.25%', 0.0025, 1e-4).
+function pctExact(spec) {
+  const text = typeof spec === 'string' ? spec.trim().replace(/%$/, '') : String(spec);
+  const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
+  if (!m || (m[2] === '' && (m[3] === undefined || m[3] === ''))) {
+    throw new RangeError(`fee ${JSON.stringify(spec)} is not a number`);
+  }
+  const frac = m[3] || '';
+  let digits = BigInt((m[1] === '-' ? '-' : '') + (m[2] + frac || '0'));
+  let scale = frac.length - Number(m[4] || 0) + (typeof spec === 'string' ? 2 : 0);
+  if (scale < 0) { digits *= 10n ** BigInt(-scale); scale = 0; }
+  return { digits, scale: BigInt(scale) };
+}
+
+// The part of the input a V2 pool keeps, as [feeNum, feeDen]: exact or
+// refused, never rounded. With no feeDen the denominator is 1000 when the
+// fee is a whole number of tenths of a percent ('0.30%' stays 997/1000)
+// and 10000 when it is in hundredths ('0.25%' is 9975/10000).
+function feeFraction(fee, feeDen) {
+  const { digits, scale } = pctExact(fee);
+  const one = 10n ** scale;
+  const keep = one - digits;
+  for (const den of feeDen !== undefined ? [feeDen] : [1000, 10000]) {
+    if (keep * BigInt(den) % one === 0n) return [Number(keep * BigInt(den) / one), den];
+  }
+  if (feeDen !== undefined) {
+    throw new RangeError(`fee ${JSON.stringify(fee)} cannot be written with feeDen=${feeDen}`);
+  }
+  throw new RangeError(`fee ${JSON.stringify(fee)} is finer than 0.01% and cannot be written `
+                       + 'with feeDen=10000; pass a feeDen that writes it exactly');
+}
+
 class UniswapV2 extends Pool {
-  constructor(token0, token1, { reserves, fee = '0.30%', feeDen = 1000 } = {}) {
+  constructor(token0, token1, { reserves, fee = '0.30%', feeDen } = {}) {
     const toks = { [token0.symbol]: token0, [token1.symbol]: token1 };
     const r0 = Amount.parse(reserves[0], toks), r1 = Amount.parse(reserves[1], toks);
-    const f = pct(fee);
-    const feeNum = Math.round((1 - f) * feeDen);
-    super(token0, token1, N.ammCurveConstantProduct(r0.wei, r1.wei, feeNum, feeDen));
-    this._feeNum = feeNum; this._feeDen = feeDen;
+    const [feeNum, den] = feeFraction(fee, feeDen);
+    super(token0, token1, N.ammCurveConstantProduct(r0.wei, r1.wei, feeNum, den));
+    this._feeNum = feeNum; this._feeDen = den;
   }
   get venue() { return 'UniswapV2'; }
   _feeWei(amountInWei) {

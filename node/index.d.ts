@@ -4107,7 +4107,10 @@ export namespace dex {
     reserves: [AmountSpec, AmountSpec];
     /** Swap fee as `"0.30%"` or `0.003`. Default `"0.30%"`. */
     fee?: string | number;
-    /** Denominator the pool's integer fee math uses. Default `1000`. */
+    /** Denominator the pool's integer fee math uses. By default 1000 for a
+     *  fee in tenths of a percent and 10000 for one in hundredths, so the
+     *  fee is priced exactly. A fee that the given `feeDen` cannot write
+     *  throws a `RangeError`. */
     feeDen?: number;
   }
 
