@@ -11,13 +11,15 @@ namespace lrvx::target
 {
 
 // FutureReturn(horizon): out[t] = close[t + horizon] / close[t] - 1.
+// horizon must be >= 1; a smaller one throws LrvxError.
+//
 // Tail (n - horizon, ..., n - 1) is NaN.
 class FutureReturn
 {
  public:
   static constexpr bool is_target = true;
 
-  explicit FutureReturn(size_t horizon) noexcept : _horizon(horizon) { assert(horizon >= 1); }
+  explicit FutureReturn(size_t horizon) : _horizon(requireHorizon("future_return", horizon, 1)) {}
 
   std::vector<double> compute(std::span<const double> close) const
   {

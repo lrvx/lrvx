@@ -100,6 +100,13 @@ refused(() => lrvx.kama(c, 0), 'kama batch (0)');
 refused(() => lrvx.adx(h, l, c, 0), 'adx batch (0)');
 works(() => lrvx.adx(h, l, c, 1), 'adx batch (1)');
 
+for (const [name, floor] of [['future_return', 1], ['future_ctc_volatility', 2],
+                             ['future_linear_slope', 1]]) {
+  const fn = lrvx.targets[name];
+  refused(() => fn(c, floor - 1), `targets.${name} (${floor - 1})`);
+  works(() => fn(c, floor), `targets.${name} (${floor})`);
+}
+
 // The refused constructor left no half-built object behind.
 const sma = new lrvx.SMA(3);
 sma.update(1); sma.update(2);

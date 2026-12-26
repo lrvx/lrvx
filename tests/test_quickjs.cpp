@@ -325,6 +325,16 @@ TEST(JsIntegrationTest, IndicatorArgumentsBelowTheFloorThrow)
       if (!(e instanceof TypeError) || String(e.message).indexOf('must be at least') < 0) failures.push('ADX: ' + e);
     }
     try { ADX.compute(h, l, d, 1); } catch (e) { failures.push('ADX at the floor: ' + e); }
+    // [target, smallest horizon]
+    var targets = [['future_return', 1], ['future_ctc_volatility', 2], ['future_linear_slope', 1]];
+    for (var k = 0; k < targets.length; ++k) {
+      var name = targets[k][0], floor = targets[k][1];
+      try { lrvx.targets[name](d, floor - 1); failures.push(name + ' accepted'); }
+      catch (e) {
+        if (!(e instanceof TypeError) || String(e.message).indexOf('must be at least') < 0) failures.push(name + ': ' + e);
+      }
+      try { lrvx.targets[name](d, floor); } catch (e) { failures.push(name + ' at the floor: ' + e); }
+    }
     var failure_text = failures.join('; ');
     var refusal_count = refusals;
     var case_count = cases.length;

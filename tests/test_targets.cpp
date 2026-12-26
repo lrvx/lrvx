@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <string>
 #include <vector>
 
 #include "lrvx/target/future_ctc_volatility.h"
@@ -160,4 +161,38 @@ TEST(FutureLinearSlope, HorizonOneIsForwardDifference)
   EXPECT_NEAR(out[1], -2.5, 1e-12);
   EXPECT_NEAR(out[2], 6.0, 1e-12);
   EXPECT_TRUE(std::isnan(out[3]));
+}
+
+// ── Horizon floors ───────────────────────────────────────────────────
+
+template <typename Target>
+static std::string refusal(size_t horizon)
+{
+  try
+  {
+    Target t(horizon);
+  }
+  catch (const lrvx::LrvxError& e)
+  {
+    return e.code() + " " + e.message();
+  }
+  return "";
+}
+
+TEST(TargetHorizon, TooShortThrows)
+{
+  EXPECT_EQ(refusal<FutureReturn>(0),
+            "E_IND_001 future_return: horizon must be at least 1, got 0.");
+  EXPECT_EQ(refusal<FutureCTCVolatility>(1),
+            "E_IND_001 future_ctc_volatility: horizon must be at least 2, got 1.");
+  EXPECT_EQ(refusal<FutureLinearSlope>(0),
+            "E_IND_001 future_linear_slope: horizon must be at least 1, got 0.");
+}
+
+TEST(TargetHorizon, SmallestHorizonHasAValue)
+{
+  const std::vector<double> close = {100.0, 102.0, 101.0, 105.0};
+  EXPECT_NEAR(FutureReturn(1).compute(close)[0], 0.02, 1e-12);
+  EXPECT_GT(FutureCTCVolatility(2).compute(close)[0], 0.0);
+  EXPECT_NEAR(FutureLinearSlope(1).compute(close)[0], 2.0, 1e-12);
 }

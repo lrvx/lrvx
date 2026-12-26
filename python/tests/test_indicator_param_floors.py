@@ -86,6 +86,15 @@ class IndicatorParamFloorTests(unittest.TestCase):
         self._refused(lambda: lrvx.adx(H, L, C, 0), "adx batch 0")
         lrvx.adx(H, L, C, 1)
 
+    def test_targets_refuse_a_horizon_that_is_too_short(self):
+        for name, floor in (("future_return", 1), ("future_ctc_volatility", 2),
+                            ("future_linear_slope", 1)):
+            fn = getattr(lrvx.targets, name)
+            with self.subTest(target=name):
+                self._refused(lambda: fn(C, floor - 1), f"{name} {floor - 1}")
+                self.assertTrue(np.isfinite(fn(C, floor)[0]))
+                self.assertTrue(np.isnan(fn(C, len(C) + 1)).all())
+
     def test_every_indicator_with_a_length_has_a_floor(self):
         # A new indicator class whose constructor takes a size_t must get a
         # row in params.h, also when it is not in the registry.

@@ -14,7 +14,8 @@ namespace lrvx::target
 // (i, close[t + i]) for i in [0, horizon]. Uses (horizon + 1) points.
 // Returns NaN where the future window is unavailable.
 //
-// horizon must be >= 1 (need at least two points for a slope).
+// horizon must be >= 1 (need at least two points for a slope); a smaller one
+// throws LrvxError.
 //
 // Closed form for x = 0..horizon:
 //   slope = (n * sum(x*y) - sum(x) * sum(y)) / (n * sum(x*x) - sum(x)^2)
@@ -23,9 +24,9 @@ class FutureLinearSlope
  public:
   static constexpr bool is_target = true;
 
-  explicit FutureLinearSlope(size_t horizon) noexcept : _horizon(horizon)
+  explicit FutureLinearSlope(size_t horizon)
+      : _horizon(requireHorizon("future_linear_slope", horizon, 1))
   {
-    assert(horizon >= 1);
   }
 
   std::vector<double> compute(std::span<const double> close) const

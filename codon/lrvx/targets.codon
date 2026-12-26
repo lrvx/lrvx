@@ -12,24 +12,40 @@ from lrvx.abi import check_abi_version
 from C import lrvx_target_future_return(Ptr[f64], int, int, Ptr[f64])
 from C import lrvx_target_future_ctc_volatility(Ptr[f64], int, int, Ptr[f64])
 from C import lrvx_target_future_linear_slope(Ptr[f64], int, int, Ptr[f64])
+from C import lrvx_clear_last_error()
+from C import lrvx_last_error_code() -> i32
+from C import lrvx_last_error_message() -> cobj
+
+
+def _refused():
+    """A horizon that is too short writes nothing and records E_IND_001:
+    raise it. Call lrvx_clear_last_error() before the C call."""
+    if int(lrvx_last_error_code()) != 0:
+        raise ValueError(str.from_ptr(lrvx_last_error_message()))
 
 
 def future_return(close: List[float], horizon: int) -> List[float]:
     n = len(close)
     out = [0.0] * n
+    lrvx_clear_last_error()
     lrvx_target_future_return(close.arr.ptr, n, horizon, out.arr.ptr)
+    _refused()
     return out
 
 
 def future_ctc_volatility(close: List[float], horizon: int) -> List[float]:
     n = len(close)
     out = [0.0] * n
+    lrvx_clear_last_error()
     lrvx_target_future_ctc_volatility(close.arr.ptr, n, horizon, out.arr.ptr)
+    _refused()
     return out
 
 
 def future_linear_slope(close: List[float], horizon: int) -> List[float]:
     n = len(close)
     out = [0.0] * n
+    lrvx_clear_last_error()
     lrvx_target_future_linear_slope(close.arr.ptr, n, horizon, out.arr.ptr)
+    _refused()
     return out

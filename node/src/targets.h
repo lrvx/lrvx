@@ -14,6 +14,8 @@
 #include "lrvx/target/future_linear_slope.h"
 #include "lrvx/target/future_return.h"
 
+#include "error_translator.h"
+
 namespace node_lrvx
 {
 
@@ -28,31 +30,34 @@ inline Napi::Float64Array vecToFloat64Array(Napi::Env env, const std::vector<dou
 }
 
 template <typename Target>
-Napi::Value computeTarget(const Napi::CallbackInfo& info, const char* fn, Target t)
+Napi::Value computeTarget(const Napi::CallbackInfo& info, const char* fn)
 {
-  auto in = argFloat64Array(info[0], (std::string(fn) + ": input").c_str());
-  size_t n = in.ElementLength();
-  std::vector<double> out(n);
-  t.compute(std::span<const double>(in.Data(), n), std::span<double>(out.data(), n));
-  return vecToFloat64Array(info.Env(), out);
+  return tryLrvx(info.Env(),
+                 [&]() -> Napi::Value
+                 {
+                   const Target t(argUint32(info[1], (std::string(fn) + ": horizon").c_str()));
+                   auto in = argFloat64Array(info[0], (std::string(fn) + ": input").c_str());
+                   size_t n = in.ElementLength();
+                   std::vector<double> out(n);
+                   t.compute(std::span<const double>(in.Data(), n),
+                             std::span<double>(out.data(), n));
+                   return vecToFloat64Array(info.Env(), out);
+                 });
 }
 
 inline Napi::Value batch_future_return(const Napi::CallbackInfo& info)
 {
-  size_t h = argUint32(info[1], "targets.future_return: horizon");
-  return computeTarget(info, "targets.future_return", lrvx::target::FutureReturn(h));
+  return computeTarget<lrvx::target::FutureReturn>(info, "targets.future_return");
 }
 
 inline Napi::Value batch_future_ctc_volatility(const Napi::CallbackInfo& info)
 {
-  size_t h = argUint32(info[1], "targets.future_ctc_volatility: horizon");
-  return computeTarget(info, "targets.future_ctc_volatility", lrvx::target::FutureCTCVolatility(h));
+  return computeTarget<lrvx::target::FutureCTCVolatility>(info, "targets.future_ctc_volatility");
 }
 
 inline Napi::Value batch_future_linear_slope(const Napi::CallbackInfo& info)
 {
-  size_t h = argUint32(info[1], "targets.future_linear_slope: horizon");
-  return computeTarget(info, "targets.future_linear_slope", lrvx::target::FutureLinearSlope(h));
+  return computeTarget<lrvx::target::FutureLinearSlope>(info, "targets.future_linear_slope");
 }
 
 }  // namespace
