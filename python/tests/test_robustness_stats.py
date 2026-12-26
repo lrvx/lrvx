@@ -90,3 +90,23 @@ def test_grid_neighborhood_keeps_the_shape() -> None:
     assert with_nan["neighbor_count"][0] == 0
     assert math.isnan(with_nan["neighbor_mean"][0])
     assert with_nan["neighbor_count"][1] == 2
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_pbo_cscv_refuses_a_non_finite_return(bad: float) -> None:
+    rets = np.random.default_rng(3).normal(0, 0.01, (4, 64))
+    rets[2, 10] = bad
+    with pytest.raises(lrvx.LrvxError, match="returns at row 2, column 10"):
+        lrvx.pbo_cscv(rets)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_deflated_sharpe_refuses_a_non_finite_value(bad: float) -> None:
+    rets = np.random.default_rng(3).normal(0, 0.01, 64)
+    trials = np.linspace(-0.1, 0.1, 10)
+    trials[3] = bad
+    with pytest.raises(lrvx.LrvxError, match=r"trial_sharpes\[3\]"):
+        lrvx.deflated_sharpe(rets, trial_sharpes=trials)
+    rets[7] = bad
+    with pytest.raises(lrvx.LrvxError, match=r"returns\[7\]"):
+        lrvx.deflated_sharpe(rets)

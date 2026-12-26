@@ -2261,6 +2261,9 @@ export function permutationTest(
  *
  * `avgBlockSize` controls the stationary-bootstrap mean block length;
  * `0` (default) uses `sqrt(numPeriods)`.
+ *
+ * A NaN or an infinite value in `returns` or `avgBlockSize` throws a
+ * `RangeError`.
  */
 export function whitesRealityCheck(
   returns: Float64Array,
@@ -2277,6 +2280,7 @@ export function whitesRealityCheck(
  * C(S, S/2) splits are drawn from. `pbo` is the fraction of splits whose
  * in-sample best ranks below the out-of-sample median, NaN with `splits`
  * 0 when the inputs cannot be split. Deterministic.
+ * A NaN or an infinite value in `returns` throws a `RangeError`.
  */
 export function pboCscv(
   returns: Float64Array,
@@ -2291,6 +2295,8 @@ export function pboCscv(
  * maximum is then 0 and `dsr` is the probabilistic Sharpe ratio against
  * zero). `kurtosis` is 3 for normal returns. Every field is NaN with fewer
  * than two periods or a zero return variance.
+ * A NaN or an infinite value in `returns` or `trialSharpes` throws a
+ * `RangeError`.
  */
 export function deflatedSharpe(
   returns: Float64Array,

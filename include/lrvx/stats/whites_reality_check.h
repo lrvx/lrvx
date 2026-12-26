@@ -32,6 +32,10 @@
 //   5. p-value = #{V_n^b >= V_n} / B.
 //
 // avg_block_size <= 0 → auto: sqrt(T) heuristic.
+//
+// A NaN or an infinite return or avg_block_size throws LrvxError E_VAL_002.
+
+#include "lrvx/stats/require_finite.h"
 
 #include <cmath>
 #include <cstddef>
@@ -57,6 +61,9 @@ inline WhitesRealityCheckResult whitesRealityCheck(
     double avgBlockSize = 0.0,
     std::uint64_t seed = 42u)
 {
+  requireFinite("whites_reality_check", "returns", returns, numStrategies * numPeriods,
+                numPeriods);
+  requireFinite("whites_reality_check", "avg_block_size", avgBlockSize);
   if (numStrategies == 0 || numPeriods == 0 || numBootstrap == 0)
   {
     return {1.0, 0.0, -1};

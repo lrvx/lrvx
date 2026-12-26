@@ -117,6 +117,16 @@ class WhitesRealityCheckTests(unittest.TestCase):
             self.assertGreaterEqual(r["p_value"], 0.0)
             self.assertLessEqual(r["p_value"], 1.0)
 
+    def test_refuses_a_non_finite_input(self):
+        returns = np.random.default_rng(3).normal(0, 0.01, (5, 100))
+        for bad in (np.nan, np.inf, -np.inf):
+            with self.assertRaisesRegex(lrvx.LrvxError, "avg_block_size is "):
+                lrvx.whites_reality_check(returns, num_bootstrap=10, avg_block_size=bad)
+            broken = returns.copy()
+            broken[2, 10] = bad
+            with self.assertRaisesRegex(lrvx.LrvxError, "returns at row 2, column 10"):
+                lrvx.whites_reality_check(broken, num_bootstrap=10)
+
 
 if __name__ == "__main__":
     unittest.main()

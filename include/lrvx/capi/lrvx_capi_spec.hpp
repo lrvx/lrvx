@@ -1697,6 +1697,8 @@ extern "C"
   void lrvx_stat_bootstrap_ci(const double* data, size_t len, double confidence,
                               uint32_t num_samples, double* lower_out, double* median_out,
                               double* upper_out);
+  /* The three overfitting checks below refuse a NaN or an infinite input: the
+   * outputs are left untouched and lrvx_last_error_message names the value. */
   LRVX_EXPORT(group = "additional_stats")
   void lrvx_stat_whites_reality_check(const double* returns, size_t num_strategies,
                                       size_t num_periods, uint32_t num_bootstrap,

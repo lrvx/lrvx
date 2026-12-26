@@ -11,6 +11,7 @@
 #include "lrvx/stats/grid_neighborhood.h"
 #include "lrvx/stats/normal.h"
 #include "lrvx/stats/pbo_cscv.h"
+#include "lrvx/stats/whites_reality_check.h"
 
 #include <gtest/gtest.h>
 #include <cmath>
@@ -322,4 +323,59 @@ TEST(GridNeighborhood, ThreeDimensionalInteriorHasTwentySixNeighbours)
   EXPECT_DOUBLE_EQ(mean[13], 1.0);
   EXPECT_EQ(count[0], 7u);
   EXPECT_NEAR(mean[0], (6.0 + 100.0) / 7.0, 1e-12);
+}
+
+namespace
+{
+
+// The message of the LrvxError `call` throws, empty when it throws none.
+template <typename Call>
+std::string refusal(Call call)
+{
+  try
+  {
+    call();
+  }
+  catch (const lrvx::LrvxError& e)
+  {
+    return e.what();
+  }
+  return {};
+}
+
+}  // namespace
+
+TEST(NonFiniteInput, IsRefusedWithItsPlace)
+{
+  for (const double bad :
+       {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity()})
+  {
+    std::vector<double> m = noiseMatrix(4, 32, 3);
+    std::vector<double> r(m.begin(), m.begin() + 32);
+    std::vector<double> trials{0.1, 0.2, 0.3};
+    trials[1] = bad;
+    EXPECT_NE(refusal([&]
+                      { deflatedSharpeRatio(r.data(), r.size(), trials.data(), 3); })
+                  .find("trial_sharpes[1]"),
+              std::string::npos);
+    r[7] = bad;
+    EXPECT_NE(refusal([&]
+                      { deflatedSharpeRatio(r.data(), r.size(), nullptr, 0); })
+                  .find("returns[7]"),
+              std::string::npos);
+    EXPECT_NE(refusal([&]
+                      { whitesRealityCheck(m.data(), 4, 32, 10, bad); })
+                  .find("avg_block_size is "),
+              std::string::npos);
+    m[2 * 32 + 10] = bad;
+    EXPECT_NE(refusal([&]
+                      { pboCscv(m.data(), 4, 32, 8); })
+                  .find("returns at row 2, column 10"),
+              std::string::npos);
+    EXPECT_NE(refusal([&]
+                      { whitesRealityCheck(m.data(), 4, 32, 10); })
+                  .find("returns at row 2, column 10"),
+              std::string::npos);
+  }
 }

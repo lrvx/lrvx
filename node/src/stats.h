@@ -54,6 +54,16 @@ inline Napi::Value stat_permutation_test(const Napi::CallbackInfo& info)
   return Napi::Number::New(info.Env(), lrvx_stat_permutation_test(g1.Data(), g1.ElementLength(), g2.Data(), g2.ElementLength(), n));
 }
 
+// The overfitting checks refuse a NaN or an infinite input. The C function
+// then writes no output, so the recorded error is thrown in place of them.
+inline void throwIfRefused(const Napi::CallbackInfo& info, const char* name)
+{
+  if (lrvx_last_error_code() != 0)
+  {
+    throw Napi::RangeError::New(info.Env(), std::string(name) + ": " + capiReason());
+  }
+}
+
 // White's reality check.
 //
 // Args (positional):
@@ -83,8 +93,10 @@ inline Napi::Value stat_whites_reality_check(const Napi::CallbackInfo& info)
   double pValue = 1.0;
   double bestStat = 0.0;
   int32_t bestIndex = -1;
+  lrvx_clear_last_error();
   lrvx_stat_whites_reality_check(returns.Data(), K, T, numBootstrap, avgBlock,
                                  &pValue, &bestStat, &bestIndex);
+  throwIfRefused(info, "whitesRealityCheck");
   auto o = Napi::Object::New(info.Env());
   o.Set("p_value", pValue);
   o.Set("best_stat", bestStat);
@@ -112,7 +124,9 @@ inline Napi::Value stat_pbo_cscv(const Napi::CallbackInfo& info)
   uint64_t splits = 0;
   double meanRank = 0.0;
   double meanLogit = 0.0;
+  lrvx_clear_last_error();
   lrvx_stat_pbo_cscv(returns.Data(), N, T, numBlocks, &pbo, &splits, &meanRank, &meanLogit);
+  throwIfRefused(info, "pboCscv");
   auto o = Napi::Object::New(info.Env());
   o.Set("pbo", pbo);
   o.Set("splits", static_cast<double>(splits));
@@ -135,8 +149,10 @@ inline Napi::Value stat_deflated_sharpe(const Napi::CallbackInfo& info)
     numTrials = t.ElementLength();
   }
   double sharpe = 0, skewness = 0, kurtosis = 0, expectedMax = 0, dsr = 0;
+  lrvx_clear_last_error();
   lrvx_stat_deflated_sharpe(returns.Data(), returns.ElementLength(), trials, numTrials, &sharpe,
                             &skewness, &kurtosis, &expectedMax, &dsr);
+  throwIfRefused(info, "deflatedSharpe");
   auto o = Napi::Object::New(info.Env());
   o.Set("sharpe", sharpe);
   o.Set("skewness", skewness);

@@ -678,6 +678,27 @@ console.log("=== lrvx.pboCscv / deflatedSharpe / gridNeighborhood ===");
   check(n.neighbor_count[4] === 8 && n.neighbor_mean[4] === 5, "centre: 8 neighbours, mean 5");
   check(n.neighbor_count[0] === 3 && Math.abs(n.neighbor_mean[0] - 11 / 3) < 1e-12,
         "corner: 3 neighbours, mean 11/3");
+
+  // A NaN or an infinite input is refused with its place, not answered.
+  const refused = (call, place) => {
+    try {
+      call();
+    } catch (e) {
+      return e instanceof RangeError && e.message.includes(place);
+    }
+    return false;
+  };
+  const bad = Float64Array.from(consistent);
+  bad[5] = NaN;
+  check(refused(() => lrvx.pboCscv(bad, 2, 4, 2), "row 1, column 1"), "pbo refuses NaN");
+  check(refused(() => lrvx.whitesRealityCheck(bad, 2, 4, 10), "row 1, column 1"),
+        "reality check refuses NaN");
+  check(refused(() => lrvx.whitesRealityCheck(consistent, 2, 4, 10, Infinity), "avg_block_size"),
+        "reality check refuses an infinite block size");
+  check(refused(() => lrvx.deflatedSharpe(bad), "returns[5]"), "dsr refuses NaN returns");
+  check(refused(() => lrvx.deflatedSharpe(consistent, bad), "trial_sharpes[5]"),
+        "dsr refuses NaN trials");
+  check(lrvx.pboCscv(consistent, 2, 4, 2).pbo === 0, "a clean call after a refusal answers");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -28,6 +28,11 @@ or `returns - benchmark` otherwise.
 `sqrt(num_periods)`, a standard rule of thumb for return-series
 autocorrelation.
 
+A NaN or an infinite value in the returns or in `avg_block_size` is an error
+(`E_VAL_002`) that names its place, for example `returns at row 2, column 10`.
+Python raises `LrvxError`, Node a `RangeError`; the C ABI and Codon calls leave
+their outputs untouched and record the message for `lrvx_last_error_message`.
+
 ## Python
 
 ```python
