@@ -76,7 +76,7 @@ def top_k_threshold(
     blocks: the extra memory is about 0.5 MB, or one window if that is
     larger, plus an O(n) output array.
 
-        Comparison (Apple M4 Pro, Python 3.12, numpy 2.5.5, best of 3):
+    Comparison (Apple M4 Pro, Python 3.12, numpy 2.5.5, best of 3):
     17,520 bars, ``window=720``: 60 ms vs 70 ms for the loop;
     70,000 bars, ``window=20``: 10 ms vs 50 ms for the loop.
 
