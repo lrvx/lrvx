@@ -13605,6 +13605,8 @@ The `Order` an `Executor` is handed carries a trailing stop's fixed distance in 
 
 `CcxtBroker` calls `order_closed` for every terminal status (`closed`, `canceled`, `expired`, `rejected`) its orders stream reports, and for an order the exchange already reports finished in the answer to its placement. It drops the order from its own maps at the same moment, so they hold open orders only; they used to hold every order ever placed. A `cancel_order` or `modify_order` the strategy still sends for such an order is not sent to the exchange and is reported through `on_error` as `ValueError("CANCEL: no ccxt order id tracked ...")` / `"MODIFY: ..."`.
 
+A `cancel_order` sent before the exchange has answered the order's placement is not lost: `CcxtBroker` remembers it and sends it as soon as the answer brings the exchange's order id. `cancel_all` does the same for every order of the symbol still waiting for that answer. If the order comes back already filled, or the placement fails, the remembered cancel is dropped. If the answer names no order, the cancel cannot be sent and is reported through `on_error` as `ValueError("CANCEL: no ccxt order id tracked ...")`, as is a cancel for an order id the broker has never seen.
+
 `on_order_event` is how a live order's updates reach a strategy through the callbacks a backtest
 uses. The runner keeps a position tracker for each strategy and shows it the event first, so
 `ctx.position` and `self.position()` inside `on_fill` count the fill; before this a live runner's
