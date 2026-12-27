@@ -984,13 +984,15 @@ declare const lrvx: {
     validateSegment(path: string): boolean;
     /** `true` only when every input was merged and at least one event was
      *  written. `false` when no segment was merged, and when some inputs
-     *  could not be opened while the others were written; `lastError()` says
-     *  which. */
+     *  could not be opened or are damaged while the others were written;
+     *  `lastError()` says which. */
     mergeSegments(inputDir: string, outputPath: string): boolean;
     /** `outputPath` is the segment that was written (`''` when none was).
      *  `errors` has one entry for everything that went wrong, among them
      *  `"Cannot open: <path>"` for each input that was skipped while the
-     *  others were merged; `success` is `false` whenever it is not empty. */
+     *  others were merged, and one for each damaged input, which gives the
+     *  events that could be read; `success` is `false` whenever it is not
+     *  empty. */
     mergeDir(inputDir: string, outputDir: string): {
         success: boolean;
         segmentsMerged: number;
@@ -1001,7 +1003,9 @@ declare const lrvx: {
     };
     /** Split one segment into several. `mode`: 0 by time (`timeIntervalNs`
      *  per file), 1 by event count (`eventsPerFile`), 2 by size, 3 by symbol.
-     *  A zero or omitted interval or count takes the engine's default. */
+     *  A zero or omitted interval or count takes the engine's default. The
+     *  files are put in place together; on `success: false` none is, and
+     *  `lastError()` has the reason. */
     splitSegment(inputPath: string, outputDir: string, mode?: number,
                  timeIntervalNs?: number | bigint, eventsPerFile?: number): {
         success: boolean;
@@ -1010,7 +1014,9 @@ declare const lrvx: {
     };
     /** Export a segment's events. `format`: 0 CSV, 1 JSON, 2 JSON lines,
      *  3 binary. `fromNs` / `toNs` of 0 leave that end open; an empty or
-     *  omitted `symbols` keeps every symbol. */
+     *  omitted `symbols` keeps every symbol. A text format does not take the
+     *  input itself as the output. On `success: false` the output is as it
+     *  was and `lastError()` has the reason. */
     exportSegment(inputPath: string, outputPath: string, format?: number,
                   fromNs?: number | bigint, toNs?: number | bigint, symbols?: number[]): {
         success: boolean;
@@ -1032,8 +1038,9 @@ declare const lrvx: {
         timestampAnomalies: number;
     };
     /** Rewrite a segment with another compression: 0 none (the default),
-     *  1 LZ4. `false` when the input cannot be read or the output cannot be
-     *  written; `lastError()` says which. */
+     *  1 LZ4. `outputPath` may be the input itself. `false` when the input
+     *  cannot be read whole or the output cannot be written: the output is
+     *  then as it was and `lastError()` says which. */
     recompressSegment(inputPath: string, outputPath: string, compression?: number): boolean;
     /** Copy the events of `symbols` into `outputPath`; returns how many were
      *  written. 0 is also what a failure returns: `lastError()` is `''` when

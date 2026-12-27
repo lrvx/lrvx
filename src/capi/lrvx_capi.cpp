@@ -4853,7 +4853,8 @@ uint8_t lrvx_segment_merge(const char* input_dir, const char* output_path)
   auto result = replay::SegmentOps::mergeDirectory(input_dir, cfg);
   if (result.segments_merged == 0)
   {
-    std::string why = result.errors.empty() ? "no segment was merged" : result.errors.front();
+    std::string why =
+        result.errors.empty() ? "no segment was merged" : joinErrors(result.errors, "; ");
     if (why.find(input_dir) == std::string::npos)
     {
       why += ": ";
@@ -4863,11 +4864,11 @@ uint8_t lrvx_segment_merge(const char* input_dir, const char* output_path)
   }
   else if (!result.errors.empty())
   {
-    // Not a success, as MergeResult::success says: the output is short. The
-    // segments that opened were written; the ones that did not are named
-    // here, each as the merge reported it.
+    // Not a success, as MergeResult::success says: the output is short. What
+    // could be read was written; the inputs that did not open or are damaged
+    // are named here, each as the merge reported it.
     const std::string why = "merged " + std::to_string(result.segments_merged) +
-                            " segment(s); skipped: " + joinErrors(result.errors, "; ");
+                            " segment(s); errors: " + joinErrors(result.errors, "; ");
     lrvxCapiNoteException(__func__, why.c_str());
   }
   else if (!result.success)
@@ -5874,10 +5875,10 @@ static replay::CompressionType toCompression(uint8_t c)
   return c == 1 ? replay::CompressionType::LZ4 : replay::CompressionType::None;
 }
 
-// The merge, split and export results carry the counts of what was done
-// before the failure, so they are returned as they are and the reason goes to
-// lrvx_last_error_message beside them: every error the operation collected,
-// joined with "; ".
+// The merge, split and export results count what is in the output, which on a
+// failure can be a part of the inputs, so they are returned as they are and
+// the reason goes to lrvx_last_error_message beside them: every error the
+// operation collected, joined with "; ".
 template <typename Result>
 static void noteSegmentOpFailure(const char* fn, const Result& r)
 {

@@ -2,6 +2,21 @@
 
 Utilities for merging, splitting, exporting, validating, and partitioning binary log data.
 
+## Output files and damaged inputs
+
+`merge`, `split`, `export_data`, `recompress`, `extract_symbols` and `extract_time_range` write to a
+temporary file in the directory of the output and rename it over the output when it is complete:
+
+- The output may be the input itself, or one of the inputs of `merge`. Only the text formats of
+  `export_data` (`"csv"`, `"json"`, `"jsonlines"`) refuse that.
+- After a failure a file that was at the output is as it was.
+- When nothing matched, no segment is written and a file at the output stays.
+
+An input that is damaged, so that some of it cannot be decoded or does not match its checksum, is a
+failure that names the file, and nothing is written; `merge` and `merge_dir` have a rule of their
+own, below. The tail of a segment that is still being written, cut short at the end of the file, is
+not damage.
+
 ## Merge
 
 ### `merge(input_paths, output_dir, output_name="merged", compression="none", sort=True) -> dict`
@@ -24,10 +39,10 @@ print(f"Merged {result['segments_merged']} segments, {result['events_written']} 
 | Key | Type | Description |
 |-----|------|-------------|
 | `success` | `bool` | `True` only when every input was merged and at least one event was written |
-| `output_path` | `str` | Output file path |
-| `segments_merged` | `int` | Input segments processed |
+| `output_path` | `str` | Output file path, `""` when no file was written |
+| `segments_merged` | `int` | Input segments that were read whole |
 | `events_written` | `int` | Events in output |
-| `bytes_written` | `int` | Output size |
+| `bytes_written` | `int` | Size of the output file |
 | `errors` | `list` | Error messages |
 
 ### `merge_dir(input_dir, output_dir) -> dict`
@@ -38,11 +53,13 @@ Merge all segments in a directory (shorthand for `merge`).
 result = lrvx.merge_dir("./raw_data", "./merged_data")
 ```
 
-A segment that cannot be opened is skipped and listed in `errors` as `"Cannot open: <path>"`; the
-others are still merged, `segments_merged` counts them, and `success` is `False` because `errors`
-is not empty. `merge` follows the same rule, and so does every other binding and the C API:
-`lrvx_segment_merge`, Node and QuickJS `mergeSegments` and Codon `merge_segments` return false for
-a merge that skipped an input.
+A segment that cannot be opened is skipped and listed in `errors` as `"Cannot open: <path>"`; a
+damaged one is listed too and gives the events that could be read. The others are still merged,
+`segments_merged` counts them, and `success` is `False` because `errors` is not empty. Such a
+partial result does not replace a file: if one is at the output it stays, `errors` says so, and
+`events_written` and `bytes_written` are 0. `merge` follows the same rule, and so does every other
+binding and the C API: `lrvx_segment_merge`, Node and QuickJS `mergeSegments` and Codon
+`merge_segments` return false for a merge that lacks events of an input.
 
 ---
 
@@ -66,6 +83,11 @@ result = lrvx.split(
 | `mode` | `str` | `"time"` | Split mode: `"time"`, `"event_count"`, `"size"`, `"symbol"` |
 | `time_interval_ns` | `int` | 1 hour | Time interval for `"time"` mode |
 | `events_per_file` | `int` | 1000000 | Events per file for `"event_count"` mode |
+
+The files are put in place together, when the whole input was read and all of them are written. A
+name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension, for
+example when an event goes back to an earlier hour. A file that an earlier call left under the same
+name is replaced.
 
 **Returns dict:**
 
@@ -108,7 +130,7 @@ result = lrvx.export_data(
 | `success` | `bool` | Whether export succeeded |
 | `output_path` | `str` | Output file path |
 | `events_exported` | `int` | Events exported |
-| `bytes_written` | `int` | Output size |
+| `bytes_written` | `int` | Size of the output file |
 | `errors` | `list` | Error messages |
 
 ---
@@ -117,8 +139,8 @@ result = lrvx.export_data(
 
 ### `recompress(input_path, output_path, compression="lz4") -> bool`
 
-Re-compress a segment file. Returns `True` on success, `False` when the input cannot be read or
-the output cannot be written.
+Re-compress a segment file. Returns `True` on success, `False` when the input cannot be read whole
+or the output cannot be written.
 
 ```python
 ok = lrvx.recompress("uncompressed.lrvx", "compressed.lrvx", "lz4")
@@ -140,6 +162,8 @@ Extract a time range to a new file. Returns event count.
 count = lrvx.extract_time_range("data.lrvx", "morning.lrvx",
                                  from_ns=start, to_ns=end)
 ```
+
+Damage outside the part of the file that is read for the range is not an error.
 
 ### `last_error() -> str`
 

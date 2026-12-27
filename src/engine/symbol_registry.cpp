@@ -13,9 +13,9 @@
 #include "lrvx/util/performance/profile.h"
 
 #include "../util/json_text.h"
+#include "../util/unique_temp_file.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -32,7 +32,6 @@
 
 #if defined(_WIN32)
 #include <io.h>
-#include <process.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -821,36 +820,6 @@ std::vector<const SymbolInfo*> entriesById(const std::unordered_map<SymbolId, Sy
   return out;
 }
 
-// A file of a name nothing else has, beside `path`, opened for writing: the
-// path, this process, a counter and ".tmp". The "x" mode refuses a name that
-// exists, so two saves never write through one name, in this process or
-// across processes.
-std::FILE* openUniqueTemp(const std::filesystem::path& path, std::filesystem::path& tmp)
-{
-  static std::atomic<uint64_t> counter{0};
-#if defined(_WIN32)
-  const auto pid = static_cast<unsigned long long>(_getpid());
-#else
-  const auto pid = static_cast<unsigned long long>(::getpid());
-#endif
-  for (int attempt = 0; attempt < 64; ++attempt)
-  {
-    tmp = path;
-    tmp += "." + std::to_string(pid) + "." +
-           std::to_string(counter.fetch_add(1, std::memory_order_relaxed)) + ".tmp";
-    errno = 0;
-    if (std::FILE* f = std::fopen(tmp.string().c_str(), "wbx"))
-    {
-      return f;
-    }
-    if (errno != EEXIST)
-    {
-      return nullptr;
-    }
-  }
-  return nullptr;
-}
-
 // The stream's bytes, already flushed to the OS, forced to the device.
 bool syncToDevice(std::FILE* f)
 {
@@ -899,7 +868,7 @@ bool SymbolRegistry::saveToFile(const std::filesystem::path& path) const
   // this save's alone: two saves to one path each write a whole file and the
   // later rename wins.
   std::filesystem::path tmp;
-  std::FILE* f = openUniqueTemp(path, tmp);
+  std::FILE* f = util::openUniqueTemp(path, tmp);
   if (!f)
   {
     return false;

@@ -385,7 +385,7 @@ merge_segments("input_dir", "output.bin")  # bool
 | `validate_segment_full(path, verify_crc=True, verify_timestamps=True)` | `SegmentValidation` | Full validation |
 | `validate_dataset(data_dir)` | `DatasetValidation` | Validate all segments in directory. Clears `last_error()` on entry; a directory that is missing or cannot be listed leaves the reason there |
 | `merge_segments(input_dir, output_path)` | `bool` | Merge directory into one file |
-| `merge_dir(input_dir, output_dir)` | `MergeResult` | Merge with result metadata: the counts, `output_path` (the segment written, `""` when none was) and `errors` (a `List[str]`, `"Cannot open: <path>"` for each input that was skipped) |
+| `merge_dir(input_dir, output_dir)` | `MergeResult` | Merge with result metadata: the counts, `output_path` (the segment written, `""` when none was) and `errors` (a `List[str]`, `"Cannot open: <path>"` for each input that was skipped, and a line for each damaged one, which gives the events that could be read) |
 | `split_segment(input_path, output_dir, mode=0, time_interval_ns=0, events_per_file=0)` | `SplitResult` | Split segment |
 | `export_segment(input_path, output_path, format=0, from_ns=0, to_ns=0, symbols=[])` | `ExportResult` | Export to CSV or other format |
 | `recompress_segment(input_path, output_path, compression=1)` | `bool` | Recompress |
@@ -393,20 +393,27 @@ merge_segments("input_dir", "output.bin")  # bool
 | `extract_time_range(input_path, output_path, from_ns, to_ns)` | `int` | Extract time slice |
 
 `recompress_segment` returns `False`, and `extract_symbols` and `extract_time_range` return `0`,
-when the input cannot be read or the output cannot be written. `last_error()` (from `lrvx.abi`,
+when the input cannot be read whole or the output cannot be written. `last_error()` (from `lrvx.abi`,
 also importable from `lrvx.tools`) then returns the reason: a string that opens with the C
 function's name and names the file. Each of the three clears it on entry, so `""` means the call
 did not fail; an extract that matched nothing returns `0` with `""`.
-`FundingSchedule.load_tape(path)` reports a file it could not open the same way.
+`FundingSchedule.load_tape(path)` reports a file it could not open the same way. `split_segment` and
+`export_segment` return `success` `False` with counts of 0, and leave the reason there too.
+
+All of them write to a temporary file in the directory of the output and rename it over the output
+when it is complete. The output may be the input itself, which only a text export (CSV, JSON, JSON
+lines) refuses, and after a failure a file that was at the output is as it was. `split_segment` puts
+its files in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ...
+before the extension.
 
 `validate_segment` and `merge_segments` clear it on entry as well. `validate_segment` returns
 `False` both for a segment that fails its checks and for a file that could not be read; only the
 unreadable file leaves a reason, so `""` after a `False` means the segment was read and is not
 valid. `merge_segments` returns `True` only when every input was merged and at least one event
 was written, the rule `merge_dir`'s `success` follows. It returns `False` when no segment was
-merged (the directory has no segments, or none could be opened), and `False` when some inputs
-could not be opened while the others were merged: the output is then written from the inputs that
-opened and `last_error()` reads `merged N segment(s); skipped: Cannot open: <path>; ...`. It
-returned `True` for such a merge.
+merged (the directory has no segments, or none could be read whole), and `False` when some inputs
+could not be opened or are damaged while the others were merged: the output is then written from
+what could be read and `last_error()` reads `merged N segment(s); errors: Cannot open: <path>; ...`.
+Such a partial result does not replace a file that is already at the output.
 
 `DataWriter` and `BinaryLogRecorderHook` read a `max_segment_mb` of 0 as the 256 MB default.

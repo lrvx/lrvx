@@ -154,10 +154,17 @@ All methods return an array of partition objects `{ partitionId, fromNs, toNs, w
 `recompress(inputPath, outputPath, codec?)` returns `false`, and
 `extractSymbols(inputPath, outputPath, symbols)` and
 `extractTimeRange(inputPath, outputPath, fromNs, toNs)` return `0`, when the input cannot be read
-or the output cannot be written. `lrvx.lastError()` then returns the reason: a string that opens
+whole or the output cannot be written. `lrvx.lastError()` then returns the reason: a string that opens
 with the C function's name and names the file. Each of the three clears it on entry, so `''` means
 the call did not fail; an extract that matched nothing returns `0` with `''`.
-`FundingSchedule.loadTape(path)` reports a file it could not open the same way.
+`FundingSchedule.loadTape(path)` reports a file it could not open the same way. `split` and
+`exportData` return `success: false` with counts of 0, and leave the reason there too.
+
+All of them write to a temporary file in the directory of the output and rename it over the output
+when it is complete. The output may be the input itself, which only a text export (`csv`, `json`,
+`jsonlines`) refuses, and after a failure a file that was at the output is as it was. `split` puts
+its files in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ...
+before the extension.
 
 `validate(path, verifyCrc?, verifyTimestamps?)` checks CRCs and timestamp order unless told not to:
 a flag left out (or `undefined`) is on, and `false` turns that check off. Both used to be ignored.
@@ -165,7 +172,9 @@ a flag left out (or `undefined`) is on, and `false` turns that check off. Both u
 `mergeDir(dir, outputPath)` returns `{ success, segmentsMerged, eventsWritten, bytesWritten,
 outputPath, errors }`. `outputPath` is the segment that was written (`""` when none was) and
 `errors` has one string for everything that went wrong, `"Cannot open: <path>"` for each input that
-was skipped while the others were merged; `success` is `false` whenever `errors` is not empty.
+was skipped while the others were merged. A damaged input is named there as well and gives the events
+that could be read; `segmentsMerged` counts the inputs that were read whole. `success` is `false`
+whenever `errors` is not empty.
 `validateDataset(dir)` clears `lastError()` on entry and leaves the reason there when the directory
 is missing or cannot be listed.
 
@@ -175,9 +184,9 @@ segment that fails its checks and for a file that could not be read; only the un
 leaves a reason, so `''` means the segment was read and is not valid. `mergeSegments` follows
 the rule `mergeDir`'s `success` does: `true` only when every input was merged and at least one
 event was written. It returns `false` when no segment was merged, and `false` when some inputs
-could not be opened while the others were merged: the output is then written from the inputs that
-opened, and `lastError()` reads `merged N segment(s); skipped: Cannot open: <path>; ...`. It
-returned `true` for such a merge.
+could not be opened or are damaged while the others were merged: the output is then written from
+what could be read, and `lastError()` reads `merged N segment(s); errors: Cannot open: <path>; ...`.
+Such a partial result does not replace a file that is already at the output.
 
 ```javascript
 if (!lrvx.recompress('in.lrvx', 'out.lrvx', 'lz4')) {

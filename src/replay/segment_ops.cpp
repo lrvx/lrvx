@@ -9,8 +9,10 @@
 
 #include "lrvx/replay/ops/segment_ops.h"
 
+#include "closing_metadata.h"
 #include "lrvx/log/log.h"
 #include "segment_bounds.h"
+#include "staged_file.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -18,8 +20,13 @@
 #include <iomanip>
 #include <limits>
 #include <map>
+#include <memory>
+#include <optional>
+#include <span>
 #include <sstream>
+#include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace lrvx::replay
 {
@@ -91,6 +98,317 @@ static bool writeReplayEvent(BinaryLogWriter& writer, const ReplayEvent& event)
   return false;
 }
 
+namespace
+{
+
+std::string cannotOpenInput(const std::filesystem::path& p)
+{
+  return "Cannot open input file: " + p.string();
+}
+
+std::string cannotWriteOutput(const std::filesystem::path& p)
+{
+  return "Cannot write output file: " + p.string();
+}
+
+// What a merge or an export of several inputs says when it has only a part of
+// them and a file is at the output.
+std::string outputLeftAsItWas(const std::filesystem::path& p)
+{
+  return "Output file left as it was, the inputs were not all read: " + p.string();
+}
+
+// Of a file in place, with its header and index.
+uint64_t fileSize(const std::filesystem::path& p)
+{
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(p, ec);
+  return ec ? 0 : size;
+}
+
+// Why `iter`, whose next() has returned false, did not give all of `input`.
+// Empty when it did. `copying`: the events go to another segment, which would
+// lack the records this build does not know.
+std::string notReadWhole(const BinaryLogIterator& iter, const std::filesystem::path& input,
+                         bool copying)
+{
+  std::string why;
+  if (iter.truncated())
+  {
+    why = "it stops at data that cannot be decoded";
+  }
+  else if (iter.crcErrors() > 0)
+  {
+    why = std::to_string(iter.crcErrors()) + " record(s) do not match their checksum";
+  }
+  else if (copying && iter.unknownFramesSkipped() > 0)
+  {
+    why = std::to_string(iter.unknownFramesSkipped()) + " record(s) of an unknown type";
+  }
+  else
+  {
+    return {};
+  }
+  return "Input file not read whole: " + input.string() + ": " + why;
+}
+
+// The segment an operation writes. The first event opens it, so an operation
+// that selects none leaves the output alone. commit() puts it in place;
+// without that nothing of it stays.
+//
+// A config without a file name leaves the names and the rotation to the
+// writer, which then writes to output_dir as it goes.
+class SegmentOutput
+{
+ public:
+  explicit SegmentOutput(const WriterConfig& config)
+      : _path(config.output_dir / config.output_filename), _config(config)
+  {
+    // An output path without a directory names a file in the current one.
+    if (_config.output_dir.empty())
+    {
+      _config.output_dir = ".";
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(_config.output_dir, ec);
+    _has_dir = std::filesystem::is_directory(_config.output_dir, ec);
+  }
+
+  // The output as the caller gave it.
+  const std::filesystem::path& path() const { return _path; }
+
+  // Whether commit() would replace a file that is there now.
+  bool replaces() const
+  {
+    std::error_code ec;
+    return _file ? _file->replaces() : std::filesystem::is_regular_file(_path, ec);
+  }
+
+  bool write(const ReplayEvent& event)
+  {
+    if (!_writer && !open())
+    {
+      return false;
+    }
+    _has_book_tops = _has_book_tops || event.type == EventType::BookTop;
+    return writeReplayEvent(*_writer, event);
+  }
+
+  // False when some of what was written did not reach the file.
+  bool close()
+  {
+    if (_writer)
+    {
+      _writer->close();
+      _stats = _writer->stats();
+      _failed = _writer->failed();
+      _writer.reset();
+    }
+    return !_failed;
+  }
+
+  // Closed outputs put in place together: all of them or none. Returns the
+  // path of the one that could not be, nullptr when all are.
+  static const std::filesystem::path* commit(std::span<SegmentOutput* const> outputs)
+  {
+    std::vector<detail::StagedFile*> files;
+    for (SegmentOutput* output : outputs)
+    {
+      if (output->_file)
+      {
+        files.push_back(&*output->_file);
+      }
+    }
+    if (const detail::StagedFile* failed = detail::placeAll(files))
+    {
+      return &failed->output();
+    }
+    for (SegmentOutput* output : outputs)
+    {
+      output->saveMetadata();
+    }
+    return nullptr;
+  }
+
+  bool commit()
+  {
+    SegmentOutput* const self = this;
+    return close() && commit({&self, 1}) == nullptr;
+  }
+
+ private:
+  bool open()
+  {
+    if (!_has_dir || _path.empty())
+    {
+      return false;
+    }
+    WriterConfig config = _config;
+    config.metadata.reset();  // metadata.json waits for commit()
+    if (!config.output_filename.empty())
+    {
+      _file.emplace(_path);
+      if (_file->path().empty())
+      {
+        return false;
+      }
+      const auto dir = _file->path().parent_path();
+      config.output_dir = dir.empty() ? "." : dir;
+      config.output_filename = _file->path().filename().string();
+      // The caller asked for one file at one path; a rotation would silently
+      // put part of the result somewhere else.
+      config.max_segment_bytes = std::numeric_limits<uint64_t>::max();
+    }
+    _writer.emplace(std::move(config));
+    return true;
+  }
+
+  void saveMetadata()
+  {
+    if (_config.metadata && _stats.events_written > 0)
+    {
+      RecordingMetadata metadata = *_config.metadata;
+      metadata.has_book_tops = metadata.has_book_tops || _has_book_tops;
+      detail::completeMetadata(metadata, _stats);
+      metadata.save(RecordingMetadata::metadataPath(_config.output_dir));
+    }
+  }
+
+  std::filesystem::path _path;
+  WriterConfig _config;
+  WriterStats _stats;
+  bool _has_dir{false};
+  bool _has_book_tops{false};
+  bool _failed{false};
+  std::optional<detail::StagedFile> _file;
+  std::optional<BinaryLogWriter> _writer;  // after _file: closed before the file is removed
+};
+
+enum class Pick
+{
+  Take,
+  Skip,
+  Stop,
+};
+
+// Copies the events of `input` that `pick` takes to the segment `config`
+// names, up to the one it stops at, and returns how many. On a failure
+// `error` says why, the count is 0 and the output is as it was.
+template <typename PickEvent>
+uint64_t copySegment(std::optional<BinaryLogIterator>& input,
+                     const std::filesystem::path& input_path, const WriterConfig& config,
+                     PickEvent&& pick, std::string& error)
+{
+  SegmentOutput output(config);
+  uint64_t count = 0;
+
+  ReplayEvent event;
+  while (input->next(event))
+  {
+    const Pick verdict = pick(event);
+    if (verdict == Pick::Stop)
+    {
+      break;
+    }
+    if (verdict == Pick::Skip)
+    {
+      continue;
+    }
+    if (!output.write(event))
+    {
+      error = cannotWriteOutput(output.path());
+      return 0;
+    }
+    ++count;
+  }
+
+  error = notReadWhole(*input, input_path, true);
+  if (!error.empty())
+  {
+    return 0;
+  }
+  input.reset();  // Windows does not rename over an open file
+  if (!output.commit())
+  {
+    error = cannotWriteOutput(output.path());
+    return 0;
+  }
+  return count;
+}
+
+// Whether an export with this config takes the event.
+bool selects(const ExportConfig& config, const ReplayEvent& event)
+{
+  if (config.from_ts && event.timestamp_ns < *config.from_ts)
+  {
+    return false;
+  }
+  if (config.to_ts && event.timestamp_ns > *config.to_ts)
+  {
+    return false;
+  }
+  if (!config.symbols.empty() && !config.symbols.contains(event.symbolId()))
+  {
+    return false;
+  }
+  if (config.trades_only && event.type != EventType::Trade)
+  {
+    return false;
+  }
+  return !(config.books_only && event.type == EventType::Trade);
+}
+
+// The file of a text export, staged like a segment.
+class TextOutput
+{
+ public:
+  explicit TextOutput(const std::filesystem::path& path) : _file(path)
+  {
+    if (!_file.path().empty())
+    {
+      _out.reset(std::fopen(_file.path().string().c_str(), "w"));
+    }
+  }
+
+  bool isOpen() const { return _out != nullptr; }
+  bool replaces() const { return _file.replaces(); }
+  uint64_t bytesWritten() const { return _bytes; }
+
+  bool put(std::string_view text)
+  {
+    _bytes += text.size();
+    _ok = std::fwrite(text.data(), 1, text.size(), _out.get()) == text.size() && _ok;
+    return _ok;
+  }
+
+  bool close()
+  {
+    _ok = std::fclose(_out.release()) == 0 && _ok;
+    if (_file.isStaged())
+    {
+      // Text mode writes two bytes for a line end on Windows.
+      std::error_code ec;
+      const auto size = std::filesystem::file_size(_file.path(), ec);
+      _bytes = ec ? _bytes : size;
+    }
+    return _ok;
+  }
+
+  bool commit()
+  {
+    detail::StagedFile* const file = &_file;
+    return detail::placeAll({&file, 1}) == nullptr;
+  }
+
+ private:
+  detail::StagedFile _file;
+  detail::FilePtr _out;  // after _file: closed before the file is removed
+  uint64_t _bytes{0};
+  bool _ok{true};
+};
+
+}  // namespace
+
 static uint64_t estimateTotalEvents(const std::vector<std::filesystem::path>& paths)
 {
   uint64_t total = 0;
@@ -137,9 +455,6 @@ MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_pa
     return result;
   }
 
-  // Create output directory
-  std::filesystem::create_directories(config.output_dir);
-
   // Generate output filename if not specified
   std::string output_name = config.output_name;
   if (output_name.empty())
@@ -150,50 +465,69 @@ MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_pa
     output_name = std::to_string(now_ns) + "_merged.lrvx";
   }
 
-  result.output_path = config.output_dir / output_name;
-
-  // Setup writer
-  WriterConfig writer_config{.output_dir = config.output_dir,
-                             .output_filename = output_name,
-                             .max_segment_bytes = std::numeric_limits<uint64_t>::max(),
-                             .create_index = config.create_index,
-                             .index_interval = config.index_interval,
-                             .compression = config.compression};
-  BinaryLogWriter writer(writer_config);
+  SegmentOutput output(WriterConfig{.output_dir = config.output_dir,
+                                    .output_filename = output_name,
+                                    .create_index = config.create_index,
+                                    .index_interval = config.index_interval,
+                                    .compression = config.compression});
 
   uint64_t total_events = estimateTotalEvents(input_paths);
   uint64_t events_processed = 0;
+  bool written = true;
 
   // If sorting by timestamp, we need to collect all events first
-  if (config.sort_by_timestamp && input_paths.size() > 1)
+  const bool sorting = config.sort_by_timestamp && input_paths.size() > 1;
+  std::vector<ReplayEvent> all_events;
+  if (sorting)
   {
-    // Collect all events
-    std::vector<ReplayEvent> all_events;
     all_events.reserve(total_events);
+  }
 
-    for (const auto& path : input_paths)
+  for (const auto& path : input_paths)
+  {
+    BinaryLogIterator iter(path);
+    if (!iter.isValid())
     {
-      BinaryLogIterator iter(path);
-      if (!iter.isValid())
-      {
-        result.errors.push_back("Cannot open: " + path.string());
-        continue;
-      }
-
-      ReplayEvent event;
-      while (iter.next(event))
-      {
-        all_events.push_back(event);
-        ++events_processed;
-
-        if (progress && events_processed % 10000 == 0)
-        {
-          progress(events_processed, total_events);
-        }
-      }
-      ++result.segments_merged;
+      result.errors.push_back("Cannot open: " + path.string());
+      continue;
     }
 
+    ReplayEvent event;
+    while (written && iter.next(event))
+    {
+      if (sorting)
+      {
+        all_events.push_back(event);
+      }
+      else
+      {
+        written = output.write(event);
+        ++result.events_written;
+      }
+      ++events_processed;
+
+      if (progress && events_processed % 10000 == 0)
+      {
+        progress(events_processed, total_events);
+      }
+    }
+    if (!written)
+    {
+      break;
+    }
+
+    if (auto why = notReadWhole(iter, path, true); !why.empty())
+    {
+      result.errors.push_back(std::move(why));
+    }
+    else
+    {
+      ++result.segments_merged;
+    }
+  }
+
+  if (sorting)
+  {
     // Sort by timestamp, stably: the events were collected one input file at a
     // time in read order, so stability is what makes a tie resolve as
     // (timestamp, input file, recorded order) -- the merged segment is a file a
@@ -210,47 +544,36 @@ MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_pa
     // Write sorted events
     for (const auto& event : all_events)
     {
-      writeReplayEvent(writer, event);
+      written = output.write(event);
+      if (!written)
+      {
+        break;
+      }
       ++result.events_written;
     }
   }
-  else
+
+  written = output.close() && written;
+  // Events of some of the inputs are better than no file, not than the one
+  // that is there.
+  const bool withheld = written && !result.errors.empty() && output.replaces();
+  if (withheld)
   {
-    // Simple sequential merge (no sorting)
-    for (const auto& path : input_paths)
-    {
-      BinaryLogIterator iter(path);
-      if (!iter.isValid())
-      {
-        result.errors.push_back("Cannot open: " + path.string());
-        continue;
-      }
-
-      ReplayEvent event;
-      while (iter.next(event))
-      {
-        writeReplayEvent(writer, event);
-
-        ++result.events_written;
-        ++events_processed;
-
-        if (progress && events_processed % 10000 == 0)
-        {
-          progress(events_processed, total_events);
-        }
-      }
-      ++result.segments_merged;
-    }
+    result.errors.push_back(outputLeftAsItWas(output.path()));
   }
-
-  // Get output path before close (close clears the internal path)
-  result.output_path = writer.currentSegmentPath();
-  writer.close();
-
-  auto stats = writer.stats();
-  result.bytes_written = stats.bytes_written;
-  result.success = result.errors.empty() && result.events_written > 0;
-
+  else if (!written || !output.commit())
+  {
+    result.errors.push_back(cannotWriteOutput(output.path()));
+    result.segments_merged = 0;
+  }
+  else if (result.events_written > 0)
+  {
+    result.output_path = output.path();
+    result.bytes_written = fileSize(output.path());
+    result.success = result.errors.empty();
+    return result;
+  }
+  result.events_written = 0;
   return result;
 }
 
@@ -260,191 +583,229 @@ SplitResult SegmentOps::split(const std::filesystem::path& input_path, const Spl
   return split(input_path, config, no_progress);
 }
 
+// One input of a split, read into parts that are not in place yet. With an
+// error it has no parts, and when that error is about writing them no other
+// input's are placed either.
+struct SegmentOps::SplitRun
+{
+  std::filesystem::path input;
+  std::vector<std::unique_ptr<SegmentOutput>> parts;
+  uint64_t events{0};
+  std::string error;
+  bool unwritable{false};
+};
+
 SplitResult SegmentOps::splitDirectory(const std::filesystem::path& input_dir,
                                        const SplitConfig& config)
 {
-  auto paths = collectSegmentPaths(input_dir);
-
-  SplitResult combined_result;
-  combined_result.success = true;
-
-  for (const auto& path : paths)
+  // All inputs are read before any part is in place: a part may carry the name
+  // of an input that comes later.
+  std::map<std::string, uint32_t> given;
+  std::vector<SplitRun> runs;
+  for (const auto& path : collectSegmentPaths(input_dir))
   {
-    auto result = split(path, config);
-    combined_result.segments_created += result.segments_created;
-    combined_result.events_written += result.events_written;
-    combined_result.output_paths.insert(combined_result.output_paths.end(),
-                                        result.output_paths.begin(), result.output_paths.end());
-
-    if (!result.success)
+    runs.push_back(readParts(path, config, nullptr, given));
+    if (runs.back().unwritable)
     {
-      combined_result.success = false;
-      combined_result.errors.insert(combined_result.errors.end(), result.errors.begin(),
-                                    result.errors.end());
+      break;
     }
   }
-
-  return combined_result;
+  return placeParts(runs);
 }
 
 SplitResult SegmentOps::split(const std::filesystem::path& input_path, const SplitConfig& config,
                               ProgressCallback progress)
 {
-  SplitResult result;
+  std::map<std::string, uint32_t> given;
+  std::vector<SplitRun> runs;
+  runs.push_back(readParts(input_path, config, progress, given));
+  return placeParts(runs);
+}
+
+// `given`: how often the call has given out each file name so far.
+SegmentOps::SplitRun SegmentOps::readParts(const std::filesystem::path& input_path,
+                                           const SplitConfig& config,
+                                           const ProgressCallback& progress,
+                                           std::map<std::string, uint32_t>& given)
+{
+  SplitRun run;
+  run.input = input_path;
+  const auto failed = [&run](std::string error)
+  {
+    run.parts.clear();
+    run.events = 0;
+    run.error = std::move(error);
+    return std::move(run);
+  };
+  const auto cannotWrite = [&](const SegmentOutput& part)
+  {
+    run.unwritable = true;
+    return failed(cannotWriteOutput(part.path()));
+  };
 
   BinaryLogIterator iter(input_path);
   if (!iter.isValid())
   {
-    result.errors.push_back("Cannot open input file: " + input_path.string());
-    return result;
+    return failed(cannotOpenInput(input_path));
   }
 
-  std::filesystem::create_directories(config.output_dir);
+  std::error_code ec;
+  std::filesystem::create_directories(config.output_dir, ec);
 
-  uint64_t total_events = iter.header().event_count;
-  uint64_t events_processed = 0;
+  const uint64_t total_events = iter.header().event_count;
+  std::map<std::string, uint32_t> names;  // given out by this run
 
-  // For BySymbol mode, use a map of writers
-  if (config.mode == SplitMode::BySymbol)
+  const auto startPart = [&](uint32_t index, int64_t boundary_value)
   {
-    std::map<uint32_t, std::unique_ptr<BinaryLogWriter>> writers;
-
-    auto getOrCreateWriter = [&](uint32_t symbol_id) -> BinaryLogWriter*
+    auto path = generateSplitPath(config.output_dir, index, config.mode, boundary_value);
+    const std::string name = path.filename().string();
+    const auto before = given.find(name);
+    const uint32_t nth = ++names[name] + (before == given.end() ? 0 : before->second);
+    if (nth > 1)
     {
-      auto it = writers.find(symbol_id);
-      if (it != writers.end())
-      {
-        return it->second.get();
-      }
-
-      auto path = generateSplitPath(config.output_dir, 0, config.mode, symbol_id);
-      result.output_paths.push_back(path);
-
-      WriterConfig wconfig{.output_dir = path.parent_path(),
-                           .output_filename = path.filename().string(),
-                           .max_segment_bytes = std::numeric_limits<uint64_t>::max(),
-                           .create_index = config.create_index,
-                           .index_interval = config.index_interval,
-                           .compression = config.compression};
-      auto w = std::make_unique<BinaryLogWriter>(wconfig);
-      auto* ptr = w.get();
-      writers[symbol_id] = std::move(w);
-      return ptr;
-    };
-
-    ReplayEvent event;
-    while (iter.next(event))
-    {
-      uint32_t symbol_id =
-          event.symbolId();
-      auto* writer = getOrCreateWriter(symbol_id);
-
-      writeReplayEvent(*writer, event);
-
-      ++result.events_written;
-      ++events_processed;
-
-      if (progress && events_processed % 10000 == 0)
-      {
-        progress(events_processed, total_events);
-      }
+      path.replace_filename(path.stem().string() + "_" + std::to_string(nth) +
+                            path.extension().string());
     }
+    run.parts.push_back(std::make_unique<SegmentOutput>(
+        WriterConfig{.output_dir = path.parent_path(),
+                     .output_filename = path.filename().string(),
+                     .create_index = config.create_index,
+                     .index_interval = config.index_interval,
+                     .compression = config.compression}));
+    return run.parts.back().get();
+  };
 
-    // Close all writers
-    for (auto& [sid, w] : writers)
-    {
-      w->close();
-      ++result.segments_created;
-    }
-
-    result.success = result.errors.empty();
-    return result;
-  }
-
-  // Original logic for other modes
-  std::unique_ptr<BinaryLogWriter> writer;
+  std::map<uint32_t, SegmentOutput*> by_symbol;
+  SegmentOutput* part = nullptr;
   uint32_t segment_index = 0;
   int64_t current_boundary = 0;
   uint64_t current_events = 0;
   uint64_t current_bytes = 0;
 
-  auto startNewSegment = [&](int64_t boundary_value)
-  {
-    if (writer)
-    {
-      writer->close();
-      ++result.segments_created;
-    }
-
-    auto path = generateSplitPath(config.output_dir, segment_index++, config.mode, boundary_value);
-    result.output_paths.push_back(path);
-
-    WriterConfig wconfig{.output_dir = path.parent_path(),
-                         .output_filename = path.filename().string(),
-                         .max_segment_bytes = std::numeric_limits<uint64_t>::max(),
-                         .create_index = config.create_index,
-                         .index_interval = config.index_interval,
-                         .compression = config.compression};
-    writer = std::make_unique<BinaryLogWriter>(wconfig);
-    current_events = 0;
-    current_bytes = 0;
-    current_boundary = boundary_value;
-  };
-
   ReplayEvent event;
   while (iter.next(event))
   {
-    bool need_new_segment = false;
-    int64_t boundary_value = 0;
-
-    switch (config.mode)
+    if (config.mode == SplitMode::BySymbol)
     {
-      case SplitMode::ByTime:
+      SegmentOutput*& of_symbol = by_symbol[event.symbolId()];
+      if (of_symbol == nullptr)
+      {
+        of_symbol = startPart(0, event.symbolId());
+      }
+      part = of_symbol;
+    }
+    else
+    {
+      bool need_new_segment = part == nullptr;
+      int64_t boundary_value = segment_index;
+      if (config.mode == SplitMode::ByTime)
+      {
         boundary_value = (event.timestamp_ns / config.time_interval_ns) * config.time_interval_ns;
-        need_new_segment = !writer || boundary_value != current_boundary;
-        break;
+        need_new_segment = need_new_segment || boundary_value != current_boundary;
+      }
+      else if (config.mode == SplitMode::ByEventCount)
+      {
+        need_new_segment = need_new_segment || current_events >= config.events_per_file;
+      }
+      else
+      {
+        need_new_segment = need_new_segment || current_bytes >= config.bytes_per_file;
+      }
 
-      case SplitMode::ByEventCount:
-        need_new_segment = !writer || current_events >= config.events_per_file;
-        boundary_value = segment_index;
-        break;
-
-      case SplitMode::BySize:
-        need_new_segment = !writer || current_bytes >= config.bytes_per_file;
-        boundary_value = segment_index;
-        break;
-
-      case SplitMode::BySymbol:
-        // Handled above
-        break;
+      if (need_new_segment)
+      {
+        if (part != nullptr && !part->close())
+        {
+          return cannotWrite(*part);
+        }
+        part = startPart(segment_index++, boundary_value);
+        current_boundary = boundary_value;
+        current_events = 0;
+        current_bytes = 0;
+      }
     }
 
-    if (need_new_segment)
+    if (!part->write(event))
     {
-      startNewSegment(boundary_value);
+      return cannotWrite(*part);
     }
-
-    // Write event
-    writeReplayEvent(*writer, event);
     current_bytes += sizeof(FrameHeader) + replayEventPayloadBytes(event);
-
     ++current_events;
-    ++result.events_written;
-    ++events_processed;
+    ++run.events;
 
-    if (progress && events_processed % 10000 == 0)
+    if (progress && run.events % 10000 == 0)
     {
-      progress(events_processed, total_events);
+      progress(run.events, total_events);
     }
   }
 
-  // Close last segment
-  if (writer)
+  if (auto why = notReadWhole(iter, input_path, true); !why.empty())
   {
-    writer->close();
-    ++result.segments_created;
+    return failed(std::move(why));
+  }
+  for (const auto& finished : run.parts)
+  {
+    if (!finished->close())
+    {
+      return cannotWrite(*finished);
+    }
   }
 
+  for (const auto& [name, count] : names)
+  {
+    given[name] += count;
+  }
+  return run;
+}
+
+SplitResult SegmentOps::placeParts(const std::vector<SplitRun>& runs)
+{
+  SplitResult result;
+  std::vector<SegmentOutput*> parts;
+  uint64_t events = 0;
+  for (const SplitRun& run : runs)
+  {
+    if (!run.error.empty())
+    {
+      result.errors.push_back(run.error);
+    }
+    if (run.unwritable)
+    {
+      return result;
+    }
+    for (const auto& part : run.parts)
+    {
+      parts.push_back(part.get());
+    }
+    events += run.events;
+  }
+
+  // Splitting a directory into itself, the parts of one segment can carry the
+  // name of another. That one may go only when its own parts are here.
+  for (const SplitRun& run : runs)
+  {
+    for (const SegmentOutput* part : parts)
+    {
+      std::error_code ec;
+      if (!run.error.empty() && std::filesystem::equivalent(run.input, part->path(), ec))
+      {
+        result.errors.push_back(cannotWriteOutput(part->path()) + ": it is an input not split");
+        return result;
+      }
+    }
+  }
+  if (const auto* failed = SegmentOutput::commit(parts))
+  {
+    result.errors.push_back(cannotWriteOutput(*failed));
+    return result;
+  }
+
+  for (const SegmentOutput* part : parts)
+  {
+    result.output_paths.push_back(part->path());
+  }
+  result.segments_created = static_cast<uint32_t>(parts.size());
+  result.events_written = events;
   result.success = result.errors.empty();
   return result;
 }
@@ -516,109 +877,7 @@ ExportResult SegmentOps::exportDirectory(const std::filesystem::path& input_dir,
   }
 
   // For text formats, stream through all files
-  std::FILE* out = std::fopen(config.output_path.string().c_str(), "w");
-  if (!out)
-  {
-    result.errors.push_back("Cannot open output file: " + config.output_path.string());
-    return result;
-  }
-
-  // Write header for CSV
-  if (config.format == ExportFormat::CSV && config.include_header)
-  {
-    std::fprintf(out,
-                 "type%ctimestamp_ns%csymbol_id%cprice%cqty%cside%ctrade_id%cbid_count%cask_count\n",
-                 config.delimiter, config.delimiter, config.delimiter, config.delimiter,
-                 config.delimiter, config.delimiter, config.delimiter, config.delimiter);
-  }
-
-  // JSON array start
-  if (config.format == ExportFormat::JSON)
-  {
-    std::fprintf(out, "[\n");
-  }
-
-  bool first_json = true;
-
-  for (const auto& path : paths)
-  {
-    BinaryLogIterator iter(path);
-    if (!iter.isValid())
-    {
-      continue;
-    }
-
-    ReplayEvent event;
-    while (iter.next(event))
-    {
-      // Apply filters
-      if (config.from_ts && event.timestamp_ns < *config.from_ts)
-      {
-        continue;
-      }
-      if (config.to_ts && event.timestamp_ns > *config.to_ts)
-      {
-        continue;
-      }
-
-      if (!config.symbols.empty())
-      {
-        uint32_t sym =
-            event.symbolId();
-        if (config.symbols.find(sym) == config.symbols.end())
-        {
-          continue;
-        }
-      }
-
-      if (config.trades_only && event.type != EventType::Trade)
-      {
-        continue;
-      }
-      if (config.books_only && event.type == EventType::Trade)
-      {
-        continue;
-      }
-
-      // Format and write
-      switch (config.format)
-      {
-        case ExportFormat::CSV:
-          std::fprintf(out, "%s\n", formatCSVEvent(event, config.delimiter).c_str());
-          break;
-
-        case ExportFormat::JSON:
-          if (!first_json)
-          {
-            std::fprintf(out, ",\n");
-          }
-          first_json = false;
-          std::fprintf(out, "%s", formatJSONEvent(event, config.pretty_print, config.indent).c_str());
-          break;
-
-        case ExportFormat::JSONLines:
-          std::fprintf(out, "%s\n", formatJSONEvent(event, false, 0).c_str());
-          break;
-
-        default:
-          break;
-      }
-
-      ++result.events_exported;
-    }
-  }
-
-  // JSON array end
-  if (config.format == ExportFormat::JSON)
-  {
-    std::fprintf(out, "\n]\n");
-  }
-
-  result.bytes_written = static_cast<uint64_t>(std::ftell(out));
-  std::fclose(out);
-
-  result.success = result.errors.empty();
-  return result;
+  return exportText(paths, config, true, nullptr);
 }
 
 ExportResult SegmentOps::exportData(const std::filesystem::path& input_path,
@@ -632,165 +891,167 @@ ExportResult SegmentOps::exportData(const std::filesystem::path& input_path,
   {
     WriterConfig wconfig{.output_dir = config.output_path.parent_path(),
                          .output_filename = config.output_path.filename().string(),
-                         .max_segment_bytes = std::numeric_limits<uint64_t>::max(),
                          .create_index = config.create_index,
                          .index_interval = config.index_interval,
                          .compression = config.compression};
 
-    auto predicate = [&config](const ReplayEvent& event)
+    std::string error;
+    result.events_exported = filter(
+        input_path, config.output_path,
+        [&config](const ReplayEvent& event)
+        { return selects(config, event); },
+        wconfig, &error);
+    if (!error.empty())
     {
-      if (config.from_ts && event.timestamp_ns < *config.from_ts)
-      {
-        return false;
-      }
-      if (config.to_ts && event.timestamp_ns > *config.to_ts)
-      {
-        return false;
-      }
+      result.errors.push_back(std::move(error));
+    }
+    else if (result.events_exported > 0)
+    {
+      result.bytes_written = fileSize(config.output_path);
+    }
+    result.success = result.errors.empty();
+    return result;
+  }
 
-      if (!config.symbols.empty())
-      {
-        uint32_t sym =
-            event.symbolId();
-        if (config.symbols.find(sym) == config.symbols.end())
-        {
-          return false;
-        }
-      }
+  return exportText({input_path}, config, false, progress);
+}
 
-      if (config.trades_only && event.type != EventType::Trade)
-      {
-        return false;
-      }
-      if (config.books_only && event.type == EventType::Trade)
-      {
-        return false;
-      }
+// `several`: the export of a directory, which lists an input it cannot read
+// and goes on. The export of one segment fails with it.
+ExportResult SegmentOps::exportText(const std::vector<std::filesystem::path>& input_paths,
+                                    const ExportConfig& config, bool several,
+                                    const ProgressCallback& progress)
+{
+  ExportResult result;
+  result.output_path = config.output_path;
 
-      return true;
-    };
-
-    result.events_exported = filter(input_path, config.output_path, predicate, wconfig);
+  for (const auto& path : input_paths)
+  {
     std::error_code ec;
-    const auto size = std::filesystem::file_size(config.output_path, ec);
-    if (!ec)
+    if (std::filesystem::equivalent(path, config.output_path, ec))
     {
-      result.bytes_written = static_cast<uint64_t>(size);
+      result.errors.push_back(cannotWriteOutput(config.output_path) + ": it is the input file " +
+                              path.string());
+      return result;
     }
-    result.success = true;
-    return result;
   }
 
-  // Text format export
-  BinaryLogIterator iter(input_path);
-  if (!iter.isValid())
-  {
-    result.errors.push_back("Cannot open input file");
-    return result;
-  }
-
-  std::FILE* out = std::fopen(config.output_path.string().c_str(), "w");
-  if (!out)
-  {
-    result.errors.push_back("Cannot open output file");
-    return result;
-  }
-
-  uint64_t total_events = iter.header().event_count;
-  uint64_t events_processed = 0;
-
-  // Write header for CSV
-  if (config.format == ExportFormat::CSV && config.include_header)
-  {
-    std::fprintf(out,
-                 "type%ctimestamp_ns%csymbol_id%cprice%cqty%cside%ctrade_id%cbid_count%cask_count\n",
-                 config.delimiter, config.delimiter, config.delimiter, config.delimiter,
-                 config.delimiter, config.delimiter, config.delimiter, config.delimiter);
-  }
-
-  // JSON array start
-  if (config.format == ExportFormat::JSON)
-  {
-    std::fprintf(out, "[\n");
-  }
-
+  std::optional<TextOutput> out;
+  bool written = true;
   bool first_json = true;
-  ReplayEvent event;
+  std::string line;
 
-  while (iter.next(event))
+  for (const auto& path : input_paths)
   {
-    // Apply filters
-    if (config.from_ts && event.timestamp_ns < *config.from_ts)
+    BinaryLogIterator iter(path);
+    if (!iter.isValid())
     {
-      continue;
-    }
-    if (config.to_ts && event.timestamp_ns > *config.to_ts)
-    {
+      result.errors.push_back(several ? "Cannot open: " + path.string() : cannotOpenInput(path));
       continue;
     }
 
-    if (!config.symbols.empty())
+    if (!out)
     {
-      uint32_t sym =
-          event.symbolId();
-      if (config.symbols.find(sym) == config.symbols.end())
+      out.emplace(config.output_path);
+      if (!out->isOpen())
+      {
+        result.errors.push_back("Cannot open output file: " + config.output_path.string());
+        return result;
+      }
+      if (config.format == ExportFormat::CSV && config.include_header)
+      {
+        line = "type,timestamp_ns,symbol_id,price,qty,side,trade_id,bid_count,ask_count\n";
+        std::replace(line.begin(), line.end(), ',', config.delimiter);
+        written = out->put(line);
+      }
+      if (config.format == ExportFormat::JSON)
+      {
+        written = out->put("[\n");
+      }
+    }
+
+    const uint64_t total_events = iter.header().event_count;
+    ReplayEvent event;
+    while (written && iter.next(event))
+    {
+      if (!selects(config, event))
       {
         continue;
       }
+
+      switch (config.format)
+      {
+        case ExportFormat::CSV:
+          line = formatCSVEvent(event, config.delimiter) + "\n";
+          break;
+
+        case ExportFormat::JSON:
+          line = first_json ? "" : ",\n";
+          line += formatJSONEvent(event, config.pretty_print, config.indent);
+          first_json = false;
+          break;
+
+        case ExportFormat::JSONLines:
+          line = formatJSONEvent(event, false, 0) + "\n";
+          break;
+
+        default:
+          line.clear();
+          break;
+      }
+      written = out->put(line);
+      ++result.events_exported;
+
+      if (progress && result.events_exported % 10000 == 0)
+      {
+        progress(result.events_exported, total_events);
+      }
     }
-
-    if (config.trades_only && event.type != EventType::Trade)
+    if (!written)
     {
-      continue;
+      break;
     }
-    if (config.books_only && event.type == EventType::Trade)
+    if (auto why = notReadWhole(iter, path, false); !why.empty())
     {
-      continue;
-    }
-
-    // Format and write
-    switch (config.format)
-    {
-      case ExportFormat::CSV:
-        std::fprintf(out, "%s\n", formatCSVEvent(event, config.delimiter).c_str());
-        break;
-
-      case ExportFormat::JSON:
-        if (!first_json)
-        {
-          std::fprintf(out, ",\n");
-        }
-        first_json = false;
-        std::fprintf(out, "%s", formatJSONEvent(event, config.pretty_print, config.indent).c_str());
-        break;
-
-      case ExportFormat::JSONLines:
-        std::fprintf(out, "%s\n", formatJSONEvent(event, false, 0).c_str());
-        break;
-
-      default:
-        break;
-    }
-
-    ++result.events_exported;
-    ++events_processed;
-
-    if (progress && events_processed % 10000 == 0)
-    {
-      progress(events_processed, total_events);
+      result.errors.push_back(std::move(why));
     }
   }
 
-  // JSON array end
+  if (!out)
+  {
+    std::error_code ec;
+    if (several && std::filesystem::is_regular_file(config.output_path, ec))
+    {
+      result.errors.push_back(outputLeftAsItWas(config.output_path));
+    }
+    return result;
+  }
   if (config.format == ExportFormat::JSON)
   {
-    std::fprintf(out, "\n]\n");
+    written = written && out->put("\n]\n");
   }
+  written = out->close() && written;
 
-  result.bytes_written = static_cast<uint64_t>(std::ftell(out));
-  std::fclose(out);
-
-  result.success = true;
+  // As in merge(): a part of the inputs does not replace a file.
+  const bool withheld = written && !result.errors.empty() && (!several || out->replaces());
+  if (withheld)
+  {
+    if (several)
+    {
+      result.errors.push_back(outputLeftAsItWas(config.output_path));
+    }
+  }
+  else if (!written || !out->commit())
+  {
+    result.errors.push_back(cannotWriteOutput(config.output_path));
+  }
+  else
+  {
+    result.bytes_written = out->bytesWritten();
+    result.success = result.errors.empty();
+    return result;
+  }
+  result.events_exported = 0;
   return result;
 }
 
@@ -883,108 +1144,48 @@ std::string SegmentOps::formatJSONEvent(const ReplayEvent& event, bool pretty, i
   return oss.str();
 }
 
-namespace
-{
-void noteError(std::string* error, std::string text)
-{
-  if (error != nullptr && error->empty())
-  {
-    *error = std::move(text);
-  }
-}
-
-std::string cannotOpenInput(const std::filesystem::path& p)
-{
-  return "Cannot open input file: " + p.string();
-}
-
-std::string cannotWriteOutput(const WriterConfig& config)
-{
-  return "Cannot write output file: " + (config.output_dir / config.output_filename).string();
-}
-}  // namespace
-
 bool SegmentOps::recompress(const std::filesystem::path& input_path,
                             const std::filesystem::path& output_path,
                             CompressionType new_compression, std::string* error)
 {
-  if (error != nullptr)
-  {
-    error->clear();
-  }
   WriterConfig config{.output_dir = output_path.parent_path(),
                       .output_filename = output_path.filename().string(),
-                      .max_segment_bytes = std::numeric_limits<uint64_t>::max(),
                       .create_index = true,
                       .compression = new_compression};
 
-  BinaryLogIterator iter(input_path);
-  if (!iter.isValid())
+  std::string failure;
+  filter(
+      input_path, output_path, [](const ReplayEvent&)
+      { return true; },
+      config, &failure);
+  const bool ok = failure.empty();
+  if (error != nullptr)
   {
-    noteError(error, cannotOpenInput(input_path));
-    return false;
+    *error = std::move(failure);
   }
-
-  BinaryLogWriter writer(config);
-
-  ReplayEvent event;
-  while (iter.next(event))
-  {
-    if (!writeReplayEvent(writer, event))
-    {
-      noteError(error, cannotWriteOutput(config));
-      writer.close();
-      return false;
-    }
-  }
-
-  writer.close();
-  return true;
+  return ok;
 }
 
 uint64_t SegmentOps::filter(const std::filesystem::path& input_path,
-                            const std::filesystem::path& output_path,
+                            const std::filesystem::path& /*output_path*/,
                             const std::function<bool(const ReplayEvent&)>& predicate,
                             const WriterConfig& output_config, std::string* error)
 {
-  if (error != nullptr)
+  std::string unread;
+  std::string& failure = error != nullptr ? *error : unread;
+  failure.clear();
+
+  std::optional<BinaryLogIterator> iter(std::in_place, input_path);
+  if (!iter->isValid())
   {
-    error->clear();
-  }
-  BinaryLogIterator iter(input_path);
-  if (!iter.isValid())
-  {
-    noteError(error, cannotOpenInput(input_path));
+    failure = cannotOpenInput(input_path);
     return 0;
   }
-
-  WriterConfig single_file = output_config;
-  if (!single_file.output_filename.empty())
-  {
-    // The caller asked for one file at one path and gets back one count; a
-    // rotation would silently put part of the result somewhere else.
-    single_file.max_segment_bytes = std::numeric_limits<uint64_t>::max();
-  }
-
-  BinaryLogWriter writer(single_file);
-  uint64_t count = 0;
-
-  ReplayEvent event;
-  while (iter.next(event))
-  {
-    if (predicate(event))
-    {
-      if (!writeReplayEvent(writer, event))
-      {
-        noteError(error, cannotWriteOutput(single_file));
-        break;
-      }
-      ++count;
-    }
-  }
-
-  writer.close();
-  return count;
+  return copySegment(
+      iter, input_path, output_config,
+      [&predicate](const ReplayEvent& event)
+      { return predicate(event) ? Pick::Take : Pick::Skip; },
+      failure);
 }
 
 uint64_t SegmentOps::extractSymbols(const std::filesystem::path& input_path,
@@ -1007,10 +1208,9 @@ uint64_t SegmentOps::extractTimeRange(const std::filesystem::path& input_path,
                                       int64_t to_ns, const WriterConfig& config,
                                       RangeExtractStats* stats, std::string* error)
 {
-  if (error != nullptr)
-  {
-    error->clear();
-  }
+  std::string unread;
+  std::string& failure = error != nullptr ? *error : unread;
+  failure.clear();
   RangeExtractStats local;
   RangeExtractStats& out = stats ? *stats : local;
   out = RangeExtractStats{};
@@ -1043,36 +1243,27 @@ uint64_t SegmentOps::extractTimeRange(const std::filesystem::path& input_path,
     }
   }
 
-  WriterConfig single_file = config;
-  if (!single_file.output_filename.empty())
+  std::optional<BinaryLogIterator> iter(std::in_place, input_path);
+  if (!iter->isValid())
   {
-    single_file.max_segment_bytes = std::numeric_limits<uint64_t>::max();
-  }
-
-  BinaryLogIterator iter(input_path);
-  if (!iter.isValid())
-  {
-    noteError(error, cannotOpenInput(input_path));
+    failure = cannotOpenInput(input_path);
     return 0;
   }
 
   // Skip straight to the first block that can hold `from_ns` when the segment
   // carries an index. The old linear walk read the whole file to find the
   // window, whatever the index said.
-  if (iter.hasIndex() && iter.seekToTimestamp(from_ns))
+  if (iter->hasIndex() && iter->seekToTimestamp(from_ns))
   {
     out.used_index = true;
   }
 
-  BinaryLogWriter writer(single_file);
-  uint64_t count = 0;
-
   // Without the Sorted flag nothing below ends the walk early, so it sees
   // every event and gives the segment's real extremes.
+  const bool sorted = iter->header().isSorted();
   int64_t walk_first = 0;
   int64_t walk_last = 0;
-  ReplayEvent event;
-  while (iter.next(event))
+  const auto pick = [&](const ReplayEvent& event)
   {
     if (!span_exact && event.timestamp_ns > 0)
     {
@@ -1081,29 +1272,19 @@ uint64_t SegmentOps::extractTimeRange(const std::filesystem::path& input_path,
     }
     if (event.timestamp_ns < from_ns)
     {
-      continue;
+      return Pick::Skip;
     }
     if (event.timestamp_ns > to_ns)
     {
       // An unsorted segment can still hold earlier events further on.
-      if (iter.header().isSorted())
-      {
-        break;
-      }
-      continue;
+      return sorted ? Pick::Stop : Pick::Skip;
     }
-    if (!writeReplayEvent(writer, event))
-    {
-      noteError(error, cannotWriteOutput(single_file));
-      break;
-    }
-    ++count;
-  }
-
-  writer.close();
+    return Pick::Take;
+  };
+  const uint64_t count = copySegment(iter, input_path, config, pick, failure);
   out.events_written = count;
 
-  if (!span_exact && !iter.header().isSorted() && walk_last > 0)
+  if (!span_exact && !sorted && walk_last > 0)
   {
     out.input_first_ns = walk_first;
     out.input_last_ns = walk_last;
@@ -1116,7 +1297,7 @@ uint64_t SegmentOps::extractTimeRange(const std::filesystem::path& input_path,
   {
     out.requested_to_after_data = true;
   }
-  if (out.requested_from_before_data || out.requested_to_after_data)
+  if (failure.empty() && (out.requested_from_before_data || out.requested_to_after_data))
   {
     LRVX_LOG_WARN("extractTimeRange: requested ["
                   << from_ns << ", " << to_ns << "] reaches outside " << input_path.string()
