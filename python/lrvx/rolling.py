@@ -5,7 +5,7 @@ naive Python loop with ``np.partition`` is fast enough for the
 hourly timeframe (~17k bars) and unusable at 15-minute or 1-second
 resolution. The implementations below stay in numpy C land using
 ``sliding_window_view`` + a vectorized ``np.partition`` along the
-window axis, which keeps the work in one BLAS-style call.
+window axis. The windows are processed in blocks with a vectorized ``np.partition``, because ``np.partition`` copies its input and one call for all windows would need ``(n - window) * window`` numbers in memory.
 
 The headline function is ``top_k_threshold`` — "what's the K-th
 largest value in the trailing ``window`` bars?" — used by extreme-
