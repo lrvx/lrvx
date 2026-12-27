@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 import threading
-from decimal import Decimal
+from decimal import Decimal, ROUND_UP, localcontext
 
 build_dir = os.path.join(os.path.dirname(__file__), "..", "..", "build", "python")
 sys.path.insert(0, os.path.abspath(build_dir))
@@ -175,13 +175,25 @@ def test_to_wei_exact_in_new_thread():
     assert result == [12345678901234123456789012345678]
 
 
+def test_repr_ignores_caller_decimal_context():
+    a, b = dex.Token("AAA", 18), dex.Token("BBB", 18)
+    pool = dex.UniswapV2(a, b, reserves=("3 AAA", "10 BBB"))
+    quote = pool.quote("0.1 AAA")
+    expected = (repr(pool), pool._repr_html_(), repr(quote))
+    with localcontext() as ctx:
+        ctx.rounding = ROUND_UP
+        assert (repr(pool), pool._repr_html_(), repr(quote)) == expected
+    assert "px=3.33" in expected[0]
+    assert "3.3333" in expected[1]
+
+
 if __name__ == "__main__":
     for fn in (test_amount_and_token, test_constant_product_human_and_exact,
                test_v2_fee_without_fee_den_is_exact, test_v2_fee_that_does_not_fit_fee_den_is_refused,
                test_uniswap_v3_readback_and_from_price, test_raydium_cp_fee,
                test_guardrail_kills_the_footgun, test_clone_and_depth,
                test_cross_venue_and_arb_one_liners, test_import_preserves_decimal_context,
-               test_to_wei_exact_in_new_thread):
+               test_to_wei_exact_in_new_thread, test_repr_ignores_caller_decimal_context):
         fn()
         print("ok:", fn.__name__)
     print("test_dex: OK")

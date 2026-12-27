@@ -110,8 +110,9 @@ class Quote:
         return self.out.wei
 
     def __repr__(self):
-        return (f"Quote(out={self.out!r}, impact={self.price_impact:.3%}, "
-                f"avg_px={self.avg_price:.4f}, fee={self.fee!r})")
+        with localcontext(_DEX_CTX):
+            return (f"Quote(out={self.out!r}, impact={self.price_impact:.3%}, "
+                    f"avg_px={self.avg_price:.4f}, fee={self.fee!r})")
 
 
 # ── Pool ──────────────────────────────────────────────────────────────
@@ -234,17 +235,19 @@ class Pool:
         return 0  # overridden per venue
 
     def __repr__(self):
-        r0, r1 = self.reserves
-        return (f"<{self.venue} {self.token0.symbol}/{self.token1.symbol}  "
-                f"px={self.spot_price:.2f}  reserves=({r0!r}, {r1!r})>")
+        with localcontext(_DEX_CTX):
+            r0, r1 = self.reserves
+            return (f"<{self.venue} {self.token0.symbol}/{self.token1.symbol}  "
+                    f"px={self.spot_price:.2f}  reserves=({r0!r}, {r1!r})>")
 
     def _repr_html_(self):
-        r0, r1 = self.reserves
-        return (f"<table><tr><th>{self.venue}</th><th>{self.token0.symbol}/"
-                f"{self.token1.symbol}</th></tr>"
-                f"<tr><td>spot</td><td>{self.spot_price:.4f} {self.token1.symbol}/"
-                f"{self.token0.symbol}</td></tr>"
-                f"<tr><td>reserves</td><td>{r0!r} &nbsp; {r1!r}</td></tr></table>")
+        with localcontext(_DEX_CTX):
+            r0, r1 = self.reserves
+            return (f"<table><tr><th>{self.venue}</th><th>{self.token0.symbol}/"
+                    f"{self.token1.symbol}</th></tr>"
+                    f"<tr><td>spot</td><td>{self.spot_price:.4f} {self.token1.symbol}/"
+                    f"{self.token0.symbol}</td></tr>"
+                    f"<tr><td>reserves</td><td>{r0!r} &nbsp; {r1!r}</td></tr></table>")
 
 
 # ── venue helpers ─────────────────────────────────────────────────────
