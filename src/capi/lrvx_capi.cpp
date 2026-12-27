@@ -3203,8 +3203,41 @@ void lrvx_order_group_mark_action_dispatched(LrvxOrderGroupHandle h, uint32_t le
                                              uint8_t kind)
 {
   LRVX_CAPI_ENTER_VOID(h);
+  if (kind > static_cast<uint8_t>(OrderGroupAction::Kind::RevertLeg))
+  {
+    throw std::invalid_argument("action kind must be 0 (cancel) or 1 (revert), got " +
+                                std::to_string(kind));
+  }
   toOrderGroup(h)->markActionDispatched(leg_index,
                                         static_cast<OrderGroupAction::Kind>(kind));
+  LRVX_CAPI_LEAVE_VOID;
+}
+
+void lrvx_order_group_mark_dispatched(LrvxOrderGroupHandle h, const int64_t* action)
+{
+  LRVX_CAPI_ENTER_VOID(h);
+  LRVX_CAPI_REQUIRE_VOID(action);
+  OrderGroupAction a{};
+  a.legIndex = static_cast<size_t>(action[1]);
+  if (action[0] == static_cast<int64_t>(OrderGroupAction::Kind::CancelLeg))
+  {
+    a.kind = OrderGroupAction::Kind::CancelLeg;
+    a.orderId = static_cast<OrderId>(action[2]);
+  }
+  else if (action[0] == static_cast<int64_t>(OrderGroupAction::Kind::RevertLeg) && action[4] > 0)
+  {
+    a.kind = OrderGroupAction::Kind::RevertLeg;
+    a.symbol = static_cast<SymbolId>(action[2]);
+    a.side = static_cast<uint8_t>(action[3]);
+    a.qty = Quantity::fromRaw(action[4]);
+  }
+  else
+  {
+    throw std::invalid_argument(
+        "action must be 5 slots written by "
+        "lrvx_order_group_recommended_actions");
+  }
+  toOrderGroup(h)->markActionDispatched(a);
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -3293,8 +3326,8 @@ uint32_t lrvx_order_group_recommended_actions(LrvxOrderGroupHandle h,
   {
     return 0;
   }
-  auto actions = toOrderGroup(h)->recommendedActions();
-  uint32_t n = static_cast<uint32_t>(std::min<size_t>(actions.size(), max_actions));
+  const auto actions = toOrderGroup(h)->recommendedActions(max_actions);
+  const uint32_t n = static_cast<uint32_t>(actions.size());
   for (uint32_t i = 0; i < n; ++i)
   {
     const auto& a = actions[i];

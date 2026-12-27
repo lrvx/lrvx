@@ -9611,6 +9611,21 @@
     },
     {
       "group": "order_group",
+      "name": "lrvx_order_group_mark_dispatched",
+      "params": [
+        {
+          "name": "h",
+          "type": "LrvxOrderGroupHandle"
+        },
+        {
+          "name": "action",
+          "type": "const int64_t *"
+        }
+      ],
+      "return_type": "void"
+    },
+    {
+      "group": "order_group",
       "name": "lrvx_order_group_pair_latency_decision",
       "params": [
         {

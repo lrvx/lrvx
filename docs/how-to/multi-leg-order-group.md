@@ -2,7 +2,7 @@
 
 A pair-trade or basket signal needs to send several related orders. The bookkeeping (track each leg's id, query status, unwind on partial fill, cancel the rest on reject) repeats in every strategy that does it. `lrvx.OrderGroup` ships that bookkeeping as a single state machine.
 
-The group is a passive state machine: legs + policy + recorded events go in; aggregate state + recommended actions come out. The strategy wires the recommended cancels / reverts into its executor — `OrderGroup` does no I/O itself. The C++ primitive lives in `include/lrvx/execution/order_group.h` and every binding (pybind11 / NAPI / QuickJS / Codon) wraps the same C ABI, so a strategy in any language gets the same semantics.
+The group is a passive state machine: legs + policy + recorded events go in; aggregate state + recommended actions come out. The strategy wires the recommended cancels / reverts into its executor — `OrderGroup` does no I/O itself. The C++ primitive lives in `include/lrvx/execution/order_group.h` and every binding (pybind11 / NAPI / QuickJS / Codon) wraps it, so a strategy in any language gets the same semantics.
 
 ```python
 import lrvx
@@ -23,15 +23,31 @@ for action in g.recommended_actions():
             strategy.emit_market_buy(action["symbol"], action["qty"])
         else:
             strategy.emit_market_sell(action["symbol"], action["qty"])
+    g.mark_action_dispatched(action["leg_index"], action["kind"])
 ```
 
 ## Policies
 
 - **`BestEffort`**. Submit every leg, observe independently; the group never recommends a corrective action.
-- **`AllOrNothing`**. If any leg fails (cancel or rejection), the group enters `Reverting` state and recommends: *cancel* every still-open leg, *revert* every filled leg with an opposite-side market order in the matching quantity.
-- **`OneSided`**. Once the first leg fills, the group recommends *cancelling* every remaining open leg.
+- **`AllOrNothing`**. Once any leg is cancelled or fails, the group unwinds. It recommends: *cancel* every leg that is still open, *revert* every leg that has filled, fully or in part and whatever its state, with an opposite-side market order. A leg that filled in part and still rests gets both. `state()` is `Reverting`, except when every leg was cancelled and nothing filled: that group is `Cancelled`.
+- **`OneSided`**. The first leg to fill, even in part, is the one kept. From then on the group recommends *cancelling* every other open leg, also one that has filled in part, and also when the kept leg is cancelled or fails later. It never reverts.
 
 Policies and states are exposed as named string constants in JS bindings and as enums (`lrvx.OrderGroupPolicy` / `lrvx.OrderGroupState`) in Python. Hand-writing integer codes is never the right path.
+
+## How an unwind runs
+
+`recommended_actions()` lists the cancels first, then the reverts, each in leg order, so that a market revert does not trade against the resting remainder of its own leg. A leg has at most one of each. A leg that was not submitted yet is listed with order id 0: there is nothing to cancel at the venue, and it should not be submitted any more.
+
+Orders still fill while the cancels are on their way. Keep recording events and keep dispatching until the list is empty:
+
+- A revert covers the filled quantity that was not reverted yet. If 0.6 was reverted and the leg then fills to 1.0, the next revert is for 0.4.
+- A fill that arrives after `record_cancel` or `record_failure` is counted and reverted too. The leg stays cancelled or failed, unless the fill completes its target: then it is filled.
+- Once an action has been dispatched, the group unwinds to the end and stays `Reverting`, even if every leg turns out to be filled. If a cancelled or failed leg fills completely before anything was dispatched, there is nothing to unwind.
+- A cancel belongs to one order. After `record_submit` or `record_replace_accepted` with a new order id, the cancel is recommended again for the new order. A filled leg has nothing left to cancel, so it gets none.
+
+`record_submit` opens a new order on the leg, also when the previous one was cancelled or failed. On a leg that is filled, in part or completely, it records the id and the leg keeps its state. A fill may be reported before you have the order's id, for example while the emit is still running: record it at once, and the `record_submit` that follows only adds the id. A cancel or a failure reported before the id has to be recorded after `record_submit`, otherwise the leg counts as open again.
+
+`cumulative_qty` in `record_fill` is the total filled on the leg, over all its orders. Zero, or a value below the recorded one, changes nothing.
 
 ## Cross-binding
 
@@ -44,7 +60,11 @@ g.addMarketLeg(eth, 1, 2.0);
 g.recordSubmit(0, 100); g.recordSubmit(1, 101);
 g.recordFill(0, 0.1); g.recordFailure(1);
 for (const a of g.recommendedActions()) {
-  // a.kind: 'cancel' | 'revert'
+  // `emit` is the third argument of a strategy callback.
+  if (a.kind === 'cancel') emit.cancel(a.orderId);
+  else if (a.side === 0) emit.marketBuy(a.qty, a.symbol);
+  else emit.marketSell(a.qty, a.symbol);
+  g.markActionDispatched(a.legIndex, a.kind);
 }
 ```
 
@@ -74,19 +94,22 @@ strategy read the list and dispatch by hand:
 
 ```python
 # pybind11
-fired = g.auto_dispatch(strategy)  # returns the number of actions issued
-# Calling auto_dispatch again is a no-op — each leg's action is marked
-# dispatched once it has been emitted.
+fired = g.auto_dispatch(strategy)  # returns the number of actions sent
 ```
 
 ```javascript
 // node
-const fired = g.autoDispatch(strategy);
+const fired = g.autoDispatch({
+  emitCancel: (orderId) => emit.cancel(orderId),
+  emitMarketBuy: (symbol, qty) => emit.marketBuy(qty, symbol),
+  emitMarketSell: (symbol, qty) => emit.marketSell(qty, symbol),
+});
 ```
 
 ```javascript
-// QuickJS — the fake strategy must expose .cancel / .marketBuy / .marketSell
-const fired = g.autoDispatch(strategy);
+// QuickJS: calls .cancel(orderId), .marketBuy({ symbol, qty }) and
+// .marketSell({ symbol, qty }), which every Strategy has.
+const fired = g.autoDispatch(this);
 ```
 
 ```python
@@ -94,9 +117,15 @@ const fired = g.autoDispatch(strategy);
 fired = g.auto_dispatch(strategy)  # strategy is any class with the three emit_* methods
 ```
 
-`auto_dispatch` returns the number of actions it fired so the caller can decide whether to react. It is safe to call after every `record_*` event — only newly recommended actions will fire.
+`auto_dispatch` sends each action exactly once, goes on until nothing is recommended, and returns the number of actions it sent. Call it after every `record_*` event. It marks what it sends, so do not mark those actions yourself.
 
-If you dispatch by hand instead of through `auto_dispatch`, call `mark_action_dispatched(leg_index, kind)` after emitting so the same action is not recommended again on the next `recommended_actions()` call. `kind` is the action's `"cancel"` / `"revert"` string.
+An emit method may record events and call `auto_dispatch` itself, as happens when the executor reports a fill before the emit returns. The nested call returns 0 and leaves the work to the outer one, which also sends what the new events made necessary.
+
+If an emit method raises, the exception reaches the caller and that action stays recommended, so the next `auto_dispatch` sends it.
+
+If you dispatch by hand instead of through `auto_dispatch`, call `mark_action_dispatched(leg_index, kind)` after emitting so the same action is not recommended again. `kind` is the action's `"cancel"` / `"revert"` string, anything else is an error. The mark covers what the latest `recommended_actions()` offered for that leg. A fill recorded between the two calls is offered next, and so is the cancel of an order that replaced the offered one.
+
+The C API has `lrvx_order_group_mark_dispatched(group, action)` as well. It takes the five slots of one action as `lrvx_order_group_recommended_actions` wrote them and marks exactly that action, even if the list was read again in between. In C++ the same is `markActionDispatched(action)`.
 
 ## Reading leg state
 
@@ -105,7 +134,7 @@ If you dispatch by hand instead of through `auto_dispatch`, call `mark_action_di
 | `leg_count()` | Number of legs added |
 | `leg_state(i)` | That leg's `LegState` |
 | `leg_filled(i)` | Cumulative filled quantity on the leg |
-| `leg_order_id(i)` | Order id recorded by `record_submit` |
+| `leg_order_id(i)` | Order id recorded by `record_submit` or `record_replace_accepted` |
 | `find_leg_by_order_id(id)` | Leg index for an order id |
 
 `record_cancel(leg_index)` is the counterpart to `record_fill` /
@@ -121,7 +150,7 @@ If you dispatch by hand instead of through `auto_dispatch`, call `mark_action_di
 | `max_concentration_pct` | basket gross notional as a fraction of equity | zero |
 | `max_leg_qty` | per-leg quantity cap | zero |
 
-`precheck_submission(equity, market_ref_prices)` runs the configured limits against the current legs and returns a breach record. The strategy guards on `breach.denied` before calling `auto_dispatch` or emitting any leg.
+`precheck_submission(equity, market_ref_prices)` runs the configured limits against the current legs and returns a breach record. The strategy guards on `breach.denied` before it submits any leg. The group does not submit legs: emit each order and record its id.
 
 ```python
 # pybind11
@@ -134,7 +163,8 @@ breach = g.precheck_submission(equity=100_000.0,
 if breach["denied"]:
     log.warning("group denied: %s — %s", breach["rule"], breach["detail"])
     return
-g.auto_dispatch(strategy)
+g.record_submit(0, strategy.emit_market_buy(btc, 0.1))
+g.record_submit(1, strategy.emit_market_sell(eth, 2.0))
 ```
 
 ```javascript
@@ -148,7 +178,8 @@ const breach = g.precheckSubmission({
   marketRefPrices: [50000, 3000],
 });
 if (breach.denied) return;
-g.autoDispatch(strategy);
+g.recordSubmit(0, emit.marketBuy(0.1, btc));
+g.recordSubmit(1, emit.marketSell(2.0, eth));
 ```
 
 ```python
@@ -158,7 +189,8 @@ denied, rule, detail = g.precheck_submission(equity=100_000.0,
                                               market_ref_prices=[50_000.0, 3_000.0])
 if denied:
     return
-g.auto_dispatch(strategy)
+g.record_submit(0, strategy.emit_market_buy(btc, 0.1))
+g.record_submit(1, strategy.emit_market_sell(eth, 2.0))
 ```
 
 The cap is **additive** to the per-order risk gates (KillSwitch / OrderValidator / RiskManager) — those still fire on every leg the strategy emits.
@@ -183,7 +215,7 @@ g.set_pair_latency_budget_ns(50_000_000)  # 50 ms
 # After submitting leg A, on each tick:
 decision = g.pair_latency_decision(submit_ts_ns, ack_ts_ns, ack_received=False)
 if decision == "submit_follower":
-    g.record_submit(1, strategy.emit_limit(...))
+    g.record_submit(1, strategy.emit_limit_sell(eth, 3_000.0, 1.5))
 elif decision == "cancel_leader":
     strategy.emit_cancel(g.leg_order_id(0))
 ```

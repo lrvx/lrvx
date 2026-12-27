@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -88,6 +89,9 @@ class ExecutionAlgo
   std::vector<ChildOrder> _pending;
 };
 
+// Equal slices, one per `duration_ns / slice_count`, the first at
+// `start_time_ns`. A step that comes late submits every slice due by then. A
+// start time of 0 means the `now_ns` of the first step.
 class TWAPExecutor final : public ExecutionAlgo
 {
  public:
@@ -110,7 +114,7 @@ class TWAPExecutor final : public ExecutionAlgo
  private:
   int64_t _duration_ns;
   uint32_t _slice_count;
-  int64_t _start_time_ns;
+  std::optional<int64_t> _start_time_ns;  // unset until the first step when given as 0
   uint32_t _next_slice_idx{0};
 };
 

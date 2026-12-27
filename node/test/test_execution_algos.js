@@ -36,6 +36,40 @@ console.log('=== TWAP ===');
   check(big.step(0).length === 1, 'TWAP takes a BigInt startTimeNs');
 }
 
+console.log('=== TWAP without a start time ===');
+{
+  const opts = { targetQty: 10, side: 'buy', symbol: 1, durationNs: 12_000, sliceCount: 12 };
+  const starts = [
+    ['no startTimeNs', {}],
+    ['startTimeNs undefined', { startTimeNs: undefined }],
+    ['startTimeNs 0', { startTimeNs: 0 }],
+    ['startTimeNs 0n', { startTimeNs: 0n }],
+  ];
+  for (const [label, start] of starts) {
+    let slices = [];
+    let done = false;
+    try {
+      const algo = new lrvx.TWAPExecutor({ ...opts, ...start });
+      slices = [50_000, 50_999, 51_000, 54_000, 61_000].map((now) => algo.step(now).length);
+      done = algo.isDone();
+    } catch (e) { slices = [e.message]; }
+    check(slices.join(' ') === '1 0 1 3 7',
+          `${label}: one slice at the first step, then one per interval (${slices.join(' ')})`);
+    check(done, `${label}: completes`);
+  }
+
+  const set = new lrvx.TWAPExecutor({ ...opts, startTimeNs: 48_000 });
+  check(set.step(47_999).length === 0, 'TWAP waits for its start time');
+  check(set.step(50_000).length === 3, 'TWAP catches up overdue slices');
+
+  for (const bad of ['0', null, true, NaN]) {
+    let error = null;
+    try { new lrvx.TWAPExecutor({ ...opts, startTimeNs: bad }); } catch (e) { error = e; }
+    check(error instanceof TypeError && /startTimeNs/.test(error.message),
+          `startTimeNs ${typeof bad} ${bad} is refused`);
+  }
+}
+
 console.log('=== VWAP ===');
 {
   const algo = new lrvx.VWAPExecutor({

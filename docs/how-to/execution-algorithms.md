@@ -26,7 +26,7 @@ All four track `target_qty`, `submitted_qty`, `filled_qty`, and `remaining_qty`.
     twap = TWAPExecutor(
         target_qty=10.0, side="buy", symbol=1,
         duration_ns=3_600_000_000_000,
-        slice_count=12, start_time_ns=now_ns,
+        slice_count=12,
     )
 
     def on_tick(now_ns):
@@ -46,7 +46,7 @@ All four track `target_qty`, `submitted_qty`, `filled_qty`, and `remaining_qty`.
     const twap = new lrvx.TWAPExecutor({
       targetQty: 10, side: 'buy', symbol: 1,
       durationNs: 3_600_000_000_000,
-      sliceCount: 12, startTimeNs: nowNs,
+      sliceCount: 12,
     });
 
     function onTick(nowNs) {
@@ -61,11 +61,10 @@ All four track `target_qty`, `submitted_qty`, `filled_qty`, and `remaining_qty`.
 === "Codon"
 
     ```python
-    from lrvx.execution_algos import TWAPExecutor, SIDE_BUY, TYPE_MARKET
+    from lrvx.execution_algos import TWAPExecutor, SIDE_BUY
 
     twap = TWAPExecutor(10.0, SIDE_BUY, 1,
-                        3_600_000_000_000, 12, 0,
-                        TYPE_MARKET, 0.0)
+                        3_600_000_000_000, 12)
     n = twap.step(now_ns)
     ```
 
@@ -74,7 +73,7 @@ All four track `target_qty`, `submitted_qty`, `filled_qty`, and `remaining_qty`.
     ```javascript
     var twap = new lrvx.TWAPExecutor({
         targetQty: 10, side: 'buy', symbol: 1,
-        durationNs: 3600000000000, sliceCount: 12, startTimeNs: 0,
+        durationNs: 3600000000000, sliceCount: 12,
     });
     var children = twap.step(nowNs);
     ```
@@ -82,6 +81,21 @@ All four track `target_qty`, `submitted_qty`, `filled_qty`, and `remaining_qty`.
 The same pattern works for the other three algos. The only differences are the constructor arguments and what each one needs to know to make its decisions.
 
 In Node.js you submit the children yourself. A child carries `orderId`, `price`, `qty` and `type`; the side and the symbol are the ones you gave the algo. Always pass `c.type`: without it `submitOrder` sends a market order, and an iceberg slice meant to rest at its limit price takes the book instead.
+
+## TWAP start time
+
+`TWAPExecutor` submits equal slices, one every `duration_ns // slice_count`. The first is due at `start_time_ns` (`startTimeNs` in JavaScript).
+
+- Left out, or 0: the schedule begins at the first `step`, whatever its `now_ns` is. That call submits one slice.
+- Any other value is a reading of the clock you pass to `step`. No slice goes out before it. A `step` that comes late submits every slice due by then at once, and so does the first `step` when the start time has already passed.
+
+```python
+twap = TWAPExecutor(
+    target_qty=10.0, side="buy", symbol=1,
+    duration_ns=3_600_000_000_000, slice_count=12,
+    start_time_ns=session_open_ns,
+)
+```
 
 ## VWAP volume curve
 

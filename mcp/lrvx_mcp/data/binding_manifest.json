@@ -2380,6 +2380,11 @@
         {
           "group": "order_group",
           "kind": "function",
+          "name": "lrvx_order_group_mark_dispatched"
+        },
+        {
+          "group": "order_group",
+          "kind": "function",
           "name": "lrvx_order_group_pair_latency_decision"
         },
         {
@@ -7489,6 +7494,11 @@
         },
         {
           "kind": "method",
+          "name": "_read_actions",
+          "parent": "OrderGroup"
+        },
+        {
+          "kind": "method",
           "name": "add_limit_leg",
           "parent": "OrderGroup"
         },
@@ -11446,6 +11456,10 @@
         {
           "kind": "c_import",
           "name": "lrvx_order_group_mark_action_dispatched"
+        },
+        {
+          "kind": "c_import",
+          "name": "lrvx_order_group_mark_dispatched"
         },
         {
           "kind": "c_import",
@@ -23648,6 +23662,16 @@
         },
         {
           "kind": "method",
+          "name": "hasLiveOrder",
+          "parent": "OrderGroup"
+        },
+        {
+          "kind": "method",
+          "name": "isDead",
+          "parent": "OrderGroup"
+        },
+        {
+          "kind": "method",
           "name": "leg",
           "parent": "OrderGroup"
         },
@@ -23659,6 +23683,11 @@
         {
           "kind": "method",
           "name": "markActionDispatched",
+          "parent": "OrderGroup"
+        },
+        {
+          "kind": "method",
+          "name": "outstandingActions",
           "parent": "OrderGroup"
         },
         {
@@ -44429,6 +44458,10 @@
         },
         {
           "kind": "global",
+          "name": "__lrvx_order_group_mark_dispatched"
+        },
+        {
+          "kind": "global",
           "name": "__lrvx_order_group_pair_latency_decision"
         },
         {
@@ -47440,6 +47473,7 @@
         "lrvx_order_group_leg_order_id",
         "lrvx_order_group_leg_state",
         "lrvx_order_group_mark_action_dispatched",
+        "lrvx_order_group_mark_dispatched",
         "lrvx_order_group_pair_latency_decision",
         "lrvx_order_group_precheck_submission",
         "lrvx_order_group_recommended_actions",
@@ -47484,6 +47518,7 @@
           "__lrvx_order_group_leg_order_id",
           "__lrvx_order_group_leg_state",
           "__lrvx_order_group_mark_action_dispatched",
+          "__lrvx_order_group_mark_dispatched",
           "__lrvx_order_group_pair_latency_decision",
           "__lrvx_order_group_precheck_submission",
           "__lrvx_order_group_recommended_actions",

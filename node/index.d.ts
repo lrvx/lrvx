@@ -3292,7 +3292,8 @@ export interface OrderGroupOptions {
 export interface OrderGroupCancelAction {
   kind: 'cancel';
   legIndex: number;
-  orderId: number;
+  /** A BigInt above 2^53, as `legOrderId`. */
+  orderId: number | bigint;
 }
 
 export interface OrderGroupRevertAction {
@@ -3312,21 +3313,32 @@ export class OrderGroup {
   legCount(): number;
   legState(legIndex: number): LegStateName;
   legFilled(legIndex: number): number;
-  legOrderId(legIndex: number): number;
-  recordSubmit(legIndex: number, orderId: number): void;
+  /** The recorded id: a Number up to 2^53, a BigInt above. */
+  legOrderId(legIndex: number): number | bigint;
+  /** `orderId` is a non-negative integer Number, at most 2^53, or a BigInt. */
+  recordSubmit(legIndex: number, orderId: number | bigint): void;
   recordFill(legIndex: number, cumulativeQty: number): void;
   recordCancel(legIndex: number): void;
   recordFailure(legIndex: number): void;
-  recordReplaceAccepted(legIndex: number, newOrderId: number): void;
+  recordReplaceAccepted(legIndex: number, newOrderId: number | bigint): void;
   recordReplaceRejected(legIndex: number): void;
-  findLegByOrderId(orderId: number): number | null;
+  findLegByOrderId(orderId: number | bigint): number | null;
   state(): OrderGroupStateName;
+  /** What to send now: the cancels first, then the reverts, each in leg
+   *  order. A revert's `qty` is the filled quantity not reverted yet. */
   recommendedActions(): OrderGroupAction[];
+  /** Call after sending an action, so that it is not recommended again. It
+   *  covers what the latest `recommendedActions()` offered for the leg: a fill
+   *  recorded since then is offered next. Throws for any other `kind`. */
   markActionDispatched(legIndex: number, kind: 'cancel' | 'revert'): void;
-  /** Dispatch every queued recommended action through the strategy's
-   *  emitCancel / emitMarketBuy / emitMarketSell helpers. Idempotent. */
+  /** Send the recommended actions through the strategy's emitCancel /
+   *  emitMarketBuy / emitMarketSell, each exactly once, until nothing is
+   *  recommended. Returns the number of actions sent. The emit methods may
+   *  record events; a nested call returns 0 and leaves the work to the outer
+   *  one. If an emit method throws, its action stays recommended and the error
+   *  reaches the caller. */
   autoDispatch(strategy: {
-    emitCancel: (orderId: number) => void;
+    emitCancel(orderId: number | bigint): void;
     emitMarketBuy?: (symbol: number, qty: number) => void;
     emitMarketSell?: (symbol: number, qty: number) => void;
   }): number;
@@ -3547,8 +3559,9 @@ interface ExecAlgoCommon {
 export interface TWAPOptions extends ExecAlgoCommon {
   durationNs: number;
   sliceCount: number;
-  /** A clock reading: takes a `Number` or a `BigInt`. */
-  startTimeNs: number | bigint;
+  /** When the first slice is due. A clock reading: takes a `Number` or a
+   *  `BigInt`. Left out or 0: the `nowNs` of the first `step`. */
+  startTimeNs?: number | bigint;
 }
 
 export interface VWAPOptions extends ExecAlgoCommon {

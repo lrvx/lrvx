@@ -86,7 +86,7 @@ TWAPExecutor::TWAPExecutor(double target_qty, Side side, uint32_t symbol,
     : ExecutionAlgo(target_qty, side, symbol, type, limit_price),
       _duration_ns(duration_ns),
       _slice_count(slice_count),
-      _start_time_ns(start_time_ns)
+      _start_time_ns(start_time_ns != 0 ? std::optional(start_time_ns) : std::nullopt)
 {
   if (slice_count == 0)
   {
@@ -100,7 +100,11 @@ TWAPExecutor::TWAPExecutor(double target_qty, Side side, uint32_t symbol,
 
 void TWAPExecutor::step(int64_t now_ns)
 {
-  while (_next_slice_idx < _slice_count && now_ns >= _start_time_ns + static_cast<int64_t>(_next_slice_idx) * sliceIntervalNs())
+  if (!_start_time_ns)
+  {
+    _start_time_ns = now_ns;
+  }
+  while (_next_slice_idx < _slice_count && now_ns >= *_start_time_ns + static_cast<int64_t>(_next_slice_idx) * sliceIntervalNs())
   {
     const double q = std::min(sliceSize(), remainingQty());
     if (q <= 0.0)

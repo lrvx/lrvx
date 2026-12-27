@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -24,8 +25,8 @@ namespace lrvx
 enum class OrderGroupPolicy : uint8_t
 {
   BestEffort = 0,    // submit every leg, observe independently
-  AllOrNothing = 1,  // any leg failure → revert (close) every filled leg
-  OneSided = 2,      // first leg fill → cancel remaining legs
+  AllOrNothing = 1,  // any leg cancelled or failed → cancel every open leg, revert every fill
+  OneSided = 2,      // first leg to fill is kept → cancel every other open leg
 };
 
 // Per-group risk limits checked before any leg is submitted. Each
@@ -80,7 +81,7 @@ enum class OrderGroupState : uint8_t
   PartiallyFilled = 2,  // some terminal (filled), not all
   Filled = 3,           // all legs filled
   Cancelled = 4,        // user-driven cancel ran
-  Reverting = 5,        // AllOrNothing: a leg failed; recommend reverts
+  Reverting = 5,        // AllOrNothing: a leg failed or was cancelled; the rest is being undone
   Failed = 6,           // every leg in a non-fill terminal state
 };
 
@@ -94,12 +95,10 @@ struct OrderGroupLeg
   OrderId orderId = 0;
   Quantity filledQty{};
   LegState state = LegState::Pending;
-  // Bitmask of actions already dispatched to the executor:
-  //   bit 0 = CancelLeg, bit 1 = RevertLeg.
-  // The auto-dispatch helper sets these so a leg's cancel /
-  // revert is fired exactly once even if `recommendedActions()` is
-  // queried repeatedly.
-  uint8_t dispatchedActions = 0;
+  // Set by `markActionDispatched`, so that an action is fired once however
+  // often `recommendedActions()` is read.
+  bool cancelDispatched = false;  // for the order in `orderId`
+  Quantity revertedQty{};         // the part of `filledQty` covered by dispatched reverts
 };
 
 // Recommended action surfaced by the state machine. The binding /
@@ -109,7 +108,7 @@ struct OrderGroupAction
 {
   enum class Kind : uint8_t
   {
-    CancelLeg = 0,  // cancel the existing order on this leg (OneSided)
+    CancelLeg = 0,  // cancel the existing order on this leg (AllOrNothing, OneSided)
     RevertLeg = 1,  // submit an opposite-side market order to undo a fill (AllOrNothing)
   };
 
@@ -118,7 +117,7 @@ struct OrderGroupAction
   OrderId orderId = 0;  // for CancelLeg
   SymbolId symbol{};    // for RevertLeg
   uint8_t side = 0;     // for RevertLeg (opposite side of the original fill)
-  Quantity qty{};       // for RevertLeg (filled qty to undo)
+  Quantity qty{};       // for RevertLeg (filled qty not reverted yet)
 };
 
 // `OrderGroup` is a passive state machine: callers feed it leg
@@ -279,23 +278,46 @@ class OrderGroup
 
   const OrderGroupLeg& leg(size_t idx) const { return _legs.at(idx); }
 
+  // A new order on the leg, also when the previous one is cancelled or
+  // failed. Repeating the id of the order that is already open changes
+  // nothing. A leg that is PartiallyFilled or Filled keeps its state: the
+  // fills of an order can be reported before its id.
   void recordSubmit(size_t legIdx, OrderId orderId)
   {
     auto& l = _legs.at(legIdx);
+    if (hasLiveOrder(l) && l.orderId == orderId)
+    {
+      return;
+    }
     l.orderId = orderId;
-    l.state = LegState::Submitted;
+    l.cancelDispatched = false;
+    if (l.state != LegState::PartiallyFilled && l.state != LegState::Filled)
+    {
+      l.state = LegState::Submitted;
+    }
   }
 
-  // qty is the cumulative filled quantity on the leg, not a delta.
+  // qty is the cumulative filled quantity on the leg, not a delta. Zero, or a
+  // value below the recorded one, changes nothing. A fill that arrives after
+  // the leg was cancelled or failed is counted and leaves the leg in that
+  // state, unless it completes the target.
   void recordFill(size_t legIdx, Quantity cumulativeQty)
   {
     auto& l = _legs.at(legIdx);
+    if (cumulativeQty.raw() <= 0 || cumulativeQty < l.filledQty)
+    {
+      return;
+    }
     l.filledQty = cumulativeQty;
-    if (l.filledQty.raw() >= l.targetQty.raw())
+    if (!_keptLeg)
+    {
+      _keptLeg = legIdx;
+    }
+    if (l.filledQty >= l.targetQty)
     {
       l.state = LegState::Filled;
     }
-    else
+    else if (!isDead(l))
     {
       l.state = LegState::PartiallyFilled;
     }
@@ -313,13 +335,15 @@ class OrderGroup
 
   // Replace-ack landed. Swap in the new exchange order id; the leg
   // keeps its current LegState (Submitted / PartiallyFilled) so the
-  // policy state machine continues to track the same leg slot.
+  // policy state machine continues to track the same leg slot. A cancel
+  // dispatched for the former order does not count for the new one.
   void recordReplaceAccepted(size_t legIdx, OrderId newOrderId)
   {
     auto& l = _legs.at(legIdx);
-    if (l.state == LegState::Submitted || l.state == LegState::PartiallyFilled)
+    if (hasLiveOrder(l) && l.orderId != newOrderId)
     {
       l.orderId = newOrderId;
+      l.cancelDispatched = false;
     }
   }
 
@@ -329,13 +353,14 @@ class OrderGroup
   void recordReplaceRejected(size_t /*legIdx*/) noexcept {}
 
   // Map an exchange order id back to a leg slot. Returns nullopt if
-  // no leg owns this id. Used by strategies routing an executor
-  // replace event back to the OrderGroup.
+  // no leg owns this id, and for 0, which means a leg has no order yet.
+  // Used by strategies routing an executor replace event back to the
+  // OrderGroup.
   std::optional<size_t> findLegByOrderId(OrderId orderId) const noexcept
   {
     for (size_t i = 0; i < _legs.size(); ++i)
     {
-      if (_legs[i].orderId == orderId)
+      if (orderId != 0 && _legs[i].orderId == orderId)
       {
         return i;
       }
@@ -351,6 +376,7 @@ class OrderGroup
     }
     bool anyPending = false;
     bool anyFilled = false;
+    bool anyFilledQty = false;
     bool allFilled = true;
     bool anyFailed = false;
     bool anyCancelled = false;
@@ -358,6 +384,7 @@ class OrderGroup
     bool anyNonFilledTerminal = false;
     for (const auto& l : _legs)
     {
+      anyFilledQty = anyFilledQty || l.filledQty.raw() > 0;
       switch (l.state)
       {
         case LegState::Pending:
@@ -386,6 +413,14 @@ class OrderGroup
       }
     }
 
+    if (_policy == OrderGroupPolicy::AllOrNothing)
+    {
+      const bool closedWithoutFills = allTerminal && !anyFilledQty;
+      if (anyFailed || ((anyCancelled || _unwinding) && !closedWithoutFills))
+      {
+        return OrderGroupState::Reverting;
+      }
+    }
     if (anyPending)
     {
       return OrderGroupState::Pending;
@@ -393,10 +428,6 @@ class OrderGroup
     if (allFilled)
     {
       return OrderGroupState::Filled;
-    }
-    if (_policy == OrderGroupPolicy::AllOrNothing && anyFailed)
-    {
-      return OrderGroupState::Reverting;
     }
     if (_policy == OrderGroupPolicy::OneSided && anyFilled && !allFilled)
     {
@@ -413,111 +444,147 @@ class OrderGroup
     return OrderGroupState::Submitted;
   }
 
-  // Mark a leg's action as dispatched so it is not surfaced again
-  // by recommendedActions(). Called by the binding-side auto-dispatch
-  // helper after the action has been emitted through the executor.
+  // Mark a leg's action as dispatched so it is not surfaced again by
+  // recommendedActions(). It covers what the latest list offered for the leg:
+  // a fill recorded since then stays outstanding, and the cancel of an order
+  // replaced since then does not count for the new order. An action that is not
+  // in that list is not marked. If the list was never read, the action
+  // outstanding now is marked.
+  //
+  // An AllOrNothing group with a dispatched action goes on unwinding until
+  // nothing is open or unreverted, whatever the legs' states become.
   void markActionDispatched(size_t legIdx, OrderGroupAction::Kind kind)
   {
-    auto& l = _legs.at(legIdx);
-    uint8_t bit = (kind == OrderGroupAction::Kind::CancelLeg) ? 0x1 : 0x2;
-    l.dispatchedActions |= bit;
+    _legs.at(legIdx);  // throws for an unknown leg
+    const auto list = _offered ? *_offered : outstandingActions();
+    const auto it = std::find_if(list.begin(), list.end(),
+                                 [&](const OrderGroupAction& a)
+                                 { return a.legIndex == legIdx && a.kind == kind; });
+    if (it != list.end())
+    {
+      markActionDispatched(*it);
+    }
   }
 
-  // Recommended next actions given the current legs / policy. Empty
-  // if nothing needs to happen. Actions already marked dispatched
-  // (via `markActionDispatched`) are filtered out.
-  std::vector<OrderGroupAction> recommendedActions() const
+  // Mark exactly the given action, an entry of a list read earlier, whatever
+  // was recorded or read since. Call it once per action sent. The latest list
+  // no longer offers it, so marking the leg by kind next covers only the rest.
+  void markActionDispatched(const OrderGroupAction& action)
   {
-    std::vector<OrderGroupAction> out;
-    if (_policy == OrderGroupPolicy::BestEffort)
+    auto& l = _legs.at(action.legIndex);
+    if (action.kind == OrderGroupAction::Kind::RevertLeg)
     {
-      return out;  // BestEffort never recommends side actions
+      l.revertedQty = std::min(l.revertedQty + action.qty, l.filledQty);
     }
-
-    if (_policy == OrderGroupPolicy::OneSided)
+    else if (l.orderId == action.orderId)
     {
-      // First fill triggers cancellation of remaining open legs.
-      bool anyFill = false;
-      for (const auto& l : _legs)
-      {
-        if (l.state == LegState::Filled || l.state == LegState::PartiallyFilled)
-        {
-          anyFill = true;
-          break;
-        }
-      }
-      if (!anyFill)
-      {
-        return out;
-      }
-      for (size_t i = 0; i < _legs.size(); ++i)
-      {
-        const auto& l = _legs[i];
-        if ((l.state == LegState::Submitted || l.state == LegState::Pending) &&
-            !(l.dispatchedActions & 0x1))
-        {
-          OrderGroupAction a{};
-          a.kind = OrderGroupAction::Kind::CancelLeg;
-          a.legIndex = i;
-          a.orderId = l.orderId;
-          out.push_back(a);
-        }
-      }
-      return out;
+      l.cancelDispatched = true;
     }
-
-    if (_policy == OrderGroupPolicy::AllOrNothing)
+    _unwinding = true;
+    if (!_offered)
     {
-      bool anyFailureOrCancel = false;
-      for (const auto& l : _legs)
-      {
-        if (l.state == LegState::Failed || l.state == LegState::Cancelled)
-        {
-          anyFailureOrCancel = true;
-          break;
-        }
-      }
-      if (!anyFailureOrCancel)
-      {
-        return out;
-      }
-      // Cancel every still-open leg, revert every filled leg.
-      for (size_t i = 0; i < _legs.size(); ++i)
-      {
-        const auto& l = _legs[i];
-        if ((l.state == LegState::Submitted || l.state == LegState::Pending) &&
-            !(l.dispatchedActions & 0x1))
-        {
-          OrderGroupAction a{};
-          a.kind = OrderGroupAction::Kind::CancelLeg;
-          a.legIndex = i;
-          a.orderId = l.orderId;
-          out.push_back(a);
-        }
-        else if ((l.state == LegState::Filled || l.state == LegState::PartiallyFilled) &&
-                 !(l.dispatchedActions & 0x2))
-        {
-          OrderGroupAction a{};
-          a.kind = OrderGroupAction::Kind::RevertLeg;
-          a.legIndex = i;
-          a.symbol = l.symbol;
-          a.side = (l.side == 0) ? 1 : 0;  // opposite side
-          a.qty = l.filledQty;
-          out.push_back(a);
-        }
-      }
-      return out;
+      return;
     }
+    const auto it = std::find_if(_offered->begin(), _offered->end(),
+                                 [&](const OrderGroupAction& a)
+                                 {
+                                   return a.legIndex == action.legIndex &&
+                                          a.kind == action.kind && a.orderId == action.orderId;
+                                 });
+    if (it == _offered->end())
+    {
+      return;
+    }
+    it->qty = it->qty - action.qty;
+    if (it->qty.raw() <= 0)
+    {
+      _offered->erase(it);
+    }
+  }
 
-    return out;
+  // Recommended next actions given the current legs / policy: first the
+  // cancels, then the reverts, each in leg order, at most one of each per leg.
+  // Empty if nothing needs to happen. Actions already marked dispatched (via
+  // `markActionDispatched`) are filtered out. The list, cut to its first
+  // maxActions entries, is remembered as the offer that the next
+  // `markActionDispatched(legIdx, kind)` refers to.
+  std::vector<OrderGroupAction> recommendedActions(
+      size_t maxActions = std::numeric_limits<size_t>::max())
+  {
+    _offered = outstandingActions();
+    if (_offered->size() > maxActions)
+    {
+      _offered->resize(maxActions);
+    }
+    return *_offered;
   }
 
  private:
+  static bool hasLiveOrder(const OrderGroupLeg& l) noexcept
+  {
+    return l.state == LegState::Submitted || l.state == LegState::PartiallyFilled;
+  }
+
+  static bool isDead(const OrderGroupLeg& l) noexcept
+  {
+    return l.state == LegState::Cancelled || l.state == LegState::Failed;
+  }
+
+  std::vector<OrderGroupAction> outstandingActions() const
+  {
+    std::vector<OrderGroupAction> out;
+    const bool unwind = _policy == OrderGroupPolicy::AllOrNothing &&
+                        (_unwinding || std::any_of(_legs.begin(), _legs.end(), isDead));
+    const bool keepOne = _policy == OrderGroupPolicy::OneSided && _keptLeg.has_value();
+    if (!unwind && !keepOne)
+    {
+      return out;
+    }
+
+    // Cancels go first: a market revert could otherwise trade against the
+    // resting remainder of the leg it undoes.
+    for (size_t i = 0; i < _legs.size(); ++i)
+    {
+      const auto& l = _legs[i];
+      const bool open = hasLiveOrder(l) || l.state == LegState::Pending;
+      if (open && !l.cancelDispatched && !(keepOne && i == *_keptLeg))
+      {
+        OrderGroupAction a{};
+        a.kind = OrderGroupAction::Kind::CancelLeg;
+        a.legIndex = i;
+        a.orderId = l.orderId;
+        out.push_back(a);
+      }
+    }
+    if (!unwind)
+    {
+      return out;
+    }
+    for (size_t i = 0; i < _legs.size(); ++i)
+    {
+      const auto& l = _legs[i];
+      if (l.filledQty > l.revertedQty)
+      {
+        OrderGroupAction a{};
+        a.kind = OrderGroupAction::Kind::RevertLeg;
+        a.legIndex = i;
+        a.symbol = l.symbol;
+        a.side = (l.side == 0) ? 1 : 0;  // opposite side
+        a.qty = l.filledQty - l.revertedQty;
+        out.push_back(a);
+      }
+    }
+    return out;
+  }
+
   uint64_t _parentSignalId;
   OrderGroupPolicy _policy;
   std::vector<OrderGroupLeg> _legs;
   GroupRiskLimits _limits{};
   int64_t _pairBudgetNs = 0;
+  std::optional<size_t> _keptLeg;                         // OneSided: the first leg to fill
+  bool _unwinding = false;                                // an action was marked dispatched
+  std::optional<std::vector<OrderGroupAction>> _offered;  // the latest list, less what was marked
 };
 
 }  // namespace lrvx
