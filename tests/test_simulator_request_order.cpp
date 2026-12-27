@@ -44,19 +44,46 @@
 #endif
 
 #if !LRVX_TEST_UNDER_SANITIZER
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
+
 namespace
 {
 int64_t gLiveBytes = 0;
-constexpr std::size_t kSizeHeader = alignof(std::max_align_t);
+
+// Asked of the allocator and not kept in front of the block: the standard
+// library may release through the operator delete below what it did not take
+// from the operator new below.
+int64_t sizeOfBlock(void* block)
+{
+#if defined(__APPLE__)
+  return static_cast<int64_t>(malloc_size(block));
+#elif defined(_WIN32)
+  return static_cast<int64_t>(_msize(block));
+#else
+  return static_cast<int64_t>(malloc_usable_size(block));
+#endif
+}
 }  // namespace
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+  void* block = std::malloc(size == 0 ? 1 : size);
+  if (block)
+  {
+    gLiveBytes += sizeOfBlock(block);
+  }
+  return block;
+}
 
 void* operator new(std::size_t size)
 {
-  if (void* block = std::malloc(size + kSizeHeader))
+  if (void* block = operator new(size, std::nothrow))
   {
-    *static_cast<std::size_t*>(block) = size;
-    gLiveBytes += static_cast<int64_t>(size);
-    return static_cast<char*>(block) + kSizeHeader;
+    return block;
   }
   throw std::bad_alloc();
 }
@@ -65,9 +92,8 @@ void operator delete(void* p) noexcept
 {
   if (p)
   {
-    void* block = static_cast<char*>(p) - kSizeHeader;
-    gLiveBytes -= static_cast<int64_t>(*static_cast<std::size_t*>(block));
-    std::free(block);
+    gLiveBytes -= sizeOfBlock(p);
+    std::free(p);
   }
 }
 void operator delete(void* p, std::size_t) noexcept { operator delete(p); }
