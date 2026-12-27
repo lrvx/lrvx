@@ -75,9 +75,10 @@ appearing or emptying. Fires on a top-of-book frame, and right after
 #### `on_bar(ctx: SymbolContext, bar: BarData)`
 
 Called on each closed OHLC bar. `bar` exposes `open`, `high`, `low`, `close`,
-`volume`, `buy_volume`, `start_time_ns`, `end_time_ns`, `bar_type`,
-`bar_type_param`, `close_reason`. Use `BacktestRunner.run_bars(...)` to replay
-historical bars or `Runner.on_bar(...)` to push live bars.
+`volume`, `buy_volume` (notional: price times quantity, in the quote currency),
+`start_time_ns`, `end_time_ns`, `bar_type`, `bar_type_param`, `close_reason`.
+Use `BacktestRunner.run_bars(...)` to replay historical bars or
+`Runner.on_bar(...)` to push live bars.
 
 `bar_type_param` is the interval in nanoseconds for time bars and the count for
 tick bars. For volume, Renko and range bars it is the threshold as a raw
@@ -210,7 +211,8 @@ Quantities are checked the same way when the symbol was registered with a quanti
 `bar_type`: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi,
 6=BpsRange. `param` is the time-bar interval in nanoseconds, the tick count,
 or for volume, Renko and range bars the threshold as a raw fixed-point value
-(`threshold * 10**8`), the same as the bar's `bar_type_param`.
+(`threshold * 10**8`), the same as the bar's `bar_type_param`. A volume
+threshold is notional: price times quantity, in the quote currency.
 
 ## Class: `lrvx.SymbolContext`
 
@@ -337,7 +339,7 @@ runner.stop()
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns=0)` | Inject an order book snapshot |
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
-| `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar |
+| `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar (`volume` and `buy_volume` are notional: price times quantity, in the quote currency) |
 
 `symbol` accepts a `Symbol` object or a raw `int`.
 
@@ -527,7 +529,7 @@ name.
 | `set_strategy(strategy)` | Set the strategy to backtest |
 | `run_csv(path, symbol='')` | Run backtest against a CSV file, returns stats dict |
 | `run_ohlcv(ts, close, symbol='')` | Replay close-only bars as synthetic trades (`Strategy.on_trade` fires) |
-| `run_bars(start_time_ns, end_time_ns, open, high, low, close, volume, symbol='', bar_type=0, bar_type_param=0)` | Replay full OHLCV bars (`Strategy.on_bar` fires) |
+| `run_bars(start_time_ns, end_time_ns, open, high, low, close, volume, symbol='', bar_type=0, bar_type_param=0)` | Replay full OHLCV bars (`Strategy.on_bar` fires; `volume` is notional: price times quantity, in the quote currency) |
 | `run_tape(path)` | Run against a `.lrvx` tape directory — the canonical recorded artifact `lrvx tape record` writes. Same stats shape as `run_csv`, plus `skipped_option_quotes` and `skipped_pool_states`: option-quote and pool-state records on the tape reach no strategy callback and do not move the simulated executor, so they are skipped and counted here |
 | `run_tape_bars(path, *, interval_seconds, symbol='')` | Replay a `.lrvx` tape as time bars of `interval_seconds` (`Strategy.on_bar` fires, `on_trade` does not). The trades are aggregated while the tape streams, never materialised in Python. Same bars, fills, `trades()` and `equity_curve()` as `read_trades` -> `aggregate_time_bars` -> `run_bars` for the same interval. `symbol` is required when the tape holds more than one. See [Bars from a tape in one call](../../how-to/backtest.md#bars-from-a-tape-in-one-call) |
 | `run_tape_bars_on_ticks(path, *, interval_seconds, symbol='')` | Decide on bars, fill on ticks: `on_bar` receives the bars `run_tape_bars` builds for the same interval, while the simulated executor is fed every trade and book record as `run_tape` feeds it (`on_trade` and `on_book_update` do not fire). Bar n reaches `on_bar` when the first trade stamped at or after its end arrives, before that trade reaches the executor; an order sent from `on_bar` can first match against that trade, or with a submit latency L against the first record at or after the bar's end + L. Working stops and limits fill on the prints inside the next bars, a stop never better than its trigger. `symbol` as for `run_tape_bars`. Stats shape as `run_tape`, including `skipped_option_quotes` and `skipped_pool_states`. See [Decide on bars, fill on ticks](../../how-to/backtest.md#decide-on-bars-fill-on-ticks) |

@@ -168,7 +168,7 @@ poc = vp.poc()
 | `poc()` | `float` | Point of control |
 | `value_area_high()` | `float` | Value area high |
 | `value_area_low()` | `float` | Value area low |
-| `total_volume()` | `float` | Total volume |
+| `total_volume()` | `float` | Total notional volume (price times quantity, in the quote currency) |
 | `clear()` | `None` | Reset |
 
 ### MarketProfile
@@ -203,8 +203,8 @@ delta = fp.total_delta()
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
 | `add_trade(price, qty, is_buy)` | `None` | Feed a trade |
-| `total_delta()` | `float` | Net buy minus sell volume |
-| `total_volume()` | `float` | Total volume |
+| `total_delta()` | `float` | Net buy minus sell volume, in units of the instrument |
+| `total_volume()` | `float` | Total volume, in units of the instrument |
 | `num_levels` | `int` | Number of price levels |
 | `clear()` | `None` | Reset |
 
@@ -249,7 +249,8 @@ for b in bars:
 
 `AggBar` mirrors the C `LrvxBar` struct: `*_raw` fields are fixed-point
 (divide by `1e8`), plus float accessors `open()`, `high()`, `low()`,
-`close()`, `volume()`, `buy_volume()`, a plain `trade_count`, and
+`close()`, `volume()`, `buy_volume()` (notional: price times quantity, in the
+quote currency), a plain `trade_count`, and
 `close_reason` -- why the bar closed (`0` threshold, `2` forced, `3` warmup;
 every bar this batch path returns closed on its own threshold, so `0` here).
 
@@ -257,7 +258,7 @@ every bar this batch path returns closed on its own threshold, so `0` here).
 |----------|--------------------|--------------|
 | `aggregate_time_bars(ts, px, qty, is_buy, interval_seconds)` | seconds per bar | Fixed-duration bars |
 | `aggregate_tick_bars(ts, px, qty, is_buy, tick_count)` | trades per bar | Fixed trade-count bars |
-| `aggregate_volume_bars(ts, px, qty, is_buy, volume_threshold)` | traded volume | Closes once volume crosses the threshold |
+| `aggregate_volume_bars(ts, px, qty, is_buy, volume_threshold)` | notional volume (price times quantity, in the quote currency) | Closes once notional volume reaches the threshold |
 | `aggregate_range_bars(ts, px, qty, is_buy, range_size)` | price range | Closes once price has moved `range_size` from the open |
 | `aggregate_renko_bars(ts, px, qty, is_buy, brick_size)` | brick size | Fixed-size Renko bricks |
 | `aggregate_heikin_ashi_bars(ts, px, qty, is_buy, interval_seconds)` | seconds per bar | Heikin-Ashi smoothed bars |

@@ -82,7 +82,7 @@ touch; `book.timestampNs` is the stamp of the frame that moved it.
 | Field | Type | Description |
 |---|---|---|
 | `bar.open`, `bar.high`, `bar.low`, `bar.close` | `number` | OHLC prices |
-| `bar.volume`, `bar.buyVolume` | `number` | Total / buy-side volume |
+| `bar.volume`, `bar.buyVolume` | `number` | Total / buy-side notional volume (price times quantity, in the quote currency) |
 | `bar.symbol`, `bar.symbolId` | `string`, `number` | Symbol name and numeric ID |
 | `bar.startTimeNs`, `bar.endTimeNs` | `bigint` | Bar window timestamps (nanoseconds) |
 | `bar.barType`, `bar.barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold. For volume, Renko and range bars the threshold is a raw fixed-point value (1e-8 units, 0.5 = `50000000`); past 2^53 (a threshold above about 90 million) the Number is rounded |
