@@ -112,10 +112,10 @@ The C++ engine provides the same detailed diff to Python, Node, and QuickJS. Cod
 ## Replay a tape
 
 ```bash
-lrvx tape replay ./tapes/bybit-btc-2026-05-07 --max-events 100
+lrvx tape replay ./tapes/bybit-btc-2026-05-07 --limit 100
 ```
 
-Walks the trades in exchange-timestamp order and prints one line per event. `--max-events` caps output; drop it to print everything. The replay reads the same fixed-point types the engine writes, so prices and quantities round-trip exactly.
+Walks the trades in exchange-timestamp order and prints one summary line: how many trades it dispatched and how many the tape holds. `--limit` stops after that many trades; drop it to replay the whole tape. The replay reads the same fixed-point types the engine writes, so prices and quantities round-trip exactly.
 
 For programmatic replay inside a strategy or notebook:
 
