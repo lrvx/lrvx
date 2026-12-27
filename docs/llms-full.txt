@@ -16080,7 +16080,7 @@ Each partition is a dict:
 | `from_ns` | `int` | Start timestamp |
 | `to_ns` | `int` | End timestamp, included |
 | `warmup_from_ns` | `int` | Warmup start timestamp |
-| `estimated_events` | `int` | Estimated event count |
+| `estimated_events` | `int` | Estimated event count: the events of each segment shared out by the part of its time range the partition covers. Never 0 for a partition that overlaps a segment with events; exact for a partition that covers whole segments |
 | `estimated_bytes` | `int` | Estimated data size |
 | `symbols` | `list[int]` | Symbols in partition |
 

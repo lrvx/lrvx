@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <sstream>
 
@@ -309,22 +310,22 @@ uint64_t Partitioner::estimateEventsInRange(int64_t from_ns, int64_t to_ns) cons
   uint64_t total = 0;
   for (const auto& seg : _manifest.segments())
   {
-    if (seg.first_event_ns <= to_ns && seg.last_event_ns >= from_ns)
+    if (seg.event_count == 0 || seg.first_event_ns > to_ns || seg.last_event_ns < from_ns)
     {
-      // Rough estimate based on overlap
-      int64_t seg_duration = seg.last_event_ns - seg.first_event_ns;
-      if (seg_duration > 0)
-      {
-        int64_t overlap_start = std::max(from_ns, seg.first_event_ns);
-        int64_t overlap_end = std::min(to_ns, seg.last_event_ns);
-        double overlap_ratio = static_cast<double>(overlap_end - overlap_start) / seg_duration;
-        total += static_cast<uint64_t>(seg.event_count * overlap_ratio);
-      }
-      else
-      {
-        total += seg.event_count;
-      }
+      continue;
     }
+    // Both ends of the range and of the segment are nanoseconds that belong
+    // to it, so the segment spans last - first + 1 of them. The events are
+    // shared out by the part of that span the range covers. A range that
+    // overlaps a segment with events gets at least 1: cutting the fraction
+    // off gave 0 to every partition shorter than the gap between two trades,
+    // and a caller that skips empty partitions lost their trades.
+    const int64_t overlap_start = std::max(from_ns, seg.first_event_ns);
+    const int64_t overlap_end = std::min(to_ns, seg.last_event_ns);
+    const double seg_span = static_cast<double>(seg.last_event_ns - seg.first_event_ns) + 1.0;
+    const double overlap_ratio = (static_cast<double>(overlap_end - overlap_start) + 1.0) / seg_span;
+    const auto share = static_cast<uint64_t>(std::llround(seg.event_count * overlap_ratio));
+    total += std::clamp<uint64_t>(share, 1, seg.event_count);
   }
   return total;
 }
