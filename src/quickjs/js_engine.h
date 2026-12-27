@@ -6,8 +6,10 @@ extern "C"
 }
 
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace lrvx
 {
@@ -68,9 +70,22 @@ class LrvxJsEngine
   // after every event dispatch -- otherwise `await`/`.then()` inside a
   // strategy callback never runs, and the queue grows without bound until
   // the heap limit kills the process. Returns the number of jobs run.
+  // When the queue is empty, a promise that was rejected and that nothing
+  // handles is reported as an error.
   int pumpPendingJobs(int maxIterations = 100000);
 
+  // Prints the pending exception to stderr, after `where`, and counts it.
+  void reportException(const std::string& where);
+  // Errors reported since construction. A host that runs a script to its end
+  // reads it to tell a clean run from a failed one.
+  uint64_t errorCount() const { return _errorCount; }
+
  private:
+  static void rejectionTrackerTrampoline(JSContext* ctx, JSValueConst promise,
+                                         JSValueConst reason, JS_BOOL isHandled, void* opaque);
+  void reportUnhandledRejections();
+  // The text of a thrown value, with its stack when it has one.
+  std::string describe(JSValueConst value);
   bool checkOwnerThread(const char* where) const;
   static int interruptHandlerTrampoline(JSRuntime* rt, void* opaque);
   int handleInterrupt();
@@ -81,6 +96,16 @@ class LrvxJsEngine
   std::chrono::milliseconds _interruptBudget{kLrvxJsDefaultInterruptBudget};
   std::chrono::steady_clock::time_point _workStarted;
   bool _workInProgress = false;
+  uint64_t _errorCount = 0;
+
+  // Rejected promises without a handler so far. Both values are owned: a freed
+  // promise's address could be taken by the next one.
+  struct Rejection
+  {
+    JSValue promise;
+    JSValue reason;
+  };
+  std::vector<Rejection> _rejections;
 };
 
 }  // namespace lrvx

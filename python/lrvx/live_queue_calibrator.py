@@ -266,15 +266,15 @@ class LiveQueueCalibrator:
                     "shrink_events; got varied counts. Use method='grid' "
                     "or method='scipy' instead."
                 )
-        # For each sample: adjusted = est * exp(-elapsed/H) * sf^k.
-        # Set adjusted == ground_truth → log(gt/est) + k*log(1/sf) = -elapsed/H
-        # → -elapsed/H = log(gt/est) - k*log(sf).
+        # For each sample: adjusted = est * 0.5^(elapsed/H) * sf^k.
+        # Set adjusted == ground_truth → log(gt/est) + k*log(1/sf) = -ln(2)*elapsed/H
+        # → -ln(2)*elapsed/H = log(gt/est) - k*log(sf).
         # Pick sf=1 (no shrink) when k=0; otherwise we need both knobs.
         # Solve in two stages: 1) optimal sf for fixed H, 2) optimal H.
         # When k==0, sf is irrelevant — return a default 0.85.
         if first_shrink == 0:
-            # Pure exponential decay in elapsed. Solve linear LS for 1/H.
-            # y_i = log(gt_i / est_i), x_i = elapsed_i; y = -x/H => slope = -1/H.
+            # Pure exponential decay in elapsed. Solve linear LS for ln(2)/H.
+            # y_i = log(gt_i / est_i), x_i = elapsed_i; y = -ln(2)*x/H => slope = -ln(2)/H.
             xs = []
             ys = []
             for s in self._samples:
@@ -292,8 +292,8 @@ class LiveQueueCalibrator:
                 )
             sxx = sum(x * x for x in xs)
             sxy = sum(x * y for x, y in zip(xs, ys))
-            slope = sxy / sxx if sxx > 0 else -1.0 / 60_000_000_000
-            half_life = int(-1.0 / slope) if slope < 0 else 60_000_000_000
+            slope = sxy / sxx if sxx > 0 else -math.log(2) / 60_000_000_000
+            half_life = int(-math.log(2) / slope) if slope < 0 else 60_000_000_000
             half_life = max(half_life, 1_000_000)  # floor at 1ms
             sf = 0.85
             rmse = self._rmse_for(half_life, sf)
@@ -312,7 +312,7 @@ class LiveQueueCalibrator:
         """Score one (half_life, shrink) pair against the recorded samples.
 
         Adjusts the estimator's reported value by:
-        - exp(-elapsed/half_life) confidence decay
+        - 0.5^(elapsed/half_life) confidence decay
         - shrink_factor^shrink_events compounding penalty
         Then compares to ground truth and returns RMS residual.
         """
@@ -320,7 +320,7 @@ class LiveQueueCalibrator:
         for s in self._samples:
             decay = 1.0
             if half_life_ns > 0 and s.elapsed_ns > 0:
-                decay = math.exp(-float(s.elapsed_ns) / float(half_life_ns))
+                decay = 0.5 ** (float(s.elapsed_ns) / float(half_life_ns))
             shrink_penalty = shrink_factor ** max(0, s.shrink_events)
             adjusted = s.estimator_value * decay * shrink_penalty
             residual = adjusted - s.ground_truth

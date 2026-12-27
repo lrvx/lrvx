@@ -10,6 +10,8 @@
 #include "lrvx/replay/aggregators/quantile.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -149,8 +151,14 @@ void QuantileAggregator::finalize()
 
     for (double q : _quantiles)
     {
+      const double product = q * N;
+      const double nearest = std::round(product);
+      const double tol = 8.0 * std::numeric_limits<double>::epsilon() *
+                         std::max(1.0, std::fabs(product));
+      const double adjusted =
+          (std::fabs(product - nearest) <= tol) ? nearest : product;
       const auto target = static_cast<uint64_t>(
-          std::min<double>(N, std::max<double>(1.0, q * N)));
+          std::min<double>(N, std::max<double>(1.0, std::ceil(adjusted))));
       while (idx < sorted.size())
       {
         if (cum + sorted[idx].second >= target)

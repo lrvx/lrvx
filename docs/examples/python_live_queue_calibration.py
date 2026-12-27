@@ -1,5 +1,4 @@
 """Calibrate a LiveQueuePositionEstimator against synthetic ground truth."""
-import math
 import tempfile
 from pathlib import Path
 
@@ -9,14 +8,14 @@ estimator = lrvx.LiveQueuePositionEstimator()
 cal = lrvx.LiveQueueCalibrator(estimator)
 
 # Synthetic ground truth following a known model:
-#   ground = estimator * exp(-elapsed/half_life) * shrink ** events
+#   ground = estimator * 0.5 ** (elapsed/half_life) * shrink ** events
 TRUE_HALF_LIFE_NS = 60_000_000_000  # 60s
 TRUE_SHRINK = 0.85
 for i in range(200):
     estimator_value = 100.0 + (i % 7) * 5.0
     elapsed = (i % 60) * 1_000_000_000
     events = i % 5
-    decay = math.exp(-float(elapsed) / float(TRUE_HALF_LIFE_NS))
+    decay = 0.5 ** (elapsed / TRUE_HALF_LIFE_NS)
     ground = estimator_value * decay * (TRUE_SHRINK ** events)
     cal.record_sample(order_id=i, estimator_value=estimator_value,
                        ground_truth=ground, elapsed_ns=elapsed,

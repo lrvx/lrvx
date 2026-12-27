@@ -1,5 +1,4 @@
 """Tests for the live-queue calibration toolkit."""
-import math
 import tempfile
 from pathlib import Path
 
@@ -10,13 +9,13 @@ import lrvx
 
 def _synthetic_samples(calibrator, true_half_life_ns, true_shrink, n=200):
     """Feed samples that follow the true model exactly: ground truth =
-    estimator * exp(-elapsed/true_half_life) * true_shrink^events."""
+    estimator * 0.5^(elapsed/true_half_life) * true_shrink^events."""
     rng = list(range(n))
     for i in rng:
         estimator_value = 100.0 + (i % 7) * 5.0
         elapsed = (i % 60) * 1_000_000_000  # 0..59s in ns
         events = i % 5
-        decay = math.exp(-float(elapsed) / float(true_half_life_ns))
+        decay = 0.5 ** (elapsed / true_half_life_ns)
         ground = estimator_value * decay * (true_shrink ** events)
         calibrator.record_sample(
             order_id=i,
@@ -147,7 +146,7 @@ def test_fit_analytical_zero_shrink_recovers_half_life():
     true_hl = 45_000_000_000  # 45s, off-grid
     for i in range(200):
         elapsed = (i % 50 + 1) * 1_000_000_000
-        ground = 100.0 * math.exp(-float(elapsed) / float(true_hl))
+        ground = 100.0 * 0.5 ** (elapsed / true_hl)
         cal.record_sample(order_id=i, estimator_value=100.0,
                            ground_truth=ground, elapsed_ns=elapsed,
                            shrink_events=0)
@@ -156,6 +155,29 @@ def test_fit_analytical_zero_shrink_recovers_half_life():
     # few percent (it's exact on noiseless data; allow a tiny slack
     # for the bound floor and finite samples).
     assert abs(res.half_life_ns - true_hl) / true_hl < 0.05
+
+
+@pytest.mark.parametrize("method", ["grid", "analytical", "scipy"])
+def test_every_method_returns_the_half_life_the_estimator_uses(method):
+    if method == "scipy":
+        pytest.importorskip("scipy")
+    second = 1_000_000_000
+    estimator = lrvx.LiveQueuePositionEstimator()
+    cal = lrvx.LiveQueueCalibrator(estimator)
+    # 60s is a point of the default grid.
+    for i, t in enumerate((10, 20, 40, 60, 90, 120)):
+        cal.record_sample(order_id=i, estimator_value=10.0,
+                          ground_truth=10.0 * 0.5 ** (t / 60),
+                          elapsed_ns=t * second, shrink_events=0)
+    result = cal.fit(method=method)
+    assert result.half_life_ns == pytest.approx(60 * second, rel=1e-6)
+
+    # One half-life after the placement the confidence is a half.
+    cal.apply(result)
+    estimator.on_order_placed(symbol=1, side=0, price=100.0, order_id=1,
+                              order_qty=1.0, level_qty_now=10.0, ts_ns=0)
+    snapshot = estimator.snapshot(1, 60 * second)
+    assert snapshot["confidence"] == pytest.approx(0.5, abs=1e-6)
 
 
 def test_fit_analytical_mixed_shrink_raises():

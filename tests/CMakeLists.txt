@@ -472,6 +472,10 @@ if(LRVX_BUILD_QUICKJS)
   target_compile_definitions(test_quickjs PRIVATE
     LRVX_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
     LRVX_EXPECTED_VERSION="${PROJECT_VERSION}")
+  add_lrvx_test(test_js_runner)
+  add_dependencies(test_js_runner lrvx_js_runner)
+  target_compile_definitions(test_js_runner PRIVATE
+    LRVX_JS_RUNNER_BIN="$<TARGET_FILE:lrvx_js_runner>")
 endif()
 
 if(LRVX_ENABLE_CPU_AFFINITY)

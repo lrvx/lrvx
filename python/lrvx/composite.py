@@ -34,6 +34,7 @@ condition; condition operators (`&`, `|`, `~`) build a tree.
 """
 from __future__ import annotations
 
+from operator import index
 from typing import Any, List
 
 # BarType numeric values — keep them in sync with include/lrvx/aggregator/bar.h.
@@ -78,6 +79,16 @@ def _wrap_const(x: Any) -> _Node:
     return _Const(float(x))
 
 
+def _validate_period(period: int) -> int:
+    try:
+        value = index(period)
+    except TypeError:
+        raise ValueError("period must be a positive integer") from None
+    if isinstance(period, bool) or value < 1:
+        raise ValueError("period must be a positive integer")
+    return value
+
+
 class _Indicator(_Node):
     """Pulls a window of bars from the strategy's ring and computes a value."""
 
@@ -87,7 +98,7 @@ class _Indicator(_Node):
         self._sym = symbol_id
         self._bt = bar_type
         self._param = param
-        self._n = period
+        self._n = _validate_period(period)
         self._kind = kind
 
     def _bars(self) -> List[Any]:
@@ -127,7 +138,7 @@ class _Indicator(_Node):
             avg_g = gains / self._n
             avg_l = losses / self._n
             if avg_l == 0:
-                return 100.0
+                return 50.0 if avg_g == 0 else 100.0
             rs = avg_g / avg_l
             return 100.0 - (100.0 / (1.0 + rs))
         if kind == "close":
@@ -278,6 +289,7 @@ class _GridBuilder:
                 self._tfs.append((TIME_BARS, int(tf)))
 
     def _build(self, period: int, kind: str) -> _IndicatorGrid:
+        period = _validate_period(period)
         cells = {}
         for sym in self._symbols:
             for bt, param in self._tfs:

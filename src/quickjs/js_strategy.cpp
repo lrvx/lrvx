@@ -1073,6 +1073,9 @@ void LrvxJsStrategy::loadScript(const std::string& path)
   {
     throw std::runtime_error("Failed to load script " + path + ": " + _engine.getErrorMessage());
   }
+  // The code after an `await` is part of the script too, and it can be the
+  // part that calls lrvx.register().
+  _engine.pumpPendingJobs(std::numeric_limits<int>::max());
 
   // Get the registered strategy (optional -- scripts can run without one)
   _strategyObj = _engine.getGlobalProperty("__lrvx_registered_strategy");
@@ -1230,8 +1233,7 @@ void LrvxJsStrategy::invokeMethod(const char* jsPropName, int argc, JSValue* arg
     JSValue ret = JS_Call(jsCtx, method, _strategyObj, argc, argv);
     if (JS_IsException(ret))
     {
-      std::cerr << "[lrvx-js] Error in " << errLabel << ": " << _engine.getErrorMessage()
-                << std::endl;
+      _engine.reportException(std::string("Error in ") + errLabel);
     }
     JS_FreeValue(jsCtx, ret);
     // Drain the microtask queue every time control returns to us,

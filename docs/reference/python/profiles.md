@@ -57,9 +57,9 @@ for lvl in fp.levels():
 | Key | Type | Description |
 |-----|------|-------------|
 | `price` | `float` | Price level |
-| `bid_volume` | `float` | Buy volume at level (in units of the instrument) |
-| `ask_volume` | `float` | Sell volume at level (in units of the instrument) |
-| `delta` | `float` | Bid - ask volume (in units of the instrument) |
+| `bid_volume` | `float` | Sell volume at level (in units of the instrument) |
+| `ask_volume` | `float` | Buy volume at level (in units of the instrument) |
+| `delta` | `float` | Ask - bid volume (in units of the instrument) |
 | `imbalance_ratio` | `float` | Volume imbalance ratio |
 | `total_volume` | `float` | Total volume at level (in units of the instrument) |
 

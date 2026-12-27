@@ -1268,6 +1268,11 @@ Copy `quickjs/types/lrvx.d.ts` and `quickjs/jsconfig.json` into your project dir
 
 JS exceptions in callbacks are caught, logged to stderr, and the strategy continues.
 Invalid symbol names or side values throw immediately with descriptive errors.
+A promise that is rejected and that nothing handles is logged the same way.
+
+`lrvx_js_runner` runs the code after an `await` too, until no promise job is left.
+It exits with 0 when the script finishes normally, and with 1 after an exception in
+the script or in a callback, or after an unhandled rejection.
 
 ## Memory Limit
 
@@ -14845,9 +14850,9 @@ for lvl in fp.levels():
 | Key | Type | Description |
 |-----|------|-------------|
 | `price` | `float` | Price level |
-| `bid_volume` | `float` | Buy volume at level (in units of the instrument) |
-| `ask_volume` | `float` | Sell volume at level (in units of the instrument) |
-| `delta` | `float` | Bid - ask volume (in units of the instrument) |
+| `bid_volume` | `float` | Sell volume at level (in units of the instrument) |
+| `ask_volume` | `float` | Buy volume at level (in units of the instrument) |
+| `delta` | `float` | Ask - bid volume (in units of the instrument) |
 | `imbalance_ratio` | `float` | Volume imbalance ratio |
 | `total_volume` | `float` | Total volume at level (in units of the instrument) |
 

@@ -2075,6 +2075,74 @@ TEST_F(BinaryLogTest, ExportToCSV)
   EXPECT_EQ(lines, 51);  // 1 header + 50 data lines
 }
 
+TEST_F(BinaryLogTest, ExportBytesWrittenMatchesFileSize)
+{
+  WriterConfig wconfig{.output_dir = _test_dir};
+  BinaryLogWriter writer(wconfig);
+  for (int i = 1; i <= 100; ++i)
+  {
+    TradeRecord trade{};
+    trade.exchange_ts_ns = static_cast<int64_t>(i) * 1000000000LL;
+    trade.recv_ts_ns = trade.exchange_ts_ns;
+    trade.price_raw = 50000LL * 1000000LL;
+    trade.qty_raw = 1LL * 1000000LL;
+    trade.symbol_id = 1;
+    trade.side = 1;
+    trade.trade_id = static_cast<uint64_t>(i);
+    writer.writeTrade(trade);
+  }
+  writer.close();
+
+  std::filesystem::path segment_path;
+  for (const auto& entry : std::filesystem::directory_iterator(_test_dir))
+  {
+    if (entry.path().extension() == ".lrvx")
+    {
+      segment_path = entry.path();
+      break;
+    }
+  }
+  ASSERT_FALSE(segment_path.empty());
+
+  const ExportFormat formats[] = {ExportFormat::Binary, ExportFormat::CSV, ExportFormat::JSON,
+                                  ExportFormat::JSONLines};
+  const char* suffixes[] = {".lrvx", ".csv", ".json", ".jsonl"};
+
+  auto check_export = [&](ExportFormat format, const char* suffix, const char* tag,
+                          std::optional<int64_t> from_ts, std::optional<int64_t> to_ts,
+                          bool expect_all_events)
+  {
+    auto out_path = _test_dir / (std::string("export_") + tag + suffix);
+    ExportConfig config{.output_path = out_path,
+                        .format = format,
+                        .from_ts = from_ts,
+                        .to_ts = to_ts,
+                        .include_header = true};
+    auto result = SegmentOps::exportData(segment_path, config);
+
+    EXPECT_TRUE(result.success);
+    EXPECT_TRUE(std::filesystem::exists(config.output_path));
+    const auto size = std::filesystem::file_size(config.output_path);
+    EXPECT_GT(size, 0u);
+    EXPECT_EQ(result.bytes_written, size);
+    if (expect_all_events)
+    {
+      EXPECT_EQ(result.events_exported, 100u);
+    }
+    else
+    {
+      EXPECT_GT(result.events_exported, 0u);
+      EXPECT_LT(result.events_exported, 100u);
+    }
+  };
+
+  for (size_t i = 0; i < 4; ++i)
+  {
+    check_export(formats[i], suffixes[i], "all", std::nullopt, std::nullopt, true);
+    check_export(formats[i], suffixes[i], "part", 20LL * 1000000000LL, 40LL * 1000000000LL, false);
+  }
+}
+
 TEST_F(BinaryLogTest, FilterBySymbol)
 {
   // Write events for multiple symbols
