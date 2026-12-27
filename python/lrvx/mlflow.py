@@ -27,14 +27,13 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 
-# Subset of stats keys that are numerically meaningful as MLflow
-# metrics. The full dict (which may include strings, dates, nested
-# objects) is not logged as metrics; non-numeric keys end up as run
-# tags so the MLflow UI still shows them.
+# BacktestRunner stats and previously supported names from custom stats dicts.
 _NUMERIC_STAT_KEYS = (
     "return_pct", "sharpe_ratio", "sortino_ratio", "max_drawdown_pct",
     "calmar_ratio", "profit_factor", "win_rate", "expectancy",
     "total_trades", "winning_trades", "losing_trades",
+    "initial_capital", "final_capital", "final_equity", "max_drawdown",
+    "total_pnl", "total_fees", "gross_profit", "gross_loss", "unrealized_pnl",
     "net_pnl", "gross_pnl", "fees_paid",
     "avg_win", "avg_loss", "avg_trade_duration_seconds",
     "longest_win_streak", "longest_loss_streak",
