@@ -33,6 +33,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
+from .indicators import series_names
+
 
 # ── run_backtest ──────────────────────────────────────────────────────
 
@@ -440,6 +442,34 @@ def replay_pool_tape(pool: Any, swaps: Any = None, evm_logs: Any = None) -> str:
     }, indent=2)
 
 
+def _join(parts: Iterable[str]) -> str:
+    return ", ".join(parts)
+
+
+def _series_problem(
+    name: str,
+    given: Optional[Mapping[str, Any]],
+    expected: Optional[list[str]],
+) -> Optional[str]:
+    """What is wrong with the names of the series, or None.
+
+    ``given`` is None when the caller sent one unnamed list.
+    """
+    if not expected:
+        return (
+            f"compute_indicator: the series names of `{name}` are unknown. "
+            f"Pass `data` as a list of numbers."
+        )
+    if given is not None and set(given) == set(expected):
+        return None
+    example = _join(f'"{key}": [...]' for key in expected)
+    got = "one list" if given is None else _join(f"`{key}`" for key in given)
+    return (
+        f"compute_indicator: `{name}` takes {_join(f'`{key}`' for key in expected)}, "
+        f"got {got}. Pass `data` as {{{example}}}."
+    )
+
+
 def compute_indicator(
     name: str,
     data: Any,
@@ -453,15 +483,30 @@ def compute_indicator(
     summary stats so the agent can sanity-check the result without
     flooding the conversation. Several series (MACD, Bollinger) share
     those 32 values; single numbers (adf) are printed as they are.
+
+    ``data`` is a list of numbers, or an object of named lists for an
+    indicator that takes several series: ``{"high": [...], "low": [...],
+    "close": [...]}`` for ATR.
     """
     if not isinstance(name, str) or not name:
         return "compute_indicator: `name` is required and must be a string."
-    if not isinstance(data, (list, tuple)):
-        return "compute_indicator: `data` must be a list of numbers."
-    n = len(data)
-    if n == 0:
+    named = isinstance(data, Mapping)
+    series = dict(data) if named else {"data": data}
+    if not all(isinstance(values, (list, tuple)) for values in series.values()):
+        return (
+            "compute_indicator: `data` must be a list of numbers, or an "
+            "object of such lists for an indicator that takes several series."
+        )
+    if not series or not all(series.values()):
         return "compute_indicator: `data` is empty."
-    # 8 bytes per float64 — bound the array before allocating.
+    lengths = {key: len(values) for key, values in series.items()}
+    if len(set(lengths.values())) > 1:
+        return (
+            "compute_indicator: all series in `data` must have the same "
+            f"length, got {_join(f'{key}: {n}' for key, n in lengths.items())}."
+        )
+    n = sum(lengths.values())
+    # 8 bytes per float64 — bound the arrays before allocating.
     if n * 8 > MAX_INDICATOR_INPUT_BYTES:
         return (
             f"compute_indicator: input has {n} samples, over the "
@@ -476,28 +521,37 @@ def compute_indicator(
     if cls is None:
         cls = getattr(lrvx, name.upper(), None)
     fn = getattr(lrvx, name.lower(), None)
+    is_class = isinstance(cls, type)
+    if not is_class and fn is None:
+        return (
+            f"compute_indicator: no indicator named `{name}` in lrvx. "
+            f"Use `list_indicators` to see the catalogue."
+        )
+
+    # Without the stubs the names are unknown; one list is then passed as it is.
+    expected = series_names(cls.__name__ if is_class else name.lower())
+    if named or (expected and len(expected) > 1):
+        problem = _series_problem(name, series if named else None, expected)
+        if problem:
+            return problem
+        series = {key: series[key] for key in expected}
 
     try:
         import numpy as np  # type: ignore
-        arr = np.asarray(data, dtype=float)
+        arrays = [np.asarray(values, dtype=float) for values in series.values()]
     except Exception as exc:
         return f"compute_indicator: cannot coerce data to float64: {exc}"
 
     try:
-        if cls is not None and callable(cls) and isinstance(cls, type):
-            instance = cls(**kwargs) if kwargs else cls()
+        if is_class:
+            instance = cls(**kwargs)
             if hasattr(instance, "compute"):
-                out = instance.compute(arr)
+                out = instance.compute(*arrays)
             else:
                 # Streaming-only indicator — manual loop.
-                out = [instance.update(float(x)) for x in arr]
-        elif fn is not None:
-            out = fn(arr, **kwargs) if kwargs else fn(arr)
+                out = [instance.update(*map(float, row)) for row in zip(*arrays)]
         else:
-            return (
-                f"compute_indicator: no indicator named `{name}` in lrvx. "
-                f"Use `list_indicators` to see the catalogue."
-            )
+            out = fn(*arrays, **kwargs)
     except TypeError as exc:
         return (
             f"compute_indicator: `{name}` rejected the call signature "
