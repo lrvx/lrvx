@@ -196,3 +196,44 @@ def test_condition_truthiness_raises_type_error() -> None:
     assert (cond_false & cond_true).value() is False
     assert (cond_false | cond_true).value() is True
     assert (~cond_false).value() is True
+
+
+@pytest.mark.parametrize(
+    "closes, expected",
+    [
+        ([100.0] * 4, 50.0),
+        ([100.0, 101.0, 102.0, 103.0], 100.0),
+        ([100.0, 99.0, 98.0, 97.0], 0.0),
+        ([100.0, 102.0, 101.0, 102.0], 75.0),
+    ],
+)
+def test_rsi_flat_and_directional_prices(closes, expected) -> None:
+    s = StubStrategy()
+    rsi = when(s, 1, TIME_BARS, H1).rsi(3)
+    for close in closes[:-1]:
+        s.push(1, TIME_BARS, H1, close)
+    assert not rsi.is_ready()
+    assert math.isnan(rsi.value())
+    s.push(1, TIME_BARS, H1, closes[-1])
+    assert rsi.is_ready()
+    assert rsi.value() == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("kind", ["sma", "ema", "rsi"])
+@pytest.mark.parametrize(
+    "period", [0, -1, 1.5, 1.0, "3", None, True, False, float("nan"), float("inf")]
+)
+def test_indicator_rejects_invalid_period_at_construction(kind, period) -> None:
+    handle = when(StubStrategy(), 1, TIME_BARS, H1)
+    with pytest.raises(ValueError, match="period must be a positive integer"):
+        getattr(handle, kind)(period)
+
+
+@pytest.mark.parametrize("kind", ["sma", "ema", "rsi"])
+def test_indicator_accepts_period_one(kind) -> None:
+    s = StubStrategy()
+    s.push(1, TIME_BARS, H1, 100.0)
+    s.push(1, TIME_BARS, H1, 100.0)
+    indicator = getattr(when(s, 1, TIME_BARS, H1), kind)(1)
+    assert indicator.is_ready()
+    assert indicator.value() == (50.0 if kind == "rsi" else 100.0)
