@@ -284,6 +284,73 @@ TEST(QueueLevel, AnOrderThatJoinsAWaitingOneAfterATradeStandsBehindWhatIsLeft)
            });
 }
 
+TEST(QueueLevel, ATopOfTheBookSaysNothingOfTheLevelsBehindIt)
+{
+  atALevel(kInTurn,
+           [](SidedSimulator& sim)
+           {
+             sim.levels({{100.0, 10.0}, {99.0, 500.0}}, {{101.0, 5.0}});
+             sim.rest(sim.order(1, 1.0, 99.0));
+             sim.top({{100.0, 10.0}, {99.0, 1.0}}, {{101.0, 5.0}});
+             sim.print(99.0, 100.0);
+             EXPECT_EQ(sim.take(), kNothing);
+             EXPECT_EQ(aheadRaw(sim, 1), raw(400.0));
+           });
+}
+
+TEST(QueueLevel, TheLevelsOfABookMayComeInAnyOrder)
+{
+  atALevel(kInTurn,
+           [](SidedSimulator& sim)
+           {
+             sim.rest(sim.order(1, 1.0, 99.0));
+             sim.levels({{98.0, 3.0}, {100.0, 10.0}, {99.0, 7.0}}, {{102.0, 1.0}, {101.0, 5.0}});
+             sim.rest(sim.order(2, 1.0, 98.0));
+             EXPECT_EQ(aheadRaw(sim, 1), raw(7.0));
+             sim.print(99.0, 7.5);
+             EXPECT_EQ(sim.take(), (Trail{"PARTIALLY_FILLED 1 0.5@99 maker"}));
+             sim.exec.submitOrder(sim.order(3, 6.0, 102.0));
+             EXPECT_EQ(without(sim.take(), {"SUBMITTED", "ACCEPTED"}),
+                       (Trail{"FILLED 3 6@101.167 taker"}));
+             sim.print(98.0, 3.5);
+             EXPECT_EQ(sim.trailOf(2), (Trail{describe(sim.events.back())}));
+             EXPECT_EQ(sim.filledRaw(2), raw(0.5));
+           });
+}
+
+// What a top of the book says of the levels an update before it showed.
+TEST(QueueLevel, ATopOfTheBookNarrowsTheBookBeforeIt)
+{
+  struct Case
+  {
+    const char* name;
+    Simulator::Levels before;
+    Simulator::Levels top;
+    double price;
+    bool nobodyThere;
+  };
+  const Case cases[] = {
+      {"better than the top", {{100.0, 10.0}, {99.0, 5.0}}, {{99.0, 5.0}}, 100.0, true},
+      {"between the book and a top past it", {{100.0, 10.0}, {99.0, 5.0}}, {{97.0, 5.0}}, 98.0, true},
+      {"behind a top past the book", {{100.0, 10.0}, {99.0, 5.0}}, {{97.0, 5.0}}, 96.0, false},
+      {"behind the top of a side that was empty", {}, {{100.0, 5.0}}, 99.0, false},
+      {"a side that is empty now", {{100.0, 10.0}}, {}, 98.0, true},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    atALevel(kInTurn,
+             [&](SidedSimulator& sim)
+             {
+               sim.levels(c.before, {{101.0, 5.0}});
+               sim.top(c.top, {{101.0, 5.0}});
+               sim.rest(sim.order(1, 1.0, c.price));
+               sim.print(c.price, 1.0);
+               EXPECT_EQ(sim.filledRaw(1), c.nobodyThere ? raw(1.0) : 0);
+             });
+  }
+}
+
 // === Prices the data says nothing about ===
 
 namespace
@@ -1397,6 +1464,36 @@ TEST(QueueLevel, ALevelThatBecomesKnownIsReportedOnceAndMeasuredFromThere)
                    EXPECT_EQ(takeUpdates(sim), (Trail{"1: 45 of 45"}));
                  });
   }
+}
+
+TEST(QueueLevel, ASliceShownOnABarReportsItsPlace)
+{
+  atALevel(kInTurn,
+           [](SidedSimulator& sim)
+           {
+             sim.exec.setIcebergRefreshLatency(100);
+             levelOf(sim, 10.0);
+             sim.rest(sim.sliced(1, 4.0, 2.0, 100.0));
+             sim.print(100.0, 12.0);
+             EXPECT_EQ(sim.take(), (Trail{"PARTIALLY_FILLED 1 2@100 maker"}));
+             takeUpdates(sim);
+             sim.at(100).step(101.0);
+             EXPECT_EQ(takeUpdates(sim), (Trail{"1: 0 of 0"}));
+           });
+}
+
+TEST(QueueLevel, AFractionOfOneTurnsTheUpdatesOff)
+{
+  atALevel(kModelsWithAQueue,
+           [](SidedSimulator& sim)
+           {
+             sim.exec.setQueuePositionMinChangeFraction(1.0);
+             levelOf(sim, 10.0);
+             sim.rest(sim.order(1, 1.0, 100.0));
+             sim.print(100.0, 10.0);
+             noLevel(sim);
+             EXPECT_EQ(takeUpdates(sim), kNothing);
+           });
 }
 
 // === Runs and symbols ===

@@ -17,6 +17,19 @@ options) accept.
 | `post_only`   | Reject any limit that would cross. Same as before this task.                                                                    |
 | `reduce_only` (orthogonal flag) | Order may only reduce the open position. Rejected if it would open/grow; truncated if it would overshoot flat.   |
 
+A stop-limit or take-profit-limit order follows the same rules at the
+moment it triggers, because that is when it enters the book:
+
+- `ioc` takes what the book shows within the limit and cancels the rest.
+- `fok` fills in full or is rejected with `fok_not_fillable`.
+- `post_only` is rejected with `late_post_only_crossed` if it would cross.
+  The venue accepted it earlier, so the reason tells it apart from a
+  refusal at submit.
+
+When the price that triggered the order is already past its limit, the
+order cannot trade there: `gtc`, `gtd` and `post_only` rest, `ioc` is
+cancelled and `fok` is rejected.
+
 The TOB liquidity assumption for FOK is a simplification — only the
 best level is consulted. Deeper-walk FOK is a follow-up.
 

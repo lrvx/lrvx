@@ -840,18 +840,6 @@ void SimulatedExecutor::finishSubmission(const Order& order, std::optional<int64
 void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrivedNs,
                                    bool waitsForTrigger)
 {
-  const auto refuse = [&](const char* reason)
-  {
-    if (arrival == Arrival::REPLACED)
-    {
-      finishOrder(order, OrderEventStatus::CANCELED);
-      return;
-    }
-    _iceberg.erase(order.id);
-    dropRequestsAbout(order.id);
-    emitRejected(order, reason);
-  };
-
   if (takeEndedLeg(order.id))
   {
     finishOrder(order, OrderEventStatus::CANCELED);
@@ -874,15 +862,32 @@ void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrived
     emitEvent(OrderEventStatus::PENDING_TRIGGER, order);
     return;
   }
+  enterBook(order, arrival);
+}
+
+void SimulatedExecutor::enterBook(Order& order, Arrival arrival, int64_t triggerBoundRaw)
+{
+  const auto refuse = [&](const char* reason)
+  {
+    if (arrival == Arrival::REPLACED)
+    {
+      finishOrder(order, OrderEventStatus::CANCELED);
+      return;
+    }
+    _iceberg.erase(order.id);
+    dropRequestsAbout(order.id);
+    emitRejected(order, reason);
+  };
+  const bool limited = fillsAsLimit(order.type);
 
   // POST_ONLY: reject any limit that would cross the book (taker semantics
   // are not allowed for post-only). Real exchanges reject these on submit;
   // the simulator must do the same so backtests don't silently fill them
   // as makers via the queue tracker on subsequent ticks.
-  if (order.type == OrderType::LIMIT && order.timeInForce == TimeInForce::POST_ONLY &&
-      crossesBook(order))
+  if (limited && order.timeInForce == TimeInForce::POST_ONLY &&
+      crossesBook(order, triggerBoundRaw))
   {
-    refuse(arrival == Arrival::ACKNOWLEDGED ? "late_post_only_crossed" : "");
+    refuse(arrival == Arrival::SUBMITTED ? "" : "late_post_only_crossed");
     return;
   }
 
@@ -893,11 +898,11 @@ void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrived
   //   SinglePrice — accept only if TOB price exactly matches the
   //                 order's limit AND TOB qty >= order qty; otherwise
   //                 reject with "fok_unfillable".
-  if (order.type == OrderType::LIMIT && order.timeInForce == TimeInForce::FOK)
+  if (limited && order.timeInForce == TimeInForce::FOK)
   {
     const MarketState& state = getMarketState(order.symbol);
     const bool buys = order.side == Side::BUY;
-    const bool canCross = crossesBook(order);
+    const bool canCross = crossesBook(order, triggerBoundRaw);
     const bool exactLevel =
         order.price.raw() == (buys ? state.bestAskRaw : state.bestBidRaw);
     const bool sizeOk = (buys ? state.bestAskQtyRaw : state.bestBidQtyRaw) >=
@@ -912,12 +917,12 @@ void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrived
 
   // The order is arriving, not resting: if it crosses, it is the aggressor and
   // it pays the touch.
-  if (tryFillOrder(order))
+  if (tryFillOrder(order, triggerBoundRaw))
   {
     return;
   }
   // IOC: cancel what did not trade instead of resting it.
-  if (order.type == OrderType::LIMIT && order.timeInForce == TimeInForce::IOC)
+  if (limited && order.timeInForce == TimeInForce::IOC)
   {
     takeEndedLeg(order.id);
     finishOrder(order, OrderEventStatus::CANCELED);
@@ -964,11 +969,20 @@ void SimulatedExecutor::restOrder(const Order& order)
   noteExpiry(order);
 }
 
-bool SimulatedExecutor::crossesBook(const Order& order)
+bool SimulatedExecutor::crossesBook(const Order& order, int64_t triggerBoundRaw)
 {
+  const bool buys = order.side == Side::BUY;
+  // A stop-limit armed at a price past its own limit cannot trade there: it
+  // waits at the limit, which is what a venue does with a stop-limit triggered
+  // on a gap.
+  if (triggerBoundRaw != 0 && (buys ? triggerBoundRaw > order.price.raw()
+                                    : triggerBoundRaw < order.price.raw()))
+  {
+    return false;
+  }
   const MarketState& state = getMarketState(order.symbol);
-  return order.side == Side::BUY ? state.hasAsk && order.price.raw() >= state.bestAskRaw
-                                 : state.hasBid && order.price.raw() <= state.bestBidRaw;
+  return buys ? state.hasAsk && order.price.raw() >= state.bestAskRaw
+              : state.hasBid && order.price.raw() <= state.bestBidRaw;
 }
 
 bool SimulatedExecutor::preventSelfTrade(Order& order)
@@ -2628,7 +2642,7 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
   int64_t levelQtyRaw = buys ? state.bestAskQtyRaw : state.bestBidQtyRaw;
   if (!fillsAsMarket(order.type))
   {
-    if (!crossesBook(order))
+    if (!crossesBook(order, triggerBoundRaw))
     {
       return false;
     }
@@ -2650,20 +2664,21 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
     return false;
   }
 
-  // A stop-limit armed at a price past its own limit cannot trade there: it
-  // rests instead, which is what a venue does with a stop-limit triggered on a
-  // gap. Decided before the walk, so a refused fill does not eat depth on its
-  // way out.
-  if (triggerBoundRaw != 0 && !fillsAsMarket(order.type))
+  // A conditional order may not print better than the price that armed it. On
+  // bar data the trigger is tested against a synthetic bid = ask = extreme, so
+  // without this bound a take-profit sell at 105 books the bar's 110 high -- a
+  // price the order had no claim on, since it only existed once the bar was
+  // over. The bound is one-sided: a stop armed at 95 on a bar that traded to
+  // 90 still pays 90, because that is the adverse side and the order really
+  // was in the market for it.
+  const auto noBetterThanTrigger = [&](int64_t priceRaw)
   {
-    const bool beyondLimit =
-        (order.side == Side::BUY && triggerBoundRaw > order.price.raw()) ||
-        (order.side == Side::SELL && triggerBoundRaw < order.price.raw());
-    if (beyondLimit)
+    if (triggerBoundRaw == 0)
     {
-      return false;
+      return priceRaw;
     }
-  }
+    return buys ? std::max(priceRaw, triggerBoundRaw) : std::min(priceRaw, triggerBoundRaw);
+  };
 
   // A taker walks the visible ladder instead of printing its whole size at the
   // touch, and what it ate is gone for the next order in this same step. The
@@ -2680,7 +2695,7 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
   const LadderWalk walk = consumeLadder(order.symbol, order.side, remainingQty.raw(), limitRaw);
   const bool covered = walk.takenRaw >= remainingQty.raw();
   const Quantity taken = Quantity::fromRaw(walk.takenRaw);
-  if (walk.walked && !covered && triggerBoundRaw == 0 && order.type == OrderType::LIMIT &&
+  if (walk.walked && !covered && fillsAsLimit(order.type) &&
       order.timeInForce == TimeInForce::IOC)
   {
     // An IOC takes what is shown and no more; the caller cancels the rest.
@@ -2688,7 +2703,8 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
     {
       _iceberg.erase(order.id);
       const BetweenBooks between{_betweenBooks, order};
-      executeFill(order, walk.notional / taken, taken, /*isMaker=*/false);
+      executeFill(order, Price::fromRaw(noBetterThanTrigger((walk.notional / taken).raw())),
+                  taken, /*isMaker=*/false);
     }
     return false;
   }
@@ -2698,18 +2714,7 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
     fillPriceRaw = covered ? (walk.notional / taken).raw() : walk.worstPriceRaw;
   }
 
-  // A conditional order may not print better than the price that armed it. On
-  // bar data the trigger is tested against a synthetic bid = ask = extreme, so
-  // without this bound a take-profit sell at 105 books the bar's 110 high -- a
-  // price the order had no claim on, since it only existed once the bar was
-  // over. The bound is one-sided: a stop armed at 95 on a bar that traded to
-  // 90 still pays 90, because that is the adverse side and the order really
-  // was in the market for it.
-  if (triggerBoundRaw != 0)
-  {
-    fillPriceRaw = (order.side == Side::BUY) ? std::max(fillPriceRaw, triggerBoundRaw)
-                                             : std::min(fillPriceRaw, triggerBoundRaw);
-  }
+  fillPriceRaw = noBetterThanTrigger(fillPriceRaw);
 
   // Apply slippage only to market-style fills (limit makers trade at posted price).
   // A price the model moved off the tick is snapped back onto it against the
@@ -3353,14 +3358,7 @@ void SimulatedExecutor::triggerConditionalOrder(Order order)
   // stop carries its moving trigger in the trailing state, which the caller
   // has already copied onto the order by the time it fires; an order with no
   // trigger price at all carries no bound.
-  const int64_t triggerBoundRaw = order.triggerPrice.raw();
-
-  // A triggered conditional order enters the book now, so it is the aggressor
-  // if it crosses.
-  if (!tryFillOrder(order, triggerBoundRaw))
-  {
-    restOrder(order);
-  }
+  enterBook(order, Arrival::TRIGGERED, order.triggerPrice.raw());
   releaseHeldRequests();
 }
 

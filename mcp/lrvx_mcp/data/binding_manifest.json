@@ -26632,6 +26632,11 @@
         },
         {
           "kind": "method",
+          "name": "enterBook",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "executeFill",
           "parent": "SimulatedExecutor"
         },

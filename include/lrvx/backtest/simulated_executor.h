@@ -629,12 +629,16 @@ class SimulatedExecutor : public IOrderExecutor
     SUBMITTED = 0,
     ACKNOWLEDGED = 1,
     REPLACED = 2,
+    TRIGGERED = 3,
   };
   // An order the venue has accepted meets the market: it is refused, waits on
   // its trigger, fills, or rests.
   void placeOrder(Order order, Arrival arrival, int64_t arrivedNs, bool waitsForTrigger);
+  // The order reaches the book, and its time in force decides what happens to
+  // a part that does not trade. `triggerBoundRaw` as in tryFillOrder.
+  void enterBook(Order& order, Arrival arrival, int64_t triggerBoundRaw = 0);
   void restOrder(const Order& order);
-  bool crossesBook(const Order& order);
+  bool crossesBook(const Order& order, int64_t triggerBoundRaw = 0);
   // Settles `order` against our own resting orders it would trade with.
   // Returns false when that refused it.
   bool preventSelfTrade(Order& order);

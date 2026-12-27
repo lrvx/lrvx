@@ -400,6 +400,12 @@ the `TRIGGERED` event reports the arming price. A stop-limit is additionally cap
 one armed at a price past that limit cannot trade there and rests instead, the way a venue treats a
 stop-limit triggered on a gap.
 
+A STOP_LIMIT or TAKE_PROFIT_LIMIT order enters the book when it triggers, and its time in force
+applies then: an IOC takes what the book shows within the limit and is `CANCELED` for the rest, a FOK
+fills in full or is `REJECTED` with `fok_not_fillable`, a POST_ONLY that would cross is `REJECTED`
+with `late_post_only_crossed`. Armed at a price past its limit, an IOC or FOK order does not rest:
+the first is canceled, the second rejected.
+
 ### OCO orders
 
 ```cpp

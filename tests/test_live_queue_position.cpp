@@ -139,6 +139,18 @@ TEST(LiveQueuePositionEstimator, OrderRemovedOnFullFill)
   EXPECT_FALSE(est.snapshot(1).has_value());
 }
 
+TEST(LiveQueuePositionEstimator, ATradeThatFillsTheOrderRemovesIt)
+{
+  LiveQueuePositionEstimator est;
+  est.onOrderPlaced(BTC, Side::BUY, Price::fromDouble(50000.0),
+                    1, Quantity::fromDouble(0.5),
+                    Quantity::fromDouble(2.0), 0);
+  est.onTrade(BTC, Price::fromDouble(50000.0), Quantity::fromDouble(2.4), 1 * SEC);
+  EXPECT_TRUE(est.snapshot(1).has_value());
+  est.onTrade(BTC, Price::fromDouble(50000.0), Quantity::fromDouble(0.1), 2 * SEC);
+  EXPECT_FALSE(est.snapshot(1).has_value());
+}
+
 TEST(LiveQueuePositionEstimator, MultipleOrdersTrackedIndependently)
 {
   LiveQueuePositionEstimator est;

@@ -326,6 +326,65 @@ TEST(LimitOrderFills, ATradeGoesThroughOneSideOfAQuoteAtATime)
                });
 }
 
+TEST(LimitOrderFills, NobodyIsLeftInTheQueueOfAPriceTheMarketPassed)
+{
+  onEveryMove(kModelsWithAQueue,
+              [](SidedSimulator& sim, const Move& move)
+              {
+                sim.levels({{100.0, 500.0}}, {{101.0, 5.0}});
+                sim.rest(sim.order(1, 1.0, 100.0));
+                move.play(sim);
+                ASSERT_EQ(sim.events.size(), 1u);
+                EXPECT_EQ(sim.events[0].status, OrderEventStatus::FILLED);
+                EXPECT_EQ(sim.events[0].queueAhead, Quantity{});
+                EXPECT_EQ(sim.events[0].queueTotal, Quantity{});
+              });
+}
+
+TEST(LimitOrderFills, TheOrdersATradePassedFillBeforeTheOnesAtItsPrice)
+{
+  onEitherSide(kModelsWithAQueue,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{98.0, 7.0}}, {{101.0, 5.0}});
+                 sim.rest(sim.order(2, 1.0, 99.0));
+                 sim.rest(sim.order(1, 1.0, 100.0));
+                 sim.print(99.0, 5.0);
+                 EXPECT_EQ(sim.take(), (Trail{"FILLED 1 1@100 maker", "FILLED 2 1@99 maker"}));
+               });
+}
+
+TEST(LimitOrderFills, ASideThatWentEmptyDoesNotKeepItsLastPrice)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{98.0, 5.0}}, {{99.0, 5.0}});
+                 sim.levels({{98.0, 5.0}}, {});
+                 sim.rest(sim.order(1, 1.0, 100.0));
+                 sim.levels({{98.0, 5.0}}, {});
+                 sim.top({{98.0, 5.0}}, {});
+                 EXPECT_EQ(sim.take(), kNothing);
+               });
+}
+
+TEST(LimitOrderFills, AMarketOrderThatWaitedForDataTakesTheFirstPrice)
+{
+  for (const Feed kind : kFeeds)
+  {
+    SCOPED_TRACE(nameOf(kind));
+    onEitherSide(kEveryModel,
+                 [&](SidedSimulator& sim)
+                 {
+                   sim.rest(market(1, sim.side, 1.0));
+                   sim.feed(kind, 100.0);
+                   ASSERT_EQ(sim.events.size(), 1u);
+                   EXPECT_EQ(sim.events[0].status, OrderEventStatus::FILLED);
+                   EXPECT_FALSE(sim.events[0].isMaker);
+                 });
+  }
+}
+
 TEST(LimitOrderFills, TheOrdersOfAnotherSymbolStay)
 {
   for (const SymbolId symbol : {SymbolId{2}, SymbolId{256}, SymbolId{300}})
@@ -524,6 +583,22 @@ TEST(LimitOrderFills, AnIcebergThePriceWentThroughStartsWithWhatIsLeftOfItsSlice
               });
 }
 
+TEST(LimitOrderFills, ATradeAtThePriceLeavesOutTheSliceThatIsNotShownYet)
+{
+  onEveryMove(kModelsWithAQueue,
+              [](SidedSimulator& sim, const Move& move)
+              {
+                sim.exec.setIcebergRefreshLatency(100);
+                sim.rest(sim.sliced(1, 6.0, 2.0, 100.0));
+                move.play(sim);
+                EXPECT_EQ(sim.take(), (Trail{"PARTIALLY_FILLED 1 2@100 maker"}));
+                sim.levels({{99.0, 5.0}}, {{101.0, 5.0}});
+                sim.rest(sim.order(2, 1.0, 100.0));
+                sim.print(100.0, 1.0);
+                EXPECT_EQ(sim.take(), (Trail{"FILLED 2 1@100 maker"}));
+              });
+}
+
 TEST(LimitOrderFills, ASliceThatIsNotShownYetWaitsForItsTime)
 {
   onEveryMove(kEveryModel,
@@ -547,6 +622,22 @@ TEST(LimitOrderFills, ASliceThatIsNotShownYetWaitsForItsTime)
 }
 
 // === A strategy that acts inside a fill ===
+
+TEST(LimitOrderFills, AnIcebergAFillMadeSmallerTradesTheSliceItShowsNow)
+{
+  onEitherSide(kInTurn,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{99.0, 7.0}}, {{101.0, 5.0}});
+                 sim.rest(sim.order(1, 1.0, 100.0));
+                 sim.rest(sim.sliced(2, 6.0, 4.0, 100.0));
+                 onFirstFillOf(sim, 1, [&]
+                               { sim.exec.replaceOrder(2, sim.sliced(2, 6.0, 2.0, 100.0)); });
+                 sim.print(100.0, 5.0);
+                 EXPECT_EQ(sim.take(), (Trail{"FILLED 1 1@100 maker", "REPLACED 2->2",
+                                              "PARTIALLY_FILLED 2 2@100 maker"}));
+               });
+}
 
 TEST(LimitOrderFills, AFillCanCancelTheNextOneOfTheSameEvent)
 {
@@ -1183,6 +1274,134 @@ TEST(LimitOrderFills, ALevelNobodyReportedIsNotCalledEmpty)
                });
 }
 
+TEST(LimitOrderFills, WithoutABookThePlaceOfAnOrderIsUnknown)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.rest(sim.order(1, 1.0, 100.0));
+                 sim.print(101.0, 1.0);
+                 sim.print(102.0, 1.0);
+                 ASSERT_EQ(sim.marketPositions.size(), 1u);
+                 EXPECT_EQ(sim.marketPositions[0].marketPosition, MarketPosition::Unknown);
+                 EXPECT_EQ(lastDistance(sim), 0);
+               });
+  // Nor does a book without a price say more.
+  onEitherSide(kNoModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.rest(sim.order(1, 1.0, 100.0));
+                 sim.levels({}, {});
+                 ASSERT_EQ(sim.marketPositions.size(), 1u);
+                 EXPECT_EQ(sim.marketPositions[0].marketPosition, MarketPosition::Unknown);
+               });
+}
+
+TEST(LimitOrderFills, AnOrderTheOtherSideReachedIsCrossedBeforeItFills)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{99.0, 5.0}}, {{101.0, 5.0}});
+                 sim.rest(sim.order(1, 1.0, 100.0));
+                 sim.levels({{99.0, 5.0}}, {{100.0, 5.0}});
+                 ASSERT_FALSE(sim.marketPositions.empty());
+                 EXPECT_EQ(sim.marketPositions.back().marketPosition, MarketPosition::Crossed);
+                 EXPECT_EQ(sim.take(), (Trail{"FILLED 1 1@100 maker"}));
+               });
+}
+
+TEST(LimitOrderFills, ThereIsNoDistanceToASideThatIsEmpty)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.rest(sim.order(1, 1.0, 100.0));
+                 sim.levels({}, {{101.0, 5.0}});
+                 ASSERT_EQ(sim.marketPositions.size(), 1u);
+                 EXPECT_EQ(lastDistance(sim), 0);
+               });
+}
+
+TEST(LimitOrderFills, ALevelBelowABookATakerEmptiedIsNotCalledEmpty)
+{
+  onEitherSide(kModelsWithAQueue,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{100.0, 5.0}, {99.0, 5.0}}, {{101.0, 5.0}});
+                 sim.rest(sim.order(1, 1.0, 95.0));
+                 const Side other = sim.side == Side::BUY ? Side::SELL : Side::BUY;
+                 sim.exec.submitOrder(market(2, other, 10.0));
+                 sim.print(101.0, 1.0);
+                 ASSERT_FALSE(sim.marketPositions.empty());
+                 EXPECT_EQ(sim.marketPositions.back().marketPosition, MarketPosition::MidSpread);
+               });
+}
+
+// The order rests in symbol 2, and the event that reports it is one of symbol 1.
+TEST(LimitOrderFills, ANewPlaceIsReportedWithTheNextEventOfAnySymbol)
+{
+  onEitherSide(
+      kEveryModel,
+      [](SidedSimulator& sim)
+      {
+        sim.levels({{99.0, 5.0}}, {{101.0, 5.0}});
+        sim.rest(sim.order(1, 1.0, 100.0));
+        sim.book(50.0, 51.0);
+        ASSERT_EQ(sim.marketPositions.size(), 1u);
+        EXPECT_EQ(sim.marketPositions[0].marketPosition, MarketPosition::MidSpread);
+
+        // It takes every offer there is.
+        sim.exec.submitOrder(sim.order(2, 5.0, 101.0));
+        sim.book(50.0, 51.0);
+        ASSERT_EQ(sim.marketPositions.size(), 2u);
+        EXPECT_EQ(sim.marketPositions[1].marketPosition, MarketPosition::Unknown);
+      },
+      /*symbol=*/2);
+}
+
+TEST(LimitOrderFills, AWaitingMarketOrderHasNoPlace)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{99.0, 5.0}}, {});
+                 sim.rest(market(1, sim.side, 1.0));
+                 sim.levels({{98.0, 5.0}}, {});
+                 EXPECT_EQ(sim.marketPositions.size(), 0u);
+                 sim.print(101.0, 1.0);
+                 EXPECT_EQ(sim.take(), (Trail{"FILLED 1 1@101 taker"}));
+               });
+}
+
+TEST(LimitOrderFills, AnOrderCancelledByTheUpdateBeforeItsOwnIsNotReported)
+{
+  for (const OrderEventStatus status :
+       {OrderEventStatus::QUEUE_POSITION_UPDATED, OrderEventStatus::MARKET_POSITION_CHANGED})
+  {
+    SCOPED_TRACE(status == OrderEventStatus::QUEUE_POSITION_UPDATED ? "queue" : "market");
+    onEitherSide(kModelsWithAQueue,
+                 [&](SidedSimulator& sim)
+                 {
+                   sim.levels({{100.0, 10.0}}, {{101.0, 5.0}});
+                   sim.rest(sim.order(1, 1.0, 100.0));
+                   sim.rest(sim.order(2, 1.0, 100.0));
+                   std::vector<OrderId> reported;
+                   sim.exec.setOrderEventCallback(
+                       [&](const OrderEvent& ev)
+                       {
+                         if (ev.status == status)
+                         {
+                           reported.push_back(ev.order.id);
+                           sim.exec.cancelOrder(2);
+                         }
+                       });
+                   sim.levels({{100.0, 5.0}}, {{101.0, 5.0}});
+                   EXPECT_EQ(reported, (std::vector<OrderId>{1}));
+                 });
+  }
+}
+
 // === Immediate or cancel ===
 
 TEST(LimitOrderFills, AnImmediateOrderTradesWhatTheBookShowsAndNoMore)
@@ -1330,4 +1549,173 @@ TEST(LimitOrderFills, OtherTakersFillInFullAtTheDeepestLevelTheyReach)
                  EXPECT_EQ(without(sim.take(), {"SUBMITTED", "ACCEPTED"}),
                            (Trail{"FILLED 1 10@101 taker", "FILLED 2 10@102 taker", "FILLED 3 10@102 taker"}));
                });
+}
+
+TEST(LimitOrderFills, AQuoteWithoutASizeFillsAnImmediateOrderInFull)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{99.0, 5.0}}, {{101.0, 0.0}});
+                 sim.exec.submitOrder(sim.order(1, 10.0, 101.0, TimeInForce::IOC));
+                 sim.top({{99.0, 5.0}}, {{101.0, 0.0}});
+                 sim.exec.submitOrder(sim.order(2, 10.0, 101.0, TimeInForce::IOC));
+                 EXPECT_EQ(without(sim.take(), {"SUBMITTED", "ACCEPTED"}),
+                           (Trail{"FILLED 1 10@101 taker", "FILLED 2 10@101 taker"}));
+               });
+}
+
+TEST(LimitOrderFills, TheSameTopOfTheBookTwiceIsOneLevel)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.top({{99.0, 5.0}}, {{101.0, 5.0}});
+                 sim.top({{99.0, 5.0}}, {{101.0, 5.0}});
+                 sim.exec.submitOrder(sim.order(1, 10.0, 101.0, TimeInForce::IOC));
+                 EXPECT_EQ(sim.take(), (Trail{"SUBMITTED 1", "ACCEPTED 1",
+                                              "PARTIALLY_FILLED 1 5@101 taker", "CANCELED 1"}));
+               });
+}
+
+TEST(LimitOrderFills, AnImmediateIcebergHidesNothingDuringItsFill)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{99.0, 5.0}}, {{101.0, 3.0}});
+                 Order order = sim.sliced(1, 10.0, 2.0, 101.0);
+                 order.timeInForce = TimeInForce::IOC;
+                 int64_t hidden = -1;
+                 onFirstFillOf(sim, 1, [&]
+                               { hidden = sim.exec.icebergHiddenRemainingRaw(1); });
+                 sim.exec.submitOrder(order);
+                 EXPECT_EQ(sim.take(), (Trail{"SUBMITTED 1", "ACCEPTED 1",
+                                              "PARTIALLY_FILLED 1 3@101 taker", "CANCELED 1"}));
+                 EXPECT_EQ(hidden, 0);
+               });
+}
+
+TEST(LimitOrderFills, AReplacementOfAnImmediateOrderFromItsFillComesTooLate)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{99.0, 5.0}}, {{101.0, 1.0}});
+                 onFirstFillOf(sim, 1, [&]
+                               { sim.exec.replaceOrder(1, sim.order(1, 5.0, 100.0)); });
+                 sim.exec.submitOrder(sim.order(1, 10.0, 101.0, TimeInForce::IOC));
+                 EXPECT_EQ(sim.take(), (Trail{"SUBMITTED 1", "ACCEPTED 1",
+                                              "PARTIALLY_FILLED 1 1@101 taker", "CANCELED 1",
+                                              "REPLACE_REJECTED 1 unknown_order"}));
+                 EXPECT_FALSE(sim.listed(1));
+               });
+}
+
+TEST(LimitOrderFills, TheIdOfAnImmediateLegIsFreeOnceItsPairEndedIt)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{99.0, 5.0}}, {{101.0, 1.0}});
+                 OCOParams pair;
+                 pair.order1 = sim.order(1, 1.0, 95.0);
+                 pair.order2 = sim.order(2, 10.0, 101.0, TimeInForce::IOC);
+                 onFirstFillOf(sim, 2, [&]
+                               { sim.print(94.0, 1.0); });
+                 sim.exec.submitOCO(pair);
+                 EXPECT_EQ(sim.trailOf(2).back(), "CANCELED 2");
+                 EXPECT_FALSE(sim.listed(1));
+                 EXPECT_FALSE(sim.listed(2));
+                 sim.take();
+                 sim.rest(sim.order(2, 1.0, 90.0));
+                 EXPECT_TRUE(sim.listed(2));
+               });
+}
+
+TEST(LimitOrderFills, AFillOrKillOrderDoesNotCountTheSizeOfABookBeforeABar)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 sim.levels({{99.0, 5.0}}, {{101.0, 50.0}});
+                 sim.step(101.0);
+                 sim.exec.submitOrder(sim.order(1, 10.0, 101.0, TimeInForce::FOK));
+                 EXPECT_EQ(without(sim.take(), {"SUBMITTED", "ACCEPTED"}),
+                           (Trail{"REJECTED 1 fok_not_fillable"}));
+               });
+}
+
+TEST(LimitOrderFills, TheLastTradeHasNoSizeToMeasureAnImpactAgainst)
+{
+  onEitherSide(kEveryModel,
+               [](SidedSimulator& sim)
+               {
+                 SlippageProfile impact;
+                 impact.model = SlippageModel::VOLUME_IMPACT;
+                 impact.impactCoeff = 0.01;
+                 sim.exec.setDefaultSlippage(impact);
+                 sim.levels({{99.0, 5.0}}, {{101.0, 5.0}});
+                 sim.print(101.0, 1.0);
+                 sim.levels({{99.0, 5.0}}, {});
+                 sim.exec.submitOrder(market(1, sim.side, 5.0));
+                 EXPECT_EQ(without(sim.take(), {"SUBMITTED", "ACCEPTED"}),
+                           (Trail{"FILLED 1 5@101 taker"}));
+               });
+}
+
+// A stop-limit and a take-profit-limit reach the book when they trigger.
+TEST(LimitOrderFills, ATriggeredOrderFollowsItsTimeInForce)
+{
+  struct Case
+  {
+    const char* name;
+    TimeInForce tif;
+    double qty;
+    double limit;
+    Simulator::Levels theirs;
+    Trail expected;
+    double left;
+  };
+  const Simulator::Levels offers{{105.0, 1.0}, {106.0, 2.0}, {107.0, 9.0}};
+  const Case cases[] = {
+      {"rests", TimeInForce::GTC, 10.0, 106.0, {{107.0, 9.0}}, {}, 10.0},
+      {"fills", TimeInForce::GTC, 10.0, 106.0, offers, {"FILLED 1 10@106 taker"}, 0.0},
+      {"past its limit rests", TimeInForce::GTC, 10.0, 104.5, {{104.0, 9.0}}, {}, 10.0},
+
+      {"ioc in part", TimeInForce::IOC, 10.0, 106.0, offers, {"PARTIALLY_FILLED 1 3@105.667 taker", "CANCELED 1"}, 0.0},
+      {"ioc in full", TimeInForce::IOC, 3.0, 106.0, offers, {"FILLED 1 3@105.667 taker"}, 0.0},
+      {"ioc no better than the trigger", TimeInForce::IOC, 10.0, 106.0, {{104.0, 1.0}}, {"PARTIALLY_FILLED 1 1@105 taker", "CANCELED 1"}, 0.0},
+      {"ioc without a cross", TimeInForce::IOC, 10.0, 106.0, {{107.0, 9.0}}, {"CANCELED 1"}, 0.0},
+      {"ioc past its limit", TimeInForce::IOC, 10.0, 104.5, {{104.0, 9.0}}, {"CANCELED 1"}, 0.0},
+
+      {"fok in full", TimeInForce::FOK, 1.0, 106.0, offers, {"FILLED 1 1@105 taker"}, 0.0},
+      {"fok too large", TimeInForce::FOK, 10.0, 106.0, offers, {"REJECTED 1 fok_not_fillable"}, 0.0},
+      {"fok past its limit", TimeInForce::FOK, 1.0, 104.5, {{104.0, 9.0}}, {"REJECTED 1 fok_not_fillable"}, 0.0},
+
+      {"post only rests", TimeInForce::POST_ONLY, 1.0, 106.0, {{107.0, 9.0}}, {}, 1.0},
+      {"post only crosses", TimeInForce::POST_ONLY, 1.0, 106.0, offers, {"REJECTED 1 late_post_only_crossed"}, 0.0},
+      {"post only past its limit", TimeInForce::POST_ONLY, 1.0, 104.5, {{104.0, 9.0}}, {}, 1.0},
+  };
+  for (const Case& c : cases)
+  {
+    for (const OrderType type : {OrderType::STOP_LIMIT, OrderType::TAKE_PROFIT_LIMIT})
+    {
+      SCOPED_TRACE(std::string(c.name) + (type == OrderType::STOP_LIMIT ? ", stop" : ", take profit"));
+      onEitherSide(kEveryModel,
+                   [&](SidedSimulator& sim)
+                   {
+                     sim.levels({{103.0, 5.0}}, c.theirs);
+                     Order order = sim.order(1, c.qty, c.limit, c.tif);
+                     order.type = type;
+                     order.triggerPrice = sim.price(105.0);
+                     sim.exec.submitOrder(order);
+                     EXPECT_EQ(sim.take(), (Trail{"SUBMITTED 1", "ACCEPTED 1", "PENDING_TRIGGER 1"}));
+                     sim.print(105.0, 1.0);
+                     EXPECT_EQ(sim.take(), concat({{"TRIGGERED 1"}, c.expected}));
+                     EXPECT_EQ(sim.left(1), c.left);
+                     EXPECT_EQ(sim.listed(1), c.left > 0.0);
+                   });
+    }
+  }
 }
