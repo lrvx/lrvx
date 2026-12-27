@@ -187,8 +187,11 @@ TEST(VenueAvailability, RandomOutagesSamplePoissonProcess)
                        OnOutage::HOLD,
                        /*seed=*/42);
   // Advance through a 10-day window; expect roughly 100 outages.
-  const int64_t tenDaysNs = 10LL * 86400LL * 1'000'000'000LL;
-  va.isUp(tenDaysNs);
+  constexpr int64_t kHourNs = 3600LL * 1'000'000'000LL;
+  for (int64_t hour = 0; hour < 10 * 24; ++hour)
+  {
+    va.isUp(hour * kHourNs);
+  }
   const auto& out = va.outages();
   EXPECT_GE(out.size(), 60u);  // loose Poisson tolerance
   EXPECT_LE(out.size(), 160u);
