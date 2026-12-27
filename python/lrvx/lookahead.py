@@ -12,6 +12,15 @@ Patterns that fire (N is always a positive integer literal):
 * ``shift_negative``: ``x.shift(-N)``, with the amount given
   positionally, as ``periods=-N`` or as ``**{"periods": -N}``, and
   ``np.roll(a, -N)`` / ``np.roll(a, shift=-N)``.
+* ``backfill_future``: ``x.bfill()``, ``x.backfill()`` or
+  ``x.fillna(method="bfill")`` (also ``"backfill"``) can fill a gap
+  with a later value.
+* ``rolling_centered``: ``x.rolling(..., center=True)`` can include
+  future rows in the window. The literal third positional argument
+  (``rolling(5, None, True)``) is checked too.
+* ``diff_negative``: ``x.diff(-N)`` or ``x.pct_change(-N)``, also
+  with ``periods=-N``, compares the current row with a later one.
+  The new keyword checks also accept a literal keyword dictionary.
 * ``forward_index_add``: a subscript read whose index, or one element
   of a tuple index, is ``i + N`` or ``N + i`` (``df.iloc[i + 1]``,
   ``arr[i + 5]``, ``df.iloc[i + 1, 0]``). Writes are not flagged.
@@ -32,8 +41,15 @@ Patterns that fire (N is always a positive integer literal):
 * ``future_attr_name``: any attribute named ``next_*``, ``future_*``
   or ``lookahead_*``.
 
-Offsets held in variables (``shift(-k)``, ``arr[i + n]``,
-``df.loc[t + delta]``) are not flagged: only literals are resolved.
+The pandas shift, backfill, fillna, diff and pct_change rules skip
+calls with literal ``axis=1`` or ``axis="columns"`` (including literal
+keyword dictionaries): those read within a row, not from future rows.
+A dynamic axis is not assumed to select columns.
+
+Offsets or options held in variables (``shift(-k)``, ``arr[i + n]``,
+``df.loc[t + delta]``, ``rolling(5, center=flag)``) are not flagged:
+only literals are resolved. The method-name checks do not infer receiver
+types.
 
 The detector returns a list of ``Finding`` objects; ``lrvx lint
 lookahead`` prints them, and ``validate_strategy_no_lookahead``
@@ -111,7 +127,7 @@ def _is_negative_int_literal(node: ast.AST) -> Optional[int]:
     return None
 
 
-def _dict_literal_int(node: ast.AST, key: str) -> Optional[ast.AST]:
+def _dict_literal_arg(node: ast.AST, key: str) -> Optional[ast.AST]:
     """If `node` is a literal ``{...}`` with a literal string key `key`,
     return the value expression for that key. Used to look inside
     ``foo(**{"periods": -1})`` -- a call whose only keyword argument is
@@ -119,8 +135,12 @@ def _dict_literal_int(node: ast.AST, key: str) -> Optional[ast.AST]:
     even though it never shows up as an ``ast.keyword`` with a name."""
     if not isinstance(node, ast.Dict):
         return None
-    for k, v in zip(node.keys, node.values):
-        if isinstance(k, ast.Constant) and k.value == key:
+    # A later dictionary key overrides an earlier one. An unresolved
+    # key or unpack might also override it, so do not guess past that.
+    for k, v in reversed(list(zip(node.keys, node.values))):
+        if not isinstance(k, ast.Constant):
+            return None
+        if k.value == key:
             return v
     return None
 
@@ -163,27 +183,37 @@ class _Visitor(ast.NodeVisitor):
 
     # ── shift(-N) on any object, and its numpy cousin np.roll(a, -N) ──
 
-    def _shift_arg(self, node: ast.Call) -> Optional[ast.AST]:
-        """The expression carrying the shift amount, from whichever
-        form the call used: positional, a `periods=` keyword (pandas),
-        or a `**{"periods": -1}` starred literal dict. Returns None if
-        none of those apply -- including the genuinely dynamic
-        `shift(-k)` / `**kwargs` forms, which are not statically
-        resolvable and are left alone rather than guessed at."""
-        if node.args:
-            return node.args[0]
+    def _keyword_arg(self, node: ast.Call, name: str) -> Optional[ast.AST]:
         for kw in node.keywords:
-            if kw.arg == "periods":
+            if kw.arg == name:
                 return kw.value
             if kw.arg is None:  # **something
-                val = _dict_literal_int(kw.value, "periods")
-                if val is not None:
-                    return val
+                value = _dict_literal_arg(kw.value, name)
+                if value is not None:
+                    return value
         return None
 
+    def _periods_arg(self, node: ast.Call) -> Optional[ast.AST]:
+        """Find pandas' first positional argument or literal `periods`
+        keyword. The literal check at the call site leaves dynamic
+        expressions such as `shift(-k)` alone."""
+        return node.args[0] if node.args else self._keyword_arg(node, "periods")
+
     def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
+        if isinstance(node.func, ast.Attribute) and node.func.attr in (
+            "shift", "bfill", "backfill", "fillna", "diff", "pct_change",
+        ):
+            axis = self._keyword_arg(node, "axis")
+            if isinstance(axis, ast.Constant) and (
+                (type(axis.value) is int and axis.value == 1)
+                or axis.value == "columns"
+            ):
+                # A column-wise operation cannot read future rows, but
+                # other expressions nested in the call may still do so.
+                self.generic_visit(node)
+                return
         if isinstance(node.func, ast.Attribute) and node.func.attr == "shift":
-            arg = self._shift_arg(node)
+            arg = self._periods_arg(node)
             if arg is not None:
                 neg = _is_negative_int_literal(arg)
                 if neg is not None:
@@ -214,6 +244,42 @@ class _Visitor(ast.NodeVisitor):
                         "the same way `.shift()` with a negative offset "
                         "does: elements from ahead of the current "
                         "position are rolled backward into it.",
+                        node,
+                    )
+        elif isinstance(node.func, ast.Attribute):
+            method = node.func.attr
+            fill_method = self._keyword_arg(node, "method") if method == "fillna" else None
+            if method in ("bfill", "backfill") or (
+                isinstance(fill_method, ast.Constant)
+                and fill_method.value in ("bfill", "backfill")
+            ):
+                self._add(
+                    "backfill_future",
+                    f"`.{method}()` with backfill can fill earlier gaps "
+                    "using later values.",
+                    node,
+                )
+            elif method == "rolling":
+                center = self._keyword_arg(node, "center")
+                if center is None and len(node.args) >= 3 and not any(
+                    isinstance(arg, ast.Starred) for arg in node.args[:3]
+                ):
+                    center = node.args[2]
+                if isinstance(center, ast.Constant) and center.value is True:
+                    self._add(
+                        "rolling_centered",
+                        "`.rolling(..., center=True)` can include future "
+                        "rows in the current window.",
+                        node,
+                    )
+            elif method in ("diff", "pct_change"):
+                arg = self._periods_arg(node)
+                neg = _is_negative_int_literal(arg) if arg is not None else None
+                if neg is not None:
+                    self._add(
+                        "diff_negative",
+                        f"`.{method}({neg})` compares the current row "
+                        "with a later row.",
                         node,
                     )
         self.generic_visit(node)

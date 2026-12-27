@@ -344,5 +344,115 @@ class MissedFormsTests(unittest.TestCase):
         self.assertIn("open_upper_slice_in_callback", [f.rule for f in report.findings])
 
 
+class PandasFutureCallTests(unittest.TestCase):
+    def test_backfill_forms_report_one_rule(self) -> None:
+        for expr in (
+            "s.bfill()", "s.backfill()", "s.fillna(method='bfill')",
+            "s.fillna(method='backfill')", "s.fillna(**{'method': 'bfill'})",
+        ):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(s):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], ["backfill_future"])
+                self.assertEqual(report.findings[0].line, 2)
+                self.assertTrue(report.findings[0].message)
+
+    def test_centered_rolling_forms_report_one_rule(self) -> None:
+        for expr in (
+            "s.rolling(5, center=True).mean()", "s.rolling(5, None, True)",
+            "s.rolling(5, **{'center': True}).mean()",
+        ):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(s):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], ["rolling_centered"])
+                self.assertEqual(report.findings[0].line, 2)
+                self.assertTrue(report.findings[0].message)
+
+    def test_negative_comparison_forms_report_one_rule(self) -> None:
+        for expr in (
+            "s.diff(-1)", "s.diff(periods=-2)", "s.diff(**{'periods': -3})",
+            "s.pct_change(-1)", "s.pct_change(periods=-2)",
+            "s.pct_change(**{'periods': -3})",
+        ):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(s):\n    return {expr}\n")
+                self.assertEqual([f.rule for f in report.findings], ["diff_negative"])
+                self.assertEqual(report.findings[0].line, 2)
+                self.assertIn("diff" if ".diff(" in expr else "pct_change", report.findings[0].message)
+
+    def test_nonfuture_and_dynamic_calls_stay_clean(self) -> None:
+        for expr in (
+            "s.ffill()", "s.pad()", "s.fillna(method='ffill')", "s.fillna('bfill')",
+            "s.fillna(method=method)", "s.fillna(**options)",
+            "s.rolling(5)", "s.rolling(5, center=False)", "s.rolling(5, None, False)",
+            "s.rolling(5, center=center)", "s.rolling(*args)", "s.rolling(5, **options)",
+            "s.diff()", "s.diff(1)", "s.diff(0)", "s.diff(-0)",
+            "s.diff(-n)", "s.diff(periods=-n)", "s.diff(**options)",
+            "s.pct_change()", "s.pct_change(periods=1)", "s.pct_change(-n)",
+            "s.pct_change(periods=-n)", "s.pct_change(**options)",
+            "s.fillna(**{'method': 'bfill', 'method': 'ffill'})",
+            "s.rolling(5, **{'center': True, 'center': False})",
+            "s.diff(**{'periods': -1, 'periods': 1})",
+            "s.diff(**{'periods': -1, **options})",
+        ):
+            with self.subTest(expr=expr):
+                report = lookahead.analyze_source(f"def signal(s):\n    return {expr}\n")
+                self.assertTrue(report.ok, f"unexpected findings: {report.findings}")
+
+    def test_nested_calls_retain_independent_findings_and_positions(self) -> None:
+        src = ("def signal(s):\n"
+               "    return s.bfill().rolling(5, center=True).mean().pct_change(-1)\n")
+        report = lookahead.analyze_source(src)
+        self.assertCountEqual([f.rule for f in report.findings],
+                              ["backfill_future", "rolling_centered", "diff_negative"])
+        self.assertTrue(all(f.line == 2 and f.snippet for f in report.findings))
+        payload = json.loads(lookahead.validate_strategy_no_lookahead(src))
+        self.assertFalse(payload["ok"])
+        self.assertCountEqual([f["rule"] for f in payload["findings"]],
+                              ["backfill_future", "rolling_centered", "diff_negative"])
+
+
+class PandasAxisTests(unittest.TestCase):
+    calls = (
+        ("bfill", "", "backfill_future"),
+        ("backfill", "", "backfill_future"),
+        ("fillna", "method='bfill', ", "backfill_future"),
+        ("fillna", "method='backfill', ", "backfill_future"),
+        ("diff", "-1, ", "diff_negative"),
+        ("pct_change", "periods=-1, ", "diff_negative"),
+        ("shift", "-1, ", "shift_negative"),
+    )
+
+    def test_literal_column_axes_are_clean(self) -> None:
+        for method, args, _ in self.calls:
+            for kw in ("axis=1", "axis='columns'", "**{'axis': 1}",
+                       "**{'axis': 'columns'}", "**{'axis': 0, 'axis': 1}"):
+                expr = f"df.{method}({args}{kw})"
+                with self.subTest(expr=expr):
+                    self.assertTrue(lookahead.analyze_source(expr).ok)
+
+    def test_row_and_unresolved_axes_remain_flagged(self) -> None:
+        for method, args, rule in self.calls:
+            for kw in ("axis=0", "axis='index'", "axis=axis",
+                       "**{'axis': 0}", "**{'axis': 'index'}",
+                       "**{'axis': 1, 'axis': 0}", "**{'axis': 1, **options}"):
+                expr = f"df.{method}({args}{kw})"
+                with self.subTest(expr=expr):
+                    report = lookahead.analyze_source(expr)
+                    self.assertEqual([f.rule for f in report.findings], [rule])
+
+    def test_column_axis_does_not_hide_nested_read_or_numpy_roll(self) -> None:
+        report = lookahead.analyze_source("df.shift(-1).bfill(axis=1)")
+        self.assertEqual([f.rule for f in report.findings], ["shift_negative"])
+        report = lookahead.analyze_source("np.roll(df, -1, axis=1)")
+        self.assertEqual([f.rule for f in report.findings], ["shift_negative"])
+
+    def test_all_literal_dict_arguments(self) -> None:
+        for expr in ("df.fillna(**{'method': 'bfill', 'axis': 1})",
+                     "df.diff(**{'periods': -1, 'axis': 'columns'})",
+                     "df.shift(**{'periods': -1, 'axis': 1})"):
+            with self.subTest(expr=expr):
+                self.assertTrue(lookahead.analyze_source(expr).ok)
+
+
 if __name__ == "__main__":
     unittest.main()
