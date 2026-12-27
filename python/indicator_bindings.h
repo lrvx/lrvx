@@ -125,8 +125,7 @@ template <typename T>
 auto bindSingleIndicator(py::module_& m, const char* name)
 {
   return py::class_<T>(m, name)
-      .def("compute",
-           [](const T& self, contiguous_double arr)
+      .def("compute", [](const T& self, lrvx_py::Series<double, "input"> arr)
            {
              auto buf = arr.request();
              auto* p = static_cast<const double*>(buf.ptr);
@@ -138,8 +137,7 @@ auto bindSingleIndicator(py::module_& m, const char* name)
              }
              py::array_t<double> out(result.size());
              fillArray(out.mutable_data(), result.data(), result.size());
-             return out;
-           })
+             return out; }, py::arg("input"))
       .def("update", [](T& self, double v) -> std::optional<double>
            { self.update(v); return optFloat(self.value()); }, py::arg("value"))
       .def("reset", &T::reset)
@@ -155,9 +153,7 @@ template <typename T>
 auto bindBarIndicator(py::module_& m, const char* name)
 {
   return py::class_<T>(m, name)
-      .def("compute",
-           [](const T& self, contiguous_double high, contiguous_double low,
-              contiguous_double close)
+      .def("compute", [](const T& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close)
            {
              size_t n = high.request().shape[0];
              checkSameSize(n, low.request().shape[0], "high and low size");
@@ -174,8 +170,7 @@ auto bindBarIndicator(py::module_& m, const char* name)
              }
              py::array_t<double> out(result.size());
              fillArray(out.mutable_data(), result.data(), result.size());
-             return out;
-           })
+             return out; }, py::arg("high"), py::arg("low"), py::arg("close"))
       .def("update", [](T& self, double high, double low, double close) -> std::optional<double>
            { self.update(high, low, close); return optFloat(self.value()); }, py::arg("high"), py::arg("low"), py::arg("close"))
       .def("reset", &T::reset)
@@ -191,8 +186,7 @@ template <typename T>
 auto bindHighLowIndicator(py::module_& m, const char* name)
 {
   return py::class_<T>(m, name)
-      .def("compute",
-           [](const T& self, contiguous_double high, contiguous_double low)
+      .def("compute", [](const T& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low)
            {
              size_t n = high.request().shape[0];
              checkSameSize(n, low.request().shape[0], "high and low size");
@@ -206,8 +200,7 @@ auto bindHighLowIndicator(py::module_& m, const char* name)
              }
              py::array_t<double> out(result.size());
              fillArray(out.mutable_data(), result.data(), result.size());
-             return out;
-           })
+             return out; }, py::arg("high"), py::arg("low"))
       .def("update", [](T& self, double high, double low) -> std::optional<double>
            { self.update(high, low); return optFloat(self.value()); }, py::arg("high"), py::arg("low"))
       .def("reset", &T::reset)
@@ -223,9 +216,7 @@ template <typename T>
 auto bindOhlcIndicator(py::module_& m, const char* name)
 {
   return py::class_<T>(m, name)
-      .def("compute",
-           [](const T& self, contiguous_double open, contiguous_double high,
-              contiguous_double low, contiguous_double close)
+      .def("compute", [](const T& self, lrvx_py::Series<double, "open"> open, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close)
            {
              size_t n = open.request().shape[0];
              checkSameSize(n, high.request().shape[0], "ohlc size");
@@ -245,8 +236,7 @@ auto bindOhlcIndicator(py::module_& m, const char* name)
              }
              py::array_t<double> out(result.size());
              fillArray(out.mutable_data(), result.data(), result.size());
-             return out;
-           })
+             return out; }, py::arg("open"), py::arg("high"), py::arg("low"), py::arg("close"))
       .def("update", [](T& self, double open, double high, double low, double close) -> std::optional<double>
            { self.update(open, high, low, close); return optFloat(self.value()); }, py::arg("open"), py::arg("high"), py::arg("low"), py::arg("close"))
       .def("reset", &T::reset)
@@ -262,8 +252,7 @@ template <typename T>
 auto bindPairIndicator(py::module_& m, const char* name)
 {
   return py::class_<T>(m, name)
-      .def("compute",
-           [](const T& self, contiguous_double x, contiguous_double y)
+      .def("compute", [](const T& self, lrvx_py::Series<double, "x"> x, lrvx_py::Series<double, "y"> y)
            {
              size_t n = x.request().shape[0];
              checkSameSize(n, y.request().shape[0], "x and y size");
@@ -277,8 +266,7 @@ auto bindPairIndicator(py::module_& m, const char* name)
              }
              py::array_t<double> out(result.size());
              fillArray(out.mutable_data(), result.data(), result.size());
-             return out;
-           })
+             return out; }, py::arg("x"), py::arg("y"))
       .def("update", [](T& self, double x, double y) -> std::optional<double>
            { self.update(x, y); return optFloat(self.value()); }, py::arg("x"), py::arg("y"))
       .def("reset", &T::reset)
@@ -925,8 +913,7 @@ inline void bindIndicators(py::module_& m)
   py::class_<lrvx::indicator::MACD>(m, "MACD")
       .def(checkedInit<lrvx::indicator::MACD, size_t, size_t, size_t>("macd"), py::arg("fast") = 12, py::arg("slow") = 26,
            py::arg("signal") = 9)
-      .def("compute",
-           [](const lrvx::indicator::MACD& self, contiguous_double input)
+      .def("compute", [](const lrvx::indicator::MACD& self, lrvx_py::Series<double, "input"> input)
            {
              auto buf = input.request();
              auto* p = static_cast<const double*>(buf.ptr);
@@ -944,8 +931,7 @@ inline void bindIndicators(py::module_& m)
              d["line"] = line;
              d["signal"] = sig;
              d["histogram"] = hist;
-             return d;
-           })
+             return d; }, py::arg("input"))
       .def("update", [](lrvx::indicator::MACD& self, double v) -> std::optional<double>
            { self.update(v); return optFloat(self.value()); }, py::arg("value"))
       .def("reset", &lrvx::indicator::MACD::reset)
@@ -963,8 +949,7 @@ inline void bindIndicators(py::module_& m)
   py::class_<lrvx::indicator::Bollinger>(m, "Bollinger")
       .def(checkedInit<lrvx::indicator::Bollinger, size_t, double>("bollinger"),
            py::arg("period") = 20, py::arg("multiplier") = 2.0)
-      .def("compute",
-           [](const lrvx::indicator::Bollinger& self, contiguous_double input)
+      .def("compute", [](const lrvx::indicator::Bollinger& self, lrvx_py::Series<double, "input"> input)
            {
              auto buf = input.request();
              auto* p = static_cast<const double*>(buf.ptr);
@@ -982,8 +967,7 @@ inline void bindIndicators(py::module_& m)
              d["upper"] = upper;
              d["middle"] = middle;
              d["lower"] = lower;
-             return d;
-           })
+             return d; }, py::arg("input"))
       .def("update", [](lrvx::indicator::Bollinger& self, double v) -> std::optional<double>
            { self.update(v); return optFloat(self.value()); }, py::arg("value"))
       .def("reset", &lrvx::indicator::Bollinger::reset)
@@ -1000,9 +984,7 @@ inline void bindIndicators(py::module_& m)
 
   py::class_<lrvx::indicator::Stochastic>(m, "Stochastic")
       .def(checkedInit<lrvx::indicator::Stochastic, size_t, size_t>("stochastic"), py::arg("k_period") = 14, py::arg("d_period") = 3)
-      .def("compute",
-           [](const lrvx::indicator::Stochastic& self, contiguous_double high,
-              contiguous_double low, contiguous_double close)
+      .def("compute", [](const lrvx::indicator::Stochastic& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close)
            {
              size_t n = high.request().shape[0];
              checkSameSize(n, low.request().shape[0], "stochastic size");
@@ -1020,8 +1002,7 @@ inline void bindIndicators(py::module_& m)
              fillArray(dArr.mutable_data(), r.d.data(), n);
              d["k"] = k;
              d["d"] = dArr;
-             return d;
-           })
+             return d; }, py::arg("high"), py::arg("low"), py::arg("close"))
       .def("update", [](lrvx::indicator::Stochastic& self, double high, double low, double close) -> std::optional<double>
            { self.update(high, low, close); return optFloat(self.value()); }, py::arg("high"), py::arg("low"), py::arg("close"))
       .def("reset", &lrvx::indicator::Stochastic::reset)

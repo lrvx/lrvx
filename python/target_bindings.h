@@ -3,6 +3,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include "series_arg.h"
 
 #include <cstring>
 
@@ -44,19 +45,19 @@ inline void bindTargets(py::module_& parent)
 
   m.def(
       "future_return",
-      [](contiguous_double_target close, size_t horizon)
+      [](lrvx_py::Series<double, "close"> close, size_t horizon)
       { return computeTarget(lrvx::target::FutureReturn(horizon), close); },
       py::arg("close"), py::arg("horizon"));
 
   m.def(
       "future_ctc_volatility",
-      [](contiguous_double_target close, size_t horizon)
+      [](lrvx_py::Series<double, "close"> close, size_t horizon)
       { return computeTarget(lrvx::target::FutureCTCVolatility(horizon), close); },
       py::arg("close"), py::arg("horizon"));
 
   m.def(
       "future_linear_slope",
-      [](contiguous_double_target close, size_t horizon)
+      [](lrvx_py::Series<double, "close"> close, size_t horizon)
       { return computeTarget(lrvx::target::FutureLinearSlope(horizon), close); },
       py::arg("close"), py::arg("horizon"));
 }

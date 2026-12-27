@@ -6,10 +6,12 @@ segmentation fault, and a table with two columns was read row by row as one
 long series. Now each series argument raises ValueError naming the argument
 and the shape it got.
 
-The functions come from the module: every function whose signature has an
-array argument, except the ones listed in ``NOT_A_SERIES``. A new batch
-function is covered without a change here. Each case runs in its own
-subprocess, so a crash fails that case and not the whole session.
+The functions come from the module: every function of the module and of its
+submodules (``lrvx.targets``) whose signature has an array argument, and the
+``compute()`` method of every class that has one, except the arguments
+listed in ``NOT_A_SERIES``. A new batch function or indicator class is
+covered without a change here. Each case runs in its own subprocess, so a
+crash fails that case and not the whole session.
 """
 
 from __future__ import annotations
@@ -41,7 +43,10 @@ N = 40
 
 
 def _params(func):
-    """(name, kind, has_default) for each parameter, from the signature line."""
+    """(name, kind, has_default) for each parameter, from the signature line.
+
+    ``self`` of a method is left out.
+    """
     first = (func.__doc__ or "").splitlines()[0]
     m = re.match(r"\w+\((.*)\) ->", first)
     if not m:
@@ -67,23 +72,53 @@ def _params(func):
                     kind = "float"
                 else:
                     kind = "other"
-                out.append((name.strip(), kind, bool(default.strip())))
+                if name.strip() != "self":
+                    out.append((name.strip(), kind, bool(default.strip())))
             cur = ""
         else:
             cur += ch
     return out
 
 
-def _batch_functions():
-    out = []
-    for name, func in inspect.getmembers(lrvx._lrvx, callable):
-        if inspect.isclass(func) or name.startswith("_"):
+def _scalar_args(params, what):
+    """Values for the arguments without a default that are not arrays."""
+    args = []
+    for p, kind, has_default in params:
+        if has_default:
             continue
-        params = _params(func)
-        series = [p for p, kind, _ in params
-                  if kind.startswith("array:") and (name, p) not in NOT_A_SERIES]
-        if series:
-            out.append((name, params, series))
+        if kind == "int":
+            # Kurtosis needs a period of 4 or more, and a lag is below the window.
+            args.append(f"{p}={1 if p == 'lag' else 5}")
+        elif kind == "float":
+            args.append(f"{p}=0.5")
+        elif not kind.startswith("array:"):
+            raise AssertionError(f"{what}: no test value for argument {p}; add one")
+    return args
+
+
+def _batch_functions():
+    """(label, callable expression, params, series arguments) for each target."""
+    out = []
+    modules = [("", lrvx._lrvx)] + [
+        (name + ".", sub) for name, sub in inspect.getmembers(lrvx._lrvx, inspect.ismodule)
+        if sub.__name__.startswith("lrvx._lrvx.")]
+    for prefix, module in modules:
+        for name, func in inspect.getmembers(module, callable):
+            if name.startswith("_"):
+                continue
+            if inspect.isclass(func):
+                if prefix or not callable(getattr(func, "compute", None)):
+                    continue
+                params = _params(func.compute)
+                ctor = ", ".join(_scalar_args(_params(func.__init__), name))
+                label, expr = f"{name}.compute", f"lrvx._lrvx.{name}({ctor}).compute"
+            else:
+                params = _params(func)
+                label, expr = prefix + name, f"lrvx._lrvx.{prefix}{name}"
+            series = [p for p, kind, _ in params
+                      if kind.startswith("array:") and (label, p) not in NOT_A_SERIES]
+            if series:
+                out.append((label, expr, params, series))
     return out
 
 
@@ -107,30 +142,22 @@ BAD = {
 BAD_SHAPE = {"a number": "()", "a 0-d array": "()", "a 2-D array": f"({N}, 2)"}
 
 
-def _call(name, params, bad_arg, bad_value):
+def _call(label, expr, params, bad_arg, bad_value):
     args = []
     for p, kind, has_default in params:
         if p == bad_arg:
             args.append(f"{p}={bad_value}")
-        elif kind.startswith("array:"):
-            if not has_default:
-                args.append(f"{p}={_good(kind)}")
-        elif kind == "int":
-            if not has_default:
-                args.append(f"{p}=3")
-        elif kind == "float":
-            if not has_default:
-                args.append(f"{p}=0.5")
-        elif not has_default:
-            raise AssertionError(f"{name}: no test value for argument {p}; add one to _call")
-    return f"lrvx.{name}({', '.join(args)})"
+        elif kind.startswith("array:") and not has_default:
+            args.append(f"{p}={_good(kind)}")
+    args += _scalar_args([q for q in params if q[0] != bad_arg], label)
+    return f"{expr}({', '.join(args)})"
 
 
 def _cases():
-    for name, params, series in BATCH:
+    for label, expr, params, series in BATCH:
         for arg in series:
             for what, value in BAD.items():
-                yield name, arg, what, _call(name, params, arg, value)
+                yield label, arg, what, _call(label, expr, params, arg, value)
 
 
 CASES = list(_cases())
@@ -158,10 +185,13 @@ def _run(case):
 
 
 def test_the_module_has_batch_functions() -> None:
-    names = {name for name, _, _ in BATCH}
+    names = {label for label, _, _, _ in BATCH}
     # A sample, so a parser that finds nothing fails here and not silently.
     assert {"sma", "atr", "macd", "bar_returns", "profit_factor",
-            "aggregate_time_bars", "permutation_test"} <= names
+            "aggregate_time_bars", "permutation_test", "targets.future_return",
+            "SMA.compute", "ATR.compute", "MACD.compute", "Bollinger.compute",
+            "Stochastic.compute", "Correlation.compute", "ParkinsonVol.compute",
+            "RogersSatchellVol.compute"} <= names
 
 
 def test_every_series_argument_refuses_what_is_not_one_dimensional() -> None:
