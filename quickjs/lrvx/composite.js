@@ -151,6 +151,14 @@ function _gridKey(sym, bt, param) {
     return sym + '|' + bt + '|' + param;
 }
 
+// A volume, Renko or range threshold is raw fixed-point (1e-8 units), so
+// one above about 90 million passes 2^53 and has to come in as a BigInt.
+// Number() would round it to another threshold, so a BigInt is kept as is.
+// The key is the same text either way: 5n and 5 name one cell.
+function _gridParam(p) {
+    return typeof p === 'bigint' ? p : Number(p);
+}
+
 class _IndicatorGrid {
     constructor() { this._cells = Object.create(null); this._keys = []; }
     _set(sym, bt, param, ind) {
@@ -173,9 +181,9 @@ class _GridBuilder {
         for (var i = 0; i < timeframes.length; i++) {
             var tf = timeframes[i];
             if (Array.isArray(tf) && tf.length === 2) {
-                this._tfs.push({ bt: Number(tf[0]), param: Number(tf[1]) });
+                this._tfs.push({ bt: Number(tf[0]), param: _gridParam(tf[1]) });
             } else {
-                this._tfs.push({ bt: BAR_TYPE_TIME, param: Number(tf) });
+                this._tfs.push({ bt: BAR_TYPE_TIME, param: _gridParam(tf) });
             }
         }
     }

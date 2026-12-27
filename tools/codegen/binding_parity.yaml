@@ -1020,6 +1020,7 @@ groups:
         lrvx_order_group_leg_order_id: __lrvx_order_group_leg_order_id
         lrvx_order_group_leg_state: __lrvx_order_group_leg_state
         lrvx_order_group_mark_action_dispatched: __lrvx_order_group_mark_action_dispatched
+        lrvx_order_group_mark_dispatched: __lrvx_order_group_mark_dispatched
         lrvx_order_group_pair_latency_decision: __lrvx_order_group_pair_latency_decision
         lrvx_order_group_precheck_submission: __lrvx_order_group_precheck_submission
         lrvx_order_group_recommended_actions: __lrvx_order_group_recommended_actions
@@ -1829,6 +1830,7 @@ allowlist_functions:
     lrvx_order_group_leg_order_id: *cpp_direct
     lrvx_order_group_leg_state: *cpp_direct
     lrvx_order_group_mark_action_dispatched: *cpp_direct
+    lrvx_order_group_mark_dispatched: *cpp_direct
     lrvx_order_group_pair_latency_decision: *cpp_direct
     lrvx_order_group_precheck_submission: *cpp_direct
     lrvx_order_group_recommended_actions: *cpp_direct

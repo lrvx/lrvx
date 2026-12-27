@@ -57,6 +57,7 @@ class OrderGroup {
         this._parent = opts.parentSignalId || 0;
         this._policy = _resolvePolicy(opts.policy);
         this._h = __lrvx_order_group_create(this._parent, this._policy);
+        this._dispatching = false;
     }
 
     destroy() {
@@ -83,6 +84,9 @@ class OrderGroup {
     legCount() { return __lrvx_order_group_leg_count(this._h); }
     legState(i) { return _LEG_STATE_NAMES[__lrvx_order_group_leg_state(this._h, i)]; }
     legFilled(i) { return __lrvx_order_group_leg_filled(this._h, i); }
+
+    // Order ids, here and in a cancel action, are Numbers up to 2^53 and
+    // BigInts above.
     legOrderId(i) { return __lrvx_order_group_leg_order_id(this._h, i); }
 
     recordSubmit(i, orderId) {
@@ -96,7 +100,23 @@ class OrderGroup {
     recordCancel(i) { __lrvx_order_group_record_cancel(this._h, i); }
     recordFailure(i) { __lrvx_order_group_record_failure(this._h, i); }
 
+    recordReplaceAccepted(i, newOrderId) {
+        __lrvx_order_group_record_replace_accepted(this._h, i, newOrderId);
+    }
+
+    recordReplaceRejected(i) {
+        __lrvx_order_group_record_replace_rejected(this._h, i);
+    }
+
+    // Leg index, or null if no leg has this order id.
+    findLegByOrderId(orderId) {
+        return __lrvx_order_group_find_leg_by_order_id(this._h, orderId);
+    }
+
     markActionDispatched(legIndex, kind) {
+        if (kind !== 'cancel' && kind !== 'revert') {
+            throw new TypeError("markActionDispatched: kind must be 'cancel' or 'revert', got '" + kind + "'");
+        }
         var k = (kind === 'cancel') ? 0 : 1;
         __lrvx_order_group_mark_action_dispatched(this._h, legIndex, k);
     }
@@ -131,25 +151,33 @@ class OrderGroup {
             opts.marketRefPrices || []);
     }
 
+    // Sends every recommended action through strategy.cancel / marketBuy /
+    // marketSell, each exactly once, until nothing is recommended; returns
+    // the number sent. A call from inside an emit returns 0 and leaves the
+    // work to the outer call. If an emit throws, its action stays
+    // recommended.
     autoDispatch(strategy) {
-        // Dispatch every not-yet-dispatched recommended action through
-        // the strategy's emit helpers; mark each so it doesn't fire
-        // again on subsequent calls.
-        var actions = this.recommendedActions();
+        if (this._dispatching) return 0;
+        this._dispatching = true;
         var fired = 0;
-        for (var i = 0; i < actions.length; i++) {
-            var a = actions[i];
-            if (a.kind === 'cancel') {
-                strategy.cancel(a.orderId);
-            } else {
-                if (a.side === 0) {
+        try {
+            // An emit can record events, so the list is read again after
+            // each. It is read whole: what an emit marks by leg and kind has
+            // to be on it.
+            var a;
+            while ((a = __lrvx_order_group_recommended_actions(this._h)[0])) {
+                if (a.kind === 'cancel') {
+                    strategy.cancel(a.orderId);
+                } else if (a.side === 0) {
                     strategy.marketBuy({ symbol: a.symbol, qty: a.qty });
                 } else {
                     strategy.marketSell({ symbol: a.symbol, qty: a.qty });
                 }
+                __lrvx_order_group_mark_dispatched(this._h, a);
+                fired++;
             }
-            this.markActionDispatched(a.legIndex, a.kind);
-            fired++;
+        } finally {
+            this._dispatching = false;
         }
         return fired;
     }

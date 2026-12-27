@@ -20,6 +20,16 @@ from typing import List, Optional, Sequence, Tuple
 from . import Amount, Pool, Quote, Token, _DEX_CTX
 
 
+def _comparable(quotes: Sequence[Tuple[Pool, Quote]]) -> List[int]:
+    """The output of each quote as an integer in one common unit.
+
+    Pools may hold the same asset with different decimals (USDC has 6 on Ethereum and
+    18 on BNB Chain), so their wei do not compare. Each is scaled to the most decimals
+    among the quotes, which is exact."""
+    top = max((q.out.token.decimals for _, q in quotes), default=0)
+    return [q.out.wei * 10 ** (top - q.out.token.decimals) for _, q in quotes]
+
+
 class Router:
     """A set of pools quoted together: best execution and a comparison table."""
 
@@ -40,19 +50,23 @@ class Router:
         return out
 
     def best(self, amount, into=None) -> Tuple[Pool, Quote]:
-        """The (pool, Quote) that returns the most output for `amount`."""
+        """The (pool, Quote) that returns the most output for `amount`, counted in
+        whole tokens. Of equal outputs the first pool in the list wins."""
         qs = self.quotes(amount, into)
         if not qs:
             raise ValueError("no pool in the router could price this swap")
-        return max(qs, key=lambda pq: pq[1].out.wei)
+        outs = _comparable(qs)
+        return qs[outs.index(max(outs))]
 
     def table(self, amount, into=None):
         """A comparison table: output and price impact per venue, best first."""
         with localcontext(_DEX_CTX):
+            qs = self.quotes(amount, into)
+            outs = _comparable(qs)
+            order = sorted(range(len(qs)), key=outs.__getitem__, reverse=True)
             rows = [{"venue": p.venue, "out": repr(q.out), "out_human": float(q.out.human),
                      "impact_pct": float(q.price_impact * 100)}
-                    for p, q in sorted(self.quotes(amount, into),
-                                       key=lambda pq: pq[1].out.wei, reverse=True)]
+                    for p, q in (qs[i] for i in order)]
         try:
             import pandas as pd
             return pd.DataFrame(rows)

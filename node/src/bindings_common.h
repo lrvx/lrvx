@@ -426,6 +426,13 @@ inline Napi::Value orderIdToJs(Napi::Env env, uint64_t id)
   return Napi::Number::New(env, static_cast<double>(id));
 }
 
+// An id that a caller recorded, which may come from an exchange: a Number where
+// that is exact, up to 2^53, and a BigInt above. argUint64 reads both back.
+inline Napi::Value exactIdToJs(Napi::Env env, uint64_t id)
+{
+  return id <= (uint64_t{1} << 53) ? orderIdToJs(env, id) : idToBigInt(env, id);
+}
+
 // lrvx_last_error_message() without the C function name it opens with: a
 // JavaScript caller called a method, not lrvx_run_reader_open.
 inline std::string capiReason()

@@ -476,6 +476,7 @@ lrvx_order_group_leg_filled_raw|int64_t|LrvxOrderGroupHandle|uint32_t
 lrvx_order_group_leg_order_id|uint64_t|LrvxOrderGroupHandle|uint32_t
 lrvx_order_group_leg_state|uint8_t|LrvxOrderGroupHandle|uint32_t
 lrvx_order_group_mark_action_dispatched|void|LrvxOrderGroupHandle|uint32_t|uint8_t
+lrvx_order_group_mark_dispatched|void|LrvxOrderGroupHandle|const int64_t *
 lrvx_order_group_pair_latency_decision|uint8_t|LrvxOrderGroupHandle|int64_t|int64_t|uint8_t
 lrvx_order_group_precheck_submission|uint8_t|LrvxOrderGroupHandle|double|const int64_t *|uint32_t|char *|size_t|char *|size_t
 lrvx_order_group_recommended_actions|uint32_t|LrvxOrderGroupHandle|int64_t *|uint32_t

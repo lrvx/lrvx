@@ -36,7 +36,7 @@ There is no `setup()` hook. The strategy hooks are `on_start`, `on_stop`, `on_tr
 
 ## Building blocks
 
-- `when(strategy, symbol_id, bar_type, param)` returns a handle bound to that timeframe.
+- `when(strategy, symbol_id, bar_type, param)` returns a handle bound to that timeframe. `param` is the bar's `bar_type_param`: nanoseconds for time bars, the count for tick bars, and for volume, Renko and range bars the threshold as a raw fixed-point value (1e-8 units), so a volume threshold of 300 is `300 * 10**8`. In Node and QuickJS pass a BigInt above 2^53 (a threshold above about 90 million).
 - `.sma(period)`, `.ema(period)`, `.rsi(period)`, `.close()` return indicator nodes that compute lazily from the ring.
 - Comparison operators (`<`, `<=`, `>`, `>=`, `==`, `!=`) on a node produce a `Condition`. The right-hand side may be another node or a plain number.
 - Conditions compose with `&` (and), `|` (or), `~` (not).

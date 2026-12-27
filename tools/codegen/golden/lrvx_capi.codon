@@ -654,6 +654,7 @@ from C import lrvx_order_group_find_leg_by_order_id(cobj, u64) -> u32
 from C import lrvx_order_group_state(cobj) -> u8
 from C import lrvx_order_group_recommended_actions(cobj, Ptr[i64], u32) -> u32
 from C import lrvx_order_group_mark_action_dispatched(cobj, u32, u8)
+from C import lrvx_order_group_mark_dispatched(cobj, Ptr[i64])
 from C import lrvx_order_group_set_risk_limits(cobj, i64, float, i64)
 from C import lrvx_order_group_precheck_submission(cobj, float, Ptr[i64], u32, cobj, int, cobj, int) -> u8
 from C import lrvx_order_group_set_pair_latency_budget_ns(cobj, i64)

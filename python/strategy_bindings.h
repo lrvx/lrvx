@@ -3704,8 +3704,9 @@ inline void bindStrategy(py::module_& m)
            "None if no bar of that timeframe has been emitted yet. "
            "bar_type: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, "
            "5=HeikinAshi, 6=BpsRange. param: time bar interval in "
-           "nanoseconds, or the tick / volume / range threshold the "
-           "aggregator was configured with. A bar_type outside 0..6 raises "
+           "nanoseconds, the tick count, or for volume, Renko and range "
+           "bars the threshold as a raw value (threshold * 10**8), as in "
+           "the bar's bar_type_param. A bar_type outside 0..6 raises "
            "LrvxError E_VAL_002.")
       .def("last_n_closed_bars", &PyStrategyBase::last_n_closed_bars,
            py::arg("symbol_id"), py::arg("bar_type"), py::arg("param"), py::arg("n"),

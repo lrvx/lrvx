@@ -446,6 +446,16 @@ class LpPosition {
 
 // ── router / arb ──────────────────────────────────────────────────────
 
+// Order two quotes by the tokens they return: negative when `a` returns
+// fewer. Pools may hold the same asset with different decimals, so the
+// output with fewer decimals is scaled up to the other's, which is exact.
+function compareOut(a, b) {
+  const da = a.out.token.decimals, db = b.out.token.decimals;
+  const wa = a.out.wei * 10n ** BigInt(Math.max(db - da, 0));
+  const wb = b.out.wei * 10n ** BigInt(Math.max(da - db, 0));
+  return wa < wb ? -1 : wa > wb ? 1 : 0;
+}
+
 class Router {
   constructor(pools) {
     this.pools = Array.from(pools);
@@ -463,12 +473,12 @@ class Router {
   best(amount, into) {
     const qs = this.quotes(amount, into);
     if (!qs.length) throw new Error('no pool in the router could price this swap');
-    return qs.reduce((a, b) => (b[1].out.wei > a[1].out.wei ? b : a));
+    return qs.reduce((a, b) => (compareOut(b[1], a[1]) > 0 ? b : a));
   }
 
   table(amount, into) {
     return this.quotes(amount, into)
-      .sort((a, b) => (b[1].out.wei > a[1].out.wei ? 1 : -1))
+      .sort((a, b) => compareOut(b[1], a[1]))
       .map(([p, q]) => ({ venue: p.venue, out: q.out.toString(),
                           outHuman: q.out.human, impactPct: q.priceImpact * 100 }));
   }

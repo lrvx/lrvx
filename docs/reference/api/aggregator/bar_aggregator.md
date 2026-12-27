@@ -320,7 +320,7 @@ struct BarEvent {
   SymbolId symbol{};
   InstrumentType instrument = InstrumentType::Spot;
   BarType barType{};
-  uint64_t barTypeParam{};  // interval in NANOSECONDS, tick count, volume threshold
+  uint64_t barTypeParam{};  // interval in NANOSECONDS, tick count, raw threshold (1e-8 units)
   Bar bar{};
 
   uint64_t tickSequence = 0;  // internal, set by bus

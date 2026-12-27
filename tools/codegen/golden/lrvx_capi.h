@@ -2037,6 +2037,7 @@ extern "C"
                                                 uint32_t max_actions);
   void lrvx_order_group_mark_action_dispatched(LrvxOrderGroupHandle h, uint32_t leg_index,
                                                uint8_t kind);
+  void lrvx_order_group_mark_dispatched(LrvxOrderGroupHandle h, const int64_t* action);
   void lrvx_order_group_set_risk_limits(LrvxOrderGroupHandle h, int64_t max_gross_notional_raw,
                                         double max_concentration_pct, int64_t max_leg_qty_raw);
   uint8_t lrvx_order_group_precheck_submission(LrvxOrderGroupHandle h, double equity,
