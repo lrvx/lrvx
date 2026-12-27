@@ -97,7 +97,9 @@ extern "C"
 
   // OHLC bar event. bar_type: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range,
   // 5=HeikinAshi, 6=BpsRange (mirrors lrvx::BarType in aggregator/bar.h).
-  // bar_type_param: interval_ns / tick count / volume threshold depending on type.
+  // bar_type_param: interval_ns for Time, tick count for Tick, and the
+  // threshold as a raw fixed-point value (1e-8 units, 0.5 = 50000000) for
+  // Volume, Renko and Range.
   // close_reason: 0=Threshold, 1=Gap, 2=Forced, 3=Warmup.
   typedef struct
   {
@@ -1093,7 +1095,8 @@ extern "C"
   // Read the per-(symbol, timeframe) bar ring the engine populates as
   // it dispatches BarEvents to the strategy. `bar_type` matches
   // LrvxBarData (0=Time, 1=Tick, ...); `param` is interval-ns for
-  // time bars, count for tick bars, threshold for volume bars.
+  // time bars, count for tick bars, and the raw fixed-point threshold
+  // (1e-8 units) for volume, Renko and range bars.
   // A `bar_type` above 6 has no ring: the reads return 0.
   // `set_bar_ring_capacity` takes 0 as 1; lowering it trims every
   // ring to its newest bars at once, raising it keeps the bars held.
@@ -3903,7 +3906,8 @@ extern "C"
   // Replay full OHLCV bars (open/high/low/close/volume). Each row produces one
   // BarEvent. Strategy.on_bar fires; on_trade does NOT.
   // bar_type matches LrvxBarData (0=Time, 1=Tick, …); bar_type_param is the
-  // interval in ns / tick count / volume threshold.
+  // interval in ns / tick count, or the raw fixed-point threshold (1e-8
+  // units) for Volume, Renko and Range, as in LrvxBarData.
   // Returns 1 on success, 0 on error.
   LRVX_EXPORT(group = "backtestrunner_replay")
   int lrvx_backtest_runner_run_bars(LrvxBacktestRunnerHandle runner,

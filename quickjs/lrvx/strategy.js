@@ -137,7 +137,9 @@ class Strategy {
     // it dispatches BarEvents. `lastClosedBar` returns the most recent or null;
     // `lastNClosedBars` returns up to `n` bars oldest-first. `barType` is 0=Time,
     // 1=Tick, 2=Volume, ...; `param` matches BarEvent.barTypeParam (interval-ns
-    // for Time bars, count for Tick bars, threshold for Volume bars).
+    // for Time bars, count for Tick bars, and the threshold as a raw
+    // fixed-point value, 1e-8 units, for Volume, Renko and Range bars; a
+    // BigInt above 2^53).
 
     lastClosedBar(symbol, barType, param) {
         return __lrvx_strategy_last_closed_bar(this._handle, this._resolve(symbol),

@@ -317,7 +317,7 @@ back to the primary symbol when omitted. Prices and quantities are plain `float`
 | `bar_ring_capacity() -> int` | Bars retained per (symbol, timeframe) |
 | `set_bar_ring_capacity(n)` | Set the retention count |
 
-`param` is nanoseconds for time bars, a count for tick bars, a threshold for volume bars.
+`param` is nanoseconds for time bars, a count for tick bars, and for volume, Renko and range bars the threshold as a raw fixed-point value (1e-8 units), so a volume threshold of 300 is `300 * 100000000`.
 
 ### Properties
 

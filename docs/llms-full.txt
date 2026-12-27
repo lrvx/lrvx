@@ -13460,8 +13460,9 @@ Quantities are checked the same way when the symbol was registered with a quanti
 | `set_bar_ring_capacity(n)` | `None` | Resize the per-timeframe ring |
 
 `bar_type`: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi,
-6=BpsRange. `param` is the time-bar interval in nanoseconds, or the tick /
-volume / range threshold the aggregator was configured with.
+6=BpsRange. `param` is the time-bar interval in nanoseconds, the tick count,
+or for volume, Renko and range bars the threshold as a raw fixed-point value
+(`threshold * 10**8`), the same as the bar's `bar_type_param`.
 
 ## Class: `lrvx.SymbolContext`
 
@@ -18381,7 +18382,7 @@ back to the primary symbol when omitted. Prices and quantities are plain `float`
 | `bar_ring_capacity() -> int` | Bars retained per (symbol, timeframe) |
 | `set_bar_ring_capacity(n)` | Set the retention count |
 
-`param` is nanoseconds for time bars, a count for tick bars, a threshold for volume bars.
+`param` is nanoseconds for time bars, a count for tick bars, and for volume, Renko and range bars the threshold as a raw fixed-point value (1e-8 units), so a volume threshold of 300 is `300 * 100000000`.
 
 ### Properties
 

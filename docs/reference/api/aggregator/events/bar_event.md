@@ -9,7 +9,10 @@ struct BarEvent {
   SymbolId symbol{};
   InstrumentType instrument = InstrumentType::Spot;
   BarType barType{};
-  uint64_t barTypeParam{};  // interval in nanoseconds, tick count, volume threshold, etc.
+  // Time: interval in nanoseconds. Tick: trade count. Volume, Renko, Range:
+  // the threshold as a raw fixed-point value (1e-8 units, so a range of 0.5
+  // is 50000000), the same as TimeframeId::volume/renko/range(threshold).
+  uint64_t barTypeParam{};
   Bar bar{};
 
   uint64_t tickSequence = 0;  // internal, set by bus

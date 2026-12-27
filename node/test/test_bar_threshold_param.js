@@ -9,7 +9,7 @@
  *   - Past 2^53 a Number cannot hold every raw value. A volume threshold of
  *     100 million is 10^16: the bar's barTypeParam arrives as a Number,
  *     lastClosedBar refuses a Number that large, and BigInt(bar.barTypeParam)
- *     reads the ring.
+ *     reads the ring, through lastClosedBar, lastNClosedBars and grid().
  *
  * Run from repo root:
  *   cd node && node test/test_bar_threshold_param.js
@@ -81,6 +81,10 @@ console.log('=== a volume threshold of 100 million passes 2^53 ===');
   check(bar !== null && bar.close === 104, 'lastClosedBar with BigInt(bar.barTypeParam) reads the bar');
   const n = r.emit.lastNClosedBars(r.sym, VOLUME, raw, 5);
   check(n.length === 1 && n[0].close === 104, 'lastNClosedBars takes the BigInt too');
+  const g = lrvx.composite.grid(r.emit, [r.sym], [[VOLUME, raw]]).close();
+  const cell = g.get(r.sym, VOLUME, raw);
+  check(cell !== undefined && cell.value() === 104, 'grid() keeps the BigInt and reads the bar');
+  check(g.keys()[0].param === raw, `the grid key holds the BigInt as given (${g.keys()[0].param})`);
   r.stop();
 }
 

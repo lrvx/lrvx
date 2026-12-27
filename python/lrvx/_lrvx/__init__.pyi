@@ -3408,7 +3408,7 @@ class Strategy:
         ...
     def last_closed_bar(self, symbol_id: typing.SupportsInt | typing.SupportsIndex, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, param: typing.SupportsInt | typing.SupportsIndex = 0) -> dict | None:
         """
-        Return the last closed bar for (symbol, bar_type, param) or None if no bar of that timeframe has been emitted yet. bar_type: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi, 6=BpsRange. param: time bar interval in nanoseconds, or the tick / volume / range threshold the aggregator was configured with. A bar_type outside 0..6 raises LrvxError E_VAL_002.
+        Return the last closed bar for (symbol, bar_type, param) or None if no bar of that timeframe has been emitted yet. bar_type: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi, 6=BpsRange. param: time bar interval in nanoseconds, the tick count, or for volume, Renko and range bars the threshold as a raw value (threshold * 10**8), as in the bar's bar_type_param. A bar_type outside 0..6 raises LrvxError E_VAL_002.
         """
     def last_n_closed_bars(self, symbol_id: typing.SupportsInt | typing.SupportsIndex, bar_type: typing.SupportsInt | typing.SupportsIndex, param: typing.SupportsInt | typing.SupportsIndex, n: typing.SupportsInt | typing.SupportsIndex) -> list:
         """
