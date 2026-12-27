@@ -15,7 +15,7 @@ Adding a new venue is a self-contained module under `lrvx/archives/` that implem
 
 ## What every importer checks
 
-The CSV layout is recognised from the file's header row (or, for Binance files without one, from the column count). A file whose first row matches no layout the exchange publishes raises `lrvx.archives.UnknownLayoutError`, naming the row it found and the layouts it expected; nothing is written. A file with data rows of which none parse raises `lrvx.archives.NothingParsedError`. Rows that fail to parse in a file where others parse are counted in `rows_invalid`. An import that writes nothing because every trade is on the tape already is not an error: it returns `trades_written=0` with the trades counted in `rows_skipped`. The CLI reports either error as one line on stderr and exits with status 1.
+The CSV layout is recognised from the file's header row (or, for Binance files without one, from the column count). A file whose first row matches no layout the exchange publishes raises `lrvx.archives.UnknownLayoutError`, naming the row it found and the layouts it expected; nothing is written. A file with data rows of which none parse raises `lrvx.archives.NothingParsedError`. Rows that fail to parse in a file where others parse are counted in `rows_invalid`. A trade whose price or quantity is NaN, infinite, zero, negative or too large for the tape's 8-decimal integer counts as one of them. An import that writes nothing because every trade is on the tape already is not an error: it returns `trades_written=0` with the trades counted in `rows_skipped`. The CLI reports either error as one line on stderr and exits with status 1.
 
 ## Days and time zones
 

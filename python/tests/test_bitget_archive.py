@@ -49,6 +49,12 @@ _ROWS = [
 ]
 
 
+# Numbers ``float()`` accepts and the tape cannot hold as a price or a
+# quantity: not finite, not above zero, too large for int64 with 8
+# decimals, and small enough to round to zero there.
+_BAD_NUMBERS = ("nan", "inf", "-inf", "0", "-1", "1e11", "1e-9")
+
+
 def _csv_text(rows=_ROWS) -> str:
     buf = io.StringIO()
     buf.write(_HEADER + "\n")
@@ -134,6 +140,18 @@ class BitgetConvertTests(unittest.TestCase):
             bitget.trades_to_lrvx(z, self.tape, market="umcbl")
         self.assertIn(_HEADER, str(ctx.exception))
         self.assertFalse(self.tape.exists())
+
+    def test_invalid_numbers_are_not_written(self) -> None:
+        good = "1,1794153600000,75943.5,buy,7.59,0.0001\n"
+        bad = [f"2,1794153600001,{b},buy,7.59,0.0001\n" for b in _BAD_NUMBERS]
+        bad += [f"2,1794153600001,75943.5,buy,7.59,{b}\n" for b in _BAD_NUMBERS]
+        _build_zip(self.zip_path, text=_HEADER + "\n" + good + "".join(bad))
+        stats = bitget.trades_to_lrvx(
+            self.zip_path, self.tape, symbol_id=7, market="umcbl")
+        self.assertEqual((stats.trades_written, stats.rows_invalid),
+                         (1, len(bad)))
+        self.assertEqual(_trades(self.tape), [
+            (1, 1_794_153_600_000_000_000, 7_594_350_000_000, 0, 10_000)])
 
     def test_nothing_parsed_is_an_error(self) -> None:
         z = _build_zip(self.zip_path, text=_HEADER + "\n"

@@ -67,6 +67,7 @@ from typing import Iterator, List, Optional, Tuple, Union
 from . import _cache, _dedup, _layout, _range
 from ._download import evict_if_corrupt
 from ._download import fetch as _download
+from ._numbers import not_negative, positive
 
 # Market identifier → URL path prefix on data.binance.vision for the
 # trade stream (aggTrades) and the book stream (bookTicker). Layout in
@@ -214,7 +215,8 @@ def _iter_rows(src: _layout.CsvFile, qty_multiplier: float = 1.0
     Binance aggTrades CSV (zipped or extracted)."""
     for row in src.rows():
         try:
-            yield (int(row[0]), float(row[1]), float(row[2]) * qty_multiplier,
+            yield (int(row[0]), positive(float(row[1])),
+                   positive(float(row[2]) * qty_multiplier),
                    _ts_ns(row[5]), _maker_flag(row[6]))
         except (ValueError, IndexError):
             src.counts.bad(row)
@@ -958,10 +960,10 @@ def _parse_t1_file(csv_path: Path,
                     hi = t
             try:
                 update_id = int(row[0])
-                bid_p = float(row[1])
-                bid_q = float(row[2])
-                ask_p = float(row[3])
-                ask_q = float(row[4])
+                bid_p = positive(float(row[1]))
+                bid_q = not_negative(float(row[2]))
+                ask_p = positive(float(row[3]))
+                ask_q = not_negative(float(row[4]))
                 ts_ms = int(row[5])
             except (ValueError, IndexError):
                 src.counts.bad(row)

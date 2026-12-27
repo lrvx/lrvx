@@ -60,6 +60,7 @@ from typing import Iterator, List, Optional, Tuple, Union
 from . import _cache, _dedup, _layout, _range
 from ._download import NotPublished, evict_if_corrupt
 from ._download import fetch as _download
+from ._numbers import positive
 
 
 _BASE_URL = "https://img.bitgetimg.com/online/trades"
@@ -225,7 +226,8 @@ def _iter_rows(src: _layout.CsvFile) -> Iterator[Tuple[int, float, float, int, i
             side = _layout.side_of(row[3])
             if side is None:
                 raise ValueError(row[3])
-            yield (int(row[0]), float(row[2]), float(row[5]), int(row[1]), side)
+            yield (int(row[0]), positive(float(row[2])),
+                   positive(float(row[5])), int(row[1]), side)
         except (ValueError, IndexError):
             src.counts.bad(row)
 

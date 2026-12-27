@@ -37,7 +37,7 @@ The layout is recognised per file:
 - futures files (`um-futures`, `cm-futures`) from mid 2022 on open with the header `agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker`; older futures files have the same seven columns and no header;
 - spot files have no header and eight columns: the same seven plus `is_best_match`, with `True` / `False` flags.
 
-A file whose first row is neither raises `lrvx.archives.UnknownLayoutError`, and a file with rows of which none parse raises `lrvx.archives.NothingParsedError`; nothing is written in either case. Rows that fail to parse in an otherwise good file are counted in `rows_invalid`.
+A file whose first row is neither raises `lrvx.archives.UnknownLayoutError`, and a file with rows of which none parse raises `lrvx.archives.NothingParsedError`; nothing is written in either case. Rows that fail to parse in an otherwise good file are counted in `rows_invalid`. A trade whose price or quantity is NaN, infinite, zero, negative or too large for the tape's 8-decimal integer counts as one of them.
 
 `transact_time` is Unix milliseconds, except in spot files from 2025-01-01 on, where Binance writes microseconds (as its [public data README](https://github.com/binance/binance-public-data) states). The importer reads a value of 10^14 or more as microseconds, so both land on the tape as nanoseconds.
 
