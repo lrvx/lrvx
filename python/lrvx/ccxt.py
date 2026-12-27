@@ -170,6 +170,7 @@ import time
 import warnings
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 logger = logging.getLogger(__name__)
@@ -408,6 +409,21 @@ class _PlacedOrder:
 
 
 @dataclass
+class _PendingPlacement:
+    """An order sent to the exchange whose placement has not answered yet.
+
+    A cancel for it has no exchange id to refer to, so it is remembered here
+    and sent once the answer brings the id.
+    """
+
+    symbol: Optional[str]
+    cancel_requested: bool = False
+    # Set by _track_order from the answer: "tracked" (on the book with an
+    # id), "finished" (already done) or "no_id" (the answer named no order).
+    answer: Optional[str] = None
+
+
+@dataclass
 class _OrderProgress:
     """What has been reported of one exchange order so far."""
 
@@ -534,6 +550,9 @@ class CcxtBroker:
     # lrvx order id -> _PlacedOrder: what a later CANCEL or MODIFY, which
     # carries the id alone, has to tell the exchange about the order.
     _placed_orders: dict = field(default_factory=dict, init=False, repr=False)
+    # lrvx order id -> _PendingPlacement, for every order whose placement
+    # has been sent and not answered yet.
+    _pending_placements: dict = field(default_factory=dict, init=False, repr=False)
     _ccxt_orders_by_sym: dict = field(default_factory=dict, init=False, repr=False)
     # ccxt order id -> _OrderProgress, for every order seen and not finished.
     _order_progress: dict = field(default_factory=dict, init=False, repr=False)
@@ -1058,6 +1077,13 @@ class CcxtBroker:
     async def _handle_signal(self, ccxt_sym: Optional[str], sig: Any) -> None:
         order_type = (getattr(sig, "order_type", "") or "").upper()
         side = (getattr(sig, "side", "") or "").lower()
+        # A placement is waiting for its answer until the exchange replies;
+        # a cancel sent meanwhile is remembered on it (see _cancel).
+        pending_id = 0
+        if order_type in _CCXT_ORDER_TYPE:
+            pending_id = int(getattr(sig, "order_id", 0) or 0)
+            if pending_id:
+                self._pending_placements[pending_id] = _PendingPlacement(symbol=ccxt_sym)
         try:
             if order_type in _CCXT_ORDER_TYPE or order_type == "MODIFY":
                 self._ensure_orders_stream()
@@ -1095,6 +1121,44 @@ class CcxtBroker:
             if (order_type not in _NON_PLACEMENT_ORDER_TYPES
                     and _is_placement_refusal(e)):
                 self._report_rejected(ccxt_sym, sig, order_type, side, e)
+            if pending_id:
+                pending = self._pending_placements.pop(pending_id, None)
+                # A refused order is not on the book, so the cancel has nothing
+                # to do. Any other failure (a timeout, a dropped connection)
+                # leaves its outcome unknown: the order may be on the book with
+                # nothing to cancel it by, so the strategy hears so.
+                if (pending is not None and pending.cancel_requested
+                        and not _is_placement_refusal(e)):
+                    self._report_cancel_not_sent(pending_id, pending.symbol)
+            return
+        if pending_id:
+            pending = self._pending_placements.pop(pending_id, None)
+            if pending is None or not pending.cancel_requested:
+                return
+            if pending_id in self._lrvx_to_ccxt_order:
+                await self._send_remembered_cancel(pending_id, pending.symbol)
+            elif pending.answer == "no_id":
+                # The answer named no order, so the order may be on the book
+                # with nothing to cancel it by: say so, as a cancel of an
+                # untracked id does, rather than let the strategy believe it
+                # is cancelled. An order that came back finished needs nothing.
+                self._report_cancel_not_sent(pending_id, pending.symbol)
+
+    def _report_cancel_not_sent(self, lrvx_id: int, sym: Optional[str]) -> None:
+        """A remembered cancel that has no exchange id to be sent with."""
+        if self.on_error:
+            self.on_error(str(sym or "?"), ValueError(
+                f"CANCEL: no ccxt order id tracked for lrvx order_id={lrvx_id}"))
+
+    async def _send_remembered_cancel(self, lrvx_id: int, sym: Optional[str]) -> None:
+        """Send a cancel that arrived while the placement was waiting."""
+        try:
+            await self._cancel(sym, SimpleNamespace(order_id=lrvx_id))
+        except asyncio.CancelledError:
+            raise
+        except BaseException as e:
+            if self.on_error:
+                self.on_error(str(sym or "?"), e)
 
     def _report_rejected(
         self,
@@ -1152,7 +1216,10 @@ class CcxtBroker:
     def _track_order(self, ccxt_sym: Optional[str], sig: Any, res: Any) -> None:
         ccxt_id = res.get("id") if isinstance(res, dict) else None
         lrvx_id = int(getattr(sig, "order_id", 0) or 0)
+        pending = self._pending_placements.get(lrvx_id) if lrvx_id else None
         if not ccxt_id:
+            if pending is not None:
+                pending.answer = "no_id"
             return
         order_type = (getattr(sig, "order_type", "") or "").upper()
         # The stream may have reported the order before this answer arrived;
@@ -1167,10 +1234,14 @@ class CcxtBroker:
         elif progress is not None:
             progress.lrvx_id = lrvx_id
         self._report_order(res)
-        if str(res.get("status", "")) in _TERMINAL_ORDER_STATUSES:
+        if (str(res.get("status", "")) in _TERMINAL_ORDER_STATUSES
+                or str(ccxt_id) in self._finished_orders):
             # Finished in the answer to its placement (a market order
-            # usually is): there is nothing left to cancel or modify, and no
-            # update for it may ever arrive, so it is not kept.
+            # usually is), or already reported finished by the orders stream
+            # before this answer arrived: there is nothing left to cancel or
+            # modify, and no update for it may ever arrive, so it is not kept.
+            if pending is not None:
+                pending.answer = "finished"
             if lrvx_id and self._runner is not None:
                 self._runner.order_closed(lrvx_id)
             return
@@ -1184,6 +1255,8 @@ class CcxtBroker:
             )
         if ccxt_sym:
             self._ccxt_orders_by_sym.setdefault(ccxt_sym, set()).add(str(ccxt_id))
+        if pending is not None:
+            pending.answer = "tracked"
 
     async def _place_market(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
@@ -1279,6 +1352,11 @@ class CcxtBroker:
     async def _cancel(self, sym: Optional[str], sig: Any) -> None:
         lrvx_id = int(getattr(sig, "order_id", 0) or 0)
         ccxt_id = self._lrvx_to_ccxt_order.get(lrvx_id)
+        if ccxt_id is None and lrvx_id in self._pending_placements:
+            # Placed, but the exchange has not answered with its id yet: the
+            # cancel goes out as soon as it does.
+            self._pending_placements[lrvx_id].cancel_requested = True
+            return
         if ccxt_id is None:
             raise ValueError(
                 f"CANCEL: no ccxt order id tracked for lrvx order_id={lrvx_id}"
@@ -1300,6 +1378,11 @@ class CcxtBroker:
     async def _cancel_all(self, sym: Optional[str]) -> None:
         if not sym:
             raise ValueError("CANCEL_ALL requires a tracked symbol")
+        # Orders of the symbol still waiting for their placement's answer are
+        # cancelled as soon as the answer brings their id.
+        for pending in self._pending_placements.values():
+            if pending.symbol == sym:
+                pending.cancel_requested = True
         ids = list(self._ccxt_orders_by_sym.get(sym, set()))
         if not ids:
             return
