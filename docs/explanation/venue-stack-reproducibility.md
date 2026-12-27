@@ -75,12 +75,13 @@ the triggering action.
 
 ### 7. Venue-availability outage policy
 
-`VenueAvailability` supports scheduled + random outages. Random
-mode uses a seeded RNG; scheduled mode is purely table-driven.
+`VenueAvailability` supports scheduled + random outages. Scheduled
+mode is purely table-driven. The random outages of a day are drawn
+from the seed and the number of the day, in integer arithmetic, so
+they do not depend on when or how often the venue is asked.
 
-**Resolution:** deterministic when seed is set; non-deterministic
-in `auto_random_outages` mode unless the seed is fixed (caller's
-responsibility).
+**Resolution:** deterministic. Default seed when none is given is a
+stable constant (`0xC0FFEE`).
 
 ### 8. 30-day rolling notional eviction
 
@@ -127,10 +128,6 @@ etc.) which points at the responsible subsystem.
   for byte. The subscriber id is the namespace, so it has to be
   unique across the strategies in a process: two built with the
   same one emit colliding order ids, and nothing checks it.
-
-- `VenueAvailability::auto_random_outages` is non-deterministic
-  unless seeded. The default venue stacks do not enable random
-  outages; researchers who do should set the seed explicitly.
 
 - Floating-point operations use IEEE 754; results are deterministic
   on a single ISA / compiler. Different compilers or vector-width

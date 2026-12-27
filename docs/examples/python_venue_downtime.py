@@ -1,4 +1,4 @@
-"""Simulate venue downtime: a scheduled outage and Poisson random outages."""
+"""Simulate venue downtime: a scheduled outage and random outages."""
 import lrvx
 
 va = lrvx.VenueAvailability()
@@ -24,7 +24,7 @@ print("up at t0 + 30min:                  ", va.is_up(t0 + ONE_HOUR_NS // 2))
 print("up at t0 + 1h + 60s (mid outage):  ", va.is_up(t0 + ONE_HOUR_NS + 60 * 10**9))
 print("up at t0 + 1h + 5min (post outage):", va.is_up(t0 + ONE_HOUR_NS + 5 * 60 * 10**9))
 
-# Attach to a SimulatedExecutor; submits during outages buffer + flush at recovery.
+# Attach to a SimulatedExecutor; submits during an outage wait for its end.
 exec = lrvx.SimulatedExecutor()
 exec.set_venue_availability(va)
 print("attached venue availability")

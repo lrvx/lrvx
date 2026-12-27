@@ -1180,7 +1180,7 @@ declare interface BracketOptions {
     stopTriggerPrice: number;
 }
 
-/** What an outage does to the orders that are open when it starts. */
+/** What an outage does to the open orders. */
 declare type OutagePolicy = "cancel_all" | "hold" | "expire_gtc_after";
 
 /** Outages for `SimulatedExecutor.setVenueAvailability`. */
@@ -1191,7 +1191,8 @@ declare class VenueAvailability {
      *  "expire_gtc_after". */
     scheduleOutage(startNs: bigint | number, durationNs: bigint | number,
                    onOpenOrders?: OutagePolicy, gtcTtlNs?: bigint | number): void;
-    /** `perDay` outages expected in a day, exponential around `meanDurationNs`. */
+    /** `perDay` outages expected in a day, exponential around `meanDurationNs`.
+     *  The outages of a day depend on `seed` and on the day only. */
     autoRandomOutages(perDay: number, meanDurationNs: bigint | number,
                       onOpenOrders?: OutagePolicy, seed?: number): void;
     isUp(nowNs: bigint | number): boolean;

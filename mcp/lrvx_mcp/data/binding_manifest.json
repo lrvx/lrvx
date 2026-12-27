@@ -17807,6 +17807,11 @@
         },
         {
           "kind": "method",
+          "name": "isLinked",
+          "parent": "CompositeOrderLogic"
+        },
+        {
+          "kind": "method",
           "name": "onOrderCanceled",
           "parent": "CompositeOrderLogic"
         },
@@ -17818,6 +17823,11 @@
         {
           "kind": "method",
           "name": "registerOCO",
+          "parent": "CompositeOrderLogic"
+        },
+        {
+          "kind": "method",
+          "name": "renameOrder",
           "parent": "CompositeOrderLogic"
         },
         {
@@ -23942,6 +23952,11 @@
         },
         {
           "kind": "method",
+          "name": "renameOrder",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
           "name": "resizeOrder",
           "parent": "OrderQueueTracker"
         },
@@ -26352,17 +26367,22 @@
         },
         {
           "kind": "method",
+          "name": "applyReplace",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "applySlippage",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
-          "name": "barCallbackWindowOpen",
+          "name": "armBracket",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
-          "name": "barFeedAllowed",
+          "name": "barCallbackWindowOpen",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26387,11 +26407,6 @@
         },
         {
           "kind": "method",
-          "name": "bookFeedAllowed",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
           "name": "bookMidPrice",
           "parent": "SimulatedExecutor"
         },
@@ -26412,17 +26427,22 @@
         },
         {
           "kind": "method",
-          "name": "cancelAllOrdersAsync",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
           "name": "cancelBracket",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
+          "name": "cancelLinked",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "cancelOrder",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "cancelUnsent",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26482,12 +26502,32 @@
         },
         {
           "kind": "method",
-          "name": "drainQueueFills",
+          "name": "crossesBook",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "deliverAcks",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "deliverPositions",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "detach",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
           "name": "driveQueueFromBarStep",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "dropRequestsAbout",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26507,6 +26547,11 @@
         },
         {
           "kind": "method",
+          "name": "emitReplacement",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "emitTrailingUpdate",
           "parent": "SimulatedExecutor"
         },
@@ -26522,22 +26567,17 @@
         },
         {
           "kind": "method",
-          "name": "enqueuePendingCancel",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "enqueuePendingReplace",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "enqueuePendingSubmission",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
           "name": "executeFill",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "expireOrders",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "exposedRaw",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26552,22 +26592,17 @@
         },
         {
           "kind": "method",
+          "name": "feedAllowed",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "fillFromQueue",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "fills",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "finalizePendingCancels",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "finalizePendingReplaces",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "finalizePendingSubmissions",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26577,7 +26612,17 @@
         },
         {
           "kind": "method",
+          "name": "findInFlight",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "findLadder",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "findLiveOrder",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26592,12 +26637,22 @@
         },
         {
           "kind": "method",
-          "name": "finishSubmission",
+          "name": "findTrailing",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
-          "name": "flushOutageBuffer",
+          "name": "finishOrder",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "finishOrders",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "finishSubmission",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26607,22 +26662,12 @@
         },
         {
           "kind": "method",
+          "name": "followVenue",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "followVenueLog",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "forgetMarketPosition",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "forgetPendingReplace",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "forgetQueuePosition",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26638,6 +26683,11 @@
         {
           "kind": "method",
           "name": "hasRateLimitPolicy",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "heldBack",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26672,6 +26722,11 @@
         },
         {
           "kind": "method",
+          "name": "isTriggered",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "latencyModel",
           "parent": "SimulatedExecutor"
         },
@@ -26692,12 +26747,22 @@
         },
         {
           "kind": "method",
+          "name": "mustWait",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "netPositionRaw",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
           "name": "nextEventWindowOpen",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "noteExpiry",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26747,12 +26812,22 @@
         },
         {
           "kind": "method",
-          "name": "processConditionalOrders",
+          "name": "placeOrder",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
-          "name": "processExpiredOrders",
+          "name": "prepareRequest",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "preventSelfTrade",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "processConditionalOrders",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26767,17 +26842,22 @@
         },
         {
           "kind": "method",
+          "name": "refusesReplacement",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "releaseHeldOrders",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
-          "name": "removePendingOrder",
+          "name": "releaseHeldRequests",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
-          "name": "replaceConditionalOrder",
+          "name": "renameOrder",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26787,22 +26867,12 @@
         },
         {
           "kind": "method",
-          "name": "requestReplace",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
           "name": "reset",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
-          "name": "resolveLateCancelOnFill",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "resolveLateReplaceOnFill",
+          "name": "restOrder",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26812,7 +26882,7 @@
         },
         {
           "kind": "method",
-          "name": "sampleCancelAckLatency",
+          "name": "sampleAck",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26822,12 +26892,22 @@
         },
         {
           "kind": "method",
-          "name": "sampleReplaceAckLatency",
+          "name": "sendCancel",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
-          "name": "sampleSubmitAckLatency",
+          "name": "sendCancelAll",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "sendReplace",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "sendSubmit",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26997,7 +27077,7 @@
         },
         {
           "kind": "method",
-          "name": "settleQueuedFills",
+          "name": "settle",
           "parent": "SimulatedExecutor"
         },
         {
@@ -27008,6 +27088,11 @@
         {
           "kind": "method",
           "name": "start",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "startTrailing",
           "parent": "SimulatedExecutor"
         },
         {
@@ -27048,6 +27133,11 @@
         {
           "kind": "method",
           "name": "symbolRegistry",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "takeEndedLeg",
           "parent": "SimulatedExecutor"
         },
         {
@@ -28732,12 +28822,37 @@
         },
         {
           "kind": "method",
+          "name": "closedBy",
+          "parent": "VenueAvailability"
+        },
+        {
+          "kind": "method",
           "name": "consumeRecoveryEdge",
           "parent": "VenueAvailability"
         },
         {
           "kind": "method",
           "name": "consumeWrongSideRecoveryBps",
+          "parent": "VenueAvailability"
+        },
+        {
+          "kind": "method",
+          "name": "drawDay",
+          "parent": "VenueAvailability"
+        },
+        {
+          "kind": "method",
+          "name": "drawDaysTouching",
+          "parent": "VenueAvailability"
+        },
+        {
+          "kind": "method",
+          "name": "forEachActive",
+          "parent": "VenueAvailability"
+        },
+        {
+          "kind": "method",
+          "name": "insert",
           "parent": "VenueAvailability"
         },
         {
@@ -28752,12 +28867,17 @@
         },
         {
           "kind": "method",
+          "name": "observe",
+          "parent": "VenueAvailability"
+        },
+        {
+          "kind": "method",
           "name": "outages",
           "parent": "VenueAvailability"
         },
         {
           "kind": "method",
-          "name": "realiseUpTo",
+          "name": "resetObservation",
           "parent": "VenueAvailability"
         },
         {
@@ -28778,6 +28898,11 @@
         {
           "kind": "method",
           "name": "tradesAllowed",
+          "parent": "VenueAvailability"
+        },
+        {
+          "kind": "method",
+          "name": "transitions",
           "parent": "VenueAvailability"
         },
         {

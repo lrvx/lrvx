@@ -10,20 +10,43 @@ before going live.
 
 When a venue is "down" inside the simulator:
 
-- Submit / cancel / replace requests **buffer** locally and flush in
-  FIFO order at the recovery edge. They never reach the matching
-  engine while the venue is down.
+- Submit / cancel / replace requests **wait** and are sent on, in the
+  order they were made, when the venue takes them again. They never
+  reach the matching engine while the venue is down.
 - Market-data callbacks (`onTrade`, `onBookUpdate`, `onBar`) are
   **silently dropped** so the strategy sees a feed gap. No fills,
   no level updates, no trades during the outage.
-- The venue applies an **on-open-orders policy** at outage start:
-  - `cancel_all` — every resting order is cancelled immediately
-  - `hold` — resting orders stay put and wake up on recovery
-  - `expire_gtc_after` — orders older than a TTL are dropped at outage
-    start; the rest are held
+- The venue applies an **on-open-orders policy** to every order it
+  holds: resting orders, and stops, take-profits and trailing stops
+  that wait for their trigger.
+  - `cancel_all` — every order is cancelled at the start of the outage
+  - `hold` — the orders stay put and wake up on recovery
+  - `expire_gtc_after` — orders older than a TTL are cancelled at the
+    start of the outage, and the others as they reach the TTL while it
+    lasts
 
-Both planned (scheduled) and random (Poisson-arrival) outages are
-supported. Random outages are deterministic given a seed.
+Both planned (scheduled) and random outages are supported. The random
+outages of a day depend on the seed and on that day only: the same seed
+gives the same outages in every run, on every platform, wherever the
+run starts and however often it asks.
+
+## What happens on recovery
+
+- The requests that waited are sent on at the first event of the market
+  after the outage, once that event has updated the market. An order
+  meets the book of after the outage, not the one from before it. A
+  trailing stop starts from the last trade, as at any other time: the
+  event itself when it is a trade or a bar, and the last one before the
+  outage when it is a book update.
+- A request about an order waits behind an earlier one about the same
+  order. What a strategy sends from a callback of a request being sent
+  on goes behind the ones still waiting.
+- A `cancel_all` that waited takes the orders that existed when it was
+  made, not the ones submitted after it.
+- An outage that fell between two events of the market still happened:
+  its policy is applied at the next event, and what waited for it is
+  sent on. The outages that ended before the simulator saw its first
+  event do not count.
 
 ## Configure
 
@@ -116,14 +139,14 @@ as `"cancel_all"`.
 Stress-testing a backtest with a downtime profile surfaces failure
 modes that a clean tape can't:
 
-- Strategies that rely on cancel-on-fill atomicity (one leg fills,
-  the other should auto-cancel) — under HOLD, the cancel buffers
-  during the outage and the second leg may fill against an old
-  price.
+- Strategies that cancel the other leg of a pair themselves when one
+  fills — under HOLD, the cancel waits for the end of the outage and
+  the second leg may fill first. The legs of an OCO and of a bracket
+  are tied by the venue: the end of one ends the other at once.
 - Reconnect storms: 100 strategies hitting the venue at recovery
   edge all at once. Combined with `RateLimitPolicy`, you see
   realistic rate-limit rejects on flush.
-- GTC orders that get dropped server-side after a long outage —
+- GTC orders that get cancelled server-side after a long outage —
   `expire_gtc_after` models the typical venue TTL (e.g. 24h on
   Binance, 7 days on Bybit).
 
@@ -142,12 +165,20 @@ incidents are messier. Use `schedule_outage_ex` to pick a pathology:
 
 | outage_type           | What happens                                                                       |
 |-----------------------|------------------------------------------------------------------------------------|
-| `total` (default)     | Existing behaviour: submit/cancel/replace buffered, market data dropped.            |
-| `submit_only_down`    | Cancels still work, submits buffered until recovery. Common during rolling restarts.|
-| `cancel_only_down`    | Submits still work, cancels buffered.                                              |
+| `total` (default)     | Submits, cancels and replaces wait, market data is dropped.                         |
+| `submit_only_down`    | Cancels still work, submits and replaces wait until it ends. Common during rolling restarts. |
+| `cancel_only_down`    | Submits still work, cancels and replaces wait.                                     |
 | `slow_degradation`    | Every submit/cancel/replace ack latency multiplied by `degradation_latency_multiplier`. Market data still flows. |
 | `stale_book`          | `onBookUpdate` is dropped during the window; trades continue. Orders match against the frozen book. |
-| `wrong_side_recovery` | On recovery, accumulates `wrong_side_recovery_bps` for the next mark feed (consume via `consume_wrong_side_recovery_bps`). |
+| `wrong_side_recovery` | A total outage. When it ends, `wrong_side_recovery_bps` is added up for the next mark feed (consume via `consume_wrong_side_recovery_bps`), once for each outage that ended. |
+
+The open orders policy belongs to the outages that take the whole venue
+down, `total` and `wrong_side_recovery`. The other types leave the open
+orders alone, whatever `on_open_orders` says.
+
+Outages may overlap. An action or a feed is allowed when every active
+outage allows it, and the latency multiplier is the largest of the
+active ones.
 
 === "Python"
 
@@ -172,11 +203,9 @@ incidents are messier. Use `schedule_outage_ex` to pick a pathology:
 
 ## Notes
 
-- Random outages realise lazily on the first `isUp` call after each
-  time advance; sampling is reproducible given the seed.
 - Random outages assume a Poisson process with constant rate
   `perDay`. Real venues cluster outages around upgrade windows; for
   fine-grained scheduling, layer scheduled outages on top.
-- The buffer for in-flight requests during an outage is unbounded.
-  If your strategy generates 10k orders per second and the outage
-  lasts 10 minutes, the recovery-edge flush will be huge.
+- The number of requests that wait for the end of an outage is
+  unbounded. If your strategy generates 10k orders per second and the
+  outage lasts 10 minutes, they are all sent on at once.

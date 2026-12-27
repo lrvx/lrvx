@@ -1405,14 +1405,15 @@ export interface RateLimitBucketState {
   capacity: number;
 }
 
-/** Outage policy for orders open when a venue outage begins. */
+/** What an outage that takes the whole venue down does to the open orders. */
 export type OnOutage = 'cancel_all' | 'hold' | 'expire_gtc_after';
 
 /** Models venue downtime — scheduled maintenance windows and random
  *  disconnects. Attach to a `SimulatedExecutor` via
- *  `setVenueAvailability` to make submit / cancel / replace buffer
+ *  `setVenueAvailability` to make submit / cancel / replace wait
  *  during outages and market-data callbacks be dropped (feed gap).
- *  Buffered requests flush at the recovery edge in FIFO order. */
+ *  What waited is sent on, in the order it was made, at the first
+ *  event of the market after the outage. */
 export class VenueAvailability {
   constructor();
   /** Schedule a one-shot outage at `startNs` lasting `durationNs`.
@@ -1426,8 +1427,8 @@ export class VenueAvailability {
   ): void;
   /** Enable Poisson random outages. `perDay` is the expected number
    *  of outages per UTC day; `meanDurationNs` is the mean of the
-   *  exponential outage duration. `seed` makes sampling
-   *  reproducible. */
+   *  exponential outage duration. The outages of a day depend on
+   *  `seed` and on the day only. */
   autoRandomOutages(
     perDay: number,
     meanDurationNs: number,
@@ -1436,7 +1437,9 @@ export class VenueAvailability {
   ): void;
   /** Extended schedule with outage pathology. outageType:
    *  'total' (default) | 'submit_only_down' | 'cancel_only_down' |
-   *  'slow_degradation' | 'stale_book' | 'wrong_side_recovery'. */
+   *  'slow_degradation' | 'stale_book' | 'wrong_side_recovery'.
+   *  `onOpenOrders` applies to 'total' and 'wrong_side_recovery',
+   *  which take the whole venue down. */
   scheduleOutageEx(
     startNs: number | bigint,
     durationNs: number,

@@ -83,6 +83,8 @@ A `SimulatedExecutor` you drive yourself takes them through
 - The order does not participate in queue matching or fills before
   `ACCEPTED`. Trades arriving during the ack window do not consume
   it.
+- The order can be cancelled and replaced during the ack window. The
+  request takes effect after `ACCEPTED`.
 - Conditional orders (stop / TP / trailing) follow the same async
   path when `submitAckLatencyNs > 0`. They reach
   `PENDING_TRIGGER` at the ack deadline, not at submit time.

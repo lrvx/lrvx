@@ -178,6 +178,21 @@ void OrderQueueTracker::resizeOrder(OrderId orderId, Quantity newRemaining)
   }
 }
 
+void OrderQueueTracker::renameOrder(OrderId from, OrderId to)
+{
+  for (auto& level : _levels)
+  {
+    for (auto& entry : level.entries)
+    {
+      if (entry.orderId == from)
+      {
+        entry.orderId = to;
+        return;
+      }
+    }
+  }
+}
+
 void OrderQueueTracker::refreshOrder(SymbolId symbol, Side side, Price levelPrice,
                                      OrderId orderId, Quantity qty, bool toBack)
 {
@@ -484,8 +499,7 @@ void OrderQueueTracker::onLevelUpdate(SymbolId symbol, Side side, Price price,
   {
     for (auto& entry : level->entries)
     {
-      const int64_t reduce =
-          (entry.aheadRemaining.raw() * shrinkRaw) / totalAhead;
+      const int64_t reduce = mulDivI64(entry.aheadRemaining.raw(), shrinkRaw, totalAhead);
       const int64_t newAhead = entry.aheadRemaining.raw() - reduce;
       entry.aheadRemaining = Quantity::fromRaw(std::max<int64_t>(newAhead, 0));
     }

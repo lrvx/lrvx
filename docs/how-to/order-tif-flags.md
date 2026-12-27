@@ -134,6 +134,10 @@ trade) past the deadline — there is no internal tick-driven
 scheduler. For deterministic expiry at exact times, advance the
 clock and fire any market event after the deadline.
 
+An order that reaches the venue after its deadline, because of a submit
+latency or an outage, is accepted and expires at once: it does not trade
+even when it crosses the market.
+
 ## Notes
 
 - POST_ONLY already rejected crossing limits before this task; the

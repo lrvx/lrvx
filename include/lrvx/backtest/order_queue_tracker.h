@@ -109,6 +109,9 @@ class OrderQueueTracker
   // order is not resting.
   void resizeOrder(OrderId orderId, Quantity newRemaining);
 
+  // The order goes on under another id in the same place.
+  void renameOrder(OrderId from, OrderId to);
+
   // Re-expose a hidden iceberg tranche at the order's level. `toBack` puts the
   // tranche behind everything currently resting there, which is how most
   // crypto venues treat a refresh; otherwise it keeps the queue position the

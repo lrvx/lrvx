@@ -27,9 +27,11 @@
 #include <array>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -461,19 +463,16 @@ class SimulatedExecutor : public IOrderExecutor
     SUBMIT = 0,
     CANCEL = 1,
     REPLACE = 2,
-    CANCEL_ALL = 3,
   };
   struct BufferedRequest
   {
     BufferedAction action{BufferedAction::SUBMIT};
     Order order{};
     OrderId oldOrderId{0};
-    // For a CANCEL_ALL: the orders that were live when it was made.
-    std::vector<OrderId> cancelAllIds{};
     // For a REPLACE: fills of the original since the request was made.
     Quantity filledSince{};
-    // For a CANCEL: whether it spends a token of the rate limit.
-    bool counted{true};
+    // For a CANCEL: the cancel-all it is a part of, 0 for one on its own.
+    uint64_t cancelAll{0};
   };
 
   MarketState& getMarketState(SymbolId symbol);
@@ -559,14 +558,21 @@ class SimulatedExecutor : public IOrderExecutor
   void releaseHeldRequests();
 
   // The venue has the request from here on. `counted`: it spends a token of
-  // the rate limit; an OCO sibling the venue cancels by itself does not.
+  // the rate limit; the cancels of a cancel-all do not.
   void sendSubmit(Order order);
   void sendCancel(OrderId orderId, bool counted);
   void sendCancelAll(const std::vector<OrderId>& orderIds, std::vector<Order> cancelled = {});
+  // Ends the other leg of an OCO or a bracket. The venue does it by itself, so
+  // it waits for no ack and no end of an outage, and spends no token.
+  void cancelLinked(OrderId orderId);
+  bool takeEndedLeg(OrderId orderId);
+  // Drops an order that still waits for the next bar's open.
+  bool cancelUnsent(OrderId orderId);
   // Off the tick or off the lot: the original stays as it was.
   bool refusesReplacement(OrderId oldOrderId, const Order& newOrder);
   void sendReplace(OrderId oldOrderId, const Order& newOrder, Quantity filledSince);
-  void finishSubmission(const Order& order, bool fromAck);
+  // `ackAtNs`: when the venue took the order; empty when it is now.
+  void finishSubmission(const Order& order, std::optional<int64_t> ackAtNs);
   void applyReplace(const PendingReplace& replace, bool acknowledged);
 
   enum class Arrival : uint8_t
@@ -577,7 +583,7 @@ class SimulatedExecutor : public IOrderExecutor
   };
   // An order the venue has accepted meets the market: it is refused, waits on
   // its trigger, fills, or rests.
-  void placeOrder(Order order, Arrival arrival, bool waitsForTrigger);
+  void placeOrder(Order order, Arrival arrival, int64_t arrivedNs, bool waitsForTrigger);
   void restOrder(const Order& order);
   bool crossesBook(const Order& order);
   // Settles `order` against our own resting orders it would trade with.
@@ -589,7 +595,8 @@ class SimulatedExecutor : public IOrderExecutor
   void dropRequestsAbout(OrderId orderId);
   void renameOrder(OrderId from, OrderId to);
   // Takes all of `orders` off the venue, then reports them one by one.
-  void finishOrders(const std::vector<Order>& orders, OrderEventStatus status);
+  void finishOrders(std::span<const Order> orders, OrderEventStatus status);
+  void finishOrder(Order order, OrderEventStatus status);
   // The order wherever it is: in a book, waiting on its trigger, or on its way.
   const Order* findLiveOrder(OrderId orderId);
   const PendingSubmission* findInFlight(OrderId orderId) const;
@@ -598,6 +605,7 @@ class SimulatedExecutor : public IOrderExecutor
   void settle();
   void deliverAcks(int64_t untilNs);
   bool expireOrders(int64_t untilNs);
+  void noteExpiry(const Order& order);
   int64_t sampleAck(LatencyDistribution& distribution);
   // Order-side wire delay from the attached LatencyModel; 0 when none is
   // attached. Negative draws are clamped -- an order cannot arrive before it
@@ -607,10 +615,6 @@ class SimulatedExecutor : public IOrderExecutor
   Order* findPendingOrder(OrderId orderId);
   // The order while it still waits on its trigger, or nullptr.
   Order* findConditionalOrder(OrderId orderId);
-  // Rewrites an untriggered conditional order in place. A trailing stop's
-  // trigger lives in its trailing state, so a replacement that names a
-  // trigger moves that.
-  void replaceConditionalOrder(Order& conditional, const Order& newOrder);
   // Moves bid = ask = last to `price` without running a matching pass. The bar
   // open needs the state in place before the held orders are released, so that
   // they are matched at the open and not at the previous bar's close.
@@ -643,7 +647,10 @@ class SimulatedExecutor : public IOrderExecutor
   OrderEventCallback _callback;
 
   std::vector<Order> _pending_orders;
+  std::vector<OrderId> _fillScanIds;  // reused scratch
   std::vector<Order> _conditional_orders;
+  // No order in the two expires before this.
+  int64_t _firstExpiryNs{std::numeric_limits<int64_t>::max()};
   std::vector<Fill> _fills;
 
   // Trailing stop state tracking (indexed by order id)
@@ -690,6 +697,7 @@ class SimulatedExecutor : public IOrderExecutor
   OrderQueueTracker _queueTracker;
   QueueModel _queueModel{};
   std::unordered_map<OrderId, int64_t> _lastEmittedQueueAheadRaw;
+  std::vector<QueueSnapshot> _queueSnapshotBuffer;  // reused scratch
   double _queuePosMinFraction{0.05};
 
   // Per-order lifecycle-stage timestamps. Populated as statuses fire
@@ -706,7 +714,8 @@ class SimulatedExecutor : public IOrderExecutor
     int64_t ackAtNs;
     uint64_t seq;
   };
-  std::vector<PendingCancel> _pendingCancels;
+  // Deques: the ack that is due is at or near the front.
+  std::deque<PendingCancel> _pendingCancels;
   LatencyDistribution _cancelAckDist;
   std::mt19937_64 _cancelAckRng{42};
 
@@ -715,10 +724,10 @@ class SimulatedExecutor : public IOrderExecutor
   // transitions, not on every tick.
   std::unordered_map<OrderId, MarketPosition> _lastEmittedMarketPosition;
 
-  std::vector<PendingReplace> _pendingReplaces;
+  std::deque<PendingReplace> _pendingReplaces;
   LatencyDistribution _replaceAckDist;
 
-  std::vector<PendingSubmission> _pendingSubmissions;
+  std::deque<PendingSubmission> _pendingSubmissions;
   LatencyDistribution _submitAckDist;
 
   RateLimitPolicy _rateLimit;
@@ -755,8 +764,11 @@ class SimulatedExecutor : public IOrderExecutor
   };
   // Orders in requests, so acks due at the same instant keep it.
   uint64_t _requestSeq{0};
-  // The next cancel is the venue's own, for an OCO sibling.
+  // The next cancel is the venue's own, of the other leg of a pair.
   bool _linkedCancel{false};
+  // Legs that ended with their pair before they got to a book. Each is
+  // reported cancelled when its turn comes.
+  std::vector<OrderId> _endedLegs;
   void countFillForRequests(OrderId orderId, Quantity fill);
   // Orders in no book while their own event is delivered: SUBMITTED and
   // ACCEPTED come before an order rests, TRIGGERED between trigger and fill.
@@ -774,14 +786,18 @@ class SimulatedExecutor : public IOrderExecutor
    private:
     std::vector<const Order*>& _orders;
   };
-  // When followVenue last looked; empty until the first market event.
+  bool _marketSeen{false};
+  // Up to when followVenue has looked. Starts at the first market event, or
+  // where the venue was attached if that came later.
   std::optional<int64_t> _venueSeenNs;
+  bool _venueFollowed{false};
 
   // Native bracket state. Keyed by user-provided bracketId.
   std::unordered_map<uint64_t, BracketStatus> _brackets;
   std::unordered_map<OrderId, uint64_t> _legToBracket;
   std::unordered_map<uint64_t, BracketOrder> _bracketTemplates;
   void onBracketFillEvent(const Order& filledOrder);
+  void armBracket(BracketStatus& st, const BracketOrder& tpl);
 
   // Native iceberg state. Keyed by parent OrderId. `hiddenRaw` is
   // the remaining hidden quantity that has not yet been exposed to

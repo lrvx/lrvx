@@ -285,7 +285,8 @@ EventTrail trailBeforeReturn(const EventTrail& trail)
 
 // Pins cancel-all without an ack latency: one synchronous sweep, every order
 // of the symbol announced CANCELED before the call returns -- held orders
-// first, then resting ones, then conditional ones -- and nothing on symbol 2.
+// first, then resting ones, then conditional ones, each in the order they were
+// submitted -- and nothing on symbol 2.
 TEST(CancelLatency, CancelAllZeroLatencyIsSynchronousSweep)
 {
   const EventTrail trail =
@@ -293,8 +294,8 @@ TEST(CancelLatency, CancelAllZeroLatencyIsSynchronousSweep)
                         { e.cancelAllOrders(1); });
   const EventTrail expected{{OrderEventStatus::CANCELED, 6},
                             {OrderEventStatus::CANCELED, 1},
-                            {OrderEventStatus::CANCELED, 4},
                             {OrderEventStatus::CANCELED, 2},
+                            {OrderEventStatus::CANCELED, 4},
                             {OrderEventStatus::CANCELED, 3},
                             {OrderEventStatus::NEW, 0}};
   EXPECT_EQ(trail, expected);
@@ -312,7 +313,7 @@ TEST(CancelLatency, CancelAllHonoursAckLatencyLikeIndividualCancels)
   const EventTrail each = runCancelScenario(10'000'000,
                                             [](SimulatedExecutor& e)
                                             {
-                                              for (OrderId id : {6, 1, 4, 2, 3})
+                                              for (OrderId id : {6, 1, 2, 4, 3})
                                               {
                                                 e.cancelOrder(id);
                                               }
@@ -321,8 +322,8 @@ TEST(CancelLatency, CancelAllHonoursAckLatencyLikeIndividualCancels)
 
   const EventTrail expectedBeforeReturn{{OrderEventStatus::CANCELED, 6},
                                         {OrderEventStatus::PENDING_CANCEL, 1},
-                                        {OrderEventStatus::PENDING_CANCEL, 4},
                                         {OrderEventStatus::PENDING_CANCEL, 2},
+                                        {OrderEventStatus::PENDING_CANCEL, 4},
                                         {OrderEventStatus::PENDING_CANCEL, 3}};
   EXPECT_EQ(trailBeforeReturn(all), expectedBeforeReturn);
 

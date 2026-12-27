@@ -332,8 +332,8 @@
     {
       "language": "python",
       "path": "docs/examples/python_venue_downtime.py",
-      "sha256": "2a845ace59ad850d70372ec07455f3acf074423d31c5781e3c928f364896649d",
-      "size_bytes": 1282,
+      "sha256": "dabfbd87fdaee77999a2a3fb4759c03fdd126637c272adf9eb17ebb74e4502b6",
+      "size_bytes": 1266,
       "topic": "strategy"
     },
     {

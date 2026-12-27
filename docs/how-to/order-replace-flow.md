@@ -33,6 +33,36 @@ A replace is also refused, with or without an ack delay, when:
 
 Every refusal leaves the original order as it was.
 
+## What the replacement does
+
+The new quantity is what is left to work from the moment of the request.
+What fills between the request and its ack counts against it: an order
+of 10 with a replacement to 6 on its way fills 2, and 4 are left once the
+replacement is acknowledged. When the fills reach the new quantity, the
+order ends: REPLACED, then CANCELED.
+
+| Replacement | Place in the queue |
+|-------------|--------------------|
+| Same price, no more than what is left | Kept |
+| A new price, or a larger quantity | The back of the queue at that price |
+
+Whether the replacement carries the id of the order or a new one makes no
+difference to its place.
+
+A replacement that crosses the market does what a new order would: it
+fills at the price of the market, as a taker. A post-only one is replaced
+and then cancelled.
+
+An order whose submit is not acknowledged yet can be replaced and
+cancelled too. REPLACE_SUBMITTED (PENDING_CANCEL for a cancel) comes at
+once and the outcome after the order's own ACCEPTED. The same holds for a
+request sent from the callback of the order's SUBMITTED, ACCEPTED or
+TRIGGERED event.
+
+Acks of all kinds, submit, cancel and replace, arrive in the order of
+their deadlines, and in the order of the requests when the deadlines are
+equal.
+
 REPLACED still fires through the existing onOrderReplaced listener;
 the new in-flight statuses dispatch through three new virtuals
 onOrderReplaceSubmitted, onOrderReplaceAccepted, onOrderReplaceRejected.
@@ -122,7 +152,8 @@ is configured through BacktestConfig in C++.
   replacement is that order with the two fields changed: it keeps its
   id, symbol, side, type and flags, so a later cancel or modify by the
   same id still finds it. The new quantity is the quantity left to
-  work; what the original had already filled is not carried over.
+  work when the Modify is sent; what the original had filled before that
+  is not carried over.
 - The pending replace is dropped if the order is canceled by other
   means before the ack arrives. Replace ack finalization runs on
   the next simulator tick after the deadline passes.

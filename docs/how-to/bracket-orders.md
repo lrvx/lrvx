@@ -7,7 +7,8 @@ A bracket is a single venue primitive that wraps three legs:
 - A **stop** child that closes at a price worse than entry.
 
 The venue ties them together: take-profit and stop only arm after
-entry fills, and the first child to fill cancels the other. Most
+entry fills, and the first child to fill cancels the other, at once and
+without a cancel latency. Most
 modern derivatives venues (Bybit, OKX, Binance UM with "TP/SL on
 position") offer this as one API call.
 

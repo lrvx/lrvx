@@ -58,14 +58,13 @@ enum class OutageType : uint8_t
 };
 
 // Models venue downtime: scheduled maintenance windows and random
-// disconnects. SimulatedExecutor consults `isUp(nowNs)` before
-// processing submit/cancel/replace; requests issued during an outage
-// are buffered and flushed at the recovery edge in arrival order.
+// disconnects. Requests that SimulatedExecutor is given while an outage
+// does not let them through wait, and are sent on in the order they were
+// made at the first event of the market after it, subject to any attached
+// rate limiter.
 //
 // Market data callbacks fed into the simulator are silently dropped
-// during an outage so that the strategy sees a feed gap. Recovery
-// emits queued requests in FIFO order, subject to any attached rate
-// limiter.
+// while the venue is down so that the strategy sees a feed gap.
 //
 // Outages may overlap: an action or a feed is allowed when every active
 // outage allows it.

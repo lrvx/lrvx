@@ -76,6 +76,24 @@ TEST(LiveQueuePositionEstimator, ProportionalShrinkDropsConfidence)
   EXPECT_LT(snap->queueAheadEst.toDouble(), 2.0);
 }
 
+TEST(LiveQueuePositionEstimator, AShrinkIsSharedAtAnySizeOfTheLevel)
+{
+  for (const double unit : {0.001, 1.0, 50.0, 1e4, 1e7})
+  {
+    SCOPED_TRACE(unit);
+    LiveQueuePositionEstimator est;
+    const Price price = Price::fromDouble(50000.0);
+    est.onOrderPlaced(BTC, Side::BUY, price, 1, Quantity::fromDouble(unit),
+                      Quantity::fromDouble(100 * unit), 0);
+    est.onOrderPlaced(BTC, Side::BUY, price, 2, Quantity::fromDouble(unit),
+                      Quantity::fromDouble(300 * unit), 0);
+    est.onLevelUpdate(BTC, Side::BUY, price, Quantity::fromDouble(300 * unit), SEC);
+    est.onLevelUpdate(BTC, Side::BUY, price, Quantity::fromDouble(260 * unit), SEC);
+    EXPECT_DOUBLE_EQ(est.snapshot(1)->queueAheadEst.toDouble(), 90 * unit);
+    EXPECT_DOUBLE_EQ(est.snapshot(2)->queueAheadEst.toDouble(), 270 * unit);
+  }
+}
+
 TEST(LiveQueuePositionEstimator, TimeDecayReducesConfidence)
 {
   LiveQueuePositionEstimator est;
