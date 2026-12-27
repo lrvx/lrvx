@@ -216,6 +216,10 @@ Record shapes:
 
 `eventType` is the record byte: `0` snapshot, `1` delta, `2` top-of-book.
 
+`tradeId` is a `bigint`: it is an unsigned 64-bit number, and a JS `number` is
+exact only up to 2^53. `writeTrade` takes a `number` or a `bigint` from 0 to
+2^64 - 1. Pass a `bigint` for an id above 2^53; a larger `number` throws.
+
 `maxSegmentMb` of 0, or left out, is the 256 MB default.
 
 ```javascript

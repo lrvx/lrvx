@@ -575,6 +575,7 @@ if (trades[0]) {
   // must agree, or `a.exchangeTsNs === b.exchangeTsNs` is always false
   // across the two readers.
   check(typeof trades[0].exchangeTsNs === "bigint", "TradeRecord.exchangeTsNs is bigint at runtime");
+  check(typeof trades[0].tradeId === "bigint", "TradeRecord.tradeId is bigint at runtime");
   // TradeRecord.side is declared "buy" | "sell", not a raw number.
   check(trades[0].side === "buy", `TradeRecord.side is the string "buy" (got ${JSON.stringify(trades[0].side)})`);
 }

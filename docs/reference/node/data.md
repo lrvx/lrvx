@@ -86,6 +86,10 @@ double that steps 256 ns at a time at today's values. Comparisons against a
 `number` work; arithmetic needs both sides `bigint`, so take a difference
 first and convert it: `Number(b.exchangeTsNs - a.exchangeTsNs)`.
 
+`tradeId` is a `bigint` too: it is an unsigned 64-bit number, and a JS `number`
+is exact only up to 2^53. `writeTrade` takes a `number` or a `bigint` from 0 to
+2^64 - 1. Pass a `bigint` for an id above 2^53; a larger `number` throws.
+
 `startTsNs`, `fromNs`, `toNs` accept either a `number` or a `bigint`. Pass
 `bigint` for real nanosecond timestamps — JS `number` is float64 and silently
 rounds values past 2^53 (e.g. `1765615835519000000` becomes

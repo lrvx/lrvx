@@ -2336,13 +2336,14 @@ export function tradePnl(
 /** `exchangeTsNs` / `recvTsNs` on every tape record are nanosecond clock
  *  readings and arrive as `bigint`: a `number` cannot hold one exactly.
  *  They compare against a `number` with `<` / `>`, but arithmetic needs
- *  both sides `bigint` (`Number(a - b)` for a duration). */
+ *  both sides `bigint` (`Number(a - b)` for a duration).
+ *  `tradeId` is an unsigned 64-bit number and a `bigint` for the same reason. */
 export interface TradeRecord {
   exchangeTsNs: bigint;
   recvTsNs: bigint;
   price: number;
   qty: number;
-  tradeId: number;
+  tradeId: bigint;
   symbolId: number;
   side: Side;
 }
@@ -2444,12 +2445,13 @@ export interface DataReaderOptions {
 
 export class DataWriter {
   constructor(outputDir: string, maxSegmentMb?: number, exchangeId?: number);
+  /** `tradeId` is an integer from 0 to 2^64 - 1. Pass a `bigint` above 2^53. */
   writeTrade(
     exchangeTsNs: number | bigint,
     recvTsNs: number | bigint,
     price: number,
     qty: number,
-    tradeId: number,
+    tradeId: number | bigint,
     symbolId: number,
     side: Side,
   ): boolean;
