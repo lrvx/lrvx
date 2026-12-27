@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 #
 # scripts/pre-commit — formats the staged C++ files and regenerates the
 # committed files that are built from others, so CI does not fail on them.
@@ -19,6 +19,7 @@
 #                                           llms*.txt, mcp bundled data
 
 set -e
+set -o pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
@@ -26,7 +27,7 @@ cd "$ROOT_DIR"
 FILES=$(git diff --cached --name-only --diff-filter=ACMR)
 
 # ── clang-format ────────────────────────────────────────────────────
-CPP_FILES=$(echo "$FILES" | grep -E '\.(cpp|h|inl)$' || true)
+CPP_FILES=$(git diff --cached --name-only --diff-filter=ACMR -- '*.cpp' '*.h' '*.inl')
 if [ -n "$CPP_FILES" ]; then
   # A mismatched clang-format major version would rewrite these files
   # into CI's wrong style on every commit -- see
@@ -37,10 +38,23 @@ if [ -n "$CPP_FILES" ]; then
     exit 1
   fi
   echo "[pre-commit] clang-format..."
-  for file in $CPP_FILES; do
-    clang-format -i "$file"
-    git add "$file"
-  done
+  # Read the NUL-separated names rather than splitting on spaces.
+  while IFS= read -r -d '' file; do
+    if ! git diff --quiet -- "$file"; then
+      # Formatting the working copy and adding it would also stage unrelated
+      # edits. Check the index blob directly without writing either copy.
+      staged_hash=$(git rev-parse ":$file")
+      formatted_hash=$(git show ":$file" | clang-format --assume-filename="$file" | git hash-object --stdin)
+      if [ "$staged_hash" != "$formatted_hash" ]; then
+        echo "[pre-commit] $file is partially staged and needs formatting." >&2
+        echo "[pre-commit] To preserve unstaged changes, run git stash push --keep-index, then retry the commit and restore your stash." >&2
+        exit 1
+      fi
+      continue
+    fi
+    clang-format -i -- "$file"
+    git add -- "$file"
+  done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.cpp' '*.h' '*.inl')
 fi
 
 # ── lrvx_capi_spec.hpp → codegen output ─────────────────────────────
