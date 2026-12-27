@@ -1,11 +1,11 @@
 """Rolling-window aggregations for backtest research.
 
-These are numpy helpers that target a single concrete pain point: the
-naive Python loop with ``np.partition`` is fast enough for the
-hourly timeframe (~17k bars) and unusable at 15-minute or 1-second
-resolution. The implementations below stay in numpy C land using
+These are numpy helpers for rolling-window aggregations. The
+implementations below stay in numpy C land using
 ``sliding_window_view`` + a vectorized ``np.partition`` along the
-window axis, which keeps the work in one BLAS-style call.
+window axis. The windows are processed in blocks because
+``np.partition`` copies its input and one call for all windows would
+need ``(n - window) * window`` numbers in memory.
 
 The headline function is ``top_k_threshold`` — "what's the K-th
 largest value in the trailing ``window`` bars?" — used by extreme-
@@ -76,9 +76,9 @@ def top_k_threshold(
     blocks: the extra memory is about 0.5 MB, or one window if that is
     larger, plus an O(n) output array.
 
-    Benchmarks (`bench/rolling_top_k.py`): 17,520 bars (BTC 1h × 2y),
-    ``window=720`` (30 days), ``k=3`` — ~25 ms end-to-end vs ~7 s for
-    the naive Python loop with ``np.partition`` per bar.
+    Comparison (Apple M4 Pro, Python 3.12, numpy 2.5.5, best of 3):
+    17,520 bars, ``window=720``: 60 ms vs 70 ms for the loop;
+    70,000 bars, ``window=20``: 10 ms vs 50 ms for the loop.
     """
     v = np.asarray(values)
     if v.ndim != 1:
