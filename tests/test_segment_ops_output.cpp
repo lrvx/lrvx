@@ -294,6 +294,13 @@ std::string slurp(const fs::path& p)
   return std::string((std::istreambuf_iterator<char>(in)), {});
 }
 
+// The same with "\n" line ends, which a text export writes as "\r\n" on Windows.
+std::string slurpText(const fs::path& p)
+{
+  std::ifstream in(p);
+  return std::string((std::istreambuf_iterator<char>(in)), {});
+}
+
 void spit(const fs::path& p, const std::string& bytes)
 {
   std::ofstream out(p, std::ios::binary | std::ios::trunc);
@@ -3090,7 +3097,7 @@ TEST_F(SegmentOpsOutput, ASplitThatCannotPlaceOnePartPlacesNone)
 {
   const fs::path in = fresh("in");
   writeSegment(in / "tape.lrvx", tape(12'000));
-  for (const auto& [taken, parts] : {std::pair{false, 120}, {true, 120}, {false, 2}, {true, 2}})
+  for (const auto& [taken, parts] : {std::pair{false, 120}, {true, 120}, {false, 3}, {true, 3}})
   {
     SCOPED_TRACE(std::to_string(parts) + (taken ? " parts over older ones" : " parts"));
     const fs::path out = fresh("out");
@@ -3103,7 +3110,8 @@ TEST_F(SegmentOpsOutput, ASplitThatCannotPlaceOnePartPlacesNone)
     }
     const auto before = listing(out);
 
-    // Something else removes one of the files the split has written so far.
+    // Something else removes one of the files the split has finished so far. Not
+    // the last one: it is still open, and Windows does not remove an open file.
     std::string removed;
     const auto progress = [&](uint64_t, uint64_t)
     {
@@ -4004,7 +4012,7 @@ TEST_F(SegmentOpsOutput, ATextExportThatMatchesNothing)
     const auto got = SegmentOps::exportData(_dir / "tape.lrvx", config);
     EXPECT_TRUE(got.success);
     EXPECT_EQ(got.events_exported, 0u);
-    EXPECT_EQ(slurp(_dir / "text"), wanted.at(format.format));
+    EXPECT_EQ(slurpText(_dir / "text"), wanted.at(format.format));
   }
 }
 
