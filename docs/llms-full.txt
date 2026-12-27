@@ -13331,6 +13331,12 @@ Called on each closed OHLC bar. `bar` exposes `open`, `high`, `low`, `close`,
 `bar_type_param`, `close_reason`. Use `BacktestRunner.run_bars(...)` to replay
 historical bars or `Runner.on_bar(...)` to push live bars.
 
+`bar_type_param` is the interval in nanoseconds for time bars and the count for
+tick bars. For volume, Renko and range bars it is the threshold as a raw
+fixed-point value in units of 1e-8: a range of 0.5 is `50_000_000` and a volume
+threshold of 300 is `30_000_000_000`, so code that compared it with `300`
+needs `300 * 100_000_000`.
+
 ```python
 def on_bar(self, ctx, bar):
     # detect breakout on bar close
@@ -16771,7 +16777,7 @@ difference: `Number(ev.acceptedAtNs - ev.submittedAtNs)`.
 | `open`, `high`, `low`, `close` | `number` | OHLC prices |
 | `volume`, `buyVolume` | `number` | Total / buy-side volume |
 | `startTimeNs`, `endTimeNs` | `bigint` | Bar window timestamps (nanoseconds) |
-| `barType`, `barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold |
+| `barType`, `barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold. For volume, Renko and range bars the threshold is a raw fixed-point value (1e-8 units, 0.5 = `50000000`); past 2^53 (a threshold above about 90 million) the Number is rounded, so pass the exact value to `lastClosedBar` / `lastNClosedBars` as a BigInt, e.g. `BigInt(bar.barTypeParam)` for 100 million |
 | `closeReason` | `number` | 0=Threshold, 1=Gap, 2=Forced, 3=Warmup. The engine emits `Threshold` for a normal close, `Gap` for the bar that absorbs the remainder of a Renko price jump too wide to walk brick by brick, and `Forced` for a `stop()` flush; `Warmup` is never assigned by the engine itself -- it is for callers who construct their own `Bar` objects from historical data before calling `BarMatrix::warmup()`. |
 
 ### SymbolContext (`ctx`)
@@ -19046,7 +19052,7 @@ Runner(registry: cobj, on_signal, threaded: bool = False)
 | `on_trade(symbol, price, qty, is_buy, ts_ns)` | Push a trade tick |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)` | Push a full L2 snapshot |
 | `on_book_top(symbol, has_bid, bid_price, bid_qty, has_ask, ask_price, ask_qty, ts_ns)` | Push a touch-only frame: moves the strategy's touch without a book callback. A side whose has-flag is false is empty |
-| `on_bar(symbol, open, high, low, close, volume=0.0, buy_volume=0.0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Push a closed bar |
+| `on_bar(symbol, open, high, low, close, volume=0.0, buy_volume=0.0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Push a closed bar. `bar_type_param` is nanoseconds for time bars, the count for tick bars, and for volume, Renko and range bars the threshold as a raw fixed-point value (1e-8 units, 0.5 = `50000000`) |
 | `set_market_data_recorder(recorder_handle)` | Attach a market-data recorder handle so pushed events are also written to a tape |
 
 `symbol` is typed `int`. Codon compiles statically, so there is no duck-typed overload accepting an
@@ -19906,7 +19912,7 @@ touch; `book.timestampNs` is the stamp of the frame that moved it.
 | `bar.volume`, `bar.buyVolume` | `number` | Total / buy-side volume |
 | `bar.symbol`, `bar.symbolId` | `string`, `number` | Symbol name and numeric ID |
 | `bar.startTimeNs`, `bar.endTimeNs` | `bigint` | Bar window timestamps (nanoseconds) |
-| `bar.barType`, `bar.barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold |
+| `bar.barType`, `bar.barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold. For volume, Renko and range bars the threshold is a raw fixed-point value (1e-8 units, 0.5 = `50000000`); past 2^53 (a threshold above about 90 million) the Number is rounded |
 | `bar.closeReason` | `number` | 0=Threshold, 1=Gap, 2=Forced, 3=Warmup. The engine emits `Threshold` for a normal close, `Gap` for the bar that absorbs the remainder of a Renko price jump too wide to walk brick by brick, and `Forced` for a `stop()` flush; `Warmup` is never assigned by the engine itself -- it is for callers who construct their own `Bar` objects from historical data before calling `BarMatrix::warmup()`. |
 
 ### `onFill(ctx, ev)` / `onOrderUpdate(ctx, ev)`
@@ -20702,7 +20708,7 @@ Passed to `LrvxOnBarCallback` when a bar closes.
 | `bar_type` | `uint8_t` | Bar type (Time, Tick, Volume, Range, Renko, Dollar, BpsRange) |
 | `close_reason` | `uint8_t` | Why the bar closed |
 | `_pad` | `uint8_t[2]` | Padding |
-| `bar_type_param` | `uint64_t` | Type parameter. For Time bars this is **nanoseconds** (1-minute = `60000000000`) |
+| `bar_type_param` | `uint64_t` | Type parameter. For Time bars this is **nanoseconds** (1-minute = `60000000000`); for Volume, Renko and Range bars the threshold as a raw fixed-point value, 1e-8 units (0.5 = `50000000`) |
 | `open_raw` | `int64_t` | Open × 1e8 |
 | `high_raw` | `int64_t` | High × 1e8 |
 | `low_raw` | `int64_t` | Low × 1e8 |
@@ -22986,7 +22992,7 @@ VolumeBarAggregator aggregator(VolumeBarPolicy::fromDouble(1000000.0), &bus);
 
 **Example**: $1M volume bars on BTC might close every few seconds during active trading, but take hours overnight.
 
-`param()` reports the threshold in the same units you passed to `fromDouble()` (e.g. `1000000` for the example above), which is also what `TimeframeId::volume(threshold)` expects -- the two must agree for `BarMatrix` to find the bars this policy emits.
+`param()` reports the threshold as a raw fixed-point value in units of 1e-8 (e.g. `100000000000000` for the 1000000 above), which is also what `TimeframeId::volume(threshold)` gives -- the two must agree for `BarMatrix` to find the bars this policy emits.
 
 ## Renko Bars
 
@@ -23029,7 +23035,7 @@ Brick size 10 with trades 100, 95, 111 therefore produces one brick, `open 100 �
 
 **The gap walk is bounded**: at most `RenkoBarPolicy::kMaxGapBricks` (1024) bars are published for any one trade, including the brick that was forming. Without the bound, the cost of a single print scales with how far the price moved: a brick size of 0.01 and a print from 1.00 to 100000.00 spans ten million bricks, which stalls the bus and exhausts memory inside one `onTrade()`. When the bound is hit, the last bar published absorbs the whole remainder of the move: it is taller than one brick, it closes on the far boundary so the grid stays aligned with the price, and it carries `BarCloseReason::Gap` so a consumer can tell a truncated walk from a complete one instead of silently seeing fewer bricks than the move spanned. `Gap` is the only reason the engine sets besides `Threshold` and `Forced`.
 
-`param()` reports the brick size in the instrument's own price units (e.g. `10` for `RenkoBarPolicy::fromDouble(10.0)`), matching `TimeframeId::renko(brickSize)`.
+`param()` reports the brick size as a raw fixed-point value in units of 1e-8 (e.g. `1000000000` for `RenkoBarPolicy::fromDouble(10.0)`), matching `TimeframeId::renko(brickSize)`.
 
 ## Range Bars
 
@@ -23060,7 +23066,7 @@ RangeBarAggregator aggregator(RangeBarPolicy::fromDouble(5.0), &bus);
 
 The closed bar's own high-low range always reaches the threshold (the trade that pushes the accumulated range to the threshold is folded into that bar before it closes); as with Tick bars, the *close is only detected* on the following trade, which then opens the next bar.
 
-`param()` reports the range size in the instrument's own price units (e.g. `5` for `RangeBarPolicy::fromDouble(5.0)`), matching `TimeframeId::range(rangeSize)`.
+`param()` reports the range size as a raw fixed-point value in units of 1e-8 (e.g. `500000000` for `RangeBarPolicy::fromDouble(5.0)`, and `50000000` for 0.5), matching `TimeframeId::range(rangeSize)`.
 
 ## BpsRange Bars
 

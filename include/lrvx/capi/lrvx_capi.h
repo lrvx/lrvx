@@ -215,8 +215,9 @@ extern "C"
    * bar_type: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi,
    *           6=BpsRange (mirrors lrvx::BarType in aggregator/bar.h).
    * bar_type_param: interval in NANOSECONDS for Time bars, tick count for
-   *           Tick, volume threshold for Volume, and the brick / range /
-   *           bps size for the others.
+   *           Tick, the volume threshold / brick size / range size as a raw
+   *           fixed-point value (1e-8 units, 0.5 = 50000000) for Volume,
+   *           Renko and Range, and the bps size for BpsRange.
    * close_reason: 0=Threshold, 1=Gap, 2=Forced, 3=Warmup. */
   typedef struct
   {

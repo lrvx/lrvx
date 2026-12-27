@@ -21,7 +21,9 @@ namespace lrvx
 struct TimeframeId
 {
   BarType type;
-  uint64_t param;  // nanoseconds for Time, count for Tick, threshold for Volume, etc.
+  // nanoseconds for Time, count for Tick, and for Volume, Renko and Range the
+  // threshold as a raw fixed-point value (1e-8 units, so 0.5 is 50000000).
+  uint64_t param;
 
   constexpr TimeframeId() : type(BarType::Time), param(0) {}
 
@@ -37,19 +39,23 @@ struct TimeframeId
     return TimeframeId(BarType::Tick, count);
   }
 
-  static constexpr TimeframeId volume(uint64_t threshold)
+  // Volume, Renko and range bars: the threshold as a double, the same one
+  // the policy takes (VolumeBarPolicy::fromDouble, ...). The id carries its
+  // raw fixed-point value (1e-8 units), so it matches the policy's param()
+  // and BarEvent::barTypeParam, and 0.5 and 0.2 are two series.
+  static TimeframeId volume(double threshold)
   {
-    return TimeframeId(BarType::Volume, threshold);
+    return TimeframeId(BarType::Volume, static_cast<uint64_t>(Volume::fromDouble(threshold).raw()));
   }
 
-  static constexpr TimeframeId renko(uint64_t brickSizeTicks)
+  static TimeframeId renko(double brickSize)
   {
-    return TimeframeId(BarType::Renko, brickSizeTicks);
+    return TimeframeId(BarType::Renko, static_cast<uint64_t>(Price::fromDouble(brickSize).raw()));
   }
 
-  static constexpr TimeframeId range(uint64_t rangeTicks)
+  static TimeframeId range(double rangeSize)
   {
-    return TimeframeId(BarType::Range, rangeTicks);
+    return TimeframeId(BarType::Range, static_cast<uint64_t>(Price::fromDouble(rangeSize).raw()));
   }
 
   constexpr bool operator==(const TimeframeId& other) const noexcept

@@ -79,6 +79,12 @@ Called on each closed OHLC bar. `bar` exposes `open`, `high`, `low`, `close`,
 `bar_type_param`, `close_reason`. Use `BacktestRunner.run_bars(...)` to replay
 historical bars or `Runner.on_bar(...)` to push live bars.
 
+`bar_type_param` is the interval in nanoseconds for time bars and the count for
+tick bars. For volume, Renko and range bars it is the threshold as a raw
+fixed-point value in units of 1e-8: a range of 0.5 is `50_000_000` and a volume
+threshold of 300 is `30_000_000_000`, so code that compared it with `300`
+needs `300 * 100_000_000`.
+
 ```python
 def on_bar(self, ctx, bar):
     # detect breakout on bar close
