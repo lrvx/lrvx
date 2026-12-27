@@ -276,7 +276,8 @@ std::vector<Bar>   lastNClosedBars(SymbolId sym, BarType type, uint64_t param, s
 | `lastNClosedBars(sym, type, param, n)` | The most recent `n` bars in chronological order, oldest first. Returns fewer than `n` (possibly empty) when the ring holds less |
 
 `param` follows `BarEvent::barTypeParam`: nanoseconds for `BarType::Time`, count for `Tick`,
-threshold for `Volume`. The ring evicts the oldest bar when full.
+and for `Volume`, `Renko` and `Range` the threshold as a raw fixed-point value (1e-8 units, so
+0.5 is `50000000`; `TimeframeId::volume(x).param` gives it). The ring evicts the oldest bar when full.
 
 ## Order and Position Tracking
 

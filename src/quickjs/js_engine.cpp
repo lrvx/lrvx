@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <utility>
 
 namespace lrvx
 {
@@ -22,6 +23,7 @@ LrvxJsEngine::LrvxJsEngine(size_t memoryLimitBytes, size_t maxStackSizeBytes)
     JS_SetMaxStackSize(_rt, maxStackSizeBytes);
   }
   JS_SetInterruptHandler(_rt, &LrvxJsEngine::interruptHandlerTrampoline, this);
+  JS_SetHostPromiseRejectionTracker(_rt, &LrvxJsEngine::rejectionTrackerTrampoline, this);
   _ctx = JS_NewContext(_rt);
 }
 
@@ -30,6 +32,12 @@ LrvxJsEngine::~LrvxJsEngine()
   // Teardown must happen on the owner thread too: finalizers and JS_RunGC
   // are entries into the runtime like any other.
   checkOwnerThread("~LrvxJsEngine");
+  JS_SetHostPromiseRejectionTracker(_rt, nullptr, nullptr);
+  for (const Rejection& r : _rejections)
+  {
+    JS_FreeValue(_ctx, r.promise);
+    JS_FreeValue(_ctx, r.reason);
+  }
   if (_ctx)
   {
     JS_FreeContext(_ctx);
@@ -113,11 +121,17 @@ std::string LrvxJsEngine::getErrorMessage()
     JS_FreeValue(_ctx, exception);
     return "(no pending exception)";
   }
+  std::string result = describe(exception);
+  JS_FreeValue(_ctx, exception);
+  return result;
+}
 
-  lrvx::JsCString msg(_ctx, exception);
+std::string LrvxJsEngine::describe(JSValueConst value)
+{
+  lrvx::JsCString msg(_ctx, value);
   std::string result = msg ? msg : "unknown error";
 
-  JSValue stack = JS_GetPropertyStr(_ctx, exception, "stack");
+  JSValue stack = JS_IsObject(value) ? JS_GetPropertyStr(_ctx, value, "stack") : JS_UNDEFINED;
   if (!JS_IsUndefined(stack) && !JS_IsException(stack))
   {
     lrvx::JsCString stackStr(_ctx, stack);
@@ -128,7 +142,8 @@ std::string LrvxJsEngine::getErrorMessage()
     }
   }
   JS_FreeValue(_ctx, stack);
-  JS_FreeValue(_ctx, exception);
+  // Reading the value can throw too; leave nothing pending.
+  JS_FreeValue(_ctx, JS_GetException(_ctx));
   return result;
 }
 
@@ -199,10 +214,9 @@ int LrvxJsEngine::pumpPendingJobs(int maxIterations)
     int rc = JS_ExecutePendingJob(_rt, &jobCtx);
     if (rc < 0)
     {
-      // The job threw. That exception is an unhandled promise rejection;
-      // report it the same way a synchronous callback error is reported
-      // and keep draining the rest of the queue.
-      std::cerr << "[lrvx-js] unhandled rejection: " << getErrorMessage() << std::endl;
+      // The job itself failed. Report it the same way a synchronous callback
+      // error is reported and keep draining the rest of the queue.
+      reportException("Error in a pending job");
     }
     else if (rc == 0)
     {
@@ -210,7 +224,54 @@ int LrvxJsEngine::pumpPendingJobs(int maxIterations)
     }
     ++ran;
   }
+  if (!JS_IsJobPending(_rt))
+  {
+    reportUnhandledRejections();
+  }
   return ran;
+}
+
+void LrvxJsEngine::reportException(const std::string& where)
+{
+  ++_errorCount;
+  std::cerr << "[lrvx-js] " << where << ": " << getErrorMessage() << std::endl;
+}
+
+void LrvxJsEngine::rejectionTrackerTrampoline(JSContext* ctx, JSValueConst promise,
+                                              JSValueConst reason, JS_BOOL isHandled,
+                                              void* opaque)
+{
+  auto& rejections = static_cast<LrvxJsEngine*>(opaque)->_rejections;
+  if (!isHandled)
+  {
+    rejections.push_back({JS_DupValue(ctx, promise), JS_DupValue(ctx, reason)});
+    return;
+  }
+  // A handler was attached after the rejection.
+  for (auto it = rejections.begin(); it != rejections.end(); ++it)
+  {
+    if (JS_VALUE_GET_PTR(it->promise) == JS_VALUE_GET_PTR(promise))
+    {
+      const Rejection r = *it;
+      rejections.erase(it);
+      JS_FreeValue(ctx, r.promise);
+      JS_FreeValue(ctx, r.reason);
+      return;
+    }
+  }
+}
+
+void LrvxJsEngine::reportUnhandledRejections()
+{
+  // Building a message can run script code, which can reject again.
+  const std::vector<Rejection> rejections = std::exchange(_rejections, {});
+  for (const Rejection& r : rejections)
+  {
+    ++_errorCount;
+    std::cerr << "[lrvx-js] Unhandled promise rejection: " << describe(r.reason) << std::endl;
+    JS_FreeValue(_ctx, r.promise);
+    JS_FreeValue(_ctx, r.reason);
+  }
 }
 
 }  // namespace lrvx

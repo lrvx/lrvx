@@ -12,7 +12,7 @@
 # anyway, the hook just shifts the catch left).
 #
 # Triggers:
-#   *.cpp / *.h / *.inl ................... clang-format in place
+#   *.cpp / *.h / *.inl ................... clang-format staged content
 #   include/lrvx/capi/lrvx_capi_spec.hpp .. tools/codegen/scripts/regenerate.sh
 #   python/*.{h,cpp} ...................... .pyi stubs (needs a built _lrvx)
 #   anything a generator reads ............ indicator pages, _api_index.md,
@@ -36,24 +36,53 @@ if ! git diff --cached --quiet --diff-filter=ACMR -- '*.cpp' '*.h' '*.inl'; then
     exit 1
   fi
   echo "[pre-commit] clang-format..."
-  # NUL-delimited names preserve spaces and other shell metacharacters.
-  git diff --cached --name-only -z --diff-filter=ACMR -- '*.cpp' '*.h' '*.inl' |
-    xargs -0 sh -ec '
-      for file do
-        if git --literal-pathspecs diff --quiet -- "$file"; then
-          clang-format -i -- "$file"
-          git --literal-pathspecs add -- "$file"
-        else
-          # Formatting the working copy and adding it would also stage
-          # the changes the contributor deliberately left unstaged.
-          if ! git show ":$file" | clang-format --dry-run --Werror --assume-filename="$file"; then
-            printf "[pre-commit] partially staged file needs formatting: %s\n" "$file" >&2
-            echo "[pre-commit] Run git stash push --keep-index, commit, then git stash pop." >&2
-            exit 1
-          fi
-        fi
-      done
-    ' sh
+  # Prepare all formatted blobs before changing the index or working copy.
+  # A failed formatter must never commit its partial output.
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' 0
+  : > "$scratch/index-info"
+  git diff --cached --name-only -z --diff-filter=ACMR -- '*.cpp' '*.h' '*.inl' > "$scratch/paths"
+  xargs -0 sh -ec '
+    scratch=$1
+    shift
+    tab=$(printf "\t")
+    for file do
+      entry=$(git --literal-pathspecs ls-files --stage -- "$file")
+      # Only the metadata before the first tab matters; Git may quote
+      # the displayed filename. Use the original literal path below.
+      metadata=${entry%%"$tab"*}
+      mode=${metadata%% *}
+      rest=${metadata#* }
+      oid=${rest%% *}
+      stage=${rest#* }
+      if [ "$stage" != 0 ]; then
+        printf "[pre-commit] cannot format unmerged file: %s\n" "$file" >&2
+        exit 1
+      fi
+      case "$mode" in
+        100644|100755) ;;
+        *) continue ;; # Do not format symlink targets or submodules.
+      esac
+      git cat-file blob "$oid" > "$scratch/input"
+      if ! clang-format --assume-filename="$file" < "$scratch/input" > "$scratch/output"; then
+        printf "[pre-commit] clang-format failed for: %s\n" "$file" >&2
+        exit 1
+      fi
+      blob=$(git hash-object -w --stdin < "$scratch/output")
+      if [ "$blob" = "$oid" ]; then
+        continue
+      fi
+      printf "%s %s\t%s\0" "$mode" "$blob" "$file" >> "$scratch/index-info"
+
+    done
+  ' sh "$scratch" < "$scratch/paths"
+  if [ -s "$scratch/index-info" ]; then
+    git update-index -z --index-info < "$scratch/index-info"
+    # Even a clean diff can hide worktree-only content (clean filters or
+    # assume-unchanged). Never refresh the working files from the index.
+    echo "[pre-commit] formatted staged content only; working files are unchanged."
+    echo "[pre-commit] Files that needed formatting may now show unstaged formatting differences."
+  fi
 fi
 
 # ── lrvx_capi_spec.hpp → codegen output ─────────────────────────────

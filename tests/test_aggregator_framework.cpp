@@ -1345,6 +1345,78 @@ TEST_F(AggregatorFrameworkTest, QuantileRejectsBadArgs)
   EXPECT_THROW(QuantileAggregator({1'000'000LL}, {-0.1}), std::invalid_argument);
 }
 
+TEST_F(AggregatorFrameworkTest, QuantileMatchesSortedInverseCdfOnSmallSamples)
+{
+  // Independent inverse-CDF oracle: smallest sorted[i] whose empirical
+  // CDF (i+1)/n is at least q. This is not a copy of the production
+  // nearest-rank ceil / ULP snap.
+  auto inverseCdf = [](const std::vector<uint64_t>& sorted, double q) -> uint64_t
+  {
+    const auto n = static_cast<double>(sorted.size());
+    for (std::size_t i = 0; i < sorted.size(); ++i)
+    {
+      if (static_cast<double>(i + 1) / n >= q)
+      {
+        return sorted[i];
+      }
+    }
+    return sorted.back();
+  };
+
+  constexpr int64_t window_ns = 1'000'000'000LL;  // 1 s
+  const std::vector<double> quantiles{1e-12, 0.1, 0.28, 0.34, 0.5, 0.9, 1.0};
+
+  auto feed = [](QuantileAggregator& quant, int n)
+  {
+    // 1 ns spacing keeps every trade inside the 1 s window, so N trades
+    // produce observations [1, 2, ..., N].
+    for (int i = 0; i < n; ++i)
+    {
+      ReplayEvent ev{};
+      ev.type = EventType::Trade;
+      ev.timestamp_ns = static_cast<int64_t>(i);
+      ev.trade.symbol_id = 1;
+      ev.trade.exchange_ts_ns = ev.timestamp_ns;
+      quant.onEvent(ev);
+    }
+  };
+
+  for (int n = 1; n <= 35; ++n)
+  {
+    QuantileAggregator quant({window_ns}, quantiles);
+    feed(quant, n);
+    quant.finalize();
+
+    std::vector<uint64_t> sorted;
+    sorted.reserve(static_cast<std::size_t>(n));
+    for (int i = 1; i <= n; ++i)
+    {
+      sorted.push_back(static_cast<uint64_t>(i));
+    }
+
+    for (double q : quantiles)
+    {
+      const auto* row = findQuant(quant.result(), window_ns, q);
+      ASSERT_NE(row, nullptr) << "N=" << n << " q=" << q;
+      EXPECT_EQ(row->count, inverseCdf(sorted, q)) << "N=" << n << " q=" << q;
+    }
+  }
+
+  auto quantileOf = [&](int n, double q) -> uint64_t
+  {
+    QuantileAggregator quant({window_ns}, {q});
+    feed(quant, n);
+    quant.finalize();
+    return quant.result().at(0).count;
+  };
+
+  EXPECT_EQ(quantileOf(3, 0.34), 2u);
+  EXPECT_EQ(quantileOf(3, 0.9), 3u);
+  EXPECT_EQ(quantileOf(3, 1.0), 3u);
+  EXPECT_EQ(quantileOf(30, 0.1), 3u);
+  EXPECT_EQ(quantileOf(25, 0.28), 7u);
+}
+
 TEST_F(AggregatorFrameworkTest, PeakStreamForEachParityWithForEach)
 {
   // Correctness gate for the streaming-run memory fix: PeakAggregator

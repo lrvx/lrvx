@@ -72,9 +72,10 @@ class Strategy : public IStrategy
 {
  public:
   // Identifies a single timeframe instance: a `(BarType, param)` pair.
-  // For Time bars the param is interval-in-nanoseconds; for Tick /
-  // Volume bars it is the tick count or volume threshold the
-  // aggregator was configured with.
+  // For Time bars the param is interval-in-nanoseconds and for Tick bars
+  // the tick count. For Volume, Renko and Range bars it is the threshold as
+  // a raw fixed-point value (1e-8 units), as TimeframeId::volume/renko/range
+  // give it, so a volume threshold of 300 is 300 * 1e8.
   struct BarTfKey
   {
     BarType type;

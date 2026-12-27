@@ -10,7 +10,7 @@ Covers:
 
   * `build_close_panel` shape, ordering, intersection mode.
   * `union_nan` / `union_ffill` semantics on a tape that skips a bucket.
-  * `build_ohlc_panel` returns all five (T, S) arrays aligned.
+  * `build_ohlc_panel` returns all four (T, S) arrays aligned.
   * `build_returns_panel` returns simple-return shape with NaN warmup.
   * Symbol order in the input is preserved as the column order.
   * Bad alignment mode raises.
@@ -105,6 +105,24 @@ class PanelBuilderTests(unittest.TestCase):
         self.assertFalse(np.isnan(p.values).any())
         # Time index must be sorted ascending.
         self.assertTrue(np.all(np.diff(p.ts) > 0))
+
+    def test_empty_intersection(self) -> None:
+        later_ms = self.bucket_full[-1] + 60_000
+        _write_tape(self.tmp, "LATE", bucket_starts_ms=[later_ms], base_price=10.0)
+        symbols = ["BTCUSDT", "LATE"]
+        # Without a cutoff the tapes are disjoint. With it, LATE has no trades.
+        for t_to in (None, later_ms * 1_000_000):
+            for builder, kwargs, fields in (
+                (panel_mod.build_close_panel, {}, ("values",)),
+                (panel_mod.build_ohlc_panel, {}, ("open", "high", "low", "close")),
+                (panel_mod.build_returns_panel, {"lookback_n": 1}, ("values",)),
+            ):
+                with self.subTest(builder=builder.__name__, t_to=t_to):
+                    p = builder(symbols, bucket_ns=_BUCKET_NS, tape_root=self.tmp,
+                                t_to=t_to, **kwargs)
+                    self.assertEqual(p.ts.shape, (0,))
+                    for field in fields:
+                        self.assertEqual(getattr(p, field).shape, (0, 2), field)
 
     def test_close_panel_union_nan(self) -> None:
         p = panel_mod.build_close_panel(

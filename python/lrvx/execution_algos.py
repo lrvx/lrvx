@@ -126,6 +126,13 @@ class _AlgoBase:
 
 
 class TWAPExecutor(_AlgoBase):
+    """Equal slices, one every ``duration_ns // slice_count``.
+
+    ``start_time_ns`` is when the first slice is due; 0, the default, means
+    the ``now_ns`` of the first ``step``. A ``step`` that comes late submits
+    every slice due by then.
+    """
+
     def __init__(
         self,
         target_qty: float,

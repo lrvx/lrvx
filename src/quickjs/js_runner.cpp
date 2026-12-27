@@ -3,6 +3,7 @@
 #include "lrvx/capi/bridge_strategy.h"
 
 #include <iostream>
+#include <limits>
 #include <memory>
 
 int main(int argc, char* argv[])
@@ -23,7 +24,7 @@ int main(int argc, char* argv[])
     if (symbolIds.empty())
     {
       // Plain script, no strategy -- already executed, just exit
-      return 0;
+      return jsStrategy.engine().errorCount() == 0 ? 0 : 1;
     }
 
     // Strategy mode
@@ -36,7 +37,15 @@ int main(int argc, char* argv[])
     std::cout << "Loaded JS strategy with " << symbolIds.size() << " symbol(s)" << std::endl;
 
     bridge->start();
+    // A callback drains a limited number of jobs; here nothing else is waiting.
+    jsStrategy.engine().pumpPendingJobs(std::numeric_limits<int>::max());
     bridge->stop();
+    jsStrategy.engine().pumpPendingJobs(std::numeric_limits<int>::max());
+
+    if (jsStrategy.engine().errorCount() != 0)
+    {
+      return 1;
+    }
   }
   catch (const std::exception& e)
   {

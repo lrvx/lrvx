@@ -39,6 +39,55 @@ def test_router_best_matches_direct_quote():
     assert recs[0]["out_human"] >= recs[1]["out_human"]
 
 
+def _venues(router, amount, into):
+    rows = router.table(amount, into=into)
+    recs = rows if isinstance(rows, list) else rows.to_dict("records")
+    return [r["venue"] for r in recs]
+
+
+def test_router_compares_outputs_with_different_decimals():
+    # The same asset with 18 decimals on one chain and 8 on the other. The pool with 8
+    # returns twice as many tokens and far fewer wei.
+    wbtc18, wbtc8 = dex.Token("WBTC", 18), dex.Token("WBTC", 8)
+    low = dex.UniswapV2(wbtc18, USDC, reserves=("100 WBTC", "10_000_000 USDC"), fee="0.30%")
+    high = dex.RaydiumCp(wbtc8, USDC, reserves=("100 WBTC", "5_000_000 USDC"),
+                         trade_fee="0.30%")
+    for pools in ([low, high], [high, low]):
+        r = dex.Router(pools)
+        pool, q = r.best("10_000 USDC", into="WBTC")
+        assert pool is high
+        assert q.out.wei == high.quote("10_000 USDC", into="WBTC").out.wei
+        assert _venues(r, "10_000 USDC", "WBTC") == ["RaydiumCp", "UniswapV2"]
+
+
+def test_router_tells_outputs_one_wei_apart():
+    # 18 decimals are more digits than a float holds, so the order has to be exact.
+    a = dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"), fee="0.30%")
+    out = a.quote("50_000 USDC", into="WETH").out.wei
+    b = next(p for p in (dex.RaydiumCp(
+        WETH, USDC, reserves=(WETH.amount(WETH.to_human(1000 * 10**18 + d)), "2_000_000 USDC"),
+        trade_fee="0.30%") for d in range(1, 200))
+        if p.quote("50_000 USDC", into="WETH").out.wei == out + 1)
+    for pools in ([a, b], [b, a]):
+        r = dex.Router(pools)
+        assert r.best("50_000 USDC", into="WETH")[0] is b
+        assert _venues(r, "50_000 USDC", "WETH") == ["RaydiumCp", "UniswapV2"]
+
+
+def test_router_tie_keeps_the_order_of_the_pools():
+    # Equal token amounts at 18 and 6 decimals: the first pool in the list stays first.
+    usd18, usd6 = dex.Token("USD", 18), dex.Token("USD", 6)
+    a = dex.UniswapV2(usd18, WETH, reserves=("1000 USD", "1000 WETH"), fee="0%")
+    b = dex.RaydiumCp(usd6, WETH, reserves=("1000 USD", "1000 WETH"), trade_fee="0%")
+    # 1000 in on 1000 returns half the pool, a round number at either scale.
+    assert a.quote("1000 WETH", into="USD").out.human == 500
+    assert b.quote("1000 WETH", into="USD").out.human == 500
+    for first, second in ((a, b), (b, a)):
+        r = dex.Router([first, second])
+        assert r.best("1000 WETH", into="USD")[0] is first
+        assert _venues(r, "1000 WETH", "USD") == [first.venue, second.venue]
+
+
 def test_arb_interior_optimum_matches_clone_execution():
     # Two pools, same pair, different prices -> a profitable cross-pool arb.
     cheap = dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"), fee="0.30%")
@@ -144,6 +193,9 @@ def test_tape_from_solana_vault_deltas():
 
 if __name__ == "__main__":
     for fn in (test_router_best_matches_direct_quote,
+               test_router_compares_outputs_with_different_decimals,
+               test_router_tells_outputs_one_wei_apart,
+               test_router_tie_keeps_the_order_of_the_pools,
                test_arb_interior_optimum_matches_clone_execution,
                test_arb_profit_is_the_maximum,
                test_from_evm_pool_v2_and_v3,

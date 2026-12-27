@@ -210,6 +210,32 @@ class CliTapeTests(unittest.TestCase):
                 self.assertEqual(rc, expected_rc)
                 self.assertIn(f"path is not a directory: {path}", err.getvalue())
 
+    def test_replay_limit_keeps_the_real_total(self) -> None:
+        writer = lrvx.DataWriter(str(self.tmp))
+        for i in range(10):
+            ts = 1_700_000_000_000_000_000 + i
+            writer.write_trade(ts, ts, 100.0, 1.0, i + 1, 1, 0)
+        writer.close()
+
+        for limit, dispatched in ((None, 10), (0, 0), (3, 3), (10, 10), (100, 10)):
+            with self.subTest(limit=limit):
+                args = ["tape", "replay", str(self.tmp)]
+                if limit is not None:
+                    args += ["--limit", str(limit)]
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    rc = cli.main(args)
+                self.assertEqual(rc, 0)
+                self.assertIn(f"dispatched {dispatched} trade(s)", out.getvalue())
+                self.assertIn("contains 10 total", out.getvalue())
+
+    def test_replay_refuses_a_negative_limit(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = cli.main(["tape", "replay", str(self.tmp), "--limit", "-1"])
+        self.assertEqual(rc, 2)
+        self.assertIn("--limit must not be negative", err.getvalue())
+
     def test_replay_missing_path_errors(self) -> None:
         err = io.StringIO()
         with redirect_stderr(err):

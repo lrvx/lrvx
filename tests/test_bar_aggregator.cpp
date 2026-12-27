@@ -1750,7 +1750,8 @@ TEST(MultiTimeframeAggregatorTest, TimeframesReturnsCorrectIds)
   EXPECT_EQ(tfs[2].type, BarType::Tick);
   EXPECT_EQ(tfs[2].param, 100);
   EXPECT_EQ(tfs[3].type, BarType::Volume);
-  EXPECT_EQ(tfs[3].param, 10000);
+  EXPECT_EQ(tfs[3].param, 1'000'000'000'000ULL);  // 10000 as a raw fixed-point value
+  EXPECT_EQ(tfs[3], TimeframeId::volume(10000.0));
 }
 
 TEST(MultiTimeframeAggregatorTest, DoubleStartClearsState)

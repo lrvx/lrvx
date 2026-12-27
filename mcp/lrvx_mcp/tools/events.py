@@ -44,7 +44,7 @@ _DESCRIPTIONS: dict[str, list[tuple[str, str, str]]] = {
         ("symbol", "id", "Symbol ID."),
         ("bar_type", "enum", "0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi, 6=BpsRange."),
         ("close_reason", "enum", "0=Threshold, 1=Gap, 2=Forced, 3=Warmup (Gap marks the bar absorbing the remainder of a Renko jump past kMaxGapBricks; Warmup is set by the caller before BarMatrix::warmup(), never by the engine)."),
-        ("bar_type_param", "—", "Interval ns / tick count / volume threshold per type."),
+        ("bar_type_param", "—", "Interval ns for Time, tick count for Tick, the threshold as a raw value (threshold * 1e8) for Volume, Renko and Range."),
         ("open_raw", "price * 1e8", "Open price."),
         ("high_raw", "price * 1e8", "High."),
         ("low_raw", "price * 1e8", "Low."),

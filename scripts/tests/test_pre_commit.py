@@ -10,18 +10,32 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 FAKE_FORMAT = """#!/usr/bin/env python3
+import os
 import pathlib
 import sys
 
 args = sys.argv[1:]
 if args == ["--version"]:
     print("clang-format version 18.1.8")
-elif "--dry-run" in args:
-    original = sys.stdin.buffer.read()
-    sys.exit(original != original.replace(b"int  ", b"int "))
 else:
-    path = pathlib.Path(args[-1])
-    path.write_bytes(path.read_bytes().replace(b"int  ", b"int "))
+    path = pathlib.Path(args[-1]) if "-i" in args else None
+    original = path.read_bytes() if path else sys.stdin.buffer.read()
+    if b"FORMAT_FAIL" in original:
+        # A formatter can write partial output before returning failure.
+        if not path:
+            sys.stdout.buffer.write(b"partial output")
+        sys.exit(1)
+    actual = os.environ.get("LRVX_TEST_CLANG_FORMAT")
+    if actual:
+        import subprocess
+        sys.exit(subprocess.run([actual, *args], input=None if path else original).returncode)
+    formatted = original.replace(b"int  ", b"int ")
+    if "--dry-run" in args:
+        sys.exit(original != formatted)
+    elif path:
+        path.write_bytes(formatted)
+    else:
+        sys.stdout.buffer.write(formatted)
 """
 
 
@@ -62,12 +76,12 @@ class PreCommitTests(unittest.TestCase):
             capture_output=True,
         )
 
-    def test_fully_staged_is_formatted(self):
+    def test_fully_staged_is_formatted_only_in_index(self):
         self.write("src/a.cpp", b"int  a = 2;\n")
         self.git("add", "src/a.cpp")
         self.git("commit", "-qm", "format")
         self.assertEqual(self.git("show", "HEAD:src/a.cpp").stdout, b"int a = 2;\n")
-        self.assertEqual((self.root / "src/a.cpp").read_bytes(), b"int a = 2;\n")
+        self.assertEqual((self.root / "src/a.cpp").read_bytes(), b"int  a = 2;\n")
 
     def test_partly_staged_formatted_content_excludes_unstaged_changes(self):
         staged = b"int a = 2;\n"
@@ -79,18 +93,90 @@ class PreCommitTests(unittest.TestCase):
         self.assertEqual(self.git("show", "HEAD:src/a.cpp").stdout, staged)
         self.assertEqual((self.root / "src/a.cpp").read_bytes(), working)
 
-    def test_partly_staged_unformatted_content_stops_without_changing_either(self):
+    def test_partly_staged_unformatted_content_is_formatted_in_index(self):
         staged = b"int  a = 2;\n"
         working = staged + b"int debug_only = 1;\n"
         self.write("src/a.cpp", staged)
         self.git("add", "src/a.cpp")
         self.write("src/a.cpp", working)
-        result = self.git("commit", "-qm", "partial", check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"src/a.cpp", result.stderr)
-        self.assertIn(b"git stash push --keep-index", result.stderr)
-        self.assertEqual(self.git("show", ":src/a.cpp").stdout, staged)
+        self.git("commit", "-qm", "partial")
+        self.assertEqual(self.git("show", "HEAD:src/a.cpp").stdout, b"int a = 2;\n")
         self.assertEqual((self.root / "src/a.cpp").read_bytes(), working)
+
+    def test_partial_staging_preserves_index_mode_and_literal_paths(self):
+        for name in ("src/with spaces.cpp", "src/tab\tand\ncomma, [literal]*.cpp", "-leading.cpp", ":(literal)name.cpp"):
+            with self.subTest(name=name):
+                staged = b"int  a = 2;\n"
+                working = staged + b"int debug_only = 1;\n"
+                self.write(name, staged)
+                (self.root / name).chmod(0o755)
+                self.git("--literal-pathspecs", "add", "--", name)
+                self.write(name, working)
+                self.git("commit", "-qm", "literal path")
+                self.assertEqual(self.git("show", "HEAD:" + name).stdout, b"int a = 2;\n")
+                self.assertTrue(self.git("--literal-pathspecs", "ls-tree", "HEAD", "--", name).stdout.startswith(b"100755 "))
+                self.assertEqual((self.root / name).read_bytes(), working)
+                self.assertTrue((self.root / name).stat().st_mode & 0o100)
+
+    def test_formatter_failure_keeps_every_index_and_worktree_version(self):
+        self.write("src/a.cpp", b"int  a = 2;\n")
+        self.write("src/z.cpp", b"int  z = FORMAT_FAIL;\n")
+        self.git("add", "src/a.cpp", "src/z.cpp")
+        self.write("src/z.cpp", b"int  z = FORMAT_FAIL;\nint debug_only = 1;\n")
+        index = self.git("ls-files", "-s", "-z").stdout
+        head = self.git("rev-parse", "HEAD").stdout
+        result = self.git("commit", "-qm", "must fail", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, head)
+        self.assertEqual(self.git("ls-files", "-s", "-z").stdout, index)
+        self.assertEqual((self.root / "src/a.cpp").read_bytes(), b"int  a = 2;\n")
+        self.assertEqual((self.root / "src/z.cpp").read_bytes(), b"int  z = FORMAT_FAIL;\nint debug_only = 1;\n")
+
+    def test_assume_unchanged_does_not_hide_unstaged_content(self):
+        staged = b"int  a = 2;\n"
+        working = staged + b"int debug_only = 1;\n"
+        self.write("src/a.cpp", staged)
+        self.git("add", "src/a.cpp")
+        self.git("update-index", "--assume-unchanged", "src/a.cpp")
+        self.write("src/a.cpp", working)
+        self.git("commit", "-qm", "partial")
+        self.assertEqual(self.git("show", "HEAD:src/a.cpp").stdout, b"int a = 2;\n")
+        self.assertEqual((self.root / "src/a.cpp").read_bytes(), working)
+
+    def test_assume_unchanged_does_not_hide_unstaged_mode(self):
+        self.write("src/a.cpp", b"int  a = 2;\n")
+        (self.root / "src/a.cpp").chmod(0o644)
+        self.git("add", "src/a.cpp")
+        self.git("update-index", "--assume-unchanged", "src/a.cpp")
+        (self.root / "src/a.cpp").chmod(0o755)
+        self.git("commit", "-qm", "mode")
+        self.assertEqual(self.git("show", "HEAD:src/a.cpp").stdout, b"int a = 2;\n")
+        self.assertTrue(self.git("ls-tree", "HEAD", "src/a.cpp").stdout.startswith(b"100644 "))
+        self.assertTrue((self.root / "src/a.cpp").stat().st_mode & 0o100)
+
+    def test_clean_filter_does_not_hide_local_only_content(self):
+        self.git("config", "filter.notes.clean", "sed '/^.. local-note:/d'")
+        self.write(".gitattributes", b"*.cpp filter=notes\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-qm", "filter")
+        staged = b"int  a = 2;\n"
+        working = staged + b"// local-note: do not lose this\n"
+        self.write("src/a.cpp", staged)
+        self.git("add", "src/a.cpp")
+        self.write("src/a.cpp", working)
+        self.assertEqual(self.git("diff", "--", "src/a.cpp").stdout, b"")
+        self.git("commit", "-qm", "filtered")
+        self.assertEqual(self.git("show", "HEAD:src/a.cpp").stdout, b"int a = 2;\n")
+        self.assertEqual((self.root / "src/a.cpp").read_bytes(), working)
+
+    def test_symlink_is_not_formatted_or_followed(self):
+        self.write("payload.txt", b"int  untouched = 1;\n")
+        (self.root / "src/link.cpp").symlink_to("../payload.txt")
+        self.git("add", "src/link.cpp")
+        self.git("commit", "-qm", "symlink")
+        self.assertEqual(self.git("show", "HEAD:src/link.cpp").stdout, b"../payload.txt")
+        self.assertEqual((self.root / "payload.txt").read_bytes(), b"int  untouched = 1;\n")
+        self.assertTrue((self.root / "src/link.cpp").is_symlink())
 
     def test_deleted_file_is_not_formatted(self):
         self.git("rm", "src/a.cpp")

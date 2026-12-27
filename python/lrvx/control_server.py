@@ -70,6 +70,23 @@ class ApprovalRequired(ControlServerError):
     status_code = 403
 
 
+# ── Request flags ────────────────────────────────────────────────────
+
+
+def _require_bool(args: Mapping[str, Any], name: str) -> bool:
+    """The JSON boolean ``args[name]``. These flags decide whether the
+    engine is touched, so no other value is read as true or false."""
+    if name not in args:
+        raise ControlServerError(f"{name} is required and must be true or false")
+    value = args[name]
+    if not isinstance(value, bool):
+        got = json.dumps(value)
+        if len(got) > 40:
+            got = got[:37] + "..."
+        raise ControlServerError(f"{name} must be true or false, got {got}")
+    return value
+
+
 # ── Audit log ────────────────────────────────────────────────────────
 
 
@@ -384,7 +401,7 @@ class ControlServer:
 
     def _resolve_dry_run(self, args: Mapping[str, Any]) -> bool:
         if "dry_run" in args:
-            return bool(args["dry_run"])
+            return _require_bool(args, "dry_run")
         return self.require_dry_run_default
 
     def handle_place_order(self, caller: _Caller, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -536,7 +553,7 @@ class ControlServer:
         # `live` may call this.
         self._require_scope(caller, allowed={"live"})
         self._ratelim.check(caller.token_id, "kill")
-        active = bool(args.get("active", False))
+        active = _require_bool(args, "active")
         reason = str(args.get("reason") or "")
         dry_run = self._resolve_dry_run(args)
         effects = []

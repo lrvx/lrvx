@@ -120,6 +120,11 @@ and steps once per order, so reaching 2^53 takes more orders than a
 session places. A nanosecond clock reading is past that range on the first
 event.
 
+`OrderGroup` also takes ids that did not come from that counter, such as an
+exchange's. Pass an id above 2^53 as a `BigInt`; `legOrderId`, the cancel
+actions and `autoDispatch` give it back as a `BigInt`, and every other id as a
+`Number`.
+
 ### Migrating a strategy
 
 BigInt and Number do not mix in arithmetic, though they compare fine.
