@@ -30,6 +30,9 @@ struct Partition
   std::vector<SegmentInfo> segments;
   std::set<uint32_t> symbols;
 
+  // Each overlapping segment's events, shared out by the part of its time
+  // range the partition covers. At least 1 per segment with events that the
+  // partition overlaps, and exact for a segment it covers whole.
   uint64_t estimated_events{0};
   uint64_t estimated_bytes{0};
 

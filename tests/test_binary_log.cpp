@@ -3046,6 +3046,62 @@ TEST_F(BinaryLogTest, PartitionerGivesEveryTradeOnce)
   EXPECT_EQ(Partitioner(_test_dir).partitionByTime(4).size(), 4u);
 }
 
+// Partitions shorter than the gap between two trades. The estimate shared a
+// segment's events out by the part of its time range a partition covers and
+// cut the fraction off, so each of these got 0, with trades in it.
+TEST_F(BinaryLogTest, PartitionerEstimateIsNotZeroForAPartitionWithTrades)
+{
+  std::vector<int64_t> times;
+  for (int64_t k = 1; k <= 100; ++k)
+  {
+    times.push_back(1'700'000'000 * kSecond + k * 10 * kSecond);
+  }
+  writeTrades(_test_dir, times);
+  const Partitioner p(_test_dir);
+
+  auto tradesIn = [&](const Partition& part)
+  {
+    ReaderConfig config{.data_dir = _test_dir};
+    config.from_ns = part.from_ns;
+    config.to_ns = part.to_ns;
+    BinaryLogReader reader(config);
+    size_t n = 0;
+    reader.forEach(
+        [&](const ReplayEvent&)
+        {
+          ++n;
+          return true;
+        });
+    return n;
+  };
+
+  for (const auto& parts : {p.partitionByTime(200), p.partitionByDuration(kSecond)})
+  {
+    size_t trades = 0;
+    for (const auto& part : parts)
+    {
+      const size_t n = tradesIn(part);
+      trades += n;
+      if (n > 0)
+      {
+        EXPECT_GT(part.estimated_events, 0u)
+            << "partition " << part.partition_id << " [" << part.from_ns << ", " << part.to_ns
+            << "] has " << n << " trades";
+      }
+    }
+    EXPECT_EQ(trades, times.size());
+    // The partition that ends the tape holds only its last trade.
+    ASSERT_FALSE(parts.empty());
+    EXPECT_EQ(tradesIn(parts.back()), 1u);
+    EXPECT_GT(parts.back().estimated_events, 0u);
+  }
+
+  // A range that covers the whole segment is still its exact count.
+  EXPECT_EQ(p.createPartition(times.front(), times.back()).estimated_events, times.size());
+  // A range before the tape overlaps no segment.
+  EXPECT_EQ(p.createPartition(times.front() - 100, times.front() - 1).estimated_events, 0u);
+}
+
 TEST_F(BinaryLogTest, PartitionerTapeWithOneTrade)
 {
   writeTrades(_test_dir, {1'700'000'000 * kSecond});
