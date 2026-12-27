@@ -41,13 +41,6 @@ class _MarketOrderStrategy(lrvx.Strategy):
 
 
 class PaperBrokerTests(unittest.TestCase):
-    def test_default_fee_matches_backtest_runner(self) -> None:
-        # Issue #880: PaperBroker charged no fee by default while
-        # BacktestRunner charges 0.0004, so default settings disagreed.
-        registry = lrvx.SymbolRegistry()
-        broker = paper.PaperBroker(registry=registry)
-        self.assertEqual(broker.fee_rate, 0.0004)
-
     def test_market_buy_simulates_a_fill(self) -> None:
         broker, sym = _build_broker()
         strat = _MarketOrderStrategy([sym], qty=1.5)

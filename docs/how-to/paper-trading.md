@@ -85,6 +85,8 @@ broker.set_symbol_slippage(int(sym), "fixed_bps", bps=10.0)
 
 `fee_rate`, `initial_capital` and `runner_options` (any other `lrvx.BacktestRunner` keyword, such as `submit_ack_latency_ns`) configure the runner the same way.
 
+`fee_rate` defaults to `0.0004`, the same default as `lrvx.BacktestRunner`, so a strategy with default settings pays the same fee in paper and in backtest. Pass `fee_rate=0.0` to turn the fee off.
+
 ## What is routed
 
 Everything a backtest routes: market and limit orders (with their time in force and flags), stop and take-profit orders (market and limit), trailing stops (offset and percent), `close_position`, `modify_order`, `cancel_order`, `cancel_all_orders` and OCO. The registry's ticks apply: an order priced off a declared tick is rejected with `price_off_tick`, `trigger_off_tick` or `trailing_offset_off_tick`, and a modify with `REPLACE_REJECTED`, exactly as in a backtest and as the live connectors refuse it. A quantity off a lot the registry declares is rejected with `quantity_off_lot` the same way.
