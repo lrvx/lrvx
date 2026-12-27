@@ -1761,9 +1761,9 @@ extern "C"
   // and at least one event was written, the rule every merge call follows
   // (LrvxMergeResult.success, lrvx_segment_merge_dir_report). It returns 0
   // when no segment was merged, with the reason in the last error, and 0 when
-  // it merged some segments and could not open others: the segments that
-  // opened are still written to the output, and the last error names each one
-  // it skipped ("merged N segment(s); skipped: Cannot open: <path>; ...").
+  // some segments could not be opened or are damaged: what could be read is
+  // still written to the output, and the last error names each of them
+  // ("merged N segment(s); errors: Cannot open: <path>; ...").
   LRVX_EXPORT(group = "segment")
   uint8_t lrvx_segment_validate(const char* path);
   LRVX_EXPORT(group = "segment")
@@ -2266,6 +2266,14 @@ extern "C"
     uint64_t bytes_written;
   } LrvxExportResult;
 
+  // merge, split, export, recompress and the extracts write to a temporary
+  // file beside the output and rename it over the output when it is complete.
+  // The output may be an input (a CSV or JSON export refuses that), and after
+  // a failure a file that was at the output is as it was. A damaged input is a
+  // failure; a merge still writes what it could read of its inputs, but only
+  // when no file is at the output, and segments_merged counts the inputs that
+  // were read whole. The reason for success = 0 is in lrvx_last_error_message.
+  //
   // merge: input_paths is one buffer holding num_paths consecutive
   // NUL-terminated paths, back to back ("a.lrvx\0b.lrvx\0"). The function
   // walks forward exactly num_paths times and has no way to notice a buffer
@@ -2287,10 +2295,11 @@ extern "C"
   // counts go to *result_out, the path of the segment written to
   // output_path_out and the errors to errors_out, one per line ("\n"
   // between them, none after the last). A segment that could not be opened is
-  // an error line ("Cannot open: <path>") while the others are still merged.
+  // an error line ("Cannot open: <path>") while the others are still merged;
+  // a damaged one is a line too, and gives the events that could be read.
   // Both strings are truncated to their buffer and always terminated; any of
-  // the three outputs may be NULL. On failure the first error is also in
-  // lrvx_last_error_message.
+  // the three outputs may be NULL. On failure the errors are also in
+  // lrvx_last_error_message, joined with "; ".
   LRVX_EXPORT(group = "segment")
   uint8_t lrvx_segment_merge_dir_report(const char* input_dir, const char* output_dir,
                                         LrvxMergeResult* result_out, char* output_path_out,
@@ -2308,8 +2317,8 @@ extern "C"
                                        const uint32_t* symbols, uint32_t num_symbols);
 
   // recompress returns 0, and the two extracts return 0 events, when the
-  // input cannot be read or the output cannot be written, with the reason in
-  // lrvx_last_error_message. An extract that matches nothing also returns 0
+  // input cannot be read whole or the output cannot be written, with the
+  // reason in lrvx_last_error_message. An extract that matches nothing also returns 0
   // and records no error: call lrvx_clear_last_error first and read
   // lrvx_last_error_code after to tell the two apart.
   LRVX_EXPORT(group = "segment")

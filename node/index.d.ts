@@ -2805,8 +2805,9 @@ export interface MergeDirResult {
   /** The segment that was written; `""` when none was. */
   outputPath: string;
   /** Everything that went wrong, among them `"Cannot open: <path>"` for each
-   *  input that was skipped while the others were merged. `success` is
-   *  `false` whenever this is not empty. */
+   *  input that was skipped while the others were merged, and an entry for
+   *  each damaged input, which gives the events that could be read. `success`
+   *  is `false` whenever this is not empty. */
   errors: string[];
 }
 
@@ -2848,8 +2849,8 @@ export function validateDataset(dir: string): DatasetValidationResult;
 /** Merge the segments under `inputPath` into one output. `true` only when
  *  every input was merged and at least one event was written, as
  *  `mergeDir`'s `success` is; `false` when none was merged and when some
- *  could not be opened while the others were written. `lastError()` says
- *  which. */
+ *  could not be opened or are damaged while the others were written.
+ *  `lastError()` says which. */
 export function mergeSegments(inputPath: string, outputPath: string): boolean;
 /** Merge every segment under a directory into one output. */
 export function mergeDir(dir: string, outputPath: string): MergeDirResult;
@@ -2861,6 +2862,9 @@ export function mergeDir(dir: string, outputPath: string): MergeDirResult;
  *   - `mode="symbol"`         → ignored (one slice per distinct symbol id)
  *
  * `bufferSize` controls the writer buffer in events (default 1,000,000).
+ *
+ * The files are put in place together. On `success: false` none is, and
+ * `lastError()` has the reason.
  */
 export function split(
   inputPath: string,
@@ -2871,7 +2875,9 @@ export function split(
 ): SplitResult;
 /**
  * Export a segment to JSON / JSON-Lines / re-encoded binary, optionally
- * filtered by `[fromNs, toNs]` (pass 0 for "all").
+ * filtered by `[fromNs, toNs]` (pass 0 for "all"). JSON and JSON-Lines do not
+ * take the input itself as the output. On `success: false` the output is as it
+ * was and `lastError()` has the reason.
  */
 export function exportData(
   inputPath: string,
@@ -2880,11 +2886,15 @@ export function exportData(
   fromNs?: number | bigint,
   toNs?: number | bigint,
 ): ExportResult;
-/** Re-write a segment with a different compression codec. */
+/** Re-write a segment with a different compression codec. `outputPath` may be
+ *  the input itself. On `false` the output is as it was and `lastError()` has
+ *  the reason. */
 export function recompress(inputPath: string, outputPath: string, codec?: RecompressCodec): boolean;
 /**
  * Filter a segment to a subset of symbol ids; `symbols` is a `Uint32Array`
- * of numeric ids (NOT names). Returns the number of events written.
+ * of numeric ids (NOT names). `outputPath` may be the input itself. Returns the
+ * number of events written; 0 is also what a failure returns, with the reason
+ * in `lastError()`.
  */
 export function extractSymbols(inputPath: string, outputPath: string, symbols: Uint32Array): number;
 /** Filter a segment to events within `[fromNs, toNs]`. Returns events written. */

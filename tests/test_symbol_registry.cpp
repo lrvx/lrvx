@@ -19,8 +19,10 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -1687,6 +1689,20 @@ TEST(SymbolRegistryTest, AFailedSaveReturnsFalseAndKeepsThePreviousFile)
 }
 #endif
 
+TEST(SymbolRegistryTest, ASaveLeavesTheFilesBesideItAlone)
+{
+  const auto dir = std::filesystem::temp_directory_path() / "test_registry_neighbours";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  std::ofstream(dir / "registry.json.tmp") << "another's";
+
+  SymbolRegistry registry;
+  registry.registerSymbol("ex", "ONLY");
+  EXPECT_TRUE(registry.saveToFile(dir / "registry.json"));
+  EXPECT_EQ(readWholeFile(dir / "registry.json.tmp"), "another's");
+  std::filesystem::remove_all(dir);
+}
+
 TEST(SymbolRegistryTest, ASaveReplacesThePreviousFileAndLeavesNoTemporary)
 {
   const auto dir = std::filesystem::temp_directory_path() / "test_registry_replacing_save";
@@ -1818,3 +1834,73 @@ TEST(SymbolRegistryCommaLocale, SavedUnderTheDefaultLocaleLoadedUnderIt)
   expectFractionalMultipliers(loaded);
   std::filesystem::remove(path);
 }
+
+#ifndef _WIN32
+// A name of 255 bytes is the longest a file can have, so there is no room for
+// a temporary name behind it.
+TEST(SymbolRegistryTest, ASaveUnderALongFileName)
+{
+  const auto dir = std::filesystem::temp_directory_path() / "test_registry_long_name";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const auto names = [&dir]
+  {
+    std::set<std::string> out;
+    for (const auto& entry : std::filesystem::directory_iterator(dir))
+    {
+      out.insert(entry.path().filename().string());
+    }
+    return out;
+  };
+  const auto nameOfLength = [](size_t bytes)
+  { return std::string(bytes - 5, 'n') + ".json"; };
+
+  SymbolRegistry three;
+  fillThreeSymbols(three);
+  SymbolRegistry one;
+  one.registerSymbol("ex", "ONLY");
+  SymbolRegistry large;
+  for (int i = 0; i < 2000; ++i)
+  {
+    large.registerSymbol("exchange", "SYMBOL" + std::to_string(i));
+  }
+  ASSERT_TRUE(three.saveToFile(dir / "registry.json"));
+  const std::string threeText = readWholeFile(dir / "registry.json");
+  ASSERT_TRUE(one.saveToFile(dir / "registry.json"));
+  const std::string oneText = readWholeFile(dir / "registry.json");
+  std::filesystem::remove(dir / "registry.json");
+
+  std::set<std::string> saved;
+  for (const size_t bytes : {250, 255})
+  {
+    SCOPED_TRACE(bytes);
+    const auto path = dir / nameOfLength(bytes);
+    saved.insert(nameOfLength(bytes));
+    EXPECT_TRUE(three.saveToFile(path));
+    EXPECT_EQ(readWholeFile(path), threeText);
+    EXPECT_EQ(names(), saved);
+
+    EXPECT_TRUE(one.saveToFile(path));
+    EXPECT_EQ(readWholeFile(path), oneText) << "the previous file is replaced";
+    EXPECT_EQ(names(), saved);
+
+    bool written = true;
+    {
+      FileSizeCap cap(4096);
+      ASSERT_TRUE(cap.set());
+      written = large.saveToFile(path);
+    }
+    EXPECT_FALSE(written);
+    EXPECT_EQ(readWholeFile(path), oneText) << "the previous file is intact";
+    EXPECT_EQ(names(), saved);
+  }
+
+  EXPECT_FALSE(three.saveToFile(dir / nameOfLength(256)));
+  EXPECT_EQ(names(), saved);
+  for (const auto& name : saved)
+  {
+    EXPECT_EQ(readWholeFile(dir / name), oneText);
+  }
+  std::filesystem::remove_all(dir);
+}
+#endif

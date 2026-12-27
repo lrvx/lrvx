@@ -1,0 +1,209 @@
+# Smoke test: the segment operations and the files they leave.
+#
+#   * recompress_segment, extract_symbols, extract_time_range, export_segment,
+#     split_segment, merge_dir and merge_segments return the exact counts and
+#     write those events
+#   * the output may be the input, except for a text export, which refuses it
+#   * a damaged input is an error that names it, and changes no file
+
+import os
+
+from lrvx.abi import last_error
+from lrvx.tools import DataWriter, validate_segment_full
+from lrvx.tools import recompress_segment, extract_symbols, extract_time_range
+from lrvx.tools import export_segment, split_segment, merge_dir, merge_segments
+
+from C import getpid() -> i32
+
+failed = 0
+
+
+def check(cond: bool, msg: str):
+    global failed
+    if cond:
+        print("ok  " + msg)
+    else:
+        failed += 1
+        print("FAIL  " + msg)
+
+
+CSV = 0
+JSON = 1
+BINARY = 3
+BY_EVENT_COUNT = 1
+
+SEC = 1_000_000_000
+root = "/tmp/lrvx-codon-segment-ops-smoke-" + str(int(getpid()))
+os.system("rm -rf " + root)
+
+
+def directory(name: str) -> str:
+    os.system("mkdir -p " + root + "/" + name)
+    return root + "/" + name
+
+
+# n trades a second apart, symbols 1 and 2 in turn. The writer names its file
+# by the clock, so the only file of its directory is moved to `path`.
+def write_tape(path: str, first_s: int, n: int):
+    d = directory("writer")
+    w = DataWriter(d, 64, 0)
+    for i in range(n):
+        ts = (first_s + i) * SEC
+        w.write_trade(ts, ts, 100.0 + float(i), 1.0, i + 1, 1 + i % 2, 0)
+    w.close()
+    os.system("mv " + d + "/*.lrvx " + path)
+
+
+def events(path: str) -> int:
+    v = validate_segment_full(path)
+    return v.actual_event_count if v.valid else -1
+
+
+def lines(path: str) -> int:
+    n = 0
+    with open(path, "r") as f:
+        for _ in f:
+            n += 1
+    return n
+
+
+def same(a: str, b: str) -> bool:
+    return int(os.system("cmp -s " + a + " " + b)) == 0
+
+
+# The files of a directory, on one line.
+def files(d: str) -> str:
+    os.system("ls " + d + " > " + root + "/listing")
+    names = List[str]()
+    with open(root + "/listing", "r") as f:
+        for name in f:
+            names.append(name.strip())
+    return " ".join(names)
+
+
+tape = directory("source") + "/tape.lrvx"
+write_tape(tape, 10, 6)
+check(events(tape) == 6, "the tape holds six trades")
+
+# ---- to another path ----
+out = directory("out")
+check(recompress_segment(tape, out + "/lz4.lrvx", 1), "recompress_segment to LZ4")
+check(events(out + "/lz4.lrvx") == 6, "keeps the six trades")
+check(extract_symbols(tape, out + "/symbol.lrvx", [2]) == 3, "extract_symbols takes three of them")
+check(events(out + "/symbol.lrvx") == 3, "and writes three")
+check(extract_time_range(tape, out + "/range.lrvx", 11 * SEC, 14 * SEC) == 4,
+      "extract_time_range takes both ends")
+check(events(out + "/range.lrvx") == 4, "and writes four")
+
+every = export_segment(tape, out + "/all.csv")
+check(every.success and every.events_exported == 6, "export_segment writes every event as CSV")
+check(lines(out + "/all.csv") == 7, "one per line under a header")
+some = export_segment(tape, out + "/some.csv", CSV, 11 * SEC, 14 * SEC, [1])
+check(some.success and some.events_exported == 2, "export_segment with a range and symbols")
+check(lines(out + "/some.csv") == 3, "writes the two that match")
+binary = export_segment(tape, out + "/binary.lrvx", BINARY, 0, 0, [2])
+check(binary.success and binary.events_exported == 3, "export_segment as a segment")
+check(events(out + "/binary.lrvx") == 3, "holds the three events of the symbol")
+
+parts = split_segment(tape, directory("parts"), BY_EVENT_COUNT, 0, 4)
+check(parts.success and parts.segments_created == 2 and parts.events_written == 6,
+      "split_segment four events a file: two files, six events")
+check(files(root + "/parts") == "segment_000000.lrvx segment_000001.lrvx",
+      "under their names and nothing else: " + files(root + "/parts"))
+check(events(root + "/parts/segment_000000.lrvx") == 4 and
+      events(root + "/parts/segment_000001.lrvx") == 2, "four in the first, two in the second")
+
+merged = merge_dir(root + "/parts", directory("merged"))
+check(merged.success and merged.segments_merged == 2 and merged.events_written == 6,
+      "merge_dir puts them together again")
+check(events(merged.output_path) == 6, "in the segment at output_path")
+
+# merge_segments takes the directory to write to.
+check(merge_segments(root + "/parts", directory("merged-again")), "merge_segments does the same")
+os.system("mv " + root + "/merged-again/*.lrvx " + root + "/merged-again.lrvx")
+check(events(root + "/merged-again.lrvx") == 6, "with all six events")
+
+# ---- onto the input itself ----
+own = directory("own")
+mine = own + "/tape.lrvx"
+
+
+def again():
+    os.system("cp " + tape + " " + mine)
+
+
+again()
+check(recompress_segment(mine, mine, 1) and events(mine) == 6, "recompress_segment in place")
+check(not same(mine, tape), "has rewritten the file")
+again()
+check(extract_symbols(mine, mine, [1]) == 3 and events(mine) == 3, "extract_symbols in place")
+again()
+check(extract_time_range(mine, mine, 12 * SEC, 13 * SEC) == 2 and events(mine) == 2,
+      "extract_time_range in place")
+again()
+binary = export_segment(mine, mine, BINARY, 0, 0, [2])
+check(binary.success and binary.events_exported == 3 and events(mine) == 3,
+      "export_segment as a segment in place")
+again()
+for text in (CSV, JSON):
+    refused = export_segment(mine, mine, text)
+    check(not refused.success and refused.events_exported == 0 and refused.bytes_written == 0,
+          "a text export over its input is refused")
+    check(mine in last_error(), "last_error() names the file: " + last_error())
+    check(same(mine, tape), "which is as it was")
+check(files(own) == "tape.lrvx", "and nothing is left beside it: " + files(own))
+
+# ---- a damaged input ----
+# Cut after three of its six events, while the header still points at an index
+# further on.
+bad_dir = directory("bad")
+bad = bad_dir + "/cut.lrvx"
+os.system("head -c 250 " + tape + " > " + bad)
+os.system("cp " + bad + " " + root + "/cut-before")
+old = directory("old")
+target = old + "/old.lrvx"
+os.system("cp " + tape + " " + target)
+
+
+def refused_for_damage(what: str):
+    check("cut.lrvx" in last_error(), what + ", and last_error() names it: " + last_error())
+    check(same(target, tape) and files(old) == "old.lrvx", "the older output is as it was")
+
+
+check(not recompress_segment(bad, target, 1), "recompress_segment of a damaged segment is False")
+refused_for_damage("recompress_segment")
+check(extract_symbols(bad, target, [1]) == 0, "extract_symbols of a damaged segment is 0")
+refused_for_damage("extract_symbols")
+check(extract_time_range(bad, target, 0, 100 * SEC) == 0,
+      "extract_time_range of a damaged segment is 0")
+refused_for_damage("extract_time_range")
+for kind in (CSV, BINARY):
+    bad_export = export_segment(bad, target, kind)
+    check(not bad_export.success and bad_export.events_exported == 0,
+          "export_segment of a damaged segment has no success and no events")
+    refused_for_damage("export_segment")
+bad_split = split_segment(bad, old, BY_EVENT_COUNT, 0, 1)
+check(not bad_split.success and bad_split.segments_created == 0 and bad_split.events_written == 0,
+      "split_segment of a damaged segment makes no part")
+refused_for_damage("split_segment")
+
+check(not recompress_segment(bad, bad, 1), "in place it is refused too")
+check(same(bad, root + "/cut-before"), "and the damaged file keeps what it has")
+
+# A merge writes what it could read, where no file is in the way, and says
+# that it is not all.
+write_tape(bad_dir + "/whole.lrvx", 20, 4)
+short = merge_dir(bad_dir, directory("short"))
+check(not short.success and short.segments_merged == 1, "merge_dir: one of the two was read whole")
+check(len(short.errors) == 1 and bad in short.errors[0], "the other is in errors")
+check(short.events_written == 7 and events(short.output_path) == 7,
+      "three events of it and the other four are written")
+check(not merge_segments(bad_dir, directory("short-again")), "merge_segments returns False")
+check(bad in last_error() and "merged 1 segment(s)" in last_error(),
+      "and last_error() says why: " + last_error())
+
+os.system("rm -rf " + root)
+
+if failed > 0:
+    raise ValueError(str(failed) + " check(s) failed")
+print("done")

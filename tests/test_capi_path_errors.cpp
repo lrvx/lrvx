@@ -392,6 +392,17 @@ TEST_F(CapiPathErrors, MergeSaysWhyNothingWasMerged)
   std::filesystem::create_directories(empty);
   EXPECT_EQ(lrvx_segment_merge(empty.string().c_str(), out.c_str()), 0);
   expectReason(empty.string());
+
+  lrvx_clear_last_error();
+  const auto unreadable = _root / "unreadable";
+  std::filesystem::create_directories(unreadable);
+  for (const char* name : {"a.lrvx", "b.lrvx"})
+  {
+    std::ofstream(unreadable / name) << "not a segment";
+  }
+  EXPECT_EQ(lrvx_segment_merge(unreadable.string().c_str(), out.c_str()), 0);
+  expectReason((unreadable / "a.lrvx").string());
+  expectReason((unreadable / "b.lrvx").string());
 }
 
 TEST_F(CapiPathErrors, AMergeThatWorkedLeavesNoError)
@@ -859,4 +870,255 @@ TEST_F(CapiPathErrors, ValidateNamesAFileItCannotOpen)
   const size_t at = why.find(expected);
   ASSERT_NE(at, std::string::npos) << why;
   EXPECT_EQ(why.find(path, at + expected.size()), std::string::npos) << "named twice: " << why;
+}
+
+namespace
+{
+
+// A segment of `n` trades under `name` in `dir`, alternating between symbols 1
+// and 2, one second apart from `first_id` seconds on.
+std::string writeTwoSymbolSegment(const std::filesystem::path& dir, const std::string& name,
+                                  int first_id, int n)
+{
+  const auto spool = dir / "spool";
+  LrvxDataWriterHandle w = lrvx_data_writer_create(spool.string().c_str(), 16, 1);
+  if (w == nullptr)
+  {
+    return {};
+  }
+  for (int i = first_id; i < first_id + n; ++i)
+  {
+    lrvx_data_writer_write_trade(w, i * kSec, i * kSec, 100.0 + i % 50, 1.0,
+                                 static_cast<uint64_t>(i), i % 2 == 0 ? 2 : 1, 0);
+  }
+  lrvx_data_writer_close(w);
+  lrvx_data_writer_destroy(w);
+  const auto path = dir / name;
+  for (const auto& entry : std::filesystem::directory_iterator(spool))
+  {
+    if (entry.path().extension() == ".lrvx")
+    {
+      std::filesystem::rename(entry.path(), path);
+      break;
+    }
+  }
+  std::filesystem::remove_all(spool);
+  return path.string();
+}
+
+// The ids of the trades in the one segment `path`, in the order they are read.
+std::vector<uint64_t> tradeIds(const std::string& path)
+{
+  const auto alone = std::filesystem::path(path).parent_path() / "read_back";
+  std::filesystem::remove_all(alone);
+  std::filesystem::create_directories(alone);
+  std::filesystem::copy_file(path, alone / "segment.lrvx");
+  std::vector<uint64_t> ids;
+  if (LrvxDataReaderHandle r = lrvx_data_reader_create(alone.string().c_str()))
+  {
+    std::vector<LrvxTradeRecord> out(20'000);
+    out.resize(lrvx_data_reader_read_trades(r, out.data(), out.size()));
+    for (const LrvxTradeRecord& t : out)
+    {
+      ids.push_back(t.trade_id);
+    }
+    lrvx_data_reader_destroy(r);
+  }
+  std::filesystem::remove_all(alone);
+  return ids;
+}
+
+std::vector<uint64_t> idsFrom(uint64_t first, uint64_t last, uint64_t step = 1)
+{
+  std::vector<uint64_t> ids;
+  for (uint64_t id = first; id <= last; id += step)
+  {
+    ids.push_back(id);
+  }
+  return ids;
+}
+
+std::string bytesOf(const std::string& path)
+{
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+std::vector<std::string> namesIn(const std::filesystem::path& dir)
+{
+  std::vector<std::string> names;
+  for (const auto& entry : std::filesystem::directory_iterator(dir))
+  {
+    names.push_back(entry.path().filename().string());
+  }
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+// Inverts one byte in the middle of the file, past anything a header says.
+void damage(const std::string& path)
+{
+  std::string bytes = bytesOf(path);
+  ASSERT_GT(bytes.size(), 1000u);
+  bytes[bytes.size() / 2] = static_cast<char>(~bytes[bytes.size() / 2]);
+  std::ofstream(path, std::ios::binary | std::ios::trunc) << bytes;
+}
+
+constexpr int kTape = 6000;
+
+}  // namespace
+
+// A segment rewritten under its own name holds what the same call writes to
+// another path.
+TEST_F(CapiPathErrors, SegmentsRewrittenInPlaceKeepTheirEvents)
+{
+  const std::string tape = writeTwoSymbolSegment(_root, "tape.lrvx", 1, kTape);
+  ASSERT_EQ(tradeIds(tape), idsFrom(1, kTape));
+  lrvx_clear_last_error();
+
+  EXPECT_EQ(lrvx_segment_recompress(tape.c_str(), tape.c_str(), 1), 1) << lastError();
+  EXPECT_EQ(tradeIds(tape), idsFrom(1, kTape)) << "after recompress to LZ4";
+  EXPECT_EQ(lrvx_segment_recompress(tape.c_str(), tape.c_str(), 0), 1) << lastError();
+  EXPECT_EQ(tradeIds(tape), idsFrom(1, kTape)) << "after recompress to none";
+
+  const uint32_t both[2] = {1, 2};
+  const LrvxExportResult copied =
+      lrvx_segment_export(tape.c_str(), tape.c_str(), 3, 0, 0, both, 2);
+  EXPECT_EQ(copied.success, 1) << lastError();
+  EXPECT_EQ(copied.events_exported, static_cast<uint64_t>(kTape));
+  EXPECT_EQ(tradeIds(tape), idsFrom(1, kTape)) << "after a binary export";
+
+  const uint32_t odd[1] = {1};
+  EXPECT_EQ(lrvx_segment_extract_symbols(tape.c_str(), tape.c_str(), odd, 1),
+            static_cast<uint64_t>(kTape / 2));
+  EXPECT_EQ(tradeIds(tape), idsFrom(1, kTape - 1, 2)) << "after extract_symbols";
+
+  EXPECT_EQ(lrvx_segment_extract_time_range(tape.c_str(), tape.c_str(), 1001 * kSec, 4999 * kSec),
+            2000u);
+  EXPECT_EQ(tradeIds(tape), idsFrom(1001, 4999, 2)) << "after extract_time_range";
+
+  EXPECT_EQ(lrvx_last_error_code(), 0) << lastError();
+  EXPECT_EQ(namesIn(_root), std::vector<std::string>{"tape.lrvx"});
+}
+
+TEST_F(CapiPathErrors, AMergeIntoOneOfItsInputsKeepsBoth)
+{
+  for (const uint8_t sort : {uint8_t{1}, uint8_t{0}})
+  {
+    SCOPED_TRACE(sort != 0 ? "sorted" : "unsorted");
+    const std::string first = writeTwoSymbolSegment(_root, "first.lrvx", 1, kTape);
+    const std::string second = writeTwoSymbolSegment(_root, "second.lrvx", kTape + 1, kTape);
+    const std::string paths = first + '\0' + second + '\0';
+    lrvx_clear_last_error();
+
+    const LrvxMergeResult r =
+        lrvx_segment_merge_full(paths.data(), 2, _root.string().c_str(), "first.lrvx", sort);
+    EXPECT_EQ(r.success, 1) << lastError();
+    EXPECT_EQ(r.segments_merged, 2u);
+    EXPECT_EQ(r.events_written, static_cast<uint64_t>(2 * kTape));
+    EXPECT_EQ(lrvx_last_error_code(), 0) << lastError();
+    EXPECT_EQ(tradeIds(first), idsFrom(1, 2 * kTape));
+    EXPECT_EQ(tradeIds(second), idsFrom(kTape + 1, 2 * kTape));
+    EXPECT_EQ(namesIn(_root), (std::vector<std::string>{"first.lrvx", "second.lrvx"}));
+  }
+}
+
+// A text export of a segment over the segment itself would leave neither.
+TEST_F(CapiPathErrors, ATextExportOverItsOwnInputIsRefused)
+{
+  const std::string tape = writeTwoSymbolSegment(_root, "tape.lrvx", 1, 500);
+  const std::string before = bytesOf(tape);
+  for (const uint8_t format : {uint8_t{0}, uint8_t{1}, uint8_t{2}})
+  {
+    SCOPED_TRACE("format " + std::to_string(format));
+    lrvx_clear_last_error();
+    const LrvxExportResult r =
+        lrvx_segment_export(tape.c_str(), tape.c_str(), format, 0, 0, nullptr, 0);
+    EXPECT_EQ(r.success, 0);
+    EXPECT_EQ(r.events_exported, 0u);
+    expectReason("lrvx_segment_export");
+    expectReason(tape);
+    EXPECT_TRUE(bytesOf(tape) == before) << "the segment changed";
+  }
+  EXPECT_EQ(namesIn(_root), std::vector<std::string>{"tape.lrvx"});
+}
+
+// What could be read of a damaged segment is not the segment: every call that
+// would have written it fails, says which file, and writes nothing.
+TEST_F(CapiPathErrors, ADamagedSegmentIsAnErrorThatNamesItAndWritesNothing)
+{
+  const std::string tape = writeTwoSymbolSegment(_root, "tape.lrvx", 1, kTape);
+  damage(tape);
+  const std::string damaged = bytesOf(tape);
+  const std::string old = writeTwoSymbolSegment(_root, "old.lrvx", 1, 5);
+  const std::string old_bytes = bytesOf(old);
+  const uint32_t both[2] = {1, 2};
+
+  for (const std::string& out : {tape, old, (_root / "free.lrvx").string()})
+  {
+    SCOPED_TRACE("output " + out);
+    const auto nothingWritten = [&](const char* function)
+    {
+      expectReason(function);
+      expectReason(tape);
+      EXPECT_TRUE(bytesOf(tape) == damaged) << function << " changed its input";
+      EXPECT_TRUE(bytesOf(old) == old_bytes) << function << " changed the older output";
+      EXPECT_EQ(namesIn(_root), (std::vector<std::string>{"old.lrvx", "tape.lrvx"})) << function;
+      std::ofstream(tape, std::ios::binary | std::ios::trunc) << damaged;
+      std::ofstream(old, std::ios::binary | std::ios::trunc) << old_bytes;
+      std::filesystem::remove(_root / "free.lrvx");
+      lrvx_clear_last_error();
+    };
+    lrvx_clear_last_error();
+
+    EXPECT_EQ(lrvx_segment_recompress(tape.c_str(), out.c_str(), 1), 0);
+    nothingWritten("lrvx_segment_recompress");
+
+    EXPECT_EQ(lrvx_segment_extract_symbols(tape.c_str(), out.c_str(), both, 2), 0u);
+    nothingWritten("lrvx_segment_extract_symbols");
+
+    EXPECT_EQ(lrvx_segment_extract_time_range(tape.c_str(), out.c_str(), kSec, kTape * kSec), 0u);
+    nothingWritten("lrvx_segment_extract_time_range");
+
+    const LrvxExportResult r = lrvx_segment_export(tape.c_str(), out.c_str(), 3, 0, 0, nullptr, 0);
+    EXPECT_EQ(r.success, 0);
+    EXPECT_EQ(r.events_exported, 0u);
+    EXPECT_EQ(r.bytes_written, 0u);
+    nothingWritten("lrvx_segment_export");
+  }
+
+  const auto parts = _root / "parts";
+  const LrvxSplitResult split =
+      lrvx_segment_split(tape.c_str(), parts.string().c_str(), 1, 0, 1000);
+  EXPECT_EQ(split.success, 0);
+  EXPECT_EQ(split.segments_created, 0u);
+  EXPECT_EQ(split.events_written, 0u);
+  expectReason("lrvx_segment_split");
+  expectReason(tape);
+  EXPECT_TRUE(!std::filesystem::exists(parts) || std::filesystem::is_empty(parts));
+}
+
+// With a damaged segment among the inputs a merge is short, so it does not
+// replace a file that is already at the output.
+TEST_F(CapiPathErrors, AMergeWithADamagedSegmentLeavesTheOldOutput)
+{
+  const std::string good = writeTwoSymbolSegment(_root, "good.lrvx", 1, 100);
+  const std::string bad = writeTwoSymbolSegment(_root, "bad.lrvx", 101, kTape);
+  damage(bad);
+  const std::string good_bytes = bytesOf(good);
+  const std::string bad_bytes = bytesOf(bad);
+  const std::string paths = good + '\0' + bad + '\0';
+  lrvx_clear_last_error();
+
+  const LrvxMergeResult r =
+      lrvx_segment_merge_full(paths.data(), 2, _root.string().c_str(), "good.lrvx", 1);
+  EXPECT_EQ(r.success, 0);
+  EXPECT_EQ(r.events_written, 0u);
+  EXPECT_EQ(r.bytes_written, 0u);
+  expectReason("lrvx_segment_merge_full");
+  expectReason(bad);
+  expectReason(good);
+  EXPECT_TRUE(bytesOf(good) == good_bytes) << "the output that was there changed";
+  EXPECT_TRUE(bytesOf(bad) == bad_bytes) << "the damaged input changed";
+  EXPECT_EQ(namesIn(_root), (std::vector<std::string>{"bad.lrvx", "good.lrvx"}));
 }

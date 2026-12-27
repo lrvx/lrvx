@@ -917,8 +917,9 @@ def validate_segment(path: str) -> bool:
 
 def merge_segments(input_dir: str, output_path: str) -> bool:
     """True only when every input was merged and at least one event was
-    written. False when no segment was merged and when some inputs were
-    skipped while the others were written; last_error() says which."""
+    written. False when no segment was merged and when some inputs could not
+    be opened or are damaged while the others were written; last_error() says
+    which."""
     lrvx_clear_last_error()
     return lrvx_segment_merge(input_dir.c_str(), output_path.c_str()) != u8(0)
 
@@ -1058,8 +1059,9 @@ class MergeResult:
     # The segment that was written; "" when none was.
     output_path: str
     # Everything that went wrong, among them "Cannot open: <path>" for each
-    # input that was skipped while the others were merged. success is False
-    # whenever this is not empty.
+    # input that was skipped while the others were merged, and a line for each
+    # damaged input, which gives the events that could be read. success is
+    # False whenever this is not empty.
     errors: List[str]
 
 
@@ -1970,8 +1972,9 @@ class Partitioner:
 
 def recompress_segment(input_path: str, output_path: str,
                        compression: int = 1) -> bool:
-    """False when the input cannot be read or the output cannot be written;
-    last_error() says which."""
+    """False when the input cannot be read whole or the output cannot be
+    written: the output is then as it was and last_error() says which. The
+    output may be the input itself."""
     lrvx_clear_last_error()
     return lrvx_segment_recompress(
         input_path.c_str(), output_path.c_str(), u8(compression)) != u8(0)
@@ -2051,7 +2054,7 @@ def export_segment(input_path: str, output_path: str,
         lrvx_segment_export_p(
             input_path.c_str(), output_path.c_str(),
             u8(format), i64(from_ns), i64(to_ns),
-            cobj(), u32(0), buf.arr.ptr)
+            Ptr[u32](), u32(0), buf.arr.ptr)
     lp = Ptr[u64](buf.arr.ptr)
     return ExportResult(
         success=int(buf[0]) != 0,

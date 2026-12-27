@@ -17002,6 +17002,11 @@
         },
         {
           "kind": "method",
+          "name": "failed",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
           "name": "flush",
           "parent": "BinaryLogWriter"
         },
@@ -17028,6 +17033,11 @@
         {
           "kind": "method",
           "name": "metadata",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "noteResult",
           "parent": "BinaryLogWriter"
         },
         {
@@ -17078,6 +17088,11 @@
         {
           "kind": "method",
           "name": "writeBook",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "writeBytes",
           "parent": "BinaryLogWriter"
         },
         {
@@ -25992,6 +26007,11 @@
         },
         {
           "kind": "method",
+          "name": "exportText",
+          "parent": "SegmentOps"
+        },
+        {
+          "kind": "method",
           "name": "extractSymbols",
           "parent": "SegmentOps"
         },
@@ -26028,6 +26048,16 @@
         {
           "kind": "method",
           "name": "mergeDirectory",
+          "parent": "SegmentOps"
+        },
+        {
+          "kind": "method",
+          "name": "placeParts",
+          "parent": "SegmentOps"
+        },
+        {
+          "kind": "method",
+          "name": "readParts",
           "parent": "SegmentOps"
         },
         {
