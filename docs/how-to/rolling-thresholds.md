@@ -2,7 +2,7 @@
 
 A common pattern in research strategies: "fire when this bar's metric is in the top-K of the trailing N-bar window." Range breakout, volume spike, abs-return tail, count-of-prints all reduce to the same primitive once the per-bar metric is computed.
 
-The naive Python loop is fine at hourly resolution:
+The naive Python loop:
 
 ```text
 WARMUP = 30 * 24   # 30 days of 1h bars
@@ -13,8 +13,7 @@ for i in range(WARMUP, n):
         ...
 ```
 
-At 17,000 bars it runs in ~7 seconds. At 15-minute resolution (70k bars) it crosses a minute. At 1-second resolution (60M bars) it crosses an hour. `lrvx.rolling.top_k_threshold` processes the windows in blocks with a vectorized `np.partition`, because `np.partition` copies its input and one call for all windows would need `(n - window) * window` numbers in memory.
-
+`lrvx.rolling.top_k_threshold` processes the windows in blocks with a vectorized `np.partition`, because `np.partition` copies its input and one call for all windows would need `(n - window) * window` numbers in memory.
 
 ## Function
 
@@ -40,14 +39,16 @@ The script below is the same one CI runs on every push. It computes a top-3 thre
 
 ## Performance
 
-Benchmark on 17,520 bars (BTC 1h × 2 years), `window=720`, `k=3`:
+Comparison on Apple M4 Pro, Python 3.12, numpy 2.5.5, best of 3, using the loop at the top of this page:
 
-| Implementation | Time |
-|---|---|
-| Naive Python loop with `np.partition` per bar | ~7 s |
-| `lrvx.rolling.top_k_threshold` | ~25 ms |
+| Bars | `window` | `top_k_threshold` | Loop with `np.partition` |
+|---|---|---|---|
+| 17,520 | 720 | 60 ms | 70 ms |
+| 70,000 | 720 | 248 ms | 289 ms |
+| 70,000 | 100 | 40 ms | 78 ms |
+| 70,000 | 20 | 10 ms | 50 ms |
 
-At 1-minute (or finer) resolution the difference goes from "the script runs" to "the script does not run." The helper makes the lower timeframes accessible without writing per-call boilerplate around `np.lib.stride_tricks.sliding_window_view`.
+The helper gives the same values as the loop, with bar `i` excluded, `NaN` in the warm-up, and more speed for short windows.
 
 ## When to use a C++ aggregator instead
 
