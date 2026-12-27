@@ -79,7 +79,6 @@ def top_k_threshold(
     Comparison (Apple M4 Pro, Python 3.12, numpy 2.5.5, best of 3):
     17,520 bars, ``window=720``: 60 ms vs 70 ms for the loop;
     70,000 bars, ``window=20``: 10 ms vs 50 ms for the loop.
-
     """
     v = np.asarray(values)
     if v.ndim != 1:
