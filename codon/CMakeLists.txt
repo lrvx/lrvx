@@ -188,6 +188,9 @@ add_codon_executable(codon_merged_tape_smoke
 add_codon_executable(codon_reader_segments_smoke
   ${CMAKE_CURRENT_SOURCE_DIR}/examples/reader_segments_smoke.codon)
 
+add_codon_executable(codon_partitioner_calendar_smoke
+  ${CMAKE_CURRENT_SOURCE_DIR}/examples/partitioner_calendar_smoke.codon)
+
 add_codon_executable(codon_backtest_run_tapes_smoke
   ${CMAKE_CURRENT_SOURCE_DIR}/examples/backtest_run_tapes_smoke.codon)
 

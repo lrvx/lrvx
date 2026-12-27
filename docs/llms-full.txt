@@ -19742,7 +19742,7 @@ p.close()
 | `by_event_count(num_partitions)` | Split by event count |
 | `close()` | Free resources |
 
-Calendar unit constants: `Partitioner.CALENDAR_DAILY = 0`, `CALENDAR_WEEKLY = 1`, `CALENDAR_MONTHLY = 2`.
+Calendar unit constants: `Partitioner.CALENDAR_HOURLY = 0`, `CALENDAR_DAILY = 1`, `CALENDAR_WEEKLY = 2`, `CALENDAR_MONTHLY = 3`.
 
 ---
 
