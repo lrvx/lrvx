@@ -15397,6 +15397,25 @@
     },
     {
       "group": "tape_diff",
+      "name": "lrvx_tape_diff_event_count",
+      "params": [
+        {
+          "name": "handle",
+          "type": "LrvxTapeDiffHandle"
+        },
+        {
+          "name": "side",
+          "type": "uint8_t"
+        },
+        {
+          "name": "kind",
+          "type": "uint8_t"
+        }
+      ],
+      "return_type": "uint64_t"
+    },
+    {
+      "group": "tape_diff",
       "name": "lrvx_tape_diff_first_divergence",
       "params": [
         {
@@ -15409,6 +15428,17 @@
         }
       ],
       "return_type": "uint8_t"
+    },
+    {
+      "group": "tape_diff",
+      "name": "lrvx_tape_diff_kind_name",
+      "params": [
+        {
+          "name": "kind",
+          "type": "uint8_t"
+        }
+      ],
+      "return_type": "const char *"
     },
     {
       "group": "tape_diff",
@@ -15431,6 +15461,25 @@
         }
       ],
       "return_type": "uint64_t"
+    },
+    {
+      "group": "tape_diff",
+      "name": "lrvx_tape_diff_mismatch_kind",
+      "params": [
+        {
+          "name": "handle",
+          "type": "LrvxTapeDiffHandle"
+        },
+        {
+          "name": "mismatch_index",
+          "type": "uint64_t"
+        },
+        {
+          "name": "side",
+          "type": "uint8_t"
+        }
+      ],
+      "return_type": "uint8_t"
     },
     {
       "group": "tape_diff",

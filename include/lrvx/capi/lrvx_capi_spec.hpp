@@ -4295,7 +4295,7 @@ extern "C"
   // Tape diff (replay-equivalence localization)
   // ============================================================
   //
-  // Walks two .lrvx directories trade-by-trade and produces a
+  // Walks two .lrvx directories event by event and produces a
   // structured result the binding can render. The handle owns the
   // result vector; copy fields out via the accessors and free with
   // lrvx_tape_diff_destroy. NULL on read failure.
@@ -4354,6 +4354,19 @@ extern "C"
   uint64_t lrvx_tape_diff_copy_mismatches(LrvxTapeDiffHandle handle,
                                           LrvxTapeDiffMismatch* out,
                                           uint64_t max_entries);
+
+  // side: 0 for left, 1 for right. kind: the tape's EventType byte.
+  LRVX_EXPORT(group = "tape_diff")
+  uint64_t lrvx_tape_diff_event_count(LrvxTapeDiffHandle handle, uint8_t side, uint8_t kind);
+  // mismatch_index indexes the recorded mismatch list, not the tape.
+  // Returns 0 for the missing side of an unpaired event.
+
+  LRVX_EXPORT(group = "tape_diff")
+  uint8_t lrvx_tape_diff_mismatch_kind(LrvxTapeDiffHandle handle, uint64_t mismatch_index, uint8_t side);
+  // Returns the event kind name or "missing" for zero.
+
+  LRVX_EXPORT(group = "tape_diff")
+  const char* lrvx_tape_diff_kind_name(uint8_t kind);
 
   // ============================================================
   // Portfolio risk aggregator

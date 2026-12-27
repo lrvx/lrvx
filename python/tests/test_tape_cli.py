@@ -186,6 +186,30 @@ class CliTapeTests(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("path not found", err.getvalue())
 
+    def test_diff_missing_path_errors(self) -> None:
+        missing = self.tmp / "nope"
+        for left, right in ((missing, self.tmp), (self.tmp, missing)):
+            with self.subTest(left=left, right=right):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    rc = cli.main(["tape", "diff", str(left), str(right)])
+                self.assertEqual(rc, 2)
+                self.assertIn(f"path not found: {missing}", err.getvalue())
+
+    def test_existing_file_is_not_a_tape_directory(self) -> None:
+        path = self.tmp.resolve() / "file"
+        path.touch()
+        for args, expected_rc in (
+            (["inspect", str(path)], 1),
+            (["diff", str(self.tmp), str(path)], 2),
+        ):
+            with self.subTest(command=args[0]):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    rc = cli.main(["tape", *args])
+                self.assertEqual(rc, expected_rc)
+                self.assertIn(f"path is not a directory: {path}", err.getvalue())
+
     def test_replay_missing_path_errors(self) -> None:
         err = io.StringIO()
         with redirect_stderr(err):

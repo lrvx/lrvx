@@ -15,6 +15,7 @@ for cand in ("build/python", "build-py312/python"):
         break
 
 import lrvx  # noqa: E402
+import numpy as np  # noqa: E402
 
 from lrvx import tape  # noqa: E402
 
@@ -138,6 +139,47 @@ class TimestampToleranceTests(unittest.TestCase):
         # 1us tolerance: equal
         d = tape.diff_tapes(a, b, field_tolerance_ns=1_000)
         self.assertTrue(d.equal, f"expected equal under tolerance, got {d}")
+
+
+class BookTapeDiffTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp(prefix="book-tape-diff-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.work, ignore_errors=True)
+
+    def write_books(self, name, price):
+        path = self.work / name
+        writer = lrvx.DataWriter(str(path))
+        level = np.dtype([("price_raw", "<i8"), ("qty_raw", "<i8"), ("side", "u1")])
+        bids = np.array([(price, 10, 0)], dtype=level)
+        asks = np.array([(price + 100, 10, 1)], dtype=level)
+        self.assertTrue(writer.write_book(1000, 1000, 1, 1, True, bids, asks))
+        self.assertTrue(writer.write_book(2000, 2000, 2, 1, False, bids, asks))
+        writer.close()
+        return path
+
+    def test_book_diff_and_inspection(self) -> None:
+        left, right = self.write_books("left", 100), self.write_books("right", 101)
+        diff = tape.diff_tapes(left, right)
+        self.assertFalse(diff.equal)
+        self.assertEqual(diff.left_count, 0)
+        self.assertEqual(diff.left_events["book_snapshot"], 1)
+        self.assertEqual(diff.right_events["book_delta"], 1)
+        self.assertEqual(diff.mismatches[0]["left"]["kind"], "book_snapshot")
+        self.assertEqual(diff.mismatches[0]["left"]["price_raw"], 100)
+        self.assertEqual(diff.to_dict()["right_events"], diff.right_events)
+        stats = tape.inspect_tape(left)
+        self.assertEqual(stats.book_count, 2)
+        self.assertEqual((stats.first_ts_ns, stats.last_ts_ns), (1000, 2000))
+        self.assertEqual(stats.symbol_ids, [])
+
+    def test_missing_directory(self) -> None:
+        with self.assertRaises(lrvx.LrvxError) as failure:
+            tape.diff_tapes(self.work / "missing", self.work / "other")
+        self.assertEqual(failure.exception.code, "E_IO_001")
+        with self.assertRaises(lrvx.LrvxError):
+            tape.inspect_tape(self.work / "missing")
 
 
 if __name__ == "__main__":

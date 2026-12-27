@@ -2566,6 +2566,10 @@ extern "C"
   uint64_t lrvx_tape_diff_mismatch_count(LrvxTapeDiffHandle handle);
   uint64_t lrvx_tape_diff_copy_mismatches(LrvxTapeDiffHandle handle, LrvxTapeDiffMismatch* out,
                                           uint64_t max_entries);
+  uint64_t lrvx_tape_diff_event_count(LrvxTapeDiffHandle handle, uint8_t side, uint8_t kind);
+  uint8_t lrvx_tape_diff_mismatch_kind(LrvxTapeDiffHandle handle, uint64_t mismatch_index,
+                                       uint8_t side);
+  const char* lrvx_tape_diff_kind_name(uint8_t kind);
 
   // ============================================================
   // Targets

@@ -14,6 +14,7 @@
 #include "lrvx/capi/lrvx_capi.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace node_lrvx
@@ -22,9 +23,21 @@ namespace node_lrvx
 namespace detail_diff
 {
 
-inline Napi::Object tradeToJs(Napi::Env env, const LrvxTapeDiffTrade& t)
+inline Napi::Object eventCountsToJs(Napi::Env env, LrvxTapeDiffHandle handle, uint8_t side)
+{
+  Napi::Object out = Napi::Object::New(env);
+  for (uint8_t kind = 1; kind <= 6; ++kind)
+  {
+    out.Set(lrvx_tape_diff_kind_name(kind),
+            Napi::Number::New(env, static_cast<double>(lrvx_tape_diff_event_count(handle, side, kind))));
+  }
+  return out;
+}
+
+inline Napi::Object diffSideToJs(Napi::Env env, const LrvxTapeDiffTrade& t, uint8_t kind)
 {
   Napi::Object o = Napi::Object::New(env);
+  o.Set("kind", Napi::String::New(env, lrvx_tape_diff_kind_name(kind)));
   o.Set("exchangeTsNs", Napi::BigInt::New(env, t.exchange_ts_ns));
   o.Set("symbolId", Napi::Number::New(env, t.symbol_id));
   o.Set("priceRaw", Napi::Number::New(env, static_cast<double>(t.price_raw)));
@@ -62,8 +75,10 @@ inline Napi::Value tapeDiff(const Napi::CallbackInfo& info)
       }
     }
 
-    LrvxTapeDiffHandle h = lrvx_tape_diff_create(left.c_str(), right.c_str(),
-                                                  max_mismatches, tolerance_ns);
+    std::unique_ptr<void, decltype(&lrvx_tape_diff_destroy)> owned(
+        lrvx_tape_diff_create(left.c_str(), right.c_str(), max_mismatches, tolerance_ns),
+        lrvx_tape_diff_destroy);
+    const auto h = owned.get();
     if (!h)
     {
       throw lrvx::LrvxError("E_IO_001", "tapeDiff: " + capiReason());
@@ -76,6 +91,8 @@ inline Napi::Value tapeDiff(const Napi::CallbackInfo& info)
         static_cast<double>(lrvx_tape_diff_left_count(h))));
     out.Set("rightCount", Napi::Number::New(env,
         static_cast<double>(lrvx_tape_diff_right_count(h))));
+    out.Set("leftEvents", detail_diff::eventCountsToJs(env, h, 0));
+    out.Set("rightEvents", detail_diff::eventCountsToJs(env, h, 1));
 
     uint64_t div_idx = 0;
     if (lrvx_tape_diff_first_divergence(h, &div_idx))
@@ -98,14 +115,13 @@ inline Napi::Value tapeDiff(const Napi::CallbackInfo& info)
       {
         Napi::Object entry = Napi::Object::New(env);
         entry.Set("index", Napi::Number::New(env, static_cast<double>(buf[i].index)));
-        entry.Set("left", detail_diff::tradeToJs(env, buf[i].left));
-        entry.Set("right", detail_diff::tradeToJs(env, buf[i].right));
+        entry.Set("left", detail_diff::diffSideToJs(env, buf[i].left, lrvx_tape_diff_mismatch_kind(h, i, 0)));
+        entry.Set("right", detail_diff::diffSideToJs(env, buf[i].right, lrvx_tape_diff_mismatch_kind(h, i, 1)));
         mlist.Set(static_cast<uint32_t>(i), entry);
       }
     }
     out.Set("mismatches", mlist);
 
-    lrvx_tape_diff_destroy(h);
     return out; });
 }
 

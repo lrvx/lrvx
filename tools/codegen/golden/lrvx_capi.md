@@ -2,7 +2,7 @@
 
 Generated from `include/lrvx/capi/lrvx_capi_spec.hpp`. Source of truth for FFI consumers (Codon, QuickJS, Rust, Go cgo, Python ctypes). The pybind11 (Python) and NAPI (Node) bindings wrap this surface but expose richer language-native APIs that live in `python/` and `node/` respectively — see those for the Python/TS-flavored interfaces.
 
-**Surface:** 827 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
+**Surface:** 830 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
 
 ## Opaque handles
 
@@ -1910,6 +1910,9 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 - `uint8_t lrvx_tape_diff_equal(LrvxTapeDiffHandle handle)`
 - `uint64_t lrvx_tape_diff_mismatch_count(LrvxTapeDiffHandle handle)`
 - `uint64_t lrvx_tape_diff_copy_mismatches(LrvxTapeDiffHandle handle, LrvxTapeDiffMismatch * out, uint64_t max_entries)`
+- `uint64_t lrvx_tape_diff_event_count(LrvxTapeDiffHandle handle, uint8_t side, uint8_t kind)`
+- `uint8_t lrvx_tape_diff_mismatch_kind(LrvxTapeDiffHandle handle, uint64_t mismatch_index, uint8_t side)`
+- `const char * lrvx_tape_diff_kind_name(uint8_t kind)`
 
 ### targets
 

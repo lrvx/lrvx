@@ -85,30 +85,23 @@ class TapeStats:
     first_ts_ns: int
     last_ts_ns: int
     symbol_ids: List[int] = field(default_factory=list)
+    events: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def book_count(self) -> int:
+        return sum(self.events.get(kind, 0)
+                   for kind in ("book_snapshot", "book_delta", "book_top"))
 
 
 def inspect_tape(path: str | Path) -> TapeStats:
-    """Open a ``.lrvx`` directory and return summary statistics
-    without dispatching events through an Engine. Used by
-    ``lrvx tape inspect`` and as a smoke check for replay-equivalence.
-    """
-    import lrvx
-    import numpy as np
+    """Summarize every event kind in a tape without dispatching to an engine.
 
-    p = str(path)
-    reader = lrvx.DataReader(p)
-    trades = reader.read_trades()
-    if trades.size == 0:
-        return TapeStats(path=p, trade_count=0, first_ts_ns=0, last_ts_ns=0)
-    ts = np.asarray(trades["exchange_ts_ns"])
-    sym = np.asarray(trades["symbol_id"])
-    return TapeStats(
-        path=p,
-        trade_count=int(ts.size),
-        first_ts_ns=int(ts[0]),
-        last_ts_ns=int(ts[-1]),
-        symbol_ids=sorted(int(s) for s in np.unique(sym).tolist()),
-    )
+    First and last timestamps cover all events. ``symbol_ids`` retains
+    the set of symbols seen in trades, for replay callers.
+    """
+    from lrvx._lrvx import _inspect_tape_native  # type: ignore[attr-defined]
+
+    return TapeStats(**_inspect_tape_native(str(Path(path).expanduser())))
 
 
 def replay_tape(
@@ -144,8 +137,7 @@ def replay_tape(
 
 @dataclass
 class TapeDiff:
-    """Result of :func:`diff_tapes`. ``equal`` is true when both tapes
-    have the same trade count and every paired record matches."""
+    """Result of :func:`diff_tapes`. Counts without a kind remain trade counts."""
 
     left_path: str
     right_path: str
@@ -154,6 +146,8 @@ class TapeDiff:
     first_divergence_index: Optional[int]
     mismatches: List[dict] = field(default_factory=list)
     equal: bool = False
+    left_events: dict[str, int] = field(default_factory=dict)
+    right_events: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -161,6 +155,8 @@ class TapeDiff:
             "right_path": self.right_path,
             "left_count": self.left_count,
             "right_count": self.right_count,
+            "left_events": self.left_events,
+            "right_events": self.right_events,
             "first_divergence_index": self.first_divergence_index,
             "mismatches": list(self.mismatches),
             "equal": self.equal,
@@ -174,17 +170,12 @@ def diff_tapes(
     max_mismatches: int = 16,
     field_tolerance_ns: int = 0,
 ) -> TapeDiff:
-    """Compare two ``.lrvx`` directories trade by trade. Returns
-    ``equal=True`` when both have the same count and every paired
-    record matches on ``(exchange_ts_ns, symbol_id, price_raw,
-    qty_raw, side)``. ``field_tolerance_ns`` allows a non-zero
-    timestamp jitter, useful when comparing live captures whose
-    record-side wallclock differs across runs.
+    """Compare all tape events in reader order, with books matched level by level.
 
-    The first ``max_mismatches`` divergences are recorded; the rest
-    are summarized by count. Pass a high value if you need the full
-    list. The walk runs in the C++ engine; this wrapper marshals
-    the result into the existing ``TapeDiff`` dataclass shape."""
+    ``field_tolerance_ns`` allows exchange-timestamp jitter. The mismatch cap
+    limits stored details without limiting the events examined. Zero keeps
+    all mismatches. A missing directory raises an error.
+    """
     from lrvx._lrvx import _tape_diff_native  # type: ignore[attr-defined]
 
     left = Path(left).expanduser()
@@ -204,6 +195,8 @@ def diff_tapes(
         first_divergence_index=raw["first_divergence_index"],
         mismatches=list(raw["mismatches"]),
         equal=bool(raw["equal"]),
+        left_events=dict(raw["left_events"]),
+        right_events=dict(raw["right_events"]),
     )
 
 

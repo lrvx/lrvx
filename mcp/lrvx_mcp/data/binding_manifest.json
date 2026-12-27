@@ -3875,7 +3875,17 @@
         {
           "group": "tape_diff",
           "kind": "function",
+          "name": "lrvx_tape_diff_event_count"
+        },
+        {
+          "group": "tape_diff",
+          "kind": "function",
           "name": "lrvx_tape_diff_first_divergence"
+        },
+        {
+          "group": "tape_diff",
+          "kind": "function",
+          "name": "lrvx_tape_diff_kind_name"
         },
         {
           "group": "tape_diff",
@@ -3886,6 +3896,11 @@
           "group": "tape_diff",
           "kind": "function",
           "name": "lrvx_tape_diff_mismatch_count"
+        },
+        {
+          "group": "tape_diff",
+          "kind": "function",
+          "name": "lrvx_tape_diff_mismatch_kind"
         },
         {
           "group": "tape_diff",
@@ -12630,7 +12645,15 @@
         },
         {
           "kind": "c_import",
+          "name": "lrvx_tape_diff_event_count"
+        },
+        {
+          "kind": "c_import",
           "name": "lrvx_tape_diff_first_divergence"
+        },
+        {
+          "kind": "c_import",
+          "name": "lrvx_tape_diff_kind_name"
         },
         {
           "kind": "c_import",
@@ -12639,6 +12662,10 @@
         {
           "kind": "c_import",
           "name": "lrvx_tape_diff_mismatch_count"
+        },
+        {
+          "kind": "c_import",
+          "name": "lrvx_tape_diff_mismatch_kind"
         },
         {
           "kind": "c_import",
@@ -15063,6 +15090,11 @@
           "header": "include/lrvx/run/trace_recorder.h",
           "kind": "type",
           "name": "TapeRef"
+        },
+        {
+          "header": "include/lrvx/replay/tape_diff.h",
+          "kind": "type",
+          "name": "TapeSummary"
         },
         {
           "header": "include/lrvx/indicator/dema.h",
@@ -35940,6 +35972,11 @@
         },
         {
           "kind": "method",
+          "name": "leftEvents",
+          "parent": "TapeDiffResult"
+        },
+        {
+          "kind": "method",
           "name": "leftPath",
           "parent": "TapeDiffResult"
         },
@@ -35955,12 +35992,22 @@
         },
         {
           "kind": "method",
+          "name": "rightEvents",
+          "parent": "TapeDiffResult"
+        },
+        {
+          "kind": "method",
           "name": "rightPath",
           "parent": "TapeDiffResult"
         },
         {
           "kind": "method",
           "name": "exchangeTsNs",
+          "parent": "TapeDiffTrade"
+        },
+        {
+          "kind": "method",
+          "name": "kind",
           "parent": "TapeDiffTrade"
         },
         {
@@ -37389,6 +37436,10 @@
         {
           "kind": "class",
           "name": "_VWAPExecutorNative"
+        },
+        {
+          "kind": "function",
+          "name": "_inspect_tape_native"
         },
         {
           "kind": "function",
@@ -48454,9 +48505,12 @@
         "lrvx_tape_diff_create",
         "lrvx_tape_diff_destroy",
         "lrvx_tape_diff_equal",
+        "lrvx_tape_diff_event_count",
         "lrvx_tape_diff_first_divergence",
+        "lrvx_tape_diff_kind_name",
         "lrvx_tape_diff_left_count",
         "lrvx_tape_diff_mismatch_count",
+        "lrvx_tape_diff_mismatch_kind",
         "lrvx_tape_diff_right_count"
       ],
       "codon": {

@@ -84,6 +84,30 @@ console.log('=== prefix shorter ===');
   check(r.firstDivergenceIndex === 2, 'firstDivergenceIndex set to shorter length');
 }
 
+console.log('=== books ===');
+{
+  const writeBooks = (dir, price) => {
+    const w = new lrvx.DataWriter(dir);
+    const bids = BigInt64Array.of(price, 10n);
+    const asks = BigInt64Array.of(price + 100n, 10n);
+    check(w.writeBook(1000n, 1000n, 1n, 1, true, bids, asks), 'wrote a snapshot');
+    check(w.writeBook(2000n, 2000n, 2n, 1, false, bids, asks), 'wrote a delta');
+    w.close();
+  };
+  const a = path.join(tmpRoot, 'books-left');
+  const b = path.join(tmpRoot, 'books-right');
+  writeBooks(a, 100n);
+  writeBooks(b, 101n);
+  const r = lrvx.tapeDiff(a, b);
+  check(r.equal === false, 'different books compare unequal');
+  check(r.leftCount === 0 && r.rightCount === 0, 'legacy counts still count trades');
+  check(r.leftEvents.book_snapshot === 1 && r.rightEvents.book_delta === 1,
+        'reports event counts for both tapes');
+  check(r.mismatches[0].left.kind === 'book_snapshot', 'identifies the mismatch kind');
+  check(r.mismatches[0].left.priceRaw === 100 && r.mismatches[0].right.priceRaw === 101,
+        'includes the first different book level');
+}
+
 console.log('=== invalid path ===');
 {
   let threw = false;

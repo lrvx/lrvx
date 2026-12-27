@@ -1,6 +1,6 @@
 # lrvx/tape_diff.codon -- Tape diff for replay-equivalence localization.
 #
-# Walks two .lrvx directories trade-by-trade through the C ABI and
+# Walks two .lrvx directories event by event through the C ABI and
 # returns a Codon dataclass with the headline result. Per-record
 # mismatch payload extraction is left to the Python and Node bindings
 # where the C struct layout is easier to mirror; Codon gets the

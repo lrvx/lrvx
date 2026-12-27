@@ -750,7 +750,10 @@ interface EmpiricalLatencyOpts {
 
 // ---- tape diff ----
 
+type TapeEventKind = "trade" | "book_snapshot" | "book_delta" | "option_quote" | "pool_state" | "book_top";
+
 interface TapeDiffTrade {
+    kind?: TapeEventKind | "missing";
     exchangeTsNs: bigint;
     symbolId: number;
     priceRaw: number;
@@ -764,7 +767,9 @@ interface TapeDiffResult {
     rightPath: string;
     leftCount: number;
     rightCount: number;
-    /** Index of the first trade that differs; `null` when the tapes agree. */
+    leftEvents: Record<TapeEventKind, number>;
+    rightEvents: Record<TapeEventKind, number>;
+    /** Index of the first event that differs, or `null` when the tapes agree. */
     firstDivergenceIndex: number | null;
     equal: boolean;
     mismatches: { index: number; left: TapeDiffTrade; right: TapeDiffTrade }[];

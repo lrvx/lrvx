@@ -944,6 +944,9 @@ from C import lrvx_tape_diff_first_divergence(cobj, Ptr[u64]) -> u8
 from C import lrvx_tape_diff_equal(cobj) -> u8
 from C import lrvx_tape_diff_mismatch_count(cobj) -> u64
 from C import lrvx_tape_diff_copy_mismatches(cobj, cobj, u64) -> u64
+from C import lrvx_tape_diff_event_count(cobj, u8, u8) -> u64
+from C import lrvx_tape_diff_mismatch_kind(cobj, u64, u8) -> u8
+from C import lrvx_tape_diff_kind_name(u8) -> cobj
 
 # ── targets ──
 from C import lrvx_target_future_return(Ptr[float], int, int, Ptr[float])

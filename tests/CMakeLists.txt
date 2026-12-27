@@ -141,6 +141,7 @@ add_lrvx_test(test_event_bus)
 
 # Replay tests
 add_lrvx_test(test_binary_log)
+add_lrvx_test(test_tape_diff)
 add_lrvx_test(test_replay_tape_integrity)
 add_lrvx_test(test_replay_writer_rotation)
 add_lrvx_test(test_replay_sorted_flag)

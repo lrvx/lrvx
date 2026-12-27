@@ -4086,6 +4086,8 @@ class _TWAPExecutorNative(_ExecutionAlgoBase):
 class _VWAPExecutorNative(_ExecutionAlgoBase):
     def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, volume_curve: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
+def _inspect_tape_native(path: str) -> dict:
+    ...
 def _tape_diff_native(left: str, right: str, max_mismatches: typing.SupportsInt | typing.SupportsIndex = 16, field_tolerance_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> typing.Any:
     """
     Internal C++-backed tape diff. Returns a dict the public wrapper in lrvx.tape converts to a TapeDiff dataclass.

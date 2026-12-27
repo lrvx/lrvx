@@ -3092,8 +3092,11 @@ export class EmpiricalLatency implements LatencyModel {
 
 // ── Tape diff ─────────────────────────────────────────────────────────
 
-/** One trade-record snapshot used for both sides of a diff. */
+export type TapeEventKind = "trade" | "book_snapshot" | "book_delta" | "option_quote" | "pool_state" | "book_top";
+
+/** One side of a mismatch, with the legacy trade fields for diagnostics. */
 export interface TapeDiffTrade {
+  kind?: TapeEventKind | "missing";
   exchangeTsNs: bigint;
   symbolId: number;
   priceRaw: number;
@@ -3120,13 +3123,15 @@ export interface TapeDiffResult {
   rightPath: string;
   leftCount: number;
   rightCount: number;
-  /** Index of the first mismatch, or null when tapes are equal. */
+  leftEvents: Record<TapeEventKind, number>;
+  rightEvents: Record<TapeEventKind, number>;
+  /** Event index of the first mismatch, or null when tapes are equal. */
   firstDivergenceIndex: number | null;
   mismatches: ReadonlyArray<TapeDiffMismatch>;
   equal: boolean;
 }
 
-/** Compare two .lrvx directories trade-by-trade. The walk runs in
+/** Compare all events in two .lrvx directories. The walk runs in
  *  the C++ engine; result fields match the Python `lrvx.tape.diff_tapes`
  *  output. */
 export function tapeDiff(leftPath: string, rightPath: string,

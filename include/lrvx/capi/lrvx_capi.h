@@ -3046,6 +3046,14 @@ extern "C"
   uint64_t lrvx_tape_diff_copy_mismatches(LrvxTapeDiffHandle handle, LrvxTapeDiffMismatch* out,
                                           uint64_t max_entries);
 
+  // side: 0 for left, 1 for right. kind: the tape's EventType byte.
+  uint64_t lrvx_tape_diff_event_count(LrvxTapeDiffHandle handle, uint8_t side, uint8_t kind);
+  // mismatch_index indexes the recorded mismatch list, not the tape.
+  // Returns 0 for the missing side of an unpaired event.
+  uint8_t lrvx_tape_diff_mismatch_kind(LrvxTapeDiffHandle handle, uint64_t mismatch_index, uint8_t side);
+  // Returns the event kind name or "missing" for zero.
+  const char* lrvx_tape_diff_kind_name(uint8_t kind);
+
   // ============================================================
   // History
   //

@@ -5345,6 +5345,18 @@ static JSValue js_tape_diff(JSContext* ctx, JSValueConst, int argc, JSValueConst
                     JS_NewInt64(ctx, static_cast<int64_t>(lrvx_tape_diff_left_count(h))));
   JS_SetPropertyStr(ctx, out, "rightCount",
                     JS_NewInt64(ctx, static_cast<int64_t>(lrvx_tape_diff_right_count(h))));
+  auto putCounts = [&](const char* key, uint8_t side)
+  {
+    JSValue counts = JS_NewObject(ctx);
+    for (uint8_t kind = 1; kind <= 6; ++kind)
+    {
+      JS_SetPropertyStr(ctx, counts, lrvx_tape_diff_kind_name(kind),
+                        JS_NewInt64(ctx, static_cast<int64_t>(lrvx_tape_diff_event_count(h, side, kind))));
+    }
+    JS_SetPropertyStr(ctx, out, key, counts);
+  };
+  putCounts("leftEvents", 0);
+  putCounts("rightEvents", 1);
 
   uint64_t div_idx = 0;
   if (lrvx_tape_diff_first_divergence(h, &div_idx))
@@ -5370,9 +5382,10 @@ static JSValue js_tape_diff(JSContext* ctx, JSValueConst, int argc, JSValueConst
       JSValue entry = JS_NewObject(ctx);
       JS_SetPropertyStr(ctx, entry, "index",
                         JS_NewInt64(ctx, static_cast<int64_t>(buf[i].index)));
-      auto putSide = [&](const char* key, const LrvxTapeDiffTrade& t)
+      auto putSide = [&](const char* key, const LrvxTapeDiffTrade& t, uint8_t side)
       {
         JSValue o = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, o, "kind", JS_NewString(ctx, lrvx_tape_diff_kind_name(lrvx_tape_diff_mismatch_kind(h, i, side))));
         JS_SetPropertyStr(ctx, o, "exchangeTsNs", JS_NewBigInt64(ctx, t.exchange_ts_ns));
         JS_SetPropertyStr(ctx, o, "symbolId", JS_NewUint32(ctx, t.symbol_id));
         JS_SetPropertyStr(ctx, o, "priceRaw", JS_NewInt64(ctx, t.price_raw));
@@ -5380,8 +5393,8 @@ static JSValue js_tape_diff(JSContext* ctx, JSValueConst, int argc, JSValueConst
         JS_SetPropertyStr(ctx, o, "side", JS_NewUint32(ctx, t.side));
         JS_SetPropertyStr(ctx, entry, key, o);
       };
-      putSide("left", buf[i].left);
-      putSide("right", buf[i].right);
+      putSide("left", buf[i].left, 0);
+      putSide("right", buf[i].right, 1);
       JS_SetPropertyUint32(ctx, mlist, static_cast<uint32_t>(i), entry);
     }
   }

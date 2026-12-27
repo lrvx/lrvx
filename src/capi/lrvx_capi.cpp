@@ -11606,6 +11606,38 @@ extern "C" uint64_t lrvx_tape_diff_copy_mismatches(LrvxTapeDiffHandle handle,
   LRVX_CAPI_LEAVE;
 }
 
+extern "C" uint64_t lrvx_tape_diff_event_count(LrvxTapeDiffHandle handle,
+                                               uint8_t side, uint8_t kind)
+{
+  LRVX_CAPI_ENTER(handle);
+  if (side > 1)
+  {
+    throw std::invalid_argument("side must be 0 or 1");
+  }
+  const auto& result = *asDiff(handle);
+  const auto& counts = side == 0 ? result.left_events : result.right_events;
+  return counts.at(kind);
+  LRVX_CAPI_LEAVE;
+}
+
+extern "C" uint8_t lrvx_tape_diff_mismatch_kind(LrvxTapeDiffHandle handle,
+                                                uint64_t mismatch_index, uint8_t side)
+{
+  LRVX_CAPI_ENTER(handle);
+  if (side > 1)
+  {
+    throw std::invalid_argument("side must be 0 or 1");
+  }
+  const auto& mismatch = asDiff(handle)->mismatches.at(mismatch_index);
+  return side == 0 ? mismatch.left_kind : mismatch.right_kind;
+  LRVX_CAPI_LEAVE;
+}
+
+extern "C" const char* lrvx_tape_diff_kind_name(uint8_t kind)
+{
+  return lrvx::replay::tapeEventKindName(kind);
+}
+
 // ── Portfolio risk aggregator ─────────────────────────────────────
 
 namespace

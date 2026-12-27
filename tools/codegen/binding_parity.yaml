@@ -1139,9 +1139,12 @@ groups:
         lrvx_tape_diff_create: __lrvx_tape_diff
         lrvx_tape_diff_destroy: __lrvx_tape_diff
         lrvx_tape_diff_equal: __lrvx_tape_diff
+        lrvx_tape_diff_event_count: __lrvx_tape_diff
         lrvx_tape_diff_first_divergence: __lrvx_tape_diff
+        lrvx_tape_diff_kind_name: __lrvx_tape_diff
         lrvx_tape_diff_left_count: __lrvx_tape_diff
         lrvx_tape_diff_mismatch_count: __lrvx_tape_diff
+        lrvx_tape_diff_mismatch_kind: __lrvx_tape_diff
         lrvx_tape_diff_right_count: __lrvx_tape_diff
 
   portfolio_risk:
@@ -2070,9 +2073,12 @@ allowlist_functions:
     lrvx_tape_diff_create: *cpp_direct
     lrvx_tape_diff_destroy: *cpp_direct
     lrvx_tape_diff_equal: *cpp_direct
+    lrvx_tape_diff_event_count: *cpp_direct
     lrvx_tape_diff_first_divergence: *cpp_direct
+    lrvx_tape_diff_kind_name: *cpp_direct
     lrvx_tape_diff_left_count: *cpp_direct
     lrvx_tape_diff_mismatch_count: *cpp_direct
+    lrvx_tape_diff_mismatch_kind: *cpp_direct
     lrvx_tape_diff_right_count: *cpp_direct
     lrvx_target_future_ctc_volatility: *cpp_direct
     lrvx_target_future_linear_slope: *cpp_direct
@@ -2490,6 +2496,9 @@ allowlist_functions:
     lrvx_strategy_id: *no_codon_import
     lrvx_strategy_replace_callbacks: *no_codon_import
     lrvx_tape_diff_copy_mismatches: *no_codon_import
+    lrvx_tape_diff_event_count: "Codon retains the headline diff summary. Per-kind counts are exposed in Python, Node, and QuickJS."
+    lrvx_tape_diff_kind_name: "Codon retains the headline diff summary; it does not display individual mismatch kinds."
+    lrvx_tape_diff_mismatch_kind: "Codon retains the headline diff summary; it does not display individual mismatch kinds."
     lrvx_u256_from_hex: *no_codon_import
     lrvx_u256_from_words: *no_codon_import
     lrvx_u256_roundtrip: *no_codon_import

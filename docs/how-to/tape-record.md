@@ -42,7 +42,7 @@ Both trades and book updates are captured. The recorder writes them via `BinaryL
 lrvx tape inspect ./tapes/bybit-btc-2026-05-07
 ```
 
-Prints trade count, first and last exchange timestamp, and the symbols seen. Useful as a smoke check after a recording session.
+Prints the count of each event kind, the first and last exchange timestamps across the tape, and the symbols seen in trades.
 
 ## Diff two tapes
 
@@ -50,13 +50,15 @@ Prints trade count, first and last exchange timestamp, and the symbols seen. Use
 lrvx tape diff ./tapes/run-a ./tapes/run-b
 ```
 
-Compares two `.lrvx` directories trade-by-trade on `(exchange_ts_ns, symbol_id, price_raw, qty_raw, side)`. Exits 0 when equal, 1 on divergence, with the first divergent index plus a sample of mismatched rows printed to stderr.
+Compares trades, book snapshots, book deltas, top-of-book updates, option quotes, and pool-state records in the reader's timestamp order. Books are compared level by level. Receive timestamps, trade IDs, and book sequence numbers are recorder metadata and are ignored.
 
-`--ts-tolerance-ns N` lets timestamps drift by up to `N` nanoseconds before flagging. Useful when comparing two live captures that share content but came through different recv paths. `--max-mismatches K` caps how many divergent rows are recorded; the rest are summarized by count. `--json` emits the full diff structure for CI scripting.
+The result includes per-kind counts for both tapes and labels the events in each mismatch. Python `left_count` and `right_count` retain their trade-count meaning. The divergence index counts all events. An extra event at the end shows a missing event on the shorter side. The command exits 0 for equal tapes, 1 for divergence, and 2 for an input or read error.
 
-The most common reason to run this: the replay-equivalence gate failed and you want to know exactly which trades shifted between the captured reference and what the engine produces today.
+`--ts-tolerance-ns N` allows exchange timestamps to differ by up to `N` nanoseconds. `--max-mismatches K` limits the recorded details while the comparison continues to count every event. A cap of zero keeps all mismatches. `--json` emits the structured result.
 
-The walk runs in the C++ engine; every binding speaks the same surface and returns the same shape:
+The comparison streams events and retries with the buffered reader when it encounters a late event. A missing directory raises an error.
+
+The C++ engine provides the same detailed diff to Python, Node, and QuickJS. Codon provides the headline result.
 
 === "Python"
 

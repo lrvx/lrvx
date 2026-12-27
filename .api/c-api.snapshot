@@ -775,9 +775,12 @@ lrvx_tape_diff_copy_mismatches|uint64_t|LrvxTapeDiffHandle|LrvxTapeDiffMismatch 
 lrvx_tape_diff_create|LrvxTapeDiffHandle|const char *|const char *|uint32_t|int64_t
 lrvx_tape_diff_destroy|void|LrvxTapeDiffHandle
 lrvx_tape_diff_equal|uint8_t|LrvxTapeDiffHandle
+lrvx_tape_diff_event_count|uint64_t|LrvxTapeDiffHandle|uint8_t|uint8_t
 lrvx_tape_diff_first_divergence|uint8_t|LrvxTapeDiffHandle|uint64_t *
+lrvx_tape_diff_kind_name|const char *|uint8_t
 lrvx_tape_diff_left_count|uint64_t|LrvxTapeDiffHandle
 lrvx_tape_diff_mismatch_count|uint64_t|LrvxTapeDiffHandle
+lrvx_tape_diff_mismatch_kind|uint8_t|LrvxTapeDiffHandle|uint64_t|uint8_t
 lrvx_tape_diff_right_count|uint64_t|LrvxTapeDiffHandle
 lrvx_target_future_ctc_volatility|void|const double *|size_t|size_t|double *
 lrvx_target_future_linear_slope|void|const double *|size_t|size_t|double *
