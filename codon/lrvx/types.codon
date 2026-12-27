@@ -157,7 +157,7 @@ class BarData:
     symbol: int
     symbol_name: str
     bar_type: int          # 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi
-    bar_type_param: int    # interval_ns / tick count / volume threshold
+    bar_type_param: int    # interval_ns / tick count / raw threshold (1e-8 units) for Volume, Renko, Range
     open: float
     high: float
     low: float

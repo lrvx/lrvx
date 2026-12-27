@@ -14,10 +14,12 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <map>
 #include <sstream>
+#include <system_error>
 
 namespace lrvx::replay
 {
@@ -669,6 +671,12 @@ ExportResult SegmentOps::exportData(const std::filesystem::path& input_path,
     };
 
     result.events_exported = filter(input_path, config.output_path, predicate, wconfig);
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(config.output_path, ec);
+    if (!ec)
+    {
+      result.bytes_written = static_cast<uint64_t>(size);
+    }
     result.success = true;
     return result;
   }

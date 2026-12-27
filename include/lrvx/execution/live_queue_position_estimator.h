@@ -72,7 +72,7 @@ class LiveQueuePositionEstimator
     _tracker.setModel(QueueModel::FULL, /*depth=*/8);
   }
 
-  // Confidence decays toward 0 as `exp(-elapsed / halfLife)`.
+  // Confidence decays toward 0 as `exp(-elapsed * ln(2) / halfLife)`.
   // Zero or negative disables the time decay. Default ≈ 60 seconds.
   void setConfidenceHalfLifeNs(int64_t halfLifeNs) noexcept
   {

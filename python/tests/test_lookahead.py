@@ -411,5 +411,48 @@ class PandasFutureCallTests(unittest.TestCase):
                               ["backfill_future", "rolling_centered", "diff_negative"])
 
 
+class PandasAxisTests(unittest.TestCase):
+    calls = (
+        ("bfill", "", "backfill_future"),
+        ("backfill", "", "backfill_future"),
+        ("fillna", "method='bfill', ", "backfill_future"),
+        ("fillna", "method='backfill', ", "backfill_future"),
+        ("diff", "-1, ", "diff_negative"),
+        ("pct_change", "periods=-1, ", "diff_negative"),
+        ("shift", "-1, ", "shift_negative"),
+    )
+
+    def test_literal_column_axes_are_clean(self) -> None:
+        for method, args, _ in self.calls:
+            for kw in ("axis=1", "axis='columns'", "**{'axis': 1}",
+                       "**{'axis': 'columns'}", "**{'axis': 0, 'axis': 1}"):
+                expr = f"df.{method}({args}{kw})"
+                with self.subTest(expr=expr):
+                    self.assertTrue(lookahead.analyze_source(expr).ok)
+
+    def test_row_and_unresolved_axes_remain_flagged(self) -> None:
+        for method, args, rule in self.calls:
+            for kw in ("axis=0", "axis='index'", "axis=axis",
+                       "**{'axis': 0}", "**{'axis': 'index'}",
+                       "**{'axis': 1, 'axis': 0}", "**{'axis': 1, **options}"):
+                expr = f"df.{method}({args}{kw})"
+                with self.subTest(expr=expr):
+                    report = lookahead.analyze_source(expr)
+                    self.assertEqual([f.rule for f in report.findings], [rule])
+
+    def test_column_axis_does_not_hide_nested_read_or_numpy_roll(self) -> None:
+        report = lookahead.analyze_source("df.shift(-1).bfill(axis=1)")
+        self.assertEqual([f.rule for f in report.findings], ["shift_negative"])
+        report = lookahead.analyze_source("np.roll(df, -1, axis=1)")
+        self.assertEqual([f.rule for f in report.findings], ["shift_negative"])
+
+    def test_all_literal_dict_arguments(self) -> None:
+        for expr in ("df.fillna(**{'method': 'bfill', 'axis': 1})",
+                     "df.diff(**{'periods': -1, 'axis': 'columns'})",
+                     "df.shift(**{'periods': -1, 'axis': 1})"):
+            with self.subTest(expr=expr):
+                self.assertTrue(lookahead.analyze_source(expr).ok)
+
+
 if __name__ == "__main__":
     unittest.main()

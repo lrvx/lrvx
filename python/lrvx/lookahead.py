@@ -41,6 +41,11 @@ Patterns that fire (N is always a positive integer literal):
 * ``future_attr_name``: any attribute named ``next_*``, ``future_*``
   or ``lookahead_*``.
 
+The pandas shift, backfill, fillna, diff and pct_change rules skip
+calls with literal ``axis=1`` or ``axis="columns"`` (including literal
+keyword dictionaries): those read within a row, not from future rows.
+A dynamic axis is not assumed to select columns.
+
 Offsets or options held in variables (``shift(-k)``, ``arr[i + n]``,
 ``df.loc[t + delta]``, ``rolling(5, center=flag)``) are not flagged:
 only literals are resolved. The method-name checks do not infer receiver
@@ -195,6 +200,18 @@ class _Visitor(ast.NodeVisitor):
         return node.args[0] if node.args else self._keyword_arg(node, "periods")
 
     def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
+        if isinstance(node.func, ast.Attribute) and node.func.attr in (
+            "shift", "bfill", "backfill", "fillna", "diff", "pct_change",
+        ):
+            axis = self._keyword_arg(node, "axis")
+            if isinstance(axis, ast.Constant) and (
+                (type(axis.value) is int and axis.value == 1)
+                or axis.value == "columns"
+            ):
+                # A column-wise operation cannot read future rows, but
+                # other expressions nested in the call may still do so.
+                self.generic_visit(node)
+                return
         if isinstance(node.func, ast.Attribute) and node.func.attr == "shift":
             arg = self._periods_arg(node)
             if arg is not None:

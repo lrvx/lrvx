@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import List
 
+import pytest
+
 from lrvx.composite import TIME_BARS, grid
 
 
@@ -78,3 +80,12 @@ def test_grid_iteration_walks_every_cell() -> None:
         assert hasattr(ind, "is_ready")
         assert hasattr(ind, "value")
     assert len(seen) == 4
+
+
+@pytest.mark.parametrize("kind", ["sma", "ema", "rsi"])
+@pytest.mark.parametrize("symbols, timeframes", [([BTC], [H4]), ([], [H4]), ([BTC], [])])
+@pytest.mark.parametrize("period", [0, -1, 1.5, 1.0, "3", None, True, False])
+def test_grid_rejects_invalid_period(kind, symbols, timeframes, period) -> None:
+    builder = grid(StubStrategy(), symbols, timeframes)
+    with pytest.raises(ValueError, match="period must be a positive integer"):
+        getattr(builder, kind)(period)

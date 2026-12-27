@@ -571,17 +571,20 @@ def cmd_tape_replay(args: argparse.Namespace) -> int:
 
     counter = [0]
     limit = args.limit
+    if limit is not None and limit < 0:
+        print("lrvx tape replay: --limit must not be negative", file=sys.stderr)
+        return 2
 
     def _on_trade(ts_ns: int, sym_id: int, price: float,
                   qty: float, side: int) -> None:
-        counter[0] += 1
         if limit is not None and counter[0] >= limit:
             raise StopIteration  # stops the loop cleanly via inner try
+        counter[0] += 1
 
     try:
         n = tape_mod.replay_tape(p, on_trade=_on_trade)
     except StopIteration:
-        n = counter[0]
+        n = tape_mod.replay_tape(p)  # without a callback: only the count
     print(f"lrvx tape replay: dispatched {counter[0]} trade(s) "
           f"from {p} (tape contains {n} total)")
     return 0
@@ -1647,8 +1650,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_lookahead = lint_sub.add_parser(
         "lookahead",
         help="Detect common lookahead-bias patterns "
-             "(.shift(-N), forward index arithmetic, open-upper "
-             "slices in per-bar callbacks, future-named attributes).",
+             "(.shift(-N), np.roll, backfill, centered rolling, "
+             "negative diff/pct_change, forward index arithmetic/slices, "
+             "open-upper slices in per-bar callbacks, future-named attributes).",
     )
     p_lookahead.add_argument("path", help="Path to the strategy .py file.")
     p_lookahead.add_argument(

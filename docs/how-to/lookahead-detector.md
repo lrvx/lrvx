@@ -50,7 +50,7 @@ A centered rolling window can include rows after the current one, for example `s
 
 A negative period in `diff(-N)` or `pct_change(-N)` compares the current row to a later one. The same warning applies to a literal `periods=-N` keyword. Zero, positive and default periods stay clean.
 
-These checks also recognize the corresponding literal keyword dictionaries. Options or offsets held in variables are not resolved. Like the other method-name rules, they are heuristics and do not infer the type of the object.
+These checks also recognize the corresponding literal keyword dictionaries. For `shift`, `bfill`, `backfill`, `fillna`, `diff` and `pct_change`, a literal `axis=1` or `axis="columns"` (including a literal keyword dictionary) is not flagged because it reads within a row rather than across time. For example, `df.bfill(axis=1)` and `df.diff(-1, axis="columns")` stay clean, while `axis=0` and `axis="index"` remain flagged for otherwise future-reading calls. A variable axis is not assumed to select columns. Options or offsets held in variables are not resolved. Like the other method-name rules, they are heuristics and do not infer the type of the object.
 
 ### `forward_index_add`
 

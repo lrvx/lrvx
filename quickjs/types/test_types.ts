@@ -78,6 +78,7 @@ bars.destroy();
 
 const twap = new lrvx.TWAPExecutor({ targetQty: 1, side: 'sell', durationNs: 10n, sliceCount: 2,
                                      startTimeNs: 0 });
+new lrvx.TWAPExecutor({ targetQty: 1, side: 'sell', durationNs: 10n, sliceCount: 2 });
 for (const child of twap.step(1n)) {
     const childTs: bigint = child.timestampNs;
     const kind: 'market' | 'limit' = child.type;

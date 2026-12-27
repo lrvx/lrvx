@@ -33,9 +33,9 @@ Example fix, for `OrderGroup`:
 ```ts
 export class OrderGroup {
   // …existing methods…
-  recordReplaceAccepted(legIndex: number, newOrderId: number): void;
+  recordReplaceAccepted(legIndex: number, newOrderId: number | bigint): void;
   recordReplaceRejected(legIndex: number): void;
-  findLegByOrderId(orderId: number): number | null;
+  findLegByOrderId(orderId: number | bigint): number | null;
 }
 ```
 

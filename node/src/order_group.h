@@ -12,6 +12,8 @@
 
 #include "lrvx/capi/lrvx_capi.h"
 
+#include <vector>
+
 namespace node_lrvx
 {
 
@@ -110,7 +112,27 @@ class OrderGroupWrap : public Napi::ObjectWrap<OrderGroupWrap>
   }
 
  private:
+  static constexpr uint32_t kActionSlots = 5;
+
+  // All recommended actions, kActionSlots values each. Returns their number.
+  uint32_t readActions(std::vector<int64_t>& slots) const
+  {
+    // At most a cancel and a revert per leg.
+    const uint32_t maxActions = 2 * lrvx_order_group_leg_count(_h);
+    slots.resize(static_cast<size_t>(maxActions) * kActionSlots);
+    return lrvx_order_group_recommended_actions(_h, slots.data(), maxActions);
+  }
+
+  // Set while AutoDispatch runs, reset also when an emit throws.
+  struct Dispatching
+  {
+    bool& flag;
+    explicit Dispatching(bool& f) : flag(f) { flag = true; }
+    ~Dispatching() { flag = false; }
+  };
+
   LrvxOrderGroupHandle _h{nullptr};
+  bool _dispatching{false};
 
   Napi::Value AddMarketLeg(const Napi::CallbackInfo& info)
   {
@@ -158,15 +180,13 @@ class OrderGroupWrap : public Napi::ObjectWrap<OrderGroupWrap>
   Napi::Value LegOrderId(const Napi::CallbackInfo& info)
   {
     uint32_t idx = argUint32(info[0], "legOrderId: legIndex");
-    return Napi::Number::New(
-        info.Env(), static_cast<double>(lrvx_order_group_leg_order_id(_h, idx)));
+    return exactIdToJs(info.Env(), lrvx_order_group_leg_order_id(_h, idx));
   }
 
   void RecordSubmit(const Napi::CallbackInfo& info)
   {
     uint32_t idx = argUint32(info[0], "recordSubmit: legIndex");
-    uint64_t order_id =
-        static_cast<uint64_t>(argInteger(info[1], "recordSubmit: orderId"));
+    uint64_t order_id = argUint64(info[1], "recordSubmit: orderId");
     lrvx_order_group_record_submit(_h, idx, order_id);
   }
 
@@ -190,7 +210,7 @@ class OrderGroupWrap : public Napi::ObjectWrap<OrderGroupWrap>
   void RecordReplaceAccepted(const Napi::CallbackInfo& info)
   {
     uint32_t idx = argUint32(info[0], "recordReplaceAccepted: legIndex");
-    uint64_t new_id = static_cast<uint64_t>(argInteger(info[1], "recordReplaceAccepted: newOrderId"));
+    uint64_t new_id = argUint64(info[1], "recordReplaceAccepted: newOrderId");
     lrvx_order_group_record_replace_accepted(_h, idx, new_id);
   }
 
@@ -202,7 +222,7 @@ class OrderGroupWrap : public Napi::ObjectWrap<OrderGroupWrap>
 
   Napi::Value FindLegByOrderId(const Napi::CallbackInfo& info)
   {
-    uint64_t order_id = static_cast<uint64_t>(argInteger(info[0], "findLegByOrderId: orderId"));
+    uint64_t order_id = argUint64(info[0], "findLegByOrderId: orderId");
     uint32_t idx = lrvx_order_group_find_leg_by_order_id(_h, order_id);
     if (idx == UINT32_MAX)
     {
@@ -223,19 +243,18 @@ class OrderGroupWrap : public Napi::ObjectWrap<OrderGroupWrap>
 
   Napi::Value RecommendedActions(const Napi::CallbackInfo& info)
   {
-    constexpr uint32_t kMaxActions = 32;
-    int64_t buf[kMaxActions * 5];
-    uint32_t n = lrvx_order_group_recommended_actions(_h, buf, kMaxActions);
+    std::vector<int64_t> buf;
+    const uint32_t n = readActions(buf);
     Napi::Array out = Napi::Array::New(info.Env(), n);
     for (uint32_t i = 0; i < n; ++i)
     {
-      const int64_t* slot = buf + i * 5;
+      const int64_t* slot = buf.data() + i * kActionSlots;
       Napi::Object obj = Napi::Object::New(info.Env());
       obj.Set("kind", Napi::String::New(info.Env(), slot[0] == 0 ? "cancel" : "revert"));
       obj.Set("legIndex", Napi::Number::New(info.Env(), static_cast<double>(slot[1])));
       if (slot[0] == 0)
       {
-        obj.Set("orderId", Napi::Number::New(info.Env(), static_cast<double>(slot[2])));
+        obj.Set("orderId", exactIdToJs(info.Env(), static_cast<uint64_t>(slot[2])));
       }
       else
       {
@@ -252,8 +271,12 @@ class OrderGroupWrap : public Napi::ObjectWrap<OrderGroupWrap>
   {
     uint32_t leg = argUint32(info[0], "markActionDispatched: legIndex");
     std::string kind = argString(info[1], "markActionDispatched: kind");
-    uint8_t k = (kind == "cancel") ? 0 : 1;
-    lrvx_order_group_mark_action_dispatched(_h, leg, k);
+    if (kind != "cancel" && kind != "revert")
+    {
+      throw Napi::TypeError::New(
+          info.Env(), "markActionDispatched: kind must be 'cancel' or 'revert', got '" + kind + "'");
+    }
+    lrvx_order_group_mark_action_dispatched(_h, leg, kind == "cancel" ? 0 : 1);
   }
 
   void SetRiskLimits(const Napi::CallbackInfo& info)
@@ -339,21 +362,25 @@ class OrderGroupWrap : public Napi::ObjectWrap<OrderGroupWrap>
     }
     auto strategy = argObject(info[0], "autoDispatch: strategy");
 
-    constexpr uint32_t kMaxActions = 32;
-    int64_t buf[kMaxActions * 5];
-    uint32_t n = lrvx_order_group_recommended_actions(_h, buf, kMaxActions);
-    uint32_t fired = 0;
-    for (uint32_t i = 0; i < n; ++i)
+    if (_dispatching)
     {
-      const int64_t* slot = buf + i * 5;
-      uint32_t leg = static_cast<uint32_t>(slot[1]);
+      return Napi::Number::New(env, 0);
+    }
+    Dispatching running(_dispatching);
+
+    // An emit can record events, so the list is read again after each. It is
+    // read whole: what an emit marks by leg and kind has to be on it.
+    std::vector<int64_t> slots;
+    uint32_t fired = 0;
+    while (readActions(slots) > 0)
+    {
+      const int64_t* slot = slots.data();
       if (slot[0] == 0)
       {
         // CancelLeg: strategy.emitCancel(orderId).
         Napi::Function fn =
             argFunction(strategy.Get("emitCancel"), "autoDispatch: strategy.emitCancel");
-        fn.Call(strategy, {Napi::Number::New(env, static_cast<double>(slot[2]))});
-        lrvx_order_group_mark_action_dispatched(_h, leg, 0);
+        fn.Call(strategy, {exactIdToJs(env, static_cast<uint64_t>(slot[2]))});
       }
       else
       {
@@ -363,8 +390,8 @@ class OrderGroupWrap : public Napi::ObjectWrap<OrderGroupWrap>
             strategy.Get(method), (std::string("autoDispatch: strategy.") + method).c_str());
         fn.Call(strategy, {Napi::Number::New(env, static_cast<double>(slot[2])),
                            Napi::Number::New(env, lrvx_quantity_to_double(slot[4]))});
-        lrvx_order_group_mark_action_dispatched(_h, leg, 1);
       }
+      lrvx_order_group_mark_dispatched(_h, slot);
       ++fired;
     }
     return Napi::Number::New(env, fired);

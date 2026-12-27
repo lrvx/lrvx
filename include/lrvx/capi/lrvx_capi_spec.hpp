@@ -97,7 +97,9 @@ extern "C"
 
   // OHLC bar event. bar_type: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range,
   // 5=HeikinAshi, 6=BpsRange (mirrors lrvx::BarType in aggregator/bar.h).
-  // bar_type_param: interval_ns / tick count / volume threshold depending on type.
+  // bar_type_param: interval_ns for Time, tick count for Tick, and the
+  // threshold as a raw fixed-point value (1e-8 units, 0.5 = 50000000) for
+  // Volume, Renko and Range.
   // close_reason: 0=Threshold, 1=Gap, 2=Forced, 3=Warmup.
   typedef struct
   {
@@ -1093,7 +1095,8 @@ extern "C"
   // Read the per-(symbol, timeframe) bar ring the engine populates as
   // it dispatches BarEvents to the strategy. `bar_type` matches
   // LrvxBarData (0=Time, 1=Tick, ...); `param` is interval-ns for
-  // time bars, count for tick bars, threshold for volume bars.
+  // time bars, count for tick bars, and the raw fixed-point threshold
+  // (1e-8 units) for volume, Renko and range bars.
   // A `bar_type` above 6 has no ring: the reads return 0.
   // `set_bar_ring_capacity` takes 0 as 1; lowering it trims every
   // ring to its newest bars at once, raising it keeps the bars held.
@@ -1176,6 +1179,9 @@ extern "C"
   //   [2] order_id (CancelLeg) | symbol_id (RevertLeg)
   //   [3] side (RevertLeg, 0=BUY/1=SELL) | 0
   //   [4] qty_raw (RevertLeg) | 0
+  // The cancels come first, then the reverts, each in leg order. A leg has
+  // at most one of each, so room for 2 * lrvx_order_group_leg_count(h)
+  // actions (10 slots per leg) always holds the whole list.
   // Returns number of actions written; bounded by max_actions.
   LRVX_EXPORT(group = "order_group")
   uint32_t lrvx_order_group_recommended_actions(LrvxOrderGroupHandle h,
@@ -1183,11 +1189,21 @@ extern "C"
                                                 uint32_t max_actions);
 
   // Mark a leg's action as dispatched so it stops surfacing in
-  // `recommended_actions`. Called by the auto-dispatch helper after
-  // each emit. kind: 0 = CancelLeg, 1 = RevertLeg.
+  // `recommended_actions`. kind: 0 = CancelLeg, 1 = RevertLeg; any other value
+  // is an error and marks nothing. It covers what the latest
+  // `recommended_actions` call wrote for the leg: a fill recorded since then
+  // stays outstanding and is offered next, and so does an action for which
+  // `max_actions` left no room. If the list was never read, it covers what is
+  // outstanding now.
   LRVX_EXPORT(group = "order_group")
   void lrvx_order_group_mark_action_dispatched(LrvxOrderGroupHandle h, uint32_t leg_index,
                                                uint8_t kind);
+
+  // Mark exactly one action, whatever was recorded or read since it was
+  // offered. `action` points to its 5 slots as `recommended_actions` wrote
+  // them. Call it once per action sent.
+  LRVX_EXPORT(group = "order_group")
+  void lrvx_order_group_mark_dispatched(LrvxOrderGroupHandle h, const int64_t* action);
 
   // Group-level risk limits. Zero in any field means "no cap on
   // that dimension". Pass marketRefPrices_raw with one entry per
@@ -3903,7 +3919,8 @@ extern "C"
   // Replay full OHLCV bars (open/high/low/close/volume). Each row produces one
   // BarEvent. Strategy.on_bar fires; on_trade does NOT.
   // bar_type matches LrvxBarData (0=Time, 1=Tick, …); bar_type_param is the
-  // interval in ns / tick count / volume threshold.
+  // interval in ns / tick count, or the raw fixed-point threshold (1e-8
+  // units) for Volume, Renko and Range, as in LrvxBarData.
   // Returns 1 on success, 0 on error.
   LRVX_EXPORT(group = "backtestrunner_replay")
   int lrvx_backtest_runner_run_bars(LrvxBacktestRunnerHandle runner,
@@ -4507,6 +4524,8 @@ extern "C"
   // side: 0 = buy, 1 = sell. type: 0 = market, 1 = limit.
   // limit_price is ignored for market orders.
 
+  // start_time_ns: when the first slice is due. 0 means the now_ns of the
+  // first lrvx_exec_step.
   LRVX_EXPORT(group = "execution_algos")
   LrvxExecAlgoHandle lrvx_exec_twap_create(double target_qty, uint8_t side,
                                            uint32_t symbol, uint8_t type,

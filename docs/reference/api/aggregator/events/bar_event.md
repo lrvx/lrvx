@@ -9,7 +9,10 @@ struct BarEvent {
   SymbolId symbol{};
   InstrumentType instrument = InstrumentType::Spot;
   BarType barType{};
-  uint64_t barTypeParam{};  // interval in nanoseconds, tick count, volume threshold, etc.
+  // Time: interval in nanoseconds. Tick: trade count. Volume, Renko, Range:
+  // the threshold as a raw fixed-point value (1e-8 units, so a range of 0.5
+  // is 50000000), the same as TimeframeId::volume/renko/range(threshold).
+  uint64_t barTypeParam{};
   Bar bar{};
 
   uint64_t tickSequence = 0;  // internal, set by bus
@@ -35,10 +38,12 @@ The meaning of `barTypeParam` depends on `barType`:
 |---------|---------------------|
 | `Time` | Interval in nanoseconds |
 | `Tick` | Number of trades per bar |
-| `Volume` | Volume threshold (raw) |
-| `Renko` | Brick size (raw price) |
-| `Range` | Range threshold (raw price) |
+| `Volume` | Volume threshold as a raw fixed-point value (1e-8 units, `Volume::fromDouble(x).raw()`) |
+| `Renko` | Brick size as a raw fixed-point value (1e-8 units, `Price::fromDouble(x).raw()`) |
+| `Range` | Range size as a raw fixed-point value (1e-8 units, `Price::fromDouble(x).raw()`) |
 | `HeikinAshi` | Interval in nanoseconds |
+
+A range of 0.5 is `50000000` and one of 0.2 is `20000000`, so the two are two series; `TimeframeId::range(0.5)`, `renko(x)` and `volume(x)` give the same value. It used to be the threshold cut to a whole number, so every threshold below 1 was 0. Code that compares it with a whole number needs the raw value: a volume threshold of 300 is `30000000000`.
 
 ## Example Usage
 

@@ -4824,7 +4824,7 @@ static JSValue js_order_group_add_market_leg(JSContext* ctx, JSValueConst, int,
   uint32_t symbol = toUint32(ctx, argv[1]);
   uint32_t side = toUint32(ctx, argv[2]);
   double qty = toDouble(ctx, argv[3]);
-  int64_t qty_raw = static_cast<int64_t>(qty * 100'000'000LL);
+  int64_t qty_raw = lrvx_quantity_from_double(qty);
   return JS_NewUint32(ctx,
                       lrvx_order_group_add_market_leg(h, symbol, static_cast<uint8_t>(side),
                                                       qty_raw));
@@ -4838,8 +4838,8 @@ static JSValue js_order_group_add_limit_leg(JSContext* ctx, JSValueConst, int,
   uint32_t side = toUint32(ctx, argv[2]);
   double price = toDouble(ctx, argv[3]);
   double qty = toDouble(ctx, argv[4]);
-  int64_t price_raw = static_cast<int64_t>(price * 100'000'000LL);
-  int64_t qty_raw = static_cast<int64_t>(qty * 100'000'000LL);
+  int64_t price_raw = lrvx_price_from_double(price);
+  int64_t qty_raw = lrvx_quantity_from_double(qty);
   return JS_NewUint32(
       ctx, lrvx_order_group_add_limit_leg(h, symbol, static_cast<uint8_t>(side), price_raw,
                                           qty_raw));
@@ -4866,11 +4866,20 @@ static JSValue js_order_group_leg_filled(JSContext* ctx, JSValueConst, int, JSVa
   return JS_NewFloat64(ctx, static_cast<double>(raw) / 1e8);
 }
 
+// An id that a script recorded, which may come from an exchange: a Number
+// where that is exact, up to 2^53, and a BigInt above. toIdOrThrow reads both
+// back.
+static JSValue exactIdToJs(JSContext* ctx, uint64_t id)
+{
+  return id <= (uint64_t{1} << 53) ? JS_NewInt64(ctx, static_cast<int64_t>(id))
+                                   : JS_NewBigUint64(ctx, id);
+}
+
 static JSValue js_order_group_leg_order_id(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
 {
   auto h = static_cast<LrvxOrderGroupHandle>(getHandle(ctx, argv[0]));
   uint32_t i = toUint32(ctx, argv[1]);
-  return JS_NewInt64(ctx, static_cast<int64_t>(lrvx_order_group_leg_order_id(h, i)));
+  return exactIdToJs(ctx, lrvx_order_group_leg_order_id(h, i));
 }
 
 static JSValue js_order_group_record_submit(JSContext* ctx, JSValueConst, int,
@@ -4878,9 +4887,12 @@ static JSValue js_order_group_record_submit(JSContext* ctx, JSValueConst, int,
 {
   auto h = static_cast<LrvxOrderGroupHandle>(getHandle(ctx, argv[0]));
   uint32_t i = toUint32(ctx, argv[1]);
-  int64_t order_id = 0;
-  JS_ToInt64Ext(ctx, &order_id, argv[2]);
-  lrvx_order_group_record_submit(h, i, static_cast<uint64_t>(order_id));
+  uint64_t order_id = 0;
+  if (!toIdOrThrow(ctx, argv[2], order_id, "recordSubmit: orderId"))
+  {
+    return JS_EXCEPTION;
+  }
+  lrvx_order_group_record_submit(h, i, order_id);
   return JS_UNDEFINED;
 }
 
@@ -4889,7 +4901,7 @@ static JSValue js_order_group_record_fill(JSContext* ctx, JSValueConst, int, JSV
   auto h = static_cast<LrvxOrderGroupHandle>(getHandle(ctx, argv[0]));
   uint32_t i = toUint32(ctx, argv[1]);
   double qty = toDouble(ctx, argv[2]);
-  lrvx_order_group_record_fill(h, i, static_cast<int64_t>(qty * 100'000'000LL));
+  lrvx_order_group_record_fill(h, i, lrvx_quantity_from_double(qty));
   return JS_UNDEFINED;
 }
 
@@ -4916,7 +4928,11 @@ static JSValue js_order_group_record_replace_accepted(JSContext* ctx, JSValueCon
 {
   auto h = static_cast<LrvxOrderGroupHandle>(getHandle(ctx, argv[0]));
   uint32_t i = toUint32(ctx, argv[1]);
-  uint64_t new_id = static_cast<uint64_t>(toInt64(ctx, argv[2]));
+  uint64_t new_id = 0;
+  if (!toIdOrThrow(ctx, argv[2], new_id, "recordReplaceAccepted: newOrderId"))
+  {
+    return JS_EXCEPTION;
+  }
   lrvx_order_group_record_replace_accepted(h, i, new_id);
   return JS_UNDEFINED;
 }
@@ -4934,7 +4950,11 @@ static JSValue js_order_group_find_leg_by_order_id(JSContext* ctx, JSValueConst,
                                                    JSValueConst* argv)
 {
   auto h = static_cast<LrvxOrderGroupHandle>(getHandle(ctx, argv[0]));
-  uint64_t order_id = static_cast<uint64_t>(toInt64(ctx, argv[1]));
+  uint64_t order_id = 0;
+  if (!toIdOrThrow(ctx, argv[1], order_id, "findLegByOrderId: orderId"))
+  {
+    return JS_EXCEPTION;
+  }
   uint32_t idx = lrvx_order_group_find_leg_by_order_id(h, order_id);
   if (idx == UINT32_MAX)
   {
@@ -4949,24 +4969,30 @@ static JSValue js_order_group_state(JSContext* ctx, JSValueConst, int, JSValueCo
   return JS_NewUint32(ctx, lrvx_order_group_state(h));
 }
 
+constexpr uint32_t kOrderGroupActionSlots = 5;
+
+// The raw slots of an action travel with its record, for mark_dispatched to
+// read back: `qty` is a double. Not enumerable.
+static const char* const kOrderGroupActionRaw = "_raw";
+
 static JSValue js_order_group_recommended_actions(JSContext* ctx, JSValueConst, int,
                                                   JSValueConst* argv)
 {
   auto h = static_cast<LrvxOrderGroupHandle>(getHandle(ctx, argv[0]));
-  constexpr uint32_t kMax = 32;
-  int64_t buf[kMax * 5];
-  uint32_t n = lrvx_order_group_recommended_actions(h, buf, kMax);
+  const uint32_t max = 2 * lrvx_order_group_leg_count(h);
+  std::vector<int64_t> buf(static_cast<size_t>(max) * kOrderGroupActionSlots);
+  uint32_t n = lrvx_order_group_recommended_actions(h, buf.data(), max);
   JSValue out = JS_NewArray(ctx);
   for (uint32_t i = 0; i < n; ++i)
   {
-    int64_t* row = buf + i * 5;
+    const int64_t* row = buf.data() + i * kOrderGroupActionSlots;
     JSValue rec = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, rec, "kind",
                       JS_NewString(ctx, row[0] == 0 ? "cancel" : "revert"));
     JS_SetPropertyStr(ctx, rec, "legIndex", JS_NewInt32(ctx, static_cast<int32_t>(row[1])));
     if (row[0] == 0)
     {
-      JS_SetPropertyStr(ctx, rec, "orderId", JS_NewInt64(ctx, row[2]));
+      JS_SetPropertyStr(ctx, rec, "orderId", exactIdToJs(ctx, static_cast<uint64_t>(row[2])));
     }
     else
     {
@@ -4974,6 +5000,12 @@ static JSValue js_order_group_recommended_actions(JSContext* ctx, JSValueConst, 
       JS_SetPropertyStr(ctx, rec, "side", JS_NewInt32(ctx, static_cast<int32_t>(row[3])));
       JS_SetPropertyStr(ctx, rec, "qty", JS_NewFloat64(ctx, static_cast<double>(row[4]) / 1e8));
     }
+    JSValue raw = JS_NewArray(ctx);
+    for (uint32_t slot = 0; slot < kOrderGroupActionSlots; ++slot)
+    {
+      JS_SetPropertyUint32(ctx, raw, slot, JS_NewBigInt64(ctx, row[slot]));
+    }
+    JS_DefinePropertyValueStr(ctx, rec, kOrderGroupActionRaw, raw, 0);
     JS_SetPropertyUint32(ctx, out, i, rec);
   }
   return out;
@@ -4989,6 +5021,29 @@ static JSValue js_order_group_mark_action_dispatched(JSContext* ctx, JSValueCons
   return JS_UNDEFINED;
 }
 
+// argv[1] is a record of recommended_actions.
+static JSValue js_order_group_mark_dispatched(JSContext* ctx, JSValueConst, int,
+                                              JSValueConst* argv)
+{
+  auto h = static_cast<LrvxOrderGroupHandle>(getHandle(ctx, argv[0]));
+  JSValue raw = JS_GetPropertyStr(ctx, argv[1], kOrderGroupActionRaw);
+  if (!JS_IsArray(ctx, raw))
+  {
+    JS_FreeValue(ctx, raw);
+    return JS_ThrowTypeError(ctx, "mark_dispatched: not an action of recommended_actions");
+  }
+  int64_t slots[kOrderGroupActionSlots];
+  for (uint32_t i = 0; i < kOrderGroupActionSlots; ++i)
+  {
+    JSValue v = JS_GetPropertyUint32(ctx, raw, i);
+    slots[i] = toInt64(ctx, v);
+    JS_FreeValue(ctx, v);
+  }
+  JS_FreeValue(ctx, raw);
+  lrvx_order_group_mark_dispatched(h, slots);
+  return JS_UNDEFINED;
+}
+
 static JSValue js_order_group_set_risk_limits(JSContext* ctx, JSValueConst, int,
                                               JSValueConst* argv)
 {
@@ -4996,8 +5051,8 @@ static JSValue js_order_group_set_risk_limits(JSContext* ctx, JSValueConst, int,
   double max_gross = toDouble(ctx, argv[1]);
   double max_conc = toDouble(ctx, argv[2]);
   double max_leg = toDouble(ctx, argv[3]);
-  int64_t gross_raw = static_cast<int64_t>(max_gross * 100'000'000LL);
-  int64_t leg_raw = static_cast<int64_t>(max_leg * 100'000'000LL);
+  int64_t gross_raw = lrvx_quantity_from_double(max_gross);
+  int64_t leg_raw = lrvx_quantity_from_double(max_leg);
   lrvx_order_group_set_risk_limits(h, gross_raw, max_conc, leg_raw);
   return JS_UNDEFINED;
 }
@@ -5022,7 +5077,7 @@ static JSValue js_order_group_precheck_submission(JSContext* ctx, JSValueConst, 
       double p = 0;
       JS_ToFloat64(ctx, &p, v);
       JS_FreeValue(ctx, v);
-      prices_raw.push_back(static_cast<int64_t>(p * 100'000'000LL));
+      prices_raw.push_back(lrvx_price_from_double(p));
     }
   }
 
@@ -8377,6 +8432,7 @@ bool registerLrvxBindings(JSContext* ctx)
                 js_order_group_recommended_actions, 1);
   addGlobalFunc(ctx, "__lrvx_order_group_mark_action_dispatched",
                 js_order_group_mark_action_dispatched, 3);
+  addGlobalFunc(ctx, "__lrvx_order_group_mark_dispatched", js_order_group_mark_dispatched, 2);
   addGlobalFunc(ctx, "__lrvx_order_group_set_risk_limits", js_order_group_set_risk_limits, 4);
   addGlobalFunc(ctx, "__lrvx_order_group_precheck_submission",
                 js_order_group_precheck_submission, 3);

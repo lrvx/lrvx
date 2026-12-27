@@ -59,7 +59,8 @@ class TWAPTests(unittest.TestCase):
     def test_completes_after_all_slices(self) -> None:
         algo = ea.TWAPExecutor(
             target_qty=8.0, side="sell", symbol=1,
-            duration_ns=4_000_000_000, slice_count=4, start_time_ns=0,
+            duration_ns=4_000_000_000, slice_count=4,
+            start_time_ns=1_000_000_000,
         )
         ex = _RecordingExecutor()
         # Advance well past the duration; all 4 slices should fire at once.
@@ -67,6 +68,42 @@ class TWAPTests(unittest.TestCase):
         self.assertTrue(algo.is_done())
         self.assertEqual(len(ex.calls), 4)
         self.assertAlmostEqual(sum(c["qty"] for c in ex.calls), 8.0)
+
+    def _hourly(self, **kwargs):
+        return ea.TWAPExecutor(
+            target_qty=10.0, side="buy", symbol=1,
+            duration_ns=3_600_000_000_000, slice_count=12, **kwargs,
+        )
+
+    def test_without_a_start_time_begins_at_the_first_step(self) -> None:
+        interval = 300_000_000_000
+        for kwargs in ({}, {"start_time_ns": 0}):
+            for first in (0, 1, 1_700_000_000_000_000_000):
+                with self.subTest(first=first, **kwargs):
+                    algo = self._hourly(**kwargs)
+                    ex = _RecordingExecutor()
+                    out = algo.step(first, ex)
+                    self.assertEqual([o.qty for o in out], [10.0 / 12])
+                    self.assertFalse(algo.is_done())
+                    steps = [first + interval - 1, first + interval,
+                             first + 4 * interval, first + 11 * interval - 1,
+                             first + 11 * interval]
+                    self.assertEqual([len(algo.step(t, ex)) for t in steps],
+                                     [0, 1, 3, 6, 1])
+                    self.assertTrue(algo.is_done())
+                    self.assertAlmostEqual(sum(c["qty"] for c in ex.calls), 10.0)
+
+    def test_start_time_is_kept_and_overdue_slices_are_caught_up(self) -> None:
+        interval = 300_000_000_000
+        now = 1_700_000_000_000_000_000
+        algo = self._hourly(start_time_ns=now)
+        ex = _RecordingExecutor()
+        steps = [now - 1, now, now + interval - 1, now + 11 * interval]
+        self.assertEqual([len(algo.step(t, ex)) for t in steps], [0, 1, 0, 11])
+        self.assertTrue(algo.is_done())
+
+        overdue = self._hourly(start_time_ns=now - 3 * interval)
+        self.assertEqual(len(overdue.step(now, ex)), 4)
 
     def test_validates_args(self) -> None:
         with self.assertRaises(ValueError):
@@ -260,7 +297,8 @@ class SubmitFailureTests(unittest.TestCase):
     def _assert_fail_once_twap(self, fail_id: int, expected_retry_ids: List[int]) -> None:
         algo = ea.TWAPExecutor(
             target_qty=4.0, side="buy", symbol=1,
-            duration_ns=4_000_000_000, slice_count=4, start_time_ns=0,
+            duration_ns=4_000_000_000, slice_count=4,
+            start_time_ns=1_000_000_000,
         )
         ex = _FailOnceExecutor(fail_order_id=fail_id)
 
@@ -311,17 +349,18 @@ class SubmitFailureTests(unittest.TestCase):
     def test_twap_queued_orders_precede_newly_emitted_slices(self) -> None:
         algo = ea.TWAPExecutor(
             target_qty=4.0, side="buy", symbol=1,
-            duration_ns=4_000_000_000, slice_count=4, start_time_ns=0,
+            duration_ns=4_000_000_000, slice_count=4,
+            start_time_ns=1_000_000_000,
         )
         ex = _FailOnceExecutor(fail_order_id=2)
 
-        # Slices 1, 2, 3 due at t=2s; slice 1 succeeds, slice 2 fails.
+        # Slices 1, 2, 3 due at t=3s; slice 1 succeeds, slice 2 fails.
         with self.assertRaises(RuntimeError):
-            algo.step(2_000_000_000, ex)
+            algo.step(3_000_000_000, ex)
         self.assertEqual([c["id"] for c in ex.calls], [1])
 
-        # At t=3s slice 4 also becomes due; 2 and 3 must go out ahead of 4.
-        submitted = algo.step(3_000_000_000, ex)
+        # At t=4s slice 4 also becomes due; 2 and 3 must go out ahead of 4.
+        submitted = algo.step(4_000_000_000, ex)
         self.assertEqual([o.order_id for o in submitted], [2, 3, 4])
         self.assertEqual([c["id"] for c in ex.calls], [1, 2, 3, 4])
         self.assertAlmostEqual(sum(c["qty"] for c in ex.calls), 4.0)

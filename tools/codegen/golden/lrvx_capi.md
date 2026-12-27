@@ -2,7 +2,7 @@
 
 Generated from `include/lrvx/capi/lrvx_capi_spec.hpp`. Source of truth for FFI consumers (Codon, QuickJS, Rust, Go cgo, Python ctypes). The pybind11 (Python) and NAPI (Node) bindings wrap this surface but expose richer language-native APIs that live in `python/` and `node/` respectively — see those for the Python/TS-flavored interfaces.
 
-**Surface:** 830 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
+**Surface:** 831 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
 
 ## Opaque handles
 
@@ -1597,6 +1597,7 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 - `uint8_t lrvx_order_group_state(LrvxOrderGroupHandle h)`
 - `uint32_t lrvx_order_group_recommended_actions(LrvxOrderGroupHandle h, int64_t * actions_out, uint32_t max_actions)`
 - `void lrvx_order_group_mark_action_dispatched(LrvxOrderGroupHandle h, uint32_t leg_index, uint8_t kind)`
+- `void lrvx_order_group_mark_dispatched(LrvxOrderGroupHandle h, const int64_t * action)`
 - `void lrvx_order_group_set_risk_limits(LrvxOrderGroupHandle h, int64_t max_gross_notional_raw, double max_concentration_pct, int64_t max_leg_qty_raw)`
 - `uint8_t lrvx_order_group_precheck_submission(LrvxOrderGroupHandle h, double equity, const int64_t * market_ref_prices_raw, uint32_t market_ref_prices_len, char * rule_out, size_t rule_capacity, char * detail_out, size_t detail_capacity)`
 - `void lrvx_order_group_set_pair_latency_budget_ns(LrvxOrderGroupHandle h, int64_t budget_ns)`
