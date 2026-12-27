@@ -66,7 +66,7 @@ def test_deflated_sharpe_more_trials_means_a_higher_bar() -> None:
     assert ten["expected_max_sharpe"] > 0.0
     assert thousand["expected_max_sharpe"] > ten["expected_max_sharpe"]
     assert thousand["dsr"] < ten["dsr"]
-    with pytest.raises(lrvx.LrvxError):
+    with pytest.raises(ValueError, match=r"returns must be a one-dimensional .* \(2, 2\)"):
         lrvx.deflated_sharpe(np.zeros((2, 2)))
     assert math.isnan(lrvx.deflated_sharpe(np.array([0.01]))["sharpe"])
 

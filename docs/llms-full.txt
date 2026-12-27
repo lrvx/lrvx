@@ -13961,6 +13961,8 @@ print(stats)
 
 Vectorized technical indicators operating on numpy arrays. All functions release the GIL for parallel computation.
 
+Every series argument of the batch functions here, and of `permutation_test`, `bootstrap_ci`, `correlation`, `deflated_sharpe` and the `aggregate_*_bars` functions, is a one-dimensional array or list. A number, a 0-d array or a table raises `ValueError` that names the argument and the shape it got, for example `input must be a one-dimensional array or list, got shape (3, 2)`; pass one column, such as `table[:, 0]`. `pbo_cscv` and `whites_reality_check` take a `(trials, periods)` matrix and `grid_neighborhood` a grid of any shape, as described below.
+
 ## Streaming classes
 
 All streaming indicators share the same interface:

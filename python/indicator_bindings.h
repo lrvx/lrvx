@@ -6,6 +6,7 @@
 #include <pybind11/stl.h>
 #include "bindings_common.h"
 #include "lrvx/error/lrvx_error.h"
+#include "series_arg.h"
 
 #include <algorithm>
 #include <cmath>
@@ -294,37 +295,37 @@ auto bindPairIndicator(py::module_& m, const char* name)
 inline void bindIndicators(py::module_& m)
 {
   m.def(
-      "ema", [](contiguous_double input, size_t period)
+      "ema", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::EMA>("ema", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
-      "sma", [](contiguous_double input, size_t period)
+      "sma", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::SMA>("sma", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
-      "highest", [](contiguous_double input, size_t period)
+      "highest", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::Highest>("highest", period), input); },
       py::arg("input"), py::arg("period"),
       "The highest of the last `period` inputs, the current one included. NaN until "
       "`period` inputs are in, and for every window a NaN input sits in.");
 
   m.def(
-      "lowest", [](contiguous_double input, size_t period)
+      "lowest", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::Lowest>("lowest", period), input); },
       py::arg("input"), py::arg("period"),
       "The lowest of the last `period` inputs, the current one included. NaN until "
       "`period` inputs are in, and for every window a NaN input sits in.");
 
   m.def(
-      "rsi", [](contiguous_double input, size_t period)
+      "rsi", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::RSI>("rsi", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
       "atr",
-      [](contiguous_double high, contiguous_double low, contiguous_double close,
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close,
          size_t period) -> py::array_t<double>
       {
         size_t n = high.request().shape[0];
@@ -345,7 +346,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "macd",
-      [](contiguous_double input, size_t fast, size_t slow, size_t signal) -> py::dict
+      [](lrvx_py::Series<double, "input"> input, size_t fast, size_t slow, size_t signal) -> py::dict
       {
         size_t n = input.request().shape[0];
         auto* inp = input.data();
@@ -368,18 +369,18 @@ inline void bindIndicators(py::module_& m)
       py::arg("input"), py::arg("fast") = 12, py::arg("slow") = 26, py::arg("signal") = 9);
 
   m.def(
-      "slope", [](contiguous_double input, size_t length)
+      "slope", [](lrvx_py::Series<double, "input"> input, size_t length)
       { return computeSingle(checkedIndicator<lrvx::indicator::Slope>("slope", length), input); },
       py::arg("input"), py::arg("length") = 1);
 
   m.def(
-      "kama", [](contiguous_double input, size_t period)
+      "kama", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::KAMA>("kama", period, size_t{2}, size_t{30}), input); },
       py::arg("input"), py::arg("period") = 10);
 
   m.def(
       "obv",
-      [](contiguous_double close, contiguous_double volume) -> py::array_t<double>
+      [](lrvx_py::Series<double, "close"> close, lrvx_py::Series<double, "volume"> volume) -> py::array_t<double>
       {
         size_t n = close.request().shape[0];
         checkSameSize(n, volume.request().shape[0], "close and volume must have same size");
@@ -398,7 +399,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "adx",
-      [](contiguous_double high, contiguous_double low, contiguous_double close,
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close,
          size_t period) -> py::dict
       {
         size_t n = high.request().shape[0];
@@ -426,7 +427,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "chop",
-      [](contiguous_double high, contiguous_double low, contiguous_double close,
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close,
          size_t period) -> py::array_t<double>
       {
         size_t n = high.request().shape[0];
@@ -448,7 +449,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "bollinger",
-      [](contiguous_double input, size_t period, double stddev) -> py::dict
+      [](lrvx_py::Series<double, "input"> input, size_t period, double stddev) -> py::dict
       {
         size_t n = input.request().shape[0];
         auto* inp = input.data();
@@ -472,8 +473,8 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "bar_returns",
-      [](contiguous_int8 signal_long, contiguous_int8 signal_short,
-         contiguous_double log_returns) -> py::array_t<double>
+      [](lrvx_py::Series<int8_t, "signal_long"> signal_long, lrvx_py::Series<int8_t, "signal_short"> signal_short,
+         lrvx_py::Series<double, "log_returns"> log_returns) -> py::array_t<double>
       {
         size_t n = signal_long.request().shape[0];
         checkSameSize(n, signal_short.request().shape[0], "signal_long and signal_short size");
@@ -498,8 +499,8 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "trade_pnl",
-      [](contiguous_int8 signal_long, contiguous_int8 signal_short,
-         contiguous_double log_returns) -> py::array_t<double>
+      [](lrvx_py::Series<int8_t, "signal_long"> signal_long, lrvx_py::Series<int8_t, "signal_short"> signal_short,
+         lrvx_py::Series<double, "log_returns"> log_returns) -> py::array_t<double>
       {
         size_t n = signal_long.request().shape[0];
         checkSameSize(n, signal_short.request().shape[0], "signal_long and signal_short size");
@@ -542,7 +543,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "profit_factor",
-      [](contiguous_double returns) -> double
+      [](lrvx_py::Series<double, "returns"> returns) -> double
       {
         size_t n = returns.request().shape[0];
         auto* r = returns.data();
@@ -564,7 +565,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "win_rate",
-      [](contiguous_double trade_pnls) -> double
+      [](lrvx_py::Series<double, "trade_pnls"> trade_pnls) -> double
       {
         size_t n = trade_pnls.request().shape[0];
         if (n == 0)
@@ -585,12 +586,12 @@ inline void bindIndicators(py::module_& m)
       py::arg("trade_pnls"));
 
   m.def(
-      "rma", [](contiguous_double input, size_t period)
+      "rma", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::RMA>("rma", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
-      "dema", [](contiguous_double input, size_t period)
+      "dema", [](lrvx_py::Series<double, "input"> input, size_t period)
       {
         auto buf = input.request();
         size_t n = buf.shape[0];
@@ -603,7 +604,7 @@ inline void bindIndicators(py::module_& m)
       py::arg("input"), py::arg("period"));
 
   m.def(
-      "tema", [](contiguous_double input, size_t period)
+      "tema", [](lrvx_py::Series<double, "input"> input, size_t period)
       {
         auto buf = input.request();
         size_t n = buf.shape[0];
@@ -617,7 +618,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "stochastic",
-      [](contiguous_double high, contiguous_double low, contiguous_double close,
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close,
          size_t k_period, size_t d_period) -> py::dict
       {
         size_t n = high.request().shape[0];
@@ -644,7 +645,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "cci",
-      [](contiguous_double high, contiguous_double low, contiguous_double close, size_t period)
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close, size_t period)
       {
         size_t n = high.request().shape[0];
         checkSameSize(n, low.request().shape[0], "arrays must have same size");
@@ -665,7 +666,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "vwap",
-      [](contiguous_double close, contiguous_double volume, size_t window)
+      [](lrvx_py::Series<double, "close"> close, lrvx_py::Series<double, "volume"> volume, size_t window)
       {
         checkPeriodPositive(window, "vwap");
         size_t n = close.request().shape[0];
@@ -686,8 +687,8 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "cvd",
-      [](contiguous_double open, contiguous_double high, contiguous_double low,
-         contiguous_double close, contiguous_double volume)
+      [](lrvx_py::Series<double, "open"> open, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low,
+         lrvx_py::Series<double, "close"> close, lrvx_py::Series<double, "volume"> volume)
       {
         size_t n = close.request().shape[0];
         checkSameSize(n, open.request().shape[0], "arrays must have same size");
@@ -714,28 +715,28 @@ inline void bindIndicators(py::module_& m)
       py::arg("open"), py::arg("high"), py::arg("low"), py::arg("close"), py::arg("volume"));
 
   m.def(
-      "skewness", [](contiguous_double input, size_t period)
+      "skewness", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::Skewness>("skewness", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
-      "kurtosis", [](contiguous_double input, size_t period)
+      "kurtosis", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::Kurtosis>("kurtosis", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
-      "rolling_zscore", [](contiguous_double input, size_t period)
+      "rolling_zscore", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::RollingZScore>("rolling_zscore", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
-      "shannon_entropy", [](contiguous_double input, size_t period, size_t bins)
+      "shannon_entropy", [](lrvx_py::Series<double, "input"> input, size_t period, size_t bins)
       { return computeSingle(checkedIndicator<lrvx::indicator::ShannonEntropy>("shannon_entropy", period, bins), input); },
       py::arg("input"), py::arg("period"), py::arg("bins") = 10);
 
   m.def(
       "parkinson_vol",
-      [](contiguous_double high, contiguous_double low, size_t period) -> py::array_t<double>
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, size_t period) -> py::array_t<double>
       {
         size_t n = high.request().shape[0];
         checkSameSize(n, low.request().shape[0], "high and low must have same size");
@@ -753,8 +754,8 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "rogers_satchell_vol",
-      [](contiguous_double open, contiguous_double high, contiguous_double low,
-         contiguous_double close, size_t period) -> py::array_t<double>
+      [](lrvx_py::Series<double, "open"> open, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low,
+         lrvx_py::Series<double, "close"> close, size_t period) -> py::array_t<double>
       {
         size_t n = open.request().shape[0];
         checkSameSize(n, high.request().shape[0], "arrays must have same size");
@@ -776,7 +777,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "adf",
-      [](contiguous_double input, size_t max_lag, const std::string& regression) -> py::dict
+      [](lrvx_py::Series<double, "input"> input, size_t max_lag, const std::string& regression) -> py::dict
       {
         auto buf = input.request();
         size_t n = buf.shape[0];
@@ -796,7 +797,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "hurst_dfa",
-      [](contiguous_double input, py::object scales_obj) -> double
+      [](lrvx_py::Series<double, "returns"> input, py::object scales_obj) -> double
       {
         auto buf = input.request();
         size_t n = buf.shape[0];
@@ -834,7 +835,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "rolling_hurst",
-      [](contiguous_double prices, size_t window) -> py::array_t<double>
+      [](lrvx_py::Series<double, "prices"> prices, size_t window) -> py::array_t<double>
       {
         auto buf = prices.request();
         size_t n = buf.shape[0];
@@ -855,7 +856,7 @@ inline void bindIndicators(py::module_& m)
 
   m.def(
       "autocorrelation",
-      [](contiguous_double input, size_t window, size_t lag) -> py::array_t<double>
+      [](lrvx_py::Series<double, "input"> input, size_t window, size_t lag) -> py::array_t<double>
       {
         size_t n = input.request().shape[0];
         const double* p = input.data();
@@ -875,7 +876,7 @@ inline void bindIndicators(py::module_& m)
   // was silently shadowing the rolling indicator. Both are now reachable.
   m.def(
       "rolling_correlation",
-      [](contiguous_double x, contiguous_double y, size_t period) -> py::array_t<double>
+      [](lrvx_py::Series<double, "x"> x, lrvx_py::Series<double, "y"> y, size_t period) -> py::array_t<double>
       {
         size_t n = x.request().shape[0];
         checkSameSize(n, y.request().shape[0], "x and y must have same size");
