@@ -94,7 +94,7 @@ id, not the order id.
 ## Profiles
 
 ```javascript
-// Volume profile
+// Volume profile (volume is notional: price times quantity, in the quote currency)
 const vp = new VolumeProfile(0.01);
 vp.addTrade(50000, 1.0, true);
 vp.poc();
@@ -112,7 +112,7 @@ mp.isPoorHigh();
 const fp = new FootprintBar(0.01);
 fp.addTrade(50000, 1.0, true);
 fp.totalDelta();
-fp.totalVolume();
+fp.totalVolume();  // in units of the instrument
 ```
 
 ---
@@ -168,7 +168,7 @@ Every other helper here closes at most one bar per input trade.
 |------|---------|
 | `lrvx.timeBars(ts, px, qty, sides, intervalNs)` | Interval in nanoseconds — `60000000000` is one minute |
 | `lrvx.tickBars(ts, px, qty, sides, ticksPerBar)` | Trades per bar |
-| `lrvx.volumeBars(ts, px, qty, sides, volumePerBar)` | Volume per bar |
+| `lrvx.volumeBars(ts, px, qty, sides, volumePerBar)` | Notional volume per bar (price times quantity, in the quote currency) |
 | `lrvx.rangeBars(ts, px, qty, sides, rangeSize)` | High-low range |
 | `lrvx.renkoBars(ts, px, qty, sides, brickSize)` | Brick size |
 | `lrvx.heikinBars(ts, px, qty, sides, intervalNs)` | Interval in nanoseconds |
@@ -178,7 +178,9 @@ the argument and the value.
 
 A nanosecond interval may be a `Number` or a `BigInt`. Each bar comes back
 with `ts` (the bar start, a nanosecond `BigInt`), `open`, `high`, `low`,
-`close`, `volume`, `buyVolume` and `trades`. Only closed bars are returned:
+`close`, `volume`, `buyVolume` and `trades` (`volume` and `buyVolume` are
+notional: price times quantity, in the quote currency). Only closed bars are
+returned:
 a bar still forming when the tape ends is not one of them.
 
 ---

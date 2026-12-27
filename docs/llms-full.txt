@@ -13322,9 +13322,10 @@ appearing or emptying. Fires on a top-of-book frame, and right after
 #### `on_bar(ctx: SymbolContext, bar: BarData)`
 
 Called on each closed OHLC bar. `bar` exposes `open`, `high`, `low`, `close`,
-`volume`, `buy_volume`, `start_time_ns`, `end_time_ns`, `bar_type`,
-`bar_type_param`, `close_reason`. Use `BacktestRunner.run_bars(...)` to replay
-historical bars or `Runner.on_bar(...)` to push live bars.
+`volume`, `buy_volume` (notional: price times quantity, in the quote currency),
+`start_time_ns`, `end_time_ns`, `bar_type`, `bar_type_param`, `close_reason`.
+Use `BacktestRunner.run_bars(...)` to replay historical bars or
+`Runner.on_bar(...)` to push live bars.
 
 ```python
 def on_bar(self, ctx, bar):
@@ -13450,7 +13451,8 @@ Quantities are checked the same way when the symbol was registered with a quanti
 
 `bar_type`: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi,
 6=BpsRange. `param` is the time-bar interval in nanoseconds, or the tick /
-volume / range threshold the aggregator was configured with.
+notional volume (price times quantity, in the quote currency) / range threshold
+the aggregator was configured with.
 
 ## Class: `lrvx.SymbolContext`
 
@@ -13577,7 +13579,7 @@ runner.stop()
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns=0)` | Inject an order book snapshot |
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
-| `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar |
+| `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar (`volume` and `buy_volume` are notional: price times quantity, in the quote currency) |
 
 `symbol` accepts a `Symbol` object or a raw `int`.
 
@@ -13765,7 +13767,7 @@ name.
 | `set_strategy(strategy)` | Set the strategy to backtest |
 | `run_csv(path, symbol='')` | Run backtest against a CSV file, returns stats dict |
 | `run_ohlcv(ts, close, symbol='')` | Replay close-only bars as synthetic trades (`Strategy.on_trade` fires) |
-| `run_bars(start_time_ns, end_time_ns, open, high, low, close, volume, symbol='', bar_type=0, bar_type_param=0)` | Replay full OHLCV bars (`Strategy.on_bar` fires) |
+| `run_bars(start_time_ns, end_time_ns, open, high, low, close, volume, symbol='', bar_type=0, bar_type_param=0)` | Replay full OHLCV bars (`Strategy.on_bar` fires; `volume` is notional: price times quantity, in the quote currency) |
 | `run_tape(path)` | Run against a `.lrvx` tape directory — the canonical recorded artifact `lrvx tape record` writes. Same stats shape as `run_csv`, plus `skipped_option_quotes` and `skipped_pool_states`: option-quote and pool-state records on the tape reach no strategy callback and do not move the simulated executor, so they are skipped and counted here |
 | `run_tape_bars(path, *, interval_seconds, symbol='')` | Replay a `.lrvx` tape as time bars of `interval_seconds` (`Strategy.on_bar` fires, `on_trade` does not). The trades are aggregated while the tape streams, never materialised in Python. Same bars, fills, `trades()` and `equity_curve()` as `read_trades` -> `aggregate_time_bars` -> `run_bars` for the same interval. `symbol` is required when the tape holds more than one. See [Bars from a tape in one call](../../how-to/backtest.md#bars-from-a-tape-in-one-call) |
 | `run_tape_bars_on_ticks(path, *, interval_seconds, symbol='')` | Decide on bars, fill on ticks: `on_bar` receives the bars `run_tape_bars` builds for the same interval, while the simulated executor is fed every trade and book record as `run_tape` feeds it (`on_trade` and `on_book_update` do not fire). Bar n reaches `on_bar` when the first trade stamped at or after its end arrives, before that trade reaches the executor; an order sent from `on_bar` can first match against that trade, or with a submit latency L against the first record at or after the bar's end + L. Working stops and limits fill on the prints inside the next bars, a stop never better than its trigger. `symbol` as for `run_tape_bars`. Stats shape as `run_tape`, including `skipped_option_quotes` and `skipped_pool_states`. See [Decide on bars, fill on ticks](../../how-to/backtest.md#decide-on-bars-fill-on-ticks) |
@@ -14353,7 +14355,7 @@ All aggregation functions share the same input signature:
 | `quantities` | `float64[]` | Trade quantities |
 | `is_buy` | `uint8[]` | Buy/sell flag (non-zero = buy, 0 = sell) |
 
-`is_buy` is the inverse of the `side` field on `PyTrade` from [`DataReader`](replay.md#pytrade-dtype), where `0 = buy` and `1 = sell`. Convert with `(trades['side'] == 0).astype(np.uint8)` — passing `side` straight through inverts every bar's buy volume.
+`is_buy` is the inverse of the `side` field on `PyTrade` from [`DataReader`](replay.md#pytrade-dtype), where `0 = buy` and `1 = sell`. Convert with `(trades['side'] == 0).astype(np.uint8)` — passing `side` straight through inverts every bar's buy volume (price times quantity, in the quote currency).
 
 **Returns:** `numpy.ndarray` with `PyExtBar` structured dtype. Only fully
 closed bars are returned -- a trailing bar still open when the trade array
@@ -14373,8 +14375,8 @@ batch function.
 | `high_raw` | `int64` | High price * 10^8 |
 | `low_raw` | `int64` | Low price * 10^8 |
 | `close_raw` | `int64` | Close price * 10^8 |
-| `volume_raw` | `int64` | Total volume * 10^8 |
-| `buy_volume_raw` | `int64` | Buy volume * 10^8 |
+| `volume_raw` | `int64` | Total notional volume (price times quantity, in the quote currency) * 10^8 |
+| `buy_volume_raw` | `int64` | Buy-side notional volume (price times quantity, in the quote currency) * 10^8 |
 | `trade_count` | `int64` | Number of trades in bar |
 | `close_reason` | `uint8` | Why the bar closed: `0` threshold, `2` forced, `3` warmup. Every bar this batch path returns closed on its own threshold, so `0` here. |
 
@@ -14410,7 +14412,7 @@ bars = lrvx.aggregate_tick_bars(timestamps, prices, quantities, is_buy,
 
 ### `aggregate_volume_bars(..., volume_threshold)`
 
-Aggregate trades into bars when cumulative volume exceeds a threshold.
+Aggregate trades into bars when cumulative notional volume (price times quantity, in the quote currency) reaches a threshold.
 
 ```python
 bars = lrvx.aggregate_volume_bars(timestamps, prices, quantities, is_buy,
@@ -14419,7 +14421,9 @@ bars = lrvx.aggregate_volume_bars(timestamps, prices, quantities, is_buy,
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `volume_threshold` | `float` | Volume per bar. At least one raw volume unit (`1e-8`), otherwise `ValueError` |
+| `volume_threshold` | `float` | Notional volume per bar (price times quantity, in the quote currency). At least one raw volume unit (`1e-8`), otherwise `ValueError` |
+
+To convert a target number of coins into the threshold, multiply the number of coins by the current price (for example, 10 coins at a price of 100 means `volume_threshold=1000.0`).
 
 ### `aggregate_range_bars(..., range_size)`
 
@@ -14788,7 +14792,7 @@ Order flow and volume analysis tools: footprint bars, volume profile, and market
 
 ## FootprintBar
 
-Tracks bid/ask volume at each price level within a bar for order flow analysis.
+Tracks bid/ask volume (in units of the instrument) at each price level within a bar for order flow analysis.
 
 ```python
 fp = lrvx.FootprintBar(tick_size=0.01)
@@ -14818,11 +14822,11 @@ fp.add_trades(
 
 #### `total_delta() -> float`
 
-Net delta (buy volume - sell volume).
+Net delta (buy volume - sell volume), in units of the instrument.
 
 #### `total_volume() -> float`
 
-Total volume across all levels.
+Total volume across all levels, in units of the instrument.
 
 #### `num_levels() -> int`
 
@@ -14841,19 +14845,19 @@ for lvl in fp.levels():
 | Key | Type | Description |
 |-----|------|-------------|
 | `price` | `float` | Price level |
-| `bid_volume` | `float` | Buy volume at level |
-| `ask_volume` | `float` | Sell volume at level |
-| `delta` | `float` | Bid - ask volume |
+| `bid_volume` | `float` | Buy volume at level (in units of the instrument) |
+| `ask_volume` | `float` | Sell volume at level (in units of the instrument) |
+| `delta` | `float` | Bid - ask volume (in units of the instrument) |
 | `imbalance_ratio` | `float` | Volume imbalance ratio |
-| `total_volume` | `float` | Total volume at level |
+| `total_volume` | `float` | Total volume at level (in units of the instrument) |
 
 #### `highest_buying_pressure() -> float`
 
-Price with the most buy volume.
+Price with the most buy volume (in units of the instrument).
 
 #### `highest_selling_pressure() -> float`
 
-Price with the most sell volume.
+Price with the most sell volume (in units of the instrument).
 
 #### `strongest_imbalance(threshold=0.7) -> float | None`
 
@@ -14867,7 +14871,7 @@ Reset all data.
 
 ## VolumeProfile
 
-Volume distribution across price levels. Computes POC, value area, and per-level delta.
+Volume distribution (price times quantity, in the quote currency) across price levels. Computes POC, value area, and per-level delta.
 
 ```python
 vp = lrvx.VolumeProfile(tick_size=0.01)
@@ -14885,11 +14889,11 @@ Add trades from numpy arrays (GIL released).
 
 #### `poc() -> float`
 
-Point of Control — price level with the highest volume.
+Point of Control — price level with the highest notional volume (price times quantity, in the quote currency).
 
 #### `value_area_high() -> float`
 
-Upper bound of the value area (70% of volume).
+Upper bound of the value area (70% of notional volume, price times quantity, in the quote currency).
 
 #### `value_area_low() -> float`
 
@@ -14897,11 +14901,11 @@ Lower bound of the value area.
 
 #### `total_volume() -> float`
 
-Total volume across all levels.
+Total notional volume across all levels (price times quantity, in the quote currency).
 
 #### `total_delta() -> float`
 
-Net delta across all levels.
+Net notional delta across all levels (price times quantity, in the quote currency).
 
 #### `num_levels() -> int`
 
@@ -14914,14 +14918,14 @@ All levels with volume breakdown.
 | Key | Type | Description |
 |-----|------|-------------|
 | `price` | `float` | Price level |
-| `volume` | `float` | Total volume |
-| `buy_volume` | `float` | Buy volume |
-| `sell_volume` | `float` | Sell volume |
-| `delta` | `float` | Buy - sell volume |
+| `volume` | `float` | Total notional volume (price times quantity, in the quote currency) |
+| `buy_volume` | `float` | Buy-side notional volume (price times quantity, in the quote currency) |
+| `sell_volume` | `float` | Sell-side notional volume (price times quantity, in the quote currency) |
+| `delta` | `float` | Buy - sell notional volume (price times quantity, in the quote currency) |
 
 #### `volume_at(price) -> float`
 
-Volume at a specific price level.
+Notional volume (price times quantity, in the quote currency) at a specific price level.
 
 #### `clear()`
 
@@ -17500,7 +17504,7 @@ function here closes at most one bar per input trade.
 |----------|-------|-------------|
 | `aggregateTimeBars(ts, px, qty, ib, intervalSeconds)` | seconds | Time bars |
 | `aggregateTickBars(ts, px, qty, ib, tickCount)` | ticks | Tick bars |
-| `aggregateVolumeBars(ts, px, qty, ib, threshold)` | volume | Volume bars |
+| `aggregateVolumeBars(ts, px, qty, ib, threshold)` | notional volume (price times quantity, in the quote currency) | Volume bars |
 | `aggregateRangeBars(ts, px, qty, ib, rangeSize)` | price range | Range bars |
 | `aggregateRenkoBars(ts, px, qty, ib, brickSize)` | brick size | Renko bars |
 | `aggregateHeikinAshiBars(ts, px, qty, ib, intervalSeconds)` | seconds | Heikin-Ashi |
@@ -17518,8 +17522,8 @@ Each returned bar object:
 | `high` | `number` | High price |
 | `low` | `number` | Low price |
 | `close` | `number` | Close price |
-| `volume` | `number` | Total volume |
-| `buyVolume` | `number` | Buy-side volume |
+| `volume` | `number` | Total notional volume (price times quantity, in the quote currency) |
+| `buyVolume` | `number` | Buy-side notional volume (price times quantity, in the quote currency) |
 | `tradeCount` | `number` | Number of trades |
 | `closeReason` | `number` | Why the bar closed: `0` threshold, `2` forced, `3` warmup. Every bar this batch path returns closed on its own threshold, so `0` here. |
 
@@ -19545,7 +19549,7 @@ poc = vp.poc()
 | `poc()` | `float` | Point of control |
 | `value_area_high()` | `float` | Value area high |
 | `value_area_low()` | `float` | Value area low |
-| `total_volume()` | `float` | Total volume |
+| `total_volume()` | `float` | Total notional volume (price times quantity, in the quote currency) |
 | `clear()` | `None` | Reset |
 
 ### MarketProfile
@@ -19580,8 +19584,8 @@ delta = fp.total_delta()
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
 | `add_trade(price, qty, is_buy)` | `None` | Feed a trade |
-| `total_delta()` | `float` | Net buy minus sell volume |
-| `total_volume()` | `float` | Total volume |
+| `total_delta()` | `float` | Net buy minus sell volume, in units of the instrument |
+| `total_volume()` | `float` | Total volume, in units of the instrument |
 | `num_levels` | `int` | Number of price levels |
 | `clear()` | `None` | Reset |
 
@@ -19626,7 +19630,8 @@ for b in bars:
 
 `AggBar` mirrors the C `LrvxBar` struct: `*_raw` fields are fixed-point
 (divide by `1e8`), plus float accessors `open()`, `high()`, `low()`,
-`close()`, `volume()`, `buy_volume()`, a plain `trade_count`, and
+`close()`, `volume()`, `buy_volume()` (notional: price times quantity, in the
+quote currency), a plain `trade_count`, and
 `close_reason` -- why the bar closed (`0` threshold, `2` forced, `3` warmup;
 every bar this batch path returns closed on its own threshold, so `0` here).
 
@@ -19634,7 +19639,7 @@ every bar this batch path returns closed on its own threshold, so `0` here).
 |----------|--------------------|--------------|
 | `aggregate_time_bars(ts, px, qty, is_buy, interval_seconds)` | seconds per bar | Fixed-duration bars |
 | `aggregate_tick_bars(ts, px, qty, is_buy, tick_count)` | trades per bar | Fixed trade-count bars |
-| `aggregate_volume_bars(ts, px, qty, is_buy, volume_threshold)` | traded volume | Closes once volume crosses the threshold |
+| `aggregate_volume_bars(ts, px, qty, is_buy, volume_threshold)` | notional volume (price times quantity, in the quote currency) | Closes once notional volume reaches the threshold |
 | `aggregate_range_bars(ts, px, qty, is_buy, range_size)` | price range | Closes once price has moved `range_size` from the open |
 | `aggregate_renko_bars(ts, px, qty, is_buy, brick_size)` | brick size | Fixed-size Renko bricks |
 | `aggregate_heikin_ashi_bars(ts, px, qty, is_buy, interval_seconds)` | seconds per bar | Heikin-Ashi smoothed bars |
@@ -19898,7 +19903,7 @@ touch; `book.timestampNs` is the stamp of the frame that moved it.
 | Field | Type | Description |
 |---|---|---|
 | `bar.open`, `bar.high`, `bar.low`, `bar.close` | `number` | OHLC prices |
-| `bar.volume`, `bar.buyVolume` | `number` | Total / buy-side volume |
+| `bar.volume`, `bar.buyVolume` | `number` | Total / buy-side notional volume (price times quantity, in the quote currency) |
 | `bar.symbol`, `bar.symbolId` | `string`, `number` | Symbol name and numeric ID |
 | `bar.startTimeNs`, `bar.endTimeNs` | `bigint` | Bar window timestamps (nanoseconds) |
 | `bar.barType`, `bar.barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold |
@@ -20323,7 +20328,7 @@ id, not the order id.
 ## Profiles
 
 ```javascript
-// Volume profile
+// Volume profile (volume is notional: price times quantity, in the quote currency)
 const vp = new VolumeProfile(0.01);
 vp.addTrade(50000, 1.0, true);
 vp.poc();
@@ -20341,7 +20346,7 @@ mp.isPoorHigh();
 const fp = new FootprintBar(0.01);
 fp.addTrade(50000, 1.0, true);
 fp.totalDelta();
-fp.totalVolume();
+fp.totalVolume();  // in units of the instrument
 ```
 
 ---
@@ -20397,7 +20402,7 @@ Every other helper here closes at most one bar per input trade.
 |------|---------|
 | `lrvx.timeBars(ts, px, qty, sides, intervalNs)` | Interval in nanoseconds — `60000000000` is one minute |
 | `lrvx.tickBars(ts, px, qty, sides, ticksPerBar)` | Trades per bar |
-| `lrvx.volumeBars(ts, px, qty, sides, volumePerBar)` | Volume per bar |
+| `lrvx.volumeBars(ts, px, qty, sides, volumePerBar)` | Notional volume per bar (price times quantity, in the quote currency) |
 | `lrvx.rangeBars(ts, px, qty, sides, rangeSize)` | High-low range |
 | `lrvx.renkoBars(ts, px, qty, sides, brickSize)` | Brick size |
 | `lrvx.heikinBars(ts, px, qty, sides, intervalNs)` | Interval in nanoseconds |
@@ -20407,7 +20412,9 @@ the argument and the value.
 
 A nanosecond interval may be a `Number` or a `BigInt`. Each bar comes back
 with `ts` (the bar start, a nanosecond `BigInt`), `open`, `high`, `low`,
-`close`, `volume`, `buyVolume` and `trades`. Only closed bars are returned:
+`close`, `volume`, `buyVolume` and `trades` (`volume` and `buyVolume` are
+notional: price times quantity, in the quote currency). Only closed bars are
+returned:
 a bar still forming when the tape ends is not one of them.
 
 ---

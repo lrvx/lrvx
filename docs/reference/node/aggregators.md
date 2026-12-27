@@ -14,7 +14,7 @@ function here closes at most one bar per input trade.
 |----------|-------|-------------|
 | `aggregateTimeBars(ts, px, qty, ib, intervalSeconds)` | seconds | Time bars |
 | `aggregateTickBars(ts, px, qty, ib, tickCount)` | ticks | Tick bars |
-| `aggregateVolumeBars(ts, px, qty, ib, threshold)` | volume | Volume bars |
+| `aggregateVolumeBars(ts, px, qty, ib, threshold)` | notional volume (price times quantity, in the quote currency) | Volume bars |
 | `aggregateRangeBars(ts, px, qty, ib, rangeSize)` | price range | Range bars |
 | `aggregateRenkoBars(ts, px, qty, ib, brickSize)` | brick size | Renko bars |
 | `aggregateHeikinAshiBars(ts, px, qty, ib, intervalSeconds)` | seconds | Heikin-Ashi |
@@ -32,8 +32,8 @@ Each returned bar object:
 | `high` | `number` | High price |
 | `low` | `number` | Low price |
 | `close` | `number` | Close price |
-| `volume` | `number` | Total volume |
-| `buyVolume` | `number` | Buy-side volume |
+| `volume` | `number` | Total notional volume (price times quantity, in the quote currency) |
+| `buyVolume` | `number` | Buy-side notional volume (price times quantity, in the quote currency) |
 | `tradeCount` | `number` | Number of trades |
 | `closeReason` | `number` | Why the bar closed: `0` threshold, `2` forced, `3` warmup. Every bar this batch path returns closed on its own threshold, so `0` here. |
 
