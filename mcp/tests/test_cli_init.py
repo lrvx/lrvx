@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -184,6 +185,40 @@ class CliInitTests(unittest.TestCase):
             cli.cmd_init(_ns())
         self.assertIn("not valid JSON", str(ctx.exception))
 
+    def _run_init(self) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "lrvx_mcp", "init"],
+            capture_output=True, encoding="utf-8",
+            env=dict(os.environ, PYTHONPATH=str(REPO_ROOT / "mcp"),
+                     PYTHONIOENCODING="utf-8"))
+
+    def test_merges_utf8_bom_config_and_writes_plain_utf8(self) -> None:
+        target = Path.cwd() / ".mcp.json"
+        target.write_text('{"mcpServers": {"café": {"command": "x"}}}',
+                          encoding="utf-8-sig")
+
+        result = self._run_init()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(target.read_bytes().startswith(b"\xef\xbb\xbf"))
+        servers = json.loads(target.read_text(encoding="utf-8"))["mcpServers"]
+        self.assertEqual(servers["café"], {"command": "x"})
+        self.assertIn("lrvx", servers)
+
+    def test_non_utf8_config_is_a_clear_error_and_keeps_the_file(self) -> None:
+        target = Path.cwd() / ".mcp.json"
+        config = '{"mcpServers": {"café": {"command": "x"}}}'
+        for encoding in ("latin-1", "utf-16"):
+            with self.subTest(encoding=encoding):
+                before = config.encode(encoding)
+                target.write_bytes(before)
+                result = self._run_init()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn(str(target), result.stderr)
+                self.assertIn("not UTF-8", result.stderr)
+                self.assertIn("fix or remove", result.stderr.lower())
+                self.assertEqual(target.read_bytes(), before)
+
     def _print(self, **kwargs) -> str:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -351,7 +386,6 @@ class DispatcherTests(unittest.TestCase):
 
     def test_python_dash_m_runs_the_cli(self) -> None:
         # `init --print` needs no MCP SDK and writes nothing.
-        import subprocess
         out = subprocess.run(
             [sys.executable, "-m", "lrvx_mcp", "init", "--print"],
             capture_output=True, text=True, cwd=tempfile.gettempdir(),
