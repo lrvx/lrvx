@@ -20,7 +20,8 @@ namespace lrvx::replay
 {
 
 // Time-bucketed price OHLC. For each (bucket, optional symbol) cell,
-// records first/last/min/max of `trade.price_raw`. Empty buckets
+// records first/last/min/max of `trade.price_raw`. Trades that share a
+// timestamp count in tape order. Empty buckets
 // produce no row; the caller is responsible for forward-filling if a
 // dense series is needed.
 //

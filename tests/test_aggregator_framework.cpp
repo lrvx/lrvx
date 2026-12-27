@@ -26,6 +26,9 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <map>
+#include <string>
+#include <utility>
 
 using namespace lrvx::replay;
 
@@ -1025,6 +1028,134 @@ TEST_F(AggregatorFrameworkTest, OhlcBinMergePreservesOpenClose)
   EXPECT_EQ(rows[0].high_raw, 120);
   EXPECT_EQ(rows[0].low_raw, 95);
   EXPECT_EQ(rows[0].close_raw, 110);
+}
+
+TEST_F(AggregatorFrameworkTest, OhlcBinMergeTakesTheCloseOfTheLaterWorker)
+{
+  // The seam of two workers inside a group of trades with one timestamp.
+  auto trade = [](int64_t price)
+  {
+    ReplayEvent ev{};
+    ev.type = EventType::Trade;
+    ev.timestamp_ns = 1'000;
+    ev.trade.symbol_id = 1;
+    ev.trade.exchange_ts_ns = 1'000;
+    ev.trade.price_raw = price;
+    ev.trade.qty_raw = 1;
+    return ev;
+  };
+  OHLCBinAggregator first(1'000'000'000LL);
+  OHLCBinAggregator second(1'000'000'000LL);
+  first.onEvent(trade(100));
+  first.onEvent(trade(101));
+  second.onEvent(trade(102));
+  second.onEvent(trade(103));
+  first.merge(second);
+  first.finalize();
+
+  ASSERT_EQ(first.result().size(), 1u);
+  EXPECT_EQ(first.result()[0].open_raw, 100);
+  EXPECT_EQ(first.result()[0].close_raw, 103);
+}
+
+TEST_F(AggregatorFrameworkTest, OhlcBinEqualTimestampsFollowTapeOrder)
+{
+  // One order that fills against several resting orders prints several
+  // trades with one timestamp. The first of them on the tape is the open of
+  // the bar, the last one is the close.
+  {
+    BinaryLogWriter writer(WriterConfig{.output_dir = _test_dir});
+    int i = 0;
+    for (const auto& [ts, price] : {std::pair<int64_t, int64_t>{1'000, 105},
+                                    {1'000, 104},
+                                    {1'000, 106},
+                                    {2'000, 101},
+                                    {3'000, 107},
+                                    {3'000, 102},
+                                    {3'000, 103}})
+    {
+      TradeRecord t{};
+      t.exchange_ts_ns = ts;
+      t.symbol_id = 1;
+      t.trade_id = static_cast<uint64_t>(i++);
+      t.price_raw = price;
+      t.qty_raw = 1;
+      ASSERT_TRUE(writer.writeTrade(t));
+    }
+    writer.close();
+  }
+
+  BinaryLogReader reader(ReaderConfig{.data_dir = _test_dir});
+  OHLCBinAggregator ohlc(1'000'000LL);
+  std::array<IAggregator*, 1> panel{&ohlc};
+  ASSERT_TRUE(reader.run(panel, 1));
+
+  ASSERT_EQ(ohlc.result().size(), 1u);
+  EXPECT_EQ(ohlc.result()[0].open_raw, 105);
+  EXPECT_EQ(ohlc.result()[0].close_raw, 103);
+  EXPECT_EQ(ohlc.result()[0].high_raw, 107);
+  EXPECT_EQ(ohlc.result()[0].low_raw, 101);
+}
+
+TEST_F(AggregatorFrameworkTest, OhlcBinEqualTimestampsAcrossBlocksAndWorkers)
+{
+  // Blocks of 5 events and groups of 7 trades with one timestamp, so groups
+  // lie across block borders and across the seams between the workers. The
+  // wanted bars are counted here from the order in which the trades were
+  // written.
+  constexpr int kTrades = 2100;
+  constexpr int kGroup = 7;
+  constexpr int64_t kStepNs = 1'000'000LL;
+  constexpr int64_t kBucketNs = 3 * kStepNs;
+  std::map<int64_t, std::pair<int64_t, int64_t>> want;  // bucket -> open, close
+  {
+    BinaryLogWriter writer(WriterConfig{.output_dir = _test_dir,
+                                        .max_segment_bytes = 1024ull * 1024 * 1024,
+                                        .index_interval = 5,
+                                        .compression = CompressionType::LZ4});
+    for (int i = 0; i < kTrades; ++i)
+    {
+      TradeRecord t{};
+      t.exchange_ts_ns = kStepNs * (i / kGroup);
+      t.symbol_id = 1;
+      t.trade_id = static_cast<uint64_t>(i);
+      t.price_raw = 1000 + i;
+      t.qty_raw = 1;
+      ASSERT_TRUE(writer.writeTrade(t));
+      const int64_t bucket = t.exchange_ts_ns / kBucketNs * kBucketNs;
+      want.try_emplace(bucket, t.price_raw, t.price_raw).first->second.second = t.price_raw;
+    }
+    writer.close();
+  }
+
+  // One bar over the whole tape as well: every worker holds a part of it.
+  for (const int64_t bucket_ns : {kBucketNs, kStepNs * kTrades})
+  {
+    for (const std::size_t n_threads : {1u, 4u})
+    {
+      SCOPED_TRACE("bucket_ns=" + std::to_string(bucket_ns) +
+                   " n_threads=" + std::to_string(n_threads));
+      BinaryLogReader reader(ReaderConfig{.data_dir = _test_dir});
+      OHLCBinAggregator ohlc(bucket_ns);
+      std::array<IAggregator*, 1> panel{&ohlc};
+      ASSERT_TRUE(reader.run(panel, n_threads));
+
+      if (bucket_ns != kBucketNs)
+      {
+        ASSERT_EQ(ohlc.result().size(), 1u);
+        EXPECT_EQ(ohlc.result()[0].open_raw, 1000);
+        EXPECT_EQ(ohlc.result()[0].close_raw, 1000 + kTrades - 1);
+        continue;
+      }
+      ASSERT_EQ(ohlc.result().size(), want.size());
+      for (const auto& row : ohlc.result())
+      {
+        ASSERT_TRUE(want.contains(row.bucket_ts_ns));
+        EXPECT_EQ(row.open_raw, want[row.bucket_ts_ns].first) << row.bucket_ts_ns;
+        EXPECT_EQ(row.close_raw, want[row.bucket_ts_ns].second) << row.bucket_ts_ns;
+      }
+    }
+  }
 }
 
 // ───────────────────────────────────────────────────────────────────────

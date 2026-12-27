@@ -8488,8 +8488,8 @@ The bucket for an event at time `t` is `floor(t / bucket_ns) * bucket_ns`. Empty
 
 Same bucketing as `BinCount` / `VolumeBin`. For every (bucket, optional symbol) cell, four values come out of the trades that fell into it:
 
-- `open_raw`: `price_raw` of the trade with the smallest `exchange_ts_ns`.
-- `close_raw`: `price_raw` of the trade with the largest `exchange_ts_ns`.
+- `open_raw`: `price_raw` of the trade with the smallest `exchange_ts_ns`, the first one on the tape when several share it.
+- `close_raw`: `price_raw` of the trade with the largest `exchange_ts_ns`, the last one on the tape when several share it.
 - `high_raw` / `low_raw`: max and min of `price_raw` across the cell.
 
 Books are ignored — no scalar price per book event. Empty buckets produce no row; forward-fill on the caller side if a dense series is needed.
