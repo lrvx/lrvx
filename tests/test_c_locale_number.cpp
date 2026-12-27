@@ -92,11 +92,13 @@ TEST(CLocaleNumber, ReadsTheSameUnderACommaLocale)
 
 TEST(CLocaleNumber, StodCLeavesErrnoAsItWas)
 {
-  errno = EDOM;
+  // ERANGE, so a stodC that read the caller's errno instead of clearing it
+  // first would take this good number for one out of range.
+  errno = ERANGE;
   EXPECT_EQ(stodC("1.5"), 1.5);
-  EXPECT_EQ(errno, EDOM);
+  EXPECT_EQ(errno, ERANGE);
   EXPECT_THROW(stodC("1e999"), std::out_of_range);
-  EXPECT_EQ(errno, EDOM);
+  EXPECT_EQ(errno, ERANGE);
   errno = 0;
 }
 

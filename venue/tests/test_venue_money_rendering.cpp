@@ -321,3 +321,33 @@ TEST(VenueMoneyRendering, AZeroRawRendersUnsigned)
   EXPECT_EQ(fixedPointToStr(0, 1), "0");
   EXPECT_EQ(fixedPointToStr(0, Price::Scale), "0.00000000");
 }
+
+// The control API reads a request's numbers with a dot in any locale. Under a
+// comma locale strtod stopped at the dot of 101.75, so a setBand with a
+// fraction answered bad_field and the band stayed as it was.
+TEST(VenueMoneyRendering, SetBandReadsFractionsInAnyLocale)
+{
+  InstrumentRegistry reg;
+  SymbolConfig c;
+  c.id = SYM;
+  c.tickSize = Price::fromDouble(0.01);
+  c.minPrice = Price::fromDouble(50.0);
+  c.maxPrice = Price::fromDouble(150.0);
+  ASSERT_TRUE(reg.listInstrument(c));
+  ControlApi api(reg);
+
+  const CommaLocale locale;
+  const std::string reply =
+      api.handle(R"({"method":"setBand","symbol":1,"minPrice":99.25,"maxPrice":101.75})");
+  EXPECT_NE(reply.find("\"ok\":true"), std::string::npos)
+      << "locale " << locale.name() << ": " << reply;
+  const SymbolConfig* got = reg.get(SYM);
+  ASSERT_NE(got, nullptr);
+  EXPECT_EQ(got->minPrice.raw(), Price::fromDouble(99.25).raw()) << "locale " << locale.name();
+  EXPECT_EQ(got->maxPrice.raw(), Price::fromDouble(101.75).raw()) << "locale " << locale.name();
+  // Text that was refused before is still refused.
+  EXPECT_NE(api.handle(R"({"method":"setBand","symbol":1,"minPrice":"99,25","maxPrice":101})")
+                .find("bad_field"),
+            std::string::npos);
+  warnIfNoCommaLocale(locale);
+}

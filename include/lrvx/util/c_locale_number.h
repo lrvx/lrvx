@@ -33,8 +33,6 @@
 #include <string>
 #include <system_error>
 
-#include <locale.h>
-#include <stdlib.h>
 #if defined(__APPLE__) || defined(__FreeBSD__)
 #include <xlocale.h>
 #endif
