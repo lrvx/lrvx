@@ -74,7 +74,9 @@ Pick the token whose scope matches what the AI client is allowed to do. Read-onl
 
 ## The dry-run default
 
-Every mutating tool defaults to `dry_run=true`. The server validates the request, runs all the security checks, writes an audit record, and returns `accepted=true` plus an empty `effects` list. No order goes out, no kill switch flips. Set `dry_run=false` to actually apply the change.
+Every mutating tool defaults to `dry_run=true`. The server validates the request, runs all the security checks, writes an audit record, and returns `accepted=true` plus an `effects` list that is empty, except for `flatten_positions`, where it names the orders that would be sent. No order goes out, no kill switch flips. Set `dry_run=false` to actually apply the change.
+
+`dry_run` is either left out or a JSON boolean. Any other value, including `null`, `0` and `"false"`, is refused with an error that names the field, and nothing reaches the engine: `lrvx-mcp` does not send the request, and the server answers a direct one with `400`. A direct HTTP request that leaves `dry_run` out follows the `require_dry_run_default` setting of `ControlServer`, which is `True` unless you change it.
 
 This default is deliberate. AI clients that hallucinate a tool call still hit the audit log without moving real money. The operator reviews the audit, decides the call was legitimate, and re-runs with `dry_run=false`.
 
@@ -98,11 +100,11 @@ This is the single most important defense against an AI client running away with
 
 | Tool | What it does |
 |---|---|
-| `place_order(account, symbol, side, qty, type, price?, reason?, dry_run, approve_token?)` | Submit a market or limit order. Live scope requires `approve_token`. |
-| `cancel_order(account, order_id, dry_run)` | Cancel one open order by id. |
-| `cancel_all(account, symbol?, dry_run)` | Cancel every open order; optionally restrict to one symbol. |
-| `flatten_positions(account, symbol?, dry_run)` | Close every open position with opposite-side market orders. |
-| `set_kill_switch(active, reason?, dry_run)` | Halt or resume trading at the engine level. `live` scope only. |
+| `place_order(account, symbol, side, qty, type, price?, reason?, dry_run?, approve_token?)` | Submit a market or limit order. Live scope requires `approve_token`. |
+| `cancel_order(account, order_id, dry_run?)` | Cancel one open order by id. |
+| `cancel_all(account, symbol?, dry_run?)` | Cancel every open order; optionally restrict to one symbol. |
+| `flatten_positions(account, symbol?, dry_run?)` | Close every open position with opposite-side market orders. |
+| `set_kill_switch(active, reason?, dry_run?)` | Halt (`active=true`) or resume (`active=false`) trading at the engine level. `active` is required and must be a boolean, on a dry run too. `live` scope only. |
 
 `account` is required on every mutating tool and gated the same way on all of them: a `paper` token is refused with `403` unless the named account starts with `paper-`.
 

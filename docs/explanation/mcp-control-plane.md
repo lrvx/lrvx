@@ -29,7 +29,7 @@ The live scope solves this by requiring a second, separately-issued one-shot tok
 
 ## Dry-run by default
 
-Every mutating tool defaults to `dry_run=true`. The server runs the full security check, writes an audit record, and returns `accepted=true` with an empty effects list. Nothing moves. The operator inspects the audit, decides the call was legitimate, and re-runs with `dry_run=false`.
+Every mutating tool defaults to `dry_run=true`. The server runs the full security check, writes an audit record, and returns `accepted=true`. Nothing moves: the effects list is empty, or, for `flatten_positions`, names the orders that would be sent. The operator inspects the audit, decides the call was legitimate, and re-runs with `dry_run=false`. Only the boolean `false` does that: a `null`, `0` or `"false"` is refused, because a malformed argument is not a decision to trade.
 
 This is the same principle as the live approval flow, applied one level up: a hallucinated tool call hits the audit log, not the exchange. The cost is one extra round-trip on legitimate calls; the upside is that "the model fired the wrong tool" is a recoverable mistake.
 

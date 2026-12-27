@@ -17,7 +17,8 @@ Every function here returns ``(text, is_error)``. ``is_error`` is
 call (a 2xx response, which itself may report ``accepted=false`` for
 a `dry_run` or a rejected order inside ``text`` -- that is a
 successful *query*, not a tool failure). Every other outcome --
-no token configured, the control plane unreachable, or the server
+a ``dry_run`` or ``active`` that is not a boolean, no token
+configured, the control plane unreachable, or the server
 returning an HTTP error status -- means the mutating action the
 caller asked for did not happen, so ``is_error`` is ``True``. The
 caller (``server.py``) surfaces this as the MCP ``isError`` flag on
@@ -44,7 +45,24 @@ def _env(name: str, default: Optional[str] = None) -> Optional[str]:
     return val
 
 
+def _flag_error(body: Mapping[str, Any]) -> Optional[str]:
+    """What is wrong with the first flag in ``body`` that is not a
+    boolean. The MCP library does not enforce the tool schemas, so any
+    JSON value can arrive here."""
+    for name in ("active", "dry_run"):
+        if name in body and not isinstance(body[name], bool):
+            got = json.dumps(body[name], default=repr)
+            if len(got) > 40:
+                got = got[:37] + "..."
+            return f"{name} must be true or false, got {got}"
+    return None
+
+
 def _post(path: str, body: Mapping[str, Any]) -> Tuple[str, bool]:
+    flag_error = _flag_error(body)
+    if flag_error is not None:
+        return json.dumps({"error": flag_error}, indent=2), True
+
     url = _env("LRVX_CONTROL_URL", _DEFAULT_URL)
     token = _env("LRVX_CONTROL_TOKEN")
     if not token:
@@ -102,7 +120,7 @@ def place_order(
         "type": type,
         "price": float(price),
         "reason": reason,
-        "dry_run": bool(dry_run),
+        "dry_run": dry_run,
     }
     if approve_token:
         body["approve_token"] = approve_token
@@ -113,7 +131,7 @@ def cancel_order(*, account: str, order_id: int, dry_run: bool = True) -> Tuple[
     return _post("/cancel_order", {
         "account": account,
         "order_id": int(order_id),
-        "dry_run": bool(dry_run),
+        "dry_run": dry_run,
     })
 
 
@@ -121,14 +139,14 @@ def cancel_all(*, account: str, symbol: int = 0, dry_run: bool = True) -> Tuple[
     return _post("/cancel_all", {
         "account": account,
         "symbol": int(symbol),
-        "dry_run": bool(dry_run),
+        "dry_run": dry_run,
     })
 
 
 def flatten_positions(
     *, account: str, symbol: Optional[int] = None, dry_run: bool = True
 ) -> Tuple[str, bool]:
-    body: dict[str, Any] = {"account": account, "dry_run": bool(dry_run)}
+    body: dict[str, Any] = {"account": account, "dry_run": dry_run}
     if symbol is not None:
         body["symbol"] = int(symbol)
     return _post("/flatten_positions", body)
@@ -136,9 +154,9 @@ def flatten_positions(
 
 def set_kill_switch(*, active: bool, reason: str = "", dry_run: bool = True) -> Tuple[str, bool]:
     return _post("/set_kill_switch", {
-        "active": bool(active),
+        "active": active,
         "reason": reason,
-        "dry_run": bool(dry_run),
+        "dry_run": dry_run,
     })
 
 

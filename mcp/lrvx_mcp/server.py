@@ -1408,32 +1408,32 @@ def build_server() -> Server:
                     type=arguments.get("type", "market"),
                     price=float(arguments.get("price", 0.0)),
                     reason=arguments.get("reason", ""),
-                    dry_run=bool(arguments.get("dry_run", True)),
+                    dry_run=arguments.get("dry_run", True),
                     approve_token=arguments.get("approve_token"),
                 )
             elif name == "cancel_order":
                 text, is_error = control.cancel_order(
                     account=arguments["account"],
                     order_id=int(arguments["order_id"]),
-                    dry_run=bool(arguments.get("dry_run", True)),
+                    dry_run=arguments.get("dry_run", True),
                 )
             elif name == "cancel_all":
                 text, is_error = control.cancel_all(
                     account=arguments["account"],
                     symbol=int(arguments.get("symbol", 0)),
-                    dry_run=bool(arguments.get("dry_run", True)),
+                    dry_run=arguments.get("dry_run", True),
                 )
             elif name == "flatten_positions":
                 text, is_error = control.flatten_positions(
                     account=arguments["account"],
                     symbol=arguments.get("symbol"),
-                    dry_run=bool(arguments.get("dry_run", True)),
+                    dry_run=arguments.get("dry_run", True),
                 )
             elif name == "set_kill_switch":
                 text, is_error = control.set_kill_switch(
-                    active=bool(arguments["active"]),
+                    active=arguments.get("active"),
                     reason=arguments.get("reason", ""),
-                    dry_run=bool(arguments.get("dry_run", True)),
+                    dry_run=arguments.get("dry_run", True),
                 )
             elif name == "list_strategies":
                 text = analytics.list_strategies()
