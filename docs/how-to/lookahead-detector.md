@@ -38,6 +38,20 @@ next_close = np.roll(df['close'], -1)
 
 The shift amount is read whether it arrives positionally, as a `periods=` keyword, or as a literal `**{"periods": -1}` unpack. A shift amount that only exists in a variable (`df.shift(-k)`) is not statically resolvable and is not flagged — verify those by hand.
 
+### `backfill_future`
+
+Pandas' `bfill()` and `backfill()` fill a gap using the next known value. The same warning applies to `fillna(method="bfill")` and `fillna(method="backfill")`. Forward fill (`ffill()`) and a literal `fillna("bfill")` replacement value are not flagged.
+
+### `rolling_centered`
+
+A centered rolling window can include rows after the current one, for example `s.rolling(5, center=True).mean()`. The third positional argument is also checked (`s.rolling(5, None, True)`). The default and literal `center=False` stay clean.
+
+### `diff_negative`
+
+A negative period in `diff(-N)` or `pct_change(-N)` compares the current row to a later one. The same warning applies to a literal `periods=-N` keyword. Zero, positive and default periods stay clean.
+
+These checks also recognize the corresponding literal keyword dictionaries. For `shift`, `bfill`, `backfill`, `fillna`, `diff` and `pct_change`, a literal `axis=1` or `axis="columns"` (including a literal keyword dictionary) is not flagged because it reads within a row rather than across time. For example, `df.bfill(axis=1)` and `df.diff(-1, axis="columns")` stay clean, while `axis=0` and `axis="index"` remain flagged for otherwise future-reading calls. A variable axis is not assumed to select columns. Options or offsets held in variables are not resolved. Like the other method-name rules, they are heuristics and do not infer the type of the object.
+
 ### `forward_index_add`
 
 Index arithmetic that walks forward from the current bar peeks at future rows. The literal can sit on either side of the `+`, and a tuple index (`df.iloc[i + 1, 0]`) is checked the same way. Only reads are flagged — assigning to a forward index (`out[i + 1] = v`) is a write, not a lookahead.
@@ -105,7 +119,7 @@ The detector is intentionally narrow. It will miss:
 - An open-upper slice whose lower bound is not a bare name. Inside `on_bar`, `self.closes[i:]` is flagged; `self.closes[self.i:]` and `self.closes[i - 1:]` are not.
 - Function calls that peek at future state inside code the lint does not read: it parses one file and does not follow imports.
 - Indirect lookahead through external state (e.g. a global cache populated from a future bar).
-- Vectorised computations that read forward without index arithmetic (`np.where(df['close'] > df['close'].rolling(5).mean(), ...)` is fine; specific rolling-window misuse can still leak).
+- Vectorised computations that read forward without index arithmetic (`np.where(df['close'] > df['close'].rolling(5).mean(), ...)` is fine; rolling-window configurations held in variables or using custom indexers can still leak).
 - Boolean masks built from forward-looking data and applied to the current row.
 
 A file the lint cannot read at all — wrong encoding, deleted mid-scan, no read permission — surfaces as a `read_error` finding rather than crashing the process, the same way a syntax error does.

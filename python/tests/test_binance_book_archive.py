@@ -71,10 +71,10 @@ _T1_HEADER = ("update_id,best_bid_price,best_bid_qty,best_ask_price,"
               "best_ask_qty,transaction_time,event_time")
 
 
-def _build_t1_zip(dest: Path) -> Path:
+def _build_t1_zip(dest: Path, rows=_T1_ROWS) -> Path:
     buf = io.StringIO()
     buf.write(_T1_HEADER + "\n")
-    for r in _T1_ROWS:
+    for r in rows:
         buf.write(",".join(str(x) for x in r) + "\n")
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(dest.with_suffix(".csv").name, buf.getvalue())
@@ -189,6 +189,38 @@ class T1LayoutTests(unittest.TestCase):
                 bnc.t1_to_lrvx(z, self.tape, market="um-futures", append=append)
             self.assertIn(_T1_HEADER, str(ctx.exception))
         self.assertFalse(self.tape.exists())
+
+    def test_invalid_numbers_are_not_written(self) -> None:
+        first, last = _T1_ROWS[0], _T1_ROWS[2]
+        # Both prices must be above zero; a quantity may be zero.
+        bad_qty = ("nan", "inf", "-inf", "-1", "1e11")
+        bad = []
+        for column, values in ((1, bad_qty + ("0", "1e-9")), (2, bad_qty),
+                               (3, bad_qty + ("0", "1e-9")), (4, bad_qty)):
+            for v in values:
+                row = list(first)
+                row[0], row[5] = 101, first[5] + 1000
+                row[column] = v
+                bad.append(row)
+        _build_t1_zip(self.zip_path, rows=[first] + bad + [last])
+        stats = bnc.t1_to_lrvx(
+            self.zip_path, self.tape, symbol_id=7, symbol_name="BTCUSDT",
+            market="um-futures")
+        self.assertEqual(stats.rows_invalid, len(bad))
+        self.assertEqual((stats.snapshots_written, stats.deltas_written),
+                         (1, 1))
+        self.assertEqual([e["ts_ns"] for e in _read_events(self.tape)],
+                         [first[5] * 1_000_000, last[5] * 1_000_000])
+
+    def test_empty_side_is_not_invalid(self) -> None:
+        first = _T1_ROWS[0]
+        empty = (101, 42_000.0, 1.0, 42_001.0, 0.0) + _T1_ROWS[1][5:]
+        _build_t1_zip(self.zip_path, rows=[first, empty])
+        stats = bnc.t1_to_lrvx(
+            self.zip_path, self.tape, symbol_id=7, symbol_name="BTCUSDT",
+            market="um-futures")
+        self.assertEqual(stats.rows_invalid, 0)
+        self.assertEqual(stats.deltas_written, 1)
 
     def test_nothing_parsed_is_an_error(self) -> None:
         z = self._zip(_T1_HEADER + "\n"

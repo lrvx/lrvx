@@ -98,6 +98,8 @@ void OHLCBinAggregator::onEvent(const ReplayEvent& ev)
     return;
   }
   // Open: earliest ts wins. Close: latest ts wins. Hi/Lo: extrema.
+  // On equal ts the order of the tape decides: the first trade keeps the
+  // open, the last one takes the close.
   // Cross-block reorder buffer makes events arrive in ts order within
   // a worker, but explicit ts comparison keeps merge() and any future
   // alternative dispatcher correct.
@@ -106,7 +108,7 @@ void OHLCBinAggregator::onEvent(const ReplayEvent& ev)
     c.open_ts_ns = ts;
     c.open_raw = price;
   }
-  if (ts > c.close_ts_ns)
+  if (ts >= c.close_ts_ns)
   {
     c.close_ts_ns = ts;
     c.close_raw = price;
@@ -152,6 +154,8 @@ void OHLCBinAggregator::merge(const IAggregator& other)
     throw std::invalid_argument(
         "OHLCBinAggregator::merge: other is not the same concrete type");
   }
+  // The reader merges workers in tape order, so on equal ts `other` holds the
+  // later trades: it takes the close and leaves the open.
   for (const auto& [key, src] : o->_cells)
   {
     auto [it, inserted] = _cells.try_emplace(key, src);
@@ -165,7 +169,7 @@ void OHLCBinAggregator::merge(const IAggregator& other)
       dst.open_ts_ns = src.open_ts_ns;
       dst.open_raw = src.open_raw;
     }
-    if (src.close_ts_ns > dst.close_ts_ns)
+    if (src.close_ts_ns >= dst.close_ts_ns)
     {
       dst.close_ts_ns = src.close_ts_ns;
       dst.close_raw = src.close_raw;

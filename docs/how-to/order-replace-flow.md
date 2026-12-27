@@ -113,10 +113,11 @@ is configured through BacktestConfig in C++.
 
 ## Notes
 
-- Neither the Python nor the Node SimulatedExecutor exposes a
-  replace call. A backtest replace is emitted from the strategy
-  (modify_order / emit.modify / emitModify); the runner turns that Modify signal
-  into replaceOrder on its own executor.
+- A backtest replace is emitted from the strategy (modify_order /
+  emit.modify / emitModify); the runner turns that Modify signal into
+  replaceOrder on its own executor. A Python script that drives a
+  SimulatedExecutor itself calls its modify_order; the Node
+  SimulatedExecutor has no such call.
 - A Modify names an order id, a new price and a new quantity. The
   replacement is that order with the two fields changed: it keeps its
   id, symbol, side, type and flags, so a later cancel or modify by the
@@ -132,6 +133,10 @@ is configured through BacktestConfig in C++.
   or trailing-stop order, the limit of a stop-limit or take-profit-limit
   (its trigger stays). A trailing stop keeps trailing from the trigger
   it was given.
+- With a pre-trade gate attached, a Modify that can add risk is put to
+  the gates before it reaches the executor; a refused one leaves the
+  order as it was and fires no replace event. See
+  [What a gate sees of a modify](../reference/python/strategy.md#what-a-gate-sees-of-a-modify).
 - A Modify that names a finished order comes back to the strategy as
   REPLACE_REJECTED "unknown_order" on that order's symbol. One that names
   an id the run never sent belongs to no symbol: execution listeners see

@@ -35,24 +35,65 @@ public:
   // Other operations
   static bool recompress(const std::filesystem::path& input_path,
                          const std::filesystem::path& output_path,
-                         CompressionType new_compression);
+                         CompressionType new_compression,
+                         std::string* error = nullptr);
 
   static uint64_t filter(const std::filesystem::path& input_path,
                          const std::filesystem::path& output_path,
                          const std::function<bool(const ReplayEvent&)>& predicate,
-                         const WriterConfig& output_config);
+                         const WriterConfig& output_config,
+                         std::string* error = nullptr);
 
   static uint64_t extractSymbols(const std::filesystem::path& input_path,
                                  const std::filesystem::path& output_path,
                                  const std::set<uint32_t>& symbols,
-                                 const WriterConfig& config);
+                                 const WriterConfig& config,
+                                 std::string* error = nullptr);
 
   static uint64_t extractTimeRange(const std::filesystem::path& input_path,
                                    const std::filesystem::path& output_path,
                                    int64_t from_ns, int64_t to_ns,
-                                   const WriterConfig& config);
+                                   const WriterConfig& config,
+                                   RangeExtractStats* stats = nullptr,
+                                   std::string* error = nullptr);
 };
 ```
+
+## The output file
+
+An operation writes its result to a temporary file in the directory of the output and renames it
+over the output when it is complete.
+
+* The output of an operation that writes a segment may be its own input, or one of the inputs of a
+  merge. It does not matter how the path is spelled. A text export (`CSV`, `JSON`, `JSONLines`)
+  refuses such an output.
+* After a failure, or an exception from a predicate or a progress callback, a file that was at the
+  output is as it was and the temporary file is gone.
+* An operation that selects no event writes no segment, and one at the output stays. A text export
+  still writes its file, with the CSV header or an empty JSON array.
+* A symbolic link at the output stays a link and its target is replaced. A replaced file keeps its
+  permission bits.
+* An output that is not a regular file (a pipe, a device, `/dev/stdout`) is written directly. A
+  failure is reported, but what was written before it cannot be taken back.
+* Missing output directories are created, except by a text export. An output path without a
+  directory is in the current one.
+
+## Inputs that are damaged
+
+An input is read whole when every record and block of it could be decoded and matched its checksum.
+Where the events go to another segment, a record of a type this build does not know counts as well,
+because the copy would lack it. The tail of a segment that is still being written, cut short at the
+end of the file, is a normal end, and a damaged index does not matter when the data is intact.
+
+| Operation | An input that cannot be opened or read whole |
+|-----------|----------------------------------------------|
+| `recompress`, `filter`, `extractSymbols`, `extractTimeRange` | Returns `false` or `0`, `error` names the input, nothing is written. `extractTimeRange` counts only the part of the file it reads. |
+| `split`, `exportData` | `success` is `false`, `errors` names the input, the counts are 0, nothing is written. |
+| `splitDirectory` | As `split` for that segment; the parts of the other segments are written. If one of those parts has the name of the segment that was not split, nothing is written. |
+| `merge`, `mergeDirectory`, `exportDirectory` | Listed in `errors`, `success` is `false`. One that cannot be opened is skipped (`Cannot open: <path>`), a damaged one gives the events that could be read. The partial result is written only when no file is at the output; otherwise that file stays, `errors` says so, and the event and byte counts are 0. |
+
+A write that fails, also one that shows only when the file is closed, is a failure of the operation:
+an error that names the output and counts of 0.
 
 ## Merge
 
@@ -74,10 +115,10 @@ struct MergeConfig
 struct MergeResult
 {
   bool success{false};
-  std::filesystem::path output_path;
-  uint32_t segments_merged{0};
+  std::filesystem::path output_path;  // Empty when no file was written
+  uint32_t segments_merged{0};        // Inputs that were read whole
   uint64_t events_written{0};
-  uint64_t bytes_written{0};
+  uint64_t bytes_written{0};          // Size of the output file
   std::vector<std::string> errors;
 };
 ```
@@ -143,6 +184,12 @@ SplitConfig config{
 auto result = SegmentOps::split("/data/large.lrvx", config);
 ```
 
+The parts are put in place together, when all of them are written. A name that an earlier part of
+the same call has gets `_2`, `_3`, ... before the extension: `20240101_000000.lrvx`,
+`20240101_000000_2.lrvx`. That happens when an event goes back to an earlier interval, when
+intervals are shorter than a second, and when `splitDirectory` splits several segments. A file that
+an earlier call left under the same name is replaced.
+
 ## Export
 
 Converts binary logs to human-readable formats.
@@ -187,7 +234,7 @@ struct ExportResult
   bool success{false};
   std::filesystem::path output_path;
   uint64_t events_exported{0};
-  uint64_t bytes_written{0};
+  uint64_t bytes_written{0};          // Size of the output file
   std::vector<std::string> errors;
 };
 ```
@@ -216,12 +263,21 @@ SegmentOps::recompress("/data/uncompressed.lrvx",
                        CompressionType::LZ4);
 ```
 
+`filter`, `extractSymbols` and `extractTimeRange` write to `output_dir` / `output_filename` of their
+`WriterConfig`; the `output_path` argument does not choose the file. Without an `output_filename`
+the writer names its files in `output_dir` and rotates them as it goes, and the ones it has closed
+stay after a failure. If the config carries `metadata`, `metadata.json` is written once the output
+is in place.
+
+All four take an optional `error`. It is empty when the operation ran, so a count of 0 with an empty
+`error` means that nothing matched.
+
 ### Filter
 
 Apply custom predicate to filter events:
 
 ```cpp
-WriterConfig writer_config{.output_dir = "/data/filtered"};
+WriterConfig writer_config{.output_dir = "/data/filtered", .output_filename = "trades.lrvx"};
 
 auto count = SegmentOps::filter(
     "/data/input.lrvx",
@@ -235,7 +291,7 @@ auto count = SegmentOps::filter(
 Extract events for specific symbol IDs:
 
 ```cpp
-WriterConfig writer_config{.output_dir = "/data/extracted"};
+WriterConfig writer_config{.output_dir = "/data/extracted", .output_filename = "btc_eth.lrvx"};
 
 auto count = SegmentOps::extractSymbols(
     "/data/input.lrvx",
@@ -249,7 +305,7 @@ auto count = SegmentOps::extractSymbols(
 Extract events within a time window:
 
 ```cpp
-WriterConfig writer_config{.output_dir = "/data/extracted"};
+WriterConfig writer_config{.output_dir = "/data/extracted", .output_filename = "morning.lrvx"};
 
 auto count = SegmentOps::extractTimeRange(
     "/data/input.lrvx",

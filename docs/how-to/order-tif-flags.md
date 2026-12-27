@@ -111,8 +111,9 @@ operates on the truncated quantity.
 
 `reduce_only` / flatten / `close_position` orders skip the risk
 manager, the kill switch, and the order validator by design — on
-both `BacktestRunner` and the live `Runner`. The gate only fires on
-entry-type orders (no `flags.reduceOnly`). This is deliberate: if a
+both `BacktestRunner` and the live `Runner`, and so does a modify of
+one. The gate only fires on entry-type orders (no `flags.reduceOnly`)
+and on a modify that can add risk. This is deliberate: if a
 strategy holds a position and a tightened risk cap would now reject
 the entry, the exit still has to go through, or the strategy is
 stuck in the position it can no longer afford to hold.

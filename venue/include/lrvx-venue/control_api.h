@@ -10,6 +10,7 @@
 
 #include "lrvx-venue/control_plane.h"
 #include "lrvx-venue/fixed_point_text.h"
+#include "lrvx/util/c_locale_number.h"
 
 #include <cctype>
 #include <cerrno>
@@ -89,7 +90,7 @@ class ControlRequest
     }
     const std::string& s = it->second;
     char* end = nullptr;
-    const double v = std::strtod(s.c_str(), &end);
+    const double v = lrvx::util::strtodC(s.c_str(), &end);
     if (end != s.c_str() + s.size())
     {
       return false;  // trailing text, or not a number at all

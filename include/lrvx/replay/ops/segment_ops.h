@@ -15,6 +15,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -24,8 +25,8 @@ namespace lrvx::replay
 struct MergeResult
 {
   bool success{false};
-  std::filesystem::path output_path;
-  uint32_t segments_merged{0};
+  std::filesystem::path output_path;  // empty when no file was written
+  uint32_t segments_merged{0};        // inputs that were read whole
   uint64_t events_written{0};
   uint64_t bytes_written{0};
   std::vector<std::string> errors;
@@ -131,11 +132,30 @@ struct RangeExtractStats
   bool used_index{false};
 };
 
+// Operations on recorded segments.
+//
+// The result is written to a temporary file beside the output and renamed
+// over it when it is complete. So the output of an operation that writes a
+// segment may be its input, under any name for the same file, and after a
+// failure (or an exception from a callback) a file that was at the output is
+// as it was. A symbolic link stays one and its target is replaced; a replaced
+// file keeps its permission bits. An output that is no regular file, a pipe
+// or a device, is written directly.
+//
+// An input is read whole when every record and block of it could be decoded
+// and matched its checksum, and, where the events go to another segment, was
+// of a type this build knows. The cut off tail of a segment still being
+// written is a normal end. An input not read whole is an error that names it.
 class SegmentOps
 {
  public:
   using ProgressCallback = std::function<void(uint64_t, uint64_t)>;
 
+  // An input that cannot be opened is skipped, and one that is not read whole
+  // gives the events that could be read. `errors` names each and `success` is
+  // false. A result of only a part of the inputs is written when there is no
+  // file at the output, and never replaces one: that is an error more, and no
+  // event is counted.
   static MergeResult merge(const std::vector<std::filesystem::path>& input_paths,
                            const MergeConfig& config);
   static MergeResult mergeDirectory(const std::filesystem::path& input_dir,
@@ -143,12 +163,22 @@ class SegmentOps
   static MergeResult merge(const std::vector<std::filesystem::path>& input_paths,
                            const MergeConfig& config, ProgressCallback progress);
 
+  // The parts are put in place together, when the input was read whole and all
+  // of them are written. A part whose name an earlier part of the same call
+  // has gets "_2", "_3", ... before the extension; a file of an earlier call
+  // is replaced. splitDirectory reads every segment before it puts any part
+  // in place. A segment it cannot read whole gives no part and an error, and
+  // the others are still split, unless one of their parts has the name of
+  // that segment: then nothing is written.
   static SplitResult split(const std::filesystem::path& input_path, const SplitConfig& config);
   static SplitResult splitDirectory(const std::filesystem::path& input_dir,
                                     const SplitConfig& config);
   static SplitResult split(const std::filesystem::path& input_path, const SplitConfig& config,
                            ProgressCallback progress);
 
+  // A text format does not take the input itself as the output. A Binary
+  // export writes a segment, as filter() and merge() do. exportDirectory
+  // treats segments that cannot be opened or read whole as merge() does.
   static ExportResult exportData(const std::filesystem::path& input_path,
                                  const ExportConfig& config);
   static ExportResult exportDirectory(const std::filesystem::path& input_dir,
@@ -157,9 +187,18 @@ class SegmentOps
                                  const ExportConfig& config, ProgressCallback progress);
 
   // The four below take an optional `error`: left empty when the operation
-  // ran, set to the reason when the input could not be read or the output
-  // could not be written. A count of 0 with no error is a filter that
-  // matched nothing.
+  // ran, set to the reason when the input could not be read whole or the
+  // output could not be written. A count of 0 with no error is a filter that
+  // matched nothing: no file is written and one at the output stays.
+  //
+  // filter and the two extracts write to output_dir / output_filename of the
+  // config; `output_path` does not choose the file. Without an
+  // output_filename the writer names its files in output_dir and rotates them
+  // as it goes, and those it has closed stay after a failure. A metadata.json
+  // the config asks for is written after the output is in place.
+  //
+  // extractTimeRange reads a Sorted segment only as far as the window needs,
+  // and damage outside of what it reads is not an error.
   static bool recompress(const std::filesystem::path& input_path,
                          const std::filesystem::path& output_path, CompressionType new_compression,
                          std::string* error = nullptr);
@@ -186,6 +225,15 @@ class SegmentOps
   static std::filesystem::path generateSplitPath(const std::filesystem::path& output_dir,
                                                  uint32_t index, SplitMode mode,
                                                  int64_t boundary_value);
+
+  struct SplitRun;
+  static SplitRun readParts(const std::filesystem::path& input_path, const SplitConfig& config,
+                            const ProgressCallback& progress,
+                            std::map<std::string, uint32_t>& given);
+  static SplitResult placeParts(const std::vector<SplitRun>& runs);
+  static ExportResult exportText(const std::vector<std::filesystem::path>& input_paths,
+                                 const ExportConfig& config, bool several,
+                                 const ProgressCallback& progress);
 };
 
 inline MergeResult quickMerge(const std::filesystem::path& input_dir,

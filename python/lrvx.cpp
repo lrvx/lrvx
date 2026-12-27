@@ -32,6 +32,7 @@
 #include "lrvx/capi/abi_check.hpp"
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
+#include "lrvx/util/c_locale_number.h"
 #include "optimizer_bindings.h"
 #include "order_group_bindings.h"
 #include "order_journey_tracer_bindings.h"
@@ -131,15 +132,15 @@ static std::vector<OhlcvBar> parseCsv(const std::string& path)
     std::getline(ss, tok, ',');
     int64_t ts = normalizeTimestamp(std::stoll(tok));
     std::getline(ss, tok, ',');
-    double o = std::stod(tok);
+    double o = lrvx::util::stodC(tok);
     std::getline(ss, tok, ',');
-    double h = std::stod(tok);
+    double h = lrvx::util::stodC(tok);
     std::getline(ss, tok, ',');
-    double l = std::stod(tok);
+    double l = lrvx::util::stodC(tok);
     std::getline(ss, tok, ',');
-    double c = std::stod(tok);
+    double c = lrvx::util::stodC(tok);
     std::getline(ss, tok, ',');
-    double v = std::stod(tok);
+    double v = lrvx::util::stodC(tok);
 
     bars.push_back({.timestamp_ns = ts,
                     .open_raw = Price::fromDouble(o).raw(),
@@ -763,9 +764,8 @@ PYBIND11_MODULE(_lrvx, m)
       "Each clears it on entry, so '' after one means it did not fail (an\n"
       "extract that matched nothing returns 0 with ''). The text opens with\n"
       "the name of the C function. Strategy.modify_order clears it too, and\n"
-      "a live Runner that refuses the modify (an id its executor record does\n"
-      "not hold) leaves the reason here, ending in [unknown_order]. Per\n"
-      "thread.");
+      "a live Runner that refuses the modify (an id it has no order on record\n"
+      "for) leaves the reason here, ending in [unknown_order]. Per thread.");
 
   lrvx::bindOrderTypes(m);
 

@@ -25,8 +25,10 @@
 #include "lrvx/execution/events/order_event.h"
 
 #include <array>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <random>
 #include <unordered_map>
 #include <vector>
@@ -383,6 +385,14 @@ class SimulatedExecutor : public IOrderExecutor
   // open, resting, or waiting on its trigger. nullptr when no such order is
   // live. The pointer is good until the next call that changes the order set.
   const Order* findOrder(OrderId orderId) const;
+  // The order as the requests already given to the executor leave it. Differs
+  // from findOrder() while a submit or a replace waits for the venue: for the
+  // end of an outage, or for its ack latency. filledQuantity then counts what
+  // filled since the replacement was asked for. A cancel that waits does not
+  // count, the order can still be replaced until it lands. A trailing stop
+  // carries the trigger it has now, after it trailed, unless a replacement of
+  // it waits. nullopt for an id that is neither live nor on its way in.
+  std::optional<Order> orderAsRequested(OrderId orderId) const;
 
   // Top-of-book accessors. Return 0 when the side is empty.
   Price bestBidPrice(SymbolId symbol) const;
@@ -502,7 +512,10 @@ class SimulatedExecutor : public IOrderExecutor
   // Replace-in-flight ack: enqueue pending replace, finalize when
   // ack deadline passes, reject the replace when the original
   // order fills first.
-  void enqueuePendingReplace(const Order& oldOrder, const Order& newOrder, bool untriggered);
+  // `filledSince`: fills of the original since the replace was asked for.
+  void requestReplace(OrderId oldOrderId, const Order& newOrder, Quantity filledSince);
+  void enqueuePendingReplace(const Order& oldOrder, const Order& newOrder, bool untriggered,
+                             Quantity filledSince);
   void finalizePendingReplaces();
   void resolveLateReplaceOnFill(const Order& order);
   int64_t sampleReplaceAckLatency();
@@ -654,6 +667,8 @@ class SimulatedExecutor : public IOrderExecutor
     Order newOrder;
     // The order was still waiting on its trigger when the replace was sent.
     bool untriggered{false};
+    // Fills of the original since the replace was asked for.
+    Quantity filledSince{};
   };
   std::vector<PendingReplace> _pendingReplaces;
   LatencyDistribution _replaceAckDist;
@@ -696,8 +711,14 @@ class SimulatedExecutor : public IOrderExecutor
     Order order{};
     OrderId oldOrderId{0};
     SymbolId cancelAllSymbol{0};
+    // For a REPLACE: fills of the original since the request was made.
+    Quantity filledSince{};
   };
-  std::vector<BufferedRequest> _outageBuffer;
+  std::deque<BufferedRequest> _outageBuffer;
+  void countFillForRequests(OrderId orderId, Quantity fill);
+  // Orders in no book while their own event is delivered: SUBMITTED and
+  // ACCEPTED come before an order rests, TRIGGERED between trigger and fill.
+  std::vector<const Order*> _betweenBooks;
   void applyOutagePolicy();
   void flushOutageBuffer();
   bool _venueWasUp{true};

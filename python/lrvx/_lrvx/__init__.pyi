@@ -339,11 +339,11 @@ class BacktestRunner:
         """
     def set_kill_switch(self, ks: KillSwitch) -> None:
         """
-        Attach (or detach with None) a kill switch. Reduce-only orders bypass so tightening caps does not strand a position.
+        Attach (or detach with None) a kill switch. Reduce-only orders bypass so tightening caps does not strand a position; a modify that can add risk does not.
         """
     def set_order_validator(self, ov: OrderValidator) -> None:
         """
-        Attach (or detach with None) an order validator. Reduce-only orders bypass.
+        Attach (or detach with None) an order validator. Reduce-only orders bypass. A modify that can add risk is put to it as the order it would become.
         """
     def set_pnl_tracker(self, tracker: PnLTracker) -> None:
         """
@@ -351,7 +351,7 @@ class BacktestRunner:
         """
     def set_risk_manager(self, rm: RiskManager) -> None:
         """
-        Attach (or detach with None) a pre-trade risk manager. Reduce-only orders bypass the gate by design.
+        Attach (or detach with None) a pre-trade risk manager. Reduce-only orders bypass the gate by design. A modify that can add risk is put to it as the order it would become, under the order_id the gate was shown before.
         """
     def set_strategy(self, strategy: Strategy) -> None:
         ...
@@ -2831,7 +2831,7 @@ class Runner:
         ...
     def order_closed(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
-        Tell the runner an order it sent to the executor has reached a terminal state (filled, cancelled by the venue, rejected, expired). With an executor attached the runner keeps every order that can rest so that a modify can be sent as that order with its price and quantity changed, and nothing tells it of a fill: call this from wherever the executor learns the order is finished and the entry is dropped. An id that is not on record is ignored; market, IOC and FOK orders are never kept. A modify that names an id not on record is not sent to the executor, and lrvx.last_error() then says why, ending in [unknown_order].
+        Tell the runner an order has reached a terminal state (filled, cancelled by the venue, rejected, expired). While an executor or a pre-trade gate is attached the runner keeps every order that can rest and passed the gates: a modify is judged against that order and sent as it with its price and quantity changed. Call this from wherever the host learns the order is finished and the entry is dropped; a fill reported with on_order_event is counted on it and does not drop it. An id that is not on record is ignored; market, IOC and FOK orders are never kept. A modify that names an id not on record is not put to the gates nor sent to the executor, without an executor on_signal does not see it while a gate is attached, and lrvx.last_error() then says why, ending in [unknown_order].
         """
     def replace_strategy(self, index: typing.SupportsInt | typing.SupportsIndex, strategy: Strategy) -> None:
         """
@@ -4254,9 +4254,8 @@ def last_error() -> str:
     Each clears it on entry, so '' after one means it did not fail (an
     extract that matched nothing returns 0 with ''). The text opens with
     the name of the C function. Strategy.modify_order clears it too, and
-    a live Runner that refuses the modify (an id its executor record does
-    not hold) leaves the reason here, ending in [unknown_order]. Per
-    thread.
+    a live Runner that refuses the modify (an id it has no order on record
+    for) leaves the reason here, ending in [unknown_order]. Per thread.
     """
 def list_indicators() -> list:
     """

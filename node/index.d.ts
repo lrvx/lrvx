@@ -58,7 +58,7 @@ export function version(): string;
  *  clears it on entry, so `''` after one means it did not fail (an extract
  *  that matched nothing returns `0` with `''`). The text opens with the name
  *  of the C function. `emit.modify` clears it too, and a Runner that refuses
- *  the modify (an id its executor record does not hold) leaves the reason
+ *  the modify (an id it has no order on record for) leaves the reason
  *  here, ending in `[unknown_order]`. */
 export function lastError(): string;
 
@@ -399,8 +399,9 @@ export interface Strategy {
 
 // ── Extension hooks ──────────────────────────────────────────────────
 //
-// All hooks are plain JS objects. Pass to `runner.set<Hook>(obj)` /
-// `backtestRunner.set<Hook>(obj)`. Pass `null` to detach.
+// All hooks are plain JS objects. Pass to `runner.set<Hook>(obj)`. Pass
+// `null` to detach. A `BacktestRunner` takes an `Executor` and
+// `ExecutionListener`s, no gates and no signal observers.
 
 /** Order snapshot delivered to ExecutionListener / Executor callbacks. */
 export interface Order {
@@ -460,7 +461,12 @@ export interface StorageSink {
 }
 
 /** Pre-trade gate: return false to drop. Sync only — engine reads the
- *  return value inline, so this can't be used with `threaded: true`. */
+ *  return value inline, so this can't be used with `threaded: true`.
+ *
+ *  Asked about every signal that can add risk. An `emit.modify` that raises
+ *  the quantity above what is left of the order, or changes its price, comes
+ *  as the order it would become: its type, the new price and quantity, and
+ *  the `orderId` the gate was shown before. */
 export interface RiskManager {
   allow?(signal: Signal): boolean;
 }
@@ -789,16 +795,20 @@ export class Runner {
   setMarketDataRecorder(recorder: MarketDataRecorderHook | BinaryLogRecorderHook | null): void;
   /** Sync only — Executor.capabilities() is read inline. Throws if `threaded`. */
   setExecutor(executor: Executor | null): void;
-  /** Tell the runner an order it sent to the executor has reached a terminal
-   *  state (filled, cancelled by the venue, rejected, expired). The runner
-   *  keeps every order that can rest so that `emit.modify` can be sent as
-   *  that order with its price and quantity changed, and nothing tells it of
-   *  a fill: call this from wherever the executor learns the order is
-   *  finished, and the entry is dropped. An id that is not on record is
-   *  ignored; market, IOC and FOK orders are never kept.
+  /** Tell the runner an order has reached a terminal state (filled,
+   *  cancelled by the venue, rejected, expired). While an executor or a
+   *  pre-trade gate is attached the runner keeps every order that can rest
+   *  and passed the gates: `emit.modify` is judged against that order and
+   *  sent as it with its price and quantity changed. Call this from wherever
+   *  the host learns the order is finished, and the entry is dropped; a fill
+   *  reported with `onOrderEvent` is counted on it and does not drop it. An
+   *  id that is not on record is ignored; market, IOC and FOK orders are
+   *  never kept.
    *
-   *  An `emit.modify` that names an id not on record is not sent to the
-   *  executor; `lastError()` then says why and ends in `[unknown_order]`. */
+   *  An `emit.modify` that names an id not on record is not put to the gates
+   *  nor sent to the executor, and without an executor `onSignal` does not
+   *  see it while a gate is attached; `lastError()` then says why and ends in
+   *  `[unknown_order]`. */
   orderClosed(orderId: number | bigint): void;
 
   /** Report one order event a venue sent (a broker's order update or fill)
@@ -2805,8 +2815,9 @@ export interface MergeDirResult {
   /** The segment that was written; `""` when none was. */
   outputPath: string;
   /** Everything that went wrong, among them `"Cannot open: <path>"` for each
-   *  input that was skipped while the others were merged. `success` is
-   *  `false` whenever this is not empty. */
+   *  input that was skipped while the others were merged, and an entry for
+   *  each damaged input, which gives the events that could be read. `success`
+   *  is `false` whenever this is not empty. */
   errors: string[];
 }
 
@@ -2848,8 +2859,8 @@ export function validateDataset(dir: string): DatasetValidationResult;
 /** Merge the segments under `inputPath` into one output. `true` only when
  *  every input was merged and at least one event was written, as
  *  `mergeDir`'s `success` is; `false` when none was merged and when some
- *  could not be opened while the others were written. `lastError()` says
- *  which. */
+ *  could not be opened or are damaged while the others were written.
+ *  `lastError()` says which. */
 export function mergeSegments(inputPath: string, outputPath: string): boolean;
 /** Merge every segment under a directory into one output. */
 export function mergeDir(dir: string, outputPath: string): MergeDirResult;
@@ -2861,6 +2872,9 @@ export function mergeDir(dir: string, outputPath: string): MergeDirResult;
  *   - `mode="symbol"`         → ignored (one slice per distinct symbol id)
  *
  * `bufferSize` controls the writer buffer in events (default 1,000,000).
+ *
+ * The files are put in place together. On `success: false` none is, and
+ * `lastError()` has the reason.
  */
 export function split(
   inputPath: string,
@@ -2871,7 +2885,9 @@ export function split(
 ): SplitResult;
 /**
  * Export a segment to JSON / JSON-Lines / re-encoded binary, optionally
- * filtered by `[fromNs, toNs]` (pass 0 for "all").
+ * filtered by `[fromNs, toNs]` (pass 0 for "all"). JSON and JSON-Lines do not
+ * take the input itself as the output. On `success: false` the output is as it
+ * was and `lastError()` has the reason.
  */
 export function exportData(
   inputPath: string,
@@ -2880,11 +2896,15 @@ export function exportData(
   fromNs?: number | bigint,
   toNs?: number | bigint,
 ): ExportResult;
-/** Re-write a segment with a different compression codec. */
+/** Re-write a segment with a different compression codec. `outputPath` may be
+ *  the input itself. On `false` the output is as it was and `lastError()` has
+ *  the reason. */
 export function recompress(inputPath: string, outputPath: string, codec?: RecompressCodec): boolean;
 /**
  * Filter a segment to a subset of symbol ids; `symbols` is a `Uint32Array`
- * of numeric ids (NOT names). Returns the number of events written.
+ * of numeric ids (NOT names). `outputPath` may be the input itself. Returns the
+ * number of events written; 0 is also what a failure returns, with the reason
+ * in `lastError()`.
  */
 export function extractSymbols(inputPath: string, outputPath: string, symbols: Uint32Array): number;
 /** Filter a segment to events within `[fromNs, toNs]`. Returns events written. */

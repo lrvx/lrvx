@@ -106,6 +106,12 @@ class BinaryLogWriter
   void flush();
   void close();
 
+  // True once any write, flush or close of a segment failed, or a segment
+  // could not be opened: some of what the writer was given is not on disk. An
+  // event can wait in a buffer after its write call returned true, so the
+  // whole answer is there after close(). Never goes back to false.
+  bool failed() const;
+
   WriterStats stats() const;
   std::filesystem::path currentSegmentPath() const;
 
@@ -125,6 +131,9 @@ class BinaryLogWriter
  private:
   bool ensureOpen();
   bool maybeRotate(size_t needed_bytes);
+  // Appends to the segment file; a short write is remembered in _failed.
+  bool writeBytes(const void* data, size_t size);
+  void noteResult(bool ok) { _failed = _failed || !ok; }
   bool writeFrame(EventType type, const void* payload, size_t size);
   bool writeFrameToBlock(EventType type, const void* payload, size_t size, int64_t timestamp);
   bool flushBlock();
@@ -181,6 +190,8 @@ class BinaryLogWriter
   mutable std::mutex _mutex;
 
   std::vector<std::byte> _payload_buffer;  // reusable scratch for writeBook/writeTrade
+
+  bool _failed{false};
 
   std::optional<RecordingMetadata> _metadata;
 };

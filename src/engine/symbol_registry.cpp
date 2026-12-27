@@ -9,12 +9,13 @@
 
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/order_price_rule.h"
+#include "lrvx/util/c_locale_number.h"
 #include "lrvx/util/performance/profile.h"
 
 #include "../util/json_text.h"
+#include "../util/unique_temp_file.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -31,7 +32,6 @@
 
 #if defined(_WIN32)
 #include <io.h>
-#include <process.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -820,36 +820,6 @@ std::vector<const SymbolInfo*> entriesById(const std::unordered_map<SymbolId, Sy
   return out;
 }
 
-// A file of a name nothing else has, beside `path`, opened for writing: the
-// path, this process, a counter and ".tmp". The "x" mode refuses a name that
-// exists, so two saves never write through one name, in this process or
-// across processes.
-std::FILE* openUniqueTemp(const std::filesystem::path& path, std::filesystem::path& tmp)
-{
-  static std::atomic<uint64_t> counter{0};
-#if defined(_WIN32)
-  const auto pid = static_cast<unsigned long long>(_getpid());
-#else
-  const auto pid = static_cast<unsigned long long>(::getpid());
-#endif
-  for (int attempt = 0; attempt < 64; ++attempt)
-  {
-    tmp = path;
-    tmp += "." + std::to_string(pid) + "." +
-           std::to_string(counter.fetch_add(1, std::memory_order_relaxed)) + ".tmp";
-    errno = 0;
-    if (std::FILE* f = std::fopen(tmp.string().c_str(), "wbx"))
-    {
-      return f;
-    }
-    if (errno != EEXIST)
-    {
-      return nullptr;
-    }
-  }
-  return nullptr;
-}
-
 // The stream's bytes, already flushed to the OS, forced to the device.
 bool syncToDevice(std::FILE* f)
 {
@@ -898,7 +868,7 @@ bool SymbolRegistry::saveToFile(const std::filesystem::path& path) const
   // this save's alone: two saves to one path each write a whole file and the
   // later rename wins.
   std::filesystem::path tmp;
-  std::FILE* f = openUniqueTemp(path, tmp);
+  std::FILE* f = util::openUniqueTemp(path, tmp);
   if (!f)
   {
     return false;
@@ -946,16 +916,18 @@ bool SymbolRegistry::saveToFile(const std::filesystem::path& path) const
     // The shortest of %.10g (the form files have always carried) and %.17g
     // that reads back as the same double: a multiplier with more than ten
     // significant digits used to come back rounded.
-    char mult[32];
-    std::snprintf(mult, sizeof mult, "%.10g", sym.contractMultiplier);
-    if (std::strtod(mult, nullptr) != sym.contractMultiplier)
+    // Written with a dot whatever the locale: under a comma locale snprintf
+    // wrote "0,5", which is not JSON, and the file could not be read back.
+    std::string mult = lrvx::util::formatDoubleG(sym.contractMultiplier, 10);
+    if (lrvx::util::strtodC(mult.c_str(), nullptr) != sym.contractMultiplier)
     {
-      std::snprintf(mult, sizeof mult, "%.17g", sym.contractMultiplier);
+      mult = lrvx::util::formatDoubleG(sym.contractMultiplier, 17);
     }
     std::fprintf(f,
                  ", \"contract_multiplier\": %s, \"settlement_type\": %d, "
                  "\"exercise_style\": %d",
-                 mult, static_cast<int>(sym.settlementType), static_cast<int>(sym.exerciseStyle));
+                 mult.c_str(), static_cast<int>(sym.settlementType),
+                 static_cast<int>(sym.exerciseStyle));
     if (sym.settlementCcy.has_value())
     {
       std::fprintf(f, ", \"settlement_ccy\": %s", jsonString(*sym.settlementCcy).c_str());
@@ -1159,7 +1131,7 @@ bool SymbolRegistry::loadFromFile(const std::filesystem::path& path, std::string
       // Contract spec (older files omit these; defaults already on `info`).
       if (const auto* v = field("contract_multiplier"))
       {
-        info.contractMultiplier = std::stod(*v);
+        info.contractMultiplier = lrvx::util::stodC(*v);
       }
       if (const auto* v = field("settlement_type"))
       {

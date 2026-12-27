@@ -8488,8 +8488,8 @@ The bucket for an event at time `t` is `floor(t / bucket_ns) * bucket_ns`. Empty
 
 Same bucketing as `BinCount` / `VolumeBin`. For every (bucket, optional symbol) cell, four values come out of the trades that fell into it:
 
-- `open_raw`: `price_raw` of the trade with the smallest `exchange_ts_ns`.
-- `close_raw`: `price_raw` of the trade with the largest `exchange_ts_ns`.
+- `open_raw`: `price_raw` of the trade with the smallest `exchange_ts_ns`, the first one on the tape when several share it.
+- `close_raw`: `price_raw` of the trade with the largest `exchange_ts_ns`, the last one on the tape when several share it.
 - `high_raw` / `low_raw`: max and min of `price_raw` across the cell.
 
 Books are ignored — no scalar price per book event. Empty buckets produce no row; forward-fill on the caller side if a dense series is needed.
@@ -13327,9 +13327,10 @@ appearing or emptying. Fires on a top-of-book frame, and right after
 #### `on_bar(ctx: SymbolContext, bar: BarData)`
 
 Called on each closed OHLC bar. `bar` exposes `open`, `high`, `low`, `close`,
-`volume`, `buy_volume`, `start_time_ns`, `end_time_ns`, `bar_type`,
-`bar_type_param`, `close_reason`. Use `BacktestRunner.run_bars(...)` to replay
-historical bars or `Runner.on_bar(...)` to push live bars.
+`volume`, `buy_volume` (notional: price times quantity, in the quote currency),
+`start_time_ns`, `end_time_ns`, `bar_type`, `bar_type_param`, `close_reason`.
+Use `BacktestRunner.run_bars(...)` to replay historical bars or
+`Runner.on_bar(...)` to push live bars.
 
 `bar_type_param` is the interval in nanoseconds for time bars and the count for
 tick bars. For volume, Renko and range bars it is the threshold as a raw
@@ -13462,7 +13463,8 @@ Quantities are checked the same way when the symbol was registered with a quanti
 `bar_type`: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi,
 6=BpsRange. `param` is the time-bar interval in nanoseconds, the tick count,
 or for volume, Renko and range bars the threshold as a raw fixed-point value
-(`threshold * 10**8`), the same as the bar's `bar_type_param`.
+(`threshold * 10**8`), the same as the bar's `bar_type_param`. A volume
+threshold is notional: price times quantity, in the quote currency.
 
 ## Class: `lrvx.SymbolContext`
 
@@ -13589,7 +13591,7 @@ runner.stop()
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns=0)` | Inject an order book snapshot |
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
-| `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar |
+| `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar (`volume` and `buy_volume` are notional: price times quantity, in the quote currency) |
 
 `symbol` accepts a `Symbol` object or a raw `int`.
 
@@ -13604,14 +13606,16 @@ runner.stop()
 | `set_order_validator(ov)` | Attach an `OrderValidator` |
 | `set_market_data_recorder(recorder)` | Attach a `MarketDataRecorderHook` or `BinaryLogRecorderHook` |
 | `set_executor(executor)` | Replace the executor |
-| `order_closed(order_id)` | Tell the runner an order it sent to the executor is finished |
+| `order_closed(order_id)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired) |
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
 | `drain()` | Wait until a threaded runner's strategies have been handed everything published so far |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. Returns a dict of counts. `lrvx engine sim` is built on it: see [What the simulator sees and does](../../how-to/engine-sim.md#what-the-simulator-sees-and-does) |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
-With an executor attached the runner keeps every order that can rest, by id, so that a strategy's `modify_order` reaches `Executor.replace` as that order with its price and quantity changed. Nothing tells the runner of a fill, so call `order_closed(order_id)` from wherever the executor learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A `cancel_order` from the strategy drops the entry by itself, and market, IOC and FOK orders are never kept. The two legs of an OCO leave the record together: a cancel of either leg, or `order_closed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled.
+While an executor or a pre-trade gate is attached the runner keeps every order that can rest and passed the gates, by id: a strategy's `modify_order` is judged against that order, and reaches `Executor.replace` as it with its price and quantity changed. Call `order_closed(order_id)` from wherever the host learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A fill reported with `on_order_event` is counted on the entry and does not drop it, not even the last one, so a host that never calls `order_closed` lets the record grow. That goes for a host that has gates and routes its orders from `on_signal`, without an executor, as well. A `cancel_order` from the strategy drops the entry by itself, and market, IOC and FOK orders are never kept. Attaching, detaching or swapping an executor empties the record; so do, without an executor, attaching the first gate and detaching the last one.
+
+The two legs of an OCO leave the record together: a cancel of either leg, or `order_closed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled. Without an executor only the first leg is on record, under the id the emit returned: the host gives the second one its id.
 
 The `Order` an `Executor` is handed carries a trailing stop's fixed distance in `trailing_offset` and the callback rate of a `trailing_stop_percent` in `trailing_bps` (basis points); exactly one of the two is above 0 for a trailing stop. `trailing_bps` used to be missing, so a percent trailing stop reached an executor with nothing to trail by. In C the order struct keeps its shape and the rate is read with `lrvx_order_trailing_bps(order)` inside the callback that was handed the order.
 
@@ -13656,7 +13660,41 @@ callback.
 An unknown side, status or order type raises `ValueError`. `CcxtBroker` calls it for
 every order the exchange reports: see [Order updates and fills](../../how-to/ccxt-adapter.md#order-updates-and-fills).
 
-A `modify_order` that names an id the runner does not hold (never sent, not an order that rests, cancelled, or reported closed) is not sent to the executor, and after it `lrvx.last_error()` reads `modify: order <id> is not on record with this executor ... [unknown_order]`.
+A `modify_order` that names an id the runner does not hold (never seen, not an order that rests, cancelled, or reported closed) gives the gates nothing to judge, so they are not asked:
+
+- with an executor attached, `on_signal` sees the request, the executor is sent nothing, and `lrvx.last_error()` reads `modify: order <id> is not on record with this executor ... [unknown_order]`;
+- without an executor and with a gate attached, nobody sees it, and `lrvx.last_error()` reads `modify: order <id> is not on record with this runner ... [unknown_order]`;
+- with neither, the runner keeps no record and `on_signal` sees every modify.
+
+#### What a gate sees of a modify
+
+`modify_order` can make a resting order larger or move it through the market, so it is put to the gates like a new order. It passes unasked only when it surely adds no risk: the price the order works at stays, and the new quantity is not above what is left of the order. What is left is the quantity of the order minus its fills. An order of 10 with 4 filled has 6 left: a modify to 8 at the same price is asked about, one to 6 is not. After a modify that went through, its quantity is what is left.
+
+The gate sees the order as it would become, in the form of a new order: `order_id`, `symbol`, `side` and `order_type` of the order (a limit is `"limit"`, not `"modify"`), the new quantity in `quantity`, and the new price where the order works, which is `trigger_price` for a stop-market, take-profit-market or trailing order and `price` for every other. `new_price` and `new_quantity` are 0. Nothing in the signal says that it is a modify; the `order_id` does, because the gate has been shown it before. A gate that adds up what it let through keeps it by `order_id` and replaces the entry instead of adding to it:
+
+```python
+class MaxWorking(lrvx.RiskManager):
+    def __init__(self, limit):
+        super().__init__()
+        self.limit = limit
+        self.working = {}
+
+    def allow(self, signal):
+        others = sum(qty for oid, qty in self.working.items() if oid != signal.order_id)
+        if others + signal.quantity > self.limit:
+            return False
+        self.working[signal.order_id] = signal.quantity
+        return True
+```
+
+A refused modify changes nothing: the order works on with its price and quantity, and the next modify is judged against it as it still is.
+
+Where the runner takes what is left from:
+
+- a live runner counts the fills reported with `on_order_event`, before any strategy hears of them. With none reported it takes the whole quantity, and a modify up to that passes unasked although less is left;
+- `BacktestRunner` takes the simulator's own count. An executor attached with `set_executor` reports no fill to the runner, so there it is the whole quantity the order was last given.
+
+The price of a trailing stop is its trigger. A live runner compares with the trigger last sent, which is 0 until a modify names one; the simulator with the trigger the order has trailed to, and a new price of 0 leaves that one where it is.
 
 #### Reading why a signal went nowhere
 
@@ -13667,7 +13705,7 @@ Every emit method (`market_buy`, `limit_sell`, `stop_market`, `cancel_order`, `m
 | `[kill_switch]` | `KillSwitch.check` returned `False` |
 | `[order_validator]` | `OrderValidator.validate` returned `False` |
 | `[risk_manager]` | `RiskManager.allow` returned `False` |
-| `[unknown_order]` | a `modify_order` named an order the runner's executor record does not hold |
+| `[unknown_order]` | a `modify_order` named an order the runner has no record of |
 
 A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
 
@@ -13675,8 +13713,8 @@ What is put to the gates depends on what runs the strategy:
 
 | | `Runner` and `LiveEngine` | `BacktestRunner` (and `PaperBroker`, which runs one) |
 |---|---|---|
-| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal) and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO |
-| Pass unasked | cancel, cancel-all, modify, and any reduce-only order (a `close_position`): the same rule as the backtest runner, so a triggered kill switch cannot hold back a cancel | cancel, cancel-all, modify, and any reduce-only order (a `close_position`), so a tightened limit cannot hold a strategy in a position |
+| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal), a modify that can add risk, and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO (a limit order each); and a modify that can add risk |
+| Pass unasked | cancel and cancel-all, so a triggered kill switch cannot hold back a cancel; any reduce-only order (a `close_position`) and a modify of one, so a tightened limit cannot hold a strategy in a position; a modify that surely adds no risk | the same |
 | A drop skips | `on_signal`, the executor and the PnL / storage observers | the simulator or the attached executor |
 | `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
 | Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
@@ -13779,7 +13817,7 @@ name.
 | `set_strategy(strategy)` | Set the strategy to backtest |
 | `run_csv(path, symbol='')` | Run backtest against a CSV file, returns stats dict |
 | `run_ohlcv(ts, close, symbol='')` | Replay close-only bars as synthetic trades (`Strategy.on_trade` fires) |
-| `run_bars(start_time_ns, end_time_ns, open, high, low, close, volume, symbol='', bar_type=0, bar_type_param=0)` | Replay full OHLCV bars (`Strategy.on_bar` fires) |
+| `run_bars(start_time_ns, end_time_ns, open, high, low, close, volume, symbol='', bar_type=0, bar_type_param=0)` | Replay full OHLCV bars (`Strategy.on_bar` fires; `volume` is notional: price times quantity, in the quote currency) |
 | `run_tape(path)` | Run against a `.lrvx` tape directory — the canonical recorded artifact `lrvx tape record` writes. Same stats shape as `run_csv`, plus `skipped_option_quotes` and `skipped_pool_states`: option-quote and pool-state records on the tape reach no strategy callback and do not move the simulated executor, so they are skipped and counted here |
 | `run_tape_bars(path, *, interval_seconds, symbol='')` | Replay a `.lrvx` tape as time bars of `interval_seconds` (`Strategy.on_bar` fires, `on_trade` does not). The trades are aggregated while the tape streams, never materialised in Python. Same bars, fills, `trades()` and `equity_curve()` as `read_trades` -> `aggregate_time_bars` -> `run_bars` for the same interval. `symbol` is required when the tape holds more than one. See [Bars from a tape in one call](../../how-to/backtest.md#bars-from-a-tape-in-one-call) |
 | `run_tape_bars_on_ticks(path, *, interval_seconds, symbol='')` | Decide on bars, fill on ticks: `on_bar` receives the bars `run_tape_bars` builds for the same interval, while the simulated executor is fed every trade and book record as `run_tape` feeds it (`on_trade` and `on_book_update` do not fire). Bar n reaches `on_bar` when the first trade stamped at or after its end arrives, before that trade reaches the executor; an order sent from `on_bar` can first match against that trade, or with a submit latency L against the first record at or after the bar's end + L. Working stops and limits fill on the prints inside the next bars, a stop never better than its trigger. `symbol` as for `run_tape_bars`. Stats shape as `run_tape`, including `skipped_option_quotes` and `skipped_pool_states`. See [Decide on bars, fill on ticks](../../how-to/backtest.md#decide-on-bars-fill-on-ticks) |
@@ -13802,8 +13840,10 @@ An empty `symbol` resolves to `"default"`.
 | `set_order_validator(ov)` | Attach an order validator |
 
 Each setter takes `None` to detach. Which signals the three gates are asked about, which pass unasked
-(cancels, modifies and reduce-only orders) and what a dropped signal leaves in `lrvx.last_error()` are
-in [Reading why a signal went nowhere](#reading-why-a-signal-went-nowhere), next to the live runner's.
+(cancels, reduce-only orders and a modify that surely adds no risk) and what a dropped signal leaves in
+`lrvx.last_error()` are in [Reading why a signal went nowhere](#reading-why-a-signal-went-nowhere), next
+to the live runner's; what a gate is shown of a modify is in
+[What a gate sees of a modify](#what-a-gate-sees-of-a-modify).
 
 ### Stats dict keys
 
@@ -14367,7 +14407,7 @@ All aggregation functions share the same input signature:
 | `quantities` | `float64[]` | Trade quantities |
 | `is_buy` | `uint8[]` | Buy/sell flag (non-zero = buy, 0 = sell) |
 
-`is_buy` is the inverse of the `side` field on `PyTrade` from [`DataReader`](replay.md#pytrade-dtype), where `0 = buy` and `1 = sell`. Convert with `(trades['side'] == 0).astype(np.uint8)` — passing `side` straight through inverts every bar's buy volume.
+`is_buy` is the inverse of the `side` field on `PyTrade` from [`DataReader`](replay.md#pytrade-dtype), where `0 = buy` and `1 = sell`. Convert with `(trades['side'] == 0).astype(np.uint8)` — passing `side` straight through inverts every bar's buy volume (price times quantity, in the quote currency).
 
 **Returns:** `numpy.ndarray` with `PyExtBar` structured dtype. Only fully
 closed bars are returned -- a trailing bar still open when the trade array
@@ -14387,8 +14427,8 @@ batch function.
 | `high_raw` | `int64` | High price * 10^8 |
 | `low_raw` | `int64` | Low price * 10^8 |
 | `close_raw` | `int64` | Close price * 10^8 |
-| `volume_raw` | `int64` | Total volume * 10^8 |
-| `buy_volume_raw` | `int64` | Buy volume * 10^8 |
+| `volume_raw` | `int64` | Total notional volume (price times quantity, in the quote currency) * 10^8 |
+| `buy_volume_raw` | `int64` | Buy-side notional volume (price times quantity, in the quote currency) * 10^8 |
 | `trade_count` | `int64` | Number of trades in bar |
 | `close_reason` | `uint8` | Why the bar closed: `0` threshold, `2` forced, `3` warmup. Every bar this batch path returns closed on its own threshold, so `0` here. |
 
@@ -14424,7 +14464,7 @@ bars = lrvx.aggregate_tick_bars(timestamps, prices, quantities, is_buy,
 
 ### `aggregate_volume_bars(..., volume_threshold)`
 
-Aggregate trades into bars when cumulative volume exceeds a threshold.
+Aggregate trades into bars when cumulative notional volume (price times quantity, in the quote currency) reaches a threshold.
 
 ```python
 bars = lrvx.aggregate_volume_bars(timestamps, prices, quantities, is_buy,
@@ -14433,7 +14473,9 @@ bars = lrvx.aggregate_volume_bars(timestamps, prices, quantities, is_buy,
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `volume_threshold` | `float` | Volume per bar. At least one raw volume unit (`1e-8`), otherwise `ValueError` |
+| `volume_threshold` | `float` | Notional volume per bar (price times quantity, in the quote currency). At least one raw volume unit (`1e-8`), otherwise `ValueError` |
+
+To convert a target number of coins into the threshold, multiply the number of coins by the current price (for example, 10 coins at a price of 100 means `volume_threshold=1000.0`).
 
 ### `aggregate_range_bars(..., range_size)`
 
@@ -14802,7 +14844,7 @@ Order flow and volume analysis tools: footprint bars, volume profile, and market
 
 ## FootprintBar
 
-Tracks bid/ask volume at each price level within a bar for order flow analysis.
+Tracks bid/ask volume (in units of the instrument) at each price level within a bar for order flow analysis.
 
 ```python
 fp = lrvx.FootprintBar(tick_size=0.01)
@@ -14832,11 +14874,11 @@ fp.add_trades(
 
 #### `total_delta() -> float`
 
-Net delta (buy volume - sell volume).
+Net delta (buy volume - sell volume), in units of the instrument.
 
 #### `total_volume() -> float`
 
-Total volume across all levels.
+Total volume across all levels, in units of the instrument.
 
 #### `num_levels() -> int`
 
@@ -14855,19 +14897,19 @@ for lvl in fp.levels():
 | Key | Type | Description |
 |-----|------|-------------|
 | `price` | `float` | Price level |
-| `bid_volume` | `float` | Buy volume at level |
-| `ask_volume` | `float` | Sell volume at level |
-| `delta` | `float` | Bid - ask volume |
+| `bid_volume` | `float` | Sell volume at level (in units of the instrument) |
+| `ask_volume` | `float` | Buy volume at level (in units of the instrument) |
+| `delta` | `float` | Ask - bid volume (in units of the instrument) |
 | `imbalance_ratio` | `float` | Volume imbalance ratio |
-| `total_volume` | `float` | Total volume at level |
+| `total_volume` | `float` | Total volume at level (in units of the instrument) |
 
 #### `highest_buying_pressure() -> float`
 
-Price with the most buy volume.
+Price with the most buy volume (in units of the instrument).
 
 #### `highest_selling_pressure() -> float`
 
-Price with the most sell volume.
+Price with the most sell volume (in units of the instrument).
 
 #### `strongest_imbalance(threshold=0.7) -> float | None`
 
@@ -14881,7 +14923,7 @@ Reset all data.
 
 ## VolumeProfile
 
-Volume distribution across price levels. Computes POC, value area, and per-level delta.
+Volume distribution (price times quantity, in the quote currency) across price levels. Computes POC, value area, and per-level delta.
 
 ```python
 vp = lrvx.VolumeProfile(tick_size=0.01)
@@ -14899,11 +14941,11 @@ Add trades from numpy arrays (GIL released).
 
 #### `poc() -> float`
 
-Point of Control — price level with the highest volume.
+Point of Control — price level with the highest notional volume (price times quantity, in the quote currency).
 
 #### `value_area_high() -> float`
 
-Upper bound of the value area (70% of volume).
+Upper bound of the value area (70% of notional volume, price times quantity, in the quote currency).
 
 #### `value_area_low() -> float`
 
@@ -14911,11 +14953,11 @@ Lower bound of the value area.
 
 #### `total_volume() -> float`
 
-Total volume across all levels.
+Total notional volume across all levels (price times quantity, in the quote currency).
 
 #### `total_delta() -> float`
 
-Net delta across all levels.
+Net notional delta across all levels (price times quantity, in the quote currency).
 
 #### `num_levels() -> int`
 
@@ -14928,14 +14970,14 @@ All levels with volume breakdown.
 | Key | Type | Description |
 |-----|------|-------------|
 | `price` | `float` | Price level |
-| `volume` | `float` | Total volume |
-| `buy_volume` | `float` | Buy volume |
-| `sell_volume` | `float` | Sell volume |
-| `delta` | `float` | Buy - sell volume |
+| `volume` | `float` | Total notional volume (price times quantity, in the quote currency) |
+| `buy_volume` | `float` | Buy-side notional volume (price times quantity, in the quote currency) |
+| `sell_volume` | `float` | Sell-side notional volume (price times quantity, in the quote currency) |
+| `delta` | `float` | Buy - sell notional volume (price times quantity, in the quote currency) |
 
 #### `volume_at(price) -> float`
 
-Volume at a specific price level.
+Notional volume (price times quantity, in the quote currency) at a specific price level.
 
 #### `clear()`
 
@@ -15733,6 +15775,21 @@ Path of the segment currently being written. Empty before `start()`.
 
 Utilities for merging, splitting, exporting, validating, and partitioning binary log data.
 
+## Output files and damaged inputs
+
+`merge`, `split`, `export_data`, `recompress`, `extract_symbols` and `extract_time_range` write to a
+temporary file in the directory of the output and rename it over the output when it is complete:
+
+- The output may be the input itself, or one of the inputs of `merge`. Only the text formats of
+  `export_data` (`"csv"`, `"json"`, `"jsonlines"`) refuse that.
+- After a failure a file that was at the output is as it was.
+- When nothing matched, no segment is written and a file at the output stays.
+
+An input that is damaged, so that some of it cannot be decoded or does not match its checksum, is a
+failure that names the file, and nothing is written; `merge` and `merge_dir` have a rule of their
+own, below. The tail of a segment that is still being written, cut short at the end of the file, is
+not damage.
+
 ## Merge
 
 ### `merge(input_paths, output_dir, output_name="merged", compression="none", sort=True) -> dict`
@@ -15755,10 +15812,10 @@ print(f"Merged {result['segments_merged']} segments, {result['events_written']} 
 | Key | Type | Description |
 |-----|------|-------------|
 | `success` | `bool` | `True` only when every input was merged and at least one event was written |
-| `output_path` | `str` | Output file path |
-| `segments_merged` | `int` | Input segments processed |
+| `output_path` | `str` | Output file path, `""` when no file was written |
+| `segments_merged` | `int` | Input segments that were read whole |
 | `events_written` | `int` | Events in output |
-| `bytes_written` | `int` | Output size |
+| `bytes_written` | `int` | Size of the output file |
 | `errors` | `list` | Error messages |
 
 ### `merge_dir(input_dir, output_dir) -> dict`
@@ -15769,11 +15826,13 @@ Merge all segments in a directory (shorthand for `merge`).
 result = lrvx.merge_dir("./raw_data", "./merged_data")
 ```
 
-A segment that cannot be opened is skipped and listed in `errors` as `"Cannot open: <path>"`; the
-others are still merged, `segments_merged` counts them, and `success` is `False` because `errors`
-is not empty. `merge` follows the same rule, and so does every other binding and the C API:
-`lrvx_segment_merge`, Node and QuickJS `mergeSegments` and Codon `merge_segments` return false for
-a merge that skipped an input.
+A segment that cannot be opened is skipped and listed in `errors` as `"Cannot open: <path>"`; a
+damaged one is listed too and gives the events that could be read. The others are still merged,
+`segments_merged` counts them, and `success` is `False` because `errors` is not empty. Such a
+partial result does not replace a file: if one is at the output it stays, `errors` says so, and
+`events_written` and `bytes_written` are 0. `merge` follows the same rule, and so does every other
+binding and the C API: `lrvx_segment_merge`, Node and QuickJS `mergeSegments` and Codon
+`merge_segments` return false for a merge that lacks events of an input.
 
 ---
 
@@ -15797,6 +15856,11 @@ result = lrvx.split(
 | `mode` | `str` | `"time"` | Split mode: `"time"`, `"event_count"`, `"size"`, `"symbol"` |
 | `time_interval_ns` | `int` | 1 hour | Time interval for `"time"` mode |
 | `events_per_file` | `int` | 1000000 | Events per file for `"event_count"` mode |
+
+The files are put in place together, when the whole input was read and all of them are written. A
+name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension, for
+example when an event goes back to an earlier hour. A file that an earlier call left under the same
+name is replaced.
 
 **Returns dict:**
 
@@ -15839,7 +15903,7 @@ result = lrvx.export_data(
 | `success` | `bool` | Whether export succeeded |
 | `output_path` | `str` | Output file path |
 | `events_exported` | `int` | Events exported |
-| `bytes_written` | `int` | Output size |
+| `bytes_written` | `int` | Size of the output file |
 | `errors` | `list` | Error messages |
 
 ---
@@ -15848,8 +15912,8 @@ result = lrvx.export_data(
 
 ### `recompress(input_path, output_path, compression="lz4") -> bool`
 
-Re-compress a segment file. Returns `True` on success, `False` when the input cannot be read or
-the output cannot be written.
+Re-compress a segment file. Returns `True` on success, `False` when the input cannot be read whole
+or the output cannot be written.
 
 ```python
 ok = lrvx.recompress("uncompressed.lrvx", "compressed.lrvx", "lz4")
@@ -15871,6 +15935,8 @@ Extract a time range to a new file. Returns event count.
 count = lrvx.extract_time_range("data.lrvx", "morning.lrvx",
                                  from_ns=start, to_ns=end)
 ```
+
+Damage outside the part of the file that is read for the range is not an error.
 
 ### `last_error() -> str`
 
@@ -16930,11 +16996,17 @@ Each takes a plain JS object, or `null` to detach.
 | `setOrderValidator(ov)` | Attach an order validator. Sync only |
 | `setMarketDataRecorder(recorder)` | Attach a `MarketDataRecorderHook` or `BinaryLogRecorderHook` |
 | `setExecutor(executor)` | Replace the executor. Sync only — `capabilities()` is read inline |
-| `orderClosed(orderId)` | Tell the runner an order it sent to the executor is finished. `orderId` is a `number` or a `bigint` |
+| `orderClosed(orderId)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired). `orderId` is a `number` or a `bigint` |
 
-With an executor attached the runner keeps every order that can rest, by id, so that `emit.modify` reaches `executor.replace` as that order with its price and quantity changed. Nothing tells the runner of a fill, so call `orderClosed(orderId)` from wherever the executor learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. `emit.cancel` drops the entry by itself, and market, IOC and FOK orders are never kept. The two legs of an OCO leave the record together: a cancel of either leg, or `orderClosed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled.
+While an executor or a pre-trade gate is attached the runner keeps every order that can rest and passed the gates, by id: `emit.modify` is judged against that order, and reaches `executor.replace` as it with its price and quantity changed. Call `orderClosed(orderId)` from wherever the host learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A fill reported with `onOrderEvent` is counted on the entry and does not drop it, not even the last one, so a host that never calls `orderClosed` lets the record grow. That goes for a host that has gates and routes its orders from `onSignal`, without an executor, as well. `emit.cancel` drops the entry by itself, and market, IOC and FOK orders are never kept. Attaching, detaching or swapping an executor empties the record; so do, without an executor, attaching the first gate and detaching the last one.
 
-An `emit.modify` that names an id the runner does not hold (never sent, not an order that rests, cancelled, or reported closed) is not sent to the executor, and after it `lrvx.lastError()` reads `modify: order <id> is not on record with this executor ... [unknown_order]`.
+The two legs of an OCO leave the record together: a cancel of either leg, or `orderClosed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled. Without an executor only the first leg is on record: the host gives the second one its id.
+
+An `emit.modify` that names an id the runner does not hold (never seen, not an order that rests, cancelled, or reported closed) gives the gates nothing to judge, so they are not asked:
+
+- with an executor attached, `onSignal` sees the request, the executor is sent nothing, and `lrvx.lastError()` reads `modify: order <id> is not on record with this executor ... [unknown_order]`;
+- without an executor and with a gate attached, nobody sees it, and `lrvx.lastError()` reads `modify: order <id> is not on record with this runner ... [unknown_order]`;
+- with neither, the runner keeps no record and `onSignal` sees every modify.
 
 #### Reading why a signal went nowhere
 
@@ -16945,19 +17017,40 @@ Every `emit.*` function clears `lrvx.lastError()` on entry. Read it right after 
 | `[kill_switch]` | `killSwitch.check` returned `false` |
 | `[order_validator]` | `orderValidator.validate` returned `false` |
 | `[risk_manager]` | `riskManager.allow` returned `false` |
-| `[unknown_order]` | an `emit.modify` named an order the runner's executor record does not hold |
+| `[unknown_order]` | an `emit.modify` named an order the runner has no record of |
 
 A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
 
-What is put to the gates depends on what runs the strategy:
+What a `Runner` puts to the gates (the Node `BacktestRunner` takes none):
 
-| | `Runner` and `LiveEngine` | `BacktestRunner` |
-|---|---|---|
-| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal) and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO |
-| Pass unasked | cancel, cancel-all, modify, and any reduce-only order (a `close_position`): the same rule as the backtest runner, so a triggered kill switch cannot hold back a cancel | cancel, cancel-all, modify, and any reduce-only order (a `close_position`), so a tightened limit cannot hold a strategy in a position |
-| A drop skips | `onSignal`, the executor and the PnL / storage observers | the simulator or the attached executor |
-| `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
-| Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
+| | `Runner` |
+|---|---|
+| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal), a modify that can add risk, and the liquidity pair |
+| Pass unasked | cancel and cancel-all, so a triggered kill switch cannot hold back a cancel; any reduce-only order (`emit.closePosition`) and a modify of one, so a tightened limit cannot hold a strategy in a position; a modify that surely adds no risk |
+| A drop skips | `onSignal`, the executor and the PnL / storage observers |
+| `<outcome>` | `it reached neither on_signal nor the executor` |
+| Kill switch | asked again for every signal it is asked about |
+
+#### What a gate sees of a modify
+
+`emit.modify` can make a resting order larger or move it through the market, so it is put to the gates like a new order. It passes unasked only when it surely adds no risk: the price the order works at stays, and the new quantity is not above what is left of the order. What is left is the quantity of the order minus the fills reported with `onOrderEvent`: with none reported it is the whole quantity, and a modify up to that passes unasked although less is left. An order of 10 with 4 filled has 6 left: a modify to 8 at the same price is asked about, one to 6 is not. After a modify that went through, its quantity is what is left.
+
+The gate sees the order as it would become, in the form of a new order: `orderId`, `symbol`, `side` and `orderType` of the order (a limit is `'limit'`, not `'modify'`), the new quantity in `quantity`, and the new price where the order works, which is `triggerPrice` for a stop-market, take-profit-market or trailing order and `price` for every other. `newPrice` and `newQuantity` are 0. Nothing in the signal says that it is a modify; the `orderId` does, because the gate has been shown it before. A gate that adds up what it let through keeps it by `orderId` and replaces the entry instead of adding to it:
+
+```js
+const working = new Map();
+runner.setRiskManager({
+  allow(signal) {
+    let others = 0;
+    for (const [id, qty] of working) if (id !== signal.orderId) others += qty;
+    if (others + signal.quantity > 10) return false;
+    working.set(signal.orderId, signal.quantity);
+    return true;
+  },
+});
+```
+
+A refused modify changes nothing: the order works on with its price and quantity, and the next modify is judged against it as it still is. The price of a trailing stop is the trigger last sent, which is 0 until a modify names one.
 
 ### Reporting a live order's updates and fills
 
@@ -17514,7 +17607,7 @@ function here closes at most one bar per input trade.
 |----------|-------|-------------|
 | `aggregateTimeBars(ts, px, qty, ib, intervalSeconds)` | seconds | Time bars |
 | `aggregateTickBars(ts, px, qty, ib, tickCount)` | ticks | Tick bars |
-| `aggregateVolumeBars(ts, px, qty, ib, threshold)` | volume | Volume bars |
+| `aggregateVolumeBars(ts, px, qty, ib, threshold)` | notional volume (price times quantity, in the quote currency) | Volume bars |
 | `aggregateRangeBars(ts, px, qty, ib, rangeSize)` | price range | Range bars |
 | `aggregateRenkoBars(ts, px, qty, ib, brickSize)` | brick size | Renko bars |
 | `aggregateHeikinAshiBars(ts, px, qty, ib, intervalSeconds)` | seconds | Heikin-Ashi |
@@ -17532,8 +17625,8 @@ Each returned bar object:
 | `high` | `number` | High price |
 | `low` | `number` | Low price |
 | `close` | `number` | Close price |
-| `volume` | `number` | Total volume |
-| `buyVolume` | `number` | Buy-side volume |
+| `volume` | `number` | Total notional volume (price times quantity, in the quote currency) |
+| `buyVolume` | `number` | Buy-side notional volume (price times quantity, in the quote currency) |
 | `tradeCount` | `number` | Number of trades |
 | `closeReason` | `number` | Why the bar closed: `0` threshold, `2` forced, `3` warmup. Every bar this batch path returns closed on its own threshold, so `0` here. |
 
@@ -17955,10 +18048,17 @@ All methods return an array of partition objects `{ partitionId, fromNs, toNs, w
 `recompress(inputPath, outputPath, codec?)` returns `false`, and
 `extractSymbols(inputPath, outputPath, symbols)` and
 `extractTimeRange(inputPath, outputPath, fromNs, toNs)` return `0`, when the input cannot be read
-or the output cannot be written. `lrvx.lastError()` then returns the reason: a string that opens
+whole or the output cannot be written. `lrvx.lastError()` then returns the reason: a string that opens
 with the C function's name and names the file. Each of the three clears it on entry, so `''` means
 the call did not fail; an extract that matched nothing returns `0` with `''`.
-`FundingSchedule.loadTape(path)` reports a file it could not open the same way.
+`FundingSchedule.loadTape(path)` reports a file it could not open the same way. `split` and
+`exportData` return `success: false` with counts of 0, and leave the reason there too.
+
+All of them write to a temporary file in the directory of the output and rename it over the output
+when it is complete. The output may be the input itself, which only a text export (`csv`, `json`,
+`jsonlines`) refuses, and after a failure a file that was at the output is as it was. `split` puts
+its files in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ...
+before the extension.
 
 `validate(path, verifyCrc?, verifyTimestamps?)` checks CRCs and timestamp order unless told not to:
 a flag left out (or `undefined`) is on, and `false` turns that check off. Both used to be ignored.
@@ -17966,7 +18066,9 @@ a flag left out (or `undefined`) is on, and `false` turns that check off. Both u
 `mergeDir(dir, outputPath)` returns `{ success, segmentsMerged, eventsWritten, bytesWritten,
 outputPath, errors }`. `outputPath` is the segment that was written (`""` when none was) and
 `errors` has one string for everything that went wrong, `"Cannot open: <path>"` for each input that
-was skipped while the others were merged; `success` is `false` whenever `errors` is not empty.
+was skipped while the others were merged. A damaged input is named there as well and gives the events
+that could be read; `segmentsMerged` counts the inputs that were read whole. `success` is `false`
+whenever `errors` is not empty.
 `validateDataset(dir)` clears `lastError()` on entry and leaves the reason there when the directory
 is missing or cannot be listed.
 
@@ -17976,9 +18078,9 @@ segment that fails its checks and for a file that could not be read; only the un
 leaves a reason, so `''` means the segment was read and is not valid. `mergeSegments` follows
 the rule `mergeDir`'s `success` does: `true` only when every input was merged and at least one
 event was written. It returns `false` when no segment was merged, and `false` when some inputs
-could not be opened while the others were merged: the output is then written from the inputs that
-opened, and `lastError()` reads `merged N segment(s); skipped: Cannot open: <path>; ...`. It
-returned `true` for such a merge.
+could not be opened or are damaged while the others were merged: the output is then written from
+what could be read, and `lastError()` reads `merged N segment(s); errors: Cannot open: <path>; ...`.
+Such a partial result does not replace a file that is already at the output.
 
 ```javascript
 if (!lrvx.recompress('in.lrvx', 'out.lrvx', 'lz4')) {
@@ -19559,7 +19661,7 @@ poc = vp.poc()
 | `poc()` | `float` | Point of control |
 | `value_area_high()` | `float` | Value area high |
 | `value_area_low()` | `float` | Value area low |
-| `total_volume()` | `float` | Total volume |
+| `total_volume()` | `float` | Total notional volume (price times quantity, in the quote currency) |
 | `clear()` | `None` | Reset |
 
 ### MarketProfile
@@ -19594,8 +19696,8 @@ delta = fp.total_delta()
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
 | `add_trade(price, qty, is_buy)` | `None` | Feed a trade |
-| `total_delta()` | `float` | Net buy minus sell volume |
-| `total_volume()` | `float` | Total volume |
+| `total_delta()` | `float` | Net buy minus sell volume, in units of the instrument |
+| `total_volume()` | `float` | Total volume, in units of the instrument |
 | `num_levels` | `int` | Number of price levels |
 | `clear()` | `None` | Reset |
 
@@ -19640,7 +19742,8 @@ for b in bars:
 
 `AggBar` mirrors the C `LrvxBar` struct: `*_raw` fields are fixed-point
 (divide by `1e8`), plus float accessors `open()`, `high()`, `low()`,
-`close()`, `volume()`, `buy_volume()`, a plain `trade_count`, and
+`close()`, `volume()`, `buy_volume()` (notional: price times quantity, in the
+quote currency), a plain `trade_count`, and
 `close_reason` -- why the bar closed (`0` threshold, `2` forced, `3` warmup;
 every bar this batch path returns closed on its own threshold, so `0` here).
 
@@ -19648,7 +19751,7 @@ every bar this batch path returns closed on its own threshold, so `0` here).
 |----------|--------------------|--------------|
 | `aggregate_time_bars(ts, px, qty, is_buy, interval_seconds)` | seconds per bar | Fixed-duration bars |
 | `aggregate_tick_bars(ts, px, qty, is_buy, tick_count)` | trades per bar | Fixed trade-count bars |
-| `aggregate_volume_bars(ts, px, qty, is_buy, volume_threshold)` | traded volume | Closes once volume crosses the threshold |
+| `aggregate_volume_bars(ts, px, qty, is_buy, volume_threshold)` | notional volume (price times quantity, in the quote currency) | Closes once notional volume reaches the threshold |
 | `aggregate_range_bars(ts, px, qty, is_buy, range_size)` | price range | Closes once price has moved `range_size` from the open |
 | `aggregate_renko_bars(ts, px, qty, is_buy, brick_size)` | brick size | Fixed-size Renko bricks |
 | `aggregate_heikin_ashi_bars(ts, px, qty, is_buy, interval_seconds)` | seconds per bar | Heikin-Ashi smoothed bars |
@@ -19775,7 +19878,7 @@ merge_segments("input_dir", "output.bin")  # bool
 | `validate_segment_full(path, verify_crc=True, verify_timestamps=True)` | `SegmentValidation` | Full validation |
 | `validate_dataset(data_dir)` | `DatasetValidation` | Validate all segments in directory. Clears `last_error()` on entry; a directory that is missing or cannot be listed leaves the reason there |
 | `merge_segments(input_dir, output_path)` | `bool` | Merge directory into one file |
-| `merge_dir(input_dir, output_dir)` | `MergeResult` | Merge with result metadata: the counts, `output_path` (the segment written, `""` when none was) and `errors` (a `List[str]`, `"Cannot open: <path>"` for each input that was skipped) |
+| `merge_dir(input_dir, output_dir)` | `MergeResult` | Merge with result metadata: the counts, `output_path` (the segment written, `""` when none was) and `errors` (a `List[str]`, `"Cannot open: <path>"` for each input that was skipped, and a line for each damaged one, which gives the events that could be read) |
 | `split_segment(input_path, output_dir, mode=0, time_interval_ns=0, events_per_file=0)` | `SplitResult` | Split segment |
 | `export_segment(input_path, output_path, format=0, from_ns=0, to_ns=0, symbols=[])` | `ExportResult` | Export to CSV or other format |
 | `recompress_segment(input_path, output_path, compression=1)` | `bool` | Recompress |
@@ -19783,21 +19886,28 @@ merge_segments("input_dir", "output.bin")  # bool
 | `extract_time_range(input_path, output_path, from_ns, to_ns)` | `int` | Extract time slice |
 
 `recompress_segment` returns `False`, and `extract_symbols` and `extract_time_range` return `0`,
-when the input cannot be read or the output cannot be written. `last_error()` (from `lrvx.abi`,
+when the input cannot be read whole or the output cannot be written. `last_error()` (from `lrvx.abi`,
 also importable from `lrvx.tools`) then returns the reason: a string that opens with the C
 function's name and names the file. Each of the three clears it on entry, so `""` means the call
 did not fail; an extract that matched nothing returns `0` with `""`.
-`FundingSchedule.load_tape(path)` reports a file it could not open the same way.
+`FundingSchedule.load_tape(path)` reports a file it could not open the same way. `split_segment` and
+`export_segment` return `success` `False` with counts of 0, and leave the reason there too.
+
+All of them write to a temporary file in the directory of the output and rename it over the output
+when it is complete. The output may be the input itself, which only a text export (CSV, JSON, JSON
+lines) refuses, and after a failure a file that was at the output is as it was. `split_segment` puts
+its files in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ...
+before the extension.
 
 `validate_segment` and `merge_segments` clear it on entry as well. `validate_segment` returns
 `False` both for a segment that fails its checks and for a file that could not be read; only the
 unreadable file leaves a reason, so `""` after a `False` means the segment was read and is not
 valid. `merge_segments` returns `True` only when every input was merged and at least one event
 was written, the rule `merge_dir`'s `success` follows. It returns `False` when no segment was
-merged (the directory has no segments, or none could be opened), and `False` when some inputs
-could not be opened while the others were merged: the output is then written from the inputs that
-opened and `last_error()` reads `merged N segment(s); skipped: Cannot open: <path>; ...`. It
-returned `True` for such a merge.
+merged (the directory has no segments, or none could be read whole), and `False` when some inputs
+could not be opened or are damaged while the others were merged: the output is then written from
+what could be read and `last_error()` reads `merged N segment(s); errors: Cannot open: <path>; ...`.
+Such a partial result does not replace a file that is already at the output.
 
 `DataWriter` and `BinaryLogRecorderHook` read a `max_segment_mb` of 0 as the 256 MB default.
 
@@ -19912,7 +20022,7 @@ touch; `book.timestampNs` is the stamp of the frame that moved it.
 | Field | Type | Description |
 |---|---|---|
 | `bar.open`, `bar.high`, `bar.low`, `bar.close` | `number` | OHLC prices |
-| `bar.volume`, `bar.buyVolume` | `number` | Total / buy-side volume |
+| `bar.volume`, `bar.buyVolume` | `number` | Total / buy-side notional volume (price times quantity, in the quote currency) |
 | `bar.symbol`, `bar.symbolId` | `string`, `number` | Symbol name and numeric ID |
 | `bar.startTimeNs`, `bar.endTimeNs` | `bigint` | Bar window timestamps (nanoseconds) |
 | `bar.barType`, `bar.barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold. For volume, Renko and range bars the threshold is a raw fixed-point value (1e-8 units, 0.5 = `50000000`); past 2^53 (a threshold above about 90 million) the Number is rounded |
@@ -20337,7 +20447,7 @@ id, not the order id.
 ## Profiles
 
 ```javascript
-// Volume profile
+// Volume profile (volume is notional: price times quantity, in the quote currency)
 const vp = new VolumeProfile(0.01);
 vp.addTrade(50000, 1.0, true);
 vp.poc();
@@ -20355,7 +20465,7 @@ mp.isPoorHigh();
 const fp = new FootprintBar(0.01);
 fp.addTrade(50000, 1.0, true);
 fp.totalDelta();
-fp.totalVolume();
+fp.totalVolume();  // in units of the instrument
 ```
 
 ---
@@ -20387,16 +20497,21 @@ Extended operations:
 
 | Call | Description |
 |------|-------------|
-| `lrvx.mergeDir(inputDir, outputDir)` | Merge a directory into an output directory. Returns `{ success, segmentsMerged, eventsWritten, bytesWritten, outputPath, errors }`, the object Node's `mergeDir` returns: `outputPath` is the segment written (`''` when none was) and `errors` an array with one string per thing that went wrong, `"Cannot open: <path>"` for an input that was skipped |
-| `lrvx.splitSegment(inputPath, outputDir, mode, timeIntervalNs, eventsPerFile)` | Split one segment into many |
-| `lrvx.exportSegment(inputPath, outputPath, format, fromNs, toNs, symbols)` | Export a range to another format |
+| `lrvx.mergeDir(inputDir, outputDir)` | Merge a directory into an output directory. Returns `{ success, segmentsMerged, eventsWritten, bytesWritten, outputPath, errors }`, the object Node's `mergeDir` returns: `outputPath` is the segment written (`''` when none was) and `errors` an array with one string per thing that went wrong, `"Cannot open: <path>"` for an input that was skipped, and one for a damaged input, which gives the events that could be read |
+| `lrvx.splitSegment(inputPath, outputDir, mode, timeIntervalNs, eventsPerFile)` | Split one segment into many. The files are put in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension |
+| `lrvx.exportSegment(inputPath, outputPath, format, fromNs, toNs, symbols)` | Export a range to another format. A text format does not take the input itself as the output |
 | `lrvx.validateSegmentFull(path, verifyCrc, verifyTimestamps)` | Full validation. Both checks are on when the flag is left out; pass `false` to turn one off |
 | `lrvx.validateDataset(dataDir)` | Validate every segment in a dataset directory. Returns `{ valid, totalSegments, validSegments, corruptedSegments, totalEvents, totalBytes, firstTimestamp, lastTimestamp }`; the two timestamps are nanoseconds as `BigInt` |
 | `lrvx.recompressSegment(inputPath, outputPath, level)` | Recompress at a different level |
 | `lrvx.extractSymbols(inputPath, outputDir, symbols)` | Extract selected symbols |
 | `lrvx.extractTimeRange(inputPath, outputPath, fromNs, toNs)` | Extract a time window |
-| `lrvx.lastError()` | Why the last `recompressSegment` returned `false` or the last `extractSymbols` / `extractTimeRange` returned `0`: a string that opens with the C function's name and names the file that could not be read or written. Each of the three clears it on entry, so `''` means the call did not fail; an extract that matched nothing returns `0` with `''`. `validateSegment` and `mergeSegments` clear it too: `validateSegment` returns `false` for a segment that fails its checks (`''`) and for a file that could not be read (the reason), and `mergeSegments` returns `true` only when every input was merged and at least one event was written, as `mergeDir`'s `success` does: it returns `false` with the reason when no segment was merged, and `false` with `merged N segment(s); skipped: Cannot open: <path>; ...` when some inputs could not be opened (the output is still written from the ones that opened; this case used to return `true`) |
+| `lrvx.lastError()` | Why the last `recompressSegment` returned `false` or the last `extractSymbols` / `extractTimeRange` returned `0`: a string that opens with the C function's name and names the file that could not be read whole or written. Each of the three clears it on entry, so `''` means the call did not fail; an extract that matched nothing returns `0` with `''`. `splitSegment` and `exportSegment` leave the reason here when `success` is `false`. `validateSegment` and `mergeSegments` clear it too: `validateSegment` returns `false` for a segment that fails its checks (`''`) and for a file that could not be read (the reason), and `mergeSegments` returns `true` only when every input was merged and at least one event was written, as `mergeDir`'s `success` does: it returns `false` with the reason when no segment was merged, and `false` with `merged N segment(s); errors: Cannot open: <path>; ...` when some inputs could not be opened or are damaged (the output is still written from what could be read) |
 | `lrvx.version()` | The release the library was built from (`lrvx_version()`), the string Python reports as `lrvx.__version__` |
+
+The operations that write a segment or an export write to a temporary file in the directory of the
+output and rename it over the output when it is complete. The output may be the input itself, except
+for a text export, and after a failure a file that was at the output is as it was. A merge that
+could not read all of its inputs does not replace a file at the output either.
 
 ---
 
@@ -20411,7 +20526,7 @@ Every other helper here closes at most one bar per input trade.
 |------|---------|
 | `lrvx.timeBars(ts, px, qty, sides, intervalNs)` | Interval in nanoseconds — `60000000000` is one minute |
 | `lrvx.tickBars(ts, px, qty, sides, ticksPerBar)` | Trades per bar |
-| `lrvx.volumeBars(ts, px, qty, sides, volumePerBar)` | Volume per bar |
+| `lrvx.volumeBars(ts, px, qty, sides, volumePerBar)` | Notional volume per bar (price times quantity, in the quote currency) |
 | `lrvx.rangeBars(ts, px, qty, sides, rangeSize)` | High-low range |
 | `lrvx.renkoBars(ts, px, qty, sides, brickSize)` | Brick size |
 | `lrvx.heikinBars(ts, px, qty, sides, intervalNs)` | Interval in nanoseconds |
@@ -20421,7 +20536,9 @@ the argument and the value.
 
 A nanosecond interval may be a `Number` or a `BigInt`. Each bar comes back
 with `ts` (the bar start, a nanosecond `BigInt`), `open`, `high`, `low`,
-`close`, `volume`, `buyVolume` and `trades`. Only closed bars are returned:
+`close`, `volume`, `buyVolume` and `trades` (`volume` and `buyVolume` are
+notional: price times quantity, in the quote currency). Only closed bars are
+returned:
 a bar still forming when the tape ends is not one of them.
 
 ---
@@ -21208,7 +21325,7 @@ the emit and read `lrvx_last_error_code()` / `lrvx_last_error_message()` after i
 | `[kill_switch]` | the kill switch's `check` returned 0 |
 | `[order_validator]` | the order validator's `validate` returned 0 |
 | `[risk_manager]` | the risk manager's `allow` returned 0 |
-| `[unknown_order]` | a modify named an order the executor record does not hold |
+| `[unknown_order]` | a modify named an order the runner or live engine has no record of |
 
 A drop reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
 
@@ -21216,13 +21333,28 @@ What is put to the gates depends on what runs the strategy:
 
 | | `lrvx_runner_*` and `lrvx_live_engine_*` | `lrvx_backtest_runner_*` |
 |---|---|---|
-| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal) and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO |
-| Pass unasked | cancel, cancel-all, modify, and any reduce-only order (a `close_position`): the same rule as the backtest runner, so a triggered kill switch cannot hold back a cancel | cancel, cancel-all, modify, and any reduce-only order (a `close_position`), so a tightened limit cannot hold a strategy in a position |
+| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal), a modify that can add risk, and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO (a limit order each); and a modify that can add risk |
+| Pass unasked | cancel and cancel-all, so a triggered kill switch cannot hold back a cancel; any reduce-only order (a `close_position`) and a modify of one, so a tightened limit cannot hold a strategy in a position; a modify that surely adds no risk | the same |
 | A drop skips | `on_signal`, the executor and the PnL / storage observers | the simulator or the attached executor |
 | `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
 | Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
 
 `on_signal` is an observer: a runner created without one gates and forwards its signals the same way.
+
+`lrvx_emit_modify` can make a resting order larger or move it through the market, so it is put to the
+gates like a new order. It passes unasked only when it surely adds no risk: the price the order works
+at stays, and the new quantity is not above what is left of the order, which is its quantity minus its
+fills. A runner and a live engine count the fills reported with `lrvx_runner_on_order_event` /
+`lrvx_live_engine_on_order_event`; a backtest runner takes the simulator's count, and the whole quantity
+with an executor of its own attached, which reports no fill to it.
+
+A gate sees the order as it would become, in the form of a new order: `order_id`, `symbol`, `side` and
+`order_type` of the order (a limit is `LRVX_SIGNAL_TYPE_LIMIT`, not `LRVX_SIGNAL_TYPE_MODIFY`), the new
+quantity in `quantity`, and the new price where the order works, which is `trigger_price` for a
+stop-market, take-profit-market or trailing order and `price` for every other. `new_price` and
+`new_quantity` are 0. Nothing in the signal says that it is a modify; the `order_id` does, because the
+gate has been shown it before. A gate that adds up what it let through keeps it by `order_id` and
+replaces the entry instead of adding to it. A refused modify leaves the order as it was.
 
 The Python, Node, QuickJS and Codon emit methods clear the last error on entry themselves.
 
@@ -21266,11 +21398,22 @@ a pointer outside its callback read 0.
 far (trades, books, bars, order events) and whatever those callbacks published in turn, and at once
 on an engine that is not running. It must not be called from a strategy callback.
 
-The record a runner or a live engine keeps of the orders it forwarded to an executor treats the two
-legs of an OCO as one: a cancel of either leg, or `lrvx_runner_order_closed` /
-`lrvx_live_engine_order_closed` with either leg's id, drops both, because the venue cancels the other
-leg when one fills or is cancelled. Each leg used to stay until it was cancelled or closed by its own
-id.
+While an executor or a gate is attached a runner and a live engine (one record for all its
+strategies) keep every order that can rest and passed the gates, by id: a modify is judged against that
+order and sent to the executor as it with its price and quantity changed. An entry goes with a cancel
+the strategy emits, or when the host reports the order finished with `lrvx_runner_order_closed` /
+`lrvx_live_engine_order_closed`. A reported fill counts on it and does not drop it, so a host that never
+reports an order finished lets the record grow, one that has gates and routes orders from `on_signal`
+without an executor as well. Attaching, detaching or swapping an executor empties the record; so do,
+without an executor, attaching the first gate and detaching the last one.
+
+The two legs of an OCO count as one: a cancel of either leg, or a report that either is finished, drops
+both, because the venue cancels the other leg when one fills or is cancelled. Without an executor only
+the first leg is on record: the host gives the second one its id.
+
+A modify of an id that is not on record is not put to the gates. With an executor `on_signal` sees it and
+the executor is sent nothing; without one and with a gate attached nobody sees it. Both leave a reason
+ending in `[unknown_order]`. With neither, `on_signal` sees every modify.
 
 ---
 

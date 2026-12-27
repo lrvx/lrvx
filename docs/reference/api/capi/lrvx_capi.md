@@ -658,7 +658,7 @@ the emit and read `lrvx_last_error_code()` / `lrvx_last_error_message()` after i
 | `[kill_switch]` | the kill switch's `check` returned 0 |
 | `[order_validator]` | the order validator's `validate` returned 0 |
 | `[risk_manager]` | the risk manager's `allow` returned 0 |
-| `[unknown_order]` | a modify named an order the executor record does not hold |
+| `[unknown_order]` | a modify named an order the runner or live engine has no record of |
 
 A drop reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
 
@@ -666,13 +666,28 @@ What is put to the gates depends on what runs the strategy:
 
 | | `lrvx_runner_*` and `lrvx_live_engine_*` | `lrvx_backtest_runner_*` |
 |---|---|---|
-| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal) and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO |
-| Pass unasked | cancel, cancel-all, modify, and any reduce-only order (a `close_position`): the same rule as the backtest runner, so a triggered kill switch cannot hold back a cancel | cancel, cancel-all, modify, and any reduce-only order (a `close_position`), so a tightened limit cannot hold a strategy in a position |
+| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal), a modify that can add risk, and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO (a limit order each); and a modify that can add risk |
+| Pass unasked | cancel and cancel-all, so a triggered kill switch cannot hold back a cancel; any reduce-only order (a `close_position`) and a modify of one, so a tightened limit cannot hold a strategy in a position; a modify that surely adds no risk | the same |
 | A drop skips | `on_signal`, the executor and the PnL / storage observers | the simulator or the attached executor |
 | `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
 | Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
 
 `on_signal` is an observer: a runner created without one gates and forwards its signals the same way.
+
+`lrvx_emit_modify` can make a resting order larger or move it through the market, so it is put to the
+gates like a new order. It passes unasked only when it surely adds no risk: the price the order works
+at stays, and the new quantity is not above what is left of the order, which is its quantity minus its
+fills. A runner and a live engine count the fills reported with `lrvx_runner_on_order_event` /
+`lrvx_live_engine_on_order_event`; a backtest runner takes the simulator's count, and the whole quantity
+with an executor of its own attached, which reports no fill to it.
+
+A gate sees the order as it would become, in the form of a new order: `order_id`, `symbol`, `side` and
+`order_type` of the order (a limit is `LRVX_SIGNAL_TYPE_LIMIT`, not `LRVX_SIGNAL_TYPE_MODIFY`), the new
+quantity in `quantity`, and the new price where the order works, which is `trigger_price` for a
+stop-market, take-profit-market or trailing order and `price` for every other. `new_price` and
+`new_quantity` are 0. Nothing in the signal says that it is a modify; the `order_id` does, because the
+gate has been shown it before. A gate that adds up what it let through keeps it by `order_id` and
+replaces the entry instead of adding to it. A refused modify leaves the order as it was.
 
 The Python, Node, QuickJS and Codon emit methods clear the last error on entry themselves.
 
@@ -716,11 +731,22 @@ a pointer outside its callback read 0.
 far (trades, books, bars, order events) and whatever those callbacks published in turn, and at once
 on an engine that is not running. It must not be called from a strategy callback.
 
-The record a runner or a live engine keeps of the orders it forwarded to an executor treats the two
-legs of an OCO as one: a cancel of either leg, or `lrvx_runner_order_closed` /
-`lrvx_live_engine_order_closed` with either leg's id, drops both, because the venue cancels the other
-leg when one fills or is cancelled. Each leg used to stay until it was cancelled or closed by its own
-id.
+While an executor or a gate is attached a runner and a live engine (one record for all its
+strategies) keep every order that can rest and passed the gates, by id: a modify is judged against that
+order and sent to the executor as it with its price and quantity changed. An entry goes with a cancel
+the strategy emits, or when the host reports the order finished with `lrvx_runner_order_closed` /
+`lrvx_live_engine_order_closed`. A reported fill counts on it and does not drop it, so a host that never
+reports an order finished lets the record grow, one that has gates and routes orders from `on_signal`
+without an executor as well. Attaching, detaching or swapping an executor empties the record; so do,
+without an executor, attaching the first gate and detaching the last one.
+
+The two legs of an OCO count as one: a cancel of either leg, or a report that either is finished, drops
+both, because the venue cancels the other leg when one fills or is cancelled. Without an executor only
+the first leg is on record: the host gives the second one its id.
+
+A modify of an id that is not on record is not put to the gates. With an executor `on_signal` sees it and
+the executor is sent nothing; without one and with a gate attached nobody sees it. Both leave a reason
+ending in `[unknown_order]`. With neither, `on_signal` sees every modify.
 
 ---
 

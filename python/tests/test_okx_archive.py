@@ -68,6 +68,12 @@ _ROWS = [
 ]
 
 
+# Numbers ``float()`` accepts and the tape cannot hold as a price or a
+# quantity: not finite, not above zero, too large for int64 with 8
+# decimals, and small enough to round to zero there.
+_BAD_NUMBERS = ("nan", "inf", "-inf", "0", "-1", "1e11", "1e-9")
+
+
 def _csv_bytes(rows=_ROWS, *, inst="BTC-USDT-SWAP", layout="current") -> bytes:
     lines = []
     if layout == "current":
@@ -193,6 +199,30 @@ class OkxConvertTests(unittest.TestCase):
                            "BTC-USDT-SWAP,1,buy,42897.9,8.0,1705248000179\n"
                            "BTC-USDT-SWAP,2,buy,,8.0,1705248000180\n")
         stats = okx.trades_to_lrvx(z, self.tape, market="swap")
+        self.assertEqual((stats.trades_written, stats.rows_invalid), (1, 1))
+
+    def test_invalid_numbers_are_not_written(self) -> None:
+        good = "BTC-USDT-SWAP,1,buy,42897.9,8.0,1705248000179\n"
+        bad = [f"BTC-USDT-SWAP,2,buy,{b},8.0,1705248000180\n"
+               for b in _BAD_NUMBERS]
+        bad += [f"BTC-USDT-SWAP,2,buy,42897.9,{b},1705248000180\n"
+                for b in _BAD_NUMBERS]
+        z = _build_raw_zip(self.tmp / "BTC-USDT-SWAP-trades-2024-01-15.zip",
+                           _HEADER + "\n" + good + "".join(bad))
+        stats = okx.trades_to_lrvx(z, self.tape, market="swap")
+        self.assertEqual((stats.trades_written, stats.rows_invalid),
+                         (1, len(bad)))
+        self.assertEqual(_trades(self.tape), [
+            (1, 0, 800_000_000, 4_289_790_000_000, 1_705_248_000_179_000_000)])
+
+    def test_quantity_is_checked_after_the_multiplier(self) -> None:
+        # 5e10 contracts fit the tape, ten times as many do not.
+        z = _build_raw_zip(self.tmp / "BTC-USDT-SWAP-trades-2024-01-15.zip",
+                           _HEADER + "\n"
+                           "BTC-USDT-SWAP,1,buy,42897.9,8.0,1705248000179\n"
+                           "BTC-USDT-SWAP,2,buy,42897.9,5e10,1705248000180\n")
+        stats = okx.trades_to_lrvx(z, self.tape, market="swap",
+                                   qty_multiplier=10.0)
         self.assertEqual((stats.trades_written, stats.rows_invalid), (1, 1))
 
     def test_header_only_file_is_empty_not_an_error(self) -> None:

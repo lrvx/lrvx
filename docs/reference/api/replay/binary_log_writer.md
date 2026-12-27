@@ -44,6 +44,7 @@ public:
 
   void flush();
   void close();
+  bool failed() const;
 
   WriterStats stats() const;
   std::filesystem::path currentSegmentPath() const;
@@ -92,6 +93,7 @@ public:
 | `writeBook(header, bids, asks)` | Write a book update. Returns `true` on success. |
 | `flush()` | Flush internal buffers to disk. |
 | `close()` | Close current segment, write index and header. |
+| `failed()` | `true` once a segment could not be opened, or a write, flush or close of one failed. Never goes back to `false`, and moves with the writer. |
 | `stats()` | Returns write statistics. |
 | `currentSegmentPath()` | Returns path to current segment file. |
 | `setMetadata(meta)` | Replace the recording metadata. Callable during recording. |
@@ -141,7 +143,16 @@ writer.flush();
 
 // Close cleanly
 writer.close();
+if (writer.failed())
+{
+  // Some of what was written is not on disk.
+}
 ```
+
+An event waits in a buffer after its write call returned `true`: in the stdio buffer, and with
+compression in the block that is still being filled. A full disk can therefore show only when the
+buffer is flushed or the segment is closed. `flush()` and `close()` return nothing; `failed()` after
+`close()` says whether everything reached the file.
 
 ## Custom Rotation Callback
 

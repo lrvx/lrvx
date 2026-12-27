@@ -1230,13 +1230,17 @@ def build_server() -> Server:
                 description=(
                     "Static-analysis check for the most common backtest "
                     "bug: lookahead bias. Walks the strategy code's AST "
-                    "and flags .shift(-N) and np.roll(a, -N), forward-index "
+                    "and flags .shift(-N) and np.roll(a, -N), backfill "
+                    "(bfill/backfill/fillna with a backfill method), centered "
+                    "rolling windows, negative diff/pct_change, forward-index "
                     "arithmetic like df.iloc[i+1], forward slices like "
                     "close[i:i+3], open-upper slices inside per-bar "
                     "callbacks, and attribute names that look future-dated "
-                    "(next_*, future_*, lookahead_*). Only literal offsets "
-                    "are resolved; an offset held in a variable is not "
-                    "flagged. Heuristic, not a proof. Run before trusting "
+                    "(next_*, future_*, lookahead_*). The pandas shift, "
+                    "backfill, fillna, diff and pct_change checks skip "
+                    "literal column axes (1 or 'columns'). Only literal "
+                    "offsets and options are resolved. Heuristic, not a proof. "
+                    "Run before trusting "
                     "any backtest result."
                 ),
                 inputSchema={

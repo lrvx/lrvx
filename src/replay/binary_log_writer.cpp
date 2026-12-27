@@ -10,11 +10,12 @@
 #include "lrvx/replay/writers/binary_log_writer.h"
 #include "lrvx/replay/ops/compression.h"
 
+#include "closing_metadata.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 
 namespace lrvx::replay
 {
@@ -55,7 +56,8 @@ BinaryLogWriter::BinaryLogWriter(BinaryLogWriter&& other) noexcept
       _compress_buffer(std::move(other._compress_buffer)),
       _block_event_count(other._block_event_count),
       _block_first_timestamp(other._block_first_timestamp),
-      _payload_buffer(std::move(other._payload_buffer))
+      _payload_buffer(std::move(other._payload_buffer)),
+      _failed(other._failed)
 {
   other._file = nullptr;
 }
@@ -80,6 +82,7 @@ BinaryLogWriter& BinaryLogWriter::operator=(BinaryLogWriter&& other) noexcept
     _block_event_count = other._block_event_count;
     _block_first_timestamp = other._block_first_timestamp;
     _payload_buffer = std::move(other._payload_buffer);
+    _failed = other._failed;
     other._file = nullptr;
   }
   return *this;
@@ -139,6 +142,7 @@ bool BinaryLogWriter::ensureOpen()
   _file = std::fopen(_current_path.string().c_str(), "wb");
   if (!_file)
   {
+    _failed = true;
     return false;
   }
   if (_config.stdio_buffer_size > 0)
@@ -163,7 +167,7 @@ bool BinaryLogWriter::ensureOpen()
   }
 
   // Write placeholder header (will be updated on close)
-  if (std::fwrite(&_segment_header, sizeof(_segment_header), 1, _file) != 1)
+  if (!writeBytes(&_segment_header, sizeof(_segment_header)))
   {
     std::fclose(_file);
     _file = nullptr;
@@ -206,6 +210,13 @@ bool BinaryLogWriter::maybeRotate(size_t needed_bytes)
   return true;
 }
 
+bool BinaryLogWriter::writeBytes(const void* data, size_t size)
+{
+  const bool ok = std::fwrite(data, 1, size, _file) == size;
+  noteResult(ok);
+  return ok;
+}
+
 bool BinaryLogWriter::writeFrame(EventType type, const void* payload, size_t size)
 {
   std::lock_guard lock(_mutex);
@@ -229,11 +240,11 @@ bool BinaryLogWriter::writeFrame(EventType type, const void* payload, size_t siz
   header.type = static_cast<uint8_t>(type);
   header.rec_version = 1;
 
-  if (std::fwrite(&header, sizeof(header), 1, _file) != 1)
+  if (!writeBytes(&header, sizeof(header)))
   {
     return false;
   }
-  if (std::fwrite(payload, 1, size, _file) != size)
+  if (!writeBytes(payload, size))
   {
     return false;
   }
@@ -381,6 +392,7 @@ bool BinaryLogWriter::flushBlock()
   size_t max_compressed = Compressor::maxCompressedSize(_config.compression, _block_buffer.size());
   if (max_compressed == 0)
   {
+    _failed = true;
     return false;  // Compression not available
   }
 
@@ -391,6 +403,7 @@ bool BinaryLogWriter::flushBlock()
 
   if (compressed_size == 0)
   {
+    _failed = true;
     return false;  // Compression failed
   }
 
@@ -400,18 +413,18 @@ bool BinaryLogWriter::flushBlock()
   block_header.original_size = static_cast<uint32_t>(_block_buffer.size());
   block_header.event_count = _block_event_count;
 
-  if (std::fwrite(&block_header, sizeof(block_header), 1, _file) != 1)
+  if (!writeBytes(&block_header, sizeof(block_header)))
   {
     return false;
   }
-  if (std::fwrite(_compress_buffer.data(), 1, compressed_size, _file) != compressed_size)
+  if (!writeBytes(_compress_buffer.data(), compressed_size))
   {
     return false;
   }
 
   // Flush stdio buffer to kernel so the complete block is visible to external
   // readers (e.g. rsync) even if the process is killed before close().
-  std::fflush(_file);
+  noteResult(std::fflush(_file) == 0);
 
   size_t total_written = sizeof(CompressedBlockHeader) + compressed_size;
   _segment_bytes += total_written;
@@ -471,11 +484,11 @@ bool BinaryLogWriter::writeTrade(const TradeRecord& trade)
     header.type = static_cast<uint8_t>(EventType::Trade);
     header.rec_version = 1;
 
-    if (std::fwrite(&header, sizeof(header), 1, _file) != 1)
+    if (!writeBytes(&header, sizeof(header)))
     {
       return false;
     }
-    if (std::fwrite(&trade, sizeof(trade), 1, _file) != 1)
+    if (!writeBytes(&trade, sizeof(trade)))
     {
       return false;
     }
@@ -542,11 +555,11 @@ bool BinaryLogWriter::writeOptionQuote(const OptionQuoteRecord& quote)
     header.type = static_cast<uint8_t>(EventType::OptionQuote);
     header.rec_version = 1;
 
-    if (std::fwrite(&header, sizeof(header), 1, _file) != 1)
+    if (!writeBytes(&header, sizeof(header)))
     {
       return false;
     }
-    if (std::fwrite(&quote, sizeof(quote), 1, _file) != 1)
+    if (!writeBytes(&quote, sizeof(quote)))
     {
       return false;
     }
@@ -629,11 +642,11 @@ bool BinaryLogWriter::writePoolState(const PoolStateRecordHeader& hdr, const voi
     frame_hdr.type = static_cast<uint8_t>(EventType::PoolState);
     frame_hdr.rec_version = 1;
 
-    if (std::fwrite(&frame_hdr, sizeof(frame_hdr), 1, _file) != 1)
+    if (!writeBytes(&frame_hdr, sizeof(frame_hdr)))
     {
       return false;
     }
-    if (std::fwrite(frame_payload, 1, frame_payload_size, _file) != frame_payload_size)
+    if (!writeBytes(frame_payload, frame_payload_size))
     {
       return false;
     }
@@ -724,11 +737,11 @@ bool BinaryLogWriter::writeBook(const BookRecordHeader& hdr, std::span<const Boo
     frame_hdr.type = static_cast<uint8_t>(type);
     frame_hdr.rec_version = 1;
 
-    if (std::fwrite(&frame_hdr, sizeof(frame_hdr), 1, _file) != 1)
+    if (!writeBytes(&frame_hdr, sizeof(frame_hdr)))
     {
       return false;
     }
-    if (std::fwrite(payload, 1, payload_size, _file) != payload_size)
+    if (!writeBytes(payload, payload_size))
     {
       return false;
     }
@@ -770,7 +783,7 @@ void BinaryLogWriter::flush()
   std::lock_guard lock(_mutex);
   if (_file)
   {
-    std::fflush(_file);
+    noteResult(std::fflush(_file) == 0);
   }
 }
 
@@ -781,11 +794,12 @@ void BinaryLogWriter::updateSegmentHeader()
     return;
   }
 
-  // Seek to beginning and rewrite header with updated stats
-  long current_pos = std::ftell(_file);
-  std::fseek(_file, 0, SEEK_SET);
-  std::fwrite(&_segment_header, sizeof(_segment_header), 1, _file);
-  std::fseek(_file, current_pos, SEEK_SET);
+  // Seek to beginning and rewrite header with updated stats. Back to the end
+  // rather than to a position ftell gave: it returns a long, which on Windows
+  // cannot hold one past 2 GiB.
+  noteResult(std::fseek(_file, 0, SEEK_SET) == 0);
+  writeBytes(&_segment_header, sizeof(_segment_header));
+  noteResult(std::fseek(_file, 0, SEEK_END) == 0);
 }
 
 void BinaryLogWriter::writeIndex()
@@ -810,14 +824,13 @@ void BinaryLogWriter::writeIndex()
       Crc32::compute(_index_entries.data(), _index_entries.size() * sizeof(IndexEntry));
 
   // Write index header
-  if (std::fwrite(&idx_header, sizeof(idx_header), 1, _file) != 1)
+  if (!writeBytes(&idx_header, sizeof(idx_header)))
   {
     return;
   }
 
   // Write index entries
-  if (std::fwrite(_index_entries.data(), sizeof(IndexEntry), _index_entries.size(), _file) !=
-      _index_entries.size())
+  if (!writeBytes(_index_entries.data(), _index_entries.size() * sizeof(IndexEntry)))
   {
     return;
   }
@@ -856,9 +869,9 @@ void BinaryLogWriter::closeInternal()
     updateSegmentHeader();
     if (_config.sync_on_rotate)
     {
-      std::fflush(_file);
+      noteResult(std::fflush(_file) == 0);
     }
-    std::fclose(_file);
+    noteResult(std::fclose(_file) == 0);
     _file = nullptr;
     _header_written = false;
     _segment_bytes = 0;
@@ -873,27 +886,7 @@ void BinaryLogWriter::close()
   // Write metadata.json if metadata is set
   if (_metadata)
   {
-    // Update recording_end timestamp
-    auto now = std::chrono::system_clock::now();
-    auto time_t_now = std::chrono::system_clock::to_time_t(now);
-    std::tm tm_utc{};
-#ifdef _WIN32
-    gmtime_s(&tm_utc, &time_t_now);
-#else
-    gmtime_r(&time_t_now, &tm_utc);
-#endif
-    char buf[64];
-    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", &tm_utc);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                  now.time_since_epoch())
-                  .count() %
-              1000;
-    char iso_buf[80];
-    std::snprintf(iso_buf, sizeof(iso_buf), "%s.%03dZ", buf, static_cast<int>(ms));
-    _metadata->recording_end = iso_buf;
-    _metadata->total_trades = _stats.trades_written;
-    _metadata->total_book_updates = _stats.book_updates_written;
-
+    detail::completeMetadata(*_metadata, _stats);
     _metadata->save(RecordingMetadata::metadataPath(_config.output_dir));
   }
 }
@@ -902,6 +895,12 @@ WriterStats BinaryLogWriter::stats() const
 {
   std::lock_guard lock(_mutex);
   return _stats;
+}
+
+bool BinaryLogWriter::failed() const
+{
+  std::lock_guard lock(_mutex);
+  return _failed;
 }
 
 std::filesystem::path BinaryLogWriter::currentSegmentPath() const

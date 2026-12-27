@@ -13,7 +13,7 @@ All aggregation functions share the same input signature:
 | `quantities` | `float64[]` | Trade quantities |
 | `is_buy` | `uint8[]` | Buy/sell flag (non-zero = buy, 0 = sell) |
 
-`is_buy` is the inverse of the `side` field on `PyTrade` from [`DataReader`](replay.md#pytrade-dtype), where `0 = buy` and `1 = sell`. Convert with `(trades['side'] == 0).astype(np.uint8)` — passing `side` straight through inverts every bar's buy volume.
+`is_buy` is the inverse of the `side` field on `PyTrade` from [`DataReader`](replay.md#pytrade-dtype), where `0 = buy` and `1 = sell`. Convert with `(trades['side'] == 0).astype(np.uint8)` — passing `side` straight through inverts every bar's buy volume (price times quantity, in the quote currency).
 
 **Returns:** `numpy.ndarray` with `PyExtBar` structured dtype. Only fully
 closed bars are returned -- a trailing bar still open when the trade array
@@ -33,8 +33,8 @@ batch function.
 | `high_raw` | `int64` | High price * 10^8 |
 | `low_raw` | `int64` | Low price * 10^8 |
 | `close_raw` | `int64` | Close price * 10^8 |
-| `volume_raw` | `int64` | Total volume * 10^8 |
-| `buy_volume_raw` | `int64` | Buy volume * 10^8 |
+| `volume_raw` | `int64` | Total notional volume (price times quantity, in the quote currency) * 10^8 |
+| `buy_volume_raw` | `int64` | Buy-side notional volume (price times quantity, in the quote currency) * 10^8 |
 | `trade_count` | `int64` | Number of trades in bar |
 | `close_reason` | `uint8` | Why the bar closed: `0` threshold, `2` forced, `3` warmup. Every bar this batch path returns closed on its own threshold, so `0` here. |
 
@@ -70,7 +70,7 @@ bars = lrvx.aggregate_tick_bars(timestamps, prices, quantities, is_buy,
 
 ### `aggregate_volume_bars(..., volume_threshold)`
 
-Aggregate trades into bars when cumulative volume exceeds a threshold.
+Aggregate trades into bars when cumulative notional volume (price times quantity, in the quote currency) reaches a threshold.
 
 ```python
 bars = lrvx.aggregate_volume_bars(timestamps, prices, quantities, is_buy,
@@ -79,7 +79,9 @@ bars = lrvx.aggregate_volume_bars(timestamps, prices, quantities, is_buy,
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `volume_threshold` | `float` | Volume per bar. At least one raw volume unit (`1e-8`), otherwise `ValueError` |
+| `volume_threshold` | `float` | Notional volume per bar (price times quantity, in the quote currency). At least one raw volume unit (`1e-8`), otherwise `ValueError` |
+
+To convert a target number of coins into the threshold, multiply the number of coins by the current price (for example, 10 coins at a price of 100 means `volume_threshold=1000.0`).
 
 ### `aggregate_range_bars(..., range_size)`
 

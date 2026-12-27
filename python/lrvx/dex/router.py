@@ -14,10 +14,10 @@ wei-exact and the live pools stay put.
 """
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import List, Optional, Sequence, Tuple
 
-from . import Amount, Pool, Quote, Token
+from . import Amount, Pool, Quote, Token, _DEX_CTX
 
 
 def _comparable(quotes: Sequence[Tuple[Pool, Quote]]) -> List[int]:
@@ -60,12 +60,13 @@ class Router:
 
     def table(self, amount, into=None):
         """A comparison table: output and price impact per venue, best first."""
-        qs = self.quotes(amount, into)
-        outs = _comparable(qs)
-        order = sorted(range(len(qs)), key=outs.__getitem__, reverse=True)
-        rows = [{"venue": p.venue, "out": repr(q.out), "out_human": float(q.out.human),
-                 "impact_pct": float(q.price_impact * 100)}
-                for p, q in (qs[i] for i in order)]
+        with localcontext(_DEX_CTX):
+            qs = self.quotes(amount, into)
+            outs = _comparable(qs)
+            order = sorted(range(len(qs)), key=outs.__getitem__, reverse=True)
+            rows = [{"venue": p.venue, "out": repr(q.out), "out_human": float(q.out.human),
+                     "impact_pct": float(q.price_impact * 100)}
+                    for p, q in (qs[i] for i in order)]
         try:
             import pandas as pd
             return pd.DataFrame(rows)

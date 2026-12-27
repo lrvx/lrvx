@@ -1761,9 +1761,9 @@ extern "C"
   // and at least one event was written, the rule every merge call follows
   // (LrvxMergeResult.success, lrvx_segment_merge_dir_report). It returns 0
   // when no segment was merged, with the reason in the last error, and 0 when
-  // it merged some segments and could not open others: the segments that
-  // opened are still written to the output, and the last error names each one
-  // it skipped ("merged N segment(s); skipped: Cannot open: <path>; ...").
+  // some segments could not be opened or are damaged: what could be read is
+  // still written to the output, and the last error names each of them
+  // ("merged N segment(s); errors: Cannot open: <path>; ...").
   LRVX_EXPORT(group = "segment")
   uint8_t lrvx_segment_validate(const char* path);
   LRVX_EXPORT(group = "segment")
@@ -2266,6 +2266,14 @@ extern "C"
     uint64_t bytes_written;
   } LrvxExportResult;
 
+  // merge, split, export, recompress and the extracts write to a temporary
+  // file beside the output and rename it over the output when it is complete.
+  // The output may be an input (a CSV or JSON export refuses that), and after
+  // a failure a file that was at the output is as it was. A damaged input is a
+  // failure; a merge still writes what it could read of its inputs, but only
+  // when no file is at the output, and segments_merged counts the inputs that
+  // were read whole. The reason for success = 0 is in lrvx_last_error_message.
+  //
   // merge: input_paths is one buffer holding num_paths consecutive
   // NUL-terminated paths, back to back ("a.lrvx\0b.lrvx\0"). The function
   // walks forward exactly num_paths times and has no way to notice a buffer
@@ -2287,10 +2295,11 @@ extern "C"
   // counts go to *result_out, the path of the segment written to
   // output_path_out and the errors to errors_out, one per line ("\n"
   // between them, none after the last). A segment that could not be opened is
-  // an error line ("Cannot open: <path>") while the others are still merged.
+  // an error line ("Cannot open: <path>") while the others are still merged;
+  // a damaged one is a line too, and gives the events that could be read.
   // Both strings are truncated to their buffer and always terminated; any of
-  // the three outputs may be NULL. On failure the first error is also in
-  // lrvx_last_error_message.
+  // the three outputs may be NULL. On failure the errors are also in
+  // lrvx_last_error_message, joined with "; ".
   LRVX_EXPORT(group = "segment")
   uint8_t lrvx_segment_merge_dir_report(const char* input_dir, const char* output_dir,
                                         LrvxMergeResult* result_out, char* output_path_out,
@@ -2308,8 +2317,8 @@ extern "C"
                                        const uint32_t* symbols, uint32_t num_symbols);
 
   // recompress returns 0, and the two extracts return 0 events, when the
-  // input cannot be read or the output cannot be written, with the reason in
-  // lrvx_last_error_message. An extract that matches nothing also returns 0
+  // input cannot be read whole or the output cannot be written, with the
+  // reason in lrvx_last_error_message. An extract that matches nothing also returns 0
   // and records no error: call lrvx_clear_last_error first and read
   // lrvx_last_error_code after to tell the two apart.
   LRVX_EXPORT(group = "segment")
@@ -2823,15 +2832,17 @@ extern "C"
   // ============================================================
   // RiskManager — pre-trade hook callable from runner / live engine.
   //
-  // The `allow` callback is invoked synchronously on every signal a
-  // strategy emits, *before* the user's on_signal callback fires. Returning
-  // 0 (deny) drops the signal entirely; returning 1 (allow) lets it
-  // propagate. Use this to enforce risk limits, kill switches, or
-  // jurisdiction-specific rules without modifying the strategy itself.
+  // The `allow` callback is invoked synchronously on every signal that can
+  // add risk ("The gates of each runner" below), *before* the user's
+  // on_signal callback fires. Returning 0 (deny) drops the signal entirely;
+  // returning 1 (allow) lets it propagate. Use this to enforce risk limits,
+  // kill switches, or jurisdiction-specific rules without modifying the
+  // strategy itself.
   //
-  // The signal pointer passed to `allow` aliases the same LrvxSignal that
-  // would otherwise be delivered to on_signal — fields are read-only;
-  // mutations are not propagated.
+  // The signal passed to `allow` holds what on_signal would be shown, except
+  // for a Modify: a gate sees the order it would become, on_signal the
+  // request (LRVX_SIGNAL_TYPE_MODIFY, new_price, new_quantity). The pointer
+  // is good for the call and the fields are read-only.
   //
   // What a gate owes the caller when it cannot answer — this applies to
   // KillSwitch.check and OrderValidator.validate below as much as to
@@ -2845,28 +2856,56 @@ extern "C"
   //
   // The gates of each runner, in one place.
   //
-  //   What is never asked, on any runner. A Cancel, a CancelAll and a Modify
-  //   pass unasked: they add no exposure, and a triggered kill switch must
-  //   not hold back a cancel. A reduce-only order passes unasked as well, so
-  //   that a tightened limit cannot hold a strategy in a position. The three
-  //   runners share the one rule (passesPreTradeGatesUnasked in
+  //   What is never asked, on any runner. A Cancel and a CancelAll pass
+  //   unasked: they add no exposure, and a triggered kill switch must not
+  //   hold back a cancel. A reduce-only order passes unasked as well, so
+  //   that a tightened limit cannot hold a strategy in a position, and so
+  //   does a Modify of one. The three runners share the one rule
+  //   (passesPreTradeGatesUnasked and modifyPassesPreTradeGatesUnasked in
   //   lrvx/strategy/signal.h).
   //
+  //   Modify. It can make a resting order larger or move it through the
+  //   market, so it passes unasked only when it surely adds no risk: the
+  //   price the order works at stays, and the new quantity is not above what
+  //   is left of the order (its quantity minus the fills the runner knows
+  //   of). Any other Modify is put to the gates as the order it would
+  //   become, in the form of a new order: order_id, symbol, side and
+  //   order_type of the order (a limit is LRVX_SIGNAL_TYPE_LIMIT, not
+  //   LRVX_SIGNAL_TYPE_MODIFY), the new quantity, and the new price where
+  //   the order works -- trigger_price of a stop-market, take-profit-market
+  //   or trailing order, price of every other. new_price and new_quantity
+  //   are 0. A gate tells it from a new order by the order_id, which it has
+  //   been shown before; one that adds up what it let through keeps that by
+  //   order_id and replaces the entry instead of adding to it. A refused
+  //   Modify leaves the order working as it was. A Modify of an id the
+  //   runner does not know gives the gates nothing to judge, so they are not
+  //   asked: see lrvx_runner_order_closed for a runner and a live engine; in
+  //   a backtest the executor answers it.
+  //
   //   Runner and live engine. Every other signal -- an order that is not
-  //   reduce-only, an OCO, either liquidity signal -- is put to the kill
-  //   switch, the order validator and the risk manager, in that order. The
+  //   reduce-only, an OCO (as one signal with both prices), either liquidity
+  //   signal, a Modify as above -- is put to the kill switch, the order
+  //   validator and the risk manager, in that order. The
   //   first that returns 0 drops it: on_signal, the executor and the PnL /
   //   storage observers do not see it. A signal that passes, asked or not,
   //   goes to on_signal, then to the executor, then to the observers.
   //   on_signal is an observer too: with a NULL on_signal the gates are
-  //   asked and the executor is called exactly the same.
+  //   asked and the executor is called exactly the same. To judge a Modify
+  //   the runner keeps the orders it let through, also with no executor
+  //   attached: a host that routes orders from on_signal reports the fills
+  //   (lrvx_runner_on_order_event) and the orders that ended
+  //   (lrvx_runner_order_closed), or what is left reads too high and the
+  //   record grows.
   //
   //   Backtest runner. Every other signal that creates an order is put to
   //   the gates: Market, Limit, the Stop and TakeProfit pairs, TrailingStop,
-  //   and each of the two legs of an OCO (either leg refused drops the
-  //   pair). The order is the same: kill switch, order validator, risk
-  //   manager. A kill switch that returned 0 stays triggered for the rest of
-  //   the run.
+  //   and each of the two legs of an OCO, a limit order each (either leg
+  //   refused drops the pair), and a Modify as above. The order is the same:
+  //   kill switch, order validator, risk manager. A kill switch that
+  //   returned 0 stays triggered for the rest of the run. What is left of an
+  //   order is the simulator's count; an executor attached with
+  //   lrvx_backtest_runner_set_executor reports no fill to the runner, so
+  //   there it is the whole quantity the order was last given.
   //
   // What the emitter learns of a drop. The emit that produced the signal has
   // already returned an order id, so a drop by any of the three gates leaves
@@ -3477,9 +3516,10 @@ extern "C"
                                      void* user_data);
 
   // Attach (or detach with rm = NULL) a risk manager to this engine.
-  // The risk manager's `allow` callback fires on every signal before
-  // it reaches the user-supplied on_signal callback. Safe to call before
-  // or after start(); the engine takes a non-owning reference.
+  // The risk manager's `allow` callback fires on every signal that can add
+  // risk ("The gates of each runner" at LrvxRiskManagerCallbacks) before it
+  // reaches the user-supplied on_signal callback. Safe to call before or
+  // after start(); the engine takes a non-owning reference.
   LRVX_EXPORT(group = "risk")
   void lrvx_live_engine_set_risk_manager(LrvxLiveEngineHandle engine,
                                          LrvxRiskManagerHandle rm);
@@ -3519,7 +3559,8 @@ extern "C"
                                      LrvxExecutorHandle executor);
 
   // The engine's counterpart of lrvx_runner_order_closed, over the record its
-  // strategies share.
+  // strategies share. The gates and the executor are the engine's, so the
+  // record is kept while any one of them is attached to it.
   LRVX_EXPORT(group = "execution")
   void lrvx_live_engine_order_closed(LrvxLiveEngineHandle engine, uint64_t order_id);
 
@@ -3638,13 +3679,13 @@ extern "C"
 
   // Attach (or detach with rm = NULL) a risk manager to this runner.
   // Same semantics as lrvx_live_engine_set_risk_manager — the `allow`
-  // callback fires synchronously on every signal before on_signal does.
+  // callback fires synchronously, before on_signal does.
   LRVX_EXPORT(group = "risk")
   void lrvx_runner_set_risk_manager(LrvxRunnerHandle runner,
                                     LrvxRiskManagerHandle rm);
 
   // Same shape: attach/detach a kill-switch and an order validator.
-  // Evaluation order on every signal: KillSwitch → OrderValidator → RiskManager.
+  // Evaluation order: KillSwitch → OrderValidator → RiskManager.
   LRVX_EXPORT(group = "risk")
   void lrvx_runner_set_kill_switch(LrvxRunnerHandle runner,
                                    LrvxKillSwitchHandle ks);
@@ -3678,24 +3719,37 @@ extern "C"
   void lrvx_runner_set_executor(LrvxRunnerHandle runner,
                                 LrvxExecutorHandle executor);
 
-  // Tells the runner an order it forwarded to the executor has reached a
-  // terminal state (filled, cancelled by the venue, rejected, expired). With
-  // an executor attached the runner keeps every order that can rest, by id,
-  // so a later Modify can be sent as that order with its price and quantity
-  // changed. Nothing tells it of a fill, so the host calls this when it
-  // learns the order is finished and the entry is dropped; an id that is not
-  // on record is ignored. A market, IOC or FOK order is never kept and needs
-  // no call, and a Cancel the strategy emits drops the entry by itself.
+  // Tells the runner an order has reached a terminal state (filled,
+  // cancelled by the venue, rejected, expired). While an executor or a
+  // pre-trade gate is attached the runner keeps every order that can rest
+  // and passed the gates, by id: a later Modify is judged against that order
+  // and sent as it with its price and quantity changed. The host calls this
+  // when it learns the order is finished and the entry is dropped; an id
+  // that is not on record is ignored. A fill reported with
+  // lrvx_runner_on_order_event counts on the entry and does not drop it, not
+  // even the last one, so a host that never makes this call lets the record
+  // grow -- one that has gates and routes orders from on_signal without an
+  // executor as well. A market, IOC or FOK order is never kept and needs no
+  // call, and a Cancel the strategy emits drops the entry by itself.
+  // Attaching, detaching or swapping an executor empties the record; so do,
+  // without an executor, attaching the first gate and detaching the last
+  // one.
   //
   // The two legs of an OCO leave the record together: the venue cancels the
   // other leg when one fills or is cancelled, so a Cancel of either leg, or
-  // this call with either leg's id, drops both.
+  // this call with either leg's id, drops both. Without an executor only the
+  // first leg is on record, under the id the emit returned: the host gives
+  // the second one its id.
   //
-  // A Modify that names an id not on record (never forwarded, not an order
-  // that rests, cancelled, or reported closed here) is not sent to the
-  // executor: lrvx_emit_modify returns with the reason in
+  // A Modify that names an id not on record (never seen, not an order that
+  // rests, cancelled, or reported closed here) is not put to the gates. With
+  // an executor on_signal sees it and the executor is sent nothing; without
+  // one, and with a gate attached, on_signal does not see it either. Both
+  // times lrvx_emit_modify returns with the reason in
   // lrvx_last_error_message, ending in "[unknown_order]". Call
-  // lrvx_clear_last_error first and read lrvx_last_error_code after.
+  // lrvx_clear_last_error first and read lrvx_last_error_code after. With
+  // neither an executor nor a gate nothing is on record and on_signal sees
+  // every Modify.
   LRVX_EXPORT(group = "execution")
   void lrvx_runner_order_closed(LrvxRunnerHandle runner, uint64_t order_id);
 
@@ -3711,14 +3765,19 @@ extern "C"
   // event->status is an lrvx::OrderEventStatus code and event->order_type an
   // lrvx::OrderType code, as in the events a strategy receives; fill_qty_raw
   // and fill_price_raw are this fill's own quantity and price, not the
-  // order's running totals. The strategy that issued the order (its id is
-  // order_id >> 32) receives the event, and the second leg of an OCO goes to
-  // the strategy of its first leg while the pair is on record (report a
-  // leg's events before lrvx_runner_order_closed). An id no attached
-  // strategy issued goes to every strategy subscribed to the symbol and
-  // counts in no position. Runs the callbacks on the calling thread. A
-  // status, side or order type outside its range is refused: nothing is
-  // delivered and the reason is in lrvx_last_error_message.
+  // order's running totals. A positive fill_qty_raw, whatever the status,
+  // comes off what is left of the order on record (see
+  // lrvx_runner_order_closed) before any strategy hears of the event, so the
+  // gates judge a Modify emitted from on_fill against the rest of the order.
+  //
+  // The strategy that issued the order (its id is order_id >> 32) receives
+  // the event, and the second leg of an OCO goes to the strategy of its
+  // first leg while the pair is on record (report a leg's events before
+  // lrvx_runner_order_closed). An id no attached strategy issued goes to
+  // every strategy subscribed to the symbol and counts in no position. Runs
+  // the callbacks on the calling thread. A status, side or order type
+  // outside its range is refused: nothing is delivered and the reason is in
+  // lrvx_last_error_message.
   //
   // Positions are per strategy, as in a backtest: each strategy attached to
   // a runner or a live engine reads the net position of the fills reported
@@ -3980,9 +4039,9 @@ extern "C"
 
   // The backtest runner's gates. All four hooks are optional (NULL =
   // no-op). Which signals are asked, which pass unasked (Cancel, CancelAll,
-  // Modify, reduce-only orders) and what a drop leaves in the last error
-  // are described with the runner's and the live engine's under
-  // "The gates of each runner" at LrvxRiskManagerCallbacks.
+  // reduce-only orders, a Modify that surely adds no risk) and what a drop
+  // leaves in the last error are described with the runner's and the live
+  // engine's under "The gates of each runner" at LrvxRiskManagerCallbacks.
   LRVX_EXPORT(group = "backtestrunner_replay")
   void lrvx_backtest_runner_set_risk_manager(LrvxBacktestRunnerHandle runner,
                                              LrvxRiskManagerHandle rm);

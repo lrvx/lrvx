@@ -4,7 +4,7 @@ Order flow and volume analysis tools: footprint bars, volume profile, and market
 
 ## FootprintBar
 
-Tracks bid/ask volume at each price level within a bar for order flow analysis.
+Tracks bid/ask volume (in units of the instrument) at each price level within a bar for order flow analysis.
 
 ```python
 fp = lrvx.FootprintBar(tick_size=0.01)
@@ -34,11 +34,11 @@ fp.add_trades(
 
 #### `total_delta() -> float`
 
-Net delta (buy volume - sell volume).
+Net delta (buy volume - sell volume), in units of the instrument.
 
 #### `total_volume() -> float`
 
-Total volume across all levels.
+Total volume across all levels, in units of the instrument.
 
 #### `num_levels() -> int`
 
@@ -57,19 +57,19 @@ for lvl in fp.levels():
 | Key | Type | Description |
 |-----|------|-------------|
 | `price` | `float` | Price level |
-| `bid_volume` | `float` | Buy volume at level |
-| `ask_volume` | `float` | Sell volume at level |
-| `delta` | `float` | Bid - ask volume |
+| `bid_volume` | `float` | Sell volume at level (in units of the instrument) |
+| `ask_volume` | `float` | Buy volume at level (in units of the instrument) |
+| `delta` | `float` | Ask - bid volume (in units of the instrument) |
 | `imbalance_ratio` | `float` | Volume imbalance ratio |
-| `total_volume` | `float` | Total volume at level |
+| `total_volume` | `float` | Total volume at level (in units of the instrument) |
 
 #### `highest_buying_pressure() -> float`
 
-Price with the most buy volume.
+Price with the most buy volume (in units of the instrument).
 
 #### `highest_selling_pressure() -> float`
 
-Price with the most sell volume.
+Price with the most sell volume (in units of the instrument).
 
 #### `strongest_imbalance(threshold=0.7) -> float | None`
 
@@ -83,7 +83,7 @@ Reset all data.
 
 ## VolumeProfile
 
-Volume distribution across price levels. Computes POC, value area, and per-level delta.
+Volume distribution (price times quantity, in the quote currency) across price levels. Computes POC, value area, and per-level delta.
 
 ```python
 vp = lrvx.VolumeProfile(tick_size=0.01)
@@ -101,11 +101,11 @@ Add trades from numpy arrays (GIL released).
 
 #### `poc() -> float`
 
-Point of Control — price level with the highest volume.
+Point of Control — price level with the highest notional volume (price times quantity, in the quote currency).
 
 #### `value_area_high() -> float`
 
-Upper bound of the value area (70% of volume).
+Upper bound of the value area (70% of notional volume, price times quantity, in the quote currency).
 
 #### `value_area_low() -> float`
 
@@ -113,11 +113,11 @@ Lower bound of the value area.
 
 #### `total_volume() -> float`
 
-Total volume across all levels.
+Total notional volume across all levels (price times quantity, in the quote currency).
 
 #### `total_delta() -> float`
 
-Net delta across all levels.
+Net notional delta across all levels (price times quantity, in the quote currency).
 
 #### `num_levels() -> int`
 
@@ -130,14 +130,14 @@ All levels with volume breakdown.
 | Key | Type | Description |
 |-----|------|-------------|
 | `price` | `float` | Price level |
-| `volume` | `float` | Total volume |
-| `buy_volume` | `float` | Buy volume |
-| `sell_volume` | `float` | Sell volume |
-| `delta` | `float` | Buy - sell volume |
+| `volume` | `float` | Total notional volume (price times quantity, in the quote currency) |
+| `buy_volume` | `float` | Buy-side notional volume (price times quantity, in the quote currency) |
+| `sell_volume` | `float` | Sell-side notional volume (price times quantity, in the quote currency) |
+| `delta` | `float` | Buy - sell notional volume (price times quantity, in the quote currency) |
 
 #### `volume_at(price) -> float`
 
-Volume at a specific price level.
+Notional volume (price times quantity, in the quote currency) at a specific price level.
 
 #### `clear()`
 

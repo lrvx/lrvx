@@ -75,9 +75,10 @@ appearing or emptying. Fires on a top-of-book frame, and right after
 #### `on_bar(ctx: SymbolContext, bar: BarData)`
 
 Called on each closed OHLC bar. `bar` exposes `open`, `high`, `low`, `close`,
-`volume`, `buy_volume`, `start_time_ns`, `end_time_ns`, `bar_type`,
-`bar_type_param`, `close_reason`. Use `BacktestRunner.run_bars(...)` to replay
-historical bars or `Runner.on_bar(...)` to push live bars.
+`volume`, `buy_volume` (notional: price times quantity, in the quote currency),
+`start_time_ns`, `end_time_ns`, `bar_type`, `bar_type_param`, `close_reason`.
+Use `BacktestRunner.run_bars(...)` to replay historical bars or
+`Runner.on_bar(...)` to push live bars.
 
 `bar_type_param` is the interval in nanoseconds for time bars and the count for
 tick bars. For volume, Renko and range bars it is the threshold as a raw
@@ -210,7 +211,8 @@ Quantities are checked the same way when the symbol was registered with a quanti
 `bar_type`: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi,
 6=BpsRange. `param` is the time-bar interval in nanoseconds, the tick count,
 or for volume, Renko and range bars the threshold as a raw fixed-point value
-(`threshold * 10**8`), the same as the bar's `bar_type_param`.
+(`threshold * 10**8`), the same as the bar's `bar_type_param`. A volume
+threshold is notional: price times quantity, in the quote currency.
 
 ## Class: `lrvx.SymbolContext`
 
@@ -337,7 +339,7 @@ runner.stop()
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns=0)` | Inject an order book snapshot |
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
-| `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar |
+| `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar (`volume` and `buy_volume` are notional: price times quantity, in the quote currency) |
 
 `symbol` accepts a `Symbol` object or a raw `int`.
 
@@ -352,14 +354,16 @@ runner.stop()
 | `set_order_validator(ov)` | Attach an `OrderValidator` |
 | `set_market_data_recorder(recorder)` | Attach a `MarketDataRecorderHook` or `BinaryLogRecorderHook` |
 | `set_executor(executor)` | Replace the executor |
-| `order_closed(order_id)` | Tell the runner an order it sent to the executor is finished |
+| `order_closed(order_id)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired) |
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
 | `drain()` | Wait until a threaded runner's strategies have been handed everything published so far |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. Returns a dict of counts. `lrvx engine sim` is built on it: see [What the simulator sees and does](../../how-to/engine-sim.md#what-the-simulator-sees-and-does) |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
-With an executor attached the runner keeps every order that can rest, by id, so that a strategy's `modify_order` reaches `Executor.replace` as that order with its price and quantity changed. Nothing tells the runner of a fill, so call `order_closed(order_id)` from wherever the executor learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A `cancel_order` from the strategy drops the entry by itself, and market, IOC and FOK orders are never kept. The two legs of an OCO leave the record together: a cancel of either leg, or `order_closed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled.
+While an executor or a pre-trade gate is attached the runner keeps every order that can rest and passed the gates, by id: a strategy's `modify_order` is judged against that order, and reaches `Executor.replace` as it with its price and quantity changed. Call `order_closed(order_id)` from wherever the host learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A fill reported with `on_order_event` is counted on the entry and does not drop it, not even the last one, so a host that never calls `order_closed` lets the record grow. That goes for a host that has gates and routes its orders from `on_signal`, without an executor, as well. A `cancel_order` from the strategy drops the entry by itself, and market, IOC and FOK orders are never kept. Attaching, detaching or swapping an executor empties the record; so do, without an executor, attaching the first gate and detaching the last one.
+
+The two legs of an OCO leave the record together: a cancel of either leg, or `order_closed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled. Without an executor only the first leg is on record, under the id the emit returned: the host gives the second one its id.
 
 The `Order` an `Executor` is handed carries a trailing stop's fixed distance in `trailing_offset` and the callback rate of a `trailing_stop_percent` in `trailing_bps` (basis points); exactly one of the two is above 0 for a trailing stop. `trailing_bps` used to be missing, so a percent trailing stop reached an executor with nothing to trail by. In C the order struct keeps its shape and the rate is read with `lrvx_order_trailing_bps(order)` inside the callback that was handed the order.
 
@@ -404,7 +408,41 @@ callback.
 An unknown side, status or order type raises `ValueError`. `CcxtBroker` calls it for
 every order the exchange reports: see [Order updates and fills](../../how-to/ccxt-adapter.md#order-updates-and-fills).
 
-A `modify_order` that names an id the runner does not hold (never sent, not an order that rests, cancelled, or reported closed) is not sent to the executor, and after it `lrvx.last_error()` reads `modify: order <id> is not on record with this executor ... [unknown_order]`.
+A `modify_order` that names an id the runner does not hold (never seen, not an order that rests, cancelled, or reported closed) gives the gates nothing to judge, so they are not asked:
+
+- with an executor attached, `on_signal` sees the request, the executor is sent nothing, and `lrvx.last_error()` reads `modify: order <id> is not on record with this executor ... [unknown_order]`;
+- without an executor and with a gate attached, nobody sees it, and `lrvx.last_error()` reads `modify: order <id> is not on record with this runner ... [unknown_order]`;
+- with neither, the runner keeps no record and `on_signal` sees every modify.
+
+#### What a gate sees of a modify
+
+`modify_order` can make a resting order larger or move it through the market, so it is put to the gates like a new order. It passes unasked only when it surely adds no risk: the price the order works at stays, and the new quantity is not above what is left of the order. What is left is the quantity of the order minus its fills. An order of 10 with 4 filled has 6 left: a modify to 8 at the same price is asked about, one to 6 is not. After a modify that went through, its quantity is what is left.
+
+The gate sees the order as it would become, in the form of a new order: `order_id`, `symbol`, `side` and `order_type` of the order (a limit is `"limit"`, not `"modify"`), the new quantity in `quantity`, and the new price where the order works, which is `trigger_price` for a stop-market, take-profit-market or trailing order and `price` for every other. `new_price` and `new_quantity` are 0. Nothing in the signal says that it is a modify; the `order_id` does, because the gate has been shown it before. A gate that adds up what it let through keeps it by `order_id` and replaces the entry instead of adding to it:
+
+```python
+class MaxWorking(lrvx.RiskManager):
+    def __init__(self, limit):
+        super().__init__()
+        self.limit = limit
+        self.working = {}
+
+    def allow(self, signal):
+        others = sum(qty for oid, qty in self.working.items() if oid != signal.order_id)
+        if others + signal.quantity > self.limit:
+            return False
+        self.working[signal.order_id] = signal.quantity
+        return True
+```
+
+A refused modify changes nothing: the order works on with its price and quantity, and the next modify is judged against it as it still is.
+
+Where the runner takes what is left from:
+
+- a live runner counts the fills reported with `on_order_event`, before any strategy hears of them. With none reported it takes the whole quantity, and a modify up to that passes unasked although less is left;
+- `BacktestRunner` takes the simulator's own count. An executor attached with `set_executor` reports no fill to the runner, so there it is the whole quantity the order was last given.
+
+The price of a trailing stop is its trigger. A live runner compares with the trigger last sent, which is 0 until a modify names one; the simulator with the trigger the order has trailed to, and a new price of 0 leaves that one where it is.
 
 #### Reading why a signal went nowhere
 
@@ -415,7 +453,7 @@ Every emit method (`market_buy`, `limit_sell`, `stop_market`, `cancel_order`, `m
 | `[kill_switch]` | `KillSwitch.check` returned `False` |
 | `[order_validator]` | `OrderValidator.validate` returned `False` |
 | `[risk_manager]` | `RiskManager.allow` returned `False` |
-| `[unknown_order]` | a `modify_order` named an order the runner's executor record does not hold |
+| `[unknown_order]` | a `modify_order` named an order the runner has no record of |
 
 A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
 
@@ -423,8 +461,8 @@ What is put to the gates depends on what runs the strategy:
 
 | | `Runner` and `LiveEngine` | `BacktestRunner` (and `PaperBroker`, which runs one) |
 |---|---|---|
-| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal) and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO |
-| Pass unasked | cancel, cancel-all, modify, and any reduce-only order (a `close_position`): the same rule as the backtest runner, so a triggered kill switch cannot hold back a cancel | cancel, cancel-all, modify, and any reduce-only order (a `close_position`), so a tightened limit cannot hold a strategy in a position |
+| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal), a modify that can add risk, and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO (a limit order each); and a modify that can add risk |
+| Pass unasked | cancel and cancel-all, so a triggered kill switch cannot hold back a cancel; any reduce-only order (a `close_position`) and a modify of one, so a tightened limit cannot hold a strategy in a position; a modify that surely adds no risk | the same |
 | A drop skips | `on_signal`, the executor and the PnL / storage observers | the simulator or the attached executor |
 | `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
 | Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
@@ -527,7 +565,7 @@ name.
 | `set_strategy(strategy)` | Set the strategy to backtest |
 | `run_csv(path, symbol='')` | Run backtest against a CSV file, returns stats dict |
 | `run_ohlcv(ts, close, symbol='')` | Replay close-only bars as synthetic trades (`Strategy.on_trade` fires) |
-| `run_bars(start_time_ns, end_time_ns, open, high, low, close, volume, symbol='', bar_type=0, bar_type_param=0)` | Replay full OHLCV bars (`Strategy.on_bar` fires) |
+| `run_bars(start_time_ns, end_time_ns, open, high, low, close, volume, symbol='', bar_type=0, bar_type_param=0)` | Replay full OHLCV bars (`Strategy.on_bar` fires; `volume` is notional: price times quantity, in the quote currency) |
 | `run_tape(path)` | Run against a `.lrvx` tape directory — the canonical recorded artifact `lrvx tape record` writes. Same stats shape as `run_csv`, plus `skipped_option_quotes` and `skipped_pool_states`: option-quote and pool-state records on the tape reach no strategy callback and do not move the simulated executor, so they are skipped and counted here |
 | `run_tape_bars(path, *, interval_seconds, symbol='')` | Replay a `.lrvx` tape as time bars of `interval_seconds` (`Strategy.on_bar` fires, `on_trade` does not). The trades are aggregated while the tape streams, never materialised in Python. Same bars, fills, `trades()` and `equity_curve()` as `read_trades` -> `aggregate_time_bars` -> `run_bars` for the same interval. `symbol` is required when the tape holds more than one. See [Bars from a tape in one call](../../how-to/backtest.md#bars-from-a-tape-in-one-call) |
 | `run_tape_bars_on_ticks(path, *, interval_seconds, symbol='')` | Decide on bars, fill on ticks: `on_bar` receives the bars `run_tape_bars` builds for the same interval, while the simulated executor is fed every trade and book record as `run_tape` feeds it (`on_trade` and `on_book_update` do not fire). Bar n reaches `on_bar` when the first trade stamped at or after its end arrives, before that trade reaches the executor; an order sent from `on_bar` can first match against that trade, or with a submit latency L against the first record at or after the bar's end + L. Working stops and limits fill on the prints inside the next bars, a stop never better than its trigger. `symbol` as for `run_tape_bars`. Stats shape as `run_tape`, including `skipped_option_quotes` and `skipped_pool_states`. See [Decide on bars, fill on ticks](../../how-to/backtest.md#decide-on-bars-fill-on-ticks) |
@@ -550,8 +588,10 @@ An empty `symbol` resolves to `"default"`.
 | `set_order_validator(ov)` | Attach an order validator |
 
 Each setter takes `None` to detach. Which signals the three gates are asked about, which pass unasked
-(cancels, modifies and reduce-only orders) and what a dropped signal leaves in `lrvx.last_error()` are
-in [Reading why a signal went nowhere](#reading-why-a-signal-went-nowhere), next to the live runner's.
+(cancels, reduce-only orders and a modify that surely adds no risk) and what a dropped signal leaves in
+`lrvx.last_error()` are in [Reading why a signal went nowhere](#reading-why-a-signal-went-nowhere), next
+to the live runner's; what a gate is shown of a modify is in
+[What a gate sees of a modify](#what-a-gate-sees-of-a-modify).
 
 ### Stats dict keys
 

@@ -10,6 +10,7 @@
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/order_price_rule.h"
 #include "lrvx/strategy/strategy.h"
+#include "lrvx/testing/comma_locale.h"
 
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -18,8 +19,10 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -1686,6 +1689,20 @@ TEST(SymbolRegistryTest, AFailedSaveReturnsFalseAndKeepsThePreviousFile)
 }
 #endif
 
+TEST(SymbolRegistryTest, ASaveLeavesTheFilesBesideItAlone)
+{
+  const auto dir = std::filesystem::temp_directory_path() / "test_registry_neighbours";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  std::ofstream(dir / "registry.json.tmp") << "another's";
+
+  SymbolRegistry registry;
+  registry.registerSymbol("ex", "ONLY");
+  EXPECT_TRUE(registry.saveToFile(dir / "registry.json"));
+  EXPECT_EQ(readWholeFile(dir / "registry.json.tmp"), "another's");
+  std::filesystem::remove_all(dir);
+}
+
 TEST(SymbolRegistryTest, ASaveReplacesThePreviousFileAndLeavesNoTemporary)
 {
   const auto dir = std::filesystem::temp_directory_path() / "test_registry_replacing_save";
@@ -1716,3 +1733,174 @@ TEST(SymbolRegistryTest, ASaveReplacesThePreviousFileAndLeavesNoTemporary)
   EXPECT_FALSE(second.saveToFile(dir / "no_such_directory" / "registry.json"));
   std::filesystem::remove_all(dir);
 }
+
+// ── The symbol file under a comma locale ────────────────────────────────
+//
+// A program that called setlocale(LC_ALL, "") for a German or French user
+// got "contract_multiplier": 0,5 in the file, which is not JSON, so
+// loadFromFile refused its own file; and a file written with a dot read the
+// multiplier as 0. Numbers are now written and read with a dot whatever the
+// locale, and the file is byte for byte the one the default locale writes.
+
+namespace
+{
+
+void addFractionalMultipliers(SymbolRegistry& registry)
+{
+  SymbolInfo half;
+  half.exchange = "deribit";
+  half.symbol = "ETH-HALF";
+  half.type = InstrumentType::Future;
+  half.contractMultiplier = 0.5;
+  registry.registerSymbol(half);
+  SymbolInfo third;
+  third.exchange = "uniswap";
+  third.symbol = "PEPEWETH";
+  third.contractMultiplier = 1.0 / 3.0;
+  registry.registerSymbol(third);
+}
+
+std::string readFile(const std::filesystem::path& path)
+{
+  std::FILE* f = std::fopen(path.string().c_str(), "rb");
+  std::string out;
+  if (f == nullptr)
+  {
+    return out;
+  }
+  char buf[4096];
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
+  {
+    out.append(buf, n);
+  }
+  std::fclose(f);
+  return out;
+}
+
+void expectFractionalMultipliers(const SymbolRegistry& registry)
+{
+  auto halfId = registry.getSymbolId("deribit", "ETH-HALF");
+  auto thirdId = registry.getSymbolId("uniswap", "PEPEWETH");
+  ASSERT_TRUE(halfId.has_value());
+  ASSERT_TRUE(thirdId.has_value());
+  auto half = registry.getSymbolInfo(*halfId);
+  auto third = registry.getSymbolInfo(*thirdId);
+  ASSERT_TRUE(half.has_value());
+  ASSERT_TRUE(third.has_value());
+  EXPECT_EQ(half->contractMultiplier, 0.5);
+  EXPECT_EQ(third->contractMultiplier, 1.0 / 3.0);
+}
+
+}  // namespace
+
+TEST(SymbolRegistryCommaLocale, SavedAndLoadedUnderIt)
+{
+  const auto path = std::filesystem::temp_directory_path() / "test_registry_comma_saved.json";
+  const auto plainPath = std::filesystem::temp_directory_path() / "test_registry_dot_saved.json";
+  std::filesystem::remove(path);
+  std::filesystem::remove(plainPath);
+  SymbolRegistry registry;
+  addFractionalMultipliers(registry);
+  ASSERT_TRUE(registry.saveToFile(plainPath));
+
+  lrvx::testing::ScopedCommaLocale comma;
+  LRVX_REQUIRE_COMMA_LOCALE(comma);
+  ASSERT_TRUE(registry.saveToFile(path));
+  const std::string text = readFile(path);
+  EXPECT_NE(text.find("\"contract_multiplier\": 0.5,"), std::string::npos) << text;
+  EXPECT_EQ(text.find("0,5"), std::string::npos) << text;
+  EXPECT_EQ(text, readFile(plainPath));
+
+  SymbolRegistry loaded;
+  ASSERT_TRUE(loaded.loadFromFile(path));
+  expectFractionalMultipliers(loaded);
+  std::filesystem::remove(path);
+  std::filesystem::remove(plainPath);
+}
+
+TEST(SymbolRegistryCommaLocale, SavedUnderTheDefaultLocaleLoadedUnderIt)
+{
+  const auto path = std::filesystem::temp_directory_path() / "test_registry_comma_loaded.json";
+  std::filesystem::remove(path);
+  SymbolRegistry registry;
+  addFractionalMultipliers(registry);
+  ASSERT_TRUE(registry.saveToFile(path));
+
+  lrvx::testing::ScopedCommaLocale comma;
+  LRVX_REQUIRE_COMMA_LOCALE(comma);
+  SymbolRegistry loaded;
+  ASSERT_TRUE(loaded.loadFromFile(path));
+  expectFractionalMultipliers(loaded);
+  std::filesystem::remove(path);
+}
+
+#ifndef _WIN32
+// A name of 255 bytes is the longest a file can have, so there is no room for
+// a temporary name behind it.
+TEST(SymbolRegistryTest, ASaveUnderALongFileName)
+{
+  const auto dir = std::filesystem::temp_directory_path() / "test_registry_long_name";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const auto names = [&dir]
+  {
+    std::set<std::string> out;
+    for (const auto& entry : std::filesystem::directory_iterator(dir))
+    {
+      out.insert(entry.path().filename().string());
+    }
+    return out;
+  };
+  const auto nameOfLength = [](size_t bytes)
+  { return std::string(bytes - 5, 'n') + ".json"; };
+
+  SymbolRegistry three;
+  fillThreeSymbols(three);
+  SymbolRegistry one;
+  one.registerSymbol("ex", "ONLY");
+  SymbolRegistry large;
+  for (int i = 0; i < 2000; ++i)
+  {
+    large.registerSymbol("exchange", "SYMBOL" + std::to_string(i));
+  }
+  ASSERT_TRUE(three.saveToFile(dir / "registry.json"));
+  const std::string threeText = readWholeFile(dir / "registry.json");
+  ASSERT_TRUE(one.saveToFile(dir / "registry.json"));
+  const std::string oneText = readWholeFile(dir / "registry.json");
+  std::filesystem::remove(dir / "registry.json");
+
+  std::set<std::string> saved;
+  for (const size_t bytes : {250, 255})
+  {
+    SCOPED_TRACE(bytes);
+    const auto path = dir / nameOfLength(bytes);
+    saved.insert(nameOfLength(bytes));
+    EXPECT_TRUE(three.saveToFile(path));
+    EXPECT_EQ(readWholeFile(path), threeText);
+    EXPECT_EQ(names(), saved);
+
+    EXPECT_TRUE(one.saveToFile(path));
+    EXPECT_EQ(readWholeFile(path), oneText) << "the previous file is replaced";
+    EXPECT_EQ(names(), saved);
+
+    bool written = true;
+    {
+      FileSizeCap cap(4096);
+      ASSERT_TRUE(cap.set());
+      written = large.saveToFile(path);
+    }
+    EXPECT_FALSE(written);
+    EXPECT_EQ(readWholeFile(path), oneText) << "the previous file is intact";
+    EXPECT_EQ(names(), saved);
+  }
+
+  EXPECT_FALSE(three.saveToFile(dir / nameOfLength(256)));
+  EXPECT_EQ(names(), saved);
+  for (const auto& name : saved)
+  {
+    EXPECT_EQ(readWholeFile(dir / name), oneText);
+  }
+  std::filesystem::remove_all(dir);
+}
+#endif

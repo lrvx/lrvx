@@ -1650,8 +1650,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_lookahead = lint_sub.add_parser(
         "lookahead",
         help="Detect common lookahead-bias patterns "
-             "(.shift(-N), forward index arithmetic, open-upper "
-             "slices in per-bar callbacks, future-named attributes).",
+             "(.shift(-N), np.roll, backfill, centered rolling, "
+             "negative diff/pct_change, forward index arithmetic/slices, "
+             "open-upper slices in per-bar callbacks, future-named attributes).",
     )
     p_lookahead.add_argument("path", help="Path to the strategy .py file.")
     p_lookahead.add_argument(
