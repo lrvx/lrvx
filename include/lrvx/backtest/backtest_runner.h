@@ -20,6 +20,7 @@
 #include "lrvx/metrics/abstract_pnl_tracker.h"
 #include "lrvx/position/multi_mode_position_tracker.h"
 #include "lrvx/replay/abstract_event_reader.h"
+#include "lrvx/replay/delta_book.h"
 #include "lrvx/risk/abstract_risk_manager.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
 #include "lrvx/strategy/strategy.h"
@@ -34,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -248,11 +250,22 @@ class BacktestRunner : public ISignalHandler
   /// matched against bar.high / bar.low / bar.close) and is dispatched to
   /// Strategy::onBar and any registered IMarketDataSubscriber.
   /// Bars must be in non-decreasing endTime order.
+  ///
+  /// Neighbouring bars of different symbols with the same endTime are one
+  /// moment: the executor walks all of them before the strategy sees the
+  /// first, so an order sent from onBar never trades inside a bar that ended
+  /// at the same time. It goes out at the open of the next bar of its symbol,
+  /// or at the close when that bar had opened before the order was sent (bars
+  /// of several lengths).
   BacktestResult runBars(const std::vector<BarEvent>& bars);
 
   /// Run the backtest off a `.lrvx` tape directory. Opens the tape
   /// via `replay::createMultiSegmentReader` and dispatches every event
-  /// through `processEvent`. Use this to drive the strategy off a
+  /// through `processEvent`. A book delta is delivered as it was recorded,
+  /// while the executor matches against the whole book it leaves; deltas
+  /// before the symbol's first snapshot do not reach the executor. Records
+  /// the venue would not have sent during an outage are not delivered
+  /// (setVenueAvailability). Use this to drive the strategy off a
   /// recorded session (the canonical path: `lrvx tape record` → write
   /// `.lrvx` → `bt.run_tape(path)`). Throws if `data_dir` is not a
   /// `.lrvx` directory or contains no segments.
@@ -377,11 +390,14 @@ class BacktestRunner : public ISignalHandler
   // runTape() report their own run and not the sum of every run so far.
   void resetRunState();
   // The bar replay loop, split so runBars() and runTapeBars() share every
-  // step: beginBarRun() resets and starts, stepBar() is one bar, and
-  // endBarRun() stops and returns the result.
+  // step: beginBarRun() resets and starts, stepBars() is the bars of one
+  // moment, and endBarRun() stops and returns the result.
   void beginBarRun();
-  void stepBar(const BarEvent& ev);
+  void stepBars(std::span<const BarEvent> bars);
   BacktestResult endBarRun();
+  // Whether the venue sends this feed now. The strategy is not shown what an
+  // outage hides from the simulator.
+  bool venueSends(bool (VenueAvailability::*feed)(int64_t));
   bool checkBreakpoints(const replay::ReplayEvent& event);
   void waitForResume();
   void notifyPaused();
@@ -502,6 +518,9 @@ class BacktestRunner : public ISignalHandler
   // Callbacks
   EventCallback _eventCallback;
   PauseCallback _pauseCallback;
+
+  // The book of every symbol as the tape has left it, for its delta records.
+  replay::DeltaBookReplayer _books;
 
   // Memory pool for book updates
   std::unique_ptr<std::pmr::monotonic_buffer_resource> _pool;

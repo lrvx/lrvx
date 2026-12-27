@@ -283,7 +283,19 @@ class SimulatedExecutor : public IOrderExecutor
   // orders of `symbol` there, and only then walks low -> high -> close.
   // Bar-driven runs should prefer it -- the high/low/close form carries no
   // open, so it leaves held orders waiting for the next call that does.
-  void onBar(SymbolId symbol, Price open, Price high, Price low, Price close);
+  //
+  // The clock stands at the end of the bar, `openedAt` is its beginning. An
+  // order that was sent after the bar opened, from the callback of a bar of
+  // another symbol or of a shorter one, does not trade at a price that may be
+  // older than itself: it goes out at the close, or waits for the next bar
+  // when this one ended before it was sent. A bar that opened before the end
+  // of one already walked (five-minute bars next to one-minute bars) adds only
+  // its close. Without `openedAt` the held orders go out at the open once the
+  // clock has moved past the time they were sent, or once a bar of the symbol
+  // has been walked since; with a clock that was never moved they always do.
+  // Drive the clock when feeding several symbols.
+  void onBar(SymbolId symbol, Price open, Price high, Price low, Price close,
+             std::optional<UnixNanos> openedAt = std::nullopt);
 
   // Bar-callback window. A bar reaches the strategy only after the simulator
   // has walked it, so open, high, low and close are all in the market state by
@@ -368,9 +380,9 @@ class SimulatedExecutor : public IOrderExecutor
   // another bar stay held to the end of the run: they never reached the venue,
   // so they neither fill nor cancel.
   size_t heldOrderCount() const noexcept { return _heldBarOrders.size(); }
-  // Submit everything held for `symbol` into the current market state. Called
-  // from the open step of that symbol's next bar; a no-op while a window is
-  // open.
+  // Submit everything held for `symbol` into the current market state,
+  // whenever it was sent; a no-op while a window is open. onBar() releases the
+  // orders by itself.
   void releaseHeldOrders(SymbolId symbol);
 
   // Drop every trace of a finished run -- fills, live, held and conditional
@@ -428,6 +440,9 @@ class SimulatedExecutor : public IOrderExecutor
     bool hasAsk{false};
     bool hasTrade{false};
     TouchSource touch{TouchSource::NONE};
+    // The end of the last bar, and of the last one walked in full.
+    std::optional<int64_t> lastBarNs;
+    std::optional<int64_t> walkedToNs;
   };
 
   // The visible ladder as of the last book update, most aggressive level
@@ -526,8 +541,10 @@ class SimulatedExecutor : public IOrderExecutor
   LadderWalk consumeLadder(SymbolId symbol, Side side, int64_t qtyRaw,
                            int64_t limitPriceRaw);
   const SlippageProfile& slippageFor(SymbolId symbol) const;
+  // `shownRaw`: what the book showed on the side the order takes.
   int64_t applySlippage(int64_t priceRaw, Side side, SymbolId symbol,
-                        Quantity qty, int64_t levelQtyRaw) const;
+                        Quantity qty, double shownRaw) const;
+  double shownRaw(SymbolId symbol, Side taker);
 
   // The order takes what the touch offers, if it crosses it: an order that
   // arrives, or a market order that found no price before.
@@ -676,6 +693,11 @@ class SimulatedExecutor : public IOrderExecutor
   // they are matched at the open and not at the previous bar's close.
   void setBarMarketState(SymbolId symbol, Price price);
   void stepBarPrice(SymbolId symbol, Price price);
+  // A bar that ends now is about to be walked.
+  void noteBar(SymbolId symbol);
+  // Submits the held orders of `symbol` whose sending time `due` accepts.
+  template <typename Due>
+  void releaseHeldOrdersIf(SymbolId symbol, const Due& due);
   // Applies what the venue did since the last look: the policy of every outage
   // that took it down in between. `marketEvent`: a feed event is being
   // delivered, as opposed to a request being made.
@@ -718,8 +740,23 @@ class SimulatedExecutor : public IOrderExecutor
   std::unordered_map<SymbolId, DepthLadder> _ladders;
 
   // Orders submitted while a bar-callback window was open, in arrival order,
-  // waiting for their symbol's next bar open.
+  // waiting for a bar of their symbol. `createdAt` is when they were sent.
   std::vector<Order> _heldBarOrders;
+  // The symbol whose bar is being walked.
+  std::optional<SymbolId> _walkedSymbol;
+  struct BarWalk
+  {
+    BarWalk(std::optional<SymbolId>& walked, SymbolId symbol) : _walked(walked)
+    {
+      _walked = symbol;
+    }
+    ~BarWalk() { _walked.reset(); }
+    BarWalk(const BarWalk&) = delete;
+    BarWalk& operator=(const BarWalk&) = delete;
+
+   private:
+    std::optional<SymbolId>& _walked;
+  };
   size_t _barCallbackDepth{0};
   size_t _nextEventDepth{0};
 

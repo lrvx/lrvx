@@ -270,6 +270,7 @@ void SimulatedExecutor::reset()
   _conditional_orders.clear();
   _firstExpiryNs = std::numeric_limits<int64_t>::max();
   _heldBarOrders.clear();
+  _walkedSymbol.reset();
   _barCallbackDepth = 0;
   _nextEventDepth = 0;
   _fills.clear();
@@ -528,8 +529,22 @@ const SlippageProfile& SimulatedExecutor::slippageFor(SymbolId symbol) const
   return _defaultSlippage;
 }
 
+double SimulatedExecutor::shownRaw(SymbolId symbol, Side taker)
+{
+  double shown = 0.0;
+  if (const DepthLadder* ladder = findLadder(symbol))
+  {
+    for (const auto& [priceRaw, qtyRaw] :
+         taker == Side::BUY ? ladder->asks.levels : ladder->bids.levels)
+    {
+      shown += static_cast<double>(qtyRaw);
+    }
+  }
+  return shown;
+}
+
 int64_t SimulatedExecutor::applySlippage(int64_t priceRaw, Side side, SymbolId symbol,
-                                         Quantity qty, int64_t levelQtyRaw) const
+                                         Quantity qty, double shownRaw) const
 {
   const SlippageProfile& prof = slippageFor(symbol);
   if (prof.model == SlippageModel::NONE)
@@ -552,13 +567,11 @@ int64_t SimulatedExecutor::applySlippage(int64_t priceRaw, Side side, SymbolId s
       break;
     case SlippageModel::VOLUME_IMPACT:
     {
-      // No visible depth (bar/trade-only tapes never set level qty): the model
-      // has no denominator, so it cannot say anything about impact. Falling back
-      // to "1 raw unit" made ratio ~1e8 and produced a garbage fill price;
-      // disabling the model (zero offset) is the honest behaviour.
-      if (levelQtyRaw > 0)
+      // No visible depth (bars and trades show none): the model has no
+      // denominator, so it cannot say anything about impact.
+      if (shownRaw > 0.0)
       {
-        const double ratio = static_cast<double>(qty.raw()) / static_cast<double>(levelQtyRaw);
+        const double ratio = static_cast<double>(qty.raw()) / shownRaw;
         offsetRaw = static_cast<int64_t>(
             std::llround(static_cast<double>(priceRaw) * prof.impactCoeff * ratio));
       }
@@ -568,7 +581,13 @@ int64_t SimulatedExecutor::applySlippage(int64_t priceRaw, Side side, SymbolId s
       break;
   }
 
-  return (side == Side::BUY) ? priceRaw + offsetRaw : priceRaw - offsetRaw;
+  if (side == Side::BUY)
+  {
+    return priceRaw + offsetRaw;
+  }
+  // Nobody pays less than one tick for a sale.
+  const int64_t lowestRaw = std::max<int64_t>(orderTickRaw(symbol), 1);
+  return std::max(priceRaw - offsetRaw, std::min(priceRaw, lowestRaw));
 }
 
 void SimulatedExecutor::submitOrder(const Order& order)
@@ -578,8 +597,9 @@ void SimulatedExecutor::submitOrder(const Order& order)
     // The strategy is inside a bar callback, so every price of that bar --
     // open, high, low and close -- is already in the market state. Matching
     // here would hand the order a price it only exists to react to. Hold it;
-    // the next bar's open releases it through this same path.
+    // a later bar releases it through this same path.
     _heldBarOrders.push_back(order);
+    _heldBarOrders.back().createdAt = fromUnixNs(_clock.nowNs());
     return;
   }
 
@@ -1268,6 +1288,10 @@ void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
   if (unsent != _heldBarOrders.end())
   {
     const Order old = std::exchange(*unsent, newOrder);
+    // From an event of the bar being walked the prices still to come are newer
+    // than the replacement; anywhere else it is as old as the clock says.
+    unsent->createdAt =
+        _walkedSymbol == old.symbol ? old.createdAt : fromUnixNs(_clock.nowNs());
     renameOrder(old.id, newOrder.id);
     emitReplacement(OrderEventStatus::REPLACED, old, newOrder);
     return;
@@ -2244,6 +2268,7 @@ void SimulatedExecutor::onBar(SymbolId symbol, Price price)
   {
     return;
   }
+  noteBar(symbol);
   stepBarPrice(symbol, price);
 }
 
@@ -2253,6 +2278,7 @@ void SimulatedExecutor::onBar(SymbolId symbol, Price high, Price low, Price clos
   {
     return;
   }
+  noteBar(symbol);
   // low first (a long's protective stop is tested before its target), then the
   // opposite extreme, then settle at close. Each step runs the full matching
   // pass so wick-triggered stops/TPs fill.
@@ -2262,36 +2288,84 @@ void SimulatedExecutor::onBar(SymbolId symbol, Price high, Price low, Price clos
 }
 
 void SimulatedExecutor::onBar(SymbolId symbol, Price open, Price high, Price low,
-                              Price close)
+                              Price close, std::optional<UnixNanos> openedAt)
 {
   if (!feedAllowed(&VenueAvailability::isUp))
   {
     return;
   }
+  const int64_t endNs = _clock.nowNs().raw();
+  if (openedAt && (openedAt->raw() <= 0 || openedAt->raw() >= endNs))
+  {
+    openedAt.reset();
+  }
+  const BarWalk walk{_walkedSymbol, symbol};
+  MarketState& state = getMarketState(symbol);
+  const std::optional<int64_t> previousBarNs = std::exchange(state.lastBarNs, endNs);
+  const auto sentBeforeTheEnd = [&](int64_t sentNs)
+  { return sentNs < endNs; };
+
+  if (openedAt && state.walkedToNs && openedAt->raw() < *state.walkedToNs)
+  {
+    // Bars walked before cover a part of this one, and nothing says when in
+    // the bar its open, low and high were.
+    stepBarPrice(symbol, close);
+    releaseHeldOrdersIf(symbol, sentBeforeTheEnd);
+    return;
+  }
+  state.walkedToNs = endNs;
+
   // The open is in the market state before the held orders are released, so an
   // order the previous bar's callback produced trades at this open -- the
   // first price that exists after the strategy could have decided to send it.
   setBarMarketState(symbol, open);
   settle();
-  releaseHeldOrders(symbol);
+  // A clock that was never moved tells no bar from the next.
+  const bool noTime = endNs <= 0;
+  releaseHeldOrdersIf(symbol, [&](int64_t sentNs)
+                      { return openedAt ? sentNs <= openedAt->raw()
+                                        : noTime || sentNs < endNs || previousBarNs >= sentNs; });
   stepBarPrice(symbol, open);
   stepBarPrice(symbol, low);
   stepBarPrice(symbol, high);
   stepBarPrice(symbol, close);
+  if (openedAt)
+  {
+    releaseHeldOrdersIf(symbol, sentBeforeTheEnd);
+  }
+}
+
+void SimulatedExecutor::noteBar(SymbolId symbol)
+{
+  MarketState& state = getMarketState(symbol);
+  state.lastBarNs = _clock.nowNs().raw();
+  state.walkedToNs = state.lastBarNs;
 }
 
 void SimulatedExecutor::releaseHeldOrders(SymbolId symbol)
+{
+  releaseHeldOrdersIf(symbol, [](int64_t)
+                      { return true; });
+}
+
+template <typename Due>
+void SimulatedExecutor::releaseHeldOrdersIf(SymbolId symbol, const Due& due)
 {
   if (_heldBarOrders.empty() || _barCallbackDepth > 0)
   {
     return;
   }
+  const auto goesOut = [&](const Order& order)
+  {
+    return order.symbol == symbol &&
+           due(lrvxNsToUnixNs(order.createdAt.time_since_epoch().count()));
+  };
   // Submitting runs order-event callbacks. Outside a bar callback they add
   // nothing to the list, but they can cancel or replace an order that is still
   // in it.
   for (;;)
   {
-    const auto next = std::ranges::find(_heldBarOrders, symbol, &Order::symbol);
+    const auto next = std::ranges::find_if(_heldBarOrders, goesOut);
     if (next == _heldBarOrders.end())
     {
       return;
@@ -2639,7 +2713,6 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
   const MarketState& state = getMarketState(order.symbol);
   const bool buys = order.side == Side::BUY;
   int64_t fillPriceRaw = buys ? state.bestAskRaw : state.bestBidRaw;
-  int64_t levelQtyRaw = buys ? state.bestAskQtyRaw : state.bestBidQtyRaw;
   if (!fillsAsMarket(order.type))
   {
     if (!crossesBook(order, triggerBoundRaw))
@@ -2654,7 +2727,6 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
       return false;
     }
     fillPriceRaw = state.lastTradeRaw;
-    levelQtyRaw = 0;
   }
 
   const Quantity remainingQty =
@@ -2692,6 +2764,11 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
   // nothing down; it just stops being cheap.
   bool averaged = false;
   const int64_t limitRaw = fillsAsMarket(order.type) ? 0 : order.price.raw();
+  const double shownBefore =
+      fillsAsMarket(order.type) &&
+              slippageFor(order.symbol).model == SlippageModel::VOLUME_IMPACT
+          ? shownRaw(order.symbol, order.side)
+          : 0.0;
   const LadderWalk walk = consumeLadder(order.symbol, order.side, remainingQty.raw(), limitRaw);
   const bool covered = walk.takenRaw >= remainingQty.raw();
   const Quantity taken = Quantity::fromRaw(walk.takenRaw);
@@ -2723,7 +2800,7 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
   if (fillsAsMarket(order.type))
   {
     const int64_t slippedRaw = applySlippage(fillPriceRaw, order.side, order.symbol,
-                                             remainingQty, levelQtyRaw);
+                                             remainingQty, shownBefore);
     fillPriceRaw = (slippedRaw != fillPriceRaw && !averaged)
                        ? snapAgainstOwner(slippedRaw, orderTickRaw(order.symbol), order.side)
                        : slippedRaw;

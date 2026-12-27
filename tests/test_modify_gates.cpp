@@ -2513,8 +2513,20 @@ class ScriptedStrategy : public lrvx::Strategy
   std::function<void(size_t)> script;
   size_t seen() const { return _seen; }
 
- protected:
-  void onSymbolTrade(lrvx::SymbolContext&, const lrvx::TradeEvent&) override { script(_seen++); }
+  // Takes a step after every trade of the tape, also after those an outage
+  // hides from the strategy.
+  void playIn(lrvx::BacktestRunner& runner)
+  {
+    runner.setStrategy(this);
+    runner.setEventCallback(
+        [this](const lrvx::replay::ReplayEvent& event, const auto&)
+        {
+          if (event.type == lrvx::replay::EventType::Trade)
+          {
+            script(_seen++);
+          }
+        });
+  }
 
  private:
   size_t _seen{0};
@@ -2572,7 +2584,7 @@ class ModifyInTheCppRunner : public ::testing::TestWithParam<bool>
     info.symbol = "BTC";
     symbol = registry.registerSymbol(info);
     strategy = std::make_unique<ScriptedStrategy>(symbol, registry);
-    runner.setStrategy(strategy.get());
+    strategy->playIn(runner);
     if (GetParam())
     {
       outside.setQueueModel(lrvx::QueueModel::TOB, 1);
@@ -5337,7 +5349,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
 
   std::string run()
   {
-    _runner.setStrategy(&_strategy);
+    _strategy.playIn(_runner);
     _runner.addExecutionListener(this);
     if (_venue == Venue::CustomExecutor)
     {
@@ -5396,7 +5408,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       return;
     }
     const OrderId id = event.order.id;
-    // Events of a trade are told before the strategy sees the trade.
+    // Events of a trade are told before the step that follows it.
     if (!_stepping)
     {
       meet(_next);
