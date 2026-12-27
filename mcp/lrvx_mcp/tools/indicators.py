@@ -110,16 +110,41 @@ def _scan(pyi_path: Path) -> list[dict]:
             "shape": _shape_hint(node),
         })
     for name in _BATCH_ONLY & functions.keys():
-        arrays = [a for a in functions[name].args.args
-                  if a.annotation and "numpy" in ast.unparse(a.annotation)]
         out.append({
             "class": None,
             "constructor": None,
             "batch_function": name,
-            "shape": _shape(len(arrays)),
+            "shape": _shape(len(_array_args(functions[name]))),
         })
     out.sort(key=lambda d: (d["class"] or d["batch_function"]).lower())
     return out
+
+
+def series_names(attribute: str) -> Optional[list[str]]:
+    """The series an indicator class or batch function takes, in order.
+
+    `ATR` and `atr` give ["high", "low", "close"]. None when the stubs are not
+    there or don't have the name.
+    """
+    pyi_path = _find_pyi()
+    if pyi_path is None:
+        return None
+    for node in ast.parse(pyi_path.read_text(encoding="utf-8")).body:
+        if getattr(node, "name", None) != attribute:
+            continue
+        if isinstance(node, ast.FunctionDef):
+            return [a.arg for a in _array_args(node)]
+        if isinstance(node, ast.ClassDef):
+            # compute() has no argument names in the stubs, update() has.
+            for b in node.body:
+                if isinstance(b, ast.FunctionDef) and b.name == "update":
+                    return [a.arg for a in b.args.args[1:]]
+    return None
+
+
+def _array_args(fn: ast.FunctionDef) -> list[ast.arg]:
+    return [a for a in fn.args.args
+            if a.annotation and "numpy" in ast.unparse(a.annotation)]
 
 
 def _shape_hint(cls: ast.ClassDef) -> str:

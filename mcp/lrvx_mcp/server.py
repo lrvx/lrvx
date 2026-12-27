@@ -532,8 +532,9 @@ def build_server() -> Server:
             Tool(
                 name="compute_indicator",
                 description=(
-                    "Run a single lrvx indicator over a list of floats "
-                    "and return the output. Use this to sanity-check "
+                    "Run a single lrvx indicator over a list of floats, "
+                    "or over several named lists (high, low, close, "
+                    "volume, ...), and return the output. Use this to sanity-check "
                     "an indicator's behaviour on a small price array "
                     "BEFORE wiring it into a strategy — especially when "
                     "the indicator has window / period / smoothing "
@@ -554,11 +555,22 @@ def build_server() -> Server:
                                 "(`ema`, `rsi`, `vwap`).",
                         },
                         "data": {
-                            "type": "array",
+                            "type": ["array", "object"],
                             "items": {"type": "number"},
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                            },
                             "description":
-                                "Input series (e.g. close prices). "
-                                "Up to 125k samples.",
+                                "Input series (e.g. close prices) as a "
+                                "list. For an indicator that takes "
+                                "several series, an object with a list of "
+                                "the same length for each, under the "
+                                "names of its parameters: `{\"high\": "
+                                "[...], \"low\": [...], \"close\": "
+                                "[...]}` for ATR, `{\"close\": [...], "
+                                "\"volume\": [...]}` for vwap. Up to "
+                                "125k samples in total.",
                         },
                     },
                     "additionalProperties": True,

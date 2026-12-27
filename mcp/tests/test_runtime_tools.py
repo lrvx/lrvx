@@ -27,11 +27,12 @@ if _BUILD_PY.is_dir():
 
 try:
     import lrvx  # noqa: F401
+    import numpy as np  # noqa: F401
     HAS_LRVX = True
 except ImportError:
     HAS_LRVX = False
 
-from lrvx_mcp.tools import runtime
+from lrvx_mcp.tools import indicators, runtime
 
 
 # ── suggest_indicator ─────────────────────────────────────────────────
@@ -185,6 +186,120 @@ def test_compute_indicator_oversize_input():
 def test_compute_indicator_bad_data_type():
     out = runtime.compute_indicator("SMA", "not a list")
     assert "list of numbers" in out.lower() or "must be a list" in out
+
+
+def _candles(n: int = 256) -> dict[str, list[float]]:
+    close = [100.0 + ((i * 37) % 11) * 0.5 + i * 0.01 for i in range(n)]
+    open_ = [close[0]] + close[:-1]
+    return {
+        "open": open_,
+        "high": [max(o, c) + 0.3 + (i % 3) * 0.1 for i, (o, c) in enumerate(zip(open_, close))],
+        "low": [min(o, c) - 0.2 - (i % 4) * 0.1 for i, (o, c) in enumerate(zip(open_, close))],
+        "close": close,
+        "volume": [10.0 + (i * 7) % 13 for i in range(n)],
+    }
+
+
+def _every_indicator() -> list[str]:
+    """Each class and each batch function that `list_indicators` shows."""
+    names = []
+    for line in indicators.list_indicators().splitlines():
+        if line.startswith("| `") or line.startswith("| —"):
+            cells = line.split("|")
+            names += [cells[1].strip(" `"), cells[-3].strip(" `")]
+    return sorted(set(names) - {"—"})
+
+
+# Arguments without a default. The rest of the indicators only need a period.
+_REQUIRED_ARGUMENTS = {
+    "AutoCorrelation": {"window": 20, "lag": 1},
+    "autocorrelation": {"window": 20, "lag": 1},
+    "rolling_hurst": {"window": 128},
+}
+
+
+def _arguments(target) -> dict:
+    name = target.__name__
+    if name in _REQUIRED_ARGUMENTS:
+        return _REQUIRED_ARGUMENTS[name]
+    signature = (target.__init__ if isinstance(target, type) else target).__doc__.split("\n")[0]
+    required = [p for p in ("period", "length") if f" {p}: " in signature.replace("(", "( ")]
+    return {p: 10 for p in required}
+
+
+@pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
+@pytest.mark.parametrize("name", _every_indicator())
+def test_compute_indicator_matches_the_library(name):
+    target = getattr(lrvx, name)
+    names = indicators.series_names(name)
+    candles = _candles()
+    # An indicator of one series calls it `value`, `input`, ...; a pair of
+    # unrelated series is called `x` and `y`.
+    values = [candles.get(key, candles["volume"] if key == "y" else candles["close"])
+              for key in names]
+    arguments = _arguments(target)
+    arrays = [np.asarray(v, dtype=float) for v in values]
+    if isinstance(target, type):
+        expected = target(**arguments).compute(*arrays)
+    else:
+        expected = target(*arrays, **arguments)
+
+    title = f"# compute_indicator: `{name}`"
+    kw_repr = ", ".join(f"{k}={v}" for k, v in arguments.items())
+    title += f" ({kw_repr})" if kw_repr else ""
+    out = runtime.compute_indicator(name, dict(zip(names, values)), **arguments)
+    assert out.splitlines()[0] == title, out
+    assert out == runtime._format_indicator_output(name, expected, arguments)
+    if len(names) == 1:
+        assert runtime.compute_indicator(name, values[0], **arguments) == out
+
+
+@pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
+def test_compute_indicator_series_go_by_name():
+    c = _candles()
+    right = {key: c[key] for key in ("high", "low", "close")}
+    shuffled = {key: c[key] for key in ("close", "high", "low")}
+    out = runtime.compute_indicator("ATR", shuffled, period=14)
+    assert '"length": 256' in out
+    assert out == runtime.compute_indicator("ATR", right, period=14)
+
+
+@pytest.mark.skipif(not HAS_LRVX, reason="lrvx not importable")
+@pytest.mark.parametrize("name", ["ATR", "atr"])
+@pytest.mark.parametrize(
+    ("data", "got"),
+    [
+        ([1.0, 2.0], "got one list"),
+        ({"high": [1.0], "low": [1.0]}, "got `high`, `low`"),
+        ({"high": [1.0], "low": [1.0], "close": [1.0], "volume": [1.0]},
+         "got `high`, `low`, `close`, `volume`"),
+    ],
+)
+def test_compute_indicator_names_the_series_it_needs(name, data, got):
+    out = runtime.compute_indicator(name, data, period=2)
+    assert f"`{name}` takes `high`, `low`, `close`, {got}" in out
+    assert '{"high": [...], "low": [...], "close": [...]}' in out
+
+
+def test_compute_indicator_series_of_different_lengths():
+    out = runtime.compute_indicator(
+        "ATR", {"high": [1.0, 2.0], "low": [1.0, 2.0], "close": [1.0]}, period=2)
+    assert "same length" in out
+    assert "high: 2, low: 2, close: 1" in out
+
+
+def test_compute_indicator_empty_series():
+    assert "empty" in runtime.compute_indicator("ATR", {})
+    assert "empty" in runtime.compute_indicator("ATR", {"high": [], "low": [], "close": []})
+
+
+def test_compute_indicator_cap_counts_every_series():
+    half = [0.0] * (runtime.MAX_INDICATOR_INPUT_BYTES // 16 + 1)
+    assert "cap" in runtime.compute_indicator("vwap", {"close": half, "volume": half})
+
+
+def test_compute_indicator_series_must_be_lists():
+    assert "must be a list" in runtime.compute_indicator("ATR", {"high": 1.0})
 
 
 # ── run_backtest ──────────────────────────────────────────────────────
