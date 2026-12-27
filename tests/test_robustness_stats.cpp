@@ -14,6 +14,7 @@
 #include "lrvx/stats/whites_reality_check.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <vector>
@@ -125,6 +126,106 @@ TEST(PboCscv, PureNoiseIsOverfitAboutHalfTheTime)
   const double mean = sum / 6.0;
   EXPECT_GT(mean, 0.3) << mean;
   EXPECT_LT(mean, 0.7) << mean;
+}
+
+// 20 copies of one trial: every score is tied, so the in-sample best ranks
+// at the median out of sample, 10.5 of 20, on every split. Each split
+// counts as half a split below the median. Ranking the tie as the best gave
+// 20 of 20 and a PBO of 0.
+TEST(PboCscv, IdenticalTrialsRankAtTheMedian)
+{
+  const auto one = noiseMatrix(1, 480, 1);
+  std::vector<double> m;
+  for (int k = 0; k < 20; ++k)
+  {
+    m.insert(m.end(), one.begin(), one.end());
+  }
+  const PboResult r = pboCscv(m.data(), 20, 480, 8);
+  EXPECT_EQ(r.splits, 70u);
+  EXPECT_DOUBLE_EQ(r.pbo, 0.5);
+  EXPECT_DOUBLE_EQ(r.meanOosRank, 0.5);
+  EXPECT_DOUBLE_EQ(r.meanLogit, 0.0);
+}
+
+// 18 copies of a trial with a real edge and 2 noise trials. The copies are
+// the in-sample best and the out-of-sample best on every split, tied with
+// each other, so they share ranks 3 to 20: 11.5 of 20.
+TEST(PboCscv, CopiesOfTheWinnerShareTheirRanks)
+{
+  const std::size_t T = 480;
+  const auto noise = noiseMatrix(3, T, 7);
+  std::vector<double> m;
+  for (int k = 0; k < 18; ++k)
+  {
+    for (std::size_t t = 0; t < T; ++t)
+    {
+      m.push_back(0.05 + noise[t]);
+    }
+  }
+  m.insert(m.end(), noise.begin() + T, noise.end());
+  const PboResult r = pboCscv(m.data(), 20, T, 8);
+  EXPECT_DOUBLE_EQ(r.pbo, 0.0);
+  EXPECT_NEAR(r.meanOosRank, 11.5 / 21.0, 1e-12);
+  EXPECT_NEAR(r.meanLogit, std::log(11.5 / 9.5), 1e-12);
+}
+
+// Two trials that make nothing except in one block each tie at an in-sample
+// Sharpe ratio of 0 whenever neither block is in sample, and are the best
+// there; out of sample one gains and the other loses. Taking the first of
+// them as the best made the answer depend on the order of the rows.
+TEST(PboCscv, OrderOfTheRowsDoesNotMatter)
+{
+  const std::vector<double> gains = {1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  const std::vector<double> loses = {0.0, 0.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0};
+  const std::vector<double> worse = {-1.0, -1.5, -1.0, -1.5, -1.0, -1.5, -1.0, -1.5};
+  auto run = [&](const std::vector<std::vector<double>>& rows)
+  {
+    std::vector<double> m;
+    for (const auto& row : rows)
+    {
+      m.insert(m.end(), row.begin(), row.end());
+    }
+    return pboCscv(m.data(), rows.size(), 8, 4);
+  };
+  const PboResult a = run({gains, loses, worse});
+  for (const auto& rows : {std::vector<std::vector<double>>{loses, gains, worse},
+                           std::vector<std::vector<double>>{worse, loses, gains}})
+  {
+    const PboResult b = run(rows);
+    EXPECT_EQ(a.pbo, b.pbo);
+    EXPECT_EQ(a.meanOosRank, b.meanOosRank);
+    EXPECT_EQ(a.meanLogit, b.meanLogit);
+  }
+
+  // The same with 18 copies of a noise trial and 2 others, shuffled.
+  std::vector<std::size_t> order(20);
+  for (std::size_t k = 0; k < 20; ++k)
+  {
+    order[k] = k;
+  }
+  const auto noise = noiseMatrix(3, 480, 9);
+  auto rowOf = [&](std::size_t k)
+  {
+    const std::size_t src = k < 18 ? 0 : k - 17;
+    return std::vector<double>(noise.begin() + src * 480, noise.begin() + (src + 1) * 480);
+  };
+  auto runOrder = [&](const std::vector<std::size_t>& ord)
+  {
+    std::vector<double> m;
+    for (std::size_t k : ord)
+    {
+      const auto row = rowOf(k);
+      m.insert(m.end(), row.begin(), row.end());
+    }
+    return pboCscv(m.data(), 20, 480, 8);
+  };
+  const PboResult c = runOrder(order);
+  std::mt19937 rng(3);
+  std::shuffle(order.begin(), order.end(), rng);
+  const PboResult d = runOrder(order);
+  EXPECT_EQ(c.pbo, d.pbo);
+  EXPECT_EQ(c.meanOosRank, d.meanOosRank);
+  EXPECT_EQ(c.meanLogit, d.meanLogit);
 }
 
 TEST(PboCscv, InputsThatCannotBeSplitAnswerNaN)

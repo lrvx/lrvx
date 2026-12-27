@@ -27,6 +27,19 @@ def test_pbo_consistent_winner_is_zero_and_flipping_winner_is_one() -> None:
     assert lrvx.pbo_cscv(flipping, num_blocks=2)["pbo"] == 1.0
 
 
+def test_pbo_identical_trials_are_not_reported_as_free_of_overfitting() -> None:
+    # 20 copies of one strategy tie on every score: the in-sample best ranks
+    # at the median out of sample, which counts as half a split below it.
+    one = np.random.default_rng(1).normal(0, 1, 480)
+    out = lrvx.pbo_cscv(np.tile(one, (20, 1)), 8)
+    assert out["pbo"] == 0.5
+    assert out["mean_oos_rank"] == 0.5
+    rows = np.random.default_rng(2).normal(0, 1, (3, 480))
+    copies = np.vstack([np.tile(rows[0], (18, 1)), rows[1:]])
+    shuffled = copies[np.random.default_rng(3).permutation(20)]
+    assert lrvx.pbo_cscv(copies, 8) == lrvx.pbo_cscv(shuffled, 8)
+
+
 def test_pbo_default_blocks_and_unsplittable_input() -> None:
     rng = np.random.default_rng(3)
     rets = rng.standard_normal((10, 256)) * 0.01
