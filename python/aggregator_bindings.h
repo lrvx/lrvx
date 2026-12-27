@@ -19,6 +19,7 @@
 #include "lrvx/book/trade.h"
 #include "lrvx/common.h"
 #include "lrvx/util/base/time.h"
+#include "series_arg.h"
 
 #include <chrono>
 #include <cstring>
@@ -195,10 +196,10 @@ inline void bindAggregators(py::module_& m)
 
   m.def(
       "aggregate_time_bars",
-      [](py::array_t<int64_t, py::array::c_style | py::array::forcecast> ts,
-         py::array_t<double, py::array::c_style | py::array::forcecast> px,
-         py::array_t<double, py::array::c_style | py::array::forcecast> qty,
-         py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double interval_seconds)
+      [](lrvx_py::Series<int64_t, "timestamps"> ts,
+         lrvx_py::Series<double, "prices"> px,
+         lrvx_py::Series<double, "quantities"> qty,
+         lrvx_py::Series<uint8_t, "is_buy"> is_buy, double interval_seconds)
       {
         auto policy = lrvx::TimeBarPolicy::fromCallerSeconds(interval_seconds);
         return aggregateBars(std::move(policy), ts, px, qty, is_buy);
@@ -209,10 +210,10 @@ inline void bindAggregators(py::module_& m)
 
   m.def(
       "aggregate_tick_bars",
-      [](py::array_t<int64_t, py::array::c_style | py::array::forcecast> ts,
-         py::array_t<double, py::array::c_style | py::array::forcecast> px,
-         py::array_t<double, py::array::c_style | py::array::forcecast> qty,
-         py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, uint32_t tick_count)
+      [](lrvx_py::Series<int64_t, "timestamps"> ts,
+         lrvx_py::Series<double, "prices"> px,
+         lrvx_py::Series<double, "quantities"> qty,
+         lrvx_py::Series<uint8_t, "is_buy"> is_buy, uint32_t tick_count)
       { return aggregateBars(lrvx::TickBarPolicy::fromCaller(tick_count), ts, px, qty, is_buy); },
       "Aggregate trades into tick bars",
       py::arg("timestamps"), py::arg("prices"), py::arg("quantities"),
@@ -220,10 +221,10 @@ inline void bindAggregators(py::module_& m)
 
   m.def(
       "aggregate_volume_bars",
-      [](py::array_t<int64_t, py::array::c_style | py::array::forcecast> ts,
-         py::array_t<double, py::array::c_style | py::array::forcecast> px,
-         py::array_t<double, py::array::c_style | py::array::forcecast> qty,
-         py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double volume_threshold)
+      [](lrvx_py::Series<int64_t, "timestamps"> ts,
+         lrvx_py::Series<double, "prices"> px,
+         lrvx_py::Series<double, "quantities"> qty,
+         lrvx_py::Series<uint8_t, "is_buy"> is_buy, double volume_threshold)
       { return aggregateBars(lrvx::VolumeBarPolicy::fromCallerDouble(volume_threshold), ts, px, qty, is_buy); },
       "Aggregate trades into volume bars",
       py::arg("timestamps"), py::arg("prices"), py::arg("quantities"),
@@ -231,10 +232,10 @@ inline void bindAggregators(py::module_& m)
 
   m.def(
       "aggregate_range_bars",
-      [](py::array_t<int64_t, py::array::c_style | py::array::forcecast> ts,
-         py::array_t<double, py::array::c_style | py::array::forcecast> px,
-         py::array_t<double, py::array::c_style | py::array::forcecast> qty,
-         py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double range_size)
+      [](lrvx_py::Series<int64_t, "timestamps"> ts,
+         lrvx_py::Series<double, "prices"> px,
+         lrvx_py::Series<double, "quantities"> qty,
+         lrvx_py::Series<uint8_t, "is_buy"> is_buy, double range_size)
       { return aggregateBars(lrvx::RangeBarPolicy::fromCallerDouble(range_size), ts, px, qty, is_buy); },
       "Aggregate trades into range bars",
       py::arg("timestamps"), py::arg("prices"), py::arg("quantities"),
@@ -242,10 +243,10 @@ inline void bindAggregators(py::module_& m)
 
   m.def(
       "aggregate_renko_bars",
-      [](py::array_t<int64_t, py::array::c_style | py::array::forcecast> ts,
-         py::array_t<double, py::array::c_style | py::array::forcecast> px,
-         py::array_t<double, py::array::c_style | py::array::forcecast> qty,
-         py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double brick_size)
+      [](lrvx_py::Series<int64_t, "timestamps"> ts,
+         lrvx_py::Series<double, "prices"> px,
+         lrvx_py::Series<double, "quantities"> qty,
+         lrvx_py::Series<uint8_t, "is_buy"> is_buy, double brick_size)
       { return aggregateBars(lrvx::RenkoBarPolicy::fromCallerDouble(brick_size), ts, px, qty, is_buy); },
       "Aggregate trades into renko bars",
       py::arg("timestamps"), py::arg("prices"), py::arg("quantities"),
@@ -253,10 +254,10 @@ inline void bindAggregators(py::module_& m)
 
   m.def(
       "aggregate_heikin_ashi_bars",
-      [](py::array_t<int64_t, py::array::c_style | py::array::forcecast> ts,
-         py::array_t<double, py::array::c_style | py::array::forcecast> px,
-         py::array_t<double, py::array::c_style | py::array::forcecast> qty,
-         py::array_t<uint8_t, py::array::c_style | py::array::forcecast> is_buy, double interval_seconds)
+      [](lrvx_py::Series<int64_t, "timestamps"> ts,
+         lrvx_py::Series<double, "prices"> px,
+         lrvx_py::Series<double, "quantities"> qty,
+         lrvx_py::Series<uint8_t, "is_buy"> is_buy, double interval_seconds)
       {
         auto policy = lrvx::HeikinAshiBarPolicy::fromCallerSeconds(interval_seconds);
         return aggregateBars(std::move(policy), ts, px, qty, is_buy);

@@ -4,6 +4,7 @@
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
+#include "series_arg.h"
 
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/stats/deflated_sharpe.h"
@@ -137,8 +138,8 @@ inline void bindOptimizer(py::module_& m)
 {
   m.def(
       "permutation_test",
-      [](py::array_t<double, py::array::c_style | py::array::forcecast> group1,
-         py::array_t<double, py::array::c_style | py::array::forcecast> group2, size_t numPermutations)
+      [](lrvx_py::Series<double, "group1"> group1,
+         lrvx_py::Series<double, "group2"> group2, size_t numPermutations)
       {
         auto* g1 = group1.data();
         auto* g2 = group2.data();
@@ -157,8 +158,8 @@ inline void bindOptimizer(py::module_& m)
 
   m.def(
       "correlation",
-      [](py::array_t<double, py::array::c_style | py::array::forcecast> x,
-         py::array_t<double, py::array::c_style | py::array::forcecast> y)
+      [](lrvx_py::Series<double, "x"> x,
+         lrvx_py::Series<double, "y"> y)
       {
         if (x.size() != y.size())
         {
@@ -182,7 +183,7 @@ inline void bindOptimizer(py::module_& m)
 
   m.def(
       "bootstrap_ci",
-      [](py::array_t<double, py::array::c_style | py::array::forcecast> data, double confidence, size_t numSamples)
+      [](lrvx_py::Series<double, "data"> data, double confidence, size_t numSamples)
       {
         auto* dp = data.data();
         size_t n = data.size();
@@ -283,15 +284,10 @@ inline void bindOptimizer(py::module_& m)
 
   m.def(
       "deflated_sharpe",
-      [](py::array_t<double, py::array::c_style | py::array::forcecast> returns,
-         std::optional<py::array_t<double, py::array::c_style | py::array::forcecast>>
-             trialSharpes)
+      [](lrvx_py::Series<double, "returns"> returns,
+         std::optional<lrvx_py::Series<double, "trial_sharpes">> trialSharpes)
       {
-        if (returns.ndim() != 1)
-        {
-          throw lrvx::LrvxError("E_LEN_003",
-                                "returns must be a 1D array of per-period returns.");
-        }
+        // Series refuses anything that is not one-dimensional.
         const auto T = static_cast<size_t>(returns.shape(0));
         if (T == 0)
         {
@@ -301,11 +297,6 @@ inline void bindOptimizer(py::module_& m)
         size_t numTrials = 0;
         if (trialSharpes)
         {
-          if (trialSharpes->ndim() != 1)
-          {
-            throw lrvx::LrvxError("E_LEN_003",
-                                  "trial_sharpes must be a 1D array, one Sharpe ratio per trial.");
-          }
           trials = trialSharpes->data();
           numTrials = static_cast<size_t>(trialSharpes->shape(0));
         }

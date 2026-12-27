@@ -185,7 +185,7 @@ Surface: 122 classes, 88 functions, 63 constants.
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg2: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -282,7 +282,7 @@ Which event kinds an aggregator counts. Trades = TradeRecord only, BooksOnly = b
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -425,7 +425,7 @@ Time-bucketed event count. Each event floors to its bucket (floor(exchange_ts_ns
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -455,7 +455,7 @@ Time-bucketed order-book snapshots. Maintains the full ladder per symbol from bo
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg2: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -470,7 +470,7 @@ Time-bucketed order-book snapshots. Maintains the full ladder per symbol from bo
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg2: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -514,7 +514,7 @@ Returns the same nanoseconds every call. Useful as a baseline.
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, x: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], y: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -529,7 +529,7 @@ Returns the same nanoseconds every call. Useful as a baseline.
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -615,7 +615,7 @@ Reverse of DeltaBookEncoder. Maintains current book state per symbol; given a st
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -903,7 +903,7 @@ Independent normal samples per component, clamped to non-negative. Stddev <= 0 c
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -958,7 +958,7 @@ The last `capacity` values of a series, newest first: h[0] is the value pushed l
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -983,7 +983,7 @@ The last `capacity` values of a series, newest first: h[0] is the value pushed l
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1150,7 +1150,7 @@ Members:
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1167,7 +1167,7 @@ Members:
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1559,7 +1559,7 @@ Members:
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1685,7 +1685,7 @@ Window-count distribution + quantile lookup. For each window_ns, observes the co
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1700,7 +1700,7 @@ Window-count distribution + quantile lookup. For each window_ns, observes the co
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1801,7 +1801,7 @@ Members:
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg2: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg3: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, open: typing.SupportsFloat | typing.SupportsIndex, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1816,7 +1816,7 @@ Members:
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1865,7 +1865,7 @@ Members:
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -1880,7 +1880,7 @@ Members:
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -2017,7 +2017,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -2032,7 +2032,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -2075,7 +2075,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], arg2: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
 - `reset(self) -> None`
 - `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
@@ -2231,7 +2231,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 
 **Members**
 
-- `compute(self, arg0: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
+- `compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `reset(self) -> None`
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
