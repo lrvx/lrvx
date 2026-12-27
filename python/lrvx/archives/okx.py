@@ -67,6 +67,7 @@ from typing import Iterator, List, Optional, Tuple, Union
 from . import _cache, _dedup, _layout, _range
 from ._download import evict_if_corrupt
 from ._download import fetch as _download
+from ._numbers import positive
 
 
 _BASE_URL = "https://static.okx.com/cdn/okex/traderecords/trades/daily"
@@ -203,8 +204,9 @@ def _iter_rows(src: _layout.CsvFile, symbol: str, qty_multiplier: float,
             side = _layout.side_of(row[side_i])
             if side is None:
                 raise ValueError(row[side_i])
-            yield (int(row[tid]), float(row[price_i]),
-                   float(row[size_i]) * qty_multiplier, int(row[ts_i]), side)
+            yield (int(row[tid]), positive(float(row[price_i])),
+                   positive(float(row[size_i]) * qty_multiplier),
+                   int(row[ts_i]), side)
         except (ValueError, IndexError):
             src.counts.bad(row)
 

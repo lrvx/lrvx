@@ -62,6 +62,7 @@ from typing import Iterator, Optional, Tuple, Union
 from . import _cache, _dedup, _layout, _range
 from ._download import evict_if_corrupt
 from ._download import fetch as _download
+from ._numbers import positive
 
 
 _BASE_URL = "https://public.bybit.com"
@@ -224,7 +225,7 @@ def _iter_spot(src: _layout.CsvFile, rows) -> Iterator[Tuple[int, float, float, 
                 side = side_of(row[4])
                 if side is None:
                     raise ValueError(row[4])
-            yield (int(row[0]), float(row[2]), float(row[3]),
+            yield (int(row[0]), positive(float(row[2])), positive(float(row[3])),
                    int(row[1]) * 1_000_000, side)
         except (ValueError, IndexError):
             bad(row)
@@ -240,8 +241,8 @@ def _iter_trading(src: _layout.CsvFile, rows) -> Iterator[Tuple[int, float, floa
                 side = side_of(row[2])
             if side is None or not row[6]:
                 raise ValueError(row[2])
-            yield (trade_id(row[6]), float(row[4]), float(row[3]),
-                   ts_ns(row[0]), side)
+            yield (trade_id(row[6]), positive(float(row[4])),
+                   positive(float(row[3])), ts_ns(row[0]), side)
         except (ValueError, IndexError):
             bad(row)
 

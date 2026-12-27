@@ -83,6 +83,12 @@ _SPOT_ROWS = [
 ]
 
 
+# Numbers ``float()`` accepts and the tape cannot hold as a price or a
+# quantity: not finite, not above zero, too large for int64 with 8
+# decimals, and small enough to round to zero there.
+_BAD_NUMBERS = ("nan", "inf", "-inf", "0", "-1", "1e11", "1e-9")
+
+
 def _write_gz(dest: Path, text: str) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(dest, "wt", encoding="utf-8") as f:
@@ -279,6 +285,33 @@ class BybitConvertTests(unittest.TestCase):
             bybit.trades_to_lrvx(gz, self.tape, market="linear")
         self.assertIn("trdmatchid", str(ctx.exception))
         self.assertFalse(self.tape.exists())
+
+    def test_invalid_numbers_are_not_written(self) -> None:
+        def linear(price, size, n):
+            return (f"1700000000.{n:04d},BTCUSDT,Buy,{size},{price},PlusTick,"
+                    f"{uuid.UUID(int=n + 1)},1,1,1\n")
+
+        def spot(price, size, n):
+            return f"{n + 1},{1_700_000_000_000 + n},{price},{size},buy\n"
+
+        numbers = [("42100.5", "0.25")]
+        numbers += [(b, "0.25") for b in _BAD_NUMBERS]
+        numbers += [("42100.5", b) for b in _BAD_NUMBERS]
+        for market, header, row in (("linear", _HEADER, linear),
+                                    ("spot", _SPOT_HEADER, spot)):
+            with self.subTest(market=market):
+                gz = _write_gz(
+                    self.tmp / market / "BTCUSDT2023-11-14.csv.gz",
+                    header + "\n" + "".join(
+                        row(p, q, n) for n, (p, q) in enumerate(numbers)))
+                tape = self.tmp / f"tape-{market}"
+                stats = bybit.trades_to_lrvx(gz, tape, market=market)
+                self.assertEqual((stats.trades_written, stats.rows_invalid),
+                                 (1, len(numbers) - 1))
+                t = lrvx.DataReader(str(tape)).read_trades()
+                self.assertEqual(
+                    [(int(x["price_raw"]), int(x["qty_raw"])) for x in t],
+                    [(4_210_050_000_000, 25_000_000)])
 
     def test_nothing_parsed_is_an_error(self) -> None:
         gz = _write_gz(self.gz_path, _HEADER + "\n"

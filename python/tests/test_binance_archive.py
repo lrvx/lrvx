@@ -70,6 +70,12 @@ _ROWS = [
 ]
 
 
+# Numbers ``float()`` accepts and the tape cannot hold as a price or a
+# quantity: not finite, not above zero, too large for int64 with 8
+# decimals, and small enough to round to zero there.
+_BAD_NUMBERS = ("nan", "inf", "-inf", "0", "-1", "1e11", "1e-9")
+
+
 _FUTURES_HEADER = ("agg_trade_id,price,quantity,first_trade_id,last_trade_id,"
                    "transact_time,is_buyer_maker")
 
@@ -241,6 +247,31 @@ class SingleDayConvertTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("lrvx archive binance:", err.getvalue())
         self.assertIn("unrecognised", err.getvalue())
+
+    def test_invalid_numbers_are_not_written(self) -> None:
+        good = _ROWS[0]
+        bad = [(1002, b) + good[2:] for b in _BAD_NUMBERS]
+        bad += [(1002, good[1], b) + good[3:] for b in _BAD_NUMBERS]
+        _build_zip(self.zip_path, with_header=True, rows=[good] + bad)
+        stats = bnc.aggtrades_to_lrvx(
+            self.zip_path, self.tape, symbol_id=7, symbol_name="BTCUSDT",
+            market="um-futures")
+        self.assertEqual((stats.trades_written, stats.rows_invalid),
+                         (1, len(bad)))
+        t = lrvx.DataReader(str(self.tape)).read_trades()
+        self.assertEqual(
+            [(int(x["trade_id"]), int(x["price_raw"]), int(x["qty_raw"]))
+             for x in t],
+            [(1001, 4_210_050_000_000, 500_000)])
+
+    def test_quantity_is_checked_after_the_multiplier(self) -> None:
+        # 5e10 contracts fit the tape, ten times as many do not.
+        rows = [_ROWS[0], (1002, 42101.0, 5e10) + _ROWS[1][3:]]
+        _build_zip(self.zip_path, with_header=True, rows=rows)
+        stats = bnc.aggtrades_to_lrvx(
+            self.zip_path, self.tape, symbol_id=7, symbol_name="BTCUSDT",
+            market="um-futures", qty_multiplier=10.0)
+        self.assertEqual((stats.trades_written, stats.rows_invalid), (1, 1))
 
     def test_nothing_parsed_is_an_error(self) -> None:
         with zipfile.ZipFile(self.zip_path, "w") as zf:
