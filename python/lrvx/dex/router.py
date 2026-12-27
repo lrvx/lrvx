@@ -14,10 +14,10 @@ wei-exact and the live pools stay put.
 """
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import List, Optional, Sequence, Tuple
 
-from . import Amount, Pool, Quote, Token
+from . import Amount, Pool, Quote, Token, _DEX_CTX
 
 
 class Router:
@@ -48,10 +48,11 @@ class Router:
 
     def table(self, amount, into=None):
         """A comparison table: output and price impact per venue, best first."""
-        rows = [{"venue": p.venue, "out": repr(q.out), "out_human": float(q.out.human),
-                 "impact_pct": float(q.price_impact * 100)}
-                for p, q in sorted(self.quotes(amount, into),
-                                   key=lambda pq: pq[1].out.wei, reverse=True)]
+        with localcontext(_DEX_CTX):
+            rows = [{"venue": p.venue, "out": repr(q.out), "out_human": float(q.out.human),
+                     "impact_pct": float(q.price_impact * 100)}
+                    for p, q in sorted(self.quotes(amount, into),
+                                       key=lambda pq: pq[1].out.wei, reverse=True)]
         try:
             import pandas as pd
             return pd.DataFrame(rows)

@@ -16,12 +16,12 @@ instead of returning a quiet zero.
 """
 from __future__ import annotations
 
-from decimal import Decimal, getcontext
+from decimal import Context, Decimal, localcontext
 from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from .. import AmmCurve  # the compiled, exact curve
 
-getcontext().prec = 60  # plenty for 256-bit values rendered as Decimal
+_DEX_CTX = Context(prec=60)  # plenty for 256-bit values rendered as Decimal
 
 Q96 = 2 ** 96
 Numeric = Union[int, float, str, Decimal]
@@ -39,10 +39,12 @@ class Token:
         self.decimals = int(decimals)
 
     def to_wei(self, human: Numeric) -> int:
-        return int((Decimal(str(human)) * (10 ** self.decimals)).to_integral_value())
+        with localcontext(_DEX_CTX):
+            return int((Decimal(str(human)) * (10 ** self.decimals)).to_integral_value())
 
     def to_human(self, wei: int) -> Decimal:
-        return Decimal(int(wei)) / (10 ** self.decimals)
+        with localcontext(_DEX_CTX):
+            return Decimal(int(wei)) / (10 ** self.decimals)
 
     def amount(self, human: Numeric) -> "Amount":
         return Amount(self, self.to_wei(human))
@@ -86,7 +88,8 @@ class Amount:
         return self.token.to_human(self.wei)
 
     def __repr__(self):
-        return f"{self.human.normalize():f} {self.token.symbol}"
+        with localcontext(_DEX_CTX):
+            return f"{self.human.normalize():f} {self.token.symbol}"
 
 
 class Quote:
@@ -157,9 +160,10 @@ class Pool:
                 f"swap of {amt!r} -> {out_tok.symbol} returned 0 -- check token order / "
                 f"decimals (amount is {amt.token.symbol}, {amt.token.decimals} decimals)")
         out = Amount(out_tok, out_wei)
-        avg = (out.human / amt.human) if amt.human > 0 else Decimal(0)
-        mid = self._mid(i, j)
-        impact = (1 - avg / mid) if mid > 0 else Decimal(0)
+        with localcontext(_DEX_CTX):
+            avg = (out.human / amt.human) if amt.human > 0 else Decimal(0)
+            mid = self._mid(i, j)
+            impact = (1 - avg / mid) if mid > 0 else Decimal(0)
         fee = Amount(amt.token, self._fee_wei(amt.wei))
         return Quote(amt, out, fee, impact, avg)
 
@@ -168,8 +172,10 @@ class Pool:
         amt, out_tok = self._resolve(amount, into)
         i, j = self._index(amt.token), self._index(out_tok)
         out_wei = self._c.apply_swap(i, j, amt.wei)
-        return Quote(amt, Amount(out_tok, out_wei), Amount(amt.token, self._fee_wei(amt.wei)),
-                     Decimal(0), (Amount(out_tok, out_wei).human / amt.human) if amt.human else Decimal(0))
+        out = Amount(out_tok, out_wei)
+        with localcontext(_DEX_CTX):
+            avg = (out.human / amt.human) if amt.human else Decimal(0)
+        return Quote(amt, out, Amount(amt.token, self._fee_wei(amt.wei)), Decimal(0), avg)
 
     # -- state --
     @property
@@ -188,10 +194,11 @@ class Pool:
     def depth(self, sizes: Sequence[Union[str, Amount]]):
         """A slippage table: for each size, the realized average price and impact."""
         rows = []
-        for s in sizes:
-            q = self.quote(s)
-            rows.append({"in": repr(q.amount_in), "out": repr(q.out),
-                         "avg_price": float(q.avg_price), "impact_pct": float(q.price_impact * 100)})
+        with localcontext(_DEX_CTX):
+            for s in sizes:
+                q = self.quote(s)
+                rows.append({"in": repr(q.amount_in), "out": repr(q.out),
+                             "avg_price": float(q.avg_price), "impact_pct": float(q.price_impact * 100)})
         try:
             import pandas as pd  # optional
             return pd.DataFrame(rows)
@@ -209,18 +216,19 @@ class Pool:
         # A constant-product / Raydium mid is the reserve ratio; a CLMM mid is the sqrt
         # price squared. Both derived from the exact state.
         sp = self._c.sqrt_price()
-        if sp is not None:
-            # v3: (sqrtP/2^96)^2 = token1_wei per token0_wei.
-            raw = (Decimal(sp) / Q96) ** 2
-            t0, t1 = self.token0, self.token1
-            price0_in_1 = raw * (Decimal(10) ** t0.decimals) / (Decimal(10) ** t1.decimals)
-            return price0_in_1 if (i, j) == (0, 1) else (1 / price0_in_1 if price0_in_1 else Decimal(0))
-        b = self._c.balances()
-        if b[i] == 0:
-            return Decimal(0)
-        hi = self.token0.to_human(b[i]) if i == 0 else self.token1.to_human(b[i])
-        hj = self.token0.to_human(b[j]) if j == 0 else self.token1.to_human(b[j])
-        return hj / hi if hi > 0 else Decimal(0)
+        with localcontext(_DEX_CTX):
+            if sp is not None:
+                # v3: (sqrtP/2^96)^2 = token1_wei per token0_wei.
+                raw = (Decimal(sp) / Q96) ** 2
+                t0, t1 = self.token0, self.token1
+                price0_in_1 = raw * (Decimal(10) ** t0.decimals) / (Decimal(10) ** t1.decimals)
+                return price0_in_1 if (i, j) == (0, 1) else (1 / price0_in_1 if price0_in_1 else Decimal(0))
+            b = self._c.balances()
+            if b[i] == 0:
+                return Decimal(0)
+            hi = self.token0.to_human(b[i]) if i == 0 else self.token1.to_human(b[i])
+            hj = self.token0.to_human(b[j]) if j == 0 else self.token1.to_human(b[j])
+            return hj / hi if hi > 0 else Decimal(0)
 
     def _fee_wei(self, amount_in_wei: int) -> int:
         return 0  # overridden per venue
@@ -242,9 +250,10 @@ class Pool:
 # ── venue helpers ─────────────────────────────────────────────────────
 
 def _pct(spec: Union[str, float, Decimal]) -> Decimal:
-    if isinstance(spec, str):
-        return Decimal(spec.strip().rstrip("%")) / 100
-    return Decimal(str(spec))
+    with localcontext(_DEX_CTX):
+        if isinstance(spec, str):
+            return Decimal(spec.strip().rstrip("%")) / 100
+        return Decimal(str(spec))
 
 
 def _fee_fraction(fee: Union[str, float], fee_den: Optional[int]) -> Tuple[int, int]:
@@ -255,14 +264,15 @@ def _fee_fraction(fee: Union[str, float], fee_den: Optional[int]) -> Tuple[int, 
     a whole number of tenths of a percent (``0.30%`` stays 997/1000) and
     10000 when it is in hundredths (``0.25%`` is 9975/10000).
     """
-    keep = 1 - _pct(fee)                         # 0.30% -> keep 99.70%
-    for den in (fee_den,) if fee_den is not None else (1000, 10000):
-        num = keep * den
-        if num == num.to_integral_value():
-            return int(num), den
-    if fee_den is not None:
-        raise ValueError(f"fee {fee!r} cannot be written with fee_den={fee_den}; "
-                         f"it would need fee_num={num.normalize()}")
+    with localcontext(_DEX_CTX):
+        keep = 1 - _pct(fee)                         # 0.30% -> keep 99.70%
+        for den in (fee_den,) if fee_den is not None else (1000, 10000):
+            num = keep * den
+            if num == num.to_integral_value():
+                return int(num), den
+        if fee_den is not None:
+            raise ValueError(f"fee {fee!r} cannot be written with fee_den={fee_den}; "
+                             f"it would need fee_num={num.normalize()}")
     raise ValueError(f"fee {fee!r} is finer than 0.01% and cannot be written with fee_den=10000; "
                      "pass a fee_den that writes it exactly")
 
@@ -289,8 +299,9 @@ class RaydiumCp(Pool):
                  creator_fee: Union[str, float] = "0%", creator_fee_on_input: bool = True):
         r0, r1 = (Amount.parse(r, {token0.symbol: token0, token1.symbol: token1})
                   for r in reserves)
-        self._trade = int(_pct(trade_fee) * 1_000_000)
-        self._creator = int(_pct(creator_fee) * 1_000_000)
+        with localcontext(_DEX_CTX):
+            self._trade = int(_pct(trade_fee) * 1_000_000)
+            self._creator = int(_pct(creator_fee) * 1_000_000)
         super().__init__(token0, token1,
                          AmmCurve.raydium_cp(r0.wei, r1.wei, self._trade, self._creator,
                                              creator_fee_on_input))
@@ -304,7 +315,8 @@ class UniswapV3(Pool):
 
     def __init__(self, token0: Token, token1: Token, sqrt_price_x96: int, liquidity: int,
                  fee: Union[str, float] = "0.05%", ticks: Iterable[Tuple[int, int]] = ()):
-        self._fee_pips = int(_pct(fee) * 1_000_000)
+        with localcontext(_DEX_CTX):
+            self._fee_pips = int(_pct(fee) * 1_000_000)
         super().__init__(token0, token1,
                          AmmCurve.uniswap_v3(int(sqrt_price_x96), int(liquidity), self._fee_pips,
                                              [(int(s), int(n)) for s, n in ticks]))
@@ -314,8 +326,9 @@ class UniswapV3(Pool):
                    fee: Union[str, float] = "0.05%", ticks: Iterable[Tuple[int, int]] = ()):
         """Build a v3 pool from a human price (token1 per token0) instead of a raw Q64.96."""
         # price = token1_human / token0_human; raw = token1_wei / token0_wei.
-        raw = Decimal(str(price)) * (Decimal(10) ** token1.decimals) / (Decimal(10) ** token0.decimals)
-        sqrt_x96 = int((raw.sqrt() * Q96).to_integral_value())
+        with localcontext(_DEX_CTX):
+            raw = Decimal(str(price)) * (Decimal(10) ** token1.decimals) / (Decimal(10) ** token0.decimals)
+            sqrt_x96 = int((raw.sqrt() * Q96).to_integral_value())
         return cls(token0, token1, sqrt_x96, liquidity, fee, ticks)
 
     @property

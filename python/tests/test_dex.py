@@ -9,7 +9,9 @@ Run from repo root:
     PYTHONPATH=build/python python3 python/tests/test_dex.py
 """
 import os
+import subprocess
 import sys
+import threading
 from decimal import Decimal
 
 build_dir = os.path.join(os.path.dirname(__file__), "..", "..", "build", "python")
@@ -142,12 +144,44 @@ def test_cross_venue_and_arb_one_liners():
     assert outs["RaydiumCp"] > outs["UniswapV2"]   # lower fee -> more out
 
 
+def test_import_preserves_decimal_context():
+    code = (
+        "from decimal import getcontext\n"
+        "before = getcontext().prec\n"
+        "import lrvx.dex\n"
+        "after = getcontext().prec\n"
+        "assert before == after, f'decimal prec changed: {before} -> {after}'\n"
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_to_wei_exact_in_new_thread():
+    result = []
+    error = []
+
+    def worker():
+        try:
+            result.append(dex.Token("X", 18).to_wei("12345678901234.123456789012345678"))
+        except BaseException as exc:  # noqa: BLE001
+            error.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+    assert not error, error[0]
+    assert result == [12345678901234123456789012345678]
+
+
 if __name__ == "__main__":
     for fn in (test_amount_and_token, test_constant_product_human_and_exact,
                test_v2_fee_without_fee_den_is_exact, test_v2_fee_that_does_not_fit_fee_den_is_refused,
                test_uniswap_v3_readback_and_from_price, test_raydium_cp_fee,
                test_guardrail_kills_the_footgun, test_clone_and_depth,
-               test_cross_venue_and_arb_one_liners):
+               test_cross_venue_and_arb_one_liners, test_import_preserves_decimal_context,
+               test_to_wei_exact_in_new_thread):
         fn()
         print("ok:", fn.__name__)
     print("test_dex: OK")

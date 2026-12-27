@@ -14,10 +14,10 @@ a table of price / reserves / LP value / impermanent loss / drift over time.
 """
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import List, Optional, Sequence, Tuple, Union
 
-from . import Amount, Pool, Token
+from . import Amount, Pool, Token, _DEX_CTX
 
 # A swap event: (ts, in_token_index, amount_in_wei, out_token_index).
 # A checkpoint event: (ts, reserve0_wei, reserve1_wei).
@@ -114,9 +114,10 @@ class Tape:
                 bal = work._c.balances()
                 price = work.spot_price
                 r0h, r1h = t0.to_human(bal[0]), t1.to_human(bal[1])
-                lp_value = r0h * price + r1h
-                hodl = start0 * price + start1
-                il = (lp_value / hodl - 1) if hodl > 0 else Decimal(0)
+                with localcontext(_DEX_CTX):
+                    lp_value = r0h * price + r1h
+                    hodl = start0 * price + start1
+                    il = (lp_value / hodl - 1) if hodl > 0 else Decimal(0)
                 rows.append({"ts": ts, "price": float(price), "reserve0": int(bal[0]),
                              "reserve1": int(bal[1]), "lp_value": float(lp_value),
                              "il": float(il), "drift": False, "trade": True})
@@ -161,12 +162,13 @@ class LpPosition:
         r0, r1 = pool.reserves
         self._entry0, self._entry1 = r0.human, r1.human          # whole-pool reserves at entry
         self._entry_price = pool.spot_price
-        pool_value = self._entry0 * self._entry_price + self._entry1
-        # `value` is the position's worth in token1 at entry; default = the whole pool.
-        if value is None:
-            self.share = Decimal(1)
-        else:
-            self.share = self._value_in_token1(value) / pool_value
+        with localcontext(_DEX_CTX):
+            pool_value = self._entry0 * self._entry_price + self._entry1
+            # `value` is the position's worth in token1 at entry; default = the whole pool.
+            if value is None:
+                self.share = Decimal(1)
+            else:
+                self.share = self._value_in_token1(value) / pool_value
 
     def _value_in_token1(self, value) -> Decimal:
         """Coerce a stake to a token1-denominated human amount.
@@ -189,12 +191,14 @@ class LpPosition:
         """Position value in token1 at the pool's current spot (or `at` a given pool state)."""
         p = at if at is not None else self.pool
         r0, r1 = p.reserves
-        return (r0.human * p.spot_price + r1.human) * self.share
+        with localcontext(_DEX_CTX):
+            return (r0.human * p.spot_price + r1.human) * self.share
 
     def hodl_value(self, at: Optional[Pool] = None) -> Decimal:
         """What the entry token mix would be worth now -- the HODL benchmark."""
         p = at if at is not None else self.pool
-        return (self._entry0 * p.spot_price + self._entry1) * self.share
+        with localcontext(_DEX_CTX):
+            return (self._entry0 * p.spot_price + self._entry1) * self.share
 
     def impermanent_loss(self, at: Optional[Pool] = None) -> Decimal:
         """LP value vs HODL of the entry mix, at the current price.
@@ -202,5 +206,6 @@ class LpPosition:
         Negative when the LP underperforms holding (the usual case after a price move);
         zero when the price has not moved since entry.
         """
-        hodl = self.hodl_value(at)
-        return (self.value(at) / hodl - 1) if hodl > 0 else Decimal(0)
+        with localcontext(_DEX_CTX):
+            hodl = self.hodl_value(at)
+            return (self.value(at) / hodl - 1) if hodl > 0 else Decimal(0)
