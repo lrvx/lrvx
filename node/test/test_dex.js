@@ -125,6 +125,30 @@ const USDC = new dex.Token('USDC', 6);
   check('table sorted best-first', tbl[0].venue === 'RaydiumCp' && tbl[0].outHuman >= tbl[1].outHuman);
 })();
 
+// -- router counts tokens, not wei, when the decimals differ --
+(function testRouterDecimals() {
+  const btc18 = new dex.Token('WBTC', 18), btc8 = new dex.Token('WBTC', 8);
+  const low = new dex.UniswapV2(btc18, USDC, { reserves: ['100 WBTC', '10000000 USDC'], fee: '0.30%' });
+  const high = new dex.RaydiumCp(btc8, USDC, { reserves: ['100 WBTC', '5000000 USDC'], tradeFee: '0.30%' });
+  for (const pools of [[low, high], [high, low]]) {
+    const r = new dex.Router(pools);
+    check('router picks the pool that returns more tokens', r.best('10000 USDC', 'WBTC')[0] === high);
+    check('table lists it first',
+      r.table('10000 USDC', 'WBTC').map((x) => x.venue).join() === 'RaydiumCp,UniswapV2');
+  }
+
+  // Equal token amounts at 18 and 6 decimals keep the order of the pools.
+  const usd18 = new dex.Token('USD', 18), usd6 = new dex.Token('USD', 6);
+  const a = new dex.UniswapV2(usd18, WETH, { reserves: ['1000 USD', '1000 WETH'], fee: '0%' });
+  const b = new dex.RaydiumCp(usd6, WETH, { reserves: ['1000 USD', '1000 WETH'], tradeFee: '0%' });
+  for (const pools of [[a, b], [b, a]]) {
+    const r = new dex.Router(pools);
+    check('router tie keeps the first pool', r.best('1000 WETH', 'USD')[0] === pools[0]);
+    check('table tie keeps the order of the pools',
+      r.table('1000 WETH', 'USD').map((x) => x.venue).join() === pools.map((p) => p.venue).join());
+  }
+})();
+
 // -- arb depth-aware, validated by clone execution --
 (function testArb() {
   const cheap = new dex.UniswapV2(WETH, USDC, { reserves: ['1000 WETH', '2000000 USDC'], fee: '0.30%' });

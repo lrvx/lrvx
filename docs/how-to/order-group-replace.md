@@ -29,16 +29,22 @@ executor surfaces the replace event, the group needs three things:
 
     ```javascript
     g.recordReplaceAccepted(legIdx, 201);
+    // OR: the replace ack arrived late, the leg is already filled
     g.recordReplaceRejected(legIdx);
-    const legIdx = g.findLegByOrderId(orderId);  // null if not found
+
+    // Route the next executor event back to the leg:
+    const leg = g.findLegByOrderId(orderId);  // null if not found
     ```
 
 === "QuickJS"
 
     ```javascript
-    __lrvx_order_group_record_replace_accepted(handle, legIdx, 201n);
-    __lrvx_order_group_record_replace_rejected(handle, legIdx);
-    const idx = __lrvx_order_group_find_leg_by_order_id(handle, orderId);
+    g.recordReplaceAccepted(legIdx, 201);
+    // OR: the replace ack arrived late, the leg is already filled
+    g.recordReplaceRejected(legIdx);
+
+    // Route the next executor event back to the leg:
+    const leg = g.findLegByOrderId(orderId);  // null if not found
     ```
 
 === "Codon"
@@ -89,6 +95,10 @@ A replace ack does **not** change the leg's LegState. A leg in
 `Submitted` stays `Submitted`, a `PartiallyFilled` leg stays
 `PartiallyFilled` with its accumulated fill quantity intact. The
 OneSided "cancel the other leg on first fill" and AllOrNothing
-"revert all filled legs on any failure" policies continue to fire
-against the leg slot, using whatever exchange id the leg currently
-holds.
+"revert every fill once a leg is cancelled or fails" policies continue
+to fire against the leg slot, using whatever exchange id the leg
+currently holds.
+
+A cancel belongs to the order it was recommended for. If the cancel of
+the former order was already dispatched when the replace ack lands, the
+group recommends a cancel for the new id as well.

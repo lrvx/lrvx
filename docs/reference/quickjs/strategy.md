@@ -85,7 +85,7 @@ touch; `book.timestampNs` is the stamp of the frame that moved it.
 | `bar.volume`, `bar.buyVolume` | `number` | Total / buy-side notional volume (price times quantity, in the quote currency) |
 | `bar.symbol`, `bar.symbolId` | `string`, `number` | Symbol name and numeric ID |
 | `bar.startTimeNs`, `bar.endTimeNs` | `bigint` | Bar window timestamps (nanoseconds) |
-| `bar.barType`, `bar.barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold |
+| `bar.barType`, `bar.barTypeParam` | `number` | 0=Time, 1=Tick, ... + interval/threshold. For volume, Renko and range bars the threshold is a raw fixed-point value (1e-8 units, 0.5 = `50000000`); past 2^53 (a threshold above about 90 million) the Number is rounded |
 | `bar.closeReason` | `number` | 0=Threshold, 1=Gap, 2=Forced, 3=Warmup. The engine emits `Threshold` for a normal close, `Gap` for the bar that absorbs the remainder of a Renko price jump too wide to walk brick by brick, and `Forced` for a `stop()` flush; `Warmup` is never assigned by the engine itself -- it is for callers who construct their own `Bar` objects from historical data before calling `BarMatrix::warmup()`. |
 
 ### `onFill(ctx, ev)` / `onOrderUpdate(ctx, ev)`

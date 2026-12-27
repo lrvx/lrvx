@@ -11,11 +11,13 @@ test in this module is skipped with a clear reason.
 from __future__ import annotations
 
 import csv
+import math
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 
@@ -52,9 +54,21 @@ def _finished_backtest():
     btc = registry.add_symbol("exchange", "BTCUSDT", tick_size=0.01)
     bt = lrvx.BacktestRunner(registry, fee_rate=0.0004, initial_capital=10_000)
     bt.set_strategy(Flip([btc]))
-    bt.run_ohlcv(1_700_000_000_000 + np.arange(20) * 60_000,
-                 100.0 + np.arange(20), "BTCUSDT")
-    return bt
+    stats = bt.run_ohlcv(1_700_000_000_000 + np.arange(20) * 60_000,
+                         100.0 + np.arange(20), "BTCUSDT")
+    return bt, stats
+
+
+class StatLoggingTests(unittest.TestCase):
+    def test_backtest_numbers_are_metrics(self) -> None:
+        from lrvx import mlflow as lrvx_mlflow
+
+        _, stats = _finished_backtest()
+        client = Mock()
+        lrvx_mlflow._log_stats(client, stats)
+        for key, value in stats.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                client.log_metric.assert_any_call(key, value)
 
 
 @unittest.skipUnless(HAS_MLFLOW, "mlflow not installed")
@@ -160,12 +174,12 @@ class MlflowIntegrationTests(unittest.TestCase):
     def test_log_backtest_takes_what_the_backtest_returns(self) -> None:
         from lrvx import mlflow as lrvx_mlflow
 
-        bt = _finished_backtest()
+        bt, stats = _finished_backtest()
         equity, trades = bt.equity_curve(), bt.trades()
         self.assertGreater(len(equity["equity"]), 0)
         self.assertGreater(len(trades["pnl"]), 0)
         run_id = lrvx_mlflow.log_backtest(
-            stats={"total_trades": len(trades["pnl"])},
+            stats=stats,
             equity_curve=equity,
             trades=trades,
             run_name="test-columns",
@@ -214,8 +228,6 @@ class MlflowIntegrationTests(unittest.TestCase):
         """NaN / Inf are not loggable as MLflow metrics. They must be
         retained as tag strings so the value is still visible in the UI
         rather than silently dropped."""
-        import math
-
         from lrvx import mlflow as lrvx_mlflow
 
         run_id = lrvx_mlflow.log_backtest(
@@ -310,7 +322,8 @@ class TableShapeTests(unittest.TestCase):
         except ImportError:
             self.skipTest("matplotlib not installed")
 
-        png = lrvx_mlflow._equity_png_bytes(_finished_backtest().equity_curve())
+        bt, _ = _finished_backtest()
+        png = lrvx_mlflow._equity_png_bytes(bt.equity_curve())
         self.assertTrue(png.startswith(b"\x89PNG"))
         self.assertIsNone(lrvx_mlflow._equity_png_bytes({"equity": []}))
 

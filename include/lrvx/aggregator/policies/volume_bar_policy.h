@@ -53,15 +53,12 @@ class VolumeBarPolicy
 
   constexpr uint64_t param() const noexcept
   {
-    // Same units as TimeframeId::volume(threshold): the notional threshold
-    // as passed to fromDouble()/the constructor (e.g. 1'000'000 for "$1M
-    // volume"), not the internal Volume::Scale-scaled fixed-point _raw
-    // representation. BarAggregator<VolumeBarPolicy> and BarMatrix must
-    // agree on this value or a matrix configured with
-    // TimeframeId::volume(threshold) never finds the bars this policy
-    // emits (they used to disagree: this used to divide by 1000 instead
-    // of Volume::Scale, and also silently truncated to 32 bits).
-    return static_cast<uint64_t>(_thresholdRaw / Volume::Scale);
+    // The raw fixed-point threshold (Volume::Scale, 1e-8 units), which is
+    // what TimeframeId::volume(threshold) gives too. BarAggregator and
+    // BarMatrix must agree on it, or a matrix never finds the bars this
+    // policy emits. It used to be the threshold in whole units, so 0.5 and
+    // 0.2 both got 0.
+    return static_cast<uint64_t>(_thresholdRaw);
   }
 
   [[nodiscard]] bool shouldClose(const TradeEvent& /*trade*/, const Bar& bar) const noexcept

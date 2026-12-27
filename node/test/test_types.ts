@@ -718,6 +718,28 @@ void targets.future_linear_slope(arr, 5);
   const group = new lrvx.OrderGroup();
   checkAcceptsBigint(() => void group.pairLatencyDecision({ leaderSubmitTsNs: T, leaderAckTsNs: T + 5n, ackReceived: true }),
                      "OrderGroup.pairLatencyDecision accepts bigint timestamps");
+  const exchangeId = 2n ** 53n + 1n;
+  const pair = new lrvx.OrderGroup({ policy: "OneSided" });
+  pair.addMarketLeg(1, 0, 1);
+  pair.addMarketLeg(2, 1, 1);
+  checkAcceptsBigint(() => pair.recordSubmit(1, 300n), "OrderGroup.recordSubmit accepts a bigint id");
+  checkAcceptsBigint(() => pair.recordReplaceAccepted(1, exchangeId), "OrderGroup.recordReplaceAccepted accepts a bigint id");
+  const owner: number | null = pair.findLegByOrderId(exchangeId);
+  check(owner === 1, "OrderGroup.findLegByOrderId finds a bigint id");
+  const legId: number | bigint = pair.legOrderId(1);
+  check(legId === exchangeId, "OrderGroup.legOrderId is the id it was given");
+  pair.recordFill(0, 1);
+  const first = pair.recommendedActions()[0];
+  const listedId: number | bigint | undefined = first?.kind === "cancel" ? first.orderId : undefined;
+  check(listedId === exchangeId, "OrderGroupCancelAction.orderId is the id it was given");
+  // A strategy whose ids are all Numbers may say so.
+  const cancelled: (number | bigint)[] = [];
+  class Strategy { emitCancel(orderId: number): void { cancelled.push(orderId); } }
+  check(pair.autoDispatch(new Strategy()) === 1 && cancelled[0] === exchangeId,
+        "OrderGroup.autoDispatch passes the id it was given");
+
+  const twap = new lrvx.TWAPExecutor({ targetQty: 2, side: "buy", durationNs: 10, sliceCount: 2 });
+  check(twap.step(T).length === 1, "TWAPExecutor without startTimeNs starts at its first step");
 
   const liq = new lrvx.LiquidationEngine();
   checkAcceptsBigint(() => void liq.onMarks([[1, 100]], T), "LiquidationEngine.onMarks accepts bigint tsNs");

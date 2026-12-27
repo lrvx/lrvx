@@ -35,8 +35,10 @@ class TWAPExecutor:
     _h: cobj
 
     def __init__(self, target_qty: float, side_byte: int, symbol: int,
-                 duration_ns: int, slice_count: int, start_time_ns: int,
-                 type_byte: int, limit_price: float):
+                 duration_ns: int, slice_count: int, start_time_ns: int = 0,
+                 type_byte: int = TYPE_MARKET, limit_price: float = 0.0):
+        """start_time_ns is when the first slice is due; 0 means the
+        `now_ns` of the first `step`."""
         self._h = lrvx_exec_twap_create(target_qty, u8(side_byte),
                                         u32(symbol), u8(type_byte),
                                         limit_price, duration_ns,

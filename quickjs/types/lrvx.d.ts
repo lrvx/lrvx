@@ -186,7 +186,9 @@ declare class Strategy {
     /** Most recent closed bar of `(symbol, barType, param)`, or null until
      *  one has closed. `barType` is 0=Time, 1=Tick, 2=Volume, 3=Renko,
      *  4=Range, 5=Heikin-Ashi, 6=Bps-range; `param` is the interval in ns for
-     *  Time bars, a count for Tick bars, the raw threshold for Volume bars.
+     *  Time bars, a count for Tick bars, and the threshold as a raw
+     *  fixed-point value (1e-8 units) for Volume, Renko and Range bars, so
+     *  a volume threshold of 300 is 30000000000; pass a BigInt above 2^53.
      *  A `barType` that is not an integer Number from 0 to 6 throws a
      *  `TypeError`. */
     lastClosedBar(symbol: string | number | undefined, barType: number,
@@ -835,7 +837,8 @@ interface ExecAlgoOpts {
 interface TWAPOpts extends ExecAlgoOpts {
     durationNs: number | bigint;
     sliceCount: number;
-    startTimeNs: number | bigint;
+    /** When the first slice is due. Left out or 0: the `nowNs` of the first `step`. */
+    startTimeNs?: number | bigint;
 }
 interface VWAPOpts extends ExecAlgoOpts {
     /** `[timestampNs, volume]` points of the expected volume curve. */

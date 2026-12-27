@@ -42,8 +42,9 @@ What ends up where:
 
 | Source | MLflow field |
 |---|---|
-| Numeric `stats` keys (`return_pct`, `sharpe_ratio`, `max_drawdown_pct`, `total_trades`, `win_rate`, …) | `metrics` |
-| Non-numeric `stats` keys (timestamps, names) | `tags` |
+| Finite numbers from `BacktestRunner`, including `total_pnl`, `total_fees` and `final_equity` | `metrics` |
+| Finite numbers under the additional names `expectancy`, `gross_pnl`, `fees_paid`, `avg_win`, `avg_loss`, `avg_trade_duration_seconds`, `longest_win_streak` and `longest_loss_streak` | `metrics` |
+| Other stats, including booleans, NaN, infinities and unrecognized keys | `tags` |
 | `params` | `params` |
 | `equity_curve` | `equity_curve.csv` artifact, plus `equity_curve.png` when matplotlib is installed |
 | `trades` | `trades.csv` artifact |

@@ -146,7 +146,7 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
     // MultiTimeframeAggregator disagreeing on what param a given threshold
     // maps to, so a BarMatrix configured against one producer silently
     // dropped every bar from the other).
-    slot.timeframeId = TimeframeId::volume(policy.param());
+    slot.timeframeId = TimeframeId(BarType::Volume, policy.param());
     return idx;
   }
 

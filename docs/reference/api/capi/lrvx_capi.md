@@ -161,7 +161,7 @@ Passed to `LrvxOnBarCallback` when a bar closes.
 | `bar_type` | `uint8_t` | Bar type (Time, Tick, Volume, Range, Renko, Dollar, BpsRange) |
 | `close_reason` | `uint8_t` | Why the bar closed |
 | `_pad` | `uint8_t[2]` | Padding |
-| `bar_type_param` | `uint64_t` | Type parameter. For Time bars this is **nanoseconds** (1-minute = `60000000000`) |
+| `bar_type_param` | `uint64_t` | Type parameter. For Time bars this is **nanoseconds** (1-minute = `60000000000`); for Volume, Renko and Range bars the threshold as a raw fixed-point value, 1e-8 units (0.5 = `50000000`) |
 | `open_raw` | `int64_t` | Open × 1e8 |
 | `high_raw` | `int64_t` | High × 1e8 |
 | `low_raw` | `int64_t` | Low × 1e8 |

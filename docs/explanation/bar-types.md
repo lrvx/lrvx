@@ -116,7 +116,7 @@ VolumeBarAggregator aggregator(VolumeBarPolicy::fromDouble(1000000.0), &bus);
 
 **Example**: $1M volume bars on BTC might close every few seconds during active trading, but take hours overnight.
 
-`param()` reports the threshold in the same units you passed to `fromDouble()` (e.g. `1000000` for the example above), which is also what `TimeframeId::volume(threshold)` expects -- the two must agree for `BarMatrix` to find the bars this policy emits.
+`param()` reports the threshold as a raw fixed-point value in units of 1e-8 (e.g. `100000000000000` for the 1000000 above), which is also what `TimeframeId::volume(threshold)` gives -- the two must agree for `BarMatrix` to find the bars this policy emits.
 
 ## Renko Bars
 
@@ -159,7 +159,7 @@ Brick size 10 with trades 100, 95, 111 therefore produces one brick, `open 100 â
 
 **The gap walk is bounded**: at most `RenkoBarPolicy::kMaxGapBricks` (1024) bars are published for any one trade, including the brick that was forming. Without the bound, the cost of a single print scales with how far the price moved: a brick size of 0.01 and a print from 1.00 to 100000.00 spans ten million bricks, which stalls the bus and exhausts memory inside one `onTrade()`. When the bound is hit, the last bar published absorbs the whole remainder of the move: it is taller than one brick, it closes on the far boundary so the grid stays aligned with the price, and it carries `BarCloseReason::Gap` so a consumer can tell a truncated walk from a complete one instead of silently seeing fewer bricks than the move spanned. `Gap` is the only reason the engine sets besides `Threshold` and `Forced`.
 
-`param()` reports the brick size in the instrument's own price units (e.g. `10` for `RenkoBarPolicy::fromDouble(10.0)`), matching `TimeframeId::renko(brickSize)`.
+`param()` reports the brick size as a raw fixed-point value in units of 1e-8 (e.g. `1000000000` for `RenkoBarPolicy::fromDouble(10.0)`), matching `TimeframeId::renko(brickSize)`.
 
 ## Range Bars
 
@@ -190,7 +190,7 @@ RangeBarAggregator aggregator(RangeBarPolicy::fromDouble(5.0), &bus);
 
 The closed bar's own high-low range always reaches the threshold (the trade that pushes the accumulated range to the threshold is folded into that bar before it closes); as with Tick bars, the *close is only detected* on the following trade, which then opens the next bar.
 
-`param()` reports the range size in the instrument's own price units (e.g. `5` for `RangeBarPolicy::fromDouble(5.0)`), matching `TimeframeId::range(rangeSize)`.
+`param()` reports the range size as a raw fixed-point value in units of 1e-8 (e.g. `500000000` for `RangeBarPolicy::fromDouble(5.0)`, and `50000000` for 0.5), matching `TimeframeId::range(rangeSize)`.
 
 ## BpsRange Bars
 

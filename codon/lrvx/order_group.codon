@@ -29,6 +29,7 @@ from C import lrvx_order_group_find_leg_by_order_id(cobj, u64) -> u32
 from C import lrvx_order_group_state(cobj) -> u8
 from C import lrvx_order_group_recommended_actions(cobj, cobj, u32) -> u32
 from C import lrvx_order_group_mark_action_dispatched(cobj, u32, u8)
+from C import lrvx_order_group_mark_dispatched(cobj, cobj)
 from C import lrvx_order_group_set_risk_limits(cobj, i64, f64, i64)
 from C import lrvx_order_group_precheck_submission(cobj, f64, cobj, u32, cobj, int, cobj, int) -> u8
 from C import lrvx_order_group_set_pair_latency_budget_ns(cobj, i64)
@@ -67,14 +68,34 @@ class OrderGroupAction:
     order_id: int       # for cancel
     symbol: int         # for revert
     side: int           # for revert (opposite of original fill)
-    qty: float          # for revert (filled qty to undo)
+    qty: float          # for revert (filled qty not reverted yet)
+
+
+# i64 slots per action in the C ABI: kind, leg, order id or symbol, side, qty.
+_ACTION_SLOTS = 5
+
+
+def _action_from_slots(slots: Ptr[i64]) -> OrderGroupAction:
+    if int(slots[0]) == 0:
+        return OrderGroupAction(
+            kind="cancel", leg_index=int(slots[1]),
+            order_id=int(slots[2]),
+            symbol=0, side=0, qty=0.0)
+    return OrderGroupAction(
+        kind="revert", leg_index=int(slots[1]),
+        order_id=0,
+        symbol=int(slots[2]),
+        side=int(slots[3]),
+        qty=float(slots[4]) / 1e8)
 
 
 class OrderGroup:
     _h: cobj
+    _dispatching: bool
 
     def __init__(self, parent_signal_id: int = 0, policy: int = BEST_EFFORT):
         self._h = lrvx_order_group_create(u64(parent_signal_id), u8(policy))
+        self._dispatching = False
 
     def __del__(self):
         if self._h != cobj():
@@ -134,36 +155,27 @@ class OrderGroup:
     def state(self) -> int:
         return int(lrvx_order_group_state(self._h))
 
-    def recommended_actions(self) -> List[OrderGroupAction]:
-        # Each action is 5 i64 slots; 32 actions max is plenty for any
-        # realistic group.
-        max_actions = 32
-        buf = [i64(0)] * (max_actions * 5)
+    def _read_actions(self) -> Tuple[int, List[i64]]:
+        # At most a cancel and a revert per leg.
+        max_actions = 2 * self.leg_count()
+        buf = [i64(0)] * (max_actions * _ACTION_SLOTS)
         n = int(lrvx_order_group_recommended_actions(
             self._h, cobj(buf.arr.ptr), u32(max_actions)))
-        out = list[OrderGroupAction]()
+        return (n, buf)
+
+    def recommended_actions(self) -> List[OrderGroupAction]:
+        n, buf = self._read_actions()
         ip = Ptr[i64](buf.arr.ptr)
-        for i in range(n):
-            base = i * 5
-            kind_code = int(ip[base + 0])
-            leg_idx = int(ip[base + 1])
-            if kind_code == 0:
-                out.append(OrderGroupAction(
-                    kind="cancel", leg_index=leg_idx,
-                    order_id=int(ip[base + 2]),
-                    symbol=0, side=0, qty=0.0))
-            else:
-                out.append(OrderGroupAction(
-                    kind="revert", leg_index=leg_idx,
-                    order_id=0,
-                    symbol=int(ip[base + 2]),
-                    side=int(ip[base + 3]),
-                    qty=float(ip[base + 4]) / 1e8))
-        return out
+        return [_action_from_slots(ip + i * _ACTION_SLOTS) for i in range(n)]
 
     def mark_action_dispatched(self, leg_index: int, kind: str):
         """Mark a leg's action as dispatched so it stops surfacing in
-        `recommended_actions`. kind: "cancel" or "revert"."""
+        `recommended_actions`. kind: "cancel" or "revert"; anything else
+        raises ValueError. Covers what the latest `recommended_actions`
+        offered for the leg; a fill recorded since then is offered next."""
+        if kind != "cancel" and kind != "revert":
+            raise ValueError(
+                "mark_action_dispatched: kind must be 'cancel' or 'revert', got '" + kind + "'")
         k = u8(0) if kind == "cancel" else u8(1)
         lrvx_order_group_mark_action_dispatched(self._h, u32(leg_index), k)
 
@@ -218,21 +230,35 @@ class OrderGroup:
         return "wait"
 
     def auto_dispatch(self, strategy) -> int:
-        """Dispatch every not-yet-dispatched recommended action through
-        the strategy's emit helpers and mark each as dispatched. The
+        """Send every recommended action through the strategy's emit
+        helpers, each exactly once, until nothing is recommended. The
         strategy must expose `emit_cancel(order_id)`,
         `emit_market_buy(symbol, qty)` and `emit_market_sell(symbol, qty)`.
-        Returns the number of actions fired."""
-        actions = self.recommended_actions()
+        Returns the number of actions sent. A call from inside an emit
+        returns 0 and leaves the work to the outer call. If an emit
+        raises, its action stays recommended."""
+        if self._dispatching:
+            return 0
+        self._dispatching = True
         fired = 0
-        for a in actions:
-            if a.kind == "cancel":
-                strategy.emit_cancel(a.order_id)
-            else:
-                if a.side == 0:
+        try:
+            # An emit can record events, so the list is read again after
+            # each. It is read whole: what an emit marks by leg and kind has
+            # to be on it.
+            while True:
+                n, buf = self._read_actions()
+                if n == 0:
+                    break
+                slots = cobj(buf.arr.ptr)
+                a = _action_from_slots(Ptr[i64](slots))
+                if a.kind == "cancel":
+                    strategy.emit_cancel(a.order_id)
+                elif a.side == 0:
                     strategy.emit_market_buy(a.symbol, a.qty)
                 else:
                     strategy.emit_market_sell(a.symbol, a.qty)
-            self.mark_action_dispatched(a.leg_index, a.kind)
-            fired += 1
+                lrvx_order_group_mark_dispatched(self._h, slots)
+                fired += 1
+        finally:
+            self._dispatching = False
         return fired

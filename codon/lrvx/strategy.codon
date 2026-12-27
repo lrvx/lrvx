@@ -562,7 +562,8 @@ class Strategy:
     #
     # Read the per-(symbol, bar_type, param) ring the engine populates as
     # it dispatches BarEvents. `bar_type` is 0=Time, 1=Tick, 2=Volume,
-    # ...; `param` is interval-ns / count / threshold.
+    # ...; `param` is interval-ns / count, or for Volume, Renko and Range
+    # the threshold as a raw fixed-point value (1e-8 units).
     # ------------------------------------------------------------------
 
     def _check_bar_type(self, method: str, bar_type: int):

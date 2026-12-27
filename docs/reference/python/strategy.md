@@ -80,6 +80,12 @@ Called on each closed OHLC bar. `bar` exposes `open`, `high`, `low`, `close`,
 Use `BacktestRunner.run_bars(...)` to replay historical bars or
 `Runner.on_bar(...)` to push live bars.
 
+`bar_type_param` is the interval in nanoseconds for time bars and the count for
+tick bars. For volume, Renko and range bars it is the threshold as a raw
+fixed-point value in units of 1e-8: a range of 0.5 is `50_000_000` and a volume
+threshold of 300 is `30_000_000_000`, so code that compared it with `300`
+needs `300 * 100_000_000`.
+
 ```python
 def on_bar(self, ctx, bar):
     # detect breakout on bar close
@@ -203,9 +209,10 @@ Quantities are checked the same way when the symbol was registered with a quanti
 | `set_bar_ring_capacity(n)` | `None` | Resize the per-timeframe ring |
 
 `bar_type`: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi,
-6=BpsRange. `param` is the time-bar interval in nanoseconds, or the tick /
-notional volume (price times quantity, in the quote currency) / range threshold
-the aggregator was configured with.
+6=BpsRange. `param` is the time-bar interval in nanoseconds, the tick count,
+or for volume, Renko and range bars the threshold as a raw fixed-point value
+(`threshold * 10**8`), the same as the bar's `bar_type_param`. A volume
+threshold is notional: price times quantity, in the quote currency.
 
 ## Class: `lrvx.SymbolContext`
 
@@ -359,6 +366,8 @@ With an executor attached the runner keeps every order that can rest, by id, so 
 The `Order` an `Executor` is handed carries a trailing stop's fixed distance in `trailing_offset` and the callback rate of a `trailing_stop_percent` in `trailing_bps` (basis points); exactly one of the two is above 0 for a trailing stop. `trailing_bps` used to be missing, so a percent trailing stop reached an executor with nothing to trail by. In C the order struct keeps its shape and the rate is read with `lrvx_order_trailing_bps(order)` inside the callback that was handed the order.
 
 `CcxtBroker` calls `order_closed` for every terminal status (`closed`, `canceled`, `expired`, `rejected`) its orders stream reports, and for an order the exchange already reports finished in the answer to its placement. It drops the order from its own maps at the same moment, so they hold open orders only; they used to hold every order ever placed. A `cancel_order` or `modify_order` the strategy still sends for such an order is not sent to the exchange and is reported through `on_error` as `ValueError("CANCEL: no ccxt order id tracked ...")` / `"MODIFY: ..."`.
+
+A `cancel_order` sent before the exchange has answered the order's placement is not lost: `CcxtBroker` remembers it and sends it as soon as the answer brings the exchange's order id. `cancel_all` does the same for every order of the symbol still waiting for that answer. If the order comes back already filled (in the answer, or on the orders stream before the answer), or the exchange refuses the placement, the remembered cancel is dropped. If the answer names no order, or the placement fails any other way (a timeout, a dropped connection), the order may be on the book with nothing to cancel it by: the cancel is reported through `on_error` as `ValueError("CANCEL: no ccxt order id tracked ...")`, as is a cancel for an order id the broker has never seen.
 
 `on_order_event` is how a live order's updates reach a strategy through the callbacks a backtest
 uses. The runner keeps a position tracker for each strategy and shows it the event first, so

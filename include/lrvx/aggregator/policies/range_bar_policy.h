@@ -53,13 +53,11 @@ class RangeBarPolicy
 
   constexpr uint64_t param() const noexcept
   {
-    // Same units as TimeframeId::range(rangeSize): the price range in the
-    // instrument's own units (e.g. 5 for RangeBarPolicy::fromDouble(5.0)),
-    // not the internal Price::Scale-scaled fixed-point _raw
-    // representation. This used to truncate the raw value to 32 bits
-    // instead, which both lost precision and made distinct range sizes
-    // (e.g. 42.94967296 and 85.89934592) collide on the same param.
-    return static_cast<uint64_t>(_rangeSizeRaw / Price::Scale);
+    // The raw fixed-point range size (Price::Scale, 1e-8 units), which is
+    // what TimeframeId::range(rangeSize) gives too: 0.5 and 0.2 are two
+    // series. It used to be the range in whole price units, so every range
+    // below 1 got 0 and 1.0 and 1.9 shared 1.
+    return static_cast<uint64_t>(_rangeSizeRaw);
   }
 
   [[nodiscard]] bool shouldClose(const TradeEvent& trade, const Bar& bar) const noexcept
