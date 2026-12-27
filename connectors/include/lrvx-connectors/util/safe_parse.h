@@ -10,6 +10,7 @@
 #pragma once
 
 #include <lrvx/common.h>
+#include <lrvx/util/c_locale_number.h>
 
 #include <charconv>
 #include <cstdint>
@@ -59,7 +60,9 @@ inline std::optional<double> safeParseDouble(std::string_view sv)
   // Fallback
   std::string str(sv);
   char* end = nullptr;
-  double result = std::strtod(str.c_str(), &end);
+  // strtod in the "C" locale: plain strtod follows the locale of the process
+  // and stops at the dot of "101.75" under a comma locale.
+  double result = lrvx::util::strtodC(str.c_str(), &end);
 
   if (end == str.c_str())
   {

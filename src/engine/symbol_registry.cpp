@@ -9,6 +9,7 @@
 
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/order_price_rule.h"
+#include "lrvx/util/c_locale_number.h"
 #include "lrvx/util/performance/profile.h"
 
 #include "../util/json_text.h"
@@ -946,16 +947,18 @@ bool SymbolRegistry::saveToFile(const std::filesystem::path& path) const
     // The shortest of %.10g (the form files have always carried) and %.17g
     // that reads back as the same double: a multiplier with more than ten
     // significant digits used to come back rounded.
-    char mult[32];
-    std::snprintf(mult, sizeof mult, "%.10g", sym.contractMultiplier);
-    if (std::strtod(mult, nullptr) != sym.contractMultiplier)
+    // Written with a dot whatever the locale: under a comma locale snprintf
+    // wrote "0,5", which is not JSON, and the file could not be read back.
+    std::string mult = lrvx::util::formatDoubleG(sym.contractMultiplier, 10);
+    if (lrvx::util::strtodC(mult.c_str(), nullptr) != sym.contractMultiplier)
     {
-      std::snprintf(mult, sizeof mult, "%.17g", sym.contractMultiplier);
+      mult = lrvx::util::formatDoubleG(sym.contractMultiplier, 17);
     }
     std::fprintf(f,
                  ", \"contract_multiplier\": %s, \"settlement_type\": %d, "
                  "\"exercise_style\": %d",
-                 mult, static_cast<int>(sym.settlementType), static_cast<int>(sym.exerciseStyle));
+                 mult.c_str(), static_cast<int>(sym.settlementType),
+                 static_cast<int>(sym.exerciseStyle));
     if (sym.settlementCcy.has_value())
     {
       std::fprintf(f, ", \"settlement_ccy\": %s", jsonString(*sym.settlementCcy).c_str());
@@ -1159,7 +1162,7 @@ bool SymbolRegistry::loadFromFile(const std::filesystem::path& path, std::string
       // Contract spec (older files omit these; defaults already on `info`).
       if (const auto* v = field("contract_multiplier"))
       {
-        info.contractMultiplier = std::stod(*v);
+        info.contractMultiplier = lrvx::util::stodC(*v);
       }
       if (const auto* v = field("settlement_type"))
       {

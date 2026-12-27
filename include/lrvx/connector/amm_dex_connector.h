@@ -12,6 +12,7 @@
 #include "lrvx/backtest/ntoken_curve.h"
 #include "lrvx/connector/abstract_exchange_connector.h"
 #include "lrvx/connector/pool_quote_view.h"
+#include "lrvx/util/c_locale_number.h"
 #include "lrvx/util/int/u256.h"
 
 #include <cstddef>
@@ -105,7 +106,7 @@ class AmmDexConnector : public IExchangeConnector, public IPoolQuoteView
  private:
   static double toHuman(const u256& wei, unsigned decimals)
   {
-    return std::stod(wei.toDecimalString(decimals));
+    return lrvx::util::stodC(wei.toDecimalString(decimals));
   }
 
   // Marginal quote-per-base from a small base-in probe (a millionth of the base

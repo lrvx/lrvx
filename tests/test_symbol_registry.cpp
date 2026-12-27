@@ -10,6 +10,7 @@
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/order_price_rule.h"
 #include "lrvx/strategy/strategy.h"
+#include "lrvx/testing/comma_locale.h"
 
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -1715,4 +1716,105 @@ TEST(SymbolRegistryTest, ASaveReplacesThePreviousFileAndLeavesNoTemporary)
 
   EXPECT_FALSE(second.saveToFile(dir / "no_such_directory" / "registry.json"));
   std::filesystem::remove_all(dir);
+}
+
+// ── The symbol file under a comma locale ────────────────────────────────
+//
+// A program that called setlocale(LC_ALL, "") for a German or French user
+// got "contract_multiplier": 0,5 in the file, which is not JSON, so
+// loadFromFile refused its own file; and a file written with a dot read the
+// multiplier as 0. Numbers are now written and read with a dot whatever the
+// locale, and the file is byte for byte the one the default locale writes.
+
+namespace
+{
+
+void addFractionalMultipliers(SymbolRegistry& registry)
+{
+  SymbolInfo half;
+  half.exchange = "deribit";
+  half.symbol = "ETH-HALF";
+  half.type = InstrumentType::Future;
+  half.contractMultiplier = 0.5;
+  registry.registerSymbol(half);
+  SymbolInfo third;
+  third.exchange = "uniswap";
+  third.symbol = "PEPEWETH";
+  third.contractMultiplier = 1.0 / 3.0;
+  registry.registerSymbol(third);
+}
+
+std::string readFile(const std::filesystem::path& path)
+{
+  std::FILE* f = std::fopen(path.string().c_str(), "rb");
+  std::string out;
+  if (f == nullptr)
+  {
+    return out;
+  }
+  char buf[4096];
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
+  {
+    out.append(buf, n);
+  }
+  std::fclose(f);
+  return out;
+}
+
+void expectFractionalMultipliers(const SymbolRegistry& registry)
+{
+  auto halfId = registry.getSymbolId("deribit", "ETH-HALF");
+  auto thirdId = registry.getSymbolId("uniswap", "PEPEWETH");
+  ASSERT_TRUE(halfId.has_value());
+  ASSERT_TRUE(thirdId.has_value());
+  auto half = registry.getSymbolInfo(*halfId);
+  auto third = registry.getSymbolInfo(*thirdId);
+  ASSERT_TRUE(half.has_value());
+  ASSERT_TRUE(third.has_value());
+  EXPECT_EQ(half->contractMultiplier, 0.5);
+  EXPECT_EQ(third->contractMultiplier, 1.0 / 3.0);
+}
+
+}  // namespace
+
+TEST(SymbolRegistryCommaLocale, SavedAndLoadedUnderIt)
+{
+  const auto path = std::filesystem::temp_directory_path() / "test_registry_comma_saved.json";
+  const auto plainPath = std::filesystem::temp_directory_path() / "test_registry_dot_saved.json";
+  std::filesystem::remove(path);
+  std::filesystem::remove(plainPath);
+  SymbolRegistry registry;
+  addFractionalMultipliers(registry);
+  ASSERT_TRUE(registry.saveToFile(plainPath));
+
+  lrvx::testing::ScopedCommaLocale comma;
+  LRVX_REQUIRE_COMMA_LOCALE(comma);
+  ASSERT_TRUE(registry.saveToFile(path));
+  const std::string text = readFile(path);
+  EXPECT_NE(text.find("\"contract_multiplier\": 0.5,"), std::string::npos) << text;
+  EXPECT_EQ(text.find("0,5"), std::string::npos) << text;
+  EXPECT_EQ(text, readFile(plainPath));
+
+  SymbolRegistry loaded;
+  ASSERT_TRUE(loaded.loadFromFile(path));
+  expectFractionalMultipliers(loaded);
+  std::filesystem::remove(path);
+  std::filesystem::remove(plainPath);
+}
+
+TEST(SymbolRegistryCommaLocale, SavedUnderTheDefaultLocaleLoadedUnderIt)
+{
+  const auto path = std::filesystem::temp_directory_path() / "test_registry_comma_loaded.json";
+  std::filesystem::remove(path);
+  SymbolRegistry registry;
+  addFractionalMultipliers(registry);
+  ASSERT_TRUE(registry.saveToFile(path));
+
+  lrvx::testing::ScopedCommaLocale comma;
+  LRVX_REQUIRE_COMMA_LOCALE(comma);
+  SymbolRegistry loaded;
+  ASSERT_TRUE(loaded.loadFromFile(path));
+  expectFractionalMultipliers(loaded);
+  std::filesystem::remove(path);
 }

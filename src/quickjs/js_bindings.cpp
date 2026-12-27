@@ -2,6 +2,7 @@
 #include "js_cstring.h"
 #include "lrvx/capi/abi_check.hpp"
 #include "lrvx/capi/lrvx_capi.h"
+#include "lrvx/util/c_locale_number.h"
 
 #include <algorithm>
 #include <atomic>
@@ -7781,11 +7782,11 @@ static JSValue js_load_csv(JSContext* c, JSValueConst, int, JSValueConst* a)
       // the millisecond and threw a TypeError the moment a script
       // subtracted a CSV bar's ts from an aggregator bar's ts.
       int64_t ts_ns = detectTimestampNs(std::stoll(parts[0]));
-      double o = std::stod(parts[1]);
-      double h = std::stod(parts[2]);
-      double l = std::stod(parts[3]);
-      double cl = std::stod(parts[4]);
-      double v = std::stod(parts[5]);
+      double o = lrvx::util::stodC(parts[1]);
+      double h = lrvx::util::stodC(parts[2]);
+      double l = lrvx::util::stodC(parts[3]);
+      double cl = lrvx::util::stodC(parts[4]);
+      double v = lrvx::util::stodC(parts[5]);
       JSValue o2 = JS_NewObject(c);
       JS_SetPropertyStr(c, o2, "ts", JS_NewBigInt64(c, ts_ns));
       JS_SetPropertyStr(c, o2, "open", JS_NewFloat64(c, o));

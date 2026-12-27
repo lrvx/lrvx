@@ -14770,6 +14770,11 @@
           "name": "SVIParams"
         },
         {
+          "header": "include/lrvx/testing/comma_locale.h",
+          "kind": "type",
+          "name": "ScopedCommaLocale"
+        },
+        {
           "header": "include/lrvx/pricing/greeks.h",
           "kind": "type",
           "name": "SecondOrderGreeks"
@@ -25788,6 +25793,16 @@
           "kind": "method",
           "name": "totalVariance",
           "parent": "SVIParams"
+        },
+        {
+          "kind": "method",
+          "name": "found",
+          "parent": "ScopedCommaLocale"
+        },
+        {
+          "kind": "method",
+          "name": "name",
+          "parent": "ScopedCommaLocale"
         },
         {
           "kind": "method",
