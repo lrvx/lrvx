@@ -652,8 +652,8 @@ struct NodeStrategyHost : TsfnHost
         const double newPrice = emitNumber(i, 1, usage, "newPrice");
         const double newQty = emitNumber(i, 2, usage, "newQty");
         // lastError() after the call is '' unless a live runner refused the
-        // modify (an id its executor record does not hold) or a gate dropped
-        // it: emitting() clears the last error first.
+        // modify (an id it has no order on record for) or a gate dropped it:
+        // emitting() clears the last error first.
         lrvx_emit_modify(h->emitting(), orderId, lrvx_price_from_double(newPrice),
                          lrvx_quantity_from_double(newQty));
         return i.Env().Undefined(); }, "modify", this));
@@ -2521,8 +2521,8 @@ class RunnerNode : public Napi::ObjectWrap<RunnerNode>, public TsfnHost
     return env.Undefined();
   }
 
-  // The host's word that an order sent through the executor is finished, so
-  // the runner drops it from the record a Modify is built from.
+  // The host's word that an order is finished, so the runner drops it from
+  // the record a Modify is judged by and built from.
   Napi::Value orderClosed(const Napi::CallbackInfo& info)
   {
     auto env = info.Env();

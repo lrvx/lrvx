@@ -184,11 +184,26 @@ class BacktestRunner : public ISignalHandler
   ///
   /// Gates fire on entry-type signals (Market / Limit / Stop* / TP* /
   /// TrailingStop) and on the order they produce. Cancel / CancelAll
-  /// / Modify pass through without gating — they reduce, not add,
-  /// exposure. Reduce-only orders also bypass: when caps tighten you
-  /// do not want to be stuck in a position. This matches how the live
-  /// runner is conventionally wired and is documented as a gotcha
-  /// surfaced through `lookup_symbol`.
+  /// pass through without gating — they reduce, not add, exposure.
+  /// Reduce-only orders also bypass: when caps tighten you do not want
+  /// to be stuck in a position.
+  ///
+  /// A Modify can add risk, so it passes without gating only when it
+  /// surely does not: the price the order works at stays and the new
+  /// quantity is not above what is left to work, or the order is
+  /// reduce-only. Any other Modify is put to the gates as the order it
+  /// would become: id, symbol, side and type of the order, the new
+  /// quantity, and the new price where the order works (the trigger of
+  /// a stop-market, take-profit-market or trailing order, the limit of
+  /// everything else). A gate recognises one by an order id it was
+  /// asked about before. A refused Modify leaves the order as it is.
+  ///
+  /// What is left is the simulator's own count. A custom executor
+  /// (setExecutor) reports no fill to the runner, so there it is the
+  /// whole quantity the order was last given. A Modify of an id that is
+  /// not at work goes to the executor, which answers it; the gates are
+  /// not asked. The live runners share the rule
+  /// (modifyPassesPreTradeGatesUnasked).
   ///
   /// Caller retains ownership of every hook; the runner holds raw
   /// pointers and does not delete them.
@@ -199,7 +214,8 @@ class BacktestRunner : public ISignalHandler
 
   /// A signal a pre-trade gate dropped. `gate` reads "kill switch", "order
   /// validator" or "risk manager"; `token` is the same with an underscore;
-  /// `detail` is the reason the order validator gave, empty otherwise.
+  /// `detail` is the reason the order validator gave, empty otherwise. A
+  /// dropped Modify carries the symbol and side of the order it names.
   struct SignalDrop
   {
     const Signal& signal;
@@ -370,11 +386,16 @@ class BacktestRunner : public ISignalHandler
   void waitForResume();
   void notifyPaused();
   Order signalToOrder(const Signal& sig);
+  // The order at work under `id`: as the simulator holds it, or as it was last
+  // handed to a custom executor.
+  std::optional<Order> orderOnRecord(OrderId id) const;
   // A Modify signal names an order and its new price and quantity, nothing
-  // else. This is that order with the two fields changed: same id, symbol,
+  // else. This is `onRecord` with the two fields changed: same id, symbol,
   // side and type, so the executor still finds it under the id the strategy
   // holds.
-  Order modifiedOrder(const Signal& sig);
+  Order modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord) const;
+  // `order` as the gates' rule for the Modify `sig` reads it.
+  OrderAtWork atWork(const Order& order, const Signal& sig) const;
   bool passesPreTradeGate(const Order& order, const Signal& signal);
   SignalDropHandler _onSignalDrop;
   // Routes an executor's order events into the position tracker, PnL
@@ -413,9 +434,10 @@ class BacktestRunner : public ISignalHandler
   IOrderExecutor* _customExecutor{nullptr};
   // Orders handed to _customExecutor, by id. The runner cannot ask a custom
   // executor what it holds, so this is where a Modify finds the order it
-  // names. The runner hears of no fill from a custom executor either, so an
-  // entry stays until its cancel or the next run. Unused while the built-in
-  // or venue executor takes the orders.
+  // names, and only an order that was placed is here. The runner hears of no
+  // fill from a custom executor either, so an entry stays until its cancel or
+  // the next run. Unused while the built-in or venue executor takes the
+  // orders.
   std::unordered_map<OrderId, Order> _customOrders;
   // The symbol of every order this run sent, by id: a Modify carries none,
   // and one that names a finished order has no live order to read it from.

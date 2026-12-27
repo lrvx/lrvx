@@ -26,6 +26,7 @@
 #include "lrvx/backtest/backtest_runner.h"
 #include "lrvx/backtest/grid_search.h"
 #include "lrvx/backtest/latency_model.h"
+#include "lrvx/backtest/modified_order.h"
 #include "lrvx/backtest/runner_fill_settings.h"
 #include "lrvx/backtest/simulated_clock.h"
 #include "lrvx/backtest/simulated_executor.h"
@@ -7657,41 +7658,163 @@ inline LrvxOrder signalToLrvxOrder(const Signal& sig) noexcept
   return fo;
 }
 
-// Orders handed to an executor, by id, and the ids of the OCO second legs
-// sent to it. One per executor path: a runner has one handler and one of
-// these, a live engine gives every strategy its own handler and all of them
-// this one record, because they share the executor and a strategy may modify
-// or cancel an order another one placed. Only an order that can rest is
-// kept (see restsOnTheVenue), and an entry goes with its cancel, when the
-// host reports the order closed (lrvx_runner_order_closed /
-// lrvx_live_engine_order_closed: nothing here hears of a fill by itself) and
-// when the executor is swapped. The two legs of an OCO go together. Signals arrive from more than one consumer
-// thread, hence the lock.
+// lrvx::OrderType and the LRVX_SIGNAL_TYPE_* wire codes disagree on 0
+// and 1 (OrderType::LIMIT is 0, the wire code for LIMIT is 1), so a raw
+// static_cast here made LrvxSignal.order_type mean one thing on the
+// strategy-signal path and the opposite on the risk-manager /
+// kill-switch / order-validator / PnL-tracker callbacks. Map explicitly.
+inline uint8_t signalTypeCodeFromOrderType(OrderType type) noexcept
+{
+  switch (type)
+  {
+    case OrderType::MARKET:
+      return LRVX_SIGNAL_TYPE_MARKET;
+    case OrderType::LIMIT:
+      return LRVX_SIGNAL_TYPE_LIMIT;
+    case OrderType::STOP_MARKET:
+      return LRVX_SIGNAL_TYPE_STOP_MARKET;
+    case OrderType::STOP_LIMIT:
+      return LRVX_SIGNAL_TYPE_STOP_LIMIT;
+    case OrderType::TAKE_PROFIT_MARKET:
+      return LRVX_SIGNAL_TYPE_TAKE_PROFIT_MARKET;
+    case OrderType::TAKE_PROFIT_LIMIT:
+      return LRVX_SIGNAL_TYPE_TAKE_PROFIT_LIMIT;
+    case OrderType::TRAILING_STOP:
+      return LRVX_SIGNAL_TYPE_TRAILING_STOP;
+    case OrderType::ICEBERG:
+      return LRVX_SIGNAL_TYPE_ICEBERG;
+  }
+  return LRVX_SIGNAL_TYPE_MARKET;
+}
+
+// An order as a gate or a PnL tracker is shown it. A Modify is shown as the
+// order it would become, so new_price and new_quantity stay 0.
+inline LrvxSignal orderToLrvxSignal(const LrvxOrder& order, int32_t trailingBps) noexcept
+{
+  LrvxSignal fs{};
+  fs.order_id = order.id;
+  fs.symbol = order.symbol;
+  fs.side = order.side;
+  fs.order_type = signalTypeCodeFromOrderType(static_cast<OrderType>(order.type));
+  fs.price = Price::fromRaw(order.price_raw).toDouble();
+  fs.quantity = Quantity::fromRaw(order.quantity_raw).toDouble();
+  fs.trigger_price = Price::fromRaw(order.trigger_price_raw).toDouble();
+  fs.trailing_offset = Price::fromRaw(order.trailing_offset_raw).toDouble();
+  fs.trailing_bps = trailingBps;
+  return fs;
+}
+
+// The orders a live host has at work, by id, and the ids of the OCO second
+// legs sent to an executor. A Modify carries an id, a price and a quantity;
+// this is where the rest of the order comes from, for the executor that
+// replaces it and for the gates that judge the change. One per executor path:
+// a runner has one handler and one of these, a live engine gives every
+// strategy its own handler and all of them this one record, because they
+// share the executor and the gates, and a strategy may modify or cancel an
+// order another one placed.
+//
+// Kept while an executor or a gate is attached, and empty otherwise, so a
+// host with neither pays for nothing. Without an executor it starts with the
+// first gate and ends with the last: what the host did to an order while no
+// gate watched is not known here. Attaching, detaching or swapping an
+// executor starts it over, because the orders of one are unknown to the next.
+//
+// Only an order that can rest and passed the gates is kept (see
+// restsOnTheVenue), and an entry goes with its cancel or when the host reports
+// the order closed (lrvx_runner_order_closed / lrvx_live_engine_order_closed);
+// a reported status alone takes nothing off. The two legs of an OCO go
+// together. filled_quantity_raw of an entry counts the fills reported since
+// the order was placed or last modified.
+//
+// Signals arrive from more than one consumer thread, fills and closes from the
+// host's threads, hence the lock. It is never held while host code runs.
 class ForwardedOrders
 {
  public:
-  void put(const LrvxOrder& order, int32_t trailingBps = 0)
+  // What keeps the record.
+  enum Hook : uint8_t
+  {
+    kKillSwitch = 1,
+    kOrderValidator = 2,
+    kRiskManager = 4,
+    kExecutor = 8,
+  };
+
+  // Who works the orders: an executor, or the host itself from on_signal.
+  enum class Route : uint8_t
+  {
+    Executor,
+    OnSignal,
+  };
+
+  struct Entry
+  {
+    LrvxOrder order;
+    // The callback rate a percent trailing stop was sent with; 0 for every
+    // other order.
+    int32_t trailingBps;
+  };
+
+  bool keepsNothing() const noexcept { return hooks() == 0; }
+  // Gates and no executor: the host works its orders from on_signal, and the
+  // gates judge a Modify of them by this record.
+  bool servesGatesAlone() const noexcept
+  {
+    const uint8_t attached = hooks();
+    return attached != 0 && (attached & kExecutor) == 0;
+  }
+
+  // Attach or detach a gate. `setSlots` puts it where the signal handlers
+  // read it, or takes it away. The record is kept before the first order can
+  // be put to a new gate and until none can be put to the last one. One change
+  // at a time, so the record and the slots agree on what is attached.
+  template <typename SetSlots>
+  void changeGate(Hook gate, bool attached, SetSlots&& setSlots)
+  {
+    std::lock_guard change(_changeMutex);
+    if (attached)
+    {
+      noteGate(gate, true);
+      setSlots();
+    }
+    else
+    {
+      setSlots();
+      noteGate(gate, false);
+    }
+  }
+
+  // Attach, detach or swap the executor, likewise.
+  template <typename SetSlots>
+  void changeExecutor(bool attached, SetSlots&& setSlots)
+  {
+    std::lock_guard change(_changeMutex);
+    noteExecutor(attached);
+    setSlots();
+  }
+
+  void put(Route route, const LrvxOrder& order, int32_t trailingBps = 0)
   {
     std::lock_guard lock(_mutex);
+    if (!keepsFor(route))
+    {
+      return;
+    }
     _orders[order.id] = order;
     if (trailingBps != 0)
     {
       _trailingBps[order.id] = trailingBps;
     }
   }
-  // The callback rate a percent trailing stop on record was sent with; 0 for
-  // every other order.
-  int32_t trailingBpsOf(uint64_t id)
-  {
-    std::lock_guard lock(_mutex);
-    const auto it = _trailingBps.find(id);
-    return it == _trailingBps.end() ? 0 : it->second;
-  }
   // The two legs of an OCO. The venue cancels one when the other fills or
   // is cancelled, so whatever takes one off the record takes both.
   void putOco(const LrvxOrder& first, const LrvxOrder& second)
   {
     std::lock_guard lock(_mutex);
+    if (!keepsFor(Route::Executor))
+    {
+      return;
+    }
     _orders[first.id] = first;
     _orders[second.id] = second;
     _ocoSibling[first.id] = second.id;
@@ -7712,6 +7835,10 @@ class ForwardedOrders
   }
   void erase(uint64_t id)
   {
+    if (keepsNothing())
+    {
+      return;
+    }
     std::lock_guard lock(_mutex);
     _orders.erase(id);
     _trailingBps.erase(id);
@@ -7739,17 +7866,8 @@ class ForwardedOrders
                   [&](const auto& entry)
                   { return _orders.find(entry.first) == _orders.end(); });
   }
-  void clear()
-  {
-    std::lock_guard lock(_mutex);
-    _orders.clear();
-    _ocoSibling.clear();
-    _trailingBps.clear();
-  }
-  // Applies `change` to the order on record under `id`, in place, and
-  // returns the result; nullopt when the id is not on record.
-  template <typename Change>
-  std::optional<LrvxOrder> update(uint64_t id, Change&& change)
+  // A copy of what is on record under `id`.
+  std::optional<Entry> find(uint64_t id)
   {
     std::lock_guard lock(_mutex);
     const auto it = _orders.find(id);
@@ -7757,15 +7875,94 @@ class ForwardedOrders
     {
       return std::nullopt;
     }
-    change(it->second);
-    return it->second;
+    const auto rate = _trailingBps.find(id);
+    return Entry{it->second, rate == _trailingBps.end() ? 0 : rate->second};
+  }
+  // Puts `order` in place of the one on record under its id. False when there
+  // is none any more; nothing is added then.
+  bool replace(const LrvxOrder& order)
+  {
+    std::lock_guard lock(_mutex);
+    const auto it = _orders.find(order.id);
+    if (it == _orders.end())
+    {
+      return false;
+    }
+    it->second = order;
+    return true;
+  }
+  // A reported fill of the order. Counting stops at the whole quantity: no
+  // less than nothing can be left, however much a host reports.
+  void countFill(uint64_t id, Quantity filled)
+  {
+    if (filled.raw() <= 0 || keepsNothing())
+    {
+      return;
+    }
+    std::lock_guard lock(_mutex);
+    const auto it = _orders.find(id);
+    if (it == _orders.end())
+    {
+      return;
+    }
+    LrvxOrder& order = it->second;
+    const int64_t left = std::max<int64_t>(order.quantity_raw - order.filled_quantity_raw, 0);
+    order.filled_quantity_raw += std::min(filled.raw(), left);
   }
   // From the runner's own block, as the backtest runner counts them, so no
   // strategy's (subscriber id << 32) + n can equal one.
   uint64_t nextLegId() noexcept { return _nextLegId.fetch_add(1, std::memory_order_relaxed); }
 
  private:
+  static constexpr uint8_t kGates = kKillSwitch | kOrderValidator | kRiskManager;
+
+  uint8_t hooks() const noexcept { return _hooks.load(std::memory_order_acquire); }
+
+  // With _mutex held. An order on its way in is dropped when what it was meant
+  // for has been detached, or an executor has taken over, since it set out.
+  bool keepsFor(Route route) const noexcept
+  {
+    const bool executor = (hooks() & kExecutor) != 0;
+    return route == Route::Executor ? executor : !executor && !keepsNothing();
+  }
+  void noteGate(Hook gate, bool attached)
+  {
+    std::lock_guard lock(_mutex);
+    const uint8_t before = hooks();
+    const uint8_t after = attached ? static_cast<uint8_t>(before | gate)
+                                   : static_cast<uint8_t>(before & ~gate);
+    _hooks.store(after, std::memory_order_release);
+    if ((after & kExecutor) == 0 && ((before & kGates) == 0 || (after & kGates) == 0))
+    {
+      clearLocked();
+    }
+  }
+  void noteExecutor(bool attached)
+  {
+    std::lock_guard lock(_mutex);
+    const uint8_t before = hooks();
+    if (!attached && (before & kExecutor) == 0)
+    {
+      return;
+    }
+    _hooks.store(attached ? static_cast<uint8_t>(before | kExecutor)
+                          : static_cast<uint8_t>(before & ~kExecutor),
+                 std::memory_order_release);
+    clearLocked();
+  }
+  void clearLocked()
+  {
+    _orders.clear();
+    _ocoSibling.clear();
+    _trailingBps.clear();
+  }
+
+  // Serializes attaching and detaching. Taken before _mutex, never by a signal.
+  std::mutex _changeMutex;
   std::mutex _mutex;
+  // The hooks attached, as a set of Hook bits. Written with _mutex held, read
+  // without it by a signal that may have nothing to do here.
+  std::atomic<uint8_t> _hooks{0};
   std::unordered_map<uint64_t, LrvxOrder> _orders;
   // Each OCO leg on record -> the other leg.
   std::unordered_map<uint64_t, uint64_t> _ocoSibling;
@@ -7837,8 +8034,9 @@ class RunnerSignalHandler : public ISignalHandler
   {
     _sink.set(TrackerRegistry<LrvxStorageSinkImpl>::lookup(s));
   }
-  // The owner clears the forwarded-order record when it swaps the executor;
-  // a handler that only joins an engine's executor must leave it alone.
+  // The owner tells the forwarded-order record of the hooks it attaches
+  // (ForwardedOrders::changeGate, changeExecutor); a handler that only joins
+  // an engine's hooks must leave it alone.
   void setExecutor(LrvxExecutorImpl* e)
   {
     _executor.set(TrackerRegistry<LrvxExecutorImpl>::lookup(e));
@@ -7966,44 +8164,62 @@ class RunnerSignalHandler : public ISignalHandler
         break;
     }
 
+    // What a Modify makes of the order it names, judged once against the
+    // record as it is now. Empty for an id that is not on record: whatever
+    // comes under that id later has not been judged.
+    std::optional<ForwardedOrders::Entry> modified;
+
     // Pre-trade gates, evaluated in order: KillSwitch → OrderValidator →
     // RiskManager. Each is optional; an unset hook or a NULL fn pointer
     // is a no-op (let the signal through). Returning 0 drops the signal
-    // and skips the remaining hooks. A Cancel, a CancelAll, a Modify and a
-    // reduce-only order are not put to them, as in the backtest runner.
-    // Each get() below returns a strong reference that outlives whatever
-    // destroy() may do concurrently on another thread for the rest of this
-    // scope -- see tracker_ownership.h.
+    // and skips the remaining hooks. A Cancel, a CancelAll, a reduce-only
+    // order and a Modify that surely adds no risk are not put to them, as in
+    // the backtest runner; any other Modify is, as the order it would become.
     //
     // A drop is not silent: the emit that produced the signal returned an
     // order id, so the reason is left in the last error of this thread, which
     // is the thread that emitted.
-    if (!passesPreTradeGatesUnasked(sig))
+    if (sig.type == SignalType::Modify)
     {
-      if (auto ks = _kill.get(); ks && ks->cb.check != nullptr)
+      if (!_forwarded->keepsNothing())
       {
-        if (ks->cb.check(ks->cb.user_data, &fs) == 0)
+        modified = _forwarded->find(sig.orderId);
+      }
+      if (modified)
+      {
+        LrvxOrder& order = modified->order;
+        const bool unasked = modifyPassesPreTradeGatesUnasked(sig, atWork(order));
+        applyModify(order, sig);
+        if (!unasked)
         {
-          noteDropped(sig, "kill switch", kDroppedByKillSwitch);
-          return;
+          Signal named = sig;
+          named.symbol = order.symbol;
+          named.side = order.side == 0 ? Side::BUY : Side::SELL;
+          if (!passesPreTradeGates(named, orderToLrvxSignal(order, modified->trailingBps)))
+          {
+            return;
+          }
         }
       }
-      if (auto ov = _validator.get(); ov && ov->cb.validate != nullptr)
-      {
-        if (ov->cb.validate(ov->cb.user_data, &fs) == 0)
-        {
-          noteDropped(sig, "order validator", kDroppedByOrderValidator);
-          return;
-        }
-      }
-      if (auto rm = _risk.get(); rm && rm->cb.allow != nullptr)
-      {
-        if (rm->cb.allow(rm->cb.user_data, &fs) == 0)
-        {
-          noteDropped(sig, "risk manager", kDroppedByRiskManager);
-          return;
-        }
-      }
+    }
+    else if (!passesPreTradeGatesUnasked(sig) && !passesPreTradeGates(sig, fs))
+    {
+      return;
+    }
+
+    // Without an executor the host works its orders from on_signal and may
+    // answer from inside it, so the record is written first.
+    if (_forwarded->servesGatesAlone() && !recordForOnSignal(sig, modified))
+    {
+      lrvxCapiNoteException(
+          "modify",
+          ("order " + std::to_string(sig.orderId) +
+           " is not on record with this runner (not seen while a gate was attached, not an "
+           "order that rests, cancelled, or reported closed); on_signal did not see the "
+           "request [" +
+           kRejectUnknownOrder + "]")
+              .c_str());
+      return;
     }
 
     // on_signal observes what passed the gates. Without one the signal is
@@ -8036,7 +8252,7 @@ class RunnerSignalHandler : public ISignalHandler
           // the record.
           if (restsOnTheVenue(sig))
           {
-            _forwarded->put(fo, sig.trailingCallbackRate);
+            _forwarded->put(ForwardedOrders::Route::Executor, fo, sig.trailingCallbackRate);
           }
           if (exec->cb.submit != nullptr)
           {
@@ -8068,8 +8284,7 @@ class RunnerSignalHandler : public ISignalHandler
           // A Modify names an id and its new price and quantity. Without the
           // order on record there is no symbol, side or type to send: the
           // request is refused here, not forwarded as a guess.
-          const std::optional<LrvxOrder> fo = modifiedOrder(sig);
-          if (!fo)
+          if (!modified || !_forwarded->replace(modified->order))
           {
             lrvxCapiNoteException(
                 "modify",
@@ -8082,8 +8297,8 @@ class RunnerSignalHandler : public ISignalHandler
           }
           if (exec->cb.replace != nullptr)
           {
-            const TrailingBpsScope rate(&*fo, _forwarded->trailingBpsOf(sig.orderId));
-            exec->cb.replace(exec->cb.user_data, sig.orderId, &*fo);
+            const TrailingBpsScope rate(&modified->order, modified->trailingBps);
+            exec->cb.replace(exec->cb.user_data, sig.orderId, &modified->order);
           }
           break;
         }
@@ -8091,15 +8306,15 @@ class RunnerSignalHandler : public ISignalHandler
         {
           // Two limit orders, as in the backtest runner: the first keeps the
           // signal's id and price, the second takes an id from the runner's
-          // own block and the signal's second price, which travels in
-          // triggerPrice.
-          LrvxOrder fo1 = signalToLrvxOrder(sig);
-          fo1.type = static_cast<uint8_t>(OrderType::LIMIT);
+          // own block and the signal's second price.
+          const LrvxOrder fo1 = firstOcoLeg(sig);
           LrvxOrder fo2 = fo1;
           fo2.id = _forwarded->nextLegId();
           fo2.price_raw = sig.triggerPrice.raw();
-          fo2.trigger_price_raw = 0;
-          _forwarded->putOco(fo1, fo2);
+          if (restsOnTheVenue(sig))
+          {
+            _forwarded->putOco(fo1, fo2);
+          }
           if (exec->cb.submit_oco != nullptr)
           {
             exec->cb.submit_oco(exec->cb.user_data, &fo1, &fo2);
@@ -8148,33 +8363,117 @@ class RunnerSignalHandler : public ISignalHandler
            sig.timeInForce != TimeInForce::FOK;
   }
 
-  // A Modify signal names an order and its new price and quantity, nothing
-  // else. This is that order as it was forwarded, with the two fields
-  // changed: same id, symbol, side and type. nullopt for an id that is not
-  // on record.
-  std::optional<LrvxOrder> modifiedOrder(const Signal& sig)
+  // Asks the attached gates in order; the first that says no drops `sig`.
+  // `shown` is what they see of it. Each get() returns a strong reference that
+  // outlives whatever destroy() may do concurrently on another thread for the
+  // rest of its scope -- see tracker_ownership.h.
+  bool passesPreTradeGates(const Signal& sig, const LrvxSignal& shown)
   {
-    // The one price a Modify carries is the price the order works at, as
-    // in the backtest runner: the trigger of a stop, take-profit or trailing
-    // order that fills at market, the limit of everything else.
-    const auto apply = [&sig](LrvxOrder& fo)
+    if (auto ks = _kill.get(); ks && ks->cb.check != nullptr)
     {
-      switch (static_cast<OrderType>(fo.type))
+      if (ks->cb.check(ks->cb.user_data, &shown) == 0)
       {
-        case OrderType::STOP_MARKET:
-        case OrderType::TAKE_PROFIT_MARKET:
-        case OrderType::TRAILING_STOP:
-          fo.trigger_price_raw = sig.newPrice.raw();
-          break;
-        default:
-          fo.price_raw = sig.newPrice.raw();
-          break;
+        noteDropped(sig, "kill switch", kDroppedByKillSwitch);
+        return false;
       }
-      fo.quantity_raw = sig.newQuantity.raw();
-      // The replacement is a fresh order: newQuantity is what is left to work.
-      fo.filled_quantity_raw = 0;
-    };
-    return _forwarded->update(sig.orderId, apply);
+    }
+    if (auto ov = _validator.get(); ov && ov->cb.validate != nullptr)
+    {
+      if (ov->cb.validate(ov->cb.user_data, &shown) == 0)
+      {
+        noteDropped(sig, "order validator", kDroppedByOrderValidator);
+        return false;
+      }
+    }
+    if (auto rm = _risk.get(); rm && rm->cb.allow != nullptr)
+    {
+      if (rm->cb.allow(rm->cb.user_data, &shown) == 0)
+      {
+        noteDropped(sig, "risk manager", kDroppedByRiskManager);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // The one price a Modify carries is the price the order works at, as in the
+  // backtest runner (worksAtTrigger).
+  static int64_t& workingPriceRaw(LrvxOrder& order) noexcept
+  {
+    return worksAtTrigger(static_cast<OrderType>(order.type)) ? order.trigger_price_raw
+                                                              : order.price_raw;
+  }
+
+  static OrderAtWork atWork(LrvxOrder& order) noexcept
+  {
+    return {.price = Price::fromRaw(workingPriceRaw(order)),
+            .quantity = Quantity::fromRaw(order.quantity_raw),
+            .filled = Quantity::fromRaw(order.filled_quantity_raw),
+            .reduceOnly = (order.flags & 0x01) != 0};
+  }
+
+  // A Modify signal names an order and its new price and quantity, nothing
+  // else; id, symbol, side and type stay.
+  static void applyModify(LrvxOrder& order, const Signal& sig) noexcept
+  {
+    workingPriceRaw(order) = sig.newPrice.raw();
+    order.quantity_raw = sig.newQuantity.raw();
+    // The replacement is a fresh order: newQuantity is what is left to work.
+    order.filled_quantity_raw = 0;
+  }
+
+  // The first leg of an OCO: a limit order. The signal's triggerPrice is the
+  // price of the second one, and neither has a trigger.
+  static LrvxOrder firstOcoLeg(const Signal& sig) noexcept
+  {
+    LrvxOrder leg = signalToLrvxOrder(sig);
+    leg.type = static_cast<uint8_t>(OrderType::LIMIT);
+    leg.trigger_price_raw = 0;
+    return leg;
+  }
+
+  // Puts what on_signal is about to be shown on the record the gates judge a
+  // Modify by. False for a Modify of an order that is not there, or left while
+  // the gates ran: they had nothing to judge, and on_signal must not see it.
+  bool recordForOnSignal(const Signal& sig,
+                         const std::optional<ForwardedOrders::Entry>& modified)
+  {
+    constexpr auto kRoute = ForwardedOrders::Route::OnSignal;
+    switch (sig.type)
+    {
+      case SignalType::Market:
+      case SignalType::Limit:
+      case SignalType::StopMarket:
+      case SignalType::StopLimit:
+      case SignalType::TakeProfitMarket:
+      case SignalType::TakeProfitLimit:
+      case SignalType::TrailingStop:
+        if (restsOnTheVenue(sig))
+        {
+          _forwarded->put(kRoute, signalToLrvxOrder(sig), sig.trailingCallbackRate);
+        }
+        return true;
+      case SignalType::OCO:
+        // The host places the second leg under an id of its own, which no
+        // strategy is told: only the first can be named by a Modify.
+        if (restsOnTheVenue(sig))
+        {
+          _forwarded->put(kRoute, firstOcoLeg(sig));
+        }
+        return true;
+      case SignalType::Cancel:
+        _forwarded->erase(sig.orderId);
+        return true;
+      case SignalType::CancelAll:
+        _forwarded->eraseSymbol(sig.symbol);
+        return true;
+      case SignalType::Modify:
+        return modified && _forwarded->replace(modified->order);
+      case SignalType::ProvideLiquidity:
+      case SignalType::WithdrawLiquidity:
+        return true;
+    }
+    return true;
   }
 
   LrvxOnSignalCallback _cb;
@@ -8415,11 +8714,23 @@ struct LrvxRunnerImpl
     strategies.push_back(s);
   }
 
-  void setRiskManager(LrvxRiskManagerImpl* rm) { handler.setRiskManager(rm); }
-  void setKillSwitch(LrvxKillSwitchImpl* ks) { handler.setKillSwitch(ks); }
+  void setRiskManager(LrvxRiskManagerImpl* rm)
+  {
+    handler.forwarded().changeGate(ForwardedOrders::kRiskManager, rm != nullptr,
+                                   [&]
+                                   { handler.setRiskManager(rm); });
+  }
+  void setKillSwitch(LrvxKillSwitchImpl* ks)
+  {
+    handler.forwarded().changeGate(ForwardedOrders::kKillSwitch, ks != nullptr,
+                                   [&]
+                                   { handler.setKillSwitch(ks); });
+  }
   void setOrderValidator(LrvxOrderValidatorImpl* ov)
   {
-    handler.setOrderValidator(ov);
+    handler.forwarded().changeGate(ForwardedOrders::kOrderValidator, ov != nullptr,
+                                   [&]
+                                   { handler.setOrderValidator(ov); });
   }
   void setPnLTracker(LrvxPnLTrackerImpl* p) { handler.setPnLTracker(p); }
   void setStorageSink(LrvxStorageSinkImpl* s) { handler.setStorageSink(s); }
@@ -8437,9 +8748,13 @@ struct LrvxRunnerImpl
   // callbacks correctly.
   void setExecutor(LrvxExecutorImpl* e)
   {
-    auto* prev = executor.exchange(e, std::memory_order_acq_rel);
-    handler.forwarded().clear();
-    handler.setExecutor(e);
+    LrvxExecutorImpl* prev = nullptr;
+    handler.forwarded().changeExecutor(e != nullptr,
+                                       [&]
+                                       {
+                                         prev = executor.exchange(e, std::memory_order_acq_rel);
+                                         handler.setExecutor(e);
+                                       });
     if (executorRunning.load(std::memory_order_acquire))
     {
       if (prev != nullptr && prev->cb.on_stop != nullptr)
@@ -8646,7 +8961,7 @@ struct LrvxLiveEngineImpl
 
   // Per-strategy signal handlers (owned here, outlive strategies)
   std::vector<std::unique_ptr<RunnerSignalHandler>> handlers;
-  // The one record of what went to the executor, shared by every handler.
+  // The one record of the orders at work, shared by every handler.
   std::shared_ptr<ForwardedOrders> forwarded{std::make_shared<ForwardedOrders>()};
   std::vector<BridgeStrategy*> strategies;
   ReportedOrderEvents orderEvents;
@@ -8727,6 +9042,9 @@ struct LrvxLiveEngineImpl
   // delivered on the calling thread.
   void reportOrderEvent(const OrderEvent& ev)
   {
+    // On the calling thread, so that a Modify emitted from now on is judged
+    // against what is left.
+    forwarded->countFill(ev.order.id, ev.fillQty);
     const std::optional<SubscriberId> owner = orderEvents.ownerOf(ev.order.id, *forwarded);
     QueuedOrderEvent queued;
     queued.event = ev;
@@ -8807,27 +9125,39 @@ struct LrvxLiveEngineImpl
   // setting so subsequently-added strategies inherit it.
   void setRiskManager(LrvxRiskManagerImpl* rm)
   {
-    riskManager.store(rm, std::memory_order_release);
-    for (auto& h : handlers)
-    {
-      h->setRiskManager(rm);
-    }
+    forwarded->changeGate(ForwardedOrders::kRiskManager, rm != nullptr,
+                          [&]
+                          {
+                            riskManager.store(rm, std::memory_order_release);
+                            for (auto& h : handlers)
+                            {
+                              h->setRiskManager(rm);
+                            }
+                          });
   }
   void setKillSwitch(LrvxKillSwitchImpl* ks)
   {
-    killSwitch.store(ks, std::memory_order_release);
-    for (auto& h : handlers)
-    {
-      h->setKillSwitch(ks);
-    }
+    forwarded->changeGate(ForwardedOrders::kKillSwitch, ks != nullptr,
+                          [&]
+                          {
+                            killSwitch.store(ks, std::memory_order_release);
+                            for (auto& h : handlers)
+                            {
+                              h->setKillSwitch(ks);
+                            }
+                          });
   }
   void setOrderValidator(LrvxOrderValidatorImpl* ov)
   {
-    orderValidator.store(ov, std::memory_order_release);
-    for (auto& h : handlers)
-    {
-      h->setOrderValidator(ov);
-    }
+    forwarded->changeGate(ForwardedOrders::kOrderValidator, ov != nullptr,
+                          [&]
+                          {
+                            orderValidator.store(ov, std::memory_order_release);
+                            for (auto& h : handlers)
+                            {
+                              h->setOrderValidator(ov);
+                            }
+                          });
   }
   void setPnLTracker(LrvxPnLTrackerImpl* p)
   {
@@ -8870,12 +9200,16 @@ struct LrvxLiveEngineImpl
   // against engine.start()/stop().
   void setExecutor(LrvxExecutorImpl* e)
   {
-    auto* prev = executor.exchange(e, std::memory_order_acq_rel);
-    forwarded->clear();
-    for (auto& h : handlers)
-    {
-      h->setExecutor(e);
-    }
+    LrvxExecutorImpl* prev = nullptr;
+    forwarded->changeExecutor(e != nullptr,
+                              [&]
+                              {
+                                prev = executor.exchange(e, std::memory_order_acq_rel);
+                                for (auto& h : handlers)
+                                {
+                                  h->setExecutor(e);
+                                }
+                              });
     if (executorRunning.load(std::memory_order_acquire))
     {
       if (prev != nullptr && prev->cb.on_stop != nullptr)
@@ -9139,45 +9473,9 @@ class OhlcvBacktestReader : public replay::IMultiSegmentReader
 // build a LrvxSignal from the Order and forward.
 // ──────────────────────────────────────────────────────────────
 
-// lrvx::OrderType and the LRVX_SIGNAL_TYPE_* wire codes disagree on 0
-// and 1 (OrderType::LIMIT is 0, the wire code for LIMIT is 1), so a raw
-// static_cast here made LrvxSignal.order_type mean one thing on the
-// strategy-signal path and the opposite on the risk-manager /
-// kill-switch / order-validator / PnL-tracker callbacks. Map explicitly.
-inline uint8_t signalTypeCodeFromOrderType(OrderType type) noexcept
-{
-  switch (type)
-  {
-    case OrderType::MARKET:
-      return LRVX_SIGNAL_TYPE_MARKET;
-    case OrderType::LIMIT:
-      return LRVX_SIGNAL_TYPE_LIMIT;
-    case OrderType::STOP_MARKET:
-      return LRVX_SIGNAL_TYPE_STOP_MARKET;
-    case OrderType::STOP_LIMIT:
-      return LRVX_SIGNAL_TYPE_STOP_LIMIT;
-    case OrderType::TAKE_PROFIT_MARKET:
-      return LRVX_SIGNAL_TYPE_TAKE_PROFIT_MARKET;
-    case OrderType::TAKE_PROFIT_LIMIT:
-      return LRVX_SIGNAL_TYPE_TAKE_PROFIT_LIMIT;
-    case OrderType::TRAILING_STOP:
-      return LRVX_SIGNAL_TYPE_TRAILING_STOP;
-    case OrderType::ICEBERG:
-      return LRVX_SIGNAL_TYPE_ICEBERG;
-  }
-  return LRVX_SIGNAL_TYPE_MARKET;
-}
-
 inline LrvxSignal orderToLrvxSignal(const Order& order) noexcept
 {
-  LrvxSignal fs{};
-  fs.order_id = order.id;
-  fs.symbol = order.symbol;
-  fs.side = (order.side == Side::BUY) ? 0 : 1;
-  fs.price = order.price.toDouble();
-  fs.quantity = order.quantity.toDouble();
-  fs.order_type = signalTypeCodeFromOrderType(order.type);
-  return fs;
+  return orderToLrvxSignal(packOrder(order), order.trailingCallbackRate);
 }
 
 class CapiBacktestRiskManager : public lrvx::IRiskManager
@@ -10306,8 +10604,9 @@ void lrvx_runner_on_order_event(LrvxRunnerHandle runner, const LrvxOrderEventDat
   LRVX_CAPI_ENTER_VOID(runner);
   LRVX_CAPI_REQUIRE_VOID(event);
   auto* impl = toRunner(runner);
-  impl->orderEvents.deliver(impl->strategies, impl->handler.forwarded(),
-                            ReportedOrderEvents::toEvent(*event));
+  const OrderEvent ev = ReportedOrderEvents::toEvent(*event);
+  impl->handler.forwarded().countFill(ev.order.id, ev.fillQty);
+  impl->orderEvents.deliver(impl->strategies, impl->handler.forwarded(), ev);
   LRVX_CAPI_LEAVE_VOID;
 }
 

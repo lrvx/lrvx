@@ -200,7 +200,7 @@ from lrvx.report import write_html
 write_html("report.html", stats=stats, equity_curve=equity, trades=trades)
 ```
 
-The same risk-gate stack as the live `Runner` plugs into the backtest. Reduce-only / flatten orders bypass the gate by design (so a tightening cap cannot strand a position):
+The same risk-gate stack as the live `Runner` plugs into the backtest. Reduce-only / flatten orders bypass the gate by design (so a tightening cap cannot strand a position), and a modify that can add risk is put to it as the order it would become:
 
 ```python
 bt.set_risk_manager(my_risk_manager)        # IRiskManager: .allow(order)

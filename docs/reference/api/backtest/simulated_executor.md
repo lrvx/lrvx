@@ -69,6 +69,12 @@ public:
   const std::vector<Order>& conditionalOrders() const;
   // The live order with this id (held, resting or conditional), or nullptr.
   const Order* findOrder(OrderId orderId) const;
+  // The order as the submits and replaces still waiting for the venue (an
+  // outage, an ack latency) leave it; filledQuantity then counts from the
+  // moment the replacement was asked for. A trailing stop carries the trigger
+  // it has now, unless a replacement of it waits. nullopt for an id that is
+  // neither live nor on its way in.
+  std::optional<Order> orderAsRequested(OrderId orderId) const;
 
   // Top-of-book accessors. Return 0 when the side is empty.
   Price bestBidPrice(SymbolId symbol) const;

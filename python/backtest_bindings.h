@@ -223,11 +223,12 @@ class PySimulatedExecutor
   void cancelAll(uint32_t symbol) { _executor.cancelAllOrders(symbol); }
 
   // The replacement BacktestRunner builds for a Modify on its built-in
-  // simulator: the live order with the new price and quantity applied. An id
-  // the simulator does not hold still goes to replaceOrder, under `symbol`,
-  // so the refusal is the simulator's. What the simulator decided is read
-  // from the event it emits for the request, not from the order afterwards:
-  // with a replace ack latency the original keeps working until the ack.
+  // simulator: the order as requested so far with the new price and quantity
+  // applied. An id the simulator does not know still goes to replaceOrder,
+  // under `symbol`, so the refusal is the simulator's. What the simulator
+  // decided is read from the event it emits for the request, not from the
+  // order afterwards: with a replace ack latency the original keeps working
+  // until the ack.
   //   "accepted"  REPLACED: the replacement is working now.
   //   "pending"   REPLACE_SUBMITTED (it waits on the replace ack latency), or
   //               no event (held for a venue outage): the outcome arrives
@@ -237,9 +238,9 @@ class PySimulatedExecutor
   std::string modifyOrder(uint64_t id, double newPrice, double newQty, uint32_t symbol)
   {
     Order order{.id = id, .symbol = symbol};
-    if (const Order* live = _executor.findOrder(id))
+    if (const std::optional<Order> requested = _executor.orderAsRequested(id))
     {
-      order = *live;
+      order = *requested;
     }
     applyModify(order, Price::fromDouble(newPrice), Quantity::fromDouble(newQty));
 

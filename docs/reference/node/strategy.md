@@ -260,11 +260,17 @@ Each takes a plain JS object, or `null` to detach.
 | `setOrderValidator(ov)` | Attach an order validator. Sync only |
 | `setMarketDataRecorder(recorder)` | Attach a `MarketDataRecorderHook` or `BinaryLogRecorderHook` |
 | `setExecutor(executor)` | Replace the executor. Sync only — `capabilities()` is read inline |
-| `orderClosed(orderId)` | Tell the runner an order it sent to the executor is finished. `orderId` is a `number` or a `bigint` |
+| `orderClosed(orderId)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired). `orderId` is a `number` or a `bigint` |
 
-With an executor attached the runner keeps every order that can rest, by id, so that `emit.modify` reaches `executor.replace` as that order with its price and quantity changed. Nothing tells the runner of a fill, so call `orderClosed(orderId)` from wherever the executor learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. `emit.cancel` drops the entry by itself, and market, IOC and FOK orders are never kept. The two legs of an OCO leave the record together: a cancel of either leg, or `orderClosed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled.
+While an executor or a pre-trade gate is attached the runner keeps every order that can rest and passed the gates, by id: `emit.modify` is judged against that order, and reaches `executor.replace` as it with its price and quantity changed. Call `orderClosed(orderId)` from wherever the host learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A fill reported with `onOrderEvent` is counted on the entry and does not drop it, not even the last one, so a host that never calls `orderClosed` lets the record grow. That goes for a host that has gates and routes its orders from `onSignal`, without an executor, as well. `emit.cancel` drops the entry by itself, and market, IOC and FOK orders are never kept. Attaching, detaching or swapping an executor empties the record; so do, without an executor, attaching the first gate and detaching the last one.
 
-An `emit.modify` that names an id the runner does not hold (never sent, not an order that rests, cancelled, or reported closed) is not sent to the executor, and after it `lrvx.lastError()` reads `modify: order <id> is not on record with this executor ... [unknown_order]`.
+The two legs of an OCO leave the record together: a cancel of either leg, or `orderClosed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled. Without an executor only the first leg is on record: the host gives the second one its id.
+
+An `emit.modify` that names an id the runner does not hold (never seen, not an order that rests, cancelled, or reported closed) gives the gates nothing to judge, so they are not asked:
+
+- with an executor attached, `onSignal` sees the request, the executor is sent nothing, and `lrvx.lastError()` reads `modify: order <id> is not on record with this executor ... [unknown_order]`;
+- without an executor and with a gate attached, nobody sees it, and `lrvx.lastError()` reads `modify: order <id> is not on record with this runner ... [unknown_order]`;
+- with neither, the runner keeps no record and `onSignal` sees every modify.
 
 #### Reading why a signal went nowhere
 
@@ -275,19 +281,40 @@ Every `emit.*` function clears `lrvx.lastError()` on entry. Read it right after 
 | `[kill_switch]` | `killSwitch.check` returned `false` |
 | `[order_validator]` | `orderValidator.validate` returned `false` |
 | `[risk_manager]` | `riskManager.allow` returned `false` |
-| `[unknown_order]` | an `emit.modify` named an order the runner's executor record does not hold |
+| `[unknown_order]` | an `emit.modify` named an order the runner has no record of |
 
 A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
 
-What is put to the gates depends on what runs the strategy:
+What a `Runner` puts to the gates (the Node `BacktestRunner` takes none):
 
-| | `Runner` and `LiveEngine` | `BacktestRunner` |
-|---|---|---|
-| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal) and the liquidity pair | signals that create an order: market, limit, stop and take-profit (market and limit), trailing stop, both legs of an OCO |
-| Pass unasked | cancel, cancel-all, modify, and any reduce-only order (a `close_position`): the same rule as the backtest runner, so a triggered kill switch cannot hold back a cancel | cancel, cancel-all, modify, and any reduce-only order (a `close_position`), so a tightened limit cannot hold a strategy in a position |
-| A drop skips | `onSignal`, the executor and the PnL / storage observers | the simulator or the attached executor |
-| `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
-| Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
+| | `Runner` |
+|---|---|
+| Signals asked | signals that create an order (market, limit, stop and take-profit, trailing stop, an OCO as one signal), a modify that can add risk, and the liquidity pair |
+| Pass unasked | cancel and cancel-all, so a triggered kill switch cannot hold back a cancel; any reduce-only order (`emit.closePosition`) and a modify of one, so a tightened limit cannot hold a strategy in a position; a modify that surely adds no risk |
+| A drop skips | `onSignal`, the executor and the PnL / storage observers |
+| `<outcome>` | `it reached neither on_signal nor the executor` |
+| Kill switch | asked again for every signal it is asked about |
+
+#### What a gate sees of a modify
+
+`emit.modify` can make a resting order larger or move it through the market, so it is put to the gates like a new order. It passes unasked only when it surely adds no risk: the price the order works at stays, and the new quantity is not above what is left of the order. What is left is the quantity of the order minus the fills reported with `onOrderEvent`: with none reported it is the whole quantity, and a modify up to that passes unasked although less is left. An order of 10 with 4 filled has 6 left: a modify to 8 at the same price is asked about, one to 6 is not. After a modify that went through, its quantity is what is left.
+
+The gate sees the order as it would become, in the form of a new order: `orderId`, `symbol`, `side` and `orderType` of the order (a limit is `'limit'`, not `'modify'`), the new quantity in `quantity`, and the new price where the order works, which is `triggerPrice` for a stop-market, take-profit-market or trailing order and `price` for every other. `newPrice` and `newQuantity` are 0. Nothing in the signal says that it is a modify; the `orderId` does, because the gate has been shown it before. A gate that adds up what it let through keeps it by `orderId` and replaces the entry instead of adding to it:
+
+```js
+const working = new Map();
+runner.setRiskManager({
+  allow(signal) {
+    let others = 0;
+    for (const [id, qty] of working) if (id !== signal.orderId) others += qty;
+    if (others + signal.quantity > 10) return false;
+    working.set(signal.orderId, signal.quantity);
+    return true;
+  },
+});
+```
+
+A refused modify changes nothing: the order works on with its price and quantity, and the next modify is judged against it as it still is. The price of a trailing stop is the trigger last sent, which is 0 until a modify names one.
 
 ### Reporting a live order's updates and fills
 

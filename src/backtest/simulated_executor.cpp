@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <string>
 
 namespace lrvx
@@ -1228,6 +1229,12 @@ void SimulatedExecutor::cancelAllOrdersAsync(SymbolId symbol)
 
 void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
 {
+  requestReplace(oldOrderId, newOrder, Quantity{});
+}
+
+void SimulatedExecutor::requestReplace(OrderId oldOrderId, const Order& newOrder,
+                                       Quantity filledSince)
+{
   // An off-tick or off-lot replacement is refused and the original order stays
   // as it was.
   const int64_t tickRaw = orderTickRaw(newOrder.symbol);
@@ -1279,7 +1286,8 @@ void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
   {
     _outageBuffer.push_back(BufferedRequest{.action = BufferedAction::REPLACE,
                                             .order = newOrder,
-                                            .oldOrderId = oldOrderId});
+                                            .oldOrderId = oldOrderId,
+                                            .filledSince = filledSince});
     return;
   }
   // The order rests in the book, or still waits on its trigger. Anything
@@ -1326,7 +1334,7 @@ void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
     {
       _callback(ev);
     }
-    enqueuePendingReplace(snapshot, newOrder, untriggered != nullptr);
+    enqueuePendingReplace(snapshot, newOrder, untriggered != nullptr, filledSince);
     return;
   }
 
@@ -2189,6 +2197,94 @@ const Order* SimulatedExecutor::findOrder(OrderId orderId) const
   return nullptr;
 }
 
+std::optional<Order> SimulatedExecutor::orderAsRequested(OrderId orderId) const
+{
+  const Order* live = findOrder(orderId);
+  const Order* latest = live;
+  if (latest == nullptr)
+  {
+    for (const Order* order : _betweenBooks)
+    {
+      if (order->id == orderId)
+      {
+        latest = order;
+      }
+    }
+    for (const PendingSubmission& pending : _pendingSubmissions)
+    {
+      if (pending.order.id == orderId)
+      {
+        latest = &pending.order;
+      }
+    }
+    for (const BufferedRequest& request : _outageBuffer)
+    {
+      if (request.action == BufferedAction::SUBMIT && request.order.id == orderId)
+      {
+        latest = &request.order;
+      }
+    }
+  }
+  // A replacement alone does not make an id known: the order it was meant for
+  // may be gone, and then the venue refuses it.
+  if (latest == nullptr)
+  {
+    return std::nullopt;
+  }
+  Quantity filled = latest->filledQuantity;
+  // The replacement whose ack comes last is the one that stays.
+  int64_t lastAckNs = std::numeric_limits<int64_t>::min();
+  for (const PendingReplace& pending : _pendingReplaces)
+  {
+    if (pending.newOrder.id == orderId && pending.ackAtNs >= lastAckNs)
+    {
+      lastAckNs = pending.ackAtNs;
+      latest = &pending.newOrder;
+      filled = pending.filledSince;
+    }
+  }
+  for (const BufferedRequest& request : _outageBuffer)
+  {
+    if (request.action == BufferedAction::REPLACE && request.order.id == orderId)
+    {
+      latest = &request.order;
+      filled = request.filledSince;
+    }
+  }
+  Order order = *latest;
+  order.filledQuantity = filled;
+  if (latest == live && order.type == OrderType::TRAILING_STOP)
+  {
+    // The trigger moves as the order trails; the order keeps what was asked.
+    for (const auto& [id, trailing] : _trailing_states)
+    {
+      if (id == orderId)
+      {
+        order.triggerPrice = trailing.currentTrigger;
+      }
+    }
+  }
+  return order;
+}
+
+void SimulatedExecutor::countFillForRequests(OrderId orderId, Quantity fill)
+{
+  for (PendingReplace& pending : _pendingReplaces)
+  {
+    if (pending.orderId == orderId)
+    {
+      pending.filledSince += fill;
+    }
+  }
+  for (BufferedRequest& request : _outageBuffer)
+  {
+    if (request.action == BufferedAction::REPLACE && request.oldOrderId == orderId)
+    {
+      request.filledSince += fill;
+    }
+  }
+}
+
 SimulatedExecutor::DepthLadder* SimulatedExecutor::findLadder(SymbolId symbol)
 {
   auto it = _ladders.find(symbol);
@@ -2570,6 +2666,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
   _netPositionRaw[order.symbol] += signedRaw;
 
   order.filledQuantity = Quantity::fromRaw(order.filledQuantity.raw() + fillRaw);
+  countFillForRequests(order.id, fillQty);
 
   OrderEvent ev;
   ev.order = order;
@@ -2657,6 +2754,19 @@ void SimulatedExecutor::emitEvent(OrderEventStatus status, const Order& order)
   ev.order = order;
   ev.exchangeTsNs = nowT;
   ev.timestamps = ts;
+  if (status != OrderEventStatus::SUBMITTED && status != OrderEventStatus::ACCEPTED &&
+      status != OrderEventStatus::TRIGGERED)
+  {
+    _callback(ev);
+    return;
+  }
+  struct BetweenBooks
+  {
+    std::vector<const Order*>& orders;
+    ~BetweenBooks() { orders.pop_back(); }
+  };
+  _betweenBooks.push_back(&ev.order);
+  const BetweenBooks leave{_betweenBooks};
   _callback(ev);
 }
 
@@ -2724,7 +2834,7 @@ int64_t SimulatedExecutor::sampleReplaceAckLatency()
 }
 
 void SimulatedExecutor::enqueuePendingReplace(const Order& oldOrder, const Order& newOrder,
-                                              bool untriggered)
+                                              bool untriggered, Quantity filledSince)
 {
   const int64_t now = _clock.nowNs().raw();
   _pendingReplaces.push_back(
@@ -2732,7 +2842,8 @@ void SimulatedExecutor::enqueuePendingReplace(const Order& oldOrder, const Order
                      .ackAtNs = now + sampleReplaceAckLatency(),
                      .oldSnapshot = oldOrder,
                      .newOrder = newOrder,
-                     .untriggered = untriggered});
+                     .untriggered = untriggered,
+                     .filledSince = filledSince});
 }
 
 void SimulatedExecutor::forgetPendingReplace(OrderId orderId)
@@ -3587,14 +3698,13 @@ void SimulatedExecutor::applyOutagePolicy()
 
 void SimulatedExecutor::flushOutageBuffer()
 {
-  if (_outageBuffer.empty())
+  // Requests that have not had their turn stay in the buffer, where a fill of
+  // an earlier one is counted for them. One that is held back again goes to
+  // the end and waits for the next flush.
+  for (size_t left = _outageBuffer.size(); left > 0 && !_outageBuffer.empty(); --left)
   {
-    return;
-  }
-  std::vector<BufferedRequest> drained;
-  drained.swap(_outageBuffer);
-  for (const auto& req : drained)
-  {
+    const BufferedRequest req = std::move(_outageBuffer.front());
+    _outageBuffer.pop_front();
     switch (req.action)
     {
       case BufferedAction::SUBMIT:
@@ -3604,7 +3714,7 @@ void SimulatedExecutor::flushOutageBuffer()
         cancelOrder(req.oldOrderId);
         break;
       case BufferedAction::REPLACE:
-        replaceOrder(req.oldOrderId, req.order);
+        requestReplace(req.oldOrderId, req.order, req.filledSince);
         break;
       case BufferedAction::CANCEL_ALL_SYMBOL:
         cancelAllOrders(req.cancelAllSymbol);
