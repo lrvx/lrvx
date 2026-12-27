@@ -157,8 +157,8 @@
     {
       "language": "python",
       "path": "docs/examples/python_live_queue_calibration.py",
-      "sha256": "29d7c7c920df1199e8263a1cbe2cf15cbd75e7b0e4d58c31cbe9ba9660b734d7",
-      "size_bytes": 1372,
+      "sha256": "99d3b4943c21b6a2d6e4688c0a6cf2e4861d786d1c497370c369010a23748ea5",
+      "size_bytes": 1347,
       "topic": "strategy"
     },
     {

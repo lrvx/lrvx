@@ -70,7 +70,7 @@ residual between adjusted estimator value and ground truth:
 
 ```
 adjusted = estimator_value
-         * exp(-elapsed_ns / half_life_ns)
+         * 0.5 ** (elapsed_ns / half_life_ns)
          * shrink_factor ** shrink_events
 residual = adjusted - ground_truth
 ```
