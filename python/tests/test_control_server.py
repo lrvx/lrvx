@@ -43,8 +43,10 @@ class _FakeKillSwitch:
     def __init__(self) -> None:
         self.active = False
         self.reason = ""
+        self.calls: List[Any] = []
 
     def set(self, active: bool, reason: str) -> None:
+        self.calls.append((active, reason))
         self.active = bool(active)
         self.reason = str(reason)
 
@@ -219,6 +221,14 @@ class LiveScopeApprovalTests(_BaseServerTest):
         self.assertEqual(s2, 403)
         self.assertIn("approve_token", body["error"])
 
+    def test_live_dry_run_needs_an_approve_token_too(self) -> None:
+        status, resp = _post(
+            self.server.url, "/place_order",
+            {"account": "bybit-prod", "side": "buy", "qty": 1.0, "dry_run": True},
+            token="live-token",
+        )
+        self.assertEqual(status, 403, resp)
+
 
 class CancelTests(_BaseServerTest):
     def test_cancel_order(self) -> None:
@@ -369,6 +379,22 @@ class KillSwitchTests(_BaseServerTest):
         self.assertTrue(self.kill_switch.active)
         self.assertEqual(self.kill_switch.reason, "panic")
 
+    def test_kill_switch_without_set_is_activated_and_deactivated(self) -> None:
+        calls: List[str] = []
+
+        class _TwoMethods:
+            def activate(self) -> None:
+                calls.append("activate")
+
+            def deactivate(self) -> None:
+                calls.append("deactivate")
+
+        self.server.kill_switch = _TwoMethods()
+        for active in (True, False):
+            _post(self.server.url, "/set_kill_switch",
+                  {"active": active, "dry_run": False}, token="live-token")
+        self.assertEqual(calls, ["activate", "deactivate"])
+
     def test_paper_token_cannot_set_kill_switch(self) -> None:
         # Regression: the kill switch halts trading engine-wide, not
         # per account, so it used to be reachable by a paper token --
@@ -381,6 +407,173 @@ class KillSwitchTests(_BaseServerTest):
         )
         self.assertEqual(status, 403)
         self.assertFalse(self.kill_switch.active)
+
+
+# One request per mutating op that dispatches exactly one effect when
+# dry_run is false.
+_MUTATING_OPS: Dict[str, Dict[str, Any]] = {
+    "place_order": {"account": "bybit-prod", "side": "buy", "qty": 1.0, "symbol": 1},
+    "cancel_order": {"account": "bybit-prod", "order_id": 42},
+    "cancel_all": {"account": "bybit-prod", "symbol": 7},
+    "flatten_positions": {"account": "bybit-prod"},
+    "set_kill_switch": {"active": False, "reason": "resume"},
+}
+
+_NOT_BOOLEAN = (None, 0, 1, 0.0, "", "false", "true", [], {})
+
+
+class BooleanFlagTests(_BaseServerTest):
+    """``dry_run`` and ``active`` decide whether the engine is touched, so
+    only a JSON boolean may set them."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.server.positions = lambda: [{"symbol_id": 1, "qty": 0.5}]
+
+    def _send(self, op: str, body: Dict[str, Any]):
+        """Send ``body`` to an engine with an engaged kill switch. Returns
+        the status, the response and the calls the engine received."""
+        ex, ks = self.executor, self.kill_switch
+        received = (ex.submitted, ex.cancelled, ex.cancelled_all, ks.calls)
+        for calls in received:
+            calls.clear()
+        ks.active = True
+        if op == "place_order":
+            body = {"approve_token": self.server.issue_approval(), **body}
+        status, resp = _post(self.server.url, f"/{op}", body, token="live-token")
+        return status, resp, [call for calls in received for call in calls]
+
+    def test_absent_dry_run_follows_the_server_default(self) -> None:
+        for default in (True, False):
+            self.server.require_dry_run_default = default
+            for op, args in _MUTATING_OPS.items():
+                with self.subTest(op=op, default=default):
+                    status, resp, calls = self._send(op, args)
+                    self.assertEqual(status, 200, resp)
+                    self.assertIs(resp["dry_run"], default)
+                    self.assertEqual(len(calls), 0 if default else 1, calls)
+
+    def test_boolean_dry_run_overrides_the_server_default(self) -> None:
+        for default in (True, False):
+            self.server.require_dry_run_default = default
+            for op, args in _MUTATING_OPS.items():
+                for dry_run in (True, False):
+                    with self.subTest(op=op, default=default, dry_run=dry_run):
+                        status, resp, calls = self._send(op, {**args, "dry_run": dry_run})
+                        self.assertEqual(status, 200, resp)
+                        self.assertIs(resp["dry_run"], dry_run)
+                        self.assertEqual(len(calls), 0 if dry_run else 1, calls)
+
+    def test_non_boolean_dry_run_is_refused(self) -> None:
+        for op, args in _MUTATING_OPS.items():
+            for value in _NOT_BOOLEAN:
+                with self.subTest(op=op, dry_run=value):
+                    status, resp, calls = self._send(op, {**args, "dry_run": value})
+                    self.assertEqual(calls, [])
+                    self.assertTrue(self.kill_switch.active)
+                    self.assertEqual(status, 400, resp)
+                    self.assertIn("dry_run", resp["error"])
+
+    def test_refused_dry_run_keeps_the_approve_token(self) -> None:
+        for value in _NOT_BOOLEAN:
+            with self.subTest(dry_run=value):
+                order = {**_MUTATING_OPS["place_order"],
+                         "approve_token": self.server.issue_approval()}
+                status, resp, _ = self._send("place_order", {**order, "dry_run": value})
+                self.assertEqual(status, 400, resp)
+                status, resp, calls = self._send("place_order", {**order, "dry_run": False})
+                self.assertEqual(status, 200, resp)
+                self.assertEqual(len(calls), 1, calls)
+
+    def test_boolean_active_sets_the_kill_switch(self) -> None:
+        for active in (True, False):
+            with self.subTest(active=active):
+                status, resp, calls = self._send(
+                    "set_kill_switch",
+                    {"active": active, "reason": "drill", "dry_run": False},
+                )
+                self.assertEqual(status, 200, resp)
+                self.assertEqual(calls, [(active, "drill")])
+
+    def test_missing_or_non_boolean_active_is_refused(self) -> None:
+        flags = [{}, *({"active": value} for value in _NOT_BOOLEAN)]
+        for dry_run in ({}, {"dry_run": True}, {"dry_run": False}):
+            for active in flags:
+                body = {**active, **dry_run}
+                with self.subTest(op="set_kill_switch", body=body):
+                    status, resp, calls = self._send("set_kill_switch", body)
+                    self.assertEqual(calls, [])
+                    self.assertTrue(self.kill_switch.active)
+                    self.assertEqual(status, 400, resp)
+                    self.assertIn("active", resp["error"])
+
+    def test_refused_flag_is_audited(self) -> None:
+        cases = [(op, {**args, "dry_run": None}) for op, args in _MUTATING_OPS.items()]
+        cases.append(("set_kill_switch", {"dry_run": False}))
+        for op, body in cases:
+            with self.subTest(op=op, body=body):
+                _, resp, _ = self._send(op, body)
+                record = self._audit_records()[-1]
+                self.assertEqual(record["audit_id"], resp["audit_id"])
+                self.assertEqual(record["tool"], op)
+                self.assertFalse(record["accepted"])
+                self.assertEqual(record["effects"], [])
+                self.assertIsNotNone(record["error"])
+                self.assertEqual(record["error"], resp["error"])
+
+    def test_non_boolean_dry_run_is_refused_whatever_the_default(self) -> None:
+        self.server.require_dry_run_default = False
+        for op, args in _MUTATING_OPS.items():
+            with self.subTest(op=op):
+                status, resp, calls = self._send(op, {**args, "dry_run": None})
+                self.assertEqual(calls, [])
+                self.assertEqual(status, 400, resp)
+
+    def test_refusal_quotes_the_value_shortened(self) -> None:
+        _, resp, _ = self._send(
+            "cancel_all", {**_MUTATING_OPS["cancel_all"], "dry_run": "a" * 50})
+        self.assertEqual(resp["error"],
+                         'dry_run must be true or false, got "' + "a" * 36 + "...")
+
+    def test_refused_order_is_audited_without_its_approve_token(self) -> None:
+        body = {**_MUTATING_OPS["place_order"], "dry_run": None,
+                "approve_token": self.server.issue_approval()}
+        self._send("place_order", body)
+        self.assertEqual(self._audit_records()[-1]["args"],
+                         {**body, "approve_token": "<redacted>"})
+
+    def test_scope_and_account_are_checked_before_the_flags(self) -> None:
+        flags = {"active": None, "dry_run": None}
+        cases = [("read-token", op) for op in _MUTATING_OPS]
+        cases += [("paper-token", op) for op in ("cancel_order", "cancel_all", "flatten_positions")]
+        for token, op in cases:
+            with self.subTest(token=token, op=op):
+                status, resp = _post(self.server.url, f"/{op}",
+                                     {**_MUTATING_OPS[op], **flags}, token=token)
+                self.assertEqual(status, 403, resp)
+
+    def test_refused_flag_counts_towards_the_rate_limit(self) -> None:
+        for op, args in _MUTATING_OPS.items():
+            with self.subTest(op=op):
+                self.server._ratelim = control_server.RateLimiter(
+                    {family: (1.0, 0.0) for family in ("orders", "cancels", "kill")})
+                body = {**args, "active": None, "dry_run": None}
+                self.assertEqual([self._send(op, body)[0] for _ in range(2)], [400, 429])
+
+    def test_flatten_dry_run_lists_the_orders_it_would_send(self) -> None:
+        _, resp, calls = self._send(
+            "flatten_positions", {**_MUTATING_OPS["flatten_positions"], "dry_run": True})
+        self.assertEqual(calls, [])
+        self.assertEqual(len(resp["effects"]), 1)
+        order = resp["effects"][0]["flatten"]
+        self.assertEqual((order["symbol"], order["side"], order["qty"]), (1, "sell", 0.5))
+
+    def test_audit_line_says_whether_the_call_was_a_dry_run(self) -> None:
+        for flags, dry_run in (({}, True), ({"dry_run": True}, True), ({"dry_run": False}, False)):
+            with self.subTest(flags=flags):
+                self._send("cancel_all", {**_MUTATING_OPS["cancel_all"], **flags})
+                self.assertIs(self._audit_records()[-1]["dry_run"], dry_run)
+
 
 
 class AuditTests(_BaseServerTest):
