@@ -13,7 +13,8 @@ for i in range(WARMUP, n):
         ...
 ```
 
-At 17,000 bars it runs in ~7 seconds. At 15-minute resolution (70k bars) it crosses a minute. At 1-second resolution (60M bars) it crosses an hour. `lrvx.rolling.top_k_threshold` collapses the same computation to a single vectorized `np.partition` call along the window axis.
+At 17,000 bars it runs in ~7 seconds. At 15-minute resolution (70k bars) it crosses a minute. At 1-second resolution (60M bars) it crosses an hour. `lrvx.rolling.top_k_threshold` processes the windows in blocks with a vectorized `np.partition`, because `np.partition` copies its input and one call for all windows would need `(n - window) * window` numbers in memory.
+
 
 ## Function
 
