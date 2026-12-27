@@ -305,6 +305,7 @@ void PolymarketExchangeConnector::handleMessage(std::string_view payload)
 {
   static thread_local simdjson::ondemand::parser parser;
   const uint64_t recvNs = nowNsMonotonic();
+  const UnixNanos systemTs = nowUnixNanos();
 
   try
   {
@@ -320,7 +321,7 @@ void PolymarketExchangeConnector::handleMessage(std::string_view payload)
       // a streamed, possibly-delayed update).
       for (auto item : doc.get_array())
       {
-        processBookSnapshot(item.get_object().value(), recvNs, nowUnixNanos());
+        processBookSnapshot(item.get_object().value(), recvNs, systemTs, nowUnixNanos());
       }
       return;
     }
@@ -341,13 +342,13 @@ void PolymarketExchangeConnector::handleMessage(std::string_view payload)
 
     if (eventType == "book")
     {
-      processBookSnapshot(std::move(obj), recvNs, venueTs);
+      processBookSnapshot(std::move(obj), recvNs, systemTs, venueTs);
     }
     else if (eventType == "price_change")
     {
       // Incremental book updates: apply them (previously dropped, leaving the
       // book stale between snapshots).
-      processPriceChanges(std::move(obj), recvNs, venueTs);
+      processPriceChanges(std::move(obj), recvNs, systemTs, venueTs);
     }
     else if (eventType == "tick_size_change")
     {
@@ -509,7 +510,8 @@ void PolymarketExchangeConnector::sendSubscribe(const std::vector<std::string>& 
 }
 
 void PolymarketExchangeConnector::processBookSnapshot(simdjson::ondemand::object obj,
-                                                      uint64_t recvNs, UnixNanos exchangeTs)
+                                                      uint64_t recvNs, UnixNanos systemTs,
+                                                      UnixNanos exchangeTs)
 {
   auto assetIdField = obj["asset_id"];
   if (assetIdField.error())
@@ -595,6 +597,7 @@ void PolymarketExchangeConnector::processBookSnapshot(simdjson::ondemand::object
   }
 
   ev->update.exchangeTsNs = exchangeTs;
+  ev->update.systemTsNs = systemTs;
   ev->publishTsNs = nowMonoNanos();
 
   _bookUpdateBus->publish(std::move(ev));
@@ -606,7 +609,8 @@ void PolymarketExchangeConnector::processBookSnapshot(simdjson::ondemand::object
 // changes are grouped per symbol into one DELTA BookUpdateEvent each so the
 // downstream book applies them atomically.
 void PolymarketExchangeConnector::processPriceChanges(simdjson::ondemand::object obj,
-                                                      uint64_t recvNs, UnixNanos exchangeTs)
+                                                      uint64_t recvNs, UnixNanos systemTs,
+                                                      UnixNanos exchangeTs)
 {
   auto pcField = obj["price_changes"];
   if (pcField.error())
@@ -714,6 +718,7 @@ void PolymarketExchangeConnector::processPriceChanges(simdjson::ondemand::object
     }
 
     ev->update.exchangeTsNs = exchangeTs;
+    ev->update.systemTsNs = systemTs;
     ev->publishTsNs = nowMonoNanos();
     _bookUpdateBus->publish(std::move(ev));
   }

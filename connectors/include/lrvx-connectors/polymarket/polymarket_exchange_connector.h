@@ -80,8 +80,10 @@ class PolymarketExchangeConnector : public IExchangeConnector
   // exchangeTs is the venue-supplied timestamp for this message (read once,
   // outside these functions, via a fresh re-parse so field access here stays
   // forward-only regardless of where "timestamp" sits in the payload).
-  void processBookSnapshot(simdjson::ondemand::object obj, uint64_t recvNs, UnixNanos exchangeTs);
-  void processPriceChanges(simdjson::ondemand::object obj, uint64_t recvNs, UnixNanos exchangeTs);
+  void processBookSnapshot(simdjson::ondemand::object obj, uint64_t recvNs, UnixNanos systemTs,
+                           UnixNanos exchangeTs);
+  void processPriceChanges(simdjson::ondemand::object obj, uint64_t recvNs, UnixNanos systemTs,
+                           UnixNanos exchangeTs);
   // The venue changed one market's tick. Takes the raw frame: the fields are
   // few and their order is not fixed.
   void processTickSizeChange(std::string_view payload);

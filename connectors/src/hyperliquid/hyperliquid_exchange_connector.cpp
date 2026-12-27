@@ -288,7 +288,7 @@ const HyperliquidExchangeConnector::CoinRef& HyperliquidExchangeConnector::coinR
 
 void HyperliquidExchangeConnector::primeBookEvent(BookUpdateEvent& ev, const CoinRef& coin,
                                                   BookUpdateType type, uint64_t recvNs,
-                                                  int64_t exchangeTsMs)
+                                                  UnixNanos systemTs, int64_t exchangeTsMs)
 {
   // The pool recycles events and clear() resets only the level vectors, so
   // every header field is written unconditionally — a field skipped here
@@ -297,6 +297,7 @@ void HyperliquidExchangeConnector::primeBookEvent(BookUpdateEvent& ev, const Coi
   ev.update.instrument = coin.instrument;
   ev.update.type = type;
   ev.update.exchangeTsNs = msToUnixNs(exchangeTsMs);
+  ev.update.systemTsNs = systemTs;
   ev.recvNs = MonoNanos::fromRaw(recvNs);
   ev.sourceExchange = _exchangeId;
 }
@@ -372,6 +373,7 @@ void HyperliquidExchangeConnector::handleMessage(std::string_view payload)
   // lastUpdateNs is still zero, so a book event without it left a frozen
   // Hyperliquid feed quotable forever.
   const uint64_t recvNs = nowNsMonotonic();
+  const UnixNanos systemTs = nowUnixNanos();
 
   static thread_local simdjson::dom::parser parser;
   const MonoNanos arrivedAt = nowMonoNanos();
@@ -425,7 +427,7 @@ void HyperliquidExchangeConnector::handleMessage(std::string_view payload)
         return;
       }
       auto& ev = *evOpt;
-      primeBookEvent(*ev, coin, BookUpdateType::SNAPSHOT, recvNs, frameTimeMs(dataEl));
+      primeBookEvent(*ev, coin, BookUpdateType::SNAPSHOT, recvNs, systemTs, frameTimeMs(dataEl));
 
       // levels = [bids, asks]. Hyperliquid sends full snapshots on each
       // update; a level that fails to parse drops the whole frame.
@@ -476,7 +478,7 @@ void HyperliquidExchangeConnector::handleMessage(std::string_view payload)
         return;
       }
       auto& ev = *evOpt;
-      primeBookEvent(*ev, coin, BookUpdateType::TOP_OF_BOOK, recvNs, frameTimeMs(dataEl));
+      primeBookEvent(*ev, coin, BookUpdateType::TOP_OF_BOOK, recvNs, systemTs, frameTimeMs(dataEl));
 
       auto bbo = bboEl.get_array();
       size_t idx = 0;

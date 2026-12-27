@@ -39,6 +39,7 @@
 #include <lrvx/common.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/log/atomic_logger.h>
+#include <lrvx/util/base/time.h>
 
 #include <gtest/gtest.h>
 
@@ -75,6 +76,7 @@ struct SeenBook
   BookUpdateType type;
   InstrumentType instrument;
   int64_t exchangeTsNs;
+  int64_t systemTsNs;
   int64_t seq;
   std::vector<std::pair<int64_t, int64_t>> bids;  // (price raw, qty raw)
   std::vector<std::pair<int64_t, int64_t>> asks;
@@ -93,6 +95,7 @@ class BookCapture final : public IMarketDataSubscriber
     seen.type = ev.update.type;
     seen.instrument = ev.update.instrument;
     seen.exchangeTsNs = ev.update.exchangeTsNs.raw();
+    seen.systemTsNs = ev.update.systemTsNs.raw();
     seen.seq = ev.seq;
     for (const auto& lvl : ev.update.bids)
     {
@@ -348,4 +351,25 @@ TEST(BybitBbo, FlagOffLeavesLevelOneAsASnapshot)
   const auto books = f.bookCapture.books();
   ASSERT_EQ(books.size(), 1u);
   EXPECT_EQ(books[0].type, BookUpdateType::SNAPSHOT);
+}
+
+// The frames carry exchange times from 2023, so a systemTsNs copied from the
+// venue or left unset falls outside the two local clock readings.
+TEST(BybitBbo, SystemTimestampIsTheLocalReceiveTime)
+{
+  FeedFixture f("bybit_bbo_system_ts.log", BybitConfig::BookDepth::Top50, true);
+
+  const int64_t before = nowUnixNanos().raw();
+  f.connector->handleMessage(depthFrame("snapshot", 100, "60000", "60010"));
+  f.connector->handleMessage(topFrame(7, R"([["60005","1.5"]])", R"([["60009","2"]])"));
+  const int64_t after = nowUnixNanos().raw();
+  f.bookBus.flush();
+
+  const auto books = f.bookCapture.books();
+  ASSERT_EQ(books.size(), 2u) << "one depth snapshot and one top of book";
+  for (const auto& ev : books)
+  {
+    EXPECT_GE(ev.systemTsNs, before);
+    EXPECT_LE(ev.systemTsNs, after);
+  }
 }
