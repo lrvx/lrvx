@@ -102,7 +102,12 @@ def _read_existing(path: Path) -> Dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+    except UnicodeDecodeError:
+        raise SystemExit(
+            f"lrvx-mcp init: existing {path} is not UTF-8. "
+            f"Fix or remove it before running init."
+        ) from None
     except json.JSONDecodeError as exc:
         raise SystemExit(
             f"lrvx-mcp init: existing {path} is not valid JSON ({exc}). "
