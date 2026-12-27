@@ -583,5 +583,68 @@ class BundleIntegrityTests(unittest.TestCase):
         self.assertIsNotNone(res.expected.get("lrvx_version"))
 
 
+class BundleTempDirTests(unittest.TestCase):
+    """No call leaves a directory behind, whether it returns or raises."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp(prefix="lrvx-bundle-test-"))
+        self.strategy = _write_strategy(self.work)
+        self.tape = _write_tape(self.work)
+        self.tmp = self.work / "tmp"
+        self.tmp.mkdir()
+        previous = tempfile.tempdir
+        self.addCleanup(setattr, tempfile, "tempdir", previous)
+        tempfile.tempdir = str(self.tmp)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.work, ignore_errors=True)
+
+    def _pack(self) -> Path:
+        out = self.work / "bundle.tar"
+        return bundle.pack_bundle(strategy=self.strategy, tape=self.tape, output=out)
+
+    def _assert_nothing_left(self) -> None:
+        self.assertEqual([p.name for p in self.tmp.iterdir()], [])
+
+    def test_pack_replay_and_validate(self) -> None:
+        packed = self._pack()
+        self._assert_nothing_left()
+        bundle.replay_bundle(packed)
+        self._assert_nothing_left()
+        self.assertTrue(bundle.validate_bundle(packed).matches)
+        self._assert_nothing_left()
+
+    def test_a_strategy_that_raises(self) -> None:
+        packed = self._pack()
+        broken = self.work / "broken.tar"
+        for source in (
+            "raise RuntimeError('import')\n",
+            _STRATEGY_SOURCE.replace("super().__init__(symbols)", "raise RuntimeError('init')"),
+        ):
+            with self.subTest(source=source):
+                _repack_replacing_member(packed, broken, {"strategy/strategy.py": source.encode()})
+                with self.assertRaises(RuntimeError):
+                    bundle.replay_bundle(broken)
+                self._assert_nothing_left()
+                self.strategy.write_text(source)
+                with self.assertRaises(RuntimeError):
+                    self._pack()
+                self._assert_nothing_left()
+
+    def test_a_file_that_is_not_a_bundle(self) -> None:
+        path = self.work / "text.tar"
+        path.write_text("not a bundle")
+        with self.assertRaises(tarfile.ReadError):
+            bundle.replay_bundle(path)
+        self._assert_nothing_left()
+
+    def test_a_refused_path(self) -> None:
+        evil = self.work / "evil.tar"
+        _repack_with_member(self._pack(), evil, {"../escaped.txt": b""})
+        with self.assertRaises(bundle.BundleSecurityError):
+            bundle.replay_bundle(evil)
+        self._assert_nothing_left()
+
+
 if __name__ == "__main__":
     unittest.main()
