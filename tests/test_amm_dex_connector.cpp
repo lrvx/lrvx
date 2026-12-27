@@ -9,6 +9,7 @@
 
 #include "lrvx/backtest/constant_product_curve.h"
 #include "lrvx/connector/amm_dex_connector.h"
+#include "lrvx/testing/comma_locale.h"
 
 #include <gtest/gtest.h>
 #include <vector>
@@ -106,3 +107,63 @@ TEST(AmmDexConnectorTest, PricesOverInterfaceReference)
 }
 
 }  // namespace
+
+// Under a comma locale (setlocale(LC_ALL, "") for a German or French user)
+// std::stod read "10.000000000000000000" as 10 and "0.000001..." as 0: amounts
+// were cut to whole tokens, trade prices were wrong and the book could lose
+// its asks. The book and a swap now come out exactly as under the default
+// locale.
+namespace
+{
+
+struct AmmSnapshot
+{
+  std::vector<BookLevel> bids, asks;
+  TradeEvent trade;
+};
+
+AmmSnapshot runAmm()
+{
+  ConstantProductCurve curve(u256::fromDec("1000000000000000000000"),
+                             u256::fromDec("2000000000000000000000"), 997, 1000);
+  AmmDexConnector conn("amm", 1, curve, 0, 1, 18, 18, 3, u256::fromDec("1500000000000000000"));
+  AmmSnapshot snap;
+  conn.setCallbacks(
+      [&](const BookUpdateEvent& ev)
+      {
+        snap.bids.assign(ev.update.bids.begin(), ev.update.bids.end());
+        snap.asks.assign(ev.update.asks.begin(), ev.update.asks.end());
+      },
+      [&](const TradeEvent& ev)
+      { snap.trade = ev; });
+  conn.republish();
+  conn.onSwap(u256::fromDec("2500000000000000000"), true, 12345);  // sell 2.5 base
+  return snap;
+}
+
+void expectSameLevels(const std::vector<BookLevel>& got, const std::vector<BookLevel>& want)
+{
+  ASSERT_EQ(got.size(), want.size());
+  for (size_t i = 0; i < want.size(); ++i)
+  {
+    EXPECT_EQ(got[i].price.raw(), want[i].price.raw()) << i;
+    EXPECT_EQ(got[i].quantity.raw(), want[i].quantity.raw()) << i;
+  }
+}
+
+}  // namespace
+
+TEST(AmmDexConnectorTest, SameBookAndTradesUnderACommaLocale)
+{
+  const AmmSnapshot want = runAmm();
+  ASSERT_EQ(want.asks.size(), 3u);
+  EXPECT_NEAR(want.trade.trade.quantity.toDouble(), 2.5, 1e-9);
+
+  lrvx::testing::ScopedCommaLocale comma;
+  LRVX_REQUIRE_COMMA_LOCALE(comma);
+  const AmmSnapshot got = runAmm();
+  expectSameLevels(got.bids, want.bids);
+  expectSameLevels(got.asks, want.asks);
+  EXPECT_EQ(got.trade.trade.quantity.raw(), want.trade.trade.quantity.raw());
+  EXPECT_EQ(got.trade.trade.price.raw(), want.trade.trade.price.raw());
+}

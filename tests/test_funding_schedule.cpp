@@ -8,6 +8,7 @@
  */
 
 #include "lrvx/backtest/funding_schedule.h"
+#include "lrvx/testing/comma_locale.h"
 
 #include <gtest/gtest.h>
 
@@ -217,6 +218,29 @@ TEST(FundingSchedule, LoadTapeReadsCsvWithHeader)
   EXPECT_NEAR(p[2].rate, 0.0003, 1e-12);
   EXPECT_EQ(p[3].symbol, ETH);
   EXPECT_NEAR(p[3].rate, 0.0, 1e-12);  // fallback
+}
+
+// Under a comma locale (a program that called setlocale(LC_ALL, "") for a
+// German or French user) std::stod read "0.0001" as 0: every payment was zero.
+TEST(FundingSchedule, LoadTapeReadsRatesUnderACommaLocale)
+{
+  const std::string path = ::testing::TempDir() + "/funding_comma_locale.csv";
+  {
+    std::ofstream out(path);
+    out << "timestamp_ns,symbol,funding_rate\n";
+    out << (8 * HOUR) << "," << static_cast<int>(BTC) << ",0.0001\n";
+    out << (8 * HOUR) << "," << static_cast<int>(ETH) << ",-0.00025\n";
+    out << (16 * HOUR) << "," << static_cast<int>(BTC) << ",1.5e-4\n";
+  }
+  lrvx::testing::ScopedCommaLocale comma;
+  LRVX_REQUIRE_COMMA_LOCALE(comma);
+  FundingSchedule sched;
+  ASSERT_TRUE(sched.loadTape(path));
+  const auto& rows = sched.perSymbolTape();
+  ASSERT_EQ(rows.size(), 3u);
+  EXPECT_EQ(rows[0].rate, 0.0001);
+  EXPECT_EQ(rows[1].rate, -0.00025);
+  EXPECT_EQ(rows[2].rate, 1.5e-4);
 }
 
 TEST(FundingSchedule, LoadTapeReturnsFalseForMissingFile)

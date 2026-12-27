@@ -10,6 +10,7 @@
 #include "lrvx/book/events/book_update_event.h"
 #include "lrvx/capi/bridge_strategy.h"
 #include "lrvx/capi/lrvx_capi.h"
+#include "lrvx/testing/comma_locale.h"
 
 #include "support/streaming_indicator_cases.h"
 
@@ -3381,6 +3382,30 @@ TEST(JsBarTimestampUnits, LoadCsvBarTimestampIsBigIntNanoseconds)
       << "the CSV timestamp reaches the script in nanoseconds, undivided and unrounded";
   EXPECT_EQ(globalAsString(jsStrat, "gapStr"), "60000000000")
       << "one minute between the two rows, measured in nanoseconds";
+}
+
+// Under a comma locale (a host program that called setlocale(LC_ALL, "") for
+// a German or French user) std::stod read "101.75" as 101: every price and
+// volume lost its fraction. The bars now carry the values in the file.
+TEST(JsBarTimestampUnits, LoadCsvReadsFractionsUnderACommaLocale)
+{
+  TempCsvFile csv(
+      "timestamp,open,high,low,close,volume\n"
+      "1700000000000,100.5,101.75,99.25,100.75,1.5\n"
+      "1700000060000,+100.75, 102.5,1.0025e2,101.25,0.0001\n");
+  lrvx::testing::ScopedCommaLocale comma;
+  LRVX_REQUIRE_COMMA_LOCALE(comma);
+  TempJsFile script(withCsvPath(csv.path(), R"(
+    var bars = lrvx.loadCsv(CSV_PATH);
+    var row0 = [bars[0].open, bars[0].high, bars[0].low, bars[0].close, bars[0].volume].join(" ");
+    var row1 = [bars[1].open, bars[1].high, bars[1].low, bars[1].close, bars[1].volume].join(" ");
+  )"));
+
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+
+  EXPECT_EQ(globalAsString(jsStrat, "row0"), "100.5 101.75 99.25 100.75 1.5");
+  EXPECT_EQ(globalAsString(jsStrat, "row1"), "100.75 102.5 100.25 101.25 0.0001");
 }
 
 // Control: the aggregators already emit BigInt nanoseconds. That is the

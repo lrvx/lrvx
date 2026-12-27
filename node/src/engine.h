@@ -8,6 +8,7 @@
 #include "lrvx/backtest/simulated_executor.h"
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
+#include "lrvx/util/c_locale_number.h"
 
 #include "bindings_common.h"
 #include "error_translator.h"
@@ -105,15 +106,15 @@ inline std::vector<OhlcvBar> parseCsv(const std::string& path)
     std::getline(ss, tok, ',');
     int64_t ts = normalizeTs(std::stoll(tok));
     std::getline(ss, tok, ',');
-    double o = std::stod(tok);
+    double o = lrvx::util::stodC(tok);
     std::getline(ss, tok, ',');
-    double h = std::stod(tok);
+    double h = lrvx::util::stodC(tok);
     std::getline(ss, tok, ',');
-    double l = std::stod(tok);
+    double l = lrvx::util::stodC(tok);
     std::getline(ss, tok, ',');
-    double c = std::stod(tok);
+    double c = lrvx::util::stodC(tok);
     std::getline(ss, tok, ',');
-    double v = std::stod(tok);
+    double v = lrvx::util::stodC(tok);
     bars.push_back({ts, Price::fromDouble(o).raw(), Price::fromDouble(h).raw(),
                     Price::fromDouble(l).raw(), Price::fromDouble(c).raw(),
                     Volume::fromDouble(v).raw()});

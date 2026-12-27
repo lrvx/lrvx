@@ -16,6 +16,8 @@
 
 #include "lrvx-connectors/hyperliquid/hl_json.h"
 
+#include <lrvx/testing/comma_locale.h>
+
 #include <gtest/gtest.h>
 
 #include <simdjson.h>
@@ -744,6 +746,19 @@ TEST(HlDecimal, NumberReadsPlainDecimals)
   EXPECT_DOUBLE_EQ(Decimal{"97000.5"}.number(), 97000.5);
   EXPECT_DOUBLE_EQ(Decimal{"60000.12345678"}.number(), 60000.12345678);
   EXPECT_DOUBLE_EQ(Decimal{"-13109.482328"}.number(), -13109.482328);
+}
+
+// Under a comma locale (setlocale(LC_ALL, "") for a German or French user)
+// strtod stopped at the dot: "97000.5" came back as 97000.
+TEST(HlDecimal, NumberReadsFractionsUnderACommaLocale)
+{
+  lrvx::testing::ScopedCommaLocale comma;
+  LRVX_REQUIRE_COMMA_LOCALE(comma);
+  EXPECT_EQ(Decimal{"1.5"}.number(), 1.5);
+  EXPECT_EQ(Decimal{"-0.25"}.number(), -0.25);
+  EXPECT_EQ(Decimal{"97000.5"}.number(), 97000.5);
+  EXPECT_EQ(Decimal{"60000.12345678"}.number(), 60000.12345678);
+  EXPECT_EQ(Decimal{"0.0000123"}.number(), 0.0000123);
 }
 
 // A funding premium with ten fractional digits and a supply above 9.2e10.

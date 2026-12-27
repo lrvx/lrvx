@@ -36,6 +36,7 @@
 #include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/replay/binary_log_recorder_hook.h"
 #include "lrvx/run/trace_recorder.h"
+#include "lrvx/util/c_locale_number.h"
 #include "lrvx/util/memory/pool.h"
 #include "replay_bindings.h"
 #include "types_bindings.h"
@@ -3349,7 +3350,7 @@ class PyBacktestRunner
       std::getline(ss, tok, ',');  // high
       std::getline(ss, tok, ',');  // low
       std::getline(ss, tok, ',');
-      double c = std::stod(tok);
+      double c = lrvx::util::stodC(tok);
       bars.push_back({ts, Price::fromDouble(c).raw(), id});
     }
     return bars;

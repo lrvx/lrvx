@@ -12,6 +12,7 @@
 #include "lrvx/common.h"
 #include "lrvx/log/log.h"
 #include "lrvx/util/base/time.h"
+#include "lrvx/util/c_locale_number.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -164,7 +165,7 @@ class FundingSchedule
         FundingTapeEntry e;
         e.timestampNs = UnixNanos::fromRaw(std::stoll(tsStr));
         e.symbol = static_cast<SymbolId>(std::stoul(symStr));
-        e.rate = std::stod(rateStr);
+        e.rate = lrvx::util::stodC(rateStr);
         rows.push_back(e);
       }
       catch (...)

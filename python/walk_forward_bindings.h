@@ -18,6 +18,7 @@
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/replay/ohlcv_replay_source.h"
+#include "lrvx/util/c_locale_number.h"
 #include "strategy_bindings.h"
 
 #include <pybind11/numpy.h>
@@ -75,7 +76,7 @@ inline std::vector<lrvx::OhlcvReplaySource::Bar> loadOhlcvCsvForWf(
     std::getline(ss, tok, ',');  // high
     std::getline(ss, tok, ',');  // low
     std::getline(ss, tok, ',');
-    double c = std::stod(tok);
+    double c = lrvx::util::stodC(tok);
     lrvx::OhlcvReplaySource::Bar bar;
     bar.ts_ns = ts;
     bar.price_raw = lrvx::Price::fromDouble(c).raw();

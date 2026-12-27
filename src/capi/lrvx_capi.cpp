@@ -56,6 +56,7 @@
 #include "lrvx/stats/grid_neighborhood.h"
 #include "lrvx/stats/pbo_cscv.h"
 #include "lrvx/stats/whites_reality_check.h"
+#include "lrvx/util/c_locale_number.h"
 #include "lrvx/version.h"
 
 #include "lrvx/indicator/adf.h"
@@ -5731,7 +5732,7 @@ void readOhlcvCsv(const char* path, OnBar&& onBar)
       std::getline(ss, tok, ',');  // high
       std::getline(ss, tok, ',');  // low
       std::getline(ss, tok, ',');
-      const double close = std::stod(tok);
+      const double close = lrvx::util::stodC(tok);
       onBar(ts, close);
     }
     catch (const std::logic_error&)

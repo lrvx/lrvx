@@ -9,6 +9,8 @@
 
 #include "lrvx-connectors/hyperliquid/hl_json.h"
 
+#include <lrvx/util/c_locale_number.h>
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -299,7 +301,7 @@ double Decimal::number() const noexcept
   {
     return 0.0;
   }
-  return std::strtod(_text.c_str(), nullptr);
+  return lrvx::util::strtodC(_text.c_str(), nullptr);
 }
 
 std::optional<Price> Decimal::price() const noexcept
