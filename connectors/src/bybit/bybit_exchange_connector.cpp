@@ -531,6 +531,7 @@ void BybitExchangeConnector::handleMessage(std::string_view payload)
 {
   static thread_local simdjson::ondemand::parser parser;
   const uint64_t recvNs = nowNsMonotonic();
+  const UnixNanos systemTs = nowUnixNanos();
 
   try
   {
@@ -596,11 +597,10 @@ void BybitExchangeConnector::handleMessage(std::string_view payload)
 
       ev->update.type = updateType;
 
-      // Root scalars first (document order: topic, type, ts, cts, data), then
+      // Root scalars first (document order: topic, type, cts, data), then
       // descend into data -- keeps every access forward-only.
-      auto tsv = root.find_field_unordered("ts").get_int64().value();
       auto ctsv = root.find_field_unordered("cts").get_int64().value();
-      ev->update.systemTsNs = msToUnixNs(tsv);
+      ev->update.systemTsNs = systemTs;
       ev->update.exchangeTsNs = msToUnixNs(ctsv);
 
       auto data_field = root.find_field_unordered("data");

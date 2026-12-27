@@ -535,6 +535,7 @@ void BitgetExchangeConnector::handleMessage(std::string_view payload)
   // lastUpdateNs is still zero, so a book event without it left a frozen
   // Bitget feed quotable forever.
   const uint64_t recvNs = nowNsMonotonic();
+  const UnixNanos systemTs = nowUnixNanos();
 
   static thread_local simdjson::dom::parser parser;
   const MonoNanos arrivedAt = nowMonoNanos();
@@ -601,6 +602,7 @@ void BitgetExchangeConnector::handleMessage(std::string_view payload)
       SymbolId sid = resolveSymbolId(inst);
       ev->update.symbol = sid;
       ev->recvNs = MonoNanos::fromRaw(recvNs);
+      ev->update.systemTsNs = systemTs;
       ev->sourceExchange = _exchangeId;
       markFeedActivity(sid, arrivedAt);
 

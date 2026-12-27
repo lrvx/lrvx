@@ -37,6 +37,7 @@
 #include <lrvx/common.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/log/atomic_logger.h>
+#include <lrvx/util/base/time.h>
 
 #include <gtest/gtest.h>
 
@@ -73,6 +74,7 @@ struct SeenBook
   BookUpdateType type;
   InstrumentType instrument;
   int64_t exchangeTsNs;
+  int64_t systemTsNs;
   std::vector<std::pair<int64_t, int64_t>> bids;  // (price raw, qty raw)
   std::vector<std::pair<int64_t, int64_t>> asks;
 };
@@ -90,6 +92,7 @@ class BookCapture final : public IMarketDataSubscriber
     seen.type = ev.update.type;
     seen.instrument = ev.update.instrument;
     seen.exchangeTsNs = ev.update.exchangeTsNs.raw();
+    seen.systemTsNs = ev.update.systemTsNs.raw();
     for (const auto& lvl : ev.update.bids)
     {
       seen.bids.emplace_back(lvl.price.raw(), lvl.quantity.raw());
@@ -320,4 +323,25 @@ TEST(HyperliquidBbo, InvalidSideDropsTheWholeFrame)
   // Neither frame may publish: a half-published frame would zero the broken
   // side downstream, which is exactly what a genuine null side looks like.
   EXPECT_TRUE(f.bookCapture.books().empty());
+}
+
+// The frames carry exchange times from 2023, so a systemTsNs copied from the
+// venue or left unset falls outside the two local clock readings.
+TEST(HyperliquidBbo, SystemTimestampIsTheLocalReceiveTime)
+{
+  FeedFixture f("hl_bbo_system_ts.log");
+
+  const int64_t before = nowUnixNanos().raw();
+  f.connector->handleMessage(kL2BookFrame);
+  f.connector->handleMessage(kBboFrame);
+  const int64_t after = nowUnixNanos().raw();
+  f.bookBus.flush();
+
+  const auto books = f.bookCapture.books();
+  ASSERT_EQ(books.size(), 2u) << "one depth snapshot and one top of book";
+  for (const auto& ev : books)
+  {
+    EXPECT_GE(ev.systemTsNs, before);
+    EXPECT_LE(ev.systemTsNs, after);
+  }
 }

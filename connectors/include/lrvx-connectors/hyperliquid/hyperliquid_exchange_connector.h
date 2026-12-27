@@ -180,7 +180,7 @@ class HyperliquidExchangeConnector : public IExchangeConnector
   // have overwritten, and the publish itself. exchangeTsMs is 0 when the
   // frame carried no time — written through regardless, never inherited.
   void primeBookEvent(BookUpdateEvent& ev, const CoinRef& coin, BookUpdateType type,
-                      uint64_t recvNs, int64_t exchangeTsMs);
+                      uint64_t recvNs, UnixNanos systemTs, int64_t exchangeTsMs);
   void publishBookEvent(pool::Handle<BookUpdateEvent>&& ev);
 
   pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;

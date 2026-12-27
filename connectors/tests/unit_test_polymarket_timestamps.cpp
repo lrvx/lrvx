@@ -25,6 +25,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -50,6 +51,7 @@ class CapturingSub final : public IMarketDataSubscriber
   {
     std::lock_guard<std::mutex> lk(_m);
     _bookTs.push_back(ev.update.exchangeTsNs);
+    _bookSystemTs.push_back(ev.update.systemTsNs);
     _bookSources.push_back(ev.sourceExchange);
     _bookRecvNs.push_back(ev.recvNs.raw());
   }
@@ -64,6 +66,12 @@ class CapturingSub final : public IMarketDataSubscriber
   {
     std::lock_guard<std::mutex> lk(_m);
     return _bookTs;
+  }
+
+  std::vector<UnixNanos> bookSystemTimestamps()
+  {
+    std::lock_guard<std::mutex> lk(_m);
+    return _bookSystemTs;
   }
 
   std::vector<ExchangeId> bookSources()
@@ -87,6 +95,7 @@ class CapturingSub final : public IMarketDataSubscriber
  private:
   std::mutex _m;
   std::vector<UnixNanos> _bookTs;
+  std::vector<UnixNanos> _bookSystemTs;
   std::vector<UnixNanos> _tradeTs;
   std::vector<ExchangeId> _bookSources;
   std::vector<uint64_t> _bookRecvNs;
@@ -268,4 +277,72 @@ TEST(PolymarketTimestamps, BookEventsNameTheirSourceExchange)
   ASSERT_EQ(recv.size(), 2u);
   EXPECT_NE(recv[0], 0u);
   EXPECT_NE(recv[1], 0u);
+}
+
+// systemTsNs is the local wall clock when the message arrived: inside the two
+// clock readings around the call, and one value for every update of a message.
+TEST(PolymarketTimestamps, SystemTimestampIsTheLocalReceiveTime)
+{
+  BookUpdateBus bookBus;
+  TradeBus tradeBus;
+  CapturingSub sub;
+  bookBus.subscribe(&sub);
+  bookBus.start();
+  tradeBus.start();
+
+  SymbolRegistry registry;
+  AtomicLoggerOptions logOpts;
+  logOpts.directory = tempLogDir();
+  logOpts.basename = "poly_system_ts.log";
+  auto logger = std::make_shared<AtomicLogger>(logOpts);
+
+  PolymarketConfig cfg;
+  cfg.wsEndpoint = "wss://unused.invalid";
+  cfg.tokenIds = {"TOKEN", "OTHER"};
+  PolymarketExchangeConnector connector(cfg, &bookBus, &tradeBus, &registry, logger);
+
+  const std::string venueTs = std::to_string(kVenueTimestampMs);
+  const std::string messages[] = {
+      // One snapshot.
+      R"({"event_type":"book","asset_id":"TOKEN","market":"0xabc",)"
+      R"("bids":[{"price":"0.40","size":"100"}],"asks":[{"price":"0.60","size":"80"}],)"
+      R"("timestamp":")" +
+          venueTs + R"("})",
+      // An array of two snapshots.
+      R"([{"event_type":"book","asset_id":"TOKEN","bids":[{"price":"0.40","size":"100"}],)"
+      R"("asks":[{"price":"0.60","size":"80"}],"timestamp":")" +
+          venueTs +
+          R"("},{"event_type":"book","asset_id":"OTHER","bids":[{"price":"0.30","size":"10"}],)"
+          R"("asks":[{"price":"0.70","size":"20"}],"timestamp":")" +
+          venueTs + R"("}])",
+      // A price_change that touches two assets.
+      R"({"event_type":"price_change","market":"0xabc","price_changes":[)"
+      R"({"asset_id":"TOKEN","price":"0.41","size":"50","side":"BUY","hash":"h"},)"
+      R"({"asset_id":"OTHER","price":"0.31","size":"5","side":"BUY","hash":"i"}],"timestamp":")" +
+          venueTs + R"("})",
+  };
+  const size_t updatesPerMessage[] = {1, 2, 2};
+
+  size_t seen = 0;
+  for (size_t m = 0; m < std::size(messages); ++m)
+  {
+    SCOPED_TRACE("message " + std::to_string(m));
+    const UnixNanos before = nowUnixNanos();
+    connector.handleMessage(messages[m]);
+    const UnixNanos after = nowUnixNanos();
+    bookBus.flush();
+
+    const auto ts = sub.bookSystemTimestamps();
+    ASSERT_EQ(ts.size(), seen + updatesPerMessage[m]);
+    EXPECT_GE(ts[seen].raw(), before.raw());
+    EXPECT_LE(ts[seen].raw(), after.raw());
+    for (size_t i = seen + 1; i < ts.size(); ++i)
+    {
+      EXPECT_EQ(ts[i].raw(), ts[seen].raw()) << "one message, one receive time";
+    }
+    seen = ts.size();
+  }
+
+  bookBus.stop();
+  tradeBus.stop();
 }
