@@ -53,12 +53,12 @@ class Recording(lrvx.Strategy):
         self.updates.append((event.order_id, event.status))
 
 
-def _drive(fake, make_strategy, script, *, streams=("trades",)):
+def _drive(fake, make_strategy, script, *, streams=("trades",), exchange_id="binance", **options):
     """Run a broker over `fake`; `script(fake, strategy, broker)` is an
     async function run once the strategy has seen one trade."""
     errors = []
-    broker = CcxtBroker("binance", exchange=fake,
-                        on_error=lambda where, e: errors.append((where, repr(e))))
+    broker = CcxtBroker(exchange_id, exchange=fake,
+                        on_error=lambda where, e: errors.append((where, repr(e))), **options)
     out = {}
 
     async def go():
@@ -325,6 +325,218 @@ def test_runner_on_order_event_refuses_names_it_does_not_know():
         with pytest.raises(ValueError) as excinfo:
             runner.on_order_event(1, sym, **kwargs)
         assert word in str(excinfo.value)
+
+
+# The orders stream fails and is subscribed again.
+
+STREAM_LOST = ("orders", "ConnectionError('orders stream lost')")
+
+
+QUICK = {"retry_initial_delay": 0.02, "retry_max_delay": 0.02, "orders_check_delay": 0.02}
+
+
+def _limit_buys(count):
+    def act(strategy):
+        return [strategy.limit_buy(99.0, 1.0) for _ in range(count)][0]
+    return lambda syms: Recording(syms, act)
+
+
+def _reconnect(fake, during_gap, *, orders=1, after=None, **options):
+    """Place `orders` limit orders, lose the orders stream, run
+    `during_gap(fake)` before it is back, and `after(fake)` once it is."""
+    async def script(fake, strategy, broker):
+        fake.drop_orders_stream()
+        await asyncio.sleep(0)
+        during_gap(fake)
+        await asyncio.sleep(0.1)
+        if after is not None:
+            after(fake)
+
+    return _drive(fake, _limit_buys(orders), script, **{**QUICK, **options})
+
+
+def _fetched(fake):
+    return [c[1] for c in fake.calls if c[0] == "fetch"]
+
+
+@pytest.mark.parametrize("qty, status", [(1.0, "FILLED"), (0.4, "PARTIALLY_FILLED")])
+def test_a_fill_while_the_orders_stream_was_down_is_reported(qty, status):
+    fake = FakeOrderExchange()
+    strategy, broker, errors = _reconnect(fake, lambda f: f.fill_unseen("100", qty, 98.0))
+
+    assert errors == [STREAM_LOST]
+    assert strategy.fills == [(strategy.order_id, status, "buy", pytest.approx(qty),
+                               pytest.approx(98.0), pytest.approx(qty))]
+    assert ("fetch", "100", "BTC/USDT", {}) in fake.calls
+    assert (strategy.order_id in broker._lrvx_to_ccxt_order) == (status != "FILLED")
+
+
+def test_a_cancel_while_the_orders_stream_was_down_is_reported():
+    fake = FakeOrderExchange()
+    strategy, broker, _ = _reconnect(
+        fake, lambda f: f.orders["100"].update(status="canceled"))
+
+    assert strategy.updates == [(strategy.order_id, "ACCEPTED"), (strategy.order_id, "CANCELED")]
+    assert strategy.fills == []
+    assert broker._lrvx_to_ccxt_order == {} and broker._ccxt_orders_by_sym == {}
+
+
+@pytest.mark.parametrize("qty", [1.0, 0.4])
+def test_a_fill_from_both_the_check_and_the_stream_counts_once(qty):
+    fake = FakeOrderExchange()
+    strategy, _, _ = _reconnect(fake, lambda f: f.fill_unseen("100", qty, 98.0),
+                                after=lambda f: f.push("100"))
+
+    assert _fetched(fake) == ["100"]
+    assert [f[3] for f in strategy.fills] == [pytest.approx(qty)]
+
+
+def test_a_fill_while_the_new_subscription_opens_is_reported():
+    """After the broker has asked for the stream, before the stream delivers."""
+    fake = FakeOrderExchange()
+
+    def during_gap(fake):
+        fake.on_watch_orders = lambda: asyncio.get_running_loop().call_later(
+            0.005, fake.fill_unseen, "100", 1.0, 98.0)
+
+    strategy, _, _ = _reconnect(fake, during_gap)
+    assert [f[1] for f in strategy.fills] == ["FILLED"]
+
+
+def test_orders_are_checked_once_per_reconnect():
+    fake = FakeOrderExchange()
+
+    def during_gap(fake):
+        # The first attempt to subscribe again fails too.
+        fake.drop_orders_stream()
+
+    _, _, errors = _reconnect(fake, during_gap, after=lambda f: f.push("100"))
+    assert errors == [STREAM_LOST, STREAM_LOST]
+    assert _fetched(fake) == ["100"]
+
+
+def test_orders_are_not_checked_again_once_the_stream_delivers():
+    """The first update after a reconnect ends it: the subscriptions that
+    follow are ordinary ones."""
+    fake = FakeOrderExchange()
+
+    async def script(fake, strategy, broker):
+        fake.drop_orders_stream()
+        await asyncio.sleep(0.1)
+        for _ in range(2):
+            fake.push("100")
+            await asyncio.sleep(0.06)
+
+    _drive(fake, _limit_buys(1), script, **QUICK)
+    assert fake.orders_watched == 4
+    assert _fetched(fake) == ["100"]
+
+
+def test_the_check_waits_for_orders_check_delay():
+    """A fill later than the retry delay, before the subscription is open."""
+    fake = FakeOrderExchange()
+
+    def during_gap(fake):
+        fake.on_watch_orders = lambda: asyncio.get_running_loop().call_later(
+            0.03, fake.fill_unseen, "100", 1.0, 98.0)
+
+    strategy, _, _ = _reconnect(fake, during_gap, retry_initial_delay=0.005,
+                                retry_max_delay=0.005, orders_check_delay=0.06)
+    assert [f[1] for f in strategy.fills] == ["FILLED"]
+
+
+@pytest.mark.parametrize("exchange_id", ["bybit", "bybiteu", "bybitid"])
+def test_bybit_is_asked_with_the_acknowledgement_ccxt_requires(exchange_id):
+    """Without it ccxt refuses fetch_order on a unified account."""
+    fake = FakeOrderExchange()
+    strategy, _, errors = _reconnect(fake, lambda f: f.fill_unseen("100", 1.0, 98.0),
+                                     exchange_id=exchange_id)
+
+    assert errors == [STREAM_LOST]
+    assert [c for c in fake.calls if c[0] == "fetch"] == [
+        ("fetch", "100", "BTC/USDT", {"acknowledged": True})]
+    assert [f[1] for f in strategy.fills] == ["FILLED"]
+
+
+def test_an_exchange_that_says_it_has_fetch_order_is_asked():
+    fake = FakeOrderExchange()
+    fake.has = {"fetchOrder": True}
+    strategy, _, _ = _reconnect(fake, lambda f: f.fill_unseen("100", 1.0, 98.0))
+
+    assert _fetched(fake) == ["100"]
+    assert [f[1] for f in strategy.fills] == ["FILLED"]
+
+
+class _SlowFetch(FakeOrderExchange):
+    """Answers fetch_order with the state at the time of the request, late."""
+
+    async def fetch_order(self, oid, sym=None, params=None):
+        order = await super().fetch_order(oid, sym, params)
+        await asyncio.sleep(0.05)
+        return order
+
+
+def test_an_answer_for_an_order_replaced_meanwhile_is_dropped():
+    """The edit answers under a new id while the old one is being fetched."""
+    fake = _SlowFetch()
+    fake.on_edit = {"replace": True}
+
+    async def script(fake, strategy, broker):
+        fake.drop_orders_stream()
+        while not _fetched(fake):
+            await asyncio.sleep(0.005)
+        strategy.modify_order(strategy.order_id, 98.0, 1.0)
+        fake.feed_trades([{"price": 100.0, "amount": 1.0, "side": "buy",
+                           "timestamp": 1_700_000_000_001}])
+        await asyncio.sleep(0.1)
+
+    strategy, broker, errors = _drive(fake, _limit_buys(1), script, **QUICK)
+
+    assert errors == [STREAM_LOST]
+    assert _fetched(fake) == ["100"]
+    assert broker._lrvx_to_ccxt_order == {strategy.order_id: "101"}
+    assert strategy.updates == [(strategy.order_id, "ACCEPTED")]
+
+
+def test_a_negative_orders_check_delay_is_refused():
+    with pytest.raises(ValueError, match="orders_check_delay"):
+        CcxtBroker("binance", orders_check_delay=-1.0)
+
+
+def test_an_order_that_cannot_be_fetched_does_not_stop_the_others():
+    fake = FakeOrderExchange()
+    fake.fail_fetch = {"101"}
+
+    def during_gap(fake):
+        for oid in ("100", "101", "102"):
+            fake.fill_unseen(oid, 1.0, 98.0)
+
+    strategy, broker, errors = _reconnect(fake, during_gap, orders=3)
+    assert errors == [STREAM_LOST, ("BTC/USDT", "RuntimeError('fetch of 101 failed')")]
+    assert sorted(_fetched(fake)) == ["100", "101", "102"]
+    assert len(strategy.fills) == 2
+    assert broker._ccxt_orders_by_sym == {"BTC/USDT": {"101"}}
+
+
+@pytest.mark.parametrize("lacks", ["method", "has"])
+def test_an_exchange_without_fetch_order_logs_one_warning(lacks, caplog):
+    fake = FakeOrderExchange()
+    if lacks == "method":
+        fake.fetch_order = None
+    else:
+        fake.has = {"fetchOrder": None}
+
+    async def script(fake, strategy, broker):
+        for _ in range(2):
+            fake.drop_orders_stream()
+            await asyncio.sleep(0.08)
+        fake.fill("100", 1.0, 98.0)
+
+    strategy, _, errors = _drive(fake, _limit_buys(1), script, **QUICK)
+    assert errors == [STREAM_LOST, STREAM_LOST]
+    assert _fetched(fake) == []
+    assert len([r for r in caplog.records if "fetch_order" in r.getMessage()]) == 1
+    assert [f[1] for f in strategy.fills] == ["FILLED"]
 
 
 # ── refused placements vs unknown outcomes (#728) ────────────────────
