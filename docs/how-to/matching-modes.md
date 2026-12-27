@@ -16,23 +16,26 @@ venues do not all behave that way.
 | ICE options size-pro-rata          | Pure pro-rata weighted by priority | `pro_rata_with_priority` |
 
 A pro-rata venue splits the trade across every resting order at the
-level, weighted by order size. The front of the queue carries no
+level, yours and the others', weighted by order size: 1 lot of yours
+beside 99 in the book gets 1% of each trade. The front of the queue carries no
 advantage — a 100-lot at the back gets the same proportional share as
 the 100-lot at the front. Backtesting a market-maker strategy on a
 pro-rata venue with the FIFO model overstates fills for big orders
 and understates them for small ones.
 
-`pro_rata_with_fifo` is the hybrid: the first N orders consume the
-trade in FIFO order, and only the remainder is distributed pro-rata
-across the rest. Several exchanges use this scheme to reward queue
+`pro_rata_with_fifo` is the hybrid: the first N of your orders consume
+the trade in FIFO order while nothing in the book is ahead of them, and
+only the remainder is distributed pro-rata across the rest. Several exchanges use this scheme to reward queue
 priority while still preserving size-weighted matching for the bulk
 of the book.
 
 ## What `none` does
 
 `none` is the default and it models no queue at all. A resting limit
-order fills as soon as the opposite touch crosses its price, without
-waiting for anything in front of it. The fill happens at the price the
+order fills as soon as the price reaches it, without waiting for
+anything in front of it: the opposite touch comes to its price, or a
+trade goes through it. On data without a book a trade at its price is
+enough. The fill happens at the price the
 order posted and is reported as a maker fill, the same as it would be
 under `tob` or `full`.
 
@@ -44,9 +47,10 @@ arrives already marketable is a different case: it crosses the book,
 walks the visible ladder up to its own limit price and is reported as
 a taker fill.
 
-On bar data the FIFO models (`tob`, `full`) fill a resting order when
-a bar trades strictly through its price; a bar that only touches the
-price leaves the queue alone. See
+A price that goes through a resting order fills it in full under every
+model: the market cannot get past a level while the order still waits
+there. On bar data that is the only thing that fills an order under a
+queue model; a bar that only touches the price leaves the queue alone. See
 [Queue simulation](../reference/api/backtest/queue_simulation.md#bar-data).
 
 `none` is fast and it gets the economics of a fill right. What it does
@@ -134,7 +138,9 @@ A worked example (Python):
 
 The order at the front of the queue receives a fixed share of every
 incoming trade (capped by its remaining), and the rest of the trade
-distributes pro-rata across the tail. LMM (Lead Market Maker) orders
+distributes pro-rata across the tail. The front share goes to your
+first order only while no volume of the book is ahead of it; otherwise
+it belongs to someone else. LMM (Lead Market Maker) orders
 in the tail carry a bonus multiplier.
 
 === "Python"
@@ -162,8 +168,9 @@ weighted by the per-order priority multiplier (default 1.0).
 
 ## PRO_RATA_WITH_PRIORITY (ICE options)
 
-Every order at the level gets an effective weight of
-`remaining × priorityMultiplier`. Used to model ICE-style options
+Each of your orders at the level gets an effective weight of
+`remaining × priorityMultiplier`, the volume of the book the weight of
+its size. Used to model ICE-style options
 matching where pinned MM agreements carry a static priority
 multiplier (e.g. 1.5) on top of raw size.
 
@@ -187,14 +194,16 @@ multiplier (e.g. 1.5) on top of raw size.
   the sum of fills never exceeds the trade quantity.
 - A trade larger than the level total fills only the level total —
   no overshoot.
+- What trades of the book volume and what fills of yours never add up to
+  more than the trade.
 - A trade consumes resting orders on one side of the level only: the
   side opposite the aggressor. A buyer who lifts the offer trades
   against resting asks, a seller who hits the bid trades against
   resting bids. Feed the aggressor flag along with the trade
   (`on_trade(symbol, price, qty, is_buy)`) and a two-sided quote
   cannot trade with itself on a single print.
-- An empty `fifoTopN` (zero or larger than the level depth) makes
-  `pro_rata_with_fifo` behave identically to pure `pro_rata`.
+- `fifoTopN` of zero makes `pro_rata_with_fifo` behave identically to
+  pure `pro_rata`.
 - The `set_queue_fifo_top_n` / `setQueueFifoTopN` value persists
   across `set_queue_model` calls; reset it explicitly when switching
   back to a pure FIFO mode.

@@ -1550,7 +1550,8 @@ export class SimulatedExecutor {
     bps: number,
     impactCoeff: number,
   ): void;
-  /** `depth` is the number of book levels the model tracks; defaults to 1. */
+  /** `depth` is reserved and changes nothing: an order is followed at
+   *  whatever level it rests. */
   setQueueModel(model: QueueModel | number, depth?: number): void;
   /** For 'pro_rata_with_fifo': the first N orders at a price level
    *  consume the trade FIFO; the remainder is split pro-rata across

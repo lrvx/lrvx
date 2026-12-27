@@ -46,7 +46,7 @@ struct BacktestConfig
 | `defaultSlippage` | `{NONE}` | Slippage profile applied when no per-symbol override exists. See `slippage.md`. |
 | `perSymbolSlippage` | `{}` | Per-symbol overrides of the default profile |
 | `queueModel` | `NONE` | Queue simulation mode for limit orders. See `queue_simulation.md`. |
-| `queueDepth` | 8 | Levels tracked in `FULL` mode |
+| `queueDepth` | 8 | Reserved, changes nothing: an order is followed at whatever level it rests |
 | `queuePositionMinChangeFraction` | 0.05 | Minimum fractional change in `queueAhead` before a `QUEUE_POSITION_UPDATED` event fires. `0.0` fires on every change (lossless, very chatty on liquid books); `1.0` disables emission. Computed against the order's `aheadAtArrival`, so one threshold covers all sizes |
 | `cancelAckLatencyNs` | 0 | Base round-trip delay between `cancelOrder()` and `CANCELED`. Zero preserves the synchronous legacy behavior. Positive turns cancels async: `PENDING_CANCEL` fires immediately, `CANCELED` when sim time reaches `now + sampled_latency`, and the order may still fill in that window (late-cancel-after-fill race) |
 | `cancelAckJitterNs` | 0 | Uniform jitter band; sampled latency is drawn from `[base - jitter, base + jitter]` |

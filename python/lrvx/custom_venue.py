@@ -117,10 +117,8 @@ def assemble_custom_venue(
 
     - Creates a fresh `SimulatedExecutor` and gives it a queue model.
       Without one the executor runs `QueueModel.NONE`, where a resting
-      maker order never fills -- taker orders still fill, so a backtest
-      built this way looks alive while silently reporting zero maker
-      fills. The C++ `wireStack` has always set this; this helper did
-      not. `full`/8 matches the built-in venue presets.
+      order fills as soon as the price reaches it, ahead of everyone
+      who was there before. `full`/8 matches the built-in venue presets.
     - Binds the executor to the supplied rate-limit policy +
       venue-availability instance (or a fresh `VenueAvailability`
       if none supplied).

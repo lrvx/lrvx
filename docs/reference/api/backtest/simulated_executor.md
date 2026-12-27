@@ -327,7 +327,7 @@ and a crossing order consumes them in order until its size is covered:
 | Case | Fill price |
 |------|-----------|
 | Size covered by the visible ladder | Volume-weighted price of the levels consumed |
-| Size past the visible ladder | The deepest level the walk reached, for the **whole** order |
+| Size past the visible ladder | The deepest level the walk reached, for the **whole** order. An `IOC` limit order takes the visible size only |
 | No ladder for the symbol (bar or trade-only feed) | Best ask / best bid, or the last trade when neither side is known |
 
 Three consequences worth knowing:
@@ -356,14 +356,17 @@ when the depth of the walk matters.
 
 ### Limit orders
 
-Without queue simulation (`QueueModel::NONE`, the default), a limit order fills as soon as the book crosses its price:
+A limit order that arrives at or beyond the opposite best price is marketable: it fills at once as a taker, walking the ladder up to its own limit price, without slippage. Any other rests, and fills at the price it posted as a maker:
 
-| Side | Condition to fill |
-|------|-------------------|
-| BUY  | `orderPrice >= bestAsk` |
-| SELL | `orderPrice <= bestBid` |
+| Event | Without a queue model (`QueueModel::NONE`, the default) | With one |
+|-------|---------|----------|
+| The opposite best price reaches the order: BUY `orderPrice >= bestAsk`, SELL `orderPrice <= bestBid` | Fills in full | Fills in full |
+| A trade goes through the price | Fills in full | Fills in full |
+| A trade prints at the price | Fills in full on data without a book, otherwise nothing | Fills what the queue in front of the order leaves |
 
-With queue simulation enabled, non-crossing limits are registered in an `OrderQueueTracker` and fill only when trades at the level consume the queue ahead of them. Crossing ("marketable") limits still fill immediately, walking the ladder up to their own limit price, without slippage. A limit the tracker never registered — one submitted before the model was configured, or a stop-limit that rested when it triggered — has no queue to wait behind and falls back to the crossing rule above. See [Queue simulation](./queue_simulation.md).
+On data without a book, top of book or bar for the symbol the price of the last trade stands for both best prices. On bars the price of the step does; a bar that only touches the price of an order fills it without a queue model and leaves it with one. See [Queue simulation](./queue_simulation.md).
+
+An `IOC` limit order trades what the ladder shows at or better than its limit, and the rest is `CANCELED`. Without a ladder (bars, trades only) the size on offer is unknown and it fills in full.
 
 ### Conditional orders
 
@@ -428,7 +431,7 @@ A percentage trailing trigger is snapped onto the symbol's tick, down for a sell
 |------|-------------|
 | `onBookUpdate(symbol, bids, asks)` | Full L2 snapshot. Replaces the visible ladder, updates top-of-book state and drives the queue tracker's level-update heuristic. |
 | `onTopOfBook(symbol, bids, asks)` | Touch-only frame (`BookUpdateType::TOP_OF_BOOK`): moves the touch, drops levels more aggressive than it, keeps deeper depth from the last `onBookUpdate`, then the same matching pass. An empty side means an empty side. |
-| `onTrade(symbol, price, isBuy)` | Trade event without quantity. Keeps legacy behavior but does **not** drive queue-simulated fills. |
+| `onTrade(symbol, price, isBuy)` | Trade event without quantity. Fills the orders the price went through; does **not** move a simulated queue. |
 | `onTrade(symbol, price, qty, isBuy)` | Trade event with quantity. Required for queue simulation. |
 | `onBar(symbol, close)` | Bar close shortcut. Sets best bid, best ask, and last trade to the close price. Intrabar stops and targets that would have triggered against the wick are missed. |
 | `onBar(symbol, high, low, close)` | Walks low, then high, then close, so wick-triggered stops and take-profits match. Carries no open, so it releases no held orders. |
@@ -515,7 +518,7 @@ tracker; they are not exposed.
 
 - Fixed-size array for symbols 0-255 (fast path)
 - Overflow vector for symbol IDs >= 256
-- O(n) pending order scan on each market update
+- One scan of the resting orders on each market update, whatever the queue model
 - Pre-allocated fill vector (default 4096)
 
 ## See also

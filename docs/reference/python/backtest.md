@@ -147,7 +147,7 @@ executor.on_trade(symbol=1, price=50000.0, is_buy=True)
 
 #### `on_trade_qty(symbol, price, qty, is_buy)`
 
-Feed a trade with quantity. Required for `QUEUE_FULL` queue simulation.
+Feed a trade with quantity. Required for queue simulation.
 
 ```python
 executor.on_trade_qty(symbol=1, price=50000.0, qty=0.5, is_buy=True)
@@ -210,9 +210,9 @@ executor.set_queue_model("tob", depth=1)
 
 | `model` | Description |
 |---------|-------------|
-| `"none"` | Fill limit orders immediately at price |
-| `"tob"` | Fill only when price trades through level |
-| `"full"` | Model queue position; fill as volume passes |
+| `"none"` | No queue: a limit order fills as soon as the price reaches it |
+| `"tob"` | Queue position, first in first out; the price going through the level fills the rest |
+| `"full"` | The same as `"tob"` |
 | `"pro_rata"` | Split each trade across the level proportionally to size |
 | `"pro_rata_with_fifo"` | First N orders at a level fill FIFO (`set_queue_fifo_top_n`), the rest pro-rata |
 | `"top_pro_lmm"` | Reserve a share for the queue front (`set_top_priority_share`), then pro-rata with an LMM bonus |

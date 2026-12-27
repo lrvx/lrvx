@@ -134,9 +134,9 @@ exec.reset()  # drop fills before a second hand-driven run
 
 | Constant | Value | Description |
 |----------|-------|-------------|
-| `QUEUE_NONE` | `0` | Fill limit orders immediately at price |
-| `QUEUE_TOB` | `1` | Fill only when price trades through level |
-| `QUEUE_FULL` | `2` | Model queue position; fill as volume passes |
+| `QUEUE_NONE` | `0` | No queue: a limit order fills as soon as the price reaches it |
+| `QUEUE_TOB` | `1` | Queue position, first in first out; the price going through the level fills the rest |
+| `QUEUE_FULL` | `2` | The same as `QUEUE_TOB` |
 
 ---
 

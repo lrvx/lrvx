@@ -100,7 +100,7 @@ def test_tp_market_submits_a_take_profit_not_a_market_order() -> None:
 
 def test_tp_limit_is_accepted_under_its_canonical_name() -> None:
     sim = _sim()
-    sim.submit_order(2, "sell", 93.5, 1.0, type="tp_limit", trigger=95.0, symbol=1)
+    sim.submit_order(2, "sell", 101.0, 1.0, type="tp_limit", trigger=95.0, symbol=1)
     _trade(sim, NS, 100.0)
     assert sim.fills_list() == [], "tp_limit filled like a market order"
 

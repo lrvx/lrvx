@@ -2448,14 +2448,23 @@ using lrvx::SymbolId;
 class TradesReader : public lrvx::replay::IMultiSegmentReader
 {
  public:
-  // {price, quantity}, each a sell into the bid.
+  // {price, quantity}, each a sell into the bid. A book comes first that shows
+  // nothing at the prices they trade at: an order there is next in line.
   TradesReader(SymbolId symbol, const std::vector<std::pair<double, double>>& trades)
   {
+    lrvx::replay::ReplayEvent book{};
+    book.type = lrvx::replay::EventType::BookSnapshot;
+    book.timestamp_ns = 1;
+    book.book_header.symbol_id = symbol;
+    book.book_header.exchange_ts_ns = book.timestamp_ns;
+    book.bids = {{Price::fromDouble(1.0).raw(), Quantity::fromDouble(1.0).raw()}};
+    book.asks = {{Price::fromDouble(1000.0).raw(), Quantity::fromDouble(1.0).raw()}};
+    _events.push_back(book);
     for (const auto& [price, qty] : trades)
     {
       lrvx::replay::ReplayEvent ev{};
       ev.type = lrvx::replay::EventType::Trade;
-      ev.timestamp_ns = static_cast<int64_t>(_events.size() + 1) * 1'000'000;
+      ev.timestamp_ns = static_cast<int64_t>(_events.size()) * 1'000'000;
       ev.trade.symbol_id = symbol;
       ev.trade.price_raw = Price::fromDouble(price).raw();
       ev.trade.qty_raw = Quantity::fromDouble(qty).raw();
@@ -3683,6 +3692,10 @@ class RequestedOrder : public ::testing::Test
   RequestedOrder() : sim(clock)
   {
     sim.setQueueModel(lrvx::QueueModel::TOB, 1);
+    // Nothing rests at the prices the tests trade at.
+    const std::pmr::vector<lrvx::BookLevel> bids{{px(1), qty(1)}};
+    const std::pmr::vector<lrvx::BookLevel> asks{{px(1000), qty(1)}};
+    sim.onBookUpdate(kSymbol, bids, asks);
     trade(100, 1);
   }
 
@@ -3707,6 +3720,19 @@ class RequestedOrder : public ::testing::Test
     order.price = px(price);
     order.quantity = qty(quantity);
     return order;
+  }
+
+  static Order sell(OrderId id, double price, double quantity)
+  {
+    Order order = buy(id, price, quantity);
+    order.side = Side::SELL;
+    return order;
+  }
+
+  // Trades with our sells; trade() trades with our buys.
+  void lift(double price, double quantity)
+  {
+    sim.onTrade(kSymbol, px(price), qty(quantity), true);
   }
 
   static Order sellStop(OrderId id, double trigger, double quantity)
@@ -4155,17 +4181,17 @@ TEST_F(RequestedOrder, KeepsACountForEachReplacementAnOutageSendsOn)
 {
   sim.setReplaceAckLatency(5 * kMs, 0);
   sim.submitOrder(buy(kId, 90, 10));
-  sim.submitOrder(buy(kOther, 80, 10));
+  sim.submitOrder(sell(kOther, 110, 10));
   goDown(lrvx::OutageType::CancelOnlyDown, 0, 2 * kMs);
   replace(kId, 90, 9);
-  replace(kOther, 80, 7);
+  sim.replaceOrder(kOther, sell(kOther, 110, 7));
   trade(90, 1);
-  trade(80, 3);
+  lift(110, 3);
   goDown(2 * kMs, 2 * kMs);
   at(3 * kMs);
   at(4 * kMs);
   EXPECT_EQ(requested(), (Terms{90, 9, 1}));
-  EXPECT_EQ(requested(kOther), (Terms{80, 7, 3}));
+  EXPECT_EQ(requested(kOther), (Terms{110, 7, 3}));
 }
 
 // The venue comes back only in part, twice, and takes no replacement.
@@ -4173,7 +4199,7 @@ TEST_F(RequestedOrder, KeepsItsCountWhenItIsHeldBackAgain)
 {
   sim.setReplaceAckLatency(5 * kMs, 0);
   sim.submitOrder(buy(kId, 90, 20));
-  sim.submitOrder(buy(kOther, 80, 20));
+  sim.submitOrder(sell(kOther, 110, 20));
   goDown(lrvx::OutageType::SubmitOnlyDown, 0, 2 * kMs);
   goDown(2 * kMs, 2 * kMs);
   goDown(lrvx::OutageType::CancelOnlyDown, 4 * kMs, 2 * kMs);
@@ -4181,29 +4207,29 @@ TEST_F(RequestedOrder, KeepsItsCountWhenItIsHeldBackAgain)
   goDown(lrvx::OutageType::SubmitOnlyDown, 8 * kMs, 2 * kMs);
   goDown(10 * kMs, 2 * kMs);
   replace(kId, 90, 9);
-  replace(kOther, 80, 7);
+  sim.replaceOrder(kOther, sell(kOther, 110, 7));
   trade(90, 1);
-  trade(80, 2);
+  lift(110, 2);
   at(2 * kMs);
 
   at(4 * kMs);
   EXPECT_EQ(requested(), (Terms{90, 9, 1})) << "held back again";
-  EXPECT_EQ(requested(kOther), (Terms{80, 7, 2})) << "held back again";
+  EXPECT_EQ(requested(kOther), (Terms{110, 7, 2})) << "held back again";
   trade(90, 2);
   EXPECT_EQ(requested(), (Terms{90, 9, 3}));
   at(6 * kMs);
 
   at(8 * kMs);
   EXPECT_EQ(requested(), (Terms{90, 9, 3})) << "and once more";
-  trade(80, 2);
-  EXPECT_EQ(requested(kOther), (Terms{80, 7, 4}));
+  lift(110, 2);
+  EXPECT_EQ(requested(kOther), (Terms{110, 7, 4}));
   at(10 * kMs);
 
   at(12 * kMs);
   EXPECT_EQ(working(), (Terms{90, 20, 3}));
-  EXPECT_EQ(working(kOther), (Terms{80, 20, 4}));
+  EXPECT_EQ(working(kOther), (Terms{110, 20, 4}));
   EXPECT_EQ(requested(), (Terms{90, 9, 3})) << "sent on";
-  EXPECT_EQ(requested(kOther), (Terms{80, 7, 4})) << "sent on";
+  EXPECT_EQ(requested(kOther), (Terms{110, 7, 4})) << "sent on";
 }
 
 // The trade that shows the venue is back fills the order it has just taken in,
@@ -4303,8 +4329,8 @@ class OrderInItsOwnEvent : public RequestedOrder
 
   void quote()
   {
-    const std::pmr::vector<lrvx::BookLevel> bids{{px(99), qty(5)}};
-    const std::pmr::vector<lrvx::BookLevel> asks{{px(101), qty(5)}};
+    const std::pmr::vector<lrvx::BookLevel> bids{{px(99), qty(5)}, {px(1), qty(1)}};
+    const std::pmr::vector<lrvx::BookLevel> asks{{px(101), qty(5)}, {px(1000), qty(1)}};
     sim.onBookUpdate(kSymbol, bids, asks);
   }
 
@@ -4379,6 +4405,7 @@ TEST_F(OrderInItsOwnEvent, IsKnownAsTheEventCarriesIt)
     EXPECT_EQ(triggers, (std::vector<double>{105, 105, 105}));
 
     // One that trails from 80 to 90, triggers there and fills at the market.
+    sim.cancelOrder(stop);
     told.clear();
     triggers.clear();
     trade(100, 1);

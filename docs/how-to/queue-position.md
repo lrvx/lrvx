@@ -13,8 +13,8 @@ event payload carries two extra fields:
 - `queue_ahead` (Python / Codon) / `queueAhead` (Node / QuickJS) —
   volume ahead of the order at its price level at the time of the
   event
-- `queue_total` / `queueTotal` — total quantity at the order's price
-  level
+- `queue_total` / `queueTotal` — quantity the other participants have at
+  the order's price level
 
 A new event status, `QUEUE_POSITION_UPDATED`, fires when only the
 queue position changed (no fill, no cancel, no replace). It dispatches
@@ -54,8 +54,8 @@ order's volume-at-arrival.
     cfg.queuePositionMinChangeFraction = 0.05;
     ```
 
-Set the fraction to `0.0` to fire on every change (lossless, very
-chatty) or to `1.0` to suppress queue-position events entirely.
+Set the fraction to `0.0` to fire on every change of the volume ahead
+(lossless, very chatty) or to `1.0` to suppress queue-position events entirely.
 
 ## Observe queue position from a strategy
 
@@ -115,6 +115,10 @@ chatty) or to `1.0` to suppress queue-position events entirely.
 - Queue position is a backtest-only signal. Live exchanges do not
   publish queue position; the fields read as `0` on live order
   events.
+- Both fields are `0` and no `QUEUE_POSITION_UPDATED` is sent until the
+  data says what rests at the level: when the order is deeper than the
+  last book reached, or the data has no book. The book that first covers
+  the price sends one.
 - Fill events (`PARTIALLY_FILLED` / `FILLED`) also carry the queue
   snapshot at fill time, so `on_fill` handlers can record where in
   the queue the fill landed.

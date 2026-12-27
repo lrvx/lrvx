@@ -11,7 +11,7 @@ options) accept.
 | Flag          | Behaviour at submit                                                                                                              |
 |---------------|----------------------------------------------------------------------------------------------------------------------------------|
 | `gtc` (default) | Rests until cancelled or filled.                                                                                                |
-| `ioc`         | Take whatever crosses now, cancel the remainder. Never rests.                                                                    |
+| `ioc`         | Take what the book shows at or better than the limit, cancel the remainder. Never rests.                                         |
 | `fok`         | Atomic: fill the entire order at the best price or reject with `fok_not_fillable`. No partial fills.                              |
 | `gtd`         | Like `gtc`, plus auto-cancel at `expires_at_ns`. Expiry fires on the next market event after the deadline.                         |
 | `post_only`   | Reject any limit that would cross. Same as before this task.                                                                    |
@@ -142,6 +142,9 @@ even when it crosses the market.
 
 - POST_ONLY already rejected crossing limits before this task; the
   behaviour is unchanged.
+- An IOC order takes no more than the visible levels hold. On data
+  without a book (bars, trades only) the size on offer is unknown and
+  it fills in full.
 - IOC partial fills emit `PARTIALLY_FILLED` for the taken portion;
   the unfilled remainder emits `CANCELED` without a free-text
   reason field on cancel (the TIF tag is on the order itself).

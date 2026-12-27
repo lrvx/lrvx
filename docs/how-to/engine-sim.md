@@ -65,9 +65,6 @@ trades, the book snapshots and the tops (`on_trade`, `on_book_update`); a live
 runner has no entry for a book delta, so deltas move the simulator's book only.
 The simulator is reset when the replay starts.
 
-The replay used to feed trades only, so a resting limit order, which the
-simulator fills from a book, stayed open for the whole tape.
-
 The strategy's orders reach the simulator through the runner's executor hook:
 
 | Strategy call | Simulator |

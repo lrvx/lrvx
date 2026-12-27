@@ -116,10 +116,10 @@ struct OrderEvent {
 | fillPrice        | Execution price for filled orders.                       |
 | newTrailingPrice | Updated trigger price for `TRAILING_UPDATED` events.     |
 | isMaker          | For fills: `true` if the order rested and was consumed by an aggressive opposite trade; `false` if it arrived marketable. Meaningless for non-fill statuses. |
-| queueAhead       | Volume in front of the order at its level. Set on `QUEUE_POSITION_UPDATED`, `PARTIALLY_FILLED`, `FILLED` for backtest limit orders. Zero on live events and non-limit orders. |
-| queueTotal       | Total quantity at the order's level, same conditions as `queueAhead`. |
+| queueAhead       | Volume in front of the order at its level. Set on `QUEUE_POSITION_UPDATED`, `PARTIALLY_FILLED`, `FILLED` for backtest limit orders under a queue model. Zero on live events and non-limit orders, and while the data has not said what rests at the level. |
+| queueTotal       | Quantity of the other participants at the order's level, same conditions as `queueAhead`. |
 | marketPosition   | `MarketPosition` of a resting limit order relative to top-of-book. |
-| distanceToBestTicks | Signed ticks from best on our side. Positive = behind best, negative = ahead (mid-spread / crossed). |
+| distanceToBestTicks | Signed ticks of the symbol from best on our side. Positive = behind best, negative = ahead (mid-spread / crossed). Raw price units when the symbol declares no tick; 0 when there is no best price. |
 | timestamps       | `OrderTimestamps` snapshot at the moment the event was emitted. The slot for the current status is freshest; unreached stages read zero. |
 | txHash           | On-chain transaction hash. Empty on CEX and backtest events.  |
 | confirmations    | Blocks since inclusion. Zero on CEX and backtest events.       |

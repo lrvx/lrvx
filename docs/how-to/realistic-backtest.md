@@ -253,9 +253,9 @@ rather than `.venue()`, and `.executor()` hands back a
 `SimulatedExecutor` rather than a stack-owned `VenueExecutor`.
 
 It also takes `queue_model` / `queue_depth` (default `"full"` / 8,
-matching the built-in presets). Passing `"none"` leaves resting maker
-orders unfillable while taker orders still fill, so the run looks
-alive and reports no maker fills.
+matching the built-in presets). Passing `"none"` models no queue: a
+resting order fills as soon as the price reaches it, ahead of everyone
+who was there before.
 
 The C++ escape hatch is `VenueStack::assemble(AssembleArgs&&)`.
 Codon and QuickJS users assemble manually via the existing setter

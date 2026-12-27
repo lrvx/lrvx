@@ -313,13 +313,16 @@ class LiveQueuePositionEstimator
       // attribution above already takes the conservative branch.
       _tracker.onTradeAggressorUnknown(symbol, price,
                                        Quantity::fromRaw(visibleTradeRaw), filled);
-      _tracker.compact();
       for (const auto& f : filled)
       {
         auto it = _orders.find(f.first);
         if (it != _orders.end())
         {
           it->second.lastUpdateNs = tsNs;
+        }
+        if (_tracker.snapshot(f.first)->remaining.isZero())
+        {
+          _tracker.removeOrder(f.first);
         }
       }
     }

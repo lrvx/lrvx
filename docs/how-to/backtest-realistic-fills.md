@@ -4,14 +4,15 @@ Configure a backtest with realistic execution: slippage on market orders, queue 
 
 ## What the fill model does before you configure anything
 
-Six rules hold in every backtest, with or without a slippage profile or a queue model:
+These rules hold in every backtest, with or without a slippage profile or a queue model:
 
 | Rule | Meaning |
 |---|---|
 | A bar-callback order fills at the next bar's open | The strategy is shown a bar the simulator has already walked, so an order it emits there is held and released at the next open for that symbol. One emitted on the last bar never fills. |
-| A taker walks the book | A crossing order consumes the visible ladder and pays the volume-weighted price of the levels it took; what it ate is gone for the next order until the following snapshot. Size past the ladder pays the deepest visible level, for the whole order. |
+| A taker walks the book | A crossing order consumes the visible ladder and pays the volume-weighted price of the levels it took; what it ate is gone for the next order until the following snapshot. Size past the ladder pays the deepest visible level, for the whole order; an `ioc` limit order takes the visible size and cancels the rest. |
+| A price that goes through a resting limit fills it | A trade beyond the order's price, or a book whose other side has come to it, fills the order in full at its own price, with every queue model. On a tape of trades only, the default model also fills it on a trade at its price. |
 | A triggered stop or target cannot fill better than its trigger | It may fill worse — a sell stop armed at 95 on a bar that traded to 90 still books 90 — but a take-profit armed at 105 books 105, not the bar's high. |
-| A queue model fills on bars | A bar that trades strictly through a resting limit's price consumes that level's queue, per the configured model. A bar that only touches the price fills nothing. |
+| A queue model fills on bars | A bar that trades strictly through a resting limit's price fills the order. A bar that only touches the price fills nothing; without a queue model a touch is enough. |
 | An order priced off the tick is rejected | A limit price, stop or take-profit trigger, or trailing distance that is not a whole number of the symbol's ticks is refused at submit with `REJECTED` and a reason (`price_off_tick`, `trigger_off_tick`, `trailing_offset_off_tick`), as a venue refuses it. A symbol registered without a tick is not checked. |
 | An order sized off the lot is rejected | When the symbol was registered with a quantity step (`lot_size` / `lotSize`), an order whose quantity is not a whole number of it is refused at submit with `REJECTED` and reason `quantity_off_lot`, and a modify with `REPLACE_REJECTED`. A symbol registered without a lot is not checked. |
 | Each run starts clean | A second `run()` / `run_bars()` on the same runner reports that run, not the sum of every run so far. Configuration survives; state does not. |

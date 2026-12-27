@@ -89,8 +89,9 @@ TEST(LiveQueuePositionEstimator, AShrinkIsSharedAtAnySizeOfTheLevel)
                       Quantity::fromDouble(300 * unit), 0);
     est.onLevelUpdate(BTC, Side::BUY, price, Quantity::fromDouble(300 * unit), SEC);
     est.onLevelUpdate(BTC, Side::BUY, price, Quantity::fromDouble(260 * unit), SEC);
-    EXPECT_DOUBLE_EQ(est.snapshot(1)->queueAheadEst.toDouble(), 90 * unit);
-    EXPECT_DOUBLE_EQ(est.snapshot(2)->queueAheadEst.toDouble(), 270 * unit);
+    // 260 of 300 are left, whoever of us waits there.
+    EXPECT_EQ(est.snapshot(1)->queueAheadEst.raw(), Quantity::fromDouble(100 * unit).raw() * 13 / 15);
+    EXPECT_EQ(est.snapshot(2)->queueAheadEst.raw(), Quantity::fromDouble(260 * unit).raw());
   }
 }
 

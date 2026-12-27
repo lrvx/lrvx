@@ -305,7 +305,7 @@ TEST(MarketPosition, DistanceToBestTicksReflectsGap)
 //
 // The cause is fillsAsLimit (src/backtest/simulated_executor.cpp:41),
 // which lists LIMIT and STOP_LIMIT and gates all three of its call sites
-// -- the queue tracker's registration, driveQueueFromBarStep and
+// -- the queue tracker's registration, the bar step and
 // maybeEmitMarketPositionChanges. Unregistered by the queue tracker, the
 // order's level looks empty to computeMarketPosition no matter what rests
 // there. The fill paths gate on !fillsAsMarket instead, which is why a

@@ -419,7 +419,7 @@ class OpenOrderObservationTests(unittest.TestCase):
         )
         env.reset()
         # Post a limit far from market so it rests, not fills.
-        obs, _, _, _, info = env.step([1.0, 5.0, 2.0])
+        obs, _, _, _, info = env.step([1.0, -5.0, 2.0])
         self.assertGreaterEqual(info["open_orders"], 1)
         # Slot 0 first entry is signed qty remaining / max_position;
         # should be positive for a resting buy.
