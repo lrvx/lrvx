@@ -162,6 +162,41 @@ class PaperBacktestEquivalence(unittest.TestCase):
         self.assertEqual(pp_pos, 0.0)
         self.assertEqual(len(broker.fills_list()), 3)  # entry, take-profit, stop
 
+    def test_default_fee_is_charged_the_same_in_paper_and_backtest(self) -> None:
+        # Both runners take their default fee: no fee_rate is passed, so the
+        # check fails if the two defaults ever differ again.
+        registry = lrvx.SymbolRegistry()
+        sym = int(registry.add_symbol("sim", "BTCUSDT", tick_size=TICK))
+        runner = lrvx.BacktestRunner(registry, initial_capital=100_000.0)
+        strat = _Exercise([sym])
+        runner.set_strategy(strat)
+        bt_stats = runner.run_tape(str(self.tape))
+
+        registry = lrvx.SymbolRegistry()
+        sym = int(registry.add_symbol("sim", "BTCUSDT", tick_size=TICK))
+        broker = paper.PaperBroker(registry=registry)
+        broker.runner.add_strategy(_Exercise([sym]))
+        broker.start()
+        for ts, px, qty, is_buy in self.trades:
+            broker.observe_trade(sym, px, qty, is_buy, ts)
+        pp_stats = broker.stop()
+
+        self.assertGreater(bt_stats["total_fees"], 0.0)
+        self.assertEqual(pp_stats["total_fees"], bt_stats["total_fees"])
+        self.assertEqual(pp_stats["net_pnl"], bt_stats["net_pnl"])
+
+    def test_zero_fee_rate_charges_no_fee_in_paper(self) -> None:
+        registry = lrvx.SymbolRegistry()
+        sym = int(registry.add_symbol("sim", "BTCUSDT", tick_size=TICK))
+        broker = paper.PaperBroker(registry=registry, fee_rate=0.0)
+        broker.runner.add_strategy(_Exercise([sym]))
+        broker.start()
+        for ts, px, qty, is_buy in self.trades:
+            broker.observe_trade(sym, px, qty, is_buy, ts)
+        stats = broker.stop()
+        self.assertEqual(stats["total_fees"], 0.0)
+        self.assertEqual(len(broker.fills_list()), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

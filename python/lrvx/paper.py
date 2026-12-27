@@ -115,7 +115,9 @@ class PaperBroker:
     # Configurable slippage; default = no slip.
     default_slippage_model: str = "none"
     default_slippage_params: dict = field(default_factory=dict)
-    fee_rate: float = 0.0
+    # Same default as lrvx.BacktestRunner, so a strategy with default settings
+    # pays the same fee in paper and in backtest.
+    fee_rate: float = 0.0004
     initial_capital: float = 100_000.0
     runner_options: dict = field(default_factory=dict)
 
