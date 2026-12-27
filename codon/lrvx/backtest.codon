@@ -476,8 +476,9 @@ class SimulatedExecutor:
                        tp_side: str, tp_type: str, tp_price: float,
                        stop_side: str, stop_type: str, stop_trigger_price: float):
         """Submit a native bracket (entry + take-profit + stop). The
-        simulator manages the state machine: first child to fill
-        cancels the other."""
+        simulator manages the state machine: what one exit trades comes
+        off the other, and the one that closes the position cancels the
+        other."""
         def side_u(s: str) -> int:
             return 0 if s == "buy" else 1
         def type_u(t: str) -> int:

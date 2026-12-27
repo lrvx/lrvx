@@ -162,7 +162,7 @@ void mergeSide(std::vector<BookLevel>& side, std::span<const BookLevel> changes,
                                      [bids](const BookLevel& level, int64_t price)
                                      { return comesBefore(bids, level.price_raw, price); });
     const bool listed = at != side.end() && at->price_raw == change.price_raw;
-    if (change.qty_raw == 0)
+    if (change.qty_raw <= 0)
     {
       if (listed)
       {

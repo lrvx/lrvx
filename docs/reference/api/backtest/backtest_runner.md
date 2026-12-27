@@ -77,11 +77,24 @@ public:
 | Method | Input | Notes |
 |--------|-------|-------|
 | `run(reader)` | An `IMultiSegmentReader` | The general path |
-| `runBars(bars)` | A `std::vector<BarEvent>` | Each bar updates the `SimulatedExecutor` — open first, then low, high and close, so resting orders and SL/TP match against the intrabar extremes — and is then dispatched to `Strategy::onBar` and any registered subscriber. An order the callback emits is held for the next bar's open (see below). Bars must be in non-decreasing `endTime` order |
+| `runBars(bars)` | A `std::vector<BarEvent>` | Each bar updates the `SimulatedExecutor` — open first, then low, high and close, so resting orders and SL/TP match against the intrabar extremes — and is then dispatched to `Strategy::onBar` and any registered subscriber. Neighbouring bars of different symbols with one `endTime` are one moment: all of them update the executor before the first is dispatched. An order the callback emits is held for the next bar's open (see below). Bars must be in non-decreasing `endTime` order |
 | `runTape(dir)` | One `.lrvx` directory | Opens the tape via `replay::createMultiSegmentReader`. Throws if `dir` is not a `.lrvx` directory or holds no segment it can read |
 | `runTapeBars(dir, interval, symbol)` | One `.lrvx` directory, replayed as time bars | The tape's trades are aggregated into wall-clock-aligned bars of `interval` while it streams (`TimeBarPolicy`, the policy `aggregate_time_bars` uses: late trades dropped, the last still-open bar not delivered), and each closed bar goes through the same step as `runBars` -- so the next-open rule below applies. Each `BarEvent` carries `BarType::Time`, `barTypeParam` = interval in ns, buy volume and trade count; bar times are Unix nanoseconds, as `runBars` takes them. One symbol per run: with `symbol` only its trades are read, and a tape with none throws `std::invalid_argument`; without it a second symbol's trade stops the run with `std::invalid_argument`. A non-positive interval throws `std::invalid_argument`. Book records are not used |
 | `runTapeBarsOnTicks(dir, interval, symbol)` | One `.lrvx` directory: bars for the strategy, records for the executor | The executor is fed every trade and book record in time order, as `runTape` feeds it, with the latency, queue and slippage settings of tick replay. The bars `runTapeBars` builds for the same interval (the same bars, bit for bit) go to `Strategy::onBar` and the subscribers; `onTrade` and `onBookUpdate` are not called. Bar n is delivered when the first trade stamped at or after its end arrives, before that trade reaches the executor, on a clock set to the bar's end. An order sent from that callback is submitted then and never matched inside the call (`SimulatedExecutor::NextEventScope`): it first meets that trade, or with a submit deferral L the first record at or after the bar's end + L. Working stops and limits fill on the trades inside the next bars, a conditional never better than its trigger. One symbol per run as for `runTapeBars`, except that a book record of a second symbol stops the run too. Option-quote and pool-state records are counted as in `runTape` |
 | `runTapes(dirs)` | N `.lrvx` directories, merged on read | Symbols are rekeyed into the engine registry via `(metadata.exchange, name)`, so strategies that pre-resolved venue-tagged symbols see the merger's ids. Throws if any input is not `.lrvx`, or if two inputs declare overlapping book streams for the same symbol (`OverlappingBookStreamError`). `runTapes({t})` equals `runTape(t)` modulo the rekey |
+
+## Book deltas and outages in tick replay
+
+A delta record holds only the levels that changed. The runner keeps the book of every symbol and gives
+the simulator the whole book after each delta, so orders match against all of it. A delta before the
+symbol's first snapshot has no book to belong to and does not reach the simulator. A top-of-book record
+moves the touch of the simulator and is not a part of the book that deltas change. The strategy and the
+subscribers get each record as it was recorded.
+
+A record the venue would not have sent during an outage (see
+[Simulate venue downtime](../../../how-to/venue-downtime.md)) reaches neither the simulator nor the
+strategy and the subscribers. The event callback and the event counters see every record, and so does
+the book the runner keeps.
 
 ## Records tick replay does not deliver
 
@@ -113,7 +126,11 @@ extremes either.
 - Deferring does not drop, split or resize the order, and a cancel in the same callback pulls it
   before it is ever submitted.
 - An order emitted for a *different* symbol waits for that symbol's next bar, not for the next bar
-  of any symbol.
+  of any symbol. The bar of that symbol with the same `endTime` is over too, in whatever order the two
+  were passed.
+- With bars of several lengths the next bar can have opened before the order was sent. The order goes
+  out at the close of such a bar: a strategy that saw the 10:01 bar of one symbol does not trade at the
+  10:00 open of a five-minute bar of another.
 - This applies to the built-in simulator. A custom executor installed with `setExecutor` receives
   signals directly and owns its own matching, so it is on its own here.
 

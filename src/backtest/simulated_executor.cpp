@@ -48,6 +48,18 @@ bool fillsAsLimit(OrderType type)
          type == OrderType::TAKE_PROFIT_LIMIT;
 }
 
+bool isPostOnly(const Order& order)
+{
+  return order.timeInForce == TimeInForce::POST_ONLY || order.flags.postOnly;
+}
+
+// An order of a market type can only take. Returns the reason to refuse one
+// that asks not to, or nullptr.
+const char* postOnlyMarketReason(const Order& order)
+{
+  return order.flags.postOnly && fillsAsMarket(order.type) ? "post_only_market" : nullptr;
+}
+
 // Past every price of one side of a book.
 int64_t deepestRaw(Side side)
 {
@@ -274,6 +286,7 @@ void SimulatedExecutor::reset()
   _barCallbackDepth = 0;
   _nextEventDepth = 0;
   _fills.clear();
+  _liquidationFills.clear();
   _trailing_states.clear();
   _netPositionRaw.clear();
   _ladders.clear();
@@ -298,7 +311,7 @@ void SimulatedExecutor::reset()
   _positionsStale = false;
   _brackets.clear();
   _legToBracket.clear();
-  _bracketTemplates.clear();
+  _activeBrackets.clear();
   _iceberg.clear();
   _queueTracker.clear();
   _compositeLogic = CompositeOrderLogic{0};
@@ -768,31 +781,19 @@ void SimulatedExecutor::sendSubmit(Order order)
     emitRejected(order, why);
     return;
   }
+  if (const char* why = postOnlyMarketReason(order))
+  {
+    emitRejected(order, why);
+    return;
+  }
 
-  // reduce_only: order may only reduce existing position. Computed
-  // against the simulator-side net position (updated in executeFill).
-  // If the order would open or grow the position it is rejected; if
-  // it would overshoot zero, the size is truncated to flat.
-  //
   // This runs before self-trade prevention, as the guide describes. An order
   // the engine is going to reject on its own terms must not get to cancel or
   // shrink something already resting on the way out.
-  if (order.flags.reduceOnly)
+  if (!cutToPosition(order))
   {
-    const int64_t netRaw = netPositionRaw(order.symbol);
-    const int64_t qtyRaw = order.quantity.raw();
-    const int64_t signedQtyRaw = (order.side == Side::BUY) ? qtyRaw : -qtyRaw;
-
-    // No open position → reduce-only can't reduce anything.
-    if (netRaw == 0 || (netRaw > 0 && signedQtyRaw > 0) ||
-        (netRaw < 0 && signedQtyRaw < 0))
-    {
-      emitRejected(order, "reduce_only");
-      return;
-    }
-
-    // Truncate so we don't flip sign.
-    order.quantity = Quantity::fromRaw(std::min(qtyRaw, std::abs(netRaw)));
+    emitRejected(order, "reduce_only");
+    return;
   }
 
   const bool goesOn = [&]
@@ -873,6 +874,11 @@ void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrived
 
   if (waitsForTrigger)
   {
+    if (!cutToPosition(order))
+    {
+      refuse(order, arrival, "reduce_only");
+      return;
+    }
     if (order.type == OrderType::TRAILING_STOP)
     {
       _trailing_states.emplace_back(order.id, startTrailing(order));
@@ -885,29 +891,70 @@ void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrived
   enterBook(order, arrival);
 }
 
+void SimulatedExecutor::refuse(const Order& order, Arrival arrival, const char* reason)
+{
+  if (arrival == Arrival::REPLACED)
+  {
+    finishOrder(order, OrderEventStatus::CANCELED);
+    return;
+  }
+  _iceberg.erase(order.id);
+  dropRequestsAbout(order.id);
+  emitRejected(order, reason);
+}
+
+int64_t SimulatedExecutor::tradableRaw(const Order& order) const
+{
+  const int64_t leftRaw = order.quantity.raw() - order.filledQuantity.raw();
+  if (!order.flags.reduceOnly)
+  {
+    return leftRaw;
+  }
+  const int64_t netRaw = netPositionRaw(order.symbol);
+  return std::min(leftRaw, std::max<int64_t>(0, order.side == Side::SELL ? netRaw : -netRaw));
+}
+
+bool SimulatedExecutor::cutToPosition(Order& order)
+{
+  if (!order.flags.reduceOnly)
+  {
+    return true;
+  }
+  const int64_t mayRaw = tradableRaw(order);
+  if (mayRaw <= 0)
+  {
+    return false;
+  }
+  shrink(order, order.quantity.raw() - order.filledQuantity.raw() - mayRaw);
+  return true;
+}
+
+void SimulatedExecutor::shrink(Order& order, int64_t byRaw)
+{
+  // The hidden part of an iceberg goes first.
+  if (const auto iceberg = _iceberg.find(order.id); iceberg != _iceberg.end())
+  {
+    iceberg->second.hiddenRaw = std::max<int64_t>(0, iceberg->second.hiddenRaw - byRaw);
+  }
+  order.quantity = Quantity::fromRaw(order.quantity.raw() - byRaw);
+}
+
 void SimulatedExecutor::enterBook(Order& order, Arrival arrival, int64_t triggerBoundRaw)
 {
-  const auto refuse = [&](const char* reason)
+  if (!cutToPosition(order))
   {
-    if (arrival == Arrival::REPLACED)
-    {
-      finishOrder(order, OrderEventStatus::CANCELED);
-      return;
-    }
-    _iceberg.erase(order.id);
-    dropRequestsAbout(order.id);
-    emitRejected(order, reason);
-  };
+    refuse(order, arrival, "reduce_only");
+    return;
+  }
   const bool limited = fillsAsLimit(order.type);
 
   // POST_ONLY: reject any limit that would cross the book (taker semantics
   // are not allowed for post-only). Real exchanges reject these on submit;
   // the simulator must do the same so backtests don't silently fill them
   // as makers via the queue tracker on subsequent ticks.
-  if (limited && order.timeInForce == TimeInForce::POST_ONLY &&
-      crossesBook(order, triggerBoundRaw))
+  if (limited && isPostOnly(order) && crossesBook(order, triggerBoundRaw))
   {
-    refuse(arrival == Arrival::SUBMITTED ? "" : "late_post_only_crossed");
+    refuse(order, arrival, arrival == Arrival::SUBMITTED ? "" : "late_post_only_crossed");
     return;
   }
 
@@ -929,7 +976,8 @@ void SimulatedExecutor::enterBook(Order& order, Arrival arrival, int64_t trigger
                         order.quantity.raw() - order.filledQuantity.raw();
     if (!canCross || !sizeOk || (_fokMode == FokMode::SinglePrice && !exactLevel))
     {
-      refuse(_fokMode == FokMode::SinglePrice && canCross && !exactLevel ? "fok_unfillable"
+      refuse(order, arrival,
+             _fokMode == FokMode::SinglePrice && canCross && !exactLevel ? "fok_unfillable"
                                                                          : "fok_not_fillable");
       return;
     }
@@ -1056,12 +1104,7 @@ bool SimulatedExecutor::preventSelfTrade(Order& order)
       const int64_t restingRaw = existing->quantity.raw() - existing->filledQuantity.raw();
       if (newRaw < restingRaw)
       {
-        // The hidden part of an iceberg goes first, the queue keeps the rest.
-        if (auto iceberg = _iceberg.find(id); iceberg != _iceberg.end())
-        {
-          iceberg->second.hiddenRaw = std::max<int64_t>(0, iceberg->second.hiddenRaw - newRaw);
-        }
-        existing->quantity = Quantity::fromRaw(existing->quantity.raw() - newRaw);
+        shrink(*existing, newRaw);
         _queueTracker.resizeOrder(id, Quantity::fromRaw(exposedRaw(*existing)));
         emitRejected(order, "stp_decrement_newest");
         return false;
@@ -1308,8 +1351,8 @@ void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
 
 bool SimulatedExecutor::refusesReplacement(OrderId oldOrderId, const Order& newOrder)
 {
-  // An off-tick or off-lot replacement is refused and the original order stays
-  // as it was.
+  // A replacement the venue would not take as a new order is refused and the
+  // original order stays as it was.
   const int64_t tickRaw = orderTickRaw(newOrder.symbol);
   const char* why = offTickReason(newOrder, tickRaw);
   // A trailing stop is placed with an offset and no trigger; a replacement
@@ -1322,6 +1365,10 @@ bool SimulatedExecutor::refusesReplacement(OrderId oldOrderId, const Order& newO
   if (why == nullptr)
   {
     why = offLotReason(newOrder, orderLotRaw(newOrder.symbol));
+  }
+  if (why == nullptr)
+  {
+    why = postOnlyMarketReason(newOrder);
   }
   if (why == nullptr)
   {
@@ -1463,7 +1510,7 @@ void SimulatedExecutor::applyReplace(const PendingReplace& replace, bool acknowl
   // The order keeps its place in the queue while it only gets smaller.
   const bool keepsPlace =
       next.symbol == old.symbol && next.side == old.side && next.price == old.price &&
-      next.timeInForce == old.timeInForce &&
+      next.timeInForce == old.timeInForce && next.flags.postOnly == old.flags.postOnly &&
       (next.type == old.type || (fillsAsLimit(next.type) && fillsAsLimit(old.type))) &&
       leftRaw > 0 && leftRaw <= oldLeftRaw && sliceRaw <= oldSliceRaw;
   if (keepsPlace)
@@ -1816,7 +1863,7 @@ void SimulatedExecutor::submitBracket(const BracketOrder& bracket)
   st.tpOrderId = tpId;
   st.stopOrderId = stopId;
   _brackets[bracket.bracketId] = st;
-  _bracketTemplates[bracket.bracketId] = bracket;
+  _activeBrackets[bracket.bracketId] = {.order = bracket};
   _legToBracket[entryId] = bracket.bracketId;
 
   submitOrder(legToOrder(bracket.entry, entryId, bracket.symbol,
@@ -1825,28 +1872,29 @@ void SimulatedExecutor::submitBracket(const BracketOrder& bracket)
 
 void SimulatedExecutor::cancelBracket(uint64_t bracketId)
 {
-  auto it = _brackets.find(bracketId);
-  if (it == _brackets.end())
+  if (!_activeBrackets.contains(bracketId))
   {
     return;
   }
-  const auto& st = it->second;
-  // Cancel every leg that is still resting in the book.
-  if (st.state == BracketState::PENDING_ENTRY)
+  const BracketStatus ended = endBracket(bracketId, BracketState::CANCELED);
+  for (const OrderId leg : {ended.entryOrderId, ended.tpOrderId, ended.stopOrderId})
   {
-    cancelOrder(st.entryOrderId);
+    if (orderAsRequested(leg))
+    {
+      cancelOrder(leg);
+    }
   }
-  if (st.state == BracketState::ENTRY_FILLED)
-  {
-    cancelOrder(st.tpOrderId);
-    cancelOrder(st.stopOrderId);
-  }
-  // ENTRY_FILLED → TP_FILLED/STOP_FILLED transitions already cancel the sibling.
-  it->second.state = BracketState::CANCELED;
-  _legToBracket.erase(st.entryOrderId);
-  _legToBracket.erase(st.tpOrderId);
-  _legToBracket.erase(st.stopOrderId);
-  _bracketTemplates.erase(bracketId);
+}
+
+BracketStatus SimulatedExecutor::endBracket(uint64_t bracketId, BracketState state)
+{
+  BracketStatus& bracket = _brackets[bracketId];
+  bracket.state = state;
+  _activeBrackets.erase(bracketId);
+  _legToBracket.erase(bracket.entryOrderId);
+  _legToBracket.erase(bracket.tpOrderId);
+  _legToBracket.erase(bracket.stopOrderId);
+  return bracket;
 }
 
 BracketStatus SimulatedExecutor::bracketStatus(uint64_t bracketId) const
@@ -1855,15 +1903,18 @@ BracketStatus SimulatedExecutor::bracketStatus(uint64_t bracketId) const
   return it == _brackets.end() ? BracketStatus{} : it->second;
 }
 
-void SimulatedExecutor::armBracket(BracketStatus& st, const BracketOrder& tpl)
+void SimulatedExecutor::armBracket(uint64_t bracketId)
 {
-  st.state = BracketState::ENTRY_FILLED;
-  _legToBracket[st.tpOrderId] = st.bracketId;
-  _legToBracket[st.stopOrderId] = st.bracketId;
-  submitOrder(legToOrder(tpl.takeProfit, st.tpOrderId, tpl.symbol, st.entryFilled));
-  const Order stop = legToOrder(tpl.stop, st.stopOrderId, tpl.symbol, st.entryFilled);
-  // The take-profit can end the bracket before the call returns.
-  if (st.state == BracketState::ENTRY_FILLED)
+  BracketStatus& bracket = _brackets[bracketId];
+  bracket.state = BracketState::ENTRY_FILLED;
+  _legToBracket[bracket.tpOrderId] = bracketId;
+  _legToBracket[bracket.stopOrderId] = bracketId;
+  // A copy: the take-profit can end the bracket before the call returns.
+  const BracketOrder sent = _activeBrackets[bracketId].order;
+  submitOrder(legToOrder(sent.takeProfit, bracket.tpOrderId, sent.symbol, bracket.entryFilled));
+  const Order stop =
+      legToOrder(sent.stop, bracket.stopOrderId, sent.symbol, bracket.entryFilled);
+  if (_activeBrackets.contains(bracketId))
   {
     submitOrder(stop);
   }
@@ -1873,83 +1924,126 @@ void SimulatedExecutor::armBracket(BracketStatus& st, const BracketOrder& tpl)
   }
 }
 
-void SimulatedExecutor::onBracketFillEvent(const Order& filledOrder)
+void SimulatedExecutor::onBracketFillEvent(const Order& filled, Quantity fill)
 {
-  auto legIt = _legToBracket.find(filledOrder.id);
-  if (legIt == _legToBracket.end())
+  const auto leg = _legToBracket.find(filled.id);
+  if (leg == _legToBracket.end())
   {
     return;
   }
-  const uint64_t bracketId = legIt->second;
-  auto stIt = _brackets.find(bracketId);
-  auto tplIt = _bracketTemplates.find(bracketId);
-  if (stIt == _brackets.end() || tplIt == _bracketTemplates.end())
-  {
-    return;
-  }
-  auto& st = stIt->second;
-  // A copy: an event of the legs below may cancel the bracket.
-  const BracketOrder tpl = tplIt->second;
+  const uint64_t bracketId = leg->second;
+  ActiveBracket& active = _activeBrackets[bracketId];
+  BracketStatus& bracket = _brackets[bracketId];
+  const bool complete = filled.filledQuantity >= filled.quantity;
 
-  if (filledOrder.id == st.entryOrderId)
+  if (filled.id == bracket.entryOrderId)
   {
-    const bool entryFullyFilled =
-        filledOrder.filledQuantity.raw() >= filledOrder.quantity.raw();
-
-    if (_bracketArmMode == BracketArmMode::OnFullFill)
+    active.openRaw += fill.raw();
+    active.enteredRaw += fill.raw();
+    if (bracket.state == BracketState::PENDING_ENTRY)
     {
-      if (st.state != BracketState::PENDING_ENTRY || !entryFullyFilled)
+      if (complete || _bracketArmMode == BracketArmMode::OnPartialFill)
       {
-        return;
+        bracket.entryFilled = Quantity::fromRaw(active.enteredRaw);
+        armBracket(bracketId);
       }
-      // Entry fully filled: submit TP + stop scaled to the actual
-      // entry fill quantity.
-      st.entryFilled = filledOrder.filledQuantity;
-      armBracket(st, tpl);
       return;
     }
-
-    // OnPartialFill mode: arm / resize children incrementally
-    // on every partial fill.
-    if (st.state == BracketState::PENDING_ENTRY)
-    {
-      // First fill (partial or full): arm both children at the
-      // current entry-fill quantity.
-      st.entryFilled = filledOrder.filledQuantity;
-      armBracket(st, tpl);
-      return;
-    }
-    if (st.state == BracketState::ENTRY_FILLED &&
-        filledOrder.filledQuantity.raw() > st.entryFilled.raw())
-    {
-      // Subsequent partial / final fill: resize children to the new
-      // entry-fill quantity via replace.
-      st.entryFilled = filledOrder.filledQuantity;
-      Order tpReplace = legToOrder(tpl.takeProfit, st.tpOrderId,
-                                   tpl.symbol, st.entryFilled);
-      Order stopReplace = legToOrder(tpl.stop, st.stopOrderId,
-                                     tpl.symbol, st.entryFilled);
-      replaceOrder(st.tpOrderId, tpReplace);
-      replaceOrder(st.stopOrderId, stopReplace);
-      return;
-    }
+    bracket.entryFilled = Quantity::fromRaw(active.enteredRaw);
+    fitExit(bracketId, &BracketStatus::tpOrderId, fill.raw());
+    fitExit(bracketId, &BracketStatus::stopOrderId, fill.raw());
     return;
   }
 
-  if (filledOrder.id == st.tpOrderId && st.state == BracketState::ENTRY_FILLED)
+  const bool tookProfit = filled.id == bracket.tpOrderId;
+  if (!tookProfit && filled.id != bracket.stopOrderId)
   {
-    st.state = BracketState::TP_FILLED;
-    _linkedCancel = true;
-    cancelOrder(st.stopOrderId);
     return;
   }
-  if (filledOrder.id == st.stopOrderId && st.state == BracketState::ENTRY_FILLED)
+  active.openRaw -= fill.raw();
+  const auto other = tookProfit ? &BracketStatus::stopOrderId : &BracketStatus::tpOrderId;
+  if (active.openRaw > 0 && (!complete || orderAsRequested(bracket.*other)))
   {
-    st.state = BracketState::STOP_FILLED;
-    _linkedCancel = true;
-    cancelOrder(st.tpOrderId);
+    fitExit(bracketId, other, 0);
     return;
   }
+  const BracketStatus ended = endBracket(
+      bracketId, tookProfit ? BracketState::TP_FILLED : BracketState::STOP_FILLED);
+  cancelLinked(ended.*other);
+  cancelLinked(ended.entryOrderId);
+}
+
+void SimulatedExecutor::fitExit(uint64_t bracketId, OrderId BracketStatus::*leg,
+                                int64_t boughtRaw)
+{
+  // An event of the other exit may have ended the bracket.
+  const auto active = _activeBrackets.find(bracketId);
+  if (active == _activeBrackets.end())
+  {
+    return;
+  }
+  const int64_t openRaw = active->second.openRaw;
+  const OrderId exitId = _brackets[bracketId].*leg;
+  const auto fit = [&](Order& order, Quantity filled)
+  {
+    const int64_t leftRaw = order.quantity.raw() - filled.raw();
+    order.quantity = filled + Quantity::fromRaw(std::min(leftRaw + boughtRaw, openRaw));
+  };
+
+  // What the venue does not have yet reaches it with the new size.
+  for (Order& order : _heldBarOrders)
+  {
+    if (order.id == exitId)
+    {
+      fit(order, Quantity{});
+    }
+  }
+  for (PendingSubmission& submission : _pendingSubmissions)
+  {
+    if (submission.order.id == exitId)
+    {
+      fit(submission.order, Quantity{});
+    }
+  }
+  for (PendingReplace& replace : _pendingReplaces)
+  {
+    if (replace.orderId == exitId)
+    {
+      fit(replace.newOrder, replace.filledSince);
+    }
+  }
+  OrderId latestId = exitId;
+  for (BufferedRequest& held : _outageBuffer)
+  {
+    if (held.action == BufferedAction::SUBMIT && held.order.id == exitId)
+    {
+      fit(held.order, Quantity{});
+    }
+    if (held.action == BufferedAction::REPLACE && held.oldOrderId == latestId)
+    {
+      fit(held.order, held.filledSince);
+      latestId = held.order.id;
+    }
+  }
+
+  const Order* resting = findPendingOrder(exitId);
+  const Order* live = resting != nullptr ? resting : findConditionalOrder(exitId);
+  if (live == nullptr)
+  {
+    return;
+  }
+  PendingReplace resize{.orderId = exitId, .newOrder = *live, .untriggered = resting == nullptr};
+  fit(resize.newOrder, live->filledQuantity);
+  if (resize.newOrder.quantity == live->quantity)
+  {
+    return;
+  }
+  resize.newOrder.quantity -= live->filledQuantity;
+  if (const TrailingState* trailing = findTrailing(exitId))
+  {
+    resize.newOrder.triggerPrice = trailing->currentTrigger;
+  }
+  applyReplace(resize, /*acknowledged=*/false);
 }
 
 void SimulatedExecutor::setVenueAvailability(VenueAvailability* availability)
@@ -2246,16 +2340,27 @@ void SimulatedExecutor::matchTrade(SymbolId symbol, Price price, Quantity qty, S
   _queueTracker.onTrade(symbol, price, qty, aggressor, traded);
 
   fillCrossed(crossed, price);
-  size_t place = 0;
-  for (const auto& [orderId, fillQty] : traded)
+  while (!traded.empty())
   {
-    // A fill callback can submit, cancel or replace orders. One it moved to
-    // another price is no longer at this one.
-    Order* order = findPendingOrder(orderId, place);
-    if (order != nullptr && order->price == price && order->side != aggressor)
+    // What a reduce-only order may not trade any more goes on down the queue.
+    int64_t passedOnRaw = 0;
+    size_t place = 0;
+    for (const auto& [orderId, fillQty] : traded)
     {
-      executeFill(*order, price, std::min(fillQty, Quantity::fromRaw(exposedRaw(*order))),
-                  /*isMaker=*/true);
+      // A fill callback can submit, cancel or replace orders. One it moved to
+      // another price is no longer at this one.
+      Order* order = findPendingOrder(orderId, place);
+      if (order != nullptr && order->price == price && order->side != aggressor)
+      {
+        const int64_t turnRaw = std::min(fillQty.raw(), exposedRaw(*order));
+        passedOnRaw += std::max<int64_t>(0, turnRaw - tradableRaw(*order));
+        executeFill(*order, price, Quantity::fromRaw(turnRaw), /*isMaker=*/true);
+      }
+    }
+    traded.clear();
+    if (passedOnRaw > 0)
+    {
+      _queueTracker.onTrade(symbol, price, Quantity::fromRaw(passedOnRaw), aggressor, traded);
     }
   }
   _fillScanIds = std::move(crossed);
@@ -2729,11 +2834,16 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
     fillPriceRaw = state.lastTradeRaw;
   }
 
-  const Quantity remainingQty =
-      Quantity::fromRaw(order.quantity.raw() - order.filledQuantity.raw());
+  const Quantity remainingQty = Quantity::fromRaw(tradableRaw(order));
   if (remainingQty.raw() <= 0)
   {
-    return false;
+    if (!order.flags.reduceOnly)
+    {
+      return false;
+    }
+    // The position it was to reduce went while it waited for a price.
+    finishOrder(order, OrderEventStatus::CANCELED);
+    return true;
   }
 
   // A conditional order may not print better than the price that armed it. On
@@ -2969,11 +3079,19 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
   // registration has to shrink both; this clamp keeps a mismatch from turning
   // into size the strategy never had.
   const int64_t remainingRaw = order.quantity.raw() - order.filledQuantity.raw();
-  const int64_t fillRaw = std::min(qty.raw(), remainingRaw);
+  // A reduce-only order trades no more than the position it reduces, and the
+  // venue cancels what is left of it once that is gone.
+  const int64_t mayRaw = tradableRaw(order);
+  const int64_t fillRaw = std::min(qty.raw(), mayRaw);
   if (fillRaw <= 0)
   {
+    if (qty.raw() > 0 && mayRaw < remainingRaw)
+    {
+      finishOrder(order, OrderEventStatus::CANCELED);
+    }
     return;
   }
+  const bool nothingToReduce = fillRaw == mayRaw && fillRaw < remainingRaw;
   const Quantity fillQty = Quantity::fromRaw(fillRaw);
 
   const UnixNanos now = _clock.nowNs();
@@ -2985,6 +3103,11 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
                     .quantity = fillQty,
                     .timestampNs = now,
                     .isMaker = isMaker});
+  if (const auto it = _liquidationFills.find(order.id); it != _liquidationFills.end())
+  {
+    it->second.quantityRaw += _fills.back().quantity.raw();
+    it->second.notional += _fills.back().quantity.toDouble() * _fills.back().price.toDouble();
+  }
 
   // Update simulator-side net position for reduce_only enforcement.
   const int64_t signedRaw = (order.side == Side::BUY) ? fillRaw : -fillRaw;
@@ -3022,16 +3145,24 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
 
   if (ev.status == OrderEventStatus::PARTIALLY_FILLED)
   {
-    _queueTracker.resizeOrder(order.id, Quantity::fromRaw(exposedRaw(order)));
-    maybeRefreshIceberg(order);
+    if (nothingToReduce)
+    {
+      detach(filled.id);
+    }
+    else
+    {
+      _queueTracker.resizeOrder(order.id, Quantity::fromRaw(exposedRaw(order)));
+      maybeRefreshIceberg(order);
+    }
     if (_callback)
     {
       _callback(ev);
     }
-    // Bracket child-arm mode "on_partial_fill" arms / resizes
-    // children on every partial entry fill; OnFullFill mode
-    // returns early in the handler.
-    onBracketFillEvent(filled);
+    if (nothingToReduce)
+    {
+      finishOrder(filled, OrderEventStatus::CANCELED);
+    }
+    onBracketFillEvent(filled, fillQty);
     return;
   }
 
@@ -3069,7 +3200,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
   _linkedCancel = true;
   _compositeLogic.onOrderFilled(filled);
   _linkedCancel = false;
-  onBracketFillEvent(filled);
+  onBracketFillEvent(filled, fillQty);
 }
 
 void SimulatedExecutor::emitEvent(OrderEventStatus status, const Order& order)

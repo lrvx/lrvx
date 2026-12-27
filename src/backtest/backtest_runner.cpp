@@ -364,7 +364,8 @@ BacktestResult BacktestRunner::runBars(const std::vector<BarEvent>& bars)
   {
     ++moment;
     size_t next = first + 1;
-    if (next < all.size() && all[next].bar.endTime == all[first].bar.endTime)
+    const bool timed = all[first].bar.endTime != TimePoint{};
+    if (timed && next < all.size() && all[next].bar.endTime == all[first].bar.endTime)
     {
       momentOf[all[first].symbol] = moment;
       while (next < all.size() && all[next].bar.endTime == all[first].bar.endTime &&

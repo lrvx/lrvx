@@ -243,9 +243,10 @@ class SimulatedExecutor : public IOrderExecutor
 
   // Native bracket primitive: a single call that submits the entry
   // leg and arms a take-profit + stop pair on entry fill. The
-  // simulator manages the state machine: the first child to fill
-  // cancels the other; cancelling the bracket cancels every still-
-  // live leg. Returns the bracketId for later lookup / cancel.
+  // simulator manages the state machine: what one child trades comes
+  // off the other (REPLACED with what is left), and the child that
+  // closes the position cancels the other; cancelling the bracket
+  // cancels every still-live leg, and does nothing once it has ended.
   // The bracket assumes order_ids for the entry / TP / stop are
   // chosen by the caller: entry_id = bracketId * 3 + 0,
   // tp_id = bracketId * 3 + 1, stop_id = bracketId * 3 + 2.
@@ -551,7 +552,7 @@ class SimulatedExecutor : public IOrderExecutor
   // `triggerBoundRaw` (0 = none) is the price that armed a conditional order:
   // its fill may be worse than that price but never better, whatever the
   // market state the trigger happened to be evaluated against says.
-  // Returns whether the order is filled in full. `order` may name one of the
+  // Returns whether nothing is left of the order. `order` may name one of the
   // books; after a fill the caller finds it again by id.
   bool tryFillOrder(Order& order, int64_t triggerBoundRaw = 0);
   // Whether the price has gone through a resting limit order, which then has
@@ -656,6 +657,15 @@ class SimulatedExecutor : public IOrderExecutor
   void enterBook(Order& order, Arrival arrival, int64_t triggerBoundRaw = 0);
   void restOrder(const Order& order);
   bool crossesBook(const Order& order, int64_t triggerBoundRaw = 0);
+  // Ends an order that does not get into the book.
+  void refuse(const Order& order, Arrival arrival, const char* reason);
+  // What the order has left to trade: for a reduce-only one no more than the
+  // position it reduces.
+  int64_t tradableRaw(const Order& order) const;
+  // Cuts a reduce-only order that is about to get into the book to what it can
+  // reduce. Returns false when that is nothing.
+  bool cutToPosition(Order& order);
+  void shrink(Order& order, int64_t byRaw);
   // Settles `order` against our own resting orders it would trade with.
   // Returns false when that refused it.
   bool preventSelfTrade(Order& order);
@@ -727,6 +737,17 @@ class SimulatedExecutor : public IOrderExecutor
   // No order in the two expires before this.
   int64_t _firstExpiryNs{std::numeric_limits<int64_t>::max()};
   std::vector<Fill> _fills;
+
+  // The liquidation engine follows the orders it sent, and ends them the way a
+  // venue does.
+  friend class LiquidationEngine;
+  struct LiquidationFills
+  {
+    int64_t quantityRaw{0};
+    double notional{0.0};
+  };
+  // What each of them traded and the engine has not booked yet.
+  std::unordered_map<OrderId, LiquidationFills> _liquidationFills;
 
   // Trailing stop state tracking (indexed by order id)
   std::vector<std::pair<OrderId, TrailingState>> _trailing_states;
@@ -886,9 +907,21 @@ class SimulatedExecutor : public IOrderExecutor
   // Native bracket state. Keyed by user-provided bracketId.
   std::unordered_map<uint64_t, BracketStatus> _brackets;
   std::unordered_map<OrderId, uint64_t> _legToBracket;
-  std::unordered_map<uint64_t, BracketOrder> _bracketTemplates;
-  void onBracketFillEvent(const Order& filledOrder);
-  void armBracket(BracketStatus& st, const BracketOrder& tpl);
+  // A bracket whose legs can still trade. `openRaw`: what the entry has bought
+  // and the exits have not sold yet.
+  struct ActiveBracket
+  {
+    BracketOrder order;
+    int64_t enteredRaw{0};
+    int64_t openRaw{0};
+  };
+  std::unordered_map<uint64_t, ActiveBracket> _activeBrackets;
+  void onBracketFillEvent(const Order& filled, Quantity fill);
+  void armBracket(uint64_t bracketId);
+  BracketStatus endBracket(uint64_t bracketId, BracketState state);
+  // Grows an exit by what the entry has just bought and cuts it to what is
+  // still open. The venue does it by itself: no request, no ack, no token.
+  void fitExit(uint64_t bracketId, OrderId BracketStatus::*leg, int64_t boughtRaw);
 
   // Native iceberg state. Keyed by parent OrderId. `hiddenRaw` is
   // the remaining hidden quantity that has not yet been exposed to

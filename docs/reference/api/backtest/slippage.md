@@ -15,7 +15,7 @@ struct SlippageProfile
   int32_t ticks{0};         // FIXED_TICKS: number of ticks against the taker
   Price tickSize{};         // FIXED_TICKS: price per tick; zero falls back to one raw price unit
   double bps{0.0};          // FIXED_BPS: basis points against the taker
-  double impactCoeff{0.0};  // VOLUME_IMPACT: coeff * (orderQty / levelQty)
+  double impactCoeff{0.0};  // VOLUME_IMPACT: coeff * (orderQty / shown quantity)
 };
 ```
 
@@ -24,7 +24,9 @@ struct SlippageProfile
 | `NONE` | Fill at the book-reported best price. |
 | `FIXED_TICKS` | Shift the fill by `ticks * tickSize` against the taker (buys pay more, sells receive less). Set `tickSize` to the venue's minimum price increment; leaving it zero falls back to one raw price unit, which is rarely what you want for real instruments. |
 | `FIXED_BPS` | Shift the fill by `bps` basis points of the fill price. `bps = 10.0` is 10 bps = 0.10%. |
-| `VOLUME_IMPACT` | Shift proportional to `impactCoeff * (orderQty / levelQty)`. Larger orders relative to top-of-book size move the price more. |
+| `VOLUME_IMPACT` | Shift the fill by the fraction `impactCoeff * (orderQty / shownQty)` of its price. `shownQty` is everything the book showed on the side the order takes from, before the order. An order of half the visible side with a coefficient of 0.01 moves the price by 0.5%. |
+
+A sell never fills below one tick (one raw price unit when the tick is not known), however large the shift.
 
 ## Slippage and the tick
 

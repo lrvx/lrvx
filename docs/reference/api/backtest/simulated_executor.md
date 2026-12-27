@@ -49,7 +49,8 @@ public:
   void onTrade(SymbolId symbol, Price price, Quantity qty, bool isBuy);
   void onBar(SymbolId symbol, Price close);
   void onBar(SymbolId symbol, Price high, Price low, Price close);
-  void onBar(SymbolId symbol, Price open, Price high, Price low, Price close);
+  void onBar(SymbolId symbol, Price open, Price high, Price low, Price close,
+             std::optional<UnixNanos> openedAt = std::nullopt);
 
   // Bar-callback window: orders arriving while it is open are held for the
   // next bar's open instead of being matched against a bar already walked.
@@ -59,7 +60,7 @@ public:
   void endBarCallbackWindow() noexcept;
   bool barCallbackWindowOpen() const noexcept;
   size_t heldOrderCount() const noexcept;
-  void releaseHeldOrders(SymbolId symbol);
+  void releaseHeldOrders(SymbolId symbol);  // all of them, whenever sent
 
   // Drop the state of a finished run, keep the configuration.
   void reset();
@@ -90,8 +91,9 @@ public:
 ### Brackets
 
 A single call submits the entry leg and arms a take-profit plus stop pair on entry fill. The simulator
-runs the state machine: the first child to fill cancels the other, and cancelling the bracket cancels
-every still-live leg. Order ids are derived from the bracket id — `entry = bracketId * 3 + 0`,
+runs the state machine: what one child trades comes off the other, which reports it with `REPLACED`; the
+child that closes the position cancels the other and what is left of the entry; and cancelling the bracket
+cancels every still-live leg. See [Submit a native bracket order](../../../how-to/bracket-orders.md). Order ids are derived from the bracket id — `entry = bracketId * 3 + 0`,
 `tp = bracketId * 3 + 1`, `stop = bracketId * 3 + 2`.
 
 ```cpp
@@ -105,7 +107,7 @@ BracketArmMode bracketChildArmMode() const noexcept;
 ```
 
 `OnFullFill` (the default) arms the children once, at full entry fill. `OnPartialFill` arms them at the
-running entry-fill quantity on every partial, resizing via replace as more entry quantity fills.
+first fill of the entry, and every further fill adds its quantity to both.
 
 ### Iceberg
 
@@ -197,7 +199,7 @@ RateLimitPolicy& rateLimitPolicy();
 Submit, cancel and replace issued while the venue does not take them wait, and are sent on in the
 order they were made at the first event of the market after the outage. Market-data callbacks
 (`onTrade`, `onBookUpdate`, `onBar`) are silently dropped while the venue is down, so the strategy
-sees a feed gap. After `setVenueAvailability(nullptr)` whatever still waits is sent on at the next
+sees a feed gap; `BacktestRunner` does not show it those records either. After `setVenueAvailability(nullptr)` whatever still waits is sent on at the next
 event or request. See [Simulate venue downtime](../../../how-to/venue-downtime.md).
 
 Submit, cancel and replace consult the rate-limit policy first; an overflow emits
@@ -349,10 +351,10 @@ an independent friction, and a configured model stays configured whether or not 
 walk. `VOLUME_IMPACT` and a full ladder both charge for size, so use one or the other. See
 [Slippage](./slippage.md).
 
-The ladder is whatever the last `onBookUpdate` call reported. The executor is not told whether an
-update was a snapshot or a delta, so a feed that publishes only changed levels leaves a partial
-ladder behind and a large order will clear against the deepest level of that delta. Replay snapshots
-when the depth of the walk matters.
+The ladder is whatever the last `onBookUpdate` call reported, so give it whole books. `BacktestRunner`
+does: it applies the deltas of a tape to the book they belong to, and keeps the ones before a symbol's
+first snapshot away from the executor. When you feed the executor yourself from a source of changed
+levels, keep the book with `replay::DeltaBookReplayer` and pass on what `update()` returns.
 
 ### Limit orders
 
@@ -464,6 +466,22 @@ an arriving order is held rather than submitted; the next `onBar(symbol, open, h
 for that symbol releases it at the open, through the full submit path, so rate limits, reduce-only
 and self-trade prevention are evaluated where the order actually reaches the venue. The deferral
 does not resize or split it.
+
+The open counts only if it is news to the order. With `openedAt`, the time the bar opened:
+
+| The bar | The held order |
+|---------|----------------|
+| Opened at or after the time the order was sent | Goes out at the open |
+| Opened before, and ends after it | Goes out at the close |
+| Ended by then | Waits for another bar |
+
+Without `openedAt` the order goes out at the open once the clock has moved past the time it was sent, or
+once a bar of the symbol has been walked since. A clock that was never moved tells nothing, and the order
+goes out at the next open. So move the clock when you feed several symbols by hand, and walk every bar
+that ends at one time before you run the callbacks.
+
+A bar that opened before the end of one already walked, such as a five-minute bar after its one-minute
+bars, adds only its close.
 
 Hold a `SimulatedExecutor::BarCallbackScope` for the span of the callback rather than calling the
 two by hand. The window is a counter, and an early return or a callback that throws leaves it up;
