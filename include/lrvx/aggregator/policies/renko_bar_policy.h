@@ -67,13 +67,9 @@ class RenkoBarPolicy
 
   constexpr uint64_t param() const noexcept
   {
-    // Same units as TimeframeId::renko(brickSize): the brick size in the
-    // instrument's own price units (e.g. 100 for
-    // RenkoBarPolicy::fromDouble(100.0)), not the internal
-    // Price::Scale-scaled fixed-point _raw representation -- see
-    // RangeBarPolicy::param() for the matching rationale and the
-    // BarMatrix lookup this has to agree with.
-    return static_cast<uint64_t>(_brickSizeRaw / Price::Scale);
+    // The raw fixed-point brick size (Price::Scale, 1e-8 units), which is
+    // what TimeframeId::renko(brickSize) gives too; see RangeBarPolicy::param().
+    return static_cast<uint64_t>(_brickSizeRaw);
   }
 
   [[nodiscard]] bool shouldClose(const TradeEvent& trade, const Bar& bar) const noexcept

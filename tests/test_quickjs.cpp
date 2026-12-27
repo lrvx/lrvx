@@ -1397,6 +1397,82 @@ TEST(JsIntegrationTest, MultiTfHelpersExposeBarRing)
   JS_FreeValue(ctx, count);
 }
 
+// A volume bar's barTypeParam is its threshold as a raw fixed-point value
+// (1e-8 units): 0.5 is 50000000 and 0.2 is 20000000. The strategy sees both
+// values and each series reads back from its own ring. Past 2^53 a raw
+// value only fits a BigInt, and grid() keeps one as it is: Number() rounded
+// 10000000000000001n to 10000000000000000 and read an empty ring.
+TEST(JsIntegrationTest, VolumeThresholdsAreTwoRings)
+{
+  TempJsFile script(R"(
+    var seen = [];
+    var seenText = "";
+    var halfCloses = "";
+    var fifthCloses = "";
+    var gridClose = "";
+
+    class TestStrat extends Strategy {
+      constructor() { super({ exchange: "Test", symbols: ["BTCUSDT"] }); }
+      onBar(ctx, bar) {
+        seen.push(bar.barTypeParam);
+        halfCloses = this.lastNClosedBars("BTCUSDT", 2, 50000000, 10)
+            .map(function(b){ return b.close; }).join(",");
+        fifthCloses = this.lastNClosedBars("BTCUSDT", 2, 20000000, 10)
+            .map(function(b){ return b.close; }).join(",");
+        var sym = this._symbolMap["BTCUSDT"];
+        var big = 10000000000000001n;
+        var cell = grid(this, [sym], [[2, big]]).close().get(sym, 2, big);
+        gridClose = String(cell && cell.isReady() ? cell.value() : -1);
+        seenText = seen.join(",");
+      }
+    }
+    lrvx.register(new TestStrat());
+  )");
+
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+  auto callbacks = jsStrat.getCallbacks();
+  auto symIds = jsStrat.symbolIds();
+
+  auto bridge = std::make_unique<BridgeStrategy>(
+      1, std::vector<SymbolId>(symIds.begin(), symIds.end()), registry, callbacks);
+  jsStrat.injectHandle(static_cast<LrvxStrategyHandle>(bridge.get()));
+
+  const uint64_t params[] = {50'000'000, 20'000'000, 20'000'000, 10'000'000'000'000'001ULL};
+  for (int i = 0; i < 4; ++i)
+  {
+    const double c = 101.0 + i;
+    BarEvent ev{};
+    ev.symbol = symIds[0];
+    ev.barType = BarType::Volume;
+    ev.barTypeParam = params[i];
+    ev.bar.open = ev.bar.high = ev.bar.low = ev.bar.close = Price::fromDouble(c);
+    ev.bar.startTime = TimePoint{std::chrono::nanoseconds{i * 60'000'000'000LL}};
+    ev.bar.endTime = TimePoint{std::chrono::nanoseconds{(i + 1) * 60'000'000'000LL}};
+    bridge->onBar(ev);
+  }
+
+  auto* ctx = jsStrat.engine().context();
+  auto text = [&](const char* name)
+  {
+    std::string out;
+    JSValue v = jsStrat.engine().getGlobalProperty(name);
+    const char* chars = JS_ToCString(ctx, v);
+    if (chars != nullptr)
+    {
+      out = chars;
+      JS_FreeCString(ctx, chars);
+    }
+    JS_FreeValue(ctx, v);
+    return out;
+  };
+
+  EXPECT_EQ(text("seenText"), "50000000,20000000,20000000,10000000000000000");
+  EXPECT_EQ(text("halfCloses"), "101");
+  EXPECT_EQ(text("fifthCloses"), "102,103");
+  EXPECT_EQ(text("gridClose"), "104") << "grid() reads the ring with a BigInt threshold";
+}
+
 TEST(JsIntegrationTest, MultiTfHelpersReturnNullBeforeAnyBar)
 {
   TempJsFile script(R"(

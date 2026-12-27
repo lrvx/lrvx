@@ -147,6 +147,12 @@ class _Not extends _Condition {
 
 function _gridKey(sym, bt, param) { return `${sym}|${bt}|${param}`; }
 
+// A volume, Renko or range threshold is raw fixed-point (1e-8 units), so
+// one above about 90 million passes 2^53 and has to come in as a BigInt.
+// Number() would round it to another threshold, so a BigInt is kept as is.
+// The key is the same text either way: 5n and 5 name one cell.
+function _gridParam(p) { return typeof p === 'bigint' ? p : Number(p); }
+
 class _IndicatorGrid {
     constructor() { this._cells = Object.create(null); this._keys = []; }
     _set(sym, bt, param, ind) {
@@ -165,8 +171,8 @@ class _GridBuilder {
         this._symbols = symbols.slice();
         this._tfs = timeframes.map((tf) =>
             Array.isArray(tf) && tf.length === 2
-                ? { bt: Number(tf[0]), param: Number(tf[1]) }
-                : { bt: BAR_TYPE_TIME, param: Number(tf) });
+                ? { bt: Number(tf[0]), param: _gridParam(tf[1]) }
+                : { bt: BAR_TYPE_TIME, param: _gridParam(tf) });
     }
     _build(period, kind) {
         const g = new _IndicatorGrid();

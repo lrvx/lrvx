@@ -111,7 +111,12 @@ export interface BarData {
    *  Mirrors `lrvx::BarType` (include/lrvx/aggregator/bar.h) and the
    *  `composite.BAR_TYPE_*` constants. */
   barType: number;
-  /** Interval / threshold for the active bar policy. */
+  /** Interval / threshold for the active bar policy: nanoseconds for
+   *  time bars, the count for tick bars, and for volume, Renko and range
+   *  bars the threshold as a raw fixed-point value (1e-8 units), so a
+   *  volume threshold of 300 is 30000000000. A raw value past 2^53 (a
+   *  threshold above about 90 million) loses its low bits in a Number;
+   *  pass `BigInt(bar.barTypeParam)` back to `lastClosedBar`. */
   barTypeParam: number;
   /** 0=Threshold, 1=Gap, 2=Forced, 3=Warmup. The engine reports Threshold
    *  (normal close), Gap (the bar absorbing the remainder of a Renko price
@@ -319,8 +324,10 @@ export interface EmitMethods {
   closePosition(symbol?: Symbol | number): number;
   /** Most recent closed bar for `(symbol, barType, barTypeParam)`, or
    *  `null` when none has closed yet. `barType` uses the `BarData.barType`
-   *  encoding; `barTypeParam` is the interval / threshold. A `barType`
-   *  outside 0..6 throws a `TypeError`. */
+   *  encoding; `barTypeParam` is the interval / threshold, as in
+   *  `BarData.barTypeParam` (raw fixed-point for volume, Renko and range
+   *  bars; a BigInt past 2^53). A `barType` outside 0..6 throws a
+   *  `TypeError`. */
   lastClosedBar(
     symbol: Symbol | number,
     barType: number,
@@ -1084,7 +1091,9 @@ export class BacktestRunner {
   /** Replay full OHLCV bars. `startNs` / `endNs` are `BigInt64Array`;
    *  the five OHLCV arrays are `Float64Array` and must match their
    *  length. `barType` uses the `BarData.barType` encoding (default 0 =
-   *  time bar); `barTypeParam` is the interval / threshold (default 0). */
+   *  time bar); `barTypeParam` is the interval / threshold (default 0),
+   *  as in `BarData.barTypeParam`: raw fixed-point for volume, Renko and
+   *  range bars, a BigInt past 2^53. */
   runBars(
     startNs: BigInt64Array,
     endNs: BigInt64Array,
@@ -1095,7 +1104,7 @@ export class BacktestRunner {
     volumes: Float64Array,
     symbol: string,
     barType?: number,
-    barTypeParam?: number,
+    barTypeParam?: number | bigint,
   ): RunnerStats;
   /** Replay a `.lrvx` tape directory through the backtest. The tape
    *  is the canonical recording format written by `lrvx tape record`
@@ -3851,11 +3860,14 @@ export namespace composite {
   const BAR_TYPE_TIME: 0;
   /** Tick bars. `param` is the tick count. */
   const BAR_TYPE_TICK: 1;
-  /** Volume bars. `param` is the volume threshold. */
+  /** Volume bars. `param` is the volume threshold as a raw fixed-point
+   *  value (1e-8 units): 300 is `300 * 1e8`. Past 2^53 pass a BigInt. */
   const BAR_TYPE_VOLUME: 2;
-  /** Renko bars. `param` is the brick size. */
+  /** Renko bars. `param` is the brick size as a raw fixed-point value
+   *  (1e-8 units): 0.5 is `50000000`. */
   const BAR_TYPE_RENKO: 3;
-  /** Range bars. `param` is the range threshold. */
+  /** Range bars. `param` is the range threshold as a raw fixed-point
+   *  value (1e-8 units): 0.5 is `50000000`. */
   const BAR_TYPE_RANGE: 4;
   /** Heikin-Ashi bars. `param` is the underlying interval. */
   const BAR_TYPE_HEIKIN_ASHI: 5;
@@ -3872,7 +3884,7 @@ export namespace composite {
     lastNClosedBars(
       symbol: Symbol | number,
       barType: number,
-      barTypeParam: number,
+      barTypeParam: number | bigint,
       n: number,
     ): ClosedBar[];
   }
@@ -3936,21 +3948,22 @@ export namespace composite {
   }
 
   /** Bind the DSL to one (symbol, timeframe). `barType` is a `BAR_TYPE_*`
-   *  constant and `param` that policy's interval / threshold (nanoseconds
-   *  for time bars). Nothing is read from `strategy` until a node is
-   *  evaluated. */
+   *  constant and `param` that policy's interval / threshold, as in
+   *  `BarData.barTypeParam` (nanoseconds for time bars, raw fixed-point
+   *  for volume, Renko and range bars, a BigInt past 2^53). Nothing is
+   *  read from `strategy` until a node is evaluated. */
   function when(
     strategy: BarSource,
     symbol: Symbol | number,
     barType: number,
-    param: number,
+    param: number | bigint,
   ): TfHandle;
 
   /** One slot of a grid, as returned by `IndicatorGrid.keys()`. */
   interface GridKey {
     symbol: Symbol | number;
     barType: number;
-    param: number;
+    param: number | bigint;
   }
 
   /** The materialised cross-product of symbols x timeframes. */
@@ -3958,7 +3971,7 @@ export namespace composite {
     /** The cell for one slot, or `undefined` when that slot is not in the
      *  grid (the lookup key is `${symbol}|${barType}|${param}`, so the
      *  arguments must match the declaration exactly). */
-    get(symbol: Symbol | number, barType: number, param: number): Indicator | undefined;
+    get(symbol: Symbol | number, barType: number, param: number | bigint): Indicator | undefined;
     /** Every slot in declaration order (symbol-major). A fresh array per
      *  call; the entries are the live key objects. */
     keys(): GridKey[];
@@ -3976,8 +3989,10 @@ export namespace composite {
   }
 
   /** A grid timeframe: a bare number is a Time-bar interval in
-   *  nanoseconds, `[barType, param]` selects any other bar policy. */
-  type GridTimeframe = number | [number, number];
+   *  nanoseconds, `[barType, param]` selects any other bar policy. A
+   *  BigInt `param` is kept as it is, so a raw volume threshold past 2^53
+   *  reads the right ring. */
+  type GridTimeframe = number | bigint | [number, number | bigint];
 
   /** Declare the same indicator across every symbol x timeframe slot. */
   function grid(
