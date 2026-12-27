@@ -26,8 +26,7 @@ cd "$ROOT_DIR"
 FILES=$(git diff --cached --name-only --diff-filter=ACMR)
 
 # ── clang-format ────────────────────────────────────────────────────
-CPP_FILES=$(echo "$FILES" | grep -E '\.(cpp|h|inl)$' || true)
-if [ -n "$CPP_FILES" ]; then
+if ! git diff --cached --quiet --diff-filter=ACMR -- '*.cpp' '*.h' '*.inl'; then
   # A mismatched clang-format major version would rewrite these files
   # into CI's wrong style on every commit -- see
   # scripts/clang-format-version.sh for why the version is pinned.
@@ -37,10 +36,24 @@ if [ -n "$CPP_FILES" ]; then
     exit 1
   fi
   echo "[pre-commit] clang-format..."
-  for file in $CPP_FILES; do
-    clang-format -i "$file"
-    git add "$file"
-  done
+  # NUL-delimited names preserve spaces and other shell metacharacters.
+  git diff --cached --name-only -z --diff-filter=ACMR -- '*.cpp' '*.h' '*.inl' |
+    xargs -0 sh -ec '
+      for file do
+        if git --literal-pathspecs diff --quiet -- "$file"; then
+          clang-format -i -- "$file"
+          git --literal-pathspecs add -- "$file"
+        else
+          # Formatting the working copy and adding it would also stage
+          # the changes the contributor deliberately left unstaged.
+          if ! git show ":$file" | clang-format --dry-run --Werror --assume-filename="$file"; then
+            printf "[pre-commit] partially staged file needs formatting: %s\n" "$file" >&2
+            echo "[pre-commit] Run git stash push --keep-index, commit, then git stash pop." >&2
+            exit 1
+          fi
+        fi
+      done
+    ' sh
 fi
 
 # ── lrvx_capi_spec.hpp → codegen output ─────────────────────────────
