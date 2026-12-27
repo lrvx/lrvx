@@ -1131,6 +1131,57 @@ TEST(JsIntegrationTest, OrderGroupAutoDispatchFiresAndIsIdempotent)
   JS_FreeValue(ctx, sells);
 }
 
+TEST(JsIntegrationTest, OrderGroupQuantitiesAreRoundedNotTruncated)
+{
+  // 0.29 * 1e8 is 28999999.999999996 as a double.
+  TempJsFile script(R"(
+    var filled = 0;
+    var state = "";
+    var reverted = 0;
+    class TestStrat extends Strategy {
+      constructor() { super({ exchange: "Test", symbols: ["BTCUSDT"] }); }
+      onStart() {
+        var g = new OrderGroup({ policy: OrderGroupPolicy.AllOrNothing });
+        g.addMarketLeg(1, 0, 0.29);
+        g.addMarketLeg(2, 1, 1.0);
+        g.recordSubmit(0, 100);
+        g.recordFill(0, 0.29);
+        g.recordFailure(1);
+        filled = g.legFilled(0);
+        state = g.legState(0);
+        reverted = g.recommendedActions()[0].qty;
+      }
+    }
+    lrvx.register(new TestStrat());
+  )");
+
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+  auto callbacks = jsStrat.getCallbacks();
+  auto symIds = jsStrat.symbolIds();
+  auto bridge = std::make_unique<BridgeStrategy>(
+      1, std::vector<SymbolId>(symIds.begin(), symIds.end()), registry, callbacks);
+  jsStrat.injectHandle(static_cast<LrvxStrategyHandle>(bridge.get()));
+  bridge->start();
+
+  auto* ctx = jsStrat.engine().context();
+  auto getDouble = [&](const char* name)
+  {
+    JSValue v = jsStrat.engine().getGlobalProperty(name);
+    double out = 0;
+    JS_ToFloat64(ctx, &out, v);
+    JS_FreeValue(ctx, v);
+    return out;
+  };
+  EXPECT_EQ(getDouble("filled"), 0.29);
+  EXPECT_EQ(getDouble("reverted"), 0.29);
+  JSValue st = jsStrat.engine().getGlobalProperty("state");
+  const char* stStr = JS_ToCString(ctx, st);
+  EXPECT_STREQ(stStr, "Filled");
+  JS_FreeCString(ctx, stStr);
+  JS_FreeValue(ctx, st);
+}
+
 TEST(JsIntegrationTest, OrderGroupAllOrNothingReverts)
 {
   TempJsFile script(R"(

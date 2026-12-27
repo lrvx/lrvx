@@ -2198,7 +2198,9 @@ class OrderGroup:
     def add_market_leg(self, symbol: typing.SupportsInt | typing.SupportsIndex, side: typing.SupportsInt | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex) -> int:
         ...
     def auto_dispatch(self, strategy: typing.Any) -> int:
-        ...
+        """
+        Send every recommended action through the strategy's emit_cancel, emit_market_buy and emit_market_sell, each exactly once, until nothing is recommended; return the number sent. A call from inside an emit returns 0 and leaves the work to the outer call. If an emit raises, its action stays recommended.
+        """
     def find_leg_by_order_id(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> typing.Any:
         ...
     def leg_count(self) -> int:
@@ -2210,7 +2212,9 @@ class OrderGroup:
     def leg_state(self, leg_index: typing.SupportsInt | typing.SupportsIndex) -> LegState:
         ...
     def mark_action_dispatched(self, leg_index: typing.SupportsInt | typing.SupportsIndex, kind: str) -> None:
-        ...
+        """
+        Mark a leg's action ('cancel' or 'revert') as dispatched so it is not recommended again. Covers what the latest recommended_actions() offered for the leg; a fill recorded since then is offered next.
+        """
     def pair_latency_decision(self, leader_submit_ts_ns: typing.SupportsInt | typing.SupportsIndex, leader_ack_ts_ns: typing.SupportsInt | typing.SupportsIndex, ack_received: bool = False) -> str:
         ...
     def parent_signal_id(self) -> int:
@@ -2220,7 +2224,9 @@ class OrderGroup:
     def precheck_submission(self, equity: typing.SupportsFloat | typing.SupportsIndex = 0.0, market_ref_prices: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> dict:
         ...
     def recommended_actions(self) -> list:
-        ...
+        """
+        The actions to run next as dicts: first the cancels, then the reverts, each in leg order. A revert's qty is what filled on the leg and is not reverted yet.
+        """
     def record_cancel(self, leg_index: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def record_failure(self, leg_index: typing.SupportsInt | typing.SupportsIndex) -> None:

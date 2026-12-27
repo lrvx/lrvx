@@ -1688,6 +1688,8 @@ extern "C"
   // Execution Algos
   // ============================================================
 
+  // start_time_ns: when the first slice is due. 0 means the now_ns of the
+  // first lrvx_exec_step.
   LrvxExecAlgoHandle lrvx_exec_twap_create(double target_qty, uint8_t side, uint32_t symbol,
                                            uint8_t type, double limit_price, int64_t duration_ns,
                                            uint32_t slice_count, int64_t start_time_ns);
@@ -2419,10 +2421,35 @@ extern "C"
   void lrvx_order_group_record_replace_rejected(LrvxOrderGroupHandle h, uint32_t leg_index);
   uint32_t lrvx_order_group_find_leg_by_order_id(LrvxOrderGroupHandle h, uint64_t order_id);
   uint8_t lrvx_order_group_state(LrvxOrderGroupHandle h);
+
+  // Recommended-actions output. Each action is laid out as 5 i64 slots:
+  //   [0] kind (0=CancelLeg, 1=RevertLeg)
+  //   [1] leg_index
+  //   [2] order_id (CancelLeg) | symbol_id (RevertLeg)
+  //   [3] side (RevertLeg, 0=BUY/1=SELL) | 0
+  //   [4] qty_raw (RevertLeg) | 0
+  // The cancels come first, then the reverts, each in leg order. A leg has
+  // at most one of each, so room for 2 * lrvx_order_group_leg_count(h)
+  // actions (10 slots per leg) always holds the whole list.
+  // Returns number of actions written; bounded by max_actions.
   uint32_t lrvx_order_group_recommended_actions(LrvxOrderGroupHandle h, int64_t* actions_out,
                                                 uint32_t max_actions);
+
+  // Mark a leg's action as dispatched so it stops surfacing in
+  // `recommended_actions`. kind: 0 = CancelLeg, 1 = RevertLeg; any other value
+  // is an error and marks nothing. It covers what the latest
+  // `recommended_actions` call wrote for the leg: a fill recorded since then
+  // stays outstanding and is offered next, and so does an action for which
+  // `max_actions` left no room. If the list was never read, it covers what is
+  // outstanding now.
   void lrvx_order_group_mark_action_dispatched(LrvxOrderGroupHandle h, uint32_t leg_index,
                                                uint8_t kind);
+
+  // Mark exactly one action, whatever was recorded or read since it was
+  // offered. `action` points to its 5 slots as `recommended_actions` wrote
+  // them. Call it once per action sent.
+  void lrvx_order_group_mark_dispatched(LrvxOrderGroupHandle h, const int64_t* action);
+
   void lrvx_order_group_set_risk_limits(LrvxOrderGroupHandle h, int64_t max_gross_notional_raw,
                                         double max_concentration_pct, int64_t max_leg_qty_raw);
   uint8_t lrvx_order_group_precheck_submission(LrvxOrderGroupHandle h, double equity,

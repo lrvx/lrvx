@@ -22,6 +22,32 @@ function check(cond, msg) {
     algo.destroy();
 }
 
+// TWAP without a start time begins at its first step.
+[{}, { startTimeNs: undefined }, { startTimeNs: 0 }].forEach(function (start) {
+    var label = 'TWAP ' + ('startTimeNs' in start ? 'startTimeNs ' + start.startTimeNs : 'no startTimeNs');
+    var algo = new lrvx.TWAPExecutor(Object.assign({
+        targetQty: 10, side: 'buy', symbol: 1, durationNs: 12000, sliceCount: 12,
+    }, start));
+    var slices = [50000, 50999, 51000, 54000, 61000].map(function (now) {
+        return algo.step(now).length;
+    });
+    check(slices.join(' ') === '1 0 1 3 7', label + ': one slice, then one per interval (' +
+          slices.join(' ') + ')');
+    check(algo.isDone(), label + ': completes');
+    algo.destroy();
+});
+
+// TWAP with a start time catches up overdue slices.
+{
+    var algo = new lrvx.TWAPExecutor({
+        targetQty: 10, side: 'buy', symbol: 1,
+        durationNs: 12000, sliceCount: 12, startTimeNs: 48000,
+    });
+    check(algo.step(47999).length === 0, 'TWAP waits for its start time');
+    check(algo.step(50000).length === 3, 'TWAP catches up overdue slices');
+    algo.destroy();
+}
+
 // VWAP
 {
     var algo = new lrvx.VWAPExecutor({

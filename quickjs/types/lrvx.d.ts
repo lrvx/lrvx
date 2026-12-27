@@ -835,7 +835,8 @@ interface ExecAlgoOpts {
 interface TWAPOpts extends ExecAlgoOpts {
     durationNs: number | bigint;
     sliceCount: number;
-    startTimeNs: number | bigint;
+    /** When the first slice is due. Left out or 0: the `nowNs` of the first `step`. */
+    startTimeNs?: number | bigint;
 }
 interface VWAPOpts extends ExecAlgoOpts {
     /** `[timestampNs, volume]` points of the expected volume curve. */

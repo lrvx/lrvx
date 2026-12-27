@@ -128,7 +128,9 @@ class TWAPWrap : public Napi::ObjectWrap<TWAPWrap>
     uint32_t slice_count = argUint32(opts.Get("sliceCount"), "TWAPExecutor: sliceCount");
     // A clock reading, not a duration: read it the way every other ns
     // argument in the addon is read.
-    int64_t start_time_ns = toInt64Ns(opts.Get("startTimeNs"), "TWAPExecutor: startTimeNs");
+    int64_t start_time_ns = given(opts.Get("startTimeNs"))
+                                ? toInt64Ns(opts.Get("startTimeNs"), "TWAPExecutor: startTimeNs")
+                                : 0;
     _h = lrvx_exec_twap_create(target_qty, side, symbol, type, limit_price,
                                duration_ns, slice_count, start_time_ns);
     if (!_h)
