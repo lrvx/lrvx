@@ -171,7 +171,7 @@ def _align(
     for vals_per_sym in per_symbol_values:
         out = np.full((t, n), np.nan, dtype=np.float64)
         for j, (ts_j, vals_j) in enumerate(zip(per_symbol_ts, vals_per_sym)):
-            if ts_j.size == 0:
+            if t == 0 or ts_j.size == 0:
                 continue
             # searchsorted gives the matched indices in `common` for
             # each timestamp in ts_j.
@@ -249,7 +249,7 @@ def build_ohlc_panel(
     t_from: Optional[int] = None,
     t_to: Optional[int] = None,
 ) -> OHLCPanel:
-    """Aligned (T × S) open / high / low / close / volume panels.
+    """Aligned (T × S) open / high / low / close panels.
 
     ``t_from`` and ``t_to`` (nanoseconds, ``[t_from, t_to)``) limit the
     trades, not the finished bars. A limit inside a bar keeps the bar,
