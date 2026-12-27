@@ -1442,7 +1442,9 @@ void lrvx_binary_log_recorder_hook_stats_p(void* hook, void* out);
 // and lrvx_segment_merge_dir_report say too. It returns 0 when no segment was
 // merged, with the reason in the last error, and 0 when it merged some
 // segments and could not open others: the output is written from the ones
-// that opened, and the last error lists the ones it skipped.
+// that opened, and the last error lists the ones it skipped. output_path with
+// the extension of a segment (.lrvx, .floxlog) is the file to write; any
+// other, and one that is a directory, is the directory to write to.
 uint8_t lrvx_segment_validate(const char* path);
 uint8_t lrvx_segment_merge(const char* input_dir, const char* output_path);
 
@@ -1454,7 +1456,10 @@ uint8_t lrvx_segment_merge_dir_report(const char* input_dir, const char* output_
                                       char* output_path_out, size_t output_path_len,
                                       char* errors_out, size_t errors_len);
 
-// Full API (results written to out pointer, see struct definitions in header)
+// Full API (results written to out pointer, see struct definitions in header).
+// merge adds ".lrvx" to an output_name without the extension of a segment. A
+// file under the name of a part that split did not write is an error, and
+// nothing is written.
 void lrvx_segment_merge_full_p(const char* input_paths, size_t num_paths,
                                 const char* output_dir, const char* output_name,
                                 uint8_t sort, void* out);         // → LrvxMergeResult
@@ -1462,7 +1467,7 @@ void lrvx_segment_merge_dir_p(const char* input_dir,
                                const char* output_dir, void* out); // → LrvxMergeResult
 void lrvx_segment_split_p(const char* input_path, const char* output_dir,
                            uint8_t mode, int64_t time_interval_ns,
-                           uint64_t events_per_file, void* out);   // → LrvxSplitResult
+                           uint64_t per_file, void* out);          // → LrvxSplitResult
 void lrvx_segment_export_p(const char* input_path, const char* output_path,
                             uint8_t format, int64_t from_ns, int64_t to_ns,
                             const uint32_t* symbols, uint32_t num_symbols,

@@ -799,9 +799,9 @@ void LrvxJsStrategy::loadStdlib()
       mergeDir: function(inputDir, outputDir) {
         return __lrvx_seg_merge_dir(inputDir, outputDir);
       },
-      splitSegment: function(inputPath, outputDir, mode, timeIntervalNs, eventsPerFile) {
+      splitSegment: function(inputPath, outputDir, mode, timeIntervalNs, perFile) {
         return __lrvx_seg_split(inputPath, outputDir, mode || 0,
-                                timeIntervalNs || 0, eventsPerFile || 0);
+                                timeIntervalNs || 0, perFile || 0);
       },
       exportSegment: function(inputPath, outputPath, format, fromNs, toNs, symbols) {
         return __lrvx_seg_export(inputPath, outputPath, format || 0,

@@ -136,7 +136,8 @@ Segment directories use the `.lrvx` extension.
 ```javascript
 lrvx.validateSegment('/path/to/segment.lrvx');
 
-// Second argument is an OUTPUT FILE PATH, not a directory.
+// A path with the extension .lrvx or .floxlog is the file to write; any other,
+// and one that is a directory, is the directory to write to.
 lrvx.mergeSegments('/path/to/input_dir', '/path/to/merged.lrvx');
 ```
 
@@ -145,20 +146,21 @@ Extended operations:
 | Call | Description |
 |------|-------------|
 | `lrvx.mergeDir(inputDir, outputDir)` | Merge a directory into an output directory. Returns `{ success, segmentsMerged, eventsWritten, bytesWritten, outputPath, errors }`, the object Node's `mergeDir` returns: `outputPath` is the segment written (`''` when none was) and `errors` an array with one string per thing that went wrong, `"Cannot open: <path>"` for an input that was skipped, and one for a damaged input, which gives the events that could be read |
-| `lrvx.splitSegment(inputPath, outputDir, mode, timeIntervalNs, eventsPerFile)` | Split one segment into many. The files are put in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension |
+| `lrvx.splitSegment(inputPath, outputDir, mode, timeIntervalNs, perFile)` | Split one segment into many: by time (mode 0, `timeIntervalNs` a file), by count (1, `perFile` events), by size (2, `perFile` bytes) or by symbol (3). The files are put in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension. A file that is there already is replaced when it is the input or the same part from an earlier call; any other is an error, and nothing is written |
 | `lrvx.exportSegment(inputPath, outputPath, format, fromNs, toNs, symbols)` | Export a range to another format. A text format does not take the input itself as the output |
 | `lrvx.validateSegmentFull(path, verifyCrc, verifyTimestamps)` | Full validation. Both checks are on when the flag is left out; pass `false` to turn one off |
 | `lrvx.validateDataset(dataDir)` | Validate every segment in a dataset directory. Returns `{ valid, totalSegments, validSegments, corruptedSegments, totalEvents, totalBytes, firstTimestamp, lastTimestamp }`; the two timestamps are nanoseconds as `BigInt` |
 | `lrvx.recompressSegment(inputPath, outputPath, level)` | Recompress at a different level |
-| `lrvx.extractSymbols(inputPath, outputDir, symbols)` | Extract selected symbols |
+| `lrvx.extractSymbols(inputPath, outputPath, symbols)` | Extract selected symbols |
 | `lrvx.extractTimeRange(inputPath, outputPath, fromNs, toNs)` | Extract a time window |
-| `lrvx.lastError()` | Why the last `recompressSegment` returned `false` or the last `extractSymbols` / `extractTimeRange` returned `0`: a string that opens with the C function's name and names the file that could not be read whole or written. Each of the three clears it on entry, so `''` means the call did not fail; an extract that matched nothing returns `0` with `''`. `splitSegment` and `exportSegment` leave the reason here when `success` is `false`. `validateSegment` and `mergeSegments` clear it too: `validateSegment` returns `false` for a segment that fails its checks (`''`) and for a file that could not be read (the reason), and `mergeSegments` returns `true` only when every input was merged and at least one event was written, as `mergeDir`'s `success` does: it returns `false` with the reason when no segment was merged, and `false` with `merged N segment(s); errors: Cannot open: <path>; ...` when some inputs could not be opened or are damaged (the output is still written from what could be read) |
+| `lrvx.lastError()` | Why the last `recompressSegment` returned `false` or the last `extractSymbols` / `extractTimeRange` returned `0`: a string that opens with the C function's name and names the file that could not be read whole or written. Each of the three clears it on entry, so `''` means the call did not fail; an extract that matched nothing returns `0` with `''`. `splitSegment` and `exportSegment` clear it on entry too and leave the reason here when `success` is `false`. `validateSegment` and `mergeSegments` clear it too: `validateSegment` returns `false` for a segment that fails its checks (`''`) and for a file that could not be read (the reason), and `mergeSegments` returns `true` only when every input was merged and at least one event was written, as `mergeDir`'s `success` does: it returns `false` with the reason when no segment was merged, and `false` with `merged N segment(s); errors: Cannot open: <path>; ...` when some inputs could not be opened or are damaged (the output is still written from what could be read) |
 | `lrvx.version()` | The release the library was built from (`lrvx_version()`), the string Python reports as `lrvx.__version__` |
 
 The operations that write a segment or an export write to a temporary file in the directory of the
 output and rename it over the output when it is complete. The output may be the input itself, except
 for a text export, and after a failure a file that was at the output is as it was. A merge that
 could not read all of its inputs does not replace a file at the output either.
+[`metadata.json`](../python/segment_ops.md#metadatajson) goes with the segments.
 
 ---
 

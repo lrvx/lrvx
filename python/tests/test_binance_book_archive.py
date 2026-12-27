@@ -156,6 +156,17 @@ class T1Tests(unittest.TestCase):
         events = _read_events(self.tape)
         self.assertEqual(len(events), 2)  # unchanged from first run
 
+    def test_append_beside_a_macos_attribute_file(self) -> None:
+        _build_t1_zip(self.zip_path)
+        bnc.t1_to_lrvx(self.zip_path, self.tape, symbol_id=7,
+                       symbol_name="BTCUSDT", market="um-futures")
+        (segment,) = self.tape.glob("*.lrvx")
+        segment.with_name("._" + segment.name).write_bytes(b"\x00\x05\x16\x07" + b"x" * 200)
+        second = bnc.t1_to_lrvx(self.zip_path, self.tape, symbol_id=7,
+                                symbol_name="BTCUSDT", market="um-futures")
+        self.assertEqual(second.snapshots_written + second.deltas_written, 0)
+        self.assertEqual(second.rows_skipped, 3)
+
     def test_append_stops_when_the_tape_cannot_be_read(self) -> None:
         _build_t1_zip(self.zip_path)
         bnc.t1_to_lrvx(self.zip_path, self.tape, symbol_id=7,

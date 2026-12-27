@@ -92,8 +92,10 @@ class BinaryLogWriter
 
   BinaryLogWriter(const BinaryLogWriter&) = delete;
   BinaryLogWriter& operator=(const BinaryLogWriter&) = delete;
-  BinaryLogWriter(BinaryLogWriter&&) noexcept;
-  BinaryLogWriter& operator=(BinaryLogWriter&&) noexcept;
+  // The new writer goes on with the recording where the old one was. The old
+  // one can then only be destroyed or assigned to.
+  BinaryLogWriter(BinaryLogWriter&& other) noexcept;
+  BinaryLogWriter& operator=(BinaryLogWriter&& other) noexcept;
 
   bool writeTrade(const TradeRecord& trade);
   bool writeOptionQuote(const OptionQuoteRecord& quote);
@@ -129,6 +131,7 @@ class BinaryLogWriter
   void setHasBookTops(bool v);
 
  private:
+  void takeFrom(BinaryLogWriter& other) noexcept;
   bool ensureOpen();
   bool maybeRotate(size_t needed_bytes);
   // Appends to the segment file; a short write is remembered in _failed.

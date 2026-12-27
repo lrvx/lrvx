@@ -4850,6 +4850,13 @@ uint8_t lrvx_segment_merge(const char* input_dir, const char* output_path)
   LRVX_CAPI_REQUIRE(output_path);
   replay::MergeConfig cfg;
   cfg.output_dir = output_path;
+  std::error_code ec;
+  if (replay::isSegmentExtension(cfg.output_dir.extension().string()) &&
+      !std::filesystem::is_directory(cfg.output_dir, ec))
+  {
+    cfg.output_name = cfg.output_dir.filename().string();
+    cfg.output_dir.remove_filename();
+  }
   auto result = replay::SegmentOps::mergeDirectory(input_dir, cfg);
   if (result.segments_merged == 0)
   {
@@ -5959,7 +5966,7 @@ uint8_t lrvx_segment_merge_dir_report(const char* input_dir, const char* output_
 }
 
 LrvxSplitResult lrvx_segment_split(const char* input_path, const char* output_dir, uint8_t mode,
-                                   int64_t time_interval_ns, uint64_t events_per_file)
+                                   int64_t time_interval_ns, uint64_t per_file)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
   LRVX_CAPI_REQUIRE(input_path);
@@ -5968,7 +5975,7 @@ LrvxSplitResult lrvx_segment_split(const char* input_path, const char* output_di
   cfg.output_dir = output_dir;
   cfg.mode = static_cast<replay::SplitMode>(mode);
   cfg.time_interval_ns = time_interval_ns;
-  cfg.events_per_file = events_per_file;
+  (cfg.mode == replay::SplitMode::BySize ? cfg.bytes_per_file : cfg.events_per_file) = per_file;
   auto r = replay::SegmentOps::split(input_path, cfg);
   noteSegmentOpFailure(__func__, r);
   return {r.success ? (uint8_t)1 : (uint8_t)0, r.segments_created, r.events_written};
@@ -7022,10 +7029,10 @@ void lrvx_segment_merge_dir_p(const char* input_dir, const char* output_dir, voi
 }
 
 void lrvx_segment_split_p(const char* input_path, const char* output_dir, uint8_t mode,
-                          int64_t time_interval_ns, uint64_t events_per_file, void* out)
+                          int64_t time_interval_ns, uint64_t per_file, void* out)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  auto s = lrvx_segment_split(input_path, output_dir, mode, time_interval_ns, events_per_file);
+  auto s = lrvx_segment_split(input_path, output_dir, mode, time_interval_ns, per_file);
   memcpy(out, &s, sizeof(s));
   LRVX_CAPI_LEAVE_VOID;
 }

@@ -2121,7 +2121,7 @@ extern "C"
                                  const char* output_name, uint8_t sort, void* out);
   void lrvx_segment_merge_dir_p(const char* input_dir, const char* output_dir, void* out);
   void lrvx_segment_split_p(const char* input_path, const char* output_dir, uint8_t mode,
-                            int64_t time_interval_ns, uint64_t events_per_file, void* out);
+                            int64_t time_interval_ns, uint64_t per_file, void* out);
   void lrvx_segment_export_p(const char* input_path, const char* output_path, uint8_t format,
                              int64_t from_ns, int64_t to_ns, const uint32_t* symbols,
                              uint32_t num_symbols, void* out);
@@ -2294,7 +2294,7 @@ extern "C"
                                         LrvxMergeResult* result_out, char* output_path_out,
                                         size_t output_path_len, char* errors_out, size_t errors_len);
   LrvxSplitResult lrvx_segment_split(const char* input_path, const char* output_dir, uint8_t mode,
-                                     int64_t time_interval_ns, uint64_t events_per_file);
+                                     int64_t time_interval_ns, uint64_t per_file);
   LrvxExportResult lrvx_segment_export(const char* input_path, const char* output_path,
                                        uint8_t format, int64_t from_ns, int64_t to_ns,
                                        const uint32_t* symbols, uint32_t num_symbols);

@@ -10,6 +10,9 @@
 //   - recompressSegment, extractSymbols, extractTimeRange, exportSegment and
 //     splitSegment return exact counts, may write over their input (a text
 //     export refuses to), and leave an older output alone when they fail
+//   - splitSegment can be repeated and writes over no part of another recording
+//   - mergeSegments takes the path of a segment or of a directory
+//   - metadata.json goes with the events, and files named ._* are no segments
 
 let passed = 0;
 let failed = 0;
@@ -179,6 +182,192 @@ check(short.success === false && short.segmentsMerged === 1 && short.eventsWritt
       events(short.outputPath) === 6, 'mergeDir writes the segment it could read');
 check(short.errors.length === 1 && short.errors[0].indexOf(bad) >= 0,
       'and lists the other: ' + short.errors.join(' | '));
+
+// ---- the same split again ----
+var BY_TIME = 0, BY_SIZE = 2, BY_SYMBOL = 3;
+var START = 1700000000n * SEC;  // 2023-11-14 22:13:20 UTC
+
+// Six trades twenty minutes apart, the first three before 23:00, symbols 1
+// and 2 in turn, as one segment at root/name/tape.lrvx.
+function hours(name, qty, firstId) {
+    var w = new DataWriter(root + '/' + name + '_recorded');
+    for (var i = 0; i < 6; i++) {
+        var ts = START + BigInt(i) * 1200n * SEC;
+        w.writeTrade(ts, ts, 100.0, qty, firstId + i, 1 + i % 2, true);
+    }
+    w.destroy();
+    var file = root + '/' + name + '/tape.lrvx';
+    check(lrvx.mergeSegments(root + '/' + name + '_recorded', file) === true && events(file) === 6,
+          'the segment ' + name + ' has six trades');
+    return file;
+}
+var first = hours('first', 1.0, 1);
+var second = hours('second', 2.0, 1);
+var third = hours('third', 1.0, 7);
+
+function splits(result, segments) {
+    return result.success === true && result.segmentsCreated === segments &&
+           result.eventsWritten === 6;
+}
+function refused(result) {
+    return result.success === false && result.segmentsCreated === 0 && result.eventsWritten === 0;
+}
+
+[
+    { name: 'by_time', args: [BY_TIME], files: ['20231114_220000', '20231114_230000'], held: [3, 3] },
+    { name: 'by_count', args: [BY_EVENT_COUNT, 0, 4], files: ['segment_000000', 'segment_000001'],
+      held: [4, 2] },
+    { name: 'by_size', args: [BY_SIZE], files: ['segment_000000'], held: [6] },
+    { name: 'by_symbol', args: [BY_SYMBOL], files: ['symbol_1', 'symbol_2'], held: [3, 3] },
+].forEach(function(c) {
+    var dir = root + '/again_' + c.name;
+    function split(file) { return lrvx.splitSegment.apply(lrvx, [file, dir].concat(c.args)); }
+    function held() {
+        return lrvx.validateDataset(dir).totalSegments === c.files.length &&
+               c.files.every(function(f, i) { return events(dir + '/' + f + '.lrvx') === c.held[i]; });
+    }
+    for (var i = 0; i < 3; i++) {
+        check(splits(split(first), c.files.length) && held(), c.name + ', call ' + (i + 1));
+    }
+    check(refused(split(second)), c.name + ' of another recording is refused');
+    var expected = 'lrvx_segment_split: ' + c.files.map(function(f) {
+        return 'Cannot write output file: ' + dir + '/' + f +
+               '.lrvx: there is another file of this name';
+    }).join('; ');
+    check(lrvx.lastError() === expected, 'lastError() names every part in the way: ' + lrvx.lastError());
+    check(held() && splits(split(first), c.files.length), 'and the parts are those of the first');
+});
+
+check(splits(lrvx.splitSegment(first, root + '/left_out'), 2), 'every argument left out: an hour a file');
+check(splits(lrvx.splitSegment(first, root + '/zero_time', BY_TIME, 0, 0), 2), '0 ns is an hour too');
+check(splits(lrvx.splitSegment(first, root + '/zero_count', BY_EVENT_COUNT, 0, 0), 1),
+      '0 events are the default');
+check(refused(lrvx.splitSegment(first, root + '/negative', BY_TIME, -5)) &&
+      lrvx.lastError() === 'lrvx_segment_split: Split interval is negative: -5 ns',
+      'a negative interval: ' + lrvx.lastError());
+check(splits(lrvx.splitSegment(first, root + '/negative_count', BY_EVENT_COUNT, -5, 4), 2),
+      'which a split by count does not look at');
+check(splits(lrvx.splitSegment(first, root + '/one_byte', BY_SIZE, 0, 1), 6),
+      'one byte a file: every event has its own');
+check(splits(lrvx.splitSegment(first, root + '/zero_size', BY_SIZE, 0, 0), 1), '0 bytes are the default');
+check(lrvx.lastError() === '', 'a split that works clears lastError(): ' + lrvx.lastError());
+var thrown = null;
+try { lrvx.splitSegment(first, root + '/negative_size', BY_SIZE, 0, -1); } catch (e) { thrown = e; }
+check(thrown instanceof RangeError && events(root + '/negative_size/segment_000000.lrvx') === -1,
+      'a negative perFile throws and writes nothing: ' + thrown);
+check(refused(lrvx.splitSegment(first, root + '/mode', 7)) &&
+      lrvx.lastError() === 'lrvx_segment_split: Unknown split mode: 7', 'mode 7: ' + lrvx.lastError());
+var format = lrvx.exportSegment(first, root + '/format/tape.csv', 9);
+check(format.success === false && format.eventsExported === 0 &&
+      lrvx.lastError() === 'lrvx_segment_export: Unknown export format: 9',
+      'format 9: ' + lrvx.lastError());
+check(events(root + '/format/tape.csv') === -1, 'and no file');
+
+// ---- mergeSegments: a file or a directory ----
+lrvx.recompressSegment(first, root + '/two/a.lrvx', 0);
+lrvx.recompressSegment(third, root + '/two/b.lrvx', 0);
+['day.lrvx', 'day.floxlog'].forEach(function(name) {
+    var file = root + '/file_' + name + '/' + name;
+    check(lrvx.mergeSegments(root + '/two', file) === true && lrvx.lastError() === '',
+          'mergeSegments to ' + name);
+    check(events(file) === 12, 'which is a segment with the events of both');
+    check(lrvx.mergeSegments(root + '/two', file) === true && events(file) === 12 &&
+          lrvx.validateDataset(root + '/file_' + name).totalSegments === 1,
+          'a second merge writes over it');
+});
+// A writer makes its directory, whatever the extension.
+var taken = new DataWriter(root + '/taken.lrvx');
+taken.writeTrade(START, START, 100.0, 1.0, 50, 1, true);
+taken.destroy();
+[['/plain', 1, 12], ['/plain.bin', 1, 12], ['/taken.lrvx', 2, 13]].forEach(function(c) {
+    check(lrvx.mergeSegments(root + '/two', root + c[0]) === true && lrvx.lastError() === '',
+          'mergeSegments to the directory ' + c[0]);
+    var d = lrvx.validateDataset(root + c[0]);
+    check(events(root + c[0]) === -1 && d.totalSegments === c[1] && d.totalEvents === c[2],
+          'which has ' + c[1] + ' segment(s) with ' + c[2] + ' events');
+});
+
+lrvx.recompressSegment(first, root + '/partial/a.lrvx', 0);
+var unreadable = root + '/partial/text.lrvx';
+lrvx.exportSegment(first, unreadable, CSV);
+var reason = 'lrvx_segment_merge: merged 1 segment(s); errors: Cannot open: ' + unreadable;
+var fresh = root + '/partial_out/day.lrvx';
+check(lrvx.mergeSegments(root + '/partial', fresh) === false && lrvx.lastError() === reason,
+      'a partial merge: ' + lrvx.lastError());
+check(events(fresh) === 6, 'writes what could be read');
+var older = root + '/older/day.lrvx';
+lrvx.recompressSegment(tape, older, 0);
+lrvx.extractSymbols(older, older, [1]);
+check(lrvx.mergeSegments(root + '/partial', older) === false && lrvx.lastError().indexOf(reason) === 0,
+      'but not over an older file: ' + lrvx.lastError());
+check(events(older) === 3, 'which has its three events');
+
+// ---- metadata.json goes with the events ----
+function record(name, symbols) {
+    var h = new BinaryLogRecorderHook(root + '/' + name, 0, 0, 'none', 'binance', 'spot');
+    symbols.forEach(function(s) { h.addSymbol(s[0], s[1], '', 'USDT', 2, 5); });
+    var recorder = h._asRecorderHandle();
+    __lrvx_recorder_on_start(recorder);
+    symbols.forEach(function(s) {
+        __lrvx_recorder_on_trade(recorder, s[0], 100.0, 1.0, true, START + s[2] * SEC);
+    });
+    __lrvx_recorder_on_stop(recorder);
+    h.destroy();
+    return root + '/' + name;
+}
+function names(dir) {
+    var reader = new MergedTapeReader([dir]);
+    var trades = reader.readTrades().length;
+    var out = reader.symbolTable().map(function(s) { return s.exchange + ':' + s.name; }).sort();
+    reader.destroy();
+    return trades + ' ' + out.join();
+}
+var named = record('named', [[7, 'BTCUSDT', 0n], [8, 'ETHUSDT', 1n], [7, 'BTCUSDT', 2n]]);
+var namedTape = root + '/named_out/tape.lrvx';
+check(lrvx.mergeSegments(named, namedTape) === true &&
+      names(root + '/named_out') === '3 binance:BTCUSDT,binance:ETHUSDT',
+      'after mergeSegments: ' + names(root + '/named_out'));
+check(lrvx.extractSymbols(namedTape, root + '/named_symbol/x.lrvx', [7]) === 2 &&
+      names(root + '/named_symbol') === '2 binance:BTCUSDT',
+      'after extractSymbols: ' + names(root + '/named_symbol'));
+check(lrvx.splitSegment(namedTape, root + '/named_parts', BY_SYMBOL).success === true &&
+      names(root + '/named_parts') === '3 binance:BTCUSDT,binance:ETHUSDT',
+      'after splitSegment: ' + names(root + '/named_parts'));
+check(lrvx.exportSegment(namedTape, root + '/named_binary/x.lrvx', BINARY, 0, 0, [8]).success === true &&
+      names(root + '/named_binary') === '1 binance:ETHUSDT',
+      'after exportSegment: ' + names(root + '/named_binary'));
+
+var unnamed;
+lrvx.mergeSegments(root + '/two', root + '/unnamed/day.lrvx');
+try { unnamed = names(root + '/unnamed'); } catch (e) { unnamed = 'none'; }
+check(unnamed === 'none', 'an input without a metadata.json gives none: ' + unnamed);
+
+var renamed = record('renamed', [[7, 'ETHUSDT', 5n]]);
+var conflict = root + '/named_out/more.lrvx';
+check(lrvx.mergeSegments(renamed, conflict) === false, 'one id of two instruments is a failure');
+check(lrvx.lastError() === 'lrvx_segment_merge: Cannot write output file: ' + conflict +
+      ': Symbol 7 is BTCUSDT (binance spot) in ' + root + '/named_out/metadata.json and ' +
+      'ETHUSDT (binance spot) in ' + renamed + '/metadata.json', lrvx.lastError());
+check(events(conflict) === -1, 'which writes no segment');
+check(names(root + '/named_out') === '3 binance:BTCUSDT,binance:ETHUSDT', 'and nothing changed');
+
+// ---- ._* beside the segments ----
+lrvx.recompressSegment(first, root + '/mac/tape.lrvx', 0);
+lrvx.exportSegment(first, root + '/mac/._tape.lrvx', CSV);
+check(lrvx.validateSegment(root + '/mac/._tape.lrvx') === false, '._tape.lrvx is no segment');
+var mac = lrvx.validateDataset(root + '/mac');
+check(mac.valid === true && mac.totalSegments === 1 && mac.corruptedSegments === 0 &&
+      mac.totalEvents === 6, 'validateDataset leaves it out');
+var macReader = new DataReader(root + '/mac');
+check(macReader.count === 6, 'so does DataReader');
+macReader.destroy();
+var macMerged = lrvx.mergeDir(root + '/mac', root + '/mac_merged');
+check(macMerged.success === true && macMerged.segmentsMerged === 1 && macMerged.eventsWritten === 6 &&
+      macMerged.errors.length === 0, 'and mergeDir: ' + macMerged.errors.join(' | '));
+check(lrvx.mergeSegments(root + '/mac', root + '/mac_file/day.lrvx') === true && lrvx.lastError() === '',
+      'and mergeSegments');
+check(splits(lrvx.splitSegment(first, root + '/mac', BY_SYMBOL), 2) &&
+      lrvx.validateDataset(root + '/mac').totalSegments === 3, 'a split goes beside it');
 
 if (failed > 0) {
     console.log('\n' + failed + ' check(s) failed');

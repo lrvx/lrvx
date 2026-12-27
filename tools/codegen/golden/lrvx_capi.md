@@ -1649,7 +1649,7 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 - `void lrvx_binary_log_recorder_hook_stats_p(void * hook, void * out)`
 - `void lrvx_segment_merge_full_p(const char * input_paths, size_t num_paths, const char * output_dir, const char * output_name, uint8_t sort, void * out)`
 - `void lrvx_segment_merge_dir_p(const char * input_dir, const char * output_dir, void * out)`
-- `void lrvx_segment_split_p(const char * input_path, const char * output_dir, uint8_t mode, int64_t time_interval_ns, uint64_t events_per_file, void * out)`
+- `void lrvx_segment_split_p(const char * input_path, const char * output_dir, uint8_t mode, int64_t time_interval_ns, uint64_t per_file, void * out)`
 - `void lrvx_segment_export_p(const char * input_path, const char * output_path, uint8_t format, int64_t from_ns, int64_t to_ns, const uint32_t * symbols, uint32_t num_symbols, void * out)`
 - `void lrvx_segment_validate_full_p(const char * path, uint8_t verify_crc, uint8_t verify_timestamps, void * out)`
 - `void lrvx_dataset_validate_p(const char * data_dir, void * out)`
@@ -1764,7 +1764,7 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 - `LrvxMergeResult lrvx_segment_merge_full(const char * input_paths, size_t num_paths, const char * output_dir, const char * output_name, uint8_t sort)`
 - `LrvxMergeResult lrvx_segment_merge_dir(const char * input_dir, const char * output_dir)`
 - `uint8_t lrvx_segment_merge_dir_report(const char * input_dir, const char * output_dir, LrvxMergeResult * result_out, char * output_path_out, size_t output_path_len, char * errors_out, size_t errors_len)`
-- `LrvxSplitResult lrvx_segment_split(const char * input_path, const char * output_dir, uint8_t mode, int64_t time_interval_ns, uint64_t events_per_file)`
+- `LrvxSplitResult lrvx_segment_split(const char * input_path, const char * output_dir, uint8_t mode, int64_t time_interval_ns, uint64_t per_file)`
 - `LrvxExportResult lrvx_segment_export(const char * input_path, const char * output_path, uint8_t format, int64_t from_ns, int64_t to_ns, const uint32_t * symbols, uint32_t num_symbols)`
 - `uint8_t lrvx_segment_recompress(const char * input_path, const char * output_path, uint8_t compression)`
 - `uint64_t lrvx_segment_extract_symbols(const char * input_path, const char * output_path, const uint32_t * symbols, uint32_t num_symbols)`

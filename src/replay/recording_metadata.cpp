@@ -426,7 +426,35 @@ class MetadataReader : private util::JsonText
     {
       return read(meta.lrvx_version);
     }
+    if (key == "custom")
+    {
+      return custom(meta.custom);
+    }
     return skip();
+  }
+
+  bool custom(std::map<std::string, std::string>& out)
+  {
+    if (peek() != '{')
+    {
+      return skip();
+    }
+    return members(
+        [&](const std::string& key)
+        {
+          const char first = peek();
+          if (first == '{' || first == '[' || first == 'n')
+          {
+            return skip();
+          }
+          std::string text;
+          if (!(first == '"' ? string(text) : literal(text)))
+          {
+            return false;
+          }
+          out[key] = std::move(text);
+          return true;
+        });
   }
 
   // Why a text was refused, when it is not simply malformed.

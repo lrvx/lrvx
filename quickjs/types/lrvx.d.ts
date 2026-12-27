@@ -985,7 +985,9 @@ declare const lrvx: {
     /** `true` only when every input was merged and at least one event was
      *  written. `false` when no segment was merged, and when some inputs
      *  could not be opened or are damaged while the others were written;
-     *  `lastError()` says which. */
+     *  `lastError()` says which. `outputPath` with the extension `.lrvx` or
+     *  `.floxlog` is the file to write; any other, and one that is a
+     *  directory, is the directory to write to. */
     mergeSegments(inputDir: string, outputPath: string): boolean;
     /** `outputPath` is the segment that was written (`''` when none was).
      *  `errors` has one entry for everything that went wrong, among them
@@ -1002,12 +1004,14 @@ declare const lrvx: {
         errors: string[];
     };
     /** Split one segment into several. `mode`: 0 by time (`timeIntervalNs`
-     *  per file), 1 by event count (`eventsPerFile`), 2 by size, 3 by symbol.
-     *  A zero or omitted interval or count takes the engine's default. The
-     *  files are put in place together; on `success: false` none is, and
-     *  `lastError()` has the reason. */
+     *  per file), 1 by event count (`perFile` events), 2 by size (`perFile`
+     *  bytes), 3 by symbol. Zero or omitted is an hour, 1,000,000 events or
+     *  256 MB. The files are put in place together; on `success: false` none
+     *  is, and `lastError()` has the reason, such as a file in `outputDir`
+     *  that has the name of a part and is not that part from an earlier
+     *  call. */
     splitSegment(inputPath: string, outputDir: string, mode?: number,
-                 timeIntervalNs?: number | bigint, eventsPerFile?: number): {
+                 timeIntervalNs?: number | bigint, perFile?: number | bigint): {
         success: boolean;
         segmentsCreated: number;
         eventsWritten: number;

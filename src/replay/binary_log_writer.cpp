@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace lrvx::replay
 {
@@ -41,51 +42,45 @@ BinaryLogWriter::BinaryLogWriter(WriterConfig config) : _config(std::move(config
 
 BinaryLogWriter::~BinaryLogWriter() { close(); }
 
-BinaryLogWriter::BinaryLogWriter(BinaryLogWriter&& other) noexcept
-    : _config(std::move(other._config)),
-      _stats(other._stats),
-      _file(other._file),
-      _current_path(std::move(other._current_path)),
-      _buffer(std::move(other._buffer)),
-      _segment_header(other._segment_header),
-      _segment_bytes(other._segment_bytes),
-      _header_written(other._header_written),
-      _index_entries(std::move(other._index_entries)),
-      _events_since_last_index(other._events_since_last_index),
-      _block_buffer(std::move(other._block_buffer)),
-      _compress_buffer(std::move(other._compress_buffer)),
-      _block_event_count(other._block_event_count),
-      _block_first_timestamp(other._block_first_timestamp),
-      _payload_buffer(std::move(other._payload_buffer)),
-      _failed(other._failed)
-{
-  other._file = nullptr;
-}
+BinaryLogWriter::BinaryLogWriter(BinaryLogWriter&& other) noexcept { takeFrom(other); }
 
 BinaryLogWriter& BinaryLogWriter::operator=(BinaryLogWriter&& other) noexcept
 {
   if (this != &other)
   {
     close();
-    _config = std::move(other._config);
-    _stats = other._stats;
-    _file = other._file;
-    _current_path = std::move(other._current_path);
-    _buffer = std::move(other._buffer);
-    _segment_header = other._segment_header;
-    _segment_bytes = other._segment_bytes;
-    _header_written = other._header_written;
-    _index_entries = std::move(other._index_entries);
-    _events_since_last_index = other._events_since_last_index;
-    _block_buffer = std::move(other._block_buffer);
-    _compress_buffer = std::move(other._compress_buffer);
-    _block_event_count = other._block_event_count;
-    _block_first_timestamp = other._block_first_timestamp;
-    _payload_buffer = std::move(other._payload_buffer);
-    _failed = other._failed;
-    other._file = nullptr;
+    takeFrom(other);
   }
   return *this;
+}
+
+void BinaryLogWriter::takeFrom(BinaryLogWriter& other) noexcept
+{
+  _config = std::move(other._config);
+  _stats = other._stats;
+  _file = std::exchange(other._file, nullptr);
+  _current_path = std::move(other._current_path);
+  _buffer = std::move(other._buffer);
+  _segment_header = other._segment_header;
+  _segment_bytes = other._segment_bytes;
+  _segment_number = other._segment_number;
+  _header_written = other._header_written;
+  _index_entries = std::move(other._index_entries);
+  _events_since_last_index = other._events_since_last_index;
+  _block_buffer = std::move(other._block_buffer);
+  _compress_buffer = std::move(other._compress_buffer);
+  _sort_buffer = std::move(other._sort_buffer);
+  _block_event_count = other._block_event_count;
+  _block_first_timestamp = other._block_first_timestamp;
+  _last_block_max_ts = other._last_block_max_ts;
+  _have_last_block = other._have_last_block;
+  _last_event_ts = other._last_event_ts;
+  _have_last_event_ts = other._have_last_event_ts;
+  _segment_has_inversion = other._segment_has_inversion;
+  _payload_buffer = std::move(other._payload_buffer);
+  _failed = other._failed;
+  // Taken away, or closing `other` would write a metadata.json of its own.
+  _metadata = std::exchange(other._metadata, std::nullopt);
 }
 
 std::filesystem::path BinaryLogWriter::generateSegmentPath()

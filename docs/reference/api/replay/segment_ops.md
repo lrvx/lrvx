@@ -78,6 +78,25 @@ over the output when it is complete.
 * Missing output directories are created, except by a text export. An output path without a
   directory is in the current one.
 
+## `metadata.json`
+
+A segment written to another directory takes the `metadata.json` of its input directory with it:
+the exchange, the scales, and the names of the symbols the segment holds. The counts and the time
+range are those of the events written. Text that differs between the input directories is left out,
+and a `metadata.json` that is already at the output is extended.
+
+None is written, and one at the output stays as it is, when
+
+- an input directory has none, or the inputs are of different exchanges, kinds of instrument or
+  scales;
+- the output directory holds other segments and no `metadata.json`. A list without their symbols
+  would make `MergedTapeReader` leave their events out.
+
+The log says why, except when no input directory has one. With a `metadata` in the `WriterConfig`
+that is what the file is written from, and the ones of the inputs are not read. When the files give
+one symbol id to two instruments, an event of that symbol cannot be written, and the operation fails
+with an error that names the symbol.
+
 ## Inputs that are damaged
 
 An input is read whole when every record and block of it could be decoded and matched its checksum.
@@ -103,7 +122,7 @@ Combines multiple segments into a single file, optionally sorting by timestamp.
 struct MergeConfig
 {
   std::filesystem::path output_dir;
-  std::string output_name;
+  std::string output_name;    // ".lrvx" is added when it has no extension of a segment
   bool create_index{true};
   uint16_t index_interval{kDefaultIndexInterval};  // 1000
   CompressionType compression{CompressionType::None};
@@ -153,6 +172,7 @@ struct SplitConfig
   std::filesystem::path output_dir;
   SplitMode mode{SplitMode::ByTime};
 
+  // 0 in any of the three is its default. A negative interval is an error.
   int64_t time_interval_ns{3600LL * 1000000000LL};  // 1 hour
   uint64_t events_per_file{1000000};
   uint64_t bytes_per_file{256ull << 20};            // 256 MB
@@ -187,8 +207,11 @@ auto result = SegmentOps::split("/data/large.lrvx", config);
 The parts are put in place together, when all of them are written. A name that an earlier part of
 the same call has gets `_2`, `_3`, ... before the extension: `20240101_000000.lrvx`,
 `20240101_000000_2.lrvx`. That happens when an event goes back to an earlier interval, when
-intervals are shorter than a second, and when `splitDirectory` splits several segments. A file that
-an earlier call left under the same name is replaced.
+intervals are shorter than a second, and when `splitDirectory` splits several segments.
+
+A file that is there already is replaced when it is one of the inputs or the same part from an
+earlier call, so the same call can be repeated. Any other file under the name of a part, for example
+a part of another recording, is an error, and nothing is written.
 
 ## Export
 
@@ -251,6 +274,10 @@ ExportConfig config{
 auto result = SegmentOps::exportData("/data/market.lrvx", config);
 ```
 
+`exportDirectory` with `ExportFormat::Binary` writes one segment with the events of all the segments
+that pass the filters, in the order of time. When none does, `success` is `true`, the counts are 0
+and nothing is written.
+
 ## Other Operations
 
 ### Recompress
@@ -266,8 +293,7 @@ SegmentOps::recompress("/data/uncompressed.lrvx",
 `filter`, `extractSymbols` and `extractTimeRange` write to `output_dir` / `output_filename` of their
 `WriterConfig`; the `output_path` argument does not choose the file. Without an `output_filename`
 the writer names its files in `output_dir` and rotates them as it goes, and the ones it has closed
-stay after a failure. If the config carries `metadata`, `metadata.json` is written once the output
-is in place.
+stay after a failure.
 
 All four take an optional `error`. It is empty when the operation ran, so a count of 0 with an empty
 `error` means that nothing matched.

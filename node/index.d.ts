@@ -2809,7 +2809,7 @@ export interface DatasetValidationResult {
   lastTimestamp: bigint;
 }
 
-/** Result of `mergeDir(dir, outputPath)`. */
+/** Result of `mergeDir(dir, outputDir)`. */
 export interface MergeDirResult {
   success: boolean;
   segmentsMerged: number;
@@ -2863,28 +2863,32 @@ export function validateDataset(dir: string): DatasetValidationResult;
  *  every input was merged and at least one event was written, as
  *  `mergeDir`'s `success` is; `false` when none was merged and when some
  *  could not be opened or are damaged while the others were written.
- *  `lastError()` says which. */
+ *  `lastError()` says which. `outputPath` with the extension `.lrvx` or
+ *  `.floxlog` is the file to write; any other, and one that is a directory,
+ *  is the directory to write to. */
 export function mergeSegments(inputPath: string, outputPath: string): boolean;
-/** Merge every segment under a directory into one output. */
-export function mergeDir(dir: string, outputPath: string): MergeDirResult;
+/** Merge every segment under a directory into one segment in `outputDir`. */
+export function mergeDir(dir: string, outputDir: string): MergeDirResult;
 /**
  * Split an input segment by `mode`. `splitArg` interpretation:
  *   - `mode="time"`           → nanoseconds per slice (default 3,600,000,000,000 = 1h)
- *   - `mode="event_count"`    → events per slice
- *   - `mode="size"`           → bytes per slice
+ *   - `mode="event_count"`    → events per slice (default 1,000,000)
+ *   - `mode="size"`           → bytes per slice (default 256 MB)
  *   - `mode="symbol"`         → ignored (one slice per distinct symbol id)
  *
- * `bufferSize` controls the writer buffer in events (default 1,000,000).
+ * 0 is the default too. `eventsPerFile` is the older place of the events per
+ * slice, read when `splitArg` is left out or 0.
  *
  * The files are put in place together. On `success: false` none is, and
- * `lastError()` has the reason.
+ * `lastError()` has the reason, such as a file in `outputDir` that has the
+ * name of a part and is not that part from an earlier call.
  */
 export function split(
   inputPath: string,
   outputDir: string,
   mode?: SplitMode,
   splitArg?: number | bigint,
-  bufferSize?: number | bigint,
+  eventsPerFile?: number | bigint,
 ): SplitResult;
 /**
  * Export a segment to JSON / JSON-Lines / re-encoded binary, optionally

@@ -1257,7 +1257,7 @@ lrvx.permutationTest([1,2,3], [4,5,6], 10000);  // p-value
 
 ```javascript
 lrvx.validateSegment("/path/to/segment.flx");
-lrvx.mergeSegments("/path/to/input_dir", "/path/to/output_dir");
+lrvx.mergeSegments("/path/to/input_dir", "/path/to/merged.lrvx");
 ```
 
 ## IDE Support
@@ -10744,7 +10744,7 @@ Surface: 122 classes, 88 functions, 63 constants.
 - `skewness(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
 - `slope(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], length: typing.SupportsInt | typing.SupportsIndex = 1) -> numpy.typing.NDArray[numpy.float64]`
 - `sma(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
-- `split(input_path: str, output_dir: str, mode: str = 'time', time_interval_ns: typing.SupportsInt | typing.SupportsIndex = 3600000000000, events_per_file: typing.SupportsInt | typing.SupportsIndex = 1000000) -> dict`
+- `split(input_path: str, output_dir: str, mode: str = 'time', time_interval_ns: typing.SupportsInt | typing.SupportsIndex = 3600000000000, events_per_file: typing.SupportsInt | typing.SupportsIndex = 1000000, bytes_per_file: typing.SupportsInt | typing.SupportsIndex = 268435456) -> dict`
 - `stochastic(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], k_period: typing.SupportsInt | typing.SupportsIndex = 14, d_period: typing.SupportsInt | typing.SupportsIndex = 3) -> dict`
 - `tema(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
 - `trade_pnl(signal_long: typing.Annotated[numpy.typing.ArrayLike, numpy.int8], signal_short: typing.Annotated[numpy.typing.ArrayLike, numpy.int8], log_returns: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
@@ -15792,11 +15792,29 @@ failure that names the file, and nothing is written; `merge` and `merge_dir` hav
 own, below. The tail of a segment that is still being written, cut short at the end of the file, is
 not damage.
 
+### `metadata.json`
+
+A segment written to another directory takes the `metadata.json` of its input directory with it:
+the exchange, the scales, and the names of the symbols the segment holds. The counts and the time
+range are those of the events written. Text that differs between the input directories is left out,
+and a `metadata.json` that is already at the output is extended.
+
+None is written, and one at the output stays as it is, when
+
+- an input directory has none, or the inputs are of different exchanges, kinds of instrument or
+  scales;
+- the output directory holds other segments and no `metadata.json`. A list without their symbols
+  would make `MergedTapeReader` leave their events out.
+
+The log says why. When the files give one symbol id to two instruments, an event of that symbol
+cannot be written, and the operation fails with an error that names the symbol.
+
 ## Merge
 
 ### `merge(input_paths, output_dir, output_name="merged", compression="none", sort=True) -> dict`
 
-Merge multiple segment files into one.
+Merge multiple segment files into one. `output_name` gets the extension `.lrvx` when it has no
+extension of a segment (`.lrvx`, `.floxlog`).
 
 ```python
 result = lrvx.merge(
@@ -15840,7 +15858,7 @@ binding and the C API: `lrvx_segment_merge`, Node and QuickJS `mergeSegments` an
 
 ## Split
 
-### `split(input_path, output_dir, mode="time", time_interval_ns=3600000000000, events_per_file=1000000) -> dict`
+### `split(input_path, output_dir, mode="time", time_interval_ns=3600000000000, events_per_file=1000000, bytes_per_file=268435456) -> dict`
 
 Split a segment file into multiple files.
 
@@ -15858,11 +15876,15 @@ result = lrvx.split(
 | `mode` | `str` | `"time"` | Split mode: `"time"`, `"event_count"`, `"size"`, `"symbol"` |
 | `time_interval_ns` | `int` | 1 hour | Time interval for `"time"` mode |
 | `events_per_file` | `int` | 1000000 | Events per file for `"event_count"` mode |
+| `bytes_per_file` | `int` | 256 MB | Size at which `"size"` mode starts the next file |
 
 The files are put in place together, when the whole input was read and all of them are written. A
 name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension, for
-example when an event goes back to an earlier hour. A file that an earlier call left under the same
-name is replaced.
+example when an event goes back to an earlier hour.
+
+A file that is there already is replaced when it is the input or the same part from an earlier call,
+so the same call can be repeated. Any other file under the name of a part, for example a part of
+another recording, is an error (`there is another file of this name`), and nothing is written.
 
 **Returns dict:**
 
@@ -18054,18 +18076,22 @@ whole or the output cannot be written. `lrvx.lastError()` then returns the reaso
 with the C function's name and names the file. Each of the three clears it on entry, so `''` means
 the call did not fail; an extract that matched nothing returns `0` with `''`.
 `FundingSchedule.loadTape(path)` reports a file it could not open the same way. `split` and
-`exportData` return `success: false` with counts of 0, and leave the reason there too.
+`exportData` return `success: false` with counts of 0, and leave the reason there too; both clear it
+on entry.
 
 All of them write to a temporary file in the directory of the output and rename it over the output
 when it is complete. The output may be the input itself, which only a text export (`csv`, `json`,
 `jsonlines`) refuses, and after a failure a file that was at the output is as it was. `split` puts
 its files in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ...
-before the extension.
+before the extension. A file that is there already is replaced when it is the input or the same part
+from an earlier call; any other is an error, and nothing is written.
+
+[`metadata.json`](../python/segment_ops.md#metadatajson) goes with the segments.
 
 `validate(path, verifyCrc?, verifyTimestamps?)` checks CRCs and timestamp order unless told not to:
 a flag left out (or `undefined`) is on, and `false` turns that check off. Both used to be ignored.
 
-`mergeDir(dir, outputPath)` returns `{ success, segmentsMerged, eventsWritten, bytesWritten,
+`mergeDir(dir, outputDir)` returns `{ success, segmentsMerged, eventsWritten, bytesWritten,
 outputPath, errors }`. `outputPath` is the segment that was written (`""` when none was) and
 `errors` has one string for everything that went wrong, `"Cannot open: <path>"` for each input that
 was skipped while the others were merged. A damaged input is named there as well and gives the events
@@ -18082,7 +18108,9 @@ the rule `mergeDir`'s `success` does: `true` only when every input was merged an
 event was written. It returns `false` when no segment was merged, and `false` when some inputs
 could not be opened or are damaged while the others were merged: the output is then written from
 what could be read, and `lastError()` reads `merged N segment(s); errors: Cannot open: <path>; ...`.
-Such a partial result does not replace a file that is already at the output.
+Such a partial result does not replace a file that is already at the output. `outputPath` with the
+extension `.lrvx` or `.floxlog` is the file to write; any other, and one that is a directory, is the
+directory to write to.
 
 ```javascript
 if (!lrvx.recompress('in.lrvx', 'out.lrvx', 'lz4')) {
@@ -19871,7 +19899,7 @@ Calendar unit constants: `Partitioner.CALENDAR_HOURLY = 0`, `CALENDAR_DAILY = 1`
 from lrvx.tools import validate_segment, merge_segments, merge_dir, split_segment, export_segment
 
 validate_segment("path/to/seg")            # bool
-merge_segments("input_dir", "output.bin")  # bool
+merge_segments("input_dir", "merged.lrvx")  # bool
 ```
 
 | Function | Returns | Description |
@@ -19879,9 +19907,9 @@ merge_segments("input_dir", "output.bin")  # bool
 | `validate_segment(path)` | `bool` | Quick validation |
 | `validate_segment_full(path, verify_crc=True, verify_timestamps=True)` | `SegmentValidation` | Full validation |
 | `validate_dataset(data_dir)` | `DatasetValidation` | Validate all segments in directory. Clears `last_error()` on entry; a directory that is missing or cannot be listed leaves the reason there |
-| `merge_segments(input_dir, output_path)` | `bool` | Merge directory into one file |
+| `merge_segments(input_dir, output_path)` | `bool` | Merge directory into one file. `output_path` with the extension `.lrvx` or `.floxlog` is that file; any other, and one that is a directory, is the directory to write to |
 | `merge_dir(input_dir, output_dir)` | `MergeResult` | Merge with result metadata: the counts, `output_path` (the segment written, `""` when none was) and `errors` (a `List[str]`, `"Cannot open: <path>"` for each input that was skipped, and a line for each damaged one, which gives the events that could be read) |
-| `split_segment(input_path, output_dir, mode=0, time_interval_ns=0, events_per_file=0)` | `SplitResult` | Split segment |
+| `split_segment(input_path, output_dir, mode=0, time_interval_ns=0, events_per_file=0, bytes_per_file=0)` | `SplitResult` | Split a segment by time (mode 0), count of events (1), size (2) or symbol (3); 0 is an hour, 1,000,000 events or 256 MB |
 | `export_segment(input_path, output_path, format=0, from_ns=0, to_ns=0, symbols=[])` | `ExportResult` | Export to CSV or other format |
 | `recompress_segment(input_path, output_path, compression=1)` | `bool` | Recompress |
 | `extract_symbols(input_path, output_path, symbols)` | `int` | Extract specific symbols |
@@ -19893,13 +19921,17 @@ also importable from `lrvx.tools`) then returns the reason: a string that opens 
 function's name and names the file. Each of the three clears it on entry, so `""` means the call
 did not fail; an extract that matched nothing returns `0` with `""`.
 `FundingSchedule.load_tape(path)` reports a file it could not open the same way. `split_segment` and
-`export_segment` return `success` `False` with counts of 0, and leave the reason there too.
+`export_segment` return `success` `False` with counts of 0, and leave the reason there too; both
+clear it on entry.
 
 All of them write to a temporary file in the directory of the output and rename it over the output
 when it is complete. The output may be the input itself, which only a text export (CSV, JSON, JSON
 lines) refuses, and after a failure a file that was at the output is as it was. `split_segment` puts
 its files in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ...
-before the extension.
+before the extension. A file that is there already is replaced when it is the input or the same part
+from an earlier call; any other is an error, and nothing is written.
+
+[`metadata.json`](../python/segment_ops.md#metadatajson) goes with the segments.
 
 `validate_segment` and `merge_segments` clear it on entry as well. `validate_segment` returns
 `False` both for a segment that fails its checks and for a file that could not be read; only the
@@ -20491,7 +20523,8 @@ Segment directories use the `.lrvx` extension.
 ```javascript
 lrvx.validateSegment('/path/to/segment.lrvx');
 
-// Second argument is an OUTPUT FILE PATH, not a directory.
+// A path with the extension .lrvx or .floxlog is the file to write; any other,
+// and one that is a directory, is the directory to write to.
 lrvx.mergeSegments('/path/to/input_dir', '/path/to/merged.lrvx');
 ```
 
@@ -20500,20 +20533,21 @@ Extended operations:
 | Call | Description |
 |------|-------------|
 | `lrvx.mergeDir(inputDir, outputDir)` | Merge a directory into an output directory. Returns `{ success, segmentsMerged, eventsWritten, bytesWritten, outputPath, errors }`, the object Node's `mergeDir` returns: `outputPath` is the segment written (`''` when none was) and `errors` an array with one string per thing that went wrong, `"Cannot open: <path>"` for an input that was skipped, and one for a damaged input, which gives the events that could be read |
-| `lrvx.splitSegment(inputPath, outputDir, mode, timeIntervalNs, eventsPerFile)` | Split one segment into many. The files are put in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension |
+| `lrvx.splitSegment(inputPath, outputDir, mode, timeIntervalNs, perFile)` | Split one segment into many: by time (mode 0, `timeIntervalNs` a file), by count (1, `perFile` events), by size (2, `perFile` bytes) or by symbol (3). The files are put in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension. A file that is there already is replaced when it is the input or the same part from an earlier call; any other is an error, and nothing is written |
 | `lrvx.exportSegment(inputPath, outputPath, format, fromNs, toNs, symbols)` | Export a range to another format. A text format does not take the input itself as the output |
 | `lrvx.validateSegmentFull(path, verifyCrc, verifyTimestamps)` | Full validation. Both checks are on when the flag is left out; pass `false` to turn one off |
 | `lrvx.validateDataset(dataDir)` | Validate every segment in a dataset directory. Returns `{ valid, totalSegments, validSegments, corruptedSegments, totalEvents, totalBytes, firstTimestamp, lastTimestamp }`; the two timestamps are nanoseconds as `BigInt` |
 | `lrvx.recompressSegment(inputPath, outputPath, level)` | Recompress at a different level |
-| `lrvx.extractSymbols(inputPath, outputDir, symbols)` | Extract selected symbols |
+| `lrvx.extractSymbols(inputPath, outputPath, symbols)` | Extract selected symbols |
 | `lrvx.extractTimeRange(inputPath, outputPath, fromNs, toNs)` | Extract a time window |
-| `lrvx.lastError()` | Why the last `recompressSegment` returned `false` or the last `extractSymbols` / `extractTimeRange` returned `0`: a string that opens with the C function's name and names the file that could not be read whole or written. Each of the three clears it on entry, so `''` means the call did not fail; an extract that matched nothing returns `0` with `''`. `splitSegment` and `exportSegment` leave the reason here when `success` is `false`. `validateSegment` and `mergeSegments` clear it too: `validateSegment` returns `false` for a segment that fails its checks (`''`) and for a file that could not be read (the reason), and `mergeSegments` returns `true` only when every input was merged and at least one event was written, as `mergeDir`'s `success` does: it returns `false` with the reason when no segment was merged, and `false` with `merged N segment(s); errors: Cannot open: <path>; ...` when some inputs could not be opened or are damaged (the output is still written from what could be read) |
+| `lrvx.lastError()` | Why the last `recompressSegment` returned `false` or the last `extractSymbols` / `extractTimeRange` returned `0`: a string that opens with the C function's name and names the file that could not be read whole or written. Each of the three clears it on entry, so `''` means the call did not fail; an extract that matched nothing returns `0` with `''`. `splitSegment` and `exportSegment` clear it on entry too and leave the reason here when `success` is `false`. `validateSegment` and `mergeSegments` clear it too: `validateSegment` returns `false` for a segment that fails its checks (`''`) and for a file that could not be read (the reason), and `mergeSegments` returns `true` only when every input was merged and at least one event was written, as `mergeDir`'s `success` does: it returns `false` with the reason when no segment was merged, and `false` with `merged N segment(s); errors: Cannot open: <path>; ...` when some inputs could not be opened or are damaged (the output is still written from what could be read) |
 | `lrvx.version()` | The release the library was built from (`lrvx_version()`), the string Python reports as `lrvx.__version__` |
 
 The operations that write a segment or an export write to a temporary file in the directory of the
 output and rename it over the output when it is complete. The output may be the input itself, except
 for a text export, and after a failure a file that was at the output is as it was. A merge that
 could not read all of its inputs does not replace a file at the output either.
+[`metadata.json`](../python/segment_ops.md#metadatajson) goes with the segments.
 
 ---
 
@@ -22111,7 +22145,9 @@ void lrvx_binary_log_recorder_hook_stats_p(void* hook, void* out);
 // and lrvx_segment_merge_dir_report say too. It returns 0 when no segment was
 // merged, with the reason in the last error, and 0 when it merged some
 // segments and could not open others: the output is written from the ones
-// that opened, and the last error lists the ones it skipped.
+// that opened, and the last error lists the ones it skipped. output_path with
+// the extension of a segment (.lrvx, .floxlog) is the file to write; any
+// other, and one that is a directory, is the directory to write to.
 uint8_t lrvx_segment_validate(const char* path);
 uint8_t lrvx_segment_merge(const char* input_dir, const char* output_path);
 
@@ -22123,7 +22159,10 @@ uint8_t lrvx_segment_merge_dir_report(const char* input_dir, const char* output_
                                       char* output_path_out, size_t output_path_len,
                                       char* errors_out, size_t errors_len);
 
-// Full API (results written to out pointer, see struct definitions in header)
+// Full API (results written to out pointer, see struct definitions in header).
+// merge adds ".lrvx" to an output_name without the extension of a segment. A
+// file under the name of a part that split did not write is an error, and
+// nothing is written.
 void lrvx_segment_merge_full_p(const char* input_paths, size_t num_paths,
                                 const char* output_dir, const char* output_name,
                                 uint8_t sort, void* out);         // → LrvxMergeResult
@@ -22131,7 +22170,7 @@ void lrvx_segment_merge_dir_p(const char* input_dir,
                                const char* output_dir, void* out); // → LrvxMergeResult
 void lrvx_segment_split_p(const char* input_path, const char* output_dir,
                            uint8_t mode, int64_t time_interval_ns,
-                           uint64_t events_per_file, void* out);   // → LrvxSplitResult
+                           uint64_t per_file, void* out);          // → LrvxSplitResult
 void lrvx_segment_export_p(const char* input_path, const char* output_path,
                             uint8_t format, int64_t from_ns, int64_t to_ns,
                             const uint32_t* symbols, uint32_t num_symbols,

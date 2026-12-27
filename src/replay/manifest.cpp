@@ -9,6 +9,8 @@
 
 #include "lrvx/replay/ops/manifest.h"
 
+#include "segment_files.h"
+
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -246,7 +248,7 @@ bool SegmentManifest::isUpToDate() const
   // Check for new files
   for (const auto& entry : std::filesystem::directory_iterator(_data_dir))
   {
-    if (isSegmentExtension(entry.path().extension().string()))
+    if (detail::isSegmentFile(entry.path()))
     {
       auto found = std::find_if(_segments.begin(), _segments.end(),
                                 [&entry](const SegmentInfo& s)

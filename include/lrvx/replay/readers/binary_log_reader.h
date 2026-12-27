@@ -270,6 +270,25 @@ struct ReplayEvent
         return book_header.symbol_id;
     }
   }
+
+  void setSymbolId(uint32_t id)
+  {
+    switch (type)
+    {
+      case EventType::Trade:
+        trade.symbol_id = id;
+        break;
+      case EventType::OptionQuote:
+        option_quote.symbol_id = id;
+        break;
+      case EventType::PoolState:
+        pool_state_header.symbol_id = id;
+        break;
+      default:
+        book_header.symbol_id = id;
+        break;
+    }
+  }
 };
 
 struct SegmentInfo

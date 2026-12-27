@@ -10,6 +10,7 @@
 #include "lrvx/replay/ops/validator.h"
 
 #include "lrvx/replay/ops/index_builder.h"
+#include "segment_files.h"
 
 #include <algorithm>
 #include <cstring>
@@ -779,7 +780,7 @@ DatasetValidationResult DatasetValidator::validate(const std::filesystem::path& 
   for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec))
   {
     const auto& entry = *it;
-    if (entry.is_regular_file() && isSegmentExtension(entry.path().extension().string()))
+    if (entry.is_regular_file() && detail::isSegmentFile(entry.path()))
     {
       segment_paths.push_back(entry.path());
     }

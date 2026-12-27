@@ -689,37 +689,10 @@ bool MergedTapeReader::streamEvents(StreamCallback callback)
     const uint32_t ti = top.tape_index;
     ReplayEvent& ev = heads[ti];
 
-    // Apply symbol rekey + filter.
-    bool emit = true;
-    if (ev.type == EventType::Trade)
+    const uint32_t gid = globalIdForLocal(ti, ev.symbolId());
+    if (gid != 0 && symbolPassesFilter(gid))
     {
-      uint32_t gid = globalIdForLocal(ti, ev.trade.symbol_id);
-      if (gid == 0 || !symbolPassesFilter(gid))
-      {
-        emit = false;
-      }
-      else
-      {
-        ev.trade.symbol_id = gid;
-      }
-    }
-    else if (ev.type == EventType::BookTop ||
-             ev.type == EventType::BookSnapshot ||
-             ev.type == EventType::BookDelta)
-    {
-      uint32_t gid = globalIdForLocal(ti, ev.book_header.symbol_id);
-      if (gid == 0 || !symbolPassesFilter(gid))
-      {
-        emit = false;
-      }
-      else
-      {
-        ev.book_header.symbol_id = gid;
-      }
-    }
-
-    if (emit)
-    {
+      ev.setSymbolId(gid);
       if (!callback(ti, ev))
       {
         return false;  // caller aborted

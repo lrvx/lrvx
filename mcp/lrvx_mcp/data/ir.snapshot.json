@@ -13276,7 +13276,7 @@
           "type": "int64_t"
         },
         {
-          "name": "events_per_file",
+          "name": "per_file",
           "type": "uint64_t"
         }
       ],
@@ -13303,7 +13303,7 @@
           "type": "int64_t"
         },
         {
-          "name": "events_per_file",
+          "name": "per_file",
           "type": "uint64_t"
         },
         {

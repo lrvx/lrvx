@@ -18,29 +18,39 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <string>
 
 namespace lrvx::replay::detail
 {
 
-inline void completeMetadata(RecordingMetadata& metadata, const WriterStats& stats)
+inline std::tm utcTime(std::chrono::system_clock::time_point time)
 {
-  auto now = std::chrono::system_clock::now();
-  auto time_t_now = std::chrono::system_clock::to_time_t(now);
-  std::tm tm_utc{};
+  const std::time_t seconds = std::chrono::system_clock::to_time_t(time);
+  std::tm utc{};
 #ifdef _WIN32
-  gmtime_s(&tm_utc, &time_t_now);
+  gmtime_s(&utc, &seconds);
 #else
-  gmtime_r(&time_t_now, &tm_utc);
+  gmtime_r(&seconds, &utc);
 #endif
+  return utc;
+}
+
+// 2025-01-15T10:30:00.000Z
+inline std::string isoTime(std::chrono::system_clock::time_point time)
+{
+  const std::tm utc = utcTime(time);
   char buf[64];
-  std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", &tm_utc);
-  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                now.time_since_epoch())
-                .count() %
-            1000;
+  std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", &utc);
+  const auto ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count() % 1000;
   char iso_buf[80];
   std::snprintf(iso_buf, sizeof(iso_buf), "%s.%03dZ", buf, static_cast<int>(ms));
-  metadata.recording_end = iso_buf;
+  return iso_buf;
+}
+
+inline void completeMetadata(RecordingMetadata& metadata, const WriterStats& stats)
+{
+  metadata.recording_end = isoTime(std::chrono::system_clock::now());
   metadata.total_trades = stats.trades_written;
   metadata.total_book_updates = stats.book_updates_written;
 }

@@ -17,11 +17,29 @@ failure that names the file, and nothing is written; `merge` and `merge_dir` hav
 own, below. The tail of a segment that is still being written, cut short at the end of the file, is
 not damage.
 
+### `metadata.json`
+
+A segment written to another directory takes the `metadata.json` of its input directory with it:
+the exchange, the scales, and the names of the symbols the segment holds. The counts and the time
+range are those of the events written. Text that differs between the input directories is left out,
+and a `metadata.json` that is already at the output is extended.
+
+None is written, and one at the output stays as it is, when
+
+- an input directory has none, or the inputs are of different exchanges, kinds of instrument or
+  scales;
+- the output directory holds other segments and no `metadata.json`. A list without their symbols
+  would make `MergedTapeReader` leave their events out.
+
+The log says why. When the files give one symbol id to two instruments, an event of that symbol
+cannot be written, and the operation fails with an error that names the symbol.
+
 ## Merge
 
 ### `merge(input_paths, output_dir, output_name="merged", compression="none", sort=True) -> dict`
 
-Merge multiple segment files into one.
+Merge multiple segment files into one. `output_name` gets the extension `.lrvx` when it has no
+extension of a segment (`.lrvx`, `.floxlog`).
 
 ```python
 result = lrvx.merge(
@@ -65,7 +83,7 @@ binding and the C API: `lrvx_segment_merge`, Node and QuickJS `mergeSegments` an
 
 ## Split
 
-### `split(input_path, output_dir, mode="time", time_interval_ns=3600000000000, events_per_file=1000000) -> dict`
+### `split(input_path, output_dir, mode="time", time_interval_ns=3600000000000, events_per_file=1000000, bytes_per_file=268435456) -> dict`
 
 Split a segment file into multiple files.
 
@@ -83,11 +101,15 @@ result = lrvx.split(
 | `mode` | `str` | `"time"` | Split mode: `"time"`, `"event_count"`, `"size"`, `"symbol"` |
 | `time_interval_ns` | `int` | 1 hour | Time interval for `"time"` mode |
 | `events_per_file` | `int` | 1000000 | Events per file for `"event_count"` mode |
+| `bytes_per_file` | `int` | 256 MB | Size at which `"size"` mode starts the next file |
 
 The files are put in place together, when the whole input was read and all of them are written. A
 name that an earlier file of the same call has gets `_2`, `_3`, ... before the extension, for
-example when an event goes back to an earlier hour. A file that an earlier call left under the same
-name is replaced.
+example when an event goes back to an earlier hour.
+
+A file that is there already is replaced when it is the input or the same part from an earlier call,
+so the same call can be repeated. Any other file under the name of a part, for example a part of
+another recording, is an error (`there is another file of this name`), and nothing is written.
 
 **Returns dict:**
 

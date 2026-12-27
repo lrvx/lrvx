@@ -359,6 +359,17 @@ class _StreamingImportTests:
         self._import(*day)
         self.assertEqual(len(self.model.segments), 1)
 
+    def test_reimport_beside_a_macos_attribute_file(self) -> None:
+        path, rows = self._day(0, "asc")
+        self._import(path, rows)
+        (segment,) = self.tape.glob("*.lrvx")
+        attributes = segment.with_name("._" + segment.name)
+        attributes.write_bytes(b"\x00\x05\x16\x07" + b"x" * 200)
+        stats = self.venue.import_file(path, self.tape)
+        for key, value in self.model.apply(rows).items():
+            self.assertEqual(getattr(stats, key), value, key)
+        self.assertEqual(sorted(self.tape.glob("*.lrvx")), [attributes, segment])
+
     def test_out_of_order_days(self) -> None:
         days = [self._day(0, "asc"), self._day(1, "desc"), self._day(2, "shuffled")]
         for i in (2, 0, 1, 2, 0):

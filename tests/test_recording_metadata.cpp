@@ -15,8 +15,14 @@
 #include <clocale>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <locale>
+#include <map>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace lrvx::replay;
 
@@ -30,6 +36,13 @@ class RecordingMetadataTest : public ::testing::Test
   }
 
   void TearDown() override { std::filesystem::remove_all(_testDir); }
+
+  std::optional<RecordingMetadata> loadText(const std::string& text) const
+  {
+    const auto path = _testDir / "text.json";
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+    return RecordingMetadata::load(path);
+  }
 
   // The message of the error that load() gives for this text.
   std::string errorFor(const std::string& text) const
@@ -101,6 +114,7 @@ TEST_F(RecordingMetadataTest, SaveAndLoad)
   EXPECT_EQ(loaded->recording_end, "2025-01-15T18:45:00.000Z");
   EXPECT_EQ(loaded->price_scale, 100000000);
   EXPECT_EQ(loaded->qty_scale, 100000000);
+  EXPECT_EQ(loaded->custom, meta.custom);
 }
 
 TEST_F(RecordingMetadataTest, MetadataPath)
@@ -202,6 +216,125 @@ TEST_F(RecordingMetadataTest, SymbolNamesComeBackAsWritten)
     EXPECT_EQ(sym.quote_asset, "USD");
     EXPECT_EQ(sym.price_precision, 2);
     EXPECT_EQ(sym.qty_precision, -3);
+  }
+}
+
+TEST_F(RecordingMetadataTest, CustomEntriesComeBackAsWritten)
+{
+  std::string controls;
+  for (int c = 0; c < 0x20; ++c)
+  {
+    controls += static_cast<char>(c);
+  }
+  controls += '\x7f';
+  const std::vector<std::string> texts = {
+      "plain", "", " ", "\"", "\\", "\\\"", "ends with \\", "C:\\data\\new", "a/b", "tab\tnew\nline\r",
+      "{\"x\": [1, 2]}", "}", "]", ",", ": ", "null", "true", "1.50", "\\u0041", controls,
+      "\xD0\x91\xD0\xA2\xD0\xA6-\xE2\x82\xBF-\xF0\x9F\x9A\x80", "exchange", "symbols", "custom"};
+  RecordingMetadata meta;
+  meta.exchange = "test";
+  for (size_t i = 0; i < texts.size(); ++i)
+  {
+    meta.custom["value " + std::to_string(i)] = texts[i];
+    meta.custom[texts[i]] = "key " + std::to_string(i);
+  }
+  ASSERT_EQ(meta.custom.size(), 2 * texts.size());
+  const auto path = _testDir / "custom.json";
+  ASSERT_TRUE(meta.save(path));
+
+  auto loaded = RecordingMetadata::load(path);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->custom, meta.custom);
+  EXPECT_EQ(loaded->exchange, "test");
+  EXPECT_TRUE(loaded->symbols.empty());
+
+  // And once more from what was read.
+  ASSERT_TRUE(loaded->save(path));
+  loaded = RecordingMetadata::load(path);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->custom, meta.custom);
+}
+
+TEST_F(RecordingMetadataTest, CustomNumbersAndBooleansAreTheirText)
+{
+  const auto loaded = loadText(R"({"custom": {"int": 3, "decimal": 1.50, "negative": -0.25,
+      "exponent": 1.5e3, "big exponent": -2E+9, "long": 123456789012345678901234567890,
+      "zero": 0, "yes": true, "no": false, "text": "3"}})");
+  ASSERT_TRUE(loaded.has_value());
+  const std::map<std::string, std::string> wanted{
+      {"int", "3"},
+      {"decimal", "1.50"},
+      {"negative", "-0.25"},
+      {"exponent", "1.5e3"},
+      {"big exponent", "-2E+9"},
+      {"long", "123456789012345678901234567890"},
+      {"zero", "0"},
+      {"yes", "true"},
+      {"no", "false"},
+      {"text", "3"},
+  };
+  EXPECT_EQ(loaded->custom, wanted);
+}
+
+TEST_F(RecordingMetadataTest, OtherCustomValuesAreLeftOut)
+{
+  const auto loaded = loadText(R"({"custom": {"none": null, "a": "1", "list": [1, "x", {"b": "no"}],
+      "empty list": [], "b": "2", "object": {"a": "no", "c": "no", "deep": {"d": [true]}},
+      "empty object": {}, "c": "3", "last": null}, "exchange": "binance",
+      "symbols": [{"symbol_id": 7, "name": "A"}], "hostname": "host"})");
+  ASSERT_TRUE(loaded.has_value());
+  const std::map<std::string, std::string> wanted{{"a", "1"}, {"b", "2"}, {"c", "3"}};
+  EXPECT_EQ(loaded->custom, wanted);
+  EXPECT_EQ(loaded->exchange, "binance");
+  EXPECT_EQ(loaded->hostname, "host");
+  ASSERT_EQ(loaded->symbols.size(), 1u);
+  EXPECT_EQ(loaded->symbols[0].name, "A");
+}
+
+TEST_F(RecordingMetadataTest, ACustomThatIsNoObjectIsIgnored)
+{
+  for (const std::string value :
+       {"5", "\"text\"", "null", "true", "[]", R"([{"a": "b"}])", R"(["a", "b"])", "{}", "{ }"})
+  {
+    for (const auto& [before, after] : std::vector<std::pair<std::string, std::string>>{
+             {"{\"custom\": ", ", \"exchange\": \"binance\"}"},
+             {"{\"exchange\": \"binance\", \"custom\": ", "}"}})
+    {
+      SCOPED_TRACE(before + value + after);
+      const auto loaded = loadText(before + value + after);
+      ASSERT_TRUE(loaded.has_value());
+      EXPECT_TRUE(loaded->custom.empty());
+      EXPECT_EQ(loaded->exchange, "binance");
+    }
+  }
+}
+
+TEST_F(RecordingMetadataTest, NoCustomIsAnEmptyMap)
+{
+  const auto loaded = loadText(R"({"exchange": "binance"})");
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_TRUE(loaded->custom.empty());
+}
+
+TEST_F(RecordingMetadataTest, CustomThatIsNotJsonIsAnError)
+{
+  for (const std::string value :
+       {R"({"a": })", R"({"a" "b"})", R"({"a": 1.})", R"({"a": 01})", R"({a: 1})", R"({"a": "b",})",
+        R"({"a": "b" "c": "d"})", R"({"a": tru})", R"({"a": nul})", R"({"a": "b)",
+        R"({"a": [1, })", R"({"a": {"b": }})", R"({"a": "b")", R"(["a")", R"({"a": -})", R"({5: 1})"})
+  {
+    const std::string text = "{\"exchange\": \"binance\", \"custom\": " + value + "}";
+    SCOPED_TRACE(text);
+    try
+    {
+      loadText(text);
+      ADD_FAILURE() << "accepted";
+    }
+    catch (const lrvx::LrvxError& e)
+    {
+      EXPECT_EQ(e.code(), "E_INPUT_002");
+      EXPECT_NE(e.message().find("text.json"), std::string::npos) << e.message();
+    }
   }
 }
 

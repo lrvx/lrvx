@@ -1242,12 +1242,21 @@ inline Napi::Value seg_split(const Napi::CallbackInfo& info)
   {
     mode = 3;
   }
-  auto r = lrvx_segment_split(
-      argString(info[0], "split: inputPath").c_str(),
-      argString(info[1], "split: outputDir").c_str(),
-      mode,
-      given(info[3]) ? toInt64Ns(info[3], "split: splitArg") : 3600000000000LL,
-      given(info[4]) ? toInt64Ns(info[4], "split: bufferSize") : 1000000);
+  // One number for every mode. The count of a part used to be read from the
+  // argument after it, which still gives it when splitArg does not.
+  int64_t each = given(info[3]) ? toInt64Ns(info[3], "split: splitArg") : 0;
+  if (mode == 1 && each == 0 && given(info[4]))
+  {
+    each = toInt64Ns(info[4], "split: eventsPerFile");
+  }
+  if ((mode == 1 || mode == 2) && each < 0)
+  {
+    throw Napi::RangeError::New(info.Env(), "split: splitArg must not be negative");
+  }
+  lrvx_clear_last_error();
+  auto r = lrvx_segment_split(argString(info[0], "split: inputPath").c_str(),
+                              argString(info[1], "split: outputDir").c_str(), mode, each,
+                              static_cast<uint64_t>(each));
   auto o = Napi::Object::New(info.Env());
   o.Set("success", (bool)r.success);
   o.Set("segmentsCreated", r.segments_created);
@@ -1274,6 +1283,7 @@ inline Napi::Value seg_export(const Napi::CallbackInfo& info)
       fmt = 3;
     }
   }
+  lrvx_clear_last_error();
   auto r = lrvx_segment_export(
       argString(info[0], "exportData: inputPath").c_str(),
       argString(info[1], "exportData: outputPath").c_str(),

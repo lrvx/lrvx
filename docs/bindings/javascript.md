@@ -256,7 +256,7 @@ lrvx.permutationTest([1,2,3], [4,5,6], 10000);  // p-value
 
 ```javascript
 lrvx.validateSegment("/path/to/segment.flx");
-lrvx.mergeSegments("/path/to/input_dir", "/path/to/output_dir");
+lrvx.mergeSegments("/path/to/input_dir", "/path/to/merged.lrvx");
 ```
 
 ## IDE Support
