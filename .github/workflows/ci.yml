@@ -302,6 +302,13 @@ jobs:
       run: |
         scripts/ci-apt-install.sh cmake ninja-build liblz4-dev g++-14 python3-dev python3-pip ccache
 
+    # A test that needs a locale with a decimal comma skips itself on a
+    # machine that has none, and the job stays green without having run it.
+    - name: Generate a locale with a decimal comma
+      run: |
+        sudo locale-gen de_DE.UTF-8
+        LC_ALL=de_DE.UTF-8 locale -k decimal_point | grep -qx 'decimal_point=","'
+
     # Keyed on compiler + a hash of every CMakeLists.txt: a CMake-option
     # change invalidates the cache (compiler flags are part of what ccache
     # hashes anyway, so this key doesn't need to enumerate them), while an
@@ -1552,6 +1559,13 @@ jobs:
       run: |
         scripts/ci-apt-install.sh cmake ninja-build g++-14 ccache \
                                 libssl-dev zlib1g-dev libcurl4-openssl-dev
+
+    # A test that needs a locale with a decimal comma skips itself on a
+    # machine that has none, and the job stays green without having run it.
+    - name: Generate a locale with a decimal comma
+      run: |
+        sudo locale-gen de_DE.UTF-8
+        LC_ALL=de_DE.UTF-8 locale -k decimal_point | grep -qx 'decimal_point=","'
 
     - name: Restore ccache
       id: ccache-restore
