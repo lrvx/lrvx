@@ -1053,7 +1053,9 @@ BacktestResult BacktestRunner::extractResult()
 
 // Pre-trade gate. Returns true if the order should pass through;
 // false if any gate rejected it. Which signals are not asked about is the
-// rule the runner and the live engine share: passesPreTradeGatesUnasked.
+// rule the runner and the live engine share: passesPreTradeGatesUnasked, and
+// modifyPassesPreTradeGatesUnasked for a Modify, which its case in onSignal
+// asks before it comes here.
 bool BacktestRunner::passesPreTradeGate(const Order& order, const Signal& signal)
 {
   if (passesPreTradeGatesUnasked(signal))
@@ -1131,7 +1133,7 @@ void BacktestRunner::onSignal(const Signal& signal)
       break;
     }
     case SignalType::Cancel:
-      // Cancel / CancelAll / Modify never reach the gate: see
+      // Cancel / CancelAll never reach the gate: see
       // passesPreTradeGatesUnasked.
       _customOrders.erase(signal.orderId);
       exec.cancelOrder(signal.orderId);
@@ -1145,20 +1147,38 @@ void BacktestRunner::onSignal(const Signal& signal)
       break;
     case SignalType::Modify:
     {
-      const Order newOrder = modifiedOrder(signal);
-      if (_customExecutor != nullptr)
+      const std::optional<Order> onRecord = orderOnRecord(signal.orderId);
+      Order newOrder = modifiedOrder(signal, onRecord);
+      if (onRecord && !modifyPassesPreTradeGatesUnasked(signal, atWork(*onRecord, signal)))
       {
-        _customOrders[newOrder.id] = newOrder;
+        Signal named = signal;
+        named.symbol = onRecord->symbol;
+        named.side = onRecord->side;
+        if (!passesPreTradeGate(newOrder, named))
+        {
+          return;
+        }
+        // A gate is host code: it may have had the order cancelled.
+        if (!orderOnRecord(signal.orderId))
+        {
+          newOrder = modifiedOrder(signal, std::nullopt);
+        }
+      }
+      if (const auto it = _customOrders.find(signal.orderId); it != _customOrders.end())
+      {
+        it->second = newOrder;
       }
       exec.replaceOrder(signal.orderId, newOrder);
       break;
     }
     case SignalType::OCO:
     {
-      // OCO creates two linked orders
+      // OCO creates two linked limit orders. The signal carries the second
+      // one's price in triggerPrice; neither leg has a trigger.
       Order order1 = signalToOrder(signal);
       order1.type = OrderType::LIMIT;
       order1.price = signal.price;
+      order1.triggerPrice = Price{};
 
       Order order2{.id = _nextOrderId++,
                    .side = signal.side,
@@ -1193,22 +1213,36 @@ void BacktestRunner::onSignal(const Signal& signal)
   }
 }
 
-Order BacktestRunner::modifiedOrder(const Signal& sig)
+std::optional<Order> BacktestRunner::orderOnRecord(OrderId id) const
+{
+  if (_customExecutor != nullptr)
+  {
+    const auto it = _customOrders.find(id);
+    return it == _customOrders.end() ? std::nullopt : std::optional<Order>{it->second};
+  }
+  return sim().orderAsRequested(id);
+}
+
+OrderAtWork BacktestRunner::atWork(const Order& order, const Signal& sig) const
+{
+  Price price = workingPrice(order);
+  if (_customExecutor == nullptr && order.type == OrderType::TRAILING_STOP &&
+      sig.newPrice.isZero())
+  {
+    // A replacement that names no trigger leaves it where the simulator has it.
+    price = sig.newPrice;
+  }
+  return {.price = price,
+          .quantity = order.quantity,
+          .filled = order.filledQuantity,
+          .reduceOnly = order.flags.reduceOnly != 0};
+}
+
+Order BacktestRunner::modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord) const
 {
   // An id nobody holds still goes to the executor under that id, so a custom
   // executor sees the request and the built-in one finds nothing to replace.
-  Order order{.id = sig.orderId, .symbol = sig.symbol};
-  if (_customExecutor != nullptr)
-  {
-    if (const auto it = _customOrders.find(sig.orderId); it != _customOrders.end())
-    {
-      order = it->second;
-    }
-  }
-  else if (const Order* live = sim().findOrder(sig.orderId); live != nullptr)
-  {
-    order = *live;
-  }
+  Order order = onRecord.value_or(Order{.id = sig.orderId, .symbol = sig.symbol});
   // An order that already finished is no longer anywhere to copy from. Its
   // symbol still routes the executor's refusal back to the strategy.
   if (order.symbol == SymbolId{})

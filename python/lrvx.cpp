@@ -763,9 +763,8 @@ PYBIND11_MODULE(_lrvx, m)
       "Each clears it on entry, so '' after one means it did not fail (an\n"
       "extract that matched nothing returns 0 with ''). The text opens with\n"
       "the name of the C function. Strategy.modify_order clears it too, and\n"
-      "a live Runner that refuses the modify (an id its executor record does\n"
-      "not hold) leaves the reason here, ending in [unknown_order]. Per\n"
-      "thread.");
+      "a live Runner that refuses the modify (an id it has no order on record\n"
+      "for) leaves the reason here, ending in [unknown_order]. Per thread.");
 
   lrvx::bindOrderTypes(m);
 

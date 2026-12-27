@@ -146,9 +146,20 @@ All four hooks are optional; an unset hook is a no-op. The runner holds raw poin
 delete them.
 
 Gates fire on entry-type signals (`Market`, `Limit`, `Stop*`, `TakeProfit*`, `TrailingStop`) and on
-the order they produce. `Cancel`, `CancelAll` and `Modify` pass through ungated — they reduce, not
-add, exposure. Reduce-only orders also bypass: when caps tighten you do not want to be stuck in a
-position.
+the order they produce. `Cancel` and `CancelAll` pass through ungated — they reduce, not add,
+exposure. Reduce-only orders also bypass: when caps tighten you do not want to be stuck in a position.
+
+A `Modify` can make a resting order larger or move it through the market. It passes ungated only when it
+surely does not add risk: the price the order works at stays and the new quantity is not above what is
+left to work, or the order is reduce-only. Any other one is put to the gates as the order it would
+become: id, symbol, side and type of the order, the new quantity, and the new price where the order works
+(the trigger of a stop-market, take-profit-market or trailing order, the limit of everything else). A
+gate recognises it by an order id it was asked about before. A refused `Modify` leaves the order as it
+is, and its `SignalDrop` names the symbol and side of the order. A `Modify` of an id that is not at work
+goes to the executor, which answers it.
+
+What is left to work is the simulator's own count. With a custom executor it is the whole quantity the
+order was last given, because the runner hears of none of its fills.
 
 `setExecutor` replaces the built-in `SimulatedExecutor` for signal routing (submit, cancel, replace,
 OCO, cancelAll). The simulator is left intact to match live data into `BacktestResult`; the custom

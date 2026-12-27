@@ -550,7 +550,7 @@ class PyStrategyBase
   }
 
   // lrvx.last_error() after the call is '' unless a live runner refused the
-  // modify (an id its executor record does not hold) or a gate dropped it:
+  // modify (an id it has no order on record for) or a gate dropped it:
   // every emit clears the last error first (see emitting()).
   void modify_order(uint64_t order_id, double new_price, double new_qty)
   {
@@ -2519,7 +2519,8 @@ class PyBacktestRunner
   // instance of PyRiskManager / PyKillSwitch / PyOrderValidator /
   // PyPnLTracker to attach, None to detach. Reduce-only orders bypass
   // the gate by design (see lookup_symbol gotcha) so tightening caps
-  // does not strand a strategy in a position.
+  // does not strand a strategy in a position; a modify that can add risk
+  // is put to it as the order it would become.
   void set_risk_manager(std::shared_ptr<lrvx::PyRiskManager> rm)
   {
     if (rm)
@@ -3932,13 +3933,15 @@ inline void bindStrategy(py::module_& m)
       .def("set_executor", &PyRunner::set_executor, py::arg("executor"),
            py::keep_alive<1, 2>())
       .def("order_closed", &PyRunner::order_closed, py::arg("order_id"),
-           "Tell the runner an order it sent to the executor has reached a terminal state "
-           "(filled, cancelled by the venue, rejected, expired). With an executor attached the "
-           "runner keeps every order that can rest so that a modify can be sent as that order "
-           "with its price and quantity changed, and nothing tells it of a fill: call this from "
-           "wherever the executor learns the order is finished and the entry is dropped. An id "
-           "that is not on record is ignored; market, IOC and FOK orders are never kept. A "
-           "modify that names an id not on record is not sent to the executor, and "
+           "Tell the runner an order has reached a terminal state (filled, cancelled by the "
+           "venue, rejected, expired). While an executor or a pre-trade gate is attached the "
+           "runner keeps every order that can rest and passed the gates: a modify is judged "
+           "against that order and sent as it with its price and quantity changed. Call this "
+           "from wherever the host learns the order is finished and the entry is dropped; a "
+           "fill reported with on_order_event is counted on it and does not drop it. An id that "
+           "is not on record is ignored; market, IOC and FOK orders are never kept. A modify "
+           "that names an id not on record is not put to the gates nor sent to the executor, "
+           "without an executor on_signal does not see it while a gate is attached, and "
            "lrvx.last_error() then says why, ending in [unknown_order].")
       .def("replay_tape", [](PyRunner& r, const std::string& path, PySimulatedExecutor& simulator, py::object tape_symbol_id, py::object symbol, py::object lock, py::object after_event, py::object on_start)
            { return r.replay_tape(
@@ -4131,15 +4134,19 @@ inline void bindStrategy(py::module_& m)
       .def("set_risk_manager", &PyBacktestRunner::set_risk_manager,
            py::arg("rm").none(true), py::keep_alive<1, 2>(),
            "Attach (or detach with None) a pre-trade risk manager. "
-           "Reduce-only orders bypass the gate by design.")
+           "Reduce-only orders bypass the gate by design. A modify that can "
+           "add risk is put to it as the order it would become, under the "
+           "order_id the gate was shown before.")
       .def("set_kill_switch", &PyBacktestRunner::set_kill_switch,
            py::arg("ks").none(true), py::keep_alive<1, 2>(),
            "Attach (or detach with None) a kill switch. Reduce-only "
-           "orders bypass so tightening caps does not strand a position.")
+           "orders bypass so tightening caps does not strand a position; a "
+           "modify that can add risk does not.")
       .def("set_order_validator", &PyBacktestRunner::set_order_validator,
            py::arg("ov").none(true), py::keep_alive<1, 2>(),
            "Attach (or detach with None) an order validator. Reduce-only "
-           "orders bypass.")
+           "orders bypass. A modify that can add risk is put to it as the "
+           "order it would become.")
       .def("set_pnl_tracker", &PyBacktestRunner::set_pnl_tracker,
            py::arg("tracker").none(true), py::keep_alive<1, 2>(),
            "Attach (or detach with None) a PnL tracker. Fires "

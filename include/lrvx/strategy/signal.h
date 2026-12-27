@@ -275,20 +275,50 @@ struct Signal
 };
 
 // The one rule for which signals the pre-trade gates (kill switch, order
-// validator, risk manager) are not asked about, on every runner: a Cancel, a
-// CancelAll and a Modify add no exposure, and a reduce-only order must get
-// through so that a tightened limit cannot hold a strategy in a position.
+// validator, risk manager) are not asked about, on every runner: a Cancel and
+// a CancelAll add no exposure, and a reduce-only order must get through so
+// that a tightened limit cannot hold a strategy in a position. A Modify says
+// nothing about the order it names, so it cannot be judged from the signal:
+// modifyPassesPreTradeGatesUnasked is the rule for it.
 constexpr bool passesPreTradeGatesUnasked(const Signal& signal) noexcept
 {
   switch (signal.type)
   {
     case SignalType::Cancel:
     case SignalType::CancelAll:
-    case SignalType::Modify:
       return true;
+    case SignalType::Modify:
+      return false;
     default:
       return signal.reduceOnly;
   }
+}
+
+// What the rule for a Modify reads of the order it names.
+struct OrderAtWork
+{
+  Price price{};  // the price the order works at (see workingPrice)
+  Quantity quantity{};
+  Quantity filled{};
+  bool reduceOnly{false};
+};
+
+// A Modify can add risk: it can make a resting order larger or move it
+// through the market. It passes the gates unasked when it surely does not --
+// the price stays and the new quantity is not above what is left to work --
+// and when the order is reduce-only, as the order itself did. Every other one
+// is put to them as the order it would become.
+constexpr bool modifyPassesPreTradeGatesUnasked(const Signal& modify,
+                                                const OrderAtWork& order) noexcept
+{
+  if (order.reduceOnly)
+  {
+    return true;
+  }
+  // An order filled beyond its quantity has nothing left, not less.
+  const int64_t left =
+      order.quantity > order.filled ? order.quantity.raw() - order.filled.raw() : 0;
+  return modify.newPrice == order.price && modify.newQuantity.raw() <= left;
 }
 
 }  // namespace lrvx

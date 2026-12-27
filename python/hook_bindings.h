@@ -1475,6 +1475,7 @@ inline PySignal pySignalFromOrder(const lrvx::Order& o)
   ps.quantity = o.quantity.toDouble();
   ps.trigger_price = o.triggerPrice.toDouble();
   ps.trailing_offset = o.trailingOffset.toDouble();
+  ps.trailing_bps = o.trailingCallbackRate;
   return ps;
 }
 

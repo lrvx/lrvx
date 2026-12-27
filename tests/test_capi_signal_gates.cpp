@@ -210,7 +210,7 @@ TEST_P(NoSignalCallback, TheSignalIsStillGatedAndForwarded)
 // The live gates were asked about everything, so a triggered kill switch held
 // a cancel back and a tightened limit held a strategy in its position; the
 // backtest runner let all four through.
-TEST_P(NoSignalCallback, ACancelAModifyAndAReduceOnlyOrderPassEveryGateUnasked)
+TEST_P(NoSignalCallback, ACancelAModifyThatAddsNothingAndAReduceOnlyOrderPassEveryGateUnasked)
 {
   const uint64_t resting = lrvx_emit_limit_sell(strategy, symbol, kPrice, kQty);
   const uint64_t entry = lrvx_emit_market_buy(strategy, symbol, kQty);
@@ -224,7 +224,7 @@ TEST_P(NoSignalCallback, ACancelAModifyAndAReduceOnlyOrderPassEveryGateUnasked)
   gates.asked = 0;
   lrvx_clear_last_error();
 
-  lrvx_emit_modify(strategy, resting, kPrice + 100000000LL, kQty);
+  lrvx_emit_modify(strategy, resting, kPrice, kQty);
   EXPECT_EQ(fake.replaced, std::vector<uint64_t>{resting});
   lrvx_emit_cancel(strategy, resting);
   EXPECT_EQ(fake.cancelled, std::vector<uint64_t>{resting});

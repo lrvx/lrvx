@@ -49,7 +49,7 @@
     {
       "id": "reduce-only-bypasses-gate",
       "summary": "Reduce-only / flatten / exit orders bypass the risk manager (and kill switch and order validator) by design.",
-      "context": "If a strategy holds a position and a tightened cap would now reject the entry, the exit must still go through — otherwise the strategy is stuck in the position. The gate fires only on entry-type orders without `flags.reduceOnly`. Same contract on the live `Runner`.",
+      "context": "If a strategy holds a position and a tightened cap would now reject the entry, the exit must still go through — otherwise the strategy is stuck in the position. The gate fires only on entry-type orders without `flags.reduceOnly` and on a modify that can add risk. Same contract on the live `Runner`.",
       "fix": "Don't rely on the gate to halt all order flow during a halt. Set `flags.reduceOnly = true` (or use `closePosition` / `Strategy.close_position`) when you want an order to bypass; rely on a separate guard if you need to block exits as well.",
       "discovered": "2026-05-10"
     }

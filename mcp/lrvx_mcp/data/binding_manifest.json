@@ -14341,6 +14341,11 @@
           "name": "Order"
         },
         {
+          "header": "include/lrvx/strategy/signal.h",
+          "kind": "type",
+          "name": "OrderAtWork"
+        },
+        {
           "header": "include/lrvx/execution/events/order_event.h",
           "kind": "type",
           "name": "OrderEvent"
@@ -16082,6 +16087,11 @@
         },
         {
           "kind": "method",
+          "name": "atWork",
+          "parent": "BacktestRunner"
+        },
+        {
+          "kind": "method",
           "name": "attachFeeSchedule",
           "parent": "BacktestRunner"
         },
@@ -16168,6 +16178,11 @@
         {
           "kind": "method",
           "name": "onSignal",
+          "parent": "BacktestRunner"
+        },
+        {
+          "kind": "method",
+          "name": "orderOnRecord",
           "parent": "BacktestRunner"
         },
         {
@@ -26417,6 +26432,11 @@
         },
         {
           "kind": "method",
+          "name": "countFillForRequests",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "drainQueueFills",
           "parent": "SimulatedExecutor"
         },
@@ -26662,6 +26682,11 @@
         },
         {
           "kind": "method",
+          "name": "orderAsRequested",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "orderEventCallback",
           "parent": "SimulatedExecutor"
         },
@@ -26713,6 +26738,11 @@
         {
           "kind": "method",
           "name": "replaceOrder",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "requestReplace",
           "parent": "SimulatedExecutor"
         },
         {
