@@ -519,11 +519,38 @@ def pack_bundle(
     if not tape.is_dir():
         raise FileNotFoundError(f"tape directory not found: {tape}")
 
+    trace_tmp = Path(tempfile.mkdtemp(prefix="lrvx-bundle-lrvxrun-"))
+    try:
+        _write_bundle(
+            strategy, tape, output,
+            config=config,
+            symbol_name=symbol_name,
+            exchange=exchange,
+            tick_size=tick_size,
+            lrvxrun_dir=trace_tmp / "expected.lrvxrun",
+        )
+    finally:
+        shutil.rmtree(trace_tmp, ignore_errors=True)
+    return output
+
+
+def _write_bundle(
+    strategy: Path,
+    tape: Path,
+    output: Path,
+    *,
+    config: Optional[Dict[str, Any]],
+    symbol_name: str,
+    exchange: str,
+    tick_size: Optional[float],
+    lrvxrun_dir: Path,
+) -> None:
+    """Run the strategy, with its expected trace in ``lrvxrun_dir``, and
+    write the archive. See :func:`pack_bundle`."""
     cfg = dict(config or {})
     slippage_model = str(cfg.get("slippage_model", "none"))
     slippage_params = dict(cfg.get("slippage_params", {}))
 
-    lrvxrun_dir = Path(tempfile.mkdtemp(prefix="lrvx-bundle-lrvxrun-")) / "expected.lrvxrun"
     expected = _run_strategy_against_tape(
         strategy, tape,
         symbol_name=symbol_name,
@@ -593,8 +620,6 @@ def pack_bundle(
         if lrvxrun_dir.is_dir():
             tf.add(str(lrvxrun_dir), arcname=_EXPECTED_LRVXRUN_DIR)
 
-    return output
-
 
 # ── Replay / validate ──────────────────────────────────────────────
 
@@ -617,6 +642,7 @@ class BundleResult:
 
 def _extract(bundle_path: Path) -> Path:
     """Extract `bundle_path` into a fresh temp directory and return it.
+    The directory is removed again when the extraction fails.
 
     A bundle is, by design, something you hand to someone else to
     reproduce a result -- the whole feature only makes sense for
@@ -640,6 +666,17 @@ def _extract(bundle_path: Path) -> Path:
       the point it actually executes, not here.
     """
     tmp = Path(tempfile.mkdtemp(prefix="lrvx-bundle-"))
+    try:
+        _extract_into(bundle_path, tmp)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return tmp
+
+
+def _extract_into(bundle_path: Path, tmp: Path) -> None:
+    """Extract `bundle_path` into `tmp`, after the checks that
+    :func:`_extract` describes."""
     tmp_resolved = tmp.resolve()
     with tarfile.open(bundle_path, "r") as tf:
         for member in tf.getmembers():
@@ -668,7 +705,6 @@ def _extract(bundle_path: Path) -> Path:
             tf.extractall(tmp, filter="data")
         else:
             tf.extractall(tmp)
-    return tmp
 
 
 def _trace_counts(trace: Path) -> Dict[str, int]:
