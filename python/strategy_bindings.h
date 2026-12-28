@@ -15,6 +15,7 @@
 #include "bindings_common.h"
 #include "callback_guard.h"
 #include "drop_reason.h"
+#include "handler_call.h"
 #include "hook_bindings.h"
 #include "lrvx/backtest/backtest_config.h"
 #include "lrvx/backtest/backtest_result.h"
@@ -799,49 +800,57 @@ class PyStrategyTrampoline : public PyStrategyBase
 
   void on_trade(const PySymbolCtx& ctx, const PyTradeData& trade) override
   {
-    PYBIND11_OVERRIDE(void, PyStrategyBase, on_trade, ctx, trade);
+    call("on_trade", ctx, trade);
   }
 
   void on_book_update(const PySymbolCtx& ctx) override
   {
-    PYBIND11_OVERRIDE(void, PyStrategyBase, on_book_update, ctx);
+    call("on_book_update", ctx);
   }
 
   void on_touch(const PySymbolCtx& ctx) override
   {
-    PYBIND11_OVERRIDE(void, PyStrategyBase, on_touch, ctx);
+    call("on_touch", ctx);
   }
 
   void on_bar(const PySymbolCtx& ctx, const PyBarData& bar) override
   {
-    PYBIND11_OVERRIDE(void, PyStrategyBase, on_bar, ctx, bar);
+    call("on_bar", ctx, bar);
   }
 
   void on_fill(const PySymbolCtx& ctx, const PyOrderEventData& ev) override
   {
-    PYBIND11_OVERRIDE(void, PyStrategyBase, on_fill, ctx, ev);
+    call("on_fill", ctx, ev);
   }
 
   void on_order_update(const PySymbolCtx& ctx, const PyOrderEventData& ev) override
   {
-    PYBIND11_OVERRIDE(void, PyStrategyBase, on_order_update, ctx, ev);
+    call("on_order_update", ctx, ev);
   }
 
   void on_queue_position_change(const PySymbolCtx& ctx,
                                 const PyOrderEventData& ev) override
   {
-    PYBIND11_OVERRIDE(void, PyStrategyBase, on_queue_position_change, ctx, ev);
+    call("on_queue_position_change", ctx, ev);
   }
 
   void on_market_position_change(const PySymbolCtx& ctx,
                                  const PyOrderEventData& ev) override
   {
-    PYBIND11_OVERRIDE(void, PyStrategyBase, on_market_position_change, ctx, ev);
+    call("on_market_position_change", ctx, ev);
   }
 
-  void on_start() override { PYBIND11_OVERRIDE(void, PyStrategyBase, on_start); }
+  void on_start() override { call("on_start"); }
 
-  void on_stop() override { PYBIND11_OVERRIDE(void, PyStrategyBase, on_stop); }
+  void on_stop() override { call("on_stop"); }
+
+ private:
+  template <typename... Args>
+  void call(const char* handler, const Args&... args) const
+  {
+    lrvx::callHandler(py::cast(static_cast<const PyStrategyBase*>(this), py::return_value_policy::reference),
+                      handler, args...);
+  }
 };
 
 // PySignal + pySignalFromC live in types_bindings.h (shared with hook_bindings.h).
@@ -889,18 +898,7 @@ struct PyStrategyHost
   // assigns is found.
   std::atomic<uint32_t> looked_up{0};
   std::atomic<uint32_t> missing{0};
-  // Whether the strategy overrides on_touch. Most depth deltas change the
-  // size at the touch, so without this a strategy that never asked for
-  // on_touch would cross into Python twice per book frame, and on a live
-  // host take the GIL on the bus thread for each top. Set where a strategy
-  // is attached, which holds the GIL.
-  std::atomic<bool> wants_touch{false};
   std::shared_ptr<lrvx::RunLease> lease;
-
-  static bool overridesTouch(const PyStrategyBase* s)
-  {
-    return static_cast<bool>(py::get_override(s, "on_touch"));
-  }
 
   // Every one of the ten bridge callbacks goes through here. The
   // engine is C code in the middle of delivering an event, so a Python
@@ -992,13 +990,12 @@ struct PyStrategyHost
     looked_up.store(0, std::memory_order_release);
     missing.store(0, std::memory_order_release);
     strategy.store(new_strat, std::memory_order_release);
-    wants_touch.store(overridesTouch(new_strat), std::memory_order_release);
     fire_lifecycle(new_strat, true);
   }
 
   PyStrategyHost(PyStrategyBase* strat, SymbolRegistry* reg,
                  uint32_t id, bool with_gil_, std::shared_ptr<lrvx::RunLease> lease_ = nullptr)
-      : strategy(strat), with_gil(with_gil_), wants_touch(overridesTouch(strat)), lease(std::move(lease_))
+      : strategy(strat), with_gil(with_gil_), lease(std::move(lease_))
   {
     LrvxStrategyCallbacks cbs{};
     cbs.user_data = this;
@@ -1068,10 +1065,6 @@ struct PyStrategyHost
                       const LrvxBookData* /*book*/)
   {
     auto* self = static_cast<PyStrategyHost*>(ud);
-    if (!self->wants_touch.load(std::memory_order_acquire))
-    {
-      return;
-    }
     auto call = [self, ctx]()
     {
       PySymbolCtx pc{};
