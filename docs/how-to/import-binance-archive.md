@@ -41,7 +41,7 @@ A file whose first row is neither raises `lrvx.archives.UnknownLayoutError`, and
 
 `transact_time` is Unix milliseconds, except in spot files from 2025-01-01 on, where Binance writes microseconds (as its [public data README](https://github.com/binance/binance-public-data) states). The importer reads a value of 10^14 or more as microseconds, so both land on the tape as nanoseconds.
 
-`quantity` is stored as published: the base asset for spot and um-futures, contracts for cm-futures (`BTCUSD_PERP` 100 USD each, other symbols 10 USD). `qty_multiplier` (`--qty-multiplier`) multiplies every quantity by a constant you supply, for example a contract size; the importer does not know contract sizes. `metadata.json` records the unit and the multiplier under `custom.qty_unit` and `custom.qty_multiplier`.
+`quantity` is stored as published: the base asset for spot and um-futures, contracts for cm-futures (`BTCUSD_PERP` 100 USD each, other symbols 10 USD). `qty_multiplier` (`--qty-multiplier`) multiplies every quantity by a constant you supply, for example a contract size; the importer does not know contract sizes. `metadata.json` records the unit and the multiplier under `custom.qty_unit` and `custom.qty_multiplier`. A tape has one multiplier: an import with another one stops with an error before it writes anything.
 
 Side encoding follows the lrvx convention. `is_buyer_maker = true` becomes `Side::SELL` (the buyer was the resting maker, so the active flow is a seller hitting the bid). `is_buyer_maker = false` becomes `Side::BUY`.
 

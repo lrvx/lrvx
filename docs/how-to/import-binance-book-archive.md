@@ -29,16 +29,22 @@ The importer lives alongside `aggtrades_to_lrvx` in `lrvx.archives.binance` and 
 
 ```text
 binance.t1_to_lrvx(csv_path, out_tape, *, symbol_id=1, symbol_name="",
-                      market="um-futures", append=True, ...)
+                      market="um-futures", append=True, qty_multiplier=1.0, ...)
                       -> BookConvertStats
 
 binance.range_book_to_lrvx(
     symbol, market, book_type, date_from, date_to, out_tape, *,
-    mirror=None, parallel=2, workers=None, ...,
+    mirror=None, parallel=2, workers=None, qty_multiplier=1.0, ...,
 ) -> BookConvertStats
 ```
 
 `book_type` is `"t1"`; `market` is `"um-futures"` or `"cm-futures"` (for coin-margined contracts the symbol is the contract name, e.g. `BTCUSD_PERP`). Anything else, or a symbol of the wrong shape for the market, raises `ValueError` before any download. Days are UTC days. The range form downloads missing zips from `data.binance.vision` into the shared archive cache, `~/.lrvx/archive-cache/binance/<market>/<symbol>/` (or `mirror` in place of `~/.lrvx/archive-cache/binance`), next to the aggTrades files of the same symbol. Its files are parsed in `workers` processes (`--workers`, default one per core) and written by the importing process in date order, so the tape is the same for any worker count; see [Conversion in worker processes](import-multi-exchange-archives.md#conversion-in-worker-processes). Missing days, retries and the cache work as for aggTrades; see [Import multi-exchange archives](import-multi-exchange-archives.md#downloads).
+
+## Quantity multiplier
+
+`qty_multiplier` (`--qty-multiplier`) multiplies both quantities of every row by a constant you supply, for example a contract size, as it does for [aggTrades](import-binance-archive.md); the importer does not know contract sizes. It must be a finite number above zero. `metadata.json` records it under `custom.qty_multiplier`.
+
+A tape has one multiplier. When its `metadata.json` already holds a different one, from trades or from book updates, the import stops with an error before it writes anything, so give the same value to both imports.
 
 ## Example
 
@@ -74,6 +80,8 @@ lrvx archive binance --book t1 \
   --out ./tapes/binance-um-BTCUSDT \
   --parallel 2
 ```
+
+Add `--qty-multiplier` to either form to scale the quantities.
 
 The summary line ends with `first_update=` and `last_update=`, the first and last book record written, in UTC.
 

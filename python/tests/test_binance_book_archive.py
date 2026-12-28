@@ -16,6 +16,8 @@ Covers:
     fail to parse raises NothingParsedError.
   * Co-existence: aggTrades + book events sit in one tape, monotonic
     on `exchange_ts_ns` (the existing reader interleaves them).
+  * ``qty_multiplier``: scaled quantities, the metadata key, and the
+    refusal to mix two multipliers in one tape.
   * `metadata.json`: `has_book_snapshots` / `has_book_deltas` /
     `total_book_updates` / `book_depth` populated by the writer.
   * Multi-day append: days in sequence, re-imports,
@@ -379,6 +381,130 @@ class CoexistenceTests(unittest.TestCase):
         self.assertTrue(meta["has_book_snapshots"])
         self.assertGreaterEqual(meta["total_trades"], 3)
         self.assertGreaterEqual(meta["total_book_updates"], 2)
+
+
+class QtyMultiplierTests(unittest.TestCase):
+    """``qty_multiplier`` scales the book as it scales the trades, and a
+    tape holds one multiplier."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="binance-t1-qty-"))
+        self.tape = self.tmp / "tape"
+        self.book_zip = _build_t1_zip(
+            self.tmp / "BTCUSD_PERP-bookTicker-2024-01-15.zip")
+        self.trades_csv = self.tmp / "BTCUSD_PERP-aggTrades-2024-01-15.csv"
+        self.trades_csv.write_text(
+            "agg_trade_id,price,quantity,first_trade_id,last_trade_id,"
+            "transact_time,is_buyer_maker\n"
+            "1,42000.0,3,1,1,1700000000500,true\n")
+        self.common = dict(symbol_name="BTCUSD_PERP", market="cm-futures")
+
+    def _book(self, **kwargs) -> bnc.BookConvertStats:
+        return bnc.t1_to_lrvx(self.book_zip, self.tape, **self.common, **kwargs)
+
+    def _trades(self, **kwargs) -> bnc.ConvertStats:
+        return bnc.aggtrades_to_lrvx(self.trades_csv, self.tape, **self.common, **kwargs)
+
+    def _custom(self) -> dict:
+        return json.loads((self.tape / "metadata.json").read_text())["custom"]
+
+    def _files(self) -> dict:
+        return {p.name: p.read_bytes() for p in sorted(self.tape.iterdir())}
+
+    def _check_scaled(self) -> None:
+        first, second = _read_events(self.tape)
+        # 1.0 and 1.0 contracts, then 2.0 and 1.5, times 0.01.
+        self.assertEqual([q for _, q in first["bids"] + first["asks"]],
+                         [1_000_000, 1_000_000])
+        self.assertEqual({p: q for p, q in second["bids"] + second["asks"] if q},
+                         {4_199_900_000_000: 2_000_000,
+                          4_200_200_000_000: 1_500_000})
+        self.assertEqual(self._custom(), {"qty_unit": "contracts",
+                                          "qty_multiplier": 0.01})
+
+    def _cli(self, *argv: str):
+        from contextlib import redirect_stderr, redirect_stdout
+
+        from lrvx import cli
+
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = cli.main(["archive", "binance", "--symbol", "BTCUSD_PERP",
+                             "--market", "cm-futures", "--out", str(self.tape),
+                             *argv])
+        return code, err.getvalue()
+
+    def test_function_scales_both_sides(self) -> None:
+        self._book(qty_multiplier=0.01)
+        self._check_scaled()
+
+    def test_quantities_are_as_published_by_default(self) -> None:
+        self._book()
+        first = _read_events(self.tape)[0]
+        self.assertEqual([q for _, q in first["bids"] + first["asks"]],
+                         [100_000_000, 100_000_000])
+        self.assertEqual(self._custom()["qty_multiplier"], 1.0)
+
+    def test_cli_csv(self) -> None:
+        code, err = self._cli("--book", "t1", "--csv", str(self.book_zip),
+                              "--qty-multiplier", "0.01")
+        self.assertEqual((code, err), (0, ""))
+        self._check_scaled()
+
+    def test_cli_range(self) -> None:
+        mirror = self.tmp / "mirror"
+        _write_zip(bnc._book_mirror_path(mirror, "BTCUSD_PERP", "cm-futures", "t1",
+                                         date(2024, 1, 15)), _T1_ROWS)
+        code, err = self._cli("--book", "t1", "--from", "2024-01-15",
+                              "--to", "2024-01-15", "--mirror", str(mirror),
+                              "--workers", "1", "--qty-multiplier", "0.01")
+        self.assertEqual((code, err), (0, ""))
+        self._check_scaled()
+
+    def test_trades_and_book_with_one_multiplier(self) -> None:
+        self._trades(qty_multiplier=100.0)
+        self._book(qty_multiplier=100.0)
+        self.assertEqual(self._custom()["qty_multiplier"], 100.0)
+        self.assertEqual(len(_read_events(self.tape)), 2)
+
+    def test_another_multiplier_is_refused(self) -> None:
+        for first, second in ((self._trades, self._book), (self._book, self._trades),
+                              (self._book, self._book), (self._trades, self._trades)):
+            with self.subTest(first=first.__name__, second=second.__name__):
+                self.tape = self.tmp / f"{first.__name__}-{second.__name__}"
+                first(qty_multiplier=100.0)
+                before = self._files()
+                with self.assertRaisesRegex(ValueError, "qty_multiplier=100.0, this import has 1.0;"):
+                    second()
+                self.assertEqual(self._files(), before)
+
+    def test_a_range_is_refused_before_any_download(self) -> None:
+        self._trades(qty_multiplier=100.0)
+        before = self._files()
+        days = ("2024-01-15", "2024-01-15", self.tape)
+        with mock.patch.object(bnc, "_download") as download:
+            with self.assertRaisesRegex(ValueError, "qty_multiplier=100"):
+                bnc.range_book_to_lrvx("BTCUSD_PERP", "cm-futures", "t1", *days,
+                                       mirror=self.tmp / "none")
+            with self.assertRaisesRegex(ValueError, "qty_multiplier=100"):
+                bnc.range_to_lrvx("BTCUSD_PERP", "cm-futures", *days,
+                                  mirror=self.tmp / "none")
+        download.assert_not_called()
+        self.assertEqual(self._files(), before)
+
+    def test_cli_reports_another_multiplier(self) -> None:
+        self._trades(qty_multiplier=100.0)
+        code, err = self._cli("--book", "t1", "--csv", str(self.book_zip))
+        self.assertEqual(code, 1)
+        self.assertIn("qty_multiplier=100.0, this import has 1.0;", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_a_multiplier_that_is_not_above_zero_is_refused(self) -> None:
+        for bad in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "above zero"):
+                    self._book(qty_multiplier=bad)
+                self.assertFalse(self.tape.exists())
 
 
 # ── Multi-day append ───────────────────────────────────────────────
