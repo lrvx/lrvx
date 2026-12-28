@@ -70,10 +70,10 @@ class SmaCrossover(Strategy):
 ## Step 2: Compile to Native Binary
 
 ```bash
-codon build -exe \
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe \
   -o my_sma_strategy \
-  -L build/src/capi \
-  -llrvx_capi \
+  -l lrvx_capi \
   my_sma_strategy.codon
 ```
 

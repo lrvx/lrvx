@@ -3,9 +3,10 @@
 # Generates synthetic data, runs SMA crossover through SimulatedExecutor,
 # tracks positions, computes volume profile, runs statistics.
 #
-# Build:
-#   codon build -exe -o build/codon/codon_full_backtest \
-#     -L build/src/capi -llrvx_capi examples/codon_full_backtest.codon
+# Build, from the root of the repository:
+#   LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+#     codon build -exe -o build/codon/codon_full_backtest \
+#     -l lrvx_capi docs/examples/codon_full_backtest.codon
 #
 # Run:
 #   DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \

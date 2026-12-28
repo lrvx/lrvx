@@ -1,8 +1,9 @@
 # Pairs Trading Strategy -- Codon implementation.
 # Mirrors C++ PairsStrategy from demo/include/demo/pairs_strategy.h.
 #
-# Compiles to native code via:
-#   codon build -exe -o pairs_strategy -llrvx_capi examples/pairs_strategy.codon
+# Compiles to native code, from codon/, via:
+#   LIBRARY_PATH=../build/src/capi CODON_PATH=. \
+#     codon build -exe -o examples/pairs_strategy -l lrvx_capi examples/pairs_strategy.codon
 #
 # Same defect as sma_crossover.codon (see that file's header): no
 # module-level statement meant on_book_update was never realized, so the

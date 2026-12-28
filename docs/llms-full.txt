@@ -766,13 +766,15 @@ cmake --build build
 
 Produces `build/src/capi/liblrvx_capi.so` and the example binaries in `build/codon/`.
 
-Compile a strategy:
+Compile a strategy from the root of the repository. `LIBRARY_PATH` tells the
+linker where `liblrvx_capi` is, and `CODON_PATH` tells Codon where the `lrvx`
+module is:
 
 ```bash
-codon build -exe \
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe \
   -o my_strategy \
-  -L build/src/capi \
-  -llrvx_capi \
+  -l lrvx_capi \
   my_strategy.codon
 ```
 
@@ -2062,10 +2064,10 @@ class SmaCrossover(Strategy):
 ## Step 2: Compile to Native Binary
 
 ```bash
-codon build -exe \
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe \
   -o my_sma_strategy \
-  -L build/src/capi \
-  -llrvx_capi \
+  -l lrvx_capi \
   my_sma_strategy.codon
 ```
 
@@ -3729,8 +3731,9 @@ node docs/examples/node_backtest_vs_live.js
 The same `SMAStrategy` class runs in backtest, synchronous live, and threaded live modes. Identical logic to the [Python example](python-backtest-vs-live.md), compiled to native.
 
 ```bash
-codon build -exe -o build/codon/codon_backtest_vs_live \
-  -L build/src/capi -llrvx_capi docs/examples/codon_backtest_vs_live.codon
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe -o build/codon/codon_backtest_vs_live \
+  -l lrvx_capi docs/examples/codon_backtest_vs_live.codon
 
 DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \
   ./build/codon/codon_backtest_vs_live
@@ -3750,8 +3753,9 @@ DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \
 Exercises the Codon API end-to-end on synthetic data: streaming indicators, `SimulatedExecutor`, position tracking, order books, volume profile, footprint bars, statistics. No CSV required.
 
 ```bash
-codon build -exe -o build/codon/codon_full_backtest \
-  -L build/src/capi -llrvx_capi docs/examples/codon_full_backtest.codon
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe -o build/codon/codon_full_backtest \
+  -l lrvx_capi docs/examples/codon_full_backtest.codon
 
 DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \
   ./build/codon/codon_full_backtest
@@ -18213,9 +18217,10 @@ class MyStrategy(Strategy):
             self.emit_market_buy(self._symbols[0], 1.0)
 ```
 
-Compile with:
+Compile with, from the root of the repository:
 ```bash
-codon build -exe -o my_strategy -llrvx_capi my_strategy.codon
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe -o my_strategy -l lrvx_capi my_strategy.codon
 ```
 
 ## Architecture

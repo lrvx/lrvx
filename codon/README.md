@@ -14,14 +14,14 @@ mirrors the C++ `lrvx::Strategy` interface.
 from lrvx.strategy import Strategy
 from lrvx.context import SymbolContext
 from lrvx.types import TradeData
-from lrvx.indicators import StreamingEMA
+from lrvx.indicators import EMA
 
 class MyStrategy(Strategy):
-    ema: StreamingEMA
+    ema: EMA
 
     def __init__(self, symbols: List[int]):
         super().__init__(symbols)
-        self.ema = StreamingEMA(20)
+        self.ema = EMA(20)
 
     def on_trade(self, ctx: SymbolContext, trade: TradeData):
         value = self.ema.update(trade.price.to_double())
@@ -36,8 +36,12 @@ class MyStrategy(Strategy):
 cmake -B build -DLRVX_BUILD_CAPI=ON -DLRVX_ENABLE_BACKTEST=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 
-# Compile Codon strategy
-codon build -exe -o my_strategy -L build/src/capi -llrvx_capi my_strategy.codon
+# Compile a Codon strategy, from the root of the repository
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe -o my_strategy -l lrvx_capi my_strategy.codon
+
+# Run it (LD_LIBRARY_PATH on Linux)
+DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon ./my_strategy
 ```
 
 ## Modules

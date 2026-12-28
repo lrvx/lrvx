@@ -3,15 +3,15 @@
     {
       "language": "codon",
       "path": "docs/examples/codon_backtest_vs_live.codon",
-      "sha256": "cd93a5425e2caa3e41e92b44af17bd8766553d473540a30934935efc2d0c3261",
-      "size_bytes": 4730,
+      "sha256": "876251d494f40b800c63fa2751f2b0e07955e90b24b2bf8da78884579a7f6fe4",
+      "size_bytes": 4804,
       "topic": "backtest"
     },
     {
       "language": "codon",
       "path": "docs/examples/codon_full_backtest.codon",
-      "sha256": "9d818217f3d1a9a5daa90b5e19fdf3ab8acfeb66b4cc7d9625a143782aa8554f",
-      "size_bytes": 7343,
+      "sha256": "195003e34a1ab75e920f023fffab95772a2ab178c41d50f77274a9823d9a9d47",
+      "size_bytes": 7417,
       "topic": "backtest"
     },
     {
