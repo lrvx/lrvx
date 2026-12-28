@@ -621,10 +621,24 @@ class BinaryLogIterator
   bool loadNextBlock();
   bool parseFrame(EventType type, const std::byte* data, size_t size, ReplayEvent& out);
   void discardBlockState();
+  // Moves the file to `file_offset` and drops what was read ahead. On failure
+  // the iterator stays where it was.
+  bool seekFile(uint64_t file_offset);
+  // Makes the next `size` bytes of an uncompressed segment available at
+  // _read_pos of _payload_buffer. False when the file ends before them.
+  bool readAhead(size_t size);
 
   std::FILE* _file{nullptr};
   SegmentHeader _header{};
+  // Uncompressed segment: a stretch of the file, of which the bytes from
+  // _read_pos to _read_end are still to be walked. Compressed segment: the
+  // compressed payload of the block being loaded.
   std::vector<std::byte> _payload_buffer;
+  size_t _read_pos{0};
+  size_t _read_end{0};
+  // File offset of the byte at _read_pos. Tracked for uncompressed segments
+  // only; asking the file for it on every frame costs more than the frame.
+  uint64_t _frame_offset{sizeof(SegmentHeader)};
   std::vector<IndexEntry> _index_entries;
 
   std::vector<std::byte> _block_data;
