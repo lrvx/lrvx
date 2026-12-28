@@ -63,6 +63,20 @@ def _write_tape(dir_: Path) -> Path:
     return out
 
 
+def _rewrite_manifest(bundle_path: Path, dest: Path, edit) -> None:
+    with tarfile.open(bundle_path, "r") as src, tarfile.open(dest, "w") as dst:
+        for member in src.getmembers():
+            data = src.extractfile(member) if member.isfile() else None
+            if member.name == "manifest.json":
+                manifest = json.loads(data.read())
+                edit(manifest)
+                raw = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+                member = tarfile.TarInfo(member.name)
+                member.size = len(raw)
+                data = io.BytesIO(raw)
+            dst.addfile(member, fileobj=data)
+
+
 class BundlePackSlippageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.work = Path(tempfile.mkdtemp(prefix="lrvx_bundle_slip_"))
@@ -119,21 +133,37 @@ class BundlePackSlippageTests(unittest.TestCase):
         self.assertEqual(self._manifest(out)["slippage_params"], {"bps": 25.0})
         self.assertAlmostEqual(self._fill_price(out), MARKET * (1 + 25e-4))
 
-    def test_volume_impact_packs_its_coefficient(self) -> None:
-        code, err, out = self._pack("--slippage-model", "volume_impact",
-                                    "--slippage-impact", "0.2")
+    def test_pack_bundle_refuses_volume_impact(self) -> None:
+        out = self.work / "direct.tar"
+        with self.assertRaisesRegex(ValueError, "no order book"):
+            bundle.pack_bundle(
+                strategy=self.strategy, tape=self.tape_dir, output=out,
+                config={"slippage_model": "volume_impact",
+                        "slippage_params": {"impact_coeff": 0.2}})
+        self.assertFalse(out.exists(), "a refused pack writes no bundle")
+
+    def test_a_bundle_packed_with_volume_impact_still_replays(self) -> None:
+        # Packed before pack refused the model: the manifest names it with
+        # its coefficient, and the run it recorded has no slippage.
+        code, err, packed = self._pack()
         self.assertEqual(code, 0, err)
-        self.assertEqual(self._manifest(out)["slippage_params"], {"impact_coeff": 0.2})
-        # Pack replays trades only, so the run has no touch quantity for the
-        # model to divide by, and the simulator moves no fill.
-        self.assertAlmostEqual(self._fill_price(out), MARKET)
+        old = self.work / "old.tar"
+
+        def edit(manifest: dict) -> None:
+            manifest["slippage_model"] = "volume_impact"
+            manifest["slippage_params"] = {"impact_coeff": 0.2}
+
+        _rewrite_manifest(packed, old, edit)
+        self.assertEqual(self._manifest(old)["slippage_model"], "volume_impact")
+        self.assertAlmostEqual(self._fill_price(old), MARKET)
 
     def test_refused_combinations(self) -> None:
         cases = [
             # The model's size is missing.
             (["--slippage-model", "fixed_ticks", "--tick-size", "0.5"], "needs --slippage-ticks"),
             (["--slippage-model", "fixed_bps"], "needs --slippage-bps"),
-            (["--slippage-model", "volume_impact"], "needs --slippage-impact"),
+            # volume_impact, which a bundle has no order book for.
+            (["--slippage-model", "volume_impact"], "no order book"),
             # fixed_ticks has no price for a tick.
             (["--slippage-model", "fixed_ticks", "--slippage-ticks", "2"], "needs --tick-size"),
             # The size is zero or negative.
@@ -145,19 +175,14 @@ class BundlePackSlippageTests(unittest.TestCase):
              "--slippage-bps must be positive"),
             (["--slippage-model", "fixed_bps", "--slippage-bps", "nan"],
              "--slippage-bps must be positive"),
-            (["--slippage-model", "volume_impact", "--slippage-impact", "0"],
-             "--slippage-impact must be positive"),
-            (["--slippage-model", "volume_impact", "--slippage-impact", "-0.1"],
-             "--slippage-impact must be positive"),
             # An option of another model.
             (["--slippage-bps", "5"], "--slippage-bps has no effect with --slippage-model none"),
             (["--slippage-model", "fixed_bps", "--slippage-bps", "5", "--slippage-ticks", "1"],
              "--slippage-ticks has no effect with --slippage-model fixed_bps"),
             (["--slippage-model", "fixed_ticks", "--slippage-ticks", "1", "--tick-size", "0.5",
-              "--slippage-impact", "0.1"],
-             "--slippage-impact has no effect with --slippage-model fixed_ticks"),
-            (["--slippage-model", "volume_impact", "--slippage-impact", "0.1",
               "--slippage-bps", "5"],
+             "--slippage-bps has no effect with --slippage-model fixed_ticks"),
+            (["--slippage-model", "volume_impact", "--slippage-bps", "5"],
              "--slippage-bps has no effect with --slippage-model volume_impact"),
         ]
         for options, message in cases:

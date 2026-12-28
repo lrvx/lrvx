@@ -417,7 +417,6 @@ def cmd_tape_record(args: argparse.Namespace) -> int:
 _BUNDLE_SLIPPAGE_OPTIONS = {
     "fixed_ticks": ("--slippage-ticks", "slippage_ticks", "ticks"),
     "fixed_bps": ("--slippage-bps", "slippage_bps", "bps"),
-    "volume_impact": ("--slippage-impact", "slippage_impact", "impact_coeff"),
 }
 
 
@@ -464,15 +463,19 @@ def cmd_bundle_pack(args: argparse.Namespace) -> int:
         "slippage_model": args.slippage_model,
         "slippage_params": params,
     }
-    out = bundle_mod.pack_bundle(
-        strategy=Path(args.strategy),
-        tape=Path(args.tape),
-        output=Path(args.output),
-        config=cfg,
-        symbol_name=args.symbol_name,
-        exchange=args.exchange,
-        tick_size=None if args.tick_size is None else float(args.tick_size),
-    )
+    try:
+        out = bundle_mod.pack_bundle(
+            strategy=Path(args.strategy),
+            tape=Path(args.tape),
+            output=Path(args.output),
+            config=cfg,
+            symbol_name=args.symbol_name,
+            exchange=args.exchange,
+            tick_size=None if args.tick_size is None else float(args.tick_size),
+        )
+    except ValueError as exc:
+        print(f"lrvx bundle pack: {exc}", file=sys.stderr)
+        return 2
     print(f"lrvx bundle pack: wrote {out}")
     return 0
 
@@ -1354,7 +1357,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument(
         "--slippage-model", default="none",
         choices=("none", "fixed_ticks", "fixed_bps", "volume_impact"),
-        help="Slippage model for the simulator (default: none).",
+        help="Slippage model for the simulator (default: none). "
+             "volume_impact is refused: a bundle has no order book for it.",
     )
     p_pack.add_argument(
         "--slippage-ticks", type=int, default=None,
@@ -1364,12 +1368,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument(
         "--slippage-bps", type=float, default=None,
         help="Slippage in basis points (needed with --slippage-model fixed_bps).",
-    )
-    p_pack.add_argument(
-        "--slippage-impact", type=float, default=None,
-        help="Impact coefficient: the price moves by this fraction times the "
-             "order's share of the touch quantity (needed with "
-             "--slippage-model volume_impact).",
     )
     p_pack.set_defaults(handler=cmd_bundle_pack)
 

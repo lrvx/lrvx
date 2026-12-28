@@ -50,9 +50,10 @@ Pack runs the strategy through the supplied tape with the given config, captures
 |---|---|---|
 | `fixed_ticks` | `--slippage-ticks N`, with `--tick-size` as the price of one tick | N ticks |
 | `fixed_bps` | `--slippage-bps B` | B basis points of the price |
-| `volume_impact` | `--slippage-impact C` | C times the price times the order's share of the touch quantity |
 
-A model without its option, or with a size that is not positive, stops pack with a message and exit code 2, and so does a size option of another model: either would pack a run with a slippage other than the one asked for. Pack replays the tape's trades only, so a run has no touch quantity and `volume_impact` moves no fill there.
+A model without its option, or with a size that is not positive, stops pack with a message and exit code 2, and so does a size option of another model: either would pack a run with a slippage other than the one asked for.
+
+`volume_impact` is refused too, by `pack_bundle` itself, with a `ValueError` (exit code 2 from the CLI). It moves a price by the order's share of the touch quantity, and a bundle replays trades only, so with no order book it would never move one. A bundle packed with it before this check still replays as it did.
 
 ### The tick
 
