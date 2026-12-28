@@ -127,8 +127,9 @@ lrvx.bootstrapCI([1, 2, 3, 4, 5], 0.95, 10000);  // { lower, median, upper }
 lrvx.permutationTest([1, 2, 3], [4, 5, 6], 10000); // p-value
 ```
 
-A `NaN` in the data makes every number in the result `NaN`, and so do an empty
-group and 0 samples for `permutationTest` and `bootstrapCI`. The p-value is
+A `NaN` in the data makes every number in the result `NaN`. For
+`permutationTest` and `bootstrapCI`, so do an infinity in the data, an empty
+group, 0 samples and a `NaN` confidence level. The p-value is
 `(count + 1) / (samples + 1)`, the same as in C++, Python and Node.js.
 
 ---

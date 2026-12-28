@@ -1,7 +1,7 @@
 // node/test/test_stats_nan.js
 //
-// permutationTest, bootstrapCI, profitFactor and winRate with a NaN, an empty
-// group and no resamples (#888). One NaN made permutationTest report p = 0,
+// permutationTest, bootstrapCI, profitFactor and winRate with a NaN, an
+// infinity, an empty group and no resamples (#888). One NaN made permutationTest report p = 0,
 // the strongest possible result, and bootstrapCI crashed the process with
 // samples = 0. The same data and p-value are checked in C++
 // (tests/test_optimization_stats.cpp) and Python
@@ -33,6 +33,14 @@ check('permutationTest: a NaN in either group gives NaN', () => {
   assert.ok(Number.isNaN(lrvx.permutationTest(clean, withNaN, 1000)));
 });
 
+check('permutationTest: an infinity in either group gives NaN', () => {
+  for (const value of [Infinity, -Infinity]) {
+    const withInf = new Float64Array([0.1, -0.2, value, 0.05, -0.1]);
+    assert.ok(Number.isNaN(lrvx.permutationTest(withInf, clean, 1000)));
+    assert.ok(Number.isNaN(lrvx.permutationTest(clean, withInf, 1000)));
+  }
+});
+
 check('permutationTest: an empty group gives NaN', () => {
   assert.ok(Number.isNaN(lrvx.permutationTest(empty, clean, 1000)));
   assert.ok(Number.isNaN(lrvx.permutationTest(clean, empty, 1000)));
@@ -55,12 +63,19 @@ check('permutationTest: far apart groups give 1 / (n + 1)', () => {
 check('permutationTest: same p-value as C++ and Python', () => {
   const g1 = new Float64Array([0.3, -0.1, 0.2, 0.5, -0.4, 0.1, 0.0, 0.25]);
   const g2 = new Float64Array([0.35, 0.2, -0.05, 0.6, 0.1, 0.15, 0.4, 0.05]);
-  assert.strictEqual(lrvx.permutationTest(g1, g2, 2000), 692 / 2001);
+  assert.strictEqual(lrvx.permutationTest(g1, g2, 2000), 686 / 2001);
 });
 
 check('bootstrapCI: a NaN gives NaN for every bound', () => {
   const ci = lrvx.bootstrapCI(withNaN, 0.95, 1000);
   assert.ok(Number.isNaN(ci.lower) && Number.isNaN(ci.median) && Number.isNaN(ci.upper));
+});
+
+check('bootstrapCI: an infinity or a NaN level gives NaN for every bound', () => {
+  const withInf = new Float64Array([0.1, Infinity, 0.3, -Infinity, -0.1]);
+  for (const ci of [lrvx.bootstrapCI(withInf, 0.95, 1000), lrvx.bootstrapCI(clean, NaN, 1000)]) {
+    assert.ok(Number.isNaN(ci.lower) && Number.isNaN(ci.median) && Number.isNaN(ci.upper));
+  }
 });
 
 check('bootstrapCI: 0 samples or no data gives NaN instead of crashing', () => {

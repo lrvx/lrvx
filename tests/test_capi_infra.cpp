@@ -172,6 +172,24 @@ TEST(CapiStatsTest, NaNAndEmptyInputsGiveNaN)
   EXPECT_TRUE(std::isnan(lrvx_stat_win_rate(pnl, 5)));
 }
 
+TEST(CapiStatsTest, InfinityAndNaNLevelGiveNaN)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  double clean[] = {0.1, -0.2, 0.3, 0.05, -0.1};
+  double withInf[] = {0.1, -0.2, inf, 0.05, -inf};
+
+  EXPECT_TRUE(std::isnan(lrvx_stat_permutation_test(withInf, 5, clean, 5, 1000)));
+  EXPECT_TRUE(std::isnan(lrvx_stat_permutation_test(clean, 5, withInf, 5, 1000)));
+
+  double lo = 0, med = 0, hi = 0;
+  lrvx_stat_bootstrap_ci(withInf, 5, 0.95, 1000, &lo, &med, &hi);
+  EXPECT_TRUE(std::isnan(lo) && std::isnan(med) && std::isnan(hi));
+  lo = med = hi = 0;
+  lrvx_stat_bootstrap_ci(clean, 5, std::numeric_limits<double>::quiet_NaN(), 1000, &lo, &med,
+                         &hi);
+  EXPECT_TRUE(std::isnan(lo) && std::isnan(med) && std::isnan(hi));
+}
+
 TEST(CapiStatsTest, PermutationTestFarApartGroups)
 {
   double g1[50];

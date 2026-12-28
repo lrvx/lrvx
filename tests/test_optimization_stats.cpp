@@ -407,6 +407,21 @@ TEST_F(OptimizationStatsTest, PermutationTestNaNInEitherGroupGivesNaN)
   EXPECT_TRUE(std::isnan(MockStats::permutationTest(clean, withNaN, 1000)));
 }
 
+// An infinity made the observed difference and every shuffled one infinite
+// (or NaN), and the test still reported a p-value.
+TEST_F(OptimizationStatsTest, PermutationTestInfinityInEitherGroupGivesNaN)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  std::vector<double> clean = {0.1, -0.2, 0.3, 0.05, -0.1};
+  std::vector<double> withInf = {0.1, -0.2, inf, 0.05, -0.1};
+  std::vector<double> withNegInf = {0.1, -inf, 0.3, 0.05, -0.1};
+
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(withInf, clean, 1000)));
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(clean, withInf, 1000)));
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(withInf, withInf, 1000)));
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(withNegInf, clean, 1000)));
+}
+
 TEST_F(OptimizationStatsTest, PermutationTestZeroPermutationsGivesNaN)
 {
   std::vector<double> group1 = {1.0, 2.0, 3.0};
@@ -438,10 +453,37 @@ TEST_F(OptimizationStatsTest, BootstrapCINaNGivesNaN)
   EXPECT_TRUE(std::isnan(ci.upper));
 }
 
+// inf and -inf in one sample make its mean NaN, and sorting NaNs is undefined.
+TEST_F(OptimizationStatsTest, BootstrapCIInfinityGivesNaN)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const std::vector<double>& values :
+       {std::vector<double>{1.0, inf, 3.0, 4.0}, std::vector<double>{1.0, -inf, 3.0, 4.0},
+        std::vector<double>{1.0, inf, -inf, 4.0}})
+  {
+    auto ci = MockStats::bootstrapCI(values, 0.95, 1000);
+    EXPECT_TRUE(std::isnan(ci.lower));
+    EXPECT_TRUE(std::isnan(ci.median));
+    EXPECT_TRUE(std::isnan(ci.upper));
+  }
+}
+
+// A NaN level passed std::clamp unchanged and was then cast to size_t.
+TEST_F(OptimizationStatsTest, BootstrapCINaNConfidenceLevelGivesNaN)
+{
+  std::vector<double> values = {1.0, 2.0, 3.0, 4.0, 5.0};
+  auto ci = MockStats::bootstrapCI(values, std::numeric_limits<double>::quiet_NaN(), 1000);
+  EXPECT_TRUE(std::isnan(ci.lower));
+  EXPECT_TRUE(std::isnan(ci.median));
+  EXPECT_TRUE(std::isnan(ci.upper));
+}
+
 // The class methods, the Python bindings and the C API share one
 // implementation, so the numbers match exactly. The Python test
 // (python/tests/test_stats_nan.py) and the Node one
-// (node/test/test_stats_nan.js) check the same data and p-value.
+// (node/test/test_stats_nan.js) check the same data and p-value. The draws
+// use mt19937's output only, so the numbers are the same with every
+// standard library (std::shuffle gave 692 with libstdc++, 689 with libc++).
 TEST_F(OptimizationStatsTest, PermutationTestMatchesSharedImplementation)
 {
   std::vector<double> group1 = {0.3, -0.1, 0.2, 0.5, -0.4, 0.1, 0.0, 0.25};
@@ -449,7 +491,16 @@ TEST_F(OptimizationStatsTest, PermutationTestMatchesSharedImplementation)
   const double pValue = MockStats::permutationTest(group1, group2, 2000);
   EXPECT_DOUBLE_EQ(pValue, stats::permutationTest(group1.data(), group1.size(), group2.data(),
                                                   group2.size(), 2000));
-  EXPECT_DOUBLE_EQ(pValue, 692.0 / 2001.0);
+  EXPECT_DOUBLE_EQ(pValue, 686.0 / 2001.0);
+}
+
+TEST_F(OptimizationStatsTest, BootstrapCIIsTheSameWithEveryLibrary)
+{
+  std::vector<double> values = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  auto ci = MockStats::bootstrapCI(values, 0.95, 1000);
+  EXPECT_DOUBLE_EQ(ci.lower, 3.7);
+  EXPECT_DOUBLE_EQ(ci.median, 5.5);
+  EXPECT_DOUBLE_EQ(ci.upper, 7.3);
 }
 
 // printSummary test (just ensure it doesn't crash)

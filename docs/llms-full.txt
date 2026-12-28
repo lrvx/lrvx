@@ -16596,7 +16596,7 @@ p_value = lrvx.permutation_test(group1, group2, num_permutations=10000)
 | `group2` | `float64[]` | — | Second sample |
 | `num_permutations` | `int` | `10000` | Number of permutation iterations |
 
-**Returns:** `float` — p-value (probability of observing the actual difference by chance). It is `(count + 1) / (num_permutations + 1)`, so it is never exactly 0. A NaN in either group, an empty group or `num_permutations=0` returns NaN.
+**Returns:** `float` — p-value (probability of observing the actual difference by chance). It is `(count + 1) / (num_permutations + 1)`, so it is never exactly 0. A NaN or an infinity in either group, an empty group or `num_permutations=0` returns NaN.
 
 ```python
 # Test if strategy returns are significantly different from random
@@ -16651,7 +16651,7 @@ lower, median, upper = lrvx.bootstrap_ci(data, confidence=0.95, num_samples=1000
 | `confidence` | `float` | `0.95` | Confidence level (e.g., 0.95 for 95%) |
 | `num_samples` | `int` | `10000` | Bootstrap iterations |
 
-**Returns:** `tuple[float, float, float]` — `(lower, median, upper)` bounds. A NaN in `data` or `num_samples=0` returns NaN for all three. An empty `data` raises `LrvxError` (`E_LEN_002`).
+**Returns:** `tuple[float, float, float]` — `(lower, median, upper)` bounds. A NaN or an infinity in `data`, a NaN `confidence` or `num_samples=0` returns NaN for all three. An empty `data` raises `LrvxError` (`E_LEN_002`).
 
 ```python
 # Estimate confidence interval for strategy Sharpe ratio
@@ -17918,8 +17918,8 @@ Inputs are `Float64Array`, except the signal arrays of `barReturns` / `tradePnl`
 | `correlation(x, y)` | `number` | Pearson correlation |
 | `profitFactor(pnl)` | `number` | Gross profit / gross loss; `NaN` if `pnl` has a `NaN` |
 | `winRate(pnl)` | `number` | Fraction of positive values; `NaN` if `pnl` has a `NaN` |
-| `bootstrapCI(data, confidence?, samples?)` | `{ lower, median, upper }` | Bootstrap confidence interval (default: 0.95, 10000 samples); all three `NaN` if `data` has a `NaN`, is empty or `samples` is 0 |
-| `permutationTest(group1, group2, samples?)` | `number` | Two-sample permutation p-value (default: 10000), `(count + 1) / (samples + 1)`; `NaN` if a group has a `NaN` or is empty, or `samples` is 0 |
+| `bootstrapCI(data, confidence?, samples?)` | `{ lower, median, upper }` | Bootstrap confidence interval (default: 0.95, 10000 samples); all three `NaN` if `data` has a `NaN` or an infinity, is empty or `samples` is 0, or `confidence` is `NaN` |
+| `permutationTest(group1, group2, samples?)` | `number` | Two-sample permutation p-value (default: 10000), `(count + 1) / (samples + 1)`; `NaN` if a group has a `NaN` or an infinity or is empty, or `samples` is 0 |
 | `barReturns(longSignals: Int8Array, shortSignals: Int8Array, logReturns)` | `Float64Array` | Per-bar returns given signal arrays |
 | `tradePnl(longSignals: Int8Array, shortSignals: Int8Array, logReturns)` | `Float64Array` | PnL per closed trade |
 
@@ -19765,8 +19765,9 @@ lo, med, hi = bootstrap_ci(data, confidence=0.95, num_samples=10000)
 | `permutation_test(g1, g2, n=10000)` | `float` | Two-sample permutation p-value |
 | `bootstrap_ci(data, confidence=0.95, n=10000)` | `Tuple[float, float, float]` | `(lower, median, upper)` |
 
-A NaN in the data makes every number in the result NaN, and so do an empty
-group and 0 samples for `permutation_test` and `bootstrap_ci`. The p-value is
+A NaN in the data makes every number in the result NaN. For `permutation_test`
+and `bootstrap_ci`, so do an infinity in the data, an empty group, 0 samples
+and a NaN confidence level. The p-value is
 `(count + 1) / (n + 1)`, the same as in C++, Python and Node.js.
 
 ---
@@ -20530,8 +20531,9 @@ lrvx.bootstrapCI([1, 2, 3, 4, 5], 0.95, 10000);  // { lower, median, upper }
 lrvx.permutationTest([1, 2, 3], [4, 5, 6], 10000); // p-value
 ```
 
-A `NaN` in the data makes every number in the result `NaN`, and so do an empty
-group and 0 samples for `permutationTest` and `bootstrapCI`. The p-value is
+A `NaN` in the data makes every number in the result `NaN`. For
+`permutationTest` and `bootstrapCI`, so do an infinity in the data, an empty
+group, 0 samples and a `NaN` confidence level. The p-value is
 `(count + 1) / (samples + 1)`, the same as in C++, Python and Node.js.
 
 ---
@@ -21999,8 +22001,9 @@ void     lrvx_footprint_clear(LrvxFootprintHandle footprint);
 | `lrvx_stat_permutation_test(g1, l1, g2, l2, n)` | `double` | Two-sample permutation p-value |
 | `lrvx_stat_bootstrap_ci(data, len, conf, n, &lo, &med, &hi)` | `void` | Bootstrap confidence interval |
 
-A NaN in the data makes every number these four return NaN. An empty group, or
-`n == 0`, gives NaN for `lrvx_stat_permutation_test` and `lrvx_stat_bootstrap_ci`.
+A NaN in the data makes every number these four return NaN. An infinity in the
+data, an empty group or `n == 0` gives NaN for `lrvx_stat_permutation_test` and
+`lrvx_stat_bootstrap_ci`, and so does a NaN confidence level for the bootstrap.
 The p-value is `(count + 1) / (n + 1)`.
 
 ---

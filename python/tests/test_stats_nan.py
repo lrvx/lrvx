@@ -1,7 +1,7 @@
 """python/tests/test_stats_nan.py
 
 permutation_test, bootstrap_ci, profit_factor and win_rate with a NaN, an
-empty group and no resamples (#888). One NaN made permutation_test report
+infinity, an empty group and no resamples (#888). One NaN made permutation_test report
 p = 0, the strongest possible result, and bootstrap_ci crashed the process
 with num_samples=0.
 """
@@ -18,7 +18,7 @@ import lrvx
 # (node/test/test_stats_nan.js), so the three agree.
 GROUP1 = np.array([0.3, -0.1, 0.2, 0.5, -0.4, 0.1, 0.0, 0.25])
 GROUP2 = np.array([0.35, 0.2, -0.05, 0.6, 0.1, 0.15, 0.4, 0.05])
-SHARED_P_VALUE = 692 / 2001
+SHARED_P_VALUE = 686 / 2001
 
 
 def _groups():
@@ -30,6 +30,14 @@ def _groups():
 def test_permutation_test_nan_in_either_group_gives_nan(which):
     groups = list(_groups())
     groups[which][3] = np.nan
+    assert math.isnan(lrvx.permutation_test(groups[0], groups[1], 1000))
+
+
+@pytest.mark.parametrize("which", [0, 1])
+@pytest.mark.parametrize("value", [np.inf, -np.inf])
+def test_permutation_test_infinity_in_either_group_gives_nan(which, value):
+    groups = list(_groups())
+    groups[which][3] = value
     assert math.isnan(lrvx.permutation_test(groups[0], groups[1], 1000))
 
 
@@ -58,6 +66,18 @@ def test_bootstrap_ci_nan_gives_nan_for_every_bound():
     a, _ = _groups()
     a[3] = np.nan
     assert all(math.isnan(v) for v in lrvx.bootstrap_ci(a, 0.95, 1000))
+
+
+@pytest.mark.parametrize("values", [[np.inf], [-np.inf], [np.inf, -np.inf]])
+def test_bootstrap_ci_infinity_gives_nan_for_every_bound(values):
+    a, _ = _groups()
+    a[3:3 + len(values)] = values
+    assert all(math.isnan(v) for v in lrvx.bootstrap_ci(a, 0.95, 1000))
+
+
+def test_bootstrap_ci_nan_confidence_level_gives_nan():
+    a, _ = _groups()
+    assert all(math.isnan(v) for v in lrvx.bootstrap_ci(a, float("nan"), 1000))
 
 
 def test_bootstrap_ci_zero_samples_gives_nan():
