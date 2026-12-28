@@ -1,8 +1,9 @@
 # SMA Crossover Strategy -- Codon implementation.
 # Mirrors C++ SmaCrossoverStrategy from demo/src/backtest_demo.cpp.
 #
-# Compiles to native code via:
-#   codon build -exe -o sma_crossover -llrvx_capi examples/sma_crossover.codon
+# Compiles to native code, from codon/, via:
+#   LIBRARY_PATH=../build/src/capi CODON_PATH=. \
+#     codon build -exe -o examples/sma_crossover -l lrvx_capi examples/sma_crossover.codon
 #
 # This file used to end at the class body. A Strategy subclass with no
 # module-level statement never realizes on_trade/on_start/on_stop --

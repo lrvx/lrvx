@@ -5,9 +5,10 @@
 #   - Runner:                  synchronous live, push ticks from your connector
 #   - Runner(threaded=True):   Disruptor-based, lock-free publish, consumer threads
 #
-# Build:
-#   codon build -exe -o build/codon/codon_backtest_vs_live \
-#     -L build/src/capi -llrvx_capi examples/codon_backtest_vs_live.codon
+# Build, from the root of the repository:
+#   LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+#     codon build -exe -o build/codon/codon_backtest_vs_live \
+#     -l lrvx_capi docs/examples/codon_backtest_vs_live.codon
 #
 # Run:
 #   DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \
