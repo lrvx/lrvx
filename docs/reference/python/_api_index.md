@@ -2339,6 +2339,8 @@ Executor handed out by VenueStack.executor(). Same simulated
 - `on_bar(self, symbol: typing.SupportsInt | typing.SupportsIndex, close_price: typing.SupportsFloat | typing.SupportsIndex) -> None`
 - `on_trade(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None`
 - `on_trade_qty(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None`
+- `record_order_events(self, action: collections.abc.Callable) -> list`
+- `reset(self) -> None`
 - `set_rate_limit_policy(self, policy: RateLimitPolicy) -> None`
 - `set_venue_availability(self, venue_availability: VenueAvailability) -> None`
 - `submit_order(self, id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, type: str = 'market', symbol: typing.SupportsInt | typing.SupportsIndex = 1, tif: str = 'gtc', reduce_only: bool = False, expires_at_ns: typing.SupportsInt | typing.SupportsIndex = 0, account_id: typing.SupportsInt | typing.SupportsIndex = 0, trigger: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None`

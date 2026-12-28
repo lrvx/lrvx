@@ -83,12 +83,13 @@ env = LrvxTradingEnv.from_venue_stack(
 
 What changes versus `from_tape`:
 
-- `step()` submits market orders through `stack.executor()` (the same `VenueExecutor` returned to any other Python caller of the stack), feeds the current trade tick to the matching engine, and drains the resulting fills.
+- `step()` moves `stack.clock()` to the time of the current trade, submits market orders through `stack.executor()` (the same `VenueExecutor` returned to any other Python caller of the stack), feeds the current trade tick to the matching engine, and drains the resulting fills. Rate limits and outages are therefore counted in the time of the tape.
+- Funding is charged at the times of `stack.funding()`, to the position held before the order of the step and at the price of the current trade. The venue profiles have a rate of zero: set one with `stack.funding().set_constant_rate(rate)`.
 - Fees come from `stack.fees().fee_for(...)` and are deducted from account equity on every fill. The fee schedule's 30d rolling notional advances on each fill, so the tier moves with realized volume — same behavior as a backtest.
 - The cross-margin Account's `set_mark` is called every step, and `stack.liquidation().on_mark(...)` runs the liquidation walk. Episodes terminate on the first liquidation event.
 - Reward is the change in `account.equity() + account.total_unrealised_pnl()` since the previous step. Fees, funding accruals, realized PnL on close, and unrealized PnL on mark all fold in naturally.
-- `info` gains `equity`, `unrealized_pnl`, `equity_at_mark`, `fee_tier`, and `liquidation_outcome` fields so the agent's training loop can log the venue-side state.
-- `reset()` restores the stack's account to the equity it had when the env was constructed, clears open positions and fills, and cancels resting orders — the standard training loop resets the env every episode, so this keeps repeated episodes on the same tape independent of each other. The one thing `reset()` does not clear is the executor's own order-matching and queue-position state, so a market fill's simulated price can differ by a tick between two otherwise-identical episodes.
+- `info` gains `equity`, `unrealized_pnl`, `equity_at_mark`, `fee_tier`, `funding` (what this step added to the equity, negative when the account paid), and `liquidation_outcome` fields so the agent's training loop can log the venue-side state.
+- `reset()` brings the whole stack back to the start: the account and the insurance fund as they were when the env was constructed, no orders, fills or last prices in the executor, the rate limit as it was installed, and the clock at the first trade. The same actions give the same observations, rewards and fills in every episode.
 
 Same strategy class, same data, the only thing that differs from `from_tape` is the realism around the fills. Pick this path for any training that will hand the trained policy to `PaperBroker` or `CcxtBroker` — the physics will match.
 
@@ -144,7 +145,11 @@ When the agent submits a non-market order through the venue executor it is recor
 
 ## Reject penalty
 
-The simulated executor silently drops orders that fail rate-limit, venue-availability, or post-only-cross checks. The env detects these as a submit that produced neither a fill nor a resting order entry and surfaces them as `info["rejected"] = True`. Set `reject_penalty=...` at construction to subtract that amount from the reward whenever a reject is detected:
+`info["rejected"]` is `True` when the venue refused an order of this step, for example because of the rate limit or because a post-only order would have crossed. It is read from the order events of the executor. An order the venue canceled, such as an IOC order without a fill, is not a refused one; both leave the open orders.
+
+An order sent during an outage is not refused either. The executor holds it back and sends it after the outage, so until then it counts as open.
+
+Set `reject_penalty=...` at construction to subtract that amount from the reward for each refused order. In multi-symbol mode one step can send several.
 
 ```python
 env = LrvxTradingEnv.from_venue_stack(

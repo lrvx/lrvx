@@ -42808,6 +42808,16 @@
         },
         {
           "kind": "method",
+          "name": "record_order_events",
+          "parent": "VenueExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
+          "parent": "VenueExecutor"
+        },
+        {
+          "kind": "method",
           "name": "set_rate_limit_policy",
           "parent": "VenueExecutor"
         },

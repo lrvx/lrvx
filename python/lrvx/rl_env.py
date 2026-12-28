@@ -129,6 +129,11 @@ def _load_tape_trades(path: str | Path) -> List[Tuple[int, float, float, int]]:
 # ── Environment ───────────────────────────────────────────────────
 
 
+# Order event statuses after which the venue no longer has the order.
+_REFUSED = frozenset({"REJECTED", "REJECTED_RATE_LIMIT"})
+_ENDED = frozenset({"CANCELED", "EXPIRED"})
+
+
 @dataclass
 class LrvxTradingEnv:
     """Gymnasium-compatible environment over a lrvx tape.
@@ -185,10 +190,9 @@ class LrvxTradingEnv:
     # None → default to 4 in venue-stack mode and 0 in the bare path
     # (bare has no resting orders to track).
     n_open_slots: Optional[int] = None
-    # Optional negative reward applied when our submit_order call did
-    # not produce a fill and there is no resting order — proxy for a
-    # rate-limit / post-only / venue-availability reject. Default 0
-    # leaves the behaviour unchanged.
+    # Subtracted from the reward for every order of the step that the
+    # venue refused (rate limit, post-only cross, ...). Default 0
+    # leaves the reward unchanged.
     reject_penalty: float = 0.0
 
     # Multi-symbol mode. When set, the env runs over a merged stream
@@ -220,10 +224,11 @@ class LrvxTradingEnv:
     # policy trained over repeated episodes on the same tape sees the
     # same starting balance each time -- see _reset_venue_stack.
     _initial_account_equity: float = field(default=0.0, init=False)
+    _initial_insurance_fund: float = field(default=0.0, init=False)
     _last_outcome: dict = field(default_factory=dict, init=False)
     # order_id → dict(side, type, price, qty_remaining, submit_step,
-    # initial_qty). Maintained as fills land — orders disappear when
-    # qty_remaining ≈ 0 or after explicit cancel.
+    # initial_qty). Orders disappear when qty_remaining ≈ 0 or when the
+    # venue refuses, cancels or expires them.
     _open_orders: Dict[int, dict] = field(default_factory=dict, init=False)
 
     # Multi-symbol mode internals. Each entry is the per-symbol slice
@@ -246,6 +251,9 @@ class LrvxTradingEnv:
     def __post_init__(self) -> None:
         if self.venue_stack is not None:
             self._initial_account_equity = float(self.venue_stack.account().equity())
+            self._initial_insurance_fund = float(
+                self.venue_stack.liquidation().insurance_fund_balance()
+            )
 
         if self.multi_tapes is not None:
             self._init_multi_symbol()
@@ -534,15 +542,8 @@ class LrvxTradingEnv:
         """
         if self.venue_stack is None:
             return
-        executor = self.venue_stack.executor()
-        symbols = (
-            [int(s) for s in self.multi_tapes.keys()]
-            if self.multi_tapes is not None
-            else [self.symbol_id]
-        )
-        for sym in symbols:
-            executor.cancel_all(sym)
-        executor.clear_fills()
+        # Orders, fills, last prices, a ban and the used-up rate limit.
+        self.venue_stack.executor().reset()
         self.venue_stack.account().reset(self._initial_account_equity)
         # FeeSchedule keeps its own 30-day rolling-notional window (and
         # tier-transition log) separate from the Account it is bound
@@ -551,17 +552,14 @@ class LrvxTradingEnv:
         # against episode 1's trading volume, so even a fully reset
         # account can see a slightly different fee on that one fill.
         self.venue_stack.fees().reset_rolling()
-        # Known remaining gap: SimulatedExecutor has no reset of its own
-        # (no method clears its internal order-matching / queue-position
-        # state), so a market order's simulated fill price can still
-        # differ by a tick or two between two otherwise-identical
-        # episodes depending on what the executor saw in the previous
-        # one. This is a narrower, much smaller effect than what this
-        # method fixes -- equity and position no longer carry over, so
-        # reward no longer grows with episode count and the account no
-        # longer drains on pure replay -- but it means two episodes are
-        # not guaranteed byte-identical. Giving SimulatedExecutor its
-        # own reset() is future C++ work.
+        # A liquidation can draw on the insurance fund.
+        self.venue_stack.liquidation().set_insurance_fund_capital(
+            self._initial_insurance_fund
+        )
+        # The funding cursor and the clock only move forward in an
+        # episode, so both go back to where the tape starts.
+        self.venue_stack.funding().reset()
+        self.venue_stack.clock().reset(int(self.trades[0][0]))
 
     def reset(
         self, *, seed: Optional[int] = None, options: Optional[dict] = None
@@ -790,9 +788,9 @@ class LrvxTradingEnv:
         liq = stack.liquidation()
         fees = stack.fees()
 
-        # 1. Decode actions per symbol; submit orders for non-zero
-        # deltas. Symbols not present in the action dict default to a
-        # hold.
+        # 1. Decode actions per symbol into orders for non-zero deltas.
+        # Symbols not present in the action dict default to a hold.
+        orders: List[dict] = []
         for sym in self.multi_tapes:
             sym_action = action.get(str(sym))
             if sym_action is None:
@@ -821,47 +819,51 @@ class LrvxTradingEnv:
             oid = self._next_order_id
             if offset_int == 0:
                 # market — submit at current event price for that symbol
-                latest_p = self._multi_builders[sym]._latest_price or price_event
-                exec_.submit_order(
-                    id=oid,
-                    side=side,
-                    price=float(latest_p),
-                    quantity=abs(delta),
-                    type="market",
-                    symbol=sym,
-                    tif="gtc",
-                    account_id=acct.account_id(),
+                order_type = "market"
+                tif_name = "gtc"
+                submit_price = float(
+                    self._multi_builders[sym]._latest_price or price_event
                 )
             else:
                 mid = self._multi_builders[sym]._latest_price or price_event
                 side_sign = 1.0 if side == "buy" else -1.0
-                limit_price = (
+                order_type = "limit"
+                submit_price = (
                     float(mid) + offset_int * float(self.tick_size) * side_sign
                 )
-                exec_.submit_order(
-                    id=oid,
-                    side=side,
-                    price=float(limit_price),
-                    quantity=abs(delta),
-                    type="limit",
-                    symbol=sym,
-                    tif=tif_name,
-                    account_id=acct.account_id(),
-                )
-                self._multi_open_orders[sym][oid] = {
-                    "side": side, "type": "limit", "price": limit_price,
-                    "qty_remaining": abs(delta), "submit_step": self._idx,
-                    "tif": tif_name,
-                }
-                self._multi_builders[sym].add_open_order(
-                    oid, side=side, order_type="limit",
-                    price=limit_price, quantity=abs(delta), tif=tif_name,
-                )
+            orders.append(dict(
+                id=oid,
+                side=side,
+                price=submit_price,
+                quantity=abs(delta),
+                type=order_type,
+                symbol=sym,
+                tif=tif_name,
+                account_id=acct.account_id(),
+            ))
 
-        # 2. Feed the current event's tick to the matching engine for
-        # the symbol whose event this is.
-        exec_.on_trade_qty(
-            sym_event, float(price_event), float(qty_event), side_event == 0
+        # 2. Move the venue to the time of this event, send the orders and
+        # feed the event's tick to the matching engine for its symbol.
+        marks = {
+            sym: float(builder._latest_price)
+            for sym, builder in self._multi_builders.items()
+        }
+        marks[sym_event] = float(price_event)
+        funding = self._start_venue_step(int(ts_ns), self._multi_positions, marks)
+        for order in orders:
+            self._multi_open_orders[order["symbol"]][order["id"]] = {
+                "side": order["side"], "type": order["type"],
+                "price": order["price"], "qty_remaining": order["quantity"],
+                "submit_step": self._idx, "tif": order["tif"],
+            }
+            self._multi_builders[order["symbol"]].add_open_order(
+                order["id"], side=order["side"], order_type=order["type"],
+                price=order["price"], quantity=order["quantity"],
+                tif=order["tif"],
+            )
+        refused, ended = self._send_orders(
+            orders, sym_event, float(price_event), float(qty_event),
+            side_event == 0,
         )
 
         # 3. Drain fills produced this step. Each fill carries
@@ -891,6 +893,10 @@ class LrvxTradingEnv:
                 else:
                     self._multi_builders[fsym].apply_fill(oid, fill_qty)
 
+        for oid, sym in ended.items():
+            if self._multi_open_orders.get(sym, {}).pop(oid, None) is not None:
+                self._multi_builders[sym].remove_open_order(oid)
+
         # 4. Update mark for the event's symbol and run liquidation
         # walk on the cross-margin Account.
         acct.set_mark(sym_event, float(price_event), int(ts_ns))
@@ -909,6 +915,7 @@ class LrvxTradingEnv:
 
         equity_now = float(acct.equity() + acct.total_unrealised_pnl())
         reward = equity_now - self._last_equity_at_mark
+        reward -= refused * float(self.reject_penalty)
         self._last_equity_at_mark = equity_now
         if self.reward_fn is not None:
             ctx = {
@@ -937,6 +944,9 @@ class LrvxTradingEnv:
             "equity_at_mark": equity_now,
             "fee_tier": fees.current_tier_index(),
             "liquidation_outcome": outcome,
+            "open_orders": sum(len(o) for o in self._multi_open_orders.values()),
+            "rejected": refused > 0,
+            "funding": funding,
             "step": self._idx,
         }
         return obs, reward, terminated, truncated, info
@@ -994,6 +1004,49 @@ class LrvxTradingEnv:
             out["account"] = [0.0, 0.0, 0.0]
         return out
 
+    def _start_venue_step(
+        self, ts_ns: int, positions: Dict[int, float], marks: Dict[int, float]
+    ) -> float:
+        """Move the clock of the venue to the trade of this step and
+        settle the funding due by then. It falls on the position held
+        before the order of this step. Returns the amount added to the
+        account's equity, negative when the account paid."""
+        stack = self.venue_stack
+        stack.clock().advance_to(ts_ns)
+        symbols = list(positions)
+        payments = stack.funding().tick(
+            ts_ns, symbols, [positions[s] for s in symbols], [marks[s] for s in symbols]
+        )
+        amount = float(sum(p.amount for p in payments))
+        if amount:
+            stack.account().add_equity(amount)
+        return amount
+
+    def _send_orders(
+        self, orders: List[dict], symbol: int, price: float, qty: float, is_buy: bool
+    ) -> Tuple[int, Dict[int, int]]:
+        """Send the orders of this step, then feed its trade. Returns how
+        many of them the venue refused, and the orders it refused, canceled
+        or expired, from this step or an earlier one, as id → symbol."""
+        executor = self.venue_stack.executor()
+
+        def run() -> None:
+            for order in orders:
+                executor.submit_order(**order)
+            executor.on_trade_qty(symbol, price, qty, is_buy)
+
+        sent = {order["id"] for order in orders}
+        refused = set()
+        ended: Dict[int, int] = {}
+        for event in executor.record_order_events(run):
+            if event["status"] in _REFUSED:
+                if event["order_id"] in sent:
+                    refused.add(event["order_id"])
+            elif event["status"] not in _ENDED:
+                continue
+            ended[event["order_id"]] = event["symbol"]
+        return len(refused), ended
+
     def _step_venue_stack_common(
         self,
         *,
@@ -1014,16 +1067,21 @@ class LrvxTradingEnv:
         if len(self._price_window) > self.window_size:
             self._price_window.popleft()
 
-        submitted_id: Optional[int] = None
+        funding = self._start_venue_step(
+            int(ts_ns),
+            {self.symbol_id: self._position},
+            {self.symbol_id: float(price)},
+        )
+
+        orders: List[dict] = []
         if abs(delta_qty) > 1e-12:
             side = "buy" if delta_qty > 0 else "sell"
             self._next_order_id += 1
-            submitted_id = self._next_order_id
             submit_price = (
                 float(limit_price) if limit_price is not None else float(price)
             )
-            exec_.submit_order(
-                id=submitted_id,
+            orders.append(dict(
+                id=self._next_order_id,
                 side=side,
                 price=submit_price,
                 quantity=abs(delta_qty),
@@ -1031,8 +1089,8 @@ class LrvxTradingEnv:
                 symbol=self.symbol_id,
                 tif=tif,
                 account_id=acct.account_id(),
-            )
-            self._open_orders[submitted_id] = {
+            ))
+            self._open_orders[self._next_order_id] = {
                 "side": side,
                 "type": order_type,
                 "price": submit_price,
@@ -1042,15 +1100,14 @@ class LrvxTradingEnv:
                 "tif": tif,
             }
 
-        exec_.on_trade_qty(
-            self.symbol_id, float(price), float(trade_qty), trade_side == 0
+        refused, ended = self._send_orders(
+            orders, self.symbol_id, float(price), float(trade_qty), trade_side == 0
         )
 
         # Drain fills produced during this step.
         all_fills = exec_.fills_list()
         new_fills = all_fills[self._last_fill_idx :]
         self._last_fill_idx = len(all_fills)
-        filled_this_step: Dict[int, float] = {}
         for f in new_fills:
             fill_qty = float(f["quantity"])
             fill_price = float(f["price"])
@@ -1065,23 +1122,13 @@ class LrvxTradingEnv:
             acct.add_equity(-fee)
 
             oid = int(f["order_id"])
-            filled_this_step[oid] = filled_this_step.get(oid, 0.0) + fill_qty
             if oid in self._open_orders:
                 self._open_orders[oid]["qty_remaining"] -= fill_qty
                 if self._open_orders[oid]["qty_remaining"] <= 1e-12:
                     del self._open_orders[oid]
 
-        # Reject heuristic: we submitted an order this step but it
-        # neither filled nor sits in _open_orders any more. That happens
-        # when the executor rejected it pre-book (rate limit, venue
-        # outage, post-only cross). Penalise it once.
-        rejected_this_step = False
-        if (
-            submitted_id is not None
-            and submitted_id not in self._open_orders
-            and submitted_id not in filled_this_step
-        ):
-            rejected_this_step = True
+        for oid in ended:
+            self._open_orders.pop(oid, None)
 
         # Mark + liquidation walk.
         acct.set_mark(self.symbol_id, float(price), int(ts_ns))
@@ -1091,11 +1138,10 @@ class LrvxTradingEnv:
 
         # Reward = change in equity-at-mark since previous step. This
         # naturally folds in realized PnL, unrealized PnL, fees just
-        # deducted, and funding the schedule applied (if any).
+        # deducted, and the funding charged at the start of the step.
         equity_now = float(acct.equity() + acct.total_unrealised_pnl())
         reward_default = equity_now - self._last_equity_at_mark
-        if rejected_this_step and self.reject_penalty:
-            reward_default -= float(self.reject_penalty)
+        reward_default -= refused * float(self.reject_penalty)
         self._last_equity_at_mark = equity_now
 
         if self.reward_fn is not None:
@@ -1128,7 +1174,8 @@ class LrvxTradingEnv:
             "action_clipped": was_clipped,
             "order_type": order_type,
             "open_orders": len(self._open_orders),
-            "rejected": rejected_this_step,
+            "rejected": refused > 0,
+            "funding": funding,
             "step": self._idx,
         }
         return self._observation(), reward, terminated, truncated, info
