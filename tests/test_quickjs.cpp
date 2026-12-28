@@ -156,6 +156,38 @@ int TempJsFile::counter_ = 0;
 // Integration tests — full strategy lifecycle
 // ============================================================
 
+// An argument that is left out or undefined takes the documented default.
+TEST(JsIntegrationTest, StatFunctionsFillInOmittedArguments)
+{
+  TempJsFile script(R"(
+    var a = [1, 2, 3, 4, 5], b = [2, 3, 4, 5, 9];
+    var ci = (...rest) => JSON.stringify(lrvx.bootstrapCI(a, ...rest));
+    var p = (...rest) => lrvx.permutationTest(a, b, ...rest);
+
+    var checks = {
+      ciOneArgument: ci() === ci(0.95, 10000),
+      ciTwoArguments: ci(0.8) === ci(0.8, 10000),
+      ciUndefinedInTheMiddle: ci(undefined, 5000) === ci(0.95, 5000),
+      ciAllUndefined: ci(undefined, undefined) === ci(0.95, 10000),
+      ciUsesItsArguments: ci(0.5, 10000) !== ci(0.95, 10000),
+      pLeftOut: p() === p(10000),
+      pUndefined: p(undefined) === p(10000),
+      pIsAProbability: p() > 0 && p() < 1,
+    };
+    var failed = Object.keys(checks).filter((name) => !checks[name]).join(", ");
+  )");
+
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+
+  JSContext* ctx = jsStrat.engine().context();
+  JSValue value = jsStrat.engine().getGlobalProperty("failed");
+  const char* failed = JS_ToCString(ctx, value);
+  EXPECT_STREQ(failed, "");
+  JS_FreeCString(ctx, failed);
+  JS_FreeValue(ctx, value);
+}
+
 TEST(JsIntegrationTest, TargetsBindings)
 {
   TempJsFile script(R"(
