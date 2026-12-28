@@ -243,9 +243,10 @@ class SimulatedExecutor : public IOrderExecutor
 
   // Native bracket primitive: a single call that submits the entry
   // leg and arms a take-profit + stop pair on entry fill. The
-  // simulator manages the state machine: the first child to fill
-  // cancels the other; cancelling the bracket cancels every still-
-  // live leg. Returns the bracketId for later lookup / cancel.
+  // simulator manages the state machine: what one child trades comes
+  // off the other (REPLACED with what is left), and the child that
+  // closes the position cancels the other; cancelling the bracket
+  // cancels every still-live leg, and does nothing once it has ended.
   // The bracket assumes order_ids for the entry / TP / stop are
   // chosen by the caller: entry_id = bracketId * 3 + 0,
   // tp_id = bracketId * 3 + 1, stop_id = bracketId * 3 + 2.
@@ -283,7 +284,19 @@ class SimulatedExecutor : public IOrderExecutor
   // orders of `symbol` there, and only then walks low -> high -> close.
   // Bar-driven runs should prefer it -- the high/low/close form carries no
   // open, so it leaves held orders waiting for the next call that does.
-  void onBar(SymbolId symbol, Price open, Price high, Price low, Price close);
+  //
+  // The clock stands at the end of the bar, `openedAt` is its beginning. An
+  // order that was sent after the bar opened, from the callback of a bar of
+  // another symbol or of a shorter one, does not trade at a price that may be
+  // older than itself: it goes out at the close, or waits for the next bar
+  // when this one ended before it was sent. A bar that opened before the end
+  // of one already walked (five-minute bars next to one-minute bars) adds only
+  // its close. Without `openedAt` the held orders go out at the open once the
+  // clock has moved past the time they were sent, or once a bar of the symbol
+  // has been walked since; with a clock that was never moved they always do.
+  // Drive the clock when feeding several symbols.
+  void onBar(SymbolId symbol, Price open, Price high, Price low, Price close,
+             std::optional<UnixNanos> openedAt = std::nullopt);
 
   // Bar-callback window. A bar reaches the strategy only after the simulator
   // has walked it, so open, high, low and close are all in the market state by
@@ -368,9 +381,9 @@ class SimulatedExecutor : public IOrderExecutor
   // another bar stay held to the end of the run: they never reached the venue,
   // so they neither fill nor cancel.
   size_t heldOrderCount() const noexcept { return _heldBarOrders.size(); }
-  // Submit everything held for `symbol` into the current market state. Called
-  // from the open step of that symbol's next bar; a no-op while a window is
-  // open.
+  // Submit everything held for `symbol` into the current market state,
+  // whenever it was sent; a no-op while a window is open. onBar() releases the
+  // orders by itself.
   void releaseHeldOrders(SymbolId symbol);
 
   // Drop every trace of a finished run -- fills, live, held and conditional
@@ -428,6 +441,9 @@ class SimulatedExecutor : public IOrderExecutor
     bool hasAsk{false};
     bool hasTrade{false};
     TouchSource touch{TouchSource::NONE};
+    // The end of the last bar, and of the last one walked in full.
+    std::optional<int64_t> lastBarNs;
+    std::optional<int64_t> walkedToNs;
   };
 
   // The visible ladder as of the last book update, most aggressive level
@@ -526,15 +542,17 @@ class SimulatedExecutor : public IOrderExecutor
   LadderWalk consumeLadder(SymbolId symbol, Side side, int64_t qtyRaw,
                            int64_t limitPriceRaw);
   const SlippageProfile& slippageFor(SymbolId symbol) const;
+  // `shownRaw`: what the book showed on the side the order takes.
   int64_t applySlippage(int64_t priceRaw, Side side, SymbolId symbol,
-                        Quantity qty, int64_t levelQtyRaw) const;
+                        Quantity qty, double shownRaw) const;
+  double shownRaw(SymbolId symbol, Side taker);
 
   // The order takes what the touch offers, if it crosses it: an order that
   // arrives, or a market order that found no price before.
   // `triggerBoundRaw` (0 = none) is the price that armed a conditional order:
   // its fill may be worse than that price but never better, whatever the
   // market state the trigger happened to be evaluated against says.
-  // Returns whether the order is filled in full. `order` may name one of the
+  // Returns whether nothing is left of the order. `order` may name one of the
   // books; after a fill the caller finds it again by id.
   bool tryFillOrder(Order& order, int64_t triggerBoundRaw = 0);
   // Whether the price has gone through a resting limit order, which then has
@@ -639,6 +657,15 @@ class SimulatedExecutor : public IOrderExecutor
   void enterBook(Order& order, Arrival arrival, int64_t triggerBoundRaw = 0);
   void restOrder(const Order& order);
   bool crossesBook(const Order& order, int64_t triggerBoundRaw = 0);
+  // Ends an order that does not get into the book.
+  void refuse(const Order& order, Arrival arrival, const char* reason);
+  // What the order has left to trade: for a reduce-only one no more than the
+  // position it reduces.
+  int64_t tradableRaw(const Order& order) const;
+  // Cuts a reduce-only order that is about to get into the book to what it can
+  // reduce. Returns false when that is nothing.
+  bool cutToPosition(Order& order);
+  void shrink(Order& order, int64_t byRaw);
   // Settles `order` against our own resting orders it would trade with.
   // Returns false when that refused it.
   bool preventSelfTrade(Order& order);
@@ -676,6 +703,11 @@ class SimulatedExecutor : public IOrderExecutor
   // they are matched at the open and not at the previous bar's close.
   void setBarMarketState(SymbolId symbol, Price price);
   void stepBarPrice(SymbolId symbol, Price price);
+  // A bar that ends now is about to be walked.
+  void noteBar(SymbolId symbol);
+  // Submits the held orders of `symbol` whose sending time `due` accepts.
+  template <typename Due>
+  void releaseHeldOrdersIf(SymbolId symbol, const Due& due);
   // Applies what the venue did since the last look: the policy of every outage
   // that took it down in between. `marketEvent`: a feed event is being
   // delivered, as opposed to a request being made.
@@ -706,6 +738,17 @@ class SimulatedExecutor : public IOrderExecutor
   int64_t _firstExpiryNs{std::numeric_limits<int64_t>::max()};
   std::vector<Fill> _fills;
 
+  // The liquidation engine follows the orders it sent, and ends them the way a
+  // venue does.
+  friend class LiquidationEngine;
+  struct LiquidationFills
+  {
+    int64_t quantityRaw{0};
+    double notional{0.0};
+  };
+  // What each of them traded and the engine has not booked yet.
+  std::unordered_map<OrderId, LiquidationFills> _liquidationFills;
+
   // Trailing stop state tracking (indexed by order id)
   std::vector<std::pair<OrderId, TrailingState>> _trailing_states;
 
@@ -718,8 +761,23 @@ class SimulatedExecutor : public IOrderExecutor
   std::unordered_map<SymbolId, DepthLadder> _ladders;
 
   // Orders submitted while a bar-callback window was open, in arrival order,
-  // waiting for their symbol's next bar open.
+  // waiting for a bar of their symbol. `createdAt` is when they were sent.
   std::vector<Order> _heldBarOrders;
+  // The symbol whose bar is being walked.
+  std::optional<SymbolId> _walkedSymbol;
+  struct BarWalk
+  {
+    BarWalk(std::optional<SymbolId>& walked, SymbolId symbol) : _walked(walked)
+    {
+      _walked = symbol;
+    }
+    ~BarWalk() { _walked.reset(); }
+    BarWalk(const BarWalk&) = delete;
+    BarWalk& operator=(const BarWalk&) = delete;
+
+   private:
+    std::optional<SymbolId>& _walked;
+  };
   size_t _barCallbackDepth{0};
   size_t _nextEventDepth{0};
 
@@ -849,9 +907,21 @@ class SimulatedExecutor : public IOrderExecutor
   // Native bracket state. Keyed by user-provided bracketId.
   std::unordered_map<uint64_t, BracketStatus> _brackets;
   std::unordered_map<OrderId, uint64_t> _legToBracket;
-  std::unordered_map<uint64_t, BracketOrder> _bracketTemplates;
-  void onBracketFillEvent(const Order& filledOrder);
-  void armBracket(BracketStatus& st, const BracketOrder& tpl);
+  // A bracket whose legs can still trade. `openRaw`: what the entry has bought
+  // and the exits have not sold yet.
+  struct ActiveBracket
+  {
+    BracketOrder order;
+    int64_t enteredRaw{0};
+    int64_t openRaw{0};
+  };
+  std::unordered_map<uint64_t, ActiveBracket> _activeBrackets;
+  void onBracketFillEvent(const Order& filled, Quantity fill);
+  void armBracket(uint64_t bracketId);
+  BracketStatus endBracket(uint64_t bracketId, BracketState state);
+  // Grows an exit by what the entry has just bought and cuts it to what is
+  // still open. The venue does it by itself: no request, no ack, no token.
+  void fitExit(uint64_t bracketId, OrderId BracketStatus::*leg, int64_t boughtRaw);
 
   // Native iceberg state. Keyed by parent OrderId. `hiddenRaw` is
   // the remaining hidden quantity that has not yet been exposed to

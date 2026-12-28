@@ -15,7 +15,9 @@ When a venue is "down" inside the simulator:
   reach the matching engine while the venue is down.
 - Market-data callbacks (`onTrade`, `onBookUpdate`, `onBar`) are
   **silently dropped** so the strategy sees a feed gap. No fills,
-  no level updates, no trades during the outage.
+  no level updates, no trades during the outage. `BacktestRunner` does
+  not call the strategy or its subscribers for them either; its event
+  callback and event counters still see every record of the tape.
 - The venue applies an **on-open-orders policy** to every order it
   holds: resting orders, and stops, take-profits and trailing stops
   that wait for their trigger.

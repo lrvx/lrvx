@@ -16347,7 +16347,7 @@
         },
         {
           "kind": "method",
-          "name": "stepBar",
+          "name": "stepBars",
           "parent": "BacktestRunner"
         },
         {
@@ -16363,6 +16363,11 @@
         {
           "kind": "method",
           "name": "symbolRegistry",
+          "parent": "BacktestRunner"
+        },
+        {
+          "kind": "method",
+          "name": "venueSends",
           "parent": "BacktestRunner"
         },
         {
@@ -18652,17 +18657,17 @@
         },
         {
           "kind": "method",
-          "name": "dumpSide",
-          "parent": "DeltaBookReplayer"
-        },
-        {
-          "kind": "method",
           "name": "reset",
           "parent": "DeltaBookReplayer"
         },
         {
           "kind": "method",
           "name": "resetAll",
+          "parent": "DeltaBookReplayer"
+        },
+        {
+          "kind": "method",
+          "name": "update",
           "parent": "DeltaBookReplayer"
         },
         {
@@ -21707,6 +21712,11 @@
         },
         {
           "kind": "method",
+          "name": "addDeficit",
+          "parent": "LiquidationEngine"
+        },
+        {
+          "kind": "method",
           "name": "addTier",
           "parent": "LiquidationEngine"
         },
@@ -21732,6 +21742,11 @@
         },
         {
           "kind": "method",
+          "name": "autoDeleverage",
+          "parent": "LiquidationEngine"
+        },
+        {
+          "kind": "method",
           "name": "binance_um_futures",
           "parent": "LiquidationEngine"
         },
@@ -21747,12 +21762,17 @@
         },
         {
           "kind": "method",
+          "name": "close",
+          "parent": "LiquidationEngine"
+        },
+        {
+          "kind": "method",
           "name": "closePosition",
           "parent": "LiquidationEngine"
         },
         {
           "kind": "method",
-          "name": "closeThroughExecutor",
+          "name": "countLiquidation",
           "parent": "LiquidationEngine"
         },
         {
@@ -21768,6 +21788,11 @@
         {
           "kind": "method",
           "name": "detachAccount",
+          "parent": "LiquidationEngine"
+        },
+        {
+          "kind": "method",
+          "name": "dropStrayOrders",
           "parent": "LiquidationEngine"
         },
         {
@@ -21857,11 +21882,6 @@
         },
         {
           "kind": "method",
-          "name": "runInsuranceAndAdlPhase",
-          "parent": "LiquidationEngine"
-        },
-        {
-          "kind": "method",
           "name": "setAdlEnabled",
           "parent": "LiquidationEngine"
         },
@@ -21907,6 +21927,16 @@
         },
         {
           "kind": "method",
+          "name": "settle",
+          "parent": "LiquidationEngine"
+        },
+        {
+          "kind": "method",
+          "name": "takeTrades",
+          "parent": "LiquidationEngine"
+        },
+        {
+          "kind": "method",
           "name": "ticksToFirstAdl",
           "parent": "LiquidationEngine"
         },
@@ -21922,7 +21952,7 @@
         },
         {
           "kind": "method",
-          "name": "walkIsolatedAccount",
+          "name": "walkSeparatePositions",
           "parent": "LiquidationEngine"
         },
         {
@@ -26582,6 +26612,11 @@
         },
         {
           "kind": "method",
+          "name": "cutToPosition",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "deliverAcks",
           "parent": "SimulatedExecutor"
         },
@@ -26628,6 +26663,11 @@
         {
           "kind": "method",
           "name": "endBarCallbackWindow",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "endBracket",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26728,6 +26768,11 @@
         {
           "kind": "method",
           "name": "finishSubmission",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "fitExit",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26847,6 +26892,11 @@
         },
         {
           "kind": "method",
+          "name": "noteBar",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "noteExpiry",
           "parent": "SimulatedExecutor"
         },
@@ -26922,12 +26972,22 @@
         },
         {
           "kind": "method",
+          "name": "refuse",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "refusesReplacement",
           "parent": "SimulatedExecutor"
         },
         {
           "kind": "method",
           "name": "releaseHeldOrders",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "releaseHeldOrdersIf",
           "parent": "SimulatedExecutor"
         },
         {
@@ -27177,6 +27237,16 @@
         },
         {
           "kind": "method",
+          "name": "shownRaw",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "shrink",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "slippageFor",
           "parent": "SimulatedExecutor"
         },
@@ -27238,6 +27308,11 @@
         {
           "kind": "method",
           "name": "timestampsFor",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "tradableRaw",
           "parent": "SimulatedExecutor"
         },
         {

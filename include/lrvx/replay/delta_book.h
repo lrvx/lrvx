@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <map>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -109,6 +110,12 @@ class DeltaBookReplayer
                  const std::vector<BookLevel>& bids,
                  const std::vector<BookLevel>& asks);
 
+  // apply() without the copy: the book the replayer keeps for the symbol,
+  // good until the next call for it.
+  const Snapshot& update(uint8_t type, uint32_t symbol_id,
+                         std::span<const BookLevel> bids,
+                         std::span<const BookLevel> asks);
+
   // Whether this symbol has seen a snapshot and is tracking a complete book.
   bool anchored(uint32_t symbol_id) const;
 
@@ -116,16 +123,7 @@ class DeltaBookReplayer
   void resetAll();
 
  private:
-  struct SymbolState
-  {
-    std::map<int64_t, int64_t> bid_levels;
-    std::map<int64_t, int64_t> ask_levels;
-    bool anchored{false};
-  };
-
-  static std::vector<BookLevel> dumpSide(const std::map<int64_t, int64_t>& state, bool descending);
-
-  std::unordered_map<uint32_t, SymbolState> _state;
+  std::unordered_map<uint32_t, Snapshot> _books;
 };
 
 }  // namespace lrvx::replay

@@ -5343,7 +5343,7 @@ The three ways to run a strategy over a tape, side by side:
 | | `run_tape` | `run_tape_bars` | `run_tape_bars_on_ticks` |
 |---|---|---|---|
 | The strategy sees | every trade (`on_trade`) and book record | closed time bars (`on_bar`) | closed time bars (`on_bar`) |
-| The executor matches against | every trade and book record | each bar's open, low, high, close | every trade and book record |
+| The executor matches against | every trade and book record, a delta applied to the book before it | each bar's open, low, high, close | every trade and book record |
 | An order sent from the callback first trades at | the current market (the record just shown) | the next bar's open | the first trade stamped at or after the bar's end |
 | A stop triggered inside a bar fills at | the print that crossed it | the bar's low (high for a buy stop) | the print that crossed it |
 | Submit latency of L | moves the fill to the first record at or after now + L | moves the fill to a later bar's open | moves the fill to the first record at or after the bar's end + L |
@@ -13808,7 +13808,7 @@ instant, slippage-free runner.
 | `slippage_model` | `"none"` | `"none"`, `"fixed_ticks"`, `"fixed_bps"` or `"volume_impact"`; every model moves a taker fill against the taker |
 | `slippage_ticks`, `slippage_tick_size` | `0`, `0.0` | `fixed_ticks`: both required and positive; the fill moves `ticks x tick_size` |
 | `slippage_bps` | `0.0` | `fixed_bps`: required and positive |
-| `slippage_impact_coeff` | `0.0` | `volume_impact`: required and positive; moves `coeff x order / level size`. Needs book depth, so `run_bars`, `run_tape_bars`, `run_csv` and `run_ohlcv` refuse it |
+| `slippage_impact_coeff` | `0.0` | `volume_impact`: required and positive; moves `coeff x order / quantity shown on that side of the book`. Needs book depth, so `run_bars`, `run_tape_bars`, `run_csv` and `run_ohlcv` refuse it |
 | `submit_ack_latency_ns`, `submit_ack_jitter_ns` | `0`, `0` | Venue ack delay before a submitted order can match, drawn uniformly from `[latency - jitter, latency + jitter]` floored at 0 |
 | `cancel_ack_latency_ns`, `cancel_ack_jitter_ns` | `0`, `0` | Same for cancels; the order can still fill in the window |
 | `replace_ack_latency_ns`, `replace_ack_jitter_ns` | `0`, `0` | Same for replaces |
@@ -16261,6 +16261,11 @@ inside its callback is look-ahead, since the market has already been walked
 through that bar by the time the callback runs. Held orders release at the
 next `on_bar_ohlc` call's open.
 
+With bars of several symbols, move the clock to the end of each bar and feed
+every bar that ends at one time before the callbacks run. A held order goes
+out at the next open once the clock has moved past the time it was sent, so
+it cannot trade in a bar that was already over.
+
 ```python
 executor.on_bar_ohlc(1, open=50000.0, high=50500.0, low=49800.0, close=50200.0)
 executor.begin_bar_callback_window()
@@ -16317,7 +16322,7 @@ executor.set_default_slippage("fixed_bps", bps=2.0)
 | `"none"` | No slippage |
 | `"fixed_ticks"` | Fixed tick count — uses `ticks` and `tick_size` |
 | `"fixed_bps"` | Fixed basis points — uses `bps` |
-| `"volume_impact"` | Volume-proportional impact — uses `impact_coeff` |
+| `"volume_impact"` | Moves the price by `impact_coeff x order / quantity the book shows on that side` |
 
 `tick_size` is in price units; `0.0` falls back to one raw price unit.
 

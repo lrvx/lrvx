@@ -130,6 +130,11 @@ inside its callback is look-ahead, since the market has already been walked
 through that bar by the time the callback runs. Held orders release at the
 next `on_bar_ohlc` call's open.
 
+With bars of several symbols, move the clock to the end of each bar and feed
+every bar that ends at one time before the callbacks run. A held order goes
+out at the next open once the clock has moved past the time it was sent, so
+it cannot trade in a bar that was already over.
+
 ```python
 executor.on_bar_ohlc(1, open=50000.0, high=50500.0, low=49800.0, close=50200.0)
 executor.begin_bar_callback_window()
@@ -186,7 +191,7 @@ executor.set_default_slippage("fixed_bps", bps=2.0)
 | `"none"` | No slippage |
 | `"fixed_ticks"` | Fixed tick count — uses `ticks` and `tick_size` |
 | `"fixed_bps"` | Fixed basis points — uses `bps` |
-| `"volume_impact"` | Volume-proportional impact — uses `impact_coeff` |
+| `"volume_impact"` | Moves the price by `impact_coeff x order / quantity the book shows on that side` |
 
 `tick_size` is in price units; `0.0` falls back to one raw price unit.
 

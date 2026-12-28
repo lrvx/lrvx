@@ -15,7 +15,8 @@ options) accept.
 | `fok`         | Atomic: fill the entire order at the best price or reject with `fok_not_fillable`. No partial fills.                              |
 | `gtd`         | Like `gtc`, plus auto-cancel at `expires_at_ns`. Expiry fires on the next market event after the deadline.                         |
 | `post_only`   | Reject any limit that would cross. Same as before this task.                                                                    |
-| `reduce_only` (orthogonal flag) | Order may only reduce the open position. Rejected if it would open/grow; truncated if it would overshoot flat.   |
+| `reduce_only` (orthogonal flag) | Order may only reduce the open position. Rejected if it would open/grow; truncated if it would overshoot flat; measured again each time it trades. |
+| `flags.postOnly` (orthogonal flag, C++) | The same as `post_only`, next to any time in force. See [below](#post-only-as-a-flag). |
 
 A stop-limit or take-profit-limit order follows the same rules at the
 moment it triggers, because that is when it enters the book:
@@ -118,7 +119,25 @@ that net:
 
 The truncation is applied before the order enters the book / queue
 tracker, so the rest of the lifecycle (fills, queue position, etc.)
-operates on the truncated quantity.
+operates on the truncated quantity. The `ACCEPTED` event still carries
+the quantity that was sent.
+
+The position can change while an order waits, so it is measured again:
+
+- when the order reaches the venue after a latency or an outage;
+- when a stop or a take-profit triggers;
+- when a replacement enters the book anew. With nothing left to reduce
+  it is replaced and then `CANCELED`;
+- at every fill. The order trades what still reduces the position, and
+  the rest is `CANCELED`.
+
+Example: long 10, a reduce-only take-profit of 10 rests at 105 and a
+reduce-only stop of 10 waits at 95. The strategy sells 7 at the market.
+The stop then fires, sells 3 and its other 7 are canceled.
+
+Resting orders are not added up: a take-profit and a stop may each cover
+the whole position. A resting order whose position is gone stays, and is
+canceled if the market reaches it while there is nothing to reduce.
 
 ### Reduce-only orders bypass the pre-trade gates
 
@@ -138,6 +157,20 @@ add a separate guard rather than relying on the gate; setting
 `flags.reduceOnly = true` (or calling `close_position` /
 `Strategy.close_position`) is exactly the escape hatch this bypass
 exists for.
+
+## Post-only as a flag
+
+An `Order` in C++ can carry `flags.postOnly` next to its time in force:
+
+| With | What happens |
+|------|--------------|
+| `GTC`, `GTD` | The same as `POST_ONLY`; a `GTD` order still expires. |
+| `IOC` | Rejected if it would cross, canceled otherwise. It never trades. |
+| `FOK` | Rejected either way: if it would cross as post-only, otherwise with `fok_not_fillable`. |
+| A market order, stop-market, take-profit-market or trailing stop | Rejected with `post_only_market` when it is sent: it can only take. |
+
+A replacement that changes the flag is a new order: it goes to the back
+of the queue.
 
 ## GTD expiry timing
 

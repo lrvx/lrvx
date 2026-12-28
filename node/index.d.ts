@@ -1059,8 +1059,8 @@ export class GridSearch {
 export interface BacktestRunnerOptions {
   /** Against the taker: `fixed_ticks` (slippageTicks x slippageTickSize),
    *  `fixed_bps` (slippageBps), `volume_impact` (slippageImpactCoeff x
-   *  order / level size; needs book depth, so the bar and trade-only runs
-   *  refuse it). Default `none`. */
+   *  order / quantity shown on that side of the book, so the bar and
+   *  trade-only runs refuse it). Default `none`. */
   slippageModel?: 'none' | 'fixed_ticks' | 'fixed_bps' | 'volume_impact';
   slippageTicks?: number;
   slippageTickSize?: number;
@@ -1332,7 +1332,8 @@ export class LiquidationEngine {
   loadProfile(name: string): void;
   /** Attach a SimulatedExecutor so liquidation orders route through
    *  it as market orders (consuming book liquidity, paying fees,
-   *  sampling latency). Pass null to detach. */
+   *  sampling latency). A position has one at a time; what it traded is
+   *  booked by the next onMark of the symbol. Pass null to detach. */
   setExecutor(executor: SimulatedExecutor | null): void;
   /** Per-payment USD covered by the insurance fund. */
   deficitsPaidByFund(): number[];
@@ -1603,7 +1604,9 @@ export class SimulatedExecutor {
   fokMode(): 'any_price' | 'single_price';
   /** Attach a VenueAvailability model. Pass null to detach. */
   setVenueAvailability(availability: VenueAvailability | null): void;
-  /** Submit a native bracket order (entry + take-profit + stop). */
+  /** Submit a native bracket order (entry + take-profit + stop). What one
+   *  exit trades comes off the other; the one that closes the position
+   *  cancels the other. */
   submitBracket(opts: {
     bracketId: number;
     symbol?: number;

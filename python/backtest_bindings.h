@@ -825,7 +825,8 @@ inline void bindBacktest(py::module_& m)
            py::arg("order_id"))
       .def("submit_bracket", &PySimulatedExecutor::submitBracket,
            "Submit a native bracket order (entry + take-profit + stop). "
-           "The simulator manages the state machine: first child to fill "
+           "The simulator manages the state machine: what one exit trades "
+           "comes off the other, and the one that closes the position "
            "cancels the other; cancelling cancels every live leg.",
            py::arg("bracket_id"), py::arg("symbol"), py::arg("entry_side"),
            py::arg("entry_type"), py::arg("entry_price"), py::arg("quantity"),
