@@ -1276,6 +1276,10 @@ void     lrvx_footprint_clear(LrvxFootprintHandle footprint);
 | `lrvx_stat_permutation_test(g1, l1, g2, l2, n)` | `double` | Two-sample permutation p-value |
 | `lrvx_stat_bootstrap_ci(data, len, conf, n, &lo, &med, &hi)` | `void` | Bootstrap confidence interval |
 
+A NaN in the data makes every number these four return NaN. An empty group, or
+`n == 0`, gives NaN for `lrvx_stat_permutation_test` and `lrvx_stat_bootstrap_ci`.
+The p-value is `(count + 1) / (n + 1)`.
+
 ---
 
 ## Data writer

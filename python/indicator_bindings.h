@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -538,6 +539,10 @@ inline void bindIndicators(py::module_& m)
         double pos = 0.0, neg = 0.0;
         for (size_t i = 0; i < n; ++i)
         {
+          if (std::isnan(r[i]))
+          {
+            return std::numeric_limits<double>::quiet_NaN();
+          }
           if (r[i] > 0)
           {
             pos += r[i];
@@ -564,6 +569,10 @@ inline void bindIndicators(py::module_& m)
         size_t wins = 0;
         for (size_t i = 0; i < n; ++i)
         {
+          if (std::isnan(p[i]))
+          {
+            return std::numeric_limits<double>::quiet_NaN();
+          }
           if (p[i] > 0)
           {
             ++wins;

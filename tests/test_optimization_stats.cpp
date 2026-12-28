@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 
 using namespace lrvx;
 
@@ -254,8 +255,9 @@ TEST_F(OptimizationStatsTest, PermutationTestEmptyGroups)
   std::vector<double> group1;
   std::vector<double> group2 = {1.0, 2.0};
 
-  double pValue = MockStats::permutationTest(group1, group2, 100);
-  EXPECT_DOUBLE_EQ(pValue, 1.0);
+  // No data has no p-value (#888)
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(group1, group2, 100)));
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(group2, group1, 100)));
 }
 
 // Bootstrap CI
@@ -264,9 +266,9 @@ TEST_F(OptimizationStatsTest, BootstrapCIEmpty)
   std::vector<double> empty;
   auto ci = MockStats::bootstrapCI(empty, 0.95, 100);
 
-  EXPECT_DOUBLE_EQ(ci.lower, 0.0);
-  EXPECT_DOUBLE_EQ(ci.median, 0.0);
-  EXPECT_DOUBLE_EQ(ci.upper, 0.0);
+  EXPECT_TRUE(std::isnan(ci.lower));
+  EXPECT_TRUE(std::isnan(ci.median));
+  EXPECT_TRUE(std::isnan(ci.upper));
 }
 
 TEST_F(OptimizationStatsTest, BootstrapCISingleValue)
@@ -384,13 +386,70 @@ TEST_F(OptimizationStatsTest, BootstrapCIConfidenceLevelOneDoesNotReadOutOfBound
 
 // numSamples == 0 must not crash (a confirmed SEGV before the fix:
 // indexing into an empty bootstrapMeans vector).
-TEST_F(OptimizationStatsTest, BootstrapCIZeroSamplesReturnsZeroInsteadOfCrashing)
+TEST_F(OptimizationStatsTest, BootstrapCIZeroSamplesReturnsNaNInsteadOfCrashing)
 {
   std::vector<double> values = {1.0, 2.0, 3.0};
   auto ci = MockStats::bootstrapCI(values, 0.95, /*numSamples=*/0);
-  EXPECT_DOUBLE_EQ(ci.lower, 0.0);
-  EXPECT_DOUBLE_EQ(ci.median, 0.0);
-  EXPECT_DOUBLE_EQ(ci.upper, 0.0);
+  EXPECT_TRUE(std::isnan(ci.lower));
+  EXPECT_TRUE(std::isnan(ci.median));
+  EXPECT_TRUE(std::isnan(ci.upper));
+}
+
+// #888: one NaN made the observed difference NaN, every comparison with it
+// false, and the p-value the strongest possible result.
+TEST_F(OptimizationStatsTest, PermutationTestNaNInEitherGroupGivesNaN)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  std::vector<double> clean = {0.1, -0.2, 0.3, 0.05, -0.1};
+  std::vector<double> withNaN = {0.1, -0.2, nan, 0.05, -0.1};
+
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(withNaN, clean, 1000)));
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(clean, withNaN, 1000)));
+}
+
+TEST_F(OptimizationStatsTest, PermutationTestZeroPermutationsGivesNaN)
+{
+  std::vector<double> group1 = {1.0, 2.0, 3.0};
+  std::vector<double> group2 = {4.0, 5.0, 6.0};
+  EXPECT_TRUE(std::isnan(MockStats::permutationTest(group1, group2, 0)));
+}
+
+// Two groups far apart: no shuffle is as extreme as the observed split, so
+// the p-value is the smallest one, 1 / (n + 1), and not 0.
+TEST_F(OptimizationStatsTest, PermutationTestFarApartGroupsGivesOneOverNPlusOne)
+{
+  std::vector<double> group1;
+  std::vector<double> group2;
+  for (int i = 0; i < 50; ++i)
+  {
+    group1.push_back(0.01 * i);
+    group2.push_back(100.0 + 0.01 * i);
+  }
+  EXPECT_DOUBLE_EQ(MockStats::permutationTest(group1, group2, 1000), 1.0 / 1001.0);
+}
+
+TEST_F(OptimizationStatsTest, BootstrapCINaNGivesNaN)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  std::vector<double> values = {1.0, 2.0, nan, 4.0, 5.0};
+  auto ci = MockStats::bootstrapCI(values, 0.95, 1000);
+  EXPECT_TRUE(std::isnan(ci.lower));
+  EXPECT_TRUE(std::isnan(ci.median));
+  EXPECT_TRUE(std::isnan(ci.upper));
+}
+
+// The class methods, the Python bindings and the C API share one
+// implementation, so the numbers match exactly. The Python test
+// (python/tests/test_stats_nan.py) and the Node one
+// (node/test/test_stats_nan.js) check the same data and p-value.
+TEST_F(OptimizationStatsTest, PermutationTestMatchesSharedImplementation)
+{
+  std::vector<double> group1 = {0.3, -0.1, 0.2, 0.5, -0.4, 0.1, 0.0, 0.25};
+  std::vector<double> group2 = {0.35, 0.2, -0.05, 0.6, 0.1, 0.15, 0.4, 0.05};
+  const double pValue = MockStats::permutationTest(group1, group2, 2000);
+  EXPECT_DOUBLE_EQ(pValue, stats::permutationTest(group1.data(), group1.size(), group2.data(),
+                                                  group2.size(), 2000));
+  EXPECT_DOUBLE_EQ(pValue, 692.0 / 2001.0);
 }
 
 // printSummary test (just ensure it doesn't crash)

@@ -93,7 +93,8 @@ static double permutationTest(
 Two-sample permutation test for comparing group means. Returns a p-value,
 always strictly greater than zero: the p-value is `(extreme + 1) /
 (numPermutations + 1)`, the standard add-one correction (the observed
-arrangement is itself one of the possible outcomes under the null).
+arrangement is itself one of the possible outcomes under the null). A NaN in
+either group, an empty group or `numPermutations == 0` returns NaN.
 
 The resample is seeded (default `42`, matching
 [`whitesRealityCheck`](../../../how-to/whites-reality-check.md)), so the
@@ -137,7 +138,12 @@ static ConfidenceInterval bootstrapCI(
 ```
 
 Bootstrap confidence interval for the mean. `confidenceLevel` is clamped to
-`[0, 1]`; `numSamples == 0` returns `{0.0, 0.0, 0.0}` instead of resampling.
+`[0, 1]`. A NaN in `data`, an empty `data` or `numSamples == 0` returns NaN
+for all three numbers.
+
+Both functions call `lrvx::stats::permutationTest` and `lrvx::stats::bootstrapCI`
+(`lrvx/stats/resampling.h`), which the Python, Node.js, QuickJS and Codon
+bindings use too, so the same data gives the same numbers in every language.
 Seeded the same way as `permutationTest` above: deterministic by default,
 override `seed` for an independent resample.
 

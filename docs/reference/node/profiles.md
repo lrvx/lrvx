@@ -67,9 +67,9 @@ Inputs are `Float64Array`, except the signal arrays of `barReturns` / `tradePnl`
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `correlation(x, y)` | `number` | Pearson correlation |
-| `profitFactor(pnl)` | `number` | Gross profit / gross loss |
-| `winRate(pnl)` | `number` | Fraction of positive values |
-| `bootstrapCI(data, confidence?, samples?)` | `{ lower, median, upper }` | Bootstrap confidence interval (default: 0.95, 10000 samples) |
-| `permutationTest(group1, group2, samples?)` | `number` | Two-sample permutation p-value (default: 10000) |
+| `profitFactor(pnl)` | `number` | Gross profit / gross loss; `NaN` if `pnl` has a `NaN` |
+| `winRate(pnl)` | `number` | Fraction of positive values; `NaN` if `pnl` has a `NaN` |
+| `bootstrapCI(data, confidence?, samples?)` | `{ lower, median, upper }` | Bootstrap confidence interval (default: 0.95, 10000 samples); all three `NaN` if `data` has a `NaN`, is empty or `samples` is 0 |
+| `permutationTest(group1, group2, samples?)` | `number` | Two-sample permutation p-value (default: 10000), `(count + 1) / (samples + 1)`; `NaN` if a group has a `NaN` or is empty, or `samples` is 0 |
 | `barReturns(longSignals: Int8Array, shortSignals: Int8Array, logReturns)` | `Float64Array` | Per-bar returns given signal arrays |
 | `tradePnl(longSignals: Int8Array, shortSignals: Int8Array, logReturns)` | `Float64Array` | PnL per closed trade |

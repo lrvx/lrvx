@@ -230,6 +230,10 @@ lo, med, hi = bootstrap_ci(data, confidence=0.95, num_samples=10000)
 | `permutation_test(g1, g2, n=10000)` | `float` | Two-sample permutation p-value |
 | `bootstrap_ci(data, confidence=0.95, n=10000)` | `Tuple[float, float, float]` | `(lower, median, upper)` |
 
+A NaN in the data makes every number in the result NaN, and so do an empty
+group and 0 samples for `permutation_test` and `bootstrap_ci`. The p-value is
+`(count + 1) / (n + 1)`, the same as in C++, Python and Node.js.
+
 ---
 
 ## Bar aggregation

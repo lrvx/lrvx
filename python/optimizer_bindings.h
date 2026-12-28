@@ -10,9 +10,11 @@
 #include "lrvx/stats/deflated_sharpe.h"
 #include "lrvx/stats/grid_neighborhood.h"
 #include "lrvx/stats/pbo_cscv.h"
+#include "lrvx/stats/resampling.h"
 #include "lrvx/stats/whites_reality_check.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numeric>
 #include <optional>
@@ -23,52 +25,6 @@ namespace py = pybind11;
 
 namespace
 {
-
-// Permutation test: tests whether two groups have the same mean
-// Returns p-value (probability of observing the actual difference by chance)
-double doPermutationTest(const double* g1, size_t n1, const double* g2, size_t n2,
-                         size_t numPermutations)
-{
-  double sum1 = 0, sum2 = 0;
-  for (size_t i = 0; i < n1; ++i)
-  {
-    sum1 += g1[i];
-  }
-  for (size_t i = 0; i < n2; ++i)
-  {
-    sum2 += g2[i];
-  }
-  double observedDiff = std::abs(sum1 / n1 - sum2 / n2);
-
-  // Pool all values
-  std::vector<double> pool(n1 + n2);
-  std::copy(g1, g1 + n1, pool.begin());
-  std::copy(g2, g2 + n2, pool.begin() + n1);
-
-  std::mt19937 rng(42);
-  size_t extremeCount = 0;
-
-  for (size_t p = 0; p < numPermutations; ++p)
-  {
-    std::shuffle(pool.begin(), pool.end(), rng);
-    double s1 = 0, s2 = 0;
-    for (size_t i = 0; i < n1; ++i)
-    {
-      s1 += pool[i];
-    }
-    for (size_t i = n1; i < n1 + n2; ++i)
-    {
-      s2 += pool[i];
-    }
-    double diff = std::abs(s1 / n1 - s2 / n2);
-    if (diff >= observedDiff)
-    {
-      ++extremeCount;
-    }
-  }
-
-  return static_cast<double>(extremeCount) / numPermutations;
-}
 
 // Pearson correlation coefficient
 double doCorrelation(const double* x, const double* y, size_t n)
@@ -94,44 +50,6 @@ double doCorrelation(const double* x, const double* y, size_t n)
   return num / den;
 }
 
-// Bootstrap confidence interval
-// Returns (lower, median, upper)
-std::tuple<double, double, double> doBootstrapCI(const double* data, size_t n,
-                                                 double confidence, size_t numSamples)
-{
-  std::mt19937 rng(42);
-  std::uniform_int_distribution<size_t> dist(0, n - 1);
-
-  std::vector<double> means(numSamples);
-  for (size_t s = 0; s < numSamples; ++s)
-  {
-    double sum = 0;
-    for (size_t i = 0; i < n; ++i)
-    {
-      sum += data[dist(rng)];
-    }
-    means[s] = sum / n;
-  }
-
-  std::sort(means.begin(), means.end());
-
-  double alpha = (1.0 - confidence) / 2.0;
-  size_t lowerIdx = static_cast<size_t>(alpha * numSamples);
-  size_t upperIdx = static_cast<size_t>((1.0 - alpha) * numSamples);
-  size_t medianIdx = numSamples / 2;
-
-  if (lowerIdx >= numSamples)
-  {
-    lowerIdx = 0;
-  }
-  if (upperIdx >= numSamples)
-  {
-    upperIdx = numSamples - 1;
-  }
-
-  return {means[lowerIdx], means[medianIdx], means[upperIdx]};
-}
-
 }  // namespace
 
 inline void bindOptimizer(py::module_& m)
@@ -149,7 +67,7 @@ inline void bindOptimizer(py::module_& m)
         double result;
         {
           py::gil_scoped_release release;
-          result = doPermutationTest(g1, n1, g2, n2, numPermutations);
+          result = lrvx::stats::permutationTest(g1, n1, g2, n2, numPermutations);
         }
         return result;
       },
@@ -194,12 +112,12 @@ inline void bindOptimizer(py::module_& m)
               "Input array must not be empty.");
         }
 
-        std::tuple<double, double, double> result;
+        std::array<double, 3> result;
         {
           py::gil_scoped_release release;
-          result = doBootstrapCI(dp, n, confidence, numSamples);
+          result = lrvx::stats::bootstrapCI(dp, n, confidence, numSamples);
         }
-        return py::make_tuple(std::get<0>(result), std::get<1>(result), std::get<2>(result));
+        return py::make_tuple(result[0], result[1], result[2]);
       },
       "Bootstrap confidence interval, returns (lower, median, upper)",
       py::arg("data"), py::arg("confidence") = 0.95, py::arg("num_samples") = 10000);

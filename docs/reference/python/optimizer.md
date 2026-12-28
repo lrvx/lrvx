@@ -16,7 +16,7 @@ p_value = lrvx.permutation_test(group1, group2, num_permutations=10000)
 | `group2` | `float64[]` | — | Second sample |
 | `num_permutations` | `int` | `10000` | Number of permutation iterations |
 
-**Returns:** `float` — p-value (probability of observing the actual difference by chance).
+**Returns:** `float` — p-value (probability of observing the actual difference by chance). It is `(count + 1) / (num_permutations + 1)`, so it is never exactly 0. A NaN in either group, an empty group or `num_permutations=0` returns NaN.
 
 ```python
 # Test if strategy returns are significantly different from random
@@ -71,7 +71,7 @@ lower, median, upper = lrvx.bootstrap_ci(data, confidence=0.95, num_samples=1000
 | `confidence` | `float` | `0.95` | Confidence level (e.g., 0.95 for 95%) |
 | `num_samples` | `int` | `10000` | Bootstrap iterations |
 
-**Returns:** `tuple[float, float, float]` — `(lower, median, upper)` bounds.
+**Returns:** `tuple[float, float, float]` — `(lower, median, upper)` bounds. A NaN in `data` or `num_samples=0` returns NaN for all three. An empty `data` raises `LrvxError` (`E_LEN_002`).
 
 ```python
 # Estimate confidence interval for strategy Sharpe ratio

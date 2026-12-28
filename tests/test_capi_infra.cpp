@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <vector>
 
 // ============================================================
@@ -141,6 +142,46 @@ TEST(CapiStatsTest, BootstrapCI)
   EXPECT_LT(lo, med);
   EXPECT_LT(med, hi);
   EXPECT_NEAR(med, 5.5, 1.0);
+}
+
+// #888: a NaN in the data gives NaN, no data or no resamples gives NaN instead
+// of a crash, and the p-value is (count + 1) / (n + 1) as in the C++ API.
+TEST(CapiStatsTest, NaNAndEmptyInputsGiveNaN)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  double clean[] = {0.1, -0.2, 0.3, 0.05, -0.1};
+  double withNaN[] = {0.1, -0.2, nan, 0.05, -0.1};
+
+  EXPECT_TRUE(std::isnan(lrvx_stat_permutation_test(withNaN, 5, clean, 5, 1000)));
+  EXPECT_TRUE(std::isnan(lrvx_stat_permutation_test(clean, 5, withNaN, 5, 1000)));
+  EXPECT_TRUE(std::isnan(lrvx_stat_permutation_test(clean, 0, clean, 5, 1000)));
+  EXPECT_TRUE(std::isnan(lrvx_stat_permutation_test(clean, 5, clean, 5, 0)));
+
+  double lo = 0, med = 0, hi = 0;
+  lrvx_stat_bootstrap_ci(withNaN, 5, 0.95, 1000, &lo, &med, &hi);
+  EXPECT_TRUE(std::isnan(lo) && std::isnan(med) && std::isnan(hi));
+  lo = med = hi = 0;
+  lrvx_stat_bootstrap_ci(clean, 5, 0.95, 0, &lo, &med, &hi);
+  EXPECT_TRUE(std::isnan(lo) && std::isnan(med) && std::isnan(hi));
+  lo = med = hi = 0;
+  lrvx_stat_bootstrap_ci(clean, 0, 0.95, 1000, &lo, &med, &hi);
+  EXPECT_TRUE(std::isnan(lo) && std::isnan(med) && std::isnan(hi));
+
+  double pnl[] = {1, nan, 2, -2, 3};
+  EXPECT_TRUE(std::isnan(lrvx_stat_profit_factor(pnl, 5)));
+  EXPECT_TRUE(std::isnan(lrvx_stat_win_rate(pnl, 5)));
+}
+
+TEST(CapiStatsTest, PermutationTestFarApartGroups)
+{
+  double g1[50];
+  double g2[50];
+  for (int i = 0; i < 50; ++i)
+  {
+    g1[i] = 0.01 * i;
+    g2[i] = 100.0 + 0.01 * i;
+  }
+  EXPECT_DOUBLE_EQ(lrvx_stat_permutation_test(g1, 50, g2, 50, 1000), 1.0 / 1001.0);
 }
 
 TEST(CapiStatsTest, PermutationTest)
