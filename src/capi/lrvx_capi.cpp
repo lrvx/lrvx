@@ -2347,7 +2347,20 @@ void lrvx_indicator_graph_step(LrvxIndicatorGraphHandle g, uint32_t symbol, doub
 double lrvx_indicator_graph_current(LrvxIndicatorGraphHandle g, uint32_t symbol, const char* name)
 {
   LRVX_CAPI_ENTER(g);
-  return static_cast<LrvxGraphImpl*>(g)->graph.current(static_cast<SymbolId>(symbol), name);
+  try
+  {
+    const double value =
+        static_cast<LrvxGraphImpl*>(g)->graph.current(static_cast<SymbolId>(symbol), name);
+    // A compute function that failed gives NaN, not an error: what it left
+    // here must not read as one of current() itself.
+    lrvx_clear_last_error();
+    return value;
+  }
+  catch (const LrvxError& e)
+  {
+    lrvxCapiNoteException(__func__, (e.code() + ": " + e.message()).c_str());
+    return std::nan("");
+  }
   LRVX_CAPI_LEAVE;
 }
 

@@ -2249,7 +2249,12 @@ static JSValue js_streaming_current(JSContext* ctx, JSValueConst, int, JSValueCo
   {
     return JS_EXCEPTION;
   }
+  lrvx_clear_last_error();
   double val = lrvx_streaming_graph_current(st->handle, sym, name);
+  if (lrvx_last_error_code() != 0)
+  {
+    return JS_ThrowTypeError(ctx, "%s", lrvx_last_error_message());
+  }
   return JS_NewFloat64(ctx, val);
 }
 

@@ -266,6 +266,22 @@ print("=== StreamingIndicatorGraph ===")
 sg = lrvx.StreamingIndicatorGraph()
 sg.add_node("double_close", [], lambda graph, sym: graph.close(sym) * 2.0)
 
+
+def current_error(graph, name):
+    try:
+        graph.current(0, name)
+    except lrvx.LrvxError as error:
+        return error.code
+    return None
+
+
+check(math.isnan(sg.current(0, "double_close")), "streaming current before the first bar is NaN")
+check(current_error(sg, "double_clos") == "E_GRAPH_001",
+      "streaming current on a misspelled name raises E_GRAPH_001")
+sg.add_node("a", ["b"], lambda graph, sym: graph.close(sym))
+sg.add_node("b", ["a"], lambda graph, sym: graph.close(sym))
+check(current_error(sg, "a") == "E_GRAPH_002", "streaming current on a cycle raises E_GRAPH_002")
+
 closes_s = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
 for c in closes_s:
     sg.step(0, c)

@@ -78,9 +78,14 @@ class IndicatorGraph
                       { return b.volume.toDouble(); });
   }
 
+  // A name that is already there gets the new node. Every cached result is
+  // dropped then: any of them may have been computed from the old one.
   void addNode(const std::string& name, std::vector<std::string> deps, ComputeFn fn)
   {
-    _nodes[name] = {std::move(deps), std::move(fn)};
+    if (!_nodes.insert_or_assign(name, Node{std::move(deps), std::move(fn)}).second)
+    {
+      _cache.clear();
+    }
   }
 
   const std::vector<double>& require(SymbolId symbol, const std::string& name)
@@ -95,19 +100,13 @@ class IndicatorGraph
     auto nodeIt = _nodes.find(name);
     if (nodeIt == _nodes.end())
     {
-      throw lrvx::LrvxError(
-          "E_GRAPH_001",
-          "Indicator graph: unknown node '" + name +
-              "'. Make sure every dependency is added with add_node() before use.");
+      throwUnknownNode(name);
     }
 
     auto cycleKey = CacheKey{symbol, name};
     if (_computing.count(cycleKey))
     {
-      throw lrvx::LrvxError(
-          "E_GRAPH_002",
-          "Indicator graph: circular dependency at '" + name +
-              "'. A node depends on itself transitively; break the cycle.");
+      throwCircularDependency(name);
     }
     // Scope guard: erase cycleKey on every exit path, including an exception
     // thrown by a dependency or by this node's own compute function. Without
@@ -190,11 +189,17 @@ class IndicatorGraph
     invalidate(symbol);
   }
 
-  // Latest value of a given node for the symbol. NaN if no bars yet, or if
-  // the node hasn't warmed up. Triggers compute on first access for the
-  // current bar.
+  // Latest value of a given node for the symbol. NaN if no bars yet, if the
+  // node hasn't warmed up, or if a compute function throws. Triggers compute
+  // on first access for the current bar. Throws what require() throws for an
+  // unknown name or dependency (E_GRAPH_001) and for a cycle (E_GRAPH_002).
   double current(SymbolId symbol, const std::string& name)
   {
+    if (get(symbol, name) == nullptr)
+    {
+      std::unordered_map<std::string, bool> checked;
+      checkDependencies(name, checked);
+    }
     try
     {
       const auto& v = require(symbol, name);
@@ -236,6 +241,48 @@ class IndicatorGraph
     std::vector<std::string> deps;
     ComputeFn fn;
   };
+
+  [[noreturn]] static void throwUnknownNode(const std::string& name)
+  {
+    throw lrvx::LrvxError(
+        "E_GRAPH_001",
+        "Indicator graph: unknown node '" + name +
+            "'. Make sure every dependency is added with add_node() before use.");
+  }
+
+  [[noreturn]] static void throwCircularDependency(const std::string& name)
+  {
+    throw lrvx::LrvxError(
+        "E_GRAPH_002",
+        "Indicator graph: circular dependency at '" + name +
+            "'. A node depends on itself transitively; break the cycle.");
+  }
+
+  // Walks the declared dependencies without computing anything. `checked`
+  // holds false for a node whose dependencies are being walked, true after.
+  void checkDependencies(const std::string& name,
+                         std::unordered_map<std::string, bool>& checked) const
+  {
+    const auto [it, isNew] = checked.emplace(name, false);
+    if (!isNew)
+    {
+      if (!it->second)
+      {
+        throwCircularDependency(name);
+      }
+      return;
+    }
+    auto nodeIt = _nodes.find(name);
+    if (nodeIt == _nodes.end())
+    {
+      throwUnknownNode(name);
+    }
+    for (const auto& dep : nodeIt->second.deps)
+    {
+      checkDependencies(dep, checked);
+    }
+    checked[name] = true;
+  }
 
   using CacheKey = std::pair<SymbolId, std::string>;
   struct CacheKeyHash

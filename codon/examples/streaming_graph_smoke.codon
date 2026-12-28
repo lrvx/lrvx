@@ -21,6 +21,14 @@ closes = [10.0, 20.0, 30.0, 40.0, 50.0]
 sg = StreamingIndicatorGraph()
 sg.add_node_raw("double_close", [], double_close_fn.__raw__())
 
+assert math.isnan(sg.current(0, "double_close")), "current should be NaN before the first bar"
+unknown = ""
+try:
+    sg.current(0, "double_clos")
+except ValueError as e:
+    unknown = e.message
+assert "E_GRAPH_001" in unknown, f"a misspelled name should raise E_GRAPH_001, got '{unknown}'"
+
 for c in closes:
     sg.step(0, c)
 

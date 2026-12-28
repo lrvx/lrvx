@@ -178,7 +178,7 @@ check(g.get(0, 'sma5') !== null, 'graph get returns cached node array');
 check(g.get(0, 'never_added') === null, 'graph get on missing node returns null');
 
 let threw = false;
-try { g.require(0, 'missing'); } catch (e) { threw = true; }
+try { g.require(0, 'missing'); } catch (e) { threw = e.code === 'E_GRAPH_001'; }
 check(threw, 'graph require on unknown node throws');
 
 // ── StreamingIndicatorGraph ────────────────────────────────────────────
@@ -192,6 +192,11 @@ sg.addNode('double_close', [], (graph, sym) => {
   for (let i = 0; i < c.length; ++i) out[i] = c[i] * 2.0;
   return out;
 });
+
+check(Number.isNaN(sg.current(0, 'double_close')), 'streaming current before the first bar is NaN');
+let unknownCode = null;
+try { sg.current(0, 'double_clos'); } catch (e) { unknownCode = e.code; }
+check(unknownCode === 'E_GRAPH_001', 'streaming current on a misspelled name throws E_GRAPH_001');
 
 const closesS = [10.0, 20.0, 30.0, 40.0, 50.0];
 for (const c of closesS) sg.step(0, c);

@@ -437,6 +437,15 @@ TEST(JsIntegrationTest, StreamingIndicatorGraph)
       return out;
     });
 
+    // No bars yet: NaN for a node that exists, an error for a misspelled name.
+    var before_bars_nan = isNaN(sg.current(0, "double_close"));
+    var unknown_message = "";
+    try { sg.current(0, "double_clos"); } catch (e) { unknown_message = e.message; }
+    var unknown_throws = unknown_message.indexOf("E_GRAPH_001") >= 0;
+    // A function that throws gives NaN, not an error.
+    sg.addNode("broken", [], function() { throw new Error("broken"); });
+    var broken_nan = isNaN(sg.current(0, "broken"));
+
     var closes = [10.0, 20.0, 30.0, 40.0, 50.0];
     var lastDouble = 0;
     var barCounts = [];
@@ -490,6 +499,9 @@ TEST(JsIntegrationTest, StreamingIndicatorGraph)
     return i;
   };
 
+  EXPECT_TRUE(getBool("before_bars_nan"));
+  EXPECT_TRUE(getBool("unknown_throws"));
+  EXPECT_TRUE(getBool("broken_nan"));
   EXPECT_TRUE(getBool("ok_last"));
   EXPECT_TRUE(getBool("ok_counts"));
   EXPECT_TRUE(getBool("parity"));

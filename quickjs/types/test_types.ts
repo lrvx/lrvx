@@ -104,7 +104,7 @@ graph.addNode('twice', [], (g, sym) => Array.from(g.close(sym), (x) => 2 * x));
 const twice = graph.require(1, 'twice');
 graph.destroy();
 const live = new lrvx.StreamingIndicatorGraph();
-live.addNode('last', null, (g, sym) => g.close(sym)[0] ?? 0);
+live.addNode('last', null, (g, sym) => g.close(sym));
 live.step(1, 100);
 const now: number = live.current(1, 'last');
 live.destroy();

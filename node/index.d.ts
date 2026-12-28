@@ -2993,6 +2993,10 @@ export class StreamingIndicatorGraph {
   ): void;
   /** Push one bar. `high` / `low` default to `close`, `volume` to 0. */
   step(symbol: number, close: number, high?: number, low?: number, volume?: number): void;
+  /** The latest value of node `name`: `NaN` before it has warmed up and when
+   *  its function throws. Throws `LrvxError` for an unknown name or dependency
+   *  (`E_GRAPH_001`) and for nodes that depend on each other in a circle
+   *  (`E_GRAPH_002`). */
   current(symbol: number, name: string): number;
   barCount(symbol: number): number;
   reset(symbol: number): void;

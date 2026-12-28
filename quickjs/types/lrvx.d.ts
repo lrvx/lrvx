@@ -922,15 +922,19 @@ interface IndicatorGraph {
     destroy(): void;
 }
 
-/** A node's value for the bar just pushed. */
+/** A node's values for one symbol, one per bar pushed so far: `current` reads
+ *  the last one. */
 type StreamingIndicatorGraphCompute =
-    (graph: StreamingIndicatorGraph, symbol: number) => number;
+    (graph: StreamingIndicatorGraph, symbol: number) => ArrayLike<number>;
 
 interface StreamingIndicatorGraph {
     addNode(name: string, deps: string[] | null | undefined,
             fn: StreamingIndicatorGraphCompute): void;
     /** Push one bar. `high` / `low` default to `close`, `volume` to 0. */
     step(symbol: number, close: number, high?: number, low?: number, volume?: number): void;
+    /** The latest value of node `name`: `NaN` before it has warmed up and when
+     *  its function throws. Throws for an unknown name or dependency and for
+     *  nodes that depend on each other in a circle. */
     current(symbol: number, name: string): number;
     barCount(symbol: number): number;
     reset(symbol: number): void;
