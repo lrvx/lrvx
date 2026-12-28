@@ -158,7 +158,7 @@ from C import lrvx_backtest_result_record_fill(cobj, u64, u32, u8, float, float,
 from C import lrvx_backtest_result_ingest_executor(cobj, cobj)
 from C import lrvx_backtest_result_stats(cobj, Ptr[i64])
 from C import lrvx_backtest_result_equity_curve(cobj, cobj, u32) -> u32
-from C import lrvx_backtest_result_write_equity_curve_csv(cobj, str) -> u8
+from C import lrvx_backtest_result_write_equity_curve_csv(cobj, cobj) -> u8
 from C import lrvx_backtest_result_mark_price(cobj, u32, float)
 from C import lrvx_backtest_result_unrealized_pnl(cobj) -> float
 from C import lrvx_backtest_result_final_equity(cobj) -> float
@@ -995,7 +995,7 @@ class BacktestResult:
         return int(lrvx_backtest_result_equity_curve(self._handle, cobj(), u32(0)))
 
     def write_equity_curve_csv(self, path: str) -> bool:
-        return int(lrvx_backtest_result_write_equity_curve_csv(self._handle, path)) == 1
+        return int(lrvx_backtest_result_write_equity_curve_csv(self._handle, path.c_str())) == 1
 
     def stats(self) -> BacktestStats:
         """Return backtest performance metrics.
