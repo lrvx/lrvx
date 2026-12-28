@@ -99,14 +99,23 @@ lrvx_mlflow.log_backtest(
 )
 ```
 
-Local file backend (no server):
+Local SQLite file (no server):
 
 ```bash
-mlflow ui --backend-store-uri ./mlruns
+mlflow ui --backend-store-uri sqlite:///mlflow.db
 ```
 
-Then either pass `tracking_uri="file:./mlruns"` to the call or
-`export MLFLOW_TRACKING_URI=file:./mlruns` before running the script.
+```python
+lrvx_mlflow.log_backtest(
+    stats=stats,
+    tracking_uri="sqlite:///mlflow.db",
+    experiment="my-strategy",
+)
+```
+
+Instead of passing `tracking_uri`, you can
+`export MLFLOW_TRACKING_URI=sqlite:///mlflow.db` before running the script.
+The path is relative, so run the script and `mlflow ui` in the same directory.
 The UI at <http://localhost:5000> picks the runs up.
 
 ## Use it inside a grid search
