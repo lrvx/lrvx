@@ -169,35 +169,40 @@ def cmd_templates(_args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_report(args: argparse.Namespace) -> int:
+def _read_report_json(filename: str, name: str, *, columns: bool = False) -> dict[str, Any]:
     import json
+
+    prefix = f"cannot read {name} file '{filename}'"
+    try:
+        contents = Path(filename).read_text(encoding="utf-8")
+        data = json.loads(contents)
+    except OSError as exc:
+        raise ValueError(f"{prefix}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        before = exc.object[:exc.start]
+        line = before.count(b"\n") + before.count(b"\r") - before.count(b"\r\n") + 1
+        raise ValueError(f"{prefix}: invalid UTF-8 on line {line}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{prefix}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{prefix}: expected a JSON object")
+    if columns:
+        for column, values in data.items():
+            if not isinstance(values, list):
+                raise ValueError(f"{prefix}: column '{column}' must be an array")
+    return data
+
+
+def cmd_report(args: argparse.Namespace) -> int:
     from . import report as report_mod
 
     try:
-        with open(args.stats, encoding="utf-8") as f:
-            stats = json.load(f)
-    except OSError as e:
-        print(f"lrvx report: cannot read stats file '{args.stats}': {e}",
-              file=sys.stderr)
+        stats = _read_report_json(args.stats, "stats")
+        equity = _read_report_json(args.equity, "equity", columns=True) if args.equity else None
+        trades = _read_report_json(args.trades, "trades", columns=True) if args.trades else None
+    except ValueError as exc:
+        print(f"lrvx report: {exc}", file=sys.stderr)
         return 1
-
-    equity = None
-    if args.equity:
-        try:
-            with open(args.equity, encoding="utf-8") as f:
-                equity = json.load(f)
-        except OSError as e:
-            print(f"lrvx report: cannot read equity file: {e}", file=sys.stderr)
-            return 1
-
-    trades = None
-    if args.trades:
-        try:
-            with open(args.trades, encoding="utf-8") as f:
-                trades = json.load(f)
-        except OSError as e:
-            print(f"lrvx report: cannot read trades file: {e}", file=sys.stderr)
-            return 1
 
     out = Path(args.output)
     report_mod.write_html(

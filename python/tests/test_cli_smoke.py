@@ -153,11 +153,61 @@ def test_report_renders_html_from_stats() -> None:
             "initial_capital": 1000.0, "final_capital": 1015.0,
         }))
         out = Path(tmp) / "r.html"
-        argv = ["report", str(stats), "-o", str(out)]
+        equity = Path(tmp) / "equity.json"
+        equity.write_text(json.dumps({"equity": [1000.0, 1015.0]}))
+        trades = Path(tmp) / "trades.json"
+        trades.write_text(json.dumps({
+            "pnl": [15.0], "side": [0], "entry_price": [100.0],
+            "exit_price": [115.0], "quantity": [1.0], "fee": [0.3],
+        }))
+        argv = ["report", str(stats), "-o", str(out), "--equity", str(equity),
+                "--trades", str(trades)]
         r = _run(argv)
         _assert_no_wiring_error(argv, r)
         assert r.returncode == 0, r.stderr
-        assert out.is_file() and "<" in out.read_text()
+        html = out.read_text()
+        assert "Equity over time" in html
+        assert "+15.0000" in html
+
+
+@pytest.mark.parametrize("input_name", ["stats", "equity", "trades"])
+@pytest.mark.parametrize(("contents", "diagnostic"), [
+    (b"{\ninvalid", "line 2"),
+    (b"{\n\xff", "line 2"),
+    (b"[]", "expected a JSON object"),
+])
+def test_report_rejects_invalid_json_inputs(
+    tmp_path: Path, input_name: str, contents: bytes, diagnostic: str,
+) -> None:
+    stats = tmp_path / "stats.json"
+    stats.write_text("{}")
+    bad = tmp_path / f"{input_name}.json"
+    bad.write_bytes(contents)
+    out = tmp_path / "report.html"
+    argv = ["report", str(stats), "-o", str(out)]
+    if input_name != "stats":
+        argv.extend([f"--{input_name}", str(bad)])
+    result = _run(argv)
+    _assert_no_wiring_error(argv, result)
+    assert result.returncode == 1, result.stderr
+    assert bad.name in result.stderr
+    assert diagnostic in result.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("input_name", ["equity", "trades"])
+def test_report_rejects_scalar_columns(tmp_path: Path, input_name: str) -> None:
+    stats = tmp_path / "stats.json"
+    stats.write_text("{}")
+    bad = tmp_path / f"{input_name}.json"
+    column = "equity" if input_name == "equity" else "pnl"
+    bad.write_text(json.dumps({column: 123}))
+    argv = ["report", str(stats), f"--{input_name}", str(bad)]
+    result = _run(argv)
+    _assert_no_wiring_error(argv, result)
+    assert result.returncode == 1, result.stderr
+    assert bad.name in result.stderr
+    assert column in result.stderr
 
 
 def test_tape_inspect_reports_the_tape(tape: Path) -> None:
