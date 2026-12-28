@@ -31,7 +31,7 @@ Find good strategy parameters by sweeping a grid and ranking results. The patter
     df.to_csv("grid_results.csv", index=False)
     ```
 
-    For parallelism, wrap `run_one` in `multiprocessing.Pool` or `concurrent.futures.ProcessPoolExecutor`. Use processes, not threads: a Python strategy's callbacks run under the GIL, so threads take turns and give no speedup.
+    For parallelism, wrap `run_one` in `multiprocessing.Pool` or `concurrent.futures.ProcessPoolExecutor`. Use processes, not threads: `run_csv` calls the strategy on every bar, and only one thread at a time runs Python, so threads take turns and give no speedup. [Several runs at once](backtest.md#several-runs-at-once) says when threads do help.
 
 === "C++"
 

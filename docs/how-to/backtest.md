@@ -204,6 +204,35 @@ Slippage and latency arguments are covered in
 submit latency moves a fill to a later bar's open:
 [Latency on bar replay](backtest-with-latency.md#latency-on-bar-replay).
 
+## Several runs at once
+
+In Python, a run releases the GIL while the engine works: `run_tape`,
+`run_tapes`, `run_tape_bars`, `run_tape_bars_on_ticks`, `run_bars`, `run_csv`
+and `run_ohlcv`. Runs on several threads, each with its own runner and
+strategy, then go at the same time:
+
+```python
+--8<-- "examples/python_runs_on_threads.py"
+```
+
+- The callbacks are Python code, and one thread at a time runs Python. Threads
+  help when the engine does most of the work: bars made from a tape with many
+  trades per bar, or a strategy without a handler for most events. An event
+  without a handler does not enter Python.
+- A strategy called on every event, such as `on_trade` on every trade or
+  `on_bar` in `run_bars`, gains nothing from threads. Use
+  [a process pool](sweep-over-bars.md#the-sweep) for it.
+- Each run measures what it waits for the GIL. When that is more than it gains,
+  it keeps the GIL until it ends, so threads are not slower than the same runs
+  one after another. A runner with a venue stack or a latency model keeps the
+  GIL throughout.
+- The results do not depend on any of this. A call to the runner or its
+  strategy from another thread waits for the run's next callback or its end,
+  and an order from another thread is refused with
+  [`E_RUN_004`](../errors/E_RUN_004.md).
+- A second run of the same runner from another thread is such a call too: the
+  first run returns only after it. Give every thread its own runner.
+
 ## Decide on bars, fill on ticks
 
 A tape holds every print, and a bar hides them: on bar replay a stop that

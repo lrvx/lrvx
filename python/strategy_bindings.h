@@ -40,6 +40,7 @@
 #include "lrvx/util/memory/pool.h"
 #include "lrvx/util/ohlcv_csv.h"
 #include "replay_bindings.h"
+#include "run_lease.h"
 #include "types_bindings.h"
 
 #include <algorithm>
@@ -472,9 +473,9 @@ class PyStrategyBase
   const std::vector<std::string>& symbol_names() const { return _symbolNames; }
 
   // Internal: set up bridge for backtest
-  void _initBridge(BridgeStrategy* bridge)
+  void _initBridge(BridgeStrategy* bridge, std::shared_ptr<lrvx::RunLease> lease)
   {
-    _bridge = bridge;
+    _bridge.set(bridge, std::move(lease));
     if (_bridge && _barRingCapacity)
     {
       _bridge->setBarRingCapacity(*_barRingCapacity);
@@ -718,17 +719,28 @@ class PyStrategyBase
   std::vector<std::string> _symbolNames;
   std::unordered_map<std::string, uint32_t> _symbolMap;
   std::unordered_map<uint32_t, std::string> _reverseMap;
-  BridgeStrategy* _bridge = nullptr;
+  lrvx::Leased<BridgeStrategy*> _bridge;
   std::optional<size_t> _barRingCapacity;
 
   // What every emit calls through. The last error is cleared first, so
   // lrvx.last_error() read right after an emit is '' unless that emit left a
   // reason: a live runner refused a modify, or a pre-trade gate dropped the
   // signal.
-  BridgeStrategy* emitting() const
+  //
+  // Refused during a backtest on another thread. That thread holds the symbol's
+  // lock for as long as its handler runs, and the order would wait for the lock
+  // holding the GIL, which the handler needs to finish.
+  lrvx::Leased<BridgeStrategy*>::Access emitting() const
   {
+    if (_bridge.runsOnAnotherThread())
+    {
+      throw lrvx::LrvxError(
+          "E_RUN_004",
+          "The strategy's backtest is running on another thread. During a run, send orders "
+          "from the strategy's own callbacks.");
+    }
     lrvx_clear_last_error();
-    return _bridge;
+    return _bridge.operator->();
   }
 
   void _buildSymbolMap()
@@ -842,15 +854,48 @@ class PyStrategyTrampoline : public PyStrategyBase
 
 struct PyStrategyHost
 {
+  enum Handler : uint32_t
+  {
+    OnTrade,
+    OnBookUpdate,
+    OnTouch,
+    OnBar,
+    OnFill,
+    OnOrderUpdate,
+    OnQueuePositionChange,
+    OnMarketPositionChange,
+    OnStart,
+    OnStop,
+  };
+  static constexpr std::array<const char*, 10> kHandlerNames{
+      "Strategy.on_trade",
+      "Strategy.on_book_update",
+      "Strategy.on_touch",
+      "Strategy.on_bar",
+      "Strategy.on_fill",
+      "Strategy.on_order_update",
+      "Strategy.on_queue_position_change",
+      "Strategy.on_market_position_change",
+      "Strategy.on_start",
+      "Strategy.on_stop",
+  };
+
   std::atomic<PyStrategyBase*> strategy;
   std::unique_ptr<BridgeStrategy> bridge;
   bool with_gil;
+  // One bit per Handler: looked up already, and found missing. An event whose
+  // handler is missing never crosses into Python and never takes the GIL. The
+  // lookup waits for the first event of its kind, so a handler that on_start
+  // assigns is found.
+  std::atomic<uint32_t> looked_up{0};
+  std::atomic<uint32_t> missing{0};
   // Whether the strategy overrides on_touch. Most depth deltas change the
   // size at the touch, so without this a strategy that never asked for
   // on_touch would cross into Python twice per book frame, and on a live
   // host take the GIL on the bus thread for each top. Set where a strategy
   // is attached, which holds the GIL.
   std::atomic<bool> wants_touch{false};
+  std::shared_ptr<lrvx::RunLease> lease;
 
   static bool overridesTouch(const PyStrategyBase* s)
   {
@@ -865,17 +910,55 @@ struct PyStrategyHost
   // behaviour either way. The exception is contained and its text is
   // reported through the engine log; callback_guard.h has the policy.
   template <typename Fn>
-  static void dispatch(const PyStrategyHost* self, const char* source, Fn&& fn)
+  static void dispatch(PyStrategyHost* self, Handler handler, Fn&& fn)
   {
-    if (self->with_gil)
+    if (self->isMissing(handler))
     {
-      py::gil_scoped_acquire gil;
-      lrvx::guardCallback(fn, source);
+      return;
+    }
+    if (self->with_gil || (self->lease && self->lease->released()))
+    {
+      const lrvx::PythonCall call;
+      self->lookUp(handler);
+      lrvx::guardCallback(fn, kHandlerNames[handler]);
     }
     else
     {
-      lrvx::guardCallback(fn, source);
+      self->lookUp(handler);
+      lrvx::guardCallback(fn, kHandlerNames[handler]);
     }
+  }
+
+  bool isMissing(Handler handler) const
+  {
+    return ((missing.load(std::memory_order_acquire) >> handler) & 1U) != 0;
+  }
+
+  // Called holding the GIL. The attribute is read the way the override lookup
+  // reads it, except that a handler running right now still counts.
+  void lookUp(Handler handler)
+  {
+    const uint32_t bit = 1U << handler;
+    if ((looked_up.load(std::memory_order_acquire) & bit) != 0)
+    {
+      return;
+    }
+    PyStrategyBase* s = strategy.load(std::memory_order_acquire);
+    const py::object found =
+        py::getattr(py::cast(s, py::return_value_policy::reference),
+                    kHandlerNames[handler] + std::strlen("Strategy."), py::none());
+    const bool own = !py::isinstance<py::function>(found) ||
+                     !py::reinterpret_borrow<py::function>(found).is_cpp_function();
+    // Reading an attribute can run Python code, and that can replace the strategy.
+    if (strategy.load(std::memory_order_acquire) != s)
+    {
+      return;
+    }
+    if (!own)
+    {
+      missing.fetch_or(bit, std::memory_order_acq_rel);
+    }
+    looked_up.fetch_or(bit, std::memory_order_acq_rel);
   }
 
   // Atomically swap the user-facing strategy. Old strategy.on_stop
@@ -891,7 +974,7 @@ struct PyStrategyHost
       {
         return;
       }
-      dispatch(this, start ? "Strategy.on_start" : "Strategy.on_stop",
+      dispatch(this, start ? OnStart : OnStop,
                [s, start]
                {
                  if (start)
@@ -905,15 +988,17 @@ struct PyStrategyHost
                });
     };
     fire_lifecycle(old, false);
-    new_strat->_initBridge(bridge.get());
+    new_strat->_initBridge(bridge.get(), lease);
+    looked_up.store(0, std::memory_order_release);
+    missing.store(0, std::memory_order_release);
     strategy.store(new_strat, std::memory_order_release);
     wants_touch.store(overridesTouch(new_strat), std::memory_order_release);
     fire_lifecycle(new_strat, true);
   }
 
   PyStrategyHost(PyStrategyBase* strat, SymbolRegistry* reg,
-                 uint32_t id, bool with_gil_)
-      : strategy(strat), with_gil(with_gil_), wants_touch(overridesTouch(strat))
+                 uint32_t id, bool with_gil_, std::shared_ptr<lrvx::RunLease> lease_ = nullptr)
+      : strategy(strat), with_gil(with_gil_), wants_touch(overridesTouch(strat)), lease(std::move(lease_))
   {
     LrvxStrategyCallbacks cbs{};
     cbs.user_data = this;
@@ -931,7 +1016,7 @@ struct PyStrategyHost
     const auto& syms = strat->symbols();
     bridge = std::make_unique<BridgeStrategy>(
         static_cast<SubscriberId>(id), syms, *reg, cbs);
-    strat->_initBridge(bridge.get());
+    strat->_initBridge(bridge.get(), lease);
   }
 
   // Callbacks are C function pointers — no captures allowed.
@@ -959,7 +1044,7 @@ struct PyStrategyHost
 
       self->strategy.load(std::memory_order_acquire)->on_trade(pc, pt);
     };
-    dispatch(self, "Strategy.on_trade", call);
+    dispatch(self, OnTrade, call);
   }
 
   static void onBook(void* ud, const LrvxSymbolContext* ctx,
@@ -976,7 +1061,7 @@ struct PyStrategyHost
       fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
       self->strategy.load(std::memory_order_acquire)->on_book_update(pc);
     };
-    dispatch(self, "Strategy.on_book_update", call);
+    dispatch(self, OnBookUpdate, call);
   }
 
   static void onTouch(void* ud, const LrvxSymbolContext* ctx,
@@ -997,7 +1082,7 @@ struct PyStrategyHost
       fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
       self->strategy.load(std::memory_order_acquire)->on_touch(pc);
     };
-    dispatch(self, "Strategy.on_touch", call);
+    dispatch(self, OnTouch, call);
   }
 
   static void onBar(void* ud, const LrvxSymbolContext* ctx,
@@ -1029,13 +1114,13 @@ struct PyStrategyHost
 
       self->strategy.load(std::memory_order_acquire)->on_bar(pc, pb);
     };
-    dispatch(self, "Strategy.on_bar", call);
+    dispatch(self, OnBar, call);
   }
 
   static void onStart(void* ud)
   {
     auto* self = static_cast<PyStrategyHost*>(ud);
-    dispatch(self, "Strategy.on_start",
+    dispatch(self, OnStart,
              [self]
              { self->strategy.load(std::memory_order_acquire)->on_start(); });
   }
@@ -1116,7 +1201,7 @@ struct PyStrategyHost
       PyOrderEventData pe = toPyOrderEvent(ev);
       self->strategy.load(std::memory_order_acquire)->on_fill(pc, pe);
     };
-    dispatch(self, "Strategy.on_fill", call);
+    dispatch(self, OnFill, call);
   }
 
   static void onOrderUpdate(void* ud, const LrvxSymbolContext* ctx,
@@ -1134,7 +1219,7 @@ struct PyStrategyHost
       PyOrderEventData pe = toPyOrderEvent(ev);
       self->strategy.load(std::memory_order_acquire)->on_order_update(pc, pe);
     };
-    dispatch(self, "Strategy.on_order_update", call);
+    dispatch(self, OnOrderUpdate, call);
   }
 
   static void onQueuePositionChange(void* ud, const LrvxSymbolContext* ctx,
@@ -1152,7 +1237,7 @@ struct PyStrategyHost
       PyOrderEventData pe = toPyOrderEvent(ev);
       self->strategy.load(std::memory_order_acquire)->on_queue_position_change(pc, pe);
     };
-    dispatch(self, "Strategy.on_queue_position_change", call);
+    dispatch(self, OnQueuePositionChange, call);
   }
 
   static void onMarketPositionChange(void* ud, const LrvxSymbolContext* ctx,
@@ -1171,13 +1256,13 @@ struct PyStrategyHost
       self->strategy.load(std::memory_order_acquire)
           ->on_market_position_change(pc, pe);
     };
-    dispatch(self, "Strategy.on_market_position_change", call);
+    dispatch(self, OnMarketPositionChange, call);
   }
 
   static void onStop(void* ud)
   {
     auto* self = static_cast<PyStrategyHost*>(ud);
-    dispatch(self, "Strategy.on_stop",
+    dispatch(self, OnStop,
              [self]
              { self->strategy.load(std::memory_order_acquire)->on_stop(); });
   }
@@ -2437,7 +2522,7 @@ class PyBacktestRunner
     {
       throw lrvx::LrvxError("E_VAL_002", std::string("BacktestRunner: ") + e.what());
     }
-    _runner = std::make_unique<BacktestRunner>(cfg);
+    _runner.set(std::make_unique<BacktestRunner>(cfg), _lease);
     _runner->setSymbolRegistry(reg);
     // The reason for a drop goes where a live Runner leaves it.
     _runner->setSignalDropHandler(&lrvxCapiNoteBacktestDrop);
@@ -2445,9 +2530,11 @@ class PyBacktestRunner
 
   void set_strategy(PyStrategyBase* strat)
   {
+    const lrvx::RunVisit visit = _runner.visit();
     uint32_t id = 1;
-    // with_gil = false: backtest runs on caller's thread, GIL already held
-    _host = std::make_unique<PyStrategyHost>(strat, _reg, id, false);
+    // with_gil = false: backtest runs on caller's thread, GIL already held,
+    // except where the lease says that the run has released it.
+    _host.set(std::make_unique<PyStrategyHost>(strat, _reg, id, false, _lease), _lease);
     // BacktestRunner sets itself as ISignalHandler on the bridge —
     // emitted orders go straight to SimulatedExecutor.
     _runner->setStrategy(_host->bridge.get());
@@ -2455,6 +2542,7 @@ class PyBacktestRunner
 
   void set_executor(std::shared_ptr<lrvx::PyExecutor> exec)
   {
+    const lrvx::RunVisit visit = _runner.visit();
     if (exec)
     {
       refuseExternalExecutor("set_executor");
@@ -2496,6 +2584,7 @@ class PyBacktestRunner
     }
     refuseExternalExecutor("set_venue_stack");
     _runner->setSimulatedExecutor(&stack->executor(), &stack->clock());
+    _lease->holdGil();
   }
 
   // A bare VenueExecutor cannot be wired correctly: SimulatedExecutor
@@ -2532,6 +2621,7 @@ class PyBacktestRunner
   // is put to it as the order it would become.
   void set_risk_manager(std::shared_ptr<lrvx::PyRiskManager> rm)
   {
+    const lrvx::RunVisit visit = _runner.visit();
     if (rm)
     {
       _risk_adapter = std::make_unique<lrvx::cxx_adapters::PyRiskManagerCxxAdapter>(
@@ -2547,6 +2637,7 @@ class PyBacktestRunner
 
   void set_kill_switch(std::shared_ptr<lrvx::PyKillSwitch> ks)
   {
+    const lrvx::RunVisit visit = _runner.visit();
     if (ks)
     {
       _kill_adapter = std::make_unique<lrvx::cxx_adapters::PyKillSwitchCxxAdapter>(
@@ -2562,6 +2653,7 @@ class PyBacktestRunner
 
   void set_order_validator(std::shared_ptr<lrvx::PyOrderValidator> ov)
   {
+    const lrvx::RunVisit visit = _runner.visit();
     if (ov)
     {
       _validator_adapter =
@@ -2578,6 +2670,7 @@ class PyBacktestRunner
 
   void set_pnl_tracker(std::shared_ptr<lrvx::PyPnLTracker> tracker)
   {
+    const lrvx::RunVisit visit = _runner.visit();
     if (tracker)
     {
       _pnl_adapter = std::make_unique<lrvx::cxx_adapters::PyPnLTrackerCxxAdapter>(
@@ -2609,7 +2702,8 @@ class PyBacktestRunner
           "BacktestRunner.run_tape() called before set_strategy(). "
           "Attach a strategy with set_strategy(MyStrategy()) first.");
     }
-    BacktestResult result = _runner->runTape(path);
+    BacktestResult result = runWithoutGil([&](BacktestRunner& r)
+                                          { return r.runTape(path); });
     return withSkippedRecords(statsToDict(std::move(result)));
   }
 
@@ -2648,7 +2742,8 @@ class PyBacktestRunner
     BacktestResult result;
     try
     {
-      result = _runner->runTapeBars(path, interval, sid);
+      result = runWithoutGil([&](BacktestRunner& r)
+                             { return r.runTapeBars(path, interval, sid); });
     }
     catch (const std::invalid_argument& e)
     {
@@ -2696,7 +2791,8 @@ class PyBacktestRunner
     BacktestResult result;
     try
     {
-      result = _runner->runTapeBarsOnTicks(path, interval, sid);
+      result = runWithoutGil([&](BacktestRunner& r)
+                             { return r.runTapeBarsOnTicks(path, interval, sid); });
     }
     catch (const std::invalid_argument& e)
     {
@@ -2728,11 +2824,25 @@ class PyBacktestRunner
     {
       ps.emplace_back(p);
     }
-    BacktestResult result = _runner->runTapes(ps);
+    BacktestResult result = runWithoutGil([&](BacktestRunner& r)
+                                          { return r.runTapes(ps); });
     return withSkippedRecords(statsToDict(std::move(result)));
   }
 
  private:
+  // Runs the engine without the GIL. RunLease decides how long: a run that
+  // calls Python too often takes the GIL back and keeps it.
+  template <typename Fn>
+  BacktestResult runWithoutGil(Fn&& run)
+  {
+    // A venue stack and a latency model are objects other Python threads can
+    // use at the same time, and nothing but the GIL keeps them apart.
+    const bool holdGil =
+        _runner->simulatedExecutorOverride() != nullptr || _fill.latency != nullptr;
+    const lrvx::RunScope scope(_lease, holdGil);
+    return run(*_runner.get());
+  }
+
   // A tape can carry option-quote and pool-state records, which no strategy
   // callback or the simulated executor consumes. They are skipped, never
   // silently: the stats of a tape run say how many of each it read.
@@ -2862,7 +2972,8 @@ class PyBacktestRunner
       ev.bar.reason = BarCloseReason::Threshold;
       events.push_back(ev);
     }
-    BacktestResult result = _runner->runBars(events);
+    BacktestResult result = runWithoutGil([&](BacktestRunner& r)
+                                          { return r.runBars(events); });
     BacktestStats stats = result.computeStats();
     py::dict d;
     d["total_trades"] = stats.totalTrades;
@@ -3201,8 +3312,9 @@ class PyBacktestRunner
   bool _sessionUsed{false};
 
   SymbolRegistry* _reg;
-  std::unique_ptr<BacktestRunner> _runner;
-  std::unique_ptr<PyStrategyHost> _host;
+  std::shared_ptr<lrvx::RunLease> _lease = std::make_shared<lrvx::RunLease>();
+  lrvx::Leased<std::unique_ptr<BacktestRunner>> _runner;
+  lrvx::Leased<std::unique_ptr<PyStrategyHost>> _host;
   std::optional<BacktestResult> _lastResult;
   // C++ adapters bridging Python hooks → lrvx::IOrderExecutor /
   // IOrderExecutionListener used by BacktestRunner directly (without
@@ -3301,7 +3413,8 @@ class PyBacktestRunner
           "Attach a strategy with set_strategy(MyStrategy()) first.");
     }
     OhlcvBacktestReader reader(std::move(bars));
-    BacktestResult result = _runner->run(reader);
+    BacktestResult result = runWithoutGil([&](BacktestRunner& r)
+                                          { return r.run(reader); });
     BacktestStats stats = result.computeStats();
     // Return a dict — same keys as PyStats.to_dict()
     py::dict d;

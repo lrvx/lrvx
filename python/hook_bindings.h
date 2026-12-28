@@ -36,9 +36,11 @@
 #include "lrvx/execution/exchange_capabilities.h"
 #include "lrvx/execution/order.h"
 #include "lrvx/killswitch/abstract_killswitch.h"
+#include "lrvx/log/console_logger.h"
 #include "lrvx/metrics/abstract_pnl_tracker.h"
 #include "lrvx/risk/abstract_risk_manager.h"
 #include "lrvx/validation/abstract_order_validator.h"
+#include "run_lease.h"
 #include "types_bindings.h"
 
 #include <memory>
@@ -219,7 +221,7 @@ template <typename Fn>
 inline bool invokeUnderGil(Fn fn, const char* source = nullptr,
                            const std::source_location loc = std::source_location::current())
 {
-  py::gil_scoped_acquire gil;
+  const PythonCall call;
   return guardCallback(fn, source, loc);
 }
 
@@ -1140,37 +1142,33 @@ inline void loggerBridge(void* /*ud*/, int32_t level, const char* msg)
 {
   invokeUnderGil([&]
                  {
-    auto& cb = globalLogCallback();
-    if (!cb.is_none())
+    // A copy: the callback can be replaced while it runs.
+    const py::object cb = globalLogCallback();
+    const std::string text = msg ? msg : "";
+    if (cb.is_none())
     {
-      cb(level, msg ? std::string(msg) : std::string{});
-    } },
+      lrvx::ConsoleLogger().log(static_cast<lrvx::LogLevel>(level), text);
+      return;
+    }
+    cb(level, text); },
                  "the log callback");
+}
+
+inline void setPythonLogCallback(py::object cb)
+{
+  const LrvxLogCallback bridge = cb.is_none() ? nullptr : loggerBridge;
+  globalLogCallback() = std::move(cb);
+  // Waits until the other threads are out of the callback, and they need the
+  // GIL to get out.
+  py::gil_scoped_release nogil;
+  lrvx_set_log_callback(bridge, nullptr);
 }
 
 // Detach the sink before the interpreter tears down. A Python callable
 // left installed at that point is released — and can still be called by
 // a C++ thread — after finalisation, which crashes the process on exit.
 // Registered with atexit at module init.
-inline void logCallbackTeardown()
-{
-  lrvx_set_log_callback(nullptr, nullptr);
-  globalLogCallback() = py::none();
-}
-
-inline void setPythonLogCallback(py::object cb)
-{
-  if (cb.is_none())
-  {
-    lrvx_set_log_callback(nullptr, nullptr);
-    globalLogCallback() = py::none();
-  }
-  else
-  {
-    globalLogCallback() = std::move(cb);
-    lrvx_set_log_callback(loggerBridge, nullptr);
-  }
-}
+inline void logCallbackTeardown() { setPythonLogCallback(py::none()); }
 
 // ── Direct-C++ adapters for BacktestRunner ──────────────────────────────
 //
