@@ -368,7 +368,7 @@ pnls = lrvx.trade_pnl(signal_long, signal_short, log_returns)
 
 ### `profit_factor(returns) -> float`
 
-Ratio of gross profit to gross loss. Values > 1.0 indicate profitability.
+Ratio of gross profit to gross loss. Values > 1.0 indicate profitability. A NaN in `returns` returns NaN.
 
 ```python
 pf = lrvx.profit_factor(returns)
@@ -376,7 +376,7 @@ pf = lrvx.profit_factor(returns)
 
 ### `win_rate(trade_pnls) -> float`
 
-Fraction of trades with positive PnL.
+Fraction of trades with positive PnL. A NaN in `trade_pnls` returns NaN.
 
 ```python
 wr = lrvx.win_rate(pnls)
