@@ -35384,6 +35384,11 @@
         },
         {
           "kind": "method",
+          "name": "drain",
+          "parent": "Runner"
+        },
+        {
+          "kind": "method",
           "name": "hookErrors",
           "parent": "Runner"
         },

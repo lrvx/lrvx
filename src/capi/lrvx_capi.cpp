@@ -9148,6 +9148,14 @@ struct LrvxLiveEngineImpl
 
   void stop()
   {
+    // First, while the market-data consumers it may be waiting for still run.
+    orderBus->stop();
+    tradeBus->stop();
+    bookBus->stop();
+    barBus->stop();
+    // The consumer threads are gone, so on_stop is the last callback of this
+    // run and the only one in progress, unless order events are still being
+    // reported: those now run on the threads that report them.
     if (auto* e = executor.load(std::memory_order_acquire);
         e != nullptr && e->cb.on_stop != nullptr)
     {
@@ -9164,11 +9172,6 @@ struct LrvxLiveEngineImpl
     {
       s->stop();
     }
-    // First, while the market-data consumers it may be waiting for still run.
-    orderBus->stop();
-    tradeBus->stop();
-    bookBus->stop();
-    barBus->stop();
   }
 
   void publishTrade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)

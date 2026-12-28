@@ -3857,7 +3857,11 @@ inline void bindStrategy(py::module_& m)
            "internal state survives, the new strategy's on_start fires "
            "afterwards. WebSocket / gRPC connections are unaffected.")
       .def("start", &PyRunner::start)
-      .def("stop", &PyRunner::stop)
+      .def("stop", &PyRunner::stop,
+           "Stop the runner: wait for the callbacks in progress, then call on_stop, each "
+           "strategy's last callback unless another thread goes on reporting order events. A "
+           "callback must not wait for on_stop. A threaded runner may drop the market data still "
+           "queued; stop the feed and call drain() first to have it delivered.")
       .def("set_pnl_tracker", &PyRunner::set_pnl_tracker, py::arg("tracker"),
            py::keep_alive<1, 2>())
       .def("set_storage_sink", &PyRunner::set_storage_sink, py::arg("sink"),
@@ -3946,7 +3950,9 @@ inline void bindStrategy(py::module_& m)
            "Return once every strategy has been handed everything published so far (trades, "
            "books, bars, order events) and whatever those callbacks published in turn. A "
            "threaded runner's barrier; a synchronous runner has nothing queued and returns at "
-           "once, as does a runner that is not started. Never call it from a strategy callback.")
+           "once, as does a runner that is not started. Stop the feed first: while it publishes "
+           "faster than the callbacks run, there is always something left to wait for. Never "
+           "call it from a strategy callback.")
       .def("attach_trace_recorder", [](PyRunner& r, py::object recorder)
            {
              // Accepts a lrvx.TraceRecorder or None. The TraceRecorder

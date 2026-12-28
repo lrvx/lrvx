@@ -76,6 +76,7 @@ runner.start()
 runner.on_trade(btc, price, qty, is_buy, ts_ns)
 runner.on_book_snapshot(btc, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 
+runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
 

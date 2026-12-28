@@ -113,8 +113,7 @@ for (let i = 0; i < prices.length; i++) {
   tsNs += 1_000_000_000n;
 }
 
-setTimeout(() => {
+threaded.drain().then(() => {
   threaded.stop();
   console.log(`  Signals received: ${engineSigs.length}`);
-  process.exit(0);
-}, 50);
+});

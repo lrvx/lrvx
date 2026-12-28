@@ -104,6 +104,7 @@ runner.start();
 runner.onTrade(btc, price, qty, isBuy, tsNs);
 runner.onBookSnapshot(btc, bidPrices, bidQtys, askPrices, askQtys, tsNs);
 
+await runner.drain();  // threaded: wait for the callbacks still queued
 runner.stop();
 ```
 

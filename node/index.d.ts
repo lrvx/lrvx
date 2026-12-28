@@ -738,7 +738,17 @@ export class Runner {
    *  the V8 thread. */
   replaceStrategy(index: number, strategy: Strategy): void;
   start(): void;
+  /** Stop the runner; each strategy's `onStop` is its last callback. A
+   *  threaded runner does not wait for its queues: market data published just
+   *  before the call may never reach a callback, and an order sent from a
+   *  callback that runs after the call does not reach `onSignal`. Await
+   *  `drain()` first to lose neither. */
   stop(): void;
+  /** Resolves once the strategies' callbacks have run for everything published
+   *  before the call, and the signals those callbacks emitted have reached
+   *  `onSignal`. Resolves at once on a synchronous runner, which has nothing
+   *  queued. */
+  drain(): Promise<void>;
   onTrade(
     symbol: Symbol | number,
     price: number,

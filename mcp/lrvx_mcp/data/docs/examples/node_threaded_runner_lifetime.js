@@ -26,11 +26,9 @@ for (let i = 0; i < 1000; i++) {
   runner.onTrade(sym, 100 + (i % 10), 1, i % 2 === 0, 1_000_000 + i);
 }
 
-// Callbacks arrive on the JS thread at the next tick, so give the loop one
-// before stopping. onStop is queued by stop() and still runs afterwards.
-setTimeout(() => {
+// Callbacks arrive on the JS thread on later ticks: drain() waits for them.
+// onStop is queued by stop() and still runs afterwards.
+runner.drain().then(() => {
+  console.log(`delivered ${delivered} of 1000 published trades`);
   runner.stop();
-  setTimeout(() => {
-    console.log(`delivered ${delivered} of 1000 published trades`);
-  }, 100);
-}, 500);
+});
