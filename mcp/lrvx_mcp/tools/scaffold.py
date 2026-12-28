@@ -6,10 +6,11 @@ are rendered with ``string.Template``. Only the strategy class name is
 substituted (``${name}``) — anything more is policy that should live in
 a project scaffolder, not in an MCP tool.
 
-A CI test (``mcp/tests/test_scaffold_strategy.py``) renders every
-``(language, kind)`` combination and asserts the result parses + (for
-Python) passes ``validate_strategy``. That's the template-rot gate
-that keeps the tool honest as the surrounding APIs evolve.
+Two CI tests are the template-rot gate that keeps the tool honest as
+the surrounding APIs evolve. ``mcp/tests/test_polyglot_tools.py`` asserts
+that the Python and Node results parse, and that the Python ones pass
+``validate_strategy``. ``mcp/tests/test_scaffold_strategy.py`` runs the
+Node and QuickJS ones and asserts that they open and close a position.
 """
 from __future__ import annotations
 

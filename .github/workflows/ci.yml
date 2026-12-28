@@ -650,6 +650,16 @@ jobs:
         ./build/src/quickjs/lrvx_js_runner quickjs/examples/segment_ops_smoke.js
         ./build/src/quickjs/lrvx_js_runner quickjs/examples/explicit_zero_args_smoke.js
 
+    # verify-docs-current builds no Node addon and no lrvx_js_runner, so these
+    # cases skip there and run here. This job has no MCP SDK, which they do
+    # not need: hence LRVX_MCP_REQUIRE_DEPS=0.
+    - name: Run the strategies scaffold_strategy returns
+      env:
+        LRVX_MCP_REQUIRE_DEPS: '0'
+      run: |
+        test -f node/build/Release/lrvx_node.node
+        python3 -m pytest mcp/tests/test_scaffold_strategy.py -q
+
     # Every test_*.js, not a hand-listed subset (9 of 21 files were unrun).
     # byte_identical_fixture.js is a fixture helper, not a test, and is
     # excluded by the test_ prefix.

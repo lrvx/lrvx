@@ -7,28 +7,28 @@
  * Next pieces of the project (run these via the MCP server):
  *   docs_search("project layout") — strategy / data / backtest folder shape
  *   docs_search("record tape")    — capture market data into a .lrvx
-#   docs_search("realistic backtest") - wire fees, funding, liquidation, rate limits via lrvx.VenueStack
+ *   docs_search("realistic backtest") - wire fees, funding, liquidation, rate limits via lrvx.VenueStack
  *   docs_search("backtest")       — drive this strategy off a recorded tape
  */
-import { SignalBuilder, EMA } from 'lrvx';
+import lrvx from '@lrvx/lrvx';
 
 export class ${name} {
-  constructor({ period = 20 } = {}) {
-    this.ema = new EMA(period);
+  constructor(symbols, { period = 20 } = {}) {
+    this.symbols = symbols;
+    this.ema = new lrvx.EMA(period);
     this.lastSignal = 0;
   }
 
-  onTrade(ctx, trade) {
+  // Arrow functions: lrvx calls the callbacks without `this`.
+  onTrade = (ctx, trade, emit) => {
     const v = this.ema.update(trade.price);
     if (v === null) return;
-    const builder = new SignalBuilder();
-    if (trade.price > v && this.lastSignal !== 1 && ctx.isFlat()) {
-      builder.marketBuy(0.01);
+    if (trade.price > v && this.lastSignal !== 1 && ctx.position === 0) {
+      emit.marketBuy(0.01);
       this.lastSignal = 1;
-    } else if (trade.price < v && this.lastSignal !== -1 && ctx.isLong()) {
-      builder.marketSell(0.01);
+    } else if (trade.price < v && this.lastSignal !== -1 && ctx.position > 0) {
+      emit.marketSell(0.01);
       this.lastSignal = -1;
     }
-    return builder.build();
-  }
+  };
 }
