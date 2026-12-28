@@ -877,6 +877,7 @@ struct NodeStrategyHost : TsfnHost
     else
     {
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       auto tradeObj = Napi::Object::New(env);
@@ -908,6 +909,7 @@ struct NodeStrategyHost : TsfnHost
     else
     {
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       self->on_book_fn.Call({ctxObj, self->emitter.Value()});
@@ -931,6 +933,7 @@ struct NodeStrategyHost : TsfnHost
     else
     {
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       self->on_touch_fn.Call({ctxObj, self->emitter.Value()});
@@ -954,6 +957,7 @@ struct NodeStrategyHost : TsfnHost
     else
     {
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       auto barObj = Napi::Object::New(env);
@@ -1131,6 +1135,7 @@ struct NodeStrategyHost : TsfnHost
     {
       auto& fn = pickFnRef(self, kind);
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       auto evObj = Napi::Object::New(env);
