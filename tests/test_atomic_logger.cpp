@@ -372,3 +372,103 @@ TEST(AtomicLoggerTest, ARotationThatCannotOpenItsFileDropsTheLogNotTheProcess)
 // which POSIX permits and Windows refuses, and which therefore has no portable
 // test. The overload was hardened along with the other, uncovered, rather than
 // left throwing because no test could be written for it.
+
+TEST(AtomicLoggerTest, ASecondRunAppendsToTheLogOfTheFirst)
+{
+  cleanLogs();
+
+  AtomicLoggerOptions opts;
+  opts.directory = getLogDir().string();
+  opts.basename = "restart.log";
+  {
+    AtomicLogger logger(opts);
+    logger.error("first run");
+  }
+  {
+    AtomicLogger logger(opts);
+    logger.info("second run");
+  }
+
+  const auto lines = readLines((getLogDir() / "restart.log").string());
+  ASSERT_EQ(lines.size(), 2u);
+  EXPECT_NE(lines[0].find("first run"), std::string::npos);
+  EXPECT_NE(lines[1].find("second run"), std::string::npos);
+}
+
+TEST(AtomicLoggerTest, ASecondRunArchivesAFileThatIsOverTheLimit)
+{
+  cleanLogs();
+
+  AtomicLoggerOptions opts;
+  opts.directory = getLogDir().string();
+  opts.basename = "full.log";
+  opts.rotateInterval = std::chrono::minutes(999);
+  opts.maxFileSize = 0;
+  {
+    AtomicLogger logger(opts);
+    logger.error("first run " + std::string(200, 'x'));
+  }
+  opts.maxFileSize = 200;
+  {
+    AtomicLogger logger(opts);
+    logger.info("second run");
+  }
+
+  const auto lines = readLines((getLogDir() / "full.log").string());
+  ASSERT_EQ(lines.size(), 1u);
+  EXPECT_NE(lines[0].find("second run"), std::string::npos);
+
+  std::vector<fs::path> archives;
+  for (const auto& entry : fs::directory_iterator(getLogDir()))
+  {
+    if (entry.path().filename() != "full.log")
+    {
+      archives.push_back(entry.path());
+    }
+  }
+  ASSERT_EQ(archives.size(), 1u);
+  EXPECT_EQ(archives[0].filename().string().rfind("full.log.", 0), 0u);
+  const auto archived = readLines(archives[0].string());
+  ASSERT_EQ(archived.size(), 1u);
+  EXPECT_NE(archived[0].find("first run"), std::string::npos);
+}
+
+TEST(AtomicLoggerTest, ARenameThatFailsKeepsTheOldLines)
+{
+  cleanLogs();
+
+  AtomicLoggerOptions opts;
+  opts.directory = getLogDir().string();
+#ifdef _WIN32
+  // The handle below blocks the rename: Windows does not rename an open file.
+  opts.basename = "held.log";
+#else
+  // The timestamp makes the name of the archive longer than the 255 characters
+  // a file name can have.
+  opts.basename = std::string(240, 'a');
+#endif
+  opts.rotateInterval = std::chrono::minutes(999);
+  opts.maxFileSize = 0;
+  const auto path = getLogDir() / opts.basename;
+  {
+    AtomicLogger logger(opts);
+    logger.error("first run");
+  }
+
+  std::ifstream held(path);
+  ASSERT_TRUE(held.is_open());
+  opts.maxFileSize = 1;
+  {
+    AtomicLogger logger(opts);
+    logger.info("second");
+    logger.info("third");
+    EXPECT_EQ(logger.rotationFailures(), 0u);
+  }
+  held.close();
+
+  const auto lines = readLines(path.string());
+  ASSERT_EQ(lines.size(), 3u);
+  EXPECT_NE(lines[0].find("first run"), std::string::npos);
+  EXPECT_NE(lines[1].find("second"), std::string::npos);
+  EXPECT_NE(lines[2].find("third"), std::string::npos);
+}

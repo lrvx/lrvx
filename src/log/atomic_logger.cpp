@@ -344,6 +344,7 @@ std::string AtomicLogger::nextArchivePath() const
 
 void AtomicLogger::rotate()
 {
+  bool renamed = true;
   if (_file)
   {
     const std::string archive = nextArchivePath();
@@ -353,14 +354,24 @@ void AtomicLogger::rotate()
     // Windows.
     std::fclose(_file);
     _file = nullptr;
-    std::rename(oldPath.c_str(), archive.c_str());
+    renamed = std::rename(oldPath.c_str(), archive.c_str()) == 0;
   }
 
   std::string path = _opts.directory + "/" + _opts.basename;
   std::error_code ec;
   fs::create_directories(_opts.directory, ec);
-  _file = std::fopen(path.c_str(), "w");
+  // Append: at startup the file holds the log of the previous run, and after a
+  // failed rename it still holds everything written so far.
+  _file = std::fopen(path.c_str(), "a");
   _bytesWritten = 0;
+  if (_file && renamed)
+  {
+    std::error_code sizeEc;
+    const auto size = fs::file_size(path, sizeEc);
+    _bytesWritten = sizeEc ? 0 : static_cast<size_t>(size);
+  }
+  // After a failed rename the count starts at zero, so the next try comes after
+  // another maxFileSize bytes and not with every line.
   _lastRotation = std::chrono::system_clock::now();
 
   if (_file == nullptr)
