@@ -36,8 +36,8 @@
 #include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/replay/binary_log_recorder_hook.h"
 #include "lrvx/run/trace_recorder.h"
-#include "lrvx/util/c_locale_number.h"
 #include "lrvx/util/memory/pool.h"
+#include "lrvx/util/ohlcv_csv.h"
 #include "replay_bindings.h"
 #include "types_bindings.h"
 
@@ -46,12 +46,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -2771,7 +2769,7 @@ class PyBacktestRunner
   // (src/capi/lrvx_capi.cpp), Node's runOhlcv (BigInt64Array passed straight
   // through to that C ABI call), and Codon's run_ohlcv ("timestamps in
   // nanoseconds" per its docstring, same passthrough). This binding used to
-  // be the odd one out, running every value through normalizeTs()'s
+  // be the odd one out, running every value through the CSV reader's
   // seconds/ms/us/ns magnitude guess -- see run_bars's identical fix a few
   // lines below for the exact hazard (a legitimate sub-1e12ns value read as
   // seconds and rescaled by another 1e9, overflowing int64_t).
@@ -2847,9 +2845,9 @@ class PyBacktestRunner
       // start_time_ns / end_time_ns are already nanoseconds by contract
       // (the Python-facing kwarg names say so, and the docs example builds
       // them from a prior run's own nanosecond output). Passing them through
-      // normalizeTs() re-guessed the unit from magnitude and silently
+      // the CSV unit guesser reinterpreted their magnitude and silently
       // rescaled legitimate small values -- e.g. bar 2 of a 1-minute series
-      // starts at 60_000_000_000ns, which normalizeTs mistook for seconds
+      // starts at 60_000_000_000ns, which it mistook for seconds
       // and multiplied by 1e9 again, overflowing int64. Use them as-is.
       ev.bar.startTime = TimePoint{std::chrono::nanoseconds{ps(i)}};
       ev.bar.endTime = TimePoint{std::chrono::nanoseconds{pe(i)}};
@@ -3326,64 +3324,11 @@ class PyBacktestRunner
 
   static std::vector<OhlcvBacktestReader::Bar> loadCsv(const std::string& path, uint32_t id)
   {
-    std::ifstream f(path);
-    if (!f.is_open())
-    {
-      throw lrvx::LrvxError(
-          "E_IO_001",
-          "Cannot open file: '" + path +
-              "'. Check the path is correct and the file is readable.");
-    }
     std::vector<OhlcvBacktestReader::Bar> bars;
-    std::string line;
-    std::getline(f, line);  // skip header
-    while (std::getline(f, line))
-    {
-      if (line.empty())
-      {
-        continue;
-      }
-      std::istringstream ss(line);
-      std::string tok;
-      std::getline(ss, tok, ',');
-      int64_t ts = normalizeTs(std::stoll(tok));
-      std::getline(ss, tok, ',');  // open
-      std::getline(ss, tok, ',');  // high
-      std::getline(ss, tok, ',');  // low
-      std::getline(ss, tok, ',');
-      double c = lrvx::util::stodC(tok);
-      bars.push_back({ts, Price::fromDouble(c).raw(), id});
-    }
+    util::readOhlcvCsv(path, util::CsvColumns::CloseOnly, util::CsvHeader::Skip,
+                       [&](const util::OhlcvCsvRow& row)
+                       { bars.push_back({row.timestampNs, Price::fromDouble(row.close).raw(), id}); });
     return bars;
-  }
-
-  // Best-effort unit guess for genuinely unit-less input: a raw CSV column
-  // (loadCsv, run_csv) that the caller may have populated with seconds,
-  // milliseconds, microseconds, or nanoseconds -- lrvx has no way to know,
-  // and docs/bindings/python.md documents this exact threshold behavior for
-  // run_csv. Do NOT call this on a value whose unit is already part of the
-  // contract (run_bars's start_time_ns / end_time_ns, or run_ohlcv's ts --
-  // both nanoseconds by contract, matching the C ABI, Node, and Codon) --
-  // that was the bug fixed above (run_bars) and in run_ohlcv itself: guessing
-  // a unit for data that already has one silently corrupts legitimate small
-  // values. Do not retune these thresholds either; second/millisecond/
-  // microsecond/nanosecond ranges overlap on real dates, so any cutoff is a
-  // bet on which timestamps show up.
-  static int64_t normalizeTs(int64_t t)
-  {
-    if (t < static_cast<int64_t>(1e12))
-    {
-      return t * 1'000'000'000LL;
-    }
-    if (t < static_cast<int64_t>(1e15))
-    {
-      return t * 1'000'000LL;
-    }
-    if (t < static_cast<int64_t>(1e18))
-    {
-      return t * 1'000LL;
-    }
-    return t;
   }
 
   static std::string inferSymbol(const std::string& path)

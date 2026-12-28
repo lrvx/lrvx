@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
 import os
 import sys
 import traceback
@@ -74,6 +75,40 @@ def _apply_rlimits(cpu_seconds: int, rss_bytes: int, fsize_bytes: int) -> None:
         pass
 
 
+def _csv_timestamp(text: str) -> int:
+    try:
+        ts = int(text)
+    except ValueError:
+        raise ValueError("expected an integer timestamp") from None
+    if "_" in text:
+        raise ValueError("expected an integer timestamp")
+    # Check the same nanosecond range as run_csv, without changing the
+    # input units passed to run_bars for existing datasets.
+    scale = (1_000_000_000 if ts < 10**12 else 1_000_000 if ts < 10**15
+             else 1_000 if ts < 10**18 else 1)
+    if not -(2**63) <= ts * scale < 2**63:
+        raise ValueError("timestamp outside nanosecond range")
+    return ts
+
+
+def _csv_number(text: str, name: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError(f"invalid {name}") from None
+    if "_" in text or not math.isfinite(value):
+        raise ValueError(f"expected a finite number for {name}")
+    scaled = value * 100_000_000
+    if scaled >= 2**63:
+        raise ValueError(f"{name} outside fixed-point range")
+    if name == "volume":
+        if value < 0:
+            raise ValueError("negative volume")
+    elif scaled < 0.5:
+        raise ValueError(f"{name} must round to a positive price")
+    return value
+
+
 def _run_bars_from_csv(bt, dataset_path: str, symbol: str):
     """Load an OHLCV CSV and dispatch real `BarEvent`s through
     `BacktestRunner.run_bars`. Used when the strategy overrides
@@ -81,9 +116,7 @@ def _run_bars_from_csv(bt, dataset_path: str, symbol: str):
     would never fire.
 
     CSV columns: ``timestamp,open,high,low,close,volume`` (header
-    optional). Timestamps are normalised to nanoseconds the same way
-    `BacktestRunner.run_csv` does — second / millisecond / microsecond
-    inputs are auto-scaled.
+    optional). As before, bar timestamps pass straight to `run_bars`.
     """
     import csv
 
@@ -96,33 +129,35 @@ def _run_bars_from_csv(bt, dataset_path: str, symbol: str):
     closes: list[float] = []
     volumes: list[float] = []
 
-    with open(dataset_path, encoding="utf-8") as f:
+    with open(dataset_path, encoding="utf-8", newline="") as f:
         reader = csv.reader(f)
-        first = next(reader, None)
-        if first is None:
-            raise ValueError(f"empty dataset: {dataset_path}")
-        # Skip a header row if the first column isn't numeric.
+        first = True
         try:
-            int(first[0])
-            rows = [first] + list(reader)
-        except (TypeError, ValueError):
-            rows = list(reader)
+            for row in reader:
+                if not row or (len(row) == 1 and not row[0].strip()):
+                    continue
+                timestamp = row[0].strip()
+                if first:
+                    first = False
+                    if any(c not in "+-0123456789" for c in timestamp):
+                        continue
+                if len(row) < 6:
+                    raise ValueError("expected at least 6 columns")
+                starts.append(_csv_timestamp(timestamp))
+                opens.append(_csv_number(row[1], "open"))
+                highs.append(_csv_number(row[2], "high"))
+                lows.append(_csv_number(row[3], "low"))
+                closes.append(_csv_number(row[4], "close"))
+                volumes.append(_csv_number(row[5], "volume"))
+        except (ValueError, csv.Error) as exc:
+            raise ValueError(f"'{dataset_path}' line {reader.line_num}: {exc}") from exc
 
-        for row in rows:
-            if not row or len(row) < 6:
-                continue
-            starts.append(int(row[0]))
-            opens.append(float(row[1]))
-            highs.append(float(row[2]))
-            lows.append(float(row[3]))
-            closes.append(float(row[4]))
-            volumes.append(float(row[5]))
-
+    if first:
+        raise ValueError(f"empty dataset: {dataset_path}")
     if not starts:
         raise ValueError(f"no data rows in dataset: {dataset_path}")
 
     start_ns = np.array(starts, dtype=np.int64)
-    # Normalise: BacktestRunner accepts s / ms / us / ns and auto-scales.
     # Compute end_ns from the gap between consecutive starts (last bar
     # uses the median gap as a fallback).
     if len(start_ns) > 1:

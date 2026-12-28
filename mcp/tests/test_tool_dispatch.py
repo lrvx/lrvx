@@ -18,6 +18,8 @@ functions directly, because the wiring is the thing under test.
 from __future__ import annotations
 
 import asyncio
+import os
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -155,6 +157,28 @@ def test_call_tool_offloads_blocking_work_off_the_event_loop(monkeypatch) -> Non
         f"first ticker step landed at {first_tick_elapsed:.3f}s into a "
         "0.3s blocking call -- the event loop was stalled by record_data"
     )
+
+
+@pytest.mark.parametrize("hook", ["on_bar", "on_trade"])
+def test_run_backtest_bad_csv_reports_line_and_sets_iserror(tmp_path, monkeypatch, hook):
+    pytest.importorskip("lrvx")
+    build_py = Path(__file__).resolve().parents[2] / "build/python"
+    monkeypatch.setenv("PYTHONPATH", str(build_py), prepend=os.pathsep)
+    path = tmp_path / "bad.csv"
+    path.write_text("timestamp,open,high,low,close,volume\n"
+                    "1700000000,100,101,99,100,5\n"
+                    "1700000060,101,102,100,5\n")
+    args = {
+        "strategy_code": f"class S(lrvx.Strategy):\n    def {hook}(self, ctx, event): pass\n",
+        "dataset_path": str(path),
+    }
+    text, is_error = _call_full("run_backtest", args)
+    assert is_error, text
+    assert path.name in text and "line 3" in text and "columns" in text, text
+
+    path.write_text("timestamp,open,high,low,close,volume\n1700000000,100,101,99,100,5\n")
+    text, is_error = _call_full("run_backtest", args)
+    assert not is_error and "OK" in text, text
 
 
 def test_unregistered_tool_name_reports_iserror() -> None:

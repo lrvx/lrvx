@@ -6,6 +6,8 @@
 # Usage:
 #   from lrvx.engine import Engine, SignalBuilder
 
+import math
+
 from lrvx.backtest import SimulatedExecutor, BacktestResult, BacktestStats
 from lrvx.types import Price, Quantity, SCALE
 
@@ -110,22 +112,52 @@ class _OhlcvBar:
         return float(self.volume_raw) / float(SCALE)
 
 
-def _parse_ts(s: str) -> int:
-    """Parse a timestamp string to nanoseconds.
-    Handles: integer ms (13 digits), integer ns (19 digits), or float seconds.
-    """
-    s = s.strip()
-    # Integer
-    ts = int(s)
-    # Detect unit by magnitude
+def _ts_scale(ts: int) -> int:
+    """Detect the number of nanoseconds per input unit by magnitude."""
     if ts < 1_000_000_000_000:
-        return ts * 1_000_000_000  # seconds -> ns
+        return 1_000_000_000
     elif ts < 1_000_000_000_000_000:
-        return ts * 1_000_000      # ms -> ns
+        return 1_000_000
     elif ts < 1_000_000_000_000_000_000:
-        return ts * 1_000          # us -> ns
-    else:
-        return ts                  # already ns
+        return 1_000
+    return 1
+
+
+def _parse_ts(s: str) -> int:
+    ts = int(s.strip())
+    return ts * _ts_scale(ts)
+
+
+def _csv_timestamp(text: str) -> int:
+    digits = text[1:] if text.startswith("+") or text.startswith("-") else text
+    if not digits.isdigit():
+        raise ValueError("expected an integer timestamp")
+    # Codon int() may saturate instead of raising on a long digit string.
+    digits = digits.lstrip("0")
+    if len(digits) > 19 or (len(digits) == 19 and digits > "9223372036854775807"):
+        raise ValueError("timestamp outside 64-bit range")
+    ts = int(text)
+    scale = _ts_scale(ts)
+    limit = 9_223_372_036_854_775_807 // scale
+    if ts < -limit or ts > limit:
+        raise ValueError("timestamp outside nanosecond range")
+    return ts * scale
+
+
+def _csv_number(text: str, name: str) -> float:
+    try:
+        value = float(text.strip())
+    except ValueError:
+        raise ValueError("invalid " + name)
+    scaled = value * float(SCALE)
+    if not math.isfinite(value) or scaled >= 9223372036854775808.0:
+        raise ValueError(name + " outside fixed-point range")
+    if name == "volume":
+        if value < 0:
+            raise ValueError("negative volume")
+    elif scaled < 0.5:
+        raise ValueError(name + " must round to a positive price")
+    return value
 
 
 def _load_csv_bars(path: str) -> List[_OhlcvBar]:
@@ -135,26 +167,27 @@ def _load_csv_bars(path: str) -> List[_OhlcvBar]:
     bars = list[_OhlcvBar]()
     first = True
     with open(path, "r") as f:
-        for line in f:
+        for line_no, line in enumerate(f, 1):
             line = line.strip()
             if len(line) == 0:
                 continue
             parts = line.split(",")
-            if len(parts) < 6:
-                continue
+            timestamp = parts[0].strip()
             if first:
                 first = False
-                # Skip header rows
-                try:
-                    int(parts[0].strip())
-                except:
+                if timestamp and any(c not in "+-0123456789" for c in timestamp):
                     continue
-            ts_ns = _parse_ts(parts[0])
-            o = float(parts[1].strip())
-            h = float(parts[2].strip())
-            l = float(parts[3].strip())
-            c = float(parts[4].strip())
-            v = float(parts[5].strip())
+            try:
+                if len(parts) < 6:
+                    raise ValueError("expected at least 6 columns")
+                ts_ns = _csv_timestamp(timestamp)
+                o = _csv_number(parts[1], "open")
+                h = _csv_number(parts[2], "high")
+                l = _csv_number(parts[3], "low")
+                c = _csv_number(parts[4], "close")
+                v = _csv_number(parts[5], "volume")
+            except ValueError as exc:
+                raise ValueError(f"'{path}' line {line_no}: {exc.message}")
             bars.append(_OhlcvBar(
                 ts_ns=ts_ns,
                 open_raw=int(Price.from_double(o).raw()),

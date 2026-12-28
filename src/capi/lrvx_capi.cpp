@@ -58,7 +58,7 @@
 #include "lrvx/stats/pbo_cscv.h"
 #include "lrvx/stats/resampling.h"
 #include "lrvx/stats/whites_reality_check.h"
-#include "lrvx/util/c_locale_number.h"
+#include "lrvx/util/ohlcv_csv.h"
 #include "lrvx/version.h"
 
 #include "lrvx/indicator/adf.h"
@@ -148,14 +148,12 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <memory_resource>
 #include <mutex>
 #include <set>
 #include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -5633,90 +5631,6 @@ uint32_t resolveRunSymbol(const SymbolRegistry* registry, const char* symbol)
   throw std::invalid_argument(std::string("symbol '") + symbol + "' is not registered");
 }
 
-// Guesses a timestamp's unit from its magnitude and scales it to
-// nanoseconds. This is ONLY valid where the unit is genuinely unknown --
-// a CSV column can hold seconds, milliseconds, microseconds, or
-// nanoseconds depending on who wrote the file, and there is no contract
-// to consult. readOhlcvCsv() is the one caller with that excuse.
-//
-// run_ohlcv and run_bars are not: their C ABI parameters are
-// documented and named as nanoseconds already (timestamps_ns,
-// start_time_ns / end_time_ns). Running an already-correct nanosecond
-// value back through this guesser corrupts it instead of leaving it
-// alone -- anything under 1e12 ns (the first eleven and a half days
-// after the epoch, an ordinary timestamp for synthetic/offset test data)
-// reads as "probably seconds" and gets rescaled by another 1e9, which
-// silently wraps on overflow in a release build and aborts under a
-// sanitizer. Contract-known callers pass their values through untouched.
-int64_t normalizeTs(int64_t t)
-{
-  if (t < static_cast<int64_t>(1e12))
-  {
-    return t * 1'000'000'000LL;
-  }
-  if (t < static_cast<int64_t>(1e15))
-  {
-    return t * 1'000'000LL;
-  }
-  if (t < static_cast<int64_t>(1e18))
-  {
-    return t * 1'000LL;
-  }
-  return t;
-}
-
-// Reads timestamp,open,high,low,close[,volume] rows after a header line and
-// hands each row's timestamp (in nanoseconds) and close to onBar. A file that
-// cannot be opened or a row that cannot be parsed throws with the path and
-// the line: a partly read file would be a backtest over data the caller
-// never supplied.
-template <typename OnBar>
-void readOhlcvCsv(const char* path, OnBar&& onBar)
-{
-  errno = 0;
-  std::ifstream f(path);
-  if (!f.is_open())
-  {
-    std::string why = std::string("cannot open '") + path + "'";
-    if (errno != 0)
-    {
-      why += std::string(": ") + std::strerror(errno);
-    }
-    throw std::runtime_error(why);
-  }
-
-  std::string line;
-  std::getline(f, line);  // skip header
-  size_t lineNo = 1;
-  while (std::getline(f, line))
-  {
-    ++lineNo;
-    if (line.empty())
-    {
-      continue;
-    }
-    try
-    {
-      std::istringstream ss(line);
-      std::string tok;
-      std::getline(ss, tok, ',');
-      const int64_t ts = normalizeTs(std::stoll(tok));
-      std::getline(ss, tok, ',');  // open
-      std::getline(ss, tok, ',');  // high
-      std::getline(ss, tok, ',');  // low
-      std::getline(ss, tok, ',');
-      const double close = lrvx::util::stodC(tok);
-      onBar(ts, close);
-    }
-    catch (const std::logic_error&)
-    {
-      // std::stoll / std::stod say only "no conversion".
-      throw std::runtime_error(std::string("'") + path + "' line " + std::to_string(lineNo) +
-                               ": expected timestamp,open,high,low,close[,volume], got '" +
-                               line + "'");
-    }
-  }
-}
 }  // namespace
 
 void lrvx_backtest_result_stats(LrvxBacktestResultHandle h, LrvxBacktestStats* out)
@@ -9807,8 +9721,9 @@ struct LrvxBacktestRunnerImpl
     refuseWithoutDepth("run_csv");
     const uint32_t id = resolveSymbol(symbol);
     std::vector<OhlcvBacktestReader::Bar> bars;
-    readOhlcvCsv(path, [&](int64_t ts, double close)
-                 { bars.push_back({ts, Price::fromDouble(close).raw(), id}); });
+    util::readOhlcvCsv(path, util::CsvColumns::CloseOnly, util::CsvHeader::Skip,
+                       [&](const util::OhlcvCsvRow& row)
+                       { bars.push_back({row.timestampNs, Price::fromDouble(row.close).raw(), id}); });
     return runBars(std::move(bars), out);
   }
 
@@ -9823,7 +9738,7 @@ struct LrvxBacktestRunnerImpl
     {
       // ts[i] is lrvx_backtest_runner_run_ohlcv's documented
       // timestamps_ns -- already nanoseconds by contract, not run through
-      // normalizeTs()'s unit guesser (see its comment).
+      // csvTimestamp's unit guesser (see its comment).
       bars.push_back({ts[i], Price::fromDouble(close[i]).raw(), id});
     }
     return runBars(std::move(bars), out);
@@ -9852,7 +9767,7 @@ struct LrvxBacktestRunnerImpl
       ev.bar.volume = Volume::fromDouble(volume ? volume[i] : 0.0);
       // start_ns[i] / end_ns[i] are lrvx_backtest_runner_run_bars's
       // documented start_time_ns / end_time_ns -- already nanoseconds by
-      // contract, not run through normalizeTs()'s unit guesser (see its
+      // contract, not run through csvTimestamp's unit guesser (see its
       // comment).
       ev.bar.startTime = TimePoint{std::chrono::nanoseconds{start_ns[i]}};
       ev.bar.endTime = TimePoint{std::chrono::nanoseconds{end_ns[i]}};
@@ -11228,13 +11143,9 @@ std::vector<OhlcvReplaySource::Bar> readWalkForwardBars(const SymbolRegistry* re
 {
   const uint32_t symId = resolveRunSymbol(registry, symbol);
   std::vector<OhlcvReplaySource::Bar> bars;
-  readOhlcvCsv(csv_path, [&](int64_t ts, double close)
-               {
-                 OhlcvReplaySource::Bar bar;
-                 bar.ts_ns = ts;
-                 bar.price_raw = Price::fromDouble(close).raw();
-                 bar.symbol_id = symId;
-                 bars.push_back(bar); });
+  util::readOhlcvCsv(csv_path, util::CsvColumns::CloseOnly, util::CsvHeader::Skip,
+                     [&](const util::OhlcvCsvRow& row)
+                     { bars.push_back({row.timestampNs, Price::fromDouble(row.close).raw(), symId}); });
   return bars;
 }
 

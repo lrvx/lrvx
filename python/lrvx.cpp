@@ -32,7 +32,7 @@
 #include "lrvx/capi/abi_check.hpp"
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
-#include "lrvx/util/c_locale_number.h"
+#include "lrvx/util/ohlcv_csv.h"
 #include "optimizer_bindings.h"
 #include "order_group_bindings.h"
 #include "order_journey_tracer_bindings.h"
@@ -55,7 +55,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <fstream>
 #include <map>
 #include <sstream>
 #include <thread>
@@ -83,7 +82,7 @@ struct OhlcvBar
 // dict of arrays, or DataFrame column the caller may have populated with
 // seconds, milliseconds, microseconds, or nanoseconds -- there is no way to
 // know from here. See the matching comment on
-// PyBacktestRunner::normalizeTs in strategy_bindings.h: this guess belongs
+// csvTimestamp in util/ohlcv_csv.h: this guess belongs
 // only on data whose unit genuinely isn't known, never on a value the API
 // contract already declares to be in nanoseconds. Do not retune these
 // thresholds -- the unit ranges overlap on real timestamps, so any cutoff
@@ -107,48 +106,14 @@ static int64_t normalizeTimestamp(int64_t t)
 
 static std::vector<OhlcvBar> parseCsv(const std::string& path)
 {
-  std::ifstream file(path);
-  if (!file.is_open())
-  {
-    throw lrvx::LrvxError(
-        "E_IO_001",
-        "Cannot open file: '" + path +
-            "'. Check the path is correct and the file is readable.");
-  }
-
   std::vector<OhlcvBar> bars;
-  std::string line;
-  std::getline(file, line);  // skip header
-
-  while (std::getline(file, line))
-  {
-    if (line.empty())
-    {
-      continue;
-    }
-    std::istringstream ss(line);
-    std::string tok;
-
-    std::getline(ss, tok, ',');
-    int64_t ts = normalizeTimestamp(std::stoll(tok));
-    std::getline(ss, tok, ',');
-    double o = lrvx::util::stodC(tok);
-    std::getline(ss, tok, ',');
-    double h = lrvx::util::stodC(tok);
-    std::getline(ss, tok, ',');
-    double l = lrvx::util::stodC(tok);
-    std::getline(ss, tok, ',');
-    double c = lrvx::util::stodC(tok);
-    std::getline(ss, tok, ',');
-    double v = lrvx::util::stodC(tok);
-
-    bars.push_back({.timestamp_ns = ts,
-                    .open_raw = Price::fromDouble(o).raw(),
-                    .high_raw = Price::fromDouble(h).raw(),
-                    .low_raw = Price::fromDouble(l).raw(),
-                    .close_raw = Price::fromDouble(c).raw(),
-                    .volume_raw = Volume::fromDouble(v).raw()});
-  }
+  lrvx::util::readOhlcvCsv(path, lrvx::util::CsvColumns::Ohlcv, lrvx::util::CsvHeader::Skip,
+                           [&](const lrvx::util::OhlcvCsvRow& row)
+                           {
+                             bars.push_back({row.timestampNs, Price::fromDouble(row.open).raw(),
+                                             Price::fromDouble(row.high).raw(), Price::fromDouble(row.low).raw(),
+                                             Price::fromDouble(row.close).raw(), Volume::fromDouble(row.volume).raw()});
+                           });
   return bars;
 }
 
@@ -375,8 +340,7 @@ class Engine
   void loadCsv(const std::string& path, const std::string& symbol = "")
   {
     std::string sym = symbol.empty() ? inferSymbol(path) : symbol;
-    auto& sd = getOrCreate(sym);
-    sd.bars = parseCsv(path);
+    getOrCreate(sym).bars = parseCsv(path);
   }
 
   void loadOhlcv(py::dict d, const std::string& symbol = "")

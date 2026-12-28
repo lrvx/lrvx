@@ -1346,7 +1346,7 @@ def build_server() -> Server:
                     k=arguments.get("k", 5),
                 )
             elif name == "run_backtest":
-                text = runtime.run_backtest(
+                text, is_error = runtime.run_backtest_result(
                     strategy_code=arguments["strategy_code"],
                     dataset_path=arguments["dataset_path"],
                     symbol=arguments.get("symbol", "BTCUSDT"),

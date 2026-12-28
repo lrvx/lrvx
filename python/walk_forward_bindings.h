@@ -18,14 +18,11 @@
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/replay/ohlcv_replay_source.h"
-#include "lrvx/util/c_locale_number.h"
+#include "lrvx/util/ohlcv_csv.h"
 #include "strategy_bindings.h"
 
 #include <pybind11/numpy.h>
 #include <chrono>
-
-#include <fstream>
-#include <sstream>
 
 namespace py = pybind11;
 
@@ -36,53 +33,9 @@ inline std::vector<lrvx::OhlcvReplaySource::Bar> loadOhlcvCsvForWf(
     const std::string& path, lrvx::SymbolId symbolId)
 {
   std::vector<lrvx::OhlcvReplaySource::Bar> bars;
-  std::ifstream f(path);
-  if (!f.is_open())
-  {
-    throw lrvx::LrvxError(
-        "E_IO_001",
-        "Cannot open file: '" + path +
-            "'. Check the path is correct and the file is readable.");
-  }
-  std::string line;
-  std::getline(f, line);  // header
-  while (std::getline(f, line))
-  {
-    if (line.empty())
-    {
-      continue;
-    }
-    std::istringstream ss(line);
-    std::string tok;
-    std::getline(ss, tok, ',');
-    int64_t ts = std::stoll(tok);
-    // Best-effort unit guess for a raw CSV column -- see the matching
-    // comment on PyBacktestRunner::normalizeTs in strategy_bindings.h. Valid
-    // only for genuinely unit-less input; never apply this to a value whose
-    // unit the API already declares (e.g. an already-nanosecond timestamp).
-    if (ts < static_cast<int64_t>(1e12))
-    {
-      ts *= 1'000'000'000LL;
-    }
-    else if (ts < static_cast<int64_t>(1e15))
-    {
-      ts *= 1'000'000LL;
-    }
-    else if (ts < static_cast<int64_t>(1e18))
-    {
-      ts *= 1'000LL;
-    }
-    std::getline(ss, tok, ',');  // open
-    std::getline(ss, tok, ',');  // high
-    std::getline(ss, tok, ',');  // low
-    std::getline(ss, tok, ',');
-    double c = lrvx::util::stodC(tok);
-    lrvx::OhlcvReplaySource::Bar bar;
-    bar.ts_ns = ts;
-    bar.price_raw = lrvx::Price::fromDouble(c).raw();
-    bar.symbol_id = symbolId;
-    bars.push_back(bar);
-  }
+  util::readOhlcvCsv(path, util::CsvColumns::CloseOnly, util::CsvHeader::Skip,
+                     [&](const util::OhlcvCsvRow& row)
+                     { bars.push_back({row.timestampNs, Price::fromDouble(row.close).raw(), symbolId}); });
   return bars;
 }
 

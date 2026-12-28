@@ -104,31 +104,49 @@ def run_backtest(
     untrusted Python — a real production deployment should wrap the
     worker with nsjail / firejail / Docker.
     """
+    text, _ = run_backtest_result(
+        strategy_code, dataset_path, symbol=symbol, cpu_seconds=cpu_seconds,
+        rss_bytes=rss_bytes, fsize_bytes=fsize_bytes, wall_timeout_s=wall_timeout_s,
+    )
+    return text
+
+
+def run_backtest_result(
+    strategy_code: str,
+    dataset_path: str,
+    *,
+    symbol: str = "BTCUSDT",
+    cpu_seconds: int = DEFAULT_CPU_SECONDS,
+    rss_bytes: int = DEFAULT_RSS_BYTES,
+    fsize_bytes: int = DEFAULT_FSIZE_BYTES,
+    wall_timeout_s: int = DEFAULT_WALL_TIMEOUT_S,
+) -> Tuple[str, bool]:
+    """Return (text, is_error) so MCP never has to parse the rendered text."""
     if not isinstance(strategy_code, str) or not strategy_code.strip():
-        return "run_backtest: `strategy_code` must be a non-empty string."
+        return "run_backtest: `strategy_code` must be a non-empty string.", True
     if len(strategy_code.encode("utf-8")) > MAX_STRATEGY_CODE_BYTES:
         return (
             f"run_backtest: strategy_code is over the "
-            f"{MAX_STRATEGY_CODE_BYTES // 1024} KiB cap."
+            f"{MAX_STRATEGY_CODE_BYTES // 1024} KiB cap.", True
         )
     try:
         wall_timeout_s = int(wall_timeout_s)
     except (TypeError, ValueError):
         return (
             f"run_backtest: `wall_timeout_s` must be an integer number of "
-            f"seconds, got {wall_timeout_s!r}."
+            f"seconds, got {wall_timeout_s!r}.", True
         )
     if wall_timeout_s <= 0:
-        return "run_backtest: `wall_timeout_s` must be positive."
+        return "run_backtest: `wall_timeout_s` must be positive.", True
     if wall_timeout_s > MAX_WALL_TIMEOUT_S:
         return (
             f"run_backtest: wall_timeout_s={wall_timeout_s} is over the "
             f"{MAX_WALL_TIMEOUT_S}s cap. Split the run or narrow the "
-            f"dataset instead of raising the timeout."
+            f"dataset instead of raising the timeout.", True
         )
     dataset, err = _validate_dataset_path(dataset_path)
     if err:
-        return err
+        return err, True
 
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
@@ -162,7 +180,7 @@ def run_backtest(
                 f"Worker exceeded the wall-clock limit of "
                 f"{wall_timeout_s}s. Dataset / strategy may be too "
                 f"large, or the strategy may have an infinite loop.\n\n"
-                f"```\n{(exc.stdout or '')[-2000:]}\n```\n"
+                f"```\n{(exc.stdout or '')[-2000:]}\n```\n", True
             )
 
         result_payload: Optional[dict] = None
@@ -172,19 +190,21 @@ def run_backtest(
             except Exception:
                 result_payload = None
 
+        # The worker writes the reason (including the CSV path and line)
+        # to JSON before exiting 1. stderr alone often has no diagnostic.
+        if result_payload is not None and result_payload.get("status") != "ok":
+            return (
+                f"# run_backtest: worker reported an error\n\n"
+                f"```\n{json.dumps(result_payload, indent=2, ensure_ascii=False)[:4000]}\n```\n", True
+            )
+
         if proc.returncode != 0 or result_payload is None:
             stderr = (proc.stderr or "")[-4000:]
             stdout = (proc.stdout or "")[-1000:]
             return (
                 f"# run_backtest: FAILED (exit {proc.returncode})\n\n"
                 f"## stderr\n```\n{stderr or '(empty)'}\n```\n\n"
-                f"## stdout\n```\n{stdout or '(empty)'}\n```\n"
-            )
-
-        if result_payload.get("status") != "ok":
-            return (
-                f"# run_backtest: worker reported an error\n\n"
-                f"```\n{json.dumps(result_payload, indent=2)[:4000]}\n```\n"
+                f"## stdout\n```\n{stdout or '(empty)'}\n```\n", True
             )
 
         stats = result_payload.get("stats") or {}
@@ -195,7 +215,7 @@ def run_backtest(
         if captured_stdout:
             lines += ["", "## strategy stdout",
                       "```", captured_stdout[:2000], "```"]
-        return "\n".join(lines)
+        return "\n".join(lines), False
 
 
 # ── compute_indicator ─────────────────────────────────────────────────

@@ -14281,6 +14281,11 @@
           "name": "OHLCBinAggregator"
         },
         {
+          "header": "include/lrvx/util/ohlcv_csv.h",
+          "kind": "type",
+          "name": "OhlcvCsvRow"
+        },
+        {
           "header": "include/lrvx/replay/ohlcv_replay_source.h",
           "kind": "type",
           "name": "OhlcvReplaySource"
