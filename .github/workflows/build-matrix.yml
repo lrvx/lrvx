@@ -6,9 +6,9 @@ name: Build matrix
 # on rapid pushes.
 #
 # This complements ci.yml — the latter handles the platform matrix
-# (linux-clang/-gcc, windows-msvc/-clang-cl; macOS is in macos.yml) for the
-# canonical "everything ON" build. build-matrix.yml is about flag isolation,
-# not platform coverage.
+# (linux-clang/-gcc, windows-msvc/-clang-cl; macOS is in macos.yml, MSVC
+# with LTO in windows-lto.yml) for the canonical "everything ON" build.
+# build-matrix.yml is about flag isolation, not platform coverage.
 
 on:
   push:

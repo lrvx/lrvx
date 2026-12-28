@@ -9967,7 +9967,7 @@ the pool-vs-bus sizing rule.
 
 # Continuous Integration
 
-lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS runs nightly and on request, see [macOS](#macos-nightly-and-on-request).
+lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS and the Windows build with link-time optimisation run nightly and on request, see [Nightly and on request](#nightly-and-on-request).
 
 ## CI Matrix
 
@@ -9979,7 +9979,8 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | `linux-clang` | Ubuntu 24.04 | Clang 18 + libc++ | Release | Clang with libc++ standard library |
 | `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan and UBSan for memory/UB detection |
 | `macos` | macOS latest | Apple Clang | Release | macOS compatibility, with UBSan (nightly, or by label) |
-| `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain |
+| `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain, without link-time optimisation |
+| `windows-lto` | Windows latest | MSVC | Release | The same with link-time optimisation, as in the released packages (nightly, or by label) |
 | `windows-clang-cl` | Windows latest | Clang-CL | Release | Windows with Clang frontend |
 | `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | Weekly CPU affinity tests (scheduled) |
 | `connectors-build` | Ubuntu 24.04 | GCC 14 | Release | Native exchange connectors module |
@@ -10023,16 +10024,25 @@ CPU affinity tests run weekly (Sunday 3:00 UTC) because:
 - GitHub runners don't have isolated cores for reliable affinity testing
 - Tests verify the affinity API works, not that it improves performance
 
-## macOS: nightly and on request
+## Nightly and on request
 
-`.github/workflows/macos.yml` builds the project and runs the tests on macOS every night at 5:23 UTC, on `main`. It is not one of the checks that a pull request has to pass, because GitHub often has no free macOS machine.
+Besides the benchmarks, two jobs run on `main` every night. They are not among the checks that a pull request has to pass.
 
-To run it on a pull request, a maintainer adds the `macos` label: the job starts at once and repeats on every later push. If your change touches the build files, sockets, threads or code under `__APPLE__`, ask for the label in the pull request.
+| Workflow | Time, UTC | Label | What it runs | Why it does not run on every push |
+|----------|-----------|-------|--------------|-----------------------------------|
+| `.github/workflows/windows-lto.yml` | 4:23 | `windows-lto` | The tests on MSVC with `/GL` + `/LTCG` | Linking about 280 executables with link-time optimisation takes 15 to 18 minutes, and no cache helps |
+| `.github/workflows/macos.yml` | 5:23 | `macos` | The tests on macOS | GitHub often has no free macOS machine |
 
-To run it on a branch of the repository:
+To run one of them on a pull request, a maintainer adds its label: the job starts at once and repeats on every later push. Ask for the label in the pull request if your change touches:
+
+- `macos`: the build files, sockets, threads or code under `__APPLE__`;
+- `windows-lto`: the build options of MSVC, or code that behaves differently in the released Windows packages than in a local build.
+
+To run one on a branch of the repository:
 
 ```bash
 gh workflow run macos.yml --ref <branch>
+gh workflow run windows-lto.yml --ref <branch>
 ```
 
 ## Running CI Locally

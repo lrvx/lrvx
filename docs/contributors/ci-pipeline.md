@@ -30,7 +30,7 @@ Mental model for the CI workflow under [`.github/workflows/`](../../.github/work
 
 `codegen-check` runs in a separate workflow ([`codegen.yml`](../../.github/workflows/codegen.yml)) — it's not in the dependency chain because it's already fast (~30s) and runs in parallel.
 
-macOS is not in the matrix. [`macos.yml`](../../.github/workflows/macos.yml) runs it nightly on `main`, and on a pull request that has the `macos` label. See [macOS: nightly and on request](../how-to/ci.md#macos-nightly-and-on-request).
+macOS and MSVC with link-time optimisation are not in the matrix. [`macos.yml`](../../.github/workflows/macos.yml) and [`windows-lto.yml`](../../.github/workflows/windows-lto.yml) run them nightly on `main`, and on a pull request that has the `macos` or the `windows-lto` label. See [Nightly and on request](../how-to/ci.md#nightly-and-on-request).
 
 ## Fast-fail wiring
 

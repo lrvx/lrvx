@@ -1,0 +1,152 @@
+name: Windows LTO
+
+# The suite on MSVC with link-time optimisation (/GL + /LTCG), the way the
+# Python wheels and the Node package are built. Every executable redoes the
+# whole-program step at link time: 15-18 min for about 280 of them, which no
+# cache shortens. ci.yml's windows-msvc runs the same suite without LTO on
+# every push, so a nightly run is enough here by default.
+#
+# On a pull request a maintainer adds the `windows-lto` label: the job then
+# runs at once and again on every later push. workflow_dispatch runs it on a
+# branch.
+on:
+  schedule:
+    # Not on the hour, when GitHub delays scheduled runs the most, and clear
+    # of bench-nightly.yml (2:00), ci.yml's Sunday run (3:00) and macos.yml
+    # (5:23).
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+
+# Any label starts this workflow. One other than `windows-lto` gets a group
+# of its own, so that it does not cancel a run in progress.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event.action == 'labeled' &&
+    github.event.label.name != 'windows-lto' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-lto:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'windows-lto') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'windows-lto'))
+    runs-on: windows-latest
+    # No sccache: a /GL object is several times the size of a plain one, and
+    # the repository's cache space is better spent on the jobs of every push.
+    timeout-minutes: 60
+
+    env:
+      # The VC++ telemetry uploader touches freshly linked binaries and
+      # has been observed holding a .exe long enough for the next ninja
+      # link step to fail with "being used by another process". Nothing
+      # in CI needs it.
+      VSCMD_SKIP_SENDTELEMETRY: 1
+      VCPKG_DISABLE_METRICS: 1
+      # vcpkg release 2026.07.29. A tag, resolved to its commit, so the
+      # toolchain is the same on every run and the cache key is stable.
+      VCPKG_PIN: 'c76c06644034521fb761a39f8f52d8e87d1103d5'
+      VCPKG_PACKAGES: 'lz4:x64-windows gtest:x64-windows benchmark:x64-windows'
+
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Setup MSVC
+      shell: pwsh
+      run: ./scripts/ci-msvc-env.ps1
+
+    # Retried: see ci.yml's identical step in windows-msvc.
+    - name: Install ninja
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Continue'
+        if (Get-Command ninja -ErrorAction SilentlyContinue) {
+          Write-Host 'ninja is already on PATH'
+          exit 0
+        }
+        for ($i = 1; $i -le 3; $i++) {
+          choco install ninja -y
+          if ($LASTEXITCODE -eq 0) { break }
+          Write-Host "::warning::choco install ninja failed (attempt $i/3, exit $LASTEXITCODE)"
+          if ($i -lt 3) { Start-Sleep -Seconds (20 * $i) }
+        }
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host "::error::choco install ninja failed after 3 attempts"
+          exit 1
+        }
+
+    # The archives that ci.yml's windows-msvc saves on main; see there for the
+    # key and the retries.
+    - name: vcpkg cache key
+      id: vcpkg-key
+      shell: pwsh
+      run: |
+        $packages = ($env:VCPKG_PACKAGES -replace '[^A-Za-z0-9]+', '-')
+        "key=vcpkg-msvc-$env:VCPKG_PIN-$env:ImageVersion-$packages" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\.vcpkg-archives" | Out-Null
+
+    - name: Restore vcpkg archives
+      uses: actions/cache/restore@v5
+      with:
+        path: .vcpkg-archives
+        key: ${{ steps.vcpkg-key.outputs.key }}
+
+    - name: Install vcpkg dependencies
+      timeout-minutes: 25
+      shell: pwsh
+      env:
+        VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}/.vcpkg-archives,readwrite'
+      run: |
+        $ErrorActionPreference = 'Continue'
+        function Invoke-WithRetry {
+          param([string]$What, [int]$Attempts, [scriptblock]$Action)
+          for ($i = 1; $i -le $Attempts; $i++) {
+            & $Action
+            if ($LASTEXITCODE -eq 0) { return }
+            Write-Host "::warning::$What failed (attempt $i/$Attempts, exit $LASTEXITCODE)"
+            if ($i -lt $Attempts) { Start-Sleep -Seconds (20 * $i) }
+          }
+          Write-Host "::error::$What failed after $Attempts attempts"
+          exit 1
+        }
+        if (Test-Path vcpkg) { Remove-Item -Recurse -Force vcpkg }
+        New-Item -ItemType Directory -Path vcpkg | Out-Null
+        git -C vcpkg init -q
+        git -C vcpkg remote add origin https://github.com/microsoft/vcpkg.git
+        Invoke-WithRetry 'fetch vcpkg pin' 3 { git -C vcpkg fetch --depth 1 -q origin $env:VCPKG_PIN }
+        Invoke-WithRetry 'checkout vcpkg pin' 3 { git -C vcpkg checkout -q FETCH_HEAD }
+        Invoke-WithRetry 'bootstrap-vcpkg' 3 { .\vcpkg\bootstrap-vcpkg.bat }
+        Invoke-WithRetry 'vcpkg install' 3 { .\vcpkg\vcpkg install @($env:VCPKG_PACKAGES -split ' ') }
+
+    - name: Configure
+      run: |
+        cmake -B build -G Ninja `
+              -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" `
+              -DLRVX_LTO=ON `
+              -DLRVX_BUILD_TESTS=ON `
+              -DLRVX_BUILD_BENCHMARKS=ON `
+              -DLRVX_BUILD_DEMO=ON `
+              -DLRVX_ENABLE_LZ4=ON `
+              -DLRVX_ENABLE_BACKTEST=ON
+
+    - name: Build
+      # Retried once for a locked linker output; see ci.yml's windows-msvc.
+      run: |
+        cmake --build build -j $env:NUMBER_OF_PROCESSORS
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host "::warning::build failed once; retrying in case a linker output was locked"
+          cmake --build build -j $env:NUMBER_OF_PROCESSORS
+        }
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+
+    - name: Run tests
+      run: ctest --output-on-failure --test-dir build
+
+    - name: Run demo
+      run: .\build\demo\lrvx_demo.exe
