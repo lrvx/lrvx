@@ -481,6 +481,19 @@ std::vector<Unreadable> unreadables()
          fs::create_directories(p);
          spit(p / "note.txt", "mine");
        }},
+#ifndef _WIN32
+      // The content is for root, whom the mode does not stop.
+      {"a file nobody may open", [](const fs::path& p)
+       {
+         writeGarbage(p);
+         fs::permissions(p, fs::perms::none);
+       }},
+      {"a file that may only be written", [](const fs::path& p)
+       {
+         writeGarbage(p);
+         fs::permissions(p, fs::perms::owner_write);
+       }},
+#endif
   };
   return out;
 }

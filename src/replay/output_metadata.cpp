@@ -118,7 +118,13 @@ std::optional<RecordingMetadata> loadFrom(const fs::path& path, std::string& why
 {
   try
   {
-    return RecordingMetadata::load(path);
+    auto metadata = RecordingMetadata::load(path);
+    std::error_code ec;
+    if (!metadata && fs::status(path, ec).type() != fs::file_type::not_found)
+    {
+      why = "Cannot read " + path.string() + ": it cannot be opened.";
+    }
+    return metadata;
   }
   catch (const LrvxError& e)
   {

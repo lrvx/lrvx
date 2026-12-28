@@ -255,6 +255,42 @@ TEST_F(RecordingMetadataTest, CustomEntriesComeBackAsWritten)
   EXPECT_EQ(loaded->custom, meta.custom);
 }
 
+// JSON allows no control character inside a string: other readers refuse the
+// whole file.
+TEST_F(RecordingMetadataTest, ControlCharactersAreWrittenAsEscapes)
+{
+  RecordingMetadata meta;
+  meta.description = std::string("a\0b", 3) + "\x01\x0f\x10\x1a\x1f\x20\x7f";
+  meta.custom["\b\f\v"] = "\x1b[0m";
+  const auto path = _testDir / "controls.json";
+  ASSERT_TRUE(meta.save(path));
+
+  std::ifstream file(path, std::ios::binary);
+  const std::string text{std::istreambuf_iterator<char>(file), {}};
+  EXPECT_NE(text.find("\"a\\u0000b\\u0001\\u000f\\u0010\\u001a\\u001f \x7f\""), std::string::npos) << text;
+  EXPECT_NE(text.find("\"\\u0008\\u000c\\u000b\": \"\\u001b[0m\""), std::string::npos) << text;
+  for (const char c : text)
+  {
+    EXPECT_TRUE(c == '\n' || static_cast<unsigned char>(c) >= 0x20) << static_cast<int>(c);
+  }
+}
+
+// Files written before the escapes were, and those with the line ends of
+// Windows.
+TEST_F(RecordingMetadataTest, ControlCharactersAreReadAsTheyStand)
+{
+  std::string controls;
+  for (int c = 0; c < 0x20; ++c)
+  {
+    controls += static_cast<char>(c);
+  }
+  const auto loaded = loadText("{\r\n  \"description\": \"" + controls +
+                               "\",\r\n  \"exchange\": \"binance\"\r\n}\r\n");
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->description, controls);
+  EXPECT_EQ(loaded->exchange, "binance");
+}
+
 TEST_F(RecordingMetadataTest, CustomNumbersAndBooleansAreTheirText)
 {
   const auto loaded = loadText(R"({"custom": {"int": 3, "decimal": 1.50, "negative": -0.25,
