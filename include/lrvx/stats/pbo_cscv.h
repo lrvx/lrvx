@@ -35,6 +35,15 @@
 //   5. PBO is the fraction of splits whose logit is below 0: the in-sample
 //      winner performed below the out-of-sample median.
 //
+// Equal scores, which a sweep gets from a parameter that changes nothing:
+//   - Trials with the same out-of-sample score share the average of their
+//     ranks, so 20 copies of one trial all rank 10.5, the median, and not 20.
+//   - When several trials share the best in-sample score, r is the average
+//     of their out-of-sample ranks, so the answer does not depend on the
+//     order of the rows.
+//   - A split whose r lands exactly on the median (logit 0) counts as half a
+//     split below it. Without equal scores that happens only for an odd N.
+//
 // returns is row-major, trials x periods, the layout whitesRealityCheck
 // takes. numBlocks is S; 16 gives 12 870 splits. The result is deterministic:
 // nothing is sampled. A NaN or an infinite return throws LrvxError E_VAL_002.
@@ -143,30 +152,50 @@ inline PboResult pboCscv(const double* returns, std::size_t numTrials, std::size
   while (mask <= all)
   {
     const std::uint64_t oos = all & ~mask;
-    std::size_t best = 0;
+    double bestIs = -std::numeric_limits<double>::infinity();
     for (std::size_t k = 0; k < N; ++k)
     {
       isScore[k] = sharpeOver(k, mask);
       oosScore[k] = sharpeOver(k, oos);
-      if (isScore[k] > isScore[best])
+      if (isScore[k] > bestIs)
       {
-        best = k;
+        bestIs = isScore[k];
       }
     }
-    std::size_t rank = 0;
+    // Twice the rank keeps an average of tied ranks a whole number: a trial
+    // with `less` scores below its own and `equal` scores equal to it (itself
+    // included) ranks less + (equal + 1) / 2.
+    std::uint64_t twiceRankSum = 0;
+    std::uint64_t bestCount = 0;
     for (std::size_t k = 0; k < N; ++k)
     {
-      if (oosScore[k] <= oosScore[best])
+      if (isScore[k] != bestIs)
       {
-        ++rank;
+        continue;
       }
+      std::uint64_t less = 0;
+      std::uint64_t equal = 0;
+      for (std::size_t j = 0; j < N; ++j)
+      {
+        less += oosScore[j] < oosScore[k] ? 1 : 0;
+        equal += oosScore[j] == oosScore[k] ? 1 : 0;
+      }
+      twiceRankSum += 2 * less + equal + 1;
+      ++bestCount;
     }
-    const double w = static_cast<double>(rank) / static_cast<double>(N + 1);
-    const double logit = std::log(w / (1.0 - w));
+    // r = twiceRankSum / (2 * bestCount); it is the median when 2r = N + 1.
+    const std::uint64_t medianTimesTwo = bestCount * (N + 1);
+    const double w = static_cast<double>(twiceRankSum) /
+                     (2.0 * static_cast<double>(bestCount) * static_cast<double>(N + 1));
+    const double logit = twiceRankSum == medianTimesTwo ? 0.0 : std::log(w / (1.0 - w));
     ++splits;
-    if (logit < 0.0)
+    if (twiceRankSum < medianTimesTwo)
     {
-      ++below;
+      below += 2;
+    }
+    else if (twiceRankSum == medianTimesTwo)
+    {
+      below += 1;
     }
     rankSum += w;
     logitSum += logit;
@@ -182,7 +211,8 @@ inline PboResult pboCscv(const double* returns, std::size_t numTrials, std::size
 
   PboResult out;
   out.splits = splits;
-  out.pbo = static_cast<double>(below) / static_cast<double>(splits);
+  // `below` counts half splits.
+  out.pbo = static_cast<double>(below) / (2.0 * static_cast<double>(splits));
   out.meanOosRank = rankSum / static_cast<double>(splits);
   out.meanLogit = logitSum / static_cast<double>(splits);
   return out;
