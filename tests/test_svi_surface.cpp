@@ -3,6 +3,9 @@
 #include "lrvx/pricing/svi.h"
 
 #include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace lrvx::pricing;
@@ -131,4 +134,51 @@ TEST(SVISurfaceTest, ThinExpiryDropped)
   }
   const VolSurface s = buildSurfaceAsOf(quotes, 1000);
   EXPECT_EQ(s.sliceCount(), 0u);
+}
+
+// Input that cannot be fitted is refused, and the message says what is wrong.
+TEST(SVISurfaceTest, CalibrationRefusesBadInput)
+{
+  std::vector<double> k, w;
+  sampleSlice(SVIParams{0.04, 0.10, -0.30, 0.0, 0.20}, k, w);
+
+  auto message = [](const std::vector<double>& ks, const std::vector<double>& ws) -> std::string
+  {
+    try
+    {
+      calibrateSVI(ks, ws);
+    }
+    catch (const std::invalid_argument& e)
+    {
+      return e.what();
+    }
+    return "no error";
+  };
+  auto with = [](std::vector<double> values, size_t i, double value)
+  {
+    values[i] = value;
+    return values;
+  };
+  auto first = [](const std::vector<double>& values, size_t n)
+  { return std::vector<double>(values.begin(), values.begin() + n); };
+
+  const std::string lengths =
+      "log_moneyness and total_variance must have the same length, at least 5; got ";
+  EXPECT_EQ(message(k, first(w, 5)), lengths + "11 and 5");
+  EXPECT_EQ(message(first(k, 5), w), lengths + "5 and 11");
+  EXPECT_EQ(message(k, {}), lengths + "11 and 0");
+  EXPECT_EQ(message({}, {}), lengths + "0 and 0");
+  EXPECT_EQ(message(first(k, 4), first(w, 4)), lengths + "4 and 4");
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  EXPECT_EQ(message(with(k, 3, nan), w), "log_moneyness[3] is not finite");
+  EXPECT_EQ(message(with(k, 10, -inf), w), "log_moneyness[10] is not finite");
+  for (const double bad : {nan, inf, -0.01})
+  {
+    EXPECT_EQ(message(k, with(w, 2, bad)).rfind("total_variance[2] must be finite", 0), 0u) << bad;
+  }
+
+  EXPECT_EQ(message(first(k, 5), first(w, 5)), "no error");
+  EXPECT_EQ(message(k, with(w, 2, 0.0)), "no error");
 }
