@@ -604,6 +604,7 @@ jobs:
                    codon_funding_schedule_smoke \
                    codon_runner_strategy_ids_smoke codon_last_error_smoke \
                    codon_segment_ops_smoke codon_equity_curve_csv_smoke \
+                   codon_trade_id_smoke \
                    codon_runner_order_event_smoke \
                    codon_order_quantity_lot_smoke \
                    codon_position_facts_smoke codon_position_facts_methods_smoke \
