@@ -175,20 +175,18 @@ private:
 
 `SymbolContext` is designed for cache efficiency:
 
-- 8,384 bytes per symbol in a release build; the 512-level book dominates at
+- 8,448 bytes per symbol in a release build; the 512-level book dominates at
   8,320 of them. A build with `LRVX_SCALE_CHECKS` on (any build without
-  `NDEBUG`) carries a scale field on every `Decimal` and doubles this to 16,640
-- `Strategy` holds 256 of these by value through `SymbolStateMap`, so the
-  strategy object is about 2 MB in release and about 4 MB in a checked build.
-  Allocate a strategy on the heap: two on one stack frame overrun a default
-  8 MB stack in a checked build, and the overflow lands in the constructor
-  prologue
+  `NDEBUG`) carries a scale field on every `Decimal` and doubles this to 16,704
+- `Strategy` keeps each one in its own heap block and creates it for the
+  symbols it uses: the subscribed ones in the constructor, any other on the
+  first `ctx(symbol)`. A strategy on one symbol takes about 25 KB
 - All fields in single contiguous struct
-- Access via `SymbolStateMap` provides O(1) lookup
+- `ctx(symbol)` is an O(1) lookup for symbol ids below 256
 
 ## See Also
 
 - [Strategy](strategy.md) - Strategy base class
 - [NLevelOrderBook](../book/nlevel_order_book.md) - Order book implementation
-- [SymbolStateMap](symbol_state_map.md) - O(1) container for per-symbol state
+- [SymbolStateMap](symbol_state_map.md) - O(1) container for per-symbol state of your own
 - [The touch and the book](../../../explanation/the-touch.md) - the touch fields against the book, and the two stamps
