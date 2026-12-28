@@ -3221,6 +3221,13 @@ extern "C"
   LrvxWriterStats
   lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHandle hook);
 
+  // Events that did not reach the disk: those the writer refused, and at
+  // least 1 when a segment or metadata.json could not be written for another
+  // reason. An event can wait in a buffer, so the whole answer is there once
+  // the recorder has stopped.
+  LRVX_EXPORT(group = "binary_log_recorder_hook")
+  uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle hook);
+
   // ============================================================
   // ReplaySource — binding-side market data event source.
   //

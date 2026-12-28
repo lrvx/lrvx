@@ -446,6 +446,19 @@ inline std::string capiReason()
   return msg;
 }
 
+// Calls into the C API and throws what the call records as its error. The
+// error is cleared first: a successful call does not clear it.
+template <typename Call>
+void throwOnError(Napi::Env env, const char* what, Call&& call)
+{
+  lrvx_clear_last_error();
+  call();
+  if (lrvx_last_error_code() != 0)
+  {
+    throw Napi::Error::New(env, std::string(what) + ": " + capiReason());
+  }
+}
+
 // The trade durations, time-weighted return and time bounds every stats
 // object carries, whichever struct they were computed into. Durations are
 // differences and fit a double; the bounds are clock readings and do not.

@@ -319,6 +319,9 @@ writer = lrvx.DataWriter(
 `max_segment_mb=0` is the 256 MB default, for `DataWriter` and `BinaryLogRecorderHook` alike. It
 used to be a bound of zero bytes, which gave every event a segment of its own.
 
+`DataWriter` writes no `metadata.json`, so its tapes have no symbol names; `MergedTapeReader` needs
+one. Use `BinaryLogRecorderHook` for those.
+
 ### Methods
 
 #### `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side) -> bool`
@@ -405,11 +408,13 @@ pricing and moneyness, as opposed to `index_prices` (spot index); `bid_ivs` /
 
 #### `flush()`
 
-Flush buffered data to disk.
+Flush buffered data to disk. Raises `LrvxError`
+[`E_IO_002`](../../errors/E_IO_002.md) when some of the events did not reach
+it, with the file and the reason.
 
 #### `close()`
 
-Close the writer and finalize all segments.
+Close the writer and finalize all segments. Raises as `flush()` does.
 
 #### `stats() -> dict`
 
@@ -462,7 +467,10 @@ to merge.
 
 #### `add_symbol(symbol_id, name, base="", quote="", price_precision=8, qty_precision=8)`
 
-Register a symbol in the recording metadata.
+Register a symbol in the recording metadata. Raises `LrvxError`
+[`E_INPUT_004`](../../errors/E_INPUT_004.md) when the id is that of another
+symbol, in this recording or in the `metadata.json` of the segments that are
+in `output_dir` already.
 
 #### `flush()`
 
@@ -485,4 +493,15 @@ Path of the segment currently being written. Empty before `start()`.
 | `book_updates_written` | `int` | Book updates recorded |
 | `bytes_written` | `int` | Bytes written |
 | `segments_created` | `int` | Segments written |
-| `errors` | `int` | Writer rejections |
+| `errors` | `int` | Events that were refused, and at least 1 when anything else did not reach the disk. Look at it after `close()`, which does not raise |
+
+The numbers cover all runs of the hook.
+
+### Recording into the same directory again
+
+A second recording into a directory, after a restart for example, adds its
+symbols and counts to the `metadata.json` there. An id that would stand for two
+symbols, or another `exchange_name` or `instrument_type`, raises
+[`E_INPUT_004`](../../errors/E_INPUT_004.md) before anything is written.
+`metadata.json` is there from the first event on; until the recording ends its
+counts are 0, which means "not known".

@@ -30,6 +30,7 @@ Run from repo root:
 import asyncio
 import os
 import sys
+import tempfile
 import unittest
 
 build_dir = os.path.join(os.path.dirname(__file__), "..", "..", "build", "python")
@@ -1461,6 +1462,57 @@ class CcxtBrokerTests(unittest.TestCase):
         self.assertEqual(rec.added[0][2], 5)
         self.assertEqual(rec.added[0][3], 8)
 
+    def test_a_symbol_the_recorder_refuses_is_refused_by_the_broker(self):
+        class Refusal(Exception):
+            pass
+
+        class RefusingRecorder:
+            def add_symbol(self, sid, name, *_a, **_kw):
+                if name == "ETHUSDT":
+                    raise Refusal(name)
+
+        broker = CcxtBroker("binance", exchange=FakeCcxtExchange())
+        broker.set_market_data_recorder(RefusingRecorder())
+        asyncio.run(broker.add_symbol("BTC/USDT"))
+        with self.assertRaises(Refusal):
+            asyncio.run(broker.add_symbol("ETH/USDT"))
+
+        late = CcxtBroker("binance", exchange=FakeCcxtExchange())
+        asyncio.run(late.add_symbol("ETH/USDT"))
+        with self.assertRaises(Refusal):
+            late.set_market_data_recorder(RefusingRecorder())
+
+    def test_a_tape_that_has_the_id_under_another_name_refuses_the_symbol(self):
+        with tempfile.TemporaryDirectory() as root:
+            def recorder():
+                return lrvx.BinaryLogRecorderHook(root, exchange_name="bybit",
+                                                  instrument_type="spot")
+
+            first = recorder()
+            first.add_symbol(1, "BTCUSDT")
+            runner = lrvx.Runner(lrvx.SymbolRegistry(), on_signal=lambda _s: None)
+            runner.set_market_data_recorder(first)
+            runner.start()
+            runner.on_trade(1, 100.0, 1.0, True, 1_700_000_000_000_000_000)
+            runner.stop()
+
+            early = CcxtBroker("bybit", exchange=FakeCcxtExchange())
+            early.set_market_data_recorder(recorder())
+            late = CcxtBroker("bybit", exchange=FakeCcxtExchange())
+            self.assertEqual(int(asyncio.run(late.add_symbol("ETH/USDT"))), 1)
+            for attempt in (lambda: asyncio.run(early.add_symbol("ETH/USDT")),
+                            lambda: late.set_market_data_recorder(recorder())):
+                with self.assertRaises(lrvx.LrvxError) as caught:
+                    attempt()
+                self.assertEqual(caught.exception.code, "E_INPUT_004")
+                self.assertIn("BTCUSDT", str(caught.exception))
+                self.assertIn("ETHUSDT", str(caught.exception))
+
+    def test_a_recorder_that_takes_no_symbols_is_attached(self):
+        broker = CcxtBroker("binance", exchange=FakeCcxtExchange())
+        asyncio.run(broker.add_symbol("BTC/USDT"))
+        broker.set_market_data_recorder(object())
+        self.assertEqual(int(asyncio.run(broker.add_symbol("ETH/USDT"))), 2)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

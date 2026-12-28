@@ -9,6 +9,7 @@
 
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/replay/recording_metadata.h"
+#include "support/segment_files.h"
 
 #include <gtest/gtest.h>
 
@@ -531,6 +532,62 @@ TEST_F(RecordingMetadataTest, AFileThatIsNotJsonIsAnErrorWithItsPath)
     }
   }
 }
+
+// The writer never made these: a backslash of a name is written as two.
+TEST_F(RecordingMetadataTest, AnEscapeJsonDoesNotHaveIsAnError)
+{
+  for (const std::string escape : {R"(\q)", R"(\x41)", R"(\0)", R"(\')", R"(\N)", R"(\u12)", R"(\u)",
+                                   R"(\u12G4)", R"(\u 041)", R"(\U0041)"})
+  {
+    for (const auto& [before, after] : std::vector<std::pair<std::string, std::string>>{
+             {R"({"description": "a)", R"(b"})"},
+             {R"({"description": "a)", R"("})"},
+             {R"({"custom": {"a)", R"(b": "1"}})"},
+             {R"({"symbols": [{"symbol_id": 1, "name": "a)", R"(b"}]})"},
+             {R"({"a member of a later version": ["a)", R"(b"]})"}})
+    {
+      const std::string text = before + escape + after;
+      try
+      {
+        loadText(text);
+        ADD_FAILURE() << "accepted: " << text;
+      }
+      catch (const lrvx::LrvxError& e)
+      {
+        EXPECT_EQ(e.code(), "E_INPUT_002") << text;
+        EXPECT_NE(e.message().find("text.json"), std::string::npos) << e.message();
+      }
+    }
+  }
+  const auto good = loadText(R"({"description": "\"\\\/\b\f\n\r\t\u0041\u00e9"})");
+  ASSERT_TRUE(good.has_value());
+  EXPECT_EQ(good->description, "\"\\/\b\f\n\r\tA\xC3\xA9");
+}
+
+#ifndef _WIN32
+TEST_F(RecordingMetadataTest, SaveSaysWhenTheDiskIsFull)
+{
+  RecordingMetadata meta;
+  meta.exchange = "binance";
+  const auto whole = _testDir / "whole.json";
+  ASSERT_TRUE(meta.save(whole));
+  const auto size = std::filesystem::file_size(whole);
+  // Nothing fits, and all but the last byte.
+  for (const uint64_t room : {uint64_t{0}, uint64_t{size - 1}})
+  {
+    const auto path = _testDir / ("room" + std::to_string(room) + ".json");
+    bool capped = false;
+    bool saved = true;
+    {
+      const lrvx::test_segments::FileSizeCap cap(room);
+      capped = cap.set();
+      saved = meta.save(path);
+    }
+    ASSERT_TRUE(capped);
+    EXPECT_FALSE(saved) << "room for " << room << " of " << size << " bytes";
+  }
+}
+#endif
 
 TEST_F(RecordingMetadataTest, JsonFormat)
 {

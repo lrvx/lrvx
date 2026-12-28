@@ -1321,6 +1321,8 @@ uint64_t lrvx_data_writer_write_books(LrvxDataWriterHandle writer,
                                       const LrvxLevel* levels,
                                       uint64_t total_levels);
 
+// Both record an error (lrvx_last_error_message) when some of the events
+// did not reach the disk, and every later call does again.
 void lrvx_data_writer_flush(LrvxDataWriterHandle writer);
 void lrvx_data_writer_close(LrvxDataWriterHandle writer);
 void lrvx_data_writer_stats_p(LrvxDataWriterHandle writer, void* out); // → LrvxWriterStats
@@ -1424,6 +1426,9 @@ void lrvx_binary_log_recorder_hook_destroy(LrvxBinaryLogRecorderHookHandle hook)
 LrvxMarketDataRecorderHandle
 lrvx_binary_log_recorder_hook_as_recorder(LrvxBinaryLogRecorderHookHandle hook);
 
+// Records an error (lrvx_last_error_message) and adds nothing when the id is
+// that of another symbol, in this recording or in the metadata.json of the
+// segments that are in output_dir already.
 void lrvx_binary_log_recorder_hook_add_symbol(LrvxBinaryLogRecorderHookHandle hook,
                                               uint32_t symbol_id, const char* name,
                                               const char* base, const char* quote,
@@ -1433,7 +1438,14 @@ void lrvx_binary_log_recorder_hook_add_symbol(LrvxBinaryLogRecorderHookHandle ho
 void lrvx_binary_log_recorder_hook_flush(LrvxBinaryLogRecorderHookHandle hook);
 LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHandle hook);
 void lrvx_binary_log_recorder_hook_stats_p(void* hook, void* out);
+
+// Events that were refused, and at least 1 when anything else did not reach
+// the disk. The whole answer is there once the recorder has stopped.
+uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle hook);
 ```
+
+The constructor returns NULL when `output_dir` holds segments whose `metadata.json` cannot be
+joined with this recording ([`E_INPUT_004`](../../../errors/E_INPUT_004.md)).
 
 ---
 

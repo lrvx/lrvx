@@ -13,7 +13,7 @@
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/log/log.h"
 #include "lrvx/util/base/time.h"
-#include "segment_files.h"
+#include "metadata_join.h"
 
 #include <algorithm>
 #include <system_error>
@@ -26,71 +26,6 @@ namespace
 {
 
 namespace fs = std::filesystem;
-
-// Fills `into` from `other` where it is empty.
-bool agree(std::string& into, const std::string& other)
-{
-  if (into.empty())
-  {
-    into = other;
-  }
-  return other.empty() || into == other;
-}
-
-// A metadata.json has one venue, one kind of instrument and one scale for all
-// of its symbols.
-bool sameTerms(RecordingMetadata& into, const RecordingMetadata& other)
-{
-  const bool venue = agree(into.exchange, other.exchange);
-  const bool venue_type = agree(into.exchange_type, other.exchange_type);
-  const bool instrument = agree(into.instrument_type, other.instrument_type);
-  return venue && venue_type && instrument && into.price_scale == other.price_scale &&
-         into.qty_scale == other.qty_scale;
-}
-
-std::string describeSymbol(const RecordingMetadata& metadata, const SymbolInfo& symbol,
-                           const fs::path& path)
-{
-  std::string text = symbol.name.empty() ? "a symbol without a name" : symbol.name;
-  const RecordingMetadata usual;
-  std::string terms = metadata.exchange;
-  if (!metadata.instrument_type.empty())
-  {
-    terms += (terms.empty() ? "" : " ") + metadata.instrument_type;
-  }
-  if (metadata.price_scale != usual.price_scale || metadata.qty_scale != usual.qty_scale)
-  {
-    terms += (terms.empty() ? "scales " : ", scales ") + std::to_string(metadata.price_scale) +
-             " and " + std::to_string(metadata.qty_scale);
-  }
-  if (!terms.empty())
-  {
-    text += " (" + terms + ")";
-  }
-  return text + " in " + path.string();
-}
-
-SymbolInfo* find(std::vector<SymbolInfo>& symbols, uint32_t id)
-{
-  const auto it = std::find_if(symbols.begin(), symbols.end(),
-                               [id](const SymbolInfo& symbol)
-                               { return symbol.symbol_id == id; });
-  return it == symbols.end() ? nullptr : &*it;
-}
-
-// False when they are two instruments.
-bool joinSymbol(SymbolInfo& into, const SymbolInfo& other)
-{
-  if (!agree(into.name, other.name))
-  {
-    return false;
-  }
-  agree(into.base_asset, other.base_asset);
-  agree(into.quote_asset, other.quote_asset);
-  into.price_precision = std::max(into.price_precision, other.price_precision);
-  into.qty_precision = std::max(into.qty_precision, other.qty_precision);
-  return true;
-}
 
 // Of the sources only what all of them say.
 void joinWords(RecordingMetadata& into, const RecordingMetadata& other)
@@ -113,44 +48,9 @@ void joinWords(RecordingMetadata& into, const RecordingMetadata& other)
                 });
 }
 
-// nullopt when there is none; `why` is set when it cannot be read.
-std::optional<RecordingMetadata> loadFrom(const fs::path& path, std::string& why)
-{
-  try
-  {
-    auto metadata = RecordingMetadata::load(path);
-    std::error_code ec;
-    if (!metadata && fs::status(path, ec).type() != fs::file_type::not_found)
-    {
-      why = "Cannot read " + path.string() + ": it cannot be opened.";
-    }
-    return metadata;
-  }
-  catch (const LrvxError& e)
-  {
-    why = e.message();
-    return std::nullopt;
-  }
-}
-
 fs::path directoryOf(const fs::path& file)
 {
   return file.has_parent_path() ? file.parent_path() : fs::path(".");
-}
-
-std::vector<fs::path> segmentsIn(const fs::path& dir)
-{
-  std::vector<fs::path> found;
-  std::error_code ec;
-  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-  {
-    std::error_code gone;
-    if (it->is_regular_file(gone) && isSegmentFile(it->path()))
-    {
-      found.push_back(it->path());
-    }
-  }
-  return found;
 }
 
 }  // namespace
@@ -227,7 +127,7 @@ OutputMetadata::OutputMetadata(std::span<const fs::path> inputs, const fs::path&
   {
     const fs::path path = RecordingMetadata::metadataPath(dir);
     std::string unreadable;
-    if (auto metadata = loadFrom(path, unreadable))
+    if (auto metadata = loadMetadata(path, unreadable))
     {
       join({path, *std::move(metadata)});
     }
@@ -250,7 +150,7 @@ void OutputMetadata::join(const Source& next)
     _joined = next.metadata;
     for (const SymbolInfo& symbol : next.metadata.symbols)
     {
-      _named_by.emplace(symbol.symbol_id, describeSymbol(next.metadata, symbol, next.path));
+      _named_by.emplace(symbol.symbol_id, describeSymbol(next.metadata, symbol, next.path.string()));
     }
     return;
   }
@@ -263,8 +163,8 @@ void OutputMetadata::join(const Source& next)
   }
   for (const SymbolInfo& symbol : next.metadata.symbols)
   {
-    SymbolInfo* const known = find(_joined->symbols, symbol.symbol_id);
-    std::string here = describeSymbol(next.metadata, symbol, next.path);
+    SymbolInfo* const known = findSymbol(_joined->symbols, symbol.symbol_id);
+    std::string here = describeSymbol(next.metadata, symbol, next.path.string());
     if (known == nullptr)
     {
       _joined->symbols.push_back(symbol);
@@ -304,7 +204,7 @@ std::optional<RecordingMetadata> OutputMetadata::describe(const WrittenEvents& w
   {
     for (const uint32_t symbol : written.symbols())
     {
-      if (find(metadata.symbols, symbol) == nullptr)
+      if (findSymbol(metadata.symbols, symbol) == nullptr)
       {
         LRVX_LOG_WARN("No metadata.json names symbol " << symbol << " of the events beside "
                                                        << _path.string()
@@ -332,7 +232,7 @@ std::optional<RecordingMetadata> OutputMetadata::describe(const WrittenEvents& w
   }
 
   std::string unreadable;
-  auto own = loadFrom(_path, unreadable);
+  auto own = loadMetadata(_path, unreadable);
   if (!unreadable.empty())
   {
     return notWritten(unreadable);
@@ -370,7 +270,7 @@ std::optional<RecordingMetadata> OutputMetadata::describe(const WrittenEvents& w
   }
   for (const SymbolInfo& symbol : result.symbols)
   {
-    SymbolInfo* const known = find(own->symbols, symbol.symbol_id);
+    SymbolInfo* const known = findSymbol(own->symbols, symbol.symbol_id);
     if (known == nullptr)
     {
       own->symbols.push_back(symbol);
@@ -384,7 +284,7 @@ std::optional<RecordingMetadata> OutputMetadata::describe(const WrittenEvents& w
     if (others)
     {
       conflict = {symbol.symbol_id, "Symbol " + std::to_string(symbol.symbol_id) + " is " +
-                                        describeSymbol(before, old, _path) + " and " +
+                                        describeSymbol(before, old, _path.string()) + " and " +
                                         _named_by.find(symbol.symbol_id)->second};
       return std::nullopt;
     }

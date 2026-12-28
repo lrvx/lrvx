@@ -420,6 +420,11 @@
         {
           "group": "binary_log_recorder_hook",
           "kind": "function",
+          "name": "lrvx_binary_log_recorder_hook_errors"
+        },
+        {
+          "group": "binary_log_recorder_hook",
+          "kind": "function",
           "name": "lrvx_binary_log_recorder_hook_flush"
         },
         {
@@ -5114,6 +5119,10 @@
         {
           "kind": "class",
           "name": "ReaderStats"
+        },
+        {
+          "kind": "class",
+          "name": "RecorderStats"
         },
         {
           "kind": "class",
@@ -9888,6 +9897,10 @@
         {
           "kind": "c_import",
           "name": "lrvx_binary_log_recorder_hook_destroy"
+        },
+        {
+          "kind": "c_import",
+          "name": "lrvx_binary_log_recorder_hook_errors"
         },
         {
           "kind": "c_import",
@@ -17007,6 +17020,11 @@
         },
         {
           "kind": "method",
+          "name": "statsLocked",
+          "parent": "BinaryLogRecorderHook"
+        },
+        {
+          "kind": "method",
           "name": "stop",
           "parent": "BinaryLogRecorderHook"
         },
@@ -17032,12 +17050,22 @@
         },
         {
           "kind": "method",
+          "name": "directory",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
           "name": "ensureOpen",
           "parent": "BinaryLogWriter"
         },
         {
           "kind": "method",
           "name": "failed",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "failure",
           "parent": "BinaryLogWriter"
         },
         {
@@ -17072,12 +17100,37 @@
         },
         {
           "kind": "method",
+          "name": "noteFailure",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "noteKind",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
           "name": "noteResult",
           "parent": "BinaryLogWriter"
         },
         {
           "kind": "method",
           "name": "noteUncompressedEventOrder",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "openSegment",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "saveMetadata",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "setFlag",
           "parent": "BinaryLogWriter"
         },
         {
@@ -22333,6 +22386,11 @@
         {
           "kind": "method",
           "name": "globalIdForLocal",
+          "parent": "MergedTapeReader"
+        },
+        {
+          "kind": "method",
+          "name": "globalIdToRead",
           "parent": "MergedTapeReader"
         },
         {
@@ -46138,6 +46196,7 @@
         "lrvx_binary_log_recorder_hook_create",
         "lrvx_binary_log_recorder_hook_create_ex",
         "lrvx_binary_log_recorder_hook_destroy",
+        "lrvx_binary_log_recorder_hook_errors",
         "lrvx_binary_log_recorder_hook_flush",
         "lrvx_binary_log_recorder_hook_stats"
       ],

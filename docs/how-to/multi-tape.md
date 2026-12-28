@@ -49,6 +49,9 @@ explicitly so the merge has something to key on:
 If `exchange_name` is empty the merge still runs; it just won't
 discriminate venues from each other.
 
+The events of a symbol that the tape's `metadata.json` does not name are
+left out, and the log says so once for each tape and symbol.
+
 ## Tie-breaking
 
 For two events with identical `exchange_ts_ns` the merge breaks ties

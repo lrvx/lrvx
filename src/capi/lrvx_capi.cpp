@@ -4557,17 +4557,29 @@ uint64_t lrvx_data_writer_write_books(LrvxDataWriterHandle h,
   LRVX_CAPI_LEAVE;
 }
 
+static void throwOnLoss(const replay::BinaryLogWriter& writer)
+{
+  if (writer.failed())
+  {
+    throw LrvxError("E_IO_002", writer.failure());
+  }
+}
+
 void lrvx_data_writer_flush(LrvxDataWriterHandle h)
 {
   LRVX_CAPI_ENTER_VOID(h);
-  static_cast<replay::BinaryLogWriter*>(h)->flush();
+  auto* writer = static_cast<replay::BinaryLogWriter*>(h);
+  writer->flush();
+  throwOnLoss(*writer);
   LRVX_CAPI_LEAVE_VOID;
 }
 
 void lrvx_data_writer_close(LrvxDataWriterHandle h)
 {
   LRVX_CAPI_ENTER_VOID(h);
-  static_cast<replay::BinaryLogWriter*>(h)->close();
+  auto* writer = static_cast<replay::BinaryLogWriter*>(h);
+  writer->close();
+  throwOnLoss(*writer);
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -10220,6 +10232,13 @@ LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHan
   auto s = static_cast<capi_impl::LrvxBinaryLogRecorderHookImpl*>(h)->hook.stats();
   return {s.bytes_written, s.trades_written + s.book_updates_written,
           s.segments_created, s.trades_written};
+  LRVX_CAPI_LEAVE;
+}
+
+uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle h)
+{
+  LRVX_CAPI_ENTER(h);
+  return static_cast<capi_impl::LrvxBinaryLogRecorderHookImpl*>(h)->hook.stats().errors;
   LRVX_CAPI_LEAVE;
 }
 

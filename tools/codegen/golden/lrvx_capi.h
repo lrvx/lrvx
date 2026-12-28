@@ -1196,6 +1196,7 @@ extern "C"
                                                 int8_t price_precision, int8_t qty_precision);
   void lrvx_binary_log_recorder_hook_flush(LrvxBinaryLogRecorderHookHandle hook);
   LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHandle hook);
+  uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle hook);
 
   // ============================================================
   // Capi Diagnostics

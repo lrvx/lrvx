@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -192,6 +193,9 @@ class MergedTapeReader
   void detectBookOverlap();
   uint32_t globalIdForLocal(uint32_t tape_index, uint32_t local_id) const;
   bool symbolPassesFilter(uint32_t global_id) const;
+  // 0 when the event is left out: by the filter, or because the metadata.json
+  // of the tape does not name its symbol, which is logged once.
+  uint32_t globalIdToRead(uint32_t tape_index, uint32_t local_id);
 
   MergedTapeReaderConfig _config;
 
@@ -206,6 +210,7 @@ class MergedTapeReader
   // for `summary()` on a freshly constructed reader.
   std::vector<uint64_t> _inspect_total_events;
   std::pair<int64_t, int64_t> _time_range{0, 0};
+  std::set<std::pair<uint32_t, uint32_t>> _unnamed;  // tape, local id: logged
 };
 
 }  // namespace lrvx::replay

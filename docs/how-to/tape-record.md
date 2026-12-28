@@ -34,6 +34,10 @@ When recording stops, you get a summary:
   book updates written: 9821
 ```
 
+The command exits with 1 and prints `WRITE-ERRORS: N` when some of the events did not reach the disk.
+
+Recording again into the same directory adds to the tape, so an interrupted recording can be taken up with the same command. Give another symbol, exchange or market a directory of its own: the command numbers its symbols from 1, and refuses an id that already means another symbol ([`E_INPUT_004`](../errors/E_INPUT_004.md)).
+
 Both trades and book updates are captured. The recorder writes them via `BinaryLogWriter` inside C++, so there's no per-event Python callback.
 
 ## Inspect a tape
@@ -152,7 +156,7 @@ recorder.close()
 print(recorder.stats())
 ```
 
-`recorder.stats()` returns a dict with `trades_written`, `book_updates_written`, `bytes_written`, `segments_created`, and `errors` (writer-side rejections).
+`recorder.stats()` returns a dict with `trades_written`, `book_updates_written`, `bytes_written`, `segments_created`, and `errors`: the events that were refused, and at least 1 when anything else did not reach the disk.
 
 ## Historical backfill
 

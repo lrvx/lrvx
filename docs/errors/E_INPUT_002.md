@@ -16,6 +16,11 @@ array of objects, gives the same error, with the path of the file and the
 byte where reading stopped. A file that was cut in the middle is the usual
 reason.
 
+`BinaryLogRecorderHook` and `BinaryLogWriter` raise it too, for a file
+they cannot read beside the segments of an earlier recording. The names in
+it belong to those segments, so it is neither replaced nor added to:
+repair it, or record into another directory.
+
 ## How to fix
 
 Verify the directory layout. Every `.lrvx` directory written by
@@ -29,8 +34,10 @@ mytape/
 ```
 
 If `metadata.json` is missing the directory was either
-- written by a writer that crashed before `stop()` (no metadata flush
-  point), or
+- written without metadata: by `DataWriter`, which has none, or by a
+  `BinaryLogWriter` that was given none,
+- written by a version before 0.12.3 that was killed: the file was then
+  written only at the end of the recording, or
 - copied / synced incompletely.
 
 For `MergedTapeReader` specifically the path must be the **tape

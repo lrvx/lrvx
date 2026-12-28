@@ -1361,6 +1361,10 @@ extern "C"
                                                 int8_t price_precision, int8_t qty_precision);
   void lrvx_binary_log_recorder_hook_flush(LrvxBinaryLogRecorderHookHandle hook);
   LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHandle hook);
+  /* Events that did not reach the disk: those the writer refused, and at
+   * least 1 when a segment or metadata.json could not be written for another
+   * reason. The whole answer is there once the recorder has stopped. */
+  uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle hook);
 
   // ============================================================
   // Composite Book
