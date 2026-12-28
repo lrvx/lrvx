@@ -1,0 +1,136 @@
+name: macOS
+
+# The full suite on macOS, outside the checks a pull request has to pass.
+# GitHub often has no free arm64 macOS machine: a job that gets none is
+# cancelled after about 15 minutes in the queue, and as a required check it
+# held up every merge. Few changes break on macOS alone, so a nightly run is
+# enough by default.
+#
+# On a pull request a maintainer adds the `macos` label: the job then runs at
+# once and again on every later push. workflow_dispatch runs it on a branch.
+on:
+  schedule:
+    # Not on the hour, when GitHub delays scheduled runs the most, and clear
+    # of bench-nightly.yml (2:00) and ci.yml's Sunday run (3:00).
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+
+# Any label starts this workflow. One other than `macos` gets a group of its
+# own, so that it does not cancel a run in progress.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event.action == 'labeled' &&
+    github.event.label.name != 'macos' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'macos') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'macos'))
+    runs-on: macos-latest
+    # LeakSanitizer and ThreadSanitizer stay off this job: ASan leak
+    # detection is unsupported on Darwin (silently ignored) and TSan is
+    # covered on Linux already, so only UBSan runs here.
+    # Observed: ~16 min, about 35 on a cold cache.
+    timeout-minutes: 45
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # See ci.yml's linux-gcc: the compiler's mtime differs between runners.
+      CCACHE_COMPILERCHECK: content
+
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Install dependencies
+      run: brew install cmake ninja lz4 ccache
+
+    - name: Restore ccache
+      id: ccache-restore
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-${{ runner.os }}-appleclang-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
+        restore-keys: |
+          ccache-${{ runner.os }}-appleclang-
+
+    - name: Build and Install GoogleTest
+      run: |
+        git clone --depth=1 https://github.com/google/googletest.git
+        cmake -B gtest-build -S googletest -G Ninja \
+          -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer" \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_INSTALL_PREFIX=~/gtest-install
+        cmake --build gtest-build
+        cmake --install gtest-build
+
+    - name: Build and Install Google Benchmark
+      run: |
+        git clone --depth=1 https://github.com/google/benchmark.git
+        cmake -B benchmark-build -S benchmark -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DBENCHMARK_DOWNLOAD_DEPENDENCIES=ON \
+          -DCMAKE_INSTALL_PREFIX=~/benchmark-install
+        cmake --build benchmark-build
+        cmake --install benchmark-build
+
+    # LRVX_NATIVE=OFF: see ci.yml's identical linux-gcc Configure step -- this is
+    # still a CONFIG:Release build (the sanitizer flags above don't change
+    # that), so it's just as exposed to a ccache hit serving an object
+    # compiled -march=native on a differently-provisioned macOS runner.
+    - name: Configure
+      run: |
+        LZ4_PREFIX=$(brew --prefix lz4)
+        cmake -B build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer -g" \
+              -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=undefined" \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DLRVX_NATIVE=OFF \
+              -DCMAKE_PREFIX_PATH="$HOME/gtest-install;$HOME/benchmark-install;$LZ4_PREFIX" \
+              -DCMAKE_LIBRARY_PATH="$LZ4_PREFIX/lib" \
+              -DCMAKE_INCLUDE_PATH="$LZ4_PREFIX/include" \
+              -DLRVX_BUILD_TESTS=ON \
+              -DLRVX_BUILD_BENCHMARKS=ON \
+              -DLRVX_BUILD_DEMO=ON \
+              -DLRVX_ENABLE_LZ4=ON \
+              -DLRVX_ENABLE_BACKTEST=ON \
+              -DLRVX_BUILD_TOOLS=ON
+
+    - name: ccache zero stats
+      run: ccache -z
+
+    - name: Build
+      run: cmake --build build -j"$(sysctl -n hw.ncpu)"
+
+    - name: ccache stats
+      if: always()
+      run: ccache -s
+
+    - name: Run tests with undefined-behavior sanitizer
+      env:
+        UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
+
+    - name: Run demo with undefined-behavior sanitizer
+      env:
+        UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
+
+    # Main only; see Save ccache in ci.yml's linux-gcc.
+    - name: Save ccache
+      if: always() && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ steps.ccache-restore.outputs.cache-primary-key }}

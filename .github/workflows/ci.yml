@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 # Fast-fail: a new push to the same branch / PR cancels the in-progress run.
-# Build jobs (linux-*, macos, windows-*, sanitizers) depend on the quick
+# Build jobs (linux-*, windows-*, sanitizers) depend on the quick
 # format-check job (~15s), so a formatting failure no longer leaves the
 # multi-OS matrix burning cycles.
 #
@@ -388,8 +388,8 @@ jobs:
     # LRVX_LTO=OFF: with the suite on, the build is 370+ test executables
     # and each one redoes the whole-program step over the static library at
     # link time, 8-9 min that ccache cannot cache. The sanitizer jobs never
-    # had LTO; macos and windows-msvc keep it, so an LTO build still runs
-    # the suite on every push.
+    # had LTO; windows-msvc keeps it, so an LTO build still runs the suite
+    # on every push (and macos.yml's nightly run covers Clang's).
     - name: Configure
       run: |
         cmake -B build -G Ninja \
@@ -949,121 +949,6 @@ jobs:
         ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
         TSAN_OPTIONS: halt_on_error=0:exitcode=66:second_deadlock_stack=1
-      run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
-
-    # Main only; see linux-gcc's Save ccache.
-    - name: Save ccache
-      if: always() && github.ref == 'refs/heads/main'
-      uses: actions/cache/save@v5
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
-
-  macos:
-    needs: [format-check]
-    runs-on: macos-latest
-    # Observed: ~7-8 min plain, +119% with the undefined-behavior sanitizer
-    # (~15 min) -- still at or below linux-gcc, the longest job in the
-    # matrix, so this does not lengthen the overall run. LeakSanitizer and
-    # ThreadSanitizer stay off this job: ASan leak detection is unsupported
-    # on Darwin (silently ignored) and TSan is covered on Linux already, so
-    # only UBSan is worth the macOS runner cost here.
-    # Observed: about 30 min on a cold cache since the test suite grew past
-    # 320 binaries (the cap cancelled the job in the middle of linking), so
-    # 45 leaves a margin, as for linux-gcc and linux-clang.
-    timeout-minutes: 45
-    env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      # ccache defaults to comparing the compiler binary's mtime, and
-      # apt-get gives g++-14/clang-18 a fresh mtime on every ephemeral
-      # runner -- so the mtime check "changes" on every run even though
-      # the package (and its content) is identical, and ccache treats it
-      # as a different compiler and misses everything. content hashes the
-      # actual bytes instead, which is stable across runners. (sccache on
-      # the Windows jobs already hashes content by default -- this brings
-      # ccache in line with it.)
-      CCACHE_COMPILERCHECK: content
-
-    steps:
-    - uses: actions/checkout@v5
-
-    - name: Install dependencies
-      run: brew install cmake ninja lz4 ccache
-
-    - name: Restore ccache
-      id: ccache-restore
-      uses: actions/cache/restore@v5
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ccache-${{ runner.os }}-appleclang-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
-        restore-keys: |
-          ccache-${{ runner.os }}-appleclang-
-
-    - name: Build and Install GoogleTest
-      run: |
-        git clone --depth=1 https://github.com/google/googletest.git
-        cmake -B gtest-build -S googletest -G Ninja \
-          -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer" \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=~/gtest-install
-        cmake --build gtest-build
-        cmake --install gtest-build
-
-    - name: Build and Install Google Benchmark
-      run: |
-        git clone --depth=1 https://github.com/google/benchmark.git
-        cmake -B benchmark-build -S benchmark -G Ninja \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DBENCHMARK_DOWNLOAD_DEPENDENCIES=ON \
-          -DCMAKE_INSTALL_PREFIX=~/benchmark-install
-        cmake --build benchmark-build
-        cmake --install benchmark-build
-
-    # LRVX_NATIVE=OFF: see linux-gcc's identical Configure step -- this is
-    # still a CONFIG:Release build (the sanitizer flags above don't change
-    # that), so it's just as exposed to a ccache hit serving an object
-    # compiled -march=native on a differently-provisioned macOS runner.
-    - name: Configure
-      run: |
-        LZ4_PREFIX=$(brew --prefix lz4)
-        cmake -B build -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer -g" \
-              -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=undefined" \
-              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-              -DLRVX_NATIVE=OFF \
-              -DCMAKE_PREFIX_PATH="$HOME/gtest-install;$HOME/benchmark-install;$LZ4_PREFIX" \
-              -DCMAKE_LIBRARY_PATH="$LZ4_PREFIX/lib" \
-              -DCMAKE_INCLUDE_PATH="$LZ4_PREFIX/include" \
-              -DLRVX_BUILD_TESTS=ON \
-              -DLRVX_BUILD_BENCHMARKS=ON \
-              -DLRVX_BUILD_DEMO=ON \
-              -DLRVX_ENABLE_LZ4=ON \
-              -DLRVX_ENABLE_BACKTEST=ON \
-              -DLRVX_BUILD_TOOLS=ON
-
-    - name: ccache zero stats
-      run: ccache -z
-
-    - name: Build
-      run: cmake --build build -j"$(sysctl -n hw.ncpu)"
-
-    - name: ccache stats
-      if: always()
-      run: ccache -s
-
-    - name: Run tests with undefined-behavior sanitizer
-      env:
-        UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
-
-    - name: Run demo with undefined-behavior sanitizer
-      env:
-        UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
       run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
 
     # Main only; see linux-gcc's Save ccache.
