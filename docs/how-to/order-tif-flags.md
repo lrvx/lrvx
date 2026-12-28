@@ -11,11 +11,24 @@ options) accept.
 | Flag          | Behaviour at submit                                                                                                              |
 |---------------|----------------------------------------------------------------------------------------------------------------------------------|
 | `gtc` (default) | Rests until cancelled or filled.                                                                                                |
-| `ioc`         | Take whatever crosses now, cancel the remainder. Never rests.                                                                    |
+| `ioc`         | Take what the book shows at or better than the limit, cancel the remainder. Never rests.                                         |
 | `fok`         | Atomic: fill the entire order at the best price or reject with `fok_not_fillable`. No partial fills.                              |
 | `gtd`         | Like `gtc`, plus auto-cancel at `expires_at_ns`. Expiry fires on the next market event after the deadline.                         |
 | `post_only`   | Reject any limit that would cross. Same as before this task.                                                                    |
 | `reduce_only` (orthogonal flag) | Order may only reduce the open position. Rejected if it would open/grow; truncated if it would overshoot flat.   |
+
+A stop-limit or take-profit-limit order follows the same rules at the
+moment it triggers, because that is when it enters the book:
+
+- `ioc` takes what the book shows within the limit and cancels the rest.
+- `fok` fills in full or is rejected with `fok_not_fillable`.
+- `post_only` is rejected with `late_post_only_crossed` if it would cross.
+  The venue accepted it earlier, so the reason tells it apart from a
+  refusal at submit.
+
+When the price that triggered the order is already past its limit, the
+order cannot trade there: `gtc`, `gtd` and `post_only` rest, `ioc` is
+cancelled and `fok` is rejected.
 
 The TOB liquidity assumption for FOK is a simplification — only the
 best level is consulted. Deeper-walk FOK is a follow-up.
@@ -142,6 +155,9 @@ even when it crosses the market.
 
 - POST_ONLY already rejected crossing limits before this task; the
   behaviour is unchanged.
+- An IOC order takes no more than the visible levels hold. On data
+  without a book (bars, trades only) the size on offer is unknown and
+  it fills in full.
 - IOC partial fills emit `PARTIALLY_FILLED` for the taken portion;
   the unfilled remainder emits `CANCELED` without a free-text
   reason field on cancel (the TIF tag is on the order itself).

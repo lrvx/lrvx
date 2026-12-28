@@ -268,7 +268,7 @@ EventTrail runCancelScenario(int64_t cancelLatencyNs,
   trail.emplace_back(OrderEventStatus::NEW, 0);
 
   clock.advanceTo(clock.nowNs() + DurationNs{1'000'000});
-  exec.onTrade(1, Price::fromDouble(99.0), Quantity::fromDouble(5.0), false);
+  exec.onTrade(1, Price::fromDouble(98.5), Quantity::fromDouble(5.0), false);
   clock.advanceTo(clock.nowNs() + DurationNs{50'000'000});
   pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
   pushBook(exec, 2, 100.0, 5.0, 101.0, 5.0);

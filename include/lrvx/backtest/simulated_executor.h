@@ -408,6 +408,15 @@ class SimulatedExecutor : public IOrderExecutor
   CompositeOrderLogic& compositeLogic() { return _compositeLogic; }
 
  private:
+  // What the best prices were taken from. Without a book the price of the last
+  // bar step stands for both, and without bars too the price of the last trade.
+  enum class TouchSource : uint8_t
+  {
+    NONE = 0,
+    TRADE = 1,
+    BAR = 2,
+    BOOK = 3,
+  };
   struct MarketState
   {
     int64_t bestBidRaw{0};
@@ -418,6 +427,7 @@ class SimulatedExecutor : public IOrderExecutor
     bool hasBid{false};
     bool hasAsk{false};
     bool hasTrade{false};
+    TouchSource touch{TouchSource::NONE};
   };
 
   // The visible ladder as of the last book update, most aggressive level
@@ -426,10 +436,29 @@ class SimulatedExecutor : public IOrderExecutor
   // behind. onBookUpdate replaces it wholesale and onTopOfBook reconciles
   // its front with the touch; a bar or a trade-only feed reports no depth,
   // and those paths keep the single-price behaviour.
+  struct LadderSide
+  {
+    std::vector<std::pair<int64_t, int64_t>> levels;  // (priceRaw, qtyRaw)
+    // The data has said what rests at this price and at every better one.
+    int64_t knownToRaw{0};
+  };
   struct DepthLadder
   {
-    std::vector<std::pair<int64_t, int64_t>> bids;  // (priceRaw, qtyRaw)
-    std::vector<std::pair<int64_t, int64_t>> asks;
+    LadderSide bids{.levels = {}, .knownToRaw = kNoBidKnown};
+    LadderSide asks{.levels = {}, .knownToRaw = kNoAskKnown};
+
+    // Keeps the storage: books and bars may take turns.
+    void forget()
+    {
+      bids.levels.clear();
+      bids.knownToRaw = kNoBidKnown;
+      asks.levels.clear();
+      asks.knownToRaw = kNoAskKnown;
+    }
+
+   private:
+    static constexpr int64_t kNoBidKnown = std::numeric_limits<int64_t>::max();
+    static constexpr int64_t kNoAskKnown = std::numeric_limits<int64_t>::min();
   };
 
   struct LadderWalk
@@ -477,6 +506,20 @@ class SimulatedExecutor : public IOrderExecutor
 
   MarketState& getMarketState(SymbolId symbol);
   DepthLadder* findLadder(SymbolId symbol);
+  // One price for both sides, with no size: what a bar or a trade tells.
+  static void setTouch(MarketState& state, Price price, TouchSource source);
+  // `wholeDepth`: the update lists the book, not the touch alone.
+  void applyBook(SymbolId symbol, std::span<const BookLevel> bids,
+                 std::span<const BookLevel> asks, bool wholeDepth);
+  // The levels from the best to the deepest, sorted into `scratch` if they
+  // come in another order.
+  static std::span<const BookLevel> bestFirst(std::span<const BookLevel> levels, Side side,
+                                              std::vector<BookLevel>& scratch);
+  static void showDepth(LadderSide& ladder, std::span<const BookLevel> levels, Side side);
+  static void showTouch(LadderSide& ladder, std::span<const BookLevel> levels, Side side);
+  // The volume that rests at a price besides our own orders, or nullopt when
+  // the data has not said.
+  std::optional<Quantity> marketVolume(SymbolId symbol, Side side, Price price);
   // Takes up to `qtyRaw` off `side` of the ladder, stopping at `limitPriceRaw`
   // (0 = no price bound), removes what it took and republishes the touch that
   // is left. Returns what the walk found.
@@ -486,17 +529,26 @@ class SimulatedExecutor : public IOrderExecutor
   int64_t applySlippage(int64_t priceRaw, Side side, SymbolId symbol,
                         Quantity qty, int64_t levelQtyRaw) const;
 
-  // `resting` says the order is already sitting in the book rather than
-  // arriving now. A resting limit order trades at the price it posted and
-  // provides the liquidity; an arriving one crosses and pays the touch.
+  // The order takes what the touch offers, if it crosses it: an order that
+  // arrives, or a market order that found no price before.
   // `triggerBoundRaw` (0 = none) is the price that armed a conditional order:
   // its fill may be worse than that price but never better, whatever the
   // market state the trigger happened to be evaluated against says.
-  // Returns whether the order is finished with: filled in full, or removed by
-  // a callback on the way. `order` may name one of the books; after a fill
-  // the caller finds it again by id.
-  bool tryFillOrder(Order& order, bool resting, int64_t triggerBoundRaw = 0);
-  void processPendingOrders(SymbolId symbol);
+  // Returns whether the order is filled in full. `order` may name one of the
+  // books; after a fill the caller finds it again by id.
+  bool tryFillOrder(Order& order, int64_t triggerBoundRaw = 0);
+  // Whether the price has gone through a resting limit order, which then has
+  // traded whatever stood in front of it. `printed`: the trade at hand, if
+  // there is one.
+  bool wentThrough(const Order& order, std::optional<Price> printed);
+  // The resting orders a print trades with: those it went through and those
+  // whose turn in the queue has come.
+  void matchTrade(SymbolId symbol, Price price, Quantity qty, Side aggressor);
+  // Fills the resting orders the price went through, and the market orders
+  // that waited for a price.
+  void collectCrossed(SymbolId symbol, std::optional<Price> printed, std::vector<OrderId>& ids);
+  void fillCrossed(const std::vector<OrderId>& ids, std::optional<Price> printed);
+  void fillCrossed(SymbolId symbol);
   void processConditionalOrders(SymbolId symbol);
   void updateTrailingStops(SymbolId symbol, Price currentPrice);
   bool checkStopTrigger(const Order& order, const MarketState& state) const;
@@ -521,10 +573,10 @@ class SimulatedExecutor : public IOrderExecutor
   // Emit QUEUE_POSITION_UPDATED for every resting order whose
   // `queueAhead` has shifted by at least the configured fractional
   // threshold since the last emission. Call after any operation
-  // that may shift queue positions (onTrade, onBookUpdate, addOrder).
+  // that may shift queue positions (onTrade, onBookUpdate).
   void maybeEmitQueuePositionChanges();
   // Sends the collected position events of the orders still in the book.
-  void deliverPositions(std::vector<OrderEvent>& events);
+  void deliverPositions(std::vector<OrderEvent> events);
 
   // What the order shows to the book. For an iceberg the quantity is the whole
   // order and the hidden part is kept aside, so this is what is left of the
@@ -534,14 +586,11 @@ class SimulatedExecutor : public IOrderExecutor
   // refresh latency has passed.
   void maybeRefreshIceberg(const Order& order);
 
-  // Market position tracking. Recomputes MarketPosition for every
-  // resting limit order after a book or trade event and emits
+  // Market position tracking. Recomputes MarketPosition of the resting limit
+  // orders after a book or trade event of `symbol` and emits
   // MARKET_POSITION_CHANGED on categorical transitions.
-  void maybeEmitMarketPositionChanges();
-  MarketPosition computeMarketPosition(const Order& order,
-                                       const MarketState& state,
-                                       Quantity ourRemaining,
-                                       Quantity queueTotal) const;
+  void maybeEmitMarketPositionChanges(SymbolId symbol);
+  MarketPosition computeMarketPosition(const Order& order, const MarketState& state) const;
   int32_t computeDistanceToBestTicks(const Order& order,
                                      const MarketState& state) const;
 
@@ -580,12 +629,16 @@ class SimulatedExecutor : public IOrderExecutor
     SUBMITTED = 0,
     ACKNOWLEDGED = 1,
     REPLACED = 2,
+    TRIGGERED = 3,
   };
   // An order the venue has accepted meets the market: it is refused, waits on
   // its trigger, fills, or rests.
   void placeOrder(Order order, Arrival arrival, int64_t arrivedNs, bool waitsForTrigger);
+  // The order reaches the book, and its time in force decides what happens to
+  // a part that does not trade. `triggerBoundRaw` as in tryFillOrder.
+  void enterBook(Order& order, Arrival arrival, int64_t triggerBoundRaw = 0);
   void restOrder(const Order& order);
-  bool crossesBook(const Order& order);
+  bool crossesBook(const Order& order, int64_t triggerBoundRaw = 0);
   // Settles `order` against our own resting orders it would trade with.
   // Returns false when that refused it.
   bool preventSelfTrade(Order& order);
@@ -613,6 +666,9 @@ class SimulatedExecutor : public IOrderExecutor
   int64_t sampleOrderLatency();
 
   Order* findPendingOrder(OrderId orderId);
+  // Looks from `place` on and leaves the place of the order there: a run of
+  // orders that rest one after another is found in one pass.
+  Order* findPendingOrder(OrderId orderId, size_t& place);
   // The order while it still waits on its trigger, or nullptr.
   Order* findConditionalOrder(OrderId orderId);
   // Moves bid = ask = last to `price` without running a matching pass. The bar
@@ -620,15 +676,6 @@ class SimulatedExecutor : public IOrderExecutor
   // they are matched at the open and not at the previous bar's close.
   void setBarMarketState(SymbolId symbol, Price price);
   void stepBarPrice(SymbolId symbol, Price price);
-  // Bar data carries no trade stream, so the queue tracker would never hear a
-  // print and every resting limit would sit forever. A bar step that trades
-  // strictly through a resting order's price proves the queue ahead of it
-  // traded, so the step is handed to the tracker as a synthetic print at that
-  // level, sized to reach the order standing furthest back. How much of it
-  // each order gets is then the queue model's decision, not a hardcoded fill.
-  void driveQueueFromBarStep(SymbolId symbol, Price stepPrice);
-  // Hands a print to the queue tracker and executes the fills it finds.
-  void fillFromQueue(SymbolId symbol, Price price, Quantity qty, Side aggressor);
   // Applies what the venue did since the last look: the policy of every outage
   // that took it down in between. `marketEvent`: a feed event is being
   // delivered, as opposed to a request being made.
@@ -647,7 +694,13 @@ class SimulatedExecutor : public IOrderExecutor
   OrderEventCallback _callback;
 
   std::vector<Order> _pending_orders;
-  std::vector<OrderId> _fillScanIds;  // reused scratch
+  // Reused scratch. A callback can bring the next market event, so each event
+  // takes the buffers for itself while it runs.
+  std::vector<OrderId> _fillScanIds;
+  std::vector<std::pair<OrderId, Quantity>> _queueFills;
+  std::vector<OrderEvent> _positionEvents;
+  std::vector<BookLevel> _sortedBids;
+  std::vector<BookLevel> _sortedAsks;
   std::vector<Order> _conditional_orders;
   // No order in the two expires before this.
   int64_t _firstExpiryNs{std::numeric_limits<int64_t>::max()};
@@ -696,8 +749,6 @@ class SimulatedExecutor : public IOrderExecutor
 
   OrderQueueTracker _queueTracker;
   QueueModel _queueModel{};
-  std::unordered_map<OrderId, int64_t> _lastEmittedQueueAheadRaw;
-  std::vector<QueueSnapshot> _queueSnapshotBuffer;  // reused scratch
   double _queuePosMinFraction{0.05};
 
   // Per-order lifecycle-stage timestamps. Populated as statuses fire
@@ -723,6 +774,9 @@ class SimulatedExecutor : public IOrderExecutor
   // MARKET_POSITION_CHANGED emission so it fires only on categorical
   // transitions, not on every tick.
   std::unordered_map<OrderId, MarketPosition> _lastEmittedMarketPosition;
+  // An order came to rest or a taker ate the ladder since positions were last
+  // looked at, so they may have changed on any symbol.
+  bool _positionsStale{false};
 
   std::deque<PendingReplace> _pendingReplaces;
   LatencyDistribution _replaceAckDist;

@@ -7,8 +7,8 @@ best, how far off it is, when that changes. An exit that has armed and is
 now waiting is the order a strategy most wants to watch.
 
 ``fillsAsLimit`` (``src/backtest/simulated_executor.cpp``) lists LIMIT and
-STOP_LIMIT and gates the queue tracker's registration,
-``driveQueueFromBarStep`` and ``maybeEmitMarketPositionChanges`` on that
+STOP_LIMIT and gates the queue tracker's registration, the bar step and
+``maybeEmitMarketPositionChanges`` on that
 list; TAKE_PROFIT_LIMIT is missing from it. The fill paths gate on
 ``!fillsAsMarket`` instead, which is why a take-profit limit still fills
 correctly and only its reporting is affected -- and why nothing caught it.

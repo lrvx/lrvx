@@ -151,6 +151,7 @@ class PaperBacktestEquivalence(unittest.TestCase):
         self.assertIn(("fill", "FILLED", "stop_market"), statuses)
         self.assertIn(("fill", "FILLED", "tp_market"), statuses)
         self.assertIn(("update", "REPLACED", "limit"), statuses)
+        self.assertIn(("fill", "FILLED", "limit"), statuses)
         self.assertIn(("update", "CANCELED", "limit"), statuses)
         self.assertTrue(any(e[2] == "REJECTED" and e[7] == "price_off_tick" for e in events),
                         "the off-tick limit is refused by the tick rule in both runs")
@@ -159,8 +160,9 @@ class PaperBacktestEquivalence(unittest.TestCase):
         # in both runs: position() inside the entry's on_fill counts it.
         entry = next(e for e in events if e[0] == "fill" and e[4] == "market")
         self.assertEqual(entry[-1], 1.0)
-        self.assertEqual(pp_pos, 0.0)
-        self.assertEqual(len(broker.fills_list()), 3)  # entry, take-profit, stop
+        self.assertEqual(pp_pos, 1.0)
+        # Entry, take-profit, stop, and the resting buy the price came down to.
+        self.assertEqual(len(broker.fills_list()), 4)
 
     def test_default_fee_is_charged_the_same_in_paper_and_backtest(self) -> None:
         # Both runners take their default fee: no fee_rate is passed, so the
@@ -195,7 +197,7 @@ class PaperBacktestEquivalence(unittest.TestCase):
             broker.observe_trade(sym, px, qty, is_buy, ts)
         stats = broker.stop()
         self.assertEqual(stats["total_fees"], 0.0)
-        self.assertEqual(len(broker.fills_list()), 3)
+        self.assertEqual(len(broker.fills_list()), 4)
 
 
 if __name__ == "__main__":

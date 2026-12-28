@@ -1173,7 +1173,7 @@ void replaceFirst(Simulator& sim, int64_t latency, const Order& replacement)
   sim.exec.setReplaceAckLatency(latency, 0);
   sim.exec.replaceOrder(1, replacement);
   sim.at(sim.clock.nowNs().raw() + latency);
-  sim.trade(150.0, 1.0, Side::BUY);
+  sim.trade(100.5, 1.0, Side::BUY);
   const std::string ids = "1->" + std::to_string(replacement.id);
   EXPECT_EQ(without(sim.take(), {"REPLACE_SUBMITTED", "REPLACE_ACCEPTED"}),
             Trail{"REPLACED " + ids});

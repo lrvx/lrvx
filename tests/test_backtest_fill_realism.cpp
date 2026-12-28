@@ -510,10 +510,9 @@ TEST(BacktestFillRealism, StopSellStillPaysTheAdverseExtreme)
 }
 
 // ===========================================================================
-// 4. Queue model on bar data. processPendingOrders() skips every LIMIT while
-//    the tracker is enabled and stepBarPrice() never drives the tracker, so
-//    every canned venue preset (all of them set QueueModel::FULL) makes
-//    resting limits unfillable on bars.
+// 4. Queue model on bar data. A bar has no trades to move a queue with: a
+//    resting limit fills once the bar goes past its price. Every canned venue
+//    preset sets QueueModel::FULL.
 // ===========================================================================
 
 // A limit buy at 99 rests behind 10 lots. The bar trades a full point through
@@ -1187,13 +1186,9 @@ TEST(BacktestFillRealism, RefusedStopLimitEatsNoDepth)
 
 // --- two of our own orders at one price ------------------------------------
 
-// The synthetic print a bar step hands the queue model is sized to the order
-// standing furthest back, not to whichever of ours is seen first. Order 1 is
-// alone at 99 when it arrives (queue ahead 0, size 2); order 2 arrives after
-// the level has grown to 10, so it waits behind all of it with size 5. A bar
-// through 99 prints 15: order 1 fills its 2, and order 2 gets the 3 that are
-// left after its own queue.
-TEST(BacktestFillRealism, QueuePrintReachesTheOrderStandingFurthestBack)
+// Order 1 is alone at 99 when it arrives, order 2 waits behind 10. A bar that
+// goes past 99 has traded all of it.
+TEST(BacktestFillRealism, ABarPastTheLevelFillsEveryOrderOfOursThere)
 {
   SimulatedClock clock;
   SimulatedExecutor exec(clock);
@@ -1210,8 +1205,7 @@ TEST(BacktestFillRealism, QueuePrintReachesTheOrderStandingFurthestBack)
              Price::fromDouble(98.0), Price::fromDouble(99.5));
 
   EXPECT_DOUBLE_EQ(filledQty(exec.fills(), 1), 2.0);
-  EXPECT_DOUBLE_EQ(filledQty(exec.fills(), 2), 3.0)
-      << "the print stopped at the first order at the level";
+  EXPECT_DOUBLE_EQ(filledQty(exec.fills(), 2), 5.0);
 }
 
 // --- repeatability ---------------------------------------------------------

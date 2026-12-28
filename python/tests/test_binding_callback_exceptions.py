@@ -764,7 +764,7 @@ _BACKTEST_DRIVER = """
 # records what it read when it raised.
 
 # A limit order placed on bar 0 below the market, filled by a later bar
-# from processPendingOrders inside sim().onBar().
+# inside sim().onBar().
 _ISOLATED_FILL_DRIVER = """
     import numpy as np
 

@@ -89,8 +89,9 @@ TEST(LiveQueuePositionEstimator, AShrinkIsSharedAtAnySizeOfTheLevel)
                       Quantity::fromDouble(300 * unit), 0);
     est.onLevelUpdate(BTC, Side::BUY, price, Quantity::fromDouble(300 * unit), SEC);
     est.onLevelUpdate(BTC, Side::BUY, price, Quantity::fromDouble(260 * unit), SEC);
-    EXPECT_DOUBLE_EQ(est.snapshot(1)->queueAheadEst.toDouble(), 90 * unit);
-    EXPECT_DOUBLE_EQ(est.snapshot(2)->queueAheadEst.toDouble(), 270 * unit);
+    // 260 of 300 are left, whoever of us waits there.
+    EXPECT_EQ(est.snapshot(1)->queueAheadEst.raw(), Quantity::fromDouble(100 * unit).raw() * 13 / 15);
+    EXPECT_EQ(est.snapshot(2)->queueAheadEst.raw(), Quantity::fromDouble(260 * unit).raw());
   }
 }
 
@@ -135,6 +136,18 @@ TEST(LiveQueuePositionEstimator, OrderRemovedOnFullFill)
   est.onTrade(BTC, Price::fromDouble(50000.0), Quantity::fromDouble(2.5), 1 * SEC);
   est.onOrderFilled(1, Quantity::fromDouble(0.5), 1 * SEC);
 
+  EXPECT_FALSE(est.snapshot(1).has_value());
+}
+
+TEST(LiveQueuePositionEstimator, ATradeThatFillsTheOrderRemovesIt)
+{
+  LiveQueuePositionEstimator est;
+  est.onOrderPlaced(BTC, Side::BUY, Price::fromDouble(50000.0),
+                    1, Quantity::fromDouble(0.5),
+                    Quantity::fromDouble(2.0), 0);
+  est.onTrade(BTC, Price::fromDouble(50000.0), Quantity::fromDouble(2.4), 1 * SEC);
+  EXPECT_TRUE(est.snapshot(1).has_value());
+  est.onTrade(BTC, Price::fromDouble(50000.0), Quantity::fromDouble(0.1), 2 * SEC);
   EXPECT_FALSE(est.snapshot(1).has_value());
 }
 

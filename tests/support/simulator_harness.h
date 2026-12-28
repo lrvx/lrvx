@@ -2,9 +2,10 @@
 //
 // Shared by the tests of what SimulatedExecutor does with requests, their
 // acknowledgements and venue outages (test_simulator_request_order,
-// test_simulator_outages, test_iceberg_orders): one executor with its clock
-// and venue, a readable trail of the order events, and builders for orders
-// and market events.
+// test_simulator_outages, test_iceberg_orders) and of how it fills resting
+// orders (test_limit_order_fills, test_queue_level): one executor with its
+// clock and venue, a readable trail of the order events, and builders for
+// orders and market events.
 
 #pragma once
 
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory_resource>
+#include <span>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -413,6 +415,172 @@ struct Simulator
     return side;
   }
 };
+
+constexpr Side kBothSides[] = {Side::BUY, Side::SELL};
+
+constexpr QueueModel kEveryModel[] = {
+    QueueModel::NONE,
+    QueueModel::TOB,
+    QueueModel::FULL,
+    QueueModel::PRO_RATA,
+    QueueModel::PRO_RATA_WITH_FIFO,
+    QueueModel::TOP_PRO_LMM,
+    QueueModel::PRO_RATA_WITH_PRIORITY,
+};
+constexpr std::span<const QueueModel> kModelsWithAQueue = std::span(kEveryModel).subspan(1);
+
+inline const char* modelName(QueueModel model)
+{
+  switch (model)
+  {
+    case QueueModel::NONE:
+      return "none";
+    case QueueModel::TOB:
+      return "tob";
+    case QueueModel::FULL:
+      return "full";
+    case QueueModel::PRO_RATA:
+      return "pro_rata";
+    case QueueModel::PRO_RATA_WITH_FIFO:
+      return "pro_rata_with_fifo";
+    case QueueModel::TOP_PRO_LMM:
+      return "top_pro_lmm";
+    case QueueModel::PRO_RATA_WITH_PRIORITY:
+      return "pro_rata_with_priority";
+  }
+  return "?";
+}
+
+// A market written down for a buyer and played for either side. For a seller
+// every price is mirrored at 100 and the two sides of the book change places;
+// the trail is mirrored back, so one text describes both.
+struct SidedSimulator : Simulator
+{
+  const Side side;
+  const QueueModel model;
+  const SymbolId symbol;
+
+  SidedSimulator(Side ours, QueueModel queueModel, SymbolId sym = SYM)
+      : side(ours), model(queueModel), symbol(sym)
+  {
+    exec.setQueueModel(model, 8);
+  }
+
+  SidedSimulator& at(int64_t ns)
+  {
+    Simulator::at(ns);
+    return *this;
+  }
+
+  Price mirrored(Price p) const
+  {
+    return side == Side::BUY ? p : Price::fromRaw(2 * Price::fromDouble(100.0).raw() - p.raw());
+  }
+  Price price(double p) const { return mirrored(Price::fromDouble(p)); }
+
+  Order order(OrderId id, double qty, double limitPrice, TimeInForce tif = TimeInForce::GTC) const
+  {
+    Order o = limit(id, side, qty, 0.0, tif);
+    o.price = price(limitPrice);
+    o.symbol = symbol;
+    return o;
+  }
+
+  Order sliced(OrderId id, double qty, double visible, double limitPrice) const
+  {
+    Order o = iceberg(id, side, qty, visible, 0.0);
+    o.price = price(limitPrice);
+    o.symbol = symbol;
+    return o;
+  }
+
+  // Submits an order that has to rest.
+  void rest(const Order& o)
+  {
+    exec.submitOrder(o);
+    const std::string id = std::to_string(o.id);
+    EXPECT_EQ(take(), (Trail{"SUBMITTED " + id, "ACCEPTED " + id}));
+  }
+
+  void levels(const Levels& ours, const Levels& theirs)
+  {
+    const auto own = sideOfBook(ours);
+    const auto other = sideOfBook(theirs);
+    side == Side::BUY ? exec.onBookUpdate(symbol, own, other)
+                      : exec.onBookUpdate(symbol, other, own);
+  }
+
+  void top(const Levels& ours, const Levels& theirs)
+  {
+    const auto own = sideOfBook(ours);
+    const auto other = sideOfBook(theirs);
+    side == Side::BUY ? exec.onTopOfBook(symbol, own, other)
+                      : exec.onTopOfBook(symbol, other, own);
+  }
+
+  // A print whose aggressor trades with our side, and one whose aggressor is
+  // on it.
+  void print(double tradePrice, Quantity qty)
+  {
+    exec.onTrade(symbol, price(tradePrice), qty, /*isBuy=*/side == Side::SELL);
+  }
+  void print(double tradePrice, double qty) { print(tradePrice, Quantity::fromDouble(qty)); }
+  void lift(double tradePrice, double qty)
+  {
+    exec.onTrade(symbol, price(tradePrice), Quantity::fromDouble(qty), /*isBuy=*/side == Side::BUY);
+  }
+
+  void step(double close) { exec.onBar(symbol, price(close)); }
+
+  Trail take()
+  {
+    Trail lines;
+    for (OrderEvent ev : events)
+    {
+      ev.fillPrice = mirrored(ev.fillPrice);
+      lines.push_back(describe(ev));
+    }
+    events.clear();
+    return lines;
+  }
+
+  int64_t filledRaw(OrderId id) const
+  {
+    int64_t total = 0;
+    for (const auto& f : exec.fills())
+    {
+      total += f.orderId == id ? f.quantity.raw() : 0;
+    }
+    return total;
+  }
+
+ private:
+  std::pmr::vector<BookLevel> sideOfBook(const Levels& levels) const
+  {
+    std::pmr::vector<BookLevel> book;
+    for (const auto& [levelPrice, qty] : levels)
+    {
+      book.emplace_back(price(levelPrice), Quantity::fromDouble(qty));
+    }
+    return book;
+  }
+};
+
+// Runs the test for either side and each of the models, every time on a
+// simulator of its own.
+inline void onEitherSide(std::span<const QueueModel> models,
+                         const std::function<void(SidedSimulator&)>& test, SymbolId symbol = SYM)
+{
+  for (const QueueModel model : models)
+  {
+    for (const Side side : kBothSides)
+    {
+      SCOPED_TRACE(std::string(modelName(model)) + (side == Side::BUY ? ", buy" : ", sell"));
+      SidedSimulator sim(side, model, symbol);
+      test(sim);
+    }
+  }
+}
 
 inline RateLimitPolicy budget(uint32_t capacity, int64_t windowNs = 1'000'000)
 {

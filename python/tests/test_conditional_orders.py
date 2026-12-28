@@ -78,19 +78,27 @@ class StopMarketTests(unittest.TestCase):
 class StopLimitTests(unittest.TestCase):
     def test_trigger_converts_to_resting_limit(self) -> None:
         d = _Sim()
-        d.sim.submit_order(4, "sell", 93.5, 1.0, type="stop_limit",
+        d.sim.submit_order(4, "sell", 94.5, 1.0, type="stop_limit",
                            trigger=95.0, symbol=1)
         d.trade(100.0)
         self.assertEqual(d.fills(), [])
-        d.trade(94.0)  # trigger fires (94 <= 95); limit 93.5 goes live
-        self.assertEqual(d.fills(), [], "resting limit needs book liquidity")
-        # Resting limits fill against the book, not the trade feed:
-        # provide a bid at 94 so the SELL limit at 93.5 crosses.
-        d.sim.on_book_snapshot(1, [(94.0, 5.0)], [(94.5, 5.0)])
+        d.trade(94.0)  # trigger fires (94 <= 95); limit 94.5 goes live
+        self.assertEqual(d.fills(), [], "the market is below the limit")
+        d.trade(94.5)
+        fills = d.fills()
+        self.assertEqual(len(fills), 1, fills)
+        self.assertEqual(fills[0]["price"], 94.5)
+        self.assertTrue(fills[0]["is_maker"])
+
+    def test_a_limit_the_market_is_past_trades_at_once(self) -> None:
+        d = _Sim()
+        d.sim.submit_order(4, "sell", 93.5, 1.0, type="stop_limit",
+                           trigger=95.0, symbol=1)
         d.trade(94.0)
         fills = d.fills()
         self.assertEqual(len(fills), 1, fills)
-        self.assertGreaterEqual(fills[0]["price"], 93.5)
+        self.assertEqual(fills[0]["price"], 94.0)
+        self.assertFalse(fills[0]["is_maker"])
 
 
 class TakeProfitTests(unittest.TestCase):
@@ -115,21 +123,20 @@ class TakeProfitLimitTests(unittest.TestCase):
     def test_trigger_converts_to_resting_limit(self) -> None:
         # The limit-style half of the pair: firing is not filling. A
         # take-profit limit that fires posts its own limit and waits for
-        # the book, and a fill that arrives before the book does means
-        # the order took the market-style path instead.
+        # the market to reach it, and a fill before that means the order
+        # took the market-style path instead.
         d = _Sim()
-        d.sim.submit_order(8, "sell", 101.0, 1.0, type="tp_limit",
+        d.sim.submit_order(8, "sell", 102.0, 1.0, type="tp_limit",
                            trigger=101.3, symbol=1)
         d.trade(101.25)
         self.assertEqual(d.fills(), [], "below trigger must not fire")
-        d.trade(101.5)  # trigger fires (101.5 >= 101.3); limit 101.0 goes live
-        self.assertEqual(d.fills(), [], "resting limit needs book liquidity")
+        d.trade(101.5)  # trigger fires (101.5 >= 101.3); limit 102.0 goes live
+        self.assertEqual(d.fills(), [], "the market is below the limit")
 
-        d.sim.on_book_snapshot(1, [(101.2, 5.0)], [(101.4, 5.0)])
-        d.trade(101.2)
+        d.trade(102.0)
         fills = d.fills()
         self.assertEqual(len(fills), 1, fills)
-        self.assertGreaterEqual(fills[0]["price"], 101.0)
+        self.assertEqual(fills[0]["price"], 102.0)
         self.assertEqual(fills[0]["side"], "sell")
 
     def test_it_does_not_fill_at_the_print_that_armed_it(self) -> None:

@@ -69,10 +69,12 @@ event payload for strategies that want finer granularity.
 
 - The state is recomputed after every book update and after every
   trade that may shift the top-of-book.
-- `distance_to_best_ticks` is signed raw price units from best on
-  our side. Positive means behind; negative means ahead of best
-  (mid-spread or crossed). Strategies that care about ticks should
-  divide by their tick size.
+- `distance_to_best_ticks` is the signed distance from best on our
+  side, in ticks of the symbol. Positive means behind; negative means
+  ahead of best (mid-spread or crossed). A symbol registered without a
+  tick has it in raw price units (1e-8).
+- On data that carries trades only there is no best price to compare
+  with, and no such event is sent.
 - Backtest only. Live exchanges do not generally publish enough book
   state to compute market position reliably on every tick from a
   client.

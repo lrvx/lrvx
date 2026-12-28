@@ -1,6 +1,6 @@
 # Queue simulation
 
-Limit orders in a real market do not fill the instant the book touches their price. They wait behind earlier orders at the same level and fill only after an incoming aggressive order consumes the queue ahead. The backtest engine offers a queue simulator that models this behavior.
+A limit order in a real market does not fill the instant a trade prints at its price. It waits behind the orders that were there before it and fills once trades have consumed them, or when the price goes through its level. The backtest engine offers a queue simulator that models this behavior.
 
 ## Modes
 
@@ -18,25 +18,46 @@ enum class QueueModel : uint8_t {
 
 | Mode | Behavior |
 |------|----------|
-| `NONE` | The default. No queue position is modelled: a resting limit order fills as soon as the book crosses its price, at the price it posted and flagged as a maker fill. A limit order that arrives already marketable crosses and pays the touch as a taker. Lowest overhead. |
-| `TOB` | Tracks queue position at the top-of-book level where the order was placed. Trades at the level consume queue-ahead first, then fill the order (partial fills supported). Cancels in front shrink the queue-ahead value proportionally. |
-| `FULL` | Tracks queue position at up to `queueDepth` price levels per side. Useful for strategies that place resting orders a few ticks inside the book. |
-| `PRO_RATA` | Pure pro-rata. Every order at the price level receives a share of the trade proportional to its size. Models venues whose matching engine distributes a trade across all orders at the best price (most options venues, some hybrid spot venues). |
-| `PRO_RATA_WITH_FIFO` | FIFO for the first N orders at the level, then pro-rata across the remainder. Models hybrid venues that reward queue front but distribute the rest. Configure N with `setQueueFifoTopN`. |
-| `TOP_PRO_LMM` | CME TOP-PRO-LMM (Globex options). The queue-front order receives a fixed share of each incoming trade, capped by its remaining size; the remainder distributes pro-rata with a bonus multiplier for Lead Market Maker orders. Configure with `setTopPriorityShare`, `setLmmOrders`, `setLmmBonusMultiplier`, `setOrderPriorityMultiplier`. |
-| `PRO_RATA_WITH_PRIORITY` | ICE-style size-pro-rata with a priority multiplier. Every order at the level gets effective weight `remaining × priorityMultiplier`, distributed proportionally. The per-order multiplier defaults to 1.0; set it with `setOrderPriorityMultiplier`. |
+| `NONE` | The default. No queue position is modelled: a resting limit order fills as soon as the price reaches it, see [What fills a resting order](#what-fills-a-resting-order). Lowest overhead. |
+| `TOB`, `FULL` | First in, first out. A trade at the level goes along the queue: the volume ahead of the order first, then the order (partial fills supported). Cancels in front shrink the volume ahead proportionally. The two names match alike and follow an order at any level, not only the best one. |
+| `PRO_RATA` | Pure pro-rata. A trade at the level is split among everything that rests there in proportion to size, the volume of the other participants included. Models venues whose matching engine distributes a trade across all orders at the best price (most options venues, some hybrid spot venues). |
+| `PRO_RATA_WITH_FIFO` | The first N of your orders at the level trade first, in turn, while nothing is ahead of them; the rest of the trade is split pro-rata. Models hybrid venues that reward queue front but distribute the rest. Configure N with `setQueueFifoTopN`. |
+| `TOP_PRO_LMM` | CME TOP-PRO-LMM (Globex options). The order at the front of the queue receives a fixed share of each incoming trade, capped by its remaining size; the remainder is split pro-rata with a bonus multiplier for Lead Market Maker orders. The front share is yours only while nothing is ahead of your first order, and that order then takes no part in the split of the remainder. Configure with `setTopPriorityShare`, `setLmmOrders`, `setLmmBonusMultiplier`, `setOrderPriorityMultiplier`. |
+| `PRO_RATA_WITH_PRIORITY` | ICE-style size-pro-rata with a priority multiplier. An order gets the weight `remaining × priorityMultiplier`, the other participants' volume the weight of its size. The per-order multiplier defaults to 1.0; set it with `setOrderPriorityMultiplier`. |
 
 Only `NONE`, `TOB`, `FULL`, `PRO_RATA` and `PRO_RATA_WITH_FIFO` have C-API constants
 (`LrvxQueueModel`); `TOP_PRO_LMM` and `PRO_RATA_WITH_PRIORITY` are C++ only.
 
-## Heuristics
+## What fills a resting order
 
-`TOB` and `FULL` both use the well-known trade-ahead heuristic:
+A resting limit order fills at its own price and is reported as a maker fill. What fills it depends on what the event says about its level.
 
-1. A trade event at the order's price first consumes `aheadRemaining` for each waiting order at that level.
-2. Remaining trade volume fills the order (partial fills produce `PARTIALLY_FILLED` events).
-3. If the level quantity shrinks without a corresponding trade, the shrink is interpreted as cancels from orders in the queue and reduces `aheadRemaining` proportionally.
-4. Growth of the level places new liquidity behind the order and does not move it.
+| Event | `NONE` | A queue model |
+|-------|--------|---------------|
+| A trade **through** the price: below a buy, above a sell | Fills in full | Fills in full |
+| A book whose opposite best price is at or through the order's price | Fills in full | Fills in full |
+| A trade **at** the price, the data has a book | Nothing | Fills what the queue leaves, see below |
+| A trade **at** the price, the data has no book | Fills in full | Nothing: the volume ahead is unknown |
+| A bar step through the price | Fills in full | Fills in full |
+| A bar step at the price | Fills in full | Nothing |
+
+A venue cannot trade at 99.9 while a buy at 100 still waits, so a trade through the price fills the order whatever its size and however long the queue was. The same holds for an offer that rests at the price of your buy: it would have traded with it.
+
+An iceberg order the price went through fills in full, slice by slice.
+
+## The queue at a level
+
+**On arrival** an order stands behind everything the last book showed at its price, at any level the book showed. A price between two shown levels, or better than the best one, has nothing ahead.
+
+**An unknown level.** The volume ahead is unknown when the price is deeper than the last book reached, when the data has no book, and for an order placed after a bar until the next book. Meanwhile a trade at the price fills nothing, `queueAhead` and `queueTotal` read 0 and no `QUEUE_POSITION_UPDATED` is sent. The first book that covers the price settles it: all the volume it reports there counts as ahead of the order.
+
+**A trade at the level** (`TOB`, `FULL`) is one pass along the queue: the volume ahead of your first order, your first order, the volume between it and your second one, and so on until the trade is used up. With 10 in the book and your two orders of 1 behind it, a trade of 12 fills both and a trade of 11 fills the first one only. Partial fills produce `PARTIALLY_FILLED` events.
+
+**A trade at the level** (the pro-rata models) is split between the volume in the book and your orders: 1 lot of yours beside 99 of others gets 0.01 of a trade of 1. A trade as large as everything at the level fills all of it.
+
+**Cancels.** If the level shrinks without a corresponding trade, every order loses the same share of the volume ahead of it as the level lost: 10 ahead in a level of 30 become 5 when the level falls to 15. A level that grows does not move anyone.
+
+**A level missing from a snapshot** is empty when its price is inside the depth of the snapshot. One that is deeper than the snapshot reaches keeps what was known about it.
 
 ## Configuration
 
@@ -58,17 +79,19 @@ Per-model tuning on `SimulatedExecutor`:
 
 | Setter | Applies to | Description |
 |--------|-----------|-------------|
-| `setQueueModel(QueueModel, size_t depth)` | all | Select the model and the tracked depth |
-| `setQueueFifoTopN(size_t topN)` | `PRO_RATA_WITH_FIFO` | First N orders at a level fill FIFO; the rest split pro-rata. Ignored by other models |
-| `setTopPriorityShare(double share)` | `TOP_PRO_LMM` | Fraction of each trade reserved for the queue-front order. Default 0.40 |
+| `setQueueModel(QueueModel, size_t depth)` | all | Select the model. `depth` is reserved and changes nothing: an order is followed at whatever level it rests |
+| `setQueueFifoTopN(size_t topN)` | `PRO_RATA_WITH_FIFO` | The first N of your orders at a level fill FIFO while nothing is ahead of them; the rest split pro-rata. Ignored by other models |
+| `setTopPriorityShare(double share)` | `TOP_PRO_LMM` | Fraction of each trade reserved for the order at the front of the queue, yours or not. Default 0.40 |
 | `setLmmOrders(const std::vector<OrderId>&)` | `TOP_PRO_LMM` | Mark these orders as Lead Market Makers |
 | `setLmmBonusMultiplier(double)` | `TOP_PRO_LMM` | LMM bonus applied during the pro-rata remainder |
 | `setOrderPriorityMultiplier(OrderId, double)` | `TOP_PRO_LMM`, `PRO_RATA_WITH_PRIORITY` | Per-order weight, default 1.0. Effective weight is `remaining × multiplier` |
-| `setQueuePositionMinChangeFraction(double)` | `TOB`, `FULL` | Minimum relative move before a `QUEUE_POSITION_UPDATED` event is emitted |
+| `setQueuePositionMinChangeFraction(double)` | all but `NONE` | Minimum relative move before a `QUEUE_POSITION_UPDATED` event is emitted |
 
 ## What you need to feed
 
-Queue simulation requires trade quantities. Use the overload `onTrade(symbol, price, qty, isBuy)` or, when going through `BacktestRunner`, let the replay stream drive trade events with their real quantities. The older `onTrade(symbol, price, isBuy)` overload keeps working for backward compatibility but does not drive queue fills.
+Trades with their quantities, and book snapshots. The snapshots say how much rests at each price; without them nobody knows what is in front of an order, and a trade at its price fills nothing.
+
+Use the overload `onTrade(symbol, price, qty, isBuy)` or, when going through `BacktestRunner`, let the replay stream drive trade events with their real quantities. The older `onTrade(symbol, price, isBuy)` overload carries no quantity: it fills an order the price goes through, and moves no queue.
 
 `isBuy` is the aggressor side and it decides which side of the level the trade consumes: a buy aggressor lifts resting asks, a sell aggressor hits resting bids. A quote resting on both sides of the same price therefore fills on one leg per print, never both.
 
@@ -80,25 +103,21 @@ In JavaScript: `executor.onTradeQty(symbol, price, quantity, isBuy)`.
 
 ## Bar data
 
-Bars carry no trade stream, so there is nothing to consume a queue with. A bar step that trades
-**strictly through** a resting order's price is therefore handed to the tracker as one synthetic
-print at that level, sized to reach the order standing furthest back in the queue; how much of it
-each order gets is the model's decision, exactly as for a real print. A bar that only *touches* the
-price fills nothing — touching a level is not trading through it.
-
-One print per level, not per order: two orders resting at the same price sit behind the same queue,
-and printing twice would trade that queue twice.
+A bar says which prices were traded and not how much rests in a queue or was traded at a level. A bar step **strictly through** a resting order's price fills the order in full, with every model: the price cannot get past the level while the order still waits. A bar that only *touches* the price fills nothing with a queue model, since touching a level is not trading through it. With `NONE` a touch is enough.
 
 This is what makes the canned venue presets usable on bars. `VenueStack::binance_um_futures`,
-`bybit_linear` and `okx_swap` all wire `QueueModel::FULL`; before, a queue model on bar data meant
-resting limits that never filled at all.
+`bybit_linear` and `okx_swap` all wire `QueueModel::FULL`.
+
+## Data with trades only
+
+Until the first book, top of book or bar arrives for a symbol, the price of the last trade stands for both best prices. An arriving limit order at or beyond it is marketable and fills at that price as a taker. A resting one follows the table above: `NONE` fills it on a trade at its price or through it, a queue model only on a trade through it. Once a book has been seen the last trade no longer stands for a best price, and an empty side of the book is an empty side.
 
 ## Caveats
 
-- When neither trades nor bars flow in, queued orders never fill. That is faithful to the market:
-  without executions no one consumes the queue.
-- A bar only says the price traded through the level, never how much of the queue the print was. The
-  synthetic print assumes the level cleared, which is the optimistic end of what a bar can support —
-  intrabar trade data is the way to do better.
-- Orders placed away from the tracked levels fall back to `NONE` behavior.
-- The `FULL` mode's behavior beyond `queueDepth` levels is the same as `NONE`.
+- When neither trades, books nor bars flow in, queued orders never fill. That is faithful to the
+  market: without executions no one consumes the queue.
+- The size of a trade through the price is not a limit on the fill. An order much larger than what
+  the tape trades fills in full once the price has gone through it; size the orders to the market you
+  replayed.
+- How the cancels of others are spread along the queue is an assumption. The data does not say
+  whether they were in front of the order or behind it.

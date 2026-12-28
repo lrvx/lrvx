@@ -11,64 +11,20 @@
 
 #include <algorithm>
 #include <cstdint>
-
-#if defined(_WIN32) && defined(_M_X64)
-#include <intrin.h>
-#endif
+#include <cstdlib>
+#include <functional>
+#include <iterator>
+#include <limits>
 
 namespace lrvx
 {
 
 namespace
 {
-// Portable 64x64 -> 64 multiply-then-divide via a 128-bit
-// intermediate. Windows toolchains (MSVC, clang-cl) lack __int128,
-// and clang-cl does not expose MSVC's _div128 intrinsic. On Windows
-// x64 we use _umul128 for the multiply and a hand-written
-// shift-subtract long division for the 128/64 -> 64 divide. Unix
-// builds use __int128 directly. Inputs are non-negative in all call
-// sites here (queue sizes and trade quantities).
-inline int64_t mulDiv64(int64_t a, int64_t b, int64_t c) noexcept
+int64_t addSaturating(int64_t a, int64_t b)
 {
-#if defined(__SIZEOF_INT128__)
-  return static_cast<int64_t>((static_cast<__int128>(a) *
-                               static_cast<__int128>(b)) /
-                              static_cast<__int128>(c));
-#elif defined(_WIN32) && defined(_M_X64)
-  uint64_t hi = 0;
-  uint64_t lo = _umul128(static_cast<uint64_t>(a), static_cast<uint64_t>(b), &hi);
-  const uint64_t divisor = static_cast<uint64_t>(c);
-  uint64_t quot = 0;
-  uint64_t rem = 0;
-  for (int i = 127; i >= 0; --i)
-  {
-    const uint64_t bit =
-        (i >= 64) ? ((hi >> (i - 64)) & 1ULL) : ((lo >> i) & 1ULL);
-    rem = (rem << 1) | bit;
-    if (rem >= divisor)
-    {
-      rem -= divisor;
-      if (i >= 64)
-      {
-        quot |= (1ULL << (i - 64));
-      }
-      else
-      {
-        quot |= (1ULL << i);
-      }
-    }
-  }
-  return static_cast<int64_t>(quot);
-#else
-  // Fall back to long double on platforms without a wide multiply
-  // primitive. Acceptable because the result is immediately
-  // clamped to entry.remaining and re-checked against distributeRaw;
-  // any lost precision shows up as a few raw units of
-  // under-allocation, never over-allocation.
-  return static_cast<int64_t>((static_cast<long double>(a) *
-                               static_cast<long double>(b)) /
-                              static_cast<long double>(c));
-#endif
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  return a > kMax - b ? kMax : a + b;
 }
 }  // namespace
 
@@ -79,118 +35,101 @@ void OrderQueueTracker::setModel(QueueModel model, size_t depth)
   _depth = (model == QueueModel::FULL) ? std::max<size_t>(depth, 1) : 1;
 }
 
-OrderQueueTracker::Level* OrderQueueTracker::findLevel(const LevelKey& key)
+void OrderQueueTracker::setAhead(QueueEntry& entry, int64_t aheadRaw)
 {
-  for (auto& level : _levels)
+  if (entry.aheadRemaining.raw() != aheadRaw)
   {
-    if (level.key == key)
+    entry.aheadRemaining = Quantity::fromRaw(aheadRaw);
+    _anyMoved = true;
+  }
+}
+
+void OrderQueueTracker::setMarket(Level& level, Quantity market)
+{
+  const int64_t newRaw = std::max<int64_t>(market.raw(), 0);
+  const int64_t oldRaw = level.market.raw();
+  for (QueueEntry& entry : level.entries)
+  {
+    if (!level.known)
     {
-      return &level;
+      setAhead(entry, newRaw);
+      entry.aheadAtArrival = Quantity::fromRaw(newRaw);
+    }
+    else if (newRaw == 0)
+    {
+      setAhead(entry, 0);
+    }
+    else if (newRaw < oldRaw)
+    {
+      setAhead(entry, mulDivI64(entry.aheadRemaining.raw(), newRaw, oldRaw));
     }
   }
-  return nullptr;
-}
-
-OrderQueueTracker::Level& OrderQueueTracker::getOrCreateLevel(const LevelKey& key)
-{
-  if (Level* existing = findLevel(key))
-  {
-    return *existing;
-  }
-  _levels.push_back(Level{.key = key, .totalQty = Quantity{}, .entries = {}});
-  return _levels.back();
-}
-
-void OrderQueueTracker::compact()
-{
-  _levels.erase(
-      std::remove_if(_levels.begin(), _levels.end(),
-                     [](const Level& l)
-                     { return l.entries.empty(); }),
-      _levels.end());
+  level.market = Quantity::fromRaw(newRaw);
+  level.known = true;
 }
 
 void OrderQueueTracker::addOrder(SymbolId symbol, Side side, Price levelPrice,
-                                 OrderId orderId, Quantity qty, Quantity levelQtyNow)
+                                 OrderId orderId, Quantity qty,
+                                 std::optional<Quantity> levelQtyNow)
 {
   if (!_enabled)
   {
     return;
   }
+  removeOrder(orderId);
 
-  LevelKey key{.symbol = symbol, .side = side, .priceRaw = levelPrice.raw()};
-  Level& level = getOrCreateLevel(key);
-  level.totalQty = levelQtyNow;
-  level.entries.push_back(QueueEntry{.orderId = orderId,
-                                     .remaining = qty,
-                                     .aheadRemaining = levelQtyNow,
-                                     .aheadAtArrival = levelQtyNow});
+  const auto level = _levels.try_emplace({symbol, side, levelPrice.raw()}).first;
+  if (levelQtyNow)
+  {
+    setMarket(level->second, *levelQtyNow);
+  }
+  const Quantity ahead = level->second.market;
+  auto& entries = level->second.entries;
+  entries.push_back(QueueEntry{.orderId = orderId,
+                               .remaining = qty,
+                               .aheadRemaining = ahead,
+                               .aheadAtArrival = ahead,
+                               .aheadReported = ahead});
+  _places.insert_or_assign(orderId, Place{level, std::prev(entries.end())});
 }
 
 void OrderQueueTracker::removeOrder(OrderId orderId)
 {
-  if (!_enabled)
+  const auto place = _places.find(orderId);
+  if (place == _places.end())
   {
     return;
   }
-
-  for (auto& level : _levels)
+  const auto [level, entry] = place->second;
+  _places.erase(place);
+  level->second.entries.erase(entry);
+  if (level->second.entries.empty())
   {
-    for (auto it = level.entries.begin(); it != level.entries.end(); ++it)
-    {
-      if (it->orderId == orderId)
-      {
-        level.entries.erase(it);
-        compact();
-        return;
-      }
-    }
+    _levels.erase(level);
   }
 }
 
 void OrderQueueTracker::resizeOrder(OrderId orderId, Quantity newRemaining)
 {
-  if (!_enabled)
+  const auto place = _places.find(orderId);
+  if (place != _places.end())
   {
-    return;
-  }
-
-  for (auto& level : _levels)
-  {
-    for (auto it = level.entries.begin(); it != level.entries.end(); ++it)
-    {
-      if (it->orderId != orderId)
-      {
-        continue;
-      }
-      if (newRemaining.raw() <= 0)
-      {
-        level.entries.erase(it);
-        compact();
-        return;
-      }
-      if (newRemaining.raw() < it->remaining.raw())
-      {
-        it->remaining = newRemaining;
-      }
-      return;
-    }
+    Quantity& remaining = place->second.entry->remaining;
+    remaining = std::clamp(newRemaining, Quantity{}, remaining);
   }
 }
 
 void OrderQueueTracker::renameOrder(OrderId from, OrderId to)
 {
-  for (auto& level : _levels)
+  if (from == to || !_places.contains(from))
   {
-    for (auto& entry : level.entries)
-    {
-      if (entry.orderId == from)
-      {
-        entry.orderId = to;
-        return;
-      }
-    }
+    return;
   }
+  removeOrder(to);
+  auto place = _places.extract(from);
+  place.key() = to;
+  place.mapped().entry->orderId = to;
+  _places.insert(std::move(place));
 }
 
 void OrderQueueTracker::refreshOrder(SymbolId symbol, Side side, Price levelPrice,
@@ -200,374 +139,318 @@ void OrderQueueTracker::refreshOrder(SymbolId symbol, Side side, Price levelPric
   {
     return;
   }
-
-  LevelKey key{.symbol = symbol, .side = side, .priceRaw = levelPrice.raw()};
-  Level& level = getOrCreateLevel(key);
-  // Everything still resting at the level is ahead of a tranche sent to the
-  // back; a retained tranche inherits the front position the consumed one held.
-  const Quantity ahead = toBack ? level.totalQty : Quantity{};
-
-  for (auto& entry : level.entries)
+  const auto place = _places.find(orderId);
+  if (place == _places.end())
   {
-    if (entry.orderId == orderId)
-    {
-      entry.remaining = qty;
-      entry.aheadRemaining = ahead;
-      entry.aheadAtArrival = ahead;
-      return;
-    }
+    addOrder(symbol, side, levelPrice, orderId, qty, std::nullopt);
+    return;
   }
-  level.entries.push_back(QueueEntry{.orderId = orderId,
-                                     .remaining = qty,
-                                     .aheadRemaining = ahead,
-                                     .aheadAtArrival = ahead});
+  const auto [at, entry] = place->second;
+  Level& level = at->second;
+  entry->remaining = qty;
+  if (toBack)
+  {
+    level.entries.splice(level.entries.end(), level.entries, entry);
+    entry->aheadRemaining = level.market;
+    entry->aheadAtArrival = level.market;
+  }
+  _anyMoved = true;
 }
 
 void OrderQueueTracker::onTrade(SymbolId symbol, Price price, Quantity tradeQty,
-                                Side aggressorSide,
-                                std::vector<std::pair<OrderId, Quantity>>& filled)
+                                Side aggressorSide, Fills& filled)
 {
   // A print has one aggressor and one resting counterparty. A buyer who lifts
   // the offer trades against resting asks, a seller who hits the bid trades
   // against resting bids. Matching a print against both sides of a level would
   // let a two-sided quote trade with itself.
   const Side restingSide = (aggressorSide == Side::BUY) ? Side::SELL : Side::BUY;
-  matchTrade(symbol, price, tradeQty, &restingSide, filled);
+  matchTrade({symbol, restingSide, price.raw()}, tradeQty, filled);
 }
 
-void OrderQueueTracker::onTradeAggressorUnknown(
-    SymbolId symbol, Price price, Quantity tradeQty,
-    std::vector<std::pair<OrderId, Quantity>>& filled)
+void OrderQueueTracker::onTradeAggressorUnknown(SymbolId symbol, Price price,
+                                                Quantity tradeQty, Fills& filled)
 {
-  matchTrade(symbol, price, tradeQty, nullptr, filled);
+  matchTrade({symbol, Side::BUY, price.raw()}, tradeQty, filled);
+  matchTrade({symbol, Side::SELL, price.raw()}, tradeQty, filled);
 }
 
-void OrderQueueTracker::matchTrade(SymbolId symbol, Price price, Quantity tradeQty,
-                                   const Side* restingSide,
-                                   std::vector<std::pair<OrderId, Quantity>>& filled)
+void OrderQueueTracker::matchTrade(const LevelKey& key, Quantity tradeQty, Fills& filled)
 {
   if (!_enabled || tradeQty.raw() <= 0)
   {
     return;
   }
-
-  for (auto& level : _levels)
+  const auto found = _levels.find(key);
+  if (found == _levels.end() || !found->second.known)
   {
-    if (level.key.symbol != symbol || level.key.priceRaw != price.raw() ||
-        (restingSide != nullptr && level.key.side != *restingSide))
-    {
-      continue;
-    }
+    return;
+  }
+  Level& level = found->second;
+  const int64_t tradeRaw = tradeQty.raw();
+  switch (_model)
+  {
+    case QueueModel::PRO_RATA:
+    case QueueModel::PRO_RATA_WITH_FIFO:
+    case QueueModel::TOP_PRO_LMM:
+    case QueueModel::PRO_RATA_WITH_PRIORITY:
+      splitBySize(level, tradeRaw, filled);
+      break;
+    default:
+      passAlongQueue(level, tradeRaw, filled);
+      break;
+  }
+  level.market = Quantity::fromRaw(std::max<int64_t>(level.market.raw() - tradeRaw, 0));
+}
 
-    int64_t remainingRaw = tradeQty.raw();
+void OrderQueueTracker::passAlongQueue(Level& level, int64_t tradeRaw, Fills& filled)
+{
+  int64_t left = tradeRaw;
+  int64_t eaten = 0;  // market volume in front of the order at hand that traded
+  for (QueueEntry& entry : level.entries)
+  {
+    const int64_t aheadRaw = entry.aheadRemaining.raw();
+    const int64_t step = std::min(std::max<int64_t>(aheadRaw - eaten, 0), left);
+    eaten += step;
+    left -= step;
+    setAhead(entry, std::max<int64_t>(aheadRaw - eaten, 0));
 
-    // FIFO portion: applies to all entries in NONE/TOB/FULL, and to
-    // the first _fifoTopN entries in PRO_RATA_WITH_FIFO. Pure
-    // PRO_RATA, TOP_PRO_LMM, and PRO_RATA_WITH_PRIORITY skip this
-    // loop entirely (fifoCount=0).
-    size_t fifoCount = 0;
-    switch (_model)
+    const int64_t fillRaw = std::min(entry.remaining.raw(), left);
+    if (fillRaw > 0)
     {
-      case QueueModel::PRO_RATA:
-      case QueueModel::TOP_PRO_LMM:
-      case QueueModel::PRO_RATA_WITH_PRIORITY:
-        fifoCount = 0;
-        break;
-      case QueueModel::PRO_RATA_WITH_FIFO:
-        fifoCount = std::min(_fifoTopN, level.entries.size());
-        break;
-      default:
-        fifoCount = level.entries.size();
-        break;
-    }
-    for (size_t i = 0; i < fifoCount && remainingRaw > 0; ++i)
-    {
-      auto& entry = level.entries[i];
-      const int64_t aheadConsumed = std::min(entry.aheadRemaining.raw(), remainingRaw);
-      entry.aheadRemaining = Quantity::fromRaw(entry.aheadRemaining.raw() - aheadConsumed);
-      remainingRaw -= aheadConsumed;
-      if (remainingRaw <= 0 || entry.aheadRemaining.raw() > 0)
-      {
-        continue;
-      }
-      const int64_t fillRaw = std::min(entry.remaining.raw(), remainingRaw);
-      if (fillRaw > 0)
-      {
-        entry.remaining = Quantity::fromRaw(entry.remaining.raw() - fillRaw);
-        remainingRaw -= fillRaw;
-        filled.emplace_back(entry.orderId, Quantity::fromRaw(fillRaw));
-      }
-    }
-
-    // Pro-rata portion: distribute remainingRaw across entries from
-    // fifoCount onward, weighted by entry.remaining.
-    if (remainingRaw > 0 && fifoCount < level.entries.size() &&
-        (_model == QueueModel::PRO_RATA || _model == QueueModel::PRO_RATA_WITH_FIFO))
-    {
-      int64_t totalRest = 0;
-      for (size_t i = fifoCount; i < level.entries.size(); ++i)
-      {
-        totalRest += level.entries[i].remaining.raw();
-      }
-      if (totalRest > 0)
-      {
-        const int64_t distributeRaw = std::min(remainingRaw, totalRest);
-        int64_t allocated = 0;
-        for (size_t i = fifoCount; i < level.entries.size() && allocated < distributeRaw; ++i)
-        {
-          auto& entry = level.entries[i];
-          // Proportional share rounded down to the nearest raw unit.
-          int64_t share = mulDiv64(entry.remaining.raw(), distributeRaw, totalRest);
-          if (share > entry.remaining.raw())
-          {
-            share = entry.remaining.raw();
-          }
-          if (allocated + share > distributeRaw)
-          {
-            share = distributeRaw - allocated;
-          }
-          if (share > 0)
-          {
-            entry.remaining = Quantity::fromRaw(entry.remaining.raw() - share);
-            allocated += share;
-            filled.emplace_back(entry.orderId, Quantity::fromRaw(share));
-          }
-        }
-        remainingRaw -= allocated;
-      }
-    }
-
-    // TOP_PRO_LMM: head order gets up to topShare * tradeQty (capped
-    // by its remaining); the rest distributes pro-rata across the
-    // tail with each entry's weight = remaining × priorityMultiplier,
-    // and LMM ids carry an additional bonus multiplier.
-    if (remainingRaw > 0 && !level.entries.empty() &&
-        _model == QueueModel::TOP_PRO_LMM)
-    {
-      auto& topEntry = level.entries.front();
-      const int64_t topShareRaw = static_cast<int64_t>(
-          static_cast<double>(tradeQty.raw()) * _topPriorityShare);
-      int64_t topAlloc = std::min(topShareRaw, topEntry.remaining.raw());
-      if (topAlloc > remainingRaw)
-      {
-        topAlloc = remainingRaw;
-      }
-      if (topAlloc > 0)
-      {
-        topEntry.remaining = Quantity::fromRaw(topEntry.remaining.raw() - topAlloc);
-        remainingRaw -= topAlloc;
-        filled.emplace_back(topEntry.orderId, Quantity::fromRaw(topAlloc));
-      }
-      // Tail pro-rata with priority + LMM bonus.
-      if (remainingRaw > 0 && level.entries.size() > 1)
-      {
-        double totalWeight = 0.0;
-        for (size_t i = 1; i < level.entries.size(); ++i)
-        {
-          const auto& e = level.entries[i];
-          double mult = orderPriorityMultiplier(e.orderId);
-          if (isLmm(e.orderId))
-          {
-            mult *= _lmmBonusMultiplier;
-          }
-          totalWeight += static_cast<double>(e.remaining.raw()) * mult;
-        }
-        if (totalWeight > 0.0)
-        {
-          const int64_t distribute = remainingRaw;
-          int64_t allocated = 0;
-          for (size_t i = 1; i < level.entries.size() && allocated < distribute; ++i)
-          {
-            auto& entry = level.entries[i];
-            double mult = orderPriorityMultiplier(entry.orderId);
-            if (isLmm(entry.orderId))
-            {
-              mult *= _lmmBonusMultiplier;
-            }
-            const double weight = static_cast<double>(entry.remaining.raw()) * mult;
-            int64_t share = static_cast<int64_t>(
-                static_cast<double>(distribute) * weight / totalWeight);
-            if (share > entry.remaining.raw())
-            {
-              share = entry.remaining.raw();
-            }
-            if (allocated + share > distribute)
-            {
-              share = distribute - allocated;
-            }
-            if (share > 0)
-            {
-              entry.remaining = Quantity::fromRaw(entry.remaining.raw() - share);
-              allocated += share;
-              filled.emplace_back(entry.orderId, Quantity::fromRaw(share));
-            }
-          }
-          remainingRaw -= allocated;
-        }
-      }
-    }
-
-    // PRO_RATA_WITH_PRIORITY: every entry gets weight = remaining ×
-    // priorityMultiplier (defaults to 1.0). Distribution is otherwise
-    // identical to PRO_RATA.
-    if (remainingRaw > 0 && !level.entries.empty() &&
-        _model == QueueModel::PRO_RATA_WITH_PRIORITY)
-    {
-      double totalWeight = 0.0;
-      for (const auto& e : level.entries)
-      {
-        const double mult = orderPriorityMultiplier(e.orderId);
-        totalWeight += static_cast<double>(e.remaining.raw()) * mult;
-      }
-      if (totalWeight > 0.0)
-      {
-        const int64_t distribute = remainingRaw;
-        int64_t allocated = 0;
-        for (size_t i = 0; i < level.entries.size() && allocated < distribute; ++i)
-        {
-          auto& entry = level.entries[i];
-          const double mult = orderPriorityMultiplier(entry.orderId);
-          const double weight = static_cast<double>(entry.remaining.raw()) * mult;
-          int64_t share = static_cast<int64_t>(
-              static_cast<double>(distribute) * weight / totalWeight);
-          if (share > entry.remaining.raw())
-          {
-            share = entry.remaining.raw();
-          }
-          if (allocated + share > distribute)
-          {
-            share = distribute - allocated;
-          }
-          if (share > 0)
-          {
-            entry.remaining = Quantity::fromRaw(entry.remaining.raw() - share);
-            allocated += share;
-            filled.emplace_back(entry.orderId, Quantity::fromRaw(share));
-          }
-        }
-        remainingRaw -= allocated;
-      }
-    }
-
-    level.entries.erase(std::remove_if(level.entries.begin(), level.entries.end(),
-                                       [](const QueueEntry& e)
-                                       { return e.remaining.raw() <= 0; }),
-                        level.entries.end());
-    if (level.totalQty.raw() > tradeQty.raw())
-    {
-      level.totalQty = Quantity::fromRaw(level.totalQty.raw() - tradeQty.raw());
-    }
-    else
-    {
-      level.totalQty = Quantity::fromRaw(0);
+      entry.remaining = Quantity::fromRaw(entry.remaining.raw() - fillRaw);
+      left -= fillRaw;
+      filled.emplace_back(entry.orderId, Quantity::fromRaw(fillRaw));
     }
   }
+}
+
+int64_t OrderQueueTracker::weightRaw(const QueueEntry& entry) const
+{
+  double multiplier = 1.0;
+  if (_model == QueueModel::TOP_PRO_LMM || _model == QueueModel::PRO_RATA_WITH_PRIORITY)
+  {
+    multiplier = orderPriorityMultiplier(entry.orderId);
+  }
+  if (_model == QueueModel::TOP_PRO_LMM && isLmm(entry.orderId))
+  {
+    multiplier *= _lmmBonusMultiplier;
+  }
+  if (multiplier == 1.0)
+  {
+    return entry.remaining.raw();
+  }
+  constexpr double kMaxWeight = 1e18;
+  const double weight = static_cast<double>(entry.remaining.raw()) * multiplier;
+  return weight > 0.0 ? static_cast<int64_t>(std::min(weight, kMaxWeight)) : 0;
+}
+
+void OrderQueueTracker::splitBySize(Level& level, int64_t tradeRaw, Fills& filled)
+{
+  const int64_t marketRaw = level.market.raw();
+  int64_t left = tradeRaw;
+  int64_t filledRaw = 0;
+  const auto fill = [&](QueueEntry& entry, int64_t shareRaw)
+  {
+    const int64_t fillRaw = std::min({shareRaw, entry.remaining.raw(), left});
+    if (fillRaw > 0)
+    {
+      entry.remaining = Quantity::fromRaw(entry.remaining.raw() - fillRaw);
+      left -= fillRaw;
+      filledRaw += fillRaw;
+      filled.emplace_back(entry.orderId, Quantity::fromRaw(fillRaw));
+    }
+  };
+
+  int64_t levelRaw = marketRaw;
+  for (const QueueEntry& entry : level.entries)
+  {
+    levelRaw = addSaturating(levelRaw, entry.remaining.raw());
+  }
+  if (tradeRaw >= levelRaw)
+  {
+    for (QueueEntry& entry : level.entries)
+    {
+      fill(entry, entry.remaining.raw());
+    }
+  }
+  else
+  {
+    const QueueEntry* served = nullptr;  // took the share of the top order
+    if (_model == QueueModel::PRO_RATA_WITH_FIFO)
+    {
+      size_t turns = _fifoTopN;
+      for (QueueEntry& entry : level.entries)
+      {
+        if (turns == 0 || entry.aheadRemaining.raw() > 0)
+        {
+          break;
+        }
+        if (entry.remaining.raw() > 0)
+        {
+          fill(entry, entry.remaining.raw());
+          --turns;
+        }
+      }
+    }
+    else if (_model == QueueModel::TOP_PRO_LMM)
+    {
+      const auto top = std::ranges::find_if(level.entries, [](const QueueEntry& entry)
+                                            { return entry.remaining.raw() > 0; });
+      const auto shareRaw = static_cast<int64_t>(
+          static_cast<double>(tradeRaw) * std::clamp(_topPriorityShare, 0.0, 1.0));
+      if (top != level.entries.end() && top->aheadRemaining.raw() == 0)
+      {
+        fill(*top, shareRaw);
+        served = &*top;
+      }
+      else
+      {
+        // It belongs to the market order at the front.
+        left -= std::min(shareRaw, left);
+      }
+    }
+
+    const int64_t splitRaw = left;
+    int64_t weights = marketRaw;
+    for (const QueueEntry& entry : level.entries)
+    {
+      weights = &entry == served ? weights : addSaturating(weights, weightRaw(entry));
+    }
+    for (QueueEntry& entry : level.entries)
+    {
+      if (&entry != served && weights > 0)
+      {
+        fill(entry, mulDivI64(splitRaw, weightRaw(entry), weights));
+      }
+    }
+  }
+
+  if (marketRaw > 0)
+  {
+    const int64_t restRaw = marketRaw - std::min(marketRaw, tradeRaw - filledRaw);
+    for (QueueEntry& entry : level.entries)
+    {
+      setAhead(entry, mulDivI64(entry.aheadRemaining.raw(), restRaw, marketRaw));
+    }
+  }
+}
+
+void OrderQueueTracker::onLevelSwept(OrderId orderId)
+{
+  const auto place = _places.find(orderId);
+  if (place == _places.end())
+  {
+    return;
+  }
+  Level& level = place->second.level->second;
+  if (!level.known || !level.market.isZero() || !place->second.entry->aheadRemaining.isZero())
+  {
+    setMarket(level, Quantity{});
+  }
+}
+
+void OrderQueueTracker::clear()
+{
+  _places.clear();
+  _levels.clear();
+  _anyMoved = false;
 }
 
 void OrderQueueTracker::onLevelUpdate(SymbolId symbol, Side side, Price price,
                                       Quantity newQty)
 {
-  if (!_enabled)
+  if (const auto level = _levels.find({symbol, side, price.raw()}); level != _levels.end())
   {
-    return;
-  }
-
-  LevelKey key{.symbol = symbol, .side = side, .priceRaw = price.raw()};
-  Level* level = findLevel(key);
-  if (!level)
-  {
-    return;
-  }
-
-  const int64_t oldQtyRaw = level->totalQty.raw();
-  const int64_t newQtyRaw = newQty.raw();
-
-  if (newQtyRaw >= oldQtyRaw)
-  {
-    level->totalQty = newQty;
-    return;
-  }
-
-  const int64_t shrinkRaw = oldQtyRaw - newQtyRaw;
-  int64_t totalAhead = 0;
-  for (const auto& entry : level->entries)
-  {
-    totalAhead += entry.aheadRemaining.raw();
-  }
-
-  if (totalAhead > 0)
-  {
-    for (auto& entry : level->entries)
-    {
-      const int64_t reduce = mulDivI64(entry.aheadRemaining.raw(), shrinkRaw, totalAhead);
-      const int64_t newAhead = entry.aheadRemaining.raw() - reduce;
-      entry.aheadRemaining = Quantity::fromRaw(std::max<int64_t>(newAhead, 0));
-    }
-  }
-
-  level->totalQty = newQty;
-}
-
-void OrderQueueTracker::snapshotAll(std::vector<QueueSnapshot>& out) const
-{
-  out.clear();
-  if (!_enabled)
-  {
-    return;
-  }
-  for (const auto& level : _levels)
-  {
-    for (const auto& entry : level.entries)
-    {
-      out.push_back(QueueSnapshot{.orderId = entry.orderId,
-                                  .ahead = entry.aheadRemaining,
-                                  .total = level.totalQty,
-                                  .aheadAtArrival = entry.aheadAtArrival});
-    }
+    setMarket(level->second, newQty);
   }
 }
 
-void OrderQueueTracker::trackedPrices(SymbolId symbol, Side side,
-                                      std::vector<Price>& out) const
+void OrderQueueTracker::onBook(SymbolId symbol, Side side, std::span<const BookLevel> levels)
 {
-  if (!_enabled)
+  if (_levels.empty())
   {
     return;
   }
-  for (const auto& level : _levels)
+  const auto first = _levels.lower_bound({symbol, side, std::numeric_limits<int64_t>::min()});
+  const auto last = _levels.upper_bound({symbol, side, std::numeric_limits<int64_t>::max()});
+
+  // Both go from the best price to the deepest.
+  const auto apply = [&](auto ours, auto end, auto deeper)
   {
-    if (level.key.symbol != symbol || level.key.side != side)
+    auto shown = levels.begin();
+    for (; ours != end; ++ours)
     {
-      continue;
+      const int64_t priceRaw = ours->first.priceRaw;
+      while (shown != levels.end() && deeper(priceRaw, shown->price.raw()))
+      {
+        ++shown;
+      }
+      if (shown == levels.end() && !levels.empty())
+      {
+        return;
+      }
+      const bool listed = shown != levels.end() && shown->price.raw() == priceRaw;
+      setMarket(ours->second, listed ? shown->quantity : Quantity{});
     }
-    if (level.entries.empty())
-    {
-      continue;
-    }
-    out.push_back(Price::fromRaw(level.key.priceRaw));
+  };
+  if (side == Side::BUY)
+  {
+    apply(std::make_reverse_iterator(last), std::make_reverse_iterator(first), std::less<>{});
+  }
+  else
+  {
+    apply(first, last, std::greater<>{});
   }
 }
 
 std::optional<QueueSnapshot> OrderQueueTracker::snapshot(OrderId orderId) const
 {
-  if (!_enabled)
+  const auto place = _places.find(orderId);
+  if (!_enabled || place == _places.end())
   {
     return std::nullopt;
   }
-  for (const auto& level : _levels)
+  const Level& level = place->second.level->second;
+  const QueueEntry& entry = *place->second.entry;
+  return QueueSnapshot{.orderId = orderId,
+                       .ahead = entry.aheadRemaining,
+                       .total = level.market,
+                       .aheadAtArrival = entry.aheadAtArrival,
+                       .remaining = entry.remaining,
+                       .known = level.known};
+}
+
+std::optional<Quantity> OrderQueueTracker::levelVolume(SymbolId symbol, Side side,
+                                                       Price price) const
+{
+  const auto level = _levels.find({symbol, side, price.raw()});
+  if (level == _levels.end() || !level->second.known)
   {
-    for (const auto& entry : level.entries)
-    {
-      if (entry.orderId == orderId)
-      {
-        return QueueSnapshot{.orderId = entry.orderId,
-                             .ahead = entry.aheadRemaining,
-                             .total = level.totalQty,
-                             .aheadAtArrival = entry.aheadAtArrival};
-      }
-    }
+    return std::nullopt;
   }
-  return std::nullopt;
+  return level->second.market;
+}
+
+std::optional<QueueSnapshot> OrderQueueTracker::takeMoved(OrderId orderId, double minFraction)
+{
+  const auto place = _places.find(orderId);
+  if (place == _places.end())
+  {
+    return std::nullopt;
+  }
+  QueueEntry& entry = *place->second.entry;
+  const int64_t change =
+      std::abs(entry.aheadRemaining.raw() - entry.aheadReported.raw());
+  const double arrival =
+      static_cast<double>(std::max<int64_t>(entry.aheadAtArrival.raw(), 1));
+  if (change == 0 || entry.remaining.raw() <= 0 ||
+      static_cast<double>(change) < minFraction * arrival)
+  {
+    return std::nullopt;
+  }
+  entry.aheadReported = entry.aheadRemaining;
+  return snapshot(orderId);
 }
 
 }  // namespace lrvx

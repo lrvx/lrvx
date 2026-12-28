@@ -23887,12 +23887,17 @@
         },
         {
           "kind": "method",
+          "name": "anyMoved",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
           "name": "clear",
           "parent": "OrderQueueTracker"
         },
         {
           "kind": "method",
-          "name": "compact",
+          "name": "clearMoved",
           "parent": "OrderQueueTracker"
         },
         {
@@ -23907,17 +23912,12 @@
         },
         {
           "kind": "method",
-          "name": "findLevel",
-          "parent": "OrderQueueTracker"
-        },
-        {
-          "kind": "method",
-          "name": "getOrCreateLevel",
-          "parent": "OrderQueueTracker"
-        },
-        {
-          "kind": "method",
           "name": "isLmm",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
+          "name": "levelVolume",
           "parent": "OrderQueueTracker"
         },
         {
@@ -23928,6 +23928,16 @@
         {
           "kind": "method",
           "name": "matchTrade",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
+          "name": "onBook",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
+          "name": "onLevelSwept",
           "parent": "OrderQueueTracker"
         },
         {
@@ -23952,6 +23962,11 @@
         },
         {
           "kind": "method",
+          "name": "passAlongQueue",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
           "name": "refreshOrder",
           "parent": "OrderQueueTracker"
         },
@@ -23972,6 +23987,11 @@
         },
         {
           "kind": "method",
+          "name": "setAhead",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
           "name": "setFifoTopN",
           "parent": "OrderQueueTracker"
         },
@@ -23983,6 +24003,11 @@
         {
           "kind": "method",
           "name": "setLmmOrders",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
+          "name": "setMarket",
           "parent": "OrderQueueTracker"
         },
         {
@@ -24007,7 +24032,12 @@
         },
         {
           "kind": "method",
-          "name": "snapshotAll",
+          "name": "splitBySize",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
+          "name": "takeMoved",
           "parent": "OrderQueueTracker"
         },
         {
@@ -24017,7 +24047,12 @@
         },
         {
           "kind": "method",
-          "name": "trackedPrices",
+          "name": "tracks",
+          "parent": "OrderQueueTracker"
+        },
+        {
+          "kind": "method",
+          "name": "weightRaw",
           "parent": "OrderQueueTracker"
         },
         {
@@ -26377,6 +26412,11 @@
         },
         {
           "kind": "method",
+          "name": "applyBook",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "applyConfig",
           "parent": "SimulatedExecutor"
         },
@@ -26428,6 +26468,11 @@
         {
           "kind": "method",
           "name": "bestBidPrice",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "bestFirst",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26497,6 +26542,11 @@
         },
         {
           "kind": "method",
+          "name": "collectCrossed",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "compositeLogic",
           "parent": "SimulatedExecutor"
         },
@@ -26547,11 +26597,6 @@
         },
         {
           "kind": "method",
-          "name": "driveQueueFromBarStep",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
           "name": "dropRequestsAbout",
           "parent": "SimulatedExecutor"
         },
@@ -26592,6 +26637,11 @@
         },
         {
           "kind": "method",
+          "name": "enterBook",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "executeFill",
           "parent": "SimulatedExecutor"
         },
@@ -26622,7 +26672,7 @@
         },
         {
           "kind": "method",
-          "name": "fillFromQueue",
+          "name": "fillCrossed",
           "parent": "SimulatedExecutor"
         },
         {
@@ -26757,6 +26807,16 @@
         },
         {
           "kind": "method",
+          "name": "marketVolume",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "matchTrade",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "maybeEmitMarketPositionChanges",
           "parent": "SimulatedExecutor"
         },
@@ -26853,11 +26913,6 @@
         {
           "kind": "method",
           "name": "processConditionalOrders",
-          "parent": "SimulatedExecutor"
-        },
-        {
-          "kind": "method",
-          "name": "processPendingOrders",
           "parent": "SimulatedExecutor"
         },
         {
@@ -27092,6 +27147,11 @@
         },
         {
           "kind": "method",
+          "name": "setTouch",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
           "name": "setVenueAvailability",
           "parent": "SimulatedExecutor"
         },
@@ -27103,6 +27163,16 @@
         {
           "kind": "method",
           "name": "settle",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "showDepth",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "showTouch",
           "parent": "SimulatedExecutor"
         },
         {
@@ -27188,6 +27258,11 @@
         {
           "kind": "method",
           "name": "venueAvailability",
+          "parent": "SimulatedExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "wentThrough",
           "parent": "SimulatedExecutor"
         },
         {

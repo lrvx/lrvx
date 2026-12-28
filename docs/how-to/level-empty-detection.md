@@ -3,22 +3,24 @@
 The MarketPosition state `level_empty` reports when our resting
 limit order is the only quantity left at its price. The detector
 relies on the queue tracker's view of non-our quantity at the level
-and works under both TOB and FULL queue models.
+and works under every queue model but `none`.
 
 ## When it fires
 
 `level_empty` fires when:
 
 1. The queue tracker is enabled (cfg.queueModel != NONE)
-2. The non-our quantity at our exact price is zero
+2. The data has said what rests at our exact price, and the non-our
+   quantity there is zero
 3. Either we are at best on our side, or no level on our side exists
    in the book (we are the only quote there)
 
 The detector handles the common case where a level "vanishes" from
 the book snapshot — providers usually drop levels at zero quantity
-rather than reporting `qty=0`. The simulator now zeroes out any
-tracked level that disappears from the next book snapshot so the
-queue tracker stays in sync.
+rather than reporting `qty=0`. A tracked level that is missing from a
+snapshot is empty when its price is inside the depth the snapshot
+shows. A level deeper than the snapshot reaches is not known to be
+empty and keeps what was known about it.
 
 ## Configure
 
@@ -52,7 +54,7 @@ Just enable the queue tracker — no extra config:
 ## Notes
 
 - Under `queue_model=none` the detector returns `unknown` for
-  level-empty queries; you need TOB or FULL to get this signal.
+  level-empty queries; you need a queue model to get this signal.
 - "Non-our quantity" is tracked from the book snapshots you feed
   into the executor. The simulator never publishes our own resting
   orders to its own book, so the level's `totalQty` represents

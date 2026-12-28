@@ -76,6 +76,7 @@ TEST(IcebergOrders, VisibleSliceFillsThenRefreshesAtomically)
   ex.setQueueModel(QueueModel::FULL, 4);
   Capture cap;
   wire(ex, cap);
+  pushBook(ex, 99.0, 1.0, 101.0, 1.0);
 
   // 10 total, 2 visible per slice.
   ex.submitOrder(makeIceberg(1, Side::BUY, 100.0, 10.0, 2.0));
@@ -96,6 +97,7 @@ TEST(IcebergOrders, FullOrderFillsViaSuccessiveRefreshes)
   ex.setQueueModel(QueueModel::FULL, 4);
   Capture cap;
   wire(ex, cap);
+  pushBook(ex, 99.0, 1.0, 101.0, 1.0);
 
   ex.submitOrder(makeIceberg(1, Side::BUY, 100.0, 6.0, 2.0));
 
@@ -155,6 +157,7 @@ TEST(IcebergOrders, RefreshLatencyDelaysExposure)
   SimulatedExecutor ex(clock);
   ex.setQueueModel(QueueModel::FULL, 4);
   ex.setIcebergRefreshLatency(1000);  // 1µs
+  pushBook(ex, 99.0, 1.0, 101.0, 1.0);
 
   ex.submitOrder(makeIceberg(1, Side::BUY, 100.0, 4.0, 2.0));
   EXPECT_EQ(ex.icebergHiddenRemainingRaw(1), Quantity::fromDouble(2.0).raw());
@@ -180,6 +183,7 @@ TEST(IcebergOrders, SizeRandomisationZeroIsDeterministic)
   SimulatedExecutor ex(clock);
   ex.setQueueModel(QueueModel::FULL, 4);
   EXPECT_DOUBLE_EQ(ex.icebergSizeRandomisationPct(), 0.0);
+  pushBook(ex, 99.0, 1.0, 101.0, 1.0);
 
   ex.submitOrder(makeIceberg(1, Side::BUY, 100.0, 4.0, 1.0));
   EXPECT_EQ(ex.icebergHiddenRemainingRaw(1), Quantity::fromDouble(3.0).raw());
@@ -201,6 +205,7 @@ TEST(IcebergOrders, SizeRandomisationKeepsSlicesWithinBound)
   ex.setQueueModel(QueueModel::FULL, 4);
   ex.setIcebergSizeRandomisationPct(0.10);
   ex.setIcebergJitterSeed(42);
+  pushBook(ex, 99.0, 1.0, 101.0, 1.0);
 
   // Total 200 visible-10 → ~20 refreshes worth of jitter draws.
   ex.submitOrder(makeIceberg(1, Side::BUY, 100.0, 200.0, 10.0));

@@ -36,7 +36,7 @@ All scenarios match → exit 0. Any divergence → exit 1, with a per-field diff
 
 The gate is intentionally small. It does not exercise:
 
-- Resting-limit fills. Resting limits fill against book liquidity, not the trade feed, and the gate's tape is trades-only; a book-driven scenario needs a tape format that carries snapshots.
+- Queue fills. The gate's tape is trades-only, and a trade at the price of a resting order moves a queue only when a book has said how long it is; a book-driven scenario needs a tape format that carries snapshots.
 - Multi-strategy composition.
 - Live ↔ backtest equivalence proper. A separate phase tracks that work: a captured live tape replayed through the engine, comparing against the live-side fill log.
 

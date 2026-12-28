@@ -159,8 +159,8 @@ TEST(ExecutorFillReentrancy, CancelFromInsideAFillCallbackLeavesTheRestIntact)
   EXPECT_EQ(canceled[0], 10u);
   EXPECT_EQ(canceled[1], 11u);
 
-  // Order 12 is untouched and still fills when the book reaches it.
-  exec.onTrade(1, Price::fromDouble(96.0), Quantity::fromDouble(5.0), false);
+  // Order 12 is untouched and still fills when the price goes past it.
+  exec.onTrade(1, Price::fromDouble(95.0), Quantity::fromDouble(5.0), false);
   bool filled12 = false;
   for (const auto& f : exec.fills())
   {

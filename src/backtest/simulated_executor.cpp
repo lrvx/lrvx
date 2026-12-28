@@ -48,6 +48,13 @@ bool fillsAsLimit(OrderType type)
          type == OrderType::TAKE_PROFIT_LIMIT;
 }
 
+// Past every price of one side of a book.
+int64_t deepestRaw(Side side)
+{
+  return side == Side::BUY ? std::numeric_limits<int64_t>::min()
+                           : std::numeric_limits<int64_t>::max();
+}
+
 // Whether the deadline of a good-till-date order is at `atNs` or earlier.
 bool ranOut(const Order& order, int64_t atNs)
 {
@@ -286,8 +293,8 @@ void SimulatedExecutor::reset()
   _linkedCancel = false;
   _endedLegs.clear();
   _orderTimestamps.clear();
-  _lastEmittedQueueAheadRaw.clear();
   _lastEmittedMarketPosition.clear();
+  _positionsStale = false;
   _brackets.clear();
   _legToBracket.clear();
   _bracketTemplates.clear();
@@ -833,18 +840,6 @@ void SimulatedExecutor::finishSubmission(const Order& order, std::optional<int64
 void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrivedNs,
                                    bool waitsForTrigger)
 {
-  const auto refuse = [&](const char* reason)
-  {
-    if (arrival == Arrival::REPLACED)
-    {
-      finishOrder(order, OrderEventStatus::CANCELED);
-      return;
-    }
-    _iceberg.erase(order.id);
-    dropRequestsAbout(order.id);
-    emitRejected(order, reason);
-  };
-
   if (takeEndedLeg(order.id))
   {
     finishOrder(order, OrderEventStatus::CANCELED);
@@ -867,15 +862,32 @@ void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrived
     emitEvent(OrderEventStatus::PENDING_TRIGGER, order);
     return;
   }
+  enterBook(order, arrival);
+}
+
+void SimulatedExecutor::enterBook(Order& order, Arrival arrival, int64_t triggerBoundRaw)
+{
+  const auto refuse = [&](const char* reason)
+  {
+    if (arrival == Arrival::REPLACED)
+    {
+      finishOrder(order, OrderEventStatus::CANCELED);
+      return;
+    }
+    _iceberg.erase(order.id);
+    dropRequestsAbout(order.id);
+    emitRejected(order, reason);
+  };
+  const bool limited = fillsAsLimit(order.type);
 
   // POST_ONLY: reject any limit that would cross the book (taker semantics
   // are not allowed for post-only). Real exchanges reject these on submit;
   // the simulator must do the same so backtests don't silently fill them
   // as makers via the queue tracker on subsequent ticks.
-  if (order.type == OrderType::LIMIT && order.timeInForce == TimeInForce::POST_ONLY &&
-      crossesBook(order))
+  if (limited && order.timeInForce == TimeInForce::POST_ONLY &&
+      crossesBook(order, triggerBoundRaw))
   {
-    refuse(arrival == Arrival::ACKNOWLEDGED ? "late_post_only_crossed" : "");
+    refuse(arrival == Arrival::SUBMITTED ? "" : "late_post_only_crossed");
     return;
   }
 
@@ -886,11 +898,11 @@ void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrived
   //   SinglePrice — accept only if TOB price exactly matches the
   //                 order's limit AND TOB qty >= order qty; otherwise
   //                 reject with "fok_unfillable".
-  if (order.type == OrderType::LIMIT && order.timeInForce == TimeInForce::FOK)
+  if (limited && order.timeInForce == TimeInForce::FOK)
   {
     const MarketState& state = getMarketState(order.symbol);
     const bool buys = order.side == Side::BUY;
-    const bool canCross = crossesBook(order);
+    const bool canCross = crossesBook(order, triggerBoundRaw);
     const bool exactLevel =
         order.price.raw() == (buys ? state.bestAskRaw : state.bestBidRaw);
     const bool sizeOk = (buys ? state.bestAskQtyRaw : state.bestBidQtyRaw) >=
@@ -905,13 +917,14 @@ void SimulatedExecutor::placeOrder(Order order, Arrival arrival, int64_t arrived
 
   // The order is arriving, not resting: if it crosses, it is the aggressor and
   // it pays the touch.
-  if (tryFillOrder(order, /*resting=*/false))
+  if (tryFillOrder(order, triggerBoundRaw))
   {
     return;
   }
   // IOC: cancel what did not trade instead of resting it.
-  if (order.type == OrderType::LIMIT && order.timeInForce == TimeInForce::IOC)
+  if (limited && order.timeInForce == TimeInForce::IOC)
   {
+    takeEndedLeg(order.id);
     finishOrder(order, OrderEventStatus::CANCELED);
     return;
   }
@@ -944,35 +957,32 @@ TrailingState SimulatedExecutor::startTrailing(const Order& order)
 void SimulatedExecutor::restOrder(const Order& order)
 {
   // A limit joins the queue at its level. An order the tracker never heard of
-  // would report LevelEmpty however much depth rested there, and prints would
-  // never advance it.
+  // would wait behind nothing.
   if (fillsAsLimit(order.type) && _queueTracker.enabled())
   {
-    const MarketState& state = getMarketState(order.symbol);
-    Quantity levelQty{};
-    if (order.side == Side::BUY && state.hasBid && order.price.raw() == state.bestBidRaw)
-    {
-      levelQty = Quantity::fromRaw(state.bestBidQtyRaw);
-    }
-    else if (order.side == Side::SELL && state.hasAsk && order.price.raw() == state.bestAskRaw)
-    {
-      levelQty = Quantity::fromRaw(state.bestAskQtyRaw);
-    }
     _queueTracker.addOrder(order.symbol, order.side, order.price, order.id,
-                           Quantity::fromRaw(exposedRaw(order)), levelQty);
-    // Seed last-emitted with the arrival ahead so the first
-    // queue-position event fires only after a real movement.
-    _lastEmittedQueueAheadRaw[order.id] = levelQty.raw();
+                           Quantity::fromRaw(exposedRaw(order)),
+                           marketVolume(order.symbol, order.side, order.price));
   }
+  _positionsStale = true;
   _pending_orders.push_back(order);
   noteExpiry(order);
 }
 
-bool SimulatedExecutor::crossesBook(const Order& order)
+bool SimulatedExecutor::crossesBook(const Order& order, int64_t triggerBoundRaw)
 {
+  const bool buys = order.side == Side::BUY;
+  // A stop-limit armed at a price past its own limit cannot trade there: it
+  // waits at the limit, which is what a venue does with a stop-limit triggered
+  // on a gap.
+  if (triggerBoundRaw != 0 && (buys ? triggerBoundRaw > order.price.raw()
+                                    : triggerBoundRaw < order.price.raw()))
+  {
+    return false;
+  }
   const MarketState& state = getMarketState(order.symbol);
-  return order.side == Side::BUY ? state.hasAsk && order.price.raw() >= state.bestAskRaw
-                                 : state.hasBid && order.price.raw() <= state.bestBidRaw;
+  return buys ? state.hasAsk && order.price.raw() >= state.bestAskRaw
+              : state.hasBid && order.price.raw() <= state.bestBidRaw;
 }
 
 bool SimulatedExecutor::preventSelfTrade(Order& order)
@@ -1490,7 +1500,6 @@ void SimulatedExecutor::detach(OrderId orderId)
   std::erase_if(_trailing_states, [&](const auto& state)
                 { return state.first == orderId; });
   _queueTracker.removeOrder(orderId);
-  _lastEmittedQueueAheadRaw.erase(orderId);
   _lastEmittedMarketPosition.erase(orderId);
   _iceberg.erase(orderId);
 }
@@ -1518,7 +1527,6 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to)
   };
   move(_orderTimestamps);
   move(_iceberg);
-  move(_lastEmittedQueueAheadRaw);
   move(_lastEmittedMarketPosition);
   _queueTracker.renameOrder(from, to);
   const auto rename = [&](OrderId& id)
@@ -2035,204 +2043,139 @@ bool SimulatedExecutor::feedAllowed(bool (VenueAvailability::*gate)(int64_t))
 void SimulatedExecutor::onBookUpdate(SymbolId symbol, const std::pmr::vector<BookLevel>& bids,
                                      const std::pmr::vector<BookLevel>& asks)
 {
-  if (!feedAllowed(&VenueAvailability::bookUpdatesAllowed))
-  {
-    return;
-  }
-  MarketState& state = getMarketState(symbol);
-
-  state.hasBid = !bids.empty();
-  state.hasAsk = !asks.empty();
-  if (state.hasBid)
-  {
-    state.bestBidRaw = bids[0].price.raw();
-    state.bestBidQtyRaw = bids[0].quantity.raw();
-  }
-  if (state.hasAsk)
-  {
-    state.bestAskRaw = asks[0].price.raw();
-    state.bestAskQtyRaw = asks[0].quantity.raw();
-  }
-
-  // Snapshot the visible ladder. Takers eat it, so it is replaced wholesale on
-  // every update: what an order consumed is restored by the next book event,
-  // which is the venue reporting the level again.
-  {
-    DepthLadder& ladder = _ladders[symbol];
-    ladder.bids.clear();
-    ladder.asks.clear();
-    ladder.bids.reserve(bids.size());
-    ladder.asks.reserve(asks.size());
-    for (const auto& lvl : bids)
-    {
-      if (lvl.quantity.raw() > 0)
-      {
-        ladder.bids.emplace_back(lvl.price.raw(), lvl.quantity.raw());
-      }
-    }
-    for (const auto& lvl : asks)
-    {
-      if (lvl.quantity.raw() > 0)
-      {
-        ladder.asks.emplace_back(lvl.price.raw(), lvl.quantity.raw());
-      }
-    }
-  }
-
-  if (_queueTracker.enabled())
-  {
-    // First update every level present in the snapshot.
-    for (const auto& lvl : bids)
-    {
-      _queueTracker.onLevelUpdate(symbol, Side::BUY, lvl.price, lvl.quantity);
-    }
-    for (const auto& lvl : asks)
-    {
-      _queueTracker.onLevelUpdate(symbol, Side::SELL, lvl.price, lvl.quantity);
-    }
-    // Then zero-out any tracked level that disappeared from the snapshot.
-    // Book providers usually drop empty levels rather than reporting qty=0;
-    // without this pass, our queue tracker would keep stale `level.totalQty`
-    // values for those levels and LevelEmpty would never fire.
-    std::vector<Price> trackedBids;
-    _queueTracker.trackedPrices(symbol, Side::BUY, trackedBids);
-    for (const Price& p : trackedBids)
-    {
-      bool present = false;
-      for (const auto& lvl : bids)
-      {
-        if (lvl.price.raw() == p.raw())
-        {
-          present = true;
-          break;
-        }
-      }
-      if (!present)
-      {
-        _queueTracker.onLevelUpdate(symbol, Side::BUY, p, Quantity::fromRaw(0));
-      }
-    }
-    std::vector<Price> trackedAsks;
-    _queueTracker.trackedPrices(symbol, Side::SELL, trackedAsks);
-    for (const Price& p : trackedAsks)
-    {
-      bool present = false;
-      for (const auto& lvl : asks)
-      {
-        if (lvl.price.raw() == p.raw())
-        {
-          present = true;
-          break;
-        }
-      }
-      if (!present)
-      {
-        _queueTracker.onLevelUpdate(symbol, Side::SELL, p, Quantity::fromRaw(0));
-      }
-    }
-    maybeEmitQueuePositionChanges();
-  }
-  maybeEmitMarketPositionChanges();
-
-  settle();
-  processPendingOrders(symbol);
-  processConditionalOrders(symbol);
+  applyBook(symbol, bids, asks, /*wholeDepth=*/true);
 }
 
 void SimulatedExecutor::onTopOfBook(SymbolId symbol, const std::pmr::vector<BookLevel>& bids,
                                     const std::pmr::vector<BookLevel>& asks)
 {
+  applyBook(symbol, bids, asks, /*wholeDepth=*/false);
+}
+
+void SimulatedExecutor::applyBook(SymbolId symbol, std::span<const BookLevel> bids,
+                                  std::span<const BookLevel> asks, bool wholeDepth)
+{
   if (!feedAllowed(&VenueAvailability::bookUpdatesAllowed))
   {
     return;
   }
-  MarketState& state = getMarketState(symbol);
+  bids = bestFirst(bids, Side::BUY, _sortedBids);
+  asks = bestFirst(asks, Side::SELL, _sortedAsks);
 
+  MarketState& state = getMarketState(symbol);
+  state.touch = TouchSource::BOOK;
   state.hasBid = !bids.empty();
   state.hasAsk = !asks.empty();
   if (state.hasBid)
   {
-    state.bestBidRaw = bids[0].price.raw();
-    state.bestBidQtyRaw = bids[0].quantity.raw();
+    state.bestBidRaw = bids.front().price.raw();
+    state.bestBidQtyRaw = bids.front().quantity.raw();
   }
   if (state.hasAsk)
   {
-    state.bestAskRaw = asks[0].price.raw();
-    state.bestAskQtyRaw = asks[0].quantity.raw();
+    state.bestAskRaw = asks.front().price.raw();
+    state.bestAskQtyRaw = asks.front().quantity.raw();
   }
 
-  // Levels more aggressive than the touch are gone, the touch level takes
-  // the reported size, deeper ones are not the frame's to update.
+  DepthLadder& ladder = _ladders[symbol];
+  if (wholeDepth)
   {
-    DepthLadder& ladder = _ladders[symbol];
-    auto reconcile = [](std::vector<std::pair<int64_t, int64_t>>& levels, bool has,
-                        int64_t touchRaw, int64_t touchQtyRaw, bool isBid)
-    {
-      if (!has)
-      {
-        levels.clear();
-        return;
-      }
-      size_t gone = 0;
-      while (gone < levels.size() && (isBid ? levels[gone].first > touchRaw
-                                            : levels[gone].first < touchRaw))
-      {
-        ++gone;
-      }
-      if (gone > 0)
-      {
-        levels.erase(levels.begin(), levels.begin() + static_cast<std::ptrdiff_t>(gone));
-      }
-      if (!levels.empty() && levels.front().first == touchRaw)
-      {
-        levels.front().second = touchQtyRaw;
-        if (touchQtyRaw == 0)
-        {
-          levels.erase(levels.begin());
-        }
-      }
-      else if (touchQtyRaw > 0)
-      {
-        levels.insert(levels.begin(), {touchRaw, touchQtyRaw});
-      }
-    };
-    reconcile(ladder.bids, state.hasBid, state.bestBidRaw, state.bestBidQtyRaw,
-              /*isBid=*/true);
-    reconcile(ladder.asks, state.hasAsk, state.bestAskRaw, state.bestAskQtyRaw,
-              /*isBid=*/false);
+    showDepth(ladder.bids, bids, Side::BUY);
+    showDepth(ladder.asks, asks, Side::SELL);
   }
-
-  if (_queueTracker.enabled())
+  else
   {
-    // Same assertion against the tracked queue levels.
-    auto sweep = [&](Side side, bool has, int64_t touchRaw, int64_t touchQtyRaw)
-    {
-      std::vector<Price> tracked;
-      _queueTracker.trackedPrices(symbol, side, tracked);
-      for (const Price& p : tracked)
-      {
-        const bool emptied = !has || (side == Side::BUY ? p.raw() > touchRaw
-                                                        : p.raw() < touchRaw);
-        if (emptied)
-        {
-          _queueTracker.onLevelUpdate(symbol, side, p, Quantity::fromRaw(0));
-        }
-      }
-      if (has)
-      {
-        _queueTracker.onLevelUpdate(symbol, side, Price::fromRaw(touchRaw),
-                                    Quantity::fromRaw(touchQtyRaw));
-      }
-    };
-    sweep(Side::BUY, state.hasBid, state.bestBidRaw, state.bestBidQtyRaw);
-    sweep(Side::SELL, state.hasAsk, state.bestAskRaw, state.bestAskQtyRaw);
-    maybeEmitQueuePositionChanges();
+    bids = bids.first(std::min<size_t>(bids.size(), 1));
+    asks = asks.first(std::min<size_t>(asks.size(), 1));
+    showTouch(ladder.bids, bids, Side::BUY);
+    showTouch(ladder.asks, asks, Side::SELL);
   }
-  maybeEmitMarketPositionChanges();
+  _queueTracker.onBook(symbol, Side::BUY, bids);
+  _queueTracker.onBook(symbol, Side::SELL, asks);
+  maybeEmitQueuePositionChanges();
+  maybeEmitMarketPositionChanges(symbol);
 
   settle();
-  processPendingOrders(symbol);
+  fillCrossed(symbol);
   processConditionalOrders(symbol);
+}
+
+std::span<const BookLevel> SimulatedExecutor::bestFirst(std::span<const BookLevel> levels,
+                                                        Side side,
+                                                        std::vector<BookLevel>& scratch)
+{
+  const auto better = [side](const BookLevel& a, const BookLevel& b)
+  { return side == Side::BUY ? a.price > b.price : a.price < b.price; };
+  if (std::ranges::is_sorted(levels, better))
+  {
+    return levels;
+  }
+  scratch.assign(levels.begin(), levels.end());
+  std::ranges::sort(scratch, better);
+  return scratch;
+}
+
+// Takers eat the ladder, so a book update replaces it wholesale: what an order
+// consumed is back with the next one, which is the venue reporting the level
+// again.
+void SimulatedExecutor::showDepth(LadderSide& ladder, std::span<const BookLevel> levels, Side side)
+{
+  ladder.levels.clear();
+  for (const BookLevel& level : levels)
+  {
+    if (level.quantity.raw() > 0)
+    {
+      ladder.levels.emplace_back(level.price.raw(), level.quantity.raw());
+    }
+  }
+  ladder.knownToRaw = levels.empty() ? deepestRaw(side) : levels.back().price.raw();
+}
+
+// Levels better than the touch are gone, the touch takes the reported size,
+// deeper ones are not the frame's to update.
+void SimulatedExecutor::showTouch(LadderSide& ladder, std::span<const BookLevel> levels, Side side)
+{
+  if (levels.empty())
+  {
+    showDepth(ladder, levels, side);
+    return;
+  }
+  const int64_t touchRaw = levels.front().price.raw();
+  const int64_t touchQtyRaw = levels.front().quantity.raw();
+  const auto deeper = [&](const auto& level)
+  { return side == Side::BUY ? level.first < touchRaw : level.first > touchRaw; };
+  ladder.levels.erase(ladder.levels.begin(), std::ranges::find_if(ladder.levels, deeper));
+  if (touchQtyRaw > 0)
+  {
+    ladder.levels.insert(ladder.levels.begin(), {touchRaw, touchQtyRaw});
+  }
+  if (ladder.knownToRaw == deepestRaw(side) ||
+      (side == Side::BUY ? touchRaw < ladder.knownToRaw : touchRaw > ladder.knownToRaw))
+  {
+    ladder.knownToRaw = touchRaw;
+  }
+}
+
+std::optional<Quantity> SimulatedExecutor::marketVolume(SymbolId symbol, Side side, Price price)
+{
+  // Where an order of ours waits already, the trades since the last book count.
+  if (const auto tracked = _queueTracker.levelVolume(symbol, side, price))
+  {
+    return tracked;
+  }
+  const DepthLadder* ladder = findLadder(symbol);
+  if (ladder == nullptr)
+  {
+    return std::nullopt;
+  }
+  const LadderSide& shown = side == Side::BUY ? ladder->bids : ladder->asks;
+  if (side == Side::BUY ? price.raw() < shown.knownToRaw : price.raw() > shown.knownToRaw)
+  {
+    return std::nullopt;
+  }
+  const auto level =
+      std::ranges::find(shown.levels, price.raw(), &std::pair<int64_t, int64_t>::first);
+  return level == shown.levels.end() ? Quantity{} : Quantity::fromRaw(level->second);
 }
 
 void SimulatedExecutor::onTrade(SymbolId symbol, Price price, bool isBuy)
@@ -2249,40 +2192,50 @@ void SimulatedExecutor::onTrade(SymbolId symbol, Price price, Quantity qty, bool
   MarketState& state = getMarketState(symbol);
   state.lastTradeRaw = price.raw();
   state.hasTrade = true;
+  if (state.touch <= TouchSource::TRADE)
+  {
+    setTouch(state, price, TouchSource::TRADE);
+  }
 
   // The print meets the book as the acks due by now have left it.
   settle();
 
-  if (_queueTracker.enabled() && qty.raw() > 0)
+  if (!_pending_orders.empty())
   {
-    fillFromQueue(symbol, price, qty, isBuy ? Side::BUY : Side::SELL);
-    _queueTracker.compact();
+    matchTrade(symbol, price, qty, isBuy ? Side::BUY : Side::SELL);
   }
 
   maybeEmitQueuePositionChanges();
-  maybeEmitMarketPositionChanges();
-
-  processPendingOrders(symbol);
+  maybeEmitMarketPositionChanges(symbol);
   processConditionalOrders(symbol);
   updateTrailingStops(symbol, price);
 }
 
-void SimulatedExecutor::fillFromQueue(SymbolId symbol, Price price, Quantity qty, Side aggressor)
+void SimulatedExecutor::matchTrade(SymbolId symbol, Price price, Quantity qty, Side aggressor)
 {
-  std::vector<std::pair<OrderId, Quantity>> traded;
+  // Whom it trades with is settled before the first event goes out: an order a
+  // callback adds comes after the print.
+  std::vector<OrderId> crossed = std::exchange(_fillScanIds, {});
+  collectCrossed(symbol, price, crossed);
+  std::vector<std::pair<OrderId, Quantity>> traded = std::exchange(_queueFills, {});
+  traded.clear();
   _queueTracker.onTrade(symbol, price, qty, aggressor, traded);
+
+  fillCrossed(crossed, price);
+  size_t place = 0;
   for (const auto& [orderId, fillQty] : traded)
   {
-    // Re-resolve on every iteration: a fill callback can submit, cancel or
-    // clear orders, which moves the pending-order storage under us. An order
-    // it moved to another price is no longer at this one.
-    Order* order = findPendingOrder(orderId);
+    // A fill callback can submit, cancel or replace orders. One it moved to
+    // another price is no longer at this one.
+    Order* order = findPendingOrder(orderId, place);
     if (order != nullptr && order->price == price && order->side != aggressor)
     {
-      // Our order rested and an aggressive opposite trade walked into it.
-      executeFill(*order, price, fillQty, /*isMaker=*/true);
+      executeFill(*order, price, std::min(fillQty, Quantity::fromRaw(exposedRaw(*order))),
+                  /*isMaker=*/true);
     }
   }
+  _fillScanIds = std::move(crossed);
+  _queueFills = std::move(traded);
 }
 
 void SimulatedExecutor::onBar(SymbolId symbol, Price price)
@@ -2357,106 +2310,34 @@ void SimulatedExecutor::setBarMarketState(SymbolId symbol, Price price)
   // A bar reports no depth. Dropping the ladder keeps a stale book from being
   // walked at prices this bar has already left behind: on bar data every size
   // trades at the step price, which is the only thing the bar says.
-  _ladders.erase(symbol);
+  if (DepthLadder* ladder = findLadder(symbol))
+  {
+    ladder->forget();
+  }
 
   MarketState& state = getMarketState(symbol);
-  const int64_t priceRaw = price.raw();
-  state.bestBidRaw = priceRaw;
-  state.bestAskRaw = priceRaw;
-  state.lastTradeRaw = priceRaw;
-  state.hasBid = true;
-  state.hasAsk = true;
+  setTouch(state, price, TouchSource::BAR);
+  state.lastTradeRaw = price.raw();
   state.hasTrade = true;
 }
 
-void SimulatedExecutor::driveQueueFromBarStep(SymbolId symbol, Price stepPrice)
+void SimulatedExecutor::setTouch(MarketState& state, Price price, TouchSource source)
 {
-  if (!_queueTracker.enabled() || _pending_orders.empty())
-  {
-    return;
-  }
-  const int64_t stepRaw = stepPrice.raw();
-
-  // One synthetic print per level, not per order: two of our orders resting at
-  // the same price are behind the same queue, and printing twice would trade
-  // that queue twice. The print is sized to reach the order standing furthest
-  // back, so the model still decides how much of it each order gets.
-  struct LevelPrint
-  {
-    Side side{};
-    int64_t priceRaw{0};
-    int64_t qtyRaw{0};
-  };
-  std::vector<LevelPrint> prints;
-
-  for (const auto& order : _pending_orders)
-  {
-    if (order.symbol != symbol || !fillsAsLimit(order.type))
-    {
-      continue;
-    }
-    // Strictly through, not merely touched: for the bar to print past the
-    // level, everything resting there had to trade. A bar that only reaches
-    // the price says nothing about whether our turn in the queue came up.
-    const bool tradedThrough = (order.side == Side::BUY) ? (stepRaw < order.price.raw())
-                                                         : (stepRaw > order.price.raw());
-    if (!tradedThrough)
-    {
-      continue;
-    }
-    const int64_t remainingRaw = exposedRaw(order);
-    if (remainingRaw <= 0)
-    {
-      continue;
-    }
-    const auto snap = _queueTracker.snapshot(order.id);
-    if (!snap)
-    {
-      continue;
-    }
-    const int64_t reachRaw = snap->ahead.raw() + remainingRaw;
-
-    LevelPrint* existing = nullptr;
-    for (auto& lp : prints)
-    {
-      if (lp.side == order.side && lp.priceRaw == order.price.raw())
-      {
-        existing = &lp;
-        break;
-      }
-    }
-    if (existing == nullptr)
-    {
-      prints.push_back(LevelPrint{order.side, order.price.raw(), reachRaw});
-    }
-    else if (reachRaw > existing->qtyRaw)
-    {
-      existing->qtyRaw = reachRaw;
-    }
-  }
-
-  for (const LevelPrint& lp : prints)
-  {
-    // Our resting bid is taken out by a seller, our resting offer by a buyer.
-    const Side aggressor = (lp.side == Side::BUY) ? Side::SELL : Side::BUY;
-    fillFromQueue(symbol, Price::fromRaw(lp.priceRaw), Quantity::fromRaw(lp.qtyRaw), aggressor);
-  }
-
-  if (!prints.empty())
-  {
-    _queueTracker.compact();
-    maybeEmitQueuePositionChanges();
-  }
+  state.bestBidRaw = price.raw();
+  state.bestAskRaw = price.raw();
+  state.bestBidQtyRaw = 0;
+  state.bestAskQtyRaw = 0;
+  state.hasBid = true;
+  state.hasAsk = true;
+  state.touch = source;
 }
 
 void SimulatedExecutor::stepBarPrice(SymbolId symbol, Price price)
 {
   setBarMarketState(symbol, price);
   settle();
-  // Bar data carries no trade stream, so without this the queue tracker never
-  // hears a print and every resting limit sits untouched for the whole run.
-  driveQueueFromBarStep(symbol, price);
-  processPendingOrders(symbol);
+  fillCrossed(symbol);
+  maybeEmitQueuePositionChanges();
   processConditionalOrders(symbol);
   updateTrailingStops(symbol, price);
 }
@@ -2531,6 +2412,21 @@ Order* SimulatedExecutor::findPendingOrder(OrderId orderId)
     if (order.id == orderId)
     {
       return &order;
+    }
+  }
+  return nullptr;
+}
+
+Order* SimulatedExecutor::findPendingOrder(OrderId orderId, size_t& place)
+{
+  const size_t count = _pending_orders.size();
+  for (size_t step = 0; step < count; ++step)
+  {
+    const size_t at = (place + step) % count;
+    if (_pending_orders[at].id == orderId)
+    {
+      place = at;
+      return &_pending_orders[at];
     }
   }
   return nullptr;
@@ -2667,7 +2563,7 @@ SimulatedExecutor::LadderWalk SimulatedExecutor::consumeLadder(SymbolId symbol, 
   {
     return walk;
   }
-  auto& levels = (side == Side::BUY) ? ladder->asks : ladder->bids;
+  auto& levels = (side == Side::BUY) ? ladder->asks.levels : ladder->bids.levels;
   if (levels.empty())
   {
     return walk;
@@ -2716,6 +2612,7 @@ SimulatedExecutor::LadderWalk SimulatedExecutor::consumeLadder(SymbolId symbol, 
   {
     levels.erase(levels.begin(), levels.begin() + static_cast<std::ptrdiff_t>(emptied));
   }
+  _positionsStale = true;
 
   // Republish the touch the walk left behind. The market state and the ladder
   // have to agree, or the next order's crossing check would be answered by a
@@ -2737,91 +2634,51 @@ SimulatedExecutor::LadderWalk SimulatedExecutor::consumeLadder(SymbolId symbol, 
   return walk;
 }
 
-bool SimulatedExecutor::tryFillOrder(Order& order, bool resting, int64_t triggerBoundRaw)
+bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
 {
   const MarketState& state = getMarketState(order.symbol);
-  int64_t fillPriceRaw = 0;
-  int64_t levelQtyRaw = 0;
-  bool canFill = false;
-
-  if (fillsAsMarket(order.type))
+  const bool buys = order.side == Side::BUY;
+  int64_t fillPriceRaw = buys ? state.bestAskRaw : state.bestBidRaw;
+  int64_t levelQtyRaw = buys ? state.bestAskQtyRaw : state.bestBidQtyRaw;
+  if (!fillsAsMarket(order.type))
   {
-    if (order.side == Side::BUY && state.hasAsk)
+    if (!crossesBook(order, triggerBoundRaw))
     {
-      fillPriceRaw = state.bestAskRaw;
-      levelQtyRaw = state.bestAskQtyRaw;
-      canFill = true;
-    }
-    else if (order.side == Side::SELL && state.hasBid)
-    {
-      fillPriceRaw = state.bestBidRaw;
-      levelQtyRaw = state.bestBidQtyRaw;
-      canFill = true;
-    }
-    else if (state.hasTrade)
-    {
-      fillPriceRaw = state.lastTradeRaw;
-      canFill = true;
+      return false;
     }
   }
-  else
+  else if (!(buys ? state.hasAsk : state.hasBid))
   {
-    const int64_t orderPriceRaw = order.price.raw();
-    if (order.side == Side::BUY && state.hasAsk && orderPriceRaw >= state.bestAskRaw)
+    if (!state.hasTrade)
     {
-      fillPriceRaw = state.bestAskRaw;
-      levelQtyRaw = state.bestAskQtyRaw;
-      canFill = true;
+      return false;
     }
-    else if (order.side == Side::SELL && state.hasBid && orderPriceRaw <= state.bestBidRaw)
-    {
-      fillPriceRaw = state.bestBidRaw;
-      levelQtyRaw = state.bestBidQtyRaw;
-      canFill = true;
-    }
+    fillPriceRaw = state.lastTradeRaw;
+    levelQtyRaw = 0;
   }
 
-  if (!canFill)
-  {
-    return false;
-  }
-
-  // At rest only the visible slice of an iceberg trades; on arrival the whole
-  // order does.
-  const Quantity remainingQty = Quantity::fromRaw(
-      resting ? exposedRaw(order) : order.quantity.raw() - order.filledQuantity.raw());
+  const Quantity remainingQty =
+      Quantity::fromRaw(order.quantity.raw() - order.filledQuantity.raw());
   if (remainingQty.raw() <= 0)
   {
     return false;
   }
 
-  // A limit order that was not marketable when it arrived is sitting in the
-  // book. Whoever crossed it had to trade through its price to get where the
-  // touch now is, so it trades at the price it posted and it provided the
-  // liquidity. The gap between its price and the far touch is not a price
-  // improvement the resting side collects -- no venue hands that out, and on
-  // coarse data the gap is the whole bar.
-  bool isMaker = false;
-  if (resting && !fillsAsMarket(order.type))
+  // A conditional order may not print better than the price that armed it. On
+  // bar data the trigger is tested against a synthetic bid = ask = extreme, so
+  // without this bound a take-profit sell at 105 books the bar's 110 high -- a
+  // price the order had no claim on, since it only existed once the bar was
+  // over. The bound is one-sided: a stop armed at 95 on a bar that traded to
+  // 90 still pays 90, because that is the adverse side and the order really
+  // was in the market for it.
+  const auto noBetterThanTrigger = [&](int64_t priceRaw)
   {
-    fillPriceRaw = order.price.raw();
-    isMaker = true;
-  }
-
-  // A stop-limit armed at a price past its own limit cannot trade there: it
-  // rests instead, which is what a venue does with a stop-limit triggered on a
-  // gap. Decided before the walk, so a refused fill does not eat depth on its
-  // way out.
-  if (triggerBoundRaw != 0 && !fillsAsMarket(order.type))
-  {
-    const bool beyondLimit =
-        (order.side == Side::BUY && triggerBoundRaw > order.price.raw()) ||
-        (order.side == Side::SELL && triggerBoundRaw < order.price.raw());
-    if (beyondLimit)
+    if (triggerBoundRaw == 0)
     {
-      return false;
+      return priceRaw;
     }
-  }
+    return buys ? std::max(priceRaw, triggerBoundRaw) : std::min(priceRaw, triggerBoundRaw);
+  };
 
   // A taker walks the visible ladder instead of printing its whole size at the
   // touch, and what it ate is gone for the next order in this same step. The
@@ -2834,32 +2691,30 @@ bool SimulatedExecutor::tryFillOrder(Order& order, bool resting, int64_t trigger
   // bug this replaces. The order still fills in full, so a thin book slows
   // nothing down; it just stops being cheap.
   bool averaged = false;
-  if (!isMaker)
+  const int64_t limitRaw = fillsAsMarket(order.type) ? 0 : order.price.raw();
+  const LadderWalk walk = consumeLadder(order.symbol, order.side, remainingQty.raw(), limitRaw);
+  const bool covered = walk.takenRaw >= remainingQty.raw();
+  const Quantity taken = Quantity::fromRaw(walk.takenRaw);
+  if (walk.walked && !covered && fillsAsLimit(order.type) &&
+      order.timeInForce == TimeInForce::IOC)
   {
-    const int64_t limitRaw = fillsAsMarket(order.type) ? 0 : order.price.raw();
-    const LadderWalk walk =
-        consumeLadder(order.symbol, order.side, remainingQty.raw(), limitRaw);
-    if (walk.walked && walk.takenRaw > 0)
+    // An IOC takes what is shown and no more; the caller cancels the rest.
+    if (walk.takenRaw > 0)
     {
-      averaged = walk.takenRaw >= remainingQty.raw() && walk.levels > 1;
-      fillPriceRaw = (walk.takenRaw >= remainingQty.raw())
-                         ? (walk.notional / Quantity::fromRaw(walk.takenRaw)).raw()
-                         : walk.worstPriceRaw;
+      _iceberg.erase(order.id);
+      const BetweenBooks between{_betweenBooks, order};
+      executeFill(order, Price::fromRaw(noBetterThanTrigger((walk.notional / taken).raw())),
+                  taken, /*isMaker=*/false);
     }
+    return false;
+  }
+  if (walk.takenRaw > 0)
+  {
+    averaged = covered && walk.levels > 1;
+    fillPriceRaw = covered ? (walk.notional / taken).raw() : walk.worstPriceRaw;
   }
 
-  // A conditional order may not print better than the price that armed it. On
-  // bar data the trigger is tested against a synthetic bid = ask = extreme, so
-  // without this bound a take-profit sell at 105 books the bar's 110 high -- a
-  // price the order had no claim on, since it only existed once the bar was
-  // over. The bound is one-sided: a stop armed at 95 on a bar that traded to
-  // 90 still pays 90, because that is the adverse side and the order really
-  // was in the market for it.
-  if (triggerBoundRaw != 0)
-  {
-    fillPriceRaw = (order.side == Side::BUY) ? std::max(fillPriceRaw, triggerBoundRaw)
-                                             : std::min(fillPriceRaw, triggerBoundRaw);
-  }
+  fillPriceRaw = noBetterThanTrigger(fillPriceRaw);
 
   // Apply slippage only to market-style fills (limit makers trade at posted price).
   // A price the model moved off the tick is snapped back onto it against the
@@ -2873,65 +2728,93 @@ bool SimulatedExecutor::tryFillOrder(Order& order, bool resting, int64_t trigger
                        ? snapAgainstOwner(slippedRaw, orderTickRaw(order.symbol), order.side)
                        : slippedRaw;
   }
-  executeFill(order, Price::fromRaw(fillPriceRaw), remainingQty, isMaker);
+  executeFill(order, Price::fromRaw(fillPriceRaw), remainingQty, /*isMaker=*/false);
   return true;
 }
 
-void SimulatedExecutor::processPendingOrders(SymbolId symbol)
+bool SimulatedExecutor::wentThrough(const Order& order, std::optional<Price> printed)
+{
+  const bool buys = order.side == Side::BUY;
+  const auto beyond = [&](int64_t priceRaw)
+  { return buys ? priceRaw < order.price.raw() : priceRaw > order.price.raw(); };
+  if (printed && beyond(printed->raw()))
+  {
+    return true;
+  }
+  const MarketState& state = getMarketState(order.symbol);
+  if (!(buys ? state.hasAsk : state.hasBid))
+  {
+    return false;
+  }
+  const int64_t oppositeRaw = buys ? state.bestAskRaw : state.bestBidRaw;
+  if (oppositeRaw != order.price.raw())
+  {
+    return beyond(oppositeRaw);
+  }
+  // An offer cannot rest at the price of our bid. A bar or a trade there says
+  // only that the price was reached: an order with a queue in front goes on
+  // waiting.
+  return state.touch == TouchSource::BOOK || !_queueTracker.tracks(order.id);
+}
+
+void SimulatedExecutor::collectCrossed(SymbolId symbol, std::optional<Price> printed,
+                                       std::vector<OrderId>& ids)
+{
+  ids.clear();
+  for (const Order& order : _pending_orders)
+  {
+    if (order.symbol == symbol && (fillsAsMarket(order.type) || wentThrough(order, printed)))
+    {
+      ids.push_back(order.id);
+    }
+  }
+}
+
+void SimulatedExecutor::fillCrossed(const std::vector<OrderId>& ids, std::optional<Price> printed)
 {
   // A fill callback is a strategy callback: it can submit, cancel, replace or
-  // clear orders, and every one of those reshapes _pending_orders. Collect the
-  // candidates up front and resolve each one by id so no reference or index
-  // has to survive a callback. A callback can also bring the next market
-  // event, so the list is this call's own while it runs.
-  std::vector<OrderId> ids = std::exchange(_fillScanIds, {});
-  ids.clear();
-  for (const auto& order : _pending_orders)
-  {
-    if (order.symbol != symbol)
-    {
-      continue;
-    }
-    // Orders the queue tracker holds are its business: it fills them from
-    // prints once their queue is gone. The test is registration, not the
-    // model being on -- a limit the tracker never took (an order submitted
-    // before the model was configured) has no queue to wait behind, and
-    // skipping it on the model alone left it resting for the whole run.
-    if (fillsAsLimit(order.type) && _queueTracker.enabled() &&
-        _queueTracker.snapshot(order.id).has_value())
-    {
-      continue;
-    }
-    ids.push_back(order.id);
-  }
-
-  // The orders keep their sequence, so the next one is found at the place of
-  // the last or after it.
+  // clear orders, so each one is looked up and judged again when its turn
+  // comes.
   size_t place = 0;
-  const auto find = [&](OrderId id) -> Order*
-  {
-    const size_t count = _pending_orders.size();
-    for (size_t step = 0; step < count; ++step)
-    {
-      const size_t at = (place + step) % count;
-      if (_pending_orders[at].id == id)
-      {
-        place = at;
-        return &_pending_orders[at];
-      }
-    }
-    return nullptr;
-  };
   for (const OrderId id : ids)
   {
-    // An iceberg shows its next slice as soon as one is gone, and the price
-    // that took the first one takes that too.
-    for (Order* order = find(id);
-         order != nullptr && exposedRaw(*order) > 0 && tryFillOrder(*order, /*resting=*/true);)
+    Order* order = findPendingOrder(id, place);
+    if (order != nullptr && fillsAsMarket(order->type))
     {
-      order = find(id);
+      tryFillOrder(*order);
+      continue;
+    }
+    // An iceberg shows its next slice as soon as one is gone, and the price
+    // that took the first one takes that too. An order submitted anew under
+    // the id is not filled past what this one had left.
+    int64_t leftRaw =
+        order != nullptr ? order->quantity.raw() - order->filledQuantity.raw() : 0;
+    while (order != nullptr && leftRaw > 0 && exposedRaw(*order) > 0 &&
+           wentThrough(*order, printed))
+    {
+      const int64_t sliceRaw = std::min(leftRaw, exposedRaw(*order));
+      leftRaw -= sliceRaw;
+      // It had to trade through everything at the price of the order to get
+      // where it is, so the order trades at the price it posted and it provided
+      // the liquidity. The gap to the far touch is not a price improvement the
+      // resting side collects -- no venue hands that out, and on coarse data
+      // the gap is the whole bar.
+      _queueTracker.onLevelSwept(id);
+      executeFill(*order, order->price, Quantity::fromRaw(sliceRaw), /*isMaker=*/true);
+      order = findPendingOrder(id, place);
     }
   }
+}
+
+void SimulatedExecutor::fillCrossed(SymbolId symbol)
+{
+  if (_pending_orders.empty())
+  {
+    return;
+  }
+  std::vector<OrderId> ids = std::exchange(_fillScanIds, {});
+  collectCrossed(symbol, std::nullopt, ids);
+  fillCrossed(ids, std::nullopt);
   _fillScanIds = std::move(ids);
 }
 
@@ -2975,9 +2858,6 @@ void SimulatedExecutor::maybeRefreshIceberg(const Order& order)
   // Priority mode. Back (the default) queues the refreshed tranche behind
   // whatever is still resting at the level, the way most crypto venues treat a
   // refreshed slice. Retain keeps the queue position the consumed tranche held.
-  // Either way the tranche has to go back into the tracker: the consumed entry
-  // was already removed when it filled, and an order with no entry never
-  // trades again.
   if (_queueTracker.enabled())
   {
     _queueTracker.refreshOrder(
@@ -3065,6 +2945,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
 
   if (ev.status == OrderEventStatus::PARTIALLY_FILLED)
   {
+    _queueTracker.resizeOrder(order.id, Quantity::fromRaw(exposedRaw(order)));
     maybeRefreshIceberg(order);
     if (_callback)
     {
@@ -3171,208 +3052,133 @@ void SimulatedExecutor::emitEvent(OrderEventStatus status, const Order& order)
 
 void SimulatedExecutor::maybeEmitQueuePositionChanges()
 {
-  if (!_queueTracker.enabled() || !_callback || _queuePosMinFraction >= 1.0)
+  if (!_queueTracker.anyMoved())
   {
     return;
   }
-  _queueTracker.snapshotAll(_queueSnapshotBuffer);
-  std::vector<OrderEvent> events;
-  for (const auto& snap : _queueSnapshotBuffer)
+  _queueTracker.clearMoved();
+  if (!_callback || _queuePosMinFraction >= 1.0)
   {
-    auto it = _lastEmittedQueueAheadRaw.find(snap.orderId);
-    const int64_t lastRaw = (it == _lastEmittedQueueAheadRaw.end())
-                                ? snap.aheadAtArrival.raw()
-                                : it->second;
-    const int64_t deltaRaw =
-        (snap.ahead.raw() > lastRaw) ? (snap.ahead.raw() - lastRaw) : (lastRaw - snap.ahead.raw());
-    const int64_t denomRaw = (snap.aheadAtArrival.raw() > 0) ? snap.aheadAtArrival.raw() : 1;
-    if (_queuePosMinFraction > 0.0 &&
-        static_cast<double>(deltaRaw) <
-            _queuePosMinFraction * static_cast<double>(denomRaw))
-    {
-      continue;
-    }
-    const Order* ord = findPendingOrder(snap.orderId);
-    if (!ord)
-    {
-      continue;
-    }
-    _lastEmittedQueueAheadRaw[snap.orderId] = snap.ahead.raw();
-    OrderEvent& ev = events.emplace_back();
-    ev.status = OrderEventStatus::QUEUE_POSITION_UPDATED;
-    ev.order = *ord;
-    ev.queueAhead = snap.ahead;
-    ev.queueTotal = snap.total;
+    return;
   }
-  deliverPositions(events);
+  std::vector<OrderEvent> events = std::exchange(_positionEvents, {});
+  for (const Order& order : _pending_orders)
+  {
+    if (const auto moved = _queueTracker.takeMoved(order.id, _queuePosMinFraction))
+    {
+      OrderEvent& ev = events.emplace_back();
+      ev.status = OrderEventStatus::QUEUE_POSITION_UPDATED;
+      ev.order = order;
+      ev.queueAhead = moved->ahead;
+      ev.queueTotal = moved->total;
+    }
+  }
+  deliverPositions(std::move(events));
 }
 
-void SimulatedExecutor::deliverPositions(std::vector<OrderEvent>& events)
+void SimulatedExecutor::deliverPositions(std::vector<OrderEvent> events)
 {
+  size_t place = 0;
   for (OrderEvent& ev : events)
   {
     // An event before this one may have taken the order off the book.
-    if (_callback && findPendingOrder(ev.order.id) != nullptr)
+    if (_callback && findPendingOrder(ev.order.id, place) != nullptr)
     {
       ev.exchangeTsNs = _clock.nowNs();
       ev.timestamps = timestampsFor(ev.order.id);
       _callback(ev);
     }
   }
+  events.clear();
+  _positionEvents = std::move(events);
 }
 
-MarketPosition SimulatedExecutor::computeMarketPosition(
-    const Order& order, const MarketState& state, Quantity /*ourRemaining*/,
-    Quantity nonOurLevelQty) const
+MarketPosition SimulatedExecutor::computeMarketPosition(const Order& order,
+                                                        const MarketState& state) const
 {
-  const int64_t p = order.price.raw();
-  const bool isBuy = (order.side == Side::BUY);
-  const bool hasBid = state.hasBid;
-  const bool hasAsk = state.hasAsk;
-  const int64_t bid = state.bestBidRaw;
-  const int64_t ask = state.bestAskRaw;
-  // nonOurLevelQty is the queue tracker's view of "others' quantity at this
-  // order's price level". Meaningful only when the queue tracker is enabled
-  // and our order is registered with it. Otherwise it is zero and cannot
-  // distinguish "no others at level" from "no tracker info".
-  const bool queueInfo = _queueTracker.enabled();
-
-  if (isBuy)
+  if (state.touch == TouchSource::TRADE)
   {
-    if (hasAsk && p >= ask)
-    {
-      return MarketPosition::Crossed;
-    }
-    // No bid level on the book: we are the only resting buy at our
-    // price (or a worse one). If the queue tracker confirms no
-    // others share our exact level, we are LevelEmpty.
-    if (!hasBid)
-    {
-      if (queueInfo && nonOurLevelQty.raw() == 0)
-      {
-        return MarketPosition::LevelEmpty;
-      }
-      if (hasAsk && p < ask)
-      {
-        return MarketPosition::MidSpread;
-      }
-      return MarketPosition::Unknown;
-    }
-    if (p == bid)
-    {
-      if (queueInfo && nonOurLevelQty.raw() == 0)
-      {
-        return MarketPosition::LevelEmpty;
-      }
-      return MarketPosition::Best;
-    }
-    if (p < bid)
-    {
-      return MarketPosition::BehindBest;
-    }
-    // p > bid and p < ask → mid-spread (our order is bid-side but
-    // above the current best bid yet below best ask — improving the
-    // book without crossing).
-    if (hasAsk && p < ask)
-    {
-      return MarketPosition::MidSpread;
-    }
     return MarketPosition::Unknown;
   }
-  // SELL side.
-  if (hasBid && p <= bid)
+  const bool buys = order.side == Side::BUY;
+  const int64_t priceRaw = order.price.raw();
+  const bool hasBest = buys ? state.hasBid : state.hasAsk;
+  const int64_t bestRaw = buys ? state.bestBidRaw : state.bestAskRaw;
+  const bool hasOpposite = buys ? state.hasAsk : state.hasBid;
+  const int64_t oppositeRaw = buys ? state.bestAskRaw : state.bestBidRaw;
+
+  if (hasOpposite && (buys ? priceRaw >= oppositeRaw : priceRaw <= oppositeRaw))
   {
     return MarketPosition::Crossed;
   }
-  if (!hasAsk)
+  if (!hasBest || priceRaw == bestRaw)
   {
-    if (queueInfo && nonOurLevelQty.raw() == 0)
+    // Alone at the price, if the queue tracker holds the order and knows the
+    // level.
+    const auto snap = _queueTracker.snapshot(order.id);
+    if (snap && snap->known && snap->total.isZero())
     {
       return MarketPosition::LevelEmpty;
     }
-    if (hasBid && p > bid)
-    {
-      return MarketPosition::MidSpread;
-    }
-    return MarketPosition::Unknown;
   }
-  if (p == ask)
+  if (hasBest && priceRaw == bestRaw)
   {
-    if (queueInfo && nonOurLevelQty.raw() == 0)
-    {
-      return MarketPosition::LevelEmpty;
-    }
     return MarketPosition::Best;
   }
-  if (p > ask)
+  if (hasBest && (buys ? priceRaw < bestRaw : priceRaw > bestRaw))
   {
     return MarketPosition::BehindBest;
   }
-  if (hasBid && p > bid)
-  {
-    return MarketPosition::MidSpread;
-  }
-  return MarketPosition::Unknown;
+  return hasOpposite ? MarketPosition::MidSpread : MarketPosition::Unknown;
 }
 
-int32_t SimulatedExecutor::computeDistanceToBestTicks(
-    const Order& order, const MarketState& state) const
+int32_t SimulatedExecutor::computeDistanceToBestTicks(const Order& order,
+                                                      const MarketState& state) const
 {
-  // One raw price unit per "tick" is the safe fallback if the engine
-  // has no symbol tick-size handy. Strategies that care about this
-  // value typically know their own tick size.
-  const int64_t p = order.price.raw();
-  if (order.side == Side::BUY)
-  {
-    if (!state.hasBid)
-    {
-      return 0;
-    }
-    return static_cast<int32_t>(state.bestBidRaw - p);  // positive = behind
-  }
-  if (!state.hasAsk)
+  const bool buys = order.side == Side::BUY;
+  if (state.touch == TouchSource::TRADE || !(buys ? state.hasBid : state.hasAsk))
   {
     return 0;
   }
-  return static_cast<int32_t>(p - state.bestAskRaw);
+  int64_t behind = buys ? state.bestBidRaw - order.price.raw()
+                        : order.price.raw() - state.bestAskRaw;
+  // Without a tick the distance is in raw price units.
+  if (const int64_t tickRaw = orderTickRaw(order.symbol); tickRaw > 0)
+  {
+    behind /= tickRaw;
+  }
+  return static_cast<int32_t>(std::clamp<int64_t>(behind, std::numeric_limits<int32_t>::min(),
+                                                  std::numeric_limits<int32_t>::max()));
 }
 
-void SimulatedExecutor::maybeEmitMarketPositionChanges()
+void SimulatedExecutor::maybeEmitMarketPositionChanges(SymbolId symbol)
 {
   if (!_callback || _pending_orders.empty())
   {
     return;
   }
-  std::vector<OrderEvent> events;
-  for (const Order& o : _pending_orders)
+  const bool everySymbol = std::exchange(_positionsStale, false);
+  std::vector<OrderEvent> events = std::exchange(_positionEvents, {});
+  for (const Order& order : _pending_orders)
   {
-    if (!fillsAsLimit(o.type))
+    if (!fillsAsLimit(order.type) || (order.symbol != symbol && !everySymbol))
     {
       continue;
     }
-    const MarketState& state = getMarketState(o.symbol);
-    Quantity queueTotal{0};
-    if (auto snap = _queueTracker.snapshot(o.id))
-    {
-      queueTotal = snap->total;
-    }
-    const MarketPosition pos =
-        computeMarketPosition(o, state, Quantity::fromRaw(exposedRaw(o)), queueTotal);
-
-    auto it = _lastEmittedMarketPosition.find(o.id);
-    if (it != _lastEmittedMarketPosition.end() && it->second == pos)
+    const MarketState& state = getMarketState(order.symbol);
+    const MarketPosition position = computeMarketPosition(order, state);
+    const auto [last, first] = _lastEmittedMarketPosition.try_emplace(order.id, position);
+    if (std::exchange(last->second, position) == position && !first)
     {
       continue;
     }
-    _lastEmittedMarketPosition[o.id] = pos;
-
     OrderEvent& ev = events.emplace_back();
     ev.status = OrderEventStatus::MARKET_POSITION_CHANGED;
-    ev.order = o;
-    ev.marketPosition = pos;
-    ev.distanceToBestTicks = computeDistanceToBestTicks(o, state);
+    ev.order = order;
+    ev.marketPosition = position;
+    ev.distanceToBestTicks = computeDistanceToBestTicks(order, state);
   }
-  deliverPositions(events);
+  deliverPositions(std::move(events));
 }
 
 OrderTimestamps& SimulatedExecutor::timestampsFor(OrderId id)
@@ -3552,14 +3358,7 @@ void SimulatedExecutor::triggerConditionalOrder(Order order)
   // stop carries its moving trigger in the trailing state, which the caller
   // has already copied onto the order by the time it fires; an order with no
   // trigger price at all carries no bound.
-  const int64_t triggerBoundRaw = order.triggerPrice.raw();
-
-  // A triggered conditional order enters the book now, so it is the aggressor
-  // if it crosses.
-  if (!tryFillOrder(order, /*resting=*/false, triggerBoundRaw))
-  {
-    restOrder(order);
-  }
+  enterBook(order, Arrival::TRIGGERED, order.triggerPrice.raw());
   releaseHeldRequests();
 }
 

@@ -54,10 +54,7 @@ TEST(ProRataMatching, PureProRataSplitsAcrossAllOrders)
 {
   auto t = makeTracker(QueueModel::PRO_RATA);
   // Three orders at the same level: 1, 2, 1 (4 total).
-  // Note: addOrder records aheadAtArrival as the level total *at the
-  // moment of registration* — feed level totals as the cumulative
-  // size so far so we don't have stale "ahead" values blocking
-  // pro-rata distribution.
+  // The volume passed with an order is the market's, without ours: none here.
   t.addOrder(BTC, Side::BUY, Price::fromDouble(50000.0), 1, Quantity::fromDouble(1.0),
              Quantity{});
   t.addOrder(BTC, Side::BUY, Price::fromDouble(50000.0), 2, Quantity::fromDouble(2.0),
@@ -186,12 +183,9 @@ TEST(TopProLmm, TopGetsConfiguredShareThenProRataRest)
   auto t = makeTracker(QueueModel::TOP_PRO_LMM);
   t.setTopPriorityShare(0.4);
   const auto px = Price::fromDouble(50000.0);
-  t.addOrder(BTC, Side::BUY, px, /*id=*/1, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
-  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
-  t.addOrder(BTC, Side::BUY, px, 3, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
+  t.addOrder(BTC, Side::BUY, px, /*id=*/1, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 3, Quantity::fromDouble(10.0), Quantity{});
 
   std::vector<std::pair<OrderId, Quantity>> filled;
   t.onTrade(BTC, px, Quantity::fromDouble(10.0), Side::SELL, filled);
@@ -211,12 +205,9 @@ TEST(TopProLmm, LmmBonusShiftsTailDistribution)
   t.setLmmBonusMultiplier(1.5);
   t.setLmmOrders({3});
   const auto px = Price::fromDouble(50000.0);
-  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
-  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
-  t.addOrder(BTC, Side::BUY, px, 3, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
+  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 3, Quantity::fromDouble(10.0), Quantity{});
 
   std::vector<std::pair<OrderId, Quantity>> filled;
   t.onTrade(BTC, px, Quantity::fromDouble(10.0), Side::SELL, filled);
@@ -232,12 +223,9 @@ TEST(TopProLmm, TopShareCappedByOrderRemaining)
   auto t = makeTracker(QueueModel::TOP_PRO_LMM);
   t.setTopPriorityShare(0.4);
   const auto px = Price::fromDouble(50000.0);
-  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(1.0),
-             Quantity::fromDouble(21.0));
-  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(21.0));
-  t.addOrder(BTC, Side::BUY, px, 3, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(21.0));
+  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(1.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 3, Quantity::fromDouble(10.0), Quantity{});
 
   std::vector<std::pair<OrderId, Quantity>> filled;
   t.onTrade(BTC, px, Quantity::fromDouble(10.0), Side::SELL, filled);
@@ -253,10 +241,8 @@ TEST(ProRataWithPriority, MultiplierAllocatesMoreToBoostedOrder)
   // id2 = 10×15/25 = 6.
   auto t = makeTracker(QueueModel::PRO_RATA_WITH_PRIORITY);
   const auto px = Price::fromDouble(50000.0);
-  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(20.0));
-  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(20.0));
+  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0), Quantity{});
   t.setOrderPriorityMultiplier(2, 1.5);
 
   std::vector<std::pair<OrderId, Quantity>> filled;
@@ -269,10 +255,8 @@ TEST(ProRataWithPriority, EqualMultipliersBehaveLikePureProRata)
 {
   auto t = makeTracker(QueueModel::PRO_RATA_WITH_PRIORITY);
   const auto px = Price::fromDouble(50000.0);
-  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
-  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(20.0),
-             Quantity::fromDouble(30.0));
+  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(20.0), Quantity{});
   // No multipliers set: every order defaults to 1.0.
   std::vector<std::pair<OrderId, Quantity>> filled;
   t.onTrade(BTC, px, Quantity::fromDouble(15.0), Side::SELL, filled);
@@ -287,12 +271,9 @@ TEST(TopProLmm, EmptyLmmListFallsBackToProRata)
   auto t = makeTracker(QueueModel::TOP_PRO_LMM);
   t.setTopPriorityShare(0.4);
   const auto px = Price::fromDouble(50000.0);
-  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
-  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
-  t.addOrder(BTC, Side::BUY, px, 3, Quantity::fromDouble(10.0),
-             Quantity::fromDouble(30.0));
+  t.addOrder(BTC, Side::BUY, px, 1, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 2, Quantity::fromDouble(10.0), Quantity{});
+  t.addOrder(BTC, Side::BUY, px, 3, Quantity::fromDouble(10.0), Quantity{});
 
   std::vector<std::pair<OrderId, Quantity>> filled;
   t.onTrade(BTC, px, Quantity::fromDouble(10.0), Side::SELL, filled);
