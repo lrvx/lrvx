@@ -9,7 +9,7 @@
 
 // The open position at the end of each walk-forward fold and each grid-search
 // combination, through the C API. LrvxBacktestStats and LrvxWalkForwardFold
-// keep their shape and LRVX_CAPI_ABI_VERSION stays 6; the values come from
+// keep their shape and LRVX_CAPI_ABI_VERSION stays 7; the values come from
 // additive functions.
 //
 // Walk-forward -- an owned result handle, run like lrvx_walk_forward_run_csv:
@@ -215,8 +215,8 @@ class CapiFoldValuation : public ::testing::Test
 
 TEST(CapiFoldValuationAbi, StructsAndAbiVersionAreUnchanged)
 {
-  EXPECT_EQ(LRVX_CAPI_ABI_VERSION, 6);
-  EXPECT_EQ(lrvx_capi_abi_version(), 6u);
+  EXPECT_EQ(LRVX_CAPI_ABI_VERSION, 7);
+  EXPECT_EQ(lrvx_capi_abi_version(), 7u);
   EXPECT_EQ(sizeof(LrvxBacktestStats), 248u)
       << "LrvxBacktestStats changed shape; the valuation belongs in the accessors";
   EXPECT_EQ(sizeof(LrvxWalkForwardFold), 72u + 2 * sizeof(LrvxBacktestStats))

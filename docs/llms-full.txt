@@ -10623,7 +10623,7 @@ Surface: 122 classes, 88 functions, 63 constants.
 - `BookOnly: MarkImpactModel = ...`
 - `Bybit: AdlRanking = ...`
 - `CANCELLED: OrderGroupState = ...`
-- `CAPI_ABI_VERSION: int = 6`
+- `CAPI_ABI_VERSION: int = 7`
 - `Cross: MarginMode = ...`
 - `FAILED: OrderGroupState = ...`
 - `FILLED: OrderGroupState = ...`
@@ -15350,6 +15350,8 @@ With `from_ns` or `to_ns` set, segments whose proven time bounds lie outside the
 
 `reorder_window_ns` controls the bounded reorder buffer used by `run()` and `streamForEach` on segments without the `Sorted` flag. Events arriving more than `reorder_window_ns` past the watermark raise `LrvxError(code="E_DATA_002")`. See [Aggregate tape events](../../how-to/aggregate-tape-events.md#out-of-order-tapes-and-the-reorder-buffer) for details.
 
+A `data_dir` that does not exist raises `FileNotFoundError` with its path. A directory without segments is an empty tape.
+
 ### Methods
 
 #### `summary() -> dict`
@@ -15462,6 +15464,7 @@ Reader statistics.
 | `segments_reordered` | `int` | Segments read at a different position than their file name gives them |
 | `segments_interleaved` | `int` | Segments whose events were merged with another segment's because their time ranges overlap |
 | `segments_truncated` | `int` | Segments whose read stopped early on data that cannot be decoded: a compressed block that fails to decompress or has a bad header, an uncompressed frame claiming more than 10 MiB. The rest of such a segment is not delivered; the read goes on with the next segment |
+| `segments_unreadable` | `int` | Segment files left out because they cannot be opened or do not start with a valid segment header (a file of 0 bytes included). Counted once, at the first read, and logged with their path; the other segments are read. A segment with a valid header and no events is not one |
 
 Counters accumulate over the reader's lifetime, on every read path and thread
 count.
@@ -17976,11 +17979,13 @@ const bbos = reader.readBBO();
 const events = reader.readBookUpdates();
 ```
 
+A directory that does not exist throws `LrvxError` (`E_IO_001`) with its path; one without segments is an empty tape.
+
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
 | `count` | `number` | Total event count (property) |
 | `summary()` | `{ firstEventNs, lastEventNs, totalEvents, segmentCount, totalBytes, durationSeconds }` | Dataset summary. `firstEventNs` and `lastEventNs` are `bigint`; the rest are `number` |
-| `stats()` | `{ filesRead, eventsRead, tradesRead, bookUpdatesRead, bytesRead, crcErrors }` | Read statistics |
+| `stats()` | `{ filesRead, eventsRead, tradesRead, bookUpdatesRead, bytesRead, crcErrors, ..., segmentsUnreadable }` | Read statistics; `DataReaderStats` in `index.d.ts` describes every field. `segmentsUnreadable` counts the segment files left out because they cannot be opened or have no valid header |
 | `readTrades(max?)` | trade record array | Read up to `max` trades (all if omitted) |
 | `readTradesFrom(startTsNs, max?)` | trade record array | Same as `readTrades` starting from `startTsNs` |
 | `readBBO(max?)` | BBO record array | Top of book per book update event |
@@ -19834,11 +19839,13 @@ bbos = reader.read_bbo()
 events = reader.read_book_updates()
 ```
 
+A directory that does not exist raises `ValueError` with its path; one without segments is an empty tape.
+
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
 | `count()` | `int` | Total event count |
 | `summary()` | `DatasetSummary` | Dataset summary |
-| `reader_stats()` | `ReaderStats` | Read statistics |
+| `reader_stats()` | `ReaderStats` | Read statistics. `segments_unreadable` counts the segment files left out because they cannot be opened or have no valid header |
 | `read_trades(max_trades=0)` | `List[TradeRecord]` | Read trades (all if `max_trades=0`) |
 | `read_trades_from(start_ts_ns, max_trades=0)` | `List[TradeRecord]` | Same as `read_trades` starting from `start_ts_ns` |
 | `read_bbo(max_events=0)` | `List[BBO]` | Top of book per book update event |
@@ -20599,10 +20606,12 @@ Read trades and book updates from binary log segments, or record live data.
 const reader = new DataReader('./data');
 // Filtered reader:
 //   new DataReader({ dir: './data', fromNs, toNs, symbols })
+// Throws when the directory does not exist; one without segments is an empty tape.
 
 reader.count;            // total events
 reader.summary();        // { firstEventNs, lastEventNs, totalEvents, segmentCount, totalBytes, durationSeconds }
-reader.stats();          // { filesRead, eventsRead, tradesRead, bookUpdatesRead, bytesRead, crcErrors }
+reader.stats();          // { filesRead, eventsRead, tradesRead, bookUpdatesRead, bytesRead, crcErrors, ..., segmentsUnreadable }
+                         // segmentsUnreadable: files that cannot be opened or have no valid header
 
 const trades = reader.readTrades(maxTrades = 0);   // 0 = all
 const bbos = reader.readBBO(maxEvents = 0);
@@ -22105,7 +22114,7 @@ uint64_t lrvx_data_reader_read_book_updates(LrvxDataReaderHandle reader,
 
 `LrvxLevel` fields (size: 24 B): `price_raw`, `qty_raw`, `side` (0=bid, 1=ask).
 
-`LrvxReaderStats` fields (size: 96 B, twelve `uint64_t`, counters accumulated over the reader's lifetime): `files_read`, `events_read`, `trades_read`, `book_updates_read`, `bytes_read`, `crc_errors` (frames skipped for a CRC mismatch; the read goes on), `late_dropped` (events past the reorder window), `unknown_frames_skipped` (frames of a record type this build does not know), and, since ABI version 6, `segments_skipped` (segments not decoded because their proven bounds lie outside the range), `segments_reordered` (segments read at a different position than their file name gives them), `segments_interleaved` (segments merged event by event with another because their ranges overlap) and `segments_truncated` (segments whose read stopped early on data that cannot be decoded: a compressed block that fails to decompress or has a bad header, an uncompressed frame claiming more than 10 MiB; the rest of the segment is not delivered and the read goes on with the next segment).
+`LrvxReaderStats` fields (size: 104 B, thirteen `uint64_t`, counters accumulated over the reader's lifetime): `files_read`, `events_read`, `trades_read`, `book_updates_read`, `bytes_read`, `crc_errors` (frames skipped for a CRC mismatch; the read goes on), `late_dropped` (events past the reorder window), `unknown_frames_skipped` (frames of a record type this build does not know), and, since ABI version 6, `segments_skipped` (segments not decoded because their proven bounds lie outside the range), `segments_reordered` (segments read at a different position than their file name gives them), `segments_interleaved` (segments merged event by event with another because their ranges overlap) and `segments_truncated` (segments whose read stopped early on data that cannot be decoded: a compressed block that fails to decompress or has a bad header, an uncompressed frame claiming more than 10 MiB; the rest of the segment is not delivered and the read goes on with the next segment), and, since ABI version 7, `segments_unreadable` (segment files left out because they cannot be opened or have no valid header). The `lrvx_data_reader_create` functions return NULL when the directory does not exist, with its path in `lrvx_last_error_message`; a directory without segments is an empty tape.
 
 `LrvxDatasetSummary.first_event_ns` / `last_event_ns` are the earliest and latest event of every `Sorted` segment, exactly; a segment without the `Sorted` flag contributes the first and last event it wrote. See [BinaryLogReader, Reported time range](../replay/binary_log_reader.md#reported-time-range).
 

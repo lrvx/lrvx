@@ -9,6 +9,7 @@
 
 #include "lrvx/replay/replay_connector.h"
 
+#include "lrvx/log/log.h"
 #include "lrvx/util/base/time.h"
 #include "lrvx/util/concurrency/thread_body.h"
 
@@ -28,11 +29,6 @@ ReplayConnector::~ReplayConnector() { stop(); }
 
 void ReplayConnector::start()
 {
-  if (_running.exchange(true))
-  {
-    return;
-  }
-
   replay::ReaderConfig reader_config{
       .data_dir = _config.data_dir,
       .from_ns = _config.from_ns,
@@ -40,7 +36,13 @@ void ReplayConnector::start()
       .symbols = _config.symbols,
   };
 
-  _reader = std::make_unique<replay::BinaryLogReader>(std::move(reader_config));
+  // Throws when the directory does not exist, before anything has started.
+  auto reader = std::make_unique<replay::BinaryLogReader>(std::move(reader_config));
+  if (_running.exchange(true))
+  {
+    return;
+  }
+  _reader = std::move(reader);
   _finished.store(false);
 
   _replay_thread = makeThread("lrvx.replay.connector", [this]
@@ -167,7 +169,15 @@ void ReplayConnector::replayLoop()
           .to_ns = _config.to_ns,
           .symbols = _config.symbols,
       };
-      _reader = std::make_unique<replay::BinaryLogReader>(std::move(reader_config));
+      try
+      {
+        _reader = std::make_unique<replay::BinaryLogReader>(std::move(reader_config));
+      }
+      catch (const replay::TapeDirectoryNotFoundError& error)
+      {
+        LRVX_LOG_ERROR("ReplayConnector: seek stopped the replay: " << error.what());
+        break;
+      }
       start_from_ts = seek;
       continue;
     }

@@ -6783,11 +6783,20 @@ static JSValue js_blrh_stats(JSContext* c, JSValueConst, int, JSValueConst* a)
 // DataReader
 // ============================================================
 
+// A create function returns no handle when the directory does not exist.
+static JSValue dataReaderObject(JSContext* c, LrvxDataReaderHandle reader)
+{
+  if (reader == nullptr)
+  {
+    return JS_ThrowTypeError(c, "DataReader: %s", lrvx_last_error_message());
+  }
+  return createHandleObject(c, reader, lrvx_data_reader_destroy);
+}
+
 static JSValue js_dr_create(JSContext* c, JSValueConst, int, JSValueConst* a)
 {
   LRVX_JS_CSTRING_OR_THROW(dir, c, a[0]);
-  JSValue ret = createHandleObject(c, lrvx_data_reader_create(dir), lrvx_data_reader_destroy);
-  return ret;
+  return dataReaderObject(c, lrvx_data_reader_create(dir));
 }
 
 static JSValue js_dr_create_filtered(JSContext* c, JSValueConst, int argc, JSValueConst* a)
@@ -6810,12 +6819,10 @@ static JSValue js_dr_create_filtered(JSContext* c, JSValueConst, int argc, JSVal
       JS_FreeValue(c, e);
     }
   }
-  JSValue ret = createHandleObject(
+  return dataReaderObject(
       c,
       lrvx_data_reader_create_filtered(dir, from_ns, to_ns, syms.empty() ? nullptr : syms.data(),
-                                       static_cast<uint32_t>(syms.size())),
-      lrvx_data_reader_destroy);
-  return ret;
+                                       static_cast<uint32_t>(syms.size())));
 }
 
 // (dir, fromNs, toNs, symbols, reorderWindowNs, strictOrdering,
@@ -6849,13 +6856,11 @@ static JSValue js_dr_create_ex(JSContext* c, JSValueConst, int argc, JSValueCons
     }
     return JS_ToBool(c, a[i]) > 0 ? 1 : 0;
   };
-  JSValue ret = createHandleObject(
+  return dataReaderObject(
       c,
       lrvx_data_reader_create_ex(dir, from_ns, to_ns, syms.empty() ? nullptr : syms.data(),
                                  static_cast<uint32_t>(syms.size()), reorder_window_ns,
-                                 flag(5, false), flag(6, true), flag(7, true)),
-      lrvx_data_reader_destroy);
-  return ret;
+                                 flag(5, false), flag(6, true), flag(7, true)));
 }
 
 static JSValue js_dr_destroy(JSContext* c, JSValueConst, int, JSValueConst* a)
@@ -6903,6 +6908,8 @@ static JSValue js_dr_stats(JSContext* c, JSValueConst, int, JSValueConst* a)
                     JS_NewInt64(c, static_cast<int64_t>(s.segments_interleaved)));
   JS_SetPropertyStr(c, o, "segmentsTruncated",
                     JS_NewInt64(c, static_cast<int64_t>(s.segments_truncated)));
+  JS_SetPropertyStr(c, o, "segmentsUnreadable",
+                    JS_NewInt64(c, static_cast<int64_t>(s.segments_unreadable)));
   return o;
 }
 

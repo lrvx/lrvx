@@ -46,11 +46,13 @@ const bbos = reader.readBBO();
 const events = reader.readBookUpdates();
 ```
 
+A directory that does not exist throws `LrvxError` (`E_IO_001`) with its path; one without segments is an empty tape.
+
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
 | `count` | `number` | Total event count (property) |
 | `summary()` | `{ firstEventNs, lastEventNs, totalEvents, segmentCount, totalBytes, durationSeconds }` | Dataset summary. `firstEventNs` and `lastEventNs` are `bigint`; the rest are `number` |
-| `stats()` | `{ filesRead, eventsRead, tradesRead, bookUpdatesRead, bytesRead, crcErrors }` | Read statistics |
+| `stats()` | `{ filesRead, eventsRead, tradesRead, bookUpdatesRead, bytesRead, crcErrors, ..., segmentsUnreadable }` | Read statistics; `DataReaderStats` in `index.d.ts` describes every field. `segmentsUnreadable` counts the segment files left out because they cannot be opened or have no valid header |
 | `readTrades(max?)` | trade record array | Read up to `max` trades (all if omitted) |
 | `readTradesFrom(startTsNs, max?)` | trade record array | Same as `readTrades` starting from `startTsNs` |
 | `readBBO(max?)` | BBO record array | Top of book per book update event |

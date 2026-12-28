@@ -632,6 +632,7 @@ class PyDataReader
     d["segments_reordered"] = s.segments_reordered;
     d["segments_interleaved"] = s.segments_interleaved;
     d["segments_truncated"] = s.segments_truncated;
+    d["segments_unreadable"] = s.segments_unreadable;
     return d;
   }
 

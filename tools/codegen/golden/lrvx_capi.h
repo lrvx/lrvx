@@ -93,7 +93,7 @@ extern "C"
   // ============================================================
 
   // ABI version
-#define LRVX_CAPI_ABI_VERSION 6
+#define LRVX_CAPI_ABI_VERSION 7
 
   // Feature Flags
 #define LRVX_HAS_OPTIONAL_RAW_BEST_QUOTE 1
@@ -422,6 +422,7 @@ extern "C"
     uint64_t segments_reordered;
     uint64_t segments_interleaved;
     uint64_t segments_truncated;
+    uint64_t segments_unreadable;
   } LrvxReaderStats;
 
   typedef struct

@@ -19,7 +19,7 @@ from C import lrvx_capi_abi_version() -> u32
 from C import lrvx_last_error_message() -> cobj
 from C import lrvx_version() -> cobj
 
-LRVX_CAPI_ABI_VERSION: int = 6
+LRVX_CAPI_ABI_VERSION: int = 7
 
 
 def check_abi_version():

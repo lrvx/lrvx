@@ -787,6 +787,11 @@ PYBIND11_MODULE(_lrvx, m)
             std::rethrow_exception(p);
           }
         }
+        catch (const lrvx::replay::TapeDirectoryNotFoundError& e)
+        {
+          errno = ENOENT;
+          PyErr_SetFromErrnoWithFilename(PyExc_FileNotFoundError, e.path().string().c_str());
+        }
         catch (const lrvx::LrvxError& e)
         {
           PyObject* excTypePtr = lrvxError.ptr();

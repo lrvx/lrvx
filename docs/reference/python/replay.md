@@ -54,6 +54,8 @@ With `from_ns` or `to_ns` set, segments whose proven time bounds lie outside the
 
 `reorder_window_ns` controls the bounded reorder buffer used by `run()` and `streamForEach` on segments without the `Sorted` flag. Events arriving more than `reorder_window_ns` past the watermark raise `LrvxError(code="E_DATA_002")`. See [Aggregate tape events](../../how-to/aggregate-tape-events.md#out-of-order-tapes-and-the-reorder-buffer) for details.
 
+A `data_dir` that does not exist raises `FileNotFoundError` with its path. A directory without segments is an empty tape.
+
 ### Methods
 
 #### `summary() -> dict`
@@ -166,6 +168,7 @@ Reader statistics.
 | `segments_reordered` | `int` | Segments read at a different position than their file name gives them |
 | `segments_interleaved` | `int` | Segments whose events were merged with another segment's because their time ranges overlap |
 | `segments_truncated` | `int` | Segments whose read stopped early on data that cannot be decoded: a compressed block that fails to decompress or has a bad header, an uncompressed frame claiming more than 10 MiB. The rest of such a segment is not delivered; the read goes on with the next segment |
+| `segments_unreadable` | `int` | Segment files left out because they cannot be opened or do not start with a valid segment header (a file of 0 bytes included). Counted once, at the first read, and logged with their path; the other segments are read. A segment with a valid header and no events is not one |
 
 Counters accumulate over the reader's lifetime, on every read path and thread
 count.

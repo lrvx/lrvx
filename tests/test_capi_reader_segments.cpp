@@ -9,7 +9,7 @@
 
 // The C API data reader: LrvxReaderStats carries every ReaderStats counter
 // (segments_skipped, segments_reordered and segments_interleaved arrived with
-// ABI version 6), and lrvx_data_reader_create_ex reaches the two segment
+// ABI version 6, segments_unreadable with 7), and lrvx_data_reader_create_ex reaches the two segment
 // switches of ReaderConfig that no other create function sets.
 
 #include "lrvx/capi/lrvx_capi.h"
@@ -169,16 +169,17 @@ TEST_F(CapiReaderSegmentsTest, CreateExKeepsTheOrderedReadersKnobs)
   lrvx_data_reader_destroy(r);
 }
 
-TEST(CapiReaderStatsLayout, TwelveCountersSinceAbiSix)
+TEST(CapiReaderStatsLayout, ThirteenCountersSinceAbiSeven)
 {
-  EXPECT_EQ(LRVX_CAPI_ABI_VERSION, 6);
-  EXPECT_EQ(lrvx_capi_abi_version(), 6u);
-  EXPECT_EQ(sizeof(LrvxReaderStats), 12 * sizeof(uint64_t));
+  EXPECT_EQ(LRVX_CAPI_ABI_VERSION, 7);
+  EXPECT_EQ(lrvx_capi_abi_version(), 7u);
+  EXPECT_EQ(sizeof(LrvxReaderStats), 13 * sizeof(uint64_t));
   EXPECT_EQ(offsetof(LrvxReaderStats, unknown_frames_skipped), 7 * sizeof(uint64_t));
   EXPECT_EQ(offsetof(LrvxReaderStats, segments_skipped), 8 * sizeof(uint64_t));
   EXPECT_EQ(offsetof(LrvxReaderStats, segments_reordered), 9 * sizeof(uint64_t));
   EXPECT_EQ(offsetof(LrvxReaderStats, segments_interleaved), 10 * sizeof(uint64_t));
   EXPECT_EQ(offsetof(LrvxReaderStats, segments_truncated), 11 * sizeof(uint64_t));
+  EXPECT_EQ(offsetof(LrvxReaderStats, segments_unreadable), 12 * sizeof(uint64_t));
 }
 
 // segments_truncated reaches the C struct: an uncompressed frame given a length
@@ -220,6 +221,45 @@ TEST(CapiReaderStats, CountsTruncatedSegments)
   LrvxReaderStats p{};
   lrvx_data_reader_stats_p(r, &p);
   EXPECT_EQ(p.segments_truncated, 1u);
+  lrvx_data_reader_destroy(r);
+  std::filesystem::remove_all(dir);
+}
+
+// Every create function refuses a missing directory: no handle, and the path in
+// the error message.
+TEST(CapiReader, MissingDirectoryGivesNoHandle)
+{
+  const auto dir = std::filesystem::temp_directory_path() / "lrvx_capi_reader_missing";
+  std::filesystem::remove_all(dir);
+  const std::string path = dir.string();
+  const auto refused = [&](LrvxDataReaderHandle reader)
+  {
+    const bool named = std::string(lrvx_last_error_message()).find(path) != std::string::npos;
+    lrvx_clear_last_error();
+    return reader == nullptr && named;
+  };
+  EXPECT_TRUE(refused(lrvx_data_reader_create(path.c_str())));
+  EXPECT_TRUE(refused(lrvx_data_reader_create_filtered(path.c_str(), 0, 0, nullptr, 0)));
+  EXPECT_TRUE(refused(lrvx_data_reader_create_ordered(path.c_str(), 0, 0, nullptr, 0, 0, 0)));
+  EXPECT_TRUE(refused(lrvx_data_reader_create_ex(path.c_str(), 0, 0, nullptr, 0, 0, 0, 1, 1)));
+}
+
+TEST(CapiReaderStats, CountsUnreadableSegments)
+{
+  const auto dir = std::filesystem::temp_directory_path() / "lrvx_capi_reader_unreadable";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  std::FILE* f = std::fopen((dir / "empty.lrvx").string().c_str(), "wb");
+  ASSERT_NE(f, nullptr);
+  std::fclose(f);
+
+  LrvxDataReaderHandle r = lrvx_data_reader_create(dir.string().c_str());
+  ASSERT_NE(r, nullptr);
+  EXPECT_EQ(lrvx_data_reader_count(r), 0u);
+  EXPECT_EQ(lrvx_data_reader_stats(r).segments_unreadable, 1u);
+  LrvxReaderStats p{};
+  lrvx_data_reader_stats_p(r, &p);
+  EXPECT_EQ(p.segments_unreadable, 1u);
   lrvx_data_reader_destroy(r);
   std::filesystem::remove_all(dir);
 }

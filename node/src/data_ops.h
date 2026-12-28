@@ -201,6 +201,13 @@ class DataReaderWrap : public Napi::ObjectWrap<DataReaderWrap>
     }
     _h = lrvx_data_reader_create_ex(dir.c_str(), from, to, nullptr, 0, reorderWindowNs,
                                     strictOrdering, orderSegmentsByTime, skipSegmentsByTime);
+    if (!_h)
+    {
+      auto err = Napi::Error::New(info.Env(), "DataReader: " + capiReason());
+      err.Value().Set("code", Napi::String::New(info.Env(), "E_IO_001"));
+      err.Value().Set("name", Napi::String::New(info.Env(), "LrvxError"));
+      throw err;
+    }
   }
   ~DataReaderWrap()
   {
@@ -241,6 +248,7 @@ class DataReaderWrap : public Napi::ObjectWrap<DataReaderWrap>
     o.Set("segmentsReordered", (double)s.segments_reordered);
     o.Set("segmentsInterleaved", (double)s.segments_interleaved);
     o.Set("segmentsTruncated", (double)s.segments_truncated);
+    o.Set("segmentsUnreadable", (double)s.segments_unreadable);
     return o;
   }
   Napi::Value ReadTrades(const Napi::CallbackInfo& info)

@@ -535,6 +535,7 @@ MmapReader::MmapReader(const Config& config) : _config(config)
   // the segment proves one, by file name otherwise.
   BinaryLogReader scanner(reader_config);
   _segments = scanner.segmentsInReadOrder();
+  _stats.segments_unreadable = scanner.stats().segments_unreadable;
 
   // One reader per segment, valid or not, so _readers[i] maps _segments[i]:
   // a segment that cannot be mapped (removed or replaced after the scan) is

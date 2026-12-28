@@ -200,10 +200,12 @@ Read trades and book updates from binary log segments, or record live data.
 const reader = new DataReader('./data');
 // Filtered reader:
 //   new DataReader({ dir: './data', fromNs, toNs, symbols })
+// Throws when the directory does not exist; one without segments is an empty tape.
 
 reader.count;            // total events
 reader.summary();        // { firstEventNs, lastEventNs, totalEvents, segmentCount, totalBytes, durationSeconds }
-reader.stats();          // { filesRead, eventsRead, tradesRead, bookUpdatesRead, bytesRead, crcErrors }
+reader.stats();          // { filesRead, eventsRead, tradesRead, bookUpdatesRead, bytesRead, crcErrors, ..., segmentsUnreadable }
+                         // segmentsUnreadable: files that cannot be opened or have no valid header
 
 const trades = reader.readTrades(maxTrades = 0);   // 0 = all
 const bbos = reader.readBBO(maxEvents = 0);
