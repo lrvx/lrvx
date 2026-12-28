@@ -28,6 +28,8 @@
 #include "lrvx/strategy/abstract_strategy.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -1851,4 +1853,86 @@ TEST(BarMatrixWarmupTest, WarmupBarsAndLiveBarsRemainDistinguishableByReason)
   ASSERT_EQ(series->size(), 2u);
   EXPECT_EQ((*series)[0].reason, BarCloseReason::Forced) << "the live bar the aggregator just flushed";
   EXPECT_EQ((*series)[1].reason, BarCloseReason::Warmup) << "the seeded historical bar, still underneath it";
+}
+
+namespace
+{
+// Bars one minute apart with the closes 101, 102, ... from the oldest to the newest.
+std::vector<Bar> minuteHistory(int count)
+{
+  std::vector<Bar> history(count);
+  for (int i = 0; i < count; ++i)
+  {
+    history[i].startTime = TimePoint(std::chrono::minutes(i));
+    history[i].close = Price::fromDouble(101 + i);
+  }
+  return history;
+}
+}  // namespace
+
+// Index 0 is the newest bar and 1 the one before it, whichever way the history
+// was sorted, also for a symbol that is kept outside the flat table.
+TEST(BarMatrixWarmupTest, HistoryIsReadFromTheOldestBarToTheNewest)
+{
+  constexpr int kDepth = 8;
+  const std::array<TimeframeId, 1> tfs = {timeframe::M1};
+
+  for (const SymbolId symbol : {SymbolId{1}, SymbolId{1000}})
+  {
+    for (const int count : {5, 20})
+    {
+      for (const bool newestFirst : {false, true})
+      {
+        SCOPED_TRACE(testing::Message() << "symbol " << symbol << ", " << count << " bars, "
+                                        << (newestFirst ? "newest" : "oldest") << " first");
+        auto matrix = std::make_unique<BarMatrix<4, 2, kDepth>>();
+        matrix->configure(tfs);
+
+        auto history = minuteHistory(count);
+        if (newestFirst)
+        {
+          std::reverse(history.begin(), history.end());
+        }
+        matrix->warmup(symbol, tfs[0], history);
+
+        BarEvent live{};
+        live.symbol = symbol;
+        live.barType = tfs[0].type;
+        live.barTypeParam = tfs[0].param;
+        live.bar.close = Price::fromDouble(101 + count);
+        matrix->onBar(live);
+
+        const auto* series = matrix->series(symbol, tfs[0]);
+        ASSERT_NE(series, nullptr);
+        ASSERT_EQ(series->size(), static_cast<size_t>(std::min(count + 1, kDepth)));
+        for (size_t i = 0; i < series->size(); ++i)
+        {
+          EXPECT_EQ((*series)[i].close, Price::fromDouble(101 + count - static_cast<int>(i)))
+              << "index " << i;
+        }
+      }
+    }
+  }
+}
+
+TEST(BarMatrixWarmupTest, PointersStayGoodWhenMoreSymbolsAreAdded)
+{
+  auto matrix = std::make_unique<BarMatrix<4, 2, 8>>();
+  const std::array<TimeframeId, 1> tfs = {timeframe::M1};
+  matrix->configure(tfs);
+  matrix->warmup(1000, tfs[0], minuteHistory(3));
+
+  const Bar* bar = matrix->bar(1000, tfs[0]);
+  const auto* series = matrix->series(1000, tfs[0]);
+  ASSERT_NE(bar, nullptr);
+  ASSERT_NE(series, nullptr);
+
+  for (SymbolId symbol = 1001; symbol <= 1100; ++symbol)
+  {
+    matrix->warmup(symbol, tfs[0], minuteHistory(1));
+  }
+
+  EXPECT_EQ(bar->close, Price::fromDouble(103));
+  EXPECT_EQ(series->size(), 3u);
+  EXPECT_EQ(matrix->bar(1000, tfs[0]), bar);
 }

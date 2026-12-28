@@ -17,8 +17,9 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <span>
-#include <vector>
+#include <utility>
 
 // Upper bound on a single BarMatrix instantiation, in bytes. An instantiation
 // past this is almost certainly a typo in the template arguments rather than an
@@ -134,6 +135,9 @@ class BarMatrix : public IMarketDataSubscriber
     return &symbolData->series[tfIdx];
   }
 
+  // Takes the history from the oldest bar to the newest, as run_bars does.
+  // History sorted from the newest to the oldest, which its start times show,
+  // is read from the end. Only the newest Depth bars stay.
   void warmup(SymbolId sym, TimeframeId tf, std::span<const Bar> history)
   {
     const auto tfIdx = findTimeframeIndex(tf);
@@ -145,9 +149,15 @@ class BarMatrix : public IMarketDataSubscriber
     auto& symbolData = getSymbolData(sym);
     auto& s = symbolData.series[tfIdx];
 
-    for (auto it = history.rbegin(); it != history.rend(); ++it)
+    if (!history.empty() && history.front().startTime > history.back().startTime)
     {
-      s.push(*it);
+      std::for_each(history.rbegin(), history.rend(), [&s](const Bar& bar)
+                    { s.push(bar); });
+      return;
+    }
+    for (const Bar& bar : history)
+    {
+      s.push(bar);
     }
   }
 
@@ -240,7 +250,9 @@ class BarMatrix : public IMarketDataSubscriber
 
   alignas(64) std::array<SymbolData, MaxSymbols> _flat{};
   std::array<bool, MaxSymbols> _initialized{};
-  std::vector<std::pair<SymbolId, SymbolData>> _overflow;
+  // A deque, not a vector: pointers from bar() and series() must stay good when
+  // another symbol is added.
+  std::deque<std::pair<SymbolId, SymbolData>> _overflow;
 };
 
 }  // namespace lrvx
