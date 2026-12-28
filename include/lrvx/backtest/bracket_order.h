@@ -30,8 +30,9 @@ struct BracketLeg
 };
 
 // A bracket order: an entry leg that arms a take-profit + stop pair
-// on (partial or full) entry fill. The first child to fill cancels
-// the other. The simulator manages the state machine; strategies
+// on (partial or full) entry fill. What one child trades comes off
+// the other, and the child that closes the position cancels the
+// other. The simulator manages the state machine; strategies
 // don't need to wire OCO / OrderGroup directly.
 struct BracketOrder
 {
@@ -46,10 +47,10 @@ struct BracketOrder
 // diagnostics, dashboards, replay-trace inspection.
 enum class BracketState : uint8_t
 {
-  PENDING_ENTRY = 0,  // entry submitted, not filled
-  ENTRY_FILLED = 1,   // entry fully filled, children armed
-  TP_FILLED = 2,      // take-profit filled, stop cancelled
-  STOP_FILLED = 3,    // stop triggered/filled, take-profit cancelled
+  PENDING_ENTRY = 0,  // entry submitted, children not armed
+  ENTRY_FILLED = 1,   // children armed, position open
+  TP_FILLED = 2,      // take-profit closed the position, the rest cancelled
+  STOP_FILLED = 3,    // stop closed the position, the rest cancelled
   CANCELED = 4,       // bracket cancelled before children resolved
 };
 

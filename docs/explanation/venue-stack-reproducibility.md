@@ -47,16 +47,16 @@ recomputed mark → identical next-round behaviour.
 
 ### 4. Cross-account ADL candidate pool
 
-`runInsuranceAndAdlPhase` builds a `std::vector<AdlCandidate>`
-from orphan `_positions` followed by every attached account's
-positions in attach order. Ranking is `std::sort` by score
-descending — stable.
+`autoDeleverage` builds a `std::vector<AdlCandidate>` from the
+orphan `_positions` followed by every attached account's positions in
+attach order, for one contract and one side at a time. Ranking is
+`std::stable_sort` by score descending, then by account id and position
+index.
 
-**Resolution:** deterministic. The
-`std::unordered_map<Account*, std::vector<size_t>>` used to track
-per-account close indices does NOT affect ordering — it only
-batches erase-descending per account, and each account's per-erase
-order is determined by `std::sort` over its own indices.
+**Resolution:** deterministic. Equal scores keep one order on every
+platform. Deficits are settled in the order they came up,
+and the maps the engine keeps (`_closedLegs`, the trades of its orders)
+are only looked up by key, never walked.
 
 ### 5. Funding settlement timestamps
 

@@ -140,3 +140,51 @@ TEST(DeltaBookReplayerTest, RemovingAnUnknownLevelLeavesTheBookIntact)
   EXPECT_EQ(snap.bids.size(), 2u);
   EXPECT_EQ(snap.asks.size(), 1u);
 }
+
+TEST(DeltaBookReplayerTest, ALevelWithoutQuantityIsNoLevel)
+{
+  DeltaBookReplayer rep;
+
+  const auto snap = rep.apply(0, 1, {level(10000, 5), level(9999, 0), level(9998, -5)},
+                              {level(10001, -3), level(10002, 3)});
+  EXPECT_EQ(normalize(snap.bids), normalize({level(10000, 5)}));
+  EXPECT_EQ(normalize(snap.asks), normalize({level(10002, 3)}));
+
+  const auto removed = rep.apply(1, 1, {level(10000, -5)}, {level(10002, 0)});
+  EXPECT_TRUE(removed.bids.empty());
+  EXPECT_TRUE(removed.asks.empty());
+}
+
+TEST(DeltaBookReplayerTest, TheBestPriceComesFirstWhateverTheOrderOfTheSnapshot)
+{
+  using Levels = std::vector<std::pair<int64_t, int64_t>>;
+  const auto asGiven = [](const std::vector<BookLevel>& side)
+  {
+    Levels out;
+    for (const auto& l : side)
+    {
+      out.emplace_back(l.price_raw, l.qty_raw);
+    }
+    return out;
+  };
+  DeltaBookReplayer rep;
+
+  const auto snap = rep.apply(0, 1, {level(9998, 1), level(10000, 3), level(9999, 2)},
+                              {level(10003, 3), level(10001, 1), level(10002, 2)});
+  EXPECT_EQ(asGiven(snap.bids), (Levels{{10000, 3}, {9999, 2}, {9998, 1}}));
+  EXPECT_EQ(asGiven(snap.asks), (Levels{{10001, 1}, {10002, 2}, {10003, 3}}));
+
+  const auto merged = rep.apply(1, 1, {level(10000, 0), level(9999, 7)}, {level(10000, 4)});
+  EXPECT_EQ(asGiven(merged.bids), (Levels{{9999, 7}, {9998, 1}}));
+  EXPECT_EQ(asGiven(merged.asks), (Levels{{10000, 4}, {10001, 1}, {10002, 2}, {10003, 3}}));
+}
+
+TEST(DeltaBookReplayerTest, TheLastOfTwoLevelsAtAPriceCounts)
+{
+  DeltaBookReplayer rep;
+
+  const auto snap = rep.apply(0, 1, {level(10000, 5), level(9999, 4), level(10000, 7)},
+                              {level(10001, 3), level(10001, 2)});
+  EXPECT_EQ(normalize(snap.bids), normalize({level(10000, 7), level(9999, 4)}));
+  EXPECT_EQ(normalize(snap.asks), normalize({level(10001, 2)}));
+}

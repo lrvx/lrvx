@@ -139,14 +139,19 @@ For every open position on the symbol being marked:
 1. Compute notional = `|quantity| * mark_price` and resolve the
    maintenance-margin rate from the tier ladder.
 2. If `equity + unrealized_PnL < notional * mm_fraction`, the
-   position is liquidated at `mark * (1 - sign(qty) * slippage_bps/10000)`.
-3. Compute realized loss vs entry; deficit beyond posted equity
-   accumulates.
-4. Insurance fund pays as much of the total deficit as it can.
-5. If `adl_enabled` and deficit remains, rank profitable
-   opposite-side positions by the configured **ADL ranking strategy**
-   (default PnL ratio) and force-close from the top until the
-   deficit is absorbed.
+   position is liquidated: at `mark * (1 - sign(qty) * slippage_bps/10000)`,
+   or by a market order when an
+   [executor is attached](#integrate-with-the-order-book).
+3. Compute realized loss vs entry; the deficit beyond posted equity is
+   added up by contract and side.
+4. Insurance fund pays as much of the total deficit as it can. When it is
+   short, every contract and side gets its share.
+5. If `adl_enabled` and a deficit remains, rank the profitable positions
+   on the opposite side of that contract by the configured **ADL ranking
+   strategy** (default PnL ratio) and force-close from the top until the
+   deficit is absorbed. A deficit left by longs is never paid by other
+   longs: when no position on the opposite side is in profit, the rest
+   stays unpaid.
 
 ## ADL ranking strategies
 
@@ -223,11 +228,25 @@ configured latency:
     liq.setExecutor(exec);
     ```
 
-With an executor attached, the close price reflects the
-post-walk-the-book average instead of a flat-bps haircut. When
-the book is too thin to fill the entire position in one tick, the
-remainder stays on the engine's books for the next `on_mark` tick
-to retry.
+With an executor attached, the close price is what the order traded
+at instead of a flat-bps haircut. A position has one liquidation order
+at a time:
+
+- While the order waits, for its latency, for a market or for the end
+  of an outage, no other is sent.
+- What it traded is booked by the next `on_mark` of the symbol, even
+  when the position is above its margin again by then. `liquidated` and
+  the counters report it there. Without a latency that is the call that
+  sent the order; with one, keep feeding marks after the last fill.
+- When the order ended and left a part of the position, the next
+  `on_mark` that finds the rest under water sends another.
+- When the position is gone, closed by you or by ADL, the order is
+  canceled.
+- A cross-margin account has one order for all its legs. The next leg is
+  closed after the first one is booked and the account is checked again.
+
+`reset()` of the executor, or another executor, starts afresh: orders
+sent before are forgotten and what they traded is not booked.
 
 Detach by passing `None` / `null`; engine falls back to flat-bps
 behaviour.
@@ -301,18 +320,29 @@ the worst-PnL leg first when underwater.
     liq.attachAccount(acct);
     ```
 
-When a cross-margin account is underwater past what its own equity
-can absorb, the engine routes the residual deficit through the same
-two-step fallback used for orphan positions:
+A cross-margin account has a deficit when the engine closed its last
+leg and the balance is below zero. While the account holds another leg
+nobody pays: the profit of that leg may cover the balance. Long options
+are paid for up front, so they are never closed and do not count as a
+leg here.
+
+The deficit belongs to the contracts whose closing lost money since the
+account was last above its margin, in proportion to those losses. It
+goes through the same two steps as the deficit of an orphan position:
 
 1. Insurance fund covers what it can.
-2. If `set_adl_enabled(True)` and a residual remains, ADL scans
-   every profitable opposite-side position **across every attached
+2. If `set_adl_enabled(True)` and a residual remains, ADL runs for each
+   of those contracts at its own mark. It scans every profitable
+   position on the opposite side of the contract **across every attached
    account plus the orphan position book**, ranks them by the
    configured `AdlRanking`, and force-closes from the top until the
-   deficit is absorbed. ADL-closed account positions credit their
-   owning account's equity (cross mode) or the leg's
-   isolated_equity slice (isolated mode) with the realised PnL.
+   deficit is absorbed. The gain above the bankruptcy price, and the
+   posted margin of an isolated leg, go to the balance of the account
+   that held the position.
+
+A leg that was never marked is valued, and closed, at its entry price.
+An account whose legs you closed yourself keeps its balance, below zero
+too: the engine settles only what it closed.
 
 See [Cross-margin accounts](cross-margin.md) for the full guide.
 
@@ -327,7 +357,7 @@ See [Cross-margin accounts](cross-margin.md) for the full guide.
   margin caps the loss at the margin posted). Orphan positions in the
   engine's own book have no account to credit, so their remainder is not
   returned anywhere.
-- The slippage knob is a flat bps haircut on the bankruptcy
+- The slippage knob is a flat bps haircut on the mark
   price; for venue-specific book-walk simulation, layer the
   existing `SlippageProfile` on top.
 - ADL ranking is configurable per-engine; see the ranking table

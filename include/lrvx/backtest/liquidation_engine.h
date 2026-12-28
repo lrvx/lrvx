@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace lrvx
@@ -66,12 +67,9 @@ struct LiquidationOutcome
 // the new mark price, fires liquidations / ADL where required, and
 // returns the resulting actions plus running stats.
 //
-// The engine deliberately does NOT route through SimulatedExecutor
-// directly: integrating with the order queue requires per-symbol
-// L2 book state which most backtests don't model. For research-
-// grade cascade simulation, feed positions in / mark prices in,
-// observe what gets liquidated, and account for the slippage cost
-// returned in `slippageBps`.
+// Without an executor a liquidation closes the position in the same call, at
+// the mark less `liquidationSlippageBps`. With one (`setExecutor`) it is a
+// market order there, see below.
 class LiquidationEngine
 {
  public:
@@ -126,7 +124,16 @@ class LiquidationEngine
   // orders route through it as real market orders, consuming book
   // liquidity, paying fees, and sampling latency. When detached
   // (nullptr / never set), the engine falls back to flat-bps
-  // slippage close at the bankruptcy price.
+  // slippage close at the mark price.
+  //
+  // A position has one such order at a time, and a cross account has one for
+  // all its legs. While it waits (for its latency, for a market, for the end of
+  // an outage) no other is sent. What it traded is booked, at the prices it
+  // traded at, by the next onMark that walks the position, even if the position
+  // is above its margin by then; without a latency that is the call that sent
+  // it. When the order ended and left a part of the position, the next onMark
+  // that finds the rest under water sends another. When the position is gone the
+  // order is canceled. A reset of the executor, or another one, starts afresh.
   //
   // The executor is non-owning; caller manages lifetime. Detach by
   // passing nullptr.
@@ -176,6 +183,7 @@ class LiquidationEngine
   void openPosition(const LeveragedPosition& position)
   {
     _positions.push_back(position);
+    _positions.back().liquidationOrderId = 0;
   }
   // Forcefully forget a position (caller closed it cleanly).
   void closePosition(uint64_t accountId, SymbolId symbol)
@@ -190,9 +198,15 @@ class LiquidationEngine
 
   // Walk every position against `markPrice` for `symbol`. Returns
   // the actions taken on this tick. Positions that fall below
-  // maintenance margin are liquidated at
-  // `markPrice * (1 - sign(qty) * slippageBps/10000)`; deficits hit
-  // the insurance fund, then ADL.
+  // maintenance margin are liquidated, through the executor when there is one,
+  // otherwise at `markPrice * (1 - sign(qty) * slippageBps/10000)`.
+  //
+  // Deficits hit the insurance fund, then ADL. They are kept by contract and
+  // side: ADL closes winners on the opposite side of the contract the deficit
+  // comes from, and the fund, when it is short, pays all of them in
+  // proportion. A cross account has a deficit when its last leg is closed and
+  // the balance is below zero; it is shared by the contracts whose closing
+  // lost money since the account was last above its margin.
   //
   // When a non-`None` MarkImpactModel is configured and an executor
   // is attached, the mark is recomputed from the post-fill book mid
@@ -274,57 +288,76 @@ class LiquidationEngine
 
   std::vector<Account*> _accounts;
 
-  // Route a liquidation through the attached executor as a market
-  // order; return realized close-price + filled qty. Returns
-  // (-1, 0) when the executor was unable to fill any quantity this
-  // tick. Updates _statLiquidations + _adlPending for any
-  // unfilled remainder (caller handles ADL on the leftover).
-  struct ExecutorClose
+  // A liquidation order whose trades are not all booked yet, in the order they
+  // were sent.
+  struct OrderAtWork
   {
-    double closePrice{0.0};
-    double filledQty{0.0};
+    OrderId id{};
+    Side side{};
+    bool hasPosition{false};
   };
-  ExecutorClose closeThroughExecutor(const LeveragedPosition& p, double markPrice);
+  std::vector<OrderAtWork> _ordersAtWork;
+
+  // What closing a position, or a part of it, came to.
+  struct Close
+  {
+    Quantity quantity{};
+    double price{0.0};
+  };
+  // Sends an order for the position, or closes it at the flat slippage when
+  // there is no executor. Empty when nothing traded yet.
+  Close close(std::vector<LeveragedPosition>& book, size_t idx, double markPrice);
+  // What the order of the position traded since this was last asked. Forgets
+  // the order when it ended.
+  Close takeTrades(LeveragedPosition& p);
+  // Cancels the orders whose position is gone and forgets those the executor
+  // does not know.
+  void dropStrayOrders();
+
+  // A side of a contract. The positions on it that went bankrupt are paid for
+  // by the winners on the other one.
+  struct Deficit
+  {
+    SymbolId symbol{};
+    bool longs{false};
+    double amount{0.0};
+    double markPrice{0.0};
+  };
+  static void addDeficit(std::vector<Deficit>& deficits, const Deficit& deficit);
+
+  // What an account under its cross margin made on the legs that were closed,
+  // the contract closed last at the end.
+  struct ClosedLegs
+  {
+    SymbolId symbol{};
+    bool longs{false};
+    double pnl{0.0};
+  };
+  std::unordered_map<const Account*, std::vector<ClosedLegs>> _closedLegs;
 
   // One pass of the underwater-detect + liquidate + insurance/ADL
   // pipeline. The mark-impact feedback loop in `onMark` calls this
   // repeatedly, each time recomputing the mark from the post-fill
   // book before re-checking maintenance margin.
-  struct OnMarkPass
-  {
-    LiquidationOutcome outcome;
-  };
-  OnMarkPass onMarkOnce(SymbolId symbol, double markPrice, uint64_t tickIdx);
+  LiquidationOutcome onMarkOnce(SymbolId symbol, double markPrice, uint64_t tickIdx);
+  void countLiquidation(uint64_t accountId, LiquidationOutcome& out);
 
-  // Cross-margin walk for one attached account. Returns the
-  // outcome additions and the deficit that the per-account
-  // liquidations could not cover from the account's own equity.
-  // Caller routes the deficit through insurance / ADL after
-  // aggregating across all accounts.
-  struct AccountWalkOutcome
-  {
-    LiquidationOutcome outcome;
-    double deficit{0.0};
-  };
-  AccountWalkOutcome walkCrossAccount(Account& account, SymbolId symbol,
-                                      double markPrice);
-  // Isolated-mode walk: each position liquidates independently using
-  // the per-position equity slice posted at openPosition. Returns
-  // any per-position residuals after equity exhausted (currently the
-  // engine treats unfilled isolated deficits the same as orphan-
-  // position deficits and routes them to insurance/ADL).
-  AccountWalkOutcome walkIsolatedAccount(Account& account, SymbolId symbol,
-                                         double markPrice);
+  // Cross-margin walk for one attached account: the worst leg is closed first,
+  // until the account is above its margin again.
+  void walkCrossAccount(Account& account, LiquidationOutcome& out,
+                        std::vector<Deficit>& deficits);
+  // Each position on its own margin: the engine's own positions, for which
+  // `owner` is null, or the legs of an isolated account.
+  void walkSeparatePositions(std::vector<LeveragedPosition>& book, Account* owner,
+                             SymbolId symbol, double markPrice, LiquidationOutcome& out,
+                             std::vector<Deficit>& deficits);
 
-  // Unified insurance + ADL phase. Called after orphan +
-  // attached-account walks; `totalDeficit` aggregates per-position
-  // residuals across both pools. Insurance covers first, then ADL
-  // scans profitable opposite-side positions across the orphan book
-  // AND every attached account. Account-owned positions credit
-  // their account's equity on close.
-  void runInsuranceAndAdlPhase(SymbolId symbol, double markPrice,
-                               double totalDeficit, uint64_t tickIdx,
-                               LiquidationOutcome& out);
+  // The insurance fund covers what it can of all the deficits, ADL the rest of
+  // each.
+  void settle(std::vector<Deficit>& deficits, uint64_t tickIdx, LiquidationOutcome& out);
+  // Closes profitable positions of the other side, the engine's own and those
+  // of every attached account. Positions of an account credit its equity.
+  void autoDeleverage(const Deficit& deficit, uint64_t tickIdx, LiquidationOutcome& out);
 };
 
 }  // namespace lrvx

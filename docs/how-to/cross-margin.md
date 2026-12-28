@@ -141,8 +141,10 @@ explicitly via `set_mark(sym, price, ts_ns)` (or pass `ts_ns` to
 When a profitable short backs a losing long, the account stays
 solvent and no liquidation fires. When both legs bleed, the engine
 closes the worst leg, re-checks, and continues until the account
-is solvent or no positions remain. Any residual equity deficit
-hits the insurance fund (and ADL, if configured).
+is solvent or no positions remain. Once nothing is left to close, a
+balance below zero is a deficit: the insurance fund pays it, then ADL
+(if configured) on the contracts whose closing lost money. See
+[what the engine does with a cross-margin account](liquidation-and-adl.md#cross-margin-accounts).
 
 ## Shared 30-day fee tier
 

@@ -64,7 +64,7 @@ inline void bindLiquidationEngine(py::module_& m)
       // through this entry point -- the only way to register an orphan
       // (accountless) leveraged position -- got the LeveragedPosition
       // default of 1.0, so the contract-multiplier scaling that
-      // onMarkOnce/walkIsolatedAccount apply to the realized close (options
+      // walkSeparatePositions applies to the realized close (options
       // at 100x, ES at 50x) could never be exercised from Python: every
       // orphan leg looked like a 1x perp no matter what the caller intended.
       .def("open_position", [](lrvx::LiquidationEngine& self, uint64_t account_id, uint32_t symbol, double quantity, double entry_price, double equity, double contract_multiplier, bool is_long_option)
@@ -118,7 +118,9 @@ inline void bindLiquidationEngine(py::module_& m)
              auto* w = py_exec.cast<PySimulatedExecutor*>();
              self.setExecutor(&w->executor()); },
            "Attach a SimulatedExecutor so liquidation orders route "
-           "through it as market orders. Pass None to detach.",
+           "through it as market orders. A position has one at a time; what "
+           "it traded is booked by the next on_mark of the symbol. Pass None "
+           "to detach.",
            py::arg("executor"), py::keep_alive<1, 2>())
       .def("deficits_paid_by_fund", [](const lrvx::LiquidationEngine& self)
            { return self.deficitsPaidByFund(); })

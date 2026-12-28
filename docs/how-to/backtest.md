@@ -359,7 +359,7 @@ The three ways to run a strategy over a tape, side by side:
 | | `run_tape` | `run_tape_bars` | `run_tape_bars_on_ticks` |
 |---|---|---|---|
 | The strategy sees | every trade (`on_trade`) and book record | closed time bars (`on_bar`) | closed time bars (`on_bar`) |
-| The executor matches against | every trade and book record | each bar's open, low, high, close | every trade and book record |
+| The executor matches against | every trade and book record, a delta applied to the book before it | each bar's open, low, high, close | every trade and book record |
 | An order sent from the callback first trades at | the current market (the record just shown) | the next bar's open | the first trade stamped at or after the bar's end |
 | A stop triggered inside a bar fills at | the print that crossed it | the bar's low (high for a buy stop) | the print that crossed it |
 | Submit latency of L | moves the fill to the first record at or after now + L | moves the fill to a later bar's open | moves the fill to the first record at or after the bar's end + L |

@@ -1558,7 +1558,7 @@ class LiquidationEngine:
         """
     def set_executor(self, executor: typing.Any) -> None:
         """
-        Attach a SimulatedExecutor so liquidation orders route through it as market orders. Pass None to detach.
+        Attach a SimulatedExecutor so liquidation orders route through it as market orders. A position has one at a time; what it traded is booked by the next on_mark of the symbol. Pass None to detach.
         """
     def set_insurance_fund_capital(self, capital: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
@@ -3198,7 +3198,7 @@ class SimulatedExecutor:
         ...
     def submit_bracket(self, bracket_id: typing.SupportsInt | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex, entry_side: str, entry_type: str, entry_price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, tp_side: str, tp_type: str, tp_price: typing.SupportsFloat | typing.SupportsIndex, stop_side: str, stop_type: str, stop_trigger_price: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
-        Submit a native bracket order (entry + take-profit + stop). The simulator manages the state machine: first child to fill cancels the other; cancelling cancels every live leg.
+        Submit a native bracket order (entry + take-profit + stop). The simulator manages the state machine: what one exit trades comes off the other, and the one that closes the position cancels the other; cancelling cancels every live leg.
         """
     def submit_iceberg(self, order_id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, total_quantity: typing.SupportsFloat | typing.SupportsIndex, visible_quantity: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
         """

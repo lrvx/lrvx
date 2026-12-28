@@ -158,7 +158,7 @@ from C import lrvx_backtest_result_record_fill(cobj, u64, u32, u8, float, float,
 from C import lrvx_backtest_result_ingest_executor(cobj, cobj)
 from C import lrvx_backtest_result_stats(cobj, Ptr[i64])
 from C import lrvx_backtest_result_equity_curve(cobj, cobj, u32) -> u32
-from C import lrvx_backtest_result_write_equity_curve_csv(cobj, str) -> u8
+from C import lrvx_backtest_result_write_equity_curve_csv(cobj, cobj) -> u8
 from C import lrvx_backtest_result_mark_price(cobj, u32, float)
 from C import lrvx_backtest_result_unrealized_pnl(cobj) -> float
 from C import lrvx_backtest_result_final_equity(cobj) -> float
@@ -476,8 +476,9 @@ class SimulatedExecutor:
                        tp_side: str, tp_type: str, tp_price: float,
                        stop_side: str, stop_type: str, stop_trigger_price: float):
         """Submit a native bracket (entry + take-profit + stop). The
-        simulator manages the state machine: first child to fill
-        cancels the other."""
+        simulator manages the state machine: what one exit trades comes
+        off the other, and the one that closes the position cancels the
+        other."""
         def side_u(s: str) -> int:
             return 0 if s == "buy" else 1
         def type_u(t: str) -> int:
@@ -995,7 +996,7 @@ class BacktestResult:
         return int(lrvx_backtest_result_equity_curve(self._handle, cobj(), u32(0)))
 
     def write_equity_curve_csv(self, path: str) -> bool:
-        return int(lrvx_backtest_result_write_equity_curve_csv(self._handle, path)) == 1
+        return int(lrvx_backtest_result_write_equity_curve_csv(self._handle, path.c_str())) == 1
 
     def stats(self) -> BacktestStats:
         """Return backtest performance metrics.

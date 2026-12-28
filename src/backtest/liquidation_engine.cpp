@@ -17,7 +17,7 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
-#include <unordered_map>
+#include <limits>
 
 namespace lrvx
 {
@@ -33,6 +33,37 @@ inline double absQtyOf(const LeveragedPosition& p) { return std::abs(p.quantity.
 inline double entryOf(const LeveragedPosition& p) { return p.entryPrice.toDouble(); }
 inline double equityOf(const LeveragedPosition& p) { return p.equity.toDouble(); }
 inline double multOf(const LeveragedPosition& p) { return p.contractMultiplier.toDouble(); }
+inline bool isLong(const LeveragedPosition& p) { return p.quantity.raw() > 0; }
+inline double pnlAt(const LeveragedPosition& p, double price)
+{
+  return qtyOf(p) * (price - entryOf(p)) * multOf(p);
+}
+inline Side closingSide(const LeveragedPosition& p) { return isLong(p) ? Side::SELL : Side::BUY; }
+
+// Marks a position to be erased when the walk is over; until then indexes stay
+// valid.
+constexpr OrderId kClosed = std::numeric_limits<OrderId>::max();
+void markClosed(LeveragedPosition& p)
+{
+  p.quantity = Quantity{};
+  p.liquidationOrderId = kClosed;
+}
+void eraseClosed(std::vector<LeveragedPosition>& book)
+{
+  std::erase_if(book, [](const LeveragedPosition& p)
+                { return p.liquidationOrderId == kClosed; });
+}
+
+void append(LiquidationOutcome& to, const LiquidationOutcome& part)
+{
+  to.liquidated.insert(to.liquidated.end(), part.liquidated.begin(), part.liquidated.end());
+  to.adlClosedOut.insert(to.adlClosedOut.end(), part.adlClosedOut.begin(),
+                         part.adlClosedOut.end());
+  to.insuranceFundDelta += part.insuranceFundDelta;
+  to.liquidationsCount += part.liquidationsCount;
+  to.insurancePaymentsCount += part.insurancePaymentsCount;
+  to.adlCloseoutsCount += part.adlCloseoutsCount;
+}
 }  // namespace
 
 namespace
@@ -101,6 +132,8 @@ void LiquidationEngine::attachAccount(Account* account)
 
 void LiquidationEngine::detachAccount(uint64_t accountId)
 {
+  std::erase_if(_closedLegs, [&](const auto& entry)
+                { return entry.first->accountId() == accountId; });
   _accounts.erase(
       std::remove_if(_accounts.begin(), _accounts.end(),
                      [&](const Account* a)
@@ -197,16 +230,7 @@ LiquidationOutcome LiquidationEngine::onMarks(
     {
       continue;
     }
-    const LiquidationOutcome part = onMark(sym, px);
-    aggregated.liquidated.insert(aggregated.liquidated.end(),
-                                 part.liquidated.begin(), part.liquidated.end());
-    aggregated.adlClosedOut.insert(aggregated.adlClosedOut.end(),
-                                   part.adlClosedOut.begin(),
-                                   part.adlClosedOut.end());
-    aggregated.insuranceFundDelta += part.insuranceFundDelta;
-    aggregated.liquidationsCount += part.liquidationsCount;
-    aggregated.insurancePaymentsCount += part.insurancePaymentsCount;
-    aggregated.adlCloseoutsCount += part.adlCloseoutsCount;
+    append(aggregated, onMark(sym, px));
   }
   return aggregated;
 }
@@ -219,6 +243,7 @@ LiquidationOutcome LiquidationEngine::onMark(SymbolId symbol, double markPrice)
     return aggregated;
   }
   const uint64_t tickIdx = _onMarkTickCounter++;
+  dropStrayOrders();
 
   double mark = markPrice;
   const uint32_t maxRounds =
@@ -228,21 +253,11 @@ LiquidationOutcome LiquidationEngine::onMark(SymbolId symbol, double markPrice)
 
   for (uint32_t round = 0; round < maxRounds; ++round)
   {
-    OnMarkPass pass = onMarkOnce(symbol, mark, tickIdx);
-    // Aggregate per-pass results into the call-level outcome.
-    aggregated.liquidated.insert(aggregated.liquidated.end(),
-                                 pass.outcome.liquidated.begin(),
-                                 pass.outcome.liquidated.end());
-    aggregated.adlClosedOut.insert(aggregated.adlClosedOut.end(),
-                                   pass.outcome.adlClosedOut.begin(),
-                                   pass.outcome.adlClosedOut.end());
-    aggregated.insuranceFundDelta += pass.outcome.insuranceFundDelta;
-    aggregated.liquidationsCount += pass.outcome.liquidationsCount;
-    aggregated.insurancePaymentsCount += pass.outcome.insurancePaymentsCount;
-    aggregated.adlCloseoutsCount += pass.outcome.adlCloseoutsCount;
+    const LiquidationOutcome pass = onMarkOnce(symbol, mark, tickIdx);
+    append(aggregated, pass);
     // Stop conditions: no fills this pass, no impact model, or no
     // executor (book mid unavailable).
-    if (pass.outcome.liquidationsCount == 0)
+    if (pass.liquidationsCount == 0)
     {
       break;
     }
@@ -273,25 +288,21 @@ LiquidationOutcome LiquidationEngine::onMark(SymbolId symbol, double markPrice)
     }
     mark = nextMark;
   }
+  if (aggregated.liquidationsCount > 0)
+  {
+    dropStrayOrders();
+  }
   return aggregated;
 }
 
-LiquidationEngine::OnMarkPass LiquidationEngine::onMarkOnce(SymbolId symbol,
-                                                            double markPrice,
-                                                            uint64_t tickIdx)
+LiquidationOutcome LiquidationEngine::onMarkOnce(SymbolId symbol, double markPrice,
+                                                 uint64_t tickIdx)
 {
-  OnMarkPass pass;
-  LiquidationOutcome& out = pass.outcome;
-  if (markPrice <= 0.0)
-  {
-    return pass;
-  }
-
-  double accountDeficit = 0.0;
+  LiquidationOutcome out;
+  std::vector<Deficit> deficits;
   // Account walk: cross-margin accounts evaluate the account-level
   // MM check and close worst-PnL legs first. Isolated accounts let
-  // each position liquidate independently via the per-position
-  // logic below (positions are visible via account.positionsMut()).
+  // each position liquidate independently.
   for (Account* acct : _accounts)
   {
     if (acct == nullptr)
@@ -312,180 +323,83 @@ LiquidationEngine::OnMarkPass LiquidationEngine::onMarkOnce(SymbolId symbol,
     }
     if (acct->marginMode() == MarginMode::Cross)
     {
-      const auto walked = walkCrossAccount(*acct, symbol, markPrice);
-      for (uint64_t id : walked.outcome.liquidated)
-      {
-        out.liquidated.push_back(id);
-      }
-      out.liquidationsCount += walked.outcome.liquidationsCount;
-      accountDeficit += walked.deficit;
+      walkCrossAccount(*acct, out, deficits);
     }
     else
     {
-      // Isolated: per-position MM check using the equity slice
-      // posted at openPosition.
-      const auto walked = walkIsolatedAccount(*acct, symbol, markPrice);
-      for (uint64_t id : walked.outcome.liquidated)
-      {
-        out.liquidated.push_back(id);
-      }
-      out.liquidationsCount += walked.outcome.liquidationsCount;
-      accountDeficit += walked.deficit;
+      walkSeparatePositions(acct->positionsMut(), acct, symbol, markPrice, out, deficits);
     }
   }
+  walkSeparatePositions(_positions, nullptr, symbol, markPrice, out, deficits);
 
-  // Step 1: collect every orphan position on this symbol that's underwater.
-  std::vector<size_t> underwater;
-  for (size_t i = 0; i < _positions.size(); ++i)
+  if (out.liquidationsCount > 0)
   {
-    const auto& p = _positions[i];
-    if (p.symbol != symbol || p.quantity.isZero())
-    {
-      continue;
-    }
-    const double notional = absQtyOf(p) * markPrice * multOf(p);
-    const double mm = mmFractionFor(notional);
-    const double mmReq = notional * mm;
-    // Unrealised PnL at mark.
-    const double upnl = qtyOf(p) * (markPrice - entryOf(p)) * multOf(p);
-    if (equityOf(p) + upnl < mmReq)
-    {
-      underwater.push_back(i);
-    }
+    _cascadeSizesPerTick.push_back(static_cast<uint32_t>(out.liquidationsCount));
   }
-  if (underwater.empty() && accountDeficit == 0.0 && out.liquidationsCount == 0)
-  {
-    return pass;
-  }
-  if (underwater.empty())
-  {
-    // No orphan work this tick, but accounts may have generated a
-    // deficit and/or cascade-size stats need recording.
-    if (out.liquidationsCount > 0)
-    {
-      _cascadeSizesPerTick.push_back(static_cast<uint32_t>(out.liquidationsCount));
-    }
-    runInsuranceAndAdlPhase(symbol, markPrice, accountDeficit, tickIdx, out);
-    return pass;
-  }
-
-  // Step 2: liquidate each underwater position. With an executor
-  // attached, route through it as a market order; without one,
-  // fall back to the flat-bps slippage close.
-  double totalDeficit = 0.0;
-  std::vector<size_t> liquidated;
-  liquidated.reserve(underwater.size());
-  for (size_t idx : underwater)
-  {
-    auto& p = _positions[idx];
-    double closePrice = 0.0;
-    double filledQty = 0.0;
-    if (_executor != nullptr)
-    {
-      const auto exClose = closeThroughExecutor(p, markPrice);
-      closePrice = exClose.closePrice;
-      filledQty = exClose.filledQty;
-      if (filledQty <= 0.0)
-      {
-        // Executor couldn't fill any of this position this tick
-        // (e.g. empty book). Leave the position in place; the next
-        // onMark call will retry. Do not count as a liquidation.
-        continue;
-      }
-    }
-    else
-    {
-      const double signQ = (p.quantity.raw() > 0) ? 1.0 : -1.0;
-      const double slip = _slippageBps / 10000.0;
-      closePrice = markPrice * (1.0 - signQ * slip);
-      filledQty = absQtyOf(p);
-    }
-    const double signedFilled = (p.quantity.raw() > 0) ? filledQty : -filledQty;
-    // The maintenance-margin check above (and the notional/uPnL used to
-    // route the position here) scales by contractMultiplier; the realized loss
-    // booked on close must scale the same way, or a multiplier > 1 (options
-    // 100x, ES 50x) silently shrinks the deficit by that same factor and the
-    // insurance fund / ADL never see it.
-    const double realized = signedFilled * (closePrice - entryOf(p)) * multOf(p);
-    // Equity attributed to the filled portion (proportional).
-    const double filledEquity = equityOf(p) * (filledQty / absQtyOf(p));
-    const double residualEquity = filledEquity + realized;
-    // Orphan positions carry an account id but no Account object, so a
-    // positive remainder has no balance to be returned to here -- see
-    // walkIsolatedAccount for the attached-account case, which does return it.
-    out.liquidated.push_back(p.accountId);
-    ++_statLiquidations;
-    ++out.liquidationsCount;
-    if (residualEquity < 0.0)
-    {
-      totalDeficit += -residualEquity;
-    }
-    // If the executor partial-filled, leave the unfilled remainder
-    // in place for the next tick. Otherwise mark the whole position
-    // for removal.
-    if (filledQty >= absQtyOf(p) - 1e-12)
-    {
-      liquidated.push_back(idx);
-    }
-    else
-    {
-      const double remaining = absQtyOf(p) - filledQty;
-      p.quantity = Quantity::fromDouble((p.quantity.raw() > 0) ? remaining : -remaining);
-      p.equity = Volume::fromDouble(equityOf(p) - filledEquity);
-    }
-  }
-  // Remove fully-liquidated positions from the book. Iterate descending
-  // so erase indexes stay valid.
-  std::sort(liquidated.begin(), liquidated.end(), std::greater<size_t>());
-  for (size_t i : liquidated)
-  {
-    _positions.erase(_positions.begin() + static_cast<long>(i));
-  }
-  _cascadeSizesPerTick.push_back(static_cast<uint32_t>(out.liquidationsCount));
-
-  // Unified deficit covers orphan + account walks. This lifted ADL
-  // routing to scan the combined candidate pool.
-  totalDeficit += accountDeficit;
-  if (totalDeficit <= 0.0)
-  {
-    return pass;
-  }
-  runInsuranceAndAdlPhase(symbol, markPrice, totalDeficit, tickIdx, out);
-  return pass;
+  settle(deficits, tickIdx, out);
+  return out;
 }
 
-void LiquidationEngine::runInsuranceAndAdlPhase(SymbolId symbol,
-                                                double markPrice,
-                                                double totalDeficit,
-                                                uint64_t tickIdx,
-                                                LiquidationOutcome& out)
+void LiquidationEngine::countLiquidation(uint64_t accountId, LiquidationOutcome& out)
 {
-  if (totalDeficit <= 0.0)
+  out.liquidated.push_back(accountId);
+  ++out.liquidationsCount;
+  ++_statLiquidations;
+}
+
+void LiquidationEngine::addDeficit(std::vector<Deficit>& deficits, const Deficit& deficit)
+{
+  const auto it = std::ranges::find_if(
+      deficits, [&](const Deficit& d)
+      { return d.symbol == deficit.symbol && d.longs == deficit.longs; });
+  if (it != deficits.end())
+  {
+    it->amount += deficit.amount;
+    return;
+  }
+  deficits.push_back(deficit);
+}
+
+void LiquidationEngine::settle(std::vector<Deficit>& deficits, uint64_t tickIdx,
+                               LiquidationOutcome& out)
+{
+  double total = 0.0;
+  for (const Deficit& deficit : deficits)
+  {
+    total += deficit.amount;
+  }
+  if (total <= 0.0)
   {
     return;
   }
-  // Step 1: insurance fund covers what it can.
-  const double insurancePayment = std::min(totalDeficit, _insuranceFund);
-  if (insurancePayment > 0.0)
+  const double payment = std::min(total, _insuranceFund);
+  if (payment > 0.0)
   {
-    _insuranceFund -= insurancePayment;
-    totalDeficit -= insurancePayment;
-    out.insuranceFundDelta -= insurancePayment;
+    _insuranceFund -= payment;
+    out.insuranceFundDelta -= payment;
     ++_statInsurancePayments;
     ++out.insurancePaymentsCount;
-    _deficitsPaidByFund.push_back(insurancePayment);
+    _deficitsPaidByFund.push_back(payment);
     _fundBalanceHistory.push_back(_insuranceFund);
   }
-  if (totalDeficit <= 0.0 || !_adlEnabled)
+  if (payment >= total || !_adlEnabled)
   {
     return;
   }
+  for (Deficit& deficit : deficits)
+  {
+    if (payment > 0.0)
+    {
+      deficit.amount -= payment * (deficit.amount / total);
+    }
+    autoDeleverage(deficit, tickIdx, out);
+  }
+}
 
-  // Step 2: ADL across orphan + every attached account. Selection
-  // criterion is "current PnL > 0 on this symbol"; ranking per the
-  // configured AdlRanking. When ADL closes an account-owned
-  // position, the realised PnL credits the owning account's equity
-  // (cross mode) or the position's isolated_equity (isolated mode).
+void LiquidationEngine::autoDeleverage(const Deficit& deficit, uint64_t tickIdx,
+                                       LiquidationOutcome& out)
+{
+  const double markPrice = deficit.markPrice;
   struct AdlCandidate
   {
     Account* owner;  // nullptr → orphan position
@@ -525,71 +439,57 @@ void LiquidationEngine::runInsuranceAndAdlPhase(SymbolId symbol,
     return upnl;
   };
 
-  // Orphan candidates.
-  for (size_t i = 0; i < _positions.size(); ++i)
+  const auto addCandidates = [&](Account* owner, const std::vector<LeveragedPosition>& book)
   {
-    const auto& p = _positions[i];
-    if (p.symbol != symbol || p.quantity.isZero())
-    {
-      continue;
-    }
-    const double upnl = qtyOf(p) * (markPrice - entryOf(p)) * multOf(p);
-    if (upnl > 0.0)
-    {
-      candidates.push_back({nullptr, i, scorePosition(p, upnl, equityOf(p)), upnl, p.accountId});
-    }
-  }
-  // Account candidates.
-  for (Account* acct : _accounts)
-  {
-    if (acct == nullptr)
-    {
-      continue;
-    }
-    auto& book = acct->positionsMut();
     for (size_t i = 0; i < book.size(); ++i)
     {
       const auto& p = book[i];
-      if (p.symbol != symbol || p.quantity.isZero())
+      if (p.symbol != deficit.symbol || p.quantity.isZero() || isLong(p) == deficit.longs)
       {
         continue;
       }
-      const double upnl = qtyOf(p) * (markPrice - entryOf(p)) * multOf(p);
+      const double upnl = pnlAt(p, markPrice);
       if (upnl > 0.0)
       {
-        const double equity =
-            (acct->marginMode() == MarginMode::Cross) ? acct->equity().toDouble() : equityOf(p);
-        candidates.push_back({acct, i, scorePosition(p, upnl, equity), upnl, p.accountId});
+        const bool shared = owner != nullptr && owner->marginMode() == MarginMode::Cross;
+        const double equity = shared ? owner->equity().toDouble() : equityOf(p);
+        candidates.push_back({owner, i, scorePosition(p, upnl, equity), upnl, p.accountId});
       }
+    }
+  };
+  addCandidates(nullptr, _positions);
+  for (Account* acct : _accounts)
+  {
+    if (acct != nullptr)
+    {
+      addCandidates(acct, acct->positions());
     }
   }
 
   // Deterministic total order: rank by ADL score, then break ties on a stable
   // key (accountId, position index) so the closeout queue does not depend on
-  // std::sort's handling of equal scores across STL/build versions -- required
+  // the sort's handling of equal scores across STL/build versions -- required
   // for backtest reproducibility / live-parity when several opposite-side
-  // winners share the same score.
-  std::sort(candidates.begin(), candidates.end(),
-            [](const AdlCandidate& a, const AdlCandidate& b)
-            {
-              if (a.score != b.score)
-              {
-                return a.score > b.score;
-              }
-              if (a.accountId != b.accountId)
-              {
-                return a.accountId < b.accountId;
-              }
-              return a.idx < b.idx;
-            });
+  // winners share the same score. An orphan position can carry the id of an
+  // attached account; those stay in the order they were added.
+  std::stable_sort(candidates.begin(), candidates.end(),
+                   [](const AdlCandidate& a, const AdlCandidate& b)
+                   {
+                     if (a.score != b.score)
+                     {
+                       return a.score > b.score;
+                     }
+                     if (a.accountId != b.accountId)
+                     {
+                       return a.accountId < b.accountId;
+                     }
+                     return a.idx < b.idx;
+                   });
 
-  // Track indexes per source so we can erase descending after the
-  // close loop.
-  std::vector<size_t> orphanClose;
-  std::unordered_map<Account*, std::vector<size_t>> acctClose;
+  double remaining = deficit.amount;
   for (const auto& c : candidates)
   {
-    if (totalDeficit <= 0.0)
+    if (remaining <= 0.0)
     {
       break;
     }
@@ -599,38 +499,20 @@ void LiquidationEngine::runInsuranceAndAdlPhase(SymbolId symbol,
     // decrementing the deficit -- as before -- leaves the deficit unfunded, i.e.
     // creates money against a conservation-exact ledger (the winner is made whole
     // AND the bankrupt's loss vanishes). Confiscate exactly `absorbed`.
-    const double absorbed = std::min(totalDeficit, c.upnl);
+    const double absorbed = std::min(remaining, c.upnl);
     const double realized = c.upnl - absorbed;  // gain above the bankruptcy price
-    if (c.owner == nullptr)
+    auto& p = (c.owner == nullptr ? _positions : c.owner->positionsMut())[c.idx];
+    if (c.owner != nullptr)
     {
-      const auto& p = _positions[c.idx];
-      out.adlClosedOut.push_back(p.accountId);
-      orphanClose.push_back(c.idx);
+      // The leg is about to be erased, so both its retained gain and, on an
+      // isolated account, the margin posted for it go to the free balance now,
+      // exactly as closing the position normally would.
+      const bool shared = c.owner->marginMode() == MarginMode::Cross;
+      c.owner->addEquity(shared ? realized : equityOf(p) + realized);
     }
-    else
-    {
-      auto& p = c.owner->positionsMut()[c.idx];
-      // Credit the account's equity with the RETAINED PnL after the ADL
-      // haircut. An isolated leg is about to be erased from the
-      // account's position book a few lines below (acctClose), so writing
-      // the retained gain onto `equityOf(p)` -- as the old code did -- throws
-      // it away along with the leg's own posted margin the moment it's
-      // erased: there is no position left afterward to hold that value.
-      // Route both the leg's margin and the retained gain back to the
-      // account's free balance now, exactly as closing the position
-      // normally would.
-      if (c.owner->marginMode() == MarginMode::Cross)
-      {
-        c.owner->addEquity(realized);
-      }
-      else
-      {
-        c.owner->addEquity(equityOf(p) + realized);
-      }
-      out.adlClosedOut.push_back(p.accountId);
-      acctClose[c.owner].push_back(c.idx);
-    }
-    totalDeficit -= absorbed;
+    out.adlClosedOut.push_back(p.accountId);
+    markClosed(p);
+    remaining -= absorbed;
     ++_statAdlCloseouts;
     ++out.adlCloseoutsCount;
     _deficitsPaidByAdl.push_back(absorbed);
@@ -639,286 +521,321 @@ void LiquidationEngine::runInsuranceAndAdlPhase(SymbolId symbol,
       _firstAdlTickIdx = tickIdx;
     }
   }
-  // Erase orphan positions descending.
-  std::sort(orphanClose.begin(), orphanClose.end(), std::greater<size_t>());
-  for (size_t i : orphanClose)
+  eraseClosed(_positions);
+  for (Account* acct : _accounts)
   {
-    _positions.erase(_positions.begin() + static_cast<long>(i));
-  }
-  // Erase account positions descending per account.
-  for (auto& [acct, idxs] : acctClose)
-  {
-    std::sort(idxs.begin(), idxs.end(), std::greater<size_t>());
-    auto& book = acct->positionsMut();
-    for (size_t i : idxs)
+    if (acct != nullptr)
     {
-      book.erase(book.begin() + static_cast<long>(i));
+      eraseClosed(acct->positionsMut());
     }
   }
 }
 
-LiquidationEngine::AccountWalkOutcome LiquidationEngine::walkCrossAccount(
-    Account& account, SymbolId symbol, double markPrice)
+void LiquidationEngine::walkCrossAccount(Account& account, LiquidationOutcome& out,
+                                         std::vector<Deficit>& deficits)
 {
-  AccountWalkOutcome result;
-  if (account.positionCount() == 0)
+  auto& book = account.positionsMut();
+  bool closedAny = false;
+  bool orderAtWork = false;
+  const auto bookClose = [&](size_t idx, const Close& closed)
   {
-    return result;
+    auto& p = book[idx];
+    const double share = closed.quantity.toDouble() / absQtyOf(p);
+    const double realized = pnlAt(p, closed.price) * share;
+    account.addEquity(realized);
+    countLiquidation(account.accountId(), out);
+    closedAny = true;
+
+    auto& legs = _closedLegs[&account];
+    auto leg = std::ranges::find_if(legs, [&](const ClosedLegs& l)
+                                    { return l.symbol == p.symbol && l.longs == isLong(p); });
+    if (leg == legs.end())
+    {
+      leg = legs.insert(leg, {.symbol = p.symbol, .longs = isLong(p)});
+    }
+    leg->pnl += realized;
+    std::rotate(leg, leg + 1, legs.end());
+
+    const int64_t left = std::abs(p.quantity.raw()) - closed.quantity.raw();
+    if (left == 0)
+    {
+      markClosed(p);
+      return;
+    }
+    p.quantity = Quantity::fromRaw(isLong(p) ? left : -left);
+  };
+  const auto markOf = [&](const LeveragedPosition& p)
+  {
+    const double mark = account.markFor(p.symbol).toDouble();
+    return mark > 0.0 ? mark : entryOf(p);
+  };
+  // A premium-paid long option is never closed: its loss is already paid.
+  const auto canBeClosed = [](const LeveragedPosition& p)
+  { return !p.isLongOption && !p.quantity.isZero(); };
+
+  for (size_t i = 0; i < book.size(); ++i)
+  {
+    if (const Close closed = takeTrades(book[i]); !closed.quantity.isZero())
+    {
+      bookClose(i, closed);
+    }
+    else if (!book[i].quantity.isZero() && book[i].liquidationOrderId != 0)
+    {
+      orderAtWork = true;
+    }
   }
 
-  // Drive the cross-margin liquidation loop. While the account is
-  // underwater (cross-headroom < 0 at the total-notional tier), close
-  // the position with the most negative uPnL first; recheck. Stop
-  // when the account is solvent or no positions remain.
-  while (account.positionCount() > 0)
+  // While the account is underwater (cross-headroom < 0 at the total-notional
+  // tier), close the position with the most negative uPnL first; recheck.
+  while (true)
   {
-    const double notional = account.marginNotional().toDouble();
-    const double mm = mmFractionFor(notional);
-    const double headroom = account.crossHeadroom(mm).toDouble();
-    if (headroom >= 0.0)
+    const double mm = mmFractionFor(account.marginNotional().toDouble());
+    if (account.crossHeadroom(mm).toDouble() >= 0.0)
+    {
+      _closedLegs.erase(&account);
+      break;
+    }
+    if (orderAtWork)
     {
       break;
     }
 
     // Pick the worst-PnL position (most negative uPnL). If tied,
-    // pick the one with the largest absolute notional. Premium-paid long
-    // options are never force-closed — their loss is already paid.
-    auto& book = account.positionsMut();
-    int worstIdx = -1;
+    // pick the one with the largest absolute notional.
+    size_t worst = book.size();
     double worstUpnl = 0.0;
     double worstNotional = 0.0;
     for (size_t i = 0; i < book.size(); ++i)
     {
       const auto& p = book[i];
-      if (p.isLongOption)
+      if (!canBeClosed(p))
       {
         continue;
       }
-      const double mark = account.markFor(p.symbol).toDouble();
-      const double px = mark > 0.0 ? mark : entryOf(p);
-      const double upnl = qtyOf(p) * (px - entryOf(p)) * multOf(p);
+      const double px = markOf(p);
+      const double upnl = pnlAt(p, px);
       const double n = absQtyOf(p) * px * multOf(p);
-      const bool better = (worstIdx < 0) ||
-                          (upnl < worstUpnl) ||
-                          (upnl == worstUpnl && n > worstNotional);
-      if (better)
+      if (worst == book.size() || upnl < worstUpnl ||
+          (upnl == worstUpnl && n > worstNotional))
       {
-        worstIdx = static_cast<int>(i);
+        worst = i;
         worstUpnl = upnl;
         worstNotional = n;
       }
     }
-    if (worstIdx < 0)
+    if (worst == book.size())
     {
       break;
     }
-
-    LeveragedPosition victim = book[static_cast<size_t>(worstIdx)];
-    const double victimMark = account.markFor(victim.symbol).toDouble() > 0.0
-                                  ? account.markFor(victim.symbol).toDouble()
-                                  : markPrice;
-    double closePrice = 0.0;
-    double filledQty = 0.0;
-    if (_executor != nullptr)
+    const Close closed = close(book, worst, markOf(book[worst]));
+    if (closed.quantity.isZero())
     {
-      const auto exClose = closeThroughExecutor(victim, victimMark);
-      closePrice = exClose.closePrice;
-      filledQty = exClose.filledQty;
-      if (filledQty <= 0.0)
-      {
-        // Executor couldn't fill (empty book). Stop trying this
-        // tick; caller retries on the next mark.
-        break;
-      }
+      break;
     }
-    else
-    {
-      const double signQ = (victim.quantity.raw() > 0) ? 1.0 : -1.0;
-      const double slip = _slippageBps / 10000.0;
-      closePrice = victimMark * (1.0 - signQ * slip);
-      filledQty = absQtyOf(victim);
-    }
-
-    const double signedFilled = (victim.quantity.raw() > 0) ? filledQty : -filledQty;
-    const double realized =
-        signedFilled * (closePrice - entryOf(victim)) * multOf(victim);
-    account.addEquity(realized);
-    result.outcome.liquidated.push_back(account.accountId());
-    ++_statLiquidations;
-    ++result.outcome.liquidationsCount;
-
-    auto& mut = account.positionsMut();
-    const size_t idx = static_cast<size_t>(worstIdx);
-    if (filledQty >= absQtyOf(victim) - 1e-12)
-    {
-      mut.erase(mut.begin() + static_cast<long>(idx));
-    }
-    else
-    {
-      const double remaining = absQtyOf(victim) - filledQty;
-      mut[idx].quantity = Quantity::fromDouble((victim.quantity.raw() > 0) ? remaining : -remaining);
-    }
+    bookClose(worst, closed);
+    orderAtWork = !book[worst].quantity.isZero() && book[worst].liquidationOrderId != 0;
   }
+  eraseClosed(book);
 
-  // Any negative equity remaining is the account's contribution to
-  // the deficit pool that the caller routes through insurance + ADL.
-  if (account.equity().toDouble() < 0.0)
+  // Nobody pays for a balance below zero while the account still holds
+  // something: a leg in profit may cover it.
+  const double owed = -account.equity().toDouble();
+  if (!closedAny || owed <= 0.0 || std::ranges::any_of(book, canBeClosed))
   {
-    result.deficit = -account.equity().toDouble();
-    account.setEquity(0.0);
+    return;
   }
-  return result;
+  account.setEquity(0.0);
+  const std::vector<ClosedLegs> legs = std::move(_closedLegs[&account]);
+  _closedLegs.erase(&account);
+  double lost = 0.0;
+  for (const ClosedLegs& leg : legs)
+  {
+    lost += std::max(0.0, -leg.pnl);
+  }
+  for (const ClosedLegs& leg : legs)
+  {
+    const double share = lost > 0.0 ? std::max(0.0, -leg.pnl) / lost
+                                    : (&leg == &legs.back() ? 1.0 : 0.0);
+    if (share > 0.0)
+    {
+      addDeficit(deficits, {.symbol = leg.symbol,
+                            .longs = leg.longs,
+                            .amount = owed * share,
+                            .markPrice = account.markFor(leg.symbol).toDouble()});
+    }
+  }
 }
 
-LiquidationEngine::AccountWalkOutcome LiquidationEngine::walkIsolatedAccount(
-    Account& account, SymbolId symbol, double markPrice)
+void LiquidationEngine::walkSeparatePositions(std::vector<LeveragedPosition>& book,
+                                              Account* owner, SymbolId symbol,
+                                              double markPrice, LiquidationOutcome& out,
+                                              std::vector<Deficit>& deficits)
 {
-  AccountWalkOutcome result;
-  if (account.positionCount() == 0)
+  const auto isUnderwater = [&](const LeveragedPosition& p)
   {
-    return result;
-  }
-
-  // Mirror the per-position logic from `onMarkOnce` but iterate the
-  // account's own position book. Each position carries its own
-  // isolated equity slice; underwater positions liquidate
-  // independently.
-  auto& book = account.positionsMut();
-  std::vector<size_t> liquidated;
+    const double notional = absQtyOf(p) * markPrice * multOf(p);
+    return equityOf(p) + pnlAt(p, markPrice) < notional * mmFractionFor(notional);
+  };
   for (size_t i = 0; i < book.size(); ++i)
   {
-    auto& p = book[i];
-    if (p.symbol != symbol || p.quantity.isZero())
+    if (book[i].symbol != symbol || book[i].quantity.isZero())
     {
       continue;
     }
-    const double notional = absQtyOf(p) * markPrice * multOf(p);
-    const double mm = mmFractionFor(notional);
-    const double mmReq = notional * mm;
-    const double upnl = qtyOf(p) * (markPrice - entryOf(p)) * multOf(p);
-    if (equityOf(p) + upnl >= mmReq)
+    Close closed = takeTrades(book[i]);
+    if (closed.quantity.isZero())
     {
-      continue;  // healthy
-    }
-
-    // Underwater: close through executor (when attached) or via
-    // flat-bps slippage on the bankruptcy price.
-    double closePrice = 0.0;
-    double filledQty = 0.0;
-    if (_executor != nullptr)
-    {
-      const auto exClose = closeThroughExecutor(p, markPrice);
-      closePrice = exClose.closePrice;
-      filledQty = exClose.filledQty;
-      if (filledQty <= 0.0)
+      if (book[i].liquidationOrderId != 0 || !isUnderwater(book[i]))
       {
-        // Executor couldn't fill; retry next tick. Do not count as
-        // a liquidation.
+        continue;
+      }
+      closed = close(book, i, markPrice);
+      if (closed.quantity.isZero())
+      {
         continue;
       }
     }
-    else
+
+    auto& p = book[i];
+    // Equity attributed to the closed portion (proportional).
+    const double share = closed.quantity.toDouble() / absQtyOf(p);
+    const double margin = equityOf(p) * share;
+    const double residual = margin + pnlAt(p, closed.price) * share;
+    countLiquidation(p.accountId, out);
+    if (residual < 0.0)
     {
-      const double signQ = (p.quantity.raw() > 0) ? 1.0 : -1.0;
-      const double slip = _slippageBps / 10000.0;
-      closePrice = markPrice * (1.0 - signQ * slip);
-      filledQty = absQtyOf(p);
+      addDeficit(deficits, {.symbol = symbol,
+                            .longs = isLong(p),
+                            .amount = -residual,
+                            .markPrice = markPrice});
     }
-    const double signedFilled = (p.quantity.raw() > 0) ? filledQty : -filledQty;
-    // Same fix as the orphan path above -- the margin check that routed
-    // this position here (upnl, a few lines up) already scales by
-    // contractMultiplier, so the realized loss booked on close must too.
-    const double realized = signedFilled * (closePrice - entryOf(p)) * multOf(p);
-    const double filledEquity = equityOf(p) * (filledQty / absQtyOf(p));
-    const double residualEquity = filledEquity + realized;
-    result.outcome.liquidated.push_back(account.accountId());
-    ++_statLiquidations;
-    ++result.outcome.liquidationsCount;
-    if (residualEquity < 0.0)
-    {
-      result.deficit += -residualEquity;
-    }
-    else
+    else if (owner != nullptr)
     {
       // Isolated margin is a ring-fenced slice, not a forfeit: liquidation
-      // takes the position and what the close cost, and the rest of the
-      // posted margin is still the account's money. The leg is erased a few
-      // lines below, so whatever the slice still holds has to be routed back
-      // to the free balance now -- the same move walkCrossAccount makes when
-      // it books `realized` onto an account that keeps its remaining balance,
-      // and the same one the ADL path makes with `p.equity + realized`.
-      // Dropping it here made the remainder exist nowhere afterwards: not on
-      // the account, not in the insurance fund.
-      account.addEquity(residualEquity);
+      // takes the position and what the close cost, and the rest of the posted
+      // margin is still the account's money, so it goes back to the free
+      // balance. The engine's own positions carry an account id but no Account
+      // object: there is no balance to return a remainder to.
+      owner->addEquity(residual);
     }
-    if (filledQty >= absQtyOf(p) - 1e-12)
+    const int64_t left = std::abs(p.quantity.raw()) - closed.quantity.raw();
+    if (left == 0)
     {
-      liquidated.push_back(i);
+      markClosed(p);
+      continue;
     }
-    else
-    {
-      const double remaining = absQtyOf(p) - filledQty;
-      p.quantity = Quantity::fromDouble((p.quantity.raw() > 0) ? remaining : -remaining);
-      p.equity = Volume::fromDouble(equityOf(p) - filledEquity);
-    }
+    p.quantity = Quantity::fromRaw(isLong(p) ? left : -left);
+    p.equity = Volume::fromDouble(equityOf(p) - margin);
   }
-  // Remove fully-liquidated positions descending so erase indexes
-  // stay valid.
-  std::sort(liquidated.begin(), liquidated.end(), std::greater<size_t>());
-  for (size_t i : liquidated)
-  {
-    book.erase(book.begin() + static_cast<long>(i));
-  }
-  return result;
+  eraseClosed(book);
 }
 
-LiquidationEngine::ExecutorClose LiquidationEngine::closeThroughExecutor(
-    const LeveragedPosition& p, double markPrice)
+LiquidationEngine::Close LiquidationEngine::close(std::vector<LeveragedPosition>& book,
+                                                  size_t idx, double markPrice)
 {
-  ExecutorClose out;
-  if (_executor == nullptr || p.quantity.isZero())
+  auto& p = book[idx];
+  const Quantity quantity = Quantity::fromRaw(std::abs(p.quantity.raw()));
+  if (_executor == nullptr)
   {
-    return out;
+    const double slip = _slippageBps / 10000.0;
+    return {.quantity = quantity, .price = markPrice * (1.0 - (isLong(p) ? slip : -slip))};
   }
-  // Snapshot fill count before submitting; new fills above this
-  // index are attributable to the liquidation order.
-  const size_t fillsBefore = _executor->fills().size();
   Order order;
   order.id = nextLiquidationOrderId();
   order.symbol = p.symbol;
-  // Side that closes the position.
-  order.side = (p.quantity.raw() > 0) ? Side::SELL : Side::BUY;
+  order.side = closingSide(p);
   order.type = OrderType::MARKET;
-  order.quantity = Quantity::fromDouble(absQtyOf(p));
+  order.quantity = quantity;
   order.price = Price::fromDouble(markPrice);
+  p.liquidationOrderId = order.id;
+  _ordersAtWork.push_back({.id = order.id, .side = order.side});
+  _executor->_liquidationFills.try_emplace(order.id);
   _executor->submitOrder(order);
-  const auto& fills = _executor->fills();
-  if (fills.size() <= fillsBefore)
+  // The events of the order may have changed the positions.
+  if (idx >= book.size() || book[idx].liquidationOrderId != order.id)
   {
-    return out;  // executor didn't fill anything (empty book)
+    return {};
   }
-  // Aggregate fills attributable to this liquidation order.
-  double totalQty = 0.0;
-  double notional = 0.0;
-  for (size_t i = fillsBefore; i < fills.size(); ++i)
+  return takeTrades(book[idx]);
+}
+
+LiquidationEngine::Close LiquidationEngine::takeTrades(LeveragedPosition& p)
+{
+  if (p.liquidationOrderId == 0)
   {
-    const auto& f = fills[i];
-    if (f.orderId != order.id)
+    return {};
+  }
+  if (_executor == nullptr || !_executor->_liquidationFills.contains(p.liquidationOrderId))
+  {
+    p.liquidationOrderId = 0;
+    return {};
+  }
+  const auto traded = std::exchange(_executor->_liquidationFills[p.liquidationOrderId], {});
+  if (!_executor->orderAsRequested(p.liquidationOrderId))
+  {
+    _executor->_liquidationFills.erase(p.liquidationOrderId);
+    p.liquidationOrderId = 0;
+  }
+  if (traded.quantityRaw == 0)
+  {
+    return {};
+  }
+  // The caller may have taken a part of the position off meanwhile.
+  return {.quantity = Quantity::fromRaw(
+              std::min(traded.quantityRaw, std::abs(p.quantity.raw()))),
+          .price = traded.notional / Quantity::fromRaw(traded.quantityRaw).toDouble()};
+}
+
+void LiquidationEngine::dropStrayOrders()
+{
+  if (_executor == nullptr)
+  {
+    _ordersAtWork.clear();
+  }
+  if (_ordersAtWork.empty())
+  {
+    return;
+  }
+  const auto claim = [&](const std::vector<LeveragedPosition>& book)
+  {
+    for (const LeveragedPosition& p : book)
     {
-      continue;
+      const auto it = std::ranges::lower_bound(_ordersAtWork, p.liquidationOrderId, {},
+                                               &OrderAtWork::id);
+      if (it != _ordersAtWork.end() && it->id == p.liquidationOrderId)
+      {
+        it->hasPosition = !p.quantity.isZero() && closingSide(p) == it->side;
+      }
     }
-    const double q = f.quantity.toDouble();
-    const double px = f.price.toDouble();
-    totalQty += q;
-    notional += q * px;
-  }
-  if (totalQty <= 0.0)
+  };
+  claim(_positions);
+  for (const Account* acct : _accounts)
   {
-    return out;
+    if (acct != nullptr)
+    {
+      claim(acct->positions());
+    }
   }
-  out.filledQty = totalQty;
-  out.closePrice = notional / totalQty;
-  return out;
+  std::vector<OrderId> strays;
+  std::erase_if(_ordersAtWork,
+                [&](OrderAtWork& order)
+                {
+                  if (!_executor->_liquidationFills.contains(order.id))
+                  {
+                    return true;
+                  }
+                  if (std::exchange(order.hasPosition, false))
+                  {
+                    return false;
+                  }
+                  strays.push_back(order.id);
+                  return true;
+                });
+  for (const OrderId id : strays)
+  {
+    _executor->_liquidationFills.erase(id);
+    _executor->cancelLinked(id);
+  }
 }
 
 LiquidationEngine LiquidationEngine::binance_um_futures()

@@ -42,6 +42,9 @@ struct LeveragedPosition
   // count of units per contract, which is what Quantity spells.
   Quantity contractMultiplier{Quantity::fromRaw(Quantity::Scale)};
   bool isLongOption{false};  // premium-paid long option: not margined, max loss = premium
+  // The order a LiquidationEngine sent to an executor to close this position,
+  // 0 when there is none. The engine keeps it, callers leave it alone.
+  OrderId liquidationOrderId{0};
 };
 
 }  // namespace lrvx

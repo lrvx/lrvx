@@ -245,6 +245,13 @@ void BacktestRunner::resetRunState()
   _signalEmitted = false;
   _hasLastPrice.fill(false);
   _lastPricesOverflow.clear();
+  _books.resetAll();
+}
+
+bool BacktestRunner::venueSends(bool (VenueAvailability::*feed)(int64_t))
+{
+  VenueAvailability* venue = sim().venueAvailability();
+  return venue == nullptr || (venue->*feed)(_clock.nowNs().raw());
 }
 
 void BacktestRunner::noteLastPrice(SymbolId symbol, Price price)
@@ -349,9 +356,26 @@ BacktestResult BacktestRunner::runTapes(
 BacktestResult BacktestRunner::runBars(const std::vector<BarEvent>& bars)
 {
   beginBarRun();
-  for (const auto& ev : bars)
+  const std::span<const BarEvent> all{bars};
+  // The number of the moment a symbol last had a bar in.
+  std::unordered_map<SymbolId, size_t> momentOf;
+  size_t moment = 0;
+  for (size_t first = 0; first < all.size();)
   {
-    stepBar(ev);
+    ++moment;
+    size_t next = first + 1;
+    const bool timed = all[first].bar.endTime != TimePoint{};
+    if (timed && next < all.size() && all[next].bar.endTime == all[first].bar.endTime)
+    {
+      momentOf[all[first].symbol] = moment;
+      while (next < all.size() && all[next].bar.endTime == all[first].bar.endTime &&
+             std::exchange(momentOf[all[next].symbol], moment) != moment)
+      {
+        ++next;
+      }
+    }
+    stepBars(all.subspan(first, next - first));
+    first = next;
   }
   return endBarRun();
 }
@@ -370,31 +394,42 @@ void BacktestRunner::beginBarRun()
   }
 }
 
-void BacktestRunner::stepBar(const BarEvent& ev)
+void BacktestRunner::stepBars(std::span<const BarEvent> bars)
 {
-  advanceClocks(UnixNanos::fromRaw(ev.bar.endTime.time_since_epoch().count()));
-  ++_eventCount;
+  advanceClocks(UnixNanos::fromRaw(bars.front().bar.endTime.time_since_epoch().count()));
 
   // Feed the bar's full range so resting stops/take-profits match against the
   // intrabar high/low, not just the close. The open leads: it is where the
   // orders held back from the previous bar's callback are matched.
-  sim().onBar(ev.symbol, ev.bar.open, ev.bar.high, ev.bar.low, ev.bar.close);
-  noteLastPrice(ev.symbol, ev.bar.close);
+  for (const BarEvent& ev : bars)
+  {
+    ++_eventCount;
+    sim().onBar(ev.symbol, ev.bar.open, ev.bar.high, ev.bar.low, ev.bar.close,
+                UnixNanos::fromRaw(ev.bar.startTime.time_since_epoch().count()));
+    noteLastPrice(ev.symbol, ev.bar.close);
+  }
+  if (!venueSends(&VenueAvailability::isUp))
+  {
+    return;
+  }
 
   // The strategy is shown a bar the simulator has already walked, so every
   // price it can react to is in the market state. Anything it submits from
-  // here is held until the next bar for that symbol opens. The scope closes
-  // the window on every way out of this block -- including a callback that
-  // throws, which would otherwise leave it open and hold every later order
-  // for the rest of the run.
+  // here is held until the next bar for that symbol. The scope closes the
+  // window on every way out of this block -- including a callback that throws,
+  // which would otherwise leave it open and hold every later order for the
+  // rest of the run.
   SimulatedExecutor::BarCallbackScope window(sim());
-  if (_strategy)
+  for (const BarEvent& ev : bars)
   {
-    _strategy->onBar(ev);
-  }
-  for (auto* sub : _marketDataSubscribers)
-  {
-    sub->onBar(ev);
+    if (_strategy)
+    {
+      _strategy->onBar(ev);
+    }
+    for (auto* sub : _marketDataSubscribers)
+    {
+      sub->onBar(ev);
+    }
   }
 }
 
@@ -551,7 +586,7 @@ BacktestResult BacktestRunner::runTapeBars(const std::filesystem::path& data_dir
         }
         if (bars.add(tradeFromRecord(event), sid, closed))
         {
-          stepBar(closed);
+          stepBars({&closed, 1});
         }
         return true;
       });
@@ -632,14 +667,17 @@ BacktestResult BacktestRunner::runTapeBarsOnTicks(const std::filesystem::path& d
           // which is this trade. Nothing it sends can meet a print from inside
           // the bar it is reacting to.
           advanceClocks(UnixNanos::fromRaw(closed.bar.endTime.time_since_epoch().count()));
-          SimulatedExecutor::NextEventScope window(sim());
-          if (_strategy)
+          if (venueSends(&VenueAvailability::isUp))
           {
-            _strategy->onBar(closed);
-          }
-          for (auto* sub : _marketDataSubscribers)
-          {
-            sub->onBar(closed);
+            SimulatedExecutor::NextEventScope window(sim());
+            if (_strategy)
+            {
+              _strategy->onBar(closed);
+            }
+            for (auto* sub : _marketDataSubscribers)
+            {
+              sub->onBar(closed);
+            }
           }
         }
         processEvent(event, /*dispatchMarketData=*/false);
@@ -778,7 +816,7 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
                   trade_ev.trade.isBuy);
     noteLastPrice(trade_ev.trade.symbol, trade_ev.trade.price);
 
-    if (dispatchMarketData)
+    if (dispatchMarketData && venueSends(&VenueAvailability::tradesAllowed))
     {
       if (_strategy)
       {
@@ -806,30 +844,44 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
     book_ev.update.exchangeTsNs = UnixNanos::fromRaw(event.book_header.exchange_ts_ns);
     book_ev.seq = event.book_header.seq;
 
-    book_ev.update.bids.reserve(event.bids.size());
-    book_ev.update.asks.reserve(event.asks.size());
-
-    for (const auto& bid : event.bids)
+    const auto copyLevels = [](const auto& records, std::pmr::vector<BookLevel>& levels)
     {
-      book_ev.update.bids.emplace_back(Price::fromRaw(bid.price_raw), Quantity::fromRaw(bid.qty_raw));
-    }
-    for (const auto& ask : event.asks)
-    {
-      book_ev.update.asks.emplace_back(Price::fromRaw(ask.price_raw), Quantity::fromRaw(ask.qty_raw));
-    }
+      levels.reserve(records.size());
+      for (const auto& level : records)
+      {
+        levels.emplace_back(Price::fromRaw(level.price_raw), Quantity::fromRaw(level.qty_raw));
+      }
+    };
+    copyLevels(event.bids, book_ev.update.bids);
+    copyLevels(event.asks, book_ev.update.asks);
 
     // A top frame repositions the simulated venue's touch without replacing
-    // its ladder; depth frames replace it wholesale.
-    if (book_ev.update.type == BookUpdateType::TOP_OF_BOOK)
+    // its ladder; depth frames replace it wholesale, so a delta is matched as
+    // the book it leaves.
+    const SymbolId symbol = book_ev.update.symbol;
+    switch (book_ev.update.type)
     {
-      sim().onTopOfBook(book_ev.update.symbol, book_ev.update.bids, book_ev.update.asks);
-    }
-    else
-    {
-      sim().onBookUpdate(book_ev.update.symbol, book_ev.update.bids, book_ev.update.asks);
+      case BookUpdateType::TOP_OF_BOOK:
+        sim().onTopOfBook(symbol, book_ev.update.bids, book_ev.update.asks);
+        break;
+      case BookUpdateType::SNAPSHOT:
+        _books.update(/*type=*/0, symbol, event.bids, event.asks);
+        sim().onBookUpdate(symbol, book_ev.update.bids, book_ev.update.asks);
+        break;
+      case BookUpdateType::DELTA:
+        if (const auto& book = _books.update(/*type=*/1, symbol, event.bids, event.asks);
+            book.anchored)
+        {
+          std::pmr::vector<BookLevel> bids(_pool.get());
+          std::pmr::vector<BookLevel> asks(_pool.get());
+          copyLevels(book.bids, bids);
+          copyLevels(book.asks, asks);
+          sim().onBookUpdate(symbol, bids, asks);
+        }
+        break;
     }
 
-    if (dispatchMarketData)
+    if (dispatchMarketData && venueSends(&VenueAvailability::bookUpdatesAllowed))
     {
       if (_strategy)
       {
