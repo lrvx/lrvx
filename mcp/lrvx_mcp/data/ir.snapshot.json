@@ -16325,7 +16325,7 @@
     {
       "group": "abi_version",
       "name": "LRVX_CAPI_ABI_VERSION",
-      "value": "6"
+      "value": "7"
     },
     {
       "group": "feature_flags",
@@ -17950,6 +17950,10 @@
         },
         {
           "name": "segments_truncated",
+          "type": "uint64_t"
+        },
+        {
+          "name": "segments_unreadable",
           "type": "uint64_t"
         }
       ],

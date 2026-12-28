@@ -15111,6 +15111,11 @@
           "name": "TapeDiffTrade"
         },
         {
+          "header": "include/lrvx/replay/readers/binary_log_reader.h",
+          "kind": "type",
+          "name": "TapeDirectoryNotFoundError"
+        },
+        {
           "header": "include/lrvx/run/trace_recorder.h",
           "kind": "type",
           "name": "TapeRef"
@@ -28137,6 +28142,11 @@
         },
         {
           "kind": "method",
+          "name": "path",
+          "parent": "TapeDirectoryNotFoundError"
+        },
+        {
+          "kind": "method",
           "name": "reset",
           "parent": "TemaKernel"
         },
@@ -31817,6 +31827,11 @@
         {
           "kind": "method",
           "name": "segmentsTruncated",
+          "parent": "DataReaderStats"
+        },
+        {
+          "kind": "method",
+          "name": "segmentsUnreadable",
           "parent": "DataReaderStats"
         },
         {

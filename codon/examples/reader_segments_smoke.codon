@@ -9,6 +9,8 @@
 #     segments whose bounds lie before it (default) or decodes them all;
 #     reader_stats() reports segments_skipped; the trades returned are the
 #     same either way
+#   * a segment without a valid header is counted in segments_unreadable, and
+#     a directory that does not exist raises
 
 import os
 
@@ -87,6 +89,22 @@ check("segments_skipped == 0 with skipping off",
 # create_filtered, the older form: the same range read.
 filtered = DataReader.create_filtered(root, BASE + 500 * MS, 0)
 check("create_filtered reads the same range", len(filtered.read_trades()) == 100)
+
+# A segment file without a valid header is left out and counted; the others are
+# read. A directory that does not exist is an error.
+check("segments_unreadable == 0 on a clean tape", s.segments_unreadable == 0)
+os.system("touch " + root + "/empty.lrvx")
+damaged = DataReader.create_ex(root)
+check("the good segments are still read", len(damaged.read_trades()) == 250)
+check("segments_unreadable == 1", damaged.reader_stats().segments_unreadable == 1)
+
+missing = root + "/no_such_tape"
+refused = ""
+try:
+    DataReader(missing)
+except ValueError as e:
+    refused = str(e)
+check("a missing directory raises with its path", missing in refused)
 
 os.system("rm -rf " + root)
 print("done")

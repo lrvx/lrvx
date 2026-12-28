@@ -299,11 +299,13 @@ bbos = reader.read_bbo()
 events = reader.read_book_updates()
 ```
 
+A directory that does not exist raises `ValueError` with its path; one without segments is an empty tape.
+
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
 | `count()` | `int` | Total event count |
 | `summary()` | `DatasetSummary` | Dataset summary |
-| `reader_stats()` | `ReaderStats` | Read statistics |
+| `reader_stats()` | `ReaderStats` | Read statistics. `segments_unreadable` counts the segment files left out because they cannot be opened or have no valid header |
 | `read_trades(max_trades=0)` | `List[TradeRecord]` | Read trades (all if `max_trades=0`) |
 | `read_trades_from(start_ts_ns, max_trades=0)` | `List[TradeRecord]` | Same as `read_trades` starting from `start_ts_ns` |
 | `read_bbo(max_events=0)` | `List[BBO]` | Top of book per book update event |

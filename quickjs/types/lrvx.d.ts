@@ -1534,6 +1534,7 @@ interface DataReaderStats {
     readonly segmentsReordered: number;
     readonly segmentsInterleaved: number;
     readonly segmentsTruncated: number;
+    readonly segmentsUnreadable: number;
 }
 
 interface DataReaderOpts {

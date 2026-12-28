@@ -4998,6 +4998,46 @@ TEST(JsIntegrationTest, DataReaderSegmentSwitchesAndCounters)
   std::filesystem::remove_all(dir);
 }
 
+// A missing directory throws out of the DataReader constructor with the path in
+// the message, and a segment without a valid header is counted in
+// stats().segmentsUnreadable.
+TEST(JsIntegrationTest, DataReaderReportsMissingDirectoryAndUnreadableSegments)
+{
+  const auto dir = std::filesystem::temp_directory_path() / "lrvx_test_qjs_reader_unreadable";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  std::ofstream(dir / "empty.lrvx").close();
+  const std::string script = "var tapeDir = '" + dir.string() + "';" + R"(
+    var refused = 0;
+    try { new DataReader({ dir: tapeDir + "/no_such_tape" }); }
+    catch (e) { refused = e.message.indexOf(tapeDir + "/no_such_tape") >= 0 ? 1 : 2; }
+
+    var w = new DataWriter(tapeDir, 4, 0);
+    for (var i = 0; i < 10; i++) {
+      var ts = 1700000000000000000n + BigInt(i) * 1000000n;
+      w.writeTrade(ts, ts, 100.0 + i, 1.0, i, 1, true);
+    }
+    w.close();
+    w.destroy();
+    var r = new DataReader({ dir: tapeDir });
+    var count = r.readTrades().length;
+    var unreadable = Number(r.stats().segmentsUnreadable);
+    r.destroy();
+
+    class S extends Strategy {
+      constructor() { super({ exchange: "Test", symbols: ["BTCUSDT"] }); }
+    }
+    lrvx.register(new S());
+  )";
+  TempJsFile file(script);
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(file.path(), registry);
+  EXPECT_EQ(readGlobalInt32(jsStrat, "refused"), 1);
+  EXPECT_EQ(readGlobalInt32(jsStrat, "count"), 10);
+  EXPECT_EQ(readGlobalInt32(jsStrat, "unreadable"), 1);
+  std::filesystem::remove_all(dir);
+}
+
 // stats().segmentsTruncated: an uncompressed frame given a length above the
 // 10 MiB limit ends its segment, and the prelude DataReader reports it.
 TEST(JsIntegrationTest, DataReaderCountsTruncatedSegments)

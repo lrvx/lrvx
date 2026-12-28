@@ -43,6 +43,7 @@ ParallelReader::ParallelReader(ParallelReaderConfig config) : _config(std::move(
   // nothing without the Sorted flag.
   BinaryLogReader scanner(reader_config);
   _segments = scanner.segmentsInReadOrder();
+  _stats.segments_unreadable = scanner.stats().segments_unreadable;
 }
 
 ParallelReader::~ParallelReader()

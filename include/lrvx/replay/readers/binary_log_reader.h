@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "lrvx/error/lrvx_error.h"
 #include "lrvx/replay/binary_format_v1.h"
 
 #include <chrono>
@@ -234,6 +235,11 @@ struct ReaderStats
   // cut short at the end of a segment still being written (no index yet) is
   // the live tail, not damage, and is not counted.
   uint64_t segments_truncated{0};
+  // Segment files left out of the tape because they cannot be opened or do not
+  // start with a valid segment header (a file of 0 bytes included). Counted
+  // once, when the reader lists the directory for its first read, and logged
+  // with their path. A segment with a valid header and no events is not one.
+  uint64_t segments_unreadable{0};
 };
 
 struct ReplayEvent
@@ -314,9 +320,26 @@ struct SegmentInfo
   int64_t min_event_ns{0};
 };
 
+// The directory a reader was given does not exist. Not thrown for a directory
+// without segments, which is an empty tape.
+class TapeDirectoryNotFoundError : public LrvxError
+{
+ public:
+  explicit TapeDirectoryNotFoundError(const std::filesystem::path& dir)
+      : LrvxError("E_IO_001", "tape directory does not exist: " + dir.string()), _path(dir)
+  {
+  }
+
+  const std::filesystem::path& path() const noexcept { return _path; }
+
+ private:
+  std::filesystem::path _path;
+};
+
 class BinaryLogReader
 {
  public:
+  // Throws TapeDirectoryNotFoundError when config.data_dir does not exist.
   explicit BinaryLogReader(ReaderConfig config);
   ~BinaryLogReader();
 
@@ -325,6 +348,7 @@ class BinaryLogReader
   BinaryLogReader(BinaryLogReader&&) noexcept;
   BinaryLogReader& operator=(BinaryLogReader&&) noexcept;
 
+  // Both return an empty summary when data_dir does not exist.
   static DatasetSummary inspect(const std::filesystem::path& data_dir);
   static DatasetSummary inspectWithSymbols(const std::filesystem::path& data_dir);
 

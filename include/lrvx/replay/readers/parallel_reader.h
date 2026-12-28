@@ -48,6 +48,7 @@ struct ParallelReaderStats
   uint64_t crc_errors{0};
   uint64_t unknown_frames_skipped{0};
   uint64_t segments_truncated{0};
+  uint64_t segments_unreadable{0};
 
   int64_t start_time_ns{0};
   int64_t end_time_ns{0};

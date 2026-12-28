@@ -27,6 +27,8 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -272,4 +274,74 @@ TEST(BacktestRunTape, ThrowsOnMissingDirectory)
   auto missing = std::filesystem::temp_directory_path() / "lrvx_run_tape_does_not_exist";
   std::filesystem::remove_all(missing);
   EXPECT_ANY_THROW(runner.runTape(missing));
+}
+
+// runTape and runTapes on a directory with nothing to read: no segment at all,
+// a file of 0 bytes, a damaged header. One damaged segment of three only costs
+// its own trades.
+TEST(BacktestRunTape, ThrowsWithoutAReadableSegment)
+{
+  const auto td = std::filesystem::temp_directory_path() / "lrvx_run_tape_unreadable";
+  std::filesystem::remove_all(td);
+  std::filesystem::create_directories(td);
+
+  SymbolRegistry reg;
+  const SymbolId sym = addSymbol(reg, "BTCUSDT");
+  const auto run = [&]
+  {
+    TradeCounter strat(1, std::vector<SymbolId>{sym}, reg);
+    BacktestRunner runner;
+    runner.setStrategy(&strat);
+    runner.runTape(td);
+    return strat.trades_seen;
+  };
+  const auto refusal = [&]() -> std::string
+  {
+    try
+    {
+      run();
+    }
+    catch (const std::runtime_error& error)
+    {
+      return error.what();
+    }
+    return "";
+  };
+  const auto segment = [&](int i)
+  { return td / ("seg" + std::to_string(i) + ".lrvx"); };
+  const auto damage = [&](int i)
+  {
+    std::fstream f(segment(i), std::ios::binary | std::ios::in | std::ios::out);
+    f.write("XXXX", 4);
+  };
+
+  EXPECT_NE(refusal().find(td.string()), std::string::npos) << "a directory without segments";
+
+  std::ofstream(segment(0)).close();
+  EXPECT_NE(refusal().find(td.string()), std::string::npos) << "a segment of 0 bytes";
+
+  constexpr size_t kTrades = 10;
+  for (int s = 0; s < 3; ++s)
+  {
+    replay::BinaryLogWriter w(replay::WriterConfig{
+        .output_dir = td, .output_filename = segment(s).filename().string()});
+    for (size_t i = 0; i < kTrades; ++i)
+    {
+      replay::TradeRecord t{};
+      t.exchange_ts_ns = 1'700'000'000'000'000'000LL + (s * 100 + static_cast<int64_t>(i)) * 1'000'000LL;
+      t.price_raw = Price::fromDouble(100.0).raw();
+      t.qty_raw = Quantity::fromDouble(1.0).raw();
+      t.symbol_id = sym;
+      ASSERT_TRUE(w.writeTrade(t));
+    }
+    w.close();
+  }
+  EXPECT_EQ(run(), 3 * kTrades);
+  damage(1);
+  EXPECT_EQ(run(), 2 * kTrades);
+  damage(0);
+  damage(2);
+  EXPECT_NE(refusal().find(td.string()), std::string::npos) << "only damaged headers";
+
+  std::filesystem::remove_all(td);
 }

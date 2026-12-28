@@ -2442,6 +2442,9 @@ export interface DataReaderStats {
    *  uncompressed frame claiming more than 10 MiB). The rest of the segment
    *  is not delivered; the read goes on with the next segment. */
   segmentsTruncated: number;
+  /** Segment files left out because they cannot be opened or do not start with
+   *  a valid segment header (a file of 0 bytes included). */
+  segmentsUnreadable: number;
 }
 
 export interface DataReaderOptions {

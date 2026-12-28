@@ -110,6 +110,8 @@ struct MmapReaderStats
   // walk past. Summed over every read of this reader.
   uint64_t crc_errors{0};
   uint64_t segments_truncated{0};
+  // As ReaderStats: segment files without a readable header.
+  uint64_t segments_unreadable{0};
 };
 
 class MmapReader

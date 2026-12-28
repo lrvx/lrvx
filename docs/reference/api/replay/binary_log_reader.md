@@ -193,6 +193,7 @@ struct ReaderStats
   uint64_t segments_reordered{0};     // see Ordering guarantee
   uint64_t segments_interleaved{0};   // see Ordering guarantee
   uint64_t segments_truncated{0};     // segments cut short by undecodable data
+  uint64_t segments_unreadable{0};    // segment files that cannot be opened or have no valid header
 };
 ```
 
@@ -213,6 +214,18 @@ one segment delivers the same events: the ranges after the worker that met
 the damage are dropped. A segment without an index is still being written, so
 a frame or block cut short at its end is its live tail and is not counted. The
 validator reports every segment counted here as damaged.
+
+A segment file that cannot be opened, or does not start with a valid header, is
+left out of the tape: it is counted in `segments_unreadable` when the reader
+lists the directory for its first read, and one warning names its path. The
+other segments are read. A segment with a valid header and no events is an
+empty segment, not an unreadable one.
+
+A directory that does not exist is an error: the constructor throws
+`TapeDirectoryNotFoundError` (an `LrvxError` with code `E_IO_001`), and so do
+`MmapReader`, `ParallelReader`, `createMultiSegmentReader` and
+`ReplayConnector::start`. A directory without segments is an empty tape.
+`inspect` returns an empty summary for both.
 
 `ReaderConfig::verify_crc` (default `true`) switches the CRC check on every
 read path, `ParallelReader` included. With it off a damaged payload is

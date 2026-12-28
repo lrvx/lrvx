@@ -207,6 +207,11 @@ std::unique_ptr<replay::IMultiSegmentReader> openTapeDir(const std::filesystem::
     throw std::runtime_error(std::string("BacktestRunner.") + caller +
                              ": cannot open `.lrvx` directory: " + data_dir.string());
   }
+  if (reader->segments().empty())
+  {
+    throw std::runtime_error(std::string("BacktestRunner.") + caller +
+                             ": no readable segment in directory: " + data_dir.string());
+  }
   return reader;
 }
 
@@ -329,6 +334,14 @@ BacktestResult BacktestRunner::runTapes(
   replay::MergedTapeReaderConfig cfg{};
   cfg.tape_dirs = data_dirs;
   replay::MergedTapeReader merger(std::move(cfg));
+  for (const auto& d : data_dirs)
+  {
+    if (replay::BinaryLogReader(replay::ReaderConfig{.data_dir = d}).segments().empty())
+    {
+      throw std::runtime_error(
+          "BacktestRunner.runTapes: no readable segment in directory: " + d.string());
+    }
+  }
   auto adapter = merger.asMultiSegmentReader();
   return run(*adapter);
 }

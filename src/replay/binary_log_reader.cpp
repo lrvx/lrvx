@@ -1046,7 +1046,13 @@ bool streamBlockRangeImpl(const std::filesystem::path& path,
 
 }  // namespace
 
-BinaryLogReader::BinaryLogReader(ReaderConfig config) : _config(std::move(config)) {}
+BinaryLogReader::BinaryLogReader(ReaderConfig config) : _config(std::move(config))
+{
+  if (!std::filesystem::exists(_config.data_dir))
+  {
+    throw TapeDirectoryNotFoundError(_config.data_dir);
+  }
+}
 
 BinaryLogReader::~BinaryLogReader() = default;
 
@@ -1126,12 +1132,19 @@ bool BinaryLogReader::scanSegments()
   // Sort by filename (which is timestamp-based)
   std::sort(paths.begin(), paths.end());
 
+  auto note_unreadable = [this](const std::filesystem::path& path, const char* why)
+  {
+    ++_stats.segments_unreadable;
+    LRVX_LOG_WARN("Segment left out of the tape: " << path.string() << " " << why);
+  };
+
   // Read segment headers to build metadata
   for (const auto& path : paths)
   {
     std::FILE* f = std::fopen(path.string().c_str(), "rb");
     if (!f)
     {
+      note_unreadable(path, "cannot be opened");
       continue;
     }
 
@@ -1173,6 +1186,10 @@ bool BinaryLogReader::scanSegments()
       }
 
       _segments.push_back(std::move(info));
+    }
+    else
+    {
+      note_unreadable(path, "has no valid segment header");
     }
     std::fclose(f);
   }
@@ -2544,6 +2561,12 @@ const std::vector<SegmentInfo>& BinaryLogReader::segments() const
 
 DatasetSummary BinaryLogReader::inspect(const std::filesystem::path& data_dir)
 {
+  if (!std::filesystem::exists(data_dir))
+  {
+    DatasetSummary empty;
+    empty.data_dir = data_dir;
+    return empty;
+  }
   BinaryLogReader reader(ReaderConfig{.data_dir = data_dir});
   return reader.summary();
 }
@@ -2552,6 +2575,10 @@ DatasetSummary BinaryLogReader::inspectWithSymbols(const std::filesystem::path& 
 {
   // First get basic info
   DatasetSummary summary = inspect(data_dir);
+  if (summary.segment_count == 0)
+  {
+    return summary;
+  }
 
   // Then walk every event to collect symbols. The walk sees every timestamp
   // as well, so the time range it reports is the exact one whatever the

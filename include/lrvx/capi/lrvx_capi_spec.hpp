@@ -28,9 +28,9 @@
 // last_touch_ns, LrvxEventTypeStatsRow grew book_tops and
 // LrvxStrategyCallbacks grew on_touch. 6: LrvxReaderStats grew
 // segments_skipped, segments_reordered, segments_interleaved and
-// segments_truncated.
+// segments_truncated. 7: LrvxReaderStats grew segments_unreadable.
 // lrvx::export_macro(group="abi_version")
-#define LRVX_CAPI_ABI_VERSION 6
+#define LRVX_CAPI_ABI_VERSION 7
 
 #ifdef __cplusplus
 extern "C"
@@ -2457,6 +2457,9 @@ extern "C"
     // uncompressed frame claiming more than 10 MiB). The rest of such a
     // segment is not delivered; the read goes on with the next segment.
     uint64_t segments_truncated;
+    // Segment files left out because they cannot be opened or do not start
+    // with a valid segment header (a file of 0 bytes included).
+    uint64_t segments_unreadable;
   } LrvxReaderStats;
 
   LRVX_EXPORT(group = "datareader")

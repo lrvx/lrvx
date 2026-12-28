@@ -106,10 +106,11 @@ struct MmapReaderStats
   uint64_t page_faults;
   uint64_t crc_errors;
   uint64_t segments_truncated;
+  uint64_t segments_unreadable;
 };
 ```
 
-`crc_errors` counts frames skipped for a CRC mismatch or a payload too short for its record type, and `segments_truncated` counts segment reads that stopped on data they could not walk past, with the meaning `ReaderStats` gives them. Both add up over every read of the reader. `events_read` is the count of the last read.
+`crc_errors` counts frames skipped for a CRC mismatch or a payload too short for its record type, and `segments_truncated` counts segment reads that stopped on data they could not walk past, with the meaning `ReaderStats` gives them. Both add up over every read of the reader. `segments_unreadable` counts the segment files without a readable header, once, at construction. `events_read` is the count of the last read.
 
 ## Usage
 

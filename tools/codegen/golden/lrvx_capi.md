@@ -98,7 +98,7 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 
 ### abi_version
 
-- `LRVX_CAPI_ABI_VERSION` = `6`
+- `LRVX_CAPI_ABI_VERSION` = `7`
 
 ### feature_flags
 
@@ -484,6 +484,7 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 | `segments_reordered` | `uint64_t` |
 | `segments_interleaved` | `uint64_t` |
 | `segments_truncated` | `uint64_t` |
+| `segments_unreadable` | `uint64_t` |
 
 ### `LrvxTradeRecord`
 

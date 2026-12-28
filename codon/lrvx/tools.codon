@@ -879,11 +879,18 @@ class DataWriter:
         lrvx_data_writer_close(self._h)
 
 
+def _opened_reader(h: cobj) -> cobj:
+    """A create function returns no handle when the directory does not exist."""
+    if not h:
+        raise ValueError("DataReader: " + str.from_ptr(lrvx_last_error_message()))
+    return h
+
+
 class DataReader:
     _h: cobj
 
     def __init__(self, data_dir: str):
-        self._h = lrvx_data_reader_create(data_dir.c_str())
+        self._h = _opened_reader(lrvx_data_reader_create(data_dir.c_str()))
 
     def count(self) -> int:
         return int(lrvx_data_reader_count(self._h))
@@ -971,6 +978,7 @@ class ReaderStats:
     # Segments whose read stopped early on data that cannot be decoded; the
     # rest of such a segment is not delivered.
     segments_truncated: int
+    segments_unreadable: int
 
 
 @dataclass
@@ -1129,12 +1137,12 @@ class DataReader:
         r = DataReader.__new__()
         if len(symbols) > 0:
             sym_buf = [u32(s) for s in symbols]
-            r._h = lrvx_data_reader_create_filtered(
+            r._h = _opened_reader(lrvx_data_reader_create_filtered(
                 data_dir.c_str(), i64(from_ns), i64(to_ns),
-                sym_buf.arr.ptr, u32(len(sym_buf)))
+                sym_buf.arr.ptr, u32(len(sym_buf))))
         else:
-            r._h = lrvx_data_reader_create_filtered(
-                data_dir.c_str(), i64(from_ns), i64(to_ns), Ptr[u32](), u32(0))
+            r._h = _opened_reader(lrvx_data_reader_create_filtered(
+                data_dir.c_str(), i64(from_ns), i64(to_ns), Ptr[u32](), u32(0)))
         return r
 
     @staticmethod
@@ -1152,13 +1160,13 @@ class DataReader:
         """
         r = DataReader.__new__()
         sym_buf = [u32(s) for s in symbols]
-        r._h = lrvx_data_reader_create_ex(
+        r._h = _opened_reader(lrvx_data_reader_create_ex(
             data_dir.c_str(), i64(from_ns), i64(to_ns),
             sym_buf.arr.ptr if len(sym_buf) > 0 else Ptr[u32](),
             u32(len(sym_buf)), i64(reorder_window_ns),
             i32(1 if strict_ordering else 0),
             i32(1 if order_segments_by_time else 0),
-            i32(1 if skip_segments_by_time else 0))
+            i32(1 if skip_segments_by_time else 0)))
         return r
 
     def summary(self) -> DatasetSummary:
@@ -1187,8 +1195,8 @@ class DataReader:
 
     def reader_stats(self) -> ReaderStats:
         """Return reader I/O statistics."""
-        # LrvxReaderStats: 12 x u64 = 96 bytes (ABI version 6)
-        buf = [i64(0)] * 12
+        # LrvxReaderStats: 13 x u64 = 104 bytes (ABI version 7)
+        buf = [i64(0)] * 13
         lrvx_data_reader_stats_p(self._h, Ptr[byte](buf.arr.ptr))
         return ReaderStats(
             files_read=int(buf[0]),
@@ -1202,7 +1210,8 @@ class DataReader:
             segments_skipped=int(buf[8]),
             segments_reordered=int(buf[9]),
             segments_interleaved=int(buf[10]),
-            segments_truncated=int(buf[11])
+            segments_truncated=int(buf[11]),
+            segments_unreadable=int(buf[12])
         )
 
     def read_trades(self, max_trades: int = 0) -> List[TradeRecord]:

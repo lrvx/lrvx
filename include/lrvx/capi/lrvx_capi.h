@@ -27,8 +27,8 @@
  * grew book_tops and LrvxStrategyCallbacks grew on_touch; the recorder
  * on_book_update byte gained 2 (top). 6: LrvxReaderStats grew
  * segments_skipped, segments_reordered, segments_interleaved and
- * segments_truncated. */
-#define LRVX_CAPI_ABI_VERSION 6
+ * segments_truncated. 7: LrvxReaderStats grew segments_unreadable. */
+#define LRVX_CAPI_ABI_VERSION 7
 
 /* Declared by a header that carries lrvx_best_bid_raw_opt and its two
  * siblings, so a binding can compile against a header with or without them.
@@ -492,6 +492,9 @@ extern "C"
     // uncompressed frame claiming more than 10 MiB). The rest of such a
     // segment is not delivered; the read goes on with the next segment.
     uint64_t segments_truncated;
+    // Segment files left out because they cannot be opened or do not start
+    // with a valid segment header (a file of 0 bytes included).
+    uint64_t segments_unreadable;
   } LrvxReaderStats;
 
   typedef struct
