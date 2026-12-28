@@ -28,6 +28,11 @@ concurrency:
     github.event.label.name != 'macos' && github.run_id || github.ref }}
   cancel-in-progress: true
 
+# See ci.yml: end a clone that has gone quiet, so that CMake can repeat it.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+
 jobs:
   macos:
     if: >-
@@ -38,8 +43,9 @@ jobs:
     # LeakSanitizer and ThreadSanitizer stay off this job: ASan leak
     # detection is unsupported on Darwin (silently ignored) and TSan is
     # covered on Linux already, so only UBSan runs here.
-    # Observed: ~16 min, about 35 on a cold cache.
-    timeout-minutes: 45
+    # Observed: ~16 min, and 37 on a cold cache. On a slower machine a cold
+    # build had not finished at a limit of 45.
+    timeout-minutes: 60
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # See ci.yml's linux-gcc: the compiler's mtime differs between runners.

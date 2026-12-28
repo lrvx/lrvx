@@ -10,7 +10,7 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | `verify-docs-current` | ubuntu-latest | - | - | Regenerates indicator docs, `llms.txt` / `llms-full.txt`, and checks `node/index.d.ts` exports and class members against the C++ binding |
 | `linux-gcc` | Ubuntu 24.04 | GCC 14 | Release | Main Linux build |
 | `linux-clang` | Ubuntu 24.04 | Clang 18 + libc++ | Release | Clang with libc++ standard library |
-| `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan and UBSan for memory/UB detection |
+| `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan, UBSan and TSan: memory errors, undefined behavior, data races |
 | `macos` | macOS latest | Apple Clang | Release | macOS compatibility, with UBSan (nightly, or by label) |
 | `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain, without link-time optimisation |
 | `windows-lto` | Windows latest | MSVC | Release | The same with link-time optimisation, as in the released packages (nightly, or by label) |
@@ -22,31 +22,35 @@ A second workflow, `.github/workflows/build-matrix.yml`, configures and builds o
 
 ## Build Configuration
 
-All builds use **Release mode only**. Debug builds are intentionally excluded because:
+All builds except `sanitizers` use **Release mode only**. Debug builds are intentionally excluded because:
 
-1. Sanitizers (ASan, UBSan) catch memory and undefined behavior issues better than Debug assertions
+1. Sanitizers catch memory errors, undefined behavior and data races better than Debug assertions
 2. Release mode tests the actual production code path
 3. Reduces CI time and resource usage
 
 ## Sanitizers
 
-The `sanitizers` job runs with both AddressSanitizer and UndefinedBehaviorSanitizer:
+The `sanitizers` job runs the test suite once under each of three sanitizers:
 
 ```yaml
 matrix:
-  sanitizer: [address, undefined]
+  sanitizer: [address, undefined, thread]
 ```
 
 | Sanitizer | Detects |
 |-----------|---------|
 | AddressSanitizer | Buffer overflows, use-after-free, memory leaks |
 | UndefinedBehaviorSanitizer | Signed overflow, null pointer dereference, alignment issues |
+| ThreadSanitizer | Data races, lock-order inversions |
+
+The builds are not optimised, except for ThreadSanitizer, which gets `-O1`: without it the suite is several times slower.
 
 Sanitizer options:
 
 ```
 ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
-UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
+TSAN_OPTIONS: halt_on_error=0:exitcode=66:second_deadlock_stack=1
 ```
 
 ## Weekly Affinity Tests
@@ -99,7 +103,7 @@ cmake -B build -G Ninja \
   -DLRVX_ENABLE_BACKTEST=ON
 
 cmake --build build -j$(nproc)
-ctest --output-on-failure --test-dir build
+ctest --output-on-failure --test-dir build -j$(nproc)
 ```
 
 ### Build with Sanitizers
@@ -113,7 +117,7 @@ cmake -B build -G Ninja \
   -DLRVX_BUILD_TESTS=ON
 
 cmake --build build
-ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 ctest --output-on-failure --test-dir build
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 ctest --output-on-failure --test-dir build -j$(nproc)
 ```
 
 ## Dependencies
