@@ -19,9 +19,9 @@ Mental model for the CI workflow under [`.github/workflows/`](../../.github/work
 ┌────────────────────────────────────────────────────────────────────┐
 │  OS build matrix (parallel, ~5–10 min each)                         │
 │                                                                     │
-│  ┌──────────┐ ┌───────────┐ ┌───────┐ ┌─────────────┐ ┌──────────┐ │
-│  │linux-gcc │ │linux-clang│ │ macos │ │windows-msvc │ │win-clang │ │
-│  └──────────┘ └───────────┘ └───────┘ └─────────────┘ └──────────┘ │
+│  ┌──────────┐ ┌───────────┐ ┌─────────────┐ ┌──────────┐           │
+│  │linux-gcc │ │linux-clang│ │windows-msvc │ │win-clang │           │
+│  └──────────┘ └───────────┘ └─────────────┘ └──────────┘           │
 │  ┌────────────────────┐ ┌────────────────────────┐                 │
 │  │sanitizers (address)│ │sanitizers (undefined)  │                 │
 │  └────────────────────┘ └────────────────────────┘                 │
@@ -29,6 +29,8 @@ Mental model for the CI workflow under [`.github/workflows/`](../../.github/work
 ```
 
 `codegen-check` runs in a separate workflow ([`codegen.yml`](../../.github/workflows/codegen.yml)) — it's not in the dependency chain because it's already fast (~30s) and runs in parallel.
+
+macOS is not in the matrix. [`macos.yml`](../../.github/workflows/macos.yml) runs it nightly on `main`, and on a pull request that has the `macos` label. See [macOS: nightly and on request](../how-to/ci.md#macos-nightly-and-on-request).
 
 ## Fast-fail wiring
 

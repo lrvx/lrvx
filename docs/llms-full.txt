@@ -9966,7 +9966,7 @@ the pool-vs-bus sizing rule.
 
 # Continuous Integration
 
-lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push and pull request to ensure code quality and cross-platform compatibility.
+lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS runs nightly and on request, see [macOS](#macos-nightly-and-on-request).
 
 ## CI Matrix
 
@@ -9977,7 +9977,7 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | `linux-gcc` | Ubuntu 24.04 | GCC 14 | Release | Main Linux build |
 | `linux-clang` | Ubuntu 24.04 | Clang 18 + libc++ | Release | Clang with libc++ standard library |
 | `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan and UBSan for memory/UB detection |
-| `macos` | macOS latest | Apple Clang | Release | macOS compatibility |
+| `macos` | macOS latest | Apple Clang | Release | macOS compatibility, with UBSan (nightly, or by label) |
 | `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain |
 | `windows-clang-cl` | Windows latest | Clang-CL | Release | Windows with Clang frontend |
 | `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | Weekly CPU affinity tests (scheduled) |
@@ -10021,6 +10021,18 @@ CPU affinity tests run weekly (Sunday 3:00 UTC) because:
 - Require `libnuma-dev` which isn't available on all platforms
 - GitHub runners don't have isolated cores for reliable affinity testing
 - Tests verify the affinity API works, not that it improves performance
+
+## macOS: nightly and on request
+
+`.github/workflows/macos.yml` builds the project and runs the tests on macOS every night at 5:23 UTC, on `main`. It is not one of the checks that a pull request has to pass, because GitHub often has no free macOS machine.
+
+To run it on a pull request, a maintainer adds the `macos` label: the job starts at once and repeats on every later push. If your change touches the build files, sockets, threads or code under `__APPLE__`, ask for the label in the pull request.
+
+To run it on a branch of the repository:
+
+```bash
+gh workflow run macos.yml --ref <branch>
+```
 
 ## Running CI Locally
 
