@@ -300,6 +300,7 @@ lrvx_indicator_correlation|void|const double *|const double *|size_t|size_t|doub
 lrvx_indicator_cvd|void|const double *|const double *|const double *|const double *|const double *|size_t|double *
 lrvx_indicator_dema|void|const double *|size_t|size_t|double *
 lrvx_indicator_ema|void|const double *|size_t|size_t|double *
+lrvx_indicator_graph_add_indicator|uint8_t|LrvxIndicatorGraphHandle|const char *|LrvxStreamingIndicatorHandle|uint32_t
 lrvx_indicator_graph_add_node|void|LrvxIndicatorGraphHandle|const char *|const char *const *|size_t|LrvxGraphNodeFn|void *
 lrvx_indicator_graph_bar_count|uint32_t|LrvxIndicatorGraphHandle|uint32_t
 lrvx_indicator_graph_close|const double *|LrvxIndicatorGraphHandle|uint32_t|size_t *

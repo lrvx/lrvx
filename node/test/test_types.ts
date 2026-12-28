@@ -644,6 +644,8 @@ void lrvx.rollingCorrelation(arr, arr, 20);
 // ── Indicator graphs ──────────────────────────────────────────────────
 const ig = new IndicatorGraph();
 ig.setBars(1, arr, arr, arr, arr);
+ig.addIndicator("ema", new EMA(3));
+ig.addIndicator("high", new lrvx.Highest(3), "high");
 ig.addNode("emaClose", [], (g, sym) => {
   const closes = g.close(sym);
   return closes;
@@ -660,6 +662,15 @@ ig.invalidateAll();
 
 const sg = new StreamingIndicatorGraph();
 sg.addNode("triple", [], (g, sym) => g.close(sym));
+sg.addIndicator("macd", new MACD(12, 26, 9), "close");
+// Never called: this file is also run, and these calls throw.
+const _refusedByTheTypes = () => {
+  // @ts-expect-error ATR reads three series
+  sg.addIndicator("atr", new ATR(14));
+  // @ts-expect-error not a series of the bars
+  sg.addIndicator("ema", new EMA(3), "open");
+};
+void _refusedByTheTypes;
 sg.step(1, 100);
 sg.step(1, 100, 100, 100, 1);
 void sg.current(1, "triple");

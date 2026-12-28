@@ -903,12 +903,24 @@ interface PortfolioRiskAggregator {
 /** A node's values for one symbol, computed from the graph it is handed. */
 type IndicatorGraphCompute = (graph: IndicatorGraph, symbol: number) => ArrayLike<number>;
 
+/** The indicators `addIndicator` takes: those that read one series. */
+type SingleInputIndicator =
+    SMA | EMA | RMA | RSI | DEMA | TEMA | KAMA | Slope | Skewness | Kurtosis |
+    RollingZScore | ShannonEntropy | AutoCorrelation | Highest | Lowest |
+    MACD | Bollinger;
+
+/** The series of the bars an indicator node reads. Default `'close'`. */
+type BarSeries = 'close' | 'high' | 'low' | 'volume';
+
 interface IndicatorGraph {
     /** `high` / `low` default to `close`, `volume` to zeros. */
     setBars(symbol: number, close: ArrayLike<number>, high?: ArrayLike<number> | null,
             low?: ArrayLike<number> | null, volume?: ArrayLike<number> | null): void;
     /** `deps` are names of nodes added before this one. */
     addNode(name: string, deps: string[] | null | undefined, fn: IndicatorGraphCompute): void;
+    /** Add a node that runs a copy of `indicator`, from its initial state,
+     *  over one series of the bars. The node holds the indicator's `value`. */
+    addIndicator(name: string, indicator: SingleInputIndicator, source?: BarSeries): void;
     /** Compute, or return the cached, series of node `name`. */
     require(symbol: number, name: string): ArrayLike<number>;
     /** The cached series of node `name`, or `null` before it has been computed. */
@@ -930,6 +942,10 @@ type StreamingIndicatorGraphCompute =
 interface StreamingIndicatorGraph {
     addNode(name: string, deps: string[] | null | undefined,
             fn: StreamingIndicatorGraphCompute): void;
+    /** Add a node that runs a copy of `indicator`, from its initial state,
+     *  over one series of the bars. A step computes the new bar only; a node
+     *  of `addNode` is computed over the whole history. */
+    addIndicator(name: string, indicator: SingleInputIndicator, source?: BarSeries): void;
     /** Push one bar. `high` / `low` default to `close`, `volume` to 0. */
     step(symbol: number, close: number, high?: number, low?: number, volume?: number): void;
     /** The latest value of node `name`: `NaN` before it has warmed up and when

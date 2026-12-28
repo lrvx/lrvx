@@ -12,6 +12,7 @@
 #include "lrvx/indicator/cvd.h"
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/ema.h"
+#include "lrvx/indicator/indicator_pipeline.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/macd.h"
 #include "lrvx/indicator/obv.h"
@@ -463,6 +464,8 @@ inline Napi::Value optNum(Napi::Env env, double v)
     {                                                                                              \
     }                                                                                              \
                                                                                                    \
+    const lrvx::indicator::Name& indicator() const { return _ind; }                                \
+                                                                                                   \
    private:                                                                                        \
     lrvx::indicator::Name _ind;                                                                    \
     Napi::Value Compute(const Napi::CallbackInfo& info)                                            \
@@ -525,6 +528,8 @@ class KAMAWrap : public Napi::ObjectWrap<KAMAWrap>
   {
   }
 
+  const lrvx::indicator::KAMA& indicator() const { return _ind; }
+
  private:
   lrvx::indicator::KAMA _ind;
   Napi::Value Compute(const Napi::CallbackInfo& info)
@@ -568,6 +573,8 @@ class ShannonEntropyWrap : public Napi::ObjectWrap<ShannonEntropyWrap>
   {
   }
 
+  const lrvx::indicator::ShannonEntropy& indicator() const { return _ind; }
+
  private:
   lrvx::indicator::ShannonEntropy _ind;
   Napi::Value Compute(const Napi::CallbackInfo& info)
@@ -610,6 +617,8 @@ class AutoCorrelationWrap : public Napi::ObjectWrap<AutoCorrelationWrap>
                                                                 argUint32(info[1], "AutoCorrelation: lag")))
   {
   }
+
+  const lrvx::indicator::AutoCorrelation& indicator() const { return _ind; }
 
  private:
   lrvx::indicator::AutoCorrelation _ind;
@@ -849,6 +858,8 @@ class MACDWrap : public Napi::ObjectWrap<MACDWrap>
   {
   }
 
+  const lrvx::indicator::MACD& indicator() const { return _ind; }
+
  private:
   lrvx::indicator::MACD _ind;
   Napi::Value Compute(const Napi::CallbackInfo& info)
@@ -909,6 +920,8 @@ class BollingerWrap : public Napi::ObjectWrap<BollingerWrap>
                                                           given(info[1]) ? argNumber(info[1], "Bollinger: stdDev") : 2.0))
   {
   }
+
+  const lrvx::indicator::Bollinger& indicator() const { return _ind; }
 
  private:
   lrvx::indicator::Bollinger _ind;
@@ -1002,6 +1015,49 @@ class StochasticWrap : public Napi::ObjectWrap<StochasticWrap>
   void Reset(const Napi::CallbackInfo&) { _ind.reset(); }
 };
 
+// ── Graph nodes ─────────────────────────────────────────────────────
+
+// addIndicator(name, indicator, source) of both graph classes. The graph
+// takes a copy of the indicator and starts it from its initial state.
+inline Napi::Value addIndicatorNode(lrvx::indicator::IndicatorGraph& graph,
+                                    const Napi::CallbackInfo& info)
+{
+  using lrvx::indicator::BarField;
+  Napi::Env env = info.Env();
+  const std::string node = argString(info[0], "addIndicator: name");
+  constexpr BarField kSources[] = {BarField::Close, BarField::High, BarField::Low, BarField::Volume};
+  const uint32_t source = given(info[2]) ? argNamedCode(info[2], "addIndicator: source",
+                                                        {"close", "high", "low", "volume"})
+                                         : 0;
+  if (source >= std::size(kSources))
+  {
+    throw Napi::RangeError::New(env, "addIndicator: source has no code " + std::to_string(source));
+  }
+  auto add = [&]<typename Indicator, typename Wrap>()
+  {
+    if constexpr (requires(Indicator& i) { i.update(0.0); })
+    {
+      if (info[1].IsObject() && info[1].As<Napi::Object>().InstanceOf(ctorOf<Wrap>(env).Value()))
+      {
+        graph.addIndicator(node, Wrap::Unwrap(info[1].As<Napi::Object>())->indicator(),
+                           kSources[source]);
+        return true;
+      }
+    }
+    return false;
+  };
+#define LRVX_INDICATOR(Cls, name, Kind, Args)                     \
+  if (add.template operator()<lrvx::indicator::Cls, Cls##Wrap>()) \
+  {                                                               \
+    return env.Undefined();                                       \
+  }
+#include "lrvx/indicator/registry.def"
+#undef LRVX_INDICATOR
+  throw Napi::TypeError::New(env,
+                             "addIndicator: indicator must be an indicator that reads one series, "
+                             "such as new EMA(50)");
+}
+
 // ── Discovery ──────────────────────────────────────────────────────
 inline Napi::Value list_indicators(const Napi::CallbackInfo& info)
 {
@@ -1078,6 +1134,12 @@ inline void registerIndicators(Napi::Env env, Napi::Object exports)
   exports.Set("AutoCorrelation", AutoCorrelationWrap::Init(env));
   exports.Set("Highest", HighestWrap::Init(env));
   exports.Set("Lowest", LowestWrap::Init(env));
+
+  // addIndicatorNode tells the classes apart by their constructors.
+#define LRVX_INDICATOR(Cls, name, Kind, Args) \
+  keepCtor(ctorOf<Cls##Wrap>(env), exports.Get(#Cls).As<Napi::Function>());
+#include "lrvx/indicator/registry.def"
+#undef LRVX_INDICATOR
 
   // Discovery
   exports.Set("list_indicators", Napi::Function::New(env, list_indicators));

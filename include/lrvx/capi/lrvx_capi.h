@@ -2149,6 +2149,28 @@ extern "C"
   void lrvx_indicator_graph_add_node(LrvxIndicatorGraphHandle g, const char* name,
                                      const char* const* deps, size_t num_deps, LrvxGraphNodeFn fn,
                                      void* user_data);
+
+/* The series of the bars a node added by lrvx_indicator_graph_add_indicator
+ * reads. */
+#define LRVX_BAR_FIELD_CLOSE 0
+#define LRVX_BAR_FIELD_HIGH 1
+#define LRVX_BAR_FIELD_LOW 2
+#define LRVX_BAR_FIELD_VOLUME 3
+
+  /* Add a node that runs `indicator` over one series of the bars. After
+   * lrvx_indicator_graph_step only the new bar is computed, however long the
+   * history is; a node added with a callback computes the whole history again.
+   *
+   * `indicator` is one that lrvx_streaming_indicator_update steps, and the
+   * node holds its value() (the line for MACD, the middle band for Bollinger).
+   * The graph takes a copy in its initial state: the handle is not changed and
+   * stays the caller's to destroy. `source` is an LRVX_BAR_FIELD_* code.
+   *
+   * Returns 1, or 0 with the reason in lrvx_last_error_message.
+   * Works on an LrvxStreamingGraphHandle too, which is the same handle. */
+  uint8_t lrvx_indicator_graph_add_indicator(LrvxIndicatorGraphHandle g, const char* name,
+                                             LrvxStreamingIndicatorHandle indicator,
+                                             uint32_t source);
   const double* lrvx_indicator_graph_require(LrvxIndicatorGraphHandle g, uint32_t symbol,
                                              const char* name, size_t* len_out);
   const double* lrvx_indicator_graph_get(LrvxIndicatorGraphHandle g, uint32_t symbol,

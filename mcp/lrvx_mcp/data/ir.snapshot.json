@@ -6470,6 +6470,29 @@
     },
     {
       "group": "indicatorgraph",
+      "name": "lrvx_indicator_graph_add_indicator",
+      "params": [
+        {
+          "name": "g",
+          "type": "LrvxIndicatorGraphHandle"
+        },
+        {
+          "name": "name",
+          "type": "const char *"
+        },
+        {
+          "name": "indicator",
+          "type": "LrvxStreamingIndicatorHandle"
+        },
+        {
+          "name": "source",
+          "type": "uint32_t"
+        }
+      ],
+      "return_type": "uint8_t"
+    },
+    {
+      "group": "indicatorgraph",
       "name": "lrvx_indicator_graph_add_node",
       "params": [
         {
@@ -16333,6 +16356,26 @@
     }
   ],
   "macros": [
+    {
+      "group": "indicatorgraph",
+      "name": "LRVX_BAR_FIELD_CLOSE",
+      "value": "0"
+    },
+    {
+      "group": "indicatorgraph",
+      "name": "LRVX_BAR_FIELD_HIGH",
+      "value": "1"
+    },
+    {
+      "group": "indicatorgraph",
+      "name": "LRVX_BAR_FIELD_LOW",
+      "value": "2"
+    },
+    {
+      "group": "indicatorgraph",
+      "name": "LRVX_BAR_FIELD_VOLUME",
+      "value": "3"
+    },
     {
       "group": "abi_version",
       "name": "LRVX_CAPI_ABI_VERSION",

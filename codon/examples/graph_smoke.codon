@@ -1,8 +1,13 @@
 # Smoke test: IndicatorGraph (batch) bindings via the C API.
 # Tests the surface that doesn't need a Codon-side closure
-# (set_bars / require on field accessor / get).
+# (set_bars / require on field accessor / get / add_indicator).
 
+import math
 from lrvx.graph import IndicatorGraph
+from lrvx.indicators import (EMA, SMA, RMA, RSI, KAMA, DEMA, TEMA, Slope, Skewness, Kurtosis,
+                             RollingZScore, ShannonEntropy, AutoCorrelation, Highest, Lowest,
+                             MACD, Bollinger, ATR, CCI, CHOP, Stochastic, ParkinsonVol,
+                             RogersSatchellVol, Correlation)
 
 failed = 0
 
@@ -73,6 +78,107 @@ g.set_bars(3, [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [0.5, 1.5, 2.5], [7.0, 8.0, 9.0]
 check(g.close(3) == [1.0, 2.0, 3.0] and g.high(3) == [4.0, 5.0, 6.0]
       and g.low(3) == [0.5, 1.5, 2.5] and g.volume(3) == [7.0, 8.0, 9.0],
       "bars that fit replace the old ones after the refusals")
+
+# add_indicator: the node holds the values of the indicator fed with the same
+# numbers. The inputs are multiples of 0.25, which the graph's fixed-point
+# prices hold exactly.
+n = 120
+closes = [100.0 + 0.25 * float((7 * i * i + 3 * i) % 41) for i in range(n)]
+highs = [closes[i] + 0.25 * float(1 + i % 5) for i in range(n)]
+lows = [closes[i] - 0.25 * float(1 + i % 3) for i in range(n)]
+volumes = [10.0 + 0.25 * float(5 * i % 23) for i in range(n)]
+sources = [("close", closes), ("high", highs), ("low", lows), ("volume", volumes)]
+
+
+def same(got: List[float], expected: List[float]) -> bool:
+    if len(got) != len(expected):
+        return False
+    for a, b in zip(got, expected):
+        if a != b and not (math.isnan(a) and math.isnan(b)):
+            return False
+    return True
+
+
+# The graph takes a copy in the initial state, so `ind` can be fed before the
+# call and serve as the reference after it.
+def check_node(name: str, ind):
+    for source, values in sources:
+        g = IndicatorGraph()
+        g.set_bars(0, closes, highs, lows, volumes)
+        ind.reset()
+        ind.update(1e6)
+        g.add_indicator("x", ind, source)
+        if source == "close":
+            g.add_indicator("default", ind)
+        check(ind.count == 1, name + ": the graph leaves the original as it was")
+        ind.reset()
+        expected = List[float]()
+        for v in values:
+            ind.update(v)
+            expected.append(ind.value)
+        check(sum(1 for v in expected if not math.isnan(v)) > 60, name + " has values")
+        check(same(g.require(0, "x"), expected), name + " over " + source)
+        if source == "close":
+            check(same(g.require(0, "default"), expected), name + " over the default source")
+
+
+check_node("EMA", EMA(14))
+check_node("SMA", SMA(20))
+check_node("RMA", RMA(14))
+check_node("RSI", RSI(14))
+check_node("KAMA", KAMA(10, 2, 30))
+check_node("DEMA", DEMA(10))
+check_node("TEMA", TEMA(10))
+check_node("Slope", Slope(12))
+check_node("Skewness", Skewness(20))
+check_node("Kurtosis", Kurtosis(20))
+check_node("RollingZScore", RollingZScore(30))
+check_node("ShannonEntropy", ShannonEntropy(20, 8))
+check_node("AutoCorrelation", AutoCorrelation(20, 3))
+check_node("Highest", Highest(14))
+check_node("Lowest", Lowest(14))
+check_node("MACD", MACD(12, 26, 9))
+check_node("Bollinger", Bollinger(20, 2.0))
+
+graph = IndicatorGraph()
+graph.set_bars(0, closes, highs, lows, volumes)
+graph.add_indicator("kept", SMA(2), "high")
+kept = graph.require(0, "kept")
+
+
+# A refused call says why, adds no node and leaves the others.
+def check_refused(what: str, text: str, ind, source: str = "close"):
+    for name in ("new", "kept"):
+        message = ""
+        try:
+            graph.add_indicator(name, ind, source)
+        except ValueError as e:
+            message = e.message
+        check(text in message, what + " is refused: " + message)
+    graph.invalidate_all()
+    has_node = True
+    try:
+        graph.require(0, "new")
+    except ValueError:
+        has_node = False
+    check(not has_node, what + " adds no node")
+    check(same(graph.require(0, "kept"), kept), what + " leaves the other node")
+
+
+check_refused("ATR", "atr reads", ATR(14))
+check_refused("CCI", "cci reads", CCI(20))
+check_refused("CHOP", "chop reads", CHOP(14))
+check_refused("Stochastic", "stochastic reads", Stochastic(14, 3))
+check_refused("ParkinsonVol", "parkinson_vol reads", ParkinsonVol(20))
+check_refused("RogersSatchellVol", "rogers_satchell_vol reads", RogersSatchellVol(20))
+check_refused("Correlation", "correlation reads", Correlation(20))
+closed = EMA(3)
+closed.close()
+check_refused("a closed indicator", "closed", closed)
+for source in ("open", "CLOSE", ""):
+    check_refused("source '" + source + "'", "source must be", EMA(3), source)
+graph.add_indicator("new", SMA(2), "high")
+check(same(graph.require(0, "new"), kept), "the graph works after the refused calls")
 
 if failed > 0:
     raise ValueError("graph smoke test failed")

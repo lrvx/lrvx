@@ -643,6 +643,7 @@ jobs:
                    codon_signal_fields_smoke codon_aggregate_bars_smoke \
                    codon_strategy_dispatch_smoke codon_graph_smoke \
                    codon_streaming_graph_smoke codon_adf_smoke \
+                   codon_graph_indicator_lifetime_smoke \
                    codon_autocorrelation_smoke codon_backtest_run_tapes_smoke \
                    codon_backtest_run_tape_bars_smoke \
                    codon_backtest_run_tape_bars_on_ticks_smoke \

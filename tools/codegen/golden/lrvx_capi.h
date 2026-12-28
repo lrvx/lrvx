@@ -99,6 +99,12 @@ extern "C"
 #define LRVX_HAS_OPTIONAL_RAW_BEST_QUOTE 1
 #define LRVX_HAS_STREAMING_INDICATOR_HANDLES 1
 
+  // Indicatorgraph
+#define LRVX_BAR_FIELD_CLOSE 0
+#define LRVX_BAR_FIELD_HIGH 1
+#define LRVX_BAR_FIELD_LOW 2
+#define LRVX_BAR_FIELD_VOLUME 3
+
   // Signal type codes (LrvxSignal.order_type)
 #define LRVX_SIGNAL_TYPE_MARKET 0
 #define LRVX_SIGNAL_TYPE_LIMIT 1
@@ -1647,6 +1653,8 @@ extern "C"
   void lrvx_indicator_graph_add_node(LrvxIndicatorGraphHandle g, const char* name,
                                      const char* const* deps, size_t num_deps, LrvxGraphNodeFn fn,
                                      void* user_data);
+  uint8_t lrvx_indicator_graph_add_indicator(LrvxIndicatorGraphHandle g, const char* name,
+                                             LrvxStreamingIndicatorHandle indicator, uint32_t source);
   const double* lrvx_indicator_graph_require(LrvxIndicatorGraphHandle g, uint32_t symbol,
                                              const char* name, size_t* len_out);
   const double* lrvx_indicator_graph_get(LrvxIndicatorGraphHandle g, uint32_t symbol,

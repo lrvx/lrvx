@@ -2970,6 +2970,15 @@ export type StreamingIndicatorGraphCompute = (
   symbolId: number,
 ) => Float64Array;
 
+/** The indicators `addIndicator` takes: those that read one series. */
+export type SingleInputIndicator =
+  | SMA | EMA | RMA | RSI | DEMA | TEMA | KAMA | Slope | Skewness | Kurtosis
+  | RollingZScore | ShannonEntropy | AutoCorrelation | Highest | Lowest
+  | MACD | Bollinger;
+
+/** The series of the bars an indicator node reads. Default `'close'`. */
+export type BarSeries = 'close' | 'high' | 'low' | 'volume';
+
 export class IndicatorGraph {
   constructor();
   /** `high` / `low` default to `close`, `volume` to 0. Supplied arrays
@@ -2984,6 +2993,10 @@ export class IndicatorGraph {
   /** Register a node under `name`. `dependencies` are the names of
    *  previously-added nodes. */
   addNode(name: string, dependencies: string[], compute: IndicatorGraphCompute): void;
+  /** Register a node that runs a copy of `indicator`, from its initial
+   *  state, over one series of the bars. The node holds the indicator's
+   *  `value`. */
+  addIndicator(name: string, indicator: SingleInputIndicator, source?: BarSeries): void;
   /** Compute (or return the cached) series for node `name`. Throws if
    *  `name` was never added. */
   require(symbol: number, name: string): Float64Array;
@@ -3008,6 +3021,10 @@ export class StreamingIndicatorGraph {
     dependencies: string[],
     compute: StreamingIndicatorGraphCompute,
   ): void;
+  /** Register a node that runs a copy of `indicator`, from its initial
+   *  state, over one series of the bars. A step computes the new bar only;
+   *  a node of `addNode` is computed over the whole history. */
+  addIndicator(name: string, indicator: SingleInputIndicator, source?: BarSeries): void;
   /** Push one bar. `high` / `low` default to `close`, `volume` to 0. */
   step(symbol: number, close: number, high?: number, low?: number, volume?: number): void;
   /** The latest value of node `name`: `NaN` before it has warmed up and when

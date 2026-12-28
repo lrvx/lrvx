@@ -4969,6 +4969,267 @@ TEST(JsStreamingIndicators, UpdateCostDoesNotGrowWithHistory)
   }
 }
 
+// addIndicator() of the two graph classes. JS runs the checks and lists in
+// `failures` what did not hold; an indicator reads null where a node holds NaN.
+namespace
+{
+
+std::string graphIndicatorPrelude()
+{
+  std::string js = "var ROWS = [";
+  for (const auto& row : kRegistry)
+  {
+    std::string args;
+    for (double a : kCases.at(row.snake))
+    {
+      args += (args.empty() ? "" : ",") + jsNumber(a);
+    }
+    const std::string kind = row.kind;
+    js += std::string("{cls: ") + row.cls + ", name: '" + row.cls + "', args: [" + args +
+          "], oneSeries: " +
+          (kind == "SingleInput" || kind == "MultiOutput" ? "true" : "false") + "},\n";
+  }
+  js += R"(];
+    var failures = [];
+    function check(ok, what) { if (!ok) failures.push(what); }
+
+    // Multiples of 0.25, which the graph's fixed-point prices hold exactly.
+    var N = 120;
+    var S = {close: [], high: [], low: [], volume: []};
+    for (var i = 0; i < N; i++) {
+      S.close.push(100 + 0.25 * ((7 * i * i + 3 * i) % 41));
+      S.high.push(S.close[i] + 0.25 * (1 + i % 5));
+      S.low.push(S.close[i] - 0.25 * (1 + i % 3));
+      S.volume.push(10 + 0.25 * (5 * i % 23));
+    }
+    function setBars(g, sym) { g.setBars(sym, S.close, S.high, S.low, S.volume); }
+    function step(sg, sym, i) { sg.step(sym, S.close[i], S.high[i], S.low[i], S.volume[i]); }
+
+    function make(row) { return new row.cls(...row.args); }
+    function valueOf(ind) { return ind.value === null ? NaN : ind.value; }
+    function valuesOver(ind, input) {
+      return input.map(function(v) { ind.update(v); return valueOf(ind); });
+    }
+    function checkSeries(actual, expected, what) {
+      check(actual.length === expected.length, what + ': length ' + actual.length);
+      for (var i = 0; i < expected.length; i++) {
+        if (!Object.is(actual[i], expected[i])) {
+          check(false, what + '[' + i + '] is ' + actual[i] + ' instead of ' + expected[i]);
+          return;
+        }
+      }
+    }
+  )";
+  return js;
+}
+
+// Runs `body` after the prelude and reports its failures. Every indicator of
+// `body` must be out of scope or destroyed when it ends.
+void runGraphIndicatorScript(const std::string& body)
+{
+  const size_t before = lrvxJsHandleLiveCountForTesting();
+  TempJsFile script(graphIndicatorPrelude() + body + "\nvar report = failures.join('\\n');");
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+  JSContext* ctx = jsStrat.engine().context();
+  JSValue report = jsStrat.engine().getGlobalProperty("report");
+  const char* text = JS_ToCString(ctx, report);
+  EXPECT_STREQ(text, "");
+  JS_FreeCString(ctx, text);
+  JS_FreeValue(ctx, report);
+  EXPECT_EQ(lrvxJsHandleLiveCountForTesting(), before) << "a graph keeps an indicator alive";
+}
+
+}  // namespace
+
+TEST(JsGraphIndicators, EveryRowAndSourceGivesTheValuesOfTheIndicator)
+{
+  runGraphIndicatorScript(R"(
+    ROWS.filter(function(row) { return row.oneSeries; }).forEach(function(row) {
+      var g = new lrvx.IndicatorGraph();
+      var sg = new lrvx.StreamingIndicatorGraph();
+      var expected = {};
+      for (var source in S) {
+        g.addIndicator(source, make(row), source);
+        sg.addIndicator(source, make(row), source);
+        expected[source] = valuesOver(make(row), S[source]);
+        check(expected[source].filter(isFinite).length > 60, row.name + ': too few values');
+      }
+      g.addIndicator('default', make(row));
+      sg.addIndicator('default', make(row));
+      expected['default'] = expected.close;
+
+      setBars(g, 0);
+      var stepped = {};
+      for (var node in expected) stepped[node] = [];
+      for (var i = 0; i < N; i++) {
+        step(sg, 0, i);
+        for (var node in expected) stepped[node].push(sg.current(0, node));
+      }
+      for (var node in expected) {
+        checkSeries(g.require(0, node), expected[node], row.name + ' of ' + node);
+        checkSeries(stepped[node], expected[node], row.name + ' of ' + node + ', stepped');
+      }
+    });
+  )");
+}
+
+TEST(JsGraphIndicators, TheNodeIsACopyInTheInitialState)
+{
+  runGraphIndicatorScript(R"(
+    ROWS.filter(function(row) { return row.oneSeries; }).forEach(function(row) {
+      var expected = valuesOver(make(row), S.close);
+      var g = new lrvx.IndicatorGraph();
+      var sg = new lrvx.StreamingIndicatorGraph();
+      var ind = make(row);
+      valuesOver(ind, S.volume);
+      var value = ind.value;
+      g.addIndicator('x', ind);
+      sg.addIndicator('x', ind);
+      var stepped = [];
+      for (var i = 0; i < N; i++) {
+        if (i === 40) {
+          check(Object.is(ind.value, value) && ind.count === N, row.name + ' was changed');
+          ind.update(1e6);
+        }
+        if (i === 60) ind.reset();
+        if (i === 80) ind.destroy();
+        step(sg, 0, i);
+        stepped.push(sg.current(0, 'x'));
+      }
+      setBars(g, 0);
+      checkSeries(g.require(0, 'x'), expected, row.name);
+      checkSeries(stepped, expected, row.name + ', stepped');
+    });
+  )");
+}
+
+TEST(JsGraphIndicators, ARefusedCallThrowsAndLeavesTheGraphAsItWas)
+{
+  runGraphIndicatorScript(R"(
+    (function() {
+      var destroyed = new EMA(3);
+      destroyed.destroy();
+      var book = {_h: __lrvx_book_create(0.01)};
+      var notIndicators = [undefined, null, 5, 'EMA', {}, {_h: 5}, EMA, book, destroyed,
+                           new lrvx.IndicatorGraph(), new lrvx.StreamingIndicatorGraph()];
+      // Arguments after the name, and what the message must say.
+      var refused = notIndicators.map(function(v) { return [[v], 'indicator must be']; });
+      ROWS.filter(function(row) { return !row.oneSeries; }).forEach(function(row) {
+        refused.push([[make(row)], ' reads ']);
+      });
+      ['open', 'closeX', 'CLOSE', '', null, 1, ['high']].forEach(function(source) {
+        refused.push([[new EMA(3), source], "source must be 'close', 'high', 'low' or 'volume'"]);
+      });
+
+      function thrownBy(fn) {
+        try { fn(); } catch (e) { return e; }
+        return null;
+      }
+      function checkThrows(fn, text, what) {
+        var e = thrownBy(fn);
+        check(e instanceof TypeError && e.message.includes(text), what + ' threw ' + e);
+      }
+      var kept = valuesOver(new SMA(2), S.high);
+      var added = valuesOver(new EMA(3), S.close);
+      var alive = new EMA(3);
+      [lrvx.IndicatorGraph, lrvx.StreamingIndicatorGraph].forEach(function(Graph) {
+        var g = new Graph();
+        g.addIndicator('kept', new SMA(2), 'high');
+        var last;
+        if (g.setBars) {
+          setBars(g, 0);
+          last = function(name) { return g.require(0, name)[N - 1]; };
+        } else {
+          for (var i = 0; i < N; i++) step(g, 0, i);
+          last = function(name) { return g.current(0, name); };
+        }
+        [undefined, null, 5, Symbol('x')].forEach(function(name) {
+          checkThrows(function() { g.addIndicator(name, new EMA(3)); }, 'name must be a string',
+                      'name ' + String(name));
+        });
+        refused.forEach(function(call, k) {
+          var what = 'refused call ' + k;
+          ['new', 'kept'].forEach(function(name) {
+            checkThrows(function() { g.addIndicator(name, ...call[0]); }, call[1], what);
+          });
+          check(thrownBy(function() { last('new'); }) !== null, what + ' added a node');
+          if (g.setBars) g.invalidateAll();
+          check(last('kept') === kept[N - 1], what + ' changed a node');
+        });
+        var own = new RangeError('own');
+        check(thrownBy(function() {
+          g.addIndicator('new', {get _h() { throw own; }});
+        }) === own, 'the error of a getter is replaced');
+        var doomed = new Graph();
+        checkThrows(function() {
+          doomed.addIndicator('x', {get _h() { doomed.destroy(); return alive._h; }});
+        }, 'already destroyed', 'a graph destroyed by a getter');
+        g.addIndicator('new', new EMA(3));
+        check(last('new') === added[N - 1], 'the graph after the refused calls');
+        g.destroy();
+        checkThrows(function() { g.addIndicator('x', new EMA(3)); }, 'destroyed', 'destroyed graph');
+      });
+    })();
+  )");
+}
+
+TEST(JsGraphIndicators, SymbolsAreSeparateAndResetStartsOver)
+{
+  runGraphIndicatorScript(R"(
+    var sg = new lrvx.StreamingIndicatorGraph();
+    sg.addIndicator('ema', new EMA(4));
+    var fed = [[], []];
+    for (var i = 0; i < N; i++) {
+      if (i === 60) {
+        sg.reset(0);
+        fed[0] = [];
+        check(isNaN(sg.current(0, 'ema')), 'a value after reset');
+      }
+      if (i === 90) {
+        sg.resetAll();
+        fed = [[], []];
+      }
+      var sym = i % 3 === 0 ? 1 : 0;
+      step(sg, sym, i);
+      fed[sym].push(S.close[i]);
+      for (var s = 0; s < 2; s++) {
+        var expected = fed[s].length ? valuesOver(new EMA(4), fed[s]).pop() : NaN;
+        check(Object.is(sg.current(s, 'ema'), expected), 'symbol ' + s + ' after bar ' + i);
+      }
+    }
+  )");
+}
+
+TEST(JsGraphIndicators, ADependentNodeReadsItsValues)
+{
+  runGraphIndicatorScript(R"(
+    var expected = valuesOver(new SMA(5), S.high).map(function(v, i) { return S.close[i] + v; });
+    var g = new lrvx.IndicatorGraph();
+    g.addIndicator('sma', new SMA(5), 'high');
+    g.addNode('sum', ['sma'], function(graph, sym) {
+      var sma = graph.get(sym, 'sma');
+      return Array.from(graph.close(sym), function(c, i) { return c + sma[i]; });
+    });
+    setBars(g, 0);
+    checkSeries(g.require(0, 'sum'), expected, 'sum');
+
+    // This class has no get(): a node reads the last value of another one.
+    var sg = new lrvx.StreamingIndicatorGraph();
+    sg.addIndicator('sma', new SMA(5), 'high');
+    sg.addNode('sum', ['sma'], function(graph, sym) {
+      var sma = graph.current(sym, 'sma');
+      return Array.from(graph.close(sym), function(c) { return c + sma; });
+    });
+    var stepped = [];
+    for (var i = 0; i < N; i++) {
+      step(sg, 0, i);
+      stepped.push(sg.current(0, 'sum'));
+    }
+    checkSeries(stepped, expected, 'sum, stepped');
+  )");
+}
+
 // The prelude's DataReader reaches the two segment switches and reports the
 // segment counters (LrvxReaderStats, ABI version 6). The tape, in the order
 // written: the even milliseconds from 2; the odd ones from 1 (it starts first

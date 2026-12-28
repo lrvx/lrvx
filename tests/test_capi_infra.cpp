@@ -2,10 +2,15 @@
 #include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
 
+#include "support/streaming_indicator_cases.h"
+
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <string>
 #include <vector>
 
 // ============================================================
@@ -715,6 +720,420 @@ TEST(CapiStreamingGraphTest, Reset)
   EXPECT_NEAR(lrvx_streaming_graph_current(sg, 0, "double_close"), 14.0, 1e-12);
 
   lrvx_streaming_graph_destroy(sg);
+}
+
+// ============================================================
+// Indicator nodes of both graphs (C API)
+// ============================================================
+
+namespace
+{
+namespace cases = lrvx::test_streaming;
+
+constexpr uint32_t kBarFields[] = {LRVX_BAR_FIELD_CLOSE, LRVX_BAR_FIELD_HIGH, LRVX_BAR_FIELD_LOW,
+                                   LRVX_BAR_FIELD_VOLUME};
+
+// Every value is a multiple of 0.25, which a fixed-point price holds exactly,
+// so a node reads the same numbers as an indicator fed from these vectors.
+struct NodeBars
+{
+  std::vector<double> close, high, low, volume;
+
+  explicit NodeBars(size_t n)
+  {
+    for (size_t i = 0; i < n; ++i)
+    {
+      close.push_back(100.0 + 0.25 * static_cast<double>((7 * i * i + 3 * i) % 41));
+      high.push_back(close[i] + 0.25 * static_cast<double>(1 + i % 5));
+      low.push_back(close[i] - 0.25 * static_cast<double>(1 + i % 3));
+      volume.push_back(10.0 + 0.25 * static_cast<double>(5 * i % 23));
+    }
+  }
+
+  size_t size() const { return close.size(); }
+
+  const std::vector<double>& field(uint32_t code) const
+  {
+    const std::vector<double>* fields[] = {&close, &high, &low, &volume};
+    return *fields[code];
+  }
+
+  void setOn(LrvxIndicatorGraphHandle g, uint32_t symbol) const
+  {
+    lrvx_indicator_graph_set_bars(g, symbol, close.data(), high.data(), low.data(), volume.data(),
+                                  size());
+  }
+
+  void step(LrvxStreamingGraphHandle sg, uint32_t symbol, size_t i) const
+  {
+    lrvx_streaming_graph_step(sg, symbol, close[i], high[i], low[i], close[i], volume[i]);
+  }
+};
+
+LrvxStreamingIndicatorHandle makeIndicator(const std::string& snake)
+{
+  const auto& args = cases::kCases.at(snake);
+  return lrvx_streaming_indicator_create(snake.c_str(), args.data(),
+                                         static_cast<uint32_t>(args.size()));
+}
+
+// The indicators that read one series, or those that read several.
+std::vector<cases::Row> registryRows(bool oneSeries)
+{
+  std::vector<cases::Row> out;
+  for (const auto& row : cases::kRegistry)
+  {
+    const std::string kind = row.kind;
+    if ((kind == "SingleInput" || kind == "MultiOutput") == oneSeries)
+    {
+      out.push_back(row);
+    }
+  }
+  return out;
+}
+
+// value() of a new indicator after each number of `input`.
+std::vector<double> valuesOver(const std::string& snake, const std::vector<double>& input)
+{
+  LrvxStreamingIndicatorHandle h = makeIndicator(snake);
+  std::vector<double> out;
+  for (double v : input)
+  {
+    lrvx_streaming_indicator_update(h, v);
+    out.push_back(lrvx_streaming_indicator_value(h));
+  }
+  lrvx_streaming_indicator_destroy(h);
+  return out;
+}
+
+// Bit for bit; any NaN equals any NaN.
+bool sameValue(double a, double b)
+{
+  return (std::isnan(a) && std::isnan(b)) || cases::bits(a) == cases::bits(b);
+}
+
+::testing::AssertionResult nodeHolds(LrvxIndicatorGraphHandle g, uint32_t symbol, const char* name,
+                                     const std::vector<double>& expected)
+{
+  size_t len = 0;
+  const double* out = lrvx_indicator_graph_require(g, symbol, name, &len);
+  if (len != expected.size() || (out == nullptr && len > 0))
+  {
+    return ::testing::AssertionFailure()
+           << name << " has " << len << " values instead of " << expected.size();
+  }
+  for (size_t i = 0; i < len; ++i)
+  {
+    if (!sameValue(out[i], expected[i]))
+    {
+      return ::testing::AssertionFailure()
+             << name << "[" << i << "] is " << out[i] << " instead of " << expected[i];
+    }
+  }
+  return ::testing::AssertionSuccess();
+}
+}  // namespace
+
+TEST(CapiGraphIndicatorTest, EveryRowAndSourceGivesTheValuesOfTheIndicator)
+{
+  const NodeBars bars(120);
+  for (const auto& row : registryRows(true))
+  {
+    SCOPED_TRACE(row.snake);
+    auto g = lrvx_indicator_graph_create();
+    auto sg = lrvx_streaming_graph_create();
+    LrvxStreamingIndicatorHandle h = makeIndicator(row.snake);
+    std::vector<double> expected[4];
+    for (uint32_t field : kBarFields)
+    {
+      const auto node = std::to_string(field);
+      ASSERT_EQ(lrvx_indicator_graph_add_indicator(g, node.c_str(), h, field), 1);
+      ASSERT_EQ(lrvx_indicator_graph_add_indicator(sg, node.c_str(), h, field), 1);
+      expected[field] = valuesOver(row.snake, bars.field(field));
+      EXPECT_GT(std::count_if(expected[field].begin(), expected[field].end(),
+                              [](double v)
+                              { return std::isfinite(v); }),
+                60);
+    }
+    lrvx_streaming_indicator_destroy(h);
+
+    bars.setOn(g, 0);
+    for (uint32_t field : kBarFields)
+    {
+      EXPECT_TRUE(nodeHolds(g, 0, std::to_string(field).c_str(), expected[field]));
+    }
+    for (size_t i = 0; i < bars.size(); ++i)
+    {
+      bars.step(sg, 0, i);
+      for (uint32_t field : kBarFields)
+      {
+        const double current = lrvx_streaming_graph_current(sg, 0, std::to_string(field).c_str());
+        ASSERT_TRUE(sameValue(current, expected[field][i]))
+            << "source " << field << ", bar " << i << ": " << current << " instead of "
+            << expected[field][i];
+      }
+    }
+    lrvx_streaming_graph_destroy(sg);
+    lrvx_indicator_graph_destroy(g);
+  }
+}
+
+TEST(CapiGraphIndicatorTest, TheNodeIsACopyInTheInitialState)
+{
+  const NodeBars bars(120);
+  for (const auto& row : registryRows(true))
+  {
+    SCOPED_TRACE(row.snake);
+    const auto expected = valuesOver(row.snake, bars.close);
+    LrvxStreamingIndicatorHandle h = makeIndicator(row.snake);
+    for (double v : bars.volume)
+    {
+      lrvx_streaming_indicator_update(h, v);
+    }
+    const double value = lrvx_streaming_indicator_value(h);
+
+    auto g = lrvx_indicator_graph_create();
+    auto sg = lrvx_streaming_graph_create();
+    ASSERT_EQ(lrvx_indicator_graph_add_indicator(g, "x", h, LRVX_BAR_FIELD_CLOSE), 1);
+    ASSERT_EQ(lrvx_indicator_graph_add_indicator(sg, "x", h, LRVX_BAR_FIELD_CLOSE), 1);
+
+    for (size_t i = 0; i < bars.size(); ++i)
+    {
+      if (i == 40)
+      {
+        EXPECT_TRUE(sameValue(lrvx_streaming_indicator_value(h), value));
+        EXPECT_EQ(lrvx_streaming_indicator_count(h), bars.size());
+        lrvx_streaming_indicator_update(h, 1e6);
+      }
+      else if (i == 60)
+      {
+        lrvx_streaming_indicator_reset(h);
+      }
+      else if (i == 80)
+      {
+        lrvx_streaming_indicator_destroy(h);
+      }
+      bars.step(sg, 0, i);
+      ASSERT_TRUE(sameValue(lrvx_streaming_graph_current(sg, 0, "x"), expected[i])) << "bar " << i;
+    }
+    bars.setOn(g, 0);
+    EXPECT_TRUE(nodeHolds(g, 0, "x", expected));
+    lrvx_streaming_graph_destroy(sg);
+    lrvx_indicator_graph_destroy(g);
+  }
+}
+
+TEST(CapiGraphIndicatorTest, ARefusedCallSaysWhyAndLeavesTheGraphAsItWas)
+{
+  const NodeBars bars(30);
+  const auto sma = valuesOver("sma", bars.high);
+  const auto ema = valuesOver("ema", bars.close);
+  LrvxStreamingIndicatorHandle hSma = makeIndicator("sma");
+  LrvxStreamingIndicatorHandle hEma = makeIndicator("ema");
+  auto g = lrvx_indicator_graph_create();
+  auto sg = lrvx_streaming_graph_create();
+
+  struct Refused
+  {
+    LrvxIndicatorGraphHandle graph;
+    const char* name;
+    LrvxStreamingIndicatorHandle indicator;
+    uint32_t source;
+    int code;
+    std::string reason;
+  };
+  std::vector<LrvxStreamingIndicatorHandle> severalSeries;
+  for (LrvxIndicatorGraphHandle graph : {g, sg})
+  {
+    ASSERT_EQ(lrvx_indicator_graph_add_indicator(graph, "kept", hSma, LRVX_BAR_FIELD_HIGH), 1);
+    std::vector<Refused> calls = {
+        {nullptr, "new", hEma, LRVX_BAR_FIELD_CLOSE, 1, "null"},
+        {graph, nullptr, hEma, LRVX_BAR_FIELD_CLOSE, 1, "name"},
+        {graph, "new", nullptr, LRVX_BAR_FIELD_CLOSE, 1, "indicator"},
+        {graph, "kept", nullptr, LRVX_BAR_FIELD_CLOSE, 1, "indicator"},
+        {graph, "new", hEma, 4, 2, "got 4"},
+        {graph, "kept", hEma, 4, 2, "got 4"},
+        {graph, "new", hEma, 256, 2, "got 256"},
+        {graph, "new", hEma, UINT32_MAX, 2, "got 4294967295"},
+    };
+    for (const auto& row : registryRows(false))
+    {
+      severalSeries.push_back(makeIndicator(row.snake));
+      for (const char* name : {"new", "kept"})
+      {
+        calls.push_back({graph, name, severalSeries.back(), LRVX_BAR_FIELD_CLOSE, 2,
+                         std::string(row.snake) + " reads "});
+      }
+    }
+    if (graph == g)
+    {
+      bars.setOn(g, 0);
+    }
+    else
+    {
+      for (size_t i = 0; i < bars.size(); ++i)
+      {
+        bars.step(sg, 0, i);
+      }
+    }
+
+    for (const Refused& call : calls)
+    {
+      SCOPED_TRACE(call.reason);
+      lrvx_clear_last_error();
+      EXPECT_EQ(lrvx_indicator_graph_add_indicator(call.graph, call.name, call.indicator,
+                                                   call.source),
+                0);
+      EXPECT_EQ(lrvx_last_error_code(), call.code);
+      const std::string message = lrvx_last_error_message();
+      EXPECT_NE(message.find("lrvx_indicator_graph_add_indicator"), std::string::npos) << message;
+      EXPECT_NE(message.find(call.reason), std::string::npos) << message;
+
+      size_t len = 1;
+      EXPECT_EQ(lrvx_indicator_graph_require(graph, 0, "new", &len), nullptr);
+      EXPECT_EQ(len, 0u);
+      lrvx_indicator_graph_invalidate(graph, 0);
+      EXPECT_TRUE(nodeHolds(graph, 0, "kept", sma));
+    }
+    ASSERT_EQ(lrvx_indicator_graph_add_indicator(graph, "new", hEma, LRVX_BAR_FIELD_CLOSE), 1);
+    EXPECT_TRUE(nodeHolds(graph, 0, "new", ema));
+  }
+
+  lrvx_clear_last_error();
+  for (auto h : severalSeries)
+  {
+    lrvx_streaming_indicator_destroy(h);
+  }
+  lrvx_streaming_indicator_destroy(hEma);
+  lrvx_streaming_indicator_destroy(hSma);
+  lrvx_streaming_graph_destroy(sg);
+  lrvx_indicator_graph_destroy(g);
+}
+
+TEST(CapiGraphIndicatorTest, ATakenNameReplacesTheNode)
+{
+  const NodeBars bars(30);
+  LrvxStreamingIndicatorHandle hSma = makeIndicator("sma");
+  LrvxStreamingIndicatorHandle hEma = makeIndicator("ema");
+  auto g = lrvx_indicator_graph_create();
+  auto sg = lrvx_streaming_graph_create();
+  for (LrvxIndicatorGraphHandle graph : {g, sg})
+  {
+    ASSERT_EQ(lrvx_indicator_graph_add_indicator(graph, "x", hSma, LRVX_BAR_FIELD_HIGH), 1);
+    ASSERT_EQ(lrvx_indicator_graph_add_indicator(graph, "x", hEma, LRVX_BAR_FIELD_CLOSE), 1);
+  }
+  bars.setOn(g, 0);
+  for (size_t i = 0; i < bars.size(); ++i)
+  {
+    bars.step(sg, 0, i);
+  }
+  const auto ema = valuesOver("ema", bars.close);
+  EXPECT_TRUE(nodeHolds(g, 0, "x", ema));
+  EXPECT_TRUE(nodeHolds(sg, 0, "x", ema));
+  lrvx_streaming_indicator_destroy(hEma);
+  lrvx_streaming_indicator_destroy(hSma);
+  lrvx_streaming_graph_destroy(sg);
+  lrvx_indicator_graph_destroy(g);
+}
+
+TEST(CapiGraphIndicatorTest, SymbolsAreSeparateAndResetStartsOver)
+{
+  const NodeBars bars(120);
+  LrvxStreamingIndicatorHandle h = makeIndicator("ema");
+  auto sg = lrvx_streaming_graph_create();
+  ASSERT_EQ(lrvx_indicator_graph_add_indicator(sg, "ema", h, LRVX_BAR_FIELD_CLOSE), 1);
+  lrvx_streaming_indicator_destroy(h);
+
+  std::vector<double> fed[2];
+  for (size_t i = 0; i < bars.size(); ++i)
+  {
+    if (i == 60)
+    {
+      lrvx_streaming_graph_reset(sg, 0);
+      fed[0].clear();
+      EXPECT_TRUE(std::isnan(lrvx_streaming_graph_current(sg, 0, "ema")));
+    }
+    else if (i == 90)
+    {
+      lrvx_streaming_graph_reset_all(sg);
+      fed[0].clear();
+      fed[1].clear();
+    }
+    const uint32_t symbol = i % 3 == 0 ? 1 : 0;
+    bars.step(sg, symbol, i);
+    fed[symbol].push_back(bars.close[i]);
+    for (uint32_t s : {0u, 1u})
+    {
+      ASSERT_TRUE(nodeHolds(sg, s, "ema", valuesOver("ema", fed[s])))
+          << "symbol " << s << " after bar " << i;
+    }
+  }
+  lrvx_streaming_graph_destroy(sg);
+}
+
+TEST(CapiGraphIndicatorTest, ADependentNodeReadsItsValues)
+{
+  const NodeBars bars(40);
+  const auto sma = valuesOver("sma", bars.high);
+  LrvxStreamingIndicatorHandle h = makeIndicator("sma");
+  auto g = lrvx_indicator_graph_create();
+  auto sg = lrvx_streaming_graph_create();
+  std::vector<double> state;
+  // sumWithDouble adds the close to the node of this name.
+  const char* deps[] = {"double_close"};
+  for (LrvxIndicatorGraphHandle graph : {g, sg})
+  {
+    ASSERT_EQ(lrvx_indicator_graph_add_indicator(graph, deps[0], h, LRVX_BAR_FIELD_HIGH), 1);
+    lrvx_indicator_graph_add_node(graph, "sum", deps, 1, sumWithDouble, &state);
+  }
+  lrvx_streaming_indicator_destroy(h);
+
+  std::vector<double> expected;
+  for (size_t i = 0; i < bars.size(); ++i)
+  {
+    expected.push_back(bars.close[i] + sma[i]);
+    bars.step(sg, 0, i);
+    ASSERT_TRUE(sameValue(lrvx_streaming_graph_current(sg, 0, "sum"), expected[i])) << "bar " << i;
+  }
+  bars.setOn(g, 0);
+  EXPECT_TRUE(nodeHolds(g, 0, "sum", expected));
+  lrvx_streaming_graph_destroy(sg);
+  lrvx_indicator_graph_destroy(g);
+}
+
+// The series and the results the graph keeps are written over between steps.
+// A step that built the series again, or ran the indicator over them again,
+// would lose these marks or return a value computed from them.
+TEST(CapiGraphIndicatorTest, AStepComputesTheNewBarOnly)
+{
+  constexpr double kMark = -7.0;
+  const NodeBars bars(120);
+  for (const auto& row : registryRows(true))
+  {
+    SCOPED_TRACE(row.snake);
+    const auto expected = valuesOver(row.snake, bars.close);
+    LrvxStreamingIndicatorHandle h = makeIndicator(row.snake);
+    auto sg = lrvx_streaming_graph_create();
+    ASSERT_EQ(lrvx_indicator_graph_add_indicator(sg, "x", h, LRVX_BAR_FIELD_CLOSE), 1);
+    lrvx_streaming_indicator_destroy(h);
+
+    for (size_t i = 0; i < bars.size(); ++i)
+    {
+      bars.step(sg, 0, i);
+      ASSERT_TRUE(sameValue(lrvx_streaming_graph_current(sg, 0, "x"), expected[i])) << "bar " << i;
+      size_t closes = 0;
+      size_t values = 0;
+      auto* close = const_cast<double*>(lrvx_streaming_graph_close(sg, 0, &closes));
+      auto* value = const_cast<double*>(lrvx_indicator_graph_require(sg, 0, "x", &values));
+      ASSERT_EQ(closes, i + 1);
+      ASSERT_EQ(values, i + 1);
+      ASSERT_EQ(std::count(close, close + i, kMark), static_cast<std::ptrdiff_t>(i));
+      ASSERT_EQ(std::count(value, value + i, kMark), static_cast<std::ptrdiff_t>(i));
+      close[i] = kMark;
+      value[i] = kMark;
+    }
+    lrvx_streaming_graph_destroy(sg);
+  }
 }
 
 // ============================================================

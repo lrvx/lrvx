@@ -1,5 +1,9 @@
 from lrvx.memory import list_data
 from lrvx.graph import StreamingIndicatorGraph, IndicatorGraph
+from lrvx.graph import lrvx_indicator_graph_require
+from lrvx.indicators import (EMA, SMA, RMA, RSI, KAMA, DEMA, TEMA, Slope, Skewness, Kurtosis,
+                             RollingZScore, ShannonEntropy, AutoCorrelation, Highest, Lowest,
+                             MACD, Bollinger, ATR)
 import math
 
 # Streaming graph smoke test.
@@ -57,4 +61,151 @@ sg.reset(0)
 assert sg.bar_count(0) == 0, "after reset bar_count should be 0"
 assert math.isnan(sg.current(0, "double_close")), "after reset current should be NaN"
 
+failed = 0
+
+
+def check(cond: bool, msg: str):
+    global failed
+    if cond:
+        print("ok  " + msg)
+    else:
+        failed += 1
+        print("FAIL " + msg)
+
+
+# add_indicator: after every step the node holds the value of the indicator fed
+# with the same numbers. The inputs are multiples of 0.25, which the graph's
+# fixed-point prices hold exactly.
+n = 120
+bar_close = [100.0 + 0.25 * float((7 * i * i + 3 * i) % 41) for i in range(n)]
+bar_high = [bar_close[i] + 0.25 * float(1 + i % 5) for i in range(n)]
+bar_low = [bar_close[i] - 0.25 * float(1 + i % 3) for i in range(n)]
+bar_volume = [10.0 + 0.25 * float(5 * i % 23) for i in range(n)]
+sources = [("close", bar_close), ("high", bar_high), ("low", bar_low), ("volume", bar_volume)]
+
+
+def step(graph: StreamingIndicatorGraph, symbol: int, i: int):
+    graph.step(symbol, bar_close[i], bar_high[i], bar_low[i], bar_volume[i])
+
+
+def same(a: float, b: float) -> bool:
+    return a == b or (math.isnan(a) and math.isnan(b))
+
+
+# The graph takes a copy in the initial state, so `ind` can be fed before the
+# call and serve as the reference after it.
+def check_node(name: str, ind):
+    for source, values in sources:
+        graph = StreamingIndicatorGraph()
+        ind.reset()
+        ind.update(1e6)
+        graph.add_indicator("x", ind, source)
+        check(ind.count == 1, name + ": the graph leaves the original as it was")
+        ind.reset()
+        equal = 0
+        finite = 0
+        for i in range(n):
+            step(graph, 0, i)
+            ind.update(values[i])
+            equal += int(same(graph.current(0, "x"), ind.value))
+            finite += int(not math.isnan(ind.value))
+        check(equal == n and finite > 60, name + " over " + source + f": {equal} equal steps")
+
+
+check_node("EMA", EMA(14))
+check_node("SMA", SMA(20))
+check_node("RMA", RMA(14))
+check_node("RSI", RSI(14))
+check_node("KAMA", KAMA(10, 2, 30))
+check_node("DEMA", DEMA(10))
+check_node("TEMA", TEMA(10))
+check_node("Slope", Slope(12))
+check_node("Skewness", Skewness(20))
+check_node("Kurtosis", Kurtosis(20))
+check_node("RollingZScore", RollingZScore(30))
+check_node("ShannonEntropy", ShannonEntropy(20, 8))
+check_node("AutoCorrelation", AutoCorrelation(20, 3))
+check_node("Highest", Highest(14))
+check_node("Lowest", Lowest(14))
+check_node("MACD", MACD(12, 26, 9))
+check_node("Bollinger", Bollinger(20, 2.0))
+
+
+# Two symbols, a reset of one and of both; `kept` runs over the default source.
+@export
+def close_plus_kept_fn(user_data: cobj, g: cobj, sym: u32, out_len: Ptr[int]) -> Ptr[f64]:
+    from lrvx.graph import lrvx_indicator_graph_close, lrvx_indicator_graph_get
+    n = [0]
+    c = lrvx_indicator_graph_close(g, sym, list_data(n))
+    k = lrvx_indicator_graph_get(g, sym, "kept".c_str(), list_data(n))
+    result = Ptr[f64](n[0])
+    for i in range(n[0]):
+        result[i] = c[i] + k[i]
+    out_len[0] = n[0]
+    return result
+
+
+graph = StreamingIndicatorGraph()
+original = EMA(4)
+graph.add_indicator("kept", original)
+original.close()
+graph.add_node_raw("sum", ["kept"], close_plus_kept_fn.__raw__())
+refs = [EMA(4), EMA(4)]
+last_close = [math.nan, math.nan]
+equal = 0
+for i in range(n):
+    if i == 60:
+        graph.reset(0)
+        refs[0].reset()
+    if i == 90:
+        graph.reset_all()
+        refs[0].reset()
+        refs[1].reset()
+    symbol = 1 if i % 3 == 0 else 0
+    step(graph, symbol, i)
+    refs[symbol].update(bar_close[i])
+    last_close[symbol] = bar_close[i]
+    for s in range(2):
+        equal += int(same(graph.current(s, "kept"), refs[s].value) and
+                     same(graph.current(s, "sum"), last_close[s] + refs[s].value))
+check(equal == 2 * n, f"two symbols and a dependent node: {equal} equal values")
+
+
+# A refused call says why, adds no node and leaves the others.
+def check_refused(what: str, text: str, ind, source: str = "close"):
+    before = graph.current(0, "kept")
+    for name in ("new", "kept"):
+        message = ""
+        try:
+            graph.add_indicator(name, ind, source)
+        except ValueError as e:
+            message = e.message
+        check(text in message, what + " is refused: " + message)
+    has_node = True
+    try:
+        graph.current(0, "new")
+    except ValueError:
+        has_node = False
+    check(not has_node, what + " adds no node")
+    check(graph.current(0, "kept") == before, what + " leaves the other node")
+
+
+closed = EMA(1)
+closed.close()
+check_refused("ATR", "atr reads", ATR(1))
+check_refused("a closed indicator", "closed", closed)
+check_refused("source 'open'", "source must be", EMA(1), "open")
+graph.add_indicator("new", EMA(1))
+check(graph.current(0, "new") == last_close[0], "the graph works after the refused calls")
+
+# A mark written over the first value stays there: a step adds the value of the
+# new bar and computes no other.
+length = [0]
+lrvx_indicator_graph_require(graph._h, u32(0), "kept".c_str(), list_data(length))[0] = -1.0
+step(graph, 0, 0)
+marked = lrvx_indicator_graph_require(graph._h, u32(0), "kept".c_str(), list_data(length))
+check(marked[0] == -1.0 and length[0] == graph.bar_count(0), "a step computes the new bar only")
+
+if failed > 0:
+    raise ValueError("streaming graph smoke test failed")
 print("streaming_graph_smoke: OK")

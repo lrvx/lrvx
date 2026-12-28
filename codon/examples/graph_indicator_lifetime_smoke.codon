@@ -1,0 +1,39 @@
+# add_indicator of a graph and an indicator that are not used after it. The
+# name is allocated inside the call, and a collection there must not destroy
+# the indicator. Keep this the only add_indicator call of the program: with
+# more of them the same loop passed on the code that had the defect.
+
+from lrvx.graph import IndicatorGraph
+from lrvx.indicators import EMA
+
+failed = 0
+
+
+class Holder:
+    g: IndicatorGraph
+    e: EMA
+
+    def __init__(self):
+        self.g = IndicatorGraph()
+        self.e = EMA(3)
+
+
+def make() -> Holder:
+    return Holder()
+
+
+def add_last(h: Holder, name: str):
+    global failed
+    try:
+        h.g.add_indicator(name, h.e, "volume")
+    except ValueError as e:
+        failed += 1
+        print("FAIL " + e.message)
+
+
+for i in range(20000):
+    add_last(make(), "n" * (i % 5000))
+
+if failed > 0:
+    raise ValueError("graph indicator lifetime smoke test failed")
+print("graph_indicator_lifetime_smoke: OK")

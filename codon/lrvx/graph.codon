@@ -5,18 +5,18 @@
 #
 # Usage:
 #   from lrvx.graph import IndicatorGraph
-#   from lrvx.indicators import ema, sma
+#   from lrvx.indicators import EMA
 #
 #   g = IndicatorGraph()
 #   g.set_bars(0, close)
-#   g.add_node("ema50", [], lambda graph, sym: ema(graph.close(sym), 50))
+#   g.add_indicator("ema50", EMA(50))
 #   out = g.require(0, "ema50")
 
 # The C ABI handshake runs when this module is imported: see
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
-from lrvx.memory import list_data
+from lrvx.memory import c_text, list_data
 
 from C import lrvx_clear_last_error()
 from C import lrvx_last_error_code() -> i32
@@ -26,6 +26,7 @@ from C import lrvx_indicator_graph_create() -> cobj
 from C import lrvx_indicator_graph_destroy(cobj)
 from C import lrvx_indicator_graph_set_bars(cobj, u32, Ptr[f64], Ptr[f64], Ptr[f64], Ptr[f64], int)
 from C import lrvx_indicator_graph_add_node(cobj, cobj, Ptr[cobj], int, cobj, cobj)
+from C import lrvx_indicator_graph_add_indicator(cobj, cobj, cobj, u32) -> u8
 from C import lrvx_indicator_graph_require(cobj, u32, cobj, Ptr[int]) -> Ptr[f64]
 from C import lrvx_indicator_graph_get(cobj, u32, cobj, Ptr[int]) -> Ptr[f64]
 from C import lrvx_indicator_graph_close(cobj, u32, Ptr[int]) -> Ptr[f64]
@@ -47,6 +48,30 @@ from C import lrvx_streaming_graph_close(cobj, u32, Ptr[int]) -> Ptr[f64]
 from C import lrvx_streaming_graph_high(cobj, u32, Ptr[int]) -> Ptr[f64]
 from C import lrvx_streaming_graph_low(cobj, u32, Ptr[int]) -> Ptr[f64]
 from C import lrvx_streaming_graph_volume(cobj, u32, Ptr[int]) -> Ptr[f64]
+
+
+# Does nothing but use `p`, so that the object is not collected before this
+# point. An object whose last use is reading its handle can be collected, and
+# the handle destroyed, while a C function still works with it.
+@llvm
+def _keep_alive(p: cobj) -> None:
+    call void asm sideeffect "", "r"(ptr %p)
+    ret {} {}
+
+
+def _add_indicator(graph, name: str, stream, source: str):
+    # The positions are the LRVX_BAR_FIELD_* codes.
+    fields = ["close", "high", "low", "volume"]
+    if source not in fields:
+        raise ValueError("add_indicator: source must be close, high, low or volume, got " + source)
+    if stream._h == cobj():
+        raise ValueError("add_indicator: the indicator is closed")
+    added = lrvx_indicator_graph_add_indicator(graph._h, name.c_str(), stream._h,
+                                               u32(fields.index(source)))
+    _keep_alive(graph.__raw__())
+    _keep_alive(stream.__raw__())
+    if added == u8(0):
+        raise ValueError(c_text(lrvx_last_error_message()))
 
 
 def _ptr_to_list(p: Ptr[f64], n: int) -> List[float]:
@@ -120,6 +145,11 @@ class IndicatorGraph:
     def invalidate_all(self):
         lrvx_indicator_graph_invalidate_all(self._h)
 
+    # A node that runs a copy of `indicator`, an object that reads one series
+    # such as EMA(50), over close, high, low or volume of the bars.
+    def add_indicator(self, name: str, indicator, source: str = "close"):
+        _add_indicator(self, name, indicator._s, source)
+
     # add_node from Codon requires the user to supply a C-compatible
     # function pointer (top-level function with the LrvxGraphNodeFn
     # signature) rather than a closure. Pass `fn_ptr` as cobj and
@@ -158,7 +188,7 @@ class StreamingIndicatorGraph:
         lrvx_clear_last_error()
         value = lrvx_streaming_graph_current(self._h, u32(symbol), name.c_str())
         if int(lrvx_last_error_code()) != 0:
-            raise ValueError("graph: " + str.from_ptr(lrvx_last_error_message()))
+            raise ValueError("graph: " + c_text(lrvx_last_error_message()))
         return value
 
     def bar_count(self, symbol: int) -> int:
@@ -189,6 +219,10 @@ class StreamingIndicatorGraph:
         out_len = [0]
         p = lrvx_streaming_graph_volume(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
+
+    # Same as IndicatorGraph.add_indicator; a step computes the new bar only.
+    def add_indicator(self, name: str, indicator, source: str = "close"):
+        _add_indicator(self, name, indicator._s, source)
 
     # add_node_raw: same constraint as IndicatorGraph — fn_ptr must be a
     # top-level C-compatible function pointer (no closures).

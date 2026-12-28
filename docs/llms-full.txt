@@ -7169,9 +7169,15 @@ Bars are supplied as plain float64 arrays, not a structured array. Only `close` 
     });
     ```
 
-    The `IndicatorGraph` declarations in `index.d.ts` are stale — they type `dependencies`
-    as node ids and `require`/`get` as taking a node handle. The addon takes node **names**
-    and `(symbol, name)`, as above.
+    For an indicator object that reads one series of the bars there is `addIndicator`:
+
+    ```javascript
+    g.addIndicator('ema50', new lrvx.EMA(50));             // over close
+    g.addIndicator('high20', new lrvx.Highest(20), 'high');
+    ```
+
+    The graph takes a copy of the indicator in its initial state. ATR, CCI, Stochastic
+    and the others that read several series need `addNode`.
 
 === "C++"
 
@@ -7269,7 +7275,7 @@ Node definitions are the same as the batch graph — the compute function still 
 What a bar costs depends on how the node is defined:
 
 - A node added with `add_node` / `addNode` runs its function over the whole history after every bar, so each bar costs more than the one before it.
-- A node added with `indicator()` in Python or `addIndicator()` in C++ computes the new bar only, however long the history is. In Python this holds for the single-input indicators of the library over `close`, `high`, `low` or `volume`; an indicator class of your own, or any other source, is computed over the whole history.
+- A node added with `indicator()` in Python or `addIndicator()` in C++, Node.js and QuickJS (`add_indicator()` in Codon, `lrvx_indicator_graph_add_indicator()` in C) computes the new bar only, however long the history is. In Python this holds for the single-input indicators of the library over `close`, `high`, `low` or `volume`; an indicator class of your own, or any other source, is computed over the whole history.
 
 === "Python"
 
@@ -7308,7 +7314,7 @@ What a bar costs depends on how the node is defined:
     ```
 
     In Node the two classes are separate wrappers: `StreamingIndicatorGraph` has
-    `addNode` / `step` / `current` / `barCount` / `reset` / `resetAll` but no `setBars`.
+    `addNode` / `addIndicator` / `step` / `current` / `barCount` / `reset` / `resetAll` but no `setBars`.
 
 === "C++"
 

@@ -2001,6 +2001,68 @@ static JSValue js_graph_add_node(JSContext* ctx, JSValueConst, int, JSValueConst
   return JS_UNDEFINED;
 }
 
+// Shared by the two graph classes, whose C handles are of one type.
+template <typename State>
+static JSValue addGraphIndicator(JSContext* ctx, JSValueConst* argv, State* (*stateOf)(JSValueConst))
+{
+  if (!JS_IsString(argv[1]))
+  {
+    return JS_ThrowTypeError(ctx, "addIndicator: name must be a string");
+  }
+  if (!JS_IsString(argv[3]))
+  {
+    return JS_ThrowTypeError(ctx,
+                             "addIndicator: source must be 'close', 'high', 'low' or 'volume'");
+  }
+  LRVX_JS_CSTRING_OR_THROW(name, ctx, argv[1]);
+  LRVX_JS_CSTRING_OR_THROW(source, ctx, argv[3]);
+  static constexpr std::pair<const char*, uint32_t> kFields[] = {
+      {"close", LRVX_BAR_FIELD_CLOSE},
+      {"high", LRVX_BAR_FIELD_HIGH},
+      {"low", LRVX_BAR_FIELD_LOW},
+      {"volume", LRVX_BAR_FIELD_VOLUME}};
+  const auto* field = std::find_if(std::begin(kFields), std::end(kFields), [&](const auto& f)
+                                   { return std::strcmp(source, f.first) == 0; });
+  if (field == std::end(kFields))
+  {
+    return JS_ThrowTypeError(
+        ctx, "addIndicator: source must be 'close', 'high', 'low' or 'volume', got '%s'",
+        static_cast<const char*>(source));
+  }
+  // Any object of the library keeps its handle in `_h`; the function that
+  // destroys the handle says what it is.
+  JSValue held = JS_IsObject(argv[2]) ? JS_GetPropertyStr(ctx, argv[2], "_h") : JS_UNDEFINED;
+  if (JS_IsException(held))
+  {
+    return JS_EXCEPTION;
+  }
+  JSValue result = JS_UNDEFINED;
+  const auto* entry = static_cast<const LrvxHandleEntry*>(JS_GetOpaque(held, jsHandleClassId));
+  // Looked up after `_h`, which can be a getter that destroys the graph.
+  const State* graph = stateOf(argv[0]);
+  if (!graph)
+  {
+    result = JS_ThrowTypeError(ctx, "graph handle is null (already destroyed?)");
+  }
+  else if (!entry || entry->destroy != lrvx_streaming_indicator_destroy)
+  {
+    result = JS_ThrowTypeError(ctx,
+                               "addIndicator: indicator must be an indicator object that has "
+                               "not been destroyed, such as new EMA(50)");
+  }
+  else if (!lrvx_indicator_graph_add_indicator(graph->handle, name, entry->handle, field->second))
+  {
+    result = JS_ThrowTypeError(ctx, "%s", lrvx_last_error_message());
+  }
+  JS_FreeValue(ctx, held);
+  return result;
+}
+
+static JSValue js_graph_add_indicator(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
+{
+  return addGraphIndicator(ctx, argv, getGraphPtr);
+}
+
 static JSValue js_graph_require(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
 {
   GET_GRAPH_OR_THROW(ctx, argv);
@@ -2218,6 +2280,11 @@ static JSValue js_streaming_add_node(JSContext* ctx, JSValueConst, int, JSValueC
                                 js_streaming_node_trampoline, node.get());
   st->nodes.push_back(std::move(node));
   return JS_UNDEFINED;
+}
+
+static JSValue js_streaming_add_indicator(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
+{
+  return addGraphIndicator(ctx, argv, getStreamingPtr);
 }
 
 static JSValue js_streaming_step(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
@@ -8011,6 +8078,7 @@ bool registerLrvxBindings(JSContext* ctx)
   addGlobalFunc(ctx, "__lrvx_graph_destroy", js_graph_destroy, 1);
   addGlobalFunc(ctx, "__lrvx_graph_set_bars", js_graph_set_bars, 6);
   addGlobalFunc(ctx, "__lrvx_graph_add_node", js_graph_add_node, 5);
+  addGlobalFunc(ctx, "__lrvx_graph_add_indicator", js_graph_add_indicator, 4);
   addGlobalFunc(ctx, "__lrvx_graph_require", js_graph_require, 3);
   addGlobalFunc(ctx, "__lrvx_graph_get", js_graph_get, 3);
   addGlobalFunc(ctx, "__lrvx_graph_close", js_graph_close, 2);
@@ -8024,6 +8092,7 @@ bool registerLrvxBindings(JSContext* ctx)
   addGlobalFunc(ctx, "__lrvx_streaming_create", js_streaming_create, 0);
   addGlobalFunc(ctx, "__lrvx_streaming_destroy", js_streaming_destroy, 1);
   addGlobalFunc(ctx, "__lrvx_streaming_add_node", js_streaming_add_node, 5);
+  addGlobalFunc(ctx, "__lrvx_streaming_add_indicator", js_streaming_add_indicator, 4);
   addGlobalFunc(ctx, "__lrvx_streaming_step", js_streaming_step, 6);
   addGlobalFunc(ctx, "__lrvx_streaming_current", js_streaming_current, 3);
   addGlobalFunc(ctx, "__lrvx_streaming_bar_count", js_streaming_bar_count, 2);

@@ -1024,6 +1024,9 @@ void LrvxJsStrategy::loadStdlib()
         addNode(name, deps, fn) {
           __lrvx_graph_add_node(this._h, name, deps || [], fn, this);
         }
+        addIndicator(name, indicator, source = 'close') {
+          __lrvx_graph_add_indicator(this._h, name, indicator, source);
+        }
         require(symbol, name) { return __lrvx_graph_require(this._h, symbol, name); }
         get(symbol, name) { return __lrvx_graph_get(this._h, symbol, name); }
         close(symbol) { return __lrvx_graph_close(this._h, symbol); }
@@ -1043,6 +1046,9 @@ void LrvxJsStrategy::loadStdlib()
         }
         addNode(name, deps, fn) {
           __lrvx_streaming_add_node(this._h, name, deps || [], fn, this);
+        }
+        addIndicator(name, indicator, source = 'close') {
+          __lrvx_streaming_add_indicator(this._h, name, indicator, source);
         }
         step(symbol, close, high, low, volume) {
           __lrvx_streaming_step(this._h, symbol, close,

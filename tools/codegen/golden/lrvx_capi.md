@@ -2,7 +2,7 @@
 
 Generated from `include/lrvx/capi/lrvx_capi_spec.hpp`. Source of truth for FFI consumers (Codon, QuickJS, Rust, Go cgo, Python ctypes). The pybind11 (Python) and NAPI (Node) bindings wrap this surface but expose richer language-native APIs that live in `python/` and `node/` respectively — see those for the Python/TS-flavored interfaces.
 
-**Surface:** 832 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
+**Surface:** 833 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 21 macro constants, 76 groups.
 
 ## Opaque handles
 
@@ -104,6 +104,13 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 
 - `LRVX_HAS_OPTIONAL_RAW_BEST_QUOTE` = `1`
 - `LRVX_HAS_STREAMING_INDICATOR_HANDLES` = `1`
+
+### indicatorgraph
+
+- `LRVX_BAR_FIELD_CLOSE` = `0`
+- `LRVX_BAR_FIELD_HIGH` = `1`
+- `LRVX_BAR_FIELD_LOW` = `2`
+- `LRVX_BAR_FIELD_VOLUME` = `3`
 
 ### signal_type
 
@@ -1365,6 +1372,7 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 - `void lrvx_indicator_graph_destroy(LrvxIndicatorGraphHandle g)`
 - `void lrvx_indicator_graph_set_bars(LrvxIndicatorGraphHandle g, uint32_t symbol, const double * close, const double * high, const double * low, const double * volume, size_t len)`
 - `void lrvx_indicator_graph_add_node(LrvxIndicatorGraphHandle g, const char * name, const char *const * deps, size_t num_deps, LrvxGraphNodeFn fn, void * user_data)`
+- `uint8_t lrvx_indicator_graph_add_indicator(LrvxIndicatorGraphHandle g, const char * name, LrvxStreamingIndicatorHandle indicator, uint32_t source)`
 - `const double * lrvx_indicator_graph_require(LrvxIndicatorGraphHandle g, uint32_t symbol, const char * name, size_t * len_out)`
 - `const double * lrvx_indicator_graph_get(LrvxIndicatorGraphHandle g, uint32_t symbol, const char * name, size_t * len_out)`
 - `const double * lrvx_indicator_graph_close(LrvxIndicatorGraphHandle g, uint32_t symbol, size_t * len_out)`

@@ -15,6 +15,7 @@
 #include "lrvx/indicator/streaming_graph.h"
 
 #include "error_translator.h"
+#include "indicators.h"
 
 namespace node_lrvx
 {
@@ -27,6 +28,7 @@ class IndicatorGraphWrap : public Napi::ObjectWrap<IndicatorGraphWrap>
     return DefineClass(env, "IndicatorGraph",
                        {InstanceMethod("setBars", &IndicatorGraphWrap::SetBars),
                         InstanceMethod("addNode", &IndicatorGraphWrap::AddNode),
+                        InstanceMethod("addIndicator", &IndicatorGraphWrap::AddIndicator),
                         InstanceMethod("require", &IndicatorGraphWrap::Require),
                         InstanceMethod("get", &IndicatorGraphWrap::Get),
                         InstanceMethod("close", &IndicatorGraphWrap::Close),
@@ -126,6 +128,11 @@ class IndicatorGraphWrap : public Napi::ObjectWrap<IndicatorGraphWrap>
     return env.Undefined();
   }
 
+  Napi::Value AddIndicator(const Napi::CallbackInfo& info)
+  {
+    return addIndicatorNode(_graph, info);
+  }
+
   Napi::Value Require(const Napi::CallbackInfo& info)
   {
     uint32_t symbol = argUint32(info[0], "require: symbol");
@@ -191,6 +198,7 @@ class StreamingIndicatorGraphWrap : public Napi::ObjectWrap<StreamingIndicatorGr
     return DefineClass(
         env, "StreamingIndicatorGraph",
         {InstanceMethod("addNode", &StreamingIndicatorGraphWrap::AddNode),
+         InstanceMethod("addIndicator", &StreamingIndicatorGraphWrap::AddIndicator),
          InstanceMethod("step", &StreamingIndicatorGraphWrap::Step),
          InstanceMethod("current", &StreamingIndicatorGraphWrap::Current),
          InstanceMethod("barCount", &StreamingIndicatorGraphWrap::BarCount),
@@ -246,6 +254,11 @@ class StreamingIndicatorGraphWrap : public Napi::ObjectWrap<StreamingIndicatorGr
                   return std::vector<double>(arr.Data(), arr.Data() + arr.ElementLength());
                 });
     return env.Undefined();
+  }
+
+  Napi::Value AddIndicator(const Napi::CallbackInfo& info)
+  {
+    return addIndicatorNode(_sg.batchGraph(), info);
   }
 
   Napi::Value Step(const Napi::CallbackInfo& info)

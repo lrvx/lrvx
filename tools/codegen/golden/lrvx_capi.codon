@@ -13,6 +13,12 @@ LRVX_CAPI_ABI_VERSION: int = 7
 LRVX_HAS_OPTIONAL_RAW_BEST_QUOTE: int = 1
 LRVX_HAS_STREAMING_INDICATOR_HANDLES: int = 1
 
+# ── macro: indicatorgraph ──
+LRVX_BAR_FIELD_CLOSE: int = 0
+LRVX_BAR_FIELD_HIGH: int = 1
+LRVX_BAR_FIELD_LOW: int = 2
+LRVX_BAR_FIELD_VOLUME: int = 3
+
 # ── macro: signal_type ──
 LRVX_SIGNAL_TYPE_MARKET: int = 0
 LRVX_SIGNAL_TYPE_LIMIT: int = 1
@@ -434,6 +440,7 @@ from C import lrvx_indicator_graph_create() -> cobj
 from C import lrvx_indicator_graph_destroy(cobj)
 from C import lrvx_indicator_graph_set_bars(cobj, u32, Ptr[float], Ptr[float], Ptr[float], Ptr[float], int)
 from C import lrvx_indicator_graph_add_node(cobj, cobj, Ptr[cobj], int, cobj, cobj)
+from C import lrvx_indicator_graph_add_indicator(cobj, cobj, cobj, u32) -> u8
 from C import lrvx_indicator_graph_require(cobj, u32, cobj, Ptr[int]) -> Ptr[float]
 from C import lrvx_indicator_graph_get(cobj, u32, cobj, Ptr[int]) -> Ptr[float]
 from C import lrvx_indicator_graph_close(cobj, u32, Ptr[int]) -> Ptr[float]

@@ -1500,6 +1500,11 @@
         {
           "group": "indicatorgraph",
           "kind": "function",
+          "name": "lrvx_indicator_graph_add_indicator"
+        },
+        {
+          "group": "indicatorgraph",
+          "kind": "function",
           "name": "lrvx_indicator_graph_add_node"
         },
         {
@@ -6908,6 +6913,11 @@
         },
         {
           "kind": "method",
+          "name": "add_indicator",
+          "parent": "IndicatorGraph"
+        },
+        {
+          "kind": "method",
           "name": "add_node_raw",
           "parent": "IndicatorGraph"
         },
@@ -9008,6 +9018,11 @@
         },
         {
           "kind": "method",
+          "name": "add_indicator",
+          "parent": "StreamingIndicatorGraph"
+        },
+        {
+          "kind": "method",
           "name": "add_node_raw",
           "parent": "StreamingIndicatorGraph"
         },
@@ -10781,6 +10796,10 @@
         {
           "kind": "c_import",
           "name": "lrvx_indicator_ema"
+        },
+        {
+          "kind": "c_import",
+          "name": "lrvx_indicator_graph_add_indicator"
         },
         {
           "kind": "c_import",
@@ -33394,6 +33413,11 @@
         },
         {
           "kind": "method",
+          "name": "addIndicator",
+          "parent": "IndicatorGraph"
+        },
+        {
+          "kind": "method",
           "name": "addNode",
           "parent": "IndicatorGraph"
         },
@@ -36276,6 +36300,11 @@
           "kind": "method",
           "name": "unrealizedPnl",
           "parent": "StrategyAccountFields"
+        },
+        {
+          "kind": "method",
+          "name": "addIndicator",
+          "parent": "StreamingIndicatorGraph"
         },
         {
           "kind": "method",
@@ -44395,6 +44424,10 @@
         },
         {
           "kind": "global",
+          "name": "__lrvx_graph_add_indicator"
+        },
+        {
+          "kind": "global",
           "name": "__lrvx_graph_add_node"
         },
         {
@@ -45640,6 +45673,10 @@
         {
           "kind": "global",
           "name": "__lrvx_strategy_set_bar_ring_capacity"
+        },
+        {
+          "kind": "global",
+          "name": "__lrvx_streaming_add_indicator"
         },
         {
           "kind": "global",
@@ -47380,6 +47417,7 @@
     },
     "indicatorgraph": {
       "capi_functions": [
+        "lrvx_indicator_graph_add_indicator",
         "lrvx_indicator_graph_add_node",
         "lrvx_indicator_graph_bar_count",
         "lrvx_indicator_graph_close",
@@ -47432,6 +47470,7 @@
       "quickjs": {
         "classes": [],
         "functions": [
+          "__lrvx_graph_add_indicator",
           "__lrvx_graph_add_node",
           "__lrvx_graph_create",
           "__lrvx_graph_get",

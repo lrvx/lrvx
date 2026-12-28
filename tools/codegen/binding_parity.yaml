@@ -494,6 +494,7 @@ groups:
     quickjs:
       status: required
       functions:
+        lrvx_indicator_graph_add_indicator: __lrvx_graph_add_indicator
         lrvx_indicator_graph_add_node: __lrvx_graph_add_node
         lrvx_indicator_graph_create: __lrvx_graph_create
         lrvx_indicator_graph_get: __lrvx_graph_get
@@ -1681,6 +1682,7 @@ allowlist_functions:
     lrvx_indicator_dema: *cpp_direct
     lrvx_indicator_ema: *cpp_direct
     lrvx_indicator_highest: *cpp_direct
+    lrvx_indicator_graph_add_indicator: *cpp_direct
     lrvx_indicator_graph_add_node: *cpp_direct
     lrvx_indicator_graph_bar_count: *cpp_direct
     lrvx_indicator_graph_close: *cpp_direct
@@ -2212,6 +2214,7 @@ allowlist_functions:
     lrvx_indicator_dema: *no_napi_wrapper
     lrvx_indicator_ema: *no_napi_wrapper
     lrvx_indicator_highest: *no_napi_wrapper
+    lrvx_indicator_graph_add_indicator: *no_napi_wrapper
     lrvx_indicator_graph_add_node: *no_napi_wrapper
     lrvx_indicator_graph_bar_count: *no_napi_wrapper
     lrvx_indicator_graph_close: *no_napi_wrapper

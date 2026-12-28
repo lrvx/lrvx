@@ -1519,6 +1519,10 @@ class StreamingIndicatorHandle
   uint32_t inputCount() const noexcept { return streamingIndicatorInputCount(_inputs); }
   uint32_t outputCount() const noexcept { return _outputs; }
 
+  // Adds a node that runs a copy of the indicator, from its initial state.
+  virtual void addTo(indicator::IndicatorGraph& graph, const char* node,
+                     indicator::BarField source) const = 0;
+
   virtual double value() const noexcept = 0;
   virtual bool ready() const noexcept = 0;
   virtual size_t count() const noexcept = 0;
@@ -1527,6 +1531,8 @@ class StreamingIndicatorHandle
  protected:
   virtual double step(double a, double b, double c, double d) = 0;
   virtual double outputAt(uint32_t index) const noexcept = 0;
+
+  const char* name() const noexcept { return _name; }
 
  private:
   const char* _name;
@@ -1548,6 +1554,21 @@ class StreamingIndicatorOf final : public StreamingIndicatorHandle
   bool ready() const noexcept override { return _ind.ready(); }
   size_t count() const noexcept override { return _ind.count(); }
   void reset() override { _ind.reset(); }
+
+  void addTo(indicator::IndicatorGraph& graph, const char* node,
+             indicator::BarField source) const override
+  {
+    if constexpr (In == StreamingIndicatorInputs::Single)
+    {
+      graph.addIndicator(node, _ind, source);
+    }
+    else
+    {
+      throw std::invalid_argument(std::string(name()) + " reads " +
+                                  std::to_string(inputCount()) +
+                                  " series; this node runs an indicator that reads one");
+    }
+  }
 
  protected:
   double step(double a, double b, double c, double d) override
@@ -2206,6 +2227,36 @@ void lrvx_indicator_graph_add_node(LrvxIndicatorGraphHandle g, const char* name,
                         return std::vector<double>(p, p + outLen);
                       });
   LRVX_CAPI_LEAVE_VOID;
+}
+
+uint8_t lrvx_indicator_graph_add_indicator(LrvxIndicatorGraphHandle g, const char* name,
+                                           LrvxStreamingIndicatorHandle indicator,
+                                           uint32_t source)
+{
+  LRVX_CAPI_ENTER(g);
+  LRVX_CAPI_REQUIRE(name);
+  LRVX_CAPI_REQUIRE(indicator);
+  auto field = indicator::BarField::Close;
+  switch (source)
+  {
+    case LRVX_BAR_FIELD_CLOSE:
+      break;
+    case LRVX_BAR_FIELD_HIGH:
+      field = indicator::BarField::High;
+      break;
+    case LRVX_BAR_FIELD_LOW:
+      field = indicator::BarField::Low;
+      break;
+    case LRVX_BAR_FIELD_VOLUME:
+      field = indicator::BarField::Volume;
+      break;
+    default:
+      throw std::invalid_argument("source must be an LRVX_BAR_FIELD_* code, got " +
+                                  std::to_string(source));
+  }
+  toStreamingIndicator(indicator)->addTo(static_cast<LrvxGraphImpl*>(g)->graph, name, field);
+  return 1;
+  LRVX_CAPI_LEAVE;
 }
 
 const double* lrvx_indicator_graph_require(LrvxIndicatorGraphHandle g, uint32_t symbol,
