@@ -84,7 +84,11 @@ A worked example (Python):
 
 ## Behaviour the simulator guarantees
 
-- Only `visible_quantity` is added to the book queue at submit.
+- The pre-trade checks (rate limit, tick, lot, reduce-only, self-trade
+  prevention) see the whole quantity.
+- An iceberg that crosses the market on arrival takes liquidity with its
+  whole quantity. What is left rests.
+- Only `visible_quantity` is added to the book queue.
 - When the visible tranche fully fills, the simulator atomically
   refreshes another slice of `min(visible_quantity, hidden_remainder)`
   unless a refresh latency is configured, in which case the next
@@ -97,6 +101,12 @@ A worked example (Python):
   next print.
 - Cancel cancels both the visible portion and the hidden remainder
   in one call.
+- A replacement names the new whole quantity and the new
+  `visible_quantity`; without one the whole order is shown. A Modify
+  signal changes the whole quantity and keeps the visible one.
+- Order events carry the whole quantity and everything filled so far. A
+  slice that filled while something is still hidden is a
+  `PARTIALLY_FILLED`; `FILLED` comes once, with the last slice.
 
 ## Refresh variants
 

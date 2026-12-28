@@ -119,8 +119,19 @@ cancel attempt; the fill itself fires normally.
 - The clock source is the engine's simulated clock. Cancel ack
   finalization runs on the next simulator tick (book update, trade,
   or bar) after the sampled deadline has passed. If no ticks occur,
-  the cancel sits in the pending queue.
+  the cancel sits in the pending queue. A trade that arrives at or after
+  the deadline does not fill the order: the ack comes first.
+- Acks arrive in the order of their deadlines, cancels, submits and
+  replaces alike.
+- An order whose submit is not acknowledged yet can be cancelled:
+  `PENDING_CANCEL` comes at once, `CANCELED` after the order's
+  `ACCEPTED`.
 - For `cancelAllOrders(symbol)`, every matching order is enqueued
-  separately and receives an independently sampled ack delay.
+  separately and receives an independently sampled ack delay. Orders
+  held for the open of the next bar come first, then the resting ones,
+  the conditional ones, those whose submit is not acknowledged yet, and
+  those an outage holds, each group in the order of submission.
+- When one leg of an OCO or a bracket ends, the venue cancels the other
+  one itself: at once, without an ack delay.
 - Conditional orders (stops, take-profits, trailing) are cancelled
   through the same async path when `cancelAckLatencyNs > 0`.

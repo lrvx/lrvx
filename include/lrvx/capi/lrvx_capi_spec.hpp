@@ -2011,7 +2011,8 @@ extern "C"
 
   // Extended schedule with outage pathology. outage_type:
   // 0=Total (legacy), 1=SubmitOnlyDown, 2=CancelOnlyDown,
-  // 3=SlowDegradation, 4=StaleBook, 5=WrongSideRecovery.
+  // 3=SlowDegradation, 4=StaleBook, 5=WrongSideRecovery. policy applies
+  // to 0 and 5, which take the whole venue down.
   LRVX_EXPORT(group = "venue_availability")
   void lrvx_venue_availability_schedule_outage_ex(
       LrvxVenueAvailabilityHandle h, int64_t start_ns, int64_t duration_ns,
@@ -2040,7 +2041,7 @@ extern "C"
 
   // Enable Poisson random outages. per_day is the expected number of
   // outages per UTC day; mean_duration_ns is the mean exponential
-  // duration. seed makes sampling reproducible.
+  // duration. The outages of a day depend on seed and on the day only.
   LRVX_EXPORT(group = "venue_availability")
   void lrvx_venue_availability_auto_random_outages(LrvxVenueAvailabilityHandle h,
                                                    double per_day, int64_t mean_duration_ns,

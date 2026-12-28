@@ -4816,10 +4816,19 @@ struct Seen
   size_t sentOn{0};           // held back with fills, and then on its way
   size_t heldAgain{0};        // held back with fills, and then once more
   size_t filledAtOnce{0};     // an order taken in by the trade that filled it
+  size_t severalWait{0};      // more than two replacements of an order
+  // Sent while the submit of the order is on its way.
+  size_t sentBeforeAccepted{0};
+  size_t canceledBeforeAccepted{0};
+  size_t landedAfterFills{0};
+  size_t endedAtZero{0};       // the same, and nothing was left
+  size_t overtakenCancels{0};  // by a replacement sent later
   // Judged while the event of its order was delivered.
   size_t whenSubmitted{0};
   size_t whenAccepted{0};
   size_t whenTriggered{0};
+  size_t sentInItsEvent{0};  // the ones no gate refused
+  size_t canceledInItsEvent{0};
 };
 
 // The gates that are attached, in the order they are asked.
@@ -5268,18 +5277,29 @@ enum class Reach
 
 // One step of the sequence per trade, a millisecond apart. An order is placed
 // while the market is at 100, ten away from it, and moved only where it still
-// rests, so that a fill never comes out of a request itself.
+// rests, so that a fill seldom comes out of a request itself.
 //
-// Outages follow each other with and without a gap. After one that takes some
-// requests comes one that takes none, whose end sends everything on, unless the
-// trades end first.
+// What the market fills and triggers is told by the simulator, and the model
+// checks that the order was in and its price reached. The rest the model says
+// before the simulator does: when a request goes out and when it is carried
+// out, which event comes next, what the order is after it and how much of it is
+// left.
 //
-// Left out, because the simulator decides there and not the gates: more than two
-// replacements on their way at once, accepted Modifies and cancels of an order
-// whose submit is on its way, accepted Modifies sent from an event of their
-// order, and a cancel that would overtake the submit it was sent after, or be
-// overtaken by a later one. How much is left when a replacement lands after a
-// fill is read from the simulator.
+// Outages follow each other with and without a gap. What is due at the trade an
+// outage starts with is due before the start or after it, never at the same
+// time: which of the two comes first is not said anywhere. All orders are
+// cancelled one by one, so each cancel waits only for what is held about its own
+// order.
+//
+// Left open, because no gate sees a difference:
+// - the order in which the cancels of one cancel-all are told, or those of an
+//   outage that cancels all, and the order of the answers to the requests that
+//   were waiting for an order as it filled;
+// - whether a cancel-all gets an answer of its own when the order fills and
+//   another cancel of it was on its way;
+// - whether a request made in an event of the trade that fills its order comes
+//   too late for the order or finds it gone;
+// - the events that only say that a request was taken.
 class BacktestSequence : public lrvx::IOrderExecutionListener
 {
  public:
@@ -5318,7 +5338,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     for (size_t i = 0; i < trades; ++i)
     {
       // Where requests wait, or have just been sent on, fills matter most.
-      const bool matters = i > 0 && (_reach[i] != Reach::All || _reach[i - 1] == Reach::Nothing);
+      const bool matters = i > 0 && (_reach[i] != Reach::All || _reach[i - 1] != Reach::All);
       const bool quiet = _reach[i] == Reach::Nothing || i == 0 || _dice.oneIn(matters ? 5 : 2);
       const double price = quiet     ? kMarket
                            : matters ? _dice.pick(std::vector<double>{89, 90, 90, 90, 90, 90, 91, 110})
@@ -5327,7 +5347,8 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
     _strategy.script = [this](size_t trade)
     {
-      _now = trade;
+      meet(trade);
+      _next = trade + 1;
       _stepping = true;
       if (_wrong.str().empty())
       {
@@ -5340,45 +5361,83 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     return _wrong.str().empty() ? "" : _steps.str() + "\n =>" + _wrong.str();
   }
 
-  // Fills of a trade are told before the strategy sees the trade.
-  void onOrderPartiallyFilled(const Order& order, Quantity quantity) override
+  void onOrderEvent(const lrvx::OrderEvent& event) override
   {
-    sendOnWhatWasHeld(_now + 1);
-    if (const auto at = _orders.find(order.id); at != _orders.end())
+    const std::string name = nameOf(event.status);
+    if (name.empty() || (event.status == Status::REJECTED && event.rejectReason == "unknown_order") || !_wrong.str().empty())
     {
-      Line& line = at->second;
-      line.left -= quantity.toDouble();
-      for (Request& request : line.waiting)
-      {
-        request.filled += quantity.toDouble();
-      }
-      ++_seen.fills;
-      _seen.filledAtOnce += line.lands == _now + 1 && !line.waiting.empty() ? 1 : 0;
+      return;
     }
-  }
-  void onOrderFilled(const Order& order) override { _seen.fills += _orders.erase(order.id); }
-  void onOrderSubmitted(const Order& order) override { modifyInItsEvent(order, _seen.whenSubmitted); }
-  void onOrderAccepted(const Order& order) override { modifyInItsEvent(order, _seen.whenAccepted); }
-  void onOrderTriggered(const Order& order) override { modifyInItsEvent(order, _seen.whenTriggered); }
-  // Which orders an outage cancels when it starts is up to the venue.
-  void onOrderCanceled(const Order& order) override
-  {
-    if (!_stepping && _reach[_now + 1] == Reach::Nothing)
+    const OrderId id = event.order.id;
+    // Events of a trade are told before the strategy sees the trade.
+    if (!_stepping)
     {
-      _orders.erase(order.id);
+      meet(_next);
+    }
+    _steps << "\n   " << name << " " << id << " " << event.rejectReason;
+    if (_placing != nullptr)
+    {
+      takeIn(id);
+    }
+    switch (event.status)
+    {
+      case Status::PARTIALLY_FILLED:
+      case Status::FILLED:
+        _steps << event.fillQty.toDouble();
+        fill(id, event.fillQty.toDouble(), event.status == Status::FILLED);
+        break;
+      case Status::TRIGGERED:
+        trigger(id);
+        changeInItsEvent(id, _seen.whenTriggered);
+        break;
+      default:
+        expect(event.status, id, event.rejectReason);
+        if (event.status == Status::SUBMITTED)
+        {
+          changeInItsEvent(id, _seen.whenSubmitted);
+        }
+        else if (event.status == Status::ACCEPTED)
+        {
+          changeInItsEvent(id, _seen.whenAccepted);
+        }
     }
   }
 
  private:
-  // Instead of the trade at which a request lands, while an outage holds it back.
-  static constexpr size_t kHeld = std::numeric_limits<size_t>::max();
+  using Status = lrvx::OrderEventStatus;
+
+  enum class What
+  {
+    Submit,
+    Cancel,
+    CancelAll,
+    Replace
+  };
 
   struct Request
   {
-    size_t lands;
+    What what;
+    OrderId id;
+    std::vector<OrderId> all{};  // the orders there were when all were cancelled
+    size_t together{0};          // the cancels that came of it
+    size_t lands{0};             // at this trade, once it is on its way
+  };
+
+  struct Replacement
+  {
     double price;
     double quantity;
-    double filled{0};  // since it was sent
+    double filled{0};  // since it was asked for
+    bool isSent{false};
+  };
+
+  struct Answer
+  {
+    Status status;
+    OrderId id;
+    std::set<std::string> reasons{""};
+    size_t together{0};  // these come in any order
+    bool mayBeMissing{false};
   };
 
   struct Line
@@ -5390,11 +5449,9 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     double left{3};
     double stopLimitTrigger{0};
     double trailing{0};
-    size_t lands{0};
-    bool isIn{true};
-    std::optional<size_t> cancelLands;
-    std::deque<Request> waiting;  // replacements, the last one sent at the back
-    bool leftIsTheSimulators{false};
+    bool isIn{false};
+    bool isTriggered{false};
+    std::deque<Replacement> waiting{};  // the last one asked for at the back
 
     double askedPrice() const { return waiting.empty() ? price : waiting.back().price; }
     double askedLeft() const
@@ -5418,25 +5475,65 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     return registry.registerSymbol(info);
   }
 
+  // Empty for an event that changes nothing about its order.
+  static std::string nameOf(Status status)
+  {
+    switch (status)
+    {
+      case Status::SUBMITTED:
+        return "submitted";
+      case Status::ACCEPTED:
+        return "accepted";
+      case Status::TRIGGERED:
+        return "triggered";
+      case Status::PARTIALLY_FILLED:
+        return "partially filled";
+      case Status::FILLED:
+        return "filled";
+      case Status::CANCELED:
+        return "canceled";
+      case Status::EXPIRED:
+        return "expired";
+      case Status::REJECTED:
+        return "rejected";
+      case Status::REPLACED:
+        return "replaced";
+      case Status::REPLACE_REJECTED:
+        return "replace rejected";
+      default:
+        return "";
+    }
+  }
+
   void scheduleOutages()
   {
     size_t at = 1 + static_cast<size_t>(_dice.below(4));
     while (at < _reach.size())
     {
       Reach reach = _dice.oneIn(2) ? Reach::Nothing : partOfIt();
+      const bool isLate = _dice.oneIn(2);
       while (at < _reach.size() && reach != Reach::All)
       {
         const size_t trades = std::min(1 + static_cast<size_t>(_dice.below(3)), _reach.size() - at);
-        // Trade i comes at i + 1 milliseconds.
-        _outages.scheduleOutageEx(static_cast<int64_t>(at) * kMs + kMs / 2, static_cast<int64_t>(trades) * kMs,
+        const bool cancels = reach == Reach::Nothing && _dice.oneIn(4);
+        // Trade i comes at i + 1 milliseconds, and what is due then is due at
+        // i + 0.5: before the outage starts or after.
+        _outages.scheduleOutageEx(static_cast<int64_t>(at) * kMs + (isLate ? 3 : 1) * kMs / 4, static_cast<int64_t>(trades) * kMs,
                                   reach == Reach::NoSubmits   ? lrvx::OutageType::SubmitOnlyDown
                                   : reach == Reach::NoCancels ? lrvx::OutageType::CancelOnlyDown
                                                               : lrvx::OutageType::Total,
-                                  reach == Reach::Nothing && _dice.oneIn(4) ? lrvx::OnOutage::CANCEL_ALL : lrvx::OnOutage::HOLD);
+                                  cancels ? lrvx::OnOutage::CANCEL_ALL : lrvx::OnOutage::HOLD);
         std::fill_n(_reach.begin() + static_cast<std::ptrdiff_t>(at), trades, reach);
+        if (cancels)
+        {
+          _cancelsAllAt.insert(at);
+        }
+        if (isLate)
+        {
+          _startsLateAt.insert(at);
+        }
         at += trades;
-        reach = reach != Reach::Nothing ? Reach::Nothing : _dice.oneIn(3) ? partOfIt()
-                                                                          : Reach::All;
+        reach = _dice.pick(std::vector<Reach>{Reach::All, Reach::Nothing, partOfIt()});
       }
       at += 1 + static_cast<size_t>(_dice.below(6));
     }
@@ -5476,25 +5573,23 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
 
   void step()
   {
-    _steps << "\ntrade " << _now << " at " << market() << ", reach " << static_cast<int>(_reach[_now]);
-    settle();
+    finish();
     compareWithTheSimulator();
     for (int left = 1 + _dice.below(4); left > 0 && _wrong.str().empty(); --left)
     {
       _asked.asked.clear();
       _asked.saw.clear();
       const int what = _dice.below(14);
-      if (what < 4 || _ids.empty())
-      {
-        place();
-        continue;
-      }
-      OrderId id = _dice.oneIn(15) ? OrderId{777} : _dice.pick(_ids);
+      OrderId id = _dice.oneIn(15) || _ids.empty() ? OrderId{777} : _dice.pick(_ids);
       if (!_orders.empty() && !_dice.oneIn(5))
       {
         id = _dice.pick(_orders).first;
       }
-      if (what == 4)
+      if (what < 4 || _ids.empty())
+      {
+        place();
+      }
+      else if (what == 4)
       {
         const char gate = _dice.pick(std::string("kvr"));
         attach(gate, !_gates.has(gate));
@@ -5511,135 +5606,495 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       {
         modify(id);
       }
+      finish();
       compareWithTheSimulator();
     }
   }
 
-  double market() const { return _trades[_now].first; }
-  bool takesSubmits(size_t trade) const { return _reach[trade] == Reach::All || _reach[trade] == Reach::NoCancels; }
-  bool takesCancels(size_t trade) const { return _reach[trade] == Reach::All || _reach[trade] == Reach::NoSubmits; }
-  bool takesReplacements(size_t trade) const { return _reach[trade] == Reach::All; }
+  double market() const { return _trades[_met].first; }
 
-  // What the venue takes when it next takes anything.
-  Reach nextReach() const
-  {
-    const auto next = std::find_if(_reach.begin() + static_cast<std::ptrdiff_t>(_now), _reach.end(),
-                                   [](Reach reach)
-                                   { return reach != Reach::Nothing; });
-    return next == _reach.end() ? Reach::Nothing : *next;
-  }
+  // ── What the venue does by itself ──
 
-  void enter(Line& line, double lastTrade)
+  // The venue sees a trade, unless it is down.
+  void meet(size_t trade)
   {
-    line.isIn = true;
-    if (line.type == OrderType::TRAILING_STOP)
-    {
-      line.price = lastTrade - (line.side == Side::SELL ? 1 : -1) * line.trailing;
-    }
-  }
-
-  void land(Line& line, size_t trade)
-  {
-    while (!line.waiting.empty() && line.waiting.front().lands <= trade)
-    {
-      const Request& request = line.waiting.front();
-      line.price = request.price == 0 ? line.price : request.price;
-      line.left = request.quantity;
-      line.leftIsTheSimulators = request.filled > 0;
-      line.waiting.pop_front();
-    }
-  }
-
-  // The first trade after an outage: what was held back goes out before the
-  // trade is matched, and may be held back again.
-  void sendOnWhatWasHeld(size_t trade)
-  {
-    if (trade == 0 || _sentOnAt == trade || _reach[trade - 1] != Reach::Nothing || _reach[trade] == Reach::Nothing)
+    if (trade == _met && trade != 0)
     {
       return;
     }
-    _sentOnAt = trade;
-    if (takesReplacements(trade))
+    if (trade >= _trades.size())
     {
-      std::replace(_replacements.begin(), _replacements.end(), kHeld, trade + _replaceTakes);
+      _wrong << " an event after the last trade";
+      return;
     }
-    for (auto& [id, line] : _orders)
+    if (trade != 0 && _reach[trade] != Reach::All && _reach[trade] != _reach[trade - 1])
     {
-      if (line.lands == kHeld && takesSubmits(trade))
-      {
-        line.lands = trade + _submitTakes;
-        if (_submitTakes == 0)
-        {
-          enter(line, _lastTrade);
-        }
-      }
-      for (Request& request : line.waiting)
-      {
-        if (request.lands == kHeld && takesReplacements(trade))
-        {
-          request.lands = trade + _replaceTakes;
-          _seen.sentOn += request.filled > 0 && _replaceTakes != 0 ? 1 : 0;
-        }
-        else if (request.lands == kHeld)
-        {
-          _seen.heldAgain += request.filled > 0 ? 1 : 0;
-        }
-      }
-      if (_replaceTakes == 0)
-      {
-        land(line, trade);
-      }
-      if (line.cancelLands == kHeld && takesCancels(trade))
-      {
-        line.cancelLands = trade + _cancelTakes;
-      }
+      countWhatIsHeldAgain();
     }
-    if (_cancelTakes == 0)
+    _isStillUp = _startsLateAt.contains(trade) && _reach[trade - 1] != Reach::Nothing;
+    _isToCancelAll = _cancelsAllAt.contains(trade);
+    _met = trade;
+    _isMatched = false;
+    _arrived = 0;
+    if (_wrong.str().empty())
     {
-      eraseCancelled(trade);
+      _steps << "\ntrade " << trade << " at " << market() << " x " << _trades[trade].second << ", reach "
+             << static_cast<int>(_reach[trade]) << (_isStillUp ? ", late" : "") << (_isToCancelAll ? ", cancels all" : "");
     }
   }
 
-  void eraseCancelled(size_t trade)
+  void countWhatIsHeldAgain()
   {
-    std::erase_if(_orders, [&](const auto& line)
-                  { return line.second.cancelLands && *line.second.cancelLands <= trade; });
+    for (const auto& [id, line] : _orders)
+    {
+      _seen.heldAgain += std::count_if(line.waiting.begin(), line.waiting.end(), [](const Replacement& replacement)
+                                       { return !replacement.isSent && replacement.filled > 0; });
+    }
   }
 
-  // What landed since the last trade, and where the market pulled a trigger.
-  void settle()
+  void cancelWhatIsIn()
   {
-    if (_venue == Venue::CustomExecutor || _reach[_now] == Reach::Nothing)
+    ++_together;
+    std::vector<OrderId> ids;
+    for (const auto& [id, line] : _orders)
+    {
+      if (line.isIn)
+      {
+        ids.push_back(id);
+      }
+    }
+    for (const OrderId id : ids)
+    {
+      carryOut({What::Cancel, id, {}, _together});
+    }
+  }
+
+  // Does the next thing that comes without the market. False when there is none.
+  bool goOn(bool afterTheMarket = true)
+  {
+    if (_entering != 0)
+    {
+      enter(std::exchange(_entering, 0));
+      return true;
+    }
+    if (_reach[_met] != Reach::Nothing || _isStillUp)
+    {
+      const auto due = std::min_element(_onTheirWay.begin(), _onTheirWay.end(), [](const Request& a, const Request& b)
+                                        { return a.lands < b.lands; });
+      if (due != _onTheirWay.end() && due->lands <= _met)
+      {
+        const Request request = *due;
+        _onTheirWay.erase(due);
+        carryOut(request);
+        return request.together == 0 || !isNextTogether(request) || goOn();
+      }
+      _isStillUp = false;
+    }
+    if (std::exchange(_isToCancelAll, false))
+    {
+      cancelWhatIsIn();
+      return true;
+    }
+    for (size_t place = 0; place < _held.size(); ++place)
+    {
+      if (passes(_held[place], place))
+      {
+        const Request request = _held[place];
+        _held.erase(_held.begin() + static_cast<std::ptrdiff_t>(place));
+        goOut(request, place);
+        return true;
+      }
+    }
+    if (!afterTheMarket)
+    {
+      return false;
+    }
+    if (matchTheMarket())
+    {
+      return true;
+    }
+    if (!_fromEvents.empty())
+    {
+      const Request request = _fromEvents.front();
+      _fromEvents.pop_front();
+      send(request, _held.size());
+      return true;
+    }
+    return false;
+  }
+
+  bool matchTheMarket()
+  {
+    if (std::exchange(_isMatched, true))
+    {
+      return false;
+    }
+    trail();
+    return true;
+  }
+
+  void finish()
+  {
+    stopWaitingForWhatMayBeMissing();
+    while (_answers.empty() && _wrong.str().empty() && goOn())
+    {
+    }
+    if (_venue == Venue::CustomExecutor)
+    {
+      while (!_answers.empty())
+      {
+        _answers.clear();
+        finish();
+      }
+    }
+    if (!_answers.empty())
+    {
+      _wrong << " " << nameOf(_answers.front().status) << " " << _answers.front().id << " did not come";
+    }
+  }
+
+  void expect(Status status, OrderId id, const std::string& reason)
+  {
+    while (_answers.empty() && goOn())
+    {
+    }
+    if (_answers.empty())
+    {
+      _wrong << " nothing was to come";
+      return;
+    }
+    const Answer next = _answers.front();
+    for (auto answer = _answers.begin(); answer != _answers.end() && (answer == _answers.begin() || (next.together != 0 && answer->together == next.together)); ++answer)
+    {
+      if (answer->id == id && answer->status == status && answer->reasons.contains(reason))
+      {
+        _answers.erase(answer);
+        return;
+      }
+    }
+    if (next.mayBeMissing)
+    {
+      stopWaitingForWhatMayBeMissing();
+      expect(status, id, reason);
+      return;
+    }
+    _wrong << " " << nameOf(next.status) << " " << next.id << " " << *next.reasons.begin() << " was to come";
+  }
+
+  void stopWaitingForWhatMayBeMissing()
+  {
+    std::erase_if(_answers, [](const Answer& answer)
+                  { return answer.mayBeMissing; });
+  }
+
+  // The market fills or triggers after the venue has done what is due, except
+  // an order that has just come in or been moved.
+  Line* movedByTheMarket(OrderId id)
+  {
+    stopWaitingForWhatMayBeMissing();
+    if (_entering == id)
+    {
+      goOn();
+    }
+    if (_arrived != id)
+    {
+      while (_answers.empty() && goOn(false))
+      {
+      }
+      matchTheMarket();
+    }
+    if (!_answers.empty())
+    {
+      _wrong << " " << nameOf(_answers.front().status) << " " << _answers.front().id << " was to come before";
+    }
+    const auto line = _orders.find(id);
+    if (line == _orders.end() || !line->second.isIn)
+    {
+      _wrong << " " << id << " is not in";
+      return nullptr;
+    }
+    return &line->second;
+  }
+
+  void trigger(OrderId id)
+  {
+    if (Line* line = movedByTheMarket(id))
+    {
+      const bool isAbove = (line->type == OrderType::TAKE_PROFIT_MARKET) == (line->side == Side::SELL);
+      if (line->type == OrderType::LIMIT || (isAbove ? market() < line->price : market() > line->price))
+      {
+        _wrong << " the trigger is at " << line->price;
+      }
+      line->isTriggered = true;
+    }
+  }
+
+  void fill(OrderId id, double quantity, bool whole)
+  {
+    Line* line = movedByTheMarket(id);
+    if (line == nullptr)
     {
       return;
     }
-    sendOnWhatWasHeld(_now);
-    eraseCancelled(_now);
+    if (!line->isTriggered && (line->type != OrderType::LIMIT || (line->side == Side::BUY ? market() > line->price : market() < line->price)))
+    {
+      _wrong << " the order is at " << line->price;
+    }
+    line->left -= quantity;
+    if (line->left < 0 || whole != (line->left == 0))
+    {
+      _wrong << " " << line->left << " are left";
+    }
+    for (Replacement& replacement : line->waiting)
+    {
+      replacement.filled += quantity;
+    }
+    ++_seen.fills;
+    _seen.filledAtOnce += _arrived == id && !line->waiting.empty() ? 1 : 0;
+    if (whole)
+    {
+      tellWhoWaitsForAFilledOrder(id);
+      _orders.erase(id);
+    }
+  }
+
+  // Each request gets its answer, in any order. One that is only being sent as
+  // the order fills is late, or finds the order gone.
+  void tellWhoWaitsForAFilledOrder(OrderId id)
+  {
+    ++_together;
+    for (std::deque<Request>* requests : {&_onTheirWay, &_held, &_fromEvents})
+    {
+      for (size_t place = 0; place < requests->size();)
+      {
+        const Request request = (*requests)[place];
+        const bool isWaiting = requests == &_onTheirWay;
+        const bool isSent = isWaiting || passes(request, requests == &_held ? place : _held.size());
+        if (isSent && request.id == id)
+        {
+          refuse(request, isWaiting);
+          requests->erase(requests->begin() + static_cast<std::ptrdiff_t>(place));
+          continue;
+        }
+        if (isSent && std::count(request.all.begin(), request.all.end(), id) != 0)
+        {
+          refuse({What::Cancel, id}, false);
+        }
+        ++place;
+      }
+    }
+  }
+
+  void refuse(const Request& request, bool isWaiting)
+  {
+    if (request.what == What::Cancel)
+    {
+      // A cancel-all has nothing to add to a cancel that is on its way.
+      const bool isAnother = request.together != 0 && std::any_of(_answers.begin(), _answers.end(), [&](const Answer& answer)
+                                                                  { return answer.status == Status::REJECTED; });
+      const bool mayBeMissing = isAnother || !isWaiting;
+      _answers.insert(mayBeMissing ? _answers.end() : _answers.begin(),
+                      {Status::REJECTED, request.id, {"late_cancel_after_fill"}, _together, mayBeMissing});
+      return;
+    }
+    std::set<std::string> reasons{"late_replace_after_fill"};
+    if (_orders.at(request.id).isTriggered)
+    {
+      reasons.insert("late_replace_after_trigger");
+    }
+    if (!isWaiting)
+    {
+      reasons.insert("unknown_order");
+    }
+    _answers.insert(isWaiting ? _answers.begin() : _answers.end(), {Status::REPLACE_REJECTED, request.id, reasons, _together});
+  }
+
+  void trail()
+  {
+    if (_reach[_met] == Reach::Nothing)
+    {
+      return;
+    }
+    _lastSeen = market();
     for (auto& [id, line] : _orders)
     {
-      if (!line.isIn && line.lands <= _now)
-      {
-        enter(line, market());
-      }
-      land(line, _now);
-      if (line.isIn && line.type == OrderType::TRAILING_STOP)
+      if (line.isIn && line.type == OrderType::TRAILING_STOP && _venue != Venue::CustomExecutor)
       {
         const double sign = line.side == Side::SELL ? 1 : -1;
         line.price = sign * std::max(sign * line.price, sign * market() - line.trailing);
       }
-      if (const Order* live = _runner.executor().findOrder(id); line.leftIsTheSimulators && live != nullptr)
+    }
+  }
+
+  void enter(OrderId id)
+  {
+    Line& line = _orders.at(id);
+    line.isIn = true;
+    _arrived = id;
+    if (line.type == OrderType::TRAILING_STOP && _venue != Venue::CustomExecutor)
+    {
+      line.price = (_reach[_met] == Reach::Nothing ? _lastSeen : market()) - (line.side == Side::SELL ? 1 : -1) * line.trailing;
+    }
+  }
+
+  // ── What becomes of a request ──
+
+  // Whether the venue takes it now, with this many held before it. One about an
+  // order waits behind an earlier one about it, a cancel not behind a
+  // replacement. All are cancelled one by one.
+  bool passes(const Request& request, size_t before) const
+  {
+    const Reach reach = _reach[_met];
+    const bool isSubmit = request.what == What::Submit;
+    const bool isReplace = request.what == What::Replace;
+    if (reach != Reach::All && (reach == Reach::Nothing || isReplace || isSubmit == (reach == Reach::NoSubmits)))
+    {
+      return false;
+    }
+    return request.what == What::CancelAll ||
+           std::none_of(_held.begin(), _held.begin() + static_cast<std::ptrdiff_t>(before), [&](const Request& earlier)
+                        { return earlier.id == request.id && (isReplace || earlier.what != What::Replace); });
+  }
+
+  // The strategy asks for it. From inside an event it comes after everything
+  // that is being done.
+  void ask(const Request& request)
+  {
+    if (!_isInAnEvent)
+    {
+      send(request, _held.size());
+    }
+    else
+    {
+      (_isMatched ? _fromEvents : _held).push_back(request);
+    }
+  }
+
+  void send(const Request& request, size_t place)
+  {
+    if (passes(request, place))
+    {
+      goOut(request, place);
+    }
+    else
+    {
+      _held.insert(_held.begin() + static_cast<std::ptrdiff_t>(place), request);
+    }
+  }
+
+  void goOut(Request request, size_t place)
+  {
+    if (request.what == What::Submit)
+    {
+      _answers.push_back({Status::SUBMITTED, request.id});
+      request.lands = _met + _submitTakes;
+      if (_submitTakes == 0)
       {
-        line.left = (live->quantity - live->filledQuantity).toDouble();
-        line.leftIsTheSimulators = false;
+        carryOut(request);
+        return;
       }
     }
-    _lastTrade = market();
-    _settled = _now;
+    else if (request.what == What::CancelAll)
+    {
+      ++_together;
+      for (const OrderId id : request.all)
+      {
+        if (_orders.contains(id))
+        {
+          const size_t held = _held.size();
+          send({What::Cancel, id, {}, _together}, place);
+          place += _held.size() - held;
+        }
+      }
+      return;
+    }
+    else if (!_orders.contains(request.id))
+    {
+      if (request.what == What::Replace)
+      {
+        _answers.push_back({Status::REPLACE_REJECTED, request.id, {"unknown_order"}});
+      }
+      return;
+    }
+    else
+    {
+      size_t takes = _cancelTakes;
+      if (request.what == What::Replace)
+      {
+        takes = _replaceTakes;
+        std::deque<Replacement>& waiting = _orders.at(request.id).waiting;
+        const auto replacement = std::find_if(waiting.begin(), waiting.end(), [](const Replacement& each)
+                                              { return !each.isSent; });
+        replacement->isSent = true;
+        _seen.sentOn += replacement->filled > 0 && takes != 0 ? 1 : 0;
+      }
+      const auto submit = std::find_if(_onTheirWay.begin(), _onTheirWay.end(), [&](const Request& before)
+                                       { return before.what == What::Submit && before.id == request.id; });
+      request.lands = std::max(_met + takes, submit == _onTheirWay.end() ? 0 : submit->lands);
+      _seen.overtakenCancels += std::count_if(_onTheirWay.begin(), _onTheirWay.end(), [&](const Request& before)
+                                              { return before.what == What::Cancel && before.id == request.id && before.lands > request.lands; });
+      if (request.lands == _met)
+      {
+        carryOut(request);
+        return;
+      }
+    }
+    _onTheirWay.push_back(request);
+  }
+
+  bool isOnItsWay(What what, OrderId id) const
+  {
+    return std::any_of(_onTheirWay.begin(), _onTheirWay.end(), [&](const Request& request)
+                       { return request.what == what && request.id == id; });
+  }
+
+  bool isNextTogether(const Request& request) const
+  {
+    return std::any_of(_onTheirWay.begin(), _onTheirWay.end(), [&](const Request& next)
+                       { return next.together == request.together && next.lands == request.lands; });
+  }
+
+  void carryOut(const Request& request)
+  {
+    if (request.what == What::Submit)
+    {
+      _answers.push_back({Status::ACCEPTED, request.id});
+      _entering = request.id;
+      return;
+    }
+    if (request.what == What::Cancel)
+    {
+      _answers.push_back({Status::CANCELED, request.id, {""}, request.together});
+      drop(request.id);
+      return;
+    }
+    Line& line = _orders.at(request.id);
+    const Replacement replacement = line.waiting.front();
+    line.waiting.pop_front();
+    line.price = replacement.price == 0 && _venue != Venue::CustomExecutor ? line.price : replacement.price;
+    line.left = replacement.quantity - replacement.filled;
+    _seen.landedAfterFills += replacement.filled > 0 ? 1 : 0;
+    _seen.endedAtZero += line.left <= 0 ? 1 : 0;
+    _arrived = request.id;
+    _answers.push_back({Status::REPLACED, request.id});
+    if (line.left <= 0)
+    {
+      _answers.push_back({Status::CANCELED, request.id});
+      drop(request.id);
+    }
+  }
+
+  // The order is cancelled, and nobody is told about what was on its way to it.
+  void drop(OrderId id)
+  {
+    std::erase_if(_onTheirWay, [&](const Request& request)
+                  { return request.id == id; });
+    _orders.erase(id);
   }
 
   void compareWithTheSimulator()
   {
-    if (_venue == Venue::CustomExecutor)
+    if (_venue == Venue::CustomExecutor || !_wrong.str().empty())
     {
       return;
     }
@@ -5696,6 +6151,15 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     return (worksAtATrigger(order.type) ? order.triggerPrice : order.price).toDouble();
   }
 
+  // ── What the strategy does ──
+
+  // The id of a new order is known from its first event, or once it is sent.
+  void takeIn(OrderId id)
+  {
+    _orders[id] = *std::exchange(_placing, nullptr);
+    ask({What::Submit, id});
+  }
+
   void place()
   {
     if (market() != kMarket)
@@ -5707,12 +6171,12 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     // A trade is a sell into the bid: only a buy limit is filled in part.
     line.side = _dice.oneIn(what > 3 ? 4 : 2) ? Side::SELL : Side::BUY;
     line.left = 2 + _dice.below(6);
-    line.lands = takesSubmits(_now) ? _now + _submitTakes : kHeld;
     const double up = line.side == Side::BUY ? 1 : -1;
     line.price = kMarket - up * 10;
-    line.isIn = line.lands == _now;
     _asked.refusing = _dice.pick(std::string("kvr---"));
-    _placing = &line;
+    const auto [asked, passes] = _gates.ask(_asked.refusing);
+    _placing = passes ? &line : nullptr;
+    _steps << "\n place";
     OrderId id = 0;
     if (what == 0)
     {
@@ -5729,7 +6193,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     {
       line.type = OrderType::TRAILING_STOP;
       line.trailing = 5;
-      line.price = _venue != Venue::CustomExecutor && line.isIn ? kMarket + up * 5 : 0;
+      line.price = 0;
       id = _strategy.emitTrailingStop(_symbol, line.side, px(line.trailing), qty(line.left));
     }
     else if (what == 3 && _venue == Venue::CustomExecutor)
@@ -5744,78 +6208,37 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       id = line.side == Side::BUY ? _strategy.emitLimitBuy(_symbol, px(line.price), qty(line.left))
                                   : _strategy.emitLimitSell(_symbol, px(line.price), qty(line.left));
     }
-    _placing = nullptr;
-    _steps << "\n place " << id << " type " << static_cast<int>(line.type) << " side " << static_cast<int>(line.side)
+    _steps << "\n   is " << id << ": type " << static_cast<int>(line.type) << " side " << static_cast<int>(line.side)
            << " at " << line.price << " x " << line.left << ", refusing: " << _asked.refusing;
     _ids.push_back(id);
-    const auto [asked, passes] = _gates.ask(_asked.refusing);
+    if (_placing != nullptr)
+    {
+      takeIn(id);
+    }
     if (_asked.asked != asked)
     {
       _wrong << " asked '" << _asked.asked << "', want '" << asked << "'";
-    }
-    if (passes)
-    {
-      _orders[id] = line;
-    }
-  }
-
-  bool canBeCancelled(const Line& line) const
-  {
-    if (!line.isIn)
-    {
-      return line.lands == kHeld && _submitTakes == 0 && nextReach() == Reach::All;
-    }
-    return !line.cancelLands || _cancelTakes == 0;
-  }
-
-  void takeOff(OrderId id)
-  {
-    if (takesCancels(_now) && _cancelTakes == 0)
-    {
-      _orders.erase(id);
-    }
-    else
-    {
-      _orders[id].cancelLands = takesCancels(_now) ? _now + _cancelTakes : kHeld;
     }
   }
 
   void cancel(OrderId id)
   {
-    const auto line = _orders.find(id);
-    if (line != _orders.end() && !canBeCancelled(line->second))
-    {
-      return;
-    }
     _steps << "\n cancel " << id;
+    _seen.canceledBeforeAccepted += isOnItsWay(What::Submit, id) ? 1 : 0;
+    ask({What::Cancel, id});
     _strategy.emitCancel(id);
-    if (line != _orders.end())
-    {
-      takeOff(id);
-    }
   }
 
   void cancelAll()
   {
-    if (nextReach() == Reach::NoCancels)
-    {
-      return;
-    }
-    std::vector<OrderId> ids;
+    _steps << "\n cancel all";
+    Request request{What::CancelAll, 0};
     for (const auto& [id, line] : _orders)
     {
-      if (!canBeCancelled(line))
-      {
-        return;
-      }
-      ids.push_back(id);
+      request.all.push_back(id);
     }
-    _steps << "\n cancel all";
+    ask(request);
     _strategy.emitCancelAll(_symbol);
-    for (const OrderId id : ids)
-    {
-      takeOff(id);
-    }
   }
 
   void modify(OrderId id)
@@ -5833,7 +6256,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       newPrice = 0;
     }
     const double newQuantity =
-        std::max(0.5, _dice.pick(std::vector<double>{left, left, left + 0.5, left - 0.5, left + 2, 1, 50}));
+        std::max(0.5, _dice.pick(std::vector<double>{left, left, left + 0.5, left - 0.5, left + 2, 0.5, 1, 1, 50}));
     const bool keepsTheTrigger =
         line.type == OrderType::TRAILING_STOP && newPrice == 0 && _venue != Venue::CustomExecutor;
     const bool restsBelow = (line.type == OrderType::LIMIT || line.type == OrderType::TAKE_PROFIT_MARKET) == (line.side == Side::BUY);
@@ -5844,29 +6267,11 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
     const bool addsRisk = known && ((newPrice != price && !keepsTheTrigger) || newQuantity > left);
     _asked.refusing = _dice.pick(std::string("kvr---"));
-    if (known && ((!line.isIn && _submitTakes != 0) || (_replaceTakes != 0 && replacementsOnTheirWay() == 2)))
-    {
-      if (!addsRisk || _gates.none())
-      {
-        return;
-      }
-      _asked.refusing = _gates.last();
-    }
     const auto [asked, passes] = addsRisk ? _gates.ask(_asked.refusing) : std::pair{std::string(), true};
     _steps << "\n modify " << id << " to " << newPrice << " x " << newQuantity << ", refusing: " << _asked.refusing;
-    if (known && passes)
+    if (passes)
     {
-      Line& now = at->second;
-      if (takesReplacements(_now) && _replaceTakes == 0)
-      {
-        now.price = keepsTheTrigger ? line.price : newPrice;
-        now.left = newQuantity;
-      }
-      else
-      {
-        now.waiting.push_back({takesReplacements(_now) ? _now + _replaceTakes : kHeld, newPrice, newQuantity});
-        _replacements.push_back(now.waiting.back().lands);
-      }
+      replace(id, newPrice, newQuantity);
     }
     _drops.clear();
     _custom.replaced.clear();
@@ -5894,6 +6299,17 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
   }
 
+  void replace(OrderId id, double price, double quantity)
+  {
+    if (const auto line = _orders.find(id); line != _orders.end())
+    {
+      line->second.waiting.push_back({price, quantity});
+      _seen.severalWait += line->second.waiting.size() > 2 ? 1 : 0;
+      _seen.sentBeforeAccepted += isOnItsWay(What::Submit, id) ? 1 : 0;
+    }
+    ask({What::Replace, id});
+  }
+
   void compareTheAsked(OrderId id, const Line& line, double price, double quantity, const std::string& asked, bool passes)
   {
     if (_asked.asked != asked)
@@ -5916,33 +6332,45 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
   }
 
-  // The order is in no book while it is submitted, accepted or triggered. The
-  // Modify is always refused, and in the middle of whatever led to the event.
-  void modifyInItsEvent(const Order& order, size_t& seen)
+  // The order is in no book while it is submitted, accepted or triggered.
+  void changeInItsEvent(OrderId id, size_t& seen)
   {
-    if (!_stepping)
-    {
-      sendOnWhatWasHeld(_now + 1);
-    }
-    const auto at = _orders.find(order.id);
-    const Line* line = at != _orders.end() ? &at->second : _placing;
-    if (line == nullptr || _gates.none() || _dice.oneIn(2) || !_wrong.str().empty())
+    const auto at = _orders.find(id);
+    if (at == _orders.end() || _dice.oneIn(2) || !_wrong.str().empty())
     {
       return;
     }
+    if (_dice.oneIn(6))
+    {
+      const bool outer = std::exchange(_isInAnEvent, true);
+      cancel(id);
+      _isInAnEvent = outer;
+      ++_seen.canceledInItsEvent;
+      return;
+    }
+    const Line line = at->second;
     // A trailing stop has no trigger until it is in, and another one after that.
-    const bool isMoved = line->type != OrderType::TRAILING_STOP && _dice.oneIn(2);
-    const double price = line->askedPrice() + (isMoved ? 1 : 0);
-    const double quantity = line->askedLeft() + (isMoved ? 0 : 0.5);
+    const bool isMoved = line.type != OrderType::TRAILING_STOP && _dice.oneIn(2);
+    const double price = line.askedPrice() + (isMoved ? 1 : 0);
+    const double quantity = std::max(0.5, line.askedLeft() + (isMoved ? 0 : _dice.pick(std::vector<double>{0.5, 0.5, -0.5})));
     const AskedGates askedBefore = std::exchange(_asked, AskedGates{});
     const std::vector<std::string> dropsBefore = std::exchange(_drops, {});
-    _asked.refusing = _gates.last();
-    _steps << "\n in an event of " << order.id << ": modify to " << price << " x " << quantity;
-    _strategy.emitModify(order.id, px(price), qty(quantity));
-    compareTheAsked(order.id, *line, price, quantity, _gates.ask(_asked.refusing).first, false);
+    _asked.refusing = _gates.none() || _dice.oneIn(2) ? '-' : _gates.last();
+    const bool addsRisk = isMoved || quantity > line.askedLeft();
+    const auto [asked, passes] = addsRisk ? _gates.ask(_asked.refusing) : std::pair{std::string(), true};
+    _steps << "\n in this event: modify to " << price << " x " << quantity << (passes ? "" : ", refused");
+    const bool outer = std::exchange(_isInAnEvent, true);
+    if (passes)
+    {
+      replace(id, price, quantity);
+    }
+    _strategy.emitModify(id, px(price), qty(quantity));
+    _isInAnEvent = outer;
+    compareTheAsked(id, line, price, quantity, asked, passes);
     _asked = askedBefore;
     _drops = dropsBefore;
     ++seen;
+    _seen.sentInItsEvent += passes ? 1 : 0;
   }
 
   bool isWhatItBecomes(const Order& order, const Line& line, double price, double quantity) const
@@ -5951,12 +6379,6 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
            workingPrice(order) == price && order.quantity.toDouble() == quantity &&
            order.trailingOffset.toDouble() == line.trailing &&
            (line.type != OrderType::STOP_LIMIT || order.triggerPrice.toDouble() == line.stopLimitTrigger);
-  }
-
-  long replacementsOnTheirWay() const
-  {
-    return std::count_if(_replacements.begin(), _replacements.end(), [&](size_t due)
-                         { return due > _settled; });
   }
 
   Venue _venue;
@@ -5973,19 +6395,32 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
   RecordingExecutor _custom;
   lrvx::VenueAvailability _outages;
   std::vector<Reach> _reach;  // by trade
+  // By the first trade of an outage.
+  std::set<size_t> _cancelsAllAt;
+  std::set<size_t> _startsLateAt;
   std::vector<std::pair<double, double>> _trades;
   size_t _submitTakes{0};  // in trades
   size_t _replaceTakes{0};
   size_t _cancelTakes{0};
-  size_t _now{0};
-  size_t _settled{0};   // the last trade the venue saw
-  size_t _sentOnAt{0};  // the last one that ended an outage
+  size_t _next{0};  // the first trade the strategy has not seen
+  size_t _met{std::numeric_limits<size_t>::max()};
+  double _lastSeen{kMarket};  // by the venue
   bool _stepping{false};
-  double _lastTrade{0};
+  bool _isInAnEvent{false};
   AttachedGates _gates;
   std::map<OrderId, Line> _orders;
   const Line* _placing{nullptr};
-  std::vector<size_t> _replacements;  // where each one ever sent lands
+  // In the order they were made.
+  std::deque<Request> _held;
+  std::deque<Request> _onTheirWay;
+  std::deque<Request> _fromEvents;
+  std::deque<Answer> _answers;  // to come, before anything else is done
+  size_t _together{0};
+  OrderId _entering{0};        // is in once its ACCEPTED is over
+  OrderId _arrived{0};         // the last one that came in or was moved
+  bool _isStillUp{false};      // for what is due before the outage starts
+  bool _isToCancelAll{false};  // as the outage starts
+  bool _isMatched{false};      // against the trade that was met
   std::vector<OrderId> _ids;
   std::vector<std::string> _drops;
   std::ostringstream _steps;
@@ -6013,12 +6448,23 @@ TEST_P(RandomBacktestSequences, FollowTheRule)
     EXPECT_GT(seen.whenSubmitted, kSequences / 2);
     EXPECT_GT(seen.whenAccepted, kSequences / 2);
     EXPECT_GT(seen.whenTriggered, kSequences / 20);
+    EXPECT_GT(seen.sentInItsEvent, kSequences);
+    EXPECT_GT(seen.canceledInItsEvent, kSequences / 2);
   }
   const bool hasOutages = GetParam() == Venue::Outages || GetParam() == Venue::OutagesAndLatency;
   if (hasOutages || GetParam() == Venue::Latency)
   {
     EXPECT_GT(seen.waited, kSequences / 2);
     EXPECT_GT(seen.filledMeanwhile, kSequences / 50);
+    EXPECT_GT(seen.severalWait, kSequences);
+    EXPECT_GT(seen.landedAfterFills, kSequences / 20);
+    EXPECT_GT(seen.endedAtZero, kSequences / 100);
+  }
+  if (GetParam() == Venue::Latency || GetParam() == Venue::OutagesAndLatency)
+  {
+    EXPECT_GT(seen.sentBeforeAccepted, kSequences);
+    EXPECT_GT(seen.canceledBeforeAccepted, kSequences / 4);
+    EXPECT_GT(seen.overtakenCancels, kSequences / 5);
   }
   if (hasOutages)
   {

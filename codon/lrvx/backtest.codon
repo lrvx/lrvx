@@ -237,9 +237,9 @@ OUTAGE_EXPIRE_GTC_AFTER: int = 2
 class VenueAvailability:
     """Venue downtime model. Attach to `SimulatedExecutor` via
     `set_venue_availability(va)` to make submit / cancel / replace
-    buffer during outages and market-data callbacks be silently
-    dropped (feed gap). Buffered requests flush at the recovery edge
-    in FIFO order."""
+    wait during outages and market-data callbacks be silently
+    dropped (feed gap). What waited is sent on, in the order it was
+    made, at the first event of the market after the outage."""
 
     _h: cobj
 
@@ -272,7 +272,9 @@ class VenueAvailability:
                            degradation_latency_multiplier: float = 1.0,
                            wrong_side_recovery_bps: float = 0.0):
         """outage_type: 0=Total, 1=SubmitOnlyDown, 2=CancelOnlyDown,
-        3=SlowDegradation, 4=StaleBook, 5=WrongSideRecovery."""
+        3=SlowDegradation, 4=StaleBook, 5=WrongSideRecovery.
+        `on_open_orders` applies to 0 and 5, which take the whole
+        venue down."""
         lrvx_venue_availability_schedule_outage_ex(
             self._h, i64(start_ns), i64(duration_ns), u8(outage_type),
             u8(on_open_orders), i64(gtc_ttl_ns),

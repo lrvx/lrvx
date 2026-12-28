@@ -31,6 +31,18 @@ class CompositeOrderLogic : public IOrderExecutionListener
     _ocoLinks[id2] = id1;
   }
 
+  bool isLinked(OrderId id) const { return _ocoLinks.contains(id); }
+
+  // The order goes on under another id, and so does its link.
+  void renameOrder(OrderId from, OrderId to)
+  {
+    if (auto node = _ocoLinks.extract(from))
+    {
+      _ocoLinks[node.mapped()] = to;
+      _ocoLinks[to] = node.mapped();
+    }
+  }
+
   void onOrderFilled(const Order& order) override { handleOCO(order.id); }
 
   void onOrderCanceled(const Order& order) override { handleOCO(order.id); }

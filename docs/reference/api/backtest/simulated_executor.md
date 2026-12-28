@@ -194,12 +194,15 @@ bool hasRateLimitPolicy() const noexcept;
 RateLimitPolicy& rateLimitPolicy();
 ```
 
-Submit, cancel and replace issued while the venue is down are buffered and flushed at the recovery
-edge in FIFO order. Market-data callbacks (`onTrade`, `onBookUpdate`, `onBar`) are silently dropped
-during an outage, so the strategy sees a feed gap.
+Submit, cancel and replace issued while the venue does not take them wait, and are sent on in the
+order they were made at the first event of the market after the outage. Market-data callbacks
+(`onTrade`, `onBookUpdate`, `onBar`) are silently dropped while the venue is down, so the strategy
+sees a feed gap. After `setVenueAvailability(nullptr)` whatever still waits is sent on at the next
+event or request. See [Simulate venue downtime](../../../how-to/venue-downtime.md).
 
 Submit, cancel and replace consult the rate-limit policy first; an overflow emits
-`OrderEventStatus::REJECTED_RATE_LIMIT` and the action is not committed.
+`OrderEventStatus::REJECTED_RATE_LIMIT` and the action is not committed. `cancelAllOrders` and the
+cancel of the other leg of an OCO or a bracket spend nothing.
 
 ### Queue tuning
 
@@ -364,7 +367,9 @@ With queue simulation enabled, non-crossing limits are registered in an `OrderQu
 
 ### Conditional orders
 
-Stop, take-profit, and trailing-stop orders are stored separately and checked on each market update.
+Stop, take-profit, and trailing-stop orders are stored separately and checked at each event of
+the market against the price of the last trade. A bar counts as trades at its prices; the prices of a
+book do not trigger anything.
 
 | Type | Trigger condition |
 |------|-------------------|
@@ -384,7 +389,8 @@ pays the adverse extreme: a sell stop armed at 95 on a bar that traded down to 9
 the replacement's trigger, limit and quantity. The replacement must keep the order's type
 (`replace_changes_order_type` otherwise). For a trailing stop a non-zero `triggerPrice` on the
 replacement becomes the current trigger, and trailing continues from there. `replaceOrder` on an id
-that is neither resting nor waiting emits `REPLACE_REJECTED` with `unknown_order`.
+that is neither resting nor waiting emits `REPLACE_REJECTED` with `unknown_order`: `order.id` is the
+id that was asked for, `newOrder` the replacement.
 
 A trailing stop is bounded by its moving trigger, which is written onto the order as it fires, so
 the `TRIGGERED` event reports the arming price. A stop-limit is additionally capped by its own limit;
@@ -400,7 +406,8 @@ params.order2 = orderB;
 executor.submitOCO(params);
 ```
 
-When one order fills, the other is canceled automatically.
+When one order ends, by a fill, a cancel or its GTD time, the other is canceled right after it, also
+when it is still on its way to the venue. A rejected one leaves the other in place.
 
 ### Trailing stop
 

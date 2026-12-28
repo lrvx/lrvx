@@ -15,9 +15,9 @@ account with sub-accounts see [Multi-account STP](#multi-account-stp).
 |------------------|-------------------------------------------------------------------|
 | `none` (default) | Self-match allowed (legacy behaviour).                              |
 | `cancel_newest`  | Reject the incoming order with reason `stp_cancel_newest`.          |
-| `cancel_oldest`  | Cancel the resting order; the incoming order proceeds normally.      |
+| `cancel_oldest`  | Cancel every resting order the incoming one would trade with; the incoming order proceeds normally. |
 | `cancel_both`    | Cancel the resting order and reject the incoming one.                |
-| `decrement`      | Cancel the smaller side fully; reduce the larger side by the smaller's qty. |
+| `decrement`      | Cancel the smaller side fully; reduce the larger side by the smaller's qty. Goes on through the resting orders, the best price first, while something of the incoming order is left. |
 
 `decrement` is the most permissive — neither leg blocks the other
 completely, both books shrink toward zero. The other three modes
@@ -100,11 +100,9 @@ separate executors.
 
 ## Notes
 
-- The crossing check uses limit price only. A market order against
-  the same account's resting limit triggers STP if the resting price
-  is on the opposite side; without a price the simulator skips the
-  check (market orders never match against the queue tracker in the
-  current simulator anyway, so this corner is theoretical).
+- The crossing check uses limit price only. An order without a price,
+  such as a market order, is not checked: in the simulator it trades
+  with the book, never with another order of yours.
 - `decrement` mode mutates the resting order's quantity in place
   when the incoming order is smaller. The smaller side's
   REJECTED event carries reason `stp_decrement_newest`; the larger
