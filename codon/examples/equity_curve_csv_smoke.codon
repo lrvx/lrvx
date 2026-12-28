@@ -1,0 +1,33 @@
+# Smoke test: BacktestResult.write_equity_curve_csv writes the curve, and
+# returns False when the file cannot be written.
+
+import os
+
+from lrvx.backtest import BacktestResult
+
+
+def check(label: str, ok: bool):
+    if not ok:
+        print("FAIL: " + label)
+        raise ValueError("smoke fail: " + label)
+    print("ok: " + label)
+
+
+root = "/tmp/codon_equity_curve_csv_smoke"
+os.system("rm -rf " + root)
+os.system("mkdir -p " + root)
+
+result = BacktestResult(initial_capital=10000.0)
+result.record_fill(1, 1, "buy", 100.0, 1.0, 1000000000)
+result.record_fill(2, 1, "sell", 101.0, 1.0, 2000000000)
+check("the curve has points", result.equity_curve_size() > 0)
+
+path = root + "/equity.csv"
+check("writing returns True", result.write_equity_curve_csv(path))
+with open(path) as f:
+    lines = [line.strip() for line in f]
+check("the first line is the header", lines[0] == "timestamp_ns,equity,drawdown_pct")
+check("one line per point", len(lines) == result.equity_curve_size() + 1)
+
+check("a directory that does not exist returns False",
+      not result.write_equity_curve_csv(root + "/missing/equity.csv"))
