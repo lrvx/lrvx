@@ -279,7 +279,7 @@ writer.close()
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side)` | `bool` | Write a trade record |
+| `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side)` | `bool` | Write a trade record. `trade_id` is an `int` or a `u64` |
 | `write_book(exchange_ts_ns, recv_ts_ns, seq, symbol_id, is_snapshot, bids, asks, update_type=None)` | `bool` | Write a book update; `bids` / `asks` are `(price_raw, qty_raw)` tuples |
 | `flush()` | `None` | Flush to disk |
 | `close()` | `None` | Close and finalize |
@@ -315,7 +315,7 @@ A directory that does not exist raises `ValueError` with its path; one without s
 
 `DatasetSummary` fields: `first_event_ns`, `last_event_ns`, `total_events`, `segment_count`, `total_bytes`, `duration_seconds`.
 
-`TradeRecord` fields: `exchange_ts_ns`, `recv_ts_ns`, `price_raw`, `qty_raw`, `trade_id`, `symbol_id`, `side`. Methods: `price()`, `qty()`, `is_buy()`.
+`TradeRecord` fields: `exchange_ts_ns`, `recv_ts_ns`, `price_raw`, `qty_raw`, `trade_id`, `symbol_id`, `side`. `trade_id` is a `u64`, because ids go up to 2^64 - 1; the other fields are `int`. Methods: `price()`, `qty()`, `is_buy()`.
 
 `BBO` fields: `exchange_ts_ns`, `recv_ts_ns`, `seq`, `symbol_id`, `event_type` (0=snapshot, 1=delta, 2=top-of-book — the record byte, not the frame type), `bid_price_raw`, `bid_qty_raw`, `ask_price_raw`, `ask_qty_raw`. Methods: `bid_price()`, `ask_price()`, `bid_qty()`, `ask_qty()`.
 

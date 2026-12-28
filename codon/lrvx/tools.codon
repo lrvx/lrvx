@@ -830,8 +830,9 @@ class DataWriter:
             output_dir.c_str(), u64(max_segment_mb), u8(exchange_id))
 
     def write_trade(self, exchange_ts_ns: int, recv_ts_ns: int,
-                    price: float, qty: float, trade_id: int,
+                    price: float, qty: float, trade_id,
                     symbol_id: int, side: int) -> bool:
+        """trade_id is an int or, as the readers return it, a u64."""
         return lrvx_data_writer_write_trade(
             self._h, i64(exchange_ts_ns), i64(recv_ts_ns), price, qty,
             u64(trade_id), u32(symbol_id), u8(side)) != u8(0)
@@ -987,7 +988,7 @@ class TradeRecord:
     recv_ts_ns: int
     price_raw: int
     qty_raw: int
-    trade_id: int
+    trade_id: u64
     symbol_id: int
     side: int  # 0=buy, 1=sell
 
@@ -1245,7 +1246,7 @@ class DataReader:
                 recv_ts_ns=int(lp[1]),
                 price_raw=int(lp[2]),
                 qty_raw=int(lp[3]),
-                trade_id=int(lp[4]),
+                trade_id=u64(lp[4]),
                 symbol_id=int(up[10]),   # byte offset 40 -> u32 index 10
                 side=int(bp[44])
             ))
@@ -1392,7 +1393,7 @@ class DataReader:
                 recv_ts_ns=int(lp[1]),
                 price_raw=int(lp[2]),
                 qty_raw=int(lp[3]),
-                trade_id=int(lp[4]),
+                trade_id=u64(lp[4]),
                 symbol_id=int(up[10]),
                 side=int(bp[44])
             ))
@@ -1687,7 +1688,7 @@ class MergedTapeReader:
                 recv_ts_ns=int(lp[1]),
                 price_raw=int(lp[2]),
                 qty_raw=int(lp[3]),
-                trade_id=int(lp[4]),
+                trade_id=u64(lp[4]),
                 symbol_id=int(up[10]),   # byte offset 40
                 side=int(bp[44]),
             ))
