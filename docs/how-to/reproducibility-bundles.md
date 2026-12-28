@@ -42,6 +42,18 @@ lrvx bundle pack \
 
 Pack runs the strategy through the supplied tape with the given config, captures the fill sequence as `expected_output.json`, and writes the bundle. The tarball is reproducible-friendly: same inputs produce a manifest with the same SHAs.
 
+### Slippage
+
+`--slippage-model` picks the simulator's slippage, and each model takes its size from its own option:
+
+| Model | Option | Fill moves by |
+|---|---|---|
+| `fixed_ticks` | `--slippage-ticks N`, with `--tick-size` as the price of one tick | N ticks |
+| `fixed_bps` | `--slippage-bps B` | B basis points of the price |
+| `volume_impact` | `--slippage-impact C` | C times the price times the order's share of the touch quantity |
+
+A model without its option, or with a size that is not positive, stops pack with a message and exit code 2, and so does a size option of another model: either would pack a run with a slippage other than the one asked for. Pack replays the tape's trades only, so a run has no touch quantity and `volume_impact` moves no fill there.
+
 ### The tick
 
 Pack learns the symbol's tick from `--tick-size` (`pack_bundle(tick_size=...)`) and nowhere else; it reads nothing about the tick from the tape. Without it the symbol is registered with no declared tick, so order and trigger prices are not checked against one -- the same as running the strategy on a symbol registered without `tick_size`. With it, prices off that tick are refused at pack and at every replay. The manifest records the choice as `tick_size_declared` (with `tick_size` beside it, 0.01 when none was declared).
