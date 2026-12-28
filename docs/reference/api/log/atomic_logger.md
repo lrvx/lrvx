@@ -122,6 +122,14 @@ second on a busy logger, which is why the name carries milliseconds and why the
 suffix exists at all. Without them the second rename of a given second silently
 replaces the first archive.
 
+A new logger appends to the file that the previous run left, so a restart after
+a crash keeps the log with the reason. The size of that file counts towards
+`maxFileSize`: a file that is already over the limit is archived before the
+first new line is written.
+
+If the rename fails, the logger continues in the old file and tries again after
+another `maxFileSize` bytes.
+
 ## Notes
 
 * Buffer overflow behavior depends on `OverflowPolicy`
