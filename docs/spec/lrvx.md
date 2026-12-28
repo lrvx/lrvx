@@ -40,7 +40,7 @@ Segments are independently parseable; both sidecars are conveniences, not requir
 
 `.manifest` is a **binary** file — see [Manifest](#manifest) — not JSON. It can be rebuilt from the segments at any time.
 
-`metadata.json` is the only JSON sidecar. It carries recording-level metadata the segment headers do not: `recording_id`, `description`, `exchange`, `exchange_type`, `instrument_type`, `connector_version`, the symbol table, `has_trades` / `has_book_snapshots` / `has_book_deltas` / `has_book_tops`, `total_trades`, `total_book_updates`, `book_depth`, `recording_start` / `recording_end` (ISO 8601), `price_scale` / `qty_scale`, `hostname`, `timezone`, `lrvx_version`, and a free-form `custom` string map. It is written by `BinaryLogWriter::close()` and only when metadata was set on the writer.
+`metadata.json` is the only JSON sidecar. It carries recording-level metadata the segment headers do not: `recording_id`, `description`, `exchange`, `exchange_type`, `instrument_type`, `connector_version`, the symbol table, `has_trades` / `has_book_snapshots` / `has_book_deltas` / `has_book_tops`, `total_trades`, `total_book_updates`, `book_depth`, `recording_start` / `recording_end` (ISO 8601), `price_scale` / `qty_scale`, `hostname`, `timezone`, `lrvx_version`, and a free-form `custom` string map. It is written by `BinaryLogWriter::close()` when metadata was set on the writer, and by [`SegmentOps`](../reference/api/replay/segment_ops.md#metadatajson) from those of its inputs.
 
 ## Magic numbers and constants
 

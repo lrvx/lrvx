@@ -1763,7 +1763,10 @@ extern "C"
   // when no segment was merged, with the reason in the last error, and 0 when
   // some segments could not be opened or are damaged: what could be read is
   // still written to the output, and the last error names each of them
-  // ("merged N segment(s); errors: Cannot open: <path>; ...").
+  // ("lrvx_segment_merge: merged N segment(s); errors: Cannot open: <path>;
+  // ..."). output_path with the extension of a segment (.lrvx, .floxlog) is
+  // the file to write; any other, and one that is a directory, is the
+  // directory to write to.
   LRVX_EXPORT(group = "segment")
   uint8_t lrvx_segment_validate(const char* path);
   LRVX_EXPORT(group = "segment")
@@ -2307,10 +2310,12 @@ extern "C"
                                         size_t output_path_len, char* errors_out,
                                         size_t errors_len);
 
+  // Mode 0 splits by time_interval_ns, 1 and 2 by per_file, the events or the
+  // bytes of a part, and 3 by symbol. 0 in either is the default: an hour,
+  // a million events, 256 MB.
   LRVX_EXPORT(group = "segment")
   LrvxSplitResult lrvx_segment_split(const char* input_path, const char* output_dir,
-                                     uint8_t mode, int64_t time_interval_ns,
-                                     uint64_t events_per_file);
+                                     uint8_t mode, int64_t time_interval_ns, uint64_t per_file);
 
   LRVX_EXPORT(group = "segment")
   LrvxExportResult lrvx_segment_export(const char* input_path, const char* output_path,
@@ -2756,7 +2761,7 @@ extern "C"
   void lrvx_segment_merge_dir_p(const char* input_dir, const char* output_dir, void* out);
   LRVX_EXPORT(group = "pointer_out")
   void lrvx_segment_split_p(const char* input_path, const char* output_dir, uint8_t mode,
-                            int64_t time_interval_ns, uint64_t events_per_file, void* out);
+                            int64_t time_interval_ns, uint64_t per_file, void* out);
   LRVX_EXPORT(group = "pointer_out")
   void lrvx_segment_export_p(const char* input_path, const char* output_path, uint8_t format,
                              int64_t from_ns, int64_t to_ns,

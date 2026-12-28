@@ -10,6 +10,7 @@
 #include "lrvx/replay/ops/index_builder.h"
 #include "lrvx/replay/ops/compression.h"
 #include "segment_bounds.h"
+#include "segment_files.h"
 
 #include <algorithm>
 #include <chrono>
@@ -344,7 +345,7 @@ std::vector<IndexBuildResult> IndexBuilder::buildForDirectory(const std::filesys
 
   for (const auto& entry : std::filesystem::directory_iterator(dir))
   {
-    if (entry.is_regular_file() && isSegmentExtension(entry.path().extension().string()))
+    if (entry.is_regular_file() && detail::isSegmentFile(entry.path()))
     {
       results.push_back(buildForSegment(entry.path()));
     }
@@ -427,7 +428,7 @@ GlobalIndexBuildResult GlobalIndexBuilder::build(const std::filesystem::path& da
 
   for (const auto& entry : std::filesystem::directory_iterator(data_dir))
   {
-    if (!entry.is_regular_file() || !isSegmentExtension(entry.path().extension().string()))
+    if (!entry.is_regular_file() || !detail::isSegmentFile(entry.path()))
     {
       continue;
     }

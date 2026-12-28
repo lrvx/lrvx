@@ -376,7 +376,7 @@ Calendar unit constants: `Partitioner.CALENDAR_HOURLY = 0`, `CALENDAR_DAILY = 1`
 from lrvx.tools import validate_segment, merge_segments, merge_dir, split_segment, export_segment
 
 validate_segment("path/to/seg")            # bool
-merge_segments("input_dir", "output.bin")  # bool
+merge_segments("input_dir", "merged.lrvx")  # bool
 ```
 
 | Function | Returns | Description |
@@ -384,9 +384,9 @@ merge_segments("input_dir", "output.bin")  # bool
 | `validate_segment(path)` | `bool` | Quick validation |
 | `validate_segment_full(path, verify_crc=True, verify_timestamps=True)` | `SegmentValidation` | Full validation |
 | `validate_dataset(data_dir)` | `DatasetValidation` | Validate all segments in directory. Clears `last_error()` on entry; a directory that is missing or cannot be listed leaves the reason there |
-| `merge_segments(input_dir, output_path)` | `bool` | Merge directory into one file |
+| `merge_segments(input_dir, output_path)` | `bool` | Merge directory into one file. `output_path` with the extension `.lrvx` or `.floxlog` is that file; any other, and one that is a directory, is the directory to write to |
 | `merge_dir(input_dir, output_dir)` | `MergeResult` | Merge with result metadata: the counts, `output_path` (the segment written, `""` when none was) and `errors` (a `List[str]`, `"Cannot open: <path>"` for each input that was skipped, and a line for each damaged one, which gives the events that could be read) |
-| `split_segment(input_path, output_dir, mode=0, time_interval_ns=0, events_per_file=0)` | `SplitResult` | Split segment |
+| `split_segment(input_path, output_dir, mode=0, time_interval_ns=0, events_per_file=0, bytes_per_file=0)` | `SplitResult` | Split a segment by time (mode 0), count of events (1), size (2) or symbol (3); 0 is an hour, 1,000,000 events or 256 MB |
 | `export_segment(input_path, output_path, format=0, from_ns=0, to_ns=0, symbols=[])` | `ExportResult` | Export to CSV or other format |
 | `recompress_segment(input_path, output_path, compression=1)` | `bool` | Recompress |
 | `extract_symbols(input_path, output_path, symbols)` | `int` | Extract specific symbols |
@@ -398,13 +398,17 @@ also importable from `lrvx.tools`) then returns the reason: a string that opens 
 function's name and names the file. Each of the three clears it on entry, so `""` means the call
 did not fail; an extract that matched nothing returns `0` with `""`.
 `FundingSchedule.load_tape(path)` reports a file it could not open the same way. `split_segment` and
-`export_segment` return `success` `False` with counts of 0, and leave the reason there too.
+`export_segment` return `success` `False` with counts of 0, and leave the reason there too; both
+clear it on entry.
 
 All of them write to a temporary file in the directory of the output and rename it over the output
 when it is complete. The output may be the input itself, which only a text export (CSV, JSON, JSON
 lines) refuses, and after a failure a file that was at the output is as it was. `split_segment` puts
 its files in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ...
-before the extension.
+before the extension. A file that is there already is replaced when it is the input or the same part
+from an earlier call; any other is an error, and nothing is written.
+
+[`metadata.json`](../python/segment_ops.md#metadatajson) goes with the segments.
 
 `validate_segment` and `merge_segments` clear it on entry as well. `validate_segment` returns
 `False` both for a segment that fails its checks and for a file that could not be read; only the

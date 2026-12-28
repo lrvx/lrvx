@@ -146,8 +146,8 @@ class MergedTapeReader
   //
   // `callback` is invoked once per event in (exchange_ts_ns,
   // tape_index) order. Returning `false` aborts the walk. The
-  // ReplayEvent has its `trade.symbol_id` / `book_header.symbol_id`
-  // already rewritten to the global id.
+  // ReplayEvent has its `symbolId()` already rewritten to the global id,
+  // whatever its type.
   using StreamCallback = std::function<bool(uint32_t tape_index,
                                             const ReplayEvent& event)>;
   bool streamEvents(StreamCallback callback);

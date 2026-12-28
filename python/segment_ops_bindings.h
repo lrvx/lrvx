@@ -289,13 +289,15 @@ inline void bindSegmentOps(py::module_& m)
   m.def(
       "split",
       [](const std::string& inputPath, const std::string& outputDir,
-         const std::string& mode, int64_t timeIntervalNs, uint64_t eventsPerFile)
+         const std::string& mode, int64_t timeIntervalNs, uint64_t eventsPerFile,
+         uint64_t bytesPerFile)
       {
         SplitConfig cfg;
         cfg.output_dir = outputDir;
         cfg.mode = parseSplitMode(mode);
         cfg.time_interval_ns = timeIntervalNs;
         cfg.events_per_file = eventsPerFile;
+        cfg.bytes_per_file = bytesPerFile;
 
         SplitResult result;
         {
@@ -307,7 +309,8 @@ inline void bindSegmentOps(py::module_& m)
       py::arg("input_path"), py::arg("output_dir"),
       py::arg("mode") = "time",
       py::arg("time_interval_ns") = 3600LL * 1000000000LL,
-      py::arg("events_per_file") = 1000000);
+      py::arg("events_per_file") = 1000000,
+      py::arg("bytes_per_file") = 256ull << 20);
 
   // ── Export ────────────────────────────────────────────────────────────
 

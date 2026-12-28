@@ -158,18 +158,22 @@ whole or the output cannot be written. `lrvx.lastError()` then returns the reaso
 with the C function's name and names the file. Each of the three clears it on entry, so `''` means
 the call did not fail; an extract that matched nothing returns `0` with `''`.
 `FundingSchedule.loadTape(path)` reports a file it could not open the same way. `split` and
-`exportData` return `success: false` with counts of 0, and leave the reason there too.
+`exportData` return `success: false` with counts of 0, and leave the reason there too; both clear it
+on entry.
 
 All of them write to a temporary file in the directory of the output and rename it over the output
 when it is complete. The output may be the input itself, which only a text export (`csv`, `json`,
 `jsonlines`) refuses, and after a failure a file that was at the output is as it was. `split` puts
 its files in place together; a name that an earlier file of the same call has gets `_2`, `_3`, ...
-before the extension.
+before the extension. A file that is there already is replaced when it is the input or the same part
+from an earlier call; any other is an error, and nothing is written.
+
+[`metadata.json`](../python/segment_ops.md#metadatajson) goes with the segments.
 
 `validate(path, verifyCrc?, verifyTimestamps?)` checks CRCs and timestamp order unless told not to:
 a flag left out (or `undefined`) is on, and `false` turns that check off. Both used to be ignored.
 
-`mergeDir(dir, outputPath)` returns `{ success, segmentsMerged, eventsWritten, bytesWritten,
+`mergeDir(dir, outputDir)` returns `{ success, segmentsMerged, eventsWritten, bytesWritten,
 outputPath, errors }`. `outputPath` is the segment that was written (`""` when none was) and
 `errors` has one string for everything that went wrong, `"Cannot open: <path>"` for each input that
 was skipped while the others were merged. A damaged input is named there as well and gives the events
@@ -186,7 +190,9 @@ the rule `mergeDir`'s `success` does: `true` only when every input was merged an
 event was written. It returns `false` when no segment was merged, and `false` when some inputs
 could not be opened or are damaged while the others were merged: the output is then written from
 what could be read, and `lastError()` reads `merged N segment(s); errors: Cannot open: <path>; ...`.
-Such a partial result does not replace a file that is already at the output.
+Such a partial result does not replace a file that is already at the output. `outputPath` with the
+extension `.lrvx` or `.floxlog` is the file to write; any other, and one that is a directory, is the
+directory to write to.
 
 ```javascript
 if (!lrvx.recompress('in.lrvx', 'out.lrvx', 'lz4')) {

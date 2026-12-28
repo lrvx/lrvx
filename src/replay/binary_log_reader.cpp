@@ -14,6 +14,7 @@
 #include "lrvx/replay/ops/compression.h"
 #include "lrvx/util/concurrency/thread_body.h"
 #include "segment_bounds.h"
+#include "segment_files.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1116,7 +1117,7 @@ bool BinaryLogReader::scanSegments()
   std::vector<std::filesystem::path> paths;
   for (const auto& entry : fs::directory_iterator(_config.data_dir))
   {
-    if (entry.is_regular_file() && isSegmentExtension(entry.path().extension().string()))
+    if (entry.is_regular_file() && detail::isSegmentFile(entry.path()))
     {
       paths.push_back(entry.path());
     }

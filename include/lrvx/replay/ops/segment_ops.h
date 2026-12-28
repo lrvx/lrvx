@@ -22,6 +22,11 @@
 namespace lrvx::replay
 {
 
+namespace detail
+{
+class OutputMetadata;
+}
+
 struct MergeResult
 {
   bool success{false};
@@ -53,6 +58,8 @@ struct ExportResult
 struct MergeConfig
 {
   std::filesystem::path output_dir;
+  // ".lrvx" is added when it has no extension of a segment. Empty: a name from
+  // the current time.
   std::string output_name;
   bool create_index{true};
   uint16_t index_interval{kDefaultIndexInterval};
@@ -75,6 +82,7 @@ struct SplitConfig
   std::filesystem::path output_dir;
   SplitMode mode{SplitMode::ByTime};
 
+  // 0 in any of the three is its default.
   int64_t time_interval_ns{3600LL * 1000000000LL};
   uint64_t events_per_file{1000000};
   uint64_t bytes_per_file{256ull << 20};
@@ -146,6 +154,17 @@ struct RangeExtractStats
 // and matched its checksum, and, where the events go to another segment, was
 // of a type this build knows. The cut off tail of a segment still being
 // written is a normal end. An input not read whole is an error that names it.
+//
+// A segment written to another directory than that of its inputs takes their
+// metadata.json with it: the names of the symbols it holds, the exchange, the
+// scales, and the counts and the time range of the events in the directory. A
+// metadata.json that is there already is extended. None is written, and one
+// that is there stays as it is, when an input directory has none, when the
+// inputs are of different exchanges, kinds of instrument or scales, or when the
+// output directory holds other segments and no metadata.json; the log says so,
+// except when no input directory has one.
+// When the files give one symbol id to two instruments, writing an event of it
+// is an error.
 class SegmentOps
 {
  public:
@@ -165,8 +184,10 @@ class SegmentOps
 
   // The parts are put in place together, when the input was read whole and all
   // of them are written. A part whose name an earlier part of the same call
-  // has gets "_2", "_3", ... before the extension; a file of an earlier call
-  // is replaced. splitDirectory reads every segment before it puts any part
+  // has gets "_2", "_3", ... before the extension. A file that is there under
+  // the name of a part is replaced when it is an input or the same part from an
+  // earlier call; any other is an error and nothing is written.
+  // splitDirectory reads every segment before it puts any part
   // in place. A segment it cannot read whole gives no part and an error, and
   // the others are still split, unless one of their parts has the name of
   // that segment: then nothing is written.
@@ -194,8 +215,8 @@ class SegmentOps
   // filter and the two extracts write to output_dir / output_filename of the
   // config; `output_path` does not choose the file. Without an
   // output_filename the writer names its files in output_dir and rotates them
-  // as it goes, and those it has closed stay after a failure. A metadata.json
-  // the config asks for is written after the output is in place.
+  // as it goes, and those it has closed stay after a failure. With a metadata
+  // in the config that is what metadata.json is written from.
   //
   // extractTimeRange reads a Sorted segment only as far as the window needs,
   // and damage outside of what it reads is not an error.
@@ -226,8 +247,15 @@ class SegmentOps
                                                  uint32_t index, SplitMode mode,
                                                  int64_t boundary_value);
 
+  static MergeResult mergeSelected(const std::vector<std::filesystem::path>& input_paths,
+                                   const MergeConfig& config, const ExportConfig* selection,
+                                   const ProgressCallback& progress);
+
   struct SplitRun;
+  static SplitResult splitAll(const std::vector<std::filesystem::path>& input_paths,
+                              const SplitConfig& given_config, const ProgressCallback& progress);
   static SplitRun readParts(const std::filesystem::path& input_path, const SplitConfig& config,
+                            const detail::OutputMetadata& metadata,
                             const ProgressCallback& progress,
                             std::map<std::string, uint32_t>& given);
   static SplitResult placeParts(const std::vector<SplitRun>& runs);

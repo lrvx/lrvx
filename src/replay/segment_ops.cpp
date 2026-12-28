@@ -11,11 +11,15 @@
 
 #include "closing_metadata.h"
 #include "lrvx/log/log.h"
+#include "output_metadata.h"
 #include "segment_bounds.h"
+#include "segment_files.h"
 #include "staged_file.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -42,7 +46,7 @@ static std::vector<std::filesystem::path> collectSegmentPaths(const std::filesys
 
   for (const auto& entry : std::filesystem::directory_iterator(dir))
   {
-    if (entry.is_regular_file() && isSegmentExtension(entry.path().extension().string()))
+    if (entry.is_regular_file() && detail::isSegmentFile(entry.path()))
     {
       paths.push_back(entry.path());
     }
@@ -126,6 +130,39 @@ uint64_t fileSize(const std::filesystem::path& p)
   return ec ? 0 : size;
 }
 
+// Whether two segments are the same but for the time they were created at.
+bool sameSegment(const std::filesystem::path& a, const std::filesystem::path& b)
+{
+  const detail::FilePtr files[] = {detail::FilePtr(std::fopen(a.string().c_str(), "rb")),
+                                   detail::FilePtr(std::fopen(b.string().c_str(), "rb"))};
+  if (!files[0] || !files[1] || fileSize(a) != fileSize(b))
+  {
+    return false;
+  }
+  std::vector<char> blocks[2] = {std::vector<char>(1u << 16), std::vector<char>(1u << 16)};
+  for (bool first = true;; first = false)
+  {
+    size_t read[2];
+    for (int i = 0; i < 2; ++i)
+    {
+      read[i] = std::fread(blocks[i].data(), 1, blocks[i].size(), files[i].get());
+      if (first && read[i] >= sizeof(SegmentHeader))
+      {
+        std::memset(blocks[i].data() + offsetof(SegmentHeader, created_ns), 0,
+                    sizeof(SegmentHeader::created_ns));
+      }
+    }
+    if (read[0] != read[1] || std::memcmp(blocks[0].data(), blocks[1].data(), read[0]) != 0)
+    {
+      return false;
+    }
+    if (read[0] < blocks[0].size())
+    {
+      return std::ferror(files[0].get()) == 0 && std::ferror(files[1].get()) == 0;
+    }
+  }
+}
+
 // Why `iter`, whose next() has returned false, did not give all of `input`.
 // Empty when it did. `copying`: the events go to another segment, which would
 // lack the records this build does not know.
@@ -161,8 +198,10 @@ std::string notReadWhole(const BinaryLogIterator& iter, const std::filesystem::p
 class SegmentOutput
 {
  public:
-  explicit SegmentOutput(const WriterConfig& config)
-      : _path(config.output_dir / config.output_filename), _config(config)
+  // `metadata` describes the outputs of the operation, for a config that has
+  // no metadata of its own.
+  SegmentOutput(const WriterConfig& config, const detail::OutputMetadata& metadata)
+      : _path(config.output_dir / config.output_filename), _config(config), _metadata(metadata)
   {
     // An output path without a directory names a file in the current one.
     if (_config.output_dir.empty())
@@ -184,13 +223,28 @@ class SegmentOutput
     return _file ? _file->replaces() : std::filesystem::is_regular_file(_path, ec);
   }
 
+  // Whether that file is another segment than this one.
+  bool replacesAnother() const
+  {
+    std::error_code ec;
+    return _file && _file->replaces() && std::filesystem::exists(_file->path(), ec) &&
+           !sameSegment(_file->path(), _path);
+  }
+
   bool write(const ReplayEvent& event)
   {
     if (!_writer && !open())
     {
       return false;
     }
-    _has_book_tops = _has_book_tops || event.type == EventType::BookTop;
+    if (_written.add(event))
+    {
+      if (const std::string* conflict = _metadata.conflict(event.symbolId()))
+      {
+        _conflict = *conflict;
+        return false;
+      }
+    }
     return writeReplayEvent(*_writer, event);
   }
 
@@ -207,9 +261,16 @@ class SegmentOutput
     return !_failed;
   }
 
-  // Closed outputs put in place together: all of them or none. Returns the
-  // path of the one that could not be, nullptr when all are.
-  static const std::filesystem::path* commit(std::span<SegmentOutput* const> outputs)
+  // Why write() or close() returned false.
+  std::string failure() const
+  {
+    return cannotWriteOutput(_path) + (_conflict.empty() ? "" : ": " + _conflict);
+  }
+
+  // Closed outputs of one operation put in place together, with the
+  // metadata.json that describes them: all of them or none. Returns why they
+  // could not be, empty when they are.
+  static std::string commit(std::span<SegmentOutput* const> outputs)
   {
     std::vector<detail::StagedFile*> files;
     for (SegmentOutput* output : outputs)
@@ -219,21 +280,29 @@ class SegmentOutput
         files.push_back(&*output->_file);
       }
     }
-    if (const detail::StagedFile* failed = detail::placeAll(files))
+    std::optional<detail::StagedFile> metadata_file;
+    std::string error;
+    if (const auto metadata = describe(outputs, error))
     {
-      return &failed->output();
+      metadata_file.emplace(metadata->first);
+      if (metadata_file->path().empty() || !metadata->second.save(metadata_file->path()))
+      {
+        return cannotWriteOutput(metadata->first);
+      }
+      files.push_back(&*metadata_file);
     }
-    for (SegmentOutput* output : outputs)
+    if (!error.empty())
     {
-      output->saveMetadata();
+      return error;
     }
-    return nullptr;
+    const detail::StagedFile* const failed = detail::placeAll(files);
+    return failed != nullptr ? cannotWriteOutput(failed->output()) : std::string();
   }
 
-  bool commit()
+  std::string commit()
   {
     SegmentOutput* const self = this;
-    return close() && commit({&self, 1}) == nullptr;
+    return close() ? commit({&self, 1}) : failure();
   }
 
  private:
@@ -263,23 +332,61 @@ class SegmentOutput
     return true;
   }
 
-  void saveMetadata()
+  // The metadata.json that goes with the outputs, and its path.
+  static std::optional<std::pair<std::filesystem::path, RecordingMetadata>> describe(
+      std::span<SegmentOutput* const> outputs, std::string& error)
   {
-    if (_config.metadata && _stats.events_written > 0)
+    detail::WrittenEvents written;
+    std::vector<std::filesystem::path> paths;
+    for (const SegmentOutput* output : outputs)
     {
-      RecordingMetadata metadata = *_config.metadata;
-      metadata.has_book_tops = metadata.has_book_tops || _has_book_tops;
-      detail::completeMetadata(metadata, _stats);
-      metadata.save(RecordingMetadata::metadataPath(_config.output_dir));
+      written.add(output->_written);
+      if (output->_file)
+      {
+        if (!output->_file->isStaged())
+        {
+          return std::nullopt;  // a device has no directory of segments
+        }
+        paths.push_back(output->_path);
+      }
     }
+    if (written.symbols().empty())
+    {
+      return std::nullopt;
+    }
+    const SegmentOutput& first = *outputs.front();
+    if (first._config.metadata)
+    {
+      RecordingMetadata metadata = *first._config.metadata;
+      metadata.has_book_tops = metadata.has_book_tops || written.has(EventType::BookTop);
+      detail::completeMetadata(metadata, first._stats);
+      return std::pair(RecordingMetadata::metadataPath(first._config.output_dir),
+                       std::move(metadata));
+    }
+    detail::OutputMetadata::Conflict conflict;
+    auto metadata = first._metadata.describe(written, paths, conflict);
+    if (!metadata)
+    {
+      const auto holder = std::ranges::find_if(
+          outputs, [&](const SegmentOutput* output)
+          { return output->_written.symbols().contains(conflict.symbol); });
+      if (!conflict.why.empty() && holder != outputs.end())
+      {
+        error = cannotWriteOutput((*holder)->_path) + ": " + conflict.why;
+      }
+      return std::nullopt;
+    }
+    return std::pair(first._metadata.path(), *std::move(metadata));
   }
 
   std::filesystem::path _path;
   WriterConfig _config;
+  const detail::OutputMetadata& _metadata;
+  detail::WrittenEvents _written;
   WriterStats _stats;
   bool _has_dir{false};
-  bool _has_book_tops{false};
   bool _failed{false};
+  std::string _conflict;
   std::optional<detail::StagedFile> _file;
   std::optional<BinaryLogWriter> _writer;  // after _file: closed before the file is removed
 };
@@ -299,7 +406,8 @@ uint64_t copySegment(std::optional<BinaryLogIterator>& input,
                      const std::filesystem::path& input_path, const WriterConfig& config,
                      PickEvent&& pick, std::string& error)
 {
-  SegmentOutput output(config);
+  const detail::OutputMetadata metadata({&input_path, 1}, config.output_dir);
+  SegmentOutput output(config, metadata);
   uint64_t count = 0;
 
   ReplayEvent event;
@@ -316,7 +424,7 @@ uint64_t copySegment(std::optional<BinaryLogIterator>& input,
     }
     if (!output.write(event))
     {
-      error = cannotWriteOutput(output.path());
+      error = output.failure();
       return 0;
     }
     ++count;
@@ -328,12 +436,8 @@ uint64_t copySegment(std::optional<BinaryLogIterator>& input,
     return 0;
   }
   input.reset();  // Windows does not rename over an open file
-  if (!output.commit())
-  {
-    error = cannotWriteOutput(output.path());
-    return 0;
-  }
-  return count;
+  error = output.commit();
+  return error.empty() ? count : 0;
 }
 
 // Whether an export with this config takes the event.
@@ -356,6 +460,18 @@ bool selects(const ExportConfig& config, const ReplayEvent& event)
     return false;
   }
   return !(config.books_only && event.type == EventType::Trade);
+}
+
+// The bindings pass on any number.
+bool refusesFormat(const ExportConfig& config, ExportResult& result)
+{
+  if (config.format >= ExportFormat::CSV && config.format <= ExportFormat::Binary)
+  {
+    return false;
+  }
+  result.errors.push_back("Unknown export format: " +
+                          std::to_string(static_cast<int>(config.format)));
+  return true;
 }
 
 // The file of a text export, staged like a segment.
@@ -430,6 +546,19 @@ static uint64_t estimateTotalEvents(const std::vector<std::filesystem::path>& pa
   return total;
 }
 
+// No more than the files have room for, whatever their headers say.
+static uint64_t roomForEvents(const std::vector<std::filesystem::path>& paths)
+{
+  constexpr uint64_t kSmallestFrame = sizeof(FrameHeader) + sizeof(PoolStateRecordHeader);
+  constexpr uint64_t kCompressedTo = 16;
+  uint64_t bytes = 0;
+  for (const auto& path : paths)
+  {
+    bytes += fileSize(path);
+  }
+  return std::min(estimateTotalEvents(paths), bytes * kCompressedTo / kSmallestFrame);
+}
+
 MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_paths,
                               const MergeConfig& config)
 {
@@ -447,6 +576,31 @@ MergeResult SegmentOps::mergeDirectory(const std::filesystem::path& input_dir,
 MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_paths,
                               const MergeConfig& config, ProgressCallback progress)
 {
+  MergeConfig named = config;
+  if (named.output_name.empty())
+  {
+    const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+    named.output_name = std::to_string(now_ns) + "_merged";
+  }
+  // A reader of the directory finds a segment by its extension. What is there
+  // and is no regular file, such as a pipe, is named as it is.
+  std::error_code ec;
+  const auto there = std::filesystem::status(named.output_dir / named.output_name, ec);
+  const bool special = std::filesystem::exists(there) && !std::filesystem::is_regular_file(there);
+  if (!special &&
+      !isSegmentExtension(std::filesystem::path(named.output_name).extension().string()))
+  {
+    named.output_name += kSegmentExtension;
+  }
+  return mergeSelected(input_paths, named, nullptr, progress);
+}
+
+MergeResult SegmentOps::mergeSelected(const std::vector<std::filesystem::path>& input_paths,
+                                      const MergeConfig& config, const ExportConfig* selection,
+                                      const ProgressCallback& progress)
+{
   MergeResult result;
 
   if (input_paths.empty())
@@ -455,21 +609,14 @@ MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_pa
     return result;
   }
 
-  // Generate output filename if not specified
-  std::string output_name = config.output_name;
-  if (output_name.empty())
-  {
-    auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                      std::chrono::system_clock::now().time_since_epoch())
-                      .count();
-    output_name = std::to_string(now_ns) + "_merged.lrvx";
-  }
-
+  const detail::OutputMetadata metadata(
+      input_paths, (config.output_dir / config.output_name).parent_path());
   SegmentOutput output(WriterConfig{.output_dir = config.output_dir,
-                                    .output_filename = output_name,
+                                    .output_filename = config.output_name,
                                     .create_index = config.create_index,
                                     .index_interval = config.index_interval,
-                                    .compression = config.compression});
+                                    .compression = config.compression},
+                       metadata);
 
   uint64_t total_events = estimateTotalEvents(input_paths);
   uint64_t events_processed = 0;
@@ -478,9 +625,9 @@ MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_pa
   // If sorting by timestamp, we need to collect all events first
   const bool sorting = config.sort_by_timestamp && input_paths.size() > 1;
   std::vector<ReplayEvent> all_events;
-  if (sorting)
+  if (sorting && selection == nullptr)
   {
-    all_events.reserve(total_events);
+    all_events.reserve(roomForEvents(input_paths));
   }
 
   for (const auto& path : input_paths)
@@ -495,6 +642,10 @@ MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_pa
     ReplayEvent event;
     while (written && iter.next(event))
     {
+      if (selection != nullptr && !selects(*selection, event))
+      {
+        continue;
+      }
       if (sorting)
       {
         all_events.push_back(event);
@@ -561,9 +712,9 @@ MergeResult SegmentOps::merge(const std::vector<std::filesystem::path>& input_pa
   {
     result.errors.push_back(outputLeftAsItWas(output.path()));
   }
-  else if (!written || !output.commit())
+  else if (auto error = written ? output.commit() : output.failure(); !error.empty())
   {
-    result.errors.push_back(cannotWriteOutput(output.path()));
+    result.errors.push_back(std::move(error));
     result.segments_merged = 0;
   }
   else if (result.events_written > 0)
@@ -598,13 +749,55 @@ struct SegmentOps::SplitRun
 SplitResult SegmentOps::splitDirectory(const std::filesystem::path& input_dir,
                                        const SplitConfig& config)
 {
+  return splitAll(collectSegmentPaths(input_dir), config, nullptr);
+}
+
+SplitResult SegmentOps::split(const std::filesystem::path& input_path, const SplitConfig& config,
+                              ProgressCallback progress)
+{
+  return splitAll({input_path}, config, progress);
+}
+
+SplitResult SegmentOps::splitAll(const std::vector<std::filesystem::path>& input_paths,
+                                 const SplitConfig& given_config, const ProgressCallback& progress)
+{
+  // The bindings give 0 for a limit that was not set.
+  SplitConfig config = given_config;
+  const SplitConfig defaults;
+  if (config.time_interval_ns == 0)
+  {
+    config.time_interval_ns = defaults.time_interval_ns;
+  }
+  if (config.events_per_file == 0)
+  {
+    config.events_per_file = defaults.events_per_file;
+  }
+  if (config.bytes_per_file == 0)
+  {
+    config.bytes_per_file = defaults.bytes_per_file;
+  }
+  SplitResult refused;
+  if (config.mode < SplitMode::ByTime || config.mode > SplitMode::BySymbol)
+  {
+    refused.errors.push_back("Unknown split mode: " +
+                             std::to_string(static_cast<int>(config.mode)));
+    return refused;
+  }
+  if (config.mode == SplitMode::ByTime && config.time_interval_ns < 0)
+  {
+    refused.errors.push_back("Split interval is negative: " +
+                             std::to_string(config.time_interval_ns) + " ns");
+    return refused;
+  }
+
   // All inputs are read before any part is in place: a part may carry the name
   // of an input that comes later.
+  const detail::OutputMetadata metadata(input_paths, config.output_dir);
   std::map<std::string, uint32_t> given;
   std::vector<SplitRun> runs;
-  for (const auto& path : collectSegmentPaths(input_dir))
+  for (const auto& path : input_paths)
   {
-    runs.push_back(readParts(path, config, nullptr, given));
+    runs.push_back(readParts(path, config, metadata, progress, given));
     if (runs.back().unwritable)
     {
       break;
@@ -613,18 +806,10 @@ SplitResult SegmentOps::splitDirectory(const std::filesystem::path& input_dir,
   return placeParts(runs);
 }
 
-SplitResult SegmentOps::split(const std::filesystem::path& input_path, const SplitConfig& config,
-                              ProgressCallback progress)
-{
-  std::map<std::string, uint32_t> given;
-  std::vector<SplitRun> runs;
-  runs.push_back(readParts(input_path, config, progress, given));
-  return placeParts(runs);
-}
-
 // `given`: how often the call has given out each file name so far.
 SegmentOps::SplitRun SegmentOps::readParts(const std::filesystem::path& input_path,
                                            const SplitConfig& config,
+                                           const detail::OutputMetadata& metadata,
                                            const ProgressCallback& progress,
                                            std::map<std::string, uint32_t>& given)
 {
@@ -640,7 +825,7 @@ SegmentOps::SplitRun SegmentOps::readParts(const std::filesystem::path& input_pa
   const auto cannotWrite = [&](const SegmentOutput& part)
   {
     run.unwritable = true;
-    return failed(cannotWriteOutput(part.path()));
+    return failed(part.failure());
   };
 
   BinaryLogIterator iter(input_path);
@@ -671,7 +856,8 @@ SegmentOps::SplitRun SegmentOps::readParts(const std::filesystem::path& input_pa
                      .output_filename = path.filename().string(),
                      .create_index = config.create_index,
                      .index_interval = config.index_interval,
-                     .compression = config.compression}));
+                     .compression = config.compression},
+        metadata));
     return run.parts.back().get();
   };
 
@@ -780,6 +966,8 @@ SplitResult SegmentOps::placeParts(const std::vector<SplitRun>& runs)
     events += run.events;
   }
 
+  const size_t unread = result.errors.size();
+
   // Splitting a directory into itself, the parts of one segment can carry the
   // name of another. That one may go only when its own parts are here.
   for (const SplitRun& run : runs)
@@ -794,9 +982,30 @@ SplitResult SegmentOps::placeParts(const std::vector<SplitRun>& runs)
       }
     }
   }
-  if (const auto* failed = SegmentOutput::commit(parts))
+  // The parts get their names from this operation and not from the caller, so
+  // a file that is there may be of another recording.
+  for (const SegmentOutput* part : parts)
   {
-    result.errors.push_back(cannotWriteOutput(*failed));
+    const bool ours = !part->replacesAnother() ||
+                      std::any_of(runs.begin(), runs.end(),
+                                  [part](const SplitRun& run)
+                                  {
+                                    std::error_code ec;
+                                    return std::filesystem::equivalent(run.input, part->path(), ec);
+                                  });
+    if (!ours)
+    {
+      result.errors.push_back(cannotWriteOutput(part->path()) +
+                              ": there is another file of this name");
+    }
+  }
+  if (result.errors.size() > unread)
+  {
+    return result;
+  }
+  if (auto error = SegmentOutput::commit(parts); !error.empty())
+  {
+    result.errors.push_back(std::move(error));
     return result;
   }
 
@@ -821,9 +1030,8 @@ std::filesystem::path SegmentOps::generateSplitPath(const std::filesystem::path&
     case SplitMode::ByTime:
     {
       // Format as timestamp
-      auto tp = time_utils::fromNanos(boundary_value);
-      auto time = std::chrono::system_clock::to_time_t(tp);
-      oss << std::put_time(std::gmtime(&time), "%Y%m%d_%H%M%S");
+      const std::tm utc = detail::utcTime(time_utils::fromNanos(boundary_value));
+      oss << std::put_time(&utc, "%Y%m%d_%H%M%S");
       break;
     }
     case SplitMode::ByEventCount:
@@ -852,6 +1060,10 @@ ExportResult SegmentOps::exportDirectory(const std::filesystem::path& input_dir,
 {
   ExportResult result;
   result.output_path = config.output_path;
+  if (refusesFormat(config, result))
+  {
+    return result;
+  }
 
   auto paths = collectSegmentPaths(input_dir);
   if (paths.empty())
@@ -868,11 +1080,11 @@ ExportResult SegmentOps::exportDirectory(const std::filesystem::path& input_dir,
                              .create_index = config.create_index,
                              .index_interval = config.index_interval,
                              .compression = config.compression};
-    auto merge_result = SegmentOps::mergeDirectory(input_dir, merge_config);
-    result.success = merge_result.success;
+    auto merge_result = mergeSelected(paths, merge_config, &config, nullptr);
+    result.success = merge_result.errors.empty();
     result.events_exported = merge_result.events_written;
     result.bytes_written = merge_result.bytes_written;
-    result.errors = merge_result.errors;
+    result.errors = std::move(merge_result.errors);
     return result;
   }
 
@@ -885,6 +1097,10 @@ ExportResult SegmentOps::exportData(const std::filesystem::path& input_path,
 {
   ExportResult result;
   result.output_path = config.output_path;
+  if (refusesFormat(config, result))
+  {
+    return result;
+  }
 
   // For binary export, just copy/filter
   if (config.format == ExportFormat::Binary)

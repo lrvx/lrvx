@@ -7654,8 +7654,13 @@ static JSValue js_seg_split(JSContext* c, JSValueConst, int argc, JSValueConst* 
   LRVX_JS_CSTRING_OR_THROW(dir, c, a[1]);
   uint8_t mode = argc > 2 ? static_cast<uint8_t>(toUint32(c, a[2])) : 0;
   int64_t tns = argc > 3 ? toInt64(c, a[3]) : 0;
-  uint64_t epc = argc > 4 ? static_cast<uint64_t>(toInt64(c, a[4])) : 0;
-  LrvxSplitResult r = lrvx_segment_split(in, dir, mode, tns, epc);
+  const int64_t perFile = argc > 4 ? toInt64(c, a[4]) : 0;
+  if (perFile < 0)
+  {
+    return JS_ThrowRangeError(c, "splitSegment: perFile must not be negative");
+  }
+  lrvx_clear_last_error();
+  LrvxSplitResult r = lrvx_segment_split(in, dir, mode, tns, static_cast<uint64_t>(perFile));
   JSValue o = JS_NewObject(c);
   JS_SetPropertyStr(c, o, "success", JS_NewBool(c, r.success));
   JS_SetPropertyStr(c, o, "segmentsCreated", JS_NewUint32(c, r.segments_created));
@@ -7684,6 +7689,7 @@ static JSValue js_seg_export(JSContext* c, JSValueConst, int argc, JSValueConst*
       JS_FreeValue(c, e);
     }
   }
+  lrvx_clear_last_error();
   LrvxExportResult r = lrvx_segment_export(in, out, fmt, from, to,
                                            syms.empty() ? nullptr : syms.data(),
                                            static_cast<uint32_t>(syms.size()));

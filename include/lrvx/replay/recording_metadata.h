@@ -75,7 +75,8 @@ struct RecordingMetadata
   std::string timezone;
   std::string lrvx_version;
 
-  // Custom key-value pairs
+  // Custom key-value pairs. load() gives a number or a boolean as its text and
+  // leaves out null, arrays and objects.
   std::map<std::string, std::string> custom;
 
   /// Save metadata to JSON file

@@ -52,7 +52,17 @@ std::string escapeJson(const std::string& s)
         result += "\\t";
         break;
       default:
-        result += c;
+        if (static_cast<unsigned char>(c) < 0x20)
+        {
+          constexpr char kHex[] = "0123456789abcdef";
+          result += "\\u00";
+          result += kHex[c >> 4];
+          result += kHex[c & 0xF];
+        }
+        else
+        {
+          result += c;
+        }
     }
   }
   return result;
@@ -426,7 +436,35 @@ class MetadataReader : private util::JsonText
     {
       return read(meta.lrvx_version);
     }
+    if (key == "custom")
+    {
+      return custom(meta.custom);
+    }
     return skip();
+  }
+
+  bool custom(std::map<std::string, std::string>& out)
+  {
+    if (peek() != '{')
+    {
+      return skip();
+    }
+    return members(
+        [&](const std::string& key)
+        {
+          const char first = peek();
+          if (first == '{' || first == '[' || first == 'n')
+          {
+            return skip();
+          }
+          std::string text;
+          if (!(first == '"' ? string(text) : literal(text)))
+          {
+            return false;
+          }
+          out[key] = std::move(text);
+          return true;
+        });
   }
 
   // Why a text was refused, when it is not simply malformed.
@@ -437,7 +475,7 @@ class MetadataReader : private util::JsonText
 
 bool RecordingMetadata::save(const std::filesystem::path& path) const
 {
-  std::ofstream file(path);
+  std::ofstream file(path, std::ios::binary);
   if (!file)
   {
     return false;
@@ -520,7 +558,8 @@ bool RecordingMetadata::save(const std::filesystem::path& path) const
 
 std::optional<RecordingMetadata> RecordingMetadata::load(const std::filesystem::path& path)
 {
-  std::ifstream file(path);
+  // As text, Windows would end the file at the first 0x1A in it.
+  std::ifstream file(path, std::ios::binary);
   if (!file)
   {
     return std::nullopt;

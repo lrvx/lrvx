@@ -17,11 +17,11 @@
 // The operations that turn one segment into another share the cases of
 // SegmentOperation, which runs once for each of them.
 
-#include "lrvx/book/book_update.h"
 #include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/replay/ops/segment_ops.h"
 #include "lrvx/replay/readers/binary_log_reader.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
+#include "support/segment_files.h"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -29,16 +29,18 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <regex>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -54,120 +56,22 @@
 #endif
 
 using namespace lrvx::replay;
-using lrvx::BookUpdateType;
+using namespace lrvx::test_segments;
 using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
 using ::testing::HasSubstr;
 using ::testing::StartsWith;
-namespace fs = std::filesystem;
 
 namespace
 {
-
-constexpr int64_t kBase = 1'700'000'000'000'000'000LL;  // 2023-11-14 22:13:20 UTC
-constexpr int64_t kStep = 1'000'000;
-constexpr int64_t kSec = 1'000'000'000LL;
-constexpr int64_t kHour = 3600 * kSec;
 
 // Several stdio buffers of event data, compressed or not.
 constexpr int kEvents = 6000;
 // The window extractTimeRange is asked for, in event numbers.
 constexpr int kFrom = 1500;
 constexpr int kTo = 4500;
-constexpr uint16_t kInterval = 100;  // events per block / index entry
 constexpr uint8_t kFutureType = 0x7E;
-
-constexpr std::array<CompressionType, 2> kCompressions{CompressionType::None, CompressionType::LZ4};
-
-const char* nameOf(CompressionType c) { return c == CompressionType::LZ4 ? "lz4" : "uncompressed"; }
-
-using Events = std::vector<ReplayEvent>;
-using Prints = std::vector<std::string>;
-
-ReplayEvent tradeAt(int64_t ts, int i, uint32_t symbol)
-{
-  ReplayEvent ev;
-  ev.type = EventType::Trade;
-  ev.timestamp_ns = ts;
-  ev.trade.exchange_ts_ns = ts;
-  ev.trade.recv_ts_ns = ts + 1;
-  ev.trade.price_raw = 100'000 + i;
-  ev.trade.qty_raw = 1 + i % 7;
-  ev.trade.trade_id = static_cast<uint64_t>(i);
-  ev.trade.symbol_id = symbol;
-  ev.trade.side = static_cast<uint8_t>(i % 2);
-  return ev;
-}
-
-// Every record type the format carries, symbols 1 to 3.
-ReplayEvent eventAt(int64_t ts, int i)
-{
-  const uint32_t symbol = 1 + static_cast<uint32_t>(i) % 3;
-  ReplayEvent ev;
-  ev.timestamp_ns = ts;
-  const auto book = [&](EventType type, BookUpdateType wire, size_t bids, size_t asks)
-  {
-    ev.type = type;
-    ev.book_header.exchange_ts_ns = ts;
-    ev.book_header.recv_ts_ns = ts + 1;
-    ev.book_header.seq = i;
-    ev.book_header.symbol_id = symbol;
-    ev.book_header.bid_count = static_cast<uint16_t>(bids);
-    ev.book_header.ask_count = static_cast<uint16_t>(asks);
-    ev.book_header.type = static_cast<uint8_t>(wire);
-    for (size_t l = 0; l < bids; ++l)
-    {
-      ev.bids.push_back({99'000 + i - static_cast<int64_t>(l), 5});
-    }
-    for (size_t l = 0; l < asks; ++l)
-    {
-      ev.asks.push_back({101'000 + i + static_cast<int64_t>(l), 7});
-    }
-  };
-  switch (i % 10)
-  {
-    case 1:
-      book(EventType::BookSnapshot, BookUpdateType::SNAPSHOT, 3, 2);
-      break;
-    case 3:
-      book(EventType::BookDelta, BookUpdateType::DELTA, 1, 2);
-      break;
-    case 5:
-      book(EventType::BookTop, BookUpdateType::TOP_OF_BOOK, 1, 1);
-      break;
-    case 7:
-      ev.type = EventType::OptionQuote;
-      ev.option_quote.exchange_ts_ns = ts;
-      ev.option_quote.recv_ts_ns = ts + 1;
-      ev.option_quote.mark_price_raw = 4'000 + i;
-      ev.option_quote.symbol_id = symbol;
-      break;
-    case 9:
-      ev.type = EventType::PoolState;
-      ev.pool_state_header.exchange_ts_ns = ts;
-      ev.pool_state_header.recv_ts_ns = ts + 1;
-      ev.pool_state_header.symbol_id = symbol;
-      ev.pool_state_header.sub_type = static_cast<uint8_t>(PoolStateKind::SwapDelta);
-      ev.pool_state_header.payload_len = 16;
-      ev.pool_state_payload.assign(16, static_cast<std::byte>(i % 251));
-      break;
-    default:
-      return tradeAt(ts, i, symbol);
-  }
-  return ev;
-}
-
-Events tape(int n, int64_t first_ts = kBase, int64_t step = kStep, int first = 0)
-{
-  Events out;
-  out.reserve(static_cast<size_t>(n));
-  for (int i = 0; i < n; ++i)
-  {
-    out.push_back(eventAt(first_ts + i * step, first + i));
-  }
-  return out;
-}
 
 // The recording most cases start from.
 const Events& fullTape()
@@ -176,196 +80,11 @@ const Events& fullTape()
   return events;
 }
 
-Events trades(int n, int64_t first_ts, int first)
-{
-  Events out;
-  for (int i = 0; i < n; ++i)
-  {
-    out.push_back(tradeAt(first_ts + i * kStep, first + i, 1 + static_cast<uint32_t>(i) % 2));
-  }
-  return out;
-}
-
-Events operator+(Events a, const Events& b)
-{
-  a.insert(a.end(), b.begin(), b.end());
-  return a;
-}
-
-// The whole record of an event as bytes, so that two events compare equal only
-// when nothing of either was lost.
-std::string printOf(const ReplayEvent& ev)
-{
-  std::string out(1, static_cast<char>(ev.type));
-  const auto add = [&out](const void* p, size_t n)
-  {
-    out.append(static_cast<const char*>(p), n);
-  };
-  switch (ev.type)
-  {
-    case EventType::Trade:
-      add(&ev.trade, sizeof(ev.trade));
-      break;
-    case EventType::OptionQuote:
-      add(&ev.option_quote, sizeof(ev.option_quote));
-      break;
-    case EventType::PoolState:
-      add(&ev.pool_state_header, sizeof(ev.pool_state_header));
-      add(ev.pool_state_payload.data(), ev.pool_state_payload.size());
-      break;
-    default:
-      add(&ev.book_header, sizeof(ev.book_header));
-      add(ev.bids.data(), ev.bids.size() * sizeof(BookLevel));
-      add(ev.asks.data(), ev.asks.size() * sizeof(BookLevel));
-      break;
-  }
-  return out;
-}
-
-Prints printsOf(const Events& events,
-                const std::function<bool(const ReplayEvent&)>& keep = nullptr)
-{
-  Prints out;
-  for (const auto& ev : events)
-  {
-    if (!keep || keep(ev))
-    {
-      out.push_back(printOf(ev));
-    }
-  }
-  return out;
-}
-
-bool writeEvent(BinaryLogWriter& w, const ReplayEvent& ev)
-{
-  switch (ev.type)
-  {
-    case EventType::Trade:
-      return w.writeTrade(ev.trade);
-    case EventType::OptionQuote:
-      return w.writeOptionQuote(ev.option_quote);
-    case EventType::PoolState:
-      return w.writePoolState(ev.pool_state_header, ev.pool_state_payload.data(),
-                              ev.pool_state_payload.size());
-    default:
-      return w.writeBook(ev.book_header, ev.bids, ev.asks);
-  }
-}
-
-WriterConfig oneFile(const fs::path& path, CompressionType compression)
-{
-  return WriterConfig{.output_dir = path.parent_path(),
-                      .output_filename = path.filename().string(),
-                      .max_segment_bytes = 1ull << 40,
-                      .index_interval = kInterval,
-                      .compression = compression};
-}
-
-void writeSegment(const fs::path& path, const Events& events,
-                  CompressionType compression = CompressionType::None)
-{
-  BinaryLogWriter w(oneFile(path, compression));
-  for (const auto& ev : events)
-  {
-    ASSERT_TRUE(writeEvent(w, ev));
-  }
-  w.close();
-  ASSERT_TRUE(fs::exists(path));
-}
-
-// A segment a collector opened and has written no event to.
-void writeEventlessSegment(const fs::path& path)
-{
-  SegmentHeader hdr{};
-  hdr.created_ns = kBase;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-}
-
-void writeGarbage(const fs::path& path)
-{
-  std::ofstream out(path, std::ios::binary);
-  out << std::string(200, 'x');
-}
-
-std::string slurp(const fs::path& p)
-{
-  std::ifstream in(p, std::ios::binary);
-  return std::string((std::istreambuf_iterator<char>(in)), {});
-}
-
 // The same with "\n" line ends, which a text export writes as "\r\n" on Windows.
 std::string slurpText(const fs::path& p)
 {
   std::ifstream in(p);
   return std::string((std::istreambuf_iterator<char>(in)), {});
-}
-
-void spit(const fs::path& p, const std::string& bytes)
-{
-  std::ofstream out(p, std::ios::binary | std::ios::trunc);
-  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-}
-
-struct Contents
-{
-  bool opened{false};
-  bool whole{false};
-  bool index_usable{false};
-  SegmentHeader header{};
-  Prints events;
-};
-
-Contents contentsOf(const fs::path& path)
-{
-  Contents out;
-  BinaryLogIterator iter(path);
-  out.opened = iter.isValid();
-  if (!out.opened)
-  {
-    return out;
-  }
-  out.header = iter.header();
-  ReplayEvent ev;
-  while (iter.next(ev))
-  {
-    out.events.push_back(printOf(ev));
-  }
-  out.whole = !iter.truncated() && iter.crcErrors() == 0 && iter.unknownFramesSkipped() == 0;
-  BinaryLogIterator indexed(path);
-  out.index_usable = indexed.loadIndex();
-  return out;
-}
-
-::testing::AssertionResult sameEvents(const Prints& expected, const Prints& actual)
-{
-  if (expected.size() != actual.size())
-  {
-    return ::testing::AssertionFailure()
-           << "expected " << expected.size() << " events, got " << actual.size();
-  }
-  const auto diff = std::mismatch(expected.begin(), expected.end(), actual.begin());
-  if (diff.first != expected.end())
-  {
-    return ::testing::AssertionFailure()
-           << "event " << (diff.first - expected.begin()) << " of " << expected.size()
-           << " differs";
-  }
-  return ::testing::AssertionSuccess();
-}
-
-::testing::AssertionResult holds(const fs::path& path, const Prints& expected)
-{
-  const Contents got = contentsOf(path);
-  if (!got.opened)
-  {
-    return ::testing::AssertionFailure() << path << " cannot be opened as a segment";
-  }
-  if (!got.whole)
-  {
-    return ::testing::AssertionFailure() << path << " cannot be read whole";
-  }
-  return sameEvents(expected, got.events) << " in " << path;
 }
 
 // The same recording: events, order, and what the header promises about them.
@@ -385,148 +104,7 @@ void expectSameSegment(const fs::path& expected, const fs::path& actual)
   EXPECT_EQ(got.index_usable, want.index_usable);
 }
 
-// ---- a directory before and after ------------------------------------------
-
-using Listing = std::map<std::string, std::string>;
-
-Listing listing(const fs::path& dir)
-{
-  Listing out;
-  for (const auto& entry : fs::recursive_directory_iterator(dir))
-  {
-    const auto name = entry.path().lexically_relative(dir).generic_string();
-    if (entry.is_symlink())
-    {
-      out[name] = "link to " + fs::read_symlink(entry.path()).string();
-    }
-    else if (entry.is_directory())
-    {
-      out[name] = "directory";
-    }
-    else if (entry.is_regular_file())
-    {
-      out[name] = slurp(entry.path());
-    }
-    else
-    {
-      out[name] = "special file";
-    }
-  }
-  return out;
-}
-
-// The directory holds what it held, apart from the files named: those must be
-// there now, with whatever content.
-::testing::AssertionResult onlyChanged(const Listing& before, const fs::path& dir,
-                                       const std::set<std::string>& names)
-{
-  const Listing after = listing(dir);
-  std::string what;
-  for (const auto& [name, bytes] : before)
-  {
-    const auto it = after.find(name);
-    if (it == after.end())
-    {
-      what += "\n  " + name + " is gone";
-    }
-    else if (it->second != bytes && names.count(name) == 0)
-    {
-      what += "\n  " + name + " changed (" + std::to_string(bytes.size()) + " bytes, now " +
-              std::to_string(it->second.size()) + ")";
-    }
-  }
-  for (const auto& [name, bytes] : after)
-  {
-    if (before.count(name) == 0 && names.count(name) == 0)
-    {
-      what += "\n  " + name + " was left behind (" + std::to_string(bytes.size()) + " bytes)";
-    }
-  }
-  for (const auto& name : names)
-  {
-    if (after.count(name) == 0)
-    {
-      what += "\n  " + name + " is missing";
-    }
-  }
-  if (!what.empty())
-  {
-    return ::testing::AssertionFailure() << "in " << dir << ":" << what;
-  }
-  return ::testing::AssertionSuccess();
-}
-
-::testing::AssertionResult untouched(const Listing& before, const fs::path& dir)
-{
-  return onlyChanged(before, dir, {});
-}
-
-std::set<std::string> segmentsIn(const fs::path& dir)
-{
-  std::set<std::string> out;
-  for (const auto& entry : fs::directory_iterator(dir.empty() ? "." : dir))
-  {
-    if (isSegmentExtension(entry.path().extension().string()))
-    {
-      out.insert(entry.path().filename().string());
-    }
-  }
-  return out;
-}
-
-::testing::AssertionResult mentions(const std::string& text, const fs::path& path)
-{
-  if (text.find(path.string()) != std::string::npos)
-  {
-    return ::testing::AssertionSuccess();
-  }
-  return ::testing::AssertionFailure() << '"' << text << "\" does not name " << path;
-}
-
-std::string joined(const std::vector<std::string>& errors)
-{
-  std::string out;
-  for (const auto& e : errors)
-  {
-    out += e + "\n";
-  }
-  return out;
-}
-
 // ---- damage ----------------------------------------------------------------
-
-SegmentHeader headerIn(const std::string& bytes)
-{
-  SegmentHeader hdr{};
-  std::memcpy(&hdr, bytes.data(), sizeof(hdr));
-  return hdr;
-}
-
-void editFrame(const fs::path& path, int ordinal, const std::function<void(FrameHeader&)>& edit)
-{
-  std::string bytes = slurp(path);
-  size_t pos = sizeof(SegmentHeader);
-  FrameHeader fh{};
-  for (int i = 0;; ++i)
-  {
-    ASSERT_LE(pos + sizeof(fh), bytes.size());
-    std::memcpy(&fh, bytes.data() + pos, sizeof(fh));
-    if (i == ordinal)
-    {
-      break;
-    }
-    pos += sizeof(fh) + fh.size;
-  }
-  edit(fh);
-  std::memcpy(bytes.data() + pos, &fh, sizeof(fh));
-  spit(path, bytes);
-}
-
-void spoilCrc(const fs::path& path, int ordinal)
-{
-  editFrame(path, ordinal, [](FrameHeader& fh)
-            { fh.crc32 ^= 0x5A5A5A5Au; });
-}
 
 void makeUnknown(const fs::path& path, int ordinal)
 {
@@ -735,28 +313,8 @@ void expectRefused(const Outcome& got, const fs::path& named)
 
 // ---- fixtures --------------------------------------------------------------
 
-class SegmentOpsOutput : public ::testing::Test
+class SegmentOpsOutput : public SegmentFilesTest
 {
- protected:
-  void SetUp() override
-  {
-    std::string name = ::testing::UnitTest::GetInstance()->current_test_info()->name();
-    std::replace(name.begin(), name.end(), '/', '_');
-    _dir = fs::temp_directory_path() / ("lrvx_segment_ops_output_" + name);
-    fs::remove_all(_dir);
-    fs::create_directories(_dir);
-  }
-  void TearDown() override { fs::remove_all(_dir); }
-
-  // An empty directory, whatever an earlier round left in it.
-  fs::path fresh(const std::string& name) const
-  {
-    fs::remove_all(_dir / name);
-    fs::create_directories(_dir / name);
-    return _dir / name;
-  }
-
-  fs::path _dir;
 };
 
 class SegmentOperation : public SegmentOpsOutput, public ::testing::WithParamInterface<Operation>
@@ -766,18 +324,6 @@ class SegmentOperation : public SegmentOpsOutput, public ::testing::WithParamInt
 INSTANTIATE_TEST_SUITE_P(Each, SegmentOperation, ::testing::ValuesIn(kOperations),
                          [](const auto& info)
                          { return std::string(info.param.name); });
-
-class WorkingDirectory
-{
- public:
-  explicit WorkingDirectory(const fs::path& dir) : _old(fs::current_path()) { fs::current_path(dir); }
-  ~WorkingDirectory() { fs::current_path(_old); }
-  WorkingDirectory(const WorkingDirectory&) = delete;
-  WorkingDirectory& operator=(const WorkingDirectory&) = delete;
-
- private:
-  fs::path _old;
-};
 
 // One file under two names. `root` is laid out by layOutForSpelling.
 struct Spelling
@@ -828,35 +374,6 @@ std::vector<Spelling> spellings(const fs::path& root)
 }
 
 #ifndef _WIN32
-// Makes every write past `bytes` of a file fail while it lives. The limit is
-// the whole process's, so nothing is printed and nothing else is written under
-// it.
-class FileSizeCap
-{
- public:
-  explicit FileSizeCap(uint64_t bytes)
-  {
-    _oldHandler = std::signal(SIGXFSZ, SIG_IGN);
-    getrlimit(RLIMIT_FSIZE, &_old);
-    rlimit capped = _old;
-    capped.rlim_cur = static_cast<rlim_t>(bytes);
-    _set = setrlimit(RLIMIT_FSIZE, &capped) == 0;
-  }
-  ~FileSizeCap()
-  {
-    setrlimit(RLIMIT_FSIZE, &_old);
-    std::signal(SIGXFSZ, _oldHandler);
-  }
-  FileSizeCap(const FileSizeCap&) = delete;
-  FileSizeCap& operator=(const FileSizeCap&) = delete;
-  bool set() const { return _set; }
-
- private:
-  rlimit _old{};
-  void (*_oldHandler)(int){SIG_DFL};
-  bool _set{false};
-};
-
 class Umask
 {
  public:
@@ -2734,6 +2251,36 @@ SplitConfig splitTo(const fs::path& dir, SplitMode mode,
                      .compression = compression};
 }
 
+SplitResult splitAny(const fs::path& in, const SplitConfig& config)
+{
+  return fs::is_directory(in) ? SegmentOps::splitDirectory(in, config)
+                              : SegmentOps::split(in, config);
+}
+
+// The files an earlier call has left, by name: the same parts, created at
+// another time.
+Listing earlierParts(const fs::path& in, SplitConfig config, const fs::path& scratch)
+{
+  config.output_dir = scratch;
+  const auto got = splitAny(in, config);
+  EXPECT_TRUE(got.success) << joined(got.errors);
+  for (const auto& path : got.output_paths)
+  {
+    backdate(path);
+  }
+  return listing(scratch);
+}
+
+std::string notWritten(const fs::path& part)
+{
+  return "Cannot write output file: " + part.string();
+}
+
+std::string anotherFile(const fs::path& part)
+{
+  return notWritten(part) + ": there is another file of this name";
+}
+
 TEST_F(SegmentOpsOutput, SplitByTimeKeepsEventsThatGoBackToAnEarlierInterval)
 {
   // One event late, a run back to the first hour, and another one.
@@ -2832,19 +2379,33 @@ TEST_F(SegmentOpsOutput, SplitASecondTimeReplacesTheNumberedPartsToo)
   const Events h23 = tape(300, kHour22 + kHour, kStep, 1000);
   const Events late = tape(5, kHour22 + 900 * kStep, kStep, 2000);
   writeSegment(_dir / "tape.lrvx", h22 + h23 + late);
+  const Parts wanted{{"20231114_220000.lrvx", h22},
+                     {"20231114_230000.lrvx", h23},
+                     {"20231114_220000_2.lrvx", late}};
   const fs::path out = fresh("out");
   spit(out / "notes.txt", "kept");
-  writeSegment(out / "20231114_230000.lrvx", tape(900));
-  for (int call = 0; call < 2; ++call)
+  for (int call = 0; call < 3; ++call)
   {
     SCOPED_TRACE("call " + std::to_string(call + 1));
     expectParts(SegmentOps::split(_dir / "tape.lrvx", splitTo(out, SplitMode::ByTime)), out,
-                {{"20231114_220000.lrvx", h22},
-                 {"20231114_230000.lrvx", h23},
-                 {"20231114_220000_2.lrvx", late}});
+                wanted);
     EXPECT_EQ(slurp(out / "notes.txt"), "kept");
     EXPECT_EQ(listing(out).size(), 4u);
+    for (const auto& [name, events] : wanted)
+    {
+      EXPECT_NE(createdAt(out / name), kEarlier) << name << " is the one of the call before";
+      backdate(out / name);
+    }
   }
+
+  // Under the name of the numbered part there is one of another recording.
+  writeSegment(out / "20231114_220000_2.lrvx", tape(5, kHour22 + 900 * kStep, kStep, 2001));
+  const auto before = listing(out);
+  const auto got = SegmentOps::split(_dir / "tape.lrvx", splitTo(out, SplitMode::ByTime));
+  expectNoParts(got);
+  EXPECT_EQ(got.events_written, 0u);
+  EXPECT_THAT(got.errors, ElementsAre(anotherFile(out / "20231114_220000_2.lrvx")));
+  EXPECT_TRUE(untouched(before, out));
 }
 
 TEST_F(SegmentOpsOutput, SplitAFileNamedLikeOneOfItsParts)
@@ -3101,11 +2662,16 @@ TEST_F(SegmentOpsOutput, ASplitThatCannotPlaceOnePartPlacesNone)
   {
     SCOPED_TRACE(std::to_string(parts) + (taken ? " parts over older ones" : " parts"));
     const fs::path out = fresh("out");
+    auto config = splitTo(out, SplitMode::ByEventCount);
+    config.events_per_file = 12'000 / parts;
     if (taken)
     {
-      for (const char* name : {"segment_000000.lrvx", "segment_000001.lrvx", "segment_000119.lrvx"})
+      const auto earlier = earlierParts(in / "tape.lrvx", config, fresh("earlier"));
+      for (const int i : {0, 1, parts - 1})
       {
-        writeSegment(out / name, tape(30));
+        const std::string number = std::to_string(i);
+        const std::string name = "segment_" + std::string(6 - number.size(), '0') + number + ".lrvx";
+        spit(out / name, earlier.at(name));
       }
     }
     const auto before = listing(out);
@@ -3127,13 +2693,11 @@ TEST_F(SegmentOpsOutput, ASplitThatCannotPlaceOnePartPlacesNone)
       removed = added[added.size() / 2];
       EXPECT_TRUE(fs::remove(out / removed));
     };
-    auto config = splitTo(out, SplitMode::ByEventCount);
-    config.events_per_file = 12'000 / parts;
     const auto got = SegmentOps::split(in / "tape.lrvx", config, progress);
     expectNoParts(got);
     EXPECT_EQ(got.events_written, 0u);
     const std::string part = removed.substr(0, std::strlen("segment_000000.lrvx"));
-    EXPECT_THAT(got.errors, ElementsAre("Cannot write output file: " + (out / part).string()));
+    EXPECT_THAT(got.errors, ElementsAre(notWritten(out / part)));
     EXPECT_TRUE(untouched(before, out));
   }
 }
@@ -3239,25 +2803,51 @@ TEST_F(SegmentOpsOutput, AnUnfinishedSplitShowsNoPart)
   writeSegment(in / "tape.lrvx", tape(12'000));
   for (const auto& mode : kModes)
   {
-    SCOPED_TRACE(mode.name);
-    const fs::path out = fresh("out");
-    writeSegment(out / mode.first_part, tape(300));
-    const std::string old_part = slurp(out / mode.first_part);
+    for (const bool same : {true, false})
+    {
+      SCOPED_TRACE(std::string(mode.name) +
+                   (same ? ", over the part of an earlier call" : ", over another file"));
+      const fs::path out = fresh("out");
+      const auto config = splitTo(out, mode.mode);
+      if (same)
+      {
+        const auto earlier = earlierParts(in / "tape.lrvx", config, fresh("earlier"));
+        spit(out / mode.first_part, earlier.at(mode.first_part));
+      }
+      else
+      {
+        writeSegment(out / mode.first_part, tape(300));
+      }
+      const auto before = listing(out);
 
-    int calls = 0;
-    std::set<std::string> visible;
-    bool changed = false;
-    const auto got = SegmentOps::split(in / "tape.lrvx", splitTo(out, mode.mode),
-                                       [&](uint64_t, uint64_t)
-                                       {
-                                         ++calls;
-                                         visible = segmentsIn(out);
-                                         changed = slurp(out / mode.first_part) != old_part;
-                                       });
-    EXPECT_TRUE(got.success);
-    EXPECT_EQ(calls, 1);
-    EXPECT_EQ(visible, std::set<std::string>{mode.first_part});
-    EXPECT_FALSE(changed) << "the older part changed before the split was over";
+      int calls = 0;
+      std::set<std::string> visible;
+      bool changed = false;
+      const auto got =
+          SegmentOps::split(in / "tape.lrvx", config,
+                            [&](uint64_t, uint64_t)
+                            {
+                              ++calls;
+                              visible = segmentsIn(out);
+                              changed = slurp(out / mode.first_part) != before.at(mode.first_part);
+                            });
+      EXPECT_EQ(calls, 1);
+      EXPECT_EQ(visible, std::set<std::string>{mode.first_part});
+      EXPECT_FALSE(changed) << "the older file changed before the split was over";
+      if (same)
+      {
+        EXPECT_TRUE(got.success) << joined(got.errors);
+        EXPECT_EQ(got.events_written, 12'000u);
+        EXPECT_NE(createdAt(out / mode.first_part), kEarlier);
+      }
+      else
+      {
+        expectNoParts(got);
+        EXPECT_EQ(got.events_written, 0u);
+        EXPECT_THAT(got.errors, ElementsAre(anotherFile(out / mode.first_part)));
+        EXPECT_TRUE(untouched(before, out));
+      }
+    }
   }
 }
 
@@ -3341,8 +2931,6 @@ TEST_F(SegmentOpsOutput, SplitADirectoryWithAPartThatCannotBeWritten)
   writeGarbage(in / "d.lrvx");
   const std::string b_error = "Cannot open input file: " + (in / "b.lrvx").string();
   const std::string d_error = "Cannot open input file: " + (in / "d.lrvx").string();
-  const fs::path earlier = fresh("earlier");
-  writeSegment(earlier / "tape.lrvx", trades(20, kHour22, 5000));
 
   for (const auto& mode : kModes)
   {
@@ -3353,8 +2941,12 @@ TEST_F(SegmentOpsOutput, SplitADirectoryWithAPartThatCannotBeWritten)
       const auto config = splitTo(out, mode.mode);
       if (taken)
       {
-        ASSERT_TRUE(SegmentOps::splitDirectory(earlier, config).success);
-        ASSERT_TRUE(fs::exists(out / mode.first_part));
+        const auto earlier = earlierParts(in / "a.lrvx", config, fresh("earlier"));
+        ASSERT_EQ(earlier.count(mode.first_part), 1u);
+        for (const auto& [name, bytes] : earlier)
+        {
+          spit(out / name, bytes);
+        }
       }
       // Where the first part of c.lrvx goes there is no room for a file.
       fs::create_directories(out / secondOf(mode));
@@ -3364,9 +2956,7 @@ TEST_F(SegmentOpsOutput, SplitADirectoryWithAPartThatCannotBeWritten)
       auto got = SegmentOps::splitDirectory(in, config);
       expectNoParts(got);
       EXPECT_EQ(got.events_written, 0u);
-      EXPECT_THAT(got.errors,
-                  ElementsAre(b_error, "Cannot write output file: " +
-                                           (out / secondOf(mode)).string()));
+      EXPECT_THAT(got.errors, ElementsAre(b_error, notWritten(out / secondOf(mode))));
       EXPECT_TRUE(untouched(before, out));
 
       fs::remove_all(out / secondOf(mode));
@@ -3391,7 +2981,22 @@ TEST_F(SegmentOpsOutput, SplitADirectoryWithAPartThatCannotBeWritten)
       std::sort(placed.begin(), placed.end());
       EXPECT_TRUE(sameEvents(wanted, placed));
       EXPECT_EQ(listing(out).size(), 2 * parts_each);
+      EXPECT_NE(createdAt(out / mode.first_part), kEarlier);
     }
+
+    // Files of another recording where the first parts of both go.
+    SCOPED_TRACE(std::string(mode.name) + ", over another recording");
+    const fs::path out = fresh("out");
+    writeSegment(out / mode.first_part, trades(20, kHour22, 5000));
+    writeSegment(out / secondOf(mode), trades(20, kHour22, 6000));
+    const auto before = listing(out);
+    const auto got = SegmentOps::splitDirectory(in, splitTo(out, mode.mode));
+    expectNoParts(got);
+    EXPECT_EQ(got.events_written, 0u);
+    EXPECT_THAT(got.errors,
+                ::testing::UnorderedElementsAre(b_error, d_error, anotherFile(out / mode.first_part),
+                                                anotherFile(out / secondOf(mode))));
+    EXPECT_TRUE(untouched(before, out));
   }
 }
 
@@ -3500,82 +3105,121 @@ TEST_F(SegmentOpsOutput, SplitIntoPartsThatLeadToOneFileIsRefused)
   {
     const char* name;
     std::vector<std::pair<std::string, std::string>> links;  // name and target, below the root
-    std::string older;                                       // a file that is there
-    const char* refused;
+    std::string file;                                        // where the parts lead
+    std::vector<std::string> parts;                          // those that lead there, in order
   };
   const std::string first = "segment_000000.lrvx";
   const std::string second = "segment_000001.lrvx";
   const std::string third = "segment_000002.lrvx";
   const std::string long_name = nameOfLength(255);
   const std::vector<Case> cases{
-      {"to an older first part", {{"out/" + second, first}}, "out/" + first, second.c_str()},
-      {"to a first part not there yet", {{"out/" + second, first}}, "", second.c_str()},
-      {"from the first part to an older one", {{"out/" + first, second}}, "out/" + second, second.c_str()},
-      {"from the first part to one not there yet", {{"out/" + first, second}}, "", second.c_str()},
-      {"from the last part", {{"out/" + third, first}}, "out/" + first, third.c_str()},
-      {"over a chain of links to an older part",
+      {"to the first part", {{"out/" + second, first}}, "out/" + first, {first, second}},
+      {"from the first part", {{"out/" + first, second}}, "out/" + second, {first, second}},
+      {"from the last part", {{"out/" + third, first}}, "out/" + first, {first, third}},
+      {"over a chain of links",
        {{"out/" + second, "../store/hop"}, {"store/hop", "../out/" + first}},
        "out/" + first,
-       second.c_str()},
-      {"over a chain of links to a part not there yet",
-       {{"out/" + second, "../store/hop"}, {"store/hop", "../out/" + first}},
-       "",
-       second.c_str()},
+       {first, second}},
       {"over links from part to part",
        {{"out/" + second, first}, {"out/" + third, second}},
        "out/" + first,
-       second.c_str()},
-      {"through a linked directory to an older part",
+       {first, second, third}},
+      {"through a linked directory",
        {{"linked", "out"}, {"out/" + second, "../linked/" + first}},
        "out/" + first,
-       second.c_str()},
-      {"through a linked directory to a part not there yet",
-       {{"linked", "out"}, {"out/" + second, "../linked/" + first}},
-       "",
-       second.c_str()},
-      {"two parts to an older file elsewhere",
+       {first, second}},
+      {"two parts to a file elsewhere",
        {{"out/" + first, "../store/kept"}, {"out/" + second, "../store/kept"}},
        "store/kept",
-       second.c_str()},
-      {"two parts to a file elsewhere that is not there yet",
+       {first, second}},
+      {"two parts to a file elsewhere in two spellings",
        {{"out/" + first, "../store/kept"}, {"out/" + third, "../out/../store/kept"}},
-       "",
-       third.c_str()},
-      {"two parts to an older file with a long name",
+       "store/kept",
+       {first, third}},
+      {"two parts to a file with a long name",
        {{"out/" + first, "../store/" + long_name}, {"out/" + second, "../store/" + long_name}},
        "store/" + long_name,
-       second.c_str()},
+       {first, second}},
   };
   const fs::path in = fresh("in");
   writeSegment(in / "tape.lrvx", trades(300, kHour22, 0));
   for (const auto& c : cases)
   {
-    for (const bool directory : {false, true})
+    for (const char* older : {"no file", "the first of them from an earlier call",
+                              "another recording"})
     {
-      SCOPED_TRACE(std::string(c.name) + (directory ? ", a directory" : ""));
-      const fs::path root = fresh("root");
-      const fs::path out = root / "out";
-      fs::create_directories(out);
-      fs::create_directories(root / "store");
-      for (const auto& [name, target] : c.links)
+      for (const bool directory : {false, true})
       {
-        fs::create_symlink(target, root / name);
-      }
-      if (!c.older.empty())
-      {
-        writeSegment(root / c.older, tape(30));
-      }
-      const auto before = listing(root);
+        SCOPED_TRACE(std::string(c.name) + ", there is " + older + (directory ? ", a directory" : ""));
+        const fs::path root = fresh("root");
+        const fs::path out = root / "out";
+        fs::create_directories(out);
+        fs::create_directories(root / "store");
+        for (const auto& [name, target] : c.links)
+        {
+          fs::create_symlink(target, root / name);
+        }
+        const auto config = splitTo(out, SplitMode::ByEventCount);
+        std::vector<std::string> errors;
+        if (older == std::string("no file"))
+        {
+          errors.push_back(notWritten(out / c.parts[1]));
+        }
+        else if (older == std::string("another recording"))
+        {
+          writeSegment(root / c.file, tape(30));
+          for (const auto& part : c.parts)
+          {
+            errors.push_back(anotherFile(out / part));
+          }
+        }
+        else
+        {
+          // It is not what the others of them are.
+          spit(root / c.file,
+               earlierParts(in / "tape.lrvx", config, fresh("earlier")).at(c.parts[0]));
+          for (size_t i = 1; i < c.parts.size(); ++i)
+          {
+            errors.push_back(anotherFile(out / c.parts[i]));
+          }
+        }
+        const auto before = listing(root);
 
-      const auto config = splitTo(out, SplitMode::ByEventCount);
-      const auto got = directory ? SegmentOps::splitDirectory(in, config)
-                                 : SegmentOps::split(in / "tape.lrvx", config);
-      expectNoParts(got);
-      EXPECT_EQ(got.events_written, 0u);
-      EXPECT_THAT(got.errors,
-                  ElementsAre("Cannot write output file: " + (out / c.refused).string()));
-      EXPECT_TRUE(untouched(before, root));
+        const auto got = splitAny(directory ? in : in / "tape.lrvx", config);
+        expectNoParts(got);
+        EXPECT_EQ(got.events_written, 0u);
+        if (older == std::string("no file") && c.parts.size() > 2)
+        {
+          EXPECT_THAT(got.errors, Contains(errors[0]));
+        }
+        else
+        {
+          EXPECT_THAT(got.errors, ElementsAreArray(errors));
+        }
+        EXPECT_TRUE(untouched(before, root));
+      }
     }
+  }
+}
+
+// The file there is what the later part would be, and not what the first one is.
+TEST_F(SegmentOpsOutput, SplitIntoPartsThatLeadToTheLaterOneOfAnEarlierCall)
+{
+  const fs::path in = fresh("in");
+  writeSegment(in / "tape.lrvx", trades(300, kHour22, 0));
+  const fs::path out = fresh("out");
+  const auto config = splitTo(out, SplitMode::ByEventCount);
+  const auto earlier = earlierParts(in / "tape.lrvx", config, fresh("earlier"));
+  spit(out / "segment_000001.lrvx", earlier.at("segment_000001.lrvx"));
+  fs::create_symlink("segment_000001.lrvx", out / "segment_000000.lrvx");
+  const auto before = listing(out);
+  for (const fs::path& from : {in / "tape.lrvx", in})
+  {
+    const auto got = splitAny(from, config);
+    expectNoParts(got);
+    EXPECT_EQ(got.events_written, 0u);
+    EXPECT_THAT(got.errors, Contains(anotherFile(out / "segment_000000.lrvx")));
+    EXPECT_TRUE(untouched(before, out));
   }
 }
 
@@ -3586,23 +3230,33 @@ TEST_F(SegmentOpsOutput, SplitADirectoryIntoPartsOfTwoInputsThatLeadToOneFile)
   writeSegment(in / "b.lrvx", trades(100, kHour22 + 200 * kStep, 1000));
   for (const auto& mode : kModes)
   {
-    for (const bool taken : {false, true})
+    const auto run = [&](const char* older, const std::string& bytes,
+                         const std::function<std::vector<std::string>(const fs::path&)>& errors)
     {
-      SCOPED_TRACE(std::string(mode.name) + (taken ? ", over an older part" : ""));
+      SCOPED_TRACE(std::string(mode.name) + ", " + older);
       const fs::path out = fresh("out");
-      if (taken)
+      if (!bytes.empty())
       {
-        writeSegment(out / mode.first_part, tape(30));
+        spit(out / mode.first_part, bytes);
       }
       fs::create_symlink(mode.first_part, out / secondOf(mode));
       const auto before = listing(out);
       const auto got = SegmentOps::splitDirectory(in, splitTo(out, mode.mode));
       expectNoParts(got);
       EXPECT_EQ(got.events_written, 0u);
-      EXPECT_THAT(got.errors,
-                  ElementsAre("Cannot write output file: " + (out / secondOf(mode)).string()));
+      EXPECT_THAT(got.errors, ElementsAreArray(errors(out)));
       EXPECT_TRUE(untouched(before, out));
-    }
+    };
+    using Errors = std::vector<std::string>;
+    run("no file there", "", [&](const fs::path& out)
+        { return Errors{notWritten(out / secondOf(mode))}; });
+    const auto earlier = earlierParts(in, splitTo("", mode.mode), fresh("earlier"));
+    run("over the first part from an earlier call", earlier.at(mode.first_part),
+        [&](const fs::path& out)
+        { return Errors{anotherFile(out / secondOf(mode))}; });
+    writeSegment(_dir / "other.lrvx", tape(30));
+    run("over another recording", slurp(_dir / "other.lrvx"), [&](const fs::path& out)
+        { return Errors{anotherFile(out / mode.first_part), anotherFile(out / secondOf(mode))}; });
   }
 }
 
@@ -3621,17 +3275,28 @@ TEST_F(SegmentOpsOutput, SplitThroughLinksToAFileEach)
     const fs::path out = root / "out";
     fs::create_directories(out);
     fs::create_directories(root / "store");
-    writeSegment(root / "store" / kept, tape(30));
     fs::create_symlink("../store/" + kept, out / "segment_000000.lrvx");
     fs::create_symlink("../store/" + added, out / "segment_000001.lrvx");
-    const auto before = listing(root);
+    const auto config = splitTo(out, SplitMode::ByEventCount);
 
-    expectParts(SegmentOps::split(in / "tape.lrvx", splitTo(out, SplitMode::ByEventCount)), out,
+    writeSegment(root / "store" / kept, tape(30));
+    auto before = listing(root);
+    const auto got = SegmentOps::split(in / "tape.lrvx", config);
+    expectNoParts(got);
+    EXPECT_EQ(got.events_written, 0u);
+    EXPECT_THAT(got.errors, ElementsAre(anotherFile(out / "segment_000000.lrvx")));
+    EXPECT_TRUE(untouched(before, root));
+
+    spit(root / "store" / kept,
+         earlierParts(in / "tape.lrvx", config, fresh("earlier")).at("segment_000000.lrvx"));
+    before = listing(root);
+    expectParts(SegmentOps::split(in / "tape.lrvx", config), out,
                 {{"segment_000000.lrvx", trades(100, kHour22, 0)},
                  {"segment_000001.lrvx", trades(100, kHour22 + 100 * kStep, 100)},
                  {"segment_000002.lrvx", trades(100, kHour22 + 200 * kStep, 200)}});
     EXPECT_TRUE(onlyChanged(before, root,
                             {"store/" + kept, "store/" + added, "out/segment_000002.lrvx"}));
+    EXPECT_NE(createdAt(root / "store" / kept), kEarlier);
   }
 }
 
@@ -3687,12 +3352,13 @@ TEST_F(SegmentOpsOutput, SplitIntoPartsWhoseNamesMayBeOneToTheFileSystem)
   {
     const bool same = isOneName(fresh("probe"), c.one.filename().string(),
                                 c.other.filename().string());
-    for (const bool taken : {false, true})
+    for (const std::string older : {"no file", "the first part from an earlier call",
+                                    "another recording"})
     {
       for (const bool directory : {false, true})
       {
-        SCOPED_TRACE(c.name + (same ? ", one file" : ", two files") +
-                     (taken ? ", over an older one" : "") + (directory ? ", a directory" : ""));
+        SCOPED_TRACE(c.name + (same ? ", one file" : ", two files") + ", there is " + older +
+                     (directory ? ", a directory" : ""));
         const fs::path root = fresh("root");
         const fs::path out = root / "out";
         fs::create_directories(out);
@@ -3701,21 +3367,40 @@ TEST_F(SegmentOpsOutput, SplitIntoPartsWhoseNamesMayBeOneToTheFileSystem)
         {
           fs::create_symlink(target, out / name);
         }
-        if (taken)
+        const auto config = splitTo(out, SplitMode::ByEventCount);
+        std::vector<std::string> errors;
+        if (older == "another recording")
         {
           writeSegment(root / c.one, tape(30));
+          errors.push_back(anotherFile(out / first));
+          if (same)
+          {
+            errors.push_back(anotherFile(out / second));
+          }
+        }
+        else if (older == "no file")
+        {
+          if (same)
+          {
+            errors.push_back(notWritten(out / second));
+          }
+        }
+        else
+        {
+          spit(root / c.one, earlierParts(in / "tape.lrvx", config, fresh("earlier")).at(first));
+          if (same)
+          {
+            errors.push_back(anotherFile(out / second));
+          }
         }
         const auto before = listing(root);
 
-        const auto config = splitTo(out, SplitMode::ByEventCount);
-        const auto got = directory ? SegmentOps::splitDirectory(in, config)
-                                   : SegmentOps::split(in / "tape.lrvx", config);
-        if (same)
+        const auto got = splitAny(directory ? in : in / "tape.lrvx", config);
+        if (!errors.empty())
         {
           expectNoParts(got);
           EXPECT_EQ(got.events_written, 0u);
-          EXPECT_THAT(got.errors,
-                      ElementsAre("Cannot write output file: " + (out / second).string()));
+          EXPECT_THAT(got.errors, ElementsAreArray(errors));
           EXPECT_TRUE(untouched(before, root));
         }
         else
@@ -3727,6 +3412,7 @@ TEST_F(SegmentOpsOutput, SplitIntoPartsWhoseNamesMayBeOneToTheFileSystem)
           EXPECT_TRUE(onlyChanged(before, root,
                                   {c.one.generic_string(), c.other.generic_string(),
                                    "out/segment_000002.lrvx"}));
+          EXPECT_NE(createdAt(root / c.one), kEarlier);
         }
       }
     }
@@ -3765,22 +3451,22 @@ TEST_F(SegmentOpsOutput, SplitWithALaterPartAtTheOtherNameOfAnEarlierOne)
       const fs::path out = root / "out";
       fs::create_directories(out);
       fs::create_directories(root / "store");
-      writeSegment(out / names[0], tape(30));
+      const auto config = splitTo(out, SplitMode::ByEventCount);
+      const fs::path in = directory ? pair : single / "tape.lrvx";
+      const auto earlier = earlierParts(in, config, fresh("earlier"));
+      spit(out / names[0], earlier.at(names[0]));
       fs::create_symlink(fs::path("../store") / s.one, out / names[1]);
-      writeSegment(root / "store" / "older.lrvx", tape(40));
+      spit(root / "store" / "older.lrvx", earlier.at(names[2]));
       fs::create_symlink("../store/older.lrvx", out / names[2]);
       fs::create_symlink(fs::path("../store") / s.other, out / names[3]);
       const auto before = listing(root);
 
-      const auto config = splitTo(out, SplitMode::ByEventCount);
-      const auto got = directory ? SegmentOps::splitDirectory(pair, config)
-                                 : SegmentOps::split(single / "tape.lrvx", config);
+      const auto got = splitAny(in, config);
       if (same)
       {
         expectNoParts(got);
         EXPECT_EQ(got.events_written, 0u);
-        EXPECT_THAT(got.errors,
-                    ElementsAre("Cannot write output file: " + (out / names[3]).string()));
+        EXPECT_THAT(got.errors, ElementsAre(notWritten(out / names[3])));
         EXPECT_TRUE(untouched(before, root));
       }
       else
@@ -3794,6 +3480,8 @@ TEST_F(SegmentOpsOutput, SplitWithALaterPartAtTheOtherNameOfAnEarlierOne)
         EXPECT_TRUE(onlyChanged(before, root,
                                 {"out/" + names[0], "out/" + names[4], "store/older.lrvx",
                                  std::string("store/") + s.one, std::string("store/") + s.other}));
+        EXPECT_NE(createdAt(out / names[0]), kEarlier);
+        EXPECT_NE(createdAt(root / "store" / "older.lrvx"), kEarlier);
       }
     }
   }
@@ -3817,6 +3505,665 @@ TEST_F(SegmentOpsOutput, SplitThroughLinksToOneDevice)
   EXPECT_TRUE(holds(out / "segment_000002.lrvx", printsOf(trades(100, kHour22 + 200 * kStep, 200))));
 }
 #endif
+
+// ---- parts over files that are there already --------------------------------
+
+// The names a split gives, in the order it gives them.
+std::vector<std::string> partNames(const fs::path& in, SplitConfig config, const fs::path& scratch)
+{
+  config.output_dir = scratch;
+  const auto got = splitAny(in, config);
+  EXPECT_TRUE(got.success) << joined(got.errors);
+  std::vector<std::string> names;
+  for (const auto& path : got.output_paths)
+  {
+    names.push_back(path.filename().string());
+  }
+  return names;
+}
+
+TEST_F(SegmentOpsOutput, TheSameSplitAgainAndAgain)
+{
+  const fs::path in = fresh("in");
+  writeSegment(in / "a.lrvx", trades(250, kHour22, 0) + trades(50, kHour22 + kHour, 300) +
+                                  trades(20, kHour22 + 260 * kStep, 400));
+  writeSegment(in / "b.floxlog", trades(150, kHour22 + 300 * kStep, 1000));
+  for (const auto& mode : kModes)
+  {
+    for (const auto compression : kCompressions)
+    {
+      for (const fs::path& from : {in / "a.lrvx", in})
+      {
+        SCOPED_TRACE(std::string(mode.name) + ", " + nameOf(compression) + ", " +
+                     from.filename().string());
+        const fs::path out = fresh("out");
+        const auto config = splitTo(out, mode.mode, compression);
+        const auto first = splitAny(from, config);
+        ASSERT_TRUE(first.success) << joined(first.errors);
+        EXPECT_EQ(first.events_written, from == in ? 470u : 320u);
+        EXPECT_GE(first.output_paths.size(), 2u);
+        const auto files = listing(out);
+        EXPECT_EQ(files.size(), first.output_paths.size());
+        for (int call = 2; call <= 4; ++call)
+        {
+          SCOPED_TRACE("call " + std::to_string(call));
+          for (const auto& path : first.output_paths)
+          {
+            backdate(path);
+          }
+          const auto got = splitAny(from, config);
+          EXPECT_TRUE(got.success) << joined(got.errors);
+          EXPECT_TRUE(got.errors.empty());
+          EXPECT_EQ(got.output_paths, first.output_paths);
+          EXPECT_EQ(got.segments_created, first.segments_created);
+          EXPECT_EQ(got.events_written, first.events_written);
+          auto now = listing(out);
+          ASSERT_EQ(now.size(), files.size());
+          for (auto& [name, bytes] : now)
+          {
+            EXPECT_NE(headerIn(bytes).created_ns, kEarlier) << name;
+            const std::string& was = files.at(name);
+            bytes.replace(8, 8, was, 8, 8);
+            EXPECT_TRUE(bytes == was) << name << " is not what the first call wrote";
+          }
+        }
+      }
+    }
+  }
+}
+
+// Every byte of the file counts, but for the eight that say when it was
+// created.
+TEST_F(SegmentOpsOutput, APartThatDiffersInOneByteIsAnotherFile)
+{
+  static_assert(offsetof(SegmentHeader, created_ns) == 8);
+  const fs::path in = fresh("in");
+  writeSegment(in / "tape.lrvx", tape(12, kHour22));
+  for (const auto compression : kCompressions)
+  {
+    const fs::path out = fresh("out");
+    const auto config = splitTo(out, SplitMode::ByEventCount, compression);
+    const fs::path part = out / "segment_000000.lrvx";
+    const auto earlier = earlierParts(in / "tape.lrvx", config, fresh("earlier"));
+    ASSERT_EQ(earlier.size(), 1u);
+    const std::string& bytes = earlier.at("segment_000000.lrvx");
+    for (size_t i = 0; i < bytes.size(); ++i)
+    {
+      SCOPED_TRACE(std::string(nameOf(compression)) + ", byte " + std::to_string(i) + " of " +
+                   std::to_string(bytes.size()));
+      std::string other = bytes;
+      other[i] = static_cast<char>(other[i] ^ (i % 2 == 0 ? 0x01 : 0x80));
+      spit(part, other);
+      const auto got = SegmentOps::split(in / "tape.lrvx", config);
+      if (i >= 8 && i < 16)
+      {
+        EXPECT_TRUE(got.success) << joined(got.errors);
+        EXPECT_FALSE(slurp(part) == other) << "the file of the call before is still there";
+        EXPECT_TRUE(holds(part, printsOf(tape(12, kHour22))));
+      }
+      else
+      {
+        EXPECT_FALSE(got.success);
+        EXPECT_THAT(got.errors, ElementsAre(anotherFile(part)));
+        EXPECT_TRUE(slurp(part) == other);
+      }
+      EXPECT_EQ(listing(out).size(), 1u);
+      if (HasFailure())
+      {
+        return;
+      }
+    }
+  }
+}
+
+TEST_F(SegmentOpsOutput, ALargePartThatDiffersInOneByteIsAnotherFile)
+{
+  const fs::path in = fresh("in");
+  const Events events = trades(40'000, kHour22, 0);
+  writeSegment(in / "tape.lrvx", events);
+  const fs::path out = fresh("out");
+  auto config = splitTo(out, SplitMode::ByEventCount);
+  config.events_per_file = 0;
+  const fs::path part = out / "segment_000000.lrvx";
+  const auto earlier = earlierParts(in / "tape.lrvx", config, fresh("earlier"));
+  ASSERT_EQ(earlier.size(), 1u);
+  const std::string& bytes = earlier.at("segment_000000.lrvx");
+  constexpr size_t kMiB = 1 << 20;
+  ASSERT_GT(bytes.size(), 2 * kMiB + 1);
+  for (const size_t i :
+       {sizeof(SegmentHeader), size_t{4095}, size_t{4096}, size_t{8191}, size_t{8192}, size_t{65'535},
+        size_t{65'536}, size_t{65'536 + 8}, size_t{131'072}, kMiB - 1, kMiB, 2 * kMiB, bytes.size() / 2, bytes.size() - 2,
+        bytes.size() - 1})
+  {
+    SCOPED_TRACE("byte " + std::to_string(i));
+    std::string other = bytes;
+    other[i] = static_cast<char>(other[i] ^ 0x10);
+    spit(part, other);
+    const auto got = SegmentOps::split(in / "tape.lrvx", config);
+    expectNoParts(got);
+    EXPECT_THAT(got.errors, ElementsAre(anotherFile(part)));
+    EXPECT_TRUE(slurp(part) == other);
+    EXPECT_EQ(listing(out).size(), 1u);
+  }
+  spit(part, bytes);
+  EXPECT_TRUE(SegmentOps::split(in / "tape.lrvx", config).success);
+  EXPECT_NE(createdAt(part), kEarlier);
+}
+
+TEST_F(SegmentOpsOutput, FilesThatAreNotTheSamePart)
+{
+  const fs::path in = fresh("in");
+  const Events events = tape(300, kHour22);
+  writeSegment(in / "tape.lrvx", events);
+  writeSegment(_dir / "whole.lrvx", tape(100, kHour22), CompressionType::LZ4);
+  const auto config = splitTo("", SplitMode::ByEventCount);
+  const std::string same =
+      earlierParts(in / "tape.lrvx", config, fresh("earlier")).at("segment_000001.lrvx");
+  const std::map<std::string, std::string> others{
+      {"nothing", ""},
+      {"a text", "2023-11-14, my notes\n"},
+      {"zeros", std::string(200, '\0')},
+      {"a header alone", same.substr(0, sizeof(SegmentHeader))},
+      {"the part without its last byte", same.substr(0, same.size() - 1)},
+      {"the part and one byte more", same + '\0'},
+      {"the part twice", same + same},
+      {"another part of the split", earlierParts(in / "tape.lrvx", config, fresh("earlier"))
+                                        .at("segment_000000.lrvx")},
+      {"a segment of other events", slurp(_dir / "whole.lrvx")},
+  };
+  for (const auto& [name, bytes] : others)
+  {
+    for (const fs::path& from : {in / "tape.lrvx", in})
+    {
+      SCOPED_TRACE(name + ", " + from.filename().string());
+      const fs::path out = fresh("out");
+      spit(out / "segment_000001.lrvx", bytes);
+      spit(out / "notes.txt", "kept");
+      const auto before = listing(out);
+      auto to_out = config;
+      to_out.output_dir = out;
+      const auto got = splitAny(from, to_out);
+      expectNoParts(got);
+      EXPECT_EQ(got.events_written, 0u);
+      EXPECT_THAT(got.errors, ElementsAre(anotherFile(out / "segment_000001.lrvx")));
+      EXPECT_TRUE(untouched(before, out));
+    }
+  }
+}
+
+// The events are the same, the files are not.
+TEST_F(SegmentOpsOutput, PartsOfTheSameEventsWithOtherSettingsAreOtherFiles)
+{
+  const fs::path in = fresh("in");
+  writeSegment(in / "tape.lrvx", trades(300, kHour22, 0));
+  for (const auto& mode : kModes)
+  {
+    for (const auto compression : kCompressions)
+    {
+      const auto config = splitTo("", mode.mode, compression);
+      const auto names = partNames(in / "tape.lrvx", config, fresh("names"));
+      std::map<std::string, SplitConfig> settings{
+          {"the other compression", config}, {"another interval", config}, {"no index", config}};
+      settings.at("the other compression").compression =
+          compression == CompressionType::LZ4 ? CompressionType::None : CompressionType::LZ4;
+      settings.at("another interval").index_interval = 10;
+      settings.at("no index").create_index = false;
+      for (const auto& [name, other] : settings)
+      {
+        SCOPED_TRACE(std::string(mode.name) + ", " + nameOf(compression) + ", over parts with " +
+                     name);
+        const fs::path out = fresh("out");
+        std::vector<std::string> errors;
+        for (const auto& [part, bytes] : earlierParts(in / "tape.lrvx", other, fresh("earlier")))
+        {
+          spit(out / part, bytes);
+        }
+        for (const auto& part : names)
+        {
+          ASSERT_TRUE(fs::exists(out / part));
+          errors.push_back(anotherFile(out / part));
+        }
+        const auto before = listing(out);
+        auto to_out = config;
+        to_out.output_dir = out;
+        const auto got = SegmentOps::split(in / "tape.lrvx", to_out);
+        expectNoParts(got);
+        EXPECT_THAT(got.errors, ElementsAreArray(errors));
+        EXPECT_TRUE(untouched(before, out));
+      }
+    }
+  }
+}
+
+TEST_F(SegmentOpsOutput, EveryPartThatMeetsAnotherFileIsAnError)
+{
+  const fs::path in = fresh("in");
+  // Names repeat in the mode by time, within a segment and across the two.
+  writeSegment(in / "a.lrvx", trades(200, kHour22, 0) + trades(100, kHour22 + kHour, 300) +
+                                  trades(100, kHour22 + 250 * kStep, 400));
+  writeSegment(in / "b.lrvx", trades(200, kHour22 + 500 * kStep, 1000));
+  spit(in / "metadata.json", R"({"exchange": "binance", "symbols": [{"symbol_id": 1, "name": "A"}]})");
+  for (const auto& mode : kModes)
+  {
+    for (const fs::path& from : {in / "a.lrvx", in})
+    {
+      const auto config = splitTo("", mode.mode);
+      const auto names = partNames(from, config, fresh("names"));
+      ASSERT_GE(names.size(), 2u);
+      const auto earlier = earlierParts(from, config, fresh("earlier"));
+      for (const size_t good : {size_t{0}, size_t{1}, names.size() - 1, names.size()})
+      {
+        SCOPED_TRACE(std::string(mode.name) + ", " + from.filename().string() + ", part " +
+                     std::to_string(good) + " of " + std::to_string(names.size()) + " is the same");
+        const fs::path out = fresh("out");
+        spit(out / "metadata.json", R"({"exchange": "binance", "description": "older"})");
+        std::vector<std::string> errors;
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+          if (i == good)
+          {
+            spit(out / names[i], earlier.at(names[i]));
+            continue;
+          }
+          if (i % 3 == 0)
+          {
+            writeSegment(out / names[i], tape(30));
+          }
+          else if (i % 3 == 1)
+          {
+            spit(out / names[i], "no segment");
+          }
+          else
+          {
+            spit(out / names[i], earlier.at(names[i]) + "x");
+          }
+          errors.push_back(anotherFile(out / names[i]));
+        }
+        const auto before = listing(out);
+        auto to_out = config;
+        to_out.output_dir = out;
+        const auto got = splitAny(from, to_out);
+        expectNoParts(got);
+        EXPECT_EQ(got.events_written, 0u);
+        EXPECT_THAT(got.errors, ElementsAreArray(errors));
+        EXPECT_TRUE(untouched(before, out));
+      }
+    }
+  }
+}
+
+// A free place between two that are taken is no error, and nothing is put there.
+TEST_F(SegmentOpsOutput, SomePartsMeetOtherFilesAndSomeNone)
+{
+  const fs::path in = fresh("in");
+  writeSegment(in / "tape.lrvx", trades(500, kHour22, 0));
+  const fs::path out = fresh("out");
+  for (const char* name : {"segment_000001.lrvx", "segment_000003.lrvx", "segment_000004.lrvx"})
+  {
+    spit(out / name, name);
+  }
+  const auto before = listing(out);
+  for (const fs::path& from : {in / "tape.lrvx", in})
+  {
+    const auto got = splitAny(from, splitTo(out, SplitMode::ByEventCount));
+    expectNoParts(got);
+    EXPECT_THAT(got.errors, ElementsAre(anotherFile(out / "segment_000001.lrvx"),
+                                        anotherFile(out / "segment_000003.lrvx"),
+                                        anotherFile(out / "segment_000004.lrvx")));
+    EXPECT_TRUE(untouched(before, out));
+  }
+}
+
+// One file has two names: the part takes one of them, the recording keeps the
+// other.
+TEST_F(SegmentOpsOutput, APartOverAnotherNameOfAnInput)
+{
+  const Events a = trades(150, kHour22, 0) + trades(150, kHour22 + kHour, 150);
+  const Events b = trades(200, kHour22 + 400 * kStep, 1000);
+  for (const auto& mode : kModes)
+  {
+    for (const char* linked : {"a.lrvx", "b.lrvx"})
+    {
+      for (const bool directory : {false, true})
+      {
+        if (!directory && linked == std::string("b.lrvx"))
+        {
+          continue;
+        }
+        SCOPED_TRACE(std::string(mode.name) + ", " + linked + (directory ? ", a directory" : ""));
+        const fs::path in = fresh("in");
+        writeSegment(in / "a.lrvx", a);
+        writeSegment(in / "b.lrvx", b);
+        const auto inputs = listing(in);
+        const fs::path from = directory ? in : in / "a.lrvx";
+        const fs::path out = fresh("out");
+        const auto config = splitTo(out, mode.mode);
+        const auto names = partNames(from, config, fresh("names"));
+        fs::create_hard_link(in / linked, out / names[1]);
+
+        const auto got = splitAny(from, config);
+        EXPECT_TRUE(got.success) << joined(got.errors);
+        EXPECT_EQ(got.events_written, directory ? 500u : 300u);
+        EXPECT_EQ(segmentsIn(out), std::set<std::string>(names.begin(), names.end()));
+        EXPECT_FALSE(slurp(out / names[1]) == inputs.at(linked));
+        EXPECT_TRUE(untouched(inputs, in));
+      }
+    }
+  }
+}
+
+// b.lrvx is beside the input but is none.
+TEST_F(SegmentOpsOutput, ASegmentBesideTheInputIsNoInput)
+{
+  writeSegment(_dir / "segment_000000.lrvx", trades(200, kHour22, 0));
+  writeSegment(_dir / "segment_000001.lrvx", trades(200, kHour22 + 300 * kStep, 1000));
+  const auto before = listing(_dir);
+  const auto got = SegmentOps::split(_dir / "segment_000000.lrvx",
+                                     splitTo(_dir, SplitMode::ByEventCount));
+  expectNoParts(got);
+  EXPECT_THAT(got.errors, ElementsAre(anotherFile(_dir / "segment_000001.lrvx")));
+  EXPECT_TRUE(untouched(before, _dir));
+}
+
+TEST_F(SegmentOpsOutput, APartOverAnInputThatIsNotSplitIsRefused)
+{
+  const auto notSplit = [](const fs::path& part)
+  {
+    return notWritten(part) + ": it is an input not split";
+  };
+  writeGarbage(_dir / "garbage");
+  ASSERT_NO_FATAL_FAILURE(writeDamaged(_dir / "damaged.lrvx", kDamages[1]));
+  for (const fs::path& bad : {_dir / "garbage", _dir / "damaged.lrvx"})
+  {
+    SCOPED_TRACE(bad.filename());
+    const fs::path in = fresh("in");
+    writeSegment(in / "segment_000000.lrvx", trades(200, kHour22, 0));
+    fs::copy_file(bad, in / "segment_000001.lrvx");
+    const auto before = listing(in);
+    for (const fs::path& out : {in, _dir / "in" / ".." / "in"})
+    {
+      const auto got = SegmentOps::splitDirectory(in, splitTo(out, SplitMode::ByEventCount));
+      expectNoParts(got);
+      EXPECT_EQ(got.events_written, 0u);
+      ASSERT_EQ(got.errors.size(), 2u) << joined(got.errors);
+      EXPECT_THAT(got.errors, Contains(notSplit(out / "segment_000001.lrvx")));
+      EXPECT_TRUE(untouched(before, in));
+    }
+
+    // The same through another name of the file.
+    const fs::path out = fresh("out");
+    fs::create_hard_link(in / "segment_000001.lrvx", out / "segment_000001.lrvx");
+    const auto got = SegmentOps::splitDirectory(in, splitTo(out, SplitMode::ByEventCount));
+    expectNoParts(got);
+    EXPECT_THAT(got.errors, Contains(notSplit(out / "segment_000001.lrvx")));
+    EXPECT_EQ(listing(out).size(), 1u);
+    EXPECT_TRUE(untouched(before, in));
+  }
+}
+
+#ifndef _WIN32
+TEST_F(SegmentOpsOutput, APartWhosePlaceIsALink)
+{
+  const Events all = trades(150, kHour22, 0) + trades(150, kHour22 + kHour, 150);
+  for (const auto& mode : kModes)
+  {
+    for (const bool directory : {false, true})
+    {
+      SCOPED_TRACE(std::string(mode.name) + (directory ? ", a directory" : ""));
+      const fs::path in = fresh("in");
+      writeSegment(in / "tape.lrvx", all);
+      const fs::path from = directory ? in : in / "tape.lrvx";
+      const auto config = splitTo(_dir / "out", mode.mode);
+      const auto names = partNames(from, config, fresh("names"));
+      const auto earlier = earlierParts(from, config, fresh("earlier"));
+
+      // To the same part, to a file that is not there, to the input.
+      fs::path out = fresh("out");
+      fs::path store = fresh("store");
+      spit(store / "same", earlier.at(names[0]));
+      fs::create_symlink("same", store / "hop");
+      fs::create_symlink("../store/hop", out / names[0]);
+      fs::create_symlink("../store/none", out / names[1]);
+      auto got = splitAny(from, config);
+      EXPECT_TRUE(got.success) << joined(got.errors);
+      EXPECT_EQ(got.events_written, 300u);
+      EXPECT_EQ(fs::read_symlink(out / names[0]), "../store/hop");
+      EXPECT_EQ(fs::read_symlink(store / "hop"), "same");
+      EXPECT_EQ(fs::read_symlink(out / names[1]), "../store/none");
+      EXPECT_NE(createdAt(store / "same"), kEarlier);
+      EXPECT_TRUE(contentsOf(store / "none").whole);
+      EXPECT_EQ(listing(store).size(), 3u);
+
+      out = fresh("out");
+      fs::create_symlink("../in/tape.lrvx", out / names[0]);
+      const auto first = contentsOf(_dir / "names" / names[0]).events;
+      got = splitAny(from, config);
+      EXPECT_TRUE(got.success) << joined(got.errors);
+      EXPECT_EQ(fs::read_symlink(out / names[0]), "../in/tape.lrvx");
+      EXPECT_TRUE(holds(in / "tape.lrvx", first));
+      EXPECT_EQ(listing(in).size(), 1u);
+
+      // To another file.
+      writeSegment(in / "tape.lrvx", all);
+      out = fresh("out");
+      store = fresh("store");
+      spit(store / "notes", "kept");
+      fs::create_symlink("../store/notes", out / names[1]);
+      const auto before = listing(_dir);
+      got = splitAny(from, config);
+      expectNoParts(got);
+      EXPECT_THAT(got.errors, ElementsAre(anotherFile(out / names[1])));
+      EXPECT_TRUE(untouched(before, _dir));
+    }
+  }
+}
+
+TEST_F(SegmentOpsOutput, APartWhosePlaceIsALinkToAnInputNotSplit)
+{
+  const fs::path in = fresh("in");
+  writeSegment(in / "a.lrvx", trades(200, kHour22, 0));
+  writeGarbage(in / "b.lrvx");
+  const fs::path out = fresh("out");
+  fs::create_symlink("../in/b.lrvx", out / "segment_000001.lrvx");
+  const auto before = listing(_dir);
+  const auto got = SegmentOps::splitDirectory(in, splitTo(out, SplitMode::ByEventCount));
+  expectNoParts(got);
+  EXPECT_THAT(got.errors, Contains(notWritten(out / "segment_000001.lrvx") +
+                                   ": it is an input not split"));
+  EXPECT_TRUE(untouched(before, _dir));
+}
+#endif
+
+// ---- the numbers and modes of a split ----------------------------------------
+
+// The files of two directories are the same but for the time they were created.
+::testing::AssertionResult sameFiles(const fs::path& expected, const fs::path& actual)
+{
+  auto one = listing(expected);
+  auto other = listing(actual);
+  for (auto* files : {&one, &other})
+  {
+    for (auto& [name, bytes] : *files)
+    {
+      if (bytes.size() >= sizeof(SegmentHeader))
+      {
+        bytes.replace(8, 8, 8, '\0');
+      }
+    }
+  }
+  if (one.size() != other.size())
+  {
+    return ::testing::AssertionFailure() << one.size() << " files and " << other.size();
+  }
+  for (const auto& [name, bytes] : one)
+  {
+    if (other.count(name) == 0 || other.at(name) != bytes)
+    {
+      return ::testing::AssertionFailure() << name << " differs";
+    }
+  }
+  return ::testing::AssertionSuccess();
+}
+
+TEST_F(SegmentOpsOutput, ASplitWithNoIntervalTakesAnHour)
+{
+  const fs::path in = fresh("in");
+  const Events h22{tradeAt(kHour22, 0, 1), tradeAt(kHour22 + kHour / 2, 1, 1),
+                   tradeAt(kHour22 + kHour - 1, 2, 1)};
+  const Events h23{tradeAt(kHour22 + kHour, 3, 1), tradeAt(kHour22 + 2 * kHour - 1, 4, 1)};
+  const Events h00{tradeAt(kHour22 + 2 * kHour, 5, 1)};
+  writeSegment(in / "tape.lrvx", h22 + h23 + h00);
+  for (const fs::path& from : {in / "tape.lrvx", in})
+  {
+    const fs::path zero = fresh("zero");
+    const auto got = splitAny(from, SplitConfig{.output_dir = zero, .time_interval_ns = 0});
+    expectParts(got, zero,
+                {{"20231114_220000.lrvx", h22},
+                 {"20231114_230000.lrvx", h23},
+                 {"20231115_000000.lrvx", h00}});
+    const fs::path left_out = fresh("left_out");
+    EXPECT_TRUE(splitAny(from, SplitConfig{.output_dir = left_out}).success);
+    EXPECT_TRUE(sameFiles(left_out, zero));
+  }
+}
+
+TEST_F(SegmentOpsOutput, ASplitWithNoEventCountTakesAMillion)
+{
+  const fs::path in = fresh("in");
+  {
+    BinaryLogWriter w(oneFile(in / "tape.lrvx", CompressionType::LZ4));
+    for (int i = 0; i < 1'000'050; ++i)
+    {
+      ASSERT_TRUE(w.writeTrade(tradeAt(kHour22 + i, i, 1).trade));
+    }
+  }
+  const auto config = [](const fs::path& out)
+  {
+    return SplitConfig{.output_dir = out,
+                       .mode = SplitMode::ByEventCount,
+                       .compression = CompressionType::LZ4};
+  };
+  const fs::path left_out = fresh("left_out");
+  EXPECT_TRUE(SegmentOps::split(in / "tape.lrvx", config(left_out)).success);
+  for (const fs::path& from : {in / "tape.lrvx", in})
+  {
+    const fs::path zero = fresh("zero");
+    auto with_zero = config(zero);
+    with_zero.events_per_file = 0;
+    const auto got = splitAny(from, with_zero);
+    EXPECT_TRUE(got.success) << joined(got.errors);
+    EXPECT_EQ(got.events_written, 1'000'050u);
+    const std::vector<fs::path> parts{zero / "segment_000000.lrvx", zero / "segment_000001.lrvx"};
+    ASSERT_EQ(got.output_paths, parts);
+    const SegmentHeader first = BinaryLogIterator(parts[0]).header();
+    EXPECT_EQ(first.event_count, 1'000'000u);
+    EXPECT_EQ(first.last_event_ns, kHour22 + 999'999);
+    const SegmentHeader second = BinaryLogIterator(parts[1]).header();
+    EXPECT_EQ(second.event_count, 50u);
+    EXPECT_EQ(second.first_event_ns, kHour22 + 1'000'000);
+    EXPECT_TRUE(sameFiles(left_out, zero));
+  }
+}
+
+// Four books of 256 KiB make a MiB to the byte, so 1024 of them are the
+// default size exactly.
+TEST_F(SegmentOpsOutput, ASplitWithNoSizeTakes256MiB)
+{
+  const fs::path in = fresh("in");
+  uint64_t bytes = 0;
+  {
+    auto writer = oneFile(in / "tape.lrvx", CompressionType::LZ4);
+    writer.index_interval = 4;
+    BinaryLogWriter w(writer);
+    std::vector<BookLevel> levels(16'381, {100'000, 5});
+    for (int i = 0; i < 1028; ++i)
+    {
+      ReplayEvent ev = eventAt(kHour22 + i, 1);
+      const size_t asks = i % 4 == 3 ? 1 : 2;
+      ev.book_header.bid_count = static_cast<uint16_t>(levels.size() - 2);
+      ev.book_header.ask_count = static_cast<uint16_t>(asks);
+      ev.book_header.exchange_ts_ns = kHour22 + i;
+      const std::span<const BookLevel> all(levels);
+      ASSERT_TRUE(w.writeBook(ev.book_header, all.first(levels.size() - 2), all.first(asks)));
+      bytes += sizeof(FrameHeader) + sizeof(BookRecordHeader) +
+               (levels.size() - 2 + asks) * sizeof(BookLevel);
+    }
+  }
+  ASSERT_EQ(bytes, 257ull << 20);
+  const fs::path out = fresh("out");
+  const auto got = SegmentOps::split(in / "tape.lrvx",
+                                     SplitConfig{.output_dir = out,
+                                                 .mode = SplitMode::BySize,
+                                                 .bytes_per_file = 0,
+                                                 .index_interval = 4,
+                                                 .compression = CompressionType::LZ4});
+  EXPECT_TRUE(got.success) << joined(got.errors);
+  const std::vector<fs::path> parts{out / "segment_000000.lrvx", out / "segment_000001.lrvx"};
+  ASSERT_EQ(got.output_paths, parts);
+  EXPECT_EQ(BinaryLogIterator(parts[0]).header().event_count, 1024u);
+  EXPECT_EQ(BinaryLogIterator(parts[1]).header().event_count, 4u);
+}
+
+TEST_F(SegmentOpsOutput, ANegativeIntervalIsAnError)
+{
+  const fs::path in = fresh("in");
+  writeSegment(in / "tape.lrvx", trades(300, kHour22, 0));
+  const auto before = listing(_dir);
+  for (const int64_t interval : {int64_t{-1}, -kHour, std::numeric_limits<int64_t>::min()})
+  {
+    for (const fs::path& from : {in / "tape.lrvx", in})
+    {
+      SCOPED_TRACE(std::to_string(interval) + ", " + from.filename().string());
+      auto config = splitTo(_dir / "new" / "out", SplitMode::ByTime);
+      config.time_interval_ns = interval;
+      auto got = splitAny(from, config);
+      expectNoParts(got);
+      EXPECT_EQ(got.events_written, 0u);
+      EXPECT_THAT(got.errors,
+                  ElementsAre("Split interval is negative: " + std::to_string(interval) + " ns"));
+      EXPECT_TRUE(untouched(before, _dir));
+
+      for (const auto& mode : kModes)
+      {
+        if (mode.mode == SplitMode::ByTime)
+        {
+          continue;
+        }
+        SCOPED_TRACE(mode.name);
+        const fs::path plain = fresh("plain");
+        EXPECT_TRUE(splitAny(from, splitTo(plain, mode.mode)).success);
+        const fs::path out = fresh("out");
+        config = splitTo(out, mode.mode);
+        config.time_interval_ns = interval;
+        got = splitAny(from, config);
+        EXPECT_TRUE(got.success) << joined(got.errors);
+        EXPECT_EQ(got.events_written, 300u);
+        EXPECT_TRUE(sameFiles(plain, out));
+      }
+      fs::remove_all(_dir / "plain");
+      fs::remove_all(_dir / "out");
+    }
+  }
+}
+
+TEST_F(SegmentOpsOutput, AnUnknownSplitModeIsAnError)
+{
+  const fs::path in = fresh("in");
+  writeSegment(in / "tape.lrvx", trades(300, kHour22, 0));
+  const auto before = listing(_dir);
+  for (const int mode : {4, 5, 255, -1})
+  {
+    for (const fs::path& from : {in / "tape.lrvx", in})
+    {
+      SCOPED_TRACE(std::to_string(mode) + ", " + from.filename().string());
+      const auto got = splitAny(from, splitTo(_dir / "new" / "out", static_cast<SplitMode>(mode)));
+      expectNoParts(got);
+      EXPECT_EQ(got.events_written, 0u);
+      EXPECT_THAT(got.errors, ElementsAre("Unknown split mode: " + std::to_string(mode)));
+      EXPECT_TRUE(untouched(before, _dir));
+    }
+  }
+}
 
 // ===========================================================================
 // Text exports
@@ -4589,6 +4936,31 @@ TEST_F(SegmentOpsOutput, AnExportOfADirectoryWithNothingToRead)
       EXPECT_THAT(one.errors, ElementsAre(HasSubstr((in / "a.lrvx").string())));
       EXPECT_FALSE(mentions(joined(one.errors), dir / "taken"));
       EXPECT_TRUE(untouched(before, _dir));
+    }
+  }
+}
+
+TEST_F(SegmentOpsOutput, AnUnknownExportFormatIsAnError)
+{
+  const fs::path in = fresh("in");
+  writeSegment(in / "tape.lrvx", tape(300));
+  spit(_dir / "older", "kept");
+  const auto before = listing(_dir);
+  for (const int format : {4, 5, 255, -1})
+  {
+    for (const fs::path& out : {_dir / "older", _dir / "free", _dir / "new" / "out"})
+    {
+      for (const bool directory : {false, true})
+      {
+        SCOPED_TRACE(std::to_string(format) + " to " + out.filename().string() +
+                     (directory ? ", a directory" : ""));
+        const auto config = exportTo(out, static_cast<ExportFormat>(format));
+        const auto got = directory ? SegmentOps::exportDirectory(in, config)
+                                   : SegmentOps::exportData(in / "tape.lrvx", config);
+        expectNothingExported(got);
+        EXPECT_THAT(got.errors, ElementsAre("Unknown export format: " + std::to_string(format)));
+        EXPECT_TRUE(untouched(before, _dir));
+      }
     }
   }
 }

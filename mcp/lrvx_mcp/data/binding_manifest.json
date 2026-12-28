@@ -17097,6 +17097,11 @@
         },
         {
           "kind": "method",
+          "name": "takeFrom",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
           "name": "updateSegmentHeader",
           "parent": "BinaryLogWriter"
         },
@@ -25642,6 +25647,11 @@
         },
         {
           "kind": "method",
+          "name": "setSymbolId",
+          "parent": "ReplayEvent"
+        },
+        {
+          "kind": "method",
           "name": "symbolId",
           "parent": "ReplayEvent"
         },
@@ -26082,6 +26092,11 @@
         },
         {
           "kind": "method",
+          "name": "mergeSelected",
+          "parent": "SegmentOps"
+        },
+        {
+          "kind": "method",
           "name": "placeParts",
           "parent": "SegmentOps"
         },
@@ -26098,6 +26113,11 @@
         {
           "kind": "method",
           "name": "split",
+          "parent": "SegmentOps"
+        },
+        {
+          "kind": "method",
+          "name": "splitAll",
           "parent": "SegmentOps"
         },
         {

@@ -63,8 +63,10 @@ def _open_reader(out_tape: Path, symbol_id: int, from_ns: int, to_ns: int):
     record and does not count."""
     import lrvx
 
+    # macOS keeps the attributes of tape.lrvx in ._tape.lrvx on some volumes.
     on_disk = {p.name for p in out_tape.iterdir()
-               if p.suffix in _SEGMENT_SUFFIXES and p.is_file()
+               if p.suffix in _SEGMENT_SUFFIXES
+               and not p.name.startswith("._") and p.is_file()
                and p.stat().st_size}
     reader = lrvx.DataReader(str(out_tape), from_ns=from_ns, to_ns=to_ns,
                              symbols=[int(symbol_id)])

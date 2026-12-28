@@ -2022,12 +2022,17 @@ def merge_dir(input_dir: str, output_dir: str) -> MergeResult:
 
 def split_segment(input_path: str, output_dir: str,
                   mode: int = 0, time_interval_ns: int = 0,
-                  events_per_file: int = 0) -> SplitResult:
+                  events_per_file: int = 0,
+                  bytes_per_file: int = 0) -> SplitResult:
     # LrvxSplitResult: u8 + pad3 + u32 + u64 = 16 bytes
     buf = [byte(0)] * 16
+    per_file = bytes_per_file if mode == 2 else events_per_file
+    if per_file < 0:
+        raise ValueError("split_segment: the size of a file must not be negative")
+    lrvx_clear_last_error()
     lrvx_segment_split_p(
         input_path.c_str(), output_dir.c_str(),
-        u8(mode), i64(time_interval_ns), u64(events_per_file),
+        u8(mode), i64(time_interval_ns), u64(per_file),
         buf.arr.ptr)
     up = Ptr[u32](buf.arr.ptr)
     lp = Ptr[u64](buf.arr.ptr)
@@ -2044,6 +2049,7 @@ def export_segment(input_path: str, output_path: str,
                    symbols: List[int] = list[int]()) -> ExportResult:
     # LrvxExportResult: u8 + pad7 + 2xu64 = 24 bytes
     buf = [byte(0)] * 24
+    lrvx_clear_last_error()
     if len(symbols) > 0:
         sym_buf = [u32(s) for s in symbols]
         lrvx_segment_export_p(
