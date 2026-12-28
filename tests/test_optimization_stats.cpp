@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 
 using namespace lrvx;
 
@@ -249,13 +250,52 @@ TEST_F(OptimizationStatsTest, PermutationTestDifferentGroups)
   EXPECT_LT(pValue, 0.05);
 }
 
+TEST_F(OptimizationStatsTest, PermutationTestMatchesPythonAndNode)
+{
+  std::vector<double> group1 = {1.0, 2.0, 3.0};
+  std::vector<double> group2 = {10.0, 11.0, 12.0};
+
+  const double pValue = MockStats::permutationTest(group1, group2, 1000);
+
+  EXPECT_DOUBLE_EQ(pValue, 0.1038961038961039);
+}
+
 TEST_F(OptimizationStatsTest, PermutationTestEmptyGroups)
 {
   std::vector<double> group1;
   std::vector<double> group2 = {1.0, 2.0};
 
   double pValue = MockStats::permutationTest(group1, group2, 100);
-  EXPECT_DOUBLE_EQ(pValue, 1.0);
+  EXPECT_TRUE(std::isnan(pValue));
+}
+
+TEST_F(OptimizationStatsTest, PermutationTestNaNInFirstGroup)
+{
+  std::vector<double> group1 = {
+      1.0, 2.0, std::numeric_limits<double>::quiet_NaN()};
+  std::vector<double> group2 = {3.0, 4.0, 5.0};
+
+  double pValue = MockStats::permutationTest(group1, group2, 100);
+  EXPECT_TRUE(std::isnan(pValue));
+}
+
+TEST_F(OptimizationStatsTest, PermutationTestNaNInSecondGroup)
+{
+  std::vector<double> group1 = {1.0, 2.0, 3.0};
+  std::vector<double> group2 = {
+      4.0, 5.0, std::numeric_limits<double>::quiet_NaN()};
+
+  double pValue = MockStats::permutationTest(group1, group2, 100);
+  EXPECT_TRUE(std::isnan(pValue));
+}
+
+TEST_F(OptimizationStatsTest, PermutationTestZeroPermutations)
+{
+  std::vector<double> group1 = {1.0, 2.0, 3.0};
+  std::vector<double> group2 = {4.0, 5.0, 6.0};
+
+  double pValue = MockStats::permutationTest(group1, group2, 0);
+  EXPECT_TRUE(std::isnan(pValue));
 }
 
 // Bootstrap CI
@@ -264,9 +304,9 @@ TEST_F(OptimizationStatsTest, BootstrapCIEmpty)
   std::vector<double> empty;
   auto ci = MockStats::bootstrapCI(empty, 0.95, 100);
 
-  EXPECT_DOUBLE_EQ(ci.lower, 0.0);
-  EXPECT_DOUBLE_EQ(ci.median, 0.0);
-  EXPECT_DOUBLE_EQ(ci.upper, 0.0);
+  EXPECT_TRUE(std::isnan(ci.lower));
+  EXPECT_TRUE(std::isnan(ci.median));
+  EXPECT_TRUE(std::isnan(ci.upper));
 }
 
 TEST_F(OptimizationStatsTest, BootstrapCISingleValue)
@@ -384,13 +424,25 @@ TEST_F(OptimizationStatsTest, BootstrapCIConfidenceLevelOneDoesNotReadOutOfBound
 
 // numSamples == 0 must not crash (a confirmed SEGV before the fix:
 // indexing into an empty bootstrapMeans vector).
-TEST_F(OptimizationStatsTest, BootstrapCIZeroSamplesReturnsZeroInsteadOfCrashing)
+TEST_F(OptimizationStatsTest, BootstrapCIZeroSamplesReturnsNaN)
 {
   std::vector<double> values = {1.0, 2.0, 3.0};
   auto ci = MockStats::bootstrapCI(values, 0.95, /*numSamples=*/0);
-  EXPECT_DOUBLE_EQ(ci.lower, 0.0);
-  EXPECT_DOUBLE_EQ(ci.median, 0.0);
-  EXPECT_DOUBLE_EQ(ci.upper, 0.0);
+  EXPECT_TRUE(std::isnan(ci.lower));
+  EXPECT_TRUE(std::isnan(ci.median));
+  EXPECT_TRUE(std::isnan(ci.upper));
+}
+
+TEST_F(OptimizationStatsTest, BootstrapCINaNInput)
+{
+  std::vector<double> values = {
+      1.0, 2.0, std::numeric_limits<double>::quiet_NaN(), 4.0};
+
+  auto ci = MockStats::bootstrapCI(values, 0.95, 100);
+
+  EXPECT_TRUE(std::isnan(ci.lower));
+  EXPECT_TRUE(std::isnan(ci.median));
+  EXPECT_TRUE(std::isnan(ci.upper));
 }
 
 // printSummary test (just ensure it doesn't crash)

@@ -108,5 +108,63 @@ check('barReturns still works on matching-length arrays', () => {
   assert.strictEqual(out.length, 5);
 });
 
+
+check('permutationTest returns NaN when first group contains NaN', () => {
+  const g1 = new Float64Array([1, NaN, 3]);
+  const g2 = new Float64Array([4, 5, 6]);
+  assert.ok(Number.isNaN(lrvx.permutationTest(g1, g2, 100)));
+});
+
+check('permutationTest returns NaN when second group contains NaN', () => {
+  const g1 = new Float64Array([1, 2, 3]);
+  const g2 = new Float64Array([4, NaN, 6]);
+  assert.ok(Number.isNaN(lrvx.permutationTest(g1, g2, 100)));
+});
+
+check('permutationTest returns NaN for an empty group', () => {
+  const g1 = new Float64Array([1, 2, 3]);
+  const g2 = new Float64Array([]);
+  assert.ok(Number.isNaN(lrvx.permutationTest(g1, g2, 100)));
+});
+
+check('permutationTest returns NaN for zero permutations', () => {
+  const g1 = new Float64Array([1, 2, 3]);
+  const g2 = new Float64Array([4, 5, 6]);
+  assert.ok(Number.isNaN(lrvx.permutationTest(g1, g2, 0)));
+});
+
+check('permutationTest applies add-one correction', () => {
+  const g1 = new Float64Array([1, 2, 3]);
+  const g2 = new Float64Array([100, 101, 102]);
+  assert.ok(lrvx.permutationTest(g1, g2, 2000) > 0);
+});
+
+check('bootstrapCI returns NaN values for NaN input', () => {
+  const result = lrvx.bootstrapCI(new Float64Array([1, NaN, 3]), 0.95, 100);
+  assert.ok(Number.isNaN(result.lower));
+  assert.ok(Number.isNaN(result.median));
+  assert.ok(Number.isNaN(result.upper));
+});
+
+check('bootstrapCI returns NaN values for zero samples', () => {
+  const result = lrvx.bootstrapCI(new Float64Array([1, 2, 3]), 0.95, 0);
+  assert.ok(Number.isNaN(result.lower));
+  assert.ok(Number.isNaN(result.median));
+  assert.ok(Number.isNaN(result.upper));
+});
+
+check('bootstrapCI returns NaN values for empty input', () => {
+  const result = lrvx.bootstrapCI(new Float64Array([]), 0.95, 100);
+  assert.ok(Number.isNaN(result.lower));
+  assert.ok(Number.isNaN(result.median));
+  assert.ok(Number.isNaN(result.upper));
+});
+
+check('profitFactor and winRate propagate NaN', () => {
+  const pnl = new Float64Array([10, NaN, -5]);
+  assert.ok(Number.isNaN(lrvx.profitFactor(pnl)));
+  assert.ok(Number.isNaN(lrvx.winRate(pnl)));
+});
+
 console.log(`${passed} check(s) passed`);
 process.exit(process.exitCode || 0);

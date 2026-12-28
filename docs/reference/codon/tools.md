@@ -225,10 +225,10 @@ lo, med, hi = bootstrap_ci(data, confidence=0.95, num_samples=10000)
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `correlation(x, y)` | `float` | Pearson correlation |
-| `profit_factor(pnl)` | `float` | Gross profit / gross loss |
-| `win_rate(pnl)` | `float` | Fraction of positive values |
-| `permutation_test(g1, g2, n=10000)` | `float` | Two-sample permutation p-value |
-| `bootstrap_ci(data, confidence=0.95, n=10000)` | `Tuple[float, float, float]` | `(lower, median, upper)` |
+| `profit_factor(pnl)` | `float` | Gross profit / gross loss; returns NaN if input contains NaN |
+| `win_rate(pnl)` | `float` | Fraction of positive values; returns NaN if input contains NaN |
+| `permutation_test(g1, g2, n=10000)` | `float` | Two-sample permutation p-value; returns NaN for empty groups, NaN input, or zero permutations |
+| `bootstrap_ci(data, confidence=0.95, n=10000)` | `Tuple[float, float, float]` | `(lower, median, upper)`; all bounds are NaN for empty data, NaN input, or zero samples |
 
 ---
 

@@ -16,7 +16,9 @@ p_value = lrvx.permutation_test(group1, group2, num_permutations=10000)
 | `group2` | `float64[]` | — | Second sample |
 | `num_permutations` | `int` | `10000` | Number of permutation iterations |
 
-**Returns:** `float` — p-value (probability of observing the actual difference by chance).
+**Returns:** `float` — p-value using the add-one correction `(extreme + 1) / (num_permutations + 1)`.
+
+**NaN behavior:** Returns `NaN` if either group is empty, either group contains a NaN value, or `num_permutations` is zero.
 
 ```python
 # Test if strategy returns are significantly different from random
@@ -67,11 +69,13 @@ lower, median, upper = lrvx.bootstrap_ci(data, confidence=0.95, num_samples=1000
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `data` | `float64[]` | — | Sample data (must be non-empty) |
+| `data` | `float64[]` | — | Non-empty sample data; an empty array raises `LrvxError` (`E_LEN_002`) |
 | `confidence` | `float` | `0.95` | Confidence level (e.g., 0.95 for 95%) |
 | `num_samples` | `int` | `10000` | Bootstrap iterations |
 
 **Returns:** `tuple[float, float, float]` — `(lower, median, upper)` bounds.
+
+**NaN behavior:** Returns `(NaN, NaN, NaN)` if the input contains any NaN value or `num_samples` is zero. Empty input raises `LrvxError` (`E_LEN_002`) in Python.
 
 ```python
 # Estimate confidence interval for strategy Sharpe ratio

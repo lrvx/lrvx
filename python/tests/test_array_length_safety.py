@@ -264,6 +264,48 @@ class OptimizerStatsStrideSafety(unittest.TestCase):
         self.assertAlmostEqual(p_strided, p_contig, places=6)
 
 
+    def test_permutation_test_nan_in_first_group(self):
+        g1 = np.array([1.0, np.nan, 3.0])
+        g2 = np.array([4.0, 5.0, 6.0])
+        self.assertTrue(np.isnan(lrvx.permutation_test(g1, g2, 100)))
+
+    def test_permutation_test_nan_in_second_group(self):
+        g1 = np.array([1.0, 2.0, 3.0])
+        g2 = np.array([4.0, np.nan, 6.0])
+        self.assertTrue(np.isnan(lrvx.permutation_test(g1, g2, 100)))
+
+    def test_permutation_test_empty_group(self):
+        g1 = np.array([1.0, 2.0, 3.0])
+        g2 = np.array([], dtype=np.float64)
+        self.assertTrue(np.isnan(lrvx.permutation_test(g1, g2, 100)))
+
+    def test_permutation_test_zero_permutations(self):
+        g1 = np.array([1.0, 2.0, 3.0])
+        g2 = np.array([4.0, 5.0, 6.0])
+        self.assertTrue(np.isnan(lrvx.permutation_test(g1, g2, 0)))
+
+    def test_permutation_test_add_one_correction(self):
+        g1 = np.array([1.0, 2.0, 3.0])
+        g2 = np.array([100.0, 101.0, 102.0])
+        p_value = lrvx.permutation_test(g1, g2, 2000)
+        self.assertGreater(p_value, 0.0)
+
+    def test_bootstrap_ci_nan_input(self):
+        data = np.array([1.0, np.nan, 3.0])
+        result = lrvx.bootstrap_ci(data, 0.95, 100)
+        self.assertTrue(all(np.isnan(value) for value in result))
+
+    def test_bootstrap_ci_zero_samples(self):
+        data = np.array([1.0, 2.0, 3.0])
+        result = lrvx.bootstrap_ci(data, 0.95, 0)
+        self.assertTrue(all(np.isnan(value) for value in result))
+
+    def test_bootstrap_ci_empty_input_preserves_error(self):
+        data = np.array([], dtype=np.float64)
+        with self.assertRaises(lrvx.LrvxError):
+            lrvx.bootstrap_ci(data, 0.95, 100)
+
+
 class DataWriterStrideSafety(unittest.TestCase):
     """DataWriter.write_trades checked
     every array's length but not its contiguity, so a strided price or

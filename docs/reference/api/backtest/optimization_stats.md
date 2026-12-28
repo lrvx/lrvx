@@ -94,6 +94,8 @@ Two-sample permutation test for comparing group means. Returns a p-value,
 always strictly greater than zero: the p-value is `(extreme + 1) /
 (numPermutations + 1)`, the standard add-one correction (the observed
 arrangement is itself one of the possible outcomes under the null).
+Returns NaN if either group is empty, either group contains NaN, or
+`numPermutations == 0`.
 
 The resample is seeded (default `42`, matching
 [`whitesRealityCheck`](../../../how-to/whites-reality-check.md)), so the
@@ -137,7 +139,8 @@ static ConfidenceInterval bootstrapCI(
 ```
 
 Bootstrap confidence interval for the mean. `confidenceLevel` is clamped to
-`[0, 1]`; `numSamples == 0` returns `{0.0, 0.0, 0.0}` instead of resampling.
+`[0, 1]`. Returns all-NaN bounds if the input is empty, contains NaN,
+or `numSamples == 0`.
 Seeded the same way as `permutationTest` above: deterministic by default,
 override `seed` for an independent resample.
 

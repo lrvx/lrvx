@@ -10,6 +10,7 @@
 #include "lrvx/stats/deflated_sharpe.h"
 #include "lrvx/stats/grid_neighborhood.h"
 #include "lrvx/stats/pbo_cscv.h"
+#include "lrvx/stats/resampling.h"
 #include "lrvx/stats/whites_reality_check.h"
 
 #include <algorithm>
@@ -24,50 +25,12 @@ namespace py = pybind11;
 namespace
 {
 
-// Permutation test: tests whether two groups have the same mean
-// Returns p-value (probability of observing the actual difference by chance)
-double doPermutationTest(const double* g1, size_t n1, const double* g2, size_t n2,
-                         size_t numPermutations)
+// Permutation test: shared implementation for cross-language parity
+double doPermutationTest(const double* g1, size_t n1, const double* g2,
+                         size_t n2, size_t numPermutations)
 {
-  double sum1 = 0, sum2 = 0;
-  for (size_t i = 0; i < n1; ++i)
-  {
-    sum1 += g1[i];
-  }
-  for (size_t i = 0; i < n2; ++i)
-  {
-    sum2 += g2[i];
-  }
-  double observedDiff = std::abs(sum1 / n1 - sum2 / n2);
-
-  // Pool all values
-  std::vector<double> pool(n1 + n2);
-  std::copy(g1, g1 + n1, pool.begin());
-  std::copy(g2, g2 + n2, pool.begin() + n1);
-
-  std::mt19937 rng(42);
-  size_t extremeCount = 0;
-
-  for (size_t p = 0; p < numPermutations; ++p)
-  {
-    std::shuffle(pool.begin(), pool.end(), rng);
-    double s1 = 0, s2 = 0;
-    for (size_t i = 0; i < n1; ++i)
-    {
-      s1 += pool[i];
-    }
-    for (size_t i = n1; i < n1 + n2; ++i)
-    {
-      s2 += pool[i];
-    }
-    double diff = std::abs(s1 / n1 - s2 / n2);
-    if (diff >= observedDiff)
-    {
-      ++extremeCount;
-    }
-  }
-
-  return static_cast<double>(extremeCount) / numPermutations;
+  return lrvx::stats::permutationTest(
+      g1, n1, g2, n2, numPermutations, 42u);
 }
 
 // Pearson correlation coefficient
@@ -94,42 +57,15 @@ double doCorrelation(const double* x, const double* y, size_t n)
   return num / den;
 }
 
-// Bootstrap confidence interval
+// Bootstrap confidence interval using the shared implementation
 // Returns (lower, median, upper)
-std::tuple<double, double, double> doBootstrapCI(const double* data, size_t n,
-                                                 double confidence, size_t numSamples)
+std::tuple<double, double, double> doBootstrapCI(
+    const double* data, size_t n, double confidence, size_t numSamples)
 {
-  std::mt19937 rng(42);
-  std::uniform_int_distribution<size_t> dist(0, n - 1);
+  const auto result = lrvx::stats::bootstrapCI(
+      data, n, confidence, numSamples, 42u);
 
-  std::vector<double> means(numSamples);
-  for (size_t s = 0; s < numSamples; ++s)
-  {
-    double sum = 0;
-    for (size_t i = 0; i < n; ++i)
-    {
-      sum += data[dist(rng)];
-    }
-    means[s] = sum / n;
-  }
-
-  std::sort(means.begin(), means.end());
-
-  double alpha = (1.0 - confidence) / 2.0;
-  size_t lowerIdx = static_cast<size_t>(alpha * numSamples);
-  size_t upperIdx = static_cast<size_t>((1.0 - alpha) * numSamples);
-  size_t medianIdx = numSamples / 2;
-
-  if (lowerIdx >= numSamples)
-  {
-    lowerIdx = 0;
-  }
-  if (upperIdx >= numSamples)
-  {
-    upperIdx = numSamples - 1;
-  }
-
-  return {means[lowerIdx], means[medianIdx], means[upperIdx]};
+  return {result.lower, result.median, result.upper};
 }
 
 }  // namespace

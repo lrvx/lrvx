@@ -1271,10 +1271,10 @@ void     lrvx_footprint_clear(LrvxFootprintHandle footprint);
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `lrvx_stat_correlation(x, y, len)` | `double` | Pearson correlation |
-| `lrvx_stat_profit_factor(pnl, len)` | `double` | Gross profit / gross loss |
-| `lrvx_stat_win_rate(pnl, len)` | `double` | Winning trade ratio |
-| `lrvx_stat_permutation_test(g1, l1, g2, l2, n)` | `double` | Two-sample permutation p-value |
-| `lrvx_stat_bootstrap_ci(data, len, conf, n, &lo, &med, &hi)` | `void` | Bootstrap confidence interval |
+| `lrvx_stat_profit_factor(pnl, len)` | `double` | Gross profit / gross loss; returns NaN if input contains NaN |
+| `lrvx_stat_win_rate(pnl, len)` | `double` | Winning trade ratio; returns NaN if input contains NaN |
+| `lrvx_stat_permutation_test(g1, l1, g2, l2, n)` | `double` | Two-sample permutation p-value; returns NaN for empty groups, NaN input, or zero permutations |
+| `lrvx_stat_bootstrap_ci(data, len, conf, n, &lo, &med, &hi)` | `void` | Bootstrap confidence interval; all bounds are NaN for empty data, NaN input, or zero samples |
 
 ---
 

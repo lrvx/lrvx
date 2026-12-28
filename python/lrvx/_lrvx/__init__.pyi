@@ -4144,7 +4144,10 @@ def bollinger(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], pe
     ...
 def bootstrap_ci(data: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], confidence: typing.SupportsFloat | typing.SupportsIndex = 0.95, num_samples: typing.SupportsInt | typing.SupportsIndex = 10000) -> tuple[float, float, float]:
     """
-    Bootstrap confidence interval, returns (lower, median, upper)
+    Bootstrap confidence interval, returns (lower, median, upper).
+
+    Returns all NaNs if data contains NaN or num_samples is zero.
+    Empty data raises LrvxError (E_LEN_002).
     """
 def bs_price(option_type: OptionType, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, vol: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> float:
     """
@@ -4291,7 +4294,10 @@ def pbo_cscv(returns: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], n
     """
 def permutation_test(group1: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], group2: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], num_permutations: typing.SupportsInt | typing.SupportsIndex = 10000) -> float:
     """
-    Two-sample permutation test, returns p-value
+    Two-sample permutation test, returns p-value with add-one correction.
+
+    Returns NaN if either group is empty, contains NaN, or
+    num_permutations is zero.
     """
 def prices_to_double(raw: typing.Annotated[numpy.typing.ArrayLike, numpy.int64]) -> numpy.typing.NDArray[numpy.float64]:
     """

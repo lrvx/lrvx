@@ -12,6 +12,7 @@
 #include "lrvx/backtest/backtest_optimizer.h"
 
 #include "lrvx/log/log.h"
+#include "lrvx/stats/resampling.h"
 
 #include <algorithm>
 #include <cmath>
@@ -124,40 +125,10 @@ class OptimizationStatistics
       size_t numPermutations = 10000,
       std::uint64_t seed = 42u)
   {
-    if (group1.empty() || group2.empty() || numPermutations == 0)
-    {
-      return 1.0;
-    }
-
-    double observedDiff = detail::mean(group1) - detail::mean(group2);
-
-    std::vector<double> combined;
-    combined.reserve(group1.size() + group2.size());
-    combined.insert(combined.end(), group1.begin(), group1.end());
-    combined.insert(combined.end(), group2.begin(), group2.end());
-
-    std::mt19937 gen(static_cast<std::mt19937::result_type>(seed));
-
-    size_t extremeCount = 0;
-    for (size_t i = 0; i < numPermutations; ++i)
-    {
-      std::shuffle(combined.begin(), combined.end(), gen);
-
-      std::vector<double> perm1(combined.begin(), combined.begin() + static_cast<std::ptrdiff_t>(group1.size()));
-      std::vector<double> perm2(combined.begin() + static_cast<std::ptrdiff_t>(group1.size()), combined.end());
-
-      double permDiff = detail::mean(perm1) - detail::mean(perm2);
-      if (std::abs(permDiff) >= std::abs(observedDiff))
-      {
-        ++extremeCount;
-      }
-    }
-
-    // Add-one (Laplace) correction: the observed arrangement is itself one of
-    // the numPermutations + 1 possible arrangements under the null, so a
-    // permutation test can never honestly report exactly 0 -- the smallest
-    // representable p-value is 1/(numPermutations + 1).
-    return static_cast<double>(extremeCount + 1) / static_cast<double>(numPermutations + 1);
+    return lrvx::stats::permutationTest(
+        group1.data(), group1.size(),
+        group2.data(), group2.size(),
+        numPermutations, seed);
   }
 
   static double correlation(const std::vector<double>& x, const std::vector<double>& y)
@@ -195,48 +166,10 @@ class OptimizationStatistics
       size_t numSamples = 10000,
       std::uint64_t seed = 42u)
   {
-    if (data.empty() || numSamples == 0)
-    {
-      return {0.0, 0.0, 0.0};
-    }
+    const auto result = lrvx::stats::bootstrapCI(
+        data.data(), data.size(), confidenceLevel, numSamples, seed);
 
-    // confidenceLevel is only meaningful in (0, 1). At exactly 1.0 the
-    // unclamped formula below computes upperIdx == numSamples, one past the
-    // end of bootstrapMeans (a confirmed heap-buffer-overflow read); anything
-    // outside [0, 1] is equally nonsensical. Clamp instead of trusting the
-    // caller.
-    const double level = std::clamp(confidenceLevel, 0.0, 1.0);
-
-    std::mt19937 gen(static_cast<std::mt19937::result_type>(seed));
-    std::uniform_int_distribution<size_t> dist(0, data.size() - 1);
-
-    std::vector<double> bootstrapMeans;
-    bootstrapMeans.reserve(numSamples);
-
-    for (size_t i = 0; i < numSamples; ++i)
-    {
-      std::vector<double> sample;
-      sample.reserve(data.size());
-      for (size_t j = 0; j < data.size(); ++j)
-      {
-        sample.push_back(data[dist(gen)]);
-      }
-      bootstrapMeans.push_back(detail::mean(sample));
-    }
-
-    std::sort(bootstrapMeans.begin(), bootstrapMeans.end());
-
-    const size_t lastIdx = numSamples - 1;
-    size_t lowerIdx = static_cast<size_t>((1.0 - level) / 2.0 * static_cast<double>(numSamples));
-    size_t upperIdx = static_cast<size_t>((1.0 + level) / 2.0 * static_cast<double>(numSamples));
-    // Belt-and-suspenders clamp: even a valid level rounds up to exactly
-    // numSamples at the boundary (level == 1.0), so clamp the indices
-    // themselves rather than relying solely on the level clamp above.
-    lowerIdx = std::min(lowerIdx, lastIdx);
-    upperIdx = std::min(upperIdx, lastIdx);
-    const size_t medianIdx = std::min(numSamples / 2, lastIdx);
-
-    return {bootstrapMeans[lowerIdx], bootstrapMeans[medianIdx], bootstrapMeans[upperIdx]};
+    return {result.lower, result.median, result.upper};
   }
 
   static void printSummary(const std::vector<OptimizationResult<ParamsT>>& results)

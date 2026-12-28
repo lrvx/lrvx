@@ -23,6 +23,7 @@
 #include "lrvx/aggregator/policies/volume_bar_policy.h"
 #include "lrvx/backtest/backtest_config.h"
 #include "lrvx/backtest/backtest_result.h"
+#include "lrvx/stats/resampling.h"
 #include "lrvx/backtest/backtest_runner.h"
 #include "lrvx/backtest/grid_search.h"
 #include "lrvx/backtest/latency_model.h"
@@ -3717,6 +3718,10 @@ double lrvx_stat_profit_factor(const double* pnl, size_t len)
   double gross_profit = 0, gross_loss = 0;
   for (size_t i = 0; i < len; i++)
   {
+    if (std::isnan(pnl[i]))
+    {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
     if (pnl[i] > 0)
     {
       gross_profit += pnl[i];
@@ -3740,6 +3745,10 @@ double lrvx_stat_win_rate(const double* pnl, size_t len)
   size_t wins = 0;
   for (size_t i = 0; i < len; i++)
   {
+    if (std::isnan(pnl[i]))
+    {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
     if (pnl[i] > 0)
     {
       wins++;
@@ -4645,34 +4654,8 @@ double lrvx_stat_permutation_test(const double* group1, size_t len1, const doubl
                                   size_t len2, uint32_t num_permutations)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  auto mean = [](const double* d, size_t n)
-  {
-    double s = 0;
-    for (size_t i = 0; i < n; i++)
-    {
-      s += d[i];
-    }
-    return n > 0 ? s / static_cast<double>(n) : 0.0;
-  };
-
-  double observed = std::abs(mean(group1, len1) - mean(group2, len2));
-
-  std::vector<double> combined(len1 + len2);
-  std::copy(group1, group1 + len1, combined.begin());
-  std::copy(group2, group2 + len2, combined.begin() + len1);
-
-  std::mt19937 rng(42);
-  uint32_t count = 0;
-  for (uint32_t i = 0; i < num_permutations; i++)
-  {
-    std::shuffle(combined.begin(), combined.end(), rng);
-    double diff = std::abs(mean(combined.data(), len1) - mean(combined.data() + len1, len2));
-    if (diff >= observed)
-    {
-      count++;
-    }
-  }
-  return static_cast<double>(count) / static_cast<double>(num_permutations);
+  return lrvx::stats::permutationTest(
+      group1, len1, group2, len2, num_permutations, 42u);
   LRVX_CAPI_LEAVE;
 }
 
@@ -4681,29 +4664,23 @@ void lrvx_stat_bootstrap_ci(const double* data, size_t len, double confidence,
                             double* upper_out)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  std::mt19937 rng(42);
-  std::uniform_int_distribution<size_t> dist(0, len - 1);
 
-  std::vector<double> means(num_samples);
-  for (uint32_t s = 0; s < num_samples; s++)
+  const auto result = lrvx::stats::bootstrapCI(
+      data, len, confidence, num_samples, 42u);
+
+  if (lower_out)
   {
-    double sum = 0;
-    for (size_t i = 0; i < len; i++)
-    {
-      sum += data[dist(rng)];
-    }
-    means[s] = sum / static_cast<double>(len);
+    *lower_out = result.lower;
   }
-  std::sort(means.begin(), means.end());
+  if (median_out)
+  {
+    *median_out = result.median;
+  }
+  if (upper_out)
+  {
+    *upper_out = result.upper;
+  }
 
-  double alpha = (1.0 - confidence) / 2.0;
-  size_t lo = static_cast<size_t>(alpha * num_samples);
-  size_t hi = static_cast<size_t>((1.0 - alpha) * num_samples);
-  size_t mid = num_samples / 2;
-
-  *lower_out = means[lo];
-  *median_out = means[mid];
-  *upper_out = means[std::min(hi, static_cast<size_t>(num_samples - 1))];
   LRVX_CAPI_LEAVE_VOID;
 }
 

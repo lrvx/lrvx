@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 #include <cmath>
+#include <limits>
 #include <filesystem>
 #include <vector>
 
@@ -156,6 +157,56 @@ TEST(CapiStatsTest, PermutationTest)
   double g4[] = {1, 2, 3, 4, 5};
   double pval2 = lrvx_stat_permutation_test(g3, 5, g4, 5, 5000);
   EXPECT_GT(pval2, 0.5);
+}
+
+TEST(CapiStatsTest, PermutationTestNaNAndInvalidInputs)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  double valid[] = {1, 2, 3, 4, 5};
+  double nanFirst[] = {1, 2, nan, 4, 5};
+  double nanSecond[] = {1, 2, nan, 4, 5};
+
+  EXPECT_TRUE(std::isnan(
+      lrvx_stat_permutation_test(nanFirst, 5, valid, 5, 1000)));
+
+  EXPECT_TRUE(std::isnan(
+      lrvx_stat_permutation_test(valid, 5, nanSecond, 5, 1000)));
+
+  EXPECT_TRUE(std::isnan(
+      lrvx_stat_permutation_test(valid, 5, valid, 0, 1000)));
+
+  EXPECT_TRUE(std::isnan(
+      lrvx_stat_permutation_test(valid, 5, valid, 5, 0)));
+}
+
+TEST(CapiStatsTest, BootstrapCINaNAndInvalidInputs)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  double valid[] = {1, 2, 3, 4, 5};
+  double nanData[] = {1, 2, nan, 4, 5};
+
+  auto expectAllNaN = [](const double* data, size_t len, uint32_t samples)
+  {
+    double lo = 0, med = 0, hi = 0;
+    lrvx_stat_bootstrap_ci(data, len, 0.95, samples, &lo, &med, &hi);
+
+    EXPECT_TRUE(std::isnan(lo));
+    EXPECT_TRUE(std::isnan(med));
+    EXPECT_TRUE(std::isnan(hi));
+  };
+
+  expectAllNaN(nanData, 5, 1000);
+  expectAllNaN(valid, 0, 1000);
+  expectAllNaN(valid, 5, 0);
+}
+
+TEST(CapiStatsTest, ProfitFactorAndWinRatePropagateNaN)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  double pnl[] = {100, -50, nan, 200};
+
+  EXPECT_TRUE(std::isnan(lrvx_stat_profit_factor(pnl, 4)));
+  EXPECT_TRUE(std::isnan(lrvx_stat_win_rate(pnl, 4)));
 }
 
 // ============================================================
