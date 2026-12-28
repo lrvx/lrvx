@@ -49,8 +49,23 @@ jobs:
     runs-on: ubuntu-latest
     # Observed: ~15s.
     timeout-minutes: 10
+    outputs:
+      cpp: ${{ steps.scope.outputs.cpp }}
     steps:
     - uses: actions/checkout@v5
+      with:
+        # The merge commit of a pull request and its parents: ci_scope.py
+        # compares them.
+        fetch-depth: 2
+
+    # A pull request that changes only documentation or the Python, Node,
+    # Codon and QuickJS sources gets linux-gcc, verify-docs-current and the
+    # Python rows of build-matrix.yml. The jobs with `outputs.cpp` in their
+    # condition would build and test the same C++ as the last run on main.
+    # The condition is `!= 'false'`, so a missing answer runs them.
+    - name: Decide whether the C++ jobs have anything to check
+      id: scope
+      run: python3 scripts/ci_scope.py >> "$GITHUB_OUTPUT"
 
     - name: Install clang-format
       # Pinned to an exact version via the PyPI wheel instead of
@@ -786,6 +801,7 @@ jobs:
 
   linux-clang:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     # Observed: ~4 min warm. On a cold cache the build alone takes 23, and a
     # limit of 30 cut ctest off mid-run; 45 leaves a margin.
@@ -930,10 +946,15 @@ jobs:
       # ccache in line with it.)
       CCACHE_COMPILERCHECK: content
 
+    # The condition is on each step and not on the job: a skipped matrix job
+    # reports one check named `sanitizers`, and the three required ones,
+    # `sanitizers (address)` and so on, would wait forever.
     steps:
     - uses: actions/checkout@v5
+      if: needs.format-check.outputs.cpp != 'false'
 
     - name: Install dependencies
+      if: needs.format-check.outputs.cpp != 'false'
       run: |
         scripts/ci-apt-install.sh cmake ninja-build liblz4-dev g++-14 ccache
 
@@ -943,6 +964,7 @@ jobs:
     # no hit-rate benefit -- separating them means each stays warm on its
     # own restore-keys prefix instead of getting evicted by the other two.
     - name: Restore ccache
+      if: needs.format-check.outputs.cpp != 'false'
       id: ccache-restore
       uses: actions/cache/restore@v5
       with:
@@ -952,6 +974,7 @@ jobs:
           ccache-${{ runner.os }}-gcc14-sanitizer-${{ matrix.sanitizer }}-
 
     - name: Build and Install GoogleTest
+      if: needs.format-check.outputs.cpp != 'false'
       run: |
         git clone --depth=1 https://github.com/google/googletest.git
         cmake -B gtest-build -S googletest -G Ninja \
@@ -968,6 +991,7 @@ jobs:
     # higher. address and undefined stay unoptimised, where the compiler has
     # not dropped any of the accesses they check.
     - name: Configure with sanitizer
+      if: needs.format-check.outputs.cpp != 'false'
       run: |
         cmake -B build -G Ninja \
               -DCMAKE_CXX_COMPILER=g++-14 \
@@ -986,16 +1010,19 @@ jobs:
               -DLRVX_BUILD_QUICKJS=ON
 
     - name: ccache zero stats
+      if: needs.format-check.outputs.cpp != 'false'
       run: ccache -z
 
     - name: Build
+      if: needs.format-check.outputs.cpp != 'false'
       run: cmake --build build -j"$(nproc)"
 
     - name: ccache stats
-      if: always()
+      if: always() && needs.format-check.outputs.cpp != 'false'
       run: ccache -s
 
     - name: Run tests with sanitizer
+      if: needs.format-check.outputs.cpp != 'false'
       # ThreadSanitizer had no options of its own here and ran on its
       # defaults. They are spelled out now: keep going after a race so one
       # run reports every race rather than the first, and keep the nonzero
@@ -1015,6 +1042,7 @@ jobs:
       run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(nproc)"
 
     - name: Run demo with sanitizer
+      if: needs.format-check.outputs.cpp != 'false'
       env:
         ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
@@ -1036,6 +1064,7 @@ jobs:
 
   windows-msvc:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: windows-latest
     # Observed: ~13 min. The step-level timeout-minutes below is separate --
     # that one bounds a single flaky-network step, not the whole job.
@@ -1236,6 +1265,7 @@ jobs:
 
   windows-clang-cl:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: windows-latest
     # Observed: ~7 min.
     timeout-minutes: 25
@@ -1498,6 +1528,7 @@ jobs:
 
   connectors-build:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     # Observed: ~11 min on a warm ccache, and about 25 min cold on a slow
     # runner while the test links still ran LTO. LRVX_BUILD_TESTS=ON below
@@ -1614,6 +1645,7 @@ jobs:
   # never needs a compiled object.
   venue-gate-reachability:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     # Observed: ~30s (configure only, no build).
     timeout-minutes: 10
@@ -1657,6 +1689,7 @@ jobs:
   # (same compiler, mostly-overlapping sources) as a side benefit.
   venue-optional:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     # Observed: ~4 min (without-venue) + ~5 min (engine-only) run
     # sequentially now; was two ~4 min / ~5 min jobs on separate runners.
@@ -1844,6 +1877,7 @@ jobs:
   # own suite -- golden replay included -- passes in that configuration.
   venue-lite:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     # Observed: ~9 min on a cold cache.
     timeout-minutes: 20
@@ -1963,6 +1997,7 @@ jobs:
   # and runs the same profile there.
   venue-lite-standalone:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

@@ -9984,7 +9984,7 @@ the pool-vs-bus sizing rule.
 
 # Continuous Integration
 
-lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS and the Windows build with link-time optimisation run nightly and on request, see [Nightly and on request](#nightly-and-on-request).
+lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS and the Windows build with link-time optimisation run nightly and on request, see [Nightly and on request](#nightly-and-on-request). A pull request that changes no C++ runs only the jobs that can see its change, see [Pull requests without C++](../contributors/ci-pipeline.md#pull-requests-without-c).
 
 ## CI Matrix
 
