@@ -76,12 +76,13 @@ def _apply_rlimits(cpu_seconds: int, rss_bytes: int, fsize_bytes: int) -> None:
 
 
 def _csv_timestamp(text: str) -> int:
-    try:
-        ts = int(text)
-    except ValueError:
-        raise ValueError("expected an integer timestamp") from None
-    if "_" in text:
+    whole, dot, fraction = text.partition(".")
+    if dot and (not fraction or fraction.strip("0")):
         raise ValueError("expected an integer timestamp")
+    digits = whole[1:] if whole.startswith(("+", "-")) else whole
+    if not digits.isascii() or not digits.isdecimal():
+        raise ValueError("expected an integer timestamp")
+    ts = int(whole)
     # Check the same nanosecond range as run_csv, without changing the
     # input units passed to run_bars for existing datasets.
     scale = (1_000_000_000 if ts < 10**12 else 1_000_000 if ts < 10**15
@@ -139,7 +140,7 @@ def _run_bars_from_csv(bt, dataset_path: str, symbol: str):
                 timestamp = row[0].strip()
                 if first:
                     first = False
-                    if any(c not in "+-0123456789" for c in timestamp):
+                    if any(c not in "+-.0123456789" for c in timestamp):
                         continue
                 if len(row) < 6:
                     raise ValueError("expected at least 6 columns")

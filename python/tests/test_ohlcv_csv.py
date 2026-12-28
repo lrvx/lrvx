@@ -39,6 +39,12 @@ def files(tmp_path_factory):
         ]) + eol).encode())
         error = "columns" if expected == "five" else expected
         cases.append((str(path), error, expected in CLOSE_ERRORS))
+    # The readers that skip a header skip physical line 1 even if it is
+    # blank. Those that detect it must recognize the first decimal as data.
+    source = Path(cases[0][0]).read_bytes().split(b"\n", 1)[1]
+    path = directory / "blank-first-line.csv"
+    path.write_bytes(b"\n" + source.replace(b"1700000000,", b"1700000000.0,", 1))
+    cases.append((str(path), "ok", False))
     return cases
 
 
@@ -54,6 +60,37 @@ def optional_header_files(files, tmp_path_factory):
 class Prices(lrvx.Strategy):
     def on_trade(self, ctx, trade):
         self.seen.append(trade.price)
+
+
+@pytest.mark.parametrize("note", ["ж".encode() * 60, b"\xff", b"\x00\t"])
+def test_csv_error_excerpt_is_printable_ascii(tmp_path, note):
+    path = tmp_path / "bad.csv"
+    row = b"1700000060,101,102,100,5," + note
+    path.write_bytes(b"timestamp,open,high,low,close,volume\n" + row + b"\n")
+    with pytest.raises(lrvx.LrvxError) as exc:
+        lrvx.Engine().load_csv(str(path), "BTCUSDT")
+    message = str(exc.value)
+    assert str(path) in message and "line 2" in message
+    assert "got '1700000060,101,102,100,5,?" in message
+    excerpt = message.split("got '", 1)[1].split("'", 1)[0]
+    assert len(excerpt) == min(len(row), 120)
+    assert excerpt.isascii() and excerpt.isprintable()
+
+
+def test_csv_only_skips_the_first_physical_line(tmp_path):
+    path = tmp_path / "blank.csv"
+    path.write_bytes(b"\ntimestamp,open,high,low,close,volume\n1700000000,100,101,99,100,5\n")
+    with pytest.raises(lrvx.LrvxError, match="line 2.*timestamp"):
+        lrvx.Engine().load_csv(str(path), "BTCUSDT")
+
+
+def test_csv_zero_fraction_preserves_nanoseconds(tmp_path):
+    path = tmp_path / "nanos.csv"
+    path.write_bytes(b"timestamp,open,high,low,close,volume\n"
+                     b"1700000000000000001.0,100,101,99,100,5\n")
+    engine = lrvx.Engine()
+    engine.load_csv(str(path), "BTCUSDT")
+    assert engine.ts("BTCUSDT").tolist() == [1_700_000_000_000_000_001]
 
 
 @pytest.mark.parametrize("reader", ["engine", "runner", "walk_forward"])

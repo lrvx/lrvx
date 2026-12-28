@@ -54,6 +54,16 @@ namespace detail
 inline int64_t csvTimestamp(const std::string& field)
 {
   std::string_view text{field};
+  // Float columns can write whole timestamps with a decimal suffix.
+  // Strip only a nonempty run of zeros, without rounding through double.
+  if (const auto dot = text.find('.'); dot != std::string_view::npos)
+  {
+    if (dot + 1 == text.size() || text.find_first_not_of('0', dot + 1) != std::string_view::npos)
+    {
+      throw std::invalid_argument("expected an integer timestamp");
+    }
+    text = text.substr(0, dot);
+  }
   if (text.starts_with('+'))
   {
     text.remove_prefix(1);
@@ -135,7 +145,7 @@ void readOhlcvCsv(const std::string& path, CsvColumns columns, CsvHeader header,
   std::array<std::string, 6> fields;
   std::size_t lineNo = 0;
   std::size_t required = 6;
-  bool first = true;
+  bool detectHeader = header == CsvHeader::Detect;
   while (std::getline(input, line))
   {
     ++lineNo;
@@ -159,21 +169,23 @@ void readOhlcvCsv(const std::string& path, CsvColumns columns, CsvHeader header,
       }
       rest.remove_prefix(comma + 1);
     }
-    if (first)
+    // Skip consumes physical line 1, even when the blank-line check above
+    // already skipped it. Detect examines the first nonempty line.
+    if (lineNo == 1 && header == CsvHeader::Skip)
     {
-      first = false;
-      if (header == CsvHeader::Skip)
+      if (columns == CsvColumns::CloseOnly && count == 5)
       {
-        if (columns == CsvColumns::CloseOnly && count == 5)
-        {
-          required = 5;
-        }
-        continue;
+        required = 5;
       }
+      continue;
+    }
+    if (detectHeader)
+    {
+      detectHeader = false;
       // QuickJS also accepts headerless files. Do not mistake a numeric
       // timestamp that overflowed for a header.
       const auto& ts = fields[0];
-      if (!ts.empty() && ts.find_first_not_of("+-0123456789") != std::string::npos)
+      if (!ts.empty() && ts.find_first_not_of("+-.0123456789") != std::string::npos)
       {
         continue;
       }
@@ -201,8 +213,18 @@ void readOhlcvCsv(const std::string& path, CsvColumns columns, CsvHeader header,
     }
     catch (const std::logic_error& e)
     {
+      // A byte limit can split a UTF-8 sequence. Bindings must still be
+      // able to decode the diagnostic, even for an arbitrary input encoding.
+      auto excerpt = line.substr(0, 120);
+      for (char& c : excerpt)
+      {
+        if (c < ' ' || c > '~')
+        {
+          c = '?';
+        }
+      }
       throw LrvxError("E_VAL_002", "'" + path + "' line " + std::to_string(lineNo) +
-                                       ": " + e.what() + ", got '" + line.substr(0, 120) + "'");
+                                       ": " + e.what() + ", got '" + excerpt + "'");
     }
     onBar(row);
   }

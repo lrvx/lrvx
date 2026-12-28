@@ -129,6 +129,11 @@ def _parse_ts(s: str) -> int:
 
 
 def _csv_timestamp(text: str) -> int:
+    dot = text.find(".")
+    if dot >= 0:
+        if dot + 1 == len(text) or text[dot + 1:].strip("0"):
+            raise ValueError("expected an integer timestamp")
+        text = text[:dot]
     digits = text[1:] if text.startswith("+") or text.startswith("-") else text
     if not digits.isdigit():
         raise ValueError("expected an integer timestamp")
@@ -175,7 +180,7 @@ def _load_csv_bars(path: str) -> List[_OhlcvBar]:
             timestamp = parts[0].strip()
             if first:
                 first = False
-                if timestamp and any(c not in "+-0123456789" for c in timestamp):
+                if timestamp and any(c not in "+-.0123456789" for c in timestamp):
                     continue
             try:
                 if len(parts) < 6:
