@@ -26,7 +26,7 @@ namespace lrvx
 {
 
 BacktestRunner::BacktestRunner(const BacktestConfig& config)
-    : _config(config), _executor(_clock), _pool(std::make_unique<std::pmr::monotonic_buffer_resource>(1024 * 1024))
+    : _config(config), _executor(_clock)
 {
   _executor.applyConfig(_config);
   installOrderEventCallback(_executor);
@@ -837,7 +837,7 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
   {
     ++_bookUpdateCount;
 
-    BookUpdateEvent book_ev(_pool.get());
+    BookUpdateEvent book_ev(&_bookMemory);
     book_ev.update.symbol = event.book_header.symbol_id;
     book_ev.update.type = (event.type == replay::EventType::BookSnapshot) ? BookUpdateType::SNAPSHOT
                           : (event.type == replay::EventType::BookTop)
@@ -875,8 +875,8 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
         if (const auto& book = _books.update(/*type=*/1, symbol, event.bids, event.asks);
             book.anchored)
         {
-          std::pmr::vector<BookLevel> bids(_pool.get());
-          std::pmr::vector<BookLevel> asks(_pool.get());
+          std::pmr::vector<BookLevel> bids(&_bookMemory);
+          std::pmr::vector<BookLevel> asks(&_bookMemory);
           copyLevels(book.bids, bids);
           copyLevels(book.asks, asks);
           sim().onBookUpdate(symbol, bids, asks);
@@ -895,8 +895,6 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
         subscriber->onBookUpdate(book_ev);
       }
     }
-
-    _pool->release();
   }
   else if (event.type == replay::EventType::OptionQuote ||
            event.type == replay::EventType::PoolState)

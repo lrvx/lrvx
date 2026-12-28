@@ -24,7 +24,6 @@ namespace lrvx
 ReplayConnector::ReplayConnector(ReplayConnectorConfig config)
     : _config(std::move(config)), _speed_multiplier(_config.speed.multiplier)
 {
-  _pmr_resource = std::make_unique<std::pmr::monotonic_buffer_resource>(1024 * 1024);
 }
 
 ReplayConnector::~ReplayConnector() { stop(); }
@@ -259,9 +258,7 @@ void ReplayConnector::emitBookFromRecord(const replay::BookRecordHeader& header,
                                          const std::vector<replay::BookLevel>& bids,
                                          const std::vector<replay::BookLevel>& asks)
 {
-  _pmr_resource->release();
-
-  BookUpdateEvent event(_pmr_resource.get());
+  BookUpdateEvent event(&_book_memory);
 
   event.update.symbol = header.symbol_id;
   event.update.instrument = static_cast<InstrumentType>(header.instrument);

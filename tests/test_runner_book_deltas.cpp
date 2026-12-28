@@ -777,6 +777,40 @@ TEST(RunnerBookDeltas, ATopOfBookBehindTheBestLevelsDoesNotRemoveThem)
       });
 }
 
+// ===== Empty sides =====
+
+TEST(RunnerBookDeltas, ATopOfBookWithoutASideEmptiesTheTouchOfThatSide)
+{
+  onEitherSide(
+      [](Session& s)
+      {
+        s.snapshot(kBids, kAsks);
+        s.top({{99.95, 2.0}}, {});
+        s.then([&]
+               { EXPECT_EQ(s.best(), std::pair(99.95, 0.0)); });
+        s.top({}, {{100.05, 2.0}});
+        s.then([&]
+               { EXPECT_EQ(s.best(), std::pair(0.0, 100.05)); });
+        s.top({}, {});
+        s.then([&]
+               { EXPECT_EQ(s.best(), std::pair(0.0, 0.0)); });
+        s.play();
+      });
+}
+
+TEST(RunnerBookDeltas, ASnapshotWithoutLevelsEmptiesTheBook)
+{
+  onEitherSide(
+      [](Session& s)
+      {
+        s.snapshot(kBids, kAsks);
+        s.snapshot({}, {});
+        s.then([&]
+               { EXPECT_EQ(s.best(), std::pair(0.0, 0.0)); });
+        s.play();
+      });
+}
+
 // ===== What everybody else gets =====
 
 TEST(RunnerBookDeltas, RecordsAreHandedOnAsTheyAreOnTheTape)
