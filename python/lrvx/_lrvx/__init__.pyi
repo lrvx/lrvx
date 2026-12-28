@@ -3788,6 +3788,14 @@ class VenueExecutor:
         """
         Feed a trade tick with quantity (enables queue-fill simulation).
         """
+    def record_order_events(self, action: collections.abc.Callable) -> list:
+        """
+        Call `action` and return the order events it caused, in order, as a list of dicts with `order_id`, `symbol`, `status` (`ACCEPTED`, `FILLED`, `CANCELED`, `REJECTED`, `REJECTED_RATE_LIMIT`, ...), `reason` (why the venue refused, may be empty) and `timestamp_ns`. Changes of the queue or market position of a resting order are left out.
+        """
+    def reset(self) -> None:
+        """
+        Drop orders, fills, the market state and everything else a run leaves behind. The configuration stays, and the rate limit starts again as it was installed. The clock is not touched: set it with VenueStack.clock().reset().
+        """
     def set_rate_limit_policy(self, policy: RateLimitPolicy) -> None:
         ...
     def set_venue_availability(self, venue_availability: VenueAvailability) -> None:
