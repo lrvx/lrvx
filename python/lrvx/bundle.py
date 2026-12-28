@@ -510,6 +510,14 @@ def pack_bundle(
     The tick is taken from this argument only; nothing is read from the
     tape. The manifest records ``tick_size_declared`` so replay does the
     same."""
+    if (config or {}).get("slippage_model") == "volume_impact":
+        # The model moves a price by the order's share of the touch quantity,
+        # and a bundle replays trades only: with no order book it would never
+        # move one, while the manifest named it. A bundle packed with it
+        # before this check still replays, since replay does not come here.
+        raise ValueError(
+            "slippage_model 'volume_impact' cannot be packed: a bundle replays "
+            "trades only and has no order book, so the model never moves a price")
     strategy = Path(strategy).expanduser().resolve()
     tape = Path(tape).expanduser().resolve()
     output = Path(output).expanduser().resolve()
