@@ -71,7 +71,13 @@ the same bars in every process. `tests/test_time_bar_alignment.cpp` pins that.
 
 A trade whose aligned bucket precedes the live bar is dropped and counted in `lateTradeCount()`
 rather than folded into the live bar; a trade that is merely out of order inside the live bucket
-is folded in as usual. See [Bar types](../../../explanation/bar-types.md).
+is folded in as usual.
+
+A trade more than `farAheadLimit()` past the end of the open bar (one hour, or the interval if
+that is longer; `TimeBarPolicy::setFarAheadLimit()` changes it) waits for the next trade of its
+symbol. If that one is in an earlier interval, the waiting trade had a wrong timestamp: it is
+dropped and counted in `farAheadTradeCount()`. Otherwise both are applied, and `stop()` applies a
+trade still waiting. See [Bar types](../../../explanation/bar-types.md).
 
 ### Tick Bars
 
@@ -275,6 +281,7 @@ aggregators behind the C ABI and the Python bindings:
 | Member | Concept | Effect |
 |---|---|---|
 | `bool isLate(const TradeEvent&, const Bar&) const noexcept` | `DetectsLateTrades` | Returning `true` drops the trade instead of folding it in, and increments `lateTradeCount()`. Only `TimeBarPolicy` declares it. |
+| `bool isFarAhead(const TradeEvent&, const Bar&) const noexcept` and `bucketOf(const TradeEvent&) const noexcept` | `HoldsFarAheadTrades` | Returning `true` holds the trade until the next one: dropped and counted in `farAheadTradeCount()` if the next trade's `bucketOf` is earlier, applied with it otherwise. Only `TimeBarPolicy` declares them. |
 | `template <typename Emit> void closeAndReopen(const TradeEvent&, Bar&, Emit&&) const` | `ClosesAndReopens` | Replaces the default close (publish the bar as it stands, then `initBar` at the trade price). The policy publishes every bar itself through `Emit` and leaves the `Bar&` re-initialized as the one that opens next. Only `RenkoBarPolicy` declares it, because a brick's close price and the next brick's open are the same boundary and have to be computed together. |
 
 `kBarType` must be one of the existing `BarType` values — there is no `BarType::Custom`. Pick the

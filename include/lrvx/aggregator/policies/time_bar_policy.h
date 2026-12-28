@@ -11,6 +11,7 @@
 
 #include "lrvx/aggregator/aggregation_policy.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -28,9 +29,24 @@ class TimeBarPolicy
 
   template <typename Rep, typename Period>
   explicit constexpr TimeBarPolicy(std::chrono::duration<Rep, Period> interval) noexcept
-      : _interval(std::chrono::duration_cast<std::chrono::nanoseconds>(interval))
+      : _interval(std::chrono::duration_cast<std::chrono::nanoseconds>(interval)),
+        _farAheadLimit(std::max(_interval, kMinFarAheadLimit))
   {
   }
+
+  // How far past the end of the open bar a trade may be before it is held
+  // as a possible wrong timestamp (see isFarAhead). One hour, or the bar
+  // interval if that is longer.
+  static constexpr std::chrono::nanoseconds kMinFarAheadLimit = std::chrono::hours{1};
+
+  // Sets that distance, for an aggregator built from this policy. A limit
+  // below one nanosecond is taken as one nanosecond.
+  constexpr void setFarAheadLimit(std::chrono::nanoseconds limit) noexcept
+  {
+    _farAheadLimit = std::max(limit, std::chrono::nanoseconds{1});
+  }
+
+  constexpr std::chrono::nanoseconds farAheadLimit() const noexcept { return _farAheadLimit; }
 
   // The interval for a caller of the library, in seconds. alignToUnixInterval()
   // divides by it in nanoseconds, so it must be at least one nanosecond after
@@ -96,6 +112,23 @@ class TimeBarPolicy
     return alignToInterval(fromUnixNs(trade.trade.exchangeTsNs)) < bar.startTime;
   }
 
+  // A trade more than farAheadLimit() past the end of the open bar. One trade
+  // with a wrong timestamp, a day ahead, would open a bar a day ahead, and
+  // every trade after it would then be late and dropped: no bars for a day.
+  // So the aggregators hold such a trade until the next one of its symbol
+  // shows whether the market really moved there (see OpenBar::add).
+  [[nodiscard]] bool isFarAhead(const TradeEvent& trade, const Bar& bar) const noexcept
+  {
+    const auto tradeTs = fromUnixNs(trade.trade.exchangeTsNs);
+    return tradeTs > bar.endTime && tradeTs - bar.endTime > _farAheadLimit;
+  }
+
+  // The start of the interval that `trade` falls in.
+  [[nodiscard]] TimePoint bucketOf(const TradeEvent& trade) const noexcept
+  {
+    return alignToInterval(fromUnixNs(trade.trade.exchangeTsNs));
+  }
+
   void update(const TradeEvent& trade, Bar& bar) noexcept
   {
     // For time bars, endTime is fixed at startTime + interval, don't update it
@@ -135,6 +168,7 @@ class TimeBarPolicy
   }
 
   std::chrono::nanoseconds _interval;
+  std::chrono::nanoseconds _farAheadLimit;
 };
 
 static_assert(BarPolicy<TimeBarPolicy>, "TimeBarPolicy must satisfy BarPolicy concept");

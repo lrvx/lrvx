@@ -13431,6 +13431,11 @@
           "name": "DlmmVolatility"
         },
         {
+          "header": "include/lrvx/aggregator/open_bar.h",
+          "kind": "type",
+          "name": "DroppedTradeCounts"
+        },
+        {
           "header": "include/lrvx/util/base/time.h",
           "kind": "type",
           "name": "DurationNs"
@@ -14299,6 +14304,11 @@
           "header": "include/lrvx/ml/onnx_inference.h",
           "kind": "type",
           "name": "OnnxSidecar"
+        },
+        {
+          "header": "include/lrvx/aggregator/open_bar.h",
+          "kind": "type",
+          "name": "OpenBar"
         },
         {
           "header": "include/lrvx/backtest/backtest_result.h",
@@ -16387,7 +16397,7 @@
         },
         {
           "kind": "method",
-          "name": "emitBar",
+          "name": "farAheadTradeCount",
           "parent": "BarAggregator"
         },
         {
@@ -16413,6 +16423,11 @@
         {
           "kind": "method",
           "name": "publishBar",
+          "parent": "BarAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "publisher",
           "parent": "BarAggregator"
         },
         {
@@ -23137,12 +23152,17 @@
         },
         {
           "kind": "method",
+          "name": "addTimePolicy",
+          "parent": "MultiTimeframeAggregator"
+        },
+        {
+          "kind": "method",
           "name": "addVolumeInterval",
           "parent": "MultiTimeframeAggregator"
         },
         {
           "kind": "method",
-          "name": "emitBar",
+          "name": "farAheadTradeCount",
           "parent": "MultiTimeframeAggregator"
         },
         {
@@ -23178,6 +23198,11 @@
         {
           "kind": "method",
           "name": "publishBar",
+          "parent": "MultiTimeframeAggregator"
+        },
+        {
+          "kind": "method",
+          "name": "publisher",
           "parent": "MultiTimeframeAggregator"
         },
         {
@@ -23594,6 +23619,41 @@
           "kind": "method",
           "name": "submit",
           "parent": "OnnxSidecar"
+        },
+        {
+          "kind": "method",
+          "name": "add",
+          "parent": "OpenBar"
+        },
+        {
+          "kind": "method",
+          "name": "bar",
+          "parent": "OpenBar"
+        },
+        {
+          "kind": "method",
+          "name": "finish",
+          "parent": "OpenBar"
+        },
+        {
+          "kind": "method",
+          "name": "instrument",
+          "parent": "OpenBar"
+        },
+        {
+          "kind": "method",
+          "name": "isOpen",
+          "parent": "OpenBar"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
+          "parent": "OpenBar"
+        },
+        {
+          "kind": "method",
+          "name": "step",
+          "parent": "OpenBar"
         },
         {
           "kind": "method",
@@ -28427,6 +28487,16 @@
         },
         {
           "kind": "method",
+          "name": "bucketOf",
+          "parent": "TimeBarPolicy"
+        },
+        {
+          "kind": "method",
+          "name": "farAheadLimit",
+          "parent": "TimeBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "fromCallerSeconds",
           "parent": "TimeBarPolicy"
         },
@@ -28442,12 +28512,22 @@
         },
         {
           "kind": "method",
+          "name": "isFarAhead",
+          "parent": "TimeBarPolicy"
+        },
+        {
+          "kind": "method",
           "name": "isLate",
           "parent": "TimeBarPolicy"
         },
         {
           "kind": "method",
           "name": "param",
+          "parent": "TimeBarPolicy"
+        },
+        {
+          "kind": "method",
+          "name": "setFarAheadLimit",
           "parent": "TimeBarPolicy"
         },
         {

@@ -13,6 +13,7 @@
 #include "lrvx/aggregator/bar.h"
 #include "lrvx/aggregator/bus/bar_bus.h"
 #include "lrvx/aggregator/events/bar_event.h"
+#include "lrvx/aggregator/open_bar.h"
 #include "lrvx/aggregator/policies/tick_bar_policy.h"
 #include "lrvx/aggregator/policies/time_bar_policy.h"
 #include "lrvx/aggregator/policies/volume_bar_policy.h"
@@ -64,19 +65,12 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
     ~PolicyStorage() {}
   };
 
-  struct SymbolState
-  {
-    Bar bar{};
-    InstrumentType instrument = InstrumentType::Spot;
-    bool initialized = false;
-  };
-
   struct Slot
   {
     PolicyStorage storage{};
     PolicyTag tag = PolicyTag::Time;
     TimeframeId timeframeId{};
-    SymbolStateMap<SymbolState> state{};
+    SymbolStateMap<OpenBar> state{};
   };
 
   using SlotsArray = std::array<Slot, MaxTimeframes>;
@@ -93,6 +87,21 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
   size_t addTimeInterval(std::chrono::seconds interval)
   {
     const TimeBarPolicy policy = TimeBarPolicy::fromCallerSeconds(static_cast<double>(interval.count()));
+    return addTimePolicy(policy, interval);
+  }
+
+  // The same, with how far ahead of the open bar a trade may be before it is
+  // held as a possible wrong timestamp (TimeBarPolicy::setFarAheadLimit).
+  size_t addTimeInterval(std::chrono::seconds interval, std::chrono::nanoseconds farAheadLimit)
+  {
+    TimeBarPolicy policy = TimeBarPolicy::fromCallerSeconds(static_cast<double>(interval.count()));
+    policy.setFarAheadLimit(farAheadLimit);
+    return addTimePolicy(policy, interval);
+  }
+
+ private:
+  size_t addTimePolicy(const TimeBarPolicy& policy, std::chrono::seconds interval)
+  {
     if (_numSlots >= MaxTimeframes)
     {
       return MaxTimeframes;
@@ -106,6 +115,7 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
     return idx;
   }
 
+ public:
   size_t addTickInterval(uint32_t tickCount)
   {
     const TickBarPolicy policy = TickBarPolicy::fromCaller(tickCount);
@@ -164,13 +174,19 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
     {
       auto& slot = slots()[slotIdx];
       slot.state.forEach(
-          [this, &slot, slotIdx](SymbolId symbol, SymbolState& state)
+          [this, &slot, slotIdx](SymbolId symbol, OpenBar& state)
           {
-            if (state.initialized)
+            // A trade still held as far ahead is applied first.
+            if (slot.tag == PolicyTag::Time)
             {
-              emitBar(slotIdx, symbol, state, BarCloseReason::Forced);
-              state.initialized = false;
+              state.finish(slot.storage.time, _dropped, publisher(slotIdx, symbol));
             }
+            if (state.isOpen())
+            {
+              state.bar().reason = BarCloseReason::Forced;
+              publishBar(slotIdx, symbol, state.instrument(), state.bar());
+            }
+            state.reset();
           });
       slot.state.clear();
     }
@@ -180,7 +196,11 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
 
   // Trades dropped because they belonged to a bar that was already gone,
   // summed over every slot. See BarAggregator::lateTradeCount.
-  std::uint64_t lateTradeCount() const noexcept { return _lateTradeCount; }
+  std::uint64_t lateTradeCount() const noexcept { return _dropped.late; }
+
+  // Trades dropped as wrong timestamps far ahead of the open bar, summed over
+  // every slot. See BarAggregator::farAheadTradeCount.
+  std::uint64_t farAheadTradeCount() const noexcept { return _dropped.farAhead; }
 
   void onTrade(const TradeEvent& trade) override
   {
@@ -222,57 +242,19 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
     }
   }
 
+  // The steps are in OpenBar::add, shared with BarAggregator and the batch
+  // functions.
   template <typename Policy>
-  LRVX_FORCE_INLINE void processPolicy(Policy& policy, Slot& slot, size_t slotIdx,
-                                       const TradeEvent& trade, SymbolState& state)
+  LRVX_FORCE_INLINE void processPolicy(Policy& policy, Slot& /*slot*/, size_t slotIdx,
+                                       const TradeEvent& trade, OpenBar& state)
   {
-    if (!state.initialized) [[unlikely]]
-    {
-      policy.initBar(trade, state.bar);
-      state.instrument = trade.trade.instrument;
-      state.initialized = true;
-      return;
-    }
-
-    if constexpr (DetectsLateTrades<Policy>)
-    {
-      // Same rule as BarAggregator::onTrade -- a trade for a bucket that is
-      // already gone is dropped, not folded into the live bar. This is the
-      // second copy of the close path; a fix applied only to the first one
-      // left every multi-timeframe consumer with the overwritten close.
-      if (policy.isLate(trade, state.bar)) [[unlikely]]
-      {
-        ++_lateTradeCount;
-        return;
-      }
-    }
-
-    if (policy.shouldClose(trade, state.bar)) [[unlikely]]
-    {
-      if constexpr (ClosesAndReopens<Policy>)
-      {
-        const InstrumentType instrument = state.instrument;
-        const SymbolId symbol = trade.trade.symbol;
-        policy.closeAndReopen(trade, state.bar, [&](const Bar& bar)
-                              { publishBar(slotIdx, symbol, instrument, bar); });
-      }
-      else
-      {
-        emitBar(slotIdx, trade.trade.symbol, state);
-        policy.initBar(trade, state.bar);
-      }
-      state.instrument = trade.trade.instrument;
-      return;
-    }
-
-    policy.update(trade, state.bar);
+    state.add(policy, trade, _dropped, publisher(slotIdx, trade.trade.symbol));
   }
 
-  void emitBar(size_t slotIdx, SymbolId symbol, SymbolState& state,
-               BarCloseReason reason = BarCloseReason::Threshold)
+  auto publisher(size_t slotIdx, SymbolId symbol)
   {
-    state.bar.reason = reason;
-    publishBar(slotIdx, symbol, state.instrument, state.bar);
+    return [this, slotIdx, symbol](const Bar& bar, InstrumentType instrument)
+    { publishBar(slotIdx, symbol, instrument, bar); };
   }
 
   void publishBar(size_t slotIdx, SymbolId symbol, InstrumentType instrument, const Bar& bar)
@@ -293,7 +275,7 @@ class MultiTimeframeAggregator : public ISubsystem, public IMarketDataSubscriber
   std::unique_ptr<SlotsArray> _slots;
   size_t _numSlots = 0;
   BarBus* _bus;
-  std::uint64_t _lateTradeCount = 0;
+  DroppedTradeCounts _dropped;
 };
 
 }  // namespace lrvx

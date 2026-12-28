@@ -9,6 +9,7 @@
 
 #include "lrvx/backtest/backtest_runner.h"
 
+#include "lrvx/aggregator/open_bar.h"
 #include "lrvx/aggregator/policies/time_bar_policy.h"
 #include "lrvx/backtest/modified_order.h"
 #include "lrvx/book/events/book_update_event.h"
@@ -463,56 +464,51 @@ TradeEvent tradeFromRecord(const replay::ReplayEvent& event)
 
 // The time bars of one symbol's trades, closed the way the batch aggregators
 // close them (doAggregate in python/aggregator_bindings.h, doAggregateC in the
-// C ABI): same policy, same late-trade drop, and the bar still open at the end
-// is never emitted. runTapeBars and runTapeBarsOnTicks both build their bars
-// here, so the one-call routes and the explicit read_trades ->
-// aggregate_time_bars -> run_bars route all see the same bars.
+// C ABI): the same steps (OpenBar), and the bar still open at the end is never
+// emitted. runTapeBars and runTapeBarsOnTicks both build their bars here, so
+// the one-call routes and the explicit read_trades -> aggregate_time_bars ->
+// run_bars route all see the same bars.
 class TapeTimeBars
 {
  public:
   explicit TapeTimeBars(std::chrono::nanoseconds interval) : _policy(interval) {}
 
-  bool anyTrade() const noexcept { return _open; }
+  bool anyTrade() const noexcept { return _open.isOpen(); }
 
-  // Folds `trade` in. When it belongs to a later interval than the live bar,
-  // the live bar is complete: it is written to `closed` (bar times as Unix
-  // nanoseconds, as runBars() takes them) before the trade opens the next one,
-  // and the call returns true.
-  bool add(const TradeEvent& trade, SymbolId symbol, BarEvent& closed)
+  // Folds `trade` in. Each bar it completes is passed to `onClosed` as a
+  // BarEvent (bar times as Unix nanoseconds, as runBars() takes them) before
+  // the next bar opens. A trade held as far ahead can complete two bars at
+  // once, when the next trade shows it was real.
+  template <typename OnClosed>
+  void add(const TradeEvent& trade, SymbolId symbol, OnClosed&& onClosed)
   {
-    if (!_open)
-    {
-      open(trade);
-      return false;
-    }
-    if (_policy.isLate(trade, _bar))
-    {
-      return false;
-    }
-    if (_policy.shouldClose(trade, _bar))
-    {
-      closed = BarEvent{};
-      closed.symbol = symbol;
-      closed.instrument = _instrument;
-      closed.barType = BarType::Time;
-      closed.barTypeParam = _policy.param();
-      closed.bar = _bar;
-      // The aggregator keeps bar times on the engine clock.
-      closed.bar.startTime = unixPoint(_bar.startTime);
-      closed.bar.endTime = unixPoint(_bar.endTime);
-      open(trade);
-      return true;
-    }
-    _policy.update(trade, _bar);
-    return false;
+    _open.add(_policy, trade, _dropped, closer(symbol, onClosed));
+  }
+
+  // Applies a trade still held as far ahead, at the end of the recording.
+  template <typename OnClosed>
+  void finish(SymbolId symbol, OnClosed&& onClosed)
+  {
+    _open.finish(_policy, _dropped, closer(symbol, onClosed));
   }
 
  private:
-  void open(const TradeEvent& trade)
+  template <typename OnClosed>
+  auto closer(SymbolId symbol, OnClosed& onClosed)
   {
-    _policy.initBar(trade, _bar);
-    _instrument = trade.trade.instrument;
-    _open = true;
+    return [this, symbol, &onClosed](const Bar& bar, InstrumentType instrument)
+    {
+      BarEvent closed{};
+      closed.symbol = symbol;
+      closed.instrument = instrument;
+      closed.barType = BarType::Time;
+      closed.barTypeParam = _policy.param();
+      closed.bar = bar;
+      // The aggregator keeps bar times on the engine clock.
+      closed.bar.startTime = unixPoint(bar.startTime);
+      closed.bar.endTime = unixPoint(bar.endTime);
+      onClosed(closed);
+    };
   }
 
   static TimePoint unixPoint(TimePoint tp)
@@ -524,9 +520,8 @@ class TapeTimeBars
   }
 
   TimeBarPolicy _policy;
-  Bar _bar{};
-  bool _open{false};
-  InstrumentType _instrument{InstrumentType::Spot};
+  OpenBar _open;
+  DroppedTradeCounts _dropped;
 };
 
 bool isMarketRecord(const replay::ReplayEvent& event)
@@ -564,7 +559,6 @@ BacktestResult BacktestRunner::runTapeBars(const std::filesystem::path& data_dir
   TapeTimeBars bars(interval);
   std::optional<SymbolId> barSymbol = symbol;
   std::optional<SymbolId> otherSymbol;
-  BarEvent closed{};
 
   beginBarRun();
   reader->forEach(
@@ -584,12 +578,15 @@ BacktestResult BacktestRunner::runTapeBars(const std::filesystem::path& data_dir
           otherSymbol = sid;
           return false;
         }
-        if (bars.add(tradeFromRecord(event), sid, closed))
-        {
-          stepBars({&closed, 1});
-        }
+        bars.add(tradeFromRecord(event), sid, [&](BarEvent& closed)
+                 { stepBars({&closed, 1}); });
         return true;
       });
+  if (barSymbol && !otherSymbol)
+  {
+    bars.finish(*barSymbol, [&](BarEvent& closed)
+                { stepBars({&closed, 1}); });
+  }
   BacktestResult res = endBarRun();
 
   if (otherSymbol)
@@ -627,7 +624,22 @@ BacktestResult BacktestRunner::runTapeBarsOnTicks(const std::filesystem::path& d
   TapeTimeBars bars(interval);
   std::optional<SymbolId> runSymbol = symbol;
   std::optional<SymbolId> otherSymbol;
-  BarEvent closed{};
+  const auto closeBar = [&](const BarEvent& closed)
+  {
+    advanceClocks(UnixNanos::fromRaw(closed.bar.endTime.time_since_epoch().count()));
+    if (venueSends(&VenueAvailability::isUp))
+    {
+      SimulatedExecutor::NextEventScope window(sim());
+      if (_strategy)
+      {
+        _strategy->onBar(closed);
+      }
+      for (auto* sub : _marketDataSubscribers)
+      {
+        sub->onBar(closed);
+      }
+    }
+  };
 
   // The executor is fed record by record, exactly as run() feeds it; only the
   // strategy's view is bars.
@@ -657,32 +669,23 @@ BacktestResult BacktestRunner::runTapeBarsOnTicks(const std::filesystem::path& d
             return false;
           }
         }
-        if (event.type == replay::EventType::Trade &&
-            bars.add(tradeFromRecord(event), event.trade.symbol_id, closed))
+        if (event.type == replay::EventType::Trade)
         {
-          // This trade is the first one at or after the bar's end: the bar is
-          // over, and the trade has not reached the executor yet. The strategy
-          // decides at the bar's end (later, when book records past the end
-          // came first), and what it sends waits for the next market event,
-          // which is this trade. Nothing it sends can meet a print from inside
-          // the bar it is reacting to.
-          advanceClocks(UnixNanos::fromRaw(closed.bar.endTime.time_since_epoch().count()));
-          if (venueSends(&VenueAvailability::isUp))
-          {
-            SimulatedExecutor::NextEventScope window(sim());
-            if (_strategy)
-            {
-              _strategy->onBar(closed);
-            }
-            for (auto* sub : _marketDataSubscribers)
-            {
-              sub->onBar(closed);
-            }
-          }
+          // A bar closes when this trade is the first one at or after its
+          // end: the bar is over, and the trade has not reached the executor
+          // yet. The strategy decides at the bar's end (later, when book
+          // records past the end came first), and what it sends waits for the
+          // next market event, which is this trade. Nothing it sends can meet a
+          // print from inside the bar it is reacting to.
+          bars.add(tradeFromRecord(event), event.trade.symbol_id, closeBar);
         }
         processEvent(event, /*dispatchMarketData=*/false);
         return true;
       });
+  if (runSymbol && !otherSymbol)
+  {
+    bars.finish(*runSymbol, closeBar);
+  }
 
   if (_strategy)
   {

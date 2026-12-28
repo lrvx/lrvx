@@ -16,7 +16,9 @@ def drive(seconds_in_order: List[int]) -> List[int]:
     r = BarDispatchRecorder()
     for s in seconds_in_order:
         r.add_time_interval_seconds(s)
-    r.on_trade(1, 100.0, 0.1, 0)
+    # A second before the boundary: a warm trade at 0 left a gap of four hours,
+    # and the M5 and H1 bars hold a trade that far ahead until the next one.
+    r.on_trade(1, 100.0, 0.1, H4_NS - 1_000_000_000)
     r.on_trade(1, 101.0, 0.1, H4_NS)
     r.finalize()
     return [r.param_at(i) for i in range(r.count())]
