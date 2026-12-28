@@ -770,8 +770,8 @@ void LrvxJsStrategy::loadStdlib()
       correlation: function(x, y) { return __lrvx_stat_correlation(x, y); },
       profitFactor: function(pnl) { return __lrvx_stat_profit_factor(pnl); },
       winRate: function(pnl) { return __lrvx_stat_win_rate(pnl); },
-      bootstrapCI: function(data, confidence, samples) { return __lrvx_stat_bootstrap_ci(data, confidence, samples); },
-      permutationTest: function(g1, g2, n) { return __lrvx_stat_permutation_test(g1, g2, n); },
+      bootstrapCI: function(data, confidence, samples) { return __lrvx_stat_bootstrap_ci(data, __lrvxOr(confidence, 0.95), __lrvxOr(samples, 10000)); },
+      permutationTest: function(g1, g2, n) { return __lrvx_stat_permutation_test(g1, g2, __lrvxOr(n, 10000)); },
       validateSegment: function(path) { return __lrvx_segment_validate(path); },
       mergeSegments: function(inputDir, outputPath) { return __lrvx_segment_merge(inputDir, outputPath); },
 
