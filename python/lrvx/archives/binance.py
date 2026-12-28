@@ -30,6 +30,8 @@ bridge reports cm contracts in contracts too. ``qty_multiplier``
 scales every quantity by a constant the caller supplies; the importer
 does not know contract sizes. ``metadata.json`` records the unit under
 ``custom.qty_unit`` and the multiplier under ``custom.qty_multiplier``.
+A tape has one multiplier: importing trades or book updates with another
+one raises ``ValueError``.
 
 Side encoding follows the existing lrvx convention:
 
@@ -240,6 +242,33 @@ def _base_quote(name: str) -> Tuple[str, str]:
     return "", ""
 
 
+def _check_tape_multiplier(out_tape: Path, qty_multiplier: float) -> None:
+    """Raise ValueError when ``metadata.json`` records another
+    ``qty_multiplier`` than this import's: the tape would hold quantities
+    in two units under one recorded multiplier."""
+    try:
+        meta = json.loads((out_tape / "metadata.json").read_text(encoding="utf-8"))
+        recorded = float(meta["custom"]["qty_multiplier"])
+    except (OSError, ValueError, KeyError, TypeError):
+        # No metadata yet, or none that names a multiplier.
+        return
+    if recorded != float(qty_multiplier):
+        raise ValueError(
+            f"{out_tape} was imported with qty_multiplier={recorded}, this "
+            f"import has {float(qty_multiplier)}; use the same multiplier "
+            f"or another tape directory")
+
+
+def _check_book_multiplier(qty_multiplier: float) -> None:
+    """Raise ValueError unless ``qty_multiplier`` is a finite number above
+    zero. A quantity of zero is a valid empty side of the book, so a
+    multiplier of zero would empty every level without an error."""
+    if not 0.0 < qty_multiplier < float("inf"):
+        raise ValueError(
+            f"qty_multiplier must be a finite number above zero, "
+            f"got {qty_multiplier!r}")
+
+
 def _write_metadata(
     out_tape: Path,
     *,
@@ -419,8 +448,9 @@ def aggtrades_to_lrvx(
     ``trades_written=0`` and updates only ``rows_skipped``. Raises
     ``UnknownLayoutError`` for a first row that is neither the futures
     header nor a headerless seven-column (futures) or eight-column
-    (spot) row, and ``NothingParsedError`` when the file has rows and
-    none parse.
+    (spot) row, ``NothingParsedError`` when the file has rows and none
+    parse, and ValueError when the tape was imported with another
+    ``qty_multiplier``.
     """
     if market not in _MARKET_PATHS:
         raise ValueError(
@@ -432,6 +462,7 @@ def aggtrades_to_lrvx(
     if not symbol_name:
         # "BTCUSDT-aggTrades-2024-01-15.zip" → "BTCUSDT"
         symbol_name = csv_path.stem.split("-", 1)[0]
+    _check_tape_multiplier(out_tape, qty_multiplier)
 
     stats = _write_file(
         _parse_file(csv_path, qty_multiplier), out_tape, append=append,
@@ -482,7 +513,8 @@ def range_to_lrvx(
     ``LRVX_ARCHIVE_CACHE`` says otherwise), or ``mirror`` when given,
     laid out as ``<market>/<symbol>/<symbol>-aggTrades-<YYYY-MM-DD>.zip``.
 
-    The symbol's shape and ``workers`` are checked before any request. A
+    The symbol's shape, ``workers`` and the multiplier recorded on the
+    tape are checked before any request. A
     range in which no day is published raises ``NoFilesError``; a
     missing day raises ``FileNotFoundError`` unless ``skip_missing``.
     Downloads run up to ``parallel`` connections in flight. ``workers``
@@ -493,6 +525,8 @@ def range_to_lrvx(
     """
     _range.check_workers(workers)
     check_symbol(symbol, market)
+    out_tape = Path(out_tape).expanduser()
+    _check_tape_multiplier(out_tape, qty_multiplier)
     days = _range.days_between(date_from, date_to)
     mirror = _cache.exchange_dir("binance", mirror)
 
@@ -507,7 +541,6 @@ def range_to_lrvx(
                               what=f"binance {market} aggTrades {symbol}")
 
     paths = [path for _, path in pairs if path is not None]
-    out_tape = Path(out_tape).expanduser()
     agg = ConvertStats()
 
     def write(_: int, parsed: _dedup.ParsedTrades) -> None:
@@ -793,6 +826,7 @@ def t1_to_lrvx(
     max_segment_mb: int = 256,
     compression: str = "none",
     write_metadata: bool = True,
+    qty_multiplier: float = 1.0,
 ) -> BookConvertStats:
     """Convert one Binance bookTicker day (zipped or extracted CSV) into
     book events on the lrvx tape. Each row maps to one top-of-book
@@ -814,22 +848,28 @@ def t1_to_lrvx(
     nothing.
 
     ``market`` is ``"um-futures"`` or ``"cm-futures"``; any other value
-    raises ValueError.
+    raises ValueError. ``qty_multiplier`` scales both quantities of a row
+    as it does in ``aggtrades_to_lrvx``; one that is not a finite number
+    above zero, or that differs from the one recorded on the tape, raises
+    ValueError.
     """
     _check_book_request("t1", market)
+    _check_book_multiplier(qty_multiplier)
     csv_path = Path(csv_path).expanduser()
     out_tape = Path(out_tape).expanduser()
     if not csv_path.exists():
         raise FileNotFoundError(csv_path)
     if not symbol_name:
         symbol_name = csv_path.stem.split("-", 1)[0]
+    _check_tape_multiplier(out_tape, qty_multiplier)
 
     return _write_book_file(
-        _parse_t1_file(csv_path), out_tape, append=append,
+        _parse_t1_file(csv_path, qty_multiplier), out_tape, append=append,
         symbol_id=symbol_id, exchange_id=exchange_id,
         max_segment_mb=max_segment_mb, compression=compression,
         write_metadata=write_metadata, exchange_name=exchange_name,
-        market=market, symbol_name=symbol_name)
+        market=market, symbol_name=symbol_name,
+        qty_multiplier=qty_multiplier)
 
 
 class _BookEvents:
@@ -932,7 +972,7 @@ class _ParsedBook:
     span_ms: Optional[Tuple[int, int]]
 
 
-def _parse_t1_file(csv_path: Path,
+def _parse_t1_file(csv_path: Path, qty_multiplier: float,
                    spill_dir: Optional[Path] = None) -> _ParsedBook:
     """Parse one bookTicker file into its book records, nothing written
     yet. The file is encoded on its own: its first change is a snapshot
@@ -961,9 +1001,9 @@ def _parse_t1_file(csv_path: Path,
             try:
                 update_id = int(row[0])
                 bid_p = positive(float(row[1]))
-                bid_q = not_negative(float(row[2]))
+                bid_q = not_negative(float(row[2]) * qty_multiplier)
                 ask_p = positive(float(row[3]))
-                ask_q = not_negative(float(row[4]))
+                ask_q = not_negative(float(row[4]) * qty_multiplier)
                 ts_ms = int(row[5])
             except (ValueError, IndexError):
                 src.counts.bad(row)
@@ -1005,20 +1045,20 @@ def _parse_t1_file(csv_path: Path,
                        src.counts.invalid, None if lo is None else (lo, hi))
 
 
-def _parse_t1_range_file(job: Tuple[Path, Path]) -> _ParsedBook:
+def _parse_t1_range_file(job: Tuple[Path, float, Path]) -> _ParsedBook:
     """One file of a book range, parsed in a worker of
     ``_range.convert_days``. A cached file that does not open is evicted
     from the cache."""
-    path, spill_dir = job
+    path, qty_multiplier, spill_dir = job
     with evict_if_corrupt(path):
-        return _parse_t1_file(path, spill_dir)
+        return _parse_t1_file(path, qty_multiplier, spill_dir)
 
 
 def _write_book_file(parsed: _ParsedBook, out_tape: Path, *, append: bool,
                      symbol_id: int, exchange_id: int, max_segment_mb: int,
                      compression: str, write_metadata: bool,
-                     exchange_name: str, market: str,
-                     symbol_name: str) -> BookConvertStats:
+                     exchange_name: str, market: str, symbol_name: str,
+                     qty_multiplier: float) -> BookConvertStats:
     """Write a parsed file's book records that are not on the tape yet:
     a record is on the tape when one with its ``seq`` is, for
     ``symbol_id``, inside the file's time range."""
@@ -1045,14 +1085,15 @@ def _write_book_file(parsed: _ParsedBook, out_tape: Path, *, append: bool,
         rows_skipped=parsed.rows_skipped, rows_invalid=parsed.rows_invalid,
         write_metadata=write_metadata, exchange_name=exchange_name,
         market=market, symbol_id=symbol_id, symbol_name=symbol_name,
-        depth=1)
+        depth=1, qty_multiplier=qty_multiplier)
 
 
 def _finish_book_import(sink: _BookSink, out_tape: Path, *, rows_read: int,
                         rows_skipped: int, rows_invalid: int,
                         write_metadata: bool,
                         exchange_name: str, market: str, symbol_id: int,
-                        symbol_name: str, depth: int) -> BookConvertStats:
+                        symbol_name: str, depth: int,
+                        qty_multiplier: float) -> BookConvertStats:
     stats = BookConvertStats(
         snapshots_written=sink.snapshots,
         deltas_written=sink.deltas,
@@ -1076,6 +1117,7 @@ def _finish_book_import(sink: _BookSink, out_tape: Path, *, rows_read: int,
             last_ts_ns=sink.last_ts_ns,
             updates_added=total_writes,
             depth=depth,
+            qty_multiplier=qty_multiplier,
         )
     return stats
 
@@ -1088,7 +1130,8 @@ def _write_book_metadata(out_tape: Path, *,
                          first_ts_ns: int,
                          last_ts_ns: int,
                          updates_added: int,
-                         depth: int) -> None:
+                         depth: int,
+                         qty_multiplier: float) -> None:
     """Merge book counters into the tape's metadata.json. Re-uses the
     aggTrades writer (`_write_metadata`) for the time-range / symbol
     plumbing; adds the book-specific counters on top."""
@@ -1101,6 +1144,7 @@ def _write_book_metadata(out_tape: Path, *,
         first_ts_ns=first_ts_ns,
         last_ts_ns=last_ts_ns,
         trades_added=0,
+        qty_multiplier=qty_multiplier,
     )
     meta_path = out_tape / "metadata.json"
     if not meta_path.exists():
@@ -1137,6 +1181,7 @@ def range_book_to_lrvx(
     max_segment_mb: int = 256,
     compression: str = "none",
     skip_missing: bool = False,
+    qty_multiplier: float = 1.0,
     workers: Optional[int] = None,
 ) -> BookConvertStats:
     """Convert a range of UTC days (inclusive) of a book archive into
@@ -1151,11 +1196,15 @@ def range_book_to_lrvx(
 
     ``book_type`` is ``"t1"`` (bookTicker) and ``market`` is
     ``"um-futures"`` or ``"cm-futures"``; anything else, a symbol of the
-    wrong shape, or ``workers`` below 1 raises ValueError before any
-    download. Missing days are handled as in ``range_to_lrvx``."""
+    wrong shape, ``workers`` below 1, or a ``qty_multiplier`` that
+    ``t1_to_lrvx`` refuses raises ValueError before any download. Missing
+    days are handled as in ``range_to_lrvx``."""
     _range.check_workers(workers)
     _check_book_request(book_type, market)
+    _check_book_multiplier(qty_multiplier)
     check_symbol(symbol, market)
+    out_tape = Path(out_tape).expanduser()
+    _check_tape_multiplier(out_tape, qty_multiplier)
 
     days = _range.days_between(date_from, date_to)
     mirror = _cache.exchange_dir("binance", mirror)
@@ -1171,7 +1220,6 @@ def range_book_to_lrvx(
         what=f"binance {market} {_BOOK_PRODUCT_NAMES[book_type]} {symbol}")
 
     paths = [path for _, path in pairs if path is not None]
-    out_tape = Path(out_tape).expanduser()
     agg = BookConvertStats()
 
     def write(_: int, parsed: _ParsedBook) -> None:
@@ -1179,10 +1227,11 @@ def range_book_to_lrvx(
             parsed, out_tape, append=append, symbol_id=symbol_id,
             exchange_id=exchange_id, max_segment_mb=max_segment_mb,
             compression=compression, write_metadata=False,
-            exchange_name=exchange_name, market=market, symbol_name=symbol))
+            exchange_name=exchange_name, market=market, symbol_name=symbol,
+            qty_multiplier=qty_multiplier))
 
     with _range.spill_dir() as spill, _range.all_or_nothing(out_tape):
-        _range.convert_days([(path, spill) for path in paths],
+        _range.convert_days([(path, qty_multiplier, spill) for path in paths],
                             _parse_t1_range_file,
                             workers=_range.resolve_workers(workers, len(paths)),
                             then=write)
@@ -1197,6 +1246,7 @@ def range_book_to_lrvx(
                 last_ts_ns=agg.last_ts_ns,
                 updates_added=agg.snapshots_written + agg.deltas_written,
                 depth=1,
+                qty_multiplier=qty_multiplier,
             )
 
     return agg

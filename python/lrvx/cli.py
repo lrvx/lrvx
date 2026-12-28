@@ -904,6 +904,7 @@ def _cmd_archive_binance_book(args: argparse.Namespace, archives) -> int:
         append=not args.no_append,
         max_segment_mb=args.max_segment_mb,
         compression=args.compression,
+        qty_multiplier=args.qty_multiplier,
     )
 
     if args.csv:
@@ -932,6 +933,7 @@ def _cmd_archive_binance_book(args: argparse.Namespace, archives) -> int:
             compression=args.compression,
             skip_missing=args.skip_missing,
             workers=args.workers,
+            qty_multiplier=args.qty_multiplier,
         )
 
     print(_archive_summary(
@@ -1436,7 +1438,7 @@ def _build_parser() -> argparse.ArgumentParser:
                                 "imported.")
     p_binance.add_argument("--qty-multiplier", dest="qty_multiplier",
                            type=float, default=1.0,
-                           help="Multiply every aggTrades quantity by this "
+                           help="Multiply every trade or book quantity by this "
                                 "constant, e.g. a cm-futures contract size "
                                 "(default: 1, quantities as published).")
     p_binance.set_defaults(handler=cmd_archive_binance)
