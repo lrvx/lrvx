@@ -14,14 +14,14 @@ mirrors the C++ `lrvx::Strategy` interface.
 from lrvx.strategy import Strategy
 from lrvx.context import SymbolContext
 from lrvx.types import TradeData
-from lrvx.indicators import StreamingEMA
+from lrvx.indicators import EMA
 
 class MyStrategy(Strategy):
-    ema: StreamingEMA
+    ema: EMA
 
     def __init__(self, symbols: List[int]):
         super().__init__(symbols)
-        self.ema = StreamingEMA(20)
+        self.ema = EMA(20)
 
     def on_trade(self, ctx: SymbolContext, trade: TradeData):
         value = self.ema.update(trade.price.to_double())
