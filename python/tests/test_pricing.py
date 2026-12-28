@@ -79,6 +79,34 @@ check(abs(lrvx.forward_price(100, 1.0, 0.05) - 100 * math.exp(0.05)) < 1e-9, "fo
 check(hasattr(lrvx, "OptionType"), "OptionType enum present")
 check(lrvx.OptionType.CALL != lrvx.OptionType.PUT, "OptionType values distinct")
 
+# calibrate_svi refuses input it cannot fit and says what is wrong.
+strikes = [-0.5 + 0.1 * i for i in range(11)]
+variances = [0.04 + 0.1 * (-0.3 * k + math.sqrt(k * k + 0.01)) for k in strikes]
+fit = lrvx.calibrate_svi(strikes, variances)
+check(abs(fit["b"] - 0.1) < 1e-3 and abs(fit["rho"] + 0.3) < 1e-3, f"svi fit {fit}")
+
+
+def with_value(values, i, value):
+    return values[:i] + [value] + values[i + 1:]
+
+
+for ks, ws, expected in (
+    (strikes, variances[:5], "got 11 and 5"),
+    (strikes, [], "got 11 and 0"),
+    ([], [], "got 0 and 0"),
+    (strikes[:4], variances[:4], "got 4 and 4"),
+    (with_value(strikes, 3, math.nan), variances, "log_moneyness[3]"),
+    (with_value(strikes, 3, math.inf), variances, "log_moneyness[3]"),
+    (strikes, with_value(variances, 2, math.nan), "total_variance[2]"),
+    (strikes, with_value(variances, 2, -math.inf), "total_variance[2]"),
+    (strikes, with_value(variances, 2, -0.01), "total_variance[2]"),
+):
+    try:
+        lrvx.calibrate_svi(ks, ws)
+        check(False, f"calibrate_svi accepted bad input, expected {expected!r}")
+    except ValueError as error:
+        check(expected in str(error), f"calibrate_svi: {error}")
+
 print(f"\n{_passed} passed, {_failed} failed")
 
 
