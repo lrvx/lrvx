@@ -37,10 +37,10 @@ enum class OrderStatus : uint8_t
   Extant
 };
 
-// Heap, not stack. At the default MaxOrders this object is about 2.7 MB of
-// preallocated arena -- the point of the class -- which is a third of a
-// thread's stack on Linux and nearly three times a thread's stack on Windows,
-// where the default is one megabyte. A `L3OrderBook<> book;` local builds
+// Heap, not stack. At the default MaxOrders this object is about 1.7 MB of
+// preallocated arena, 2.4 MB in a build with assertions -- the point of the
+// class -- which is a fifth of a thread's stack on Linux and more than a whole
+// thread's stack on Windows, where the default is one megabyte. A `L3OrderBook<> book;` local builds
 // cleanly everywhere and crashes on Windows at the first touch.
 template <std::size_t MaxOrders = 8192>
 class L3OrderBook
@@ -76,11 +76,7 @@ class L3OrderBook
       return OrderStatus::NoCapacity;
     }
 
-    if (!insertOrderMapping(slotIdx, id))
-    {
-      deallocateOrderSlot(slotIdx);
-      return OrderStatus::NoCapacity;
-    }
+    insertOrderMapping(slotIdx, id);
 
     auto& slot = orders_[slotIdx];
     slot.id = id;
@@ -143,10 +139,7 @@ class L3OrderBook
     {
       return OrderStatus::NotFound;
     }
-    if (!eraseOrderMapping(id))
-    {
-      return OrderStatus::NotFound;
-    }
+    eraseOrderMapping(id);
 
     const auto& slot = orders_[slotIdx];
     const auto levelIdx = slot.level;
@@ -348,101 +341,90 @@ class L3OrderBook
     freeHead_ = idx;
   }
 
+  // The three hash tables below are open addressing with linear probing, never
+  // more than half full. An erase closes the gap it leaves, so there are no
+  // "deleted" marks to walk over, and the cost of a lookup does not depend on
+  // how many orders have come and gone.
   static constexpr std::size_t kHashIndexCapacity = MaxOrders * 2;
 
-  enum class HashState
-  {
-    Empty,
-    Occupied,
-    Tombstone
-  };
-
+  // A bucket is empty when its slot is kInvalid.
   struct OrderIndex
   {
     Index slot{kInvalid};
     OrderId id{};
-    HashState state{HashState::Empty};
   };
 
-  std::size_t hashOrder(OrderId id) const noexcept
+  static constexpr Index nextBucket(Index idx) noexcept
   {
-    return id % kHashIndexCapacity;
+    return idx + 1 == kHashIndexCapacity ? 0 : idx + 1;
   }
+
+  // Buckets from `from` forward to `to`, around the end of the table.
+  static constexpr std::size_t bucketDistance(std::size_t from, std::size_t to) noexcept
+  {
+    return to >= from ? to - from : to + kHashIndexCapacity - from;
+  }
+
+  // Empties the bucket `gap`. A later entry of the same run moves back into the
+  // gap unless that would put it before the bucket its key hashes to.
+  template <typename Table, typename HomeOf>
+  static void eraseBucket(Table& table, Index gap, HomeOf homeOf) noexcept
+  {
+    for (Index idx = nextBucket(gap); table[idx].slot != kInvalid; idx = nextBucket(idx))
+    {
+      if (bucketDistance(homeOf(table[idx]), idx) >= bucketDistance(gap, idx))
+      {
+        table[gap] = table[idx];
+        gap = idx;
+      }
+    }
+    table[gap] = {};
+  }
+
+  // Mixed first: the ids of a feed often follow each other and the prices are
+  // a tick apart, and as plain remainders they would fill one long run, which
+  // an erase walks to its end.
+  static constexpr std::size_t homeBucket(std::uint64_t key) noexcept
+  {
+    key ^= key >> 33;
+    key *= 0xff51afd7ed558ccdULL;
+    key ^= key >> 33;
+    return static_cast<std::size_t>(key % kHashIndexCapacity);
+  }
+
+  std::size_t hashOrder(OrderId id) const noexcept { return homeBucket(id); }
 
   alignas(64) std::array<OrderIndex, kHashIndexCapacity> orderIndices_;
 
-  bool insertOrderMapping(Index slotIdx, OrderId id) noexcept
+  // The bucket that holds `id`, or the empty one where it would go.
+  Index orderBucket(OrderId id) const noexcept
   {
-    const auto h = hashOrder(id);
-    Index firstTombstone = kInvalid;
-
-    for (Index i = 0; i < kHashIndexCapacity; ++i)
+    Index idx = static_cast<Index>(hashOrder(id));
+    while (orderIndices_[idx].slot != kInvalid && orderIndices_[idx].id != id)
     {
-      Index idx = (h + i) % kHashIndexCapacity;
-      const auto st = orderIndices_[idx].state;
-
-      if (st == HashState::Occupied)
-      {
-        continue;
-      }
-
-      if (st == HashState::Tombstone)
-      {
-        if (firstTombstone == kInvalid)
-        {
-          firstTombstone = idx;
-        }
-        continue;
-      }
-
-      // st == Empty → safe termination
-      idx = (firstTombstone != kInvalid) ? firstTombstone : idx;
-      orderIndices_[idx] = {slotIdx, id, HashState::Occupied};
-      return true;
+      idx = nextBucket(idx);
     }
-
-    return false;  // table full
+    return idx;
   }
 
-  bool eraseOrderMapping(OrderId id) noexcept
+  void insertOrderMapping(Index slotIdx, OrderId id) noexcept
   {
-    const auto h = hashOrder(id);
-    for (Index i = 0; i < kHashIndexCapacity; ++i)
-    {
-      const Index idx = (h + i) % kHashIndexCapacity;
-      const auto st = orderIndices_[idx].state;
+    orderIndices_[orderBucket(id)] = {slotIdx, id};
+  }
 
-      if (st == HashState::Empty)
-      {
-        return false;
-      }
-      if (st == HashState::Occupied && orderIndices_[idx].id == id)
-      {
-        orderIndices_[idx].state = HashState::Tombstone;
-        return true;
-      }
+  void eraseOrderMapping(OrderId id) noexcept
+  {
+    const Index idx = orderBucket(id);
+    if (orderIndices_[idx].slot != kInvalid)
+    {
+      eraseBucket(orderIndices_, idx, [this](const OrderIndex& e)
+                  { return hashOrder(e.id); });
     }
-    return false;
   }
 
   Index findOrderSlot(OrderId id) const noexcept
   {
-    const auto h = hashOrder(id);
-    for (Index i = 0; i < kHashIndexCapacity; ++i)
-    {
-      const Index idx = (h + i) % kHashIndexCapacity;
-      const auto st = orderIndices_[idx].state;
-
-      if (st == HashState::Empty)
-      {
-        return kInvalid;
-      }
-      if (orderIndices_[idx].id == id && orderIndices_[idx].state == HashState::Occupied)
-      {
-        return orderIndices_[idx].slot;
-      }
-    }
-    return kInvalid;
+    return orderIndices_[orderBucket(id)].slot;
   }
 
   struct PriceLevel
@@ -461,7 +443,6 @@ class L3OrderBook
   {
     Index slot{kInvalid};
     Price price{};
-    HashState state{HashState::Empty};
   };
 
   alignas(64) std::array<PriceIndex, kHashIndexCapacity> bidIndices_;
@@ -477,91 +458,42 @@ class L3OrderBook
 
   std::size_t hashPrice(Price p) const noexcept
   {
-    auto r = p.raw();
-    auto u = static_cast<std::uint64_t>(r >= 0 ? r : -r);
-    return static_cast<std::size_t>(u % kHashIndexCapacity);
+    return homeBucket(static_cast<std::uint64_t>(p.raw()));
   }
 
-  bool insertPriceMapping(Side side, Index levelIdx, Price price) noexcept
+  // The bucket that holds `price`, or the empty one where it would go.
+  Index priceBucket(Side side, Price price) const noexcept
   {
-    auto& indices = (side == Side::BUY) ? bidIndices_ : askIndices_;
-    const auto h = hashPrice(price);
-    Index firstTombstone = kInvalid;
-
-    for (Index i = 0; i < kHashIndexCapacity; ++i)
+    const auto& indices = (side == Side::BUY) ? bidIndices_ : askIndices_;
+    Index idx = static_cast<Index>(hashPrice(price));
+    while (indices[idx].slot != kInvalid && indices[idx].price != price)
     {
-      Index idx = (h + i) % kHashIndexCapacity;
-      const auto st = indices[idx].state;
-
-      if (st == HashState::Occupied)
-      {
-        if (indices[idx].price == price)
-        {
-          return true;  // level already mapped
-        }
-        continue;
-      }
-
-      if (st == HashState::Tombstone)
-      {
-        if (firstTombstone == kInvalid)
-        {
-          firstTombstone = idx;
-        }
-        continue;
-      }
-
-      // st == Empty → safe termination
-      idx = (firstTombstone != kInvalid) ? firstTombstone : idx;
-      indices[idx] = {levelIdx, price, HashState::Occupied};
-      return true;
+      idx = nextBucket(idx);
     }
-
-    return false;
+    return idx;
   }
 
-  bool erasePriceMapping(Side side, Price price) noexcept
+  void insertPriceMapping(Side side, Index levelIdx, Price price) noexcept
   {
     auto& indices = (side == Side::BUY) ? bidIndices_ : askIndices_;
+    indices[priceBucket(side, price)] = {levelIdx, price};
+  }
 
-    const auto h = hashPrice(price);
-
-    for (Index i = 0; i < kHashIndexCapacity; ++i)
+  void erasePriceMapping(Side side, Price price) noexcept
+  {
+    auto& indices = (side == Side::BUY) ? bidIndices_ : askIndices_;
+    const Index idx = priceBucket(side, price);
+    if (indices[idx].slot != kInvalid)
     {
-      const Index idx = (h + i) % kHashIndexCapacity;
-      const auto st = indices[idx].state;
-      if (st == HashState::Empty)
-      {
-        return false;
-      }
-      if (st == HashState::Occupied && indices[idx].price == price)
-      {
-        indices[idx].state = HashState::Tombstone;
-        return true;
-      }
+      eraseBucket(indices, idx, [this](const PriceIndex& e)
+                  { return hashPrice(e.price); });
     }
-    return false;
   }
 
   Index findPriceSlot(Side side, Price price) const noexcept
   {
-    const auto h = hashPrice(price);
     const auto& indices = (side == Side::BUY) ? bidIndices_ : askIndices_;
-
-    for (Index i = 0; i < kHashIndexCapacity; ++i)
-    {
-      Index idx = (h + i) % kHashIndexCapacity;
-      const auto st = indices[idx].state;
-      if (st == HashState::Occupied && indices[idx].price == price)
-      {
-        return indices[idx].slot;
-      }
-      if (st == HashState::Empty)
-      {
-        return kInvalid;
-      }
-    }
-    return kInvalid;
+    return indices[priceBucket(side, price)].slot;
   }
 
   Index findOrCreateLevel(Side side, Price price) noexcept
@@ -579,11 +511,7 @@ class L3OrderBook
       if (!levels[i].used)
       {
         levels[i] = {price, Quantity{}, kInvalid, kInvalid, true};
-        if (!insertPriceMapping(side, i, price))
-        {
-          levels[i].used = false;
-          return kInvalid;
-        }
+        insertPriceMapping(side, i, price);
         ++((side == Side::BUY) ? usedBidLevels_ : usedAskLevels_);
         return i;
       }
