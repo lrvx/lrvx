@@ -545,8 +545,9 @@ TEST(PostOnlyFlag, BothWaysGiveTheSameAnswersOnAnyMarket)
       const auto run = [&](Way way)
       {
         std::mt19937 rng(static_cast<unsigned>(model) * 100 + static_cast<unsigned>(latency));
+        // The standard distributions differ between libraries.
         const auto pick = [&](int from, int to)
-        { return std::uniform_int_distribution<int>(from, to)(rng); };
+        { return from + static_cast<int>(rng() % static_cast<unsigned>(to - from + 1)); };
         SidedSimulator sim(Side::BUY, model);
         sim.exec.setSubmitAckLatency(latency, 0);
         sim.exec.setReplaceAckLatency(latency, 0);
@@ -582,8 +583,11 @@ TEST(PostOnlyFlag, BothWaysGiveTheSameAnswersOnAnyMarket)
               sim.book(middle - 0.5, middle + 0.5);
               break;
             case 1:
-              sim.trade(middle, 0.5 * pick(1, 6), pick(0, 1) == 0 ? Side::BUY : Side::SELL);
+            {
+              const double qty = 0.5 * pick(1, 6);
+              sim.trade(middle, qty, pick(0, 1) == 0 ? Side::BUY : Side::SELL);
               break;
+            }
             case 2:
             case 3:
               sim.exec.submitOrder(make(next, pick(0, 1) == 0 ? Side::BUY : Side::SELL));

@@ -835,8 +835,9 @@ TEST(LiquidationDeficits, AMarkOnlyMovesMoney)
   {
     SCOPED_TRACE("seed " + std::to_string(seed));
     std::mt19937 rng(seed);
+    // The standard distributions differ between libraries.
     const auto pick = [&](int from, int to)
-    { return std::uniform_int_distribution<int>(from, to)(rng); };
+    { return from + static_cast<int>(rng() % static_cast<unsigned>(to - from + 1)); };
     Venue isolated(Side::BUY, Home::Isolated);
     LiquidationEngine& engine = isolated.engine;
     engine.setInsuranceFundCapital(50.0 * pick(0, 4));
@@ -849,7 +850,8 @@ TEST(LiquidationDeficits, AMarkOnlyMovesMoney)
     {
       for (int n = pick(0, 3); n > 0; --n)
       {
-        const double qty = 0.5 * pick(1, 8) * (pick(0, 1) == 0 ? 1.0 : -1.0);
+        const double size = 0.5 * pick(1, 8);
+        const double qty = pick(0, 1) == 0 ? size : -size;
         const double equity = 1.0 * pick(2, 60);
         opened[next] = qty;
         if (pick(0, 1) == 0)

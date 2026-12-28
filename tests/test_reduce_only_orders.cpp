@@ -1235,8 +1235,9 @@ TEST(ReduceOnlyOrders, NoFillEverGrowsOrFlipsThePosition)
   {
     SCOPED_TRACE(modelName(model));
     std::mt19937 rng(20240u + static_cast<unsigned>(model));
+    // The standard distributions differ between libraries.
     const auto pick = [&](int from, int to)
-    { return std::uniform_int_distribution<int>(from, to)(rng); };
+    { return from + static_cast<int>(rng() % static_cast<unsigned>(to - from + 1)); };
 
     Simulator sim;
     sim.exec.setQueueModel(model, 8);
@@ -1323,11 +1324,17 @@ TEST(ReduceOnlyOrders, NoFillEverGrowsOrFlipsThePosition)
       switch (pick(0, 3))
       {
         case 0:
-          sim.book(mid - 0.5, mid + 0.5, 0.25 * pick(1, 20), 0.25 * pick(1, 20));
+        {
+          const double bid = 0.25 * pick(1, 20);
+          sim.book(mid - 0.5, mid + 0.5, bid, 0.25 * pick(1, 20));
           break;
+        }
         case 1:
-          sim.trade(mid, 0.25 * pick(1, 20), pick(0, 1) == 0 ? Side::BUY : Side::SELL);
+        {
+          const double qty = 0.25 * pick(1, 20);
+          sim.trade(mid, qty, pick(0, 1) == 0 ? Side::BUY : Side::SELL);
           break;
+        }
         case 2:
           sim.bar(mid);
           break;

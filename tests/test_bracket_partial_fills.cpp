@@ -1216,6 +1216,8 @@ namespace
 {
 struct RandomBrackets
 {
+  static constexpr uint64_t kBrackets = 240;
+
   std::mt19937 rng;
   double at{100.0};
   size_t partialExits{0};
@@ -1223,7 +1225,11 @@ struct RandomBrackets
 
   explicit RandomBrackets(unsigned seed) : rng(seed) {}
 
-  int pick(int from, int to) { return std::uniform_int_distribution<int>(from, to)(rng); }
+  // The standard distributions differ between libraries.
+  int pick(int from, int to)
+  {
+    return from + static_cast<int>(rng() % static_cast<unsigned>(to - from + 1));
+  }
 
   BracketOrder make(const Desk& desk, uint64_t id)
   {
@@ -1294,7 +1300,7 @@ struct RandomBrackets
     int64_t sold = 0;
     double flatBefore = 0.0;
 
-    for (uint64_t id = 1; id <= 60; ++id)
+    for (uint64_t id = 1; id <= kBrackets; ++id)
     {
       SCOPED_TRACE("bracket " + std::to_string(id));
       const OrderId entry = id * 3;
@@ -1391,7 +1397,7 @@ TEST(BracketPartialFills, ExitsNeverOvershootAndTheBracketEndsFlat)
                 random.run(desk, mode, /*untilFlat=*/true, nullptr);
                 if (!::testing::Test::HasFatalFailure())
                 {
-                  EXPECT_EQ(random.ended, 60u);
+                  EXPECT_EQ(random.ended, RandomBrackets::kBrackets);
                   EXPECT_GT(random.partialExits, 10u);
                 }
               });

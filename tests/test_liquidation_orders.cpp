@@ -1140,8 +1140,9 @@ TEST(LiquidationOrders, EveryTradeIsBookedOnceOnAnyMarket)
       [&](Desk& desk)
       {
         std::mt19937 rng(static_cast<unsigned>(desk.home) * 2 + static_cast<unsigned>(desk.side));
+        // The standard distributions differ between libraries.
         const auto pick = [&](int from, int to)
-        { return std::uniform_int_distribution<int>(from, to)(rng); };
+        { return from + static_cast<int>(rng() % static_cast<unsigned>(to - from + 1)); };
         desk.engine.setInsuranceFundCapital(1e6);
         std::map<uint64_t, double> opened;
         double middle = 100.0;
@@ -1152,7 +1153,8 @@ TEST(LiquidationOrders, EveryTradeIsBookedOnceOnAnyMarket)
           desk.exec.setSubmitAckLatency(kLatencies[pick(0, 3)], 0);
           if (pick(0, 4) == 0 && next <= 200)
           {
-            const double qty = 0.5 * pick(1, 6) * (pick(0, 1) == 0 ? 1.0 : -1.0);
+            const double size = 0.5 * pick(1, 6);
+            const double qty = pick(0, 1) == 0 ? size : -size;
             desk.hold(next, qty, middle, 1.0 * pick(1, 8));
             opened[next++] = qty;
           }
