@@ -388,8 +388,8 @@ jobs:
     # LRVX_LTO=OFF: with the suite on, the build is 370+ test executables
     # and each one redoes the whole-program step over the static library at
     # link time, 8-9 min that ccache cannot cache. The sanitizer jobs never
-    # had LTO; windows-msvc keeps it, so an LTO build still runs the suite
-    # on every push (and macos.yml's nightly run covers Clang's).
+    # had LTO; windows-lto.yml and macos.yml run the suite with it every
+    # night.
     - name: Configure
       run: |
         cmake -B build -G Ninja \
@@ -1107,6 +1107,9 @@ jobs:
         path: .vcpkg-archives
         key: ${{ steps.vcpkg-key.outputs.key }}
 
+    # LRVX_LTO=OFF: with /GL + /LTCG each of the ~280 executables redoes the
+    # whole-program step at link time, 15-18 min that sccache cannot cache.
+    # windows-lto.yml runs the suite with it on, nightly and by label.
     - name: Configure
       run: |
         cmake -B build -G Ninja `
@@ -1114,6 +1117,7 @@ jobs:
               -DCMAKE_C_COMPILER_LAUNCHER=sccache `
               -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
               -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" `
+              -DLRVX_LTO=OFF `
               -DLRVX_BUILD_TESTS=ON `
               -DLRVX_BUILD_BENCHMARKS=ON `
               -DLRVX_BUILD_DEMO=ON `
@@ -1124,7 +1128,7 @@ jobs:
       run: sccache -z
 
     - name: Build
-      # Retried once, Windows only. Parallel linking of ~150 test executables
+      # Retried once, Windows only. Parallel linking of ~280 executables
       # intermittently loses one to "the process cannot access the file because
       # it is being used by another process" -- a file lock, not a build error.
       # ninja is incremental, so a real compile or link error re-fails in
