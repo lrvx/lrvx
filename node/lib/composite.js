@@ -45,8 +45,32 @@ class _Indicator {
         this._param = param;
         this._n = period;
         this._kind = kind;
+        this._ensureCapacity();
     }
     _needed() { return this._kind === 'rsi' ? this._n + 1 : this._n; }
+    _ensureCapacity() {
+        const needed = this._needed();
+        const getCap = this._s.barRingCapacity;
+        const setCap = this._s.setBarRingCapacity;
+        if (typeof getCap !== 'function' || typeof setCap !== 'function') return;
+        const current = getCap.call(this._s);
+        if (current >= needed) return;
+        try {
+            setCap.call(this._s, needed);
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            throw new Error(
+                `cannot raise bar ring capacity to ${needed} for ${this._kind}(${this._n}): ${msg}`,
+                { cause: err },
+            );
+        }
+        const after = getCap.call(this._s);
+        if (after < needed) {
+            throw new Error(
+                `cannot raise bar ring capacity to ${needed} for ${this._kind}(${this._n}): strategy kept capacity ${after}`,
+            );
+        }
+    }
     _bars() { return this._s.lastNClosedBars(this._sym, this._bt, this._param, this._needed()); }
     isReady() { return this._bars().length >= this._needed(); }
     value() {

@@ -110,4 +110,110 @@ const keys = g.keys();
 check('grid keys length', keys.length === 4);
 check('grid first key has symbol+param', keys[0].symbol === 1 && keys[0].param === M1);
 
+// Ring capacity sizing (#952).
+function makeCapacityStrat(opts = {}) {
+  let capacity = opts.capacity !== undefined ? opts.capacity : 64;
+  const maxCapacity = opts.maxCapacity !== undefined ? opts.maxCapacity : null;
+  const rejectRaise = Boolean(opts.rejectRaise);
+  const bars = [];
+  const setCalls = [];
+  return {
+    setCalls,
+    push(close) {
+      bars.push(makeBar(close));
+      while (bars.length > capacity) bars.shift();
+    },
+    barRingCapacity() { return capacity; },
+    setBarRingCapacity(n) {
+      setCalls.push(n);
+      if (rejectRaise && n > capacity) throw new Error('bars have already arrived');
+      let target = Math.max(1, n);
+      if (maxCapacity !== null) target = Math.min(target, maxCapacity);
+      capacity = target;
+      while (bars.length > capacity) bars.shift();
+    },
+    lastNClosedBars(_sym, _bt, _param, n) {
+      return bars.slice(Math.max(0, bars.length - n));
+    },
+  };
+}
+
+for (const [kind, period, expectedCap] of [
+  ['sma', 64, 64],
+  ['ema', 64, 64],
+  ['rsi', 64, 65],
+  ['sma', 65, 65],
+  ['ema', 65, 65],
+  ['rsi', 65, 66],
+  ['sma', 200, 200],
+  ['ema', 200, 200],
+  ['rsi', 200, 201],
+]) {
+  const rs = makeCapacityStrat();
+  const ind = when(rs, 1, BAR_TYPE_TIME, M1)[kind](period);
+  check(`${kind}(${period}) raises capacity to ${expectedCap}`, rs.barRingCapacity() === expectedCap);
+  if (expectedCap === 64) {
+    check(`${kind}(${period}) does not call setter`, rs.setCalls.length === 0);
+  }
+  for (let i = 0; i < expectedCap - 1; i++) rs.push(100 + i);
+  check(`${kind}(${period}) not ready at ${expectedCap - 1} bars`, !ind.isReady());
+  rs.push(100 + expectedCap - 1);
+  check(`${kind}(${period}) ready at ${expectedCap} bars`, ind.isReady());
+  check(`${kind}(${period}) produces finite value`, Number.isFinite(ind.value()));
+}
+
+// Rule 1: never shrinks.
+{
+  const rs = makeCapacityStrat();
+  when(rs, 1, BAR_TYPE_TIME, M1).ema(200);
+  check('ema(200) sets capacity to 200', rs.barRingCapacity() === 200);
+  const callsAfter = rs.setCalls.length;
+  when(rs, 1, BAR_TYPE_TIME, M1).ema(50);
+  when(rs, 1, BAR_TYPE_TIME, M1).sma(10);
+  when(rs, 1, BAR_TYPE_TIME, M1).close();
+  check('smaller indicators keep capacity 200 without calling setter',
+        rs.barRingCapacity() === 200 && rs.setCalls.length === callsAfter);
+}
+
+// Rule 4: user-set larger capacity is kept.
+{
+  const rs = makeCapacityStrat({ capacity: 500 });
+  when(rs, 1, BAR_TYPE_TIME, M1).ema(200);
+  when(rs, 1, BAR_TYPE_TIME, M1).rsi(200);
+  check('user capacity 500 preserved without calling setter',
+        rs.barRingCapacity() === 500 && rs.setCalls.length === 0);
+}
+
+// Grid raises capacity.
+{
+  const rs = makeCapacityStrat();
+  grid(rs, [1, 2], [M1, [BAR_TYPE_TIME, H1]]).ema(200);
+  check('grid ema(200) raises capacity to 200 once',
+        rs.barRingCapacity() === 200 && rs.setCalls.length === 1);
+  const rsRsi = makeCapacityStrat();
+  grid(rsRsi, [1], [M1]).rsi(64);
+  check('grid rsi(64) raises capacity to 65', rsRsi.barRingCapacity() === 65);
+}
+
+// Rule 3: error names period and needed capacity when raising fails.
+{
+  const rejecting = makeCapacityStrat({ rejectRaise: true });
+  let err = null;
+  try { when(rejecting, 1, BAR_TYPE_TIME, M1).rsi(64); } catch (e) { err = e; }
+  check('rejecting strategy throws naming period 64 and capacity 65',
+        err !== null && err.message.includes('64') && err.message.includes('65') && !!err.cause);
+
+  const capped = makeCapacityStrat({ maxCapacity: 64 });
+  let capErr = null;
+  try { when(capped, 1, BAR_TYPE_TIME, M1).ema(200); } catch (e) { capErr = e; }
+  check('silently capped strategy throws naming period 200 and capacity 200',
+        capErr !== null && capErr.message.includes('ema(200)') && capErr.message.includes('to 200'));
+
+  const cappedRsi = makeCapacityStrat({ maxCapacity: 64 });
+  let capRsiErr = null;
+  try { when(cappedRsi, 1, BAR_TYPE_TIME, M1).rsi(64); } catch (e) { capRsiErr = e; }
+  check('silently capped strategy throws for rsi(64) naming 64 and 65',
+        capRsiErr !== null && capRsiErr.message.includes('rsi(64)') && capRsiErr.message.includes('to 65'));
+}
+
 console.log('node composite DSL test ok');
