@@ -1,7 +1,7 @@
 # How to Create a Custom Bar Policy
 
 !!! info "C++ extension point"
-    A bar policy is a small C++ class plugged into `BarAggregator<T>` via a template parameter. Once written, the new bar type is available everywhere — Python, Node.js, Codon — through the standard aggregator API. If you only need the built-in bar types (Time, Tick, Volume, Renko, Range, BpsRange, HeikinAshi), see [Bar aggregation](bar-aggregation.md).
+    A bar policy is a small C++ class plugged into `BarAggregator<T>` via a template parameter. Python has a fixed set of functions (`lrvx.aggregate_time_bars` and so on), so a policy of your own needs a function in `python/aggregator_bindings.h` before Python can use it. If you only need the built-in bar types (Time, Tick, Volume, Renko, Range, BpsRange, HeikinAshi), see [Bar aggregation](bar-aggregation.md).
 
 This guide shows how to create your own bar closing policy for the BarAggregator.
 

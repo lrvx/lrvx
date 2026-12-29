@@ -1,10 +1,10 @@
 # Heatmap rendering
 
-`lrvx.report.heatmap_html` (Python) and `lrvx.report.heatmapHtml` (Node) render a 2D matrix as a self-contained HTML page with an inline-SVG heatmap. The renderer lives in `lrvx::report::renderHeatmapHtml` (C++), so all bindings produce byte-identical output for the same input. No external assets, no scripts beyond the SVG `<title>` tooltips.
+`lrvx.report.heatmap_html` renders a 2D matrix as a self-contained HTML page with an inline-SVG heatmap, and `write_heatmap` saves it to a file. The renderer is `lrvx::report::renderHeatmapHtml` in C++, so both languages produce the same bytes for the same input. No external assets, no scripts beyond the SVG `<title>` tooltips.
 
 The most natural pairing is with the [grid search](grid-search.md) results — sweep two axes, project a metric onto the resulting 2D grid, render.
 
-## Python
+## Render a sweep
 
 ```python
 import lrvx
@@ -49,26 +49,6 @@ write_heatmap(
     y_axis_name="fast period",
     metric_name="Sharpe ratio",
 )
-```
-
-## Node
-
-```js
-const lrvx = require('@lrvx/lrvx');
-
-const z = [
-  [0.5, -0.3, 1.2],
-  [0.8, 1.1, -1.4],
-];
-const html = lrvx.report.heatmapHtml(z, {
-  rowLabels: ['fast=5', 'fast=10'],
-  colLabels: ['slow=20', 'slow=30', 'slow=50'],
-  title: 'Sweep',
-  xAxisName: 'slow period',
-  yAxisName: 'fast period',
-  metricName: 'Sharpe ratio',
-});
-require('fs').writeFileSync('sweep.html', html);
 ```
 
 ## What the colormap means

@@ -58,8 +58,8 @@ class Account
       : _accountId(accountId), _equity(equity)
   {
   }
-  // The double-taking forms are the boundary adapters the C ABI, the Python
-  // and Node bindings and configuration files come in through: they quantise
+  // The double-taking forms are the boundary adapters the Python binding and
+  // configuration files come in through: they quantise
   // to the 1e-8 scale once, here, instead of leaving a double to travel
   // through the margin arithmetic. Prefer the fixed-point overloads in engine
   // code.

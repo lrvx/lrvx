@@ -9,25 +9,34 @@
 #
 #   1. Extract the inline snippet to docs/examples/<name>.<ext>
 #   2. Wire the file into CI (.github/workflows/ci.yml has a
-#      "Run Python example" / "Run Node.js example" pattern).
+#      "Run Python example" pattern).
 #   3. Replace the inline block with `--8<-- "examples/<name>.<ext>"`.
 #   4. Remove the file from this list.
 
-# Bindings overview docs — illustrative snippets across multiple paths.
-docs/bindings/codon.md         # multi-script overview, abstract patterns
-docs/bindings/javascript.md    # embedded JS examples, mostly conceptual
-docs/bindings/node.md          # multi-API overview
+# Binding overview — illustrative snippets across multiple paths.
 docs/bindings/python.md        # multi-API overview
 
-# Error code reference — fix recipes shown across language tabs; runnable
-# end-to-end equivalents live in docs/examples/.
-docs/errors/E_SYM_001.md       # cross-language fix-recipe tabs
-# Other error pages use `=== "Python"` admonition tabs with indented
-# fences, which the snippet-lint regex doesn't see as top-level
-# inline blocks — no allowlist entry needed.
-# Pages with non-indented fences for cross-language fix recipes:
-docs/errors/E_KEY_001.md       # has plain ```python fence
-docs/errors/E_RUN_002.md       # has plain ```python fence
+# Error code reference: each page shows the call that raises and the fix.
+# Runnable end-to-end equivalents live in docs/examples/.
+docs/errors/E_ADF_001.md
+docs/errors/E_ADF_002.md
+docs/errors/E_ADF_003.md
+docs/errors/E_ADF_004.md
+docs/errors/E_GRAPH_001.md
+docs/errors/E_GRAPH_002.md
+docs/errors/E_IND_001.md
+docs/errors/E_INPUT_001.md
+docs/errors/E_IO_001.md
+docs/errors/E_KEY_001.md
+docs/errors/E_LEN_001.md
+docs/errors/E_LEN_002.md
+docs/errors/E_LEN_003.md
+docs/errors/E_RUN_001.md
+docs/errors/E_RUN_002.md
+docs/errors/E_RUN_003.md
+docs/errors/E_SYM_001.md
+docs/errors/E_TIME_001.md
+docs/errors/E_VAL_002.md
 
 # Reference: Python — narrative API docs with inline snippets that mirror
 # the curated examples. The full alphabetical surface is in _api_index.md
@@ -44,35 +53,9 @@ docs/reference/python/replay.md
 docs/reference/python/segment_ops.md
 docs/reference/python/strategy.md
 
-# Reference: Node — narrative API docs.
-docs/reference/node/backtest.md
-docs/reference/node/books.md
-docs/reference/node/data.md
-docs/reference/node/indicators.md
-docs/reference/node/positions.md
-docs/reference/node/profiles.md
-docs/reference/node/strategy.md
-
-# Reference: Codon — narrative API docs.
-docs/reference/codon/backtest.md
-docs/reference/codon/index.md
-docs/reference/codon/indicators.md
-docs/reference/codon/runner.md
-docs/reference/codon/strategy.md
-docs/reference/codon/tools.md
-docs/reference/codon/types.md
-
-# Reference: QuickJS — narrative API docs.
-docs/reference/quickjs/backtest.md
-docs/reference/quickjs/indicators.md
-docs/reference/quickjs/strategy.md
-docs/reference/quickjs/tools.md
-
 # Quickstart tutorials — first-time-user snippets that walk through setup
 # step-by-step. Migrating these is a follow-up effort (each step needs
 # its own runnable file under docs/examples/snippets/).
-docs/tutorials/codon-strategy.md
-docs/tutorials/node-quickstart.md
 docs/tutorials/python-quickstart.md
 # 60-second tutorial mirrors the substituted output of the bundled
 # `research` template (already covered by python/tests/test_lrvx_new_cli.py)
@@ -84,14 +67,7 @@ docs/tutorials/first-backtest.md
 # (e.g. "your hook trampoline looks like X"), not runnable snippets.
 # Extracting them as runnable files would obscure the structural
 # point being illustrated.
-docs/contributors/adding-a-c-api-export.md
 docs/contributors/extension-hook-pattern.md
-
-# Contributor: NAPI d.ts class-member coverage rule. Fix-recipe
-# TypeScript snippet shows the literal change a PR author would make
-# after a check_dts_class_members.py failure; intentionally not a
-# runnable example.
-docs/contributors/dts-class-members.md
 
 # How-to: CCXT adapter — quickstart contains illustrative snippets;
 # the runnable end-to-end example lives in docs/examples/python_ccxt_live.py.
@@ -102,36 +78,30 @@ docs/how-to/ccxt-adapter.md
 # main.py which the CLI test scaffolds.
 docs/how-to/backtest-html-report.md
 
-# How-to: walk-forward — illustrative end-to-end snippet across
-# language tabs. Runnable equivalents covered by test_walk_forward.py
-# and node/test/test_bindings.js.
+# How-to: walk-forward — illustrative end-to-end snippet. Runnable
+# equivalents covered by test_walk_forward.py.
 docs/how-to/walk-forward.md
 
 # How-to: grid-search — both the original BacktestOptimizer template
 # example and the new type-erased GridSearch class snippet. Type-erased
-# variant is covered by test_grid_search.py + node/test/test_bindings.js.
+# variant is covered by test_grid_search.py.
 docs/how-to/grid-search.md
 
-# How-to: aggregate tape events — three illustrative panels (Python +
-# Node + merged-tape) showing how to assemble the same aggregator set
-# across bindings. End-to-end equivalents are exercised in C++ by
-# test_aggregator_framework, which is the canonical runnable form;
-# extracting these JS / Python blocks as runnable would mostly
-# duplicate the test fixture without adding coverage.
+# How-to: aggregate tape events — illustrative panels showing how to
+# assemble an aggregator set. End-to-end equivalents are exercised in C++
+# by test_aggregator_framework, which is the canonical runnable form.
 docs/how-to/aggregate-tape-events.md
 
-# How-to: heatmap render — illustrative end-to-end snippets per language.
-# Engine renderer covered by python/tests/test_heatmap.py and the
-# heatmap section in node/test/test_bindings.js.
+# How-to: heatmap render — illustrative end-to-end snippets. Engine
+# renderer covered by python/tests/test_heatmap.py.
 docs/how-to/heatmap.md
 
 # How-to: log a backtest to MLflow — illustrative end-to-end snippets.
 # log_backtest / log_to_mlflow API covered by python/tests/test_mlflow.py.
 docs/how-to/mlflow.md
 
-# How-to: White's reality check — cross-language illustrative snippets.
-# whites_reality_check covered by python/tests/test_whites_reality_check.py
-# and the whitesRealityCheck section in node/test/test_bindings.js.
+# How-to: White's reality check — illustrative snippets.
+# whites_reality_check covered by python/tests/test_whites_reality_check.py.
 docs/how-to/whites-reality-check.md
 
 # How-to: MCP runtime inspection — illustrative `write_snapshot` pattern
@@ -143,7 +113,7 @@ docs/how-to/mcp-runtime-inspection.md
 # How-to: cross-symbol indicators — illustrative streaming + batch
 # patterns for two-input pair indicators (Correlation, AutoCorrelation).
 # The Correlation / AutoCorrelation surface itself is covered by
-# python/tests/test_indicators.py + node/test/test_bindings.js;
+# python/tests/test_indicators.py;
 # inline snippets here demonstrate the alignment recipe (timestamp
 # join, last-value cache in a Strategy), which is composed of pieces
 # already tested elsewhere.
@@ -194,97 +164,45 @@ docs/how-to/execution-algorithms.md
 # python/tests/test_rl_env.py.
 docs/how-to/rl-environment.md
 
-# How-to: TypeScript strategy authoring. Illustrative class example;
-# the runtime compile-and-run path is exercised by
-# node/test/test_authoring.ts.
-docs/how-to/typescript-strategy-authoring.md
-
-# How-to: Record a strategy run as .lrvxrun. Illustrative recorder /
-# reader usage across four bindings; the round-trip path is exercised
-# by python/tests/test_run_trace.py, node/test/test_run_trace.js,
-# quickjs/examples/run_trace_smoke.js, and codon/examples/run_trace_smoke.codon.
-docs/how-to/lrvxrun.md
-
-
-# How-to: Read multi-timeframe context from a strategy. Illustrative
-# Python + Node API examples for `last_closed_bar` / `last_n_closed_bars`;
-# the binding path is exercised by tests/test_multi_tf_alignment.cpp
-# and python/tests/test_multi_tf_alignment.py.
-docs/how-to/multi-tf-context.md
-
-# How-to: Compose multi-symbol multi-TF entry conditions. Illustrative
-# DSL examples for `when(...)`/`ema`/`rsi` composition; runtime path
-# exercised by python/tests/test_composite_conditions.py.
-docs/how-to/composite-conditions.md
-
-# How-to: Submit a multi-leg order group. Illustrative API examples;
-# runtime path exercised by python/tests/test_order_group.py.
-docs/how-to/multi-leg-order-group.md
-
-# How-to: Wait for multiple feeds with staleness budget. Illustrative
-# API examples; runtime path exercised by python/tests/test_feed_clock.py.
-docs/how-to/multi-feed-clock.md
-
-# Cross-binding tabs for `Runner.attach_trace_recorder`. Polyglot
-# usage examples; the runtime path is exercised by
-# python/tests/test_runner_attach_trace.py + node/test/test_trace_attach.js.
-docs/how-to/lrvxrun-auto-capture.md
-
-# How-to: Replace a leg of an active OrderGroup. Polyglot API tabs
-# plus an abstract event-routing pseudocode block; runtime path
-# exercised by tests/test_order_group_replace.cpp.
-docs/how-to/order-group-replace.md
-
-# How-to: Rate-limit policy. Polyglot tabs + a back-off pseudocode
-# snippet; runtime path exercised by tests/test_rate_limit_policy.cpp.
-docs/how-to/rate-limits.md
-
-# How-to: Perpetual funding. Polyglot tabs + a tick-loop pseudocode
-# integration snippet; runtime path exercised by
-# tests/test_funding_schedule.cpp.
-docs/how-to/perpetual-funding.md
-
-# How-to: Tiered fee schedule. Polyglot tabs + a fee-integration
-# pseudocode snippet; runtime path exercised by
-# tests/test_fee_schedule.cpp.
-docs/how-to/tiered-fees.md
-
-# How-to: Native iceberg orders. Polyglot tabs configuring
-# SimulatedExecutor + a runnable Python example. Runtime path
-# exercised by tests/test_iceberg_orders.cpp.
-docs/how-to/iceberg-orders.md
-docs/how-to/calibrate-live-queue.md  # queue-calibrator fit-method examples — abstract API shapes
-docs/how-to/realistic-backtest.md  # venue-factory how-to — abstract API shapes
-
-# How-to: options pricing — focused teaching snippets interleaved with prose.
-# The full runnable path lives in docs/examples/python_options_pricing.py,
-# exercised by CI (mypy + run step).
-docs/how-to/options-pricing.md
-
-# How-to: option greeks — focused teaching snippets; full runnable path in
-# docs/examples/python_options_greeks.py (CI mypy + run step).
-docs/how-to/options-greeks.md
-
-# How-to: price a DEX swap -- lrvx.dex usage snippets; the same calls are
-# exercised end-to-end by python/tests/test_dex.py (CI run step).
-docs/how-to/price-a-dex-swap.md
-
-# How-to: backtest an LP position -- lrvx.dex.Tape / LpPosition snippets;
-# the same calls are exercised by python/tests/test_dex_tape.py (CI run step).
+# How-to pages whose blocks show the shape of one call or a callback inside
+# an application the reader already has. A test path after the # is where the
+# same calls run.
+docs/how-to/alpha-to-onnx.md  # needs sklearn and skl2onnx, and a live tape path
 docs/how-to/backtest-an-lp-position.md
-
-# How-to: route / arb / ingest DEX pools -- lrvx.dex.Router / arb / ingest
-# snippets; exercised by python/tests/test_dex_router.py (CI run step).
+docs/how-to/backtest-realistic-fills.md
+docs/how-to/backtest-with-latency.md
+docs/how-to/bracket-orders.md
+docs/how-to/calibrate-live-queue.md  # fit-method shapes
+docs/how-to/cancel-latency-modeling.md
+docs/how-to/composite-conditions.md  # python/tests/test_composite_conditions.py
+docs/how-to/cross-margin.md
+docs/how-to/delta-book-compression.md
+docs/how-to/iceberg-orders.md
+docs/how-to/level-empty-detection.md
+docs/how-to/liquidation-and-adl.md
+docs/how-to/lrvxrun-auto-capture.md  # python/tests/test_runner_attach_trace.py
+docs/how-to/lrvxrun.md  # python/tests/test_run_trace.py
+docs/how-to/maker-taker-classification.md
+docs/how-to/matching-modes.md
+docs/how-to/multi-feed-clock.md  # python/tests/test_feed_clock.py
+docs/how-to/multi-leg-order-group.md  # python/tests/test_order_group.py
+docs/how-to/multi-tf-context.md  # python/tests/test_multi_tf_alignment.py
+docs/how-to/options-greeks.md
+docs/how-to/options-pricing.md
+docs/how-to/order-group-replace.md  # tests/test_order_group_replace.cpp
+docs/how-to/order-replace-flow.md
+docs/how-to/order-state-timestamps.md
+docs/how-to/order-tif-flags.md
+docs/how-to/perpetual-funding.md  # tests/test_funding_schedule.cpp
+docs/how-to/price-a-dex-swap.md
+docs/how-to/queue-position.md
+docs/how-to/rate-limits.md  # tests/test_rate_limit_policy.cpp
+docs/how-to/realistic-backtest.md  # venue-factory shapes
 docs/how-to/route-and-arb-dex-pools.md
+docs/how-to/strategy-hot-reload.md
+docs/how-to/tiered-fees.md
+docs/how-to/venue-downtime.md
 
-# How-to: DEX on Node -- lrvx/dex usage snippets; the same calls are
-# exercised end-to-end by node/test/test_dex.js (CI run step).
-docs/how-to/dex-on-node.md
-
-docs/how-to/alpha-to-onnx.md   # illustrative: sklearn/skl2onnx export (external dep) and build_dataset over a live tape path, not runnable in CI
-
-# Explanation: the JavaScript value boundary -- migration fragments showing
-# BigInt vs Number arithmetic and the crashes that string conversion now
-# rejects. Statement fragments, not a runnable script; the behaviour behind
-# them is covered by tests/test_quickjs.cpp.
-docs/explanation/javascript-value-boundary.md
+# Reference: C++ pages with one Python usage block each.
+docs/reference/api/backtest/slippage.md
+docs/reference/api/replay/market_data_recorder.md

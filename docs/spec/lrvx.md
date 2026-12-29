@@ -133,9 +133,9 @@ A reader that sees an unknown `rec_version` must reject the frame.
 
 #### Side byte
 
-`side` is the aggressor of the trade, never the resting maker, and it is encoded as `lrvx::Side`: **`0` = buy, `1` = sell**. Every writer of the format has always used that encoding -- the C++ recorder hook, `lrvx_data_writer_write_trade`, the Node and Python `DataWriter`s and all the exchange-archive importers -- so the bytes on disk are what this table says and no tape needs migrating.
+`side` is the aggressor of the trade, never the resting maker, and it is encoded as `lrvx::Side`: **`0` = buy, `1` = sell**. Every writer of the format has always used that encoding -- the C++ recorder hook, the Python `DataWriter` and all the exchange-archive importers -- so the bytes on disk are what this table says and no tape needs migrating.
 
-What was wrong was the read side. Until this was fixed, `ReplayConnector`, `BacktestRunner::runTape`, `StrategyPump` and `preagg_bars` decoded `side == 1` as the buy and so **inverted** the aggressor of every tape they replayed, while the aggregators (`BinCountAggregator`, `VolumeBinAggregator`) and the Node and QuickJS readers decoded the same byte correctly. Anything derived from the aggressor through one of those four readers -- queue position, maker/taker classification, buy/sell-driven strategy logic, signed volume -- is inverted in results produced before the fix and has to be recomputed. The tapes themselves are unaffected, which is why the format carries no marker for this: a marker would say something about the writer, and the writer was never the side that was wrong.
+What was wrong was the read side. Until this was fixed, `ReplayConnector`, `BacktestRunner::runTape`, `StrategyPump` and `preagg_bars` decoded `side == 1` as the buy and so **inverted** the aggressor of every tape they replayed, while the aggregators (`BinCountAggregator`, `VolumeBinAggregator`) decoded the same byte correctly. Anything derived from the aggressor through one of those four readers -- queue position, maker/taker classification, buy/sell-driven strategy logic, signed volume -- is inverted in results produced before the fix and has to be recomputed. The tapes themselves are unaffected, which is why the format carries no marker for this: a marker would say something about the writer, and the writer was never the side that was wrong.
 
 ### `BookRecordHeader` (40 bytes, 8-byte aligned)
 
@@ -263,7 +263,7 @@ The layouts above are stable: existing offsets and sizes do not move within `for
 ## Reference implementations
 
 - **C++.** `include/lrvx/replay/binary_format_v1.h` is the canonical layout. `src/replay/binary_log_writer.cpp` and `src/replay/binary_log_reader.cpp` implement read and write.
-- **Python.** `lrvx.DataWriter` and `lrvx.DataReader` are pybind11 bindings of the C++ writer and reader. They are the simplest entry point for tooling outside lrvx.
+- **Python.** `lrvx.DataWriter` and `lrvx.DataReader` wrap the C++ writer and reader. They are the simplest entry point for tooling outside lrvx.
 - **Round-trip exercise.** `docs/examples/python_tape_roundtrip.py` writes synthetic trades through `lrvx.DataWriter`, reads them back through `lrvx.DataReader`, and asserts byte-equality field by field. CI runs it on every push, so the reference impl never silently drifts from this spec.
 
 ## Worked example: a 7-trade tape

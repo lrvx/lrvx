@@ -29,13 +29,13 @@ changed. It needs no build and takes a few seconds.
 Once:
 
 ```bash
-pip install "clang-format==18.1.8" pyyaml libclang
+pip install "clang-format==18.1.8"
 ```
 
 Every time, from the repository root, with new files already added to git:
 
 ```bash
-git ls-files '*.cpp' '*.h' '*.inl' | grep -v '^third_party/' | xargs clang-format -i
+git ls-files '*.cpp' '*.h' '*.inl' | xargs clang-format -i
 python3 scripts/gen_indicator_docs.py
 python3 scripts/gen_api_index.py
 python3 scripts/gen_llms_txt.py
@@ -56,17 +56,12 @@ Some changes need one more step:
 | You changed | Also do |
 |---|---|
 | `python/*.h` or `python/*.cpp` | Regenerate the type stubs, then run the block above. See [below](#python-type-stubs). |
-| `include/lrvx/capi/lrvx_capi_spec.hpp` | Make the same change in `include/lrvx/capi/lrvx_capi.h`, run `bash tools/codegen/scripts/regenerate.sh`, then the block above. All the steps: [Adding a C ABI export](../docs/contributors/adding-a-c-api-export.md). |
-| `include/lrvx/indicator/registry.def` | Add the indicator to the bindings and the parity test: [Add an indicator](../docs/how-to/add-an-indicator.md). |
-| A class or method in `node/src/` | Declare it in `node/index.d.ts`, then run `npm run typecheck` in `node/`. |
-| A class or method in `quickjs/lrvx/` | Declare it in `quickjs/types/lrvx.d.ts`, then run `npm run typecheck` in `node/`. |
+| `include/lrvx/indicator/registry.def` | Add the indicator to the Python module and to the tests: [Add an indicator](../docs/how-to/add-an-indicator.md). |
 | A new `tests/*.cpp` | Register it in `tests/CMakeLists.txt`: [Test gating](../docs/contributors/test-gating.md). |
-| A new file in `codon/examples/` | Add it to `codon/CMakeLists.txt` and to the "Run Codon smoke examples" step in `.github/workflows/ci.yml`. |
-| A new file in `quickjs/examples/` | Add it to the "Verify QuickJS runner" step in `.github/workflows/ci.yml`. |
 | A new page in `docs/` | Add it to `nav` in `mkdocs.yml`. |
 
 Then run the tests for the part you changed. `scripts/ci-local.sh` runs most of
-what CI does on Linux: a clean build, the C++, Python, MCP and Node suites and
+what CI does on Linux: a clean build, the C++, Python and MCP suites and
 the documentation checks. It deletes `build/` first and takes a long time.
 
 ### Python type stubs

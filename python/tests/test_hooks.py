@@ -360,8 +360,8 @@ def test_log_callback():
 
 # ── Pre-trade gates must fail closed ─────────────────────────────────
 #
-# include/lrvx/capi/lrvx_capi_spec.hpp:2306 — "Returning 0 (deny) drops
-# the signal entirely; returning 1 (allow) lets it propagate."
+# Returning 0 (deny) drops the signal entirely; returning 1 (allow) lets it
+# propagate.
 # include/lrvx/capi/lrvx_capi.h:47 — a call the engine had to stop
 # "returns its failure value and leaves a description behind". A gate
 # that raised never answered, so its failure value is deny.

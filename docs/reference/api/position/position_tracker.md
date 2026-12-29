@@ -254,8 +254,8 @@ Volume pnl = tracker.getRealizedPnl(symbol);
 double pnlDouble = pnl.toDouble();  // If double needed
 ```
 
-`.toDouble()` call sites (the C API, the Python and Node bindings) are
-unaffected; code that stored the result in a `Price` has to change the type.
+`.toDouble()` call sites are unaffected, and so is
+Python; code that stored the result in a `Price` has to change the type.
 
 ## See Also
 

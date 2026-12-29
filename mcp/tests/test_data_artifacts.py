@@ -3,20 +3,19 @@
 These tests run against the committed copies under
 ``mcp/lrvx_mcp/data/`` — they catch:
 
-* Schema regressions in the IR snapshot, binding manifest, and
-  examples index (key set + value shapes).
-* Missing or empty surfaces — every binding must contribute *some*
-  symbols, every IDL group must appear in the manifest.
+* Schema regressions in the symbols and the examples index (key set +
+  value shapes).
 * Docs FTS5 index integrity: opens read-only, returns hits for known
   doc terms, and excludes denied paths (``.notes/``, ``CLAUDE.md``).
 
 The ``--check`` byte-equality gate in ``scripts/sync_mcp_data.py``
 is the source of truth for "is the bundle in sync"; these tests
 focus on "is the bundle *useful*" — schema + content shape that
-downstream MCP tools (sub-PR B / C) will read.
+the MCP tools read.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import sqlite3
 import sys
@@ -31,126 +30,91 @@ DATA = REPO_ROOT / "mcp" / "lrvx_mcp" / "data"
 sys.path.insert(0, str(REPO_ROOT / "mcp"))
 
 
-# ── ir.snapshot.json ──────────────────────────────────────────────────
+# ── symbols.json ──────────────────────────────────────────────────────
 
 
 @pytest.fixture(scope="module")
-def ir_snapshot() -> dict:
-    path = DATA / "ir.snapshot.json"
+def symbols() -> dict:
+    path = DATA / "symbols.json"
     assert path.exists(), (
         f"missing {path}; run `python3 scripts/sync_mcp_data.py`")
     return json.loads(path.read_text())
 
 
-def test_ir_snapshot_schema(ir_snapshot: dict) -> None:
-    assert ir_snapshot["version"] == 1
-    for key in ("functions", "structs", "enums", "typedefs", "function_pointers"):
-        assert key in ir_snapshot, f"missing top-level key {key!r}"
-        assert isinstance(ir_snapshot[key], list), key
+def test_symbols_schema(symbols: dict) -> None:
+    assert symbols["version"] == 1
+    assert set(symbols) == {"version", "cpp", "python"}
+    keys = {
+        "type": {"name", "kind", "header"},
+        "class": {"name", "kind"},
+        "function": {"name", "kind"},
+        "method": {"name", "kind", "parent"},
+        "property": {"name", "kind", "parent", "type"},
+    }
+    for row in symbols["cpp"] + symbols["python"]:
+        assert set(row) == keys[row["kind"]], row
+    assert {row["kind"] for row in symbols["cpp"]} == {"type", "method"}
+    assert {row["kind"] for row in symbols["python"]} == {
+        "class", "function", "method", "property"}
 
 
-def test_ir_snapshot_function_shape(ir_snapshot: dict) -> None:
-    assert len(ir_snapshot["functions"]) > 0, "expected non-empty functions"
-    for fn in ir_snapshot["functions"][:5]:
-        assert "name" in fn
-        assert fn["name"].startswith("lrvx_"), fn["name"]
-        assert "return_type" in fn
-        assert isinstance(fn["params"], list)
-        assert "group" in fn
-        for p in fn["params"]:
-            assert {"name", "type"} <= p.keys()
-
-
-def test_ir_snapshot_struct_shape(ir_snapshot: dict) -> None:
-    assert len(ir_snapshot["structs"]) > 0
-    for st in ir_snapshot["structs"][:5]:
-        assert st["name"].startswith("Lrvx"), st["name"]
-        assert isinstance(st["fields"], list)
-        for f in st["fields"]:
-            assert {"name", "type"} <= f.keys()
-
-
-def test_ir_snapshot_known_symbols(ir_snapshot: dict) -> None:
-    fn_names = {f["name"] for f in ir_snapshot["functions"]}
-    # Sanity-check well-known C-API entries.
-    assert "lrvx_indicator_ema" in fn_names
-    assert "lrvx_aggregate_time_bars" in fn_names
-    assert "lrvx_backtest_runner_run_csv" in fn_names
-
-    struct_names = {s["name"] for s in ir_snapshot["structs"]}
-    assert "LrvxBarData" in struct_names
-    assert "LrvxTradeData" in struct_names
-
-
-def test_ir_snapshot_is_byte_stable() -> None:
-    """Two consecutive loads must round-trip to the same JSON bytes
-    when re-dumped via the canonical writer — guards against any
-    accidental dependence on dict-iteration order."""
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "codegen"))
-    from lrvx_codegen import manifest
-
-    raw = (DATA / "ir.snapshot.json").read_bytes()
-    payload = json.loads(raw.decode("utf-8"))
-    redump = manifest.dumps_canonical(payload).encode("utf-8")
-    assert redump == raw
-
-
-# ── binding_manifest.json ─────────────────────────────────────────────
+def test_symbols_leave_out_the_internal_layer(symbols: dict) -> None:
+    assert not [row for row in symbols["cpp"]
+                if row.get("header", "").startswith("include/lrvx/capi/")]
 
 
 @pytest.fixture(scope="module")
-def binding_manifest() -> dict:
-    path = DATA / "binding_manifest.json"
-    assert path.exists(), (
-        f"missing {path}; run `python3 scripts/sync_mcp_data.py`")
-    return json.loads(path.read_text())
+def sync():
+    path = REPO_ROOT / "scripts" / "sync_mcp_data.py"
+    spec = importlib.util.spec_from_file_location("sync_mcp_data", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def test_binding_manifest_schema(binding_manifest: dict) -> None:
-    assert binding_manifest["version"] == 1
-    assert "groups" in binding_manifest
-    assert "bindings" in binding_manifest
-    for b in ("capi", "pybind11", "napi", "codon", "quickjs"):
-        assert b in binding_manifest["bindings"], f"missing binding {b!r}"
+def test_scan_cpp_gives_methods_to_the_enclosing_type(sync) -> None:
+    text = """class Outer final : public Base
+{
+ public:
+  void first();
+  struct Helper
+  {
+    int hidden();
+  };
+  [[nodiscard]] bool second() const;
+};
+
+inline int free()
+{
+  return stray();
+}
+"""
+    assert sync._scan_cpp({"include/lrvx/outer.h": text}) == [
+        {"name": "Outer", "kind": "type", "header": "include/lrvx/outer.h"},
+        {"name": "first", "kind": "method", "parent": "Outer"},
+        {"name": "second", "kind": "method", "parent": "Outer"},
+    ]
 
 
-def test_binding_manifest_groups_non_empty(binding_manifest: dict) -> None:
-    assert len(binding_manifest["groups"]) > 0
-    for grp_name, grp in binding_manifest["groups"].items():
-        assert "capi_functions" in grp, grp_name
-        for binding in ("pybind11", "napi", "codon", "quickjs"):
-            assert binding in grp, f"{grp_name} missing {binding}"
-            assert "status" in grp[binding]
-
-
-def test_binding_manifest_quickjs_group_matches_parity_yaml(
-        binding_manifest: dict) -> None:
-    """The per-group `quickjs` entry must carry the same coverage as the
-    other three bindings, not silently drop out of the manifest the way it
-    did before -- a group where QuickJS is declared `required` with real
-    functions must show that, not just a bare `status`."""
-    composite_book = binding_manifest["groups"]["composite_book"]["quickjs"]
-    assert composite_book["status"] == "required"
-    assert "__lrvx_cb_apply_snapshot" in composite_book["functions"]
-    assert "__lrvx_cb_apply_delta" in composite_book["functions"]
-
-
-def test_binding_manifest_capi_symbols_have_kinds(binding_manifest: dict) -> None:
-    capi = binding_manifest["bindings"]["capi"]["symbols"]
-    assert len(capi) > 50, "expected a non-trivial capi surface"
-    kinds = {s["kind"] for s in capi}
-    assert {"function", "struct"} <= kinds
-
-
-def test_binding_manifest_codon_groups_present(binding_manifest: dict) -> None:
-    """The codon golden file is auto-generated from the same IDL spec
-    that drives the IR. Every *required* IDL group must show up in
-    ``codon.groups_present``."""
-    codon_groups = set(binding_manifest["bindings"]["codon"]["groups_present"])
-    for grp_name, grp in binding_manifest["groups"].items():
-        if grp.get("codon", {}).get("status") == "required":
-            assert grp_name in codon_groups, (
-                f"required codon group {grp_name!r} missing from golden")
+def test_scan_pyi_kinds(sync) -> None:
+    text = """
+class Box:
+    ONE: int
+    def __init__(self) -> None: ...
+    def open(self) -> None: ...
+    @property
+    def size(self) -> float: ...
+    @size.setter
+    def size(self, arg0: float) -> None: ...
+def make() -> Box: ...
+"""
+    assert sync._scan_pyi(text) == [
+        {"name": "Box", "kind": "class"},
+        {"name": "make", "kind": "function"},
+        {"name": "ONE", "kind": "property", "type": "int", "parent": "Box"},
+        {"name": "open", "kind": "method", "parent": "Box"},
+        {"name": "size", "kind": "property", "type": "float", "parent": "Box"},
+    ]
 
 
 # ── examples_index.json ───────────────────────────────────────────────
@@ -174,11 +138,14 @@ def test_examples_index_entries(examples_index: dict) -> None:
         "strategy", "connector", "indicator",
         "event-handler", "risk", "backtest",
     }
-    valid_languages = {"python", "node", "codon", "cpp"}
+    valid_languages = {"python", "cpp"}
     for ex in examples_index["examples"]:
         assert {"path", "language", "topic", "size_bytes", "sha256"} <= ex.keys()
         assert ex["language"] in valid_languages, ex
         assert ex["topic"] in valid_topics, ex
+        assert ex["path"].startswith("docs/examples/"), ex["path"]
+        assert (REPO_ROOT / ex["path"]).exists(), (
+            f"index points at missing file: {ex['path']}")
 
 
 # ── gotchas.json ──────────────────────────────────────────────────────
@@ -209,43 +176,18 @@ def test_gotchas_schema(gotchas: dict) -> None:
             seen_ids.add(entry["id"])
 
 
-def test_gotchas_keys_resolve(gotchas: dict, ir_snapshot: dict,
-                              binding_manifest: dict) -> None:
-    """Every gotcha key must resolve through the same loose match the
-    drift check uses. A rename that orphans a key fails this test."""
-    universe: set = set()
-    for kind in ("functions", "structs", "enums", "typedefs"):
-        for item in ir_snapshot.get(kind, []):
-            n = item.get("name")
-            if n:
-                universe.add(n)
-    for bind in binding_manifest.get("bindings", {}).values():
-        for s in bind.get("symbols", []):
-            n = s.get("name")
-            if n:
-                universe.add(n)
-
-    for key in gotchas:
-        if key.startswith("$"):
-            continue
-        if key in universe:
-            continue
-        tail = key.rsplit(".", 1)[-1]
-        if tail in universe:
-            continue
-        if any(n.endswith("_" + tail) or n.endswith(tail) for n in universe):
-            continue
-        pytest.fail(f"gotcha key {key!r} resolves to no symbol")
-        assert ex["path"].startswith("docs/examples/"), ex["path"]
-        assert (REPO_ROOT / ex["path"]).exists(), (
-            f"index points at missing file: {ex['path']}")
+def test_gotchas_keys_are_symbols(sync) -> None:
+    symbols_json = (DATA / "symbols.json").read_text()
+    assert sync._validate_gotchas(DATA / "gotchas.json", symbols_json) == []
 
 
-def test_examples_index_languages_covered(examples_index: dict) -> None:
-    langs = {ex["language"] for ex in examples_index["examples"]}
-    # Multi-language coverage so PR-C's get_example tool returns
-    # results across bindings, not just one.
-    assert {"python", "node", "codon"} <= langs
+@pytest.mark.parametrize("key", ["Strategy.no_such_method", "symbols", "NoSuchType"])
+def test_gotcha_key_that_is_no_symbol(sync, tmp_path, key) -> None:
+    path = tmp_path / "gotchas.json"
+    entry = {"id": "x", "summary": "x", "context": "x", "fix": "x"}
+    path.write_text(json.dumps({key: [entry]}))
+    (error,) = sync._validate_gotchas(path, (DATA / "symbols.json").read_text())
+    assert repr(key) in error
 
 
 # ── docs.fts.sqlite ───────────────────────────────────────────────────

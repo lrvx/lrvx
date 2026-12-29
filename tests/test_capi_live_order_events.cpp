@@ -383,8 +383,6 @@ TEST_P(LiveEngineOrderEvents, DrainReturnsAtOnceOnAnEngineThatIsNotRunning)
 
 INSTANTIATE_TEST_SUITE_P(LiveEngine, LiveEngineOrderEvents, ::testing::Values(true));
 
-// Node and QuickJS kept a table of their own that named code 1 "ACCEPTED" and
-// code 2 "PENDING_NEW"; no table named REJECTED_RATE_LIMIT.
 TEST(OrderEventStatusNames, FollowTheEnum)
 {
   using Status = lrvx::OrderEventStatus;

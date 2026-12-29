@@ -23,7 +23,7 @@ _FORBIDDEN_NAMES = {"eval", "exec", "compile", "__import__", "globals", "open"}
 def _strategy_hooks() -> set[str]:
     """The `on_*` callbacks of `lrvx.Strategy`, read from the binding stubs.
 
-    Without stubs (no binding installed) the bundled binding manifest,
+    Without stubs (no binding installed) the bundled ``symbols.json``,
     which is generated from the same stubs, has the same methods.
     """
     pyi = indicators._find_pyi()
@@ -35,11 +35,10 @@ def _strategy_hooks() -> set[str]:
                     for b in node.body
                     if isinstance(b, ast.FunctionDef) and b.name.startswith("on_")
                 }
-    manifest = _data.load_binding_manifest() or {}
-    symbols = manifest.get("bindings", {}).get("pybind11", {}).get("symbols", [])
+    symbols = _data.load_symbols() or {}
     return {
         s["name"]
-        for s in symbols
+        for s in symbols.get("python", [])
         if s.get("parent") == "Strategy" and s["name"].startswith("on_")
     }
 

@@ -29,21 +29,19 @@ first real problem.
 ### `check_doc_symbols.py` — the symbol must exist
 
 Extracts every API-looking reference from `docs/**/*.md` and resolves it
-against the real binding surface:
+against the real Python surface: `python/lrvx/_lrvx/__init__.pyi`,
+`python/lrvx/__init__.pyi` and the pure-Python modules `python/lrvx/*.py`.
 
-| Language | Reference forms | Surface of truth |
-|---|---|---|
-| Python | package attribute access, `from` imports, bare `Name(...)` calls nothing binds, attribute access on a variable whose class the snippet reveals | `python/lrvx/_lrvx/__init__.pyi`, `python/lrvx/__init__.pyi`, `python/lrvx/*.py` |
-| Node | package attribute access, `new` expressions, destructured package imports, in `js` / `javascript` / `ts` blocks | `node/index.d.ts` |
-| Codon | `from lrvx.<module> import X` in Codon blocks | `codon/lrvx/<module>.codon` |
+It checks these forms in Python blocks:
 
-Blocks are classified by fence language, by the enclosing `=== "..."` tab
-label, and by page path — a Codon snippet tagged `python` inside a Codon tab
-is still checked as Codon. QuickJS pages are skipped: there the namespace is
-the embedded runtime's globals, which this gate does not model.
+- package attribute access;
+- `from` imports;
+- bare `Name(...)` calls that nothing binds;
+- attribute access on a variable whose class the snippet reveals.
 
 Prose is checked leniently — an inline-code reference only fails when the
-name exists in *no* binding surface.
+name exists in *no* Python module. C++ names are not checked here; the next
+gate compiles the C++ examples.
 
 This gate is the one that catches an entire invented API: a page-length
 walkthrough of a function that was never bound. It does **not** catch a
@@ -75,18 +73,16 @@ field still has that type). Only full compilable examples are covered;
 
 ### `check_doc_examples.py` — the example must run
 
-Executes every `docs/examples/*.py` and fails on a non-zero exit, then
-syntax-checks every `docs/examples/*.js` with `node --check` (skipped with a
-notice when `node` is absent).
+Executes every `docs/examples/*.py` and fails on a non-zero exit.
 
 Examples that cannot run in CI are listed in `SKIP_PY` at the top of the
 script, each with its reason. The only entry today is the live ccxt example,
 which needs network and credentials.
 
-The compiled extension is not present in the docs-only CI job, so there the
+The compiled extension is not built yet when this step of the docs job runs, so there the
 gate degrades to a syntax check and says so. The real execution coverage
 comes from the `linux-gcc` job, which runs the same script with
-`--require-runtime` after building the bindings.
+`--require-runtime` after building the Python module.
 
 This is what makes the `--8<--` include pattern load-bearing: a page that
 includes a real file instead of pasting a snippet inherits a red build the
@@ -120,8 +116,6 @@ like a path: it contains `.md`, contains `/`, or starts with `#`.
 | Rule | Fails on | Why |
 |---|---|---|
 | `PY_IMPORT` | the FLOX-era Python names: `flox-py`, `flox_py`, `import lrvx as lrvx`, `import lrvx as flox` | the distribution and the module are both `lrvx`, imported as plain `import lrvx` |
-| `NODE_PKG` | the FLOX-era npm package `@flox-foundation/flox` | the published package is `lrvx`: `require('@lrvx/lrvx')` |
-| `QUICKJS_REQ` | a module-loader call on a `docs/reference/quickjs/**` page | the embedded runtime injects classes as globals; prose stating that absence is allowed |
 | `CMAKE_FLAG` | a FLOX-era option name (`FLOX_BUILD_*`, `FLOX_ENABLE_*`, `FLOX_NATIVE`, ...) inside a runnable shell block | the options are `LRVX_*`; CMake does not recognise the old names and builds without them. The mapping table in `how-to/migrate-from-flox.md` is prose, so it is not flagged |
 | `EMOJI` | any emoji | the project forbids them. `✓` and `✗` are table markers, not emoji |
 
@@ -138,14 +132,12 @@ Two gates carry an allowlist because both have unavoidable false positives:
   the same name used wrongly on a new page still fails.
 * `_EXEMPTIONS` in `scripts/check_doc_conventions.py` — `(page, rule)` pairs.
 
-Every entry needs a comment saying why. There are exactly three acceptable
+Every entry needs a comment saying why. There are exactly two acceptable
 justifications:
 
 1. **Placeholder.** The name is one the reader supplies (`MyStrategy()`), not
    one the framework ships.
-2. **Unmodelled surface.** The symbol is real but lives somewhere the gate
-   does not read (the QuickJS globals).
-3. **A real defect in a file the current change cannot touch.** Mark it
+2. **A real defect in a file the current change cannot touch.** Mark it
    `TODO:` and name the defect and its owner. These are debt, not policy —
    delete the entry with the fix.
 
@@ -164,8 +156,7 @@ catches a name that never existed; it cannot catch a wrong argument order, a
 renamed keyword, a changed return shape, or a struct whose size the page
 states in bytes. `check_doc_cpp_examples.py` narrows that gap for one
 shape — a full, self-contained C++ `Strategy` subclass — by compiling it
-against the real headers; everything else, and every other language, is
-still symbol-existence-only. The only mechanism that catches all of it is
+against the real headers; everything else is still symbol-existence-only. The only mechanism that catches all of it is
 a file under `docs/examples/` that CI runs, included in the page:
 
 ````markdown
@@ -177,16 +168,16 @@ a file under `docs/examples/` that CI runs, included in the page:
 The snippet ratchet in `scripts/check_doc_snippets.py` enforces the
 direction of travel: CI pins a floor on the number of `--8<--` includes and
 that floor only ever goes up. Migrating a snippet to a runnable file is
-always a net win; pasting a new inline block for a language the ratchet
+always a net win; pasting a new inline block in a language the ratchet
 lints requires an allowlist entry in `docs/.snippet-allowlist.txt`.
 
 ## Where they run
 
 All six run in the `verify-docs-current` job in `.github/workflows/ci.yml`,
-each as its own named step so a failure names itself in the PR checks. That
-job gates the build matrix, so a docs defect fails fast instead of after ten
-minutes of compilation. `check_doc_examples.py` runs a second time in
-`linux-gcc` with `--require-runtime`, where the bindings exist and the
-examples actually execute. `check_doc_cpp_examples.py` needs only a C++
-compiler and the checked-out headers, so it runs the same way in both
-places without a full `cmake --build`.
+each as its own named step so a failure names itself in the PR checks. They
+come before the build in that job, so a docs defect shows up without waiting
+for a compilation. The build jobs do not wait for `verify-docs-current`.
+`check_doc_examples.py` runs a second time in `linux-gcc` with
+`--require-runtime`, where the Python module exists and the examples actually
+execute. `check_doc_cpp_examples.py` needs only a C++ compiler and the
+checked-out headers, not a full `cmake --build`.

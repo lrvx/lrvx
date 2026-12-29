@@ -10,8 +10,8 @@
 #pragma once
 
 // The permutation test and the bootstrap confidence interval. The C++ API
-// (OptimizationStatistics), the Python bindings and the C API (Node, QuickJS,
-// Codon) all call these, so the same data gives the same numbers everywhere.
+// (OptimizationStatistics) and the Python binding both call these, so the same
+// data gives the same numbers in both.
 //
 // A NaN or an infinity in the data makes every number in the result NaN, as
 // correlation() does: one such value would otherwise poison the observed

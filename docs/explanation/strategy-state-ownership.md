@@ -2,11 +2,11 @@
 
 Every strategy carries a `SymbolContext` per symbol: the order book, the last trade price, the position and cost basis the attached position manager last reported, and the timestamp of the last update. Your hooks read it; the engine writes it. This page says which thread is allowed to do what, and where that state actually lives.
 
-The rules belong to `lrvx::Strategy`, so every binding gets them. Python, Node, Codon and the embedded JavaScript runtime all reach user code through the same hooks.
+The rules belong to `lrvx::Strategy`, so they hold for C++ and Python strategies alike: a Python strategy is reached through the same hooks.
 
 ## One lock per symbol, held across the hook
 
-A strategy subscribes to three buses (trades, book updates, bars) and each bus runs its own consumer thread for each subscriber. On a live engine the order events a venue reports (`lrvx_live_engine_on_order_event`) travel a fourth bus, again with a consumer thread per strategy, so `on_fill` and `on_order_update` take the same per-symbol lock as the market-data hooks. So two events for the *same* symbol can arrive at the same instant on two different threads.
+A strategy subscribes to three buses (trades, book updates, bars) and each bus runs its own consumer thread for each subscriber. On a live engine the order events a venue reports (`Runner.on_order_event` in Python) travel a fourth bus, again with a consumer thread per strategy, so `on_fill` and `on_order_update` take the same per-symbol lock as the market-data hooks. So two events for the *same* symbol can arrive at the same instant on two different threads.
 
 A symbol's state belongs to whoever holds that symbol's lock. A dispatch takes the lock before it touches the context and keeps it until your hook returns:
 
@@ -39,7 +39,7 @@ The three writing paths share `refreshPosition`, which copies position and cost 
 
 And the book is not private to the book path either. Every hook is handed the context and reads it whole, best bid and best ask included, so a trade hook reading the book conflicts with a book update writing it. Splitting the lock would leave each path needing both halves on every event.
 
-Making the scalars atomic instead runs into the public surface: `position`, `lastTradePrice` and `avgEntryPrice` are fields your strategy reads directly, and changing their types would change that surface in every binding.
+Making the scalars atomic instead runs into the public surface: `position`, `lastTradePrice` and `avgEntryPrice` are fields your strategy reads directly, and changing their types would change that surface for every strategy.
 
 ### Re-entering from inside a hook
 

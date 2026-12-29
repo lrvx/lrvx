@@ -4,7 +4,7 @@ The `.lrvxrun` recorder API ships standalone. By default the strategy author cal
 
 ## Adapter classes
 
-`lrvx::run::TraceSignalHandler` wraps an existing `ISignalHandler`. Every emitted signal flows through it; the wrapper records it and then delegates to the inner handler. `lrvx::run::TraceExecutionListener` does the same for order lifecycle events on `IOrderExecutionListener`. A fill it records carries its own `fill_id`, the fill's number in the run (1, 2, 3, ...), and the price it filled at when the listener callback names one (`onOrderPartiallyFilled(order, qty, price)` and the three-argument `onOrderFilled`); it used to write the order id as the fill id and the order's limit price as the fill price.
+`lrvx::run::TraceSignalHandler` wraps an existing `ISignalHandler`. Every emitted signal flows through it; the wrapper records it and then delegates to the inner handler. `lrvx::run::TraceExecutionListener` does the same for order lifecycle events on `IOrderExecutionListener`. A fill it records carries its own `fill_id`, the fill's number in the run (1, 2, 3, ...), and the price it filled at when the listener callback names one (`onOrderPartiallyFilled(order, qty, price)` and the three-argument `onOrderFilled`).
 
 ```cpp
 #include "lrvx/run/trace_handlers.h"
@@ -40,15 +40,15 @@ The `feed_ts_ns` setter is the only piece the engine wiring still has to drive �
 | `onOrderExpired` | `OrderEventRecord` kind=expire |
 | `onOrderFilled` / `onOrderPartiallyFilled` | `FillRecord` (kind 12) |
 
-A captured signal's id is the id of the order it asks for, all 64 bits of it (`(subscriber id << 32) + n`; the record used to keep the low 32), and every order event the listener writes carries that order id in `parent_signal_id`. A signal and the events of its order therefore join on `signalId64() == parent_signal_id == order_id`, and a later cancel or modify signal for the same order carries the same id. See [the format](../spec/lrvxrun.md).
+A captured signal's id is the id of the order it asks for, all 64 bits of it (`(subscriber id << 32) + n`), and every order event the listener writes carries that order id in `parent_signal_id`. A signal and the events of its order therefore join on `signalId64() == parent_signal_id == order_id`, and a later cancel or modify signal for the same order carries the same id. See [the format](../spec/lrvxrun.md).
 
-A captured stop, take-profit or trailing-stop signal carries its trigger in the record's payload (`{"trigger_price_raw":N}`, or `{"trailing_bps":N,"trailing_offset_raw":N}` for a trailing stop), the same payload a reproducibility bundle writes; the order events keep the order's limit price in `price_raw`. It used to carry no payload, so stops at different triggers captured the same trace.
+A captured stop, take-profit or trailing-stop signal carries its trigger in the record's payload (`{"trigger_price_raw":N}`, or `{"trailing_bps":N,"trailing_offset_raw":N}` for a trailing stop), the same payload a reproducibility bundle writes; the order events keep the order's limit price in `price_raw`.
 
 A `nullptr` recorder pointer disables capture without removing the inner-handler delegation, so attaching the wrapper unconditionally during setup is safe.
 
 ## Phase status
 
-The C++ adapter classes ship in `include/lrvx/run/trace_handlers.h` and are exercised by `tests/test_trace_handlers.cpp`. The one-call binding helper (`Runner.attach_trace_recorder`) and the executor-mirroring helpers (`Runner.trace_order_event`, `Runner.trace_fill`, plus `Runner.set_trace_feed_ts_ns`) have shipped — see the sections below. A binding `Runner` does not subscribe anything to an executor's listener bus: the mirroring calls are made by the caller.
+The C++ adapter classes ship in `include/lrvx/run/trace_handlers.h` and are exercised by `tests/test_trace_handlers.cpp`. The one-call helper of the Python `Runner` (`Runner.attach_trace_recorder`) and the executor-mirroring helpers (`Runner.trace_order_event`, `Runner.trace_fill`, plus `Runner.set_trace_feed_ts_ns`) have shipped — see the sections below. The Python `Runner` does not subscribe anything to an executor's listener bus: the mirroring calls are made by the caller.
 
 ## One-call attach
 
@@ -61,54 +61,39 @@ The `Runner` exposes `attach_trace_recorder(recorder)`. What it records by itsel
 `python/tests/test_runner_auto_capture.py` holds each of these statements as a test.
 
 ```python
-# pybind11
+import time
+
 import lrvx
+
 rec = lrvx.TraceRecorder(path="./run.lrvxrun", strategy_id="trend",
-                             strategy_hash="sha256:abc",
-                             run_started_ns=time.time_ns())
+                         strategy_hash="sha256:abc",
+                         run_started_ns=time.time_ns())
 runner = lrvx.Runner(registry, on_signal=lambda sig: None)
 runner.attach_trace_recorder(rec)
 runner.set_trace_feed_ts_ns(trade.exchange_ts_ns)  # call once per tape event
 ```
 
-```javascript
-// node
-const rec = new lrvx.TraceRecorder({
-  path: "./run.lrvxrun",
-  strategyId: "trend",
-  strategyHash: "sha256:abc",
-  runStartedNs: Date.now() * 1000000,
-});
-const runner = new lrvx.Runner(registry, sig => {});
-runner.attachTraceRecorder(rec);
-runner.setTraceFeedTsNs(trade.exchangeTsNs);
-```
-
-Codon reaches the same C ABI symbols (`lrvx_runner_attach_trace_recorder`, `lrvx_runner_set_trace_feed_ts_ns`) directly. Pass `null` / `None` to detach.
+Pass `None` to detach.
 
 ## Mirroring order events and fills
 
 The signal capture hook above is one half of the trace. To get a complete `.lrvxrun` your executor wrapper has to mirror its own callbacks into the recorder. The runner exposes two methods for this:
 
 ```python
-# pybind11 — inside your executor's on_filled callback
+# inside your executor's on_filled callback
 runner.trace_fill(order_id=fill.order_id, fill_id=fill.fill_id,
-                   price=fill.price, qty=fill.qty, fee=fill.fee,
-                   symbol_id=fill.symbol_id, side=fill.side, liquidity=2)
+                  price=fill.price, qty=fill.qty, fee=fill.fee,
+                  symbol_id=fill.symbol_id, side=fill.side, liquidity=2)
+
+# after the executor confirms a cancel
+runner.trace_order_event(order_id=order_id, parent_signal_id=order_id,
+                         symbol_id=symbol_id, event_kind=2,  # Cancel
+                         side=side, order_type=0, price=0, qty=0)
 ```
 
-```javascript
-// node — after the executor's on_canceled fires
-runner.traceOrderEvent({
-  orderId, parentSignalId: orderId, symbolId,
-  eventKind: 2 /* Cancel */, side, orderType: 0,
-  price: 0, qty: 0,
-});
-```
+Pass the order's id as `parent_signal_id`: it is the id of the signal the runner captured for that order (`signal_id64` on the signal record), so the two join.
 
-Pass the order's id as `parentSignalId` / `parent_signal_id`: it is the id of the signal the runner captured for that order (`signalId64` / `signal_id64` on the signal record), so the two join.
-
-Both methods are no-ops when no recorder is attached, so wiring them unconditionally during executor setup is safe. `eventKind` matches `OrderEventKind`: 1=Submit, 2=Cancel, 3=Modify, 4=Ack, 5=Reject, 6=Expire. `liquidity`: 0=Unknown, 1=Maker, 2=Taker.
+Both methods are no-ops when no recorder is attached, so wiring them unconditionally during executor setup is safe. `event_kind` matches `OrderEventKind`: 1=Submit, 2=Cancel, 3=Modify, 4=Ack, 5=Reject, 6=Expire. `liquidity`: 0=Unknown, 1=Maker, 2=Taker.
 
 ## See also
 

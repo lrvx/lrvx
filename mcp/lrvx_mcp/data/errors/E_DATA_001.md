@@ -11,9 +11,8 @@ since: 0.5.7
 directory. Either the directory doesn't exist, or it exists but
 contains no recorded data.
 
-`MmapBarStorage` and `MmapBarWriter` are C++-only — neither is bound in
-Python, Node.js, Codon, or QuickJS — so this code reaches you either
-from C++ or from the `preagg_bars` tool.
+`MmapBarStorage` and `MmapBarWriter` are C++ classes that are not
+available from Python, so this code reaches you from C++ code only.
 
 ## How to fix
 
@@ -53,10 +52,10 @@ writer.flush();          // writes bars_60s.bin (or similar)
 writer.writeMetadata();  // writes .symbol_metadata
 ```
 
-There is no mmap bar path from the bindings at all. From Python or
-Node.js, aggregate the trade arrays in-process — `lrvx.aggregate_time_bars`
-and friends — and feed the result straight to `run_bars` / `runBars`;
-no bar file is involved. See [Bar aggregation](../how-to/bar-aggregation.md).
+Python has no mmap bar path. There, aggregate the trade arrays in-process
+with `lrvx.aggregate_time_bars` and friends, and feed the result straight
+to `BacktestRunner.run_bars`; no bar file is involved. See
+[Bar aggregation](../how-to/bar-aggregation.md).
 
 ## Common causes
 

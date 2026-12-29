@@ -26,7 +26,7 @@ another). Before feeding a pair-input indicator you must:
 The `lrvx.MultiFeedClock` helper exists exactly for step (1) on the
 streaming path; see [`multi-feed-clock.md`](multi-feed-clock.md).
 
-## Batch recipe (Python)
+## Batch recipe
 
 For research / backtest preprocessing, numpy's structured arrays
 are the simplest path:
@@ -68,7 +68,7 @@ df = pd.merge_asof(
 df = df.dropna(subset=["close_btc", "close_eth"])
 ```
 
-## Streaming recipe (Python)
+## Streaming recipe
 
 In a live `Strategy`, subscribe to both symbols, buffer the last
 seen value per symbol, and tick the indicator only when both have
@@ -106,32 +106,6 @@ This pattern is intentionally manual. The alternative — emitting
 a "synced bar" event from the engine — couples the runtime to a
 pairing decision (which symbol leads? what timeout?) that varies
 per strategy. Keeping it caller-side keeps the engine honest.
-
-## Node.js
-
-```javascript
-const lrvx = require('@lrvx/lrvx');
-
-const corr = new lrvx.Correlation(30);
-for (let i = 0; i < btcClose.length; ++i) {
-  const v = corr.update(btcClose[i], ethClose[i]);
-  // v is null until the window fills.
-}
-```
-
-The streaming pattern in a `Runner` strategy mirrors the Python
-example above: cache the last value per symbol in `onTrade`,
-tick the indicator when both sides have data.
-
-## Codon
-
-```codon
-from lrvx.indicators import Correlation
-
-corr = Correlation(period=30)
-for b, e in zip(btc_close, eth_close):
-    corr.update(b, e)
-```
 
 ## What about `AutoCorrelation`?
 

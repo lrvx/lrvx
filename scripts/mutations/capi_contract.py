@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mutation harness for the C API contract fix: the canonical order-type
 table (python/order_type_bindings.h + include/lrvx/capi/order_type_names.hpp),
-the C ABI version handshake run at load by Python/Node/QuickJS
-(include/lrvx/capi/abi_check.hpp + the four call sites), the VenueExecutor
+the C ABI version handshake run when Python loads the extension
+(include/lrvx/capi/abi_check.hpp and python/lrvx.cpp), the VenueExecutor
 trigger fix (python/bare_executor_bindings.h), the simulated executor no
 longer rewriting a conditional order's type (src/backtest/simulated_executor.cpp),
 and the ownership notes in include/lrvx/capi/lrvx_capi.h.
@@ -10,24 +10,21 @@ and the ownership notes in include/lrvx/capi/lrvx_capi.h.
 A test that passes proves nothing on its own; what it has to do is fail when
 the code it covers is wrong. This script breaks each piece of the fix one at
 a time and checks that the test written for it goes red -- and, for every
-mutation that stays green, sweeps the whole named test surface (python/tests,
-every build/tests/test_capi_* binary, test_quickjs, the Node suite) before
-calling it a survivor.
+mutation that stays green, sweeps the whole named test surface (python/tests
+and every build/tests/test_capi_* binary) before calling it a survivor.
 
-Three build trees are involved, because the fix spans three bindings plus a
-handful of shared headers compiled separately into each of them:
+Two build trees are involved, because the shared headers are compiled
+separately into each of them:
 
-    build/      -DLRVX_BUILD_TESTS=ON -DLRVX_BUILD_CAPI=ON -DLRVX_BUILD_QUICKJS=ON
+    build/      -DLRVX_BUILD_TESTS=ON -DLRVX_BUILD_CAPI=ON
                 -DLRVX_ENABLE_BACKTEST=ON      (gtest binaries, one per test file)
     build-py/   -DLRVX_BUILD_PYTHON=ON -DLRVX_ENABLE_BACKTEST=ON, against .venv-tests
                 (the _lrvx extension -- its own copy of liblrvx, not build/'s)
-    node/build/ cmake-js against build/'s liblrvx (LRVX_BUILD_CAPI=ON there)
 
 Every rebuild is honest about it: the mutated file's hash is printed before
 and after, the affected target's own object files are deleted first so
 nothing is served from cache, a C++ rebuild has to contain "Building CXX" or
-the run is refused, a Node rebuild has to relink lrvx_node.node (size/mtime
-checked), and every test run carries a timeout. A mutation that does not
+the run is refused, and every test run carries a timeout. A mutation that does not
 compile is not a mutation.
 
 Usage:
@@ -40,7 +37,7 @@ Usage:
 Prerequisites (not done by this script -- see the worktree's own setup):
 
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLRVX_BUILD_TESTS=ON \\
-          -DLRVX_BUILD_CAPI=ON -DLRVX_BUILD_QUICKJS=ON -DLRVX_ENABLE_BACKTEST=ON
+          -DLRVX_BUILD_CAPI=ON -DLRVX_ENABLE_BACKTEST=ON
     cmake --build build -j8
 
     python3 -m venv .venv-tests && .venv-tests/bin/python -m pip install \\
@@ -49,8 +46,6 @@ Prerequisites (not done by this script -- see the worktree's own setup):
           -DLRVX_ENABLE_BACKTEST=ON -Dpybind11_DIR=$(.venv-tests/bin/python -c \\
           "import pybind11; print(pybind11.get_cmake_dir())")
     cmake --build build-py --target _lrvx -j8
-
-    cd node && npm install && npm run build
 """
 
 from __future__ import annotations
@@ -67,16 +62,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BUILD = REPO / "build"
 BUILD_PY = REPO / "build-py"
-NODE_DIR = REPO / "node"
-NODE_ADDON = NODE_DIR / "build" / "Release" / "lrvx_node.node"
 
 CMAKE = os.environ.get("CMAKE", shutil.which("cmake") or "/opt/homebrew/bin/cmake")
-NPM = os.environ.get("NPM", "npm")
 BUILD_JOBS = os.environ.get("MUTATION_JOBS", "8")
 BUILD_TIMEOUT = 600
 TEST_TIMEOUT = 120
 SWEEP_PY_TIMEOUT = 180
-SWEEP_NODE_TIMEOUT = 60
 
 _venv_python = REPO / ".venv-tests" / "bin" / "python"
 PYTHON = str(_venv_python) if _venv_python.is_file() else sys.executable
@@ -94,8 +85,6 @@ BARE_EXECUTOR_BINDINGS_H = "python/bare_executor_bindings.h"
 LRVX_PY_CPP = "python/lrvx.cpp"
 BUNDLE_PY = "python/lrvx/bundle.py"
 SIMULATED_EXECUTOR_CPP = "src/backtest/simulated_executor.cpp"
-NODE_ABI_H = "node/src/abi.h"
-JS_BINDINGS_CPP = "src/quickjs/js_bindings.cpp"
 TRACE_HANDLERS_H = "include/lrvx/run/trace_handlers.h"
 
 
@@ -112,24 +101,21 @@ class Edit:
 class Mutation:
     name: str
     why: str
-    kind: str  # "py" | "gtest" | "node"
+    kind: str  # "py" | "gtest"
     edits: list[Edit]
     # -- primary check --
     py_tests: list[str] = field(default_factory=list)       # kind == "py"
     gtest_target: str = ""                                  # kind == "gtest"
     gtest_filter: str | None = None                          # kind == "gtest"; None = whole binary
-    node_test: str = ""                                      # kind == "node"
     # -- extra objects the primary rebuild must also delete (paths relative
     # to the tree's build dir) so a change to a shared header forces a real
     # recompile of the library translation unit that carries it --
     extra_py_objects: list[str] = field(default_factory=list)
     extra_gtest_objects: list[str] = field(default_factory=list)
     # -- sweep: which other trees / gtest targets to rebuild and re-run once
-    # the primary check goes green, per the task's instruction to sweep
-    # "the python tests, test_capi_*, test_quickjs, the Node suite" --
+    # the primary check goes green --
     sweep_rebuild_py: bool = False
     sweep_rebuild_gtest_targets: list[str] = field(default_factory=list)
-    sweep_rebuild_node: bool = False
     equivalent_reason: str = ""
 
     def files(self) -> list[str]:
@@ -228,8 +214,8 @@ MUTATIONS: list[Mutation] = [
         sweep_rebuild_py=True,
     ),
 
-    # ── the canonical table itself (order_type_names.hpp): shared by all
-    # four bindings, so these sweep all three build trees ──────────────────
+    # ── the canonical table itself (order_type_names.hpp): compiled into both
+    # build trees, so these sweep both ─────────────────────────────────────
     Mutation(
         name="ordertype-legacy-long-names-accepted",
         why="kOrderTypeNamesLower reverts codes 4/5 to the pre-fix "
@@ -262,8 +248,7 @@ MUTATIONS: list[Mutation] = [
         py_tests=["python/tests/test_order_type_names.py"],
         extra_py_objects=[],
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_capi_signal_codes", "test_quickjs"],
-        sweep_rebuild_node=True,
+        sweep_rebuild_gtest_targets=["test_capi_signal_codes"],
     ),
     Mutation(
         name="ordertype-iceberg-missing-from-table",
@@ -294,8 +279,7 @@ MUTATIONS: list[Mutation] = [
         )],
         py_tests=["python/tests/test_order_type_names.py"],
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_capi_signal_codes", "test_quickjs"],
-        sweep_rebuild_node=True,
+        sweep_rebuild_gtest_targets=["test_capi_signal_codes"],
     ),
     Mutation(
         name="ordertype-code-from-name-off-by-one",
@@ -317,8 +301,7 @@ MUTATIONS: list[Mutation] = [
         )],
         py_tests=["python/tests/test_order_type_names.py"],
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_capi_signal_codes", "test_quickjs"],
-        sweep_rebuild_node=True,
+        sweep_rebuild_gtest_targets=["test_capi_signal_codes"],
     ),
     Mutation(
         name="ordertype-valueerror-message-no-accepted-set",
@@ -338,8 +321,7 @@ MUTATIONS: list[Mutation] = [
         )],
         py_tests=["python/tests/test_order_type_names.py"],
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_capi_signal_codes", "test_quickjs"],
-        sweep_rebuild_node=True,
+        sweep_rebuild_gtest_targets=["test_capi_signal_codes"],
     ),
 
     # ── order_type_bindings.h: the Python-only surface of the table ────────
@@ -401,8 +383,6 @@ MUTATIONS: list[Mutation] = [
         )],
         gtest_target="test_capi_abi_check",
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_quickjs"],
-        sweep_rebuild_node=True,
     ),
     Mutation(
         name="abi-check-mismatch-returns-true-with-message",
@@ -422,8 +402,6 @@ MUTATIONS: list[Mutation] = [
         )],
         gtest_target="test_capi_abi_check",
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_quickjs"],
-        sweep_rebuild_node=True,
     ),
     Mutation(
         name="abi-check-constant-instead-of-runtime-call",
@@ -439,8 +417,6 @@ MUTATIONS: list[Mutation] = [
         )],
         gtest_target="test_capi_abi_check",
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_quickjs"],
-        sweep_rebuild_node=True,
     ),
     Mutation(
         name="abi-check-message-swaps-compiled-and-runtime",
@@ -459,8 +435,6 @@ MUTATIONS: list[Mutation] = [
         )],
         gtest_target="test_capi_abi_check",
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_quickjs"],
-        sweep_rebuild_node=True,
     ),
     Mutation(
         name="abi-python-import-skips-check",
@@ -483,55 +457,6 @@ MUTATIONS: list[Mutation] = [
         )],
         py_tests=["python/tests/test_abi_version.py"],
         sweep_rebuild_py=True,
-    ),
-    Mutation(
-        name="abi-node-exports-runtime-as-compiled",
-        why="CAPI_ABI_VERSION is exported from lrvx_capi_abi_version() (the runtime read) "
-            "instead of the LRVX_CAPI_ABI_VERSION macro (the compiled-against constant) -- the "
-            "two are equal in any single build tree, so test_abi_version.js's equality check "
-            "cannot tell the difference",
-        kind="node",
-        edits=[Edit(
-            file=NODE_ABI_H,
-            old="""  exports.Set("CAPI_ABI_VERSION",
-              Napi::Number::New(env, static_cast<double>(LRVX_CAPI_ABI_VERSION)));""",
-            new="""  exports.Set("CAPI_ABI_VERSION",
-              Napi::Number::New(env, static_cast<double>(lrvx_capi_abi_version())));""",
-        )],
-        node_test="test_abi_version.js",
-        sweep_rebuild_node=True,
-    ),
-    Mutation(
-        name="abi-quickjs-registers-despite-refusal",
-        why="registerLrvxBindings computes the refusal message but no longer throws or returns "
-            "false on a mismatch -- it registers every global regardless. In this build tree "
-            "the compiled-against and runtime versions are always equal (one compiler, one "
-            "header), so the refusal path this deletes never actually executes today; nothing "
-            "in test_quickjs.cpp or elsewhere constructs a real header/library skew to reach it",
-        kind="gtest",
-        edits=[Edit(
-            file=JS_BINDINGS_CPP,
-            old="""  {
-    std::string abiMessage;
-    if (!capi::checkAbiVersion(LRVX_CAPI_ABI_VERSION, &abiMessage))
-    {
-      JS_ThrowInternalError(ctx, "%s", abiMessage.c_str());
-      return false;
-    }
-  }""",
-            new="""  {
-    std::string abiMessage;
-    capi::checkAbiVersion(LRVX_CAPI_ABI_VERSION, &abiMessage);
-    // BUG: the refusal is computed and ignored; registration proceeds anyway.
-  }""",
-        )],
-        gtest_target="test_quickjs",
-        # Both ABI tests: the pair-is-exposed one cannot see this, the
-        # refusal one can -- it drives registerLrvxBindings against a
-        # library reporting another version (tests/test_quickjs.cpp
-        # defines lrvx_capi_abi_version itself) and asserts nothing is
-        # registered.
-        gtest_filter="JsEngineTest.*Abi*",
     ),
 
     # ═══════════════════════════════════════════════════════════════════
@@ -692,54 +617,54 @@ MUTATIONS: list[Mutation] = [
     # ═══════════════════════════════════════════════════════════════════
 
     Mutation(
-        name="ownership-note-removed-curve-clone",
-        why="lrvx_curve_clone's owned note is deleted outright -- back to undocumented, one "
-            "of the six the audit named",
+        name="ownership-note-removed-take-result",
+        why="lrvx_backtest_runner_take_result's owned note is deleted outright -- back to "
+            "undocumented",
         kind="gtest",
         edits=[Edit(
             file=LRVX_CAPI_H,
-            old="""  /* Owned: a fresh copy the caller destroys with lrvx_curve_destroy,
-   * independent of the curve it was cloned from. */
-  LrvxCurveHandle lrvx_curve_clone(LrvxCurveHandle curve);""",
-            new="""  LrvxCurveHandle lrvx_curve_clone(LrvxCurveHandle curve);""",
+            old="""  /* Owned: a snapshot of the last run, detached from the runner. The
+   * caller destroys it with lrvx_backtest_result_destroy; the runner may
+   * be destroyed first. NULL when no run has finished yet. */
+  LrvxBacktestResultHandle lrvx_backtest_runner_take_result(LrvxBacktestRunnerHandle runner);""",
+            new="""  LrvxBacktestResultHandle lrvx_backtest_runner_take_result(LrvxBacktestRunnerHandle runner);""",
         )],
         gtest_target="test_capi_contract",
         gtest_filter="CapiContractTest.*Ownership*",
     ),
     Mutation(
         name="ownership-note-vague-neither-owned-nor-borrowed",
-        why="lrvx_curve_clone's note is replaced with wording that never says owned/owns/"
+        why="lrvx_backtest_runner_take_result's note is replaced with wording that never says owned/owns/"
             "borrow -- mentionsOwnership() is a keyword match, so language that only implies "
             "the rule without using its words still counts as undocumented",
         kind="gtest",
         edits=[Edit(
             file=LRVX_CAPI_H,
-            old="""  /* Owned: a fresh copy the caller destroys with lrvx_curve_destroy,
-   * independent of the curve it was cloned from. */
-  LrvxCurveHandle lrvx_curve_clone(LrvxCurveHandle curve);""",
-            new="""  /* The caller is responsible for eventually calling lrvx_curve_destroy
-   * on the value this returns. */
-  LrvxCurveHandle lrvx_curve_clone(LrvxCurveHandle curve);""",
+            old="""  /* Owned: a snapshot of the last run, detached from the runner. The
+   * caller destroys it with lrvx_backtest_result_destroy; the runner may
+   * be destroyed first. NULL when no run has finished yet. */
+  LrvxBacktestResultHandle lrvx_backtest_runner_take_result(LrvxBacktestRunnerHandle runner);""",
+            new="""  /* The caller is responsible for eventually calling
+   * lrvx_backtest_result_destroy on the value this returns. */
+  LrvxBacktestResultHandle lrvx_backtest_runner_take_result(LrvxBacktestRunnerHandle runner);""",
         )],
         gtest_target="test_capi_contract",
         gtest_filter="CapiContractTest.*Ownership*",
     ),
     Mutation(
         name="ownership-note-wrong-borrowed-marked-owned",
-        why="lrvx_pool_replay_curve is genuinely BORROWED (lrvx_curve_destroy on it is a "
-            "no-op) but its note is rewritten to say \"Owned\" and tell the caller to destroy "
-            "it -- a caller who follows this comment double-frees the replay's own curve. "
-            "mentionsOwnership() only checks that one of owned/owns/borrow appears somewhere "
-            "near the declaration; it cannot tell which one is true",
+        why="lrvx_binary_log_recorder_hook_as_recorder hands out a view of a member of the hook, "
+            "but its note is rewritten to say \"Owned\" and tell the caller to destroy it. "
+            "mentionsOwnership() only checks that one of owned/owns/borrow appears near the "
+            "declaration; OwnershipNotesUseTheWordThatIsTrue is the test that has to notice",
         kind="gtest",
         edits=[Edit(
             file=LRVX_CAPI_H,
-            old="""  /* Borrowed: the replay owns this curve. It stays valid while the replay
-   * lives and lrvx_curve_destroy on it is a no-op. */
-  LrvxCurveHandle lrvx_pool_replay_curve(LrvxPoolReplayHandle replay);""",
-            new="""  /* Owned: the replay hands out a fresh copy of its curve here. Destroy
-   * it with lrvx_curve_destroy when done with it. */
-  LrvxCurveHandle lrvx_pool_replay_curve(LrvxPoolReplayHandle replay);""",
+            old="""  /* Borrowed: a view of a member of the hook. It stays valid while the
+   * hook lives and must not be passed to lrvx_market_data_recorder_destroy,
+   * which is a no-op on it. */""",
+            new="""  /* Owned: a fresh recorder made from the hook. Destroy it with
+   * lrvx_market_data_recorder_destroy when done with it. */""",
         )],
         gtest_target="test_capi_contract",
         gtest_filter="CapiContractTest.*Ownership*",
@@ -825,8 +750,6 @@ MUTATIONS: list[Mutation] = [
         )],
         gtest_target="test_trace_handlers",
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_quickjs"],
-        sweep_rebuild_node=True,
         equivalent_reason=(
             "out of scope, recorded as a follow-up: trace_handlers.h is the .lrvxrun "
             "trace writer's own table, not a language binding. Its strings are a "
@@ -838,44 +761,6 @@ MUTATIONS: list[Mutation] = [
         ),
     ),
 ]
-
-# ── Not executed: Codon ─────────────────────────────────────────────────
-#
-# The task asks for "one Codon module without the abi import (say whether
-# any test can see it)" -- e.g. dropping the `from lrvx.abi import
-# check_abi_version` line codon/lrvx/backtest.codon (or any of the other 21
-# modules) carries alongside `from C import ...`.
-#
-# This is deliberately NOT in MUTATIONS above -- untestable as a mutation
-# here, for a stated reason: there is no `codon` compiler on this machine
-# (`which codon` finds nothing), and the harness's own rule is "a mutation
-# that does not compile is not a mutation" -- there is no way here to
-# prove the mutated module still builds, so it cannot be run honestly.
-#
-# What it can have instead is a test that reads the modules, which is what
-# python/tests/test_abi_version.py::
-# test_every_codon_module_with_c_declarations_runs_the_abi_check now does:
-# every codon/lrvx/*.codon that carries a `from C import` must also carry
-# `from lrvx.abi import check_abi_version`, the import whose side effect
-# is the check (abi.codon calls check_abi_version() at module level). Drop
-# that line from any one module and the test names the module. It is a
-# text-level pin, not a behavioural one -- it cannot tell that the check
-# still runs, only that the module still asks for it -- and it is what is
-# available without a toolchain.
-#
-# Answering "which test would catch it" as of the first pass, from reading
-# rather than running: none would. `tests/test_capi_abi_check.cpp` is C++-only.
-# `scripts/check_codon_examples_coverage.py` (the one Codon-aware CI gate
-# that inspects source rather than running a binary) audits
-# codon/examples/*.codon against what CI executes -- it never reads
-# codon/lrvx/*.codon, so a missing `from lrvx.abi import check_abi_version`
-# in one of the 22 library modules is invisible to it. The only thing that
-# would ever exercise the missing import is CI's own "Run Codon smoke
-# examples" step actually importing that specific module at runtime and
-# hitting the ABI mismatch this handshake exists to catch -- which requires
-# a mismatched liblrvx_capi to begin with, the same gap
-# abi-python-import-skips-check / abi-quickjs-registers-despite-refusal
-# document for the other three bindings.
 
 
 # ═════════════════════════════════════════════════════════════════════════
@@ -949,28 +834,6 @@ def rebuild_gtest(targets: list[str], extra_objects: list[str], require_cxx: boo
     return cmake_build(BUILD, targets, require_cxx=require_cxx)
 
 
-def node_addon_stat() -> tuple[int, float] | None:
-    if not NODE_ADDON.exists():
-        return None
-    st = NODE_ADDON.stat()
-    return (st.st_size, st.st_mtime)
-
-
-def rebuild_node() -> str:
-    before = node_addon_stat()
-    result = subprocess.run(
-        [NPM, "run", "build"], capture_output=True, text=True, timeout=BUILD_TIMEOUT, cwd=NODE_DIR,
-    )
-    output = result.stdout + result.stderr
-    if result.returncode != 0:
-        raise BuildFailed(output)
-    after = node_addon_stat()
-    if after is None:
-        raise SystemExit(f"node rebuild reported success but {NODE_ADDON} does not exist")
-    print(f"    node addon  before {before}  after {after}")
-    return output
-
-
 def run_pytest(paths: list[str], timeout: int) -> tuple[int, str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = PYTHONPATH
@@ -1010,27 +873,6 @@ def run_all_capi_binaries(timeout: int) -> tuple[str | None, int, str]:
             return b.name, 124, f"timed out after {timeout}s"
         if result.returncode != 0:
             return b.name, result.returncode, result.stdout + result.stderr
-    return None, 0, ""
-
-
-def run_quickjs_binary(timeout: int) -> tuple[int, str]:
-    return run_gtest_binary("test_quickjs", None, timeout)
-
-
-def run_node_test(name: str, timeout: int) -> tuple[int, str]:
-    try:
-        result = subprocess.run(["node", f"test/{name}"], capture_output=True, text=True,
-                                timeout=timeout, cwd=NODE_DIR)
-    except subprocess.TimeoutExpired:
-        return 124, f"timed out after {timeout}s"
-    return result.returncode, result.stdout + result.stderr
-
-
-def run_node_suite(timeout_per_file: int) -> tuple[str | None, int, str]:
-    for f in sorted((NODE_DIR / "test").glob("test_*.js")):
-        code, output = run_node_test(f.name, timeout_per_file)
-        if code != 0:
-            return f.name, code, output
     return None, 0, ""
 
 
@@ -1089,13 +931,6 @@ def primary_check(m: Mutation) -> tuple[bool, str]:
             return False, "no-compile"
         compiled = sum(1 for line in output.splitlines() if "Building CXX" in line)
         print(f"    rebuilt {m.gtest_target}: {compiled} 'Building CXX' line(s)")
-    elif m.kind == "node":
-        try:
-            rebuild_node()
-        except BuildFailed as e:
-            print("    DID NOT COMPILE -- not a mutation")
-            print("\n".join(e.output.splitlines()[-25:]))
-            return False, "no-compile"
     else:
         raise SystemExit(f"unknown kind {m.kind!r}")
     return True, ""
@@ -1126,13 +961,6 @@ def run_primary_test(m: Mutation) -> tuple[bool, str]:
         if code:
             print("\n".join(output.splitlines()[-15:]))
         return code != 0, desc
-    if m.kind == "node":
-        code, output = run_node_test(m.node_test, TEST_TIMEOUT)
-        desc = f"node test/{m.node_test}"
-        print(f"    {desc} -> exit {code} ({'RED, killed' if code else 'green'})")
-        if code:
-            print("\n".join(output.splitlines()[-15:]))
-        return code != 0, desc
     raise SystemExit(f"unknown kind {m.kind!r}")
 
 
@@ -1150,12 +978,6 @@ def sweep(m: Mutation) -> tuple[str | None, str]:
             rebuild_gtest(m.sweep_rebuild_gtest_targets, [], require_cxx=False)
         except BuildFailed as e:
             return f"gtest sweep rebuild {m.sweep_rebuild_gtest_targets}", e.output[-2000:]
-    if m.sweep_rebuild_node and m.kind != "node":
-        try:
-            rebuild_node()
-        except BuildFailed as e:
-            return "node sweep rebuild", e.output[-2000:]
-
     # 1. python/tests, full directory.
     code, output = run_pytest(["python/tests"], SWEEP_PY_TIMEOUT)
     print(f"    sweep  python/tests            -> exit {code} ({'RED' if code else 'green'})   "
@@ -1170,18 +992,6 @@ def sweep(m: Mutation) -> tuple[str | None, str]:
     print(f"    sweep  build/tests/test_capi_* -> {'RED: ' + killer if killer else 'all green'}")
     if killer:
         return f"test_capi_*/{killer}", output[-1500:]
-
-    # 3. test_quickjs, whole binary.
-    code, output = run_quickjs_binary(TEST_TIMEOUT)
-    print(f"    sweep  test_quickjs            -> exit {code} ({'RED' if code else 'green'})")
-    if code != 0:
-        return "test_quickjs (whole binary)", output[-1500:]
-
-    # 4. the Node suite, every test_*.js file.
-    killer, code, output = run_node_suite(SWEEP_NODE_TIMEOUT)
-    print(f"    sweep  node test suite         -> {'RED: ' + killer if killer else 'all green'}")
-    if killer:
-        return f"node/test/{killer}", output[-1500:]
 
     return None, ""
 
@@ -1234,14 +1044,11 @@ def run_mutation(m: Mutation, do_sweep: bool) -> tuple[str, str]:
         # does not run against a stale, still-mutated binary.
         needs_py = m.kind == "py" or m.sweep_rebuild_py
         needs_gtest = ([m.gtest_target] if m.kind == "gtest" else []) + m.sweep_rebuild_gtest_targets
-        needs_node = m.kind == "node" or m.sweep_rebuild_node
         try:
             if needs_py:
                 rebuild_py(m.extra_py_objects, require_cxx=False)
             if needs_gtest:
                 rebuild_gtest(sorted(set(needs_gtest)), m.extra_gtest_objects, require_cxx=False)
-            if needs_node:
-                rebuild_node()
         except BuildFailed as e:
             raise SystemExit(
                 f"post-mutation restore-rebuild failed for {m.name} -- the tree is left in an "
@@ -1265,17 +1072,12 @@ def control() -> bool:
     ok = ok and code == 0
 
     for target, gfilter in [("test_capi_abi_check", None), ("test_capi_contract", None),
-                            ("test_quickjs", None), ("test_trace_handlers", None)]:
+                            ("test_trace_handlers", None)]:
         rebuild_gtest([target], [])
         code, output = run_gtest_binary(target, gfilter, TEST_TIMEOUT)
         print(f"  control {target:<24} -> exit {code}   "
               f"{next((l for l in output.splitlines() if l.startswith('[  PASSED  ]')), '')}")
         ok = ok and code == 0
-
-    rebuild_node()
-    code, output = run_node_test("test_abi_version.js", TEST_TIMEOUT)
-    print(f"  control node test_abi_version.js -> exit {code}")
-    ok = ok and code == 0
 
     return ok
 
@@ -1298,9 +1100,6 @@ def main() -> int:
     for d, label in [(BUILD, "build"), (BUILD_PY, "build-py")]:
         if not (d / "CMakeCache.txt").is_file():
             raise SystemExit(f"{d} is not configured (see module docstring for the {label} setup)")
-    if not NODE_ADDON.exists():
-        raise SystemExit(f"{NODE_ADDON} does not exist; run `npm install && npm run build` in node/")
-
     selected = [m for m in MUTATIONS if not args.only or m.name in args.only]
     if not selected:
         raise SystemExit(f"no mutation matches {args.only}")

@@ -14,11 +14,11 @@ the `1e8` tick, while a supply near `1e12` units pushes the raw value toward
 the `int64` ceiling. The constraint is dynamic range, not the literal decimal
 count.
 
-Widening the integer to 128 bits would solve the range but break four things:
-the on-disk tape format stores raw `int64`, the C ABI marshals raw `int64`,
-the lock-free position trackers hold raw values in `std::atomic<int64>` (a
-128-bit atomic is not lock-free on most targets), and JavaScript numbers lose
-precision above `2^53`. So the integer width stays at 64 bits.
+Widening the integer to 128 bits would solve the range but break three things:
+the on-disk tape format stores raw `int64`, the arrays the Python readers and
+writers exchange hold raw `int64`, and the lock-free position trackers hold raw
+values in `std::atomic<int64>` (a 128-bit atomic is not lock-free on most
+targets). So the integer width stays at 64 bits.
 
 ## Scale on the symbol
 
@@ -31,7 +31,7 @@ supply. It converts through the scale-aware `toDouble(scale)` and
 
 The raw storage is scale-agnostic: the tape records raw ticks, and the scale is
 interpretation that is never written to disk. So an `int64` raw is enough, and
-the struct layout, the atomics, the tape width, and the C ABI carry no scale.
+the struct layout, the atomics, the tape width, and the Python arrays carry no scale.
 A symbol or a tape without an explicit scale reads as `1e8`.
 
 ## Catching scale mismatches

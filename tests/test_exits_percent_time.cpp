@@ -8,8 +8,7 @@
  */
 
 // PercentStop, TakeProfit and TimeStop. The levels below are pinned to the
-// same numbers in python/tests/test_exits_percent_time.py and in the Node,
-// QuickJS, Codon and C API exit tests.
+// same numbers in python/tests/test_exits_percent_time.py.
 
 #include "lrvx/strategy/exits.h"
 
@@ -61,10 +60,10 @@ TEST(PercentStop, ShortStopIsEntryTimesOnePlusPct)
   EXPECT_TRUE(stop.update(210.0, 201.0)) << "high == stop is a hit";
 }
 
-TEST(PercentStop, FormulaIsPinnedAcrossBindings)
+TEST(PercentStop, FormulaIsPinned)
 {
-  // 100 * (1 + 2.5 / 100) is 102.49999999999999 in binary floating point; the
-  // other bindings compute the same expression and pin the same bits.
+  // 100 * (1 + 2.5 / 100) is 102.49999999999999 in binary floating point;
+  // lrvx.exits.PercentStop computes the same expression and pins the same bits.
   PercentStop stop(2.5);
   stop.arm(Side::SELL, 100.0);
   EXPECT_EQ(stop.stop(), 100.0 * (1.0 + 2.5 / 100.0));

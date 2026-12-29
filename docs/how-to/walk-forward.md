@@ -6,10 +6,8 @@ stats. Useful as a sanity check on overfitting: if the strategy looks
 great on the train half but degrades on the held-out test half across
 folds, the backtest is overfit.
 
-`lrvx.WalkForwardRunner` ships in Python. The same primitive is in
-`lrvx.WalkForwardRunner` for Node and through the C ABI for Codon
-(`lrvx_walk_forward_run_csv`, and `lrvx_walk_forward_run_csv_result` for
-the folds together with each leg's open position).
+The runner is `lrvx.WalkForwardRunner` in Python and
+`lrvx::WalkForwardRunner` (`lrvx/backtest/walk_forward.h`) in C++.
 
 ## Modes
 
@@ -27,7 +25,7 @@ else is refused with the name of the option and the value. `test_size` is
 required, and a `step` left out is `test_size`. In C++ a zero `step` keeps
 that meaning. Sizes that do not fit into the data give no folds.
 
-## Python
+## Run it
 
 ```python
 import lrvx
@@ -76,39 +74,8 @@ window with no shortcut for "reuse my strategy". A leaked indicator
 buffer or position counter from a prior fold would silently corrupt
 the next fold's stats.
 
-## Node
-
-```js
-const lrvx = require('@lrvx/lrvx');
-
-const reg = new lrvx.SymbolRegistry();
-const btc = reg.addSymbol('exchange', 'BTCUSDT', 0.01);
-
-const wfr = new lrvx.WalkForwardRunner(reg, 0.0004, 10000, {
-  mode: 'anchored', testSize: 100, step: 100, minTrainSize: 100,
-});
-
-wfr.setStrategyFactory((foldIndex) => {
-  const fast = new lrvx.SMA(10);
-  const slow = new lrvx.SMA(30);
-  return {
-    symbols: [Number(btc)],
-    onTrade(ctx, t, emit) {
-      const f = fast.update(t.price);
-      const s = slow.update(t.price);
-      if (f === null || s === null || !slow.ready) return;
-      if (f > s && ctx.position === 0) emit.marketBuy(0.01);
-      else if (f < s && ctx.position > 0) emit.closePosition();
-    },
-  };
-});
-
-const folds = wfr.runCsv('data/btcusdt_sample.csv', 'BTCUSDT');
-folds.forEach(f => console.log(f.foldIndex, f.testStats.returnPct));
-```
-
-`runCsv` throws an `LrvxError` with the reason when the CSV cannot be opened,
-a row cannot be parsed or the symbol is not registered. An empty array means
+`run_csv` raises an `LrvxError` with the reason when the CSV cannot be opened,
+a row cannot be parsed or the symbol is not registered. An empty list means
 the file was read and is too short for one fold.
 
 ## What you get back per fold
@@ -127,46 +94,14 @@ the file was read and is too short for one fold.
 
 The two `*_stats` blocks are the same shape as `BacktestRunner.run_csv`
 returns. Each values the position still open at the end of its own window,
-marked at that window's last close: `unrealized_pnl` (`unrealizedPnl` in
-Node) is `(mark - entry) * qty` for a long and `(entry - mark) * qty` for a
-short, with no exit fee, and `final_equity` (`finalEquity`) is
+marked at that window's last close: `unrealized_pnl` is
+`(mark - entry) * qty` for a long and `(entry - mark) * qty` for a short,
+with no exit fee, and `final_equity` is
 `initial_capital + net_pnl + unrealized_pnl`. `net_pnl` and `final_capital`
 stay the closed trades'. Compute aggregate statistics (mean / median / variance over
 folds) on the client side — the runner does not aggregate for you on
 purpose, since useful aggregates depend on what you are looking for
 (robustness vs. average performance vs. worst case).
-
-### C API
-
-`LrvxWalkForwardFold` has no field for the valuation, and its shape is
-fixed by the ABI. `lrvx_walk_forward_run_csv_result` runs the same folds as
-`lrvx_walk_forward_run_csv` and keeps them in an owned handle:
-
-```c
-LrvxWalkForwardResultHandle r = lrvx_walk_forward_run_csv_result(
-    registry, "data/btcusdt_sample.csv", "BTCUSDT", 0.0004, 10000.0, &cfg,
-    factory, user_data);
-if (r == NULL) { /* the reason is in lrvx_last_error_message() */ }
-
-uint32_t n = lrvx_walk_forward_result_folds(r, NULL, 0);  /* the count */
-LrvxWalkForwardFold* folds = malloc(n * sizeof *folds);
-lrvx_walk_forward_result_folds(r, folds, n);
-for (uint32_t i = 0; i < n; ++i)
-{
-  double open_at_test_end = lrvx_walk_forward_result_test_unrealized_pnl(r, i);
-  double equity_at_test_end = lrvx_walk_forward_result_test_final_equity(r, i);
-  /* _train_unrealized_pnl / _train_final_equity for the train leg */
-}
-free(folds);
-lrvx_walk_forward_result_destroy(r);
-```
-
-It fails where `lrvx_walk_forward_run_csv` does -- a CSV that cannot be
-opened or parsed, a symbol the registry does not hold, a NULL registry,
-path, config or factory -- with NULL and the reason in
-`lrvx_last_error_message()`. A file too short for one fold is a handle with
-zero folds and no error. A `fold_index` past the last fold reads 0 with no
-error.
 
 ## Full OHLCV path for `on_bar` strategies
 
@@ -259,9 +194,9 @@ strategy.
 
 ## What walk-forward does not do
 
-The per-fold optimisation above is C++ only. The Python and Node runners
-still take a fold-index factory and run one strategy per window; to optimise
-from a binding, run [grid search](grid-search.md) on each fold's train slice
+The per-fold optimisation above is C++ only. The Python runner
+takes a fold-index factory and runs one strategy per window; to optimise
+from Python, run [grid search](grid-search.md) on each fold's train slice
 yourself and evaluate the winner on test.
 
 The runner also has no pluggable objective: the in-sample ranking is

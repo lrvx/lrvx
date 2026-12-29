@@ -681,8 +681,7 @@ TEST(BacktestEconomics, NoLatencyModelFillsAtSubmitTimeControl)
 // in Engine backtest path: feed delay on event timestamps, order delay on
 // Executor submit, fill delay on OrderQueueTracker callback" and "end-to-end
 // backtest with known input -> expected fill timing". None of that shipped:
-// the four models exist and are reachable from every binding, but the only
-// consumers in the tree are the C API and the QuickJS bridge, `BacktestConfig`
+// the four models exist, but nothing in the backtest path reads them, `BacktestConfig`
 // has no `latency` field, and `SimulatedExecutor` has no setter for one.
 // `docs/how-to/backtest-with-latency.md` has since been rewritten to say so
 // ("These models are a sampling primitive ... `BacktestConfig` has no latency

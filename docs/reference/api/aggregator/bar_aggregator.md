@@ -276,7 +276,7 @@ and `BarAggregator<MyCustomPolicy>` will not instantiate.
 
 Two members are optional, declared as concepts in `aggregator/aggregation_policy.h`, and picked up
 by every aggregator at once — `BarAggregator`, `MultiTimeframeAggregator`, and the batch
-aggregators behind the C ABI and the Python bindings:
+aggregators behind the Python functions:
 
 | Member | Concept | Effect |
 |---|---|---|

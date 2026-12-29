@@ -96,7 +96,7 @@ WHOLE_FILES = [
     "LICENSE",
     ".clang-format",
     # The lite jobs live in ci.yml alongside ~40 others that reference
-    # directories this tree does not have (python/, connectors/, node/...).
+    # directories this tree does not have (python/, connectors/, demo/...).
     # Slicing the file down to just those jobs is publish-time work for
     # whoever cuts the real mirror; this rehearsal only has to prove the
     # *source* tree builds, and a workflow file that a cmake configure never

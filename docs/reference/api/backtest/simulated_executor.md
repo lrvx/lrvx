@@ -227,13 +227,12 @@ Where a runner's registry comes from:
 |--------|-----------------|
 | C++ `BacktestRunner` | the registry passed to `setSymbolRegistry`; without one, the symbol entries the `lrvx::Strategy` was built with |
 | C++ `BacktestRunner` with an `IStrategy` that is not an `lrvx::Strategy` | only a registry passed to `setSymbolRegistry` |
-| `WalkForwardRunner` folds (C++ and every binding) | the strategy each fold's factory returns, as above |
-| Python `BacktestRunner`, `lrvx_backtest_runner_create` (Node, Codon) | the registry they are constructed with |
+| `WalkForwardRunner` folds (C++ and Python) | the strategy each fold's factory returns, as above |
+| Python `BacktestRunner` | the registry it is constructed with |
 | Python `SimulatedExecutor` | the registry passed to `set_symbol_registry`; none by default |
-| Node `SimulatedExecutor`, `lrvx_simulated_executor_create` | nothing: no registry can be attached |
 | Bundle replay | a registry holding the manifest's `tick_size` |
 | `PaperBroker` | the registry it is given |
-| Vectorized `Engine.run` (Python, Node) | nothing: its symbols are names with no tick |
+| Vectorized `Engine.run` (Python) | nothing: its symbols are names with no tick |
 
 | Order type | Checked | Reject reason |
 |------------|---------|---------------|
@@ -261,10 +260,9 @@ Which tick applies:
 The flag exists because the 0.01 default is also a common real tick: a `SymbolInfo` holding 0.01
 cannot say by itself whether someone declared it. Any other tick can only have been set on purpose,
 so it counts as declared without the flag, and C++ code that sets `tickSize` to a venue's tick is
-checked without knowing the flag exists. Every binding sets the flag whenever a tick is passed:
-Python `add_symbol(tick_size=0.01)`, Node `addSymbol(exchange, name, 0.01)` and
-`lrvx_registry_add_symbol` with `0.01` (which Codon calls) are all checked. In C++ an explicit 0.01
-is checked only with `tickSizeKnown = true`.
+checked without knowing the flag exists. Python sets the flag whenever a tick is passed, so
+`add_symbol(..., tick_size=0.01)` is checked. In C++ an explicit 0.01 is checked only with
+`tickSizeKnown = true`.
 
 The flag is part of the registry entry: `registerSymbol(SymbolInfo)`, `getSymbolInfo`,
 `getAllSymbols`, `saveToFile` / `loadFromFile` and `serialize` / `deserialize` all keep it. A
@@ -299,12 +297,9 @@ emits `REJECTED` and never reaches the book; a replace whose new quantity is off
 | No registry attached | nothing |
 
 There is no default lot and no flag: a lot is declared by being positive. It is set through
-`SymbolInfo::lotSize` in C++, `add_symbol(..., lot_size=)` in Python,
-`addSymbol(exchange, name, tickSize, lotSize)` in Node and
-`lrvx_registry_add_symbol_with_lot` in the C API (which Codon calls). A QuickJS strategy registers
-its symbols without a tick and without a lot. A lot is the step only; a venue's minimum order size
-is a separate rule the simulator does not model. Fills the simulator sizes itself (a partial fill
-against a book level, a queue model's share) are not snapped to the lot.
+`SymbolInfo::lotSize` in C++ and `add_symbol(..., lot_size=)` in Python. A lot is the step only; a
+venue's minimum order size is a separate rule the simulator does not model. Fills the simulator
+sizes itself (a partial fill against a book level, a queue model's share) are not snapped to the lot.
 
 ### A tick or lot applied after the executor read the symbol
 
@@ -448,8 +443,7 @@ A percentage trailing trigger is snapped onto the symbol's tick, down for a sell
 A bar reports no depth, so a bar step drops the symbol's ladder: on bar data any size trades at the
 step price, and a stale book from an earlier update is not walked at prices the bar has left behind.
 
-The binding-level one-level feeds — the C API's `lrvx_simulated_executor_on_best_levels`, Python's
-`on_best_levels`, QuickJS's `onBestLevels` — land on `onTopOfBook`, not `onBookUpdate`: depth from
+Python's `on_best_levels` and `on_top_of_book` land on `onTopOfBook`, not `onBookUpdate`: depth from
 the last snapshot survives a one-level quote instead of being replaced by it. Callers that mixed
 `on_best_levels` with snapshot feeds and relied on the quote wiping the ladder get the touch
 semantics instead.

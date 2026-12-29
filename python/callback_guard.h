@@ -23,7 +23,7 @@
 //      when the Python callable raises or returns something that is not
 //      a bool -- lrvx_capi.h:47, "a call that was stopped this way
 //      returns its failure value", and a gate's failure value is the one
-//      that drops the signal (lrvx_capi_spec.hpp:2306).
+//      that drops the signal.
 //   3. The description survives. The text of the exception goes to the
 //      engine log at error level, which is the same sink
 //      lrvx.set_log_callback redirects into Python; with no callback

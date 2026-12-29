@@ -1,6 +1,6 @@
 # Execution algorithms (TWAP / VWAP / Iceberg / POV)
 
-A strategy emits a target intent ("buy 1.0 BTC over the next hour" or "sell into 5 percent of market volume"). The execution algorithm turns that intent into a stream of child orders. lrvx ships four of them. They live in the C++ engine and are exposed through every binding (Python, Node, Codon, QuickJS) with the same surface: `step(now_ns)` drives the state machine and yields any newly emitted child orders, the user dispatches them through whichever executor is running, and `report_fill(qty)` (plus `observe_volume(qty)` for POV) feeds state back so the next step makes the right decision.
+A strategy emits a target intent ("buy 1.0 BTC over the next hour" or "sell into 5 percent of market volume"). The execution algorithm turns that intent into a stream of child orders. lrvx ships four of them. They live in the C++ engine and have the same surface in Python: `step(now_ns, executor)` drives the state machine and submits the new child orders through `executor.submit_order`, and `report_fill(qty)` (plus `observe_volume(qty)` for POV) feeds state back so the next step makes the right decision.
 
 ## When to reach for which algo
 
@@ -15,76 +15,34 @@ All four track `target_qty`, `submitted_qty`, `filled_qty`, and `remaining_qty`.
 
 ## Quick start
 
-=== "Python"
+```python
+import lrvx
+from lrvx.execution_algos import TWAPExecutor
 
-    ```python
-    import lrvx
-    from lrvx.execution_algos import TWAPExecutor
+sim = lrvx.SimulatedExecutor()
 
-    sim = lrvx.SimulatedExecutor()
+twap = TWAPExecutor(
+    target_qty=10.0, side="buy", symbol=1,
+    duration_ns=3_600_000_000_000,
+    slice_count=12,
+)
 
-    twap = TWAPExecutor(
-        target_qty=10.0, side="buy", symbol=1,
-        duration_ns=3_600_000_000_000,
-        slice_count=12,
-    )
+def on_tick(now_ns):
+    twap.step(now_ns, sim)
+    if twap.is_done():
+        print(twap.submitted_qty, twap.filled_qty)
 
-    def on_tick(now_ns):
-        twap.step(now_ns, sim)
-        if twap.is_done():
-            print(twap.submitted_qty, twap.filled_qty)
-
-    def on_fill(qty):
-        twap.report_fill(qty)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    const twap = new lrvx.TWAPExecutor({
-      targetQty: 10, side: 'buy', symbol: 1,
-      durationNs: 3_600_000_000_000,
-      sliceCount: 12,
-    });
-
-    function onTick(nowNs) {
-      const children = twap.step(nowNs);
-      for (const c of children) sim.submitOrder(c.orderId, 'buy', c.price, c.qty, c.type, 1);
-      if (twap.isDone()) console.log(twap.submittedQty(), twap.filledQty());
-    }
-
-    function onFill(qty) { twap.reportFill(qty); }
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.execution_algos import TWAPExecutor, SIDE_BUY
-
-    twap = TWAPExecutor(10.0, SIDE_BUY, 1,
-                        3_600_000_000_000, 12)
-    n = twap.step(now_ns)
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    var twap = new lrvx.TWAPExecutor({
-        targetQty: 10, side: 'buy', symbol: 1,
-        durationNs: 3600000000000, sliceCount: 12,
-    });
-    var children = twap.step(nowNs);
-    ```
+def on_fill(qty):
+    twap.report_fill(qty)
+```
 
 The same pattern works for the other three algos. The only differences are the constructor arguments and what each one needs to know to make its decisions.
 
-In Node.js you submit the children yourself. A child carries `orderId`, `price`, `qty` and `type`; the side and the symbol are the ones you gave the algo. Always pass `c.type`: without it `submitOrder` sends a market order, and an iceberg slice meant to rest at its limit price takes the book instead.
+In C++ (`lrvx/execution/algos.h`) you submit the children yourself: `step(now_ns)` puts them into `pending()`, you send them and call `clearPending()`. Pass on the `type` of each child: an iceberg slice is meant to rest at its limit price.
 
 ## TWAP start time
 
-`TWAPExecutor` submits equal slices, one every `duration_ns // slice_count`. The first is due at `start_time_ns` (`startTimeNs` in JavaScript).
+`TWAPExecutor` submits equal slices, one every `duration_ns // slice_count`. The first is due at `start_time_ns`.
 
 - Left out, or 0: the schedule begins at the first `step`, whatever its `now_ns` is. That call submits one slice.
 - Any other value is a reading of the clock you pass to `step`. No slice goes out before it. A `step` that comes late submits every slice due by then at once, and so does the first `step` when the start time has already passed.

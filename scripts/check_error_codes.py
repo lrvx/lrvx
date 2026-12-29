@@ -39,8 +39,6 @@ _SOURCE_GLOBS = (
     "src/**/*.h",
     "python/**/*.cpp",
     "python/**/*.h",
-    "node/**/*.cpp",
-    "node/**/*.h",
     "tests/**/*.cpp",
 )
 

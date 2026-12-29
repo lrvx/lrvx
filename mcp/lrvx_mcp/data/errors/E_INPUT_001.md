@@ -22,25 +22,18 @@ binary-log writer — `DataWriter` (offline writing) and
 `BinaryLogRecorderHook` (recording a live engine). Pass one of the two
 accepted spellings:
 
-=== "Python"
-    ```python
-    import lrvx
+```python
+import lrvx
 
-    writer = lrvx.DataWriter("out", compression="lz4")        # or "none"
+writer = lrvx.DataWriter("out", compression="lz4")        # or "none"
 
-    rec = lrvx.BinaryLogRecorderHook(
-        "out",
-        compression="lz4",
-        exchange_name="bybit",
-        instrument_type="perpetual",
-    )
-    ```
-
-Node.js never raises this code. `new lrvx.DataWriter(dir, maxSegmentMb,
-exchangeId)` takes no compression argument and always writes
-uncompressed; `new lrvx.BinaryLogRecorderHook(dir, maxSegmentMb,
-exchangeId, compression)` does take one, but rejects a bad value with a
-plain `TypeError` (`compression must be "none" or "lz4"`).
+rec = lrvx.BinaryLogRecorderHook(
+    "out",
+    compression="lz4",
+    exchange_name="bybit",
+    instrument_type="perpetual",
+)
+```
 
 ## Common causes
 

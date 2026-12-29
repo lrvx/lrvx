@@ -388,9 +388,8 @@ def heatmap_html(
 ) -> str:
     """Render a heatmap of a 2D array as a self-contained HTML string.
 
-    The render lives in C++ (``lrvx::report::renderHeatmapHtml``) and is
-    shared with the Node and Codon bindings, so all three languages
-    produce byte-identical output for the same input. Inline SVG only —
+    The render lives in C++ (``lrvx::report::renderHeatmapHtml``), so both
+    languages produce byte-identical output for the same input. Inline SVG only —
     no external assets, no scripts beyond ``<title>`` tooltips.
 
     ``z`` is row-major (list of lists, or any 2D iterable). Row and

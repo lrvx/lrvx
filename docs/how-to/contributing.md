@@ -25,8 +25,9 @@ checkout:
 git config core.hooksPath scripts
 ```
 
-It needs `pip install pyyaml libclang` besides clang-format. A commit that
-changes `python/*.h` or `python/*.cpp` also needs a built `_lrvx` module.
+The packages it needs are in
+[Before you push](https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#before-you-push).
+A commit that changes `python/*.h` or `python/*.cpp` also needs a built `_lrvx` module.
 
 ## Pull Request Process
 
@@ -68,19 +69,23 @@ Artefact selection uses the `LRVX_BUILD_*` prefix; behaviour switches keep `LRVX
 | `LRVX_BUILD_BENCHMARKS` | `OFF` | Build benchmark binaries |
 | `LRVX_BUILD_DEMO` | `OFF` | Build demo application |
 | `LRVX_BUILD_TOOLS` | `OFF` | Build command-line tools (preagg_bars, etc.) |
-| `LRVX_BUILD_PYTHON` | `OFF` | Build Python bindings |
-| `LRVX_BUILD_NODE` | `OFF` | Build Node.js bindings (out-of-tree via npm; CMake does not invoke npm) |
-| `LRVX_BUILD_CAPI` | `OFF` | Build the C API shared library (implies `LRVX_ENABLE_BACKTEST`) |
-| `LRVX_BUILD_CODON` | `OFF` | Build Codon strategy support (requires `LRVX_BUILD_CAPI=ON`) |
-| `LRVX_BUILD_QUICKJS` | `OFF` | Build QuickJS strategy support (requires `LRVX_BUILD_CAPI=ON`) |
+| `LRVX_BUILD_PYTHON` | `OFF` | Build the Python module |
+| `LRVX_BUILD_CAPI` | `OFF` | Build the internal C layer that the runner tests link. Not a public API (implies `LRVX_ENABLE_BACKTEST`) |
+| `LRVX_BUILD_VENUE` | `ON` | Build the venue module: matching engine, clearing, venue risk (implies `LRVX_ENABLE_BACKTEST`) |
+| `LRVX_VENUE_LITE` | `OFF` | Build only the venue, see [Build profiles](../venue/build-profiles.md) |
 | `LRVX_BUILD_CONNECTORS` | `OFF` | Build the native exchange connectors module |
 | `LRVX_CONNECTORS` | `""` | Semicolon-separated venue subset; empty = every venue under `connectors/src/` |
-| `LRVX_ENABLE_BACKTEST` | `OFF` | Build backtest module (simulated execution) |
+| `LRVX_ENABLE_BACKTEST` | `OFF` | Build backtest module (simulated execution). `LRVX_BUILD_VENUE=ON`, the default, turns it on |
 | `LRVX_ENABLE_LZ4` | `ON` | Enable LZ4 compression for binary logs |
+| `LRVX_VENDOR_LZ4` | `OFF` | Compile lz4 from source into lrvx instead of linking the system one |
 | `LRVX_ENABLE_CPU_AFFINITY` | `OFF` | Enable CPU affinity and NUMA functionality |
+| `LRVX_ENABLE_ONNX` | `OFF` | Enable ONNX Runtime inference nodes |
+| `LRVX_ENABLE_AF_XDP` | `OFF` | Enable the AF_XDP receive path |
+| `LRVX_FIX_TLS` | `OFF` | Build the TLS channel of the FIX initiator (needs OpenSSL) |
 | `LRVX_ENABLE_TRACY` | `OFF` | Enable Tracy profiler integration |
 | `LRVX_ENABLE_DEV_SETUP` | `OFF` | Install pre-commit hook automatically |
 | `LRVX_NATIVE` | `ON` | Compile Release with `-march=native`. Turn OFF for distributable artifacts |
+| `LRVX_LTO` | `ON` | Link-time optimisation in Release builds. Turn OFF for faster links |
 
 Enable with:
 

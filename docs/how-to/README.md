@@ -10,7 +10,6 @@ Solve specific problems. Assumes you know the basics.
 | [Project layout](project-layout.md) | What a scaffolded project contains and where each piece belongs |
 | [Strategy classes](strategy-classes.md) | Structure strategy code idiomatically |
 | [Strategy hot-reload](strategy-hot-reload.md) | Swap a strategy at runtime without dropping connections |
-| [TypeScript strategy authoring](typescript-strategy-authoring.md) | Write strategies as TS classes with `@strategy` / `@onTrade` decorators |
 | [CCXT adapter](ccxt-adapter.md) | Connect to an exchange via the CCXT bridge |
 
 ## Backtesting and analysis
@@ -85,7 +84,6 @@ Solve specific problems. Assumes you know the basics.
 | [Trade on Hyperliquid from C++](hyperliquid.md) | Orders, TWAP, trailing stop and dead man's switch through the executor; the private user stream; every info request, exchange action and websocket feed |
 | [Price a DEX swap](price-a-dex-swap.md) | Constant-product and concentrated-liquidity quote maths |
 | [Route, arb, and ingest DEX pools](route-and-arb-dex-pools.md) | Multi-hop routing, arb detection, and pool-tape replay |
-| [Price and backtest DEX pools on Node](dex-on-node.md) | The same AMM surface from the Node binding |
 | [Inspect a running engine over MCP](mcp-runtime-inspection.md) | Read positions / PnL / kill-switch from a running engine via an AI client |
 | [Paper trading](paper-trading.md) | Drive a strategy off live data but route orders to a simulator |
 | [Reproducibility bundles](reproducibility-bundles.md) | Pack strategy + tape + expected output into a single tarball; replay and compare the fills field by field |

@@ -1,31 +1,61 @@
 [![CI](https://github.com/lrvx/lrvx/actions/workflows/ci.yml/badge.svg)](https://github.com/lrvx/lrvx/actions)
 [![Docs](https://img.shields.io/badge/docs-site-blue)](https://docs.lrvx.dev)
 [![PyPI](https://img.shields.io/pypi/v/lrvx?v=1)](https://pypi.org/project/lrvx/)
-[![npm](https://img.shields.io/npm/v/@lrvx/lrvx)](https://www.npmjs.com/package/@lrvx/lrvx)
 
 ## lrvx
 
 lrvx is a framework for building trading systems.
 
-Strategies, backtests, paper trading, and live execution sit behind one toolkit. AI agents discover the surface and drive it end-to-end through an MCP control plane. One strategy class runs backtest, paper, and live. Bindings for Python, Node.js, Codon, embedded JavaScript, and a stable C API.
+Write strategies in Python, or in C++ when you need compiled code. One C++ engine is behind both: the same order books, indicators, bar aggregation and fill simulation.
+
+Backtests, paper trading and live execution sit behind one toolkit. In Python, one strategy class runs all three. AI agents can look up the API and drive a running engine through an MCP server.
 
 Documentation is available at [docs.lrvx.dev](https://docs.lrvx.dev)
 
-## Language bindings
+## Install
 
 | Language | Install | Docs |
 |----------|---------|------|
-| Python | `pip install lrvx` | [reference](https://docs.lrvx.dev/reference/python/) |
-| Node.js | `npm install @lrvx/lrvx` | [reference](https://docs.lrvx.dev/reference/node/) |
-| Codon | build from source | [reference](https://docs.lrvx.dev/reference/codon/) |
-| JavaScript (embedded) | bundled with C++ build | [reference](https://docs.lrvx.dev/reference/quickjs/) |
-| C API | `liblrvx_capi.so` | [reference](https://docs.lrvx.dev/reference/api/capi/lrvx_capi/) |
+| Python | `pip install lrvx` | [quickstart](https://docs.lrvx.dev/tutorials/python-quickstart/), [reference](https://docs.lrvx.dev/reference/python/) |
+| C++ | build from source with CMake | [quickstart](https://docs.lrvx.dev/tutorials/quickstart/), [reference](https://docs.lrvx.dev/reference/api/) |
 
-All bindings expose the same strategy API, indicators, order books, backtesting, and data I/O. The C API is the integration point for adding support for any other language.
+The Python package needs Python 3.10 or newer. The C++ build needs a C++23 compiler and CMake 3.22 or newer.
+
+## A strategy
+
+```python
+import lrvx
+
+registry = lrvx.SymbolRegistry()
+btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
+
+class SMACross(lrvx.Strategy):
+    def __init__(self, symbols):
+        super().__init__(symbols)
+        self.fast = lrvx.SMA(10)
+        self.slow = lrvx.SMA(30)
+
+    def on_trade(self, ctx, trade):
+        f = self.fast.update(trade.price)
+        s = self.slow.update(trade.price)
+        if f is None or s is None:
+            return
+        if f > s and ctx.is_flat():
+            self.market_buy(0.01)
+        elif f < s and ctx.is_long():
+            self.close_position()
+
+bt = lrvx.BacktestRunner(registry, fee_rate=0.0004, initial_capital=10_000)
+bt.set_strategy(SMACross([btc]))
+stats = bt.run_csv("btcusdt_1m.csv", "BTCUSDT")
+print(stats["return_pct"], stats["sharpe_ratio"], stats["max_drawdown_pct"])
+```
+
+A C++ strategy has the same callbacks. [Your first strategy](https://docs.lrvx.dev/tutorials/first-strategy/) shows both side by side.
 
 ## AI companion
 
-`lrvx-mcp` is a Model Context Protocol server that gives AI coding agents (Cursor, Claude Code, Cline) grounded access to the lrvx surface — symbol lookups across bindings, scaffolders, indicator and backtest tools, full-text doc search.
+`lrvx-mcp` is a Model Context Protocol server that gives AI coding agents (Cursor, Claude Code, Cline) grounded access to the lrvx surface — C++ and Python symbol lookups, scaffolders, indicator and backtest tools, full-text doc search.
 
 ```bash
 pip install lrvx-mcp
@@ -43,7 +73,7 @@ Beyond trading on a market, lrvx can be one: the optional [`venue/`](./venue/) m
 
 ## Build options
 
-The CMake options that gate every optional artefact (bindings, demo, tools, tests, benchmarks, connectors) are catalogued in [`docs/build/feature-flags.md`](https://docs.lrvx.dev/build/feature-flags/). Defaults are OFF so a bare `cmake -B build` produces only the core C++ static library.
+The CMake options are catalogued in [`docs/build/feature-flags.md`](https://docs.lrvx.dev/build/feature-flags/). The Python module, the demo, the tools, the tests, the benchmarks and the connectors are off by default. The venue module is on, and it turns the backtest code on with it, so a bare `cmake -B build` configures the C++ engine library and the venue library.
 
 ## Commercial Services
 

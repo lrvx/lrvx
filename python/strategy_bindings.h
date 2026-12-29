@@ -764,8 +764,8 @@ class PyStrategyBase
     throw lrvx::LrvxError(
         "E_SYM_001",
         "Symbol '" + symbol.value() +
-            "' is not registered. Add it via Engine.add_symbol() "
-            "before referencing it.");
+            "' is not registered with this strategy. Pass it in "
+            "Strategy(symbols).");
   }
 
   uint32_t _resolve(std::optional<uint32_t> symbol) const
@@ -2776,10 +2776,8 @@ class PyBacktestRunner
  public:
   // ts is nanoseconds by contract, not a magnitude-guessed unit: the same
   // contract as lrvx_backtest_runner_run_ohlcv's timestamps_ns parameter
-  // (src/capi/lrvx_capi.cpp), Node's runOhlcv (BigInt64Array passed straight
-  // through to that C ABI call), and Codon's run_ohlcv ("timestamps in
-  // nanoseconds" per its docstring, same passthrough). This binding used to
-  // be the odd one out, running every value through the CSV reader's
+  // (src/capi/lrvx_capi.cpp). This used to run every value through the CSV
+  // reader's
   // seconds/ms/us/ns magnitude guess -- see run_bars's identical fix a few
   // lines below for the exact hazard (a legitimate sub-1e12ns value read as
   // seconds and rescaled by another 1e9, overflowing int64_t).
@@ -3287,9 +3285,8 @@ class PyBacktestRunner
       throw lrvx::LrvxError(
           "E_SYM_001",
           "Symbol '" + sym +
-              "' is not registered. Register it via "
-              "BacktestRunner.set_strategy(...) or by calling "
-              "Engine.add_symbol() before running.");
+              "' is not registered. Add it to the runner's registry with "
+              "SymbolRegistry.add_symbol() before running.");
     }
     return *opt;
   }
@@ -3335,7 +3332,7 @@ class PyBacktestRunner
   static std::vector<OhlcvBacktestReader::Bar> loadCsv(const std::string& path, uint32_t id)
   {
     std::vector<OhlcvBacktestReader::Bar> bars;
-    util::readOhlcvCsv(path, util::CsvColumns::CloseOnly, util::CsvHeader::Skip,
+    util::readOhlcvCsv(path, util::CsvColumns::CloseOnly,
                        [&](const util::OhlcvCsvRow& row)
                        { bars.push_back({row.timestampNs, Price::fromDouble(row.close).raw(), id}); });
     return bars;
@@ -4136,7 +4133,7 @@ inline void bindStrategy(py::module_& m)
              // Accepts a lrvx.TraceRecorder or None. The TraceRecorder
              // wraps a `lrvx::run::TraceRecorder*` reachable through its
              // `_handle()` accessor; we pass the raw pointer through the
-             // C ABI so every binding shares one auto-capture path.
+             // C ABI.
              if (recorder.is_none())
              {
                lrvx_runner_attach_trace_recorder(r._runner_handle(), nullptr);

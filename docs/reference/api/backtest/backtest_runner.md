@@ -107,9 +107,6 @@ runner consumes either: there is no strategy or subscriber callback for them and
 `eventCount`, and are otherwise skipped -- counted per kind in `state().optionQuoteCount` and
 `state().poolStateCount`, with one warning logged on the first. The Python `run_tape` /
 `run_tapes` / `run_tape_bars_on_ticks` stats report the same counts as `skipped_option_quotes` and
-`skipped_pool_states`, the C API's `LrvxBacktestStats` as `optionQuoteCount` and `poolStateCount`
-(0 for a run that read no tape), Node's run stats as `skippedOptionQuotes` and
-`skippedPoolStates`, and Codon's `BacktestStats` as `skipped_option_quotes` and
 `skipped_pool_states`. To use the records, read the tape's option quotes directly
 (`DataReader.read_option_quotes_from`) or drive pool state through `PoolStateReplay`.
 
@@ -227,7 +224,7 @@ const SymbolRegistry* symbolRegistry() const noexcept;
 
 `setStrategy` connects the strategy to receive market events. Use `addMarketDataSubscriber` to add additional subscribers (e.g., bar aggregators, analytics).
 
-The simulator reads each symbol's tick and rejects an order priced off a known tick the way a venue rejects it (see [SimulatedExecutor](./simulated_executor.md#order-prices-and-the-tick)). By default a C++ `BacktestRunner` takes the ticks from the strategy: an `lrvx::Strategy` keeps a copy of each symbol's registry entry from its constructor (`symbolInfos()`), so the same strategy and data are checked the same way in C++ as in the Python, Node and Codon `BacktestRunner` and `lrvx_backtest_runner_create`, which pass the registry they are constructed with. The copy means the registry does not have to outlive the strategy. It is not frozen: a tick or lot a connector applies to the strategy's registry afterwards (`applyVenueTick` / `applyVenueLot`) is the one the runner's executor checks the next order against, whether it was applied before or after `setStrategy`.
+The simulator reads each symbol's tick and rejects an order priced off a known tick the way a venue rejects it (see [SimulatedExecutor](./simulated_executor.md#order-prices-and-the-tick)). By default a C++ `BacktestRunner` takes the ticks from the strategy: an `lrvx::Strategy` keeps a copy of each symbol's registry entry from its constructor (`symbolInfos()`), so the same strategy and data are checked the same way in C++ as in the Python `BacktestRunner`, which passes the registry it is constructed with. The copy means the registry does not have to outlive the strategy. It is not frozen: a tick or lot a connector applies to the strategy's registry afterwards (`applyVenueTick` / `applyVenueLot`) is the one the runner's executor checks the next order against, whether it was applied before or after `setStrategy`.
 
 `setSymbolRegistry` overrides that source, whether it is called before or after `setStrategy`; `nullptr` goes back to the strategy's symbols, and `symbolRegistry()` returns the one in use. A strategy that implements `IStrategy` directly, without deriving from `lrvx::Strategy`, carries no symbol entries: its orders are checked only when a registry is passed here. A venue stack attached with `setSimulatedExecutor` reads the same source. `WalkForwardRunner` builds a runner per fold and gets the same default from the strategy each fold's factory returns.
 

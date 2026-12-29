@@ -12,16 +12,6 @@ Replay an SMA crossover strategy against historical data and read the stats out.
 
     Or build from source: `cmake -B build -DLRVX_BUILD_PYTHON=ON -DLRVX_ENABLE_BACKTEST=ON && cmake --build build` and put `build/python` on `PYTHONPATH`.
 
-=== "Node.js"
-
-    ```bash
-    npm install @lrvx/lrvx
-    ```
-
-=== "Codon"
-
-    Build lrvx with `-DLRVX_BUILD_CAPI=ON -DLRVX_ENABLE_BACKTEST=ON`, then point Codon at `codon/lrvx`.
-
 === "C++"
 
     ```bash
@@ -56,65 +46,6 @@ A 10/20 SMA crossover. Buy when fast crosses above slow, sell on the reverse.
             if above and not self.prev_above and ctx.is_flat():
                 self.market_buy(self.size)
             elif not above and self.prev_above and ctx.is_long():
-                self.market_sell(self.size)
-            self.prev_above = above
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    class SmaCrossover {
-      constructor(symbols, fast = 10, slow = 20, size = 1.0) {
-        this.symbols = symbols;
-        this.fast = fast; this.slow = slow; this.size = size;
-        this.prices = []; this.prevAbove = false;
-      }
-      onTrade(ctx, trade, emit) {
-        this.prices.push(trade.price);
-        if (this.prices.length > this.slow) this.prices.shift();
-        if (this.prices.length < this.slow) return;
-        const fastSma = this.prices.slice(-this.fast).reduce((a,b)=>a+b)/this.fast;
-        const slowSma = this.prices.reduce((a,b)=>a+b)/this.slow;
-        const above = fastSma > slowSma;
-        if (above && !this.prevAbove && ctx.position === 0) emit.marketBuy(this.size);
-        else if (!above && this.prevAbove && ctx.position > 0) emit.marketSell(this.size);
-        this.prevAbove = above;
-      }
-    }
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.strategy import Strategy
-    from lrvx.context import SymbolContext
-    from lrvx.types import TradeData
-    from lrvx.indicators import SMA
-
-    class SmaCrossover(Strategy):
-        fast: SMA
-        slow: SMA
-        size: float
-        prev_above: bool
-
-        def __init__(self, symbols: List[int], fast_n: int = 10, slow_n: int = 20, size: float = 1.0):
-            super().__init__(symbols)
-            self.fast = SMA(fast_n)
-            self.slow = SMA(slow_n)
-            self.size = size
-            self.prev_above = False
-
-        def on_trade(self, ctx: SymbolContext, trade: TradeData):
-            f = self.fast.update(trade.price.to_double())
-            s = self.slow.update(trade.price.to_double())
-            if not self.slow.ready:
-                return
-            above = f > s
-            if above and not self.prev_above and self.position() == 0.0:
-                self.market_buy(self.size)
-            elif not above and self.prev_above and self.position() > 0.0:
                 self.market_sell(self.size)
             self.prev_above = above
     ```
@@ -182,37 +113,6 @@ A 10/20 SMA crossover. Buy when fast crosses above slow, sell on the reverse.
           f"DD {stats['max_drawdown_pct']:.2f}%")
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const reg = new lrvx.SymbolRegistry();
-    const btc = reg.addSymbol("binance", "BTCUSDT", 0.01);
-
-    const strat = new SmaCrossover([btc]);
-    const bt = new lrvx.BacktestRunner(reg, 0.0004, 10000);
-    bt.setStrategy(strat);
-
-    const stats = bt.runCsv("data/btcusdt_1m.csv", "BTCUSDT");
-    console.log(`Final $${stats.finalCapital.toFixed(2)}  return ${stats.returnPct.toFixed(2)}%  ` +
-                `trades ${stats.totalTrades}  Sharpe ${stats.sharpeRatio.toFixed(2)}  ` +
-                `DD ${stats.maxDrawdownPct.toFixed(2)}%`);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.runner import BacktestRunner
-
-    reg = ...                                # see lrvx.engine in your runner code
-    btc = reg.add_symbol("binance", "BTCUSDT", 0.01)
-
-    strat = SmaCrossover([btc])
-    bt = BacktestRunner(reg, fee_rate=0.0004, initial_capital=10_000.0)
-    bt.set_strategy(strat)
-    stats = bt.run_csv("data/btcusdt_1m.csv", "BTCUSDT")
-    print(f"Final ${stats.final_capital:.2f}  return {stats.return_pct:.2f}%")
-    ```
-
 === "C++"
 
     ```cpp
@@ -256,24 +156,6 @@ runs in the memory its bars need.
                              slippage_model="fixed_bps", slippage_bps=1.0)
     bt.set_strategy(strat)
     stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const bt = new lrvx.BacktestRunner(reg, 0.0004, 10000,
-        {slippageModel: "fixed_bps", slippageBps: 1.0});
-    bt.setStrategy(strat);
-    const stats = bt.runTapeBars("data/tape", 300, "BTCUSDT");
-    ```
-
-=== "Codon"
-
-    ```python
-    bt = BacktestRunner(reg, 0.0004, 10_000.0,
-                        slippage_model="fixed_bps", slippage_bps=1.0)
-    bt.set_strategy(strat)
-    stats = bt.run_tape_bars("data/tape", 300.0, "BTCUSDT")
     ```
 
 === "C++"
@@ -334,18 +216,6 @@ is fed the tape's own trades and book records, as `run_tape` feeds it.
 
     ```python
     stats = bt.run_tape_bars_on_ticks("data/tape", interval_seconds=300, symbol="BTCUSDT")
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const stats = bt.runTapeBarsOnTicks("data/tape", 300, "BTCUSDT");
-    ```
-
-=== "Codon"
-
-    ```python
-    stats = bt.run_tape_bars_on_ticks("data/tape", 300.0, "BTCUSDT")
     ```
 
 === "C++"
@@ -409,26 +279,23 @@ Final $10245.30  return 2.45%  trades 47  Sharpe 1.23  DD 3.21%
 ### Two stats shapes, one set of key names
 
 Every producer names the risk ratios the same way: `sharpe_ratio` /
-`sortino_ratio` / `calmar_ratio` in Python and Codon, `sharpeRatio` /
-`sortinoRatio` / `calmarRatio` in Node. The C++ `BacktestStats` field name is
-the source both are derived from, so the snake_case to camelCase rule holds
-with no exceptions.
+`sortino_ratio` / `calmar_ratio` in Python, `sharpeRatio` / `sortinoRatio` /
+`calmarRatio` in the C++ `BacktestStats`.
 
 What still differs between producers is the *field set*, not the names:
 
 | Producer | Field set |
 |---|---|
-| `BacktestRunner.run_csv` / `run_ohlcv` / `run_bars` / `run_tape` / `run_tapes` / `run_tape_bars` / `run_tape_bars_on_ticks` | Headline metrics plus all three risk ratios; the tape runs `run_tape`, `run_tapes` and `run_tape_bars_on_ticks` add `skipped_option_quotes` and `skipped_pool_states` (Node: `skippedOptionQuotes` / `skippedPoolStates` on every run) |
+| `BacktestRunner.run_csv` / `run_ohlcv` / `run_bars` / `run_tape` / `run_tapes` / `run_tape_bars` / `run_tape_bars_on_ticks` | Headline metrics plus all three risk ratios; the tape runs `run_tape`, `run_tapes` and `run_tape_bars_on_ticks` add `skipped_option_quotes` and `skipped_pool_states` |
 | `BacktestResult.stats()` | The full set |
-| `GridSearch.run()[i]["stats"]` | Python: whatever the factory returned (normally the `run_*` shape). Node: the fold shape |
+| `GridSearch.run()[i]["stats"]` | Whatever the factory returned (normally the `run_*` shape) |
 | `WalkForwardRunner` fold stats | The fold shape: the `run_*` set minus `avg_win` / `avg_loss` |
 
 `BacktestResult.stats()` is the only one carrying the full metric set:
 `time_weighted_return`, `avg_win_loss_ratio`, `max_consecutive_wins` /
 `max_consecutive_losses`, `avg_trade_duration_ns` /
 `median_trade_duration_ns` / `max_trade_duration_ns`, `start_time_ns` and
-`end_time_ns`. In Node these three shapes are the `BacktestStats`,
-`RunnerStats` and `FoldStats` interfaces in `index.d.ts`.
+`end_time_ns`.
 
 ## Fees: one rate, or one per side
 
@@ -491,9 +358,7 @@ give you is a venue's 30-day volume tiering — for that see
 
 ## Pre-aggregated bars (faster replay)
 
-For repeated parameter sweeps over the same data, pre-aggregate bars once and replay them. Python (`run_bars`), Node.js (`runBars`) and Codon (`run_bars`) all take closed OHLC bars; C++ has dedicated mmap storage.
-
-`runBars` is implemented by the Node addon but is not declared in `index.d.ts`, so TypeScript callers need a cast.
+For repeated parameter sweeps over the same data, pre-aggregate bars once and replay them. `run_bars` in Python takes arrays of closed OHLC bars; C++ has dedicated mmap storage.
 
 === "Python"
 
@@ -505,13 +370,6 @@ For repeated parameter sweeps over the same data, pre-aggregate bars once and re
         open  = opens,  high = highs, low = lows, close = closes, volume = vols,
         symbol = "BTCUSDT",
     )
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    // startNs / endNs are BigInt64Array; OHLCV arrays are Float64Array.
-    bt.runBars(startNs, endNs, opens, highs, lows, closes, vols, "BTCUSDT");
     ```
 
 === "C++"

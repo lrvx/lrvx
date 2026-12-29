@@ -15,16 +15,15 @@ is constant, near-constant, or otherwise lacks variation.
 
 Check the input variance and the lag specification:
 
-=== "Python"
-    ```python
-    import numpy as np
+```python
+import numpy as np
 
-    print(f"variance: {np.var(prices)}")
-    print(f"unique values: {len(np.unique(prices))}")
+print(f"variance: {np.var(prices)}")
+print(f"unique values: {len(np.unique(prices))}")
 
-    # Reduce lag count if the series is short relative to max_lag.
-    result = lrvx.adf(prices, max_lag=4, regression="c")
-    ```
+# Reduce lag count if the series is short relative to max_lag.
+result = lrvx.adf(prices, max_lag=4, regression="c")
+```
 
 ## Common causes
 

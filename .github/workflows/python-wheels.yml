@@ -237,9 +237,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Verify bundled data is in sync
-        run: |
-          pip install pyyaml libclang
-          python scripts/sync_mcp_data.py --check
+        run: python scripts/sync_mcp_data.py --check
       - name: Generate docs.fts.sqlite into the package tree
         # The committed artifacts just passed --check, so this write
         # run only creates the FTS index; `python -m build` then packs

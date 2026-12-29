@@ -7,18 +7,23 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | Job | Platform | Compiler | Build Type | Description |
 |-----|----------|----------|------------|-------------|
 | `format-check` | ubuntu-latest | - | - | Validates code formatting with clang-format |
-| `verify-docs-current` | ubuntu-latest | - | - | Regenerates indicator docs, `llms.txt` / `llms-full.txt`, and checks `node/index.d.ts` exports and class members against the C++ binding |
-| `linux-gcc` | Ubuntu 24.04 | GCC 14 | Release | Main Linux build |
+| `verify-docs-current` | ubuntu-latest | - | - | Checks that the docs and the generated files match the code, then builds the Python module and runs the `lrvx-mcp` tests |
+| `linux-gcc` | Ubuntu 24.04 | GCC 14 | Release | Main Linux build: the C++ tests, the Python tests and type stubs, the examples from the docs, the demo |
 | `linux-clang` | Ubuntu 24.04 | Clang 18 + libc++ | Release | Clang with libc++ standard library |
 | `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan, UBSan and TSan: memory errors, undefined behavior, data races |
 | `macos` | macOS latest | Apple Clang | Release | macOS compatibility, with UBSan (nightly, or by label) |
 | `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain, without link-time optimisation |
 | `windows-lto` | Windows latest | MSVC | Release | The same with link-time optimisation, as in the released packages (nightly, or by label) |
 | `windows-clang-cl` | Windows latest | Clang-CL | Release | Windows with Clang frontend |
-| `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | Weekly CPU affinity tests (scheduled) |
 | `connectors-build` | Ubuntu 24.04 | GCC 14 | Release | Native exchange connectors module |
+| `venue-gate-reachability` | Ubuntu 24.04 | Clang 18 | - | Reads the code of the venue without building it: every path into matching applies its pre-trade checks |
+| `venue-optional` | Ubuntu 24.04 | GCC 14 | Release | One build without the venue module, one with its engine and without its network part |
+| `venue-lite` | Ubuntu 24.04 | GCC 14 | Release | The `LRVX_VENUE_LITE` profile: the venue and nothing else |
+| `venue-lite-standalone` | Ubuntu 24.04 | GCC 14 | Release | The same profile from a copy that holds only the files of the venue |
+| `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | CPU affinity tests (weekly) |
+| `venue-deep-fuzz` | Ubuntu 24.04 | GCC 14 | Release | The venue fuzz tests with many more commands (weekly) |
 
-A second workflow, `.github/workflows/build-matrix.yml`, configures and builds on ubuntu-24.04 in eight flag combinations so a default-OFF assumption cannot silently rot. It covers flag isolation; `ci.yml` covers platform coverage.
+A second workflow, `.github/workflows/build-matrix.yml`, configures and builds on ubuntu-24.04 in six flag combinations: `minimal-core`, `tests-only`, `python-only`, `capi-only`, `connectors-bybit-only` and `production-typical`. An option that is off by default would otherwise break without anyone seeing it. `build-matrix.yml` checks the options one by one, `ci.yml` checks the platforms.
 
 ## Build Configuration
 

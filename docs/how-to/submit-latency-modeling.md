@@ -25,10 +25,9 @@ Two `BacktestConfig` knobs:
 
 RNG sampling shares `cancelAckSeed`.
 
-`BacktestRunner` takes the pair as constructor arguments
-(`submit_ack_latency_ns`, `submit_ack_jitter_ns`; Node
-`submitAckLatencyNs`, `submitAckJitterNs`) and applies them to its built-in
-executor; `PaperBroker` passes them on from
+In Python, `BacktestRunner` takes the pair as constructor arguments
+(`submit_ack_latency_ns`, `submit_ack_jitter_ns`) and applies them to its
+built-in executor; `PaperBroker` passes them on from
 `runner_options={"submit_ack_latency_ns": ..., "submit_ack_jitter_ns": ...}`.
 A `SimulatedExecutor` you drive yourself takes them through
 `set_submit_ack_latency(latency_ns, jitter_ns=0)`.
@@ -44,23 +43,6 @@ A `SimulatedExecutor` you drive yourself takes them through
 
     ex = lrvx.SimulatedExecutor()
     ex.set_submit_ack_latency(5_000_000, 2_000_000)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const bt = new lrvx.BacktestRunner(reg, 0.0004, 10_000,
-        {submitAckLatencyNs: 5_000_000, submitAckJitterNs: 2_000_000});
-
-    const ex = new lrvx.SimulatedExecutor();
-    ex.setSubmitAckLatency(5_000_000, 2_000_000);
-    ```
-
-=== "Codon"
-
-    ```python
-    bt = BacktestRunner(reg, 0.0004, 10_000.0,
-                        submit_ack_latency_ns=5_000_000, submit_ack_jitter_ns=2_000_000)
     ```
 
 === "C++"

@@ -1,6 +1,6 @@
 # Parameter optimization with grid search
 
-Find good strategy parameters by sweeping a grid and ranking results. The pattern is the same in every binding: define a grid, run a backtest per combination, rank by your chosen metric.
+Find good strategy parameters by sweeping a grid and ranking results. The pattern is the same in Python and C++: define a grid, run a backtest per combination, rank by your chosen metric.
 
 ## Quick start
 
@@ -32,31 +32,6 @@ Find good strategy parameters by sweeping a grid and ranking results. The patter
     ```
 
     For parallelism, wrap `run_one` in `multiprocessing.Pool` or `concurrent.futures.ProcessPoolExecutor`. Use processes, not threads: a Python strategy's callbacks run under the GIL, so threads take turns and give no speedup.
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    function runOne(fast, slow) {
-      const reg = new lrvx.SymbolRegistry();
-      const btc = reg.addSymbol("binance", "BTCUSDT", 0.01);
-      const strat = new SmaCrossover([btc], fast, slow);
-      const bt = new lrvx.BacktestRunner(reg, 0.0004, 10_000);
-      bt.setStrategy(strat);
-      return bt.runCsv("data/btcusdt_1m.csv", "BTCUSDT");
-    }
-
-    const rows = [];
-    for (const fast of [5, 10, 15, 20]) {
-      for (const slow of [20, 30, 40, 50]) {
-        if (fast >= slow) continue;
-        rows.push({ fast, slow, ...runOne(fast, slow) });
-      }
-    }
-    rows.sort((a, b) => b.sharpeRatio - a.sharpeRatio);
-    console.log(rows.slice(0, 5));
-    ```
 
 === "C++"
 
@@ -94,15 +69,15 @@ Find good strategy parameters by sweeping a grid and ranking results. The patter
 
 Keys below are for the dict returned by `BacktestRunner.run_csv` / `run_ohlcv` / `run_bars` / `run_tape` / `run_tapes`, which is what the examples on this page rank on.
 
-| Metric | Python | Node.js | C++ (`RankMetric::*`) |
-|---|---|---|---|
-| Sharpe | `sharpe_ratio` | `sharpeRatio` | `SharpeRatio` |
-| Sortino | `sortino_ratio` | `sortinoRatio` | `SortinoRatio` |
-| Calmar | `calmar_ratio` | `calmarRatio` | `CalmarRatio` |
-| Total return | `return_pct` | `returnPct` | `TotalReturn` |
-| Max drawdown | `max_drawdown_pct` | `maxDrawdownPct` | `MaxDrawdown` |
-| Win rate | `win_rate` | `winRate` | `WinRate` |
-| Profit factor | `profit_factor` | `profitFactor` | `ProfitFactor` |
+| Metric | Python | C++ (`RankMetric::*`) |
+|---|---|---|
+| Sharpe | `sharpe_ratio` | `SharpeRatio` |
+| Sortino | `sortino_ratio` | `SortinoRatio` |
+| Calmar | `calmar_ratio` | `CalmarRatio` |
+| Total return | `return_pct` | `TotalReturn` |
+| Max drawdown | `max_drawdown_pct` | `MaxDrawdown` |
+| Win rate | `win_rate` | `WinRate` |
+| Profit factor | `profit_factor` | `ProfitFactor` |
 
 All three ratios are on this dict. `BacktestResult.stats()` carries the same names plus the trade-duration, streak and TWR fields — see [Two stats shapes, one set of key names](backtest.md#two-stats-shapes-one-set-of-key-names).
 
@@ -134,10 +109,7 @@ The C++ `BacktestOptimizer` ships ranking, filtering, bootstrap CIs, and permuta
     ```
 
     `lrvx` also ships `profit_factor(returns)`, `win_rate(trade_pnls)` and
-    `trade_pnl(signal_long, signal_short, log_returns)`. Node.js has the same set
-    camelCased — `bootstrapCI`, `permutationTest`, `whitesRealityCheck`,
-    `profitFactor`, `winRate`, `tradePnl` — but `whitesRealityCheck` takes a flat
-    row-major matrix plus `numStrategies` / `numPeriods` rather than a 2-D array.
+    `trade_pnl(signal_long, signal_short, log_returns)`.
 
 === "C++"
 
@@ -169,11 +141,9 @@ The C++ `BacktestOptimizer` ships ranking, filtering, bootstrap CIs, and permuta
 4. **Realistic costs** — include slippage and exchange fees
 5. **Statistical significance** — bootstrap CI / permutation tests separate luck from edge; `pbo_cscv` and `deflated_sharpe` ask whether the selection itself overfit (see [Overfitting checks](robustness-statistics.md))
 
-## Type-erased `GridSearch` class (Python / Node / Codon)
+## Type-erased `GridSearch` class
 
-The template-based `BacktestOptimizer<ParamsT, GridT>` shown above is C++-only. For the language bindings, lrvx exposes a type-erased `GridSearch` class that takes axes of `double` values and a factory callback. Last axis varies fastest (row-major flatten).
-
-### Python
+The template-based `BacktestOptimizer<ParamsT, GridT>` shown above is C++-only. `GridSearch` takes axes of `double` values and a factory callback, and works from Python as well. Last axis varies fastest (row-major flatten).
 
 ```python
 import lrvx
@@ -214,27 +184,7 @@ for r in gs.run():
           f"return={s['return_pct']:+.4f}% sharpe={s['sharpe_ratio']:+.4f}")
 ```
 
-The factory takes `list[float]` and returns the same dict shape as `BacktestRunner.run_csv`.
-
-### Node
-
-```js
-const gs = new lrvx.GridSearch();
-gs.addAxis([5, 10, 20]);
-gs.addAxis([30, 50, 100]);
-gs.setFactory((params) => {
-  // ... return camelCase BacktestStats: { returnPct, sharpeRatio, totalTrades, ... }
-});
-const results = gs.run();  // [{index, params, stats}, ...]
-```
-
-A key the factory leaves out reads 0. A key of another type (a string where a number belongs), a return value that is not an object, or an error the factory throws stops the run, and `run()` throws that error.
-
-Each result's `stats` also carry `unrealizedPnl` and `finalEquity`, the position the combination's run left open at the end, as the factory returned them: a `BacktestRunner` stats object returned as is keeps its own, and a factory that leaves them out reads 0.
-
-### C API
-
-`LrvxBacktestStats` has no field for the open position at the end of a run, so a factory hands it over separately: `lrvx_grid_search_record_valuation(gs, index, unrealized_pnl, final_equity)` with the `index` it was called with, and after the run `lrvx_grid_search_result_unrealized_pnl(gs, index)` and `lrvx_grid_search_result_final_equity(gs, index)` read it back. Each `lrvx_grid_search_run` that is handed `stats_out` starts afresh. A combination whose factory recorded nothing reads `unrealized_pnl` 0 and `final_equity` `initialCapital + netPnl` of the stats it wrote. A record for an index the run does not produce is dropped, and a read past what the last run produced (or before any run) returns 0, neither with an error. The record store has its own lock, so a factory may record from whichever thread it runs a combination on.
+The factory takes `list[float]` and returns the same dict shape as `BacktestRunner.run_csv`. The dict comes back unchanged as `stats` in the result. A return value that is not a dict raises `E_RUN_003`, and an exception from the factory stops the run and reaches the caller of `run()`.
 
 ### Pairs with walk-forward
 
@@ -242,7 +192,7 @@ Compose with [walk-forward](walk-forward.md): run a `GridSearch` on each fold's 
 
 ### Limitations
 
-`GridSearch.run()` in Python, Node and Codon runs the combinations one after another: the Python factory holds the GIL while it builds and runs the strategy, and a Node factory is a JavaScript function on the one JavaScript thread. A parallel sweep from Python uses the process pool shown in the quick start; from C++, `GridSearch::run(numThreads)` and `BacktestOptimizer::runLocal(numThreads)` run on threads. The result list is unsorted — sort or filter on the caller side.
+`GridSearch.run()` in Python runs the combinations one after another: the factory holds the GIL while it builds and runs the strategy. A parallel sweep from Python uses the process pool shown in the quick start; from C++, `GridSearch::run(numThreads)` and `BacktestOptimizer::runLocal(numThreads)` run on threads. The result list is unsorted — sort or filter on the caller side.
 
 ## See also
 

@@ -26,39 +26,6 @@ periodic-event clock of its own.
     --8<-- "examples/python_funding_schedule.py"
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-    const sched = new lrvx.FundingSchedule();
-    sched.loadProfile('binance_um_futures');
-    sched.setConstantRate(0.0001);
-    const events = sched.tick(nowNs, [1, 2], [1.0, -2.0], [50000, 3000]);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.funding_schedule import FundingSchedule
-
-    s = FundingSchedule()
-    s.load_profile("binance_um_futures")
-    s.set_constant_rate(0.0001)
-    events = s.tick(9 * 3600 * 1_000_000_000,
-                    [1, 2], [1.0, -2.0], [50000.0, 3000.0])
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    const h = __lrvx_funding_schedule_create();
-    __lrvx_funding_schedule_load_profile(h, "binance_um_futures");
-    __lrvx_funding_schedule_set_constant_rate(h, 0.0001);
-    const events = __lrvx_funding_schedule_tick(h, nowNs, [1, 2],
-                                                 [1.0, -2.0],
-                                                 [50000.0, 3000.0]);
-    ```
-
 === "C++"
 
     ```cpp
@@ -103,33 +70,19 @@ timestamp_ns,symbol,funding_rate
 1700028800000000000,1,0.0003
 ```
 
-=== "Python"
+```python
+sched = FundingSchedule()
+sched.load_tape("funding.csv")
+sched.set_constant_rate(0.00005)  # fallback for missing rows
+payments = sched.tick(now_ns, [1, 2], [pos1, pos2], [mark1, mark2])
+```
 
-    ```python
-    sched = FundingSchedule()
-    sched.load_tape("funding.csv")
-    sched.set_constant_rate(0.00005)  # fallback for missing rows
-    payments = sched.tick(now_ns, [1, 2], [pos1, pos2], [mark1, mark2])
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const sched = new lrvx.FundingSchedule();
-    sched.loadTape("funding.csv");
-    sched.setConstantRate(0.00005);
-    const payments = sched.tick(nowNs, [1, 2], [pos1, pos2], [mark1, mark2]);
-    // payments[i].timestampNs is a BigInt; rate, markPrice, positionSigned, amount are Numbers
-    ```
-
-`load_tape` / `loadTape` returns `False` when the file cannot be opened and the schedule keeps
-the tape it had. The reason is then in `lrvx.last_error()` (Python), `lrvx.lastError()` (Node,
-QuickJS) or `lrvx.abi.last_error()` (Codon).
+`load_tape` returns `False` when the file cannot be opened and the schedule keeps
+the tape it had. The reason is then in `lrvx.last_error()`.
 
 To build the same tape in memory instead of from CSV, pass
 `FundingTapeEntry` rows (`timestamp_ns`, `symbol`, `rate`) to the
-static `FundingSchedule.tape_by_symbol(entries)`
-(`setTapeBySymbol(timestampsNs, symbols, rates)` in Node).
+static `FundingSchedule.tape_by_symbol(entries)`.
 
 ## Inspecting a loaded schedule
 
@@ -170,8 +123,7 @@ for event in market_data:
 - Per-day settlement venues (BitMEX-style daily funding) need a
   custom interval. The interval is fixed at construction and has no
   setter: build the schedule with the static factory
-  `FundingSchedule.constant(24 * 3600 * 1_000_000_000, rate)`
-  (`setConstant(intervalNs, rate)` in Node).
+  `FundingSchedule.constant(24 * 3600 * 1_000_000_000, rate)`.
 - The signed position should reflect the actual exposure at the
   funding boundary, not the average over the period. Snap the
   position at the boundary timestamp.

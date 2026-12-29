@@ -9,13 +9,13 @@ in the source, and checks that the tests written for it go red -- and that an
 unmutated tree goes green before and after.
 
 The close path lives in one place, OpenBar (include/lrvx/aggregator/open_bar.h),
-which BarAggregator, MultiTimeframeAggregator, doAggregateC in the C ABI and
+which BarAggregator, MultiTimeframeAggregator, doAggregateC in the C layer and
 doAggregate in the Python bindings all call; the two policies that drive it are
 RenkoBarPolicy and TimeBarPolicy. Four C++ binaries answer for most mutations:
 
     test_bar_aggregator            the pre-existing suite, two tests updated
     test_bar_aggregator_semantics  the acceptance tests for this fix
-    test_capi_bar_aggregation      the C ABI's path through OpenBar
+    test_capi_bar_close_reason     the C layer's path through OpenBar
     test_time_bar_far_ahead        the trade held while it is far ahead (#961)
 
 test_bar_close_ordering and test_sync_bar_aggregator never assert on Renko or
@@ -94,7 +94,7 @@ OPEN_H = "include/lrvx/aggregator/open_bar.h"
 
 T_BAR = "test_bar_aggregator"
 T_SEM = "test_bar_aggregator_semantics"
-T_CAPI = "test_capi_bar_aggregation"
+T_CAPI = "test_capi_bar_close_reason"
 T_FAR = "test_time_bar_far_ahead"
 
 # Never kill anything on their own (no Renko, no late-trade assertion) -- run
@@ -197,7 +197,7 @@ MUTATIONS: list[Mutation] = [
     bar.reason = BarCloseReason::Threshold;""",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
+        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     Mutation(
         name="closed-brick-close-left-at-trade-price",
@@ -213,8 +213,7 @@ MUTATIONS: list[Mutation] = [
         needs_capi=True,
         gtest_filter="RenkoSemanticsTest.UpBrickClosesAtTheBrickBoundary:"
                      "RenkoSemanticsTest.NextBrickOpensAtTheBoundaryNotAtTheTradePrice:"
-                     "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes:"
-                     "CapiBarAggregationTest.RenkoBrickClosesAtTheBrickBoundary",
+                     "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes",
     ),
     Mutation(
         name="next-brick-opens-at-the-trade-price",
@@ -253,8 +252,7 @@ MUTATIONS: list[Mutation] = [
         ],
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.CrossingTradeIsCountedInTheBrickItCompletes:"
-                     "CapiBarAggregationTest.RenkoBrickClosesAtTheBrickBoundary",
+        gtest_filter="RenkoSemanticsTest.CrossingTradeIsCountedInTheBrickItCompletes",
     ),
     Mutation(
         name="reversal-brick-opens-at-the-mirrored-boundary",
@@ -295,7 +293,7 @@ MUTATIONS: list[Mutation] = [
         new="""    bar.reason = BarCloseReason::Threshold;""",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
+        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     # ======================================================================
     # Finding 17 -- the gap bound
@@ -310,7 +308,7 @@ MUTATIONS: list[Mutation] = [
         new="  static constexpr std::size_t kMaxGapBricks = 100000;",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoGapBoundTest.*:CapiBarAggregationTest.RenkoGapIsBounded",
+        gtest_filter="RenkoGapBoundTest.*",
     ),
     Mutation(
         name="kmax-gap-bricks-lowered-to-1023",
@@ -323,7 +321,7 @@ MUTATIONS: list[Mutation] = [
         new="  static constexpr std::size_t kMaxGapBricks = 1023;",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoGapBoundTest.*:CapiBarAggregationTest.RenkoGapIsBounded",
+        gtest_filter="RenkoGapBoundTest.*",
     ),
     Mutation(
         name="capped-remainder-not-absorbed-grid-desyncs",
@@ -414,14 +412,14 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="late-trade-check-never-fires",
         why="OpenBar's isLate check is short-circuited to never fire, so every caller -- "
-            "BarAggregator, MultiTimeframeAggregator, the C ABI and the Python bindings -- "
+            "BarAggregator, MultiTimeframeAggregator, the C layer and the Python bindings -- "
             "folds a late trade into the live bar again, the pre-fix behaviour",
         file=OPEN_H,
         old="      if (policy.isLate(trade, _bar)) [[unlikely]]",
         new="      if (false && policy.isLate(trade, _bar)) [[unlikely]]",
         cpp_targets=[T_SEM, T_CAPI],
         needs_capi=True,
-        gtest_filter="TimeBarLateTradeTest.*:CapiBarAggregationTest.*",
+        gtest_filter="TimeBarLateTradeTest.*:CapiTimeBars.ATradeFromAClosedBucketIsDropped",
     ),
     # ======================================================================
     # Issue 961 -- a trade far ahead of the time bar is held
@@ -469,8 +467,7 @@ MUTATIONS: list[Mutation] = [
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
         gtest_filter="RenkoSemanticsTest.GapLeavesTheNextBrickOpenAtTheBoundary:"
-                     "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes:"
-                     "CapiBarAggregationTest.RenkoRetryWithReportedCountRecoversAllBars",
+                     "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes",
     ),
     Mutation(
         name="gap-reason-set-on-every-walked-brick",
@@ -499,7 +496,7 @@ MUTATIONS: list[Mutation] = [
     bar.buyVolume = Volume{};""",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
+        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     Mutation(
         name="reopened-brick-keeps-the-stale-volume",
@@ -511,7 +508,7 @@ MUTATIONS: list[Mutation] = [
         new="",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
+        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
 ]
 

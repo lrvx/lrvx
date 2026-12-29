@@ -15,62 +15,20 @@ A snapshot carries the full sorted level set as before. Anchor snapshots fire on
 
 ## Quick start
 
-=== "Python"
+```python
+from lrvx import DeltaBookEncoder, DeltaBookReplayer
 
-    ```python
-    from lrvx import DeltaBookEncoder, DeltaBookReplayer
+enc = DeltaBookEncoder(anchor_every=100)
+rep = DeltaBookReplayer()
 
-    enc = DeltaBookEncoder(anchor_every=100)
-    rep = DeltaBookReplayer()
+bids = [{"price_raw": 10000, "qty_raw": 10}]
+asks = [{"price_raw": 10001, "qty_raw": 8}]
 
-    bids = [{"price_raw": 10000, "qty_raw": 10}]
-    asks = [{"price_raw": 10001, "qty_raw": 8}]
-
-    out = enc.encode(symbol_id=1, bids=bids, asks=asks)
-    # out["is_delta"] = False on the first call, True for unchanged
-    # bookkeeping or partial mutations afterwards.
-    snap = rep.apply(0 if not out["is_delta"] else 1, 1, out["bids"], out["asks"])
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    const enc = new lrvx.DeltaBookEncoder({ anchorEvery: 100 });
-    const rep = new lrvx.DeltaBookReplayer();
-
-    const bids = [{ priceRaw: 10000, qtyRaw: 10 }];
-    const asks = [{ priceRaw: 10001, qtyRaw: 8 }];
-
-    const out = enc.encode(1, bids, asks);
-    rep.apply(out.isDelta ? 1 : 0, 1, out.bids, out.asks);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.delta_book import DeltaBookEncoder, DeltaBookReplayer
-
-    enc = DeltaBookEncoder(100)
-    rep = DeltaBookReplayer()
-
-    summary = enc.encode(1, [10000], [10], [10001], [8])
-    # summary.is_delta tells you which event type the encoder emitted;
-    # summary.bid_count / summary.ask_count are the level counts.
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    var enc = new lrvx.DeltaBookEncoder({ anchorEvery: 100 });
-    var rep = new lrvx.DeltaBookReplayer();
-
-    var out = enc.encode(1,
-      [{ priceRaw: 10000, qtyRaw: 10 }],
-      [{ priceRaw: 10001, qtyRaw: 8 }]);
-    rep.apply(out.isDelta ? 1 : 0, 1, out.bids, out.asks);
-    ```
+out = enc.encode(symbol_id=1, bids=bids, asks=asks)
+# out["is_delta"] = False on the first call, True for unchanged
+# bookkeeping or partial mutations afterwards.
+snap = rep.apply(0 if not out["is_delta"] else 1, 1, out["bids"], out["asks"])
+```
 
 ## Anchor cadence
 
@@ -84,7 +42,7 @@ For a typical L2 BTCUSDT capture (50 levels per side, ~10 events per second), `a
 
 ## Round-trip guarantee
 
-The replayer reconstructs the same level sets the encoder saw. The Python test verifies this on a 50-level book that mutates a few entries per step; both bindings replay the original snapshots back exactly.
+The replayer reconstructs the same level sets the encoder saw. The Python test verifies this on a 50-level book that mutates a few entries per step: the original snapshots come back exactly.
 
 If you persist the encoder output to disk via the existing `BinaryLogWriter`, set `BookRecordHeader.type = 0` for snapshots and `1` for deltas. The reader picks up either type transparently.
 

@@ -191,7 +191,7 @@ class SimulatedExecutor : public IOrderExecutor
   };
   void setFokMode(FokMode mode) noexcept { _fokMode = mode; }
   FokMode fokMode() const noexcept { return _fokMode; }
-  // String form for codegen / bindings. Accepts "any_price" or
+  // String form for the Python module. Accepts "any_price" or
   // "single_price" (case-insensitive). Unknown values are ignored.
   void setFokModeByName(const std::string& name);
 

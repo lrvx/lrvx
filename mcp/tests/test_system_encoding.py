@@ -41,13 +41,14 @@ def _run(code: str, cwd: Path) -> str:
 
 @pytest.mark.parametrize("call", [
     "indicators.list_indicators()",
-    "capi.list_capi_functions()",
+    "events.explain_event('TradeData')",
+    "lookup.lookup_symbol('EMA')",
     "errors.lookup_error_code('E_DATA_001')",
     "examples.get_example('backtest')",
 ])
 def test_tool_reads_utf8(call, tmp_path):
     out = _run(
-        f"from lrvx_mcp.tools import capi, errors, examples, indicators\n"
+        f"from lrvx_mcp.tools import errors, events, examples, indicators, lookup\n"
         f"print(ascii({call}))",
         tmp_path,
     )

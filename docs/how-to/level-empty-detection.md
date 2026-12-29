@@ -41,15 +41,13 @@ Just enable the queue tracker — no extra config:
 
 ## React from a strategy
 
-=== "Python"
-
-    ```python
-    class Watcher(lrvx.Strategy):
-        def on_market_position_change(self, ctx, ev):
-            if ev.market_position == "level_empty":
-                # alone at our price — reprice tighter or step back
-                pass
-    ```
+```python
+class Watcher(lrvx.Strategy):
+    def on_market_position_change(self, ctx, ev):
+        if ev.market_position == "level_empty":
+            # alone at our price — reprice tighter or step back
+            pass
+```
 
 ## Notes
 

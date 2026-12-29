@@ -1,6 +1,6 @@
 # Indicator graph
 
-When multiple strategies use the same indicator (e.g. ATR used by both ADX and a normalised slope), `IndicatorGraph` computes it once and caches the result. Available in C++, Python, and Node.js.
+When multiple strategies use the same indicator (e.g. ATR used by both ADX and a normalised slope), `IndicatorGraph` computes it once and caches the result. Available in C++ and Python.
 
 ## Concept
 
@@ -22,14 +22,6 @@ Bars are supplied as plain float64 arrays, not a structured array. Only `close` 
 
     g = lrvx.IndicatorGraph()
     g.set_bars(symbol_id, close, high, low, volume)   # high/low/volume optional
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-    const g = new lrvx.IndicatorGraph();
-    g.setBars(symbolId, close, high, low, volume);   // Float64Array; high/low/volume optional
     ```
 
 === "C++"
@@ -75,27 +67,6 @@ Bars are supplied as plain float64 arrays, not a structured array. Only `close` 
     `indicator()` only fits indicators whose `compute()` takes one series; multi-input
     ones (ATR, CCI, Stochastic) need `add_node`.
 
-=== "Node.js"
-
-    ```javascript
-    g.addNode('atr14', [], (graph, sym) =>
-      lrvx.atr(graph.high(sym), graph.low(sym), graph.close(sym), 14));
-
-    g.addNode('ema50', [], (graph, sym) => lrvx.ema(graph.close(sym), 50));
-
-    g.addNode('normSlope', ['ema50', 'atr14'], (graph, sym) => {
-      const atr = graph.get(sym, 'atr14');
-      const slope = lrvx.slope(graph.get(sym, 'ema50'), 1);
-      const out = new Float64Array(slope.length);
-      for (let i = 0; i < slope.length; ++i) out[i] = atr[i] > 0 ? slope[i] / atr[i] : 0;
-      return out;
-    });
-    ```
-
-    The `IndicatorGraph` declarations in `index.d.ts` are stale — they type `dependencies`
-    as node ids and `require`/`get` as taking a node handle. The addon takes node **names**
-    and `(symbol, name)`, as above.
-
 === "C++"
 
     ```cpp
@@ -129,20 +100,13 @@ Bars are supplied as plain float64 arrays, not a structured array. Only `close` 
 
 `require(symbol, name)` resolves dependencies recursively and only computes what's needed. Already-computed nodes are returned from cache. An unknown node raises `E_GRAPH_001`; a cycle raises `E_GRAPH_002`.
 
-`get(symbol, name)` returns the cached array without triggering a compute — `None` / `null` if the node has not been computed for that symbol yet.
+`get(symbol, name)` returns the cached array without triggering a compute — `None` (`nullptr` in C++) if the node has not been computed for that symbol yet.
 
 === "Python"
 
     ```python
     out = g.require(symbol_id, "norm_slope")    # ema50 + atr14 computed first
     cached = g.get(symbol_id, "ema50")          # None before require ran
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const out = g.require(symbolId, 'normSlope');
-    const cached = g.get(symbolId, 'ema50');    // null before require ran
     ```
 
 === "C++"
@@ -163,14 +127,6 @@ When new data arrives, call `set_bars` (or `invalidate`) and the next `require()
     g.invalidate_all()
     ```
 
-=== "Node.js"
-
-    ```javascript
-    g.setBars(symbolId, newClose);
-    g.invalidate(symbolId);
-    g.invalidateAll();
-    ```
-
 === "C++"
 
     ```cpp
@@ -183,7 +139,7 @@ When new data arrives, call `set_bars` (or `invalidate`) and the next `require()
 
 `StreamingIndicatorGraph` appends bars one at a time instead of setting a whole series. `step()` pushes a bar and invalidates that symbol; `current()` returns the latest value of a node (NaN before warm-up or after a reset); `bar_count()` reports how many bars are buffered; `reset()` / `reset_all()` drop the buffered bars.
 
-`current()` raises for a name or a dependency that was never added (`E_GRAPH_001`) and for nodes that depend on each other in a circle (`E_GRAPH_002`), as `require()` does, so a misspelled name does not look like a warm-up that never ends. NaN means that there are no bars, that the node has not warmed up, or that a compute function threw. In the C API `lrvx_indicator_graph_current()` returns NaN for these errors, too, and `lrvx_last_error_message()` has the reason; call `lrvx_clear_last_error()` before it to tell such an error from "no value yet".
+`current()` raises for a name or a dependency that was never added (`E_GRAPH_001`) and for nodes that depend on each other in a circle (`E_GRAPH_002`), as `require()` does, so a misspelled name does not look like a warm-up that never ends. NaN means that there are no bars, that the node has not warmed up, or that a compute function threw.
 
 `add_node()` with a name that already exists replaces the node and drops the cached results, so the next `current()` or `require()` uses the new one.
 
@@ -212,27 +168,6 @@ What a bar costs depends on how the node is defined:
     object has both the batch (`set_bars` / `require`) and the streaming
     (`step` / `current`) methods, and `set_bars` can seed a series that `step` then extends.
 
-=== "Node.js"
-
-    ```javascript
-    const sg = new lrvx.StreamingIndicatorGraph();
-    sg.addNode('doubleClose', [], (graph, sym) => {
-      const c = graph.close(sym);
-      const out = new Float64Array(c.length);
-      for (let i = 0; i < c.length; ++i) out[i] = c[i] * 2.0;
-      return out;
-    });
-
-    for (const c of [10.0, 20.0, 30.0, 40.0, 50.0]) sg.step(0, c);
-
-    sg.current(0, 'doubleClose');   // 100
-    sg.barCount(0);                 // 5
-    sg.reset(0);                    // barCount 0, current NaN
-    ```
-
-    In Node the two classes are separate wrappers: `StreamingIndicatorGraph` has
-    `addNode` / `step` / `current` / `barCount` / `reset` / `resetAll` but no `setBars`.
-
 === "C++"
 
     ```cpp
@@ -253,15 +188,6 @@ The graph is per-symbol. Each symbol has its own cache; different symbols are in
     g.set_bars(1, eth_close)
     btc_slope = g.require(0, "norm_slope")
     eth_slope = g.require(1, "norm_slope")
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    g.setBars(0, btcClose);
-    g.setBars(1, ethClose);
-    const btcSlope = g.require(0, 'normSlope');
-    const ethSlope = g.require(1, 'normSlope');
     ```
 
 === "C++"

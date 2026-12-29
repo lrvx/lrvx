@@ -22,5 +22,5 @@ def docs_job() -> str:
 def test_ci_local_runs_every_check_of_the_docs_job():
     in_ci = set(SCRIPT.findall(docs_job()))
     in_local = set(SCRIPT.findall((REPO / "scripts" / "ci-local.sh").read_text()))
-    assert len(in_ci) > 20, "the docs job was not found or not read in full"
+    assert len(in_ci) > 15, "the docs job was not found or not read in full"
     assert in_ci - in_local == set()

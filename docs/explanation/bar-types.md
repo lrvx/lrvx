@@ -1,6 +1,6 @@
 # Understanding Bar Types
 
-This document explains the different bar types available in lrvx and when to use each one. Examples are shown in C++ because that's where the aggregator templates live, but every binding can produce and consume each bar type — see [Bar aggregation](../how-to/bar-aggregation.md) for the binding-level API.
+This document explains the different bar types available in lrvx and when to use each one. Examples are shown in C++ because that's where the aggregator templates live, but Python can produce and consume each bar type too — see [Bar aggregation](../how-to/bar-aggregation.md) for the Python API.
 
 ## The Problem with Time Bars
 
@@ -65,7 +65,7 @@ The rule is about the *bucket*, not about arrival order. A trade that arrives ou
 - If the next trade is in the same interval or a later one, the market really was silent, and both are applied in order.
 - When the aggregator stops, or a batch call's input ends, a waiting trade is applied.
 
-The limit can be changed where the aggregator is created in C++: `TimeBarPolicy::setFarAheadLimit()`, or the second argument of `MultiTimeframeAggregator::addTimeInterval()`. Input without such jumps gives the same bars as without the rule. `BarAggregator`, `MultiTimeframeAggregator`, the batch `aggregate_time_bars` of every binding and the bars a backtest builds from a recording all take these steps from one place, `OpenBar` in `lrvx/aggregator/open_bar.h`.
+The limit can be changed where the aggregator is created in C++: `TimeBarPolicy::setFarAheadLimit()`, or the second argument of `MultiTimeframeAggregator::addTimeInterval()`. Input without such jumps gives the same bars as without the rule. `BarAggregator`, `MultiTimeframeAggregator`, the batch `aggregate_time_bars` in Python and the bars a backtest builds from a recording all take these steps from one place, `OpenBar` in `lrvx/aggregator/open_bar.h`.
 
 ## Tick Bars
 

@@ -123,9 +123,7 @@ def test_outside_a_repository(tmp_path):
 @pytest.mark.parametrize("name", [
     "README.md", "mkdocs.yml", "docs/how-to/ci.md", "docs/llms-full.txt",
     "docs/examples/live.py", "python/lrvx/ccxt.py", "python/lrvx/_lrvx/__init__.pyi",
-    "python/tests/test_cli.py", "node/index.d.ts", "node/test/test_types.ts",
-    "node/lib/runner.js", "codon/lrvx/tools.codon", "quickjs/examples/sma_crossover.js",
-    "quickjs/types/lrvx.d.ts", "mcp/lrvx_mcp/server.py", "tools/codegen/binding_parity.yaml",
+    "python/tests/test_cli.py", "mcp/lrvx_mcp/server.py",
 ])
 def test_light(name):
     assert ci_scope.is_light(name)
@@ -134,12 +132,11 @@ def test_light(name):
 @pytest.mark.parametrize("name", [
     "src/replay/mmap_reader.cpp", "include/lrvx/common.h", "tests/test_price.cpp",
     "tests/README.md", "venue/README.md", "connectors/README.md", "demo/README.md",
-    "python/lrvx_py.cpp", "python/replay_bindings.h", "node/src/data_ops.h",
-    "codon/CMakeLists.txt", "python/CMakeLists.txt", "docs/examples/hello.cpp",
-    "quickjs/lrvx/indicators.js", "docs/venue/matching.md",
+    "python/lrvx_py.cpp", "python/replay_bindings.h",
+    "python/CMakeLists.txt", "docs/examples/hello.cpp", "docs/venue/matching.md",
     "scripts/ci_scope.py", "scripts/ci-apt-install.sh", ".github/workflows/ci.yml",
     ".github/workflows/README.md", "CMakePresets.json", "pyproject.toml", ".clang-format",
-    "tools/codegen/emit.py", "a_new_directory/file.md",
+    "tools/venue_replay_window.cpp", "a_new_directory/file.md",
 ])
 def test_not_light(name):
     assert not ci_scope.is_light(name)
@@ -157,7 +154,7 @@ def test_no_light_file_is_in_a_directory_of_the_cpp_tree():
     files = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True,
                            check=True).stdout.split("\n")
     roots = {"src", "include", "tests", "connectors", "venue", "cmake", "demo", "benchmarks",
-             "third_party", "scripts", ".github"}
+             "scripts", ".github"}
     assert [f for f in files if f.split("/")[0] in roots and ci_scope.is_light(f)] == []
 
 

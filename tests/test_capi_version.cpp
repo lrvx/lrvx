@@ -8,9 +8,8 @@
  */
 
 // lrvx_version() reports the release the library was built from, the
-// `project(lrvx VERSION ...)` of the tree, so a binding can expose it
-// (Python lrvx.__version__ and lrvx.version(), Node lrvx.version(), Codon
-// lrvx.abi.version(), QuickJS lrvx.version()) without a copy of the number
+// `project(lrvx VERSION ...)` of the tree, so Python can expose it
+// (lrvx.__version__ and lrvx.version()) without a copy of the number
 // of its own. It is a separate thing from lrvx_capi_abi_version(), which
 // moves only when the C boundary changes shape.
 

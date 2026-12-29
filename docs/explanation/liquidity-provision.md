@@ -16,11 +16,12 @@ liquidity amount instead of a single price and side.
 
 A strategy emits them the same way it emits any other signal:
 
-- provideLiquidity(pool, priceLower, priceUpper, liquidity)
-- withdrawLiquidity(pool, liquidity)
+| C++ | Python |
+|---|---|
+| `emitProvideLiquidity(pool, priceLower, priceUpper, liquidity)` | `emit_provide_liquidity(pool, price_lower, price_upper, liquidity)` |
+| `emitWithdrawLiquidity(pool, liquidity)` | `emit_withdraw_liquidity(pool, liquidity)` |
 
-The pool is a registered symbol. The same helpers exist in the Python and
-Node bindings.
+The pool is a registered symbol.
 
 ## What executes them
 

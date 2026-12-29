@@ -14,16 +14,15 @@ data; the result would be undefined.
 
 Drop or fill NaN values before testing:
 
-=== "Python"
-    ```python
-    import numpy as np
+```python
+import numpy as np
 
-    clean = prices[~np.isnan(prices)]
-    result = lrvx.adf(clean, max_lag=8, regression="c")
+clean = prices[~np.isnan(prices)]
+result = lrvx.adf(clean, max_lag=8, regression="c")
 
-    # Or, if you need same-length output (e.g. rolling test):
-    filled = np.where(np.isnan(prices), 0.0, prices)
-    ```
+# Or, if you need same-length output (e.g. rolling test):
+filled = np.where(np.isnan(prices), 0.0, prices)
+```
 
 ## Common causes
 

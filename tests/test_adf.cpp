@@ -88,6 +88,19 @@ TEST(ADF, TooShortInputThrows)
   EXPECT_THROW(adf(y, 0), lrvx::LrvxError);
 }
 
+TEST(ADF, AConstantSeriesIsRefusedByCode)
+{
+  try
+  {
+    adf(std::vector<double>(50, 7.0), 0, AdfRegression::Constant);
+    FAIL() << "no exception";
+  }
+  catch (const lrvx::LrvxError& e)
+  {
+    EXPECT_EQ(e.code(), "E_ADF_004");
+  }
+}
+
 TEST(ADF, ZeroLagWorks)
 {
   auto y = stationaryAR1(200, 0.5);

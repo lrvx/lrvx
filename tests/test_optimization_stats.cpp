@@ -478,10 +478,9 @@ TEST_F(OptimizationStatsTest, BootstrapCINaNConfidenceLevelGivesNaN)
   EXPECT_TRUE(std::isnan(ci.upper));
 }
 
-// The class methods, the Python bindings and the C API share one
-// implementation, so the numbers match exactly. The Python test
-// (python/tests/test_stats_nan.py) and the Node one
-// (node/test/test_stats_nan.js) check the same data and p-value. The draws
+// The class methods and the Python binding share one implementation, so the
+// numbers match exactly. The Python test (python/tests/test_stats_nan.py)
+// checks the same data and p-value. The draws
 // use mt19937's output only, so the numbers are the same with every
 // standard library (std::shuffle gave 692 with libstdc++, 689 with libc++).
 TEST_F(OptimizationStatsTest, PermutationTestMatchesSharedImplementation)

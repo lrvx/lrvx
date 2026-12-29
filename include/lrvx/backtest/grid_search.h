@@ -29,7 +29,7 @@ struct GridSearchResult
 ///
 /// Unlike `BacktestOptimizer<ParamsT, GridT>` (template-based, C++
 /// only), this version stores axes as `vector<vector<double>>` so it
-/// can cross language boundaries through the C ABI. The user-supplied
+/// can cross into Python. The user-supplied
 /// factory builds a `BacktestResult` from a plain `vector<double>`
 /// of parameter values — one slot per axis, in the same order as
 /// `addAxis` calls.
@@ -61,10 +61,9 @@ class GridSearch
   /// at once, so it has to build everything a backtest touches per call and
   /// share only read-only inputs. An exception from the factory on any
   /// thread stops the hand-out and is rethrown once the workers have joined.
-  /// The language bindings do not go through this method: their factories
-  /// run on the binding's own thread (the Python factory holds the GIL, a
-  /// Node factory is a JavaScript function), so `GridSearch.run()` there is
-  /// sequential and a parallel sweep uses processes.
+  /// Python does not go through this method: its factory holds the GIL, so
+  /// `GridSearch.run()` there is sequential and a parallel sweep uses
+  /// processes.
   std::vector<GridSearchResult> run(std::size_t numThreads = 0);
 
  private:

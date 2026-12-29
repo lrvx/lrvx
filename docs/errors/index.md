@@ -20,7 +20,7 @@ code is allocated.
 | `KEY`      | Event field lookups and required keys             |
 | `TIME`     | Calendar, intervals, timestamps                   |
 | `LEN`      | Array length mismatches                           |
-| `VAL`      | Binding argument validation                       |
+| `VAL`      | Argument validation                               |
 | `GRAPH`    | Indicator graph construction                      |
 | `ADF`      | ADF stationarity test                             |
 | `RUN`      | Backtest / runner lifecycle                       |

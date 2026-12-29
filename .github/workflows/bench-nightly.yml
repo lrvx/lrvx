@@ -24,10 +24,10 @@ concurrency:
 
 jobs:
   # Mirrors linux-gcc's Configure/Build/Run-benchmarks steps in ci.yml, minus
-  # the Python/Node/Codon/QuickJS bindings that job also builds -- none of
-  # that is needed to build and run the benchmark binaries, and linux-clang
-  # already proves the same core flag set (tests/benchmarks/demo/capi, no
-  # bindings) builds and runs them fine.
+  # the Python module that job also builds -- it is not needed to build and
+  # run the benchmark binaries, and linux-clang already proves the same core
+  # flag set (tests/benchmarks/demo/capi, no Python) builds and runs them
+  # fine.
   bench-gcc:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

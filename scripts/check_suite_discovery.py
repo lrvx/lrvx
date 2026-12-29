@@ -12,25 +12,22 @@ job (connectors/tests/ was not configured in any workflow until LRVX_
 BUILD_TESTS was added alongside LRVX_BUILD_CONNECTORS -- a prior version of
 this docstring's "twice over" claim did not hold for either half).
 
-Python, Node, and mcp/ had none of this. Because ci.yml listed test files
-one per named step, a file nobody remembered to add simply never ran -- 34
-of 69 Python files and 9 of 21 Node files at the time this check was
-written, including every regression gate written for the binding-surface
-audit. The tests existed in the repo and protected nothing.
+Python and mcp/ had none of this. Because ci.yml listed test files one per
+named step, a file nobody remembered to add simply never ran -- 34 of 69
+Python files at the time this check was written. The tests existed in the repo
+and protected nothing.
 
 CI now runs the suites wholesale. This script is the other half: it fails when
 a test file exists that the suite runner would not pick up, so the failure mode
 cannot come back in a different shape.
 
-What "reachable" means per language:
+What "reachable" means per suite:
 
   Python  pytest's default discovery from python/tests: files named test_*.py
           holding at least one test_* function or Test* class. A file with
           neither is dead weight pytest silently collects nothing from.
   mcp     same rule as Python, applied to mcp/tests -- run via
           `pytest mcp/tests/` in ci.yml, not the python/tests suite.
-  Node    the `for f in test/test_*.js` loop, i.e. the test_ prefix. Helpers
-          that are not tests must not use that prefix.
 
 Run:
     python3 scripts/check_suite_discovery.py
@@ -48,12 +45,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 PY_TESTS = REPO / "python" / "tests"
 MCP_TESTS = REPO / "mcp" / "tests"
-NODE_TESTS = REPO / "node" / "test"
 CI = REPO / ".github" / "workflows" / "ci.yml"
-
-# Helpers that legitimately live beside the tests without being tests. Keep
-# this list short and justified -- it is the escape hatch, not the norm.
-NODE_NON_TEST = {"byte_identical_fixture.js"}
 
 
 def _pytest_dir_problems(test_dir: Path, *, label: str, verbose: bool) -> list[str]:
@@ -106,28 +98,6 @@ def mcp_problems(verbose: bool) -> list[str]:
     return _pytest_dir_problems(MCP_TESTS, label="mcp/tests", verbose=verbose)
 
 
-def node_problems(verbose: bool) -> list[str]:
-    out: list[str] = []
-    if not NODE_TESTS.is_dir():
-        return [f"{NODE_TESTS} does not exist"]
-
-    for path in sorted(NODE_TESTS.glob("*.js")):
-        rel = path.relative_to(REPO)
-        if path.name in NODE_NON_TEST:
-            if verbose:
-                print(f"  helper {rel}")
-            continue
-        if not path.name.startswith("test_"):
-            out.append(
-                f"{rel}: the CI loop globs test/test_*.js, so this file never "
-                f"runs. Rename it to test_*.js, or add it to NODE_NON_TEST in "
-                f"{Path(__file__).name} with a reason if it is a helper."
-            )
-        elif verbose:
-            print(f"  ok     {rel}")
-    return out
-
-
 def ci_problems() -> list[str]:
     """Guard the runners themselves, so nobody re-lists files by hand."""
     out: list[str] = []
@@ -145,11 +115,6 @@ def ci_problems() -> list[str]:
             "ci.yml no longer runs `pytest mcp/tests` -- the mcp/ suite is not "
             "being run wholesale."
         )
-    if "for f in test/test_*.js" not in text:
-        out.append(
-            "ci.yml no longer loops over test/test_*.js -- the Node suite is not "
-            "being run wholesale."
-        )
 
     # Re-listing individual files is the exact regression this guards against.
     named_py = re.findall(r"python3 python/tests/test_\w+\.py", text)
@@ -158,12 +123,6 @@ def ci_problems() -> list[str]:
             f"ci.yml invokes {len(named_py)} Python test file(s) by name "
             f"({named_py[0]} ...). The suite already runs them; naming files "
             f"individually is how half the suite stopped running."
-        )
-    named_node = re.findall(r"node test/test_\w+\.js", text)
-    if named_node:
-        out.append(
-            f"ci.yml invokes {len(named_node)} Node test file(s) by name "
-            f"({named_node[0]} ...). Use the suite loop."
         )
     return out
 
@@ -176,15 +135,13 @@ def main() -> int:
     problems = (
         python_problems(args.verbose)
         + mcp_problems(args.verbose)
-        + node_problems(args.verbose)
         + ci_problems()
     )
 
     n_py = len(list(PY_TESTS.glob("test_*.py")))
     n_mcp = len(list(MCP_TESTS.glob("test_*.py")))
-    n_nd = len([p for p in NODE_TESTS.glob("test_*.js")])
-    print(f"Checked {n_py} Python, {n_mcp} mcp, and {n_nd} Node test files "
-          f"for suite reachability.")
+    print(f"Checked {n_py} Python and {n_mcp} mcp test files for suite "
+          f"reachability.")
 
     if problems:
         print("\nerror: test files or runners that the suite would not cover:\n",

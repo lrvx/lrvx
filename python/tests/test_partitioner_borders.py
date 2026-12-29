@@ -64,3 +64,17 @@ def test_calendar_partitions_start_at_utc_borders(tmp_path):
     assert starts("day")[:3] == [first, _ns(2024, 2, 1), _ns(2024, 2, 2)]
     assert starts("week") == [first] + [_ns(2024, 2, day) for day in (5, 12, 19, 26)]
     assert starts("month") == [first, _ns(2024, 2, 1), _ns(2024, 3, 1)]
+
+def test_nothing_to_split_gives_no_partitions(tmp_path):
+    (tmp_path / "empty").mkdir()
+    empty = lrvx.Partitioner(str(tmp_path / "empty"))
+    assert empty.partition_by_time(4) == []
+    assert empty.partition_by_duration(SEC) == []
+    assert empty.partition_by_symbol(2) == []
+    assert empty.partition_per_symbol() == []
+    assert empty.partition_by_event_count(4) == []
+    for unit in ("hour", "day", "week", "month"):
+        assert empty.partition_by_calendar(unit) == []
+
+    tape = lrvx.Partitioner(_tape(tmp_path / "tape", [SEC, 2 * SEC]))
+    assert tape.partition_by_time(0) == []

@@ -1,4 +1,4 @@
-# Python Bindings
+# Python
 
 ## Strategy API
 
@@ -17,7 +17,7 @@ cmake --build build
 Requires: Python 3.10+, pybind11 3.1 or newer (`pip install "pybind11>=3.1"`). The
 prebuilt wheels on PyPI cover CPython 3.10 to 3.15.
 
-The module builds at `build/python/lrvx.cpython-*.so`.
+The package builds at `build/python/lrvx/`, with the compiled module `_lrvx.*.so` inside. Run `PYTHONPATH=build/python python3` to import it without installing.
 
 ### Symbols
 
@@ -90,9 +90,9 @@ stats = bt.run_csv("btcusdt_1m.csv", "BTCUSDT")
 print(stats["return_pct"], stats["sharpe_ratio"], stats["max_drawdown_pct"])
 ```
 
-The constructor takes `(registry, fee_rate=0.0004, initial_capital=100000.0)` — nothing else. Flat fee rate, no funding, no liquidation, no rate limits, no queue position. Useful for an indicator sanity check; not enough for a decision about real capital.
+With these arguments fills are instant and carry no slippage. The keyword-only arguments change that: `slippage_model` with its settings, `submit_ack_latency_ns` / `cancel_ack_latency_ns` / `replace_ack_latency_ns` with their jitter, and `latency` for a latency model. See [Slippage](../reference/api/backtest/slippage.md) and [Backtest with latency](../how-to/backtest-with-latency.md). The runner on its own still has one flat fee rate, and no funding, liquidation or rate limits. That is useful for an indicator sanity check, and not enough for a decision about real capital.
 
-`run_csv` reads OHLCV **bars**: one header line, then `timestamp,open,high,low,close,volume`. Only the timestamp and close columns are used; each bar is replayed as one trade, so `on_trade` fires and `on_bar` does not. Timestamps below `1e12` are treated as seconds and scaled to nanoseconds, because a raw CSV column's unit is genuinely unknown. `run_ohlcv(ts, close, symbol)` and `run_bars(...)` (full OHLC, fires `on_bar`) are both different: `ts` and `start_time_ns` / `end_time_ns` are nanoseconds by contract — the same contract the C ABI, Node, and Codon bindings use for the same calls — so they are used exactly as given, with no unit guessing at all. Other entry points: `run_tape(path)` and `run_tapes(paths)` replay `.lrvx` tapes tick by tick (`on_trade`), `run_tape_bars(path, interval_seconds=..., symbol=...)` replays a tape as time bars (`on_bar`, `run_bars`' fill rules), and `run_tape_bars_on_ticks(path, interval_seconds=..., symbol=...)` shows the strategy the same bars while the executor fills on the tape's prints.
+`run_csv` reads OHLCV **bars**: one header line, then `timestamp,open,high,low,close,volume`. Only the timestamp and close columns are used; each bar is replayed as one trade, so `on_trade` fires and `on_bar` does not. Timestamps below `1e12` are treated as seconds and scaled to nanoseconds, because a raw CSV column's unit is genuinely unknown. `run_ohlcv(ts, close, symbol)` and `run_bars(...)` (full OHLC, fires `on_bar`) are both different: `ts` and `start_time_ns` / `end_time_ns` are nanoseconds by contract, so they are used exactly as given, with no unit guessing at all. Other entry points: `run_tape(path)` and `run_tapes(paths)` replay `.lrvx` tapes tick by tick (`on_trade`), `run_tape_bars(path, interval_seconds=..., symbol=...)` replays a tape as time bars (`on_bar`, `run_bars`' fill rules), and `run_tape_bars_on_ticks(path, interval_seconds=..., symbol=...)` shows the strategy the same bars while the executor fills on the tape's prints.
 
 `run_csv` stops at the first bad row and raises `lrvx.LrvxError` with the file path, line number and reason. Rows need at least six columns. A five-column header lets you omit volume. The timestamp must be a whole number that fits after conversion to nanoseconds. A trailing decimal fraction of zeros is allowed (`1700000000.0`). Fractional timestamps such as `1700000000.5` are rejected. The close must be finite and fit as a positive price at eight decimal places. The first physical line is skipped even if it is empty. Blank lines between rows, extra columns, surrounding spaces and CRLF line endings are accepted. `Engine.load_csv` reads all six columns and also checks that each other price is positive and volume is finite, in range and nonnegative.
 
@@ -167,10 +167,10 @@ One strategy class runs backtest, paper, and live. See [Connect lrvx to a CCXT e
 
 ### When a callback raises
 
-Every Python callable the engine calls back into — the ten `Strategy` callbacks, the extension hooks (`PnLTracker`, `StorageSink`, `Executor`, `ExecutionListener`, `MarketDataRecorderHook`), and the three pre-trade gates — runs inside a C call. An exception is never allowed to unwind out of there: out of a frame with C linkage that is undefined behaviour, and on `threaded=True` it kills the bus consumer delivering the event, so the strategy would stop receiving events for the rest of the run. One rule applies to all of them:
+Every Python callable the engine calls back into — the ten `Strategy` callbacks, the extension hooks (`PnLTracker`, `StorageSink`, `Executor`, `ExecutionListener`, `MarketDataRecorderHook`), and the three pre-trade gates — runs in the middle of an engine call. An exception is never allowed to unwind through the engine: with `threaded=True` it would kill the bus consumer delivering the event, so the strategy would stop receiving events for the rest of the run. One rule applies to all of them:
 
 1. **The exception stops at the bridge.** The engine carries on with the next event, and the call that drove it — `Runner.on_trade`, `BacktestRunner.run_bars`, `runner.start()` — returns normally.
-2. **A pre-trade gate that did not answer denies.** `RiskManager.allow`, `KillSwitch.check` and `OrderValidator.validate` drop the signal when the callable raises, or returns something that is not a bool. That is the C ABI's own rule — "a call that was stopped this way returns its failure value" (`include/lrvx/capi/lrvx_capi.h`) — read against what a gate's return values mean: "Returning 0 (deny) drops the signal entirely" (`include/lrvx/capi/lrvx_capi_spec.hpp`). A broken gate is a closed gate, never an open one.
+2. **A pre-trade gate that did not answer denies.** `RiskManager.allow`, `KillSwitch.check` and `OrderValidator.validate` drop the signal when the callable raises, or returns something that is not a bool. A broken gate is a closed gate, never an open one.
 3. **The description survives.** The exception text, with type and traceback, goes to the engine log at error level. `lrvx.set_log_callback(fn)` is how it reaches Python; with no callback installed the bundled console logger writes it to stderr.
 
 ```python
@@ -187,6 +187,7 @@ runner.set_risk_manager(Gate())
 runner.on_trade(btc, 100.0, 1.0, True, ts_ns)
 # on_signal never fires, and sink() receives
 # "lrvx: RiskManager.allow raised: RuntimeError: limits service is down"
+# followed by the traceback
 ```
 
 So a callback that raises costs you that event, not the run. If you want anything else to happen — retry, halt, alert — catch it in your own callback and decide there.

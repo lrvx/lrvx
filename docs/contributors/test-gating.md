@@ -2,7 +2,7 @@
 
 The build matrix has a `tests-only` configuration that builds with
 `LRVX_BUILD_TESTS=ON` but no other flags. If a test exec depends on
-backtest-only sources (`lrvx/backtest/...`) or C API symbols
+backtest-only sources (`lrvx/backtest/...`) or on the internal C layer
 (`lrvx/capi/...`) without sitting under the matching CMake gating
 block, the linker fails on that config — the test cpp compiles fine
 but cannot find the symbols it needs.
@@ -16,11 +16,10 @@ fails any PR whose test additions slip through this gate.
 |---------------------|--------------------------|
 | `lrvx/backtest/...` | `LRVX_ENABLE_BACKTEST`   |
 | `lrvx/capi/...`     | `LRVX_BUILD_CAPI`        |
+| `lrvx/ml/...`       | `LRVX_ENABLE_ONNX`       |
 
-Implications: `LRVX_BUILD_CAPI` implies `LRVX_ENABLE_BACKTEST`,
-`LRVX_BUILD_CODON` and `LRVX_BUILD_QUICKJS` both imply
-`LRVX_BUILD_CAPI`. The checker walks these so a test under
-`if(LRVX_BUILD_QUICKJS)` is treated as having `LRVX_BUILD_CAPI` and
+`LRVX_BUILD_CAPI` implies `LRVX_ENABLE_BACKTEST`. The checker knows this,
+so a test under `if(LRVX_BUILD_CAPI)` is treated as having
 `LRVX_ENABLE_BACKTEST` active.
 
 ## What to do when the gate fails
@@ -67,7 +66,6 @@ ends with `OK — N test targets, gating consistent.`
 
 `check_test_gating.py` guarantees a C++ test is *registered*.
 [`check_suite_discovery.py`](../../scripts/check_suite_discovery.py) is the
-Python/Node counterpart, and exists because there was none: `ci.yml` listed
-test files one per named step, so 34 of 69 Python files and 9 of 21 Node files
-never ran. Both suites are now invoked wholesale, and that script fails CI if a
-test file would not be picked up — or if anyone re-lists files by hand.
+counterpart for the Python tests in `python/tests` and `mcp/tests`. CI runs
+both suites as a whole, and the script fails if a test file would not be
+picked up, or if anyone lists files one by one in `ci.yml`.

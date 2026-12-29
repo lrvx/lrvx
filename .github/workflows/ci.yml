@@ -62,8 +62,8 @@ jobs:
         # compares them.
         fetch-depth: 2
 
-    # A pull request that changes only documentation or the Python, Node,
-    # Codon and QuickJS sources gets linux-gcc, verify-docs-current and the
+    # A pull request that changes only documentation or the Python sources
+    # gets linux-gcc, verify-docs-current and the
     # Python rows of build-matrix.yml. The jobs with `outputs.cpp` in their
     # condition would build and test the same C++ as the last run on main.
     # The condition is `!= 'false'`, so a missing answer runs them.
@@ -114,23 +114,9 @@ jobs:
         fi
     - name: Verify llms.txt and llms-full.txt are in sync with docs/
       run: python3 scripts/gen_llms_txt.py --check
-    - name: Verify node/index.d.ts exports match the C++ binding
-      run: python3 scripts/check_dts_exports.py
-    - name: Verify node/index.d.ts class members cover every NAPI wrap method
-      run: python3 scripts/check_dts_class_members.py
-    - name: Verify node/src names checked arguments as node/index.d.ts does
-      run: python3 scripts/check_node_argument_names.py
-    - name: Verify cross-binding parity (pybind11/napi/codon/quickjs)
-      # --require-quickjs is the script's default and is passed explicitly
-      # here: the flag used to exist and never be passed, which left 59 of the
-      # 73 IDL groups unchecked against the QuickJS layer while the step
-      # reported success. A flag that is never passed is not a gate.
-      run: |
-        pip install pyyaml
-        python3 scripts/check_binding_parity.py --require-quickjs
-    - name: Run the binding-gate tests
+    - name: Run the gate tests
       # The gates are only as honest as these: each builds a miniature
-      # repository, removes one wrapper, and requires the gate to go red.
+      # repository, breaks one thing in it, and requires the gate to go red.
       # Without them a gate can stop checking and stay green forever.
       run: |
         pip install pyyaml pytest
@@ -155,49 +141,15 @@ jobs:
     - name: Verify every test file is reachable by the suite runners
       run: python3 scripts/check_suite_discovery.py
 
-    # The same defect recurred three times: a Codon example
-    # counted as coverage while CI never ran it. This is a static check (no
-    # Codon compiler needed) so it belongs here rather than in the build
-    # jobs -- every codon/examples/*.codon file must be named by the smoke
-    # loop, the direct-run step, a known external gate, or a reasoned
-    # entry in the script's own EXCEPTIONS list.
-    - name: Verify every Codon example runs in CI or is a listed exception
-      run: python3 scripts/check_codon_examples_coverage.py
-
-    # Same defect, fourth time, this time on the QuickJS side:
-    # merged_tape_smoke.js and run_trace_smoke.js shipped and were never
-    # added to the "Verify QuickJS runner" step below, so nothing in CI
-    # ever ran them. Also a static check -- every quickjs/examples/*.js
-    # file must be named by that step or a reasoned entry in the script's
-    # own EXCEPTIONS list.
-    - name: Verify every QuickJS example runs in CI or is a listed exception
-      run: python3 scripts/check_quickjs_examples_coverage.py
-
-    # The QuickJS call sites are strings inside C++ string literals, so the
-    # compiler cannot see a global that was never registered. setQueueFifoTopN
-    # shipped that way and every call was a ReferenceError.
-    - name: Verify every QuickJS global the JS layer calls is registered
-      run: python3 scripts/check_quickjs_registration.py
-
-    # The lrvx object is an object literal in a C++ string and its typing a
-    # block in a .d.ts; sixteen members shipped with no typing at all.
-    - name: Verify every member of the QuickJS lrvx object is typed
-      run: python3 scripts/check_quickjs_lrvx_typings.py
-
-    # JS_ToCString returns null for a Symbol or a throwing toString, and a
-    # binding that skips the test hands that null to strlen. The test was
-    # missing at most call sites until the owning holder replaced them.
-    - name: Verify QuickJS string conversions go through the guarded holder
-      run: python3 scripts/check_quickjs_tocstring.py
     - name: Verify Python API index is in sync with .pyi
       run: python3 scripts/gen_api_index.py --check
     - name: Verify doc snippets follow the --8<-- include pattern
       run: |
-        # Ratchet floor: 24 `--8<--` includes today (4% of 481 typed
+        # Ratchet floor: 30 `--8<--` includes today (7% of 385 typed
         # blocks). Migration target is 50% coverage. Bump the floor
         # in this step every time a PR successfully migrates more
         # snippets — never lower it.
-        python3 scripts/check_doc_snippets.py --min-includes 24
+        python3 scripts/check_doc_snippets.py --min-includes 30
     - name: Verify every API symbol named in hand-written docs exists
       run: python3 scripts/check_doc_symbols.py
     - name: Verify self-contained C++ Strategy examples in docs compile
@@ -221,13 +173,9 @@ jobs:
       run: python3 scripts/check_doc_conventions.py
     - name: Verify lrvx-mcp bundled data is in sync
       run: |
-        # IR snapshot is built from the IDL via libclang, plus the
-        # binding manifest reads binding_parity.yaml — both deps need
-        # to be present in this job for --check to run end-to-end.
         # For docs.fts.sqlite (generated at package time, not
         # committed) --check is a build step: it proves the index
         # still builds from docs/, with nothing to diff against.
-        python3 -m pip install --break-system-packages libclang pyyaml
         python3 scripts/sync_mcp_data.py --check
     - name: Dependency ranges match between package and CI
       # lrvx-mcp shipped `mcp>=1.0` while this file installed `mcp>=1.0,<2`, so
@@ -265,8 +213,8 @@ jobs:
       # the job's own "N passed, M skipped" summary reads identical to fully
       # healthy either way. The suite refuses to pass in that state now (see
       # mcp/tests/conftest.py), so a failure of this step surfaces there.
-      # Mirrors linux-gcc's configure/build, minus the bindings this job
-      # doesn't need.
+      # Mirrors linux-gcc's configure/build, minus what this job doesn't
+      # need.
       run: |
         scripts/ci-apt-install.sh --no-install-recommends cmake ninja-build g++-14 ccache
         python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy
@@ -292,13 +240,12 @@ jobs:
       # instead of being silently rewritten into what the tests then
       # read.
       run: |
-        python3 -m pip install --break-system-packages pyyaml libclang
         python3 scripts/sync_mcp_data.py --check
         python3 scripts/sync_mcp_data.py
 
     - name: lrvx-mcp unit tests
       # `mcp` was never installed, so lrvx_mcp.server was unimportable and
-      # nothing tested the 38 tool schemas or the dispatch chain that has to
+      # nothing tested the 37 tool schemas or the dispatch chain that has to
       # match them. test_tool_dispatch.py needs it.
       #
       # LRVX_MCP_REQUIRE_DEPS makes a missing dependency fail the step instead
@@ -332,9 +279,9 @@ jobs:
     needs: [format-check]
     runs-on: ubuntu-24.04
     # Observed: ~10 min warm. This is the job that hung for hours on PR #470
-    # (one step never released a threaded Runner's ThreadSafeFunction, keeping
-    # the process alive with nothing left to do). On a cold cache 30 min once
-    # cut the demo step off; 45 leaves the hang guard in place with a margin.
+    # (one step left a process alive with nothing left to do). On a cold
+    # cache 30 min once cut the demo step off; 45 leaves the hang guard in
+    # place with a margin.
     timeout-minutes: 45
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -350,10 +297,6 @@ jobs:
 
     steps:
     - uses: actions/checkout@v5
-
-    - uses: actions/setup-node@v5
-      with:
-        node-version: '20'
 
     - name: Install dependencies
       run: |
@@ -397,15 +340,6 @@ jobs:
       # its mirror (missing-dependency error message) always passes, so the
       # suite summary reads clean either way.
       run: python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy scipy "pybind11-stubgen<3" mypy pyright pytest
-
-    - name: Install Codon
-      env:
-        CODON_VERSION: v0.20.9
-      run: |
-        mkdir -p ~/.codon && cd ~/.codon
-        curl -fsSL "https://github.com/exaloop/codon/releases/download/${CODON_VERSION}/codon-linux-x86_64.tar.gz" \
-          | tar zxf - --strip-components=1
-        echo "$HOME/.codon/bin" >> "$GITHUB_PATH"
 
     - name: Build and Install GoogleTest
       run: |
@@ -465,8 +399,6 @@ jobs:
               -DLRVX_ENABLE_BACKTEST=ON \
               -DLRVX_BUILD_CAPI=ON \
               -DLRVX_BUILD_PYTHON=ON \
-              -DLRVX_BUILD_CODON=ON \
-              -DLRVX_BUILD_QUICKJS=ON \
               -DLRVX_BUILD_TOOLS=ON
 
     - name: ccache zero stats
@@ -479,48 +411,17 @@ jobs:
       if: always()
       run: ccache -s
 
-    - name: Build Node.js addon
-      working-directory: node
-      env:
-        CXX: g++-14
-        CC: gcc-14
-      run: npm install && npm run build
-
-    # The script runs tsc twice: node/tsconfig.json, then
-    # quickjs/types/tsconfig.json with the same TypeScript.
-    - name: Type-check node/index.d.ts and quickjs/types/lrvx.d.ts
-      working-directory: node
-      run: npm run typecheck
-
     - name: Run tests
       run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(nproc)"
 
-    - name: Verify C API
-      run: |
-        test -f build/src/capi/liblrvx_capi.so
-        nm -D build/src/capi/liblrvx_capi.so | grep -q lrvx_emit_market_buy
-        nm -D build/src/capi/liblrvx_capi.so | grep -q lrvx_position_tracker_on_fill
-        nm -D build/src/capi/liblrvx_capi.so | grep -q lrvx_order_tracker_on_submitted
-
-    # The whole suite, not a hand-listed subset. This used to be ~35 named
-    # steps, one per file, so any test file nobody remembered to add here
-    # simply never ran -- 34 of 69 files at the time this changed, including
-    # every regression gate added for the binding audit. scripts/
-    # check_suite_discovery.py fails CI if a test file is not reachable.
-    # check_binding_parity.py asserts a symbol exists; this calls it. Every
-    # defect the binding audit found had an existing symbol, so the name gate
-    # could not see any of them.
-    - name: Binding smoke (call the surface, not just name it)
-      run: PYTHONPATH=build/python python3 scripts/check_binding_smoke.py
-
+    # The whole suite, not a hand-listed subset: a file nobody remembers to add
+    # to a list never runs. scripts/check_suite_discovery.py fails CI if a test
+    # file is not reachable.
     - name: Python test suite
       run: PYTHONPATH=build/python python3 -m pytest python/tests -q
 
     - name: Replay-equivalence CI gate
       run: python3 scripts/replay_equivalence_gate.py
-
-    - name: Cross-binding .lrvxrun parity gate
-      run: python3 scripts/lrvxrun_byte_identical_gate.py
 
     - name: Verify .pyi stubs are in sync with the binding
       run: python3 scripts/gen_pyi_stubs.py --check
@@ -602,167 +503,6 @@ jobs:
 
     - name: RL env→paper alpha-decay gate (synthetic)
       run: PYTHONPATH=build/python python3 scripts/rl_alpha_decay_gate.py --max-decay 0.30
-
-    - name: Verify Codon binaries
-      run: |
-        test -f build/codon/codon_sma_crossover
-        test -f build/codon/codon_pairs_strategy
-        test -f build/codon/codon_backtest_from_csv
-        test -f build/codon/codon_full_backtest
-        test -f build/codon/codon_strategy_dispatch_smoke
-        test -f build/codon/codon_backtest_vs_live
-        file build/codon/codon_sma_crossover | grep -q ELF
-
-    - name: Run Codon examples
-      run: |
-        LD_LIBRARY_PATH=build/src/capi:$HOME/.codon/lib/codon \
-          ./build/codon/codon_full_backtest
-        LD_LIBRARY_PATH=build/src/capi:$HOME/.codon/lib/codon \
-          ./build/codon/codon_backtest_from_csv docs/examples/data/btcusdt_1m.csv
-        LD_LIBRARY_PATH=build/src/capi:$HOME/.codon/lib/codon \
-          ./build/codon/codon_backtest_vs_live
-        LD_LIBRARY_PATH=build/src/capi:$HOME/.codon/lib/codon \
-          ./build/codon/codon_threaded_gc_stress
-
-    # These print "ok"/"FAIL" per check and most do not raise or exit
-    # nonzero on a failed one, so checking only the process exit code is
-    # blind to a failing check -- codon_delta_book_smoke printed
-    # "FAIL replayer delta: 2 2" and exited 0 under the old form of this
-    # step for as long as the file existed. Capture each binary's output
-    # and fail the step on either a nonzero exit or a FAIL line in it.
-    - name: Run Codon smoke examples
-      run: |
-        set +e
-        fail=0
-        for bin in codon_latency_smoke codon_tape_diff_smoke \
-                   codon_portfolio_risk_smoke codon_execution_algos_smoke \
-                   codon_delta_book_smoke codon_order_book_window_smoke \
-                   codon_composite_book_smoke codon_bar_close_ordering_parity_smoke \
-                   codon_order_type_codes_smoke codon_indicator_bounds_smoke \
-                   codon_indicator_streaming_smoke codon_indicator_params_smoke \
-                   codon_signal_fields_smoke codon_aggregate_bars_smoke \
-                   codon_strategy_dispatch_smoke codon_graph_smoke \
-                   codon_streaming_graph_smoke codon_adf_smoke \
-                   codon_autocorrelation_smoke codon_backtest_run_tapes_smoke \
-                   codon_backtest_run_tape_bars_smoke \
-                   codon_backtest_run_tape_bars_on_ticks_smoke \
-                   codon_composite_dsl_smoke codon_feed_clock_smoke \
-                   codon_merged_tape_smoke codon_multi_tf_helpers_smoke \
-                   codon_bar_threshold_param_smoke \
-                   codon_reader_segments_smoke \
-                   codon_partitioner_calendar_smoke \
-                   codon_order_group_smoke codon_run_trace_smoke \
-                   codon_strategy_e2e_smoke codon_targets_smoke \
-                   codon_trace_attach_smoke codon_modify_order_smoke \
-                   codon_base_strategy_callbacks_smoke \
-                   codon_backtest_runner_stats_smoke \
-                   codon_open_position_at_end_smoke codon_version_smoke \
-                   codon_engine_run_open_position_smoke \
-                   codon_funding_schedule_smoke \
-                   codon_runner_strategy_ids_smoke codon_last_error_smoke \
-                   codon_segment_ops_smoke codon_equity_curve_csv_smoke \
-                   codon_trade_id_smoke codon_text_smoke \
-                   codon_recorder_directory_smoke \
-                   codon_runner_order_event_smoke \
-                   codon_order_quantity_lot_smoke \
-                   codon_position_facts_smoke codon_position_facts_methods_smoke \
-                   codon_exit_rules_smoke \
-                   codon_history_cross_smoke codon_highest_lowest_smoke \
-                   codon_sma_crossover codon_pairs_strategy; do
-          echo "── $bin"
-          out=$(LD_LIBRARY_PATH=build/src/capi:$HOME/.codon/lib/codon \
-                "./build/codon/$bin" 2>&1)
-          rc=$?
-          echo "$out"
-          if [ "$rc" -ne 0 ]; then
-            echo "!! $bin exited with code $rc"
-            fail=1
-          fi
-          if echo "$out" | grep -qE '(^|[^A-Za-z])FAIL'; then
-            echo "!! $bin printed a FAIL line above (its exit code alone did not catch this)"
-            fail=1
-          fi
-        done
-        exit $fail
-
-    - name: Verify QuickJS runner
-      run: |
-        test -f build/src/quickjs/lrvx_js_runner
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/sma_crossover.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/backtest_sma.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/latency_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/tape_diff_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/portfolio_risk_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/execution_algos_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/delta_book_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/order_book_window_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/order_group_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/bar_close_ordering_parity_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/renko_gap_bricks_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/pairs_strategy_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/merged_tape_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/run_trace_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/funding_schedule_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/last_error_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/clock_readings_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/segment_ops_smoke.js
-        ./build/src/quickjs/lrvx_js_runner quickjs/examples/explicit_zero_args_smoke.js
-
-    # verify-docs-current builds no Node addon and no lrvx_js_runner, so these
-    # cases skip there and run here. This job has no MCP SDK, which they do
-    # not need: hence LRVX_MCP_REQUIRE_DEPS=0.
-    - name: Run the strategies scaffold_strategy returns
-      env:
-        LRVX_MCP_REQUIRE_DEPS: '0'
-      run: |
-        test -f node/build/Release/lrvx_node.node
-        python3 -m pytest mcp/tests/test_scaffold_strategy.py -q
-
-    # Every test_*.js, not a hand-listed subset (9 of 21 files were unrun).
-    # byte_identical_fixture.js is a fixture helper, not a test, and is
-    # excluded by the test_ prefix.
-    - name: Node.js test suite
-      run: |
-        cd node
-        fail=0
-        for f in test/test_*.js; do
-          echo "── $f"
-          node "$f" || fail=1
-        done
-        exit $fail
-
-    - name: Verify Node.js TypeScript authoring layer
-      run: |
-        cd node
-        npx tsc -p authoring/tsconfig.json
-        npx tsc -p test/tsconfig.authoring.json
-        node .test-build/test_authoring.js
-
-    # `npm run typecheck` (above) only runs `tsc --noEmit` on test_types.ts,
-    # which confirms every call matches index.d.ts but never executes the
-    # calls -- a declared type that drifted from what the addon actually
-    # accepts at runtime passes tsc and then throws (or silently returns
-    # the wrong JS type) the first time real code runs. Compile it to JS
-    # and run it against the built addon so that drift fails CI.
-    - name: Run node/test/test_types.ts against the built addon
-      run: |
-        cd node
-        npx tsc -p test/tsconfig.types.json
-        node .test-build/test_types.js
-
-    - name: Cross-binding parity (Python ↔ Node, same C++ math)
-      run: PYTHONPATH=build/python python3 scripts/cross_binding_parity.py
-
-    - name: Run Node.js example
-      run: node docs/examples/node_backtest_vs_live.js
-
-    # This one is about the process ending, not about its output: it sets no
-    # exit code of its own and forces no exit, so a step that finishes at all
-    # is the assertion. A threaded Runner that failed to hand the event loop
-    # back would hang here instead, which is what the step is for.
-    - name: Run Node.js threaded-runner lifetime example
-      timeout-minutes: 2
-      run: node docs/examples/node_threaded_runner_lifetime.js
 
     - name: Run demo
       run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
@@ -1010,8 +750,7 @@ jobs:
               -DLRVX_BUILD_DEMO=ON \
               -DLRVX_ENABLE_LZ4=ON \
               -DLRVX_ENABLE_BACKTEST=ON \
-              -DLRVX_BUILD_CAPI=ON \
-              -DLRVX_BUILD_QUICKJS=ON
+              -DLRVX_BUILD_CAPI=ON
 
     - name: ccache zero stats
       if: needs.format-check.outputs.cpp != 'false'
@@ -2056,7 +1795,7 @@ jobs:
         ! find "$scratch/include" -path '*/lrvx/backtest/*' -o -path '*/lrvx/aggregator/*' \
           -o -path '*/lrvx-connectors/*' 2>/dev/null | grep -q . \
           || { echo "::error::a forbidden directory reached the standalone tree"; exit 1; }
-        for d in python node connectors demo tools tests; do
+        for d in python connectors demo tools tests; do
           test ! -e "$scratch/$d" \
             || { echo "::error::$scratch/$d exists -- mirror_paths.py listed something it should not have"; exit 1; }
         done

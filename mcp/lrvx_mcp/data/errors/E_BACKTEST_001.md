@@ -11,8 +11,7 @@ since: 0.5.7
 (tick / volume / range / Renko / Heikin-Ashi) reached `flush()` or
 `writeBars()`, which cannot name a file for it.
 
-`MmapBarWriter` is C++-only — it is not bound in Python, Node.js, Codon,
-or QuickJS.
+`MmapBarWriter` is a C++ class. It is not available from Python.
 
 ## How to fix
 
@@ -42,12 +41,11 @@ writer.writeBars(lrvx::TimeframeId::time(std::chrono::seconds(60)), bars);
 ```
 
 If you need a variable-duration bar type, keep it out of the writer and
-aggregate it per run. The batch aggregators cover every type and are the
-only bar path in the bindings anyway: `lrvx.aggregate_tick_bars`,
-`lrvx.aggregate_volume_bars`, `lrvx.aggregate_range_bars`,
-`lrvx.aggregate_renko_bars`, `lrvx.aggregate_heikin_ashi_bars` (Node:
-`aggregateTickBars`, ...). Their output goes to `run_bars` / `runBars`
-with no bar file in between — see
+aggregate it per run. In Python the batch aggregators cover every type:
+`lrvx.aggregate_tick_bars`, `lrvx.aggregate_volume_bars`,
+`lrvx.aggregate_range_bars`, `lrvx.aggregate_renko_bars`,
+`lrvx.aggregate_heikin_ashi_bars`. Their output goes to
+`BacktestRunner.run_bars` with no bar file in between — see
 [Bar aggregation](../how-to/bar-aggregation.md).
 
 ## Why

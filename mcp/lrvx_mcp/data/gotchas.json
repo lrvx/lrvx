@@ -1,5 +1,5 @@
 {
-  "$schema": "Curated semantic footguns surfaced by `lookup_symbol`. Keys are matched against the user's input name and against any symbol the lookup resolves to across bindings. Hand-curated; no bulk import. Drift check (scripts/sync_mcp_data.py --check) requires every key to resolve to ≥1 binding.",
+  "$schema": "Curated semantic footguns surfaced by `lookup_symbol`. Keys are matched against the user's input name and against any symbol the lookup resolves to. Hand-curated; no bulk import. Drift check (scripts/sync_mcp_data.py --check) requires every key to be a C++ or Python symbol.",
   "Strategy.market_buy": [
     {
       "id": "qty-rounds-to-tick-step",

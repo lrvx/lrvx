@@ -137,8 +137,7 @@ class AggregateBarsStrideSafety(unittest.TestCase):
         # One trade per second on 1s bars: n-1 boundaries are actually
         # crossed, and the trailing bar still open when the input ends is
         # not returned -- see doAggregate's docstring in
-        # python/aggregator_bindings.h. Node/QuickJS/Codon agree on this
-        # same count through the shared C ABI batch aggregator.
+        # python/aggregator_bindings.h.
         self.assertEqual(len(strided_bars), n - 1)
 
 
@@ -171,7 +170,7 @@ class BuildDatasetFieldView(unittest.TestCase):
         bars = _bars_from_trades(trades, interval_seconds=1.0)
         # One trade per second at 1s bars: n-1 bars actually close before
         # the input runs out (the still-open trailing bar is not returned,
-        # matching Node/QuickJS/Codon -- see doAggregate's docstring in
+        # see doAggregate's docstring in
         # python/aggregator_bindings.h), with strictly increasing start
         # times -- not 199-from-10 with timestamps jumping between 2023 and
         # 1972, measured by hand against the unfixed binding.

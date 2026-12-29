@@ -25,8 +25,9 @@ enum class QueueModel : uint8_t {
 | `TOP_PRO_LMM` | CME TOP-PRO-LMM (Globex options). The order at the front of the queue receives a fixed share of each incoming trade, capped by its remaining size; the remainder is split pro-rata with a bonus multiplier for Lead Market Maker orders. The front share is yours only while nothing is ahead of your first order, and that order then takes no part in the split of the remainder. Configure with `setTopPriorityShare`, `setLmmOrders`, `setLmmBonusMultiplier`, `setOrderPriorityMultiplier`. |
 | `PRO_RATA_WITH_PRIORITY` | ICE-style size-pro-rata with a priority multiplier. An order gets the weight `remaining × priorityMultiplier`, the other participants' volume the weight of its size. The per-order multiplier defaults to 1.0; set it with `setOrderPriorityMultiplier`. |
 
-Only `NONE`, `TOB`, `FULL`, `PRO_RATA` and `PRO_RATA_WITH_FIFO` have C-API constants
-(`LrvxQueueModel`); `TOP_PRO_LMM` and `PRO_RATA_WITH_PRIORITY` are C++ only.
+In Python `SimulatedExecutor.set_queue_model` takes the same names in lower case:
+`"none"`, `"tob"`, `"full"`, `"pro_rata"`, `"pro_rata_with_fifo"`, `"top_pro_lmm"`,
+`"pro_rata_with_priority"`.
 
 ## What fills a resting order
 
@@ -95,11 +96,7 @@ Use the overload `onTrade(symbol, price, qty, isBuy)` or, when going through `Ba
 
 `isBuy` is the aggressor side and it decides which side of the level the trade consumes: a buy aggressor lifts resting asks, a sell aggressor hits resting bids. A quote resting on both sides of the same price therefore fills on one leg per print, never both.
 
-In Python: call `executor.on_trade_qty(symbol, price, quantity, is_buy)`.
-
-In C API: `lrvx_simulated_executor_on_trade_qty(executor, symbol, price, quantity, is_buy)`.
-
-In JavaScript: `executor.onTradeQty(symbol, price, quantity, isBuy)`.
+In Python, call `executor.on_trade_qty(symbol, price, quantity, is_buy)`.
 
 ## Bar data
 

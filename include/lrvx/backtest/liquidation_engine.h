@@ -107,7 +107,7 @@ class LiquidationEngine
   // formulas. Default is `PnlRatio`.
   void setAdlRanking(AdlRanking ranking) noexcept { _adlRanking = ranking; }
   AdlRanking adlRanking() const noexcept { return _adlRanking; }
-  // String form for codegen / bindings. Accepts "pnl_ratio", "binance",
+  // String form for the Python module. Accepts "pnl_ratio", "binance",
   // "bybit", "position_size" (case-insensitive). Unknown values are
   // ignored and the prior ranking remains in effect.
   void setAdlRankingByName(const std::string& name);

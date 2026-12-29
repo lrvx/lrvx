@@ -4,18 +4,16 @@ Step-by-step lessons to get you productive with lrvx.
 
 ## Pick your language
 
-Each language has its own quickstart. After that the tutorials are language-agnostic and use code tabs so you can pick what you read.
+Write strategies in Python, or in C++ when you need compiled code. Both run on the same engine. Each language has its own quickstart; the tutorials after that show both in code tabs.
 
 | Quickstart | Audience |
 |------------|----------|
 | [Python quickstart](python-quickstart.md) | Quants and researchers — backtest in pandas-friendly Python |
-| [Node.js quickstart](node-quickstart.md) | JavaScript / TypeScript stacks — same API as Python |
-| [Codon quickstart](codon-strategy.md) | Python syntax compiled to native code |
 | [C++ quickstart](quickstart.md) | Direct access to the engine — lowest latency |
 
 ## Core path
 
-After your language quickstart, work through these. They cover the same concepts; each page has tabs for Python / Node.js / C++ / Codon (where applicable).
+After your language quickstart, work through these. Most pages have tabs for Python and C++.
 
 | Tutorial | What You'll Learn |
 |----------|-------------------|
@@ -40,20 +38,14 @@ After completing these tutorials, move on to [How-To Guides](../how-to/README.md
 ## Requirements per language
 
 === "Python"
+
     - Python 3.10+
     - `pip install lrvx` or build from source
 
-=== "Node.js"
-    - Node.js 20+
-    - `npm install @lrvx/lrvx` or build from source
-
-=== "Codon"
-    - Codon compiler installed
-    - lrvx built with `-DLRVX_BUILD_CAPI=ON`
-
 === "C++"
+
     - C++23 compiler (GCC 14+ or Clang 18+; MSVC or clang-cl on Windows)
     - CMake 3.22+
     - Linux (recommended), macOS, or Windows
 
-See the [Bindings](../bindings/README.md) page for full per-language build details.
+See [Python](../bindings/python.md) for the Python package and [Build feature flags](../build/feature-flags.md) for the CMake options.

@@ -48,19 +48,10 @@ Single-price rejects with `fok_unfillable` when crossing liquidity
 sits at a more aggressive level than the limit. `any_price` accepts
 that same scenario.
 
-=== "Python"
-
-    ```python
-    exec.set_fok_mode("single_price")
-    print(exec.fok_mode())  # 'single_price'
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    exec.setFokMode("single_price");
-    exec.fokMode();  // 'single_price'
-    ```
+```python
+exec.set_fok_mode("single_price")
+print(exec.fok_mode())  # 'single_price'
+```
 
 ## Apply from a strategy
 
@@ -68,29 +59,6 @@ that same scenario.
 
     ```python
     --8<-- "examples/python_extended_tif.py"
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    exec.submitOrder(1, 'buy', 50001.0, 1.0, 'limit', 1, { tif: 'fok' });
-    exec.submitOrder(2, 'sell', 50000.0, 0.5, 'limit', 1,
-                      { tif: 'ioc', reduceOnly: true });
-    ```
-
-=== "Codon"
-
-    ```python
-    exec.submit_order_ex(1, "buy", 50001.0, 1.0, "limit", 1, "fok")
-    exec.submit_order_ex(2, "sell", 50000.0, 0.5, "limit", 1, "ioc",
-                         reduce_only=True)
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    __lrvx_simulated_executor_submit_ex(exec, 1n, 0, 50001.0, 1.0, 1, 1, 2, 0, 0n);
-    // tif=2 (FOK), reduce_only=0
     ```
 
 === "C++"
@@ -194,6 +162,3 @@ even when it crosses the market.
 - IOC partial fills emit `PARTIALLY_FILLED` for the taken portion;
   the unfilled remainder emits `CANCELED` without a free-text
   reason field on cancel (the TIF tag is on the order itself).
-- The C ABI ships `lrvx_simulated_executor_submit_order_ex` for
-  the extended-flag path. The legacy `submit_order` stays
-  byte-compatible.

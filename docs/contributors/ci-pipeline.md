@@ -6,12 +6,10 @@ Mental model for the CI workflow under [`.github/workflows/`](../../.github/work
 
 | Stage | Jobs | Starts |
 |-------|------|--------|
-| Quick gates | `format-check`, `verify-docs-current`, `codegen-check` | At once |
-| Flag combinations ([`build-matrix.yml`](../../.github/workflows/build-matrix.yml)) | `minimal-core`, `tests-only`, `python-only`, `capi-only`, `codon-only`, `quickjs-only`, `connectors-bybit-only`, `production-typical` | At once |
-| Bindings and the engine | `linux-gcc` | After `format-check` |
+| Quick gates | `format-check`, `verify-docs-current` | At once |
+| Flag combinations ([`build-matrix.yml`](../../.github/workflows/build-matrix.yml)) | `minimal-core`, `tests-only`, `python-only`, `capi-only`, `connectors-bybit-only`, `production-typical` | At once |
+| The engine and the Python module | `linux-gcc` | After `format-check` |
 | Other compilers and configurations | `linux-clang`, `windows-msvc`, `windows-clang-cl`, `sanitizers` (`address`, `undefined`, `thread`), `connectors-build`, `venue-gate-reachability`, `venue-optional`, `venue-lite`, `venue-lite-standalone` | After `format-check`, and only for [a change that can matter to them](#pull-requests-without-c) |
-
-`codegen-check` runs in a separate workflow ([`codegen.yml`](../../.github/workflows/codegen.yml)) — it's not in the dependency chain because it's already fast (~30s) and runs in parallel.
 
 macOS and MSVC with link-time optimisation are not in the matrix. [`macos.yml`](../../.github/workflows/macos.yml) and [`windows-lto.yml`](../../.github/workflows/windows-lto.yml) run them nightly on `main`, and on a pull request that has the `macos` or the `windows-lto` label. See [Nightly and on request](../how-to/ci.md#nightly-and-on-request).
 
@@ -38,23 +36,23 @@ jobs:
 
 ## Pull requests without C++
 
-A pull request that changes only documentation, or the Python, Node, Codon and QuickJS sources, does not run the jobs of the last row of the table above, nor the rows of `build-matrix.yml` without Python. They would compile and test the same C++ as the last run on `main`. `linux-gcc`, `verify-docs-current`, `codegen-check`, `python-only` and `production-typical` run for every pull request, and between them they run every binding's suite.
+A pull request that changes only documentation or `.py` files does not run the jobs of the last row of the table above, nor the rows of `build-matrix.yml` without Python. They would compile and test the same C++ as the last run on `main`. `linux-gcc`, `verify-docs-current`, `python-only` and `production-typical` run for every pull request, and `linux-gcc` runs the whole Python suite.
 
 [`scripts/ci_scope.py`](../../scripts/ci_scope.py) decides, from the list of changed files:
 
-- **One file that can matter is enough** for the full set. Every C++ and CMake file does, wherever it is, and so does every path that the script does not know.
-- **Some places look harmless and are not on its list.** `quickjs/lrvx/` is compiled into the QuickJS library, the venue's tests and its standalone mirror read `docs/venue/`, and the jobs themselves run `scripts/` and `.github/`.
+- **One file that can matter is enough** for the full set. Every C++ and CMake file does, wherever it is, the pybind11 headers in `python/` included, and so does every path that the script does not know.
+- **Some places look harmless and are not on its list.** The venue's tests and its standalone mirror read `docs/venue/`, and the jobs themselves run `scripts/` and `.github/`.
 - **A push to `main` always runs everything**, and so do the scheduled runs.
 
 A skipped job is grey, and GitHub counts it as passed. `sanitizers` and the rows of `build-matrix.yml` are green instead, after a few seconds in which every step was skipped: a matrix job that is skipped as a whole never reports the names that the branch rules wait for. The log of the step "Decide whether the C++ jobs have anything to check" gives the reason.
 
-Some C++ tests read a page or a data file under `docs/`, for example `test_reference_backtest`. That is fine as long as `linux-gcc` runs the test too. If a build file, or a test that `linux-gcc` does not run, starts to read something under `docs/`, `python/`, `node/`, `codon/`, `quickjs/` or `mcp/`, add the path to `CPP_DIRS` in the script.
+Some C++ tests read a page or a data file under `docs/`, for example `test_reference_backtest`. That is fine as long as `linux-gcc` runs the test too. If a build file, or a test that `linux-gcc` does not run, starts to read something under `docs/`, `python/` or `mcp/`, add the path to `CPP_DIRS` in the script.
 
 ## What runs in each gate
 
 ### `format-check`
 
-Just `./scripts/check-format.sh` — runs `clang-format --dry-run -Werror` on every C/C++/header file. Ten seconds. Failures show the exact lines that differ from the configured style; fix is `clang-format -i <file>`.
+`./scripts/check-format.sh` runs `clang-format --dry-run -Werror` on every C/C++/header file. Failures show the exact lines that differ from the configured style; fix is `clang-format -i <file>`. The job also decides [which other jobs have anything to check](#pull-requests-without-c), and tests the wrapper that the workflows install packages with (`scripts/test_ci_apt_install.sh`).
 
 ### `verify-docs-current`
 
@@ -64,21 +62,12 @@ Checks that need no build, in sequence, then a build and the lrvx-mcp suite:
 |------|--------------|-------------|
 | `gen_indicator_docs.py` | Indicator reference matches `registry.def` | Run `python3 scripts/gen_indicator_docs.py` |
 | `gen_llms_txt.py --check` | `docs/llms.txt` + `llms-full.txt` match `docs/` | Run `python3 scripts/gen_llms_txt.py` |
-| `check_dts_exports.py` | `node/index.d.ts` matches NAPI exports | Edit `.d.ts` to add/remove the listed names |
-| `check_dts_class_members.py` | Every member of a Node class is declared in `node/index.d.ts`, every member of a `quickjs/lrvx/` class in `quickjs/types/lrvx.d.ts` | Add the declaration, see [dts-class-members.md](dts-class-members.md) |
-| `check_node_argument_names.py` | No checked read in `node/src` names its argument by position | Pass `"<method>: <parameter>"` with the parameter name from `node/index.d.ts` |
-| `check_binding_parity.py` | pybind11/NAPI/Codon/QuickJS coverage matches IDL | See [parity-gate.md](parity-gate.md) |
 | `pytest scripts/tests` | The gates themselves go red on a broken miniature repository | Fix the gate or the test |
 | `check_error_codes.py` | Every error code has a doc page; pages aren't stale | Add the doc page or remove the unused code |
 | `check_test_gating.py` | Every `tests/*.cpp` is registered in CMake | Register the target — see [test-gating.md](test-gating.md) |
 | `check_thread_bodies_contained.py` | Every thread is created through `lrvx::makeThread` | Replace the bare `std::thread` |
 | `check_iteration_order.py` | Every loop over an unordered container in `venue/include` says why its order is safe | Add an `// order: ...` comment, or sort |
-| `check_suite_discovery.py` | Every Python/Node test file is reachable by the suite runners, and nobody re-listed files by hand | Rename the file to `test_*`, add cases, or drop the hand-written step |
-| `check_codon_examples_coverage.py` | Every `codon/examples/*.codon` is built and run in CI | Add it to `codon/CMakeLists.txt` and to the "Run Codon smoke examples" step |
-| `check_quickjs_examples_coverage.py` | Every `quickjs/examples/*.js` is run in CI | Add it to the "Verify QuickJS runner" step |
-| `check_quickjs_registration.py` | Every `__lrvx_*` global the JS layer calls has an `addGlobalFunc` registration | Register the global in `js_bindings.cpp` |
-| `check_quickjs_lrvx_typings.py` | Every member of the QuickJS `lrvx` object and of each global class in the prelude has a typing in `quickjs/types/lrvx.d.ts`, and every typed member exists | Add the typing to the `declare const lrvx` block or to the `declare class`, or remove the stale one |
-| `check_quickjs_tocstring.py` | String conversions in `src/quickjs/` go through `JsCString` and are tested before use | Use the holder from `js_cstring.h` |
+| `check_suite_discovery.py` | Every Python test file is reachable by the suite runners, and nobody lists files by hand | Rename the file to `test_*`, add cases, or drop the hand-written step |
 | `gen_api_index.py --check` | `docs/reference/python/_api_index.md` matches `.pyi` | Run `python3 scripts/gen_api_index.py` |
 | `check_doc_snippets.py` | Doc snippets follow `--8<--` include pattern | Refactor inline snippets into includes |
 | `check_doc_symbols.py`, `check_doc_cpp_examples.py`, `check_doc_examples.py`, `check_doc_nav.py`, `check_doc_links.py`, `check_doc_conventions.py` | Hand-written pages name real symbols, their examples compile and run, links and navigation resolve | See [doc-gates.md](doc-gates.md) |
@@ -88,36 +77,33 @@ Checks that need no build, in sequence, then a build and the lrvx-mcp suite:
 | `check_sanitizer_scan.py` | Every job that builds with `-fsanitize=` runs its tests through the transcript scan | Wrap the step in `scripts/run-with-sanitizer-scan.sh` |
 | lrvx-mcp pytest | MCP server unit tests, with the compiled binding required | Fix the broken test, or build `_lrvx` if the step reports a missing dependency |
 
-### `linux-gcc` — the binding suites
+### `linux-gcc`
 
-The one job that builds every binding, so it is where the binding-level checks
-live. All of them run the whole suite, not a list:
+The job that builds the engine and the Python module together and tests both. It is the only place where the whole Python suite runs:
 
 | Step | What it does | If it fails |
 |------|--------------|-------------|
-| `pytest python/tests -q` | The entire Python suite, under `PYTHONPATH=build/python` | Fix the test. Reproduce locally with `scripts/ci-local.sh`, which uses the same `PYTHONPATH` — a *relative* path, which is why a subprocess spawned with a different `cwd` must absolutise it |
-| `for f in test/test_*.js` | Every Node test file | Fix the test |
-| `check_binding_smoke.py` | Calls ~760 zero-argument methods across both bindings and fails on binding-level errors (unregistered return type, signature the addon cannot accept) | The wrapper is broken, not the input — see [parity-gate.md](parity-gate.md) |
+| `ctest` | The C++ tests, through the [sanitizer scan](#a-sanitizer-report-inside-a-passing-test) | Fix the test |
+| `pytest python/tests -q` | The entire Python suite, under `PYTHONPATH=build/python` | Fix the test. Reproduce locally with `scripts/ci-local.sh`, which uses the same `PYTHONPATH`. In CI it is a *relative* path, so a test that spawns a subprocess with a different `cwd` must absolutise it |
+| `replay_equivalence_gate.py` | The simulator gives the frozen fills for every scenario in `tests/replay-equivalence/` | See [Replay equivalence gate](../explanation/replay-equivalence-gate.md) |
+| `gen_pyi_stubs.py --check` | The committed type stubs match the built module | Build `_lrvx`, run `python3 scripts/gen_pyi_stubs.py` |
+| mypy and pyright | The examples type-check against the stubs | Fix the example, or the signature in `python/*.h` |
+| `check_doc_examples.py --require-runtime` | `docs/examples/*.py` run | See [doc-gates.md](doc-gates.md) |
+| `rl_alpha_decay_gate.py` | The same policy on the same tape ends with close equity in `LrvxTradingEnv` and in `PaperBroker` | Find which of the two changed |
 
-Both suites used to be invoked as one named step per file — roughly 35 of them.
-A test file nobody remembered to add simply never ran: 34 of 69 Python files and
-9 of 21 Node files, including every regression gate written for the
-binding-surface audit. `check_suite_discovery.py` now fails CI if a test file
-would not be picked up, or if anyone re-lists files by hand.
+It also runs a few Python examples and the demo. The benchmarks run on a pull request that has the `bench` label.
 
-### `codegen-check` (separate workflow)
+The suite is not a list of files. `check_suite_discovery.py` fails CI if a test file would not be picked up, or if anyone lists files one by one.
 
-Re-runs the IDL→header/codon/markdown emitters and verifies the output matches what's committed. If you edited `lrvx_capi_spec.hpp` and forgot to re-run `regenerate.sh`, this fails.
+### The other build jobs
 
-### OS build matrix
-
-Builds the full project (engine + C ABI + tests + benchmarks + Python + Node + Codon + QuickJS), runs `ctest`, runs all the integration tests, runs cross-binding parity tests (Python ↔ Node, same C++ math), and exercises example programs.
+Each one covers a compiler, a sanitizer or a configuration that `linux-gcc` does not. Clang, MSVC and clang-cl build the engine and run `ctest`. `sanitizers` runs the tests under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer. `connectors-build` builds the exchange connectors, and the `venue-*` jobs build the matching engine in its different configurations and check what each build leaves out. The rows of `build-matrix.yml` prove that the build flags work in the listed combinations.
 
 ### Tests run in parallel
 
 The Linux jobs run `ctest -j"$(nproc)"`. Two kinds of tests carry a property for that:
 
-- **A test that asserts how long something took** has `RUN_SERIAL`, so nothing runs beside it. This covers an upper bound on elapsed time and a comparison of two timings. It also covers a test of code that the library itself stops by the clock: `test_js_runner` runs long scripts, and the JavaScript engine interrupts a callback after two seconds. A lower bound ("waited at least 50 ms") and a deadline that only stops a hung test do not need it.
+- **A test that asserts how long something took** has `RUN_SERIAL`, so nothing runs beside it. This covers an upper bound on elapsed time and a comparison of two timings. A lower bound ("waited at least 50 ms") and a deadline that only stops a hung test do not need it.
 - **The longest tests** have a `COST`, so ctest starts them first.
 
 Both lists are at the end of `tests/CMakeLists.txt`, `venue/CMakeLists.txt` and `connectors/tests/CMakeLists.txt`. If you add a test that asserts elapsed time, add its name to the first list.
@@ -176,36 +162,15 @@ gate. The matcher has a `--self-test` that feeds it every report shape it
 claims to catch, plus text it must not match — an unwatched detector is not a
 detector.
 
-### A parity gate that skipped a quarter of what it named
-
-`check_binding_parity.py` is the cross-binding parity gate and the project has
-four bindings: pybind11, NAPI, Codon, QuickJS. The per-group loop called the
-first three. The `quickjs` key existed in the manifest and was read by no line
-of code, and the closing message said "all bindings in parity". A group with no
-QuickJS implementation at all passed, which is how a composite-book function
-shipped missing from QuickJS with this green.
-
-QuickJS is read now, against the `addGlobalFunc` registration table in
-`src/quickjs/js_bindings.cpp` — the only list of what a strategy can actually
-call. A `quickjs: required` entry names the globals rather than deriving them,
-because the `__` plus C-API-name convention has real exceptions
-(`__lrvx_vprofile_create` wraps `lrvx_volume_profile_create`).
-
-Most groups still carry no `quickjs` entry, so the gate cannot demand one yet.
-It counts them and prints the number instead of implying they were checked, and
-the closing line now names what it checked per binding. `--require-quickjs`
-turns undeclared groups into failures; turn it on in CI once the manifest is
-filled in.
-
 ### A test suite that quietly shrank
 
-`pytest mcp/tests/` reports `229 passed, 20 skipped` without the compiled
-`lrvx` binding and `248 passed, 1 skipped` with it. Both exit 0, and the 19
-cases that drop out are the ones that touch real code rather than fixtures.
-Nothing separated the two runs but the numbers.
+`pytest mcp/tests/` skips the cases that need the compiled `lrvx` module when
+the module is not there, and still exits 0. The cases that drop out are the ones
+that touch real code rather than fixtures. Nothing separated the two runs but
+the numbers in the summary line.
 
 [`mcp/tests/conftest.py`](../../mcp/tests/conftest.py) probes the dependencies
-that shrink the suite — the binding and the `mcp` SDK — and closes the run with
+that shrink the suite — the compiled module and the `mcp` SDK — and closes the run with
 a banner naming each missing one and how many cases it cost. Where the run is
 meant to be complete, a missing dependency fails it instead of reducing it:
 that is the default under `CI`, and `LRVX_MCP_REQUIRE_DEPS=1` / `=0` forces it
@@ -217,23 +182,21 @@ pure-Python half, and the count of what did not run.
 The "verify-docs" gates each check that a generated artifact matches what's committed. Several of those artifacts depend on each other, so the order matters:
 
 ```
-1. tools/codegen/scripts/regenerate.sh  → golden/, layout files, .api/, mcp data (only if you touched lrvx_capi_spec.hpp)
-2. cmake --build build --target _lrvx   → Python module (only if you touched python/)
-3. scripts/gen_pyi_stubs.py             → .pyi from the built module (only if you touched python/)
-4. scripts/gen_indicator_docs.py        → docs/reference/{python,node,codon,quickjs}/indicators.md
-5. scripts/gen_api_index.py             → docs/reference/python/_api_index.md from .pyi
-6. scripts/gen_llms_txt.py              → docs/llms.txt + llms-full.txt (embeds the pages from 4 and 5)
-7. scripts/sync_mcp_data.py             → mcp/lrvx_mcp/data/
+1. cmake --build build --target _lrvx   → Python module (only if you touched python/*.h or python/*.cpp)
+2. scripts/gen_pyi_stubs.py             → .pyi from the built module (only after step 1)
+3. scripts/gen_indicator_docs.py        → docs/reference/python/indicators.md
+4. scripts/gen_api_index.py             → docs/reference/python/_api_index.md from .pyi
+5. scripts/gen_llms_txt.py              → docs/llms.txt + llms-full.txt (embeds the pages from 3 and 4)
+6. scripts/sync_mcp_data.py             → mcp/lrvx_mcp/data/
 ```
 
-Steps 4 to 7 need no build and take about two seconds together. `sync_mcp_data.py` reads the public headers, the binding sources, the type files, the error pages and `docs/examples/`, so a new type in `include/lrvx/` is enough to make its output stale. Run the four on every change; the exact commands are in [CONTRIBUTING.md](https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#before-you-push).
+Steps 3 to 6 need no build and take about two seconds together. `sync_mcp_data.py` reads the public headers, the type stubs, the error pages and `docs/examples/`, so a new type in `include/lrvx/` is enough to make its output stale. Run the four on every change; the exact commands are in [CONTRIBUTING.md](https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#before-you-push).
 
 ## What fails first (debugging guide)
 
 When CI is red, look at the topmost failed step:
 
 - **format-check fails** → run `clang-format -i` on the listed files
-- **codegen-check fails** → run `bash tools/codegen/scripts/regenerate.sh`
 - **verify-docs-current fails** → look at the specific step name; run the script it names
 - **OS build fails** → reproduce locally with the matching toolchain (most issues are platform-specific compile errors visible in the log)
 - **OS build but only on sanitizers** → the bug exists, sanitizers caught what regular tests missed; address it, don't disable the sanitizer
@@ -246,6 +209,7 @@ To add a new check that should block builds:
 
 1. Add a step under `verify-docs-current` (if it's a docs/sync check) or `format-check` (if it's a static check on source).
 2. Make sure the script exits non-zero on failure with a clear `::error::` annotation.
-3. A step in `format-check` also holds back the build jobs, which wait for that job, so keep it to seconds. A step in `verify-docs-current` does not.
+3. Add it to `scripts/ci-local.sh`, which runs the same documentation gates.
+4. A step in `format-check` also holds back the build jobs, which wait for that job, so keep it to seconds. A step in `verify-docs-current` does not.
 
-If a check needs to run on every OS (e.g. exercising the platform-specific `.dylib` / `.dll`), put it in each OS build job instead. It does not start if `format-check` failed.
+If a check needs to run on every OS, put it in each OS build job instead. It does not start if `format-check` failed.

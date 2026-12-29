@@ -120,4 +120,13 @@ TEST(U256Test, ParseThrowsOnOverflow)
   EXPECT_NO_THROW(u256::fromHex("0x" + std::string(64, 'f')));
 }
 
+TEST(U256Test, FromDecRefusesWhatIsNotADigit)
+{
+  for (const char* text : {"12a", "-1", "1.5", "0x10", "1/", "1:"})
+  {
+    EXPECT_THROW(u256::fromDec(text), std::invalid_argument) << text;
+  }
+  EXPECT_EQ(u256::fromDec("1_000 000"), u256(1000000));
+}
+
 }  // namespace

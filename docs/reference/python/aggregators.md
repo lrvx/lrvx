@@ -18,8 +18,7 @@ All aggregation functions share the same input signature:
 **Returns:** `numpy.ndarray` with `PyExtBar` structured dtype. Only fully
 closed bars are returned -- a trailing bar still open when the trade array
 ends is dropped, so the bar count depends only on the input, not on where
-the array happens to stop. Node, QuickJS, and Codon return the same count on
-identical input. To see a bar the moment it closes during a live run, use
+the array happens to stop. To see a bar the moment it closes during a live run, use
 the bus-fed `BarAggregator` / `Strategy.lastClosedBar` path instead of this
 batch function.
 

@@ -44,8 +44,7 @@ def test_constant_product_human_and_exact():
         1000*10**18, 2_000_000*10**6, 9975, 10000).amount_out(0, 1, 10*10**18)
 
 
-# Without fee_den, a fee in hundredths of a percent is priced exactly, and
-# Node gives the same amounts (node/test/test_dex.js has the same table).
+# Without fee_den, a fee in hundredths of a percent is priced exactly.
 # Before #757 the default 1000 rounded 0.25% to 0.30% and 0.01% to 0.10%.
 _AAA, _BBB = dex.Token("AAA", 6), dex.Token("BBB", 6)
 _FEE_TABLE = (  # fee, fee in wei on 1000 AAA, keep num/den, amount out in wei

@@ -37,7 +37,7 @@ Everything after `tape_path` is keyword-only; `bucket_ns` is required.
 - Buckets with no book events are skipped.
 - When `symbol_id` is not set and the tape carries multiple symbols, the iterator yields one snapshot per (bucket, symbol).
 - `levels` caps the number of levels surfaced per side; pass `0` to surface the full reconstructed ladder. Events deeper than `levels` are still applied — only the surfaced view is trimmed.
-- `reorder_window_ns` is forwarded to the internal `DataReader`. It is not needed for correctness here: the wrapper stable-sorts the event headers by `exchange_ts_ns` before applying them, so arrival-order inversions on unsorted captures are already handled. The knob exists for parity with reader paths that enforce the window.
+- `reorder_window_ns` is forwarded to the internal `DataReader`. It is not needed for correctness here: the wrapper stable-sorts the event headers by `exchange_ts_ns` before applying them, so arrival-order inversions on unsorted captures are already handled. The knob is there because other ways of reading a tape do enforce the window.
 - `reader_kwargs` is forwarded verbatim to the internal `DataReader`. Time bounds and `reorder_window_ns` set explicitly win over entries here.
 - `BookSnapshot.crossed` is True when the best bid price meets or exceeds the best ask. Because events are sorted before application, this reflects genuine venue-side crossing rather than capture-order artifacts; the caller can choose to drop the snapshot or proceed.
 

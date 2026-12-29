@@ -226,7 +226,7 @@ TEST_F(OrderIdSpaces, RunnerOcoSecondLegCannotEqualAnIdOfSubscriberZero)
   }
   EXPECT_EQ(fake.ocoSecondLegs[0].id, lrvx::kRunnerOrderIdBase + 1);
   EXPECT_EQ(fake.ocoSecondLegs[1].id, lrvx::kRunnerOrderIdBase + 2);
-  // Exact as a double, which is how a JavaScript binding hands an id over.
+  // Exact as a double.
   const auto asDouble = static_cast<double>(fake.ocoSecondLegs[1].id);
   EXPECT_EQ(static_cast<uint64_t>(asDouble), fake.ocoSecondLegs[1].id);
 }

@@ -1,7 +1,7 @@
 # Configuration
 
 !!! info "C++ engine setup"
-    `EngineConfig` is what the **C++ engine** itself reads at startup. Everything else — which venues to connect, which symbols to subscribe to, the kill switch, the logger — is wired up by constructing the components and handing them to the engine. Python, Node.js, and Codon users build the same thing imperatively (`lrvx.SymbolRegistry`, `lrvx.Runner`, etc.) — see the [Bindings](../bindings/README.md) page. This guide is for the C++ entrypoint.
+    `EngineConfig` is what the **C++ engine** itself reads at startup. Everything else — which venues to connect, which symbols to subscribe to, the kill switch, the logger — is wired up by constructing the components and handing them to the engine. In Python you build the same thing in code from `lrvx.SymbolRegistry`, `lrvx.Runner` and so on, see [Python](../bindings/python.md). This guide is for the C++ entrypoint.
 
 `EngineConfig` is a plain struct with two fields. It is not loaded from JSON by
 the engine and there is no serializer for it in the tree; fill it in yourself.

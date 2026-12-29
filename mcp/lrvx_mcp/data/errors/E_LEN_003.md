@@ -17,16 +17,15 @@ series or some other shape.
 Reshape the data so each strategy's return series sits in its own
 row:
 
-=== "Python"
-    ```python
-    # If you have one strategy and a single return series:
-    returns = single_series.reshape(1, -1)
-    out = lrvx.whites_reality_check(returns, num_bootstrap=10_000)
+```python
+# If you have one strategy and a single return series:
+returns = single_series.reshape(1, -1)
+out = lrvx.whites_reality_check(returns, num_bootstrap=10_000)
 
-    # Multiple strategies — stack them:
-    returns = np.stack([strat_a, strat_b, strat_c])
-    out = lrvx.whites_reality_check(returns, num_bootstrap=10_000)
-    ```
+# Multiple strategies — stack them:
+returns = np.stack([strat_a, strat_b, strat_c])
+out = lrvx.whites_reality_check(returns, num_bootstrap=10_000)
+```
 
 ## Common causes
 

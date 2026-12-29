@@ -189,6 +189,26 @@ TEST(StreamingParity, AutoCorrelation)
   checkSingleParity<AutoCorrelation>("AutoCorrelation", size_t{10}, size_t{1});
 }
 
+// Feeds the whole series, resets and feeds it again: reset() returns to the
+// just-constructed state, so both passes give the batch values.
+template <typename T, typename Feed>
+void feedTwice(T& stream, size_t steps, Feed feed)
+{
+  for (const char* pass : {"just constructed", "after reset()"})
+  {
+    SCOPED_TRACE(pass);
+    EXPECT_EQ(stream.count(), 0u);
+    EXPECT_TRUE(std::isnan(stream.value()));
+    EXPECT_FALSE(stream.ready());
+    for (size_t i = 0; i < steps; ++i)
+    {
+      feed(i);
+    }
+    EXPECT_EQ(stream.count(), steps);
+    stream.reset();
+  }
+}
+
 // ---- Bar input -----------------------------------------------------------
 
 template <typename T, typename... Args>
@@ -200,13 +220,11 @@ void checkBarParityOn(const char* name, const Hlc& bars, Args... args)
   ASSERT_EQ(out.size(), bars.high.size());
 
   T stream(args...);
-  for (size_t i = 0; i < bars.high.size(); ++i)
-  {
-    stream.update(bars.high[i], bars.low[i], bars.close[i]);
-    expectSame(stream.value(), out[i], name, i);
-    EXPECT_EQ(stream.ready(), std::isfinite(out[i])) << name << " step " << i;
-  }
-  EXPECT_EQ(stream.count(), bars.high.size());
+  feedTwice(stream, bars.high.size(), [&](size_t i)
+            {
+            stream.update(bars.high[i], bars.low[i], bars.close[i]);
+            expectSame(stream.value(), out[i], name, i);
+            EXPECT_EQ(stream.ready(), std::isfinite(out[i])) << name << " step " << i; });
 }
 
 template <typename T, typename... Args>
@@ -230,15 +248,13 @@ TEST(StreamingParity, Stochastic)
     auto r = s.compute(std::span<const double>(bars.high), std::span<const double>(bars.low),
                        std::span<const double>(bars.close));
     Stochastic stream(14, 3);
-    for (size_t i = 0; i < bars.high.size(); ++i)
-    {
-      stream.update(bars.high[i], bars.low[i], bars.close[i]);
-      expectSame(stream.value(), r.k[i], "Stochastic.value", i);
-      expectSame(stream.kValue(), r.k[i], "Stochastic.k", i);
-      expectSame(stream.dValue(), r.d[i], "Stochastic.d", i);
-      EXPECT_EQ(stream.ready(), std::isfinite(r.k[i]) && std::isfinite(r.d[i]));
-    }
-    EXPECT_EQ(stream.count(), bars.high.size());
+    feedTwice(stream, bars.high.size(), [&](size_t i)
+              {
+              stream.update(bars.high[i], bars.low[i], bars.close[i]);
+              expectSame(stream.value(), r.k[i], "Stochastic.value", i);
+              expectSame(stream.kValue(), r.k[i], "Stochastic.k", i);
+              expectSame(stream.dValue(), r.d[i], "Stochastic.d", i);
+              EXPECT_EQ(stream.ready(), std::isfinite(r.k[i]) && std::isfinite(r.d[i])); });
   }
 }
 
@@ -251,12 +267,10 @@ TEST(StreamingParity, ParkinsonVol)
     ParkinsonVol p(14);
     auto out = p.compute(std::span<const double>(bars.high), std::span<const double>(bars.low));
     ParkinsonVol stream(14);
-    for (size_t i = 0; i < bars.high.size(); ++i)
-    {
-      stream.update(bars.high[i], bars.low[i]);
-      expectSame(stream.value(), out[i], "ParkinsonVol", i);
-    }
-    EXPECT_EQ(stream.count(), bars.high.size());
+    feedTwice(stream, bars.high.size(), [&](size_t i)
+              {
+              stream.update(bars.high[i], bars.low[i]);
+              expectSame(stream.value(), out[i], "ParkinsonVol", i); });
   }
 }
 
@@ -275,12 +289,10 @@ TEST(StreamingParity, RogersSatchellVol)
     auto out = p.compute(std::span<const double>(open), std::span<const double>(bars.high),
                          std::span<const double>(bars.low), std::span<const double>(bars.close));
     RogersSatchellVol stream(14);
-    for (size_t i = 0; i < bars.high.size(); ++i)
-    {
-      stream.update(open[i], bars.high[i], bars.low[i], bars.close[i]);
-      expectSame(stream.value(), out[i], "RogersSatchellVol", i);
-    }
-    EXPECT_EQ(stream.count(), bars.high.size());
+    feedTwice(stream, bars.high.size(), [&](size_t i)
+              {
+              stream.update(open[i], bars.high[i], bars.low[i], bars.close[i]);
+              expectSame(stream.value(), out[i], "RogersSatchellVol", i); });
   }
 }
 
@@ -300,12 +312,10 @@ TEST(StreamingParity, Correlation)
     Correlation c(10);
     auto out = c.compute(std::span<const double>(x), std::span<const double>(y));
     Correlation stream(10);
-    for (size_t i = 0; i < x.size(); ++i)
-    {
-      stream.update(x[i], y[i]);
-      expectSame(stream.value(), out[i], "Correlation", i);
-    }
-    EXPECT_EQ(stream.count(), x.size());
+    feedTwice(stream, x.size(), [&](size_t i)
+              {
+              stream.update(x[i], y[i]);
+              expectSame(stream.value(), out[i], "Correlation", i); });
   }
 }
 
@@ -318,15 +328,13 @@ TEST(StreamingParity, MACD)
     MACD m(5, 10, 4);
     auto r = m.compute(std::span<const double>(input));
     MACD stream(5, 10, 4);
-    for (size_t i = 0; i < input.size(); ++i)
-    {
-      stream.update(input[i]);
-      expectSame(stream.value(), r.line[i], "MACD.line", i);
-      expectSame(stream.signalValue(), r.signal[i], "MACD.signal", i);
-      expectSame(stream.histogramValue(), r.histogram[i], "MACD.hist", i);
-      EXPECT_EQ(stream.ready(), std::isfinite(r.line[i]));
-    }
-    EXPECT_EQ(stream.count(), input.size());
+    feedTwice(stream, input.size(), [&](size_t i)
+              {
+              stream.update(input[i]);
+              expectSame(stream.value(), r.line[i], "MACD.line", i);
+              expectSame(stream.signalValue(), r.signal[i], "MACD.signal", i);
+              expectSame(stream.histogramValue(), r.histogram[i], "MACD.hist", i);
+              EXPECT_EQ(stream.ready(), std::isfinite(r.line[i])); });
   }
 }
 
@@ -337,16 +345,14 @@ TEST(StreamingParity, Bollinger)
     Bollinger b(10, 2.0);
     auto r = b.compute(std::span<const double>(input));
     Bollinger stream(10, 2.0);
-    for (size_t i = 0; i < input.size(); ++i)
-    {
-      stream.update(input[i]);
-      expectSame(stream.value(), r.middle[i], "Bollinger.value", i);
-      expectSame(stream.middleValue(), r.middle[i], "Bollinger.middle", i);
-      expectSame(stream.upperValue(), r.upper[i], "Bollinger.upper", i);
-      expectSame(stream.lowerValue(), r.lower[i], "Bollinger.lower", i);
-      EXPECT_EQ(stream.ready(), std::isfinite(r.middle[i]));
-    }
-    EXPECT_EQ(stream.count(), input.size());
+    feedTwice(stream, input.size(), [&](size_t i)
+              {
+              stream.update(input[i]);
+              expectSame(stream.value(), r.middle[i], "Bollinger.value", i);
+              expectSame(stream.middleValue(), r.middle[i], "Bollinger.middle", i);
+              expectSame(stream.upperValue(), r.upper[i], "Bollinger.upper", i);
+              expectSame(stream.lowerValue(), r.lower[i], "Bollinger.lower", i);
+              EXPECT_EQ(stream.ready(), std::isfinite(r.middle[i])); });
   }
 }
 

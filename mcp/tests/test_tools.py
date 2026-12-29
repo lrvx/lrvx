@@ -12,7 +12,7 @@ import pytest
 # Make `lrvx_mcp` importable when running pytest from the repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lrvx_mcp.tools import capi, errors, events, indicators, strategy
+from lrvx_mcp.tools import errors, events, indicators, strategy
 
 
 # ── lookup_error_code ─────────────────────────────────────────────────
@@ -33,29 +33,6 @@ def test_lookup_error_code_unknown():
 def test_lookup_error_code_invalid_format():
     out = errors.lookup_error_code("not-a-code")
     assert "Invalid" in out
-
-
-# ── list_capi_functions ───────────────────────────────────────────────
-
-
-def test_list_capi_functions_default():
-    out = capi.list_capi_functions(limit=5)
-    assert "C-API functions" in out
-    # First 5 listed entries should appear as table rows.
-    rows = [l for l in out.splitlines() if l.startswith("| `lrvx_")]
-    assert 1 <= len(rows) <= 5
-
-
-def test_list_capi_functions_with_filter():
-    out = capi.list_capi_functions(filter="indicator_ema")
-    assert "lrvx_indicator_ema" in out
-
-
-def test_list_capi_functions_no_match():
-    out = capi.list_capi_functions(filter="absolutely_nothing_matches_this")
-    # Header still present; no rows.
-    rows = [l for l in out.splitlines() if l.startswith("| `lrvx_")]
-    assert rows == []
 
 
 # ── validate_strategy ─────────────────────────────────────────────────
@@ -160,7 +137,7 @@ def test_validate_strategy_misspelled_callback():
 
 
 def test_validate_strategy_callbacks_without_stubs(monkeypatch):
-    """Without the binding, the bundled manifest names the callbacks."""
+    """Without the binding, the bundled symbols name the callbacks."""
     monkeypatch.setattr(indicators, "_find_pyi", lambda: None)
     assert sorted(strategy._strategy_hooks()) == _stub_callbacks()
 
@@ -174,77 +151,77 @@ def test_validate_strategy_syntax_error():
 
 
 def test_explain_event_by_type_name():
-    out = events.explain_event(type_name="LrvxTradeData")
-    assert "LrvxTradeData" in out
-    assert "price_raw" in out
+    out = events.explain_event(type_name="TradeData")
+    assert out.splitlines()[0] == "# TradeData"
+    assert "| `price` | `float` | price | Trade price. |" in out
     assert "is_buy" in out
 
 
 def test_explain_event_unknown_type():
-    out = events.explain_event(type_name="NotAStruct")
+    out = events.explain_event(type_name="NotAClass")
     assert "Unknown" in out
+    assert "BarData, OrderEventData, Signal, SymbolContext, TradeData" in out
 
 
-def test_explain_event_dict_shape_match():
-    # Keys uniquely identify LrvxBarData
-    e = {"open_raw": 0, "high_raw": 0, "low_raw": 0, "close_raw": 0,
-         "bar_type": 0, "bar_type_param": 60_000_000_000}
-    out = events.explain_event(event=e)
-    assert "LrvxBarData" in out
-
-
-@pytest.mark.parametrize("event, struct", [
-    ({"symbol": 1, "price": 100.0, "quantity": 2.0}, "LrvxTradeData"),
-    ({"symbol": 1, "open": 1.0, "high": 2.0, "low": 1.0, "close": 2.0, "volume": 5.0}, "LrvxBarData"),
-    ({"symbol": 1, "bid_price": 99.0, "ask_price": 101.0}, "LrvxBookData"),
-    ({"order_id": 1, "status": 3, "symbol": 1}, "LrvxOrderEventData"),
-    ({"orderId": 1, "symbolId": 1, "fillQty": 1.0, "fillRole": "maker"}, "LrvxOrderEventData"),
-    ({"symbol": 1, "qty": 2.0, "isBuy": True, "timestampNs": 5}, "LrvxTradeData"),
+@pytest.mark.parametrize("event, name", [
+    ({"symbol": 1, "price": 100.0, "quantity": 2.0}, "TradeData"),
+    ({"symbol": 1, "open": 1.0, "high": 2.0, "low": 1.0, "close": 2.0, "volume": 5.0}, "BarData"),
+    ({"symbol": "BTCUSDT", "position": 1.0, "best_bid": 99.0}, "SymbolContext"),
+    ({"order_id": 1, "status": "FILLED", "symbol_id": 1}, "OrderEventData"),
+    ({"order_id": 1, "symbol": 1, "side": "buy", "price": 1.0}, "Signal"),
 ])
-def test_explain_event_knows_python_and_node_names(event, struct):
+def test_explain_event_matches_a_dict(event, name):
     out = events.explain_event(event=event)
-    assert out.splitlines()[0] == f"# {struct}"
+    assert out.splitlines()[0] == f"# {name}"
     assert "It does not have" not in out
 
 
-def test_explain_event_lists_every_struct_that_fits():
+def test_explain_event_lists_every_class_that_fits():
     out = events.explain_event(event={"symbol": 1, "price": 100.0})
-    assert out.splitlines()[0] == "# LrvxTradeData"
+    assert out.splitlines()[0] == "# TradeData"
     assert "is a guess" in out
-    assert "These structs fit too, but have more fields that the event lacks: LrvxSignal." in out
+    assert "These classes fit too, but have more fields that the event lacks: Signal." in out
 
 
-def test_explain_event_says_when_structs_fit_equally_well(monkeypatch):
-    twin = {"structs": [{"name": name, "fields": [{"name": "symbol", "type": "uint32_t"}]}
-                        for name in ("LrvxTradeData", "LrvxBookData")]}
-    monkeypatch.setattr(events._data, "load_ir_snapshot", lambda: twin)
+def test_explain_event_says_when_classes_fit_equally_well(monkeypatch):
+    twin = {"python": [{"name": "symbol", "kind": "property", "parent": name, "type": "int"}
+                       for name in ("TradeData", "BarData")]}
+    monkeypatch.setattr(events._data, "load_symbols", lambda: twin)
     out = events.explain_event(event={"symbol": 1})
-    assert "These structs fit equally well: LrvxBookData." in out
+    assert "These classes fit equally well: BarData." in out
 
 
-def test_explain_event_names_the_fields_the_struct_does_not_have():
+def test_explain_event_names_the_fields_the_class_does_not_have():
     out = events.explain_event(event={"symbol": 1, "price": 1.0, "is_buy": True, "venue": "x"})
-    assert out.splitlines()[0] == "# LrvxTradeData"
+    assert out.splitlines()[0] == "# TradeData"
     assert "It does not have these fields of the event: `venue`." in out
 
 
-def test_explain_event_maps_binding_names_to_the_c_fields():
-    out = events.explain_event(event={"symbol": 1, "price": 1.0, "qty": 2.0, "is_buy": True})
-    assert out.splitlines()[0] == "# LrvxTradeData"
-    assert "`qty` is `quantity_raw`" in out
-    out = events.explain_event(event={"position": 1.0, "best_bid": 99.0, "unrealized_pnl": 5.0})
-    assert out.splitlines()[0] == "# LrvxSymbolContext"
-    assert "`best_bid` is in `book`" in out
-    assert "`unrealized_pnl` is computed by the binding" in out
-    out = events.explain_event(event={"symbol": 1, "price_raw": 1, "quantity_raw": 1, "is_buy": 1})
-    assert "Python and Node use other names" not in out
+def test_explain_event_without_a_match():
+    out = events.explain_event(event={"venue": "x"})
+    assert "Could not match" in out
 
 
-def test_explain_event_describes_every_field_of_the_snapshot():
-    structs = events._struct_fields()
-    for struct, described in events._DESCRIPTIONS.items():
-        assert sorted(name for name, _ in structs[struct]) == sorted(row[0] for row in described), struct
-        assert all(units and text for _, units, text in described), struct
+def test_explain_event_describes_every_field_of_the_stubs():
+    classes = events._class_fields()
+    assert set(classes) == set(events._DESCRIPTIONS)
+    for name, described in events._DESCRIPTIONS.items():
+        assert sorted(classes[name]) == sorted(row[0] for row in described), name
+        assert all(classes[name].values()), name
+        assert all(units and text for _, units, text in described), name
+
+
+@pytest.mark.parametrize("name, field, header, table", [
+    ("Signal", "order_type", "order_type_names.hpp", "kSignalTypeNames"),
+    ("OrderEventData", "order_type", "order_type_names.hpp", "kOrderTypeNamesLower"),
+    ("OrderEventData", "status", "order_status_names.hpp", "kOrderEventStatusNames"),
+])
+def test_explain_event_lists_every_name_of_the_table(name, field, header, table):
+    """The strings a field takes come from a table of the C++ sources."""
+    source = (Path(__file__).resolve().parents[2] / "include/lrvx/capi" / header).read_text()
+    body = source.split(f"{table}[] = {{", 1)[1].split("}", 1)[0]
+    text = next(row[2] for row in events._DESCRIPTIONS[name] if row[0] == field)
+    assert text == ", ".join(re.findall(r'"(\w+)"', body)) + "."
 
 
 def test_explain_event_no_args():

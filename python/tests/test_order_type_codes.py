@@ -1,10 +1,9 @@
 """Regression test for the order-type code spaces.
 
 Python's ``SimulatedExecutor.submit_order`` already parses the order-type
-string symbolically (``python/backtest_bindings.h:parseOrderType``), unlike
-Node's, which used to encode "market"/"limit" in the wrong code space. This
-pins the same reference behavior Node is tested against so a future
-regression here is caught too: a market buy fills on the first print,
+string symbolically (``python/backtest_bindings.h:parseOrderType``). "market"
+and "limit" have different numbers in lrvx::OrderType and in the signal codes,
+and mixing the two swaps them. This pins the result: a market buy fills on the first print,
 and a limit buy priced below the market does not fill until the market
 reaches it.
 """

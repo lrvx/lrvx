@@ -56,7 +56,3 @@ lrvx report stats.json -o report.html --equity equity.json --trades trades.json
 - **Trades** — the first 50 closed trades, with side, entry / exit price, quantity, pnl, fees. Win rows are green, lose rows are red.
 
 The whole page is one HTML file. No CDN, no inline scripts beyond what the SVG needs, no telemetry.
-
-## Other bindings
-
-The same accessors exist on Node and Codon: `runner.equityCurve()` / `runner.trades()` (Node) and `runner.equity_curve()` / `runner.trades()` (Codon). The HTML rendering itself is Python-only — Node / Codon users can dump the arrays and shell out to `lrvx report`.

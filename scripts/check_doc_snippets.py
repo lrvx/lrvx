@@ -5,8 +5,7 @@ Lint Markdown docs for runnable code blocks that aren't backed by an
 executable file under `docs/examples/`.
 
 The cleanest way to keep doc snippets correct is the **`--8<--` snippet
-inclusion** pattern: write the snippet once as a real `.py`/`.js`/`.codon`
-file under `docs/examples/`, run it in CI, and reference it from Markdown
+inclusion** pattern: write the snippet once as a real `.py` file under `docs/examples/`, run it in CI, and reference it from Markdown
 via:
 
     ```python
@@ -25,7 +24,7 @@ Failure modes:
 2. A doc file is in the allowlist but contains zero typed code blocks
    anymore → fail (stale entry; remove it from the allowlist).
 
-Lints languages: python, py, js, javascript, typescript, ts, node, codon.
+Lints languages: python, py.
 
 Usage:
     python3 scripts/check_doc_snippets.py            # report + exit 1 on violation
@@ -44,12 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS_DIR = REPO_ROOT / "docs"
 ALLOWLIST_PATH = DOCS_DIR / ".snippet-allowlist.txt"
 
-LINTED_LANGS = {
-    "python", "py",
-    "js", "javascript", "node",
-    "typescript", "ts",
-    "codon",
-}
+LINTED_LANGS = {"python", "py"}
 
 # Match a fenced code block opener: ```lang [...]
 _FENCE_RE = re.compile(r"^```([A-Za-z0-9_+-]+)")

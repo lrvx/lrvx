@@ -12,10 +12,9 @@
 // were hardcoded to 0 on every event and every context, under a comment
 // saying the size at the best level was "not directly available from
 // bestBid()". It is: NLevelOrderBook answers bidAtPrice/askAtPrice, and the
-// best price is the argument. A direct C-ABI or Codon consumer reading
+// best price is the argument. Anything reading
 // bid_qty_raw therefore saw a permanent zero and could not tell it from a
-// genuinely empty side -- the three high-level bindings only avoided the
-// trap by not surfacing the fields at all.
+// genuinely empty side.
 //
 // These tests pin the fields to the size at the best level of the book the
 // event was delivered against, and 0 only where the side really is empty.
@@ -210,8 +209,7 @@ TEST(CApiBookSnapshot, TopOfBookRefreshesTheTouchWithoutABookCallback)
   EXPECT_EQ(cap.tradeContext.ask_price_raw, Price::fromDouble(100.03).raw());
   EXPECT_EQ(cap.tradeContext.ask_qty_raw, Quantity::fromDouble(3.0).raw());
 
-  // The pull accessors must agree with the snapshot the callbacks carry:
-  // Codon and QuickJS strategies read the top through these.
+  // The pull accessors must agree with the snapshot the callbacks carry.
   auto* h = static_cast<LrvxStrategyHandle>(bridge.get());
   int64_t px = 0;
   ASSERT_EQ(lrvx_best_bid_raw_opt(h, sym, &px), 1);

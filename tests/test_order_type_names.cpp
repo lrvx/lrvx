@@ -8,11 +8,8 @@
  */
 
 // Regression coverage for the shared order-type string<->code table
-// (include/lrvx/capi/order_type_names.hpp). Every language binding's
-// order-type decoder/encoder (Node's orderTypeName/orderToJs/signalToJs,
-// QuickJS's jsOrderTypeName, Python's pyOrderFromC/pySignalFromC) forwards
-// to these functions, so this file is the authoritative test for all of
-// them at once.
+// (include/lrvx/capi/order_type_names.hpp). Python's order-type decoders
+// (pyOrderFromC, pySignalFromC) forward to these functions.
 
 #include "lrvx/capi/lrvx_capi.h"
 #include "lrvx/capi/order_type_names.hpp"
@@ -80,10 +77,8 @@ TEST(OrderTypeNames, SpaceAEncodeRoundTripsWithDecode)
 
 TEST(OrderTypeNames, SpaceAEncodeMatchesLrvxOrderType)
 {
-  // This is the exact bug: Node's SubmitOrder used to encode "market" and
-  // "limit" in the LRVX_SIGNAL_TYPE_* space (market=0) and hand the result
-  // to a function that reads lrvx::OrderType (LIMIT=0). Pin the correct
-  // mapping explicitly.
+  // "market" is 0 in the LRVX_SIGNAL_TYPE_* space and "limit" is 0 in
+  // lrvx::OrderType. Pin the mapping for the second one explicitly.
   uint8_t code = 0xFF;
   ASSERT_TRUE(orderTypeCodeFromName("limit", &code));
   EXPECT_EQ(code, static_cast<uint8_t>(lrvx::OrderType::LIMIT));

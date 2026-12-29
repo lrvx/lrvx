@@ -8,13 +8,12 @@ opposite trade) or a taker (arrived marketable and crossed the book).
 
 For `PARTIALLY_FILLED` and `FILLED` events:
 
-- Python / Codon: `ev.is_maker` (bool), `ev.fill_role` (`"maker"` |
+- Python: `ev.is_maker` (bool), `ev.fill_role` (`"maker"` |
   `"taker"`)
-- Node / QuickJS: `ev.isMaker` (boolean), `ev.fillRole` (`"maker"` |
-  `"taker"` | `null` for non-fill events)
-- C ABI: `LrvxOrderEventData.is_maker` (uint8, 0 = taker, 1 = maker)
+- C++: `OrderEvent::isMaker` (bool)
 
-Non-fill statuses always report `is_maker = false` / `fillRole = null`.
+Events that are not fills always report `is_maker = False`, and
+`fill_role` is an empty string.
 
 ## How the simulator classifies
 
@@ -33,60 +32,18 @@ maker fill at the price the order posted.
 
 ## Use in a fee model
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
+MAKER_BPS = 1.0   # 1 bp rebate or fee depending on venue
+TAKER_BPS = 5.0
 
-    MAKER_BPS = 1.0   # 1 bp rebate or fee depending on venue
-    TAKER_BPS = 5.0
-
-    class FeeTracker(lrvx.Strategy):
-        def on_fill(self, ctx, ev):
-            notional = ev.fill_qty * ev.fill_price
-            fee = notional * (MAKER_BPS if ev.is_maker else TAKER_BPS) / 10_000
-            self._total_fees += fee
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const strat = {
-      onFill(ctx, ev) {
-        const notional = ev.fillQty * ev.fillPrice;
-        const bps = ev.isMaker ? 1.0 : 5.0;
-        totalFees += notional * bps / 10_000;
-      },
-    };
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    class FeeTracker extends Strategy {
-      onFill(ctx, ev) {
-        const notional = ev.fillQty * ev.fillPrice;
-        const bps = ev.isMaker ? 1.0 : 5.0;
-        this.totalFees += notional * bps / 10_000;
-      }
-    }
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.strategy import Strategy
-
-    class FeeTracker(Strategy):
-        def __init__(self, symbols):
-            super().__init__(symbols)
-            self.total_fees = 0.0
-
-        def on_fill(self, ctx, ev):
-            notional = ev.fill_qty * ev.fill_price
-            bps = 1.0 if ev.is_maker else 5.0
-            self.total_fees += notional * bps / 10_000
-    ```
+class FeeTracker(lrvx.Strategy):
+    def on_fill(self, ctx, ev):
+        notional = ev.fill_qty * ev.fill_price
+        fee = notional * (MAKER_BPS if ev.is_maker else TAKER_BPS) / 10_000
+        self._total_fees += fee
+```
 
 ## Notes
 

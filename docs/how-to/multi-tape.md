@@ -31,20 +31,13 @@ under a distinct exchange string (`"bybit-legacy"` vs `"bybit"`).
 When you record with `BinaryLogRecorderHook`, pass `exchange_name`
 explicitly so the merge has something to key on:
 
-=== "Python"
-    ```python
-    hook = lrvx.BinaryLogRecorderHook(
-        "tapes/bybit-btc",
-        exchange_name="bybit",
-        instrument_type="perpetual",
-    )
-    ```
-
-=== "Node.js"
-    ```javascript
-    const hook = new lrvx.BinaryLogRecorderHook(
-        "tapes/bybit-btc", 256, 0, "none", "bybit", "perpetual");
-    ```
+```python
+hook = lrvx.BinaryLogRecorderHook(
+    "tapes/bybit-btc",
+    exchange_name="bybit",
+    instrument_type="perpetual",
+)
+```
 
 If `exchange_name` is empty the merge still runs; it just won't
 discriminate venues from each other.

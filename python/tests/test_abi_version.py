@@ -13,7 +13,6 @@ the version the library reports, both exposed, and equal.
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import lrvx
@@ -74,54 +73,4 @@ def test_a_mismatch_fails_the_import() -> None:
     assert "import_error" in following, (
         "the refusal is not an ImportError, so `import lrvx` succeeds anyway:\n"
         + following
-    )
-
-
-# ── Codon ─────────────────────────────────────────────────────────────
-
-# Codon links a prebuilt liblrvx against declarations generated from a
-# possibly different header -- the case lrvx_capi.h warns "produces wrong
-# numbers rather than a failed load", and the one binding where nothing
-# else would notice. Each module is imported on its own (importing
-# lrvx.backtest does not execute lrvx/__init__.codon), so the check has to
-# sit in every module that declares C functions, not in one place. There
-# is no Codon toolchain here to run them, so this reads the modules.
-
-
-def test_every_codon_module_with_c_declarations_runs_the_abi_check() -> None:
-    codon_dir = REPO_ROOT / "codon" / "lrvx"
-    modules = sorted(codon_dir.glob("*.codon"))
-    assert modules, f"no Codon modules under {codon_dir}"
-
-    missing = []
-    checked = []
-    for module in modules:
-        source = module.read_text()
-        if "from C import" not in source:
-            continue
-        if module.name == "abi.codon":
-            continue
-        checked.append(module.name)
-        if "from lrvx.abi import check_abi_version" not in source:
-            missing.append(module.name)
-
-    assert checked, "no Codon module declares C functions any more"
-    assert not missing, (
-        "Codon modules that declare C functions without importing the ABI "
-        f"check: {', '.join(missing)}"
-    )
-
-
-def test_the_codon_binding_mirrors_the_header_abi_number() -> None:
-    """abi.codon carries the number by hand, so a bump in the header that
-    forgets it makes every Codon example exit at startup against the
-    library built from that same header."""
-    header = (REPO_ROOT / "include" / "lrvx" / "capi" / "lrvx_capi.h").read_text()
-    codon = (REPO_ROOT / "codon" / "lrvx" / "abi.codon").read_text()
-    in_header = re.search(r"^#define LRVX_CAPI_ABI_VERSION (\d+)$", header, re.M)
-    in_codon = re.search(r"^LRVX_CAPI_ABI_VERSION: int = (\d+)$", codon, re.M)
-    assert in_header and in_codon
-    assert int(in_codon.group(1)) == int(in_header.group(1)), (
-        f"codon/lrvx/abi.codon says {in_codon.group(1)} but lrvx_capi.h says "
-        f"{in_header.group(1)}"
     )

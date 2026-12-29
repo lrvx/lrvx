@@ -45,7 +45,7 @@ def test_percent_stop_short_is_entry_times_one_plus_pct() -> None:
     assert stop.update(210.0, 201.0) is True
 
 
-def test_percent_stop_formula_is_pinned_across_bindings() -> None:
+def test_percent_stop_formula_is_pinned_like_in_cpp() -> None:
     stop = PercentStop(2.5)
     stop.arm("short", 100.0)
     assert stop.stop == 100.0 * (1.0 + 2.5 / 100.0) == 102.49999999999999

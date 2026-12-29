@@ -228,10 +228,10 @@ The Polymarket executor is a Rust FFI library. If `cargo` isn't on the path, the
 The connector code used to live in a separate `lrvx-connectors` repo, pulled in as a git submodule. Three reasons it moved:
 
 - Cross-repo changes (a new event type in core needing a new field on the connector side) cost two PRs with submodule pinning. For a one-contributor project, the overhead is pure friction.
-- AI agents reading lrvx without recursing into submodules saw zero connector code, which made the polyglot positioning weaker than it actually was.
+- AI agents reading lrvx without recursing into submodules saw zero connector code.
 - Single dependency policy. `connectors/CMakeLists.txt` now uses the same `FetchContent` mechanism the parent uses for `lz4` and `tracy`, instead of bundling its own external/ submodule tree.
 
-The trade-off: every push that touches connectors runs the full lrvx CI. The `connectors-build` job stays minimal (no tests, no platform matrix beyond ubuntu) so the cost is bounded.
+The trade-off: every push that touches connectors runs the full lrvx CI. The `connectors-build` job runs the connector tests on Ubuntu only, so the cost is bounded.
 
 ## Tests
 

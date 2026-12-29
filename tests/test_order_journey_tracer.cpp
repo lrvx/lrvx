@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include <utility>
 #include <vector>
 
 using namespace lrvx;
@@ -202,4 +203,39 @@ TEST(OrderJourneyTracer, AttachesToBacktestRunnerAsExecutionListener)
   EXPECT_FALSE(trace.empty());
   // SUBMITTED + ACCEPTED + FILLED at minimum.
   EXPECT_GE(trace.size(), 3u);
+}
+
+TEST(OrderJourneyTracer, MedianOfAnEvenCountIsBetweenTheTwoMiddleValues)
+{
+  OrderJourneyTracer tracer;
+  OrderId id = 1;
+  for (const int64_t ack : {100, 10, 30, 20})
+  {
+    tracer.onOrderEvent(makeAcceptedEvent(id++, 1000, 1000 + ack));
+  }
+  EXPECT_DOUBLE_EQ(tracer.medianAckLatencyNs(), 25.0);
+}
+
+TEST(OrderJourneyTracer, ResultGroupsRecordsByOrderInTheOrderTheyWereFirstSeen)
+{
+  OrderJourneyTracer tracer;
+  tracer.onOrderEvent(makeSubmittedEvent(9, 100));
+  tracer.onOrderEvent(makeSubmittedEvent(4, 110));
+  tracer.onOrderEvent(makeAcceptedEvent(9, 100, 120));
+  tracer.onOrderEvent(makeAcceptedEvent(4, 110, 130));
+  tracer.onOrderEvent(makeFillEvent(9, 100, 140, true));
+
+  std::vector<std::pair<OrderId, OrderEventStatus>> got;
+  for (const auto& rec : tracer.result())
+  {
+    got.emplace_back(rec.orderId, static_cast<OrderEventStatus>(rec.status));
+  }
+  const std::vector<std::pair<OrderId, OrderEventStatus>> expected = {
+      {9, OrderEventStatus::SUBMITTED},
+      {9, OrderEventStatus::ACCEPTED},
+      {9, OrderEventStatus::FILLED},
+      {4, OrderEventStatus::SUBMITTED},
+      {4, OrderEventStatus::ACCEPTED},
+  };
+  EXPECT_EQ(got, expected);
 }

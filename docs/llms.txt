@@ -1,28 +1,21 @@
 # lrvx
 
-> lrvx is a C++23 high-performance trading framework with first-class bindings for Python, Node.js, Codon, and embedded JavaScript. Use it to build strategies, backtest on historical data, and run live trading from any of these languages — the same C++ core powers all of them, so behavior is identical across runtimes.
+> lrvx is a C++23 high-performance trading framework with a Python binding. Use it to build strategies, backtest on historical data, and run live trading from either language: the same C++ core powers both, so behavior is identical.
 
 Documentation is grouped below by Diátaxis category — pick the section matching the task. The companion `llms-full.txt` contains the full body of every page listed here, in the same order, for agents that prefer one large context dump.
 
 ## Overview
 
 - [Project overview](https://docs.lrvx.dev/): What lrvx is and how the pieces fit
-- [Bindings overview](https://docs.lrvx.dev/bindings/): Pick a language: Python, Node, Codon, JavaScript, C
 
-## Bindings (language entry points)
+## Python binding
 
 - [Python binding](https://docs.lrvx.dev/bindings/python/): pybind11 module: install, import, lifecycle
-- [Node.js binding](https://docs.lrvx.dev/bindings/node/): NAPI addon: install, require, lifecycle
-- [Codon binding](https://docs.lrvx.dev/bindings/codon/): Codon strategy module and runner
-- [Embedded JavaScript](https://docs.lrvx.dev/bindings/javascript/): QuickJS runner for in-process JS strategies
-- [C API](https://docs.lrvx.dev/bindings/capi/): ABI-stable C surface for FFI from any language
 
 ## Quickstart tutorials
 
 - [Tutorials index](https://docs.lrvx.dev/tutorials/): Learning-oriented walkthroughs
 - [Python quickstart](https://docs.lrvx.dev/tutorials/python-quickstart/): First Python strategy in ~10 minutes
-- [Node.js quickstart](https://docs.lrvx.dev/tutorials/node-quickstart/): First Node strategy
-- [Codon quickstart](https://docs.lrvx.dev/tutorials/codon-strategy/): First Codon strategy
 - [C++ quickstart](https://docs.lrvx.dev/tutorials/quickstart/): First C++ strategy
 - [First strategy walkthrough](https://docs.lrvx.dev/tutorials/first-strategy/): End-to-end strategy structure
 - [Multi-timeframe strategy](https://docs.lrvx.dev/tutorials/multi-timeframe-strategy/): Aggregating multiple bar intervals
@@ -36,9 +29,6 @@ Documentation is grouped below by Diátaxis category — pick the section matchi
 - [Python: backtest and live](https://docs.lrvx.dev/examples/python-backtest-vs-live/): Same strategy, two runners
 - [Python: multi-symbol](https://docs.lrvx.dev/examples/python-multi-symbol/): Strategy across multiple symbols
 - [Python: live via CCXT](https://docs.lrvx.dev/examples/python-ccxt-live/): CCXT-backed live execution
-- [Node: backtest and live](https://docs.lrvx.dev/examples/node-backtest-vs-live/): Same strategy in Node
-- [Codon: backtest and live](https://docs.lrvx.dev/examples/codon-backtest-vs-live/): Same strategy in Codon
-- [Codon: full backtest API](https://docs.lrvx.dev/examples/codon-full-backtest/): All Codon backtest pieces wired
 - [C++: SMA backtest](https://docs.lrvx.dev/examples/cpp-sma-backtest/): Plain C++ backtest of an SMA crossover
 
 ## How-to: strategy and backtest
@@ -86,7 +76,7 @@ Documentation is grouped below by Diátaxis category — pick the section matchi
 
 ## AI tooling (MCP)
 
-- [lrvx-mcp — Model Context Protocol server](https://docs.lrvx.dev/mcp/): Local MCP server that gives AI agents grounded access to indicators, error codes, and the C API
+- [lrvx-mcp — Model Context Protocol server](https://docs.lrvx.dev/mcp/): Local MCP server that gives AI agents grounded access to indicators, error codes, and the docs
 
 ## Reference: Python
 
@@ -103,40 +93,6 @@ Documentation is grouped below by Diátaxis category — pick the section matchi
 - [Segment ops](https://docs.lrvx.dev/reference/python/segment_ops/): Segment manipulation
 - [Backtest components](https://docs.lrvx.dev/reference/python/backtest/): Slippage, simulated executor, etc.
 - [Optimizer](https://docs.lrvx.dev/reference/python/optimizer/): Backtest optimizer
-
-## Reference: Node.js
-
-- [Node reference index](https://docs.lrvx.dev/reference/node/): All Node binding modules
-- [Strategy and Runner](https://docs.lrvx.dev/reference/node/strategy/): Base Strategy from Node
-- [Backtest components](https://docs.lrvx.dev/reference/node/backtest/): Backtest pieces
-- [Indicators](https://docs.lrvx.dev/reference/node/indicators/): Indicator wrappers
-- [Bar aggregation](https://docs.lrvx.dev/reference/node/aggregators/): Bar aggregators
-- [Order books](https://docs.lrvx.dev/reference/node/books/): Order book wrappers
-- [Position tracking](https://docs.lrvx.dev/reference/node/positions/): Position trackers
-- [Profiles and stats](https://docs.lrvx.dev/reference/node/profiles/): Volume profile, statistics
-- [Data I/O](https://docs.lrvx.dev/reference/node/data/): Loading and recording data
-
-## Reference: Codon
-
-- [Codon reference index](https://docs.lrvx.dev/reference/codon/): All Codon modules
-- [Strategy](https://docs.lrvx.dev/reference/codon/strategy/): Codon Strategy class
-- [Types](https://docs.lrvx.dev/reference/codon/types/): Core Codon types
-- [Indicators](https://docs.lrvx.dev/reference/codon/indicators/): Codon indicators
-- [Runner and BacktestRunner](https://docs.lrvx.dev/reference/codon/runner/): Codon runners
-- [Backtest components](https://docs.lrvx.dev/reference/codon/backtest/): Codon backtest pieces
-- [Tools](https://docs.lrvx.dev/reference/codon/tools/): Codon tooling
-
-## Reference: embedded JavaScript
-
-- [QuickJS reference index](https://docs.lrvx.dev/reference/quickjs/): All embedded-JS APIs
-- [Strategy](https://docs.lrvx.dev/reference/quickjs/strategy/): JS Strategy
-- [Indicators](https://docs.lrvx.dev/reference/quickjs/indicators/): JS indicators
-- [Tools](https://docs.lrvx.dev/reference/quickjs/tools/): JS tools
-- [Backtest and runtime](https://docs.lrvx.dev/reference/quickjs/backtest/): JS backtest entry points
-
-## Reference: C API
-
-- [C API surface](https://docs.lrvx.dev/reference/api/capi/lrvx_capi/): ABI-stable C symbols and lifecycle
 
 ## Concepts (explanation)
 

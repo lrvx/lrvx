@@ -1,6 +1,6 @@
 name: Build matrix
 
-# Configures + builds lrvx in eight flag combinations on ubuntu-24.04.
+# Configures + builds lrvx in six flag combinations on ubuntu-24.04.
 # Each row exercises one option (or a small combination) in isolation
 # so a default-OFF assumption can't silently rot. It cancels in progress
 # on rapid pushes.
@@ -56,14 +56,6 @@ jobs:
             needs_pybind: true
           - name: capi-only
             flags: "-DLRVX_BUILD_CAPI=ON"
-            needs_gtest: false
-            needs_pybind: false
-          - name: codon-only
-            flags: "-DLRVX_BUILD_CODON=ON -DLRVX_BUILD_CAPI=ON"
-            needs_gtest: false
-            needs_pybind: false
-          - name: quickjs-only
-            flags: "-DLRVX_BUILD_QUICKJS=ON -DLRVX_BUILD_CAPI=ON"
             needs_gtest: false
             needs_pybind: false
           - name: connectors-bybit-only

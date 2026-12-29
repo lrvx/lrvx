@@ -17,17 +17,16 @@ error message names the missing key.
 
 ## How to fix
 
-=== "Python"
-    ```python
-    eng.load_ohlcv({
-        "ts":     ts_array,        # int64 ns timestamps
-        "open":   opens,
-        "high":   highs,
-        "low":    lows,
-        "close":  closes,
-        "volume": volumes,
-    }, symbol="BTCUSDT")
-    ```
+```python
+eng.load_ohlcv({
+    "ts":     ts_array,        # int64 ns timestamps
+    "open":   opens,
+    "high":   highs,
+    "low":    lows,
+    "close":  closes,
+    "volume": volumes,
+}, symbol="BTCUSDT")
+```
 
 If your DataFrame uses different column names, rename them:
 

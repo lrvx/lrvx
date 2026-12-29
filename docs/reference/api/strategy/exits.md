@@ -2,7 +2,7 @@
 
 `lrvx/strategy/exits.h`, namespace `lrvx::exits`. Six exit rules for a position opened by a bar strategy, with one shape: `arm` when the position opens, `update` once per closed bar, the level, `armed()`, `disarm()`. The three ATR rules take an ATR; `PercentStop` and `TakeProfit` take only prices; `TimeStop` takes neither. The guide is [Exits for bar strategies](../../../how-to/bar-exits.md).
 
-Every binding carries the six classes with this arithmetic: Python in `lrvx.exits` (pure Python, same expressions), Node and QuickJS as `AtrStop`, `ChandelierExit`, `BreakEvenTrail`, `PercentStop`, `TakeProfit`, `TimeStop`, Codon in `lrvx.exits`, and the C API as `LrvxExitRuleHandle` (`lrvx_exit_*`). The side is `"long"` / `"short"` in the bindings, `Side::BUY` / `Side::SELL` here.
+Python has the same six classes with this arithmetic in `lrvx.exits` (pure Python, same expressions). The side is `"long"` / `"short"` there, `Side::BUY` / `Side::SELL` here.
 
 ## Common contract
 
@@ -56,7 +56,7 @@ void disarm();
 double pct() const;
 ```
 
-The stop is `entryPrice * (1 - pct / 100)` for a long and `entryPrice * (1 + pct / 100)` for a short, fixed at `arm`. A long is stopped when `low <= stop()`, a short when `high >= stop()`. As with the ATR rules, `update` reports whether this bar reached the stop; a hit leaves the rule armed and the stop where it was. `PercentStop(2.5)` armed short at 100 gives exactly `100 * (1 + 2.5 / 100)`, which is `102.49999999999999`; every binding computes the same expression and gets the same bits.
+The stop is `entryPrice * (1 - pct / 100)` for a long and `entryPrice * (1 + pct / 100)` for a short, fixed at `arm`. A long is stopped when `low <= stop()`, a short when `high >= stop()`. As with the ATR rules, `update` reports whether this bar reached the stop; a hit leaves the rule armed and the stop where it was. `PercentStop(2.5)` armed short at 100 gives exactly `100 * (1 + 2.5 / 100)`, which is `102.49999999999999`; Python gets the same bits.
 
 ## TakeProfit
 

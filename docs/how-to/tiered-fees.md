@@ -18,36 +18,6 @@ from the 30-day rolling sum on each lookup.
     --8<-- "examples/python_fee_schedule.py"
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-    const sched = new lrvx.FeeSchedule();
-    sched.loadProfile('binance_um_futures');
-    sched.recordFill(tsNs, notional);
-    const fee = sched.feeFor(tsNs, notional, /*isMaker=*/false);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.fee_schedule import FeeSchedule
-
-    s = FeeSchedule()
-    s.load_profile("binance_um_futures")
-    s.record_fill(ts_ns, notional)
-    fee = s.fee_for(ts_ns, notional, is_maker=False)
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    const h = __lrvx_fee_schedule_create();
-    __lrvx_fee_schedule_load_profile(h, "binance_um_futures");
-    __lrvx_fee_schedule_record_fill(h, tsNs, notional);
-    const fee = __lrvx_fee_schedule_fee_for(h, tsNs, notional, 0);
-    ```
-
 === "C++"
 
     ```cpp

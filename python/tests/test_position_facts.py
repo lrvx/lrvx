@@ -7,8 +7,7 @@ bar callbacks the strategy received while holding the current position, the
 bar on which the position is first seen counting as 1; it is 0 when flat,
 restarts at 1 on a flip, and stays 0 on a replay without bars.
 
-Scenario A (the same in tests/test_strategy_position_facts.cpp and the Node,
-QuickJS, Codon and C API tests): bars open at 100 + 10 i, high open + 3, low
+Scenario A (the same in tests/test_strategy_position_facts.cpp): bars open at 100 + 10 i, high open + 3, low
 open - 2, close open + 1, so the open, high, low and close of every bar are
 four different numbers. An order sent from on_bar fills at the next bar's
 open, before that bar's on_bar.

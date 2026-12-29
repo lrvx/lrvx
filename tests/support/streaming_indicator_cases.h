@@ -1,9 +1,7 @@
 // tests/support/streaming_indicator_cases.h
 //
-// Shared by the tests that hold a binding's streaming indicators against the
-// C++ classes (test_capi_streaming_indicator, test_quickjs): one constructor
-// argument list per registry row, a 400-step series with and without NaNs,
-// and a uniform view of the C++ class for each row.
+// One constructor argument list per registry row, a 400-step series with and
+// without NaNs, and a uniform view of the C++ class for each row.
 
 #pragma once
 

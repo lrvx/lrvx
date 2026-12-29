@@ -2,9 +2,9 @@
 //
 // Single source of truth for the list of indicators.
 //
-// Every layer (C API, Python / Node / QuickJS / Codon bindings, parity test
-// matrix, doc generator) includes this file with its own definition of
-// LRVX_INDICATOR. Adding a row here propagates everywhere automatically.
+// Each reader (Python's list_indicators(), the tests, the doc generator)
+// takes the rows with its own definition of LRVX_INDICATOR. The Python class
+// of an indicator is bound by hand in python/indicator_bindings.h.
 //
 // LRVX_INDICATOR(class_name, snake_name, kind, ctor_args)
 //

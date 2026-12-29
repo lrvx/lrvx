@@ -369,6 +369,6 @@ sees an identical book live and from a tape -- the live transport (a poll, an
 
 The CLOB SimulatedExecutor is unchanged. A centralized-exchange backtest fills
 against the order book; only an AMM venue fills through a curve. The core engine
-stays on its int64 `Decimal` for orders, the book, positions, tapes, and
-bindings; the u256 curve math lives only in the curve layer and its native-wei
+stays on its int64 `Decimal` for orders, the book, positions, and tapes; the
+u256 curve math lives only in the curve layer and its native-wei
 boundary.

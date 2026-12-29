@@ -19,7 +19,7 @@
 // dereferencing the address at the moment of the delete. Nothing enforced
 // that. The engine's bus consumer threads read whatever pointer was last
 // handed to RunnerSignalHandler and call straight through it, and a call
-// into a binding language's callback can run for an arbitrary amount of
+// into a Python callback can run for an arbitrary amount of
 // time. A caller doing the documented right thing --
 // lrvx_runner_set_pnl_tracker(runner, NULL) followed by
 // lrvx_pnl_tracker_destroy(tracker) -- only stops *future* dispatches from
@@ -117,14 +117,17 @@ class TrackerRegistry
   }
 
  private:
+  // Never destroyed: a handle held by an object with static storage is
+  // destroyed on the way out of the process, after a local static that was
+  // first used later than it.
   static std::mutex& mutex()
   {
-    static std::mutex m;
+    static auto& m = *new std::mutex;
     return m;
   }
   static std::unordered_map<T*, std::shared_ptr<T>>& map()
   {
-    static std::unordered_map<T*, std::shared_ptr<T>> m;
+    static auto& m = *new std::unordered_map<T*, std::shared_ptr<T>>;
     return m;
   }
 };

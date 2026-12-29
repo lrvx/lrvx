@@ -50,48 +50,6 @@ confidence is a strong signal; below 0.3 the estimate is roughly
     --8<-- "examples/python_live_queue_position.py"
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    const est = new lrvx.LiveQueuePositionEstimator();
-    est.setConfidenceHalfLifeNs(60_000_000_000);
-    est.onOrderPlaced(symbol, 0, 50000.0, /*orderId=*/42, 0.5, 2.0, /*tsNs=*/0);
-
-    // Wire to your engine's trade + book + execution events:
-    engine.on('trade', t => est.onTrade(t.symbol, t.price, t.qty, t.tsNs));
-    engine.on('levelUpdate', u =>
-      est.onLevelUpdate(u.symbol, u.side, u.price, u.newQty, u.tsNs));
-    engine.on('fill', f =>
-      est.onOrderFilled(f.orderId, f.cumulativeFill, f.tsNs));
-
-    const snap = est.snapshot(42);  // { queueAheadEst, confidence, ... }
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.live_queue_position import LiveQueuePositionEstimator
-
-    est = LiveQueuePositionEstimator()
-    est.set_confidence_half_life_ns(60_000_000_000)
-    est.on_order_placed(symbol=1, side=0, price=50000.0, order_id=42,
-                        order_qty=0.5, level_qty_now=2.0)
-    est.on_trade(symbol=1, price=50000.0, qty=1.0, ts_ns=1_000_000_000)
-    snap = est.snapshot(42)  # LiveQueueSnapshot or None
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    const h = __lrvx_live_queue_position_create();
-    __lrvx_live_queue_position_on_order_placed(
-        h, symbol, 0, 50000.0, 42n, 0.5, 2.0, 0n);
-    __lrvx_live_queue_position_on_trade(h, symbol, 50000.0, 1.0, 1000000000n);
-    const snap = __lrvx_live_queue_position_snapshot(h, 42n, 0n);
-    ```
-
 === "C++"
 
     ```cpp
@@ -108,16 +66,16 @@ confidence is a strong signal; below 0.3 the estimate is roughly
 ## Snapshot fields
 
 `snapshot(order_id, now_ns=0)` returns `None` when the order is not
-tracked, otherwise a dict (Python) / object (Node) with:
+tracked, otherwise a dict with:
 
-| Python key | Node field | Meaning |
-|---|---|---|
-| `order_id` | `orderId` | The tracked order |
-| `queue_ahead_est` | `queueAheadEst` | Estimated volume ahead in the queue |
-| `total` | `total` | Level total recorded at placement |
-| `confidence` | `confidence` | Decayed confidence in `[0, 1]` |
-| `last_update_ns` | `lastUpdateNs` | Timestamp of the last event applied |
-| `hidden_volume_seen` | `hiddenVolumeSeen` | Trade volume attributed to hidden liquidity |
+| Key | Meaning |
+|---|---|
+| `order_id` | The tracked order |
+| `queue_ahead_est` | Estimated volume ahead in the queue |
+| `total` | Level total recorded at placement |
+| `confidence` | Decayed confidence in `[0, 1]` |
+| `last_update_ns` | Timestamp of the last event applied |
+| `hidden_volume_seen` | Trade volume attributed to hidden liquidity |
 
 `tracked_order_count()` reports how many orders the estimator is
 currently following.

@@ -1,6 +1,6 @@
 # How to Use Volume Profile
 
-Volume Profile aggregates traded volume by price level over a session, exposing point-of-control (POC), value area, and high/low volume nodes. Available in C++, Python, and Node.js. The advanced pattern examples below are written in C++; Python has the full surface, Node currently exposes only `addTrade`, `poc`, `valueAreaHigh`, `valueAreaLow`, `totalVolume`, and `clear`.
+Volume Profile aggregates traded volume by price level over a session, exposing point-of-control (POC), value area, and high/low volume nodes. Available in C++ and Python. The advanced pattern examples below are written in C++.
 
 ## Basic setup
 
@@ -18,13 +18,6 @@ Volume Profile aggregates traded volume by price level over a session, exposing 
     vp.add_trades(prices, quantities, is_buy)
 
     vp.clear()   # start a new session
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const vp = new lrvx.VolumeProfile(0.50);
-    vp.addTrade(price, qty, /*isBuy=*/ true);
     ```
 
 === "C++"
@@ -56,14 +49,6 @@ Volume Profile aggregates traded volume by price level over a session, exposing 
         print(lvl["price"], lvl["volume"], lvl["delta"])
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const poc     = vp.poc();
-    const vaLow   = vp.valueAreaLow();
-    const vaHigh  = vp.valueAreaHigh();
-    ```
-
 === "C++"
 
     ```cpp
@@ -74,7 +59,7 @@ Volume Profile aggregates traded volume by price level over a session, exposing 
 
 ## Trading patterns (C++)
 
-The following examples show common patterns. They use the C++ API but the calls are 1:1 with Python (`vp.poc()`) and Node (`vp.poc()`).
+The following examples show common patterns. They use the C++ API but the calls are 1:1 with Python (`profile.valueAreaHigh()` is `vp.value_area_high()`).
 
 ## Building a Session Profile
 

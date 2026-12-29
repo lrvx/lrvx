@@ -11,8 +11,8 @@
 // entry price of the open position and the number of bar callbacks the
 // strategy received while holding it.
 //
-// The scenario is the one python/tests/test_position_facts.py, the Node,
-// QuickJS and Codon tests run: twelve bars with open 100 + 10 i, high
+// The scenario is the one python/tests/test_position_facts.py
+// runs: twelve bars with open 100 + 10 i, high
 // open + 3, low open - 2, close open + 1, so a fill at the open, high, low or
 // close of any bar gives a different number. An order sent from onBar fills
 // at the next bar's open, before that bar's onBar.

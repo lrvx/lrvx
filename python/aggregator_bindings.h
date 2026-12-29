@@ -85,10 +85,8 @@ inline PyExtBar barToExtBar(const Bar& b)
 //
 // Only fully closed bars are returned -- the trailing bar still open when
 // the input runs out is dropped, exactly like the C ABI's doAggregateC
-// (src/capi/lrvx_capi.cpp), which every other binding (Node, QuickJS,
-// Codon) goes through. This used to append that trailing bar unconditionally,
-// which made the bar count binding-dependent (Python returned one more bar
-// than everyone else on the same input) and input-order-dependent (appending
+// (src/capi/lrvx_capi.cpp). This used to append that trailing bar
+// unconditionally, which made the bar count input-order-dependent (appending
 // one more trade could silently turn "the last real bar" into "a different,
 // still-open bar" with no way to tell the two apart -- LrvxBar/PyExtBar
 // carry no closed/partial flag). A batch call's result has to depend only on

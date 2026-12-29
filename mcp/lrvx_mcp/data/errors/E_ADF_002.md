@@ -15,15 +15,14 @@ input series didn't provide enough.
 
 Use a longer input series or reduce `max_lag`:
 
-=== "Python"
-    ```python
-    # OK: enough data for max_lag=4 with constant regression
-    lrvx.adf(prices_500, max_lag=4, regression="c")
+```python
+# OK: enough data for max_lag=4 with constant regression
+lrvx.adf(prices_500, max_lag=4, regression="c")
 
-    # Avoid:
-    # lrvx.adf(prices_5, max_lag=10, regression="ct")
-    # → too short for max_lag=10 + 2 trend regressors
-    ```
+# Avoid:
+# lrvx.adf(prices_5, max_lag=10, regression="ct")
+# → too short for max_lag=10 + 2 trend regressors
+```
 
 The minimum required length is approximately:
 

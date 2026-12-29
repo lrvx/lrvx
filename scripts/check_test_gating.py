@@ -47,8 +47,6 @@ GATED_PREFIXES: dict[str, str] = {
 # the message(FATAL_ERROR ...) guards at config time.
 FLAG_IMPLIES: dict[str, set[str]] = {
     "LRVX_BUILD_CAPI": {"LRVX_ENABLE_BACKTEST"},
-    "LRVX_BUILD_CODON": {"LRVX_BUILD_CAPI", "LRVX_ENABLE_BACKTEST"},
-    "LRVX_BUILD_QUICKJS": {"LRVX_BUILD_CAPI", "LRVX_ENABLE_BACKTEST"},
 }
 
 

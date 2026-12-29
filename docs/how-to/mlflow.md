@@ -8,10 +8,6 @@ dependency:
 pip install mlflow
 ```
 
-Python-only for now. Node / Codon backtests can produce the same
-JSON stats; if you want them in MLflow, route them through any
-MLflow client (REST API, language SDK).
-
 ## One-shot logging
 
 Run a backtest, then log it.

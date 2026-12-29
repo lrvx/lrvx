@@ -168,7 +168,7 @@ class BacktestRunner : public ISignalHandler
   ///
   /// Without this call the runner uses the symbols the strategy was built
   /// with: an lrvx::Strategy keeps a copy of each symbol's registry entry, so
-  /// its declared ticks are checked by default, as in every binding. A
+  /// its declared ticks are checked by default, as in Python. A
   /// registry passed here takes precedence over the strategy's; nullptr goes
   /// back to the strategy's. A strategy that is an IStrategy but not an
   /// lrvx::Strategy carries no symbol entries, and its orders are checked

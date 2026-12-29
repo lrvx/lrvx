@@ -94,9 +94,8 @@ def test_raising_capacity_keeps_existing_bars() -> None:
 
 
 # A bar type outside 0 (Time) .. 6 (BpsRange) is a mistake in the caller's
-# code, not a timeframe that has not closed yet. The other bindings refuse it
-# (TypeError in Node and QuickJS, ValueError in Codon); here it is the
-# binding's structured argument error, LrvxError E_VAL_002, naming the method,
+# code, not a timeframe that has not closed yet. It is refused with the
+# structured argument error, LrvxError E_VAL_002, naming the method,
 # the argument and the value. 7..255 used to read None / [] as if no bar of
 # that timeframe had closed.
 _BAD_BAR_TYPES = (7, 8, 255)
@@ -140,8 +139,7 @@ def test_bar_type_is_checked_before_the_strategy_is_attached() -> None:
                     "bar_type", 7)
 
 
-# The C API and every other binding take the capacity as a uint32: Codon
-# raises ValueError and Node / QuickJS a TypeError above 4294967295. Python
+# The engine takes the capacity as a uint32. Python
 # took any size_t and stored it as is, so 2**32 read back 4294967296 here and
 # would be cut to 0 (taken as 1) by the C API.
 _CAP_MAX = 4294967295

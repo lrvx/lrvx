@@ -117,9 +117,9 @@ The `FrameHeader` from `.lrvx` is reused exactly:
 
 The id is 64 bits wide: `(signal_id_hi << 32) | signal_id`. A signal a runner captures carries the id of the order it asks for, `(subscriber id << 32) + n`, so its high half is the strategy's subscriber id; a later cancel or modify of the same order carries the same id. Until `signal_id_hi` existed bytes 40 to 47 were all reserved and written as zero, and capture kept only the low half. The layout and the 48-byte size did not change: a record whose id is below 2^32 is byte for byte what it was, a reader that predates the field still reads the low half at offset 16, and a record written before it reads back with a zero high half.
 
-Readers report both: the 32-bit `signal_id` (C++ `OwnedSignal::signal_id`, C `lrvx_run_reader_signal_header`, `signal_id` / `signalId` in the bindings) is the low half, unchanged, and the whole id is C++ `OwnedSignal::signalId64()`, C `lrvx_run_reader_signal_id64`, Python `signal_id64`, Node and QuickJS `signalId64`, Codon `TraceReader.signal_id64(index)`.
+Readers report both: the 32-bit `signal_id` (C++ `OwnedSignal::signal_id`, Python `signal_id`) is the low half, unchanged, and the whole id is C++ `OwnedSignal::signalId64()`, Python `signal_id64`.
 
-Writers take the whole id: C++ `SignalView::signal_id`, C `lrvx_run_recorder_write_signal64` (`lrvx_run_recorder_write_signal` takes 32 bits and writes a zero high half), and `write_signal` / `writeSignal` in Python, Node, QuickJS and Codon.
+Writers take the whole id: C++ `SignalView::signal_id`, and `write_signal` in Python.
 
 Followed in order by:
 

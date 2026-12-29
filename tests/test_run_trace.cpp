@@ -52,6 +52,9 @@ TEST(RunTrace, RoundTripsSignalsOrdersFills)
 
   {
     TraceRecorder rec(tmp.string(), opts);
+    TapeRef added;
+    added.path = "ETHUSDT.lrvx";
+    rec.addTapeRef(added);
 
     SignalView s;
     s.run_ts_ns = 1'700'000'000'100'000'000LL;
@@ -100,8 +103,9 @@ TEST(RunTrace, RoundTripsSignalsOrdersFills)
   const auto& m = reader.manifest();
   EXPECT_EQ(m.format_version, 1u);
   EXPECT_EQ(m.strategy_id, "smoke");
-  ASSERT_EQ(m.tape_refs.size(), 1u);
+  ASSERT_EQ(m.tape_refs.size(), 2u);
   EXPECT_EQ(m.tape_refs[0].path, "BTCUSDT.lrvx");
+  EXPECT_EQ(m.tape_refs[1].path, "ETHUSDT.lrvx");
   EXPECT_EQ(m.run_ended_ns, 1'700'000'000'400'000'000LL);
 
   auto sigs = reader.readAllSignals();

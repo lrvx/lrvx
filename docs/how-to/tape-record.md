@@ -62,56 +62,18 @@ The result includes per-kind counts for both tapes and labels the events in each
 
 The comparison streams events and retries with the buffered reader when it encounters a late event. A missing directory raises an error.
 
-The C++ engine provides the same detailed diff to Python, Node, and QuickJS. Codon provides the headline result.
+The comparison is C++ (`lrvx::replay::diffTapes` in `lrvx/replay/tape_diff.h`); Python calls it through `lrvx.tape.diff_tapes`.
 
-=== "Python"
+```python
+from lrvx.tape import diff_tapes
 
-    ```python
-    from lrvx.tape import diff_tapes
-
-    diff = diff_tapes("./tapes/run-a", "./tapes/run-b",
-                     max_mismatches=16, field_tolerance_ns=0)
-    if not diff.equal:
-        print(f"first divergence at index {diff.first_divergence_index}")
-        for m in diff.mismatches[:3]:
-            print(m)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    const diff = lrvx.tapeDiff('./tapes/run-a', './tapes/run-b',
-                                { maxMismatches: 16, fieldToleranceNs: 0 });
-    if (!diff.equal) {
-      console.log(`first divergence at index ${diff.firstDivergenceIndex}`);
-      for (const m of diff.mismatches.slice(0, 3)) console.log(m);
-    }
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.tape_diff import diff_tapes
-
-    summary = diff_tapes("./tapes/run-a", "./tapes/run-b")
-    if not summary.equal:
-        print("first divergence at index", summary.first_divergence_index)
-        print("total mismatches recorded:", summary.mismatch_count)
-    ```
-
-    Codon exposes the headline summary. For per-record mismatch
-    payloads, use the Python or Node binding.
-
-=== "QuickJS"
-
-    ```javascript
-    const diff = lrvx.tapeDiff("./tapes/run-a", "./tapes/run-b");
-    if (!diff.equal) {
-      console.log("first divergence at index " + diff.firstDivergenceIndex);
-    }
-    ```
+diff = diff_tapes("./tapes/run-a", "./tapes/run-b",
+                 max_mismatches=16, field_tolerance_ns=0)
+if not diff.equal:
+    print(f"first divergence at index {diff.first_divergence_index}")
+    for m in diff.mismatches[:3]:
+        print(m)
+```
 
 ## Replay a tape
 

@@ -1,8 +1,6 @@
 """Tests for the OrderGroup state machine.
 
-`lrvx.OrderGroup` is bound from `include/lrvx/execution/order_group.h`
-and is the same primitive every binding (pybind11 / NAPI / QuickJS /
-Codon) reaches through the C ABI.
+`lrvx.OrderGroup` is bound from `include/lrvx/execution/order_group.h`.
 """
 from __future__ import annotations
 

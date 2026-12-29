@@ -1,8 +1,7 @@
 # BinaryLogRecorderHook
 
 `lrvx::replay::BinaryLogRecorderHook` is the built-in market-data
-recorder that plugs into the recorder slot on a `Runner` or
-`LiveEngine` and writes both trades and book updates to a `.lrvx`
+recorder. It writes both trades and book updates to a `.lrvx`
 directory.
 
 Lives at `include/lrvx/replay/binary_log_recorder_hook.h`; replaced
@@ -63,41 +62,38 @@ after `stop()`.
 
 ## Attaching to an engine
 
-The hook is wired through the C-API:
+In C++, own the hook and call it from your market data handlers:
 
 ```cpp
-auto handle = lrvx_binary_log_recorder_hook_create(
-    "/data/btcusdt", 256, /*exchange_id=*/0, /*compression=*/0);
+#include "lrvx/replay/binary_log_recorder_hook.h"
 
-lrvx_binary_log_recorder_hook_add_symbol(handle, 1, "BTCUSDT", "BTC",
-                                         "USDT", 2, 3);
+lrvx::replay::BinaryLogRecorderHookConfig cfg;
+cfg.output_dir = "/data/btcusdt";
+lrvx::replay::BinaryLogRecorderHook hook(std::move(cfg));
 
-lrvx_runner_set_market_data_recorder(
-    runner, lrvx_binary_log_recorder_hook_as_recorder(handle));
-
-// ... runner runs ...
-
-lrvx_binary_log_recorder_hook_destroy(handle);
+hook.start();  // nothing is written before this
+hook.onTrade(symbolId, priceRaw, qtyRaw, isBuy, exchangeTsNs, recvTsNs);
+// ... hook.onBookUpdate(...) for book events ...
+hook.stop();
 ```
 
-`lrvx_runner_set_market_data_recorder` accepts the same handle type
-that `lrvx_market_data_recorder_create` (user-callback flavour) yields,
-so the two flavours of recorder are interchangeable at the attach
-point. Internally `start()` / `stop()` fire on the engine's lifecycle.
+In Python, attach it to a `Runner`. The runner feeds it trades and book updates on the C++ side, with
+no Python call per event, and calls `start()` / `stop()` with its own:
 
-## Bindings
+```python
+hook = lrvx.BinaryLogRecorderHook("/data/btcusdt", max_segment_mb=256)
+hook.add_symbol(1, "BTCUSDT", base="BTC", quote="USDT",
+                price_precision=2, qty_precision=3)
+runner.set_market_data_recorder(hook)
+```
 
-| Language | Class |
-|----------|-------|
-| Python | `lrvx.BinaryLogRecorderHook` |
-| Node.js | `lrvx.BinaryLogRecorderHook` |
-| QuickJS | `BinaryLogRecorderHook` |
-| Codon | `BinaryLogRecorderHook` |
+`set_market_data_recorder` also takes a `MarketDataRecorderHook`, the recorder with Python callbacks.
+A runner has one recorder slot, so setting one replaces the other.
 
-All four accept the same constructor signature `(output_dir,
-max_segment_mb, exchange_id, compression, exchange_name,
-instrument_type)` and expose `add_symbol`, `flush` and `stats`; Python
-and Codon have `close` as well.
+The Python constructor is `(output_dir, max_segment_mb=256, exchange_id=0, compression="none",
+exchange_name="", instrument_type="")`, and the class has `add_symbol`, `flush`, `stats`,
+`current_segment_path` and `close`. The full walkthrough is
+[Recording data](../../../tutorials/recording-data.md#using-binarylogrecorderhook).
 
 ## Configuration
 

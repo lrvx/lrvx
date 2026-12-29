@@ -33,7 +33,7 @@ inline std::vector<lrvx::OhlcvReplaySource::Bar> loadOhlcvCsvForWf(
     const std::string& path, lrvx::SymbolId symbolId)
 {
   std::vector<lrvx::OhlcvReplaySource::Bar> bars;
-  util::readOhlcvCsv(path, util::CsvColumns::CloseOnly, util::CsvHeader::Skip,
+  util::readOhlcvCsv(path, util::CsvColumns::CloseOnly,
                      [&](const util::OhlcvCsvRow& row)
                      { bars.push_back({row.timestampNs, Price::fromDouble(row.close).raw(), symbolId}); });
   return bars;

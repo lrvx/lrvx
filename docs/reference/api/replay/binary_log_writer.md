@@ -74,7 +74,7 @@ public:
 | `output_dir` | - | Directory for segment files. |
 | `output_filename` | - | Optional filename for first segment. When a file with that name is there, the constructor throws `LrvxError` [`E_IO_002`](../../../errors/E_IO_002.md). |
 | `replace_existing` | false | Write over a file named `output_filename`, and over the `_0002` files of an earlier rotation. |
-| `max_segment_bytes` | 256 MB (`kDefaultMaxSegmentBytes`) | Maximum segment size before rotation. `0` is read as the default by the writer's constructor, so it means the same through every binding and the C API. |
+| `max_segment_bytes` | 256 MB (`kDefaultMaxSegmentBytes`) | Maximum segment size before rotation. `0` is read as the default by the writer's constructor, so it means the same in Python. |
 | `buffer_size` | 64 KB | Internal write buffer size. |
 | `exchange_id` | 0 | Exchange identifier in segment header. |
 | `sync_on_rotate` | true | Sync to disk on segment rotation. |

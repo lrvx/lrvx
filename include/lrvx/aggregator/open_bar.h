@@ -44,7 +44,7 @@ concept HoldsFarAheadTrades =
     };
 
 // One symbol's open bar, and the steps that fold a trade into it. BarAggregator,
-// MultiTimeframeAggregator, the batch functions of Python and the C ABI, and
+// MultiTimeframeAggregator, the batch functions of Python and the C layer, and
 // the bars BacktestRunner builds from a recording all go through these steps,
 // so the same trades give the same bars everywhere.
 //

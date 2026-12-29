@@ -129,7 +129,7 @@ struct alignas(8) TradeRecord
   uint64_t trade_id{0};
   uint32_t symbol_id{0};
   // Aggressor side, encoded as lrvx::Side: 0 = buy, 1 = sell. The same byte in
-  // docs/spec/lrvx.md, in every archive importer and in the C, Node and
+  // docs/spec/lrvx.md, in every archive importer and in the C++ and
   // Python writers. Readers that treated 1 as the buy inverted the aggressor of
   // every tape they touched; see docs/spec/lrvx.md, "Side byte".
   uint8_t side{0};

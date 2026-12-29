@@ -31,24 +31,6 @@ either reject or cancel.
     --8<-- "examples/python_stp_modes.py"
     ```
 
-=== "Node.js"
-
-    ```javascript
-    exec.setSTPMode('cancel_newest');
-    ```
-
-=== "Codon"
-
-    ```python
-    exec.set_stp_mode("cancel_newest")
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    __lrvx_simulated_executor_set_stp_mode(exec, 1);  // 1 = CancelNewest
-    ```
-
 === "C++"
 
     ```cpp
@@ -92,11 +74,9 @@ book at once and leaves the second one nothing to cross.
     sim.submitOrder(order);
     ```
 
-Only Python and C++ can put an account on an order. In Node.js, Codon and
-QuickJS every order stays on account 0, so `setSTPGroupMembership` changes
-nothing there: with a mode set, all orders on one executor are kept from
-trading with each other. Give accounts that may trade with each other
-separate executors.
+An order without an account is on account 0, and `set_stp_group_membership`
+changes nothing for orders that all sit there: with a mode set, all of them
+are kept from trading with each other.
 
 ## Notes
 

@@ -6,7 +6,7 @@
 // take: below it the indicator's window has no defined value (an empty window,
 // a standard deviation over one point, a slope over no step). The C++ classes
 // accept any value and answer NaN for a window they cannot fill, which keeps
-// their compute() safe for any input; every binding and the C API check here
+// their compute() safe for any input; the Python binding checks here
 // instead, so a construction or a batch call with such an argument fails with
 // E_IND_001 rather than returning an all-NaN result nobody asked for.
 //

@@ -1,6 +1,6 @@
 # Aggregate tape events in a single pass
 
-`DataReader.run([...])` walks a `.lrvx` once and forwards every event to a panel of streaming aggregators. The aggregators run entirely in C++; the dispatch loop never crosses into Python or JS during the walk.
+`DataReader.run([...])` walks a `.lrvx` once and forwards every event to a panel of streaming aggregators. The aggregators run entirely in C++; the dispatch loop never crosses into Python during the walk.
 
 The seven native aggregators:
 
@@ -23,11 +23,11 @@ The filter parameters work the same way on all seven:
 - `event_filter`: `Trades`, `BooksOnly`, or `Both`. Aggregators that only make sense for trades (volume, OHLC, peaks, quantiles) default to `Trades`; `BookSnapshotBin` defaults to `BooksOnly`.
 - `symbol_filter`: a list of symbol ids. The default (empty) admits every symbol.
 
-`BookSnapshotBinAggregator` requires `n_threads=1` — see [Parallel execution](#parallel-execution).
+`BookSnapshotBinAggregator` runs on one thread only — see [Parallel execution](#parallel-execution).
 
 `run([])` is a no-op. It does not decompress anything; useful as a sanity check that the framework is wired up.
 
-## Python
+## Run a panel
 
 ```python
 import lrvx
@@ -59,7 +59,7 @@ quantiles = lrvx.QuantileAggregator(
     quantiles=[0.5, 0.95, 0.99],
 )
 
-# n_threads=1 is mandatory once the panel contains BookSnapshotBinAggregator.
+# BookSnapshotBinAggregator runs on one thread; n_threads > 1 would be refused.
 reader.run([stats, counts, volume, ohlc, book, peaks, quantiles], n_threads=1)
 
 # .result() is populated once run() returns.
@@ -76,47 +76,9 @@ The tabular aggregators (stats, counts, volume, ohlc, book) return structured nu
 
 `side` encoding in `BinCount` and `VolumeBin` rows: `0` means aggregate (no side split), `1` is BUY, `2` is SELL. `symbol_id = 0` means aggregate; set `by_symbol=True` to get one row per (bucket, symbol_id) cell.
 
-## Node.js
-
-```js
-import { DataReader, EventTypeStatsAggregator, BinCountAggregator,
-         VolumeBinAggregator, OHLCBinAggregator, BookSnapshotBinAggregator,
-         PeakAggregator, QuantileAggregator, AggregatorEventFilter }
-    from '@lrvx/lrvx';
-
-const reader = new DataReader('./tape');
-
-const F = AggregatorEventFilter;
-const stats = new EventTypeStatsAggregator(F.Both, []);
-const counts = new BinCountAggregator(60_000_000_000n, /*bySide=*/true);
-const volume = new VolumeBinAggregator(60_000_000_000n, /*bySide=*/true);
-const ohlc = new OHLCBinAggregator(60_000_000_000n);
-const book = new BookSnapshotBinAggregator(60_000_000_000n, /*levels=*/20);
-const peaks = new PeakAggregator(
-    [1_000_000n, 10_000_000n, 100_000_000n, 1_000_000_000n],
-    /*topN=*/10
-);
-const quantiles = new QuantileAggregator(
-    [1_000_000n, 100_000_000n],
-    [0.5, 0.95, 0.99]
-);
-
-reader.run([stats, counts, volume, ohlc, book, peaks, quantiles], 1);  // n_threads=1
-
-console.log(stats.result());
-console.log(counts.result());
-console.log(volume.result());
-console.log(ohlc.result());
-console.log(book.result());     // Array<BookSnapshotBinRow>
-console.log(peaks.result());
-console.log(quantiles.result());
-```
-
-Node returns BigInt for ns timestamps and 64-bit counters, so values past `2^53` keep precision. The `Peak` result is `Array<{windowNs, peaks: Array<{count, startNs}>}>` rather than a Map; iterate with `for (const entry of result)`.
-
 ## Merged tapes
 
-`MergedTapeReader.run([...])` takes the same aggregator panel and walks the merged stream from N input tapes in a single pass. Aggregators see events with global-rewritten symbol ids; the originating tape index is not surfaced. Use `streamEvents()` directly when the tape index matters.
+`MergedTapeReader.run([...])` takes the same aggregator panel and walks the merged stream from N input tapes in a single pass. Aggregators see events with global-rewritten symbol ids; the originating tape index is not surfaced. Use `stream_events()` directly when the tape index matters.
 
 ```python
 merged = lrvx.MergedTapeReader(["./tape-bybit", "./tape-bitget"])
@@ -156,7 +118,7 @@ Maintains the full ladder per symbol from `BookSnapshot` / `BookDelta` events an
 
 Row fields: `bucket_ts_ns`, `symbol_id`, `level`, `flags`, `bid_price_raw`, `bid_qty_raw`, `ask_price_raw`, `ask_qty_raw`. Rows are sorted by `(bucket_ts_ns, symbol_id, level)` ascending. `flags` bit 0 (`kFlagCrossed`, value 1) marks a bucket where the best bid was `>=` the best ask. A zero price and qty on one side means no level at that depth.
 
-`event_filter` is accepted for API parity, but only book events ever contribute — a `Trades` filter yields an empty result. `bucket_ns` and `levels` must both be `> 0`.
+`event_filter` is accepted for a uniform signature, but only book events ever contribute — a `Trades` filter yields an empty result. `bucket_ns` and `levels` must both be `> 0`.
 
 This is the C++ fast path for per-bucket book shape. The pure-Python equivalent is [`OrderBookIterator`](iterate-orderbook.md), which has the same bucket semantics but is meant for point queries and hours-scale windows; use this aggregator for month-scale multi-symbol feature extraction.
 
@@ -195,9 +157,7 @@ Every thread count delivers events in the order `n_threads=1` does. `Sorted` seg
 
 Aggregators with associative state (`EventTypeStats`, `BinCount`, `VolumeBin`, `Quantile`) produce identical results between single-thread and parallel runs.
 
-`BookSnapshotBinAggregator` cannot run partitioned at all. Book reconstruction is order-dependent across the whole tape: a worker that starts mid-stream would apply deltas to a ladder whose snapshot it never saw. `cloneEmpty()` and `merge()` therefore throw, and a parallel run fails with "book reconstruction is order-dependent across the whole tape". Pass `n_threads=1`.
-
-The failure is layout-dependent: the reader only partitions when a segment has enough compressed blocks, so on small or uncompressed tapes `n_threads>1` silently runs on the master panel and succeeds. Do not rely on that — pass `n_threads=1` explicitly.
+`BookSnapshotBinAggregator` cannot run partitioned at all. Book reconstruction is order-dependent across the whole tape: a worker that starts mid-stream would apply deltas to a ladder whose snapshot it never saw. An explicit `n_threads > 1` is refused before the walk starts with "book reconstruction is order-dependent across the whole tape", and the default `n_threads=0` runs the panel on one thread. See [Aggregators that cannot be partitioned](#aggregators-that-cannot-be-partitioned).
 
 `PeakAggregator` and `QuantileAggregator` are sliding-window aggregators. With `N` workers there are up to `N-1` partition seams per segment, each at most `max(window_ns)` wide; windows that span a seam are not seen by any single worker. The trade-off is documented on `IAggregator::merge`. Results match the single-thread reference when `window_ns` is much wider than the seam. At sub-millisecond scales on a tape with 16 workers, expect a small fraction of cross-seam windows to be miscounted.
 
@@ -274,15 +234,6 @@ reader.run([agg],
 The callback fires from inside the run loop at most once per `progress_interval_ms` (default 1 s) with the bytes-of-events pct in `[0.0, 1.0]` and the exchange timestamp of the most recent dispatched event. Returning `False` cancels the run: `run()` returns `False`, aggregators are still finalised with the partial state they had accumulated, and the caller can call `.result()` on them. Returning `True` (or `None`) lets the run continue. Raising inside the callback also cancels, and the exception re-raises after `run()` finalises so the caller sees it instead of a silent partial.
 
 Progress is reported only on the single-thread path (`n_threads=1`). Multi-thread runs ignore the callback because per-event GIL reentry would defeat the parallelism gained from cloning aggregators across workers; for those, run a smaller probe slice first to estimate throughput, then let the full run complete without progress.
-
-```js
-// Node.js: { onProgress, progressIntervalMs, nThreads }
-reader.run([agg], {
-  nThreads: 1,
-  progressIntervalMs: 1000,
-  onProgress: (pct, tsNs) => { console.log(`${(pct*100).toFixed(1)}%`); },
-});
-```
 
 ## See also
 

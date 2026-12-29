@@ -10,13 +10,11 @@ Exposed tools:
                           with its constructor signature and class shape.
 - lookup_error_code     — given a code like "E_SYM_001", return the full
                           Markdown page from the canonical error catalog.
-- list_capi_functions   — search the lrvx C-API surface (from the
-                          committed ABI snapshot); returns name + signature.
 - validate_strategy     — Python AST sanity-check on strategy code:
                           imports resolve, required hooks present,
                           forbidden patterns absent.
-- explain_event         — describe the fields of a lrvx event struct
-                          (LrvxTradeData, LrvxBookData, LrvxBarData, ...).
+- explain_event         — describe the fields of an object a strategy
+                          receives (TradeData, BarData, SymbolContext, ...).
 """
 try:
     from importlib.metadata import version as _dist_version

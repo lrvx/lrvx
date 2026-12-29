@@ -428,3 +428,57 @@ TEST_F(ReaderAccessorsTest, ParallelReaderCountsBytesReadOnEveryPath)
     EXPECT_EQ(batches.stats().bytes_read, expected) << kind.name << " forEachBatch";
   }
 }
+
+// A callback that returns false ends the read there, not only the segment it
+// is in: no path calls it again, and each of them returns false.
+TEST_F(ReaderAccessorsTest, ACallbackThatReturnsFalseEndsTheRead)
+{
+  std::vector<std::pair<std::string, std::filesystem::path>> tapes;
+  for (const auto& kind : kKinds)
+  {
+    tapes.emplace_back(kind.name, writeTape(kind));
+    ASSERT_GT(segmentFileCount(tapes.back().second), 2u) << kind.name;
+  }
+  // Two sorted segments with the same times are merged event by event.
+  const auto overlapping = _dir / "overlapping";
+  std::filesystem::create_directories(overlapping);
+  for (const auto& entry : std::filesystem::directory_iterator(tapes.front().second))
+  {
+    if (entry.path().extension() == ".lrvx")
+    {
+      std::filesystem::copy_file(entry.path(), overlapping / "a.lrvx");
+      std::filesystem::copy_file(entry.path(), overlapping / "b.lrvx");
+      break;
+    }
+  }
+  tapes.emplace_back("overlapping", overlapping);
+
+  constexpr int kStopAt = 3;
+  int calls = 0;
+  const auto stop = [&calls](const ReplayEvent&)
+  { return ++calls < kStopAt; };
+  const std::vector<std::pair<std::string, ReadPath>> paths = {
+      {"forEach", [&](BinaryLogReader& r)
+       { return r.forEach(stop); }},
+      {"streamForEach", [&](BinaryLogReader& r)
+       { return r.streamForEach(stop); }},
+      {"forEachFrom", [&](BinaryLogReader& r)
+       { return r.forEachFrom(kBase - 10 * kStep, stop); }},
+      {"streamForEachFrom", [&](BinaryLogReader& r)
+       { return r.streamForEachFrom(kBase - 10 * kStep, stop); }},
+  };
+  for (const auto& [tape, dir] : tapes)
+  {
+    for (const auto& [name, read] : paths)
+    {
+      // Without the order by time every segment is read on its own.
+      for (const bool by_time : {true, false})
+      {
+        calls = 0;
+        BinaryLogReader reader(ReaderConfig{.data_dir = dir, .order_segments_by_time = by_time});
+        EXPECT_FALSE(read(reader)) << tape << " " << name << " by_time=" << by_time;
+        EXPECT_EQ(calls, kStopAt) << tape << " " << name << " by_time=" << by_time;
+      }
+    }
+  }
+}

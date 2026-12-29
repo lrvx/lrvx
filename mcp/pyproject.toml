@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "lrvx-mcp"
 version = "0.12.2"
 authors = [{name = "lrvx contributors"}]
-description = "Model Context Protocol server for lrvx — gives AI agents grounded access to indicators, error codes, and the C API."
+description = "Model Context Protocol server for lrvx — gives AI agents grounded access to the C++ and Python API, indicators, error codes, and docs."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -42,13 +42,10 @@ include = ["lrvx_mcp*"]
 
 [tool.setuptools.package-data]
 lrvx_mcp = [
-    "data/*.snapshot",
     "data/*.json",
     "data/*.sqlite",
     "data/errors/*.md",
-    "data/templates/strategy/*/*.tmpl",
+    "data/templates/strategy/*.tmpl",
     "data/docs/examples/*.py",
-    "data/docs/examples/*.js",
-    "data/docs/examples/*.codon",
     "data/docs/examples/*.cpp",
 ]

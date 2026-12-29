@@ -1,6 +1,6 @@
 # The replay-equivalence CI gate
 
-lrvx rests on three claims: deterministic backtest ↔ live replay equivalence, AI control via MCP, polyglot strategy authoring. The first is the easiest to state and the hardest to keep. Every engine release risks a subtle drift that makes a replayed backtest produce different fills than it did yesterday. The replay-equivalence CI gate is what turns that claim into a check that fails before merge.
+lrvx claims that a backtest is deterministic: the same tape gives the same fills, today and after the next release. That is easy to state and hard to keep. Every engine release risks a subtle drift that makes a replayed backtest produce different fills than it did yesterday. The replay-equivalence CI gate is what turns that claim into a check that fails before merge.
 
 ## What it does
 
@@ -48,7 +48,7 @@ When those land, this gate gets new fixtures alongside the existing ones.
 python3 scripts/replay_equivalence_gate.py
 ```
 
-The script adds the built bindings to `sys.path` itself, preferring a build directory whose compiled extension matches the running interpreter (`build/python`, then `build-py312/python`). The interpreter you run the script with must be the one the bindings were built for: a `.so` built for a different Python version is invisible to the import system. `lrvx` still imports in that state (pure-Python surfaces such as `lrvx.cli` keep working), but the first access to a native name raises an ImportError pointing at the version mismatch. Rebuild the bindings with your interpreter or run the script with the matching one, e.g.:
+The script adds the built Python module to `sys.path` itself, preferring a build directory whose compiled extension matches the running interpreter (`build/python`, then `build-py312/python`). The interpreter you run the script with must be the one the module was built for: a `.so` built for a different Python version is invisible to the import system. `lrvx` still imports in that state (pure-Python surfaces such as `lrvx.cli` keep working), but the first access to a native name raises an ImportError pointing at the version mismatch. Rebuild the module with your interpreter or run the script with the matching one, e.g.:
 
 ```bash
 .venv312/bin/python scripts/replay_equivalence_gate.py

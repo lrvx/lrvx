@@ -36,7 +36,7 @@ There is no `setup()` hook. The strategy hooks are `on_start`, `on_stop`, `on_tr
 
 ## Building blocks
 
-- `when(strategy, symbol_id, bar_type, param)` returns a handle bound to that timeframe. `param` is the bar's `bar_type_param`: nanoseconds for time bars, the count for tick bars, and for volume, Renko and range bars the threshold as a raw fixed-point value (1e-8 units), so a volume threshold of 300 is `300 * 10**8`. In Node and QuickJS pass a BigInt above 2^53 (a threshold above about 90 million).
+- `when(strategy, symbol_id, bar_type, param)` returns a handle bound to that timeframe. `param` is the bar's `bar_type_param`: nanoseconds for time bars, the count for tick bars, and for volume, Renko and range bars the threshold as a raw fixed-point value (1e-8 units), so a volume threshold of 300 is `300 * 10**8`.
 - `.sma(period)`, `.ema(period)`, `.rsi(period)`, `.close()` return indicator nodes that compute lazily from the ring.
 - Comparison operators (`<`, `<=`, `>`, `>=`, `==`, `!=`) on a node produce a `Condition`. The right-hand side may be another node or a plain number.
 - Conditions compose with `&` (and), `|` (or), `~` (not).
@@ -61,7 +61,7 @@ def spread_short(self) -> bool:
 
 ## Warmup contract
 
-A node returns `nan` for `.value()` when it does not yet have the bars it needs. A condition returns `False` for `.value()` until every leaf in its tree is ready. This includes `~cond`, `!=` and `a | b` with only one side ready, and `not()`, `ne()` and `a.or(b)` in Node and QuickJS. `False` before the warmup does not mean that the condition was checked, so guard with `.is_ready()` when the difference matters.
+A node returns `nan` for `.value()` when it does not yet have the bars it needs. A condition returns `False` for `.value()` until every leaf in its tree is ready. This includes `~cond`, `!=` and `a | b` with only one side ready. `False` before the warmup does not mean that the condition was checked, so guard with `.is_ready()` when the difference matters.
 
 ## Performance
 
@@ -86,73 +86,11 @@ for (sym, bt, param), ind in self.ema50:
 
 Each cell is a regular `_Indicator` and slots straight into the comparison / boolean operators. Timeframes can be plain integers (treated as Time-bar interval in nanoseconds) or `(bar_type, param)` tuples for tick / volume / range bars.
 
-The grid ships in every binding. Lookup is `g.get(symbol, bar_type, param)` in JS / Codon and `g[(symbol, bar_type, param)]` (or the 2-tuple Time-bar shortcut) in Python.
+A cell is looked up as `g[(symbol, bar_type, param)]`, or as `g[(symbol, interval_ns)]` for a time bar.
 
-```javascript
-// node
-const { grid, BAR_TYPE_TIME } = require('@lrvx/lrvx').composite;
-const g = grid(strat, [btcId, ethId], [M5_NS, [BAR_TYPE_TIME, H4_NS]]).ema(50);
-const btcM5 = g.get(btcId, BAR_TYPE_TIME, M5_NS);
-if (btcM5.isReady()) console.log(btcM5.value());
-```
+## Not the engine's indicators
 
-```javascript
-// QuickJS — `grid` is global
-const g = grid(this, [btcId, ethId], [M5_NS, H4_NS]).ema(50);
-const eth4h = g.get(ethId, 0, H4_NS);
-```
-
-```codon
-# codon
-from lrvx.composite import grid, BAR_TYPE_TIME
-g = grid(self, [btc_id, eth_id],
-         [(BAR_TYPE_TIME, M5_NS), (BAR_TYPE_TIME, H4_NS)]).ema(50)
-btc_m5 = g.get(btc_id, BAR_TYPE_TIME, M5_NS)
-```
-
-## Cross-binding
-
-The DSL ships in every binding. The Python form uses Python operator overloading; the JS / Codon forms use named methods because their type systems do not give the same operator-overload latitude. The semantics are identical **across the four bindings**.
-
-Note that the DSL's `.ema()` and `.rsi()` are lightweight window computations, NOT the engine's indicators: `.ema()` seeds from the first value in the window (the engine seeds from the SMA of the first `period` values over the full series), and `.rsi()` is a simple gain/loss average (the engine uses Wilder smoothing). Use them for composite entry conditions; for the exact engine values use `lrvx.ema(...)` / `lrvx.rsi(...)` directly.
-
-```javascript
-// node
-const { when, BAR_TYPE_TIME } = require('@lrvx/lrvx').composite;
-const fast = when(strat, btcId, BAR_TYPE_TIME, M5_NS).ema(50);
-const slow = when(strat, btcId, BAR_TYPE_TIME, M5_NS).ema(200);
-const crossUp = fast.gt(slow);
-if (crossUp.isReady() && crossUp.value()) strat.marketBuy({ qty: 0.01 });
-```
-
-```javascript
-// QuickJS strategy — `when` is a global from the embedded stdlib
-class TrendFollow extends Strategy {
-  onBar(ctx, bar) {
-    const M5 = 5 * 60 * 1000000000;
-    const fast = when(this, ctx.symbolId, 0, M5).ema(50);
-    const slow = when(this, ctx.symbolId, 0, M5).ema(200);
-    if (fast.gt(slow).isReady() && fast.gt(slow).value()) {
-      this.marketBuy({ qty: 0.01 });
-    }
-  }
-}
-```
-
-```codon
-# codon — Compare returns named methods; logical composition uses
-# plain `and` / `or` / `not` on the boolean values
-from lrvx.composite import when, BAR_TYPE_TIME
-
-class TrendFollow(Strategy):
-    def on_bar(self, ctx, bar):
-        M5 = 5 * 60 * 1_000_000_000
-        fast = when(self, ctx.symbol_id, BAR_TYPE_TIME, M5).ema(50)
-        slow = when(self, ctx.symbol_id, BAR_TYPE_TIME, M5).ema(200)
-        cross = fast.gt_ind(slow)
-        if cross.is_ready() and cross.value():
-            self.market_buy(0.01)
-```
+The DSL's `.ema()` and `.rsi()` are lightweight window computations, not the engine's indicators: `.ema()` seeds from the first value in the window (the engine seeds from the SMA of the first `period` values over the full series), and `.rsi()` is a simple gain/loss average (the engine uses Wilder smoothing). Use them for composite entry conditions; for the exact engine values use `lrvx.ema(...)` / `lrvx.rsi(...)` directly.
 
 ## See also
 

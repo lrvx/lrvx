@@ -3,7 +3,7 @@
 `lrvx::LatencyProfiles` is a small library of named ack-latency
 defaults calibrated for common venues. Each profile mutates a
 `BacktestConfig` (C++) or applies to a `SimulatedExecutor` directly
-(bindings) by name string.
+by name (Python and C++).
 
 ## Available profiles
 
@@ -26,27 +26,6 @@ latency in your own environment.
 
     ```python
     --8<-- "examples/python_apply_latency_profile.py"
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const exec = new lrvx.SimulatedExecutor();
-    exec.applyLatencyProfile("binance_um_futures");
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    __lrvx_simulated_executor_apply_latency_profile(handle, "binance_um_futures");
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.backtest import SimulatedExecutor
-    exec = SimulatedExecutor()
-    exec.apply_latency_profile("binance_um_futures")
     ```
 
 === "C++"

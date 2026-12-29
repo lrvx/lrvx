@@ -100,8 +100,7 @@ using ExchangeId = uint16_t;
 // built from a signal that carries no id. A strategy's ids are
 // (subscriber id << 32) + n, so this is one subscriber id's block, and a
 // strategy holding that subscriber id is refused when it is attached. The
-// block ends below 2^53: every id in it is exact as a double, which is how
-// the JavaScript bindings carry order ids.
+// block ends below 2^53: every id in it is exact as a double.
 inline constexpr uint64_t kRunnerOrderIdSubscriber = 0x1F'FFFFULL;
 inline constexpr OrderId kRunnerOrderIdBase = kRunnerOrderIdSubscriber << 32;
 

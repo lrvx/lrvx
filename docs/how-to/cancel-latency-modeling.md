@@ -7,19 +7,17 @@ trade in the window between `cancelOrder()` and the venue's ack.
 
 ## What's exposed
 
-Three `BacktestConfig` fields on the C++ side:
+Three settings. In C++ they are `BacktestConfig` fields, in Python they
+are keyword arguments of the `BacktestRunner` constructor:
 
-- `cancelAckLatencyNs` — base ack delay in nanoseconds. Default `0`
-  preserves the legacy synchronous behavior (`cancelOrder()` →
-  `CANCELED` in the same tick).
-- `cancelAckJitterNs` — uniform jitter band added to the base. The
-  sampled latency lands in `[base - jitter, base + jitter]` and is
-  clamped to a non-negative value.
-- `cancelAckSeed` — RNG seed for reproducible sampling. Default `42`.
+| C++ | Python | Meaning |
+|---|---|---|
+| `cancelAckLatencyNs` | `cancel_ack_latency_ns` | Base ack delay in nanoseconds. With the default `0` the cancel is synchronous: `CANCELED` comes in the same tick. |
+| `cancelAckJitterNs` | `cancel_ack_jitter_ns` | Uniform jitter around the base. The sampled latency lands in `[base - jitter, base + jitter]` and is never negative. |
+| `cancelAckSeed` | `cancel_ack_seed` | Seed of the random draw, so that a run can be repeated. Default `42`. |
 
-The bindings do not take these through `BacktestConfig` or the
-`BacktestRunner` constructor. They configure the model on a
-`SimulatedExecutor` instead:
+A `SimulatedExecutor` that you drive yourself has these methods (C++
+spells them in camelCase):
 
 - `set_cancel_ack_latency(latency_ns, jitter_ns=0)` — base + jitter.
 - `set_cancel_ack_latency_distribution(dist)` — a `LatencyDistribution`
@@ -29,11 +27,9 @@ The bindings do not take these through `BacktestConfig` or the
   `binance_um_futures`, `bybit_linear`, `okx_swap`, `deribit`,
   `idealized`, `adversarial`.
 
-`cancelAckSeed` has no binding setter — it is C++-only, so from Python
-and Node the sampling uses the default seed and is reproducible across
-runs but not tunable.
+It has no setter for the seed: the draw always uses the default one.
 
-When `cancelAckLatencyNs > 0`, the simulator emits `PENDING_CANCEL`
+When the base latency is above zero, the simulator emits `PENDING_CANCEL`
 immediately and defers `CANCELED` until simulation time reaches the
 sampled ack deadline. In the meantime the order stays in the book
 and can still fill.
@@ -49,6 +45,13 @@ cancel attempt; the fill itself fires normally.
     ```python
     import lrvx
 
+    registry = lrvx.SymbolRegistry()
+    runner = lrvx.BacktestRunner(registry,
+                                 cancel_ack_latency_ns=10_000_000,
+                                 cancel_ack_jitter_ns=2_000_000,
+                                 cancel_ack_seed=42)
+
+    # Or on an executor that you drive yourself:
     ex = lrvx.SimulatedExecutor()
     ex.set_cancel_ack_latency(10_000_000, 2_000_000)   # 10 ms base, ±2 ms jitter
 
@@ -58,19 +61,6 @@ cancel attempt; the fill itself fires normally.
 
     # Or a named venue profile (sets submit / cancel / replace together):
     ex.apply_latency_profile("binance_um_futures")
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const ex = new lrvx.SimulatedExecutor();
-    ex.setCancelAckLatency(10_000_000, 2_000_000);
-
-    const dist = new lrvx.LatencyDistribution();
-    dist.setLognormal(10_000_000, 0.4);
-    ex.setCancelAckLatencyDistribution(dist);
-
-    ex.applyLatencyProfile("binance_um_futures");
     ```
 
 === "C++"
@@ -85,34 +75,19 @@ cancel attempt; the fill itself fires normally.
 
 ## Detect a lost-to-fill race from a strategy
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
+class CancelWatcher(lrvx.Strategy):
+    def __init__(self, syms):
+        super().__init__(syms)
+        self.fills_lost = 0
 
-    class CancelWatcher(lrvx.Strategy):
-        def __init__(self, syms):
-            super().__init__(syms)
-            self.fills_lost = 0
-
-        def on_order_update(self, ctx, ev):
-            if (ev.status == "REJECTED" and
-                ev.reject_reason == "late_cancel_after_fill"):
-                self.fills_lost += 1
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const strat = {
-      onOrderUpdate(ctx, ev) {
-        if (ev.status === "REJECTED" &&
-            ev.rejectReason === "late_cancel_after_fill") {
-          fillsLost += 1;
-        }
-      },
-    };
-    ```
+    def on_order_update(self, ctx, ev):
+        if (ev.status == "REJECTED" and
+            ev.reject_reason == "late_cancel_after_fill"):
+            self.fills_lost += 1
+```
 
 ## Notes
 
@@ -134,4 +109,4 @@ cancel attempt; the fill itself fires normally.
 - When one leg of an OCO or a bracket ends, the venue cancels the other
   one itself: at once, without an ack delay.
 - Conditional orders (stops, take-profits, trailing) are cancelled
-  through the same async path when `cancelAckLatencyNs > 0`.
+  through the same async path when the base latency is above zero.
