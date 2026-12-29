@@ -120,6 +120,15 @@ tick's liquidityNet. The state is the current sqrt price, the active liquidity,
 the fee, and the tick table; a large swap can cross several ticks, each on a
 different liquidity. It reproduces a v3 pool's QuoterV2 quote to the wei.
 
+A price exactly on an initialized tick can be on either side of it. The contract
+knows which one from its current tick: after a swap down has crossed the tick, the
+current tick is one less. The curve gets no tick, so it takes the side from the
+liquidity it is given. If the active liquidity is the sum of liquidityNet over the
+ticks at or below the price, the tick is not crossed; if it is the sum over the
+ticks strictly below the price, it is. When neither sum fits, because the list of
+ticks is not complete, the tick counts as not crossed. After that the curve keeps
+the side itself, from swap to swap.
+
 A swap can be exact-input (spend a fixed input) or exact-output (take a fixed
 output), and the contract rounds the price the opposite way for each.
 `amountInForOutput` / `applySwapForOutput` are the exact-output side: the input

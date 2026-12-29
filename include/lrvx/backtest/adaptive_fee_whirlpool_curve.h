@@ -148,7 +148,8 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     u256 sqrt = _sqrtP;
     u256 L = _L;
     AdaptiveFeeVariables v = _v;
-    return runAdaptive(i == 0, amountIn, sqrt, L, v);
+    bool crossedDown = _crossedDown;
+    return runAdaptive(i == 0, amountIn, sqrt, L, crossedDown, v);
   }
 
   u256 applySwap(std::size_t i, std::size_t j, const u256& amountIn) override
@@ -157,9 +158,11 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     u256 sqrt = _sqrtP;
     u256 L = _L;
     AdaptiveFeeVariables v = _v;
-    const u256 out = runAdaptive(i == 0, amountIn, sqrt, L, v);
+    bool crossedDown = _crossedDown;
+    const u256 out = runAdaptive(i == 0, amountIn, sqrt, L, crossedDown, v);
     _sqrtP = sqrt;
     _L = L;
+    _crossedDown = crossedDown;
     _v = v;
     return out;
   }
@@ -181,7 +184,7 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     return whirlpool_tick::sqrtPriceFromTick(t);
   }
 
-  u256 runAdaptive(bool aToB, const u256& amountIn, u256& sqrt, u256& L,
+  u256 runAdaptive(bool aToB, const u256& amountIn, u256& sqrt, u256& L, bool& crossedDown,
                    AdaptiveFeeVariables& v) const
   {
     if (amountIn.isZero())
@@ -203,7 +206,7 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
       bool hasTick = false;
       u256 tickSqrt(0);
       i256 net(0);
-      findNextTick(sqrt, aToB, hasTick, tickSqrt, net);
+      findNextTick(sqrt, crossedDown, aToB, hasTick, tickSqrt, net);
       u256 tickTarget = limit;
       if (hasTick)
       {
@@ -230,12 +233,7 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
       rem = rem - (amountInStep + feeAmount);
       out = out + amountOutStep;
 
-      if (hasTick && sqrtNext == tickSqrt)
-      {
-        const i256 dL = aToB ? -net : net;
-        L = dL.neg ? (L - dL.mag) : (L + dL.mag);
-      }
-      sqrt = sqrtNext;
+      moveTo(sqrtNext, hasTick && sqrtNext == tickSqrt, net, aToB, sqrt, L, crossedDown);
       tgi += aToB ? -1 : 1;  // advance_tick_group, every step
     }
     return out;
