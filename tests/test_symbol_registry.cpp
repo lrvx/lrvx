@@ -663,6 +663,23 @@ TEST(SymbolRegistryTest, JsonWithInvalidScaleIsRefused)
   std::filesystem::remove(path);
 }
 
+TEST(SymbolRegistryTest, JsonWithNonStringUnderlyingIsRefused)
+{
+  const auto path = std::filesystem::temp_directory_path() / "test_registry_bad_underlying.json";
+  for (const char* value : {"42", "true", "null"})
+  {
+    SCOPED_TRACE(value);
+    writeAll(path, std::string(R"({"version":1,"symbols":[{"id":1,"exchange":"x","symbol":"Y","underlying":)") +
+                       value + "}]}");
+    SymbolRegistry registry;
+    std::string why;
+    EXPECT_FALSE(registry.loadFromFile(path, why));
+    EXPECT_NE(why.find("\"underlying\" must be a string"), std::string::npos) << why;
+    EXPECT_EQ(registry.size(), 0u);
+  }
+  std::filesystem::remove(path);
+}
+
 TEST(SymbolRegistryTest, BinarySerializeDeserialize)
 {
   SymbolRegistry registry;

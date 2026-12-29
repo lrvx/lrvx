@@ -6,6 +6,8 @@ orders are checked against.
 """
 from __future__ import annotations
 
+import math
+
 import pytest
 
 import lrvx
@@ -76,6 +78,9 @@ def test_register_and_find_options():
     assert found[0].tick_size == 5
     assert reg.find_symbols(underlying="btc") == []
     assert reg.find_symbols(expiry_to_ns=expiry - 1) == []
+    assert reg.find_symbols(strike_min=99_000, strike_max=100_000) == [call, put]
+    assert reg.find_symbols(strike_min=100_001) == []
+    assert reg.find_symbols(strike_max=100_001) == [call, put]
     assert reg.add_symbol("deribit", "BTC-C").underlying == "BTC"
 
 
@@ -96,6 +101,27 @@ def test_invalid_contract_fields_leave_registry_unchanged(kwargs, message):
     with pytest.raises(ValueError, match=message):
         reg.add_symbol("deribit", "BTC", **kwargs)
     assert reg.symbol_count() == 0
+
+
+@pytest.mark.parametrize("strike", [1e12, -1e12, 2**63 / 10**8, -(2**63 / 10**8)])
+def test_option_strike_outside_price_range_is_refused(strike):
+    reg = lrvx.SymbolRegistry()
+    with pytest.raises(ValueError, match="strike.*Price range"):
+        reg.add_symbol(
+            "deribit", "BTC-C", instrument_type="option", strike=strike,
+            expiry_ns=1, option_type="call",
+        )
+    assert reg.symbol_count() == 0
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_option_strike_just_inside_price_range_is_accepted(sign):
+    strike = math.nextafter(sign * (2**63 / 10**8), 0)
+    symbol = lrvx.SymbolRegistry().add_symbol(
+        "deribit", "BTC-C", instrument_type="option", strike=strike,
+        expiry_ns=1, option_type="call",
+    )
+    assert symbol.strike == strike
 
 
 @pytest.mark.parametrize(

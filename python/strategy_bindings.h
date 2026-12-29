@@ -3389,6 +3389,12 @@ namespace
 
 constexpr std::array<std::string_view, 4> kInstrumentTypeNames{"spot", "future", "inverse", "option"};
 constexpr std::array<std::string_view, 2> kOptionTypeNames{"call", "put"};
+static_assert(kInstrumentTypeNames[static_cast<size_t>(InstrumentType::Spot)] == "spot");
+static_assert(kInstrumentTypeNames[static_cast<size_t>(InstrumentType::Future)] == "future");
+static_assert(kInstrumentTypeNames[static_cast<size_t>(InstrumentType::Inverse)] == "inverse");
+static_assert(kInstrumentTypeNames[static_cast<size_t>(InstrumentType::Option)] == "option");
+static_assert(kOptionTypeNames[static_cast<size_t>(OptionType::CALL)] == "call");
+static_assert(kOptionTypeNames[static_cast<size_t>(OptionType::PUT)] == "put");
 
 template <typename Enum, size_t N>
 Enum parseSymbolType(std::string_view name, const std::array<std::string_view, N>& names,
@@ -3426,6 +3432,13 @@ std::optional<Price> symbolStrike(const std::optional<double>& strike, const cha
   if (!std::isfinite(*strike))
   {
     throw py::value_error(std::string(name) + " must be finite");
+  }
+  // Both ends of the Price range round outward when expressed as a double.
+  constexpr double kStrikeLimit =
+      -static_cast<double>(std::numeric_limits<int64_t>::min()) / Price::Scale;
+  if (std::abs(*strike) >= kStrikeLimit)
+  {
+    throw py::value_error(std::string(name) + " is outside the Price range");
   }
   return Price::fromDouble(*strike);
 }

@@ -50,6 +50,8 @@ Options require `strike`, `expiry_ns`, and `option_type`. Supplying `strike`
 or `option_type` for another instrument raises `ValueError`. A future, such
 as a perpetual, can leave out `expiry_ns`. Unknown instrument and option
 types raise `ValueError` with the allowed names.
+Strikes and search strike bounds outside the fixed-point `Price` range raise
+`ValueError`.
 
 ```python
 registry.add_symbol(
