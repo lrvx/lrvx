@@ -58,6 +58,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -890,6 +891,8 @@ struct PyStrategyHost
   };
 
   std::atomic<PyStrategyBase*> strategy;
+  // The Python object of `strategy`. Written and read holding the GIL.
+  py::handle strategy_object;
   std::unique_ptr<BridgeStrategy> bridge;
   bool with_gil;
   // One bit per Handler: looked up already, and found missing. An event whose
@@ -899,6 +902,47 @@ struct PyStrategyHost
   std::atomic<uint32_t> looked_up{0};
   std::atomic<uint32_t> missing{0};
   std::shared_ptr<lrvx::RunLease> lease;
+  std::tuple<lrvx::ReusableArgument<PySymbolCtx>, lrvx::ReusableArgument<PyTradeData>,
+             lrvx::ReusableArgument<PyBarData>, lrvx::ReusableArgument<PyOrderEventData>>
+      arguments;
+
+  static py::handle objectOf(const PyStrategyBase* s)
+  {
+    return py::cast(s, py::return_value_policy::reference);
+  }
+
+  static PyObject* handlerName(Handler handler)
+  {
+    static const auto names = []
+    {
+      std::array<PyObject*, kHandlerNames.size()> interned{};
+      for (size_t i = 0; i < interned.size(); ++i)
+      {
+        interned[i] = PyUnicode_InternFromString(kHandlerNames[i] + std::strlen("Strategy."));
+      }
+      return interned;
+    }();
+    return names[handler];
+  }
+
+  // Calls the handler for one event. `method` is the same handler as a virtual
+  // function.
+  template <typename... Args>
+  void call(Handler handler, void (PyStrategyBase::*method)(const Args&...), Args... args)
+  {
+    PyObject* name = handlerName(handler);
+    if (lrvx::insideFunction(name))
+    {
+      // It may be this very handler of this strategy, which is not entered
+      // again. The virtual function finds out.
+      (strategy.load(std::memory_order_acquire)->*method)(args...);
+      return;
+    }
+    const auto self = py::reinterpret_borrow<py::object>(strategy_object);
+    lrvx::callMethod(self.ptr(), name,
+                     typename lrvx::ReusableArgument<Args>::Use(
+                         std::get<lrvx::ReusableArgument<Args>>(arguments), std::move(args))...);
+  }
 
   // Every one of the ten bridge callbacks goes through here. The
   // engine is C code in the middle of delivering an event, so a Python
@@ -943,8 +987,7 @@ struct PyStrategyHost
     }
     PyStrategyBase* s = strategy.load(std::memory_order_acquire);
     const py::object found =
-        py::getattr(py::cast(s, py::return_value_policy::reference),
-                    kHandlerNames[handler] + std::strlen("Strategy."), py::none());
+        py::getattr(strategy_object, handlerName(handler), py::none());
     const bool own = !py::isinstance<py::function>(found) ||
                      !py::reinterpret_borrow<py::function>(found).is_cpp_function();
     // Reading an attribute can run Python code, and that can replace the strategy.
@@ -990,12 +1033,13 @@ struct PyStrategyHost
     looked_up.store(0, std::memory_order_release);
     missing.store(0, std::memory_order_release);
     strategy.store(new_strat, std::memory_order_release);
+    strategy_object = objectOf(new_strat);
     fire_lifecycle(new_strat, true);
   }
 
   PyStrategyHost(PyStrategyBase* strat, SymbolRegistry* reg,
                  uint32_t id, bool with_gil_, std::shared_ptr<lrvx::RunLease> lease_ = nullptr)
-      : strategy(strat), with_gil(with_gil_), lease(std::move(lease_))
+      : strategy(strat), strategy_object(objectOf(strat)), with_gil(with_gil_), lease(std::move(lease_))
   {
     LrvxStrategyCallbacks cbs{};
     cbs.user_data = this;
@@ -1039,7 +1083,7 @@ struct PyStrategyHost
       pt.timestamp_ns = trade->exchange_ts_ns;
       pt.exchange_ts_ns = trade->exchange_ts_ns;
 
-      self->strategy.load(std::memory_order_acquire)->on_trade(pc, pt);
+      self->call(OnTrade, &PyStrategyBase::on_trade, std::move(pc), std::move(pt));
     };
     dispatch(self, OnTrade, call);
   }
@@ -1056,7 +1100,7 @@ struct PyStrategyHost
       pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
       fillQuotes(pc, ctx->book);
       fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-      self->strategy.load(std::memory_order_acquire)->on_book_update(pc);
+      self->call(OnBookUpdate, &PyStrategyBase::on_book_update, std::move(pc));
     };
     dispatch(self, OnBookUpdate, call);
   }
@@ -1073,7 +1117,7 @@ struct PyStrategyHost
       pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
       fillQuotes(pc, ctx->book);
       fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-      self->strategy.load(std::memory_order_acquire)->on_touch(pc);
+      self->call(OnTouch, &PyStrategyBase::on_touch, std::move(pc));
     };
     dispatch(self, OnTouch, call);
   }
@@ -1105,7 +1149,7 @@ struct PyStrategyHost
       pb.end_time_ns = bar->end_time_ns;
       pb.close_reason = bar->close_reason;
 
-      self->strategy.load(std::memory_order_acquire)->on_bar(pc, pb);
+      self->call(OnBar, &PyStrategyBase::on_bar, std::move(pc), std::move(pb));
     };
     dispatch(self, OnBar, call);
   }
@@ -1192,7 +1236,7 @@ struct PyStrategyHost
       fillQuotes(pc, ctx->book);
       fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
       PyOrderEventData pe = toPyOrderEvent(ev);
-      self->strategy.load(std::memory_order_acquire)->on_fill(pc, pe);
+      self->call(OnFill, &PyStrategyBase::on_fill, std::move(pc), std::move(pe));
     };
     dispatch(self, OnFill, call);
   }
@@ -1210,7 +1254,7 @@ struct PyStrategyHost
       fillQuotes(pc, ctx->book);
       fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
       PyOrderEventData pe = toPyOrderEvent(ev);
-      self->strategy.load(std::memory_order_acquire)->on_order_update(pc, pe);
+      self->call(OnOrderUpdate, &PyStrategyBase::on_order_update, std::move(pc), std::move(pe));
     };
     dispatch(self, OnOrderUpdate, call);
   }
@@ -1228,7 +1272,7 @@ struct PyStrategyHost
       fillQuotes(pc, ctx->book);
       fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
       PyOrderEventData pe = toPyOrderEvent(ev);
-      self->strategy.load(std::memory_order_acquire)->on_queue_position_change(pc, pe);
+      self->call(OnQueuePositionChange, &PyStrategyBase::on_queue_position_change, std::move(pc), std::move(pe));
     };
     dispatch(self, OnQueuePositionChange, call);
   }
@@ -1246,8 +1290,7 @@ struct PyStrategyHost
       fillQuotes(pc, ctx->book);
       fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
       PyOrderEventData pe = toPyOrderEvent(ev);
-      self->strategy.load(std::memory_order_acquire)
-          ->on_market_position_change(pc, pe);
+      self->call(OnMarketPositionChange, &PyStrategyBase::on_market_position_change, std::move(pc), std::move(pe));
     };
     dispatch(self, OnMarketPositionChange, call);
   }
