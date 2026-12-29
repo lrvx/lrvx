@@ -104,6 +104,7 @@ SWEEP = [
     "test_bar_aggregator",
     "test_binary_log",
     "test_book_snapshot_aggregator",
+    "test_merged_tape_segments",
     "test_mmap_bar_writer",
     "test_pool_state_binary_log",
     "test_pool_state_tape",

@@ -1787,9 +1787,9 @@ class MarketProfile:
     def value_area_low(self) -> float:
         ...
 class MergedTapeReader:
-    def __init__(self, paths: collections.abc.Sequence[str], from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None) -> None:
+    def __init__(self, paths: collections.abc.Sequence[str], from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None, reorder_window_ns: typing.Any = None) -> None:
         """
-        Open N `.lrvx` directories and expose a merged trade / book stream. Symbols are rekeyed into a global id space, keyed by (metadata.exchange, name). Ties on exchange_ts_ns are broken by tape order in `paths`. read_trades / read_books are eager — they materialise the merged arrays.
+        Open N `.lrvx` directories and expose a merged trade / book stream. Symbols are rekeyed into a global id space, keyed by (metadata.exchange, name). Ties on exchange_ts_ns are broken by tape order in `paths`. read_trades / read_books are eager — they materialise the merged arrays. `reorder_window_ns` (default 10s) is how late an event may stand, for stream_events and run, in a tape that has a segment without the Sorted flag; a later one raises LrvxError E_DATA_002.
         """
     def per_tape_stats(self) -> list:
         """
@@ -1809,11 +1809,11 @@ class MergedTapeReader:
         """
     def stream_events(self, on_trade: typing.Any = None, on_book: typing.Any = None, on_book_top: typing.Any = None) -> None:
         """
-        Walk the merged stream via N-way heap merge (O(N tapes) peak memory). Calls on_trade(exchange_ts_ns, recv_ts_ns, price_raw, qty_raw, symbol_id, tape_index, side) and on_book(exchange_ts_ns, recv_ts_ns, symbol_id, tape_index, is_snapshot, bids, asks) for snapshots and deltas. bids/asks are lists of (price_raw, qty_raw) tuples. A top-of-book frame goes to on_book_top(exchange_ts_ns, recv_ts_ns, symbol_id, tape_index, bid, ask) instead, bid/ask a (price_raw, qty_raw) tuple or None for an empty side, and is skipped when on_book_top is None. Returning False from any callback aborts the walk.
+        Walk the merged stream via N-way heap merge, reading the tapes as it goes. Calls on_trade(exchange_ts_ns, recv_ts_ns, price_raw, qty_raw, symbol_id, tape_index, side) and on_book(exchange_ts_ns, recv_ts_ns, symbol_id, tape_index, is_snapshot, bids, asks) for snapshots and deltas. bids/asks are lists of (price_raw, qty_raw) tuples. A top-of-book frame goes to on_book_top(exchange_ts_ns, recv_ts_ns, symbol_id, tape_index, bid, ask) instead, bid/ask a (price_raw, qty_raw) tuple or None for an empty side, and is skipped when on_book_top is None. Returning False from any callback aborts the walk.
         """
     def summary(self) -> dict:
         """
-        Aggregate stats: first_event_ns, last_event_ns, total_events (populated after readTrades/readBooks), tape_count, symbol_count.
+        Aggregate stats: first_event_ns, last_event_ns, total_events, tape_count, symbol_count.
         """
     def symbol_table(self) -> list:
         """

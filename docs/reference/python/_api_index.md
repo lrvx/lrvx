@@ -1253,7 +1253,7 @@ Market Profile (TPO) aggregator. Tracks price activity across time periods.
 
 **Constructor**
 
-- `MergedTapeReader(paths: collections.abc.Sequence[str], from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None) -> None`
+- `MergedTapeReader(paths: collections.abc.Sequence[str], from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None, reorder_window_ns: typing.Any = None) -> None`
 
 **Members**
 

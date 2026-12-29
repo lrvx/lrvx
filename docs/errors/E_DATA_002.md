@@ -7,11 +7,11 @@ since: 0.6.1
 
 # E_DATA_002 — Tape event arrived past reorder window
 
-`BinaryLogReader::streamForEach` / `run()` and `MergedTapeReader::streamEvents` / `run()` apply a bounded reorder buffer to segments without the Sorted flag. When an event arrives with `exchange_ts_ns` more than `reorder_window_ns` below the current watermark, the buffer has already emitted past that event's slot and cannot place it in sorted order.
+`BinaryLogReader::streamForEach` / `run()` apply a bounded reorder buffer to segments without the Sorted flag, `MergedTapeReader::streamEvents` / `run()` to a whole tape that has such a segment. When an event arrives with `exchange_ts_ns` more than `reorder_window_ns` below the current watermark, the buffer has already emitted past that event's slot and cannot place it in sorted order.
 
 The default reaction is not this error. `BinaryLogReader` drops the event, adds one to `ReaderStats::late_dropped`, and logs one warning per segment naming the symbol, event type, file and offset. Set `ReaderConfig::strict_ordering = true` to get the error instead. Reproducibility gates do, because there a dropped frame is a silent difference between two runs.
 
-`MergedTapeReader` still raises unconditionally.
+`MergedTapeReader` raises unconditionally. A tape made only of segments with the Sorted flag needs no window there: overlapping segments of such a tape are merged by time, however far apart they were written. Events of symbols that `symbols` leaves out or `metadata.json` does not name neither move the watermark nor count as late.
 
 The message carries the observed delta, the configured window, and where in the file the event came from.
 
@@ -28,6 +28,7 @@ Worth doing when `late_dropped` is higher than you are willing to lose, or when 
     === "Python"
         ```python
         reader = lrvx.DataReader("./tape", reorder_window_ns=30_000_000_000)
+        merged = lrvx.MergedTapeReader(["./a", "./b"], reorder_window_ns=30_000_000_000)
         ```
 
     === "C++"

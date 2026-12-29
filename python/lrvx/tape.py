@@ -203,9 +203,10 @@ def diff_tapes(
 @dataclass
 class MultiTapeStats:
     """Result of :func:`replay_tapes`. ``trades`` / ``books`` are totals
-    across all tapes after merge-sort; ``tapes`` is a per-tape
-    contribution list: ``{path, trades, books, first_event_ns,
-    last_event_ns}`` — useful for debugging "one of the tapes is empty"."""
+    across all tapes after the filters, with or without a callback;
+    ``tapes`` is a per-tape contribution list: ``{path, trades, books,
+    first_event_ns, last_event_ns}`` — useful for debugging "one of the
+    tapes is empty"."""
 
     trades: int = 0
     books: int = 0
@@ -221,12 +222,14 @@ def replay_tapes(
     from_ns: Optional[int] = None,
     to_ns: Optional[int] = None,
     symbols: Optional[List[int]] = None,
+    reorder_window_ns: Optional[int] = None,
 ) -> MultiTapeStats:
     """Replay the merged event stream from N ``.lrvx`` directories.
 
     Symbols are rekeyed into a global id space keyed by
-    ``(metadata.exchange, name)``. Events emit in ``exchange_ts_ns``
-    order; ties break by ``paths`` order.
+    ``(metadata.exchange, name)``. Trades and books come as one stream in
+    ``exchange_ts_ns`` order; ties break by ``paths`` order, then by the
+    order the tape holds them in.
 
     Callbacks (any may be ``None``):
 
@@ -237,6 +240,12 @@ def replay_tapes(
       ``on_book_top(ts_ns, global_symbol_id, bid, ask)``
         — a top-of-book frame; ``bid`` / ``ask`` are ``(price, qty)``, or
         ``None`` for an empty side. Tops are skipped when it is ``None``.
+
+    The tapes are read while the callbacks run. In a tape that has a segment
+    without the ``Sorted`` flag, an event more than ``reorder_window_ns``
+    (default 10 s) behind a later one can no longer be put in its place:
+    ``LrvxError`` ``E_DATA_002``. A larger window takes it, and holds more of
+    the tape in memory.
     """
     import lrvx
 
@@ -246,64 +255,41 @@ def replay_tapes(
         from_ns=from_ns,
         to_ns=to_ns,
         symbols=symbols,
+        reorder_window_ns=reorder_window_ns,
     )
 
-    trades = reader.read_trades()
-    headers, levels = reader.read_books()
+    trades = 0
+    books = 0
 
-    if on_trade is not None and trades.size:
-        for row in trades:
-            on_trade(
-                int(row["exchange_ts_ns"]),
-                int(row["symbol_id"]),
-                float(row["price_raw"]) / 1e8,
-                float(row["qty_raw"]) / 1e8,
-                int(row["side"]),
-            )
+    # stream_events stops when a callback returns False. The callbacks here
+    # return nothing, so what the caller's ones return does not matter.
+    def trade(ts_ns, _recv_ns, price, qty, symbol_id, _tape, side):
+        nonlocal trades
+        trades += 1
+        if on_trade is not None:
+            on_trade(ts_ns, symbol_id, price / 1e8, qty / 1e8, side)
 
-    def _level(i: int):
-        return (float(levels[i]["price_raw"]) / 1e8,
-                float(levels[i]["qty_raw"]) / 1e8)
+    def book(ts_ns, _recv_ns, symbol_id, _tape, is_snapshot, bids, asks):
+        nonlocal books
+        books += 1
+        if on_book is not None:
+            on_book(ts_ns, symbol_id, is_snapshot,
+                    [(price / 1e8, qty / 1e8) for price, qty in bids],
+                    [(price / 1e8, qty / 1e8) for price, qty in asks])
 
-    if (on_book is not None or on_book_top is not None) and headers.size:
-        for h in headers:
-            offset = int(h["level_offset"])
-            n_bid = int(h["bid_count"])
-            n_ask = int(h["ask_count"])
-            if int(h["event_type"]) == 6:
-                # A top-of-book frame: on_book takes a bool, so it goes to
-                # on_book_top, one level or None per side.
-                if on_book_top is not None:
-                    on_book_top(
-                        int(h["exchange_ts_ns"]),
-                        int(h["symbol_id"]),
-                        _level(offset) if n_bid else None,
-                        _level(offset + n_bid) if n_ask else None,
-                    )
-                continue
-            if on_book is None:
-                continue
-            bids = [
-                (float(levels[offset + i]["price_raw"]) / 1e8,
-                 float(levels[offset + i]["qty_raw"]) / 1e8)
-                for i in range(n_bid)
-            ]
-            asks = [
-                (float(levels[offset + n_bid + i]["price_raw"]) / 1e8,
-                 float(levels[offset + n_bid + i]["qty_raw"]) / 1e8)
-                for i in range(n_ask)
-            ]
-            on_book(
-                int(h["exchange_ts_ns"]),
-                int(h["symbol_id"]),
-                int(h["event_type"]) == 2,
-                bids,
-                asks,
-            )
+    def book_top(ts_ns, _recv_ns, symbol_id, _tape, bid, ask):
+        nonlocal books
+        books += 1
+        if on_book_top is not None:
+            on_book_top(ts_ns, symbol_id,
+                        bid and (bid[0] / 1e8, bid[1] / 1e8),
+                        ask and (ask[0] / 1e8, ask[1] / 1e8))
+
+    reader.stream_events(on_trade=trade, on_book=book, on_book_top=book_top)
 
     return MultiTapeStats(
-        trades=int(trades.size),
-        books=int(headers.size),
+        trades=trades,
+        books=books,
         tapes=list(reader.per_tape_stats()),
     )
 

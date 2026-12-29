@@ -16,7 +16,9 @@
 #include "segment_bounds.h"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
+#include <numeric>
 #include <queue>
 #include <sstream>
 #include <unordered_map>
@@ -38,6 +40,23 @@ ReaderConfig makeReaderConfig(const std::filesystem::path& dir,
   return rc;
 }
 
+// Reads the whole tape. BinaryLogReader stops at a segment it cannot open.
+template <typename Visit>
+void readTape(const ReaderConfig& config, Visit visit)
+{
+  const bool whole = BinaryLogReader(config).forEach(
+      [&visit](const ReplayEvent& ev)
+      {
+        visit(ev);
+        return true;
+      });
+  if (!whole)
+  {
+    throw LrvxError("E_IO_001", "Cannot read every segment of " + config.data_dir.string() +
+                                    ": the log names the one that did not open.");
+  }
+}
+
 }  // namespace
 
 MergedTapeReader::MergedTapeReader(MergedTapeReaderConfig config)
@@ -47,6 +66,11 @@ MergedTapeReader::MergedTapeReader(MergedTapeReaderConfig config)
   {
     throw lrvx::LrvxError("E_INPUT_001",
                           "MergedTapeReader: paths list is empty");
+  }
+  if (_config.reorder_window_ns < 0)
+  {
+    throw lrvx::LrvxError("E_VAL_002", "MergedTapeReader: reorder_window_ns is negative: " +
+                                           std::to_string(_config.reorder_window_ns));
   }
   loadManifests();
   detectBookOverlap();
@@ -293,19 +317,18 @@ std::vector<MergedTradeRow> MergedTapeReader::readTrades()
   std::vector<MergedTradeRow> rows;
   for (size_t i = 0; i < _config.tape_dirs.size(); ++i)
   {
-    BinaryLogReader reader(
-        makeReaderConfig(_config.tape_dirs[i], _config.from_ns, _config.to_ns));
-    reader.forEach(
-        [&](const ReplayEvent& ev) -> bool
+    readTape(
+        makeReaderConfig(_config.tape_dirs[i], _config.from_ns, _config.to_ns),
+        [&](const ReplayEvent& ev)
         {
           if (ev.type != EventType::Trade)
           {
-            return true;
+            return;
           }
           const uint32_t gid = globalIdToRead(static_cast<uint32_t>(i), ev.trade.symbol_id);
           if (gid == 0)
           {
-            return true;
+            return;
           }
           MergedTradeRow row{};
           row.exchange_ts_ns = ev.trade.exchange_ts_ns;
@@ -317,7 +340,6 @@ std::vector<MergedTradeRow> MergedTapeReader::readTrades()
           row.tape_index = static_cast<uint32_t>(i);
           row.side = ev.trade.side;
           rows.push_back(row);
-          return true;
         });
   }
   // (exchange_ts_ns, tape_index, recorded order). A trade record carries no
@@ -354,21 +376,20 @@ MergedTapeReader::readBooks()
 
   for (size_t i = 0; i < _config.tape_dirs.size(); ++i)
   {
-    BinaryLogReader reader(
-        makeReaderConfig(_config.tape_dirs[i], _config.from_ns, _config.to_ns));
-    reader.forEach(
-        [&](const ReplayEvent& ev) -> bool
+    readTape(
+        makeReaderConfig(_config.tape_dirs[i], _config.from_ns, _config.to_ns),
+        [&](const ReplayEvent& ev)
         {
           if (ev.type != EventType::BookSnapshot &&
               ev.type != EventType::BookDelta && ev.type != EventType::BookTop)
           {
-            return true;
+            return;
           }
           const uint32_t gid =
               globalIdToRead(static_cast<uint32_t>(i), ev.book_header.symbol_id);
           if (gid == 0)
           {
-            return true;
+            return;
           }
           Pending p{};
           p.row.exchange_ts_ns = ev.book_header.exchange_ts_ns;
@@ -387,7 +408,6 @@ MergedTapeReader::readBooks()
           p.bids = ev.bids;
           p.asks = ev.asks;
           pending.push_back(std::move(p));
-          return true;
         });
   }
 
@@ -436,164 +456,257 @@ MergedTapeReader::readBooks()
 namespace
 {
 
-// Walks one tape's segments in order via BinaryLogIterator, applying
-// the merged reader's from_ns/to_ns filter. Cheaper than letting
-// BinaryLogReader::forEach materialise everything per tape.
-class TapeWalker
+// One open segment and, while it waits in SegmentWalker::_open, the next event
+// it will deliver.
+struct OpenSegment
+{
+  explicit OpenSegment(const SegmentInfo& segment) : iter(segment.path), path(segment.path) {}
+
+  BinaryLogIterator iter;
+  std::filesystem::path path;
+  size_t file_index{0};
+  bool in_run{false};
+  uint32_t symbol_id{0};  // of the event read last, as the file has it
+  ReplayEvent head;
+};
+
+// Walks one tape's segments with BinaryLogIterator, the way
+// BinaryLogReader::walk does: a run of segments with a proven lower bound is
+// merged by time, so segments that cover the same hours come out interleaved,
+// and any other segment is read on its own where its file name puts it.
+// `keep` drops the events of symbols that were not asked for and gives the
+// others the id they are delivered under.
+template <typename Keep>
+class SegmentWalker
 {
  public:
-  TapeWalker(std::vector<SegmentInfo> segments,
-             std::optional<int64_t> from_ns,
-             std::optional<int64_t> to_ns)
-      : _segments(std::move(segments)),
-        _from_ns(from_ns ? *from_ns : std::numeric_limits<int64_t>::min()),
-        _to_ns(to_ns ? *to_ns : std::numeric_limits<int64_t>::max())
+  SegmentWalker(const std::vector<SegmentInfo>& read_order, std::optional<int64_t> from_ns,
+                std::optional<int64_t> to_ns, Keep keep)
+      : _from_ns(from_ns.value_or(std::numeric_limits<int64_t>::min())),
+        _to_ns(to_ns.value_or(std::numeric_limits<int64_t>::max())),
+        _keep(std::move(keep))
   {
-    advanceSegment();
+    // A segment with no events when the tape was scanned has nothing to place.
+    // Its writer may still be adding some; they are left out like the segments
+    // that appear after the scan, since nothing says where they belong.
+    for (const SegmentInfo& info : read_order)
+    {
+      if (info.event_count == 0)
+      {
+        continue;
+      }
+      const auto min = detail::provenMin(info);
+      _segments.push_back(Segment{.info = info,
+                                  .key = min.value_or(std::numeric_limits<int64_t>::min()),
+                                  .in_run = min.has_value()});
+      _ordered = _ordered && min;
+    }
+    std::vector<size_t> by_name(_segments.size());
+    std::iota(by_name.begin(), by_name.end(), size_t{0});
+    std::ranges::sort(by_name, {}, [&](size_t i) -> const auto&
+                      { return _segments[i].info.path; });
+    for (size_t name = 0; name < by_name.size(); ++name)
+    {
+      _segments[by_name[name]].file_index = name;
+    }
   }
+
+  // Whether next() never goes back in time.
+  bool ordered() const noexcept { return _ordered; }
 
   bool next(ReplayEvent& out)
   {
-    while (_iter)
+    // The segment that gave the previous event usually gives this one too.
+    if (_last && !read(*_last, out))
     {
-      if (!_iter->next(out))
+      _last.reset();
+    }
+    if (_last)
+    {
+      if (!opensBefore(*_last, out.timestamp_ns) &&
+          (_open.empty() || !later(out.timestamp_ns, _last->file_index, *_open.front())))
       {
-        ++_segment_idx;
-        advanceSegment();
+        return true;
+      }
+      std::swap(_last->head, out);
+      push(std::move(_last));
+    }
+    openDue();
+    if (_open.empty())
+    {
+      return false;
+    }
+    std::ranges::pop_heap(_open, Later{});
+    _last = std::move(_open.back());
+    _open.pop_back();
+    std::swap(_last->head, out);
+    return true;
+  }
+
+  // The segment of the event next() returned last.
+  const OpenSegment& source() const { return *_last; }
+
+ private:
+  struct Segment
+  {
+    SegmentInfo info;
+    int64_t key{0};  // no event of the segment is earlier
+    size_t file_index{0};
+    bool in_run{false};
+  };
+
+  // (timestamp, file order); each segment is read front to back.
+  static bool later(int64_t ts_ns, size_t file_index, const OpenSegment& other) noexcept
+  {
+    return ts_ns != other.head.timestamp_ns ? ts_ns > other.head.timestamp_ns
+                                            : file_index > other.file_index;
+  }
+  struct Later
+  {
+    bool operator()(const std::unique_ptr<OpenSegment>& a,
+                    const std::unique_ptr<OpenSegment>& b) const noexcept
+    {
+      return later(a->head.timestamp_ns, a->file_index, *b);
+    }
+  };
+
+  // Whether the next segment can hold an event that goes before the one `open`
+  // has at `ts_ns`.
+  bool opensBefore(const OpenSegment& open, int64_t ts_ns) const
+  {
+    if (_next == _segments.size())
+    {
+      return false;
+    }
+    const Segment& segment = _segments[_next];
+    return segment.in_run && open.in_run &&
+           (segment.key < ts_ns || (segment.key == ts_ns && segment.file_index < open.file_index));
+  }
+
+  void openDue()
+  {
+    while (_next < _segments.size() &&
+           (_open.empty() || opensBefore(*_open.front(), _open.front()->head.timestamp_ns)))
+    {
+      const Segment& segment = _segments[_next++];
+      // The header's first/last_event_ns are arrival order on a compressed or
+      // unsorted segment and prove nothing there.
+      if (detail::provenOutside(segment.info, _from_ns, _to_ns))
+      {
+        continue;
+      }
+      auto open = std::make_unique<OpenSegment>(segment.info);
+      if (!open->iter.isValid())
+      {
+        throw LrvxError("E_IO_001", "Cannot open segment " + segment.info.path.string() +
+                                        " with " + std::to_string(_open.size()) +
+                                        " more of its tape open.");
+      }
+      open->file_index = segment.file_index;
+      open->in_run = segment.in_run;
+      const auto min = detail::provenMin(segment.info);
+      if (open->iter.hasIndex() && (!min || *min < _from_ns))
+      {
+        // Moves only within a Sorted segment, to the last index entry below
+        // `from`; anything else is walked from its first event.
+        open->iter.seekToTimestamp(_from_ns);
+      }
+      if (read(*open, open->head))
+      {
+        push(std::move(open));
+      }
+    }
+  }
+
+  bool read(OpenSegment& open, ReplayEvent& out)
+  {
+    while (open.iter.next(out))
+    {
+      if (out.timestamp_ns > _to_ns)
+      {
+        // An unsorted segment can hold earlier events further on.
+        if (open.iter.header().isSorted())
+        {
+          return false;
+        }
         continue;
       }
       if (out.timestamp_ns < _from_ns)
       {
         continue;
       }
-      if (out.timestamp_ns > _to_ns)
+      open.symbol_id = out.symbolId();
+      if (_keep(out))
       {
-        // Past `to`, a Sorted segment has nothing more in range; the next
-        // segment may still have. An unsorted one can hold earlier events
-        // further on.
-        if (_ordered)
-        {
-          ++_segment_idx;
-          advanceSegment();
-        }
-        continue;
+        return true;
       }
-      return true;
     }
     return false;
   }
 
- private:
-  void advanceSegment()
+  void push(std::unique_ptr<OpenSegment> open)
   {
-    _iter.reset();
-    while (_segment_idx < _segments.size())
-    {
-      const auto& seg = _segments[_segment_idx];
-      // Skip segments whose proven bounds lie outside the time window. The
-      // header's first/last_event_ns are arrival order on a compressed or
-      // unsorted segment and prove nothing there.
-      if (detail::provenOutside(seg, _from_ns, _to_ns))
-      {
-        ++_segment_idx;
-        continue;
-      }
-      _iter = std::make_unique<BinaryLogIterator>(seg.path);
-      if (!_iter->isValid())
-      {
-        _iter.reset();
-        ++_segment_idx;
-        continue;
-      }
-      _ordered = _iter->header().isSorted();
-      const auto min = detail::provenMin(seg);
-      if (_iter->hasIndex() && (!min || *min < _from_ns))
-      {
-        // Moves only within a Sorted segment, to the last index entry below
-        // `from`; anything else is walked from its first event.
-        _iter->seekToTimestamp(_from_ns);
-      }
-      return;
-    }
+    _open.push_back(std::move(open));
+    std::ranges::push_heap(_open, Later{});
   }
 
-  std::vector<SegmentInfo> _segments;
-  size_t _segment_idx{0};
-  std::unique_ptr<BinaryLogIterator> _iter;
-  bool _ordered{false};
+  std::vector<Segment> _segments;
+  size_t _next{0};
+  std::vector<std::unique_ptr<OpenSegment>> _open;  // min-heap by head
+  std::unique_ptr<OpenSegment> _last;               // gave the last event, not in _open
+  bool _ordered{true};
   int64_t _from_ns;
   int64_t _to_ns;
+  Keep _keep;
 };
 
-// Wraps TapeWalker with a bounded reorder buffer so the N-way merge in
-// MergedTapeReader::streamEvents sees a monotonic per-tape stream even
-// when the underlying segments have cross-block inversion (Sorted=false
-// md_collector tapes). Intra-block sort already runs inside
-// BinaryLogIterator on decompress; this layer handles the cross-block
-// jitter the same way BinaryLogReader::readSegmentStreaming does for
-// the single-tape path.
+// One tape in time order. When every segment of it is proven sorted the walk
+// is in order already. Otherwise the events pass through a bounded reorder
+// buffer, as in BinaryLogReader::streamForEach.
+template <typename Keep>
 class ReorderingWalker
 {
  public:
-  ReorderingWalker(std::vector<SegmentInfo> segments,
-                   std::optional<int64_t> from_ns,
-                   std::optional<int64_t> to_ns,
-                   int64_t reorder_window_ns,
-                   uint32_t tape_index)
-      : _inner(std::move(segments), from_ns, to_ns),
-        _W(reorder_window_ns),
-        _tape_index(tape_index)
+  ReorderingWalker(const std::vector<SegmentInfo>& read_order, std::optional<int64_t> from_ns,
+                   std::optional<int64_t> to_ns, int64_t reorder_window_ns, Keep keep)
+      : _inner(read_order, from_ns, to_ns, std::move(keep)), _window_ns(reorder_window_ns)
   {
   }
 
   bool next(ReplayEvent& out)
   {
-    while (true)
+    if (_inner.ordered())
     {
-      // If the heap's smallest event is safely below watermark - W
-      // (no future event can be older), emit it.
-      if (!_heap.empty() && _heap.front().event.timestamp_ns < safeBelow())
-      {
-        std::pop_heap(_heap.begin(), _heap.end(), Cmp{});
-        out = std::move(_heap.back().event);
-        _heap.pop_back();
-        return true;
-      }
-
-      // Otherwise pull the next event from the inner walker.
+      return _inner.next(out);
+    }
+    while (_heap.empty() || _heap.front().event.timestamp_ns >= safeBelow())
+    {
       ReplayEvent ev;
       if (!_inner.next(ev))
       {
-        // Inner exhausted — drain the heap in sorted order.
-        if (_heap.empty())
-        {
-          return false;
-        }
-        std::pop_heap(_heap.begin(), _heap.end(), Cmp{});
-        out = std::move(_heap.back().event);
-        _heap.pop_back();
-        return true;
+        break;
       }
-
-      if (_watermark != std::numeric_limits<int64_t>::min() &&
-          ev.timestamp_ns < _watermark - _W)
+      if (ev.timestamp_ns < safeBelow())
       {
-        throw lrvx::LrvxError(
-            "E_DATA_002",
-            "Event arrived past reorder window on tape " +
-                std::to_string(_tape_index) + ": delta=" +
-                std::to_string(_watermark - ev.timestamp_ns) +
-                "ns exceeds reorder_window_ns=" + std::to_string(_W) +
-                ". Bump MergedTapeReaderConfig::reorder_window_ns or pre-sort the tape.");
+        const OpenSegment& source = _inner.source();
+        ev.setSymbolId(source.symbol_id);  // the message names the file
+        throw LrvxError("E_DATA_002",
+                        detail::lateEventMessage(ev, _watermark - ev.timestamp_ns, _window_ns,
+                                                 source.path, source.iter.lastEventOffset()) +
+                            " Pass a larger reorder_window_ns or pre-sort the tape.");
       }
-      if (ev.timestamp_ns > _watermark)
-      {
-        _watermark = ev.timestamp_ns;
-      }
+      _watermark = std::max(_watermark, ev.timestamp_ns);
       _heap.push_back(Pending{std::move(ev), _arrivals++});
-      std::push_heap(_heap.begin(), _heap.end(), Cmp{});
-      // Loop: re-check whether the heap head is now safe to emit.
+      std::ranges::push_heap(_heap, Later{});
     }
+    if (_heap.empty())
+    {
+      return false;
+    }
+    std::ranges::pop_heap(_heap, Later{});
+    out = std::move(_heap.back().event);
+    _heap.pop_back();
+    return true;
   }
 
  private:
@@ -604,28 +717,23 @@ class ReorderingWalker
     ReplayEvent event;
     uint64_t arrival;
   };
-  struct Cmp
+  struct Later
   {
     bool operator()(const Pending& a, const Pending& b) const noexcept
     {
       if (a.event.timestamp_ns != b.event.timestamp_ns)
       {
-        return a.event.timestamp_ns > b.event.timestamp_ns;  // min-heap
+        return a.event.timestamp_ns > b.event.timestamp_ns;
       }
       return a.arrival > b.arrival;
     }
   };
 
-  int64_t safeBelow() const noexcept
-  {
-    return (_watermark == std::numeric_limits<int64_t>::min())
-               ? std::numeric_limits<int64_t>::min()
-               : (_watermark - _W);
-  }
+  // Everything earlier has been read.
+  int64_t safeBelow() const noexcept { return detail::windowStart(_watermark, _window_ns); }
 
-  TapeWalker _inner;
-  int64_t _W;
-  uint32_t _tape_index;
+  SegmentWalker<Keep> _inner;
+  int64_t _window_ns;
   std::vector<Pending> _heap;
   uint64_t _arrivals{0};
   int64_t _watermark{std::numeric_limits<int64_t>::min()};
@@ -642,32 +750,35 @@ bool MergedTapeReader::streamEvents(StreamCallback callback)
 
   const size_t n_tapes = _config.tape_dirs.size();
 
-  // One walker per tape (owns the segment chain + iterator). We need
-  // stable storage for these; the heap stores tape_index ints.
-  std::vector<std::unique_ptr<ReorderingWalker>> walkers;
+  // Leaves the symbols that were not asked for out of the reorder buffer, and
+  // gives the others their global id.
+  const auto rekey = [this](uint32_t tape_index, ReplayEvent& ev)
+  {
+    const uint32_t gid = globalIdToRead(tape_index, ev.symbolId());
+    ev.setSymbolId(gid);
+    return gid != 0;
+  };
+  const auto rekeyTape = [&rekey](uint32_t tape_index)
+  {
+    return [&rekey, tape_index](ReplayEvent& ev)
+    { return rekey(tape_index, ev); };
+  };
+
+  std::vector<ReorderingWalker<decltype(rekeyTape(0))>> walkers;
   walkers.reserve(n_tapes);
   std::vector<ReplayEvent> heads(n_tapes);
   std::vector<bool> alive(n_tapes, false);
 
   for (size_t i = 0; i < n_tapes; ++i)
   {
-    // Use BinaryLogReader to discover this tape's segments via the
-    // same filter machinery as the eager path. We grab segment list
-    // then hand it to ReorderingWalker (TapeWalker wrapped with the
-    // cross-block reorder buffer) which iterates without buffering.
-    BinaryLogReader reader(
-        makeReaderConfig(_config.tape_dirs[i], _config.from_ns, _config.to_ns));
+    const auto tape_index = static_cast<uint32_t>(i);
     // Read order, not file-name order: a tape filled out of order (an
     // archive import of day 3, then day 1) lists its segments out of time.
-    auto seg_list = reader.segmentsInReadOrder();
-    auto walker = std::make_unique<ReorderingWalker>(
-        std::move(seg_list), _config.from_ns, _config.to_ns,
-        _config.reorder_window_ns, static_cast<uint32_t>(i));
-    if (walker->next(heads[i]))
-    {
-      alive[i] = true;
-    }
-    walkers.push_back(std::move(walker));
+    const BinaryLogReader reader(
+        makeReaderConfig(_config.tape_dirs[i], _config.from_ns, _config.to_ns));
+    walkers.emplace_back(reader.segmentsInReadOrder(), _config.from_ns, _config.to_ns,
+                         _config.reorder_window_ns, rekeyTape(tape_index));
+    alive[i] = walkers[i].next(heads[i]);
   }
 
   // Min-heap by (timestamp_ns, tape_index). priority_queue is a
@@ -701,20 +812,13 @@ bool MergedTapeReader::streamEvents(StreamCallback callback)
     const uint32_t ti = top.tape_index;
     ReplayEvent& ev = heads[ti];
 
-    const uint32_t gid = globalIdToRead(ti, ev.symbolId());
-    if (gid != 0)
+    if (!callback(ti, ev))
     {
-      ev.setSymbolId(gid);
-      if (!callback(ti, ev))
-      {
-        return false;  // caller aborted
-      }
+      return false;  // caller aborted
     }
-
-    // Advance this tape's walker.
-    if (walkers[ti]->next(heads[ti]))
+    if (walkers[ti].next(ev))
     {
-      heap.push({heads[ti].timestamp_ns, ti});
+      heap.push({ev.timestamp_ns, ti});
     }
   }
   return true;
