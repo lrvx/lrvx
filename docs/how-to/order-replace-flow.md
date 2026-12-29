@@ -27,6 +27,7 @@ A replace is also refused, with or without an ack delay, when:
 - its quantity is off the symbol's declared lot: "quantity_off_lot"
 - it would turn an order still waiting on its trigger into another
   order type: "replace_changes_order_type"
+- its new id belongs to another live order: "duplicate_order_id"
 - the order triggered inside the ack window: "late_replace_after_trigger".
   The replacement was written for an untriggered order, so the triggered
   one works on as placed.

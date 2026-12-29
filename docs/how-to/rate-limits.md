@@ -50,10 +50,15 @@ Numbers approximate published rules; tune to your account tier.
 ## Reading remaining capacity
 
 `bucket_states(now_ns)` returns per-bucket usage. Use this to
-implement back-off in the strategy before the venue rejects you:
+implement back-off in the strategy before the venue rejects you.
+
+The simulator works with a copy of the policy you give it, so the object
+you built stays unused. Ask the executor for the one it charges:
+`sim.rate_limit_policy` in Python (`None` without a rate limit),
+`sim.rateLimitPolicy()` in C++.
 
 ```python
-for s in policy.bucket_states(now_ns):
+for s in sim.rate_limit_policy.bucket_states(now_ns):
     headroom = s["capacity"] - s["used"]
     if headroom < 5:
         # back off — only a few slots left in this window

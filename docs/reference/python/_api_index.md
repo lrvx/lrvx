@@ -1537,7 +1537,7 @@ Members:
 - `on_canceled(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> bool`
 - `on_filled(self, order_id: typing.SupportsInt | typing.SupportsIndex, fill_quantity: typing.SupportsFloat | typing.SupportsIndex) -> bool`
 - `on_rejected(self, order_id: typing.SupportsInt | typing.SupportsIndex, reason: str) -> bool`
-- `on_submitted(self, order_id: typing.SupportsInt | typing.SupportsIndex, exchange_order_id: str, client_order_id: str = '') -> bool`
+- `on_submitted(self, order_id: typing.SupportsInt | typing.SupportsIndex, exchange_order_id: str, client_order_id: str = '', *, quantity: typing.SupportsFloat | typing.SupportsIndex) -> bool`
 - `prune_terminal(self) -> None`
 - `total_count(self) -> int`
 
@@ -1998,7 +1998,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 - `set_queue_fifo_top_n(self, top_n: typing.SupportsInt | typing.SupportsIndex) -> None`
 - `set_queue_model(self, model: str, depth: typing.SupportsInt | typing.SupportsIndex = 1) -> None`
 - `set_queue_position_min_change_fraction(self, fraction: typing.SupportsFloat | typing.SupportsIndex) -> None`
-- `set_rate_limit_policy(self, policy: typing.Any) -> None`
+- `set_rate_limit_policy(self, policy: RateLimitPolicy) -> None`
 - `set_replace_ack_latency(self, latency_ns: typing.SupportsInt | typing.SupportsIndex, jitter_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 - `set_replace_ack_latency_distribution(self, dist: LatencyDistribution) -> None`
 - `set_stp_group_membership(self, account_id: typing.SupportsInt | typing.SupportsIndex, group_id: typing.SupportsInt | typing.SupportsIndex) -> None`
@@ -2014,6 +2014,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 - `submit_iceberg(self, order_id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, total_quantity: typing.SupportsFloat | typing.SupportsIndex, visible_quantity: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 1) -> None`
 - `submit_order(self, id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, type: str = 'market', symbol: typing.SupportsInt | typing.SupportsIndex = 1, tif: str = 'gtc', reduce_only: bool = False, expires_at_ns: typing.SupportsInt | typing.SupportsIndex = 0, account_id: typing.SupportsInt | typing.SupportsIndex = 0, trigger: typing.SupportsFloat | typing.SupportsIndex = 0.0, trailing_offset: typing.SupportsFloat | typing.SupportsIndex = 0.0, trailing_bps: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 - *property* `fill_count: int`
+- *property* `rate_limit_policy: RateLimitPolicy | None`
 
 ### `class Skewness`
 
@@ -2357,6 +2358,7 @@ Executor handed out by VenueStack.executor(). Same simulated
 - `set_venue_availability(self, venue_availability: VenueAvailability) -> None`
 - `submit_order(self, id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, type: str = 'market', symbol: typing.SupportsInt | typing.SupportsIndex = 1, tif: str = 'gtc', reduce_only: bool = False, expires_at_ns: typing.SupportsInt | typing.SupportsIndex = 0, account_id: typing.SupportsInt | typing.SupportsIndex = 0, trigger: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None`
 - *property* `fill_count: int`
+- *property* `rate_limit_policy: RateLimitPolicy | None`
 
 ### `class VenueStack`
 

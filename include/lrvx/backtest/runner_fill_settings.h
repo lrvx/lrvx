@@ -63,6 +63,15 @@ struct RunnerFillSettings
   void applyTo(BacktestConfig& cfg) const;
 };
 
+/// The slippage profile of these settings, checked as
+/// RunnerFillSettings::applyTo() checks it: throws std::invalid_argument when
+/// the model's own parameter is missing or not positive and finite, or when a
+/// parameter the model does not read is set. The message names the fields
+/// model, ticks, tick_size, bps and impact_coeff with `prefix` before them.
+SlippageProfile checkedSlippageProfile(SlippageModel model, int32_t ticks, double tickSize,
+                                       double bps, double impactCoeff,
+                                       const std::string& prefix = {});
+
 /// Snake_case name of a slippage model as the bindings spell it: none,
 /// fixed_ticks, fixed_bps, volume_impact.
 const char* slippageModelName(SlippageModel model) noexcept;

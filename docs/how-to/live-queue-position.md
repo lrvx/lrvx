@@ -17,8 +17,9 @@ events arrive:
 - Level shrinks that *exceed* trade-explained volume are attributed
   to cancellations, using the same proportional-shrink heuristic
   the backtest simulator uses.
-- Our own fills are recorded separately so they're not counted as
-  competing flow.
+- `on_order_filled(order_id, cumulative_fill, ts_ns)` drops the order
+  once the fill reaches the quantity it was placed with. An order that
+  the estimate itself sees filled by the trades is dropped as well.
 
 `queue_ahead_est = max(0, level_qty_at_arrival - consumed_by_trades
                           - proportional_shrink_share)`
@@ -66,15 +67,15 @@ confidence is a strong signal; below 0.3 the estimate is roughly
 ## Snapshot fields
 
 `snapshot(order_id, now_ns=0)` returns `None` when the order is not
-tracked, otherwise a dict with:
+tracked (never placed, cancelled or filled), otherwise a dict with:
 
 | Key | Meaning |
 |---|---|
 | `order_id` | The tracked order |
 | `queue_ahead_est` | Estimated volume ahead in the queue |
-| `total` | Level total recorded at placement |
+| `total` | Estimated volume at the level now |
 | `confidence` | Decayed confidence in `[0, 1]` |
-| `last_update_ns` | Timestamp of the last event applied |
+| `last_update_ns` | Timestamp of the last event that changed this order's estimate: its placement, a trade at its price, a cancellation at its price |
 | `hidden_volume_seen` | Trade volume attributed to hidden liquidity |
 
 `tracked_order_count()` reports how many orders the estimator is
@@ -100,7 +101,7 @@ snapshot's `hidden_volume_seen`.
 Two more lifecycle hooks matter for accuracy:
 
 - `on_order_cancelled(order_id, ts_ns=0)` — drop a cancelled order
-  from tracking so it stops consuming a slot.
+  from tracking.
 - `set_shrink_attribution_factor(factor)` — the confidence multiplier
   applied on each proportional-shrink attribution (default 0.85).
 

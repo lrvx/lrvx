@@ -34,14 +34,19 @@ void requireNonNegative(double v, const char* name)
 }  // namespace
 
 ExecutionAlgo::ExecutionAlgo(double target_qty, Side side, uint32_t symbol,
-                             OrderType type, double limit_price)
+                             OrderType type, double limit_price, uint64_t first_order_id)
     : _target_qty(target_qty),
       _side(side),
       _symbol(symbol),
       _type(type),
-      _limit_price(limit_price)
+      _limit_price(limit_price),
+      _next_order_id(first_order_id)
 {
   requirePositive(target_qty, "target_qty");
+  if (first_order_id == 0)
+  {
+    throw std::invalid_argument("first_order_id must be positive");
+  }
   if (type == OrderType::Limit)
   {
     requirePositive(limit_price, "price");
@@ -82,8 +87,8 @@ ChildOrder& ExecutionAlgo::submit(double qty, int64_t now_ns,
 TWAPExecutor::TWAPExecutor(double target_qty, Side side, uint32_t symbol,
                            OrderType type, double limit_price,
                            int64_t duration_ns, uint32_t slice_count,
-                           int64_t start_time_ns)
-    : ExecutionAlgo(target_qty, side, symbol, type, limit_price),
+                           int64_t start_time_ns, uint64_t first_order_id)
+    : ExecutionAlgo(target_qty, side, symbol, type, limit_price, first_order_id),
       _duration_ns(duration_ns),
       _slice_count(slice_count),
       _start_time_ns(start_time_ns != 0 ? std::optional(start_time_ns) : std::nullopt)
@@ -120,8 +125,9 @@ void TWAPExecutor::step(int64_t now_ns)
 
 VWAPExecutor::VWAPExecutor(double target_qty, Side side, uint32_t symbol,
                            OrderType type, double limit_price,
-                           std::vector<std::pair<int64_t, double>> volume_curve)
-    : ExecutionAlgo(target_qty, side, symbol, type, limit_price),
+                           std::vector<std::pair<int64_t, double>> volume_curve,
+                           uint64_t first_order_id)
+    : ExecutionAlgo(target_qty, side, symbol, type, limit_price, first_order_id),
       _curve(std::move(volume_curve))
 {
   if (_curve.empty())
@@ -167,8 +173,8 @@ void VWAPExecutor::step(int64_t now_ns)
 
 IcebergExecutor::IcebergExecutor(double target_qty, Side side, uint32_t symbol,
                                  OrderType type, double limit_price,
-                                 double visible_qty)
-    : ExecutionAlgo(target_qty, side, symbol, type, limit_price),
+                                 double visible_qty, uint64_t first_order_id)
+    : ExecutionAlgo(target_qty, side, symbol, type, limit_price, first_order_id),
       _visible_qty(visible_qty)
 {
   requirePositive(visible_qty, "visible_qty");
@@ -201,8 +207,9 @@ void IcebergExecutor::step(int64_t now_ns)
 
 POVExecutor::POVExecutor(double target_qty, Side side, uint32_t symbol,
                          OrderType type, double limit_price,
-                         double participation_rate, double min_slice_qty)
-    : ExecutionAlgo(target_qty, side, symbol, type, limit_price),
+                         double participation_rate, double min_slice_qty,
+                         uint64_t first_order_id)
+    : ExecutionAlgo(target_qty, side, symbol, type, limit_price, first_order_id),
       _participation_rate(participation_rate),
       _min_slice_qty(min_slice_qty)
 {

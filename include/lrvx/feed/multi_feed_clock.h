@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <unordered_set>
 #include <vector>
 
@@ -38,7 +39,10 @@ struct FeedClockSnapshot
   SymbolId triggeredBy = 0;
   std::vector<SymbolId> symbols;
   std::vector<int64_t> lastTsNs;     // 0 if a feed has never ticked
-  std::vector<int64_t> stalenessNs;  // tsNs - lastTsNs[i], clamped at 0
+  std::vector<int64_t> stalenessNs;  // tsNs - lastTsNs[i], clamped at 0; kNeverTicked if it has not
+
+  // The staleness of a feed that has not ticked: above any budget.
+  static constexpr int64_t kNeverTicked = std::numeric_limits<int64_t>::max();
 };
 
 class MultiFeedClock
@@ -56,7 +60,7 @@ class MultiFeedClock
     {
       _leader = _symbols[0];
     }
-    _lastSeen.resize(_symbols.size(), 0);
+    _lastSeen.resize(_symbols.size(), kNotSeen);
   }
 
   FeedClockSnapshot tick(int64_t tsNs, SymbolId sym)
@@ -134,7 +138,7 @@ class MultiFeedClock
               continue;
             }
             int64_t last = _lastSeen[i];
-            if (last == 0 || (tsNs - last) > _stalenessBudgetNs)
+            if (last == kNotSeen || (tsNs - last) > _stalenessBudgetNs)
             {
               allFresh = false;
               break;
@@ -156,7 +160,7 @@ class MultiFeedClock
 
   void reset()
   {
-    std::fill(_lastSeen.begin(), _lastSeen.end(), 0);
+    std::fill(_lastSeen.begin(), _lastSeen.end(), kNotSeen);
     _lastFireTs = 0;
     _hasFired = false;
     _hasTicked = false;
@@ -168,17 +172,23 @@ class MultiFeedClock
   FeedClockPolicy policy() const noexcept { return _policy; }
 
  private:
+  // Not 0: a replay may start its clock there.
+  static constexpr int64_t kNotSeen = std::numeric_limits<int64_t>::min();
+
   FeedClockSnapshot snapshot(int64_t tsNs, bool fired, SymbolId triggeredBy) const
   {
     FeedClockSnapshot out;
     out.fired = fired;
     out.triggeredBy = triggeredBy;
     out.symbols = _symbols;
-    out.lastTsNs = _lastSeen;
+    out.lastTsNs.resize(_symbols.size());
     out.stalenessNs.resize(_symbols.size());
     for (size_t i = 0; i < _symbols.size(); ++i)
     {
-      out.stalenessNs[i] = _lastSeen[i] == 0 ? 0 : std::max<int64_t>(0, tsNs - _lastSeen[i]);
+      const bool seen = _lastSeen[i] != kNotSeen;
+      out.lastTsNs[i] = seen ? _lastSeen[i] : 0;
+      out.stalenessNs[i] =
+          seen ? std::max<int64_t>(0, tsNs - _lastSeen[i]) : FeedClockSnapshot::kNeverTicked;
     }
     return out;
   }

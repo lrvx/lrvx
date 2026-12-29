@@ -113,6 +113,41 @@ class PaperBrokerTests(unittest.TestCase):
             f"buy fill should be slipped above 100.0, got {fill_price}",
         )
 
+    def test_a_wrong_slippage_parameter_raises_where_it_is_given(self) -> None:
+        registry = lrvx.SymbolRegistry()
+        sym = int(registry.add_symbol("paper", "BTCUSDT", tick_size=0.5))
+        wrong = [
+            ("fixed_bps", {"bsp": 100.0}, TypeError),       # a typo
+            ("fixed_bps", {}, lrvx.LrvxError),
+            ("fixed_bps", {"ticks": 5}, lrvx.LrvxError),
+            ("fixed_bps", {"bps": float("nan")}, lrvx.LrvxError),
+            ("fixed_ticks", {"ticks": 5}, lrvx.LrvxError),
+            ("bogus", {}, ValueError),
+        ]
+        for started in (False, True):
+            broker = paper.PaperBroker(registry=registry)
+            broker.set_strategy(_MarketOrderStrategy([sym], qty=1.0))
+            broker.set_symbol_slippage(sym, "fixed_bps", bps=100.0)
+            if started:
+                broker.start()
+            for model, params, error in wrong:
+                with self.subTest(model=model, params=params, started=started):
+                    with self.assertRaises(error):
+                        broker.set_symbol_slippage(sym, model, **params)
+                    if not started:
+                        with self.assertRaises(error):
+                            broker.set_default_slippage(model, **params)
+                        with self.assertRaises(error):
+                            paper.PaperBroker(registry=registry, default_slippage_model=model,
+                                              default_slippage_params=params)
+            if not started:
+                broker.start()
+            broker.observe_trade(sym, 100.0, 1.0, True, ts_ns=1_000_000_000)
+            broker.observe_trade(sym, 100.0, 1.0, False, ts_ns=2_000_000_000)
+            broker.stop()
+            # The refused calls left the slippage that was set before them.
+            self.assertEqual([f["price"] for f in broker.fills_list()], [101.0])
+
     def test_unknown_slippage_model_raises(self) -> None:
         registry = lrvx.SymbolRegistry()
         registry.add_symbol("paper", "BTCUSDT", tick_size=0.01)

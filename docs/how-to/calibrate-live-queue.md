@@ -79,6 +79,14 @@ Default grids cover 10s..10m half-life and 0.50..0.99 shrink
 factor. Pass `half_life_grid_ns=[...]` / `shrink_grid=[...]` to
 `fit()` to refine around a found minimum.
 
+A knob the samples say nothing about keeps the default of the estimator:
+samples without `elapsed_ns` leave the half-life at 60s, samples without
+`shrink_events` leave the shrink factor at 0.85, and a sample with an
+`estimator_value` of zero says nothing about either. The test-order helper
+records no shrink events, so its samples fit the half-life only. A
+`half_life_ns` of 0 in a result means that the samples show no decay with
+time.
+
 ## Fit methods
 
 `fit(method=...)` picks the optimiser. Choose based on the
@@ -87,7 +95,7 @@ trade-off between dependencies and precision:
 | method          | dependencies | result quality                                | when to use                       |
 |-----------------|--------------|-----------------------------------------------|-----------------------------------|
 | `grid` (default)| none         | lands on grid point; RMSE ≈ grid spacing      | quick first pass, no extra deps  |
-| `scipy`         | scipy        | continuous; RMSE ≤ grid (bootstrapped from grid)| precise off-grid fits           |
+| `scipy`         | scipy        | continuous; RMSE ≤ grid (starts from the best grid point) | precise off-grid fits |
 | `analytical`    | none         | closed-form when every sample shares `shrink_events`; exact on noiseless data | stationary scenarios with uniform shrink |
 
 ```python
@@ -98,13 +106,16 @@ result = cal.fit(method="analytical")  # closed form; raises if shrink_events va
 
 `scipy` is imported lazily — the toolkit stays dependency-free for
 the default path. `analytical` raises with guidance pointing you to
-`grid` or `scipy` when its preconditions don't hold.
+`grid` or `scipy` when its preconditions don't hold: `shrink_events`
+varies, no sample has an `estimator_value` and a `ground_truth` above
+zero, or samples with shrink events all have the same `elapsed_ns`.
 
 ## Export / import
 
 `CalibrationResult` round-trips as JSON via `to_json` /
 `from_dict`. The toolkit's `export(path)` writes the latest fit
-straight to disk; `LiveQueueCalibrator.load(path)` parses it back.
+straight to disk, whatever its method, and runs `fit()` first when there
+was none; `LiveQueueCalibrator.load(path)` parses it back.
 
 ## Out of scope
 
