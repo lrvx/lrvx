@@ -78,7 +78,7 @@ static void BM_L3_AddOrder_ExistingLevel(benchmark::State& state)
     benchmark::DoNotOptimize(book);
 
     state.PauseTiming();
-    book.removeOrder(id);  // restore invariant WITHOUT poisoning hash table
+    book.removeOrder(id);
     state.ResumeTiming();
   }
 }
@@ -126,21 +126,9 @@ static void BM_L3_ModifyOrder(benchmark::State& state)
 }
 BENCHMARK(BM_L3_ModifyOrder)->Unit(benchmark::kNanosecond);
 
-// This benchmark serves to illustrate what happens to addOrder latency when the book is treated like an immortal hash table.
-/*
-What is happening under the benchmark's hood:
-    - monotonically increases order IDs
-    - linear probing hash table
-    - no table rebuild
-    - no lifecycle boundaries
-    - infinite hash table tombstone accumulation
-Effect:
-    - probe chains grow
-    - cache locality dies
-    - addOrder degrades to near full table scans
-    - latency spikes
-*/
-static void BM_L3_AddOrder_TombstoneChurn(benchmark::State& state)
+// A feed that never repeats an order id: the cost must not depend on how many
+// orders the book has already seen.
+static void BM_L3_AddRemove_RisingIds(benchmark::State& state)
 {
   constexpr size_t N = 8192;
   L3OrderBook<N> book;
@@ -151,59 +139,15 @@ static void BM_L3_AddOrder_TombstoneChurn(benchmark::State& state)
   book.addOrder(OrderId{1}, px, qty, Side::BUY);
 
   OrderId id{2};
-
-  for (auto _ : state)
-  {
-    benchmark::DoNotOptimize(book.addOrder(id, px, qty, Side::BUY));
-    book.removeOrder(id);
-    ++id;  // poison hash table intentionally
-  }
-}
-BENCHMARK(BM_L3_AddOrder_TombstoneChurn)->Unit(benchmark::kMicrosecond);  // Note: microsecond scale due to near-full table scans
-
-// This benchmark serves to model a more realistic L3 lifecycle and the associated performance.
-/*
-What is happening under the benchmark's hood:
-    - bounded ID domain
-    - bounded tombstone count
-    - periodic book rebuild (session / snapshot / replay boundary)
-
-Result:
-    - probe chains stay short
-    - hash stays hot in L1/L2
-    - addOrder remains O(1) in practice
-*/
-static void BM_L3_AddOrder_TombstoneChurn_WithReset(benchmark::State& state)
-{
-  constexpr size_t N = 8192;
-  constexpr size_t K = 10'000;  // arbitrary but explicit
-
-  L3OrderBook<N> book;
-  const Price px = Price::fromDouble(100.0);
-  const Quantity qty = Quantity::fromDouble(1.0);
-
-  book.addOrder(OrderId{1}, px, qty, Side::BUY);
-  OrderId id{2};
-  size_t since_reset = 0;
 
   for (auto _ : state)
   {
     benchmark::DoNotOptimize(book.addOrder(id, px, qty, Side::BUY));
     book.removeOrder(id);
     ++id;
-
-    if (++since_reset == K)
-    {
-      state.PauseTiming();
-      auto ss = book.exportSnapshot();
-      book.buildFromSnapshot(ss);
-      since_reset = 0;
-      state.ResumeTiming();
-    }
   }
 }
-
-BENCHMARK(BM_L3_AddOrder_TombstoneChurn_WithReset)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_L3_AddRemove_RisingIds)->Unit(benchmark::kNanosecond);
 
 static void BM_L3_BestBid(benchmark::State& state)
 {

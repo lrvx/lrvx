@@ -3,7 +3,7 @@
 It tracks individual resting orders (order ID, price, quantity, side), maintains time-price FIFO ordering at each price level, 
 and provides efficient access to order-level and price-level inquiries. 
 
-The implementation uses preallocated flat hash maps with tombstoning, intrusive doubly linked lists for FIFO ordering, and supports explicit lifecycle boundaries via snapshots. 
+The implementation uses preallocated flat hash maps, intrusive doubly linked lists for FIFO ordering, and supports explicit lifecycle boundaries via snapshots. 
 ```
 template <std::size_t MaxOrders = 8192>
 class L3OrderBook
@@ -27,7 +27,7 @@ class L3OrderBook
 
   void buildFromSnapshot(const L3Snapshot& snap) noexcept;
 
-  L3Snapshot exportSnapshot() const noexcept;
+  L3Snapshot exportSnapshot() const;
 };
 ```
 ## Purpose
@@ -52,7 +52,7 @@ All mutating operations return an `OrderStatus` describing the outcome:
 enum class OrderStatus : uint8_t
 {
   Ok,         // Operation succeeded
-  NoCapacity, // Book or internal index is full
+  NoCapacity, // MaxOrders orders are resting
   NotFound,   // OrderId not present
   Extant      // Duplicate OrderId on add
 };
@@ -61,7 +61,7 @@ Semantic Paths
 | Operation     | Status Meaning                                |
 | ------------- | --------------------------------------------- |
 | `addOrder`    | `Extant` if OrderId already exists            |
-| `addOrder`    | `NoCapacity` if book or index space exhausted |
+| `addOrder`    | `NoCapacity` if `MaxOrders` orders are resting |
 | `addOrder`    | `Ok` on successful order insertion            |
 | `removeOrder` | `NotFound` if OrderId does not exist          |
 | `removeOrder` | `Ok` on successful order removal              |
@@ -84,17 +84,17 @@ No mutating operation leaves the book in a partially mutated state. All operatio
 ### Orders 
 - Stored in a preallocated array
 - Free slots managed through intrusive freelist
-- Indexed by OrderId using flat hash map with tombstones 
+- Indexed by OrderId using a flat hash map 
 
 ### Price Levels
 - Separate preallocated bid / ask arrays
 - Each level owns a FIFO list of orders 
-- Levels indexed by price using flat hash map with tombstones 
+- Levels indexed by price using a flat hash map 
 
 ### Hashing 
-- Linear probing 
-- Tombstone indices on erase 
-- Probe chains bounded through explicit lifecycle resets 
+- Linear probing, tables at most half full 
+- An erase moves later entries of the run back into the gap, so it leaves no tombstones 
+- Probe chains depend on the orders resting now, not on how many have come and gone 
 
 ## Snapshot Contract 
 Represents an authoritative, point-in-time view of all resting orders in a Level-3 order book.
@@ -136,7 +136,6 @@ This operation is intended for:
 - exchange snapshot replay
 - backtest session resets
 - simulation boundaries
-- hash-table tombstone reclamation
 
 ## Best-price cache
 
@@ -149,8 +148,5 @@ Both methods are non-`const` for this reason.
 
 ## Final Word on Performance 
 - Hot-path operation (add, remove, modify) are allocation free 
-- Hash-table performance assumes bounded ID domains per session
-- Tombstones are expected and tolerated with a session 
-- Periodic rebuilds restore cache locality and short probe chain lengths 
-- The book is not intended to be used as an immortal hash-table 
+- The cost of an operation does not grow with the number of orders the book has seen, so a book can follow a feed for as long as it runs without a rebuild 
 
