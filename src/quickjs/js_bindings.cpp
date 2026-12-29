@@ -8648,8 +8648,12 @@ bool registerLrvxBindings(JSContext* ctx)
   addGlobalFunc(ctx, "__lrvx_stat_bootstrap_ci", [](JSContext* c, JSValueConst, int argc, JSValueConst* a) -> JSValue
                 {
                   auto data = jsArrayToDoubles(c, a[0]);
-                  double conf = (argc > 1) ? toDouble(c, a[1]) : 0.95;
-                  uint32_t samples = (argc > 2) ? toUint32(c, a[2]) : 10000;
+                  double conf = (argc <= 1 || JS_IsUndefined(a[1]) || JS_IsNull(a[1]))
+                                    ? 0.95
+                                    : toDouble(c, a[1]);
+                  uint32_t samples = (argc <= 2 || JS_IsUndefined(a[2]) || JS_IsNull(a[2]))
+                                         ? 10000
+                                         : toUint32(c, a[2]);
                   double lo, med, hi;
                   lrvx_stat_bootstrap_ci(data.data(), data.size(), conf, samples, &lo, &med, &hi);
                   JSValue r = JS_NewObject(c);
@@ -8663,7 +8667,9 @@ bool registerLrvxBindings(JSContext* ctx)
                 {
                   auto g1 = jsArrayToDoubles(c, a[0]);
                   auto g2 = jsArrayToDoubles(c, a[1]);
-                  uint32_t n = (argc > 2) ? toUint32(c, a[2]) : 10000;
+                  uint32_t n = (argc <= 2 || JS_IsUndefined(a[2]) || JS_IsNull(a[2]))
+                                   ? 10000
+                                   : toUint32(c, a[2]);
                   return JS_NewFloat64(
                       c, lrvx_stat_permutation_test(g1.data(), g1.size(), g2.data(), g2.size(), n)); }, 3);
 

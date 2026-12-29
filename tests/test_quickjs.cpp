@@ -197,6 +197,33 @@ TEST(JsIntegrationTest, TargetsBindings)
   JS_FreeValue(jsStrat.engine().context(), tail);
 }
 
+TEST(JsIntegrationTest, StatsBindingsUseDefaultArguments)
+{
+  TempJsFile script(R"(
+    var ci = lrvx.bootstrapCI([1, 2, 3, 4, 5]);
+    var ciValid =
+      Number.isFinite(ci.lower) &&
+      Number.isFinite(ci.median) &&
+      Number.isFinite(ci.upper) &&
+      ci.lower <= ci.median &&
+      ci.median <= ci.upper;
+
+    var p = lrvx.permutationTest([1, 2, 3], [4, 5, 6]);
+    var pValid = Number.isFinite(p) && p >= 0 && p <= 1;
+  )");
+
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+
+  JSValue ci = jsStrat.engine().getGlobalProperty("ciValid");
+  EXPECT_TRUE(JS_ToBool(jsStrat.engine().context(), ci));
+  JS_FreeValue(jsStrat.engine().context(), ci);
+
+  JSValue p = jsStrat.engine().getGlobalProperty("pValid");
+  EXPECT_TRUE(JS_ToBool(jsStrat.engine().context(), p));
+  JS_FreeValue(jsStrat.engine().context(), p);
+}
+
 TEST(JsEngineTest, AdfBindingExposed)
 {
   LrvxJsEngine engine;
