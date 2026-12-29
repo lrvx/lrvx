@@ -77,6 +77,24 @@ void ForwardedOrders::eraseSymbol(SymbolId symbol)
                 { return _orders.find(entry.first) == _orders.end(); });
 }
 
+std::vector<OrderId> ForwardedOrders::idsOf(SymbolId symbol) const
+{
+  std::vector<OrderId> ids;
+  {
+    std::lock_guard lock(_mutex);
+    // order: not observable -- sorted below
+    for (const auto& [id, order] : _orders)
+    {
+      if (order.symbol == symbol)
+      {
+        ids.push_back(id);
+      }
+    }
+  }
+  std::ranges::sort(ids);
+  return ids;
+}
+
 std::optional<Order> ForwardedOrders::find(OrderId id) const
 {
   std::lock_guard lock(_mutex);

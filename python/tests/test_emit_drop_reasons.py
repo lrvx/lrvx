@@ -21,6 +21,12 @@ class Fake(lrvx.Executor):
     def submit(self, order):
         self.submitted.append(order.id)
 
+    def cancel(self, order_id):
+        pass
+
+    def cancel_all(self, symbol):
+        pass
+
 
 class Deny:
     def __init__(self):

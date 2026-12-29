@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <optional>
+#include <string>
 
 namespace lrvx
 {
@@ -50,6 +51,8 @@ struct SymbolContext
   Price lastTradePrice{};
   int64_t lastUpdateNs{0};
   SymbolId symbolId{0};
+  // As registered, for the symbols the strategy is subscribed to.
+  std::string symbolName;
 
   SymbolContext() : book(Price::fromDouble(0.01)) {}
   SymbolContext(Price tickSize) : book(tickSize) {}

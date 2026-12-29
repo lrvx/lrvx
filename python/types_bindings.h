@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "lrvx/book/events/trade_event.h"
 #include "lrvx/strategy/signal.h"
 
 #include <cstdint>
@@ -24,7 +25,6 @@ struct PyTradeData
   bool is_buy{false};
   std::string side;
   int64_t timestamp_ns{0};
-  // For hook-side use (no symbol_name lookup).
   int64_t exchange_ts_ns{0};
 };
 
@@ -58,6 +58,21 @@ inline const char* pySignalTypeName(lrvx::SignalType type)
     default:
       return lrvx::signalTypeName(type);
   }
+}
+
+inline PyTradeData toPyTrade(const lrvx::TradeEvent& event, const std::string& symbolName)
+{
+  const lrvx::Trade& trade = event.trade;
+  PyTradeData pt{};
+  pt.symbol = trade.symbol;
+  pt.symbol_name = symbolName;
+  pt.price = trade.price.toDouble();
+  pt.quantity = trade.quantity.toDouble();
+  pt.is_buy = trade.isBuy;
+  pt.side = trade.isBuy ? "buy" : "sell";
+  pt.timestamp_ns = trade.exchangeTsNs.raw();
+  pt.exchange_ts_ns = trade.exchangeTsNs.raw();
+  return pt;
 }
 
 inline PySignal pySignalFromCxx(const lrvx::Signal& s)

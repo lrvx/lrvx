@@ -28,6 +28,7 @@
 #include "bindings_common.h"
 #include "callback_guard.h"
 #include "lrvx/common.h"
+#include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/abstract_execution_listener.h"
 #include "lrvx/execution/abstract_executor.h"
 #include "lrvx/execution/exchange_capabilities.h"
@@ -52,6 +53,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -628,9 +630,34 @@ inline PyOrder lrvxOrderToPy(const lrvx::Order& o)
 class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
 {
  public:
+  // Made in a Python set_executor, so the GIL is held. An executor that takes
+  // no orders is refused there: every order would be lost.
   explicit PyExecutorCxxAdapter(std::shared_ptr<PyExecutor> delegate)
-      : _delegate(std::move(delegate))
+      : _delegate(std::move(delegate)),
+        _cancel(defines("cancel")),
+        _cancelAll(defines("cancel_all")),
+        _replace(defines("replace")),
+        _submitOco(defines("submit_oco"))
   {
+    if (!defines("submit"))
+    {
+      throw py::type_error("set_executor: the executor has to define submit(order)");
+    }
+  }
+  bool implements(ExecutorCall call) const override
+  {
+    switch (call)
+    {
+      case ExecutorCall::Cancel:
+        return _cancel;
+      case ExecutorCall::CancelAll:
+        return _cancelAll;
+      case ExecutorCall::Replace:
+        return _replace;
+      case ExecutorCall::SubmitOco:
+        return _submitOco;
+    }
+    return false;
   }
   void start() override
   {
@@ -693,7 +720,16 @@ class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
   }
 
  private:
+  bool defines(const char* method) const
+  {
+    return static_cast<bool>(py::get_override(_delegate.get(), method));
+  }
+
   std::shared_ptr<PyExecutor> _delegate;
+  const bool _cancel;
+  const bool _cancelAll;
+  const bool _replace;
+  const bool _submitOco;
 };
 
 class PyExecutionListenerCxxAdapter : public lrvx::IOrderExecutionListener
@@ -937,8 +973,10 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
 {
  public:
   // Made in Python's set_market_data_recorder, so the GIL is held.
-  explicit PyMarketDataRecorderCxxAdapter(std::shared_ptr<PyMarketDataRecorderHook> delegate)
+  PyMarketDataRecorderCxxAdapter(std::shared_ptr<PyMarketDataRecorderHook> delegate,
+                                 const SymbolRegistry& registry)
       : _delegate(std::move(delegate)),
+        _registry(registry),
         _wantsBookTop(static_cast<bool>(py::get_override(_delegate.get(), "on_book_top")))
   {
   }
@@ -955,14 +993,7 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
   void onTrade(const TradeEvent& event) override
   {
     invokeUnderGil([&]
-                   {
-      PyTradeData trade{};
-      trade.symbol = event.trade.symbol;
-      trade.price = event.trade.price.toDouble();
-      trade.quantity = event.trade.quantity.toDouble();
-      trade.is_buy = event.trade.isBuy;
-      trade.exchange_ts_ns = event.trade.exchangeTsNs.raw();
-      _delegate->on_trade(trade); });
+                   { _delegate->on_trade(toPyTrade(event, nameOf(event.trade.symbol))); });
   }
   // on_book_update tells a snapshot from a delta and has no room for a third
   // kind, so a top goes to on_book_top, and only when the hook defines it.
@@ -1006,7 +1037,23 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
     return out;
   }
 
+  // Called holding the GIL.
+  const std::string& nameOf(SymbolId symbol)
+  {
+    std::string& name = _names[symbol];
+    if (name.empty())
+    {
+      if (const auto info = _registry.getSymbolInfo(symbol))
+      {
+        name = info->symbol;
+      }
+    }
+    return name;
+  }
+
   std::shared_ptr<PyMarketDataRecorderHook> _delegate;
+  const SymbolRegistry& _registry;
+  std::unordered_map<SymbolId, std::string> _names;
   // A hook without on_book_top is not called for tops at all, so it pays no
   // GIL round trip per top.
   bool _wantsBookTop;

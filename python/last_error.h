@@ -6,7 +6,11 @@
 
 #pragma once
 
+#include "lrvx/log/log.h"
+#include "lrvx/strategy/signal_refusal.h"
+
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace lrvx
@@ -20,5 +24,16 @@ inline std::string& lastErrorText()
 
 inline void clearLastError() { lastErrorText().clear(); }
 inline void noteLastError(std::string reason) { lastErrorText() = std::move(reason); }
+
+// Why a signal went nowhere. An executor without the method for it is a mistake
+// in the setup and not an answer to this one order, so the log says it as well.
+inline void noteDroppedSignal(std::string_view token, std::string reason)
+{
+  if (token == kUnsupportedByExecutor)
+  {
+    LRVX_LOG_WARN(reason);
+  }
+  noteLastError(std::move(reason));
+}
 
 }  // namespace lrvx

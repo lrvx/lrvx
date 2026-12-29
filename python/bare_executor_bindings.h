@@ -253,7 +253,7 @@ inline void bindBareExecutor(py::module_& m)
           "set_venue_availability",
           [](lrvx::SimulatedExecutor& self, lrvx::VenueAvailability* va)
           { self.setVenueAvailability(va); },
-          py::arg("venue_availability"));
+          py::arg("venue_availability"), py::keep_alive<1, 2>());
 }
 
 }  // namespace lrvx

@@ -106,7 +106,14 @@ TraceRecorder::TraceRecorder(const std::string& path, TraceRecorderOptions optio
 
 void TraceRecorder::addTapeRef(TapeRef ref)
 {
+  const std::scoped_lock lock(_mutex);
   _options.tape_refs.push_back(std::move(ref));
+}
+
+void TraceRecorder::setRunEndedNs(int64_t ns)
+{
+  const std::scoped_lock lock(_mutex);
+  _run_ended_ns = ns;
 }
 
 TraceRecorder::~TraceRecorder()
@@ -175,6 +182,8 @@ void TraceRecorder::writeFrameBlob(SegmentWriter& seg, FrameType type,
   seg.stream.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
   seg.stream.write(reinterpret_cast<const char*>(payload), size);
   seg.size_bytes += sizeof(fh) + size;
+  seg.sorted = seg.sorted && (seg.event_count == 0 || ts >= seg.last_ts_ns);
+  seg.last_ts_ns = ts;
   if (seg.event_count == 0 || ts < seg.first_event_ns)
   {
     seg.first_event_ns = ts;
@@ -192,6 +201,7 @@ void TraceRecorder::writeFrameBlob(SegmentWriter& seg, FrameType type,
 
 void TraceRecorder::writeSignal(const SignalView& s)
 {
+  const std::scoped_lock lock(_mutex);
   if (_closed)
   {
     throw std::runtime_error("trace recorder: writeSignal after close");
@@ -229,6 +239,7 @@ void TraceRecorder::writeSignal(const SignalView& s)
 
 void TraceRecorder::writeOrderEvent(const OrderEventView& e)
 {
+  const std::scoped_lock lock(_mutex);
   if (_closed)
   {
     throw std::runtime_error("trace recorder: writeOrderEvent after close");
@@ -263,6 +274,7 @@ void TraceRecorder::writeOrderEvent(const OrderEventView& e)
 
 void TraceRecorder::writeFill(const FillView& f)
 {
+  const std::scoped_lock lock(_mutex);
   if (_closed)
   {
     throw std::runtime_error("trace recorder: writeFill after close");
@@ -291,7 +303,7 @@ void TraceRecorder::finalizeSegment(SegmentWriter& seg)
   RunSegmentHeader patched{};
   patched.magic = kRunSegmentMagic;
   patched.version = kRunFormatVersion;
-  patched.flags = RunSegmentFlags::Sorted;
+  patched.flags = seg.sorted ? RunSegmentFlags::Sorted : 0;
   patched.record_kind = seg.header.record_kind;
   patched.created_ns = seg.header.created_ns;
   patched.first_event_ns = seg.first_event_ns;
@@ -365,6 +377,7 @@ void TraceRecorder::writeManifest()
 
 void TraceRecorder::close()
 {
+  const std::scoped_lock lock(_mutex);
   if (_closed)
   {
     return;

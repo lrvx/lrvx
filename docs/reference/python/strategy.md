@@ -174,7 +174,7 @@ placed in `on_start` and a cancel sent from `on_stop` find it running.
 
 ### Order Emission — Shorthand
 
-These methods use the first registered symbol when `symbol` is omitted. `symbol` is a symbol name.
+These methods use the first registered symbol when `symbol` is omitted. `symbol` is a name (`"BTCUSDT"`), an exchange and a name (`"bybit:BTCUSDT"`), a `Symbol` or its id. A name that two of the strategy's symbols share raises [`E_SYM_002`](../../errors/E_SYM_002.md), an unknown one [`E_SYM_001`](../../errors/E_SYM_001.md).
 
 | Method | Description |
 |--------|-------------|
@@ -226,7 +226,7 @@ Quantities are checked the same way when the symbol was registered with a quanti
 
 ### Context Queries
 
-`symbol` defaults to the first registered symbol when omitted.
+`symbol` defaults to the first registered symbol when omitted, and is given as for the shorthand emits: a name, `"exchange:name"`, a `Symbol` or an id.
 
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
@@ -377,8 +377,8 @@ runner.stop()
 
 | Method | Description |
 |--------|-------------|
-| `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy |
-| `replace_strategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `on_stop` fires, the bridge's internal state survives, the new strategy's `on_start` fires afterwards. WebSocket / gRPC connections are unaffected |
+| `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy, and between `start()` and `stop()`: add strategies before the runner starts |
+| `replace_strategy(index, strategy)` | Swap the strategy at `index` while the runner goes on: `on_stop` of the old one, then `on_start` of the new one. Subscriptions, orders and positions stay. Market data that comes in between is kept and handed to the new strategy after its `on_start`; see [Hot-reload a strategy](../../how-to/strategy-hot-reload.md) |
 | `start()` | Start the runner |
 | `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
@@ -398,11 +398,11 @@ runner.stop()
 | `set_kill_switch(ks)` | Attach a `KillSwitch` |
 | `set_order_validator(ov)` | Attach an `OrderValidator` |
 | `set_market_data_recorder(recorder)` | Attach a `MarketDataRecorderHook` or `BinaryLogRecorderHook` |
-| `set_executor(executor)` | Replace the executor |
+| `set_executor(executor)` | Replace the executor. `TypeError` when it does not define `submit(order)`. A call it does not define is refused, see `[unsupported_by_executor]` [below](#reading-why-a-signal-went-nowhere) |
 | `order_closed(order_id)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired) |
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
-| `drain()` | Wait until a threaded runner's strategies have been handed everything published so far |
+| `drain()` | Wait until the strategies have been handed everything published so far, the market data kept during a `replace_strategy` included |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
@@ -500,6 +500,7 @@ Every emit method (`market_buy`, `limit_sell`, `stop_market`, `cancel_order`, `m
 | `[order_validator]` | `OrderValidator.validate` returned `False` |
 | `[risk_manager]` | `RiskManager.allow` returned `False` |
 | `[unknown_order]` | a `modify_order` named an order the runner has no record of |
+| `[unsupported_by_executor]` | the executor does not define the method the signal needs: `cancel` for a cancel, `replace` for a modify, `submit_oco` for an OCO. Nothing was sent and the order stays as it was. A cancel-all without `cancel_all` is sent as a `cancel` for every order at work on the symbol. The log carries the reason as a warning too |
 
 A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
 
@@ -513,7 +514,7 @@ What is put to the gates depends on what runs the strategy:
 | `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
 | Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
 
-`on_signal` is an observer: a runner created without one gates and forwards its signals the same way.
+`on_signal` is an observer: a runner created with `on_signal=None` gates and forwards its signals the same way. An exception it raises is written to the log as an error and the order goes on to the executor.
 
 ```python
 def on_trade(self, ctx, trade):
@@ -536,7 +537,7 @@ snapshot and delta. A hook that does not define it is not called for tops.
 
 | Method | Description |
 |--------|-------------|
-| `attach_trace_recorder(recorder)` | Auto-capture every signal into a `.lrvxrun` recorder |
+| `attach_trace_recorder(recorder)` | Auto-capture every signal into a `.lrvxrun` recorder, on a synchronous and on a threaded runner. A record that cannot be written is reported in the log and does not hold the order back |
 | `set_trace_feed_ts_ns(feed_ts_ns)` | Stamp every recorded signal with this `feed_ts_ns` until the next call |
 | `trace_order_event(order_id, parent_signal_id, symbol_id, event_kind, side, order_type, price, qty, flags=0)` | Mirror an order event into the attached recorder |
 | `trace_fill(order_id, fill_id, price, qty, fee, symbol_id, side, liquidity=0)` | Mirror a fill into the attached recorder |

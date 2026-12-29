@@ -20,6 +20,7 @@
 #include "lrvx/replay/ohlcv_replay_source.h"
 #include "lrvx/util/ohlcv_csv.h"
 #include "strategy_bindings.h"
+#include "symbol_names.h"
 
 #include <pybind11/numpy.h>
 #include <chrono>
@@ -100,7 +101,7 @@ class PyWalkForwardRunner
     _factory = std::move(factory);
   }
 
-  py::list run_csv(const std::string& path, const std::string& symbol)
+  py::list run_csv(const std::string& path, const lrvx::SymbolArg& symbol)
   {
     if (!_factory || _factory.is_none())
     {
@@ -108,7 +109,7 @@ class PyWalkForwardRunner
           "E_RUN_001",
           "WalkForwardRunner.run_csv() called before set_strategy_factory().");
     }
-    lrvx::SymbolId sid = resolveSymbolId(symbol);
+    const lrvx::SymbolId sid = lrvx::registeredSymbol(*_reg, symbol);
 
     auto bars = loadOhlcvCsvForWf(path, sid);
 
@@ -147,7 +148,7 @@ class PyWalkForwardRunner
       py::array_t<double, py::array::c_style | py::array::forcecast> low,
       py::array_t<double, py::array::c_style | py::array::forcecast> close,
       py::array_t<double, py::array::c_style | py::array::forcecast> volume,
-      const std::string& symbol,
+      const lrvx::SymbolArg& symbol,
       uint8_t bar_type = 0,
       uint64_t bar_type_param = 0)
   {
@@ -157,7 +158,7 @@ class PyWalkForwardRunner
           "E_RUN_001",
           "WalkForwardRunner.run_bars() called before set_strategy_factory().");
     }
-    lrvx::SymbolId sid = resolveSymbolId(symbol);
+    const lrvx::SymbolId sid = lrvx::registeredSymbol(*_reg, symbol);
 
     const auto n = start_ns.size();
     if (end_ns.size() != n || open.size() != n || high.size() != n ||
@@ -236,34 +237,6 @@ class PyWalkForwardRunner
                           (least > 0 ? " must be a whole number above zero; got "
                                      : " must be a whole number, zero or more; got ") +
                           py::repr(value).cast<std::string>());
-  }
-
-  lrvx::SymbolId resolveSymbolId(const std::string& symbol)
-  {
-    auto opt = _reg->getSymbolId("", symbol);
-    lrvx::SymbolId sid = 0;
-    if (opt)
-    {
-      sid = *opt;
-    }
-    else
-    {
-      for (const auto& info : _reg->getAllSymbols())
-      {
-        if (info.symbol == symbol)
-        {
-          sid = info.id;
-          break;
-        }
-      }
-    }
-    if (sid == 0)
-    {
-      throw lrvx::LrvxError(
-          "E_SYM_001",
-          "Symbol '" + symbol + "' is not registered.");
-    }
-    return sid;
   }
 
   py::list foldsToList(const std::vector<lrvx::WalkForwardFold>& folds) const

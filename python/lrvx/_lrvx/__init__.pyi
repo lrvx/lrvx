@@ -293,21 +293,21 @@ class BacktestRunner:
         for the symbol: a bar's close on bar replay, the last trade on tick
         replay. Their sum is the stats' unrealized_pnl.
         """
-    def run_bars(self, start_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], end_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str = '', bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0) -> typing.Any:
+    def run_bars(self, start_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], end_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str | typing.SupportsInt | typing.SupportsIndex = '', bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0) -> typing.Any:
         ...
-    def run_csv(self, path: str, symbol: str = '') -> typing.Any:
+    def run_csv(self, path: str, symbol: str | typing.SupportsInt | typing.SupportsIndex = '') -> typing.Any:
         ...
-    def run_ohlcv(self, ts: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str = '') -> typing.Any:
+    def run_ohlcv(self, ts: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str | typing.SupportsInt | typing.SupportsIndex = '') -> typing.Any:
         ...
     def run_tape(self, path: str) -> typing.Any:
         """
         Run a backtest off a `.lrvx` tape directory. The tape is the canonical recorded artifact (`lrvx tape record` writes it). Returns the same stats dict shape as run_csv / run_bars, plus skipped_option_quotes and skipped_pool_states: option-quote and pool-state records on the tape are read but reach no strategy callback and do not move the simulated executor, and these count them.
         """
-    def run_tape_bars(self, path: str, *, interval_seconds: typing.SupportsFloat | typing.SupportsIndex, symbol: str = '') -> typing.Any:
+    def run_tape_bars(self, path: str, *, interval_seconds: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex = '') -> typing.Any:
         """
         Replay a `.lrvx` tape as time bars of interval_seconds: the trades are aggregated while the tape streams (wall-clock aligned, the last still-open bar dropped, exactly as aggregate_time_bars does) and every closed bar goes to Strategy.on_bar with run_bars' fill rules -- an order sent from on_bar fills at the next bar's open. on_trade does not fire. symbol names the registry symbol to replay and is required when the tape holds more than one; its registry id must be the tape's symbol id. Same result as read_trades -> aggregate_time_bars -> run_bars for the same interval, without the trade array ever reaching Python.
         """
-    def run_tape_bars_on_ticks(self, path: str, *, interval_seconds: typing.SupportsFloat | typing.SupportsIndex, symbol: str = '') -> typing.Any:
+    def run_tape_bars_on_ticks(self, path: str, *, interval_seconds: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex = '') -> typing.Any:
         """
         Decide on bars, fill on ticks. Strategy.on_bar receives the same bars run_tape_bars builds from the tape, while the simulated executor is fed every trade and book record as run_tape feeds it. Bar n reaches on_bar when the first trade stamped at or after its end arrives, before that trade reaches the executor; an order sent from on_bar is submitted at the bar's end and can first match against that trade (with a submit latency L: the first record at or after end + L). Working stops and limits fill on the prints inside the next bars, a stop never better than its trigger. on_trade and on_book_update do not fire. One symbol per run, as run_tape_bars. Stats shape as run_tape, including skipped_option_quotes and skipped_pool_states.
         """
@@ -3356,21 +3356,21 @@ class Strategy:
         ...
     def bar_ring_capacity(self) -> int:
         ...
-    def bars_in_position(self, symbol: str | None = None) -> int:
+    def bars_in_position(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         """
         Bar callbacks received while holding the symbol's current position, as ctx.bars_in_position reads it; 0 when flat.
         """
-    def best_ask(self, symbol: str | None = None) -> float | None:
+    def best_ask(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float | None:
         ...
-    def best_bid(self, symbol: str | None = None) -> float | None:
+    def best_bid(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float | None:
         ...
-    def cancel_all_orders(self, symbol: str | None = None) -> None:
+    def cancel_all_orders(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> None:
         ...
     def cancel_order(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
-    def close_position(self, symbol: str | None = None) -> int:
+    def close_position(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
-    def ctx(self, symbol: typing.SupportsInt | typing.SupportsIndex | None = None) -> SymbolContext:
+    def ctx(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> SymbolContext:
         ...
     def emit_cancel(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -3408,7 +3408,7 @@ class Strategy:
         ...
     def emit_withdraw_liquidity(self, pool: typing.SupportsInt | typing.SupportsIndex, liquidity: typing.SupportsFloat | typing.SupportsIndex) -> int:
         ...
-    def entry_price(self, symbol: str | None = None) -> float | None:
+    def entry_price(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float | None:
         """
         Quantity-weighted average entry of the symbol's open position, as ctx.entry_price reads it; None when flat.
         """
@@ -3422,17 +3422,17 @@ class Strategy:
         """
         Return the most recent up to n closed bars for the given (symbol, timeframe), oldest first. Returns an empty list until the aggregator has emitted at least one bar. A bar_type outside 0..6 raises LrvxError E_VAL_002.
         """
-    def last_price(self, symbol: str | None = None) -> float:
+    def last_price(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float:
         ...
-    def limit_buy(self, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None, tif: str = 'gtc') -> int:
+    def limit_buy(self, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None, tif: str = 'gtc') -> int:
         ...
-    def limit_sell(self, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None, tif: str = 'gtc') -> int:
+    def limit_sell(self, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None, tif: str = 'gtc') -> int:
         ...
-    def market_buy(self, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int:
+    def market_buy(self, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
-    def market_sell(self, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int:
+    def market_sell(self, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
-    def mid_price(self, symbol: str | None = None) -> float | None:
+    def mid_price(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float | None:
         ...
     def modify_order(self, order_id: typing.SupportsInt | typing.SupportsIndex, new_price: typing.SupportsFloat | typing.SupportsIndex, new_qty: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
@@ -3458,25 +3458,25 @@ class Strategy:
         ...
     def order_status(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> int:
         ...
-    def pos(self, symbol: str | None = None) -> float:
+    def pos(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float:
         ...
-    def position(self, symbol: typing.SupportsInt | typing.SupportsIndex | None = None) -> float:
+    def position(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float:
         ...
     def set_bar_ring_capacity(self, n: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Set how many closed bars each (symbol, timeframe) ring keeps; 0 is taken as 1. Lowering it trims every ring to its newest bars at once; raising it keeps the bars held. A capacity above 4294967295 raises LrvxError E_VAL_002 and leaves it unchanged.
         """
-    def stop_limit(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, limit_price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int:
+    def stop_limit(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, limit_price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
-    def stop_market(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int:
+    def stop_market(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
-    def take_profit_limit(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, limit_price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int:
+    def take_profit_limit(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, limit_price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
-    def take_profit_market(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int:
+    def take_profit_market(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
-    def trailing_stop(self, side: str, offset: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int:
+    def trailing_stop(self, side: str, offset: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
-    def trailing_stop_percent(self, side: str, callback_bps: typing.SupportsInt | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int:
+    def trailing_stop_percent(self, side: str, callback_bps: typing.SupportsInt | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int:
         ...
     @property
     def primary_symbol_name(self) -> str:
@@ -3932,11 +3932,11 @@ class VolumeProfile:
 class WalkForwardRunner:
     def __init__(self, registry: typing.Any, fee_rate: typing.SupportsFloat | typing.SupportsIndex = 0.0004, initial_capital: typing.SupportsFloat | typing.SupportsIndex = 10000.0, mode: str = 'anchored', train_size: typing.Any = None, test_size: typing.Any = None, step: typing.Any = None, min_train_size: typing.Any = 0) -> None:
         ...
-    def run_bars(self, start_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], end_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0) -> list:
+    def run_bars(self, start_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], end_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str | typing.SupportsInt | typing.SupportsIndex, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0) -> list:
         """
         Walk-forward over a sequence of full OHLCV bars. Each fold dispatches BarEvents through Strategy.on_bar with open / high / low / close / volume preserved. Bars must be sorted by end_time_ns. bar_type: 0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi.
         """
-    def run_csv(self, path: str, symbol: str) -> list:
+    def run_csv(self, path: str, symbol: str | typing.SupportsInt | typing.SupportsIndex) -> list:
         """
         Walk-forward over an OHLCV CSV. Bars are dispatched to the strategy as synthetic trade events at close price — useful for on_trade strategies. For on_bar strategies that need open/high/low/volume, use run_bars().
         """

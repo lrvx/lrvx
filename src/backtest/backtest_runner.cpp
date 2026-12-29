@@ -17,8 +17,10 @@
 #include "lrvx/log/log.h"
 #include "lrvx/replay/merged_tape_reader.h"
 #include "lrvx/strategy/signal_order.h"
+#include "lrvx/strategy/signal_refusal.h"
 #include "lrvx/strategy/strategy.h"
 
+#include <algorithm>
 #include <memory_resource>
 #include <stdexcept>
 #include <string>
@@ -1123,6 +1125,20 @@ BacktestResult BacktestRunner::extractResult()
   return res;
 }
 
+bool BacktestRunner::canTake(const IOrderExecutor& executor, ExecutorCall call,
+                             const Signal& signal)
+{
+  if (executor.implements(call))
+  {
+    return true;
+  }
+  if (_onSignalDrop)
+  {
+    _onSignalDrop(SignalDrop{signal, "executor", kUnsupportedByExecutor, missingCallDetail(call)});
+  }
+  return false;
+}
+
 // Pre-trade gate. Returns true if the order should pass through;
 // false if any gate rejected it. Which signals are not asked about is the
 // rule the runner and the live engine share: passesPreTradeGatesUnasked, and
@@ -1207,18 +1223,50 @@ void BacktestRunner::onSignal(const Signal& signal)
     case SignalType::Cancel:
       // Cancel / CancelAll never reach the gate: see
       // passesPreTradeGatesUnasked.
+      if (!canTake(exec, ExecutorCall::Cancel, signal))
+      {
+        return;
+      }
       _customOrders.erase(signal.orderId);
       exec.cancelOrder(signal.orderId);
       break;
     case SignalType::CancelAll:
-      // order: not observable -- every order of the symbol is dropped
+    {
+      const bool oneByOne = !exec.implements(ExecutorCall::CancelAll);
+      if (oneByOne && !canTake(exec, ExecutorCall::Cancel, signal))
+      {
+        return;
+      }
+      std::vector<OrderId> ids;
+      // order: not observable -- the ids are sorted below
       std::erase_if(_customOrders,
                     [&](const auto& entry)
-                    { return entry.second.symbol == signal.symbol; });
-      exec.cancelAllOrders(signal.symbol);
+                    {
+                      const bool ours = entry.second.symbol == signal.symbol;
+                      if (ours && oneByOne)
+                      {
+                        ids.push_back(entry.first);
+                      }
+                      return ours;
+                    });
+      if (!oneByOne)
+      {
+        exec.cancelAllOrders(signal.symbol);
+        break;
+      }
+      std::ranges::sort(ids);
+      for (const OrderId id : ids)
+      {
+        exec.cancelOrder(id);
+      }
       break;
+    }
     case SignalType::Modify:
     {
+      if (!canTake(exec, ExecutorCall::Replace, signal))
+      {
+        return;
+      }
       const std::optional<Order> onRecord = orderOnRecord(signal.orderId);
       Order newOrder = modifiedOrder(signal, onRecord);
       if (onRecord && !modifyPassesPreTradeGatesUnasked(signal, atWork(*onRecord, signal)))
@@ -1245,6 +1293,10 @@ void BacktestRunner::onSignal(const Signal& signal)
     }
     case SignalType::OCO:
     {
+      if (!canTake(exec, ExecutorCall::SubmitOco, signal))
+      {
+        return;
+      }
       // OCO creates two linked limit orders. The signal carries the second
       // one's price in triggerPrice; neither leg has a trigger.
       Order order1 = signalToOrder(signal);

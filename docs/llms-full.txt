@@ -251,7 +251,7 @@ With these arguments fills are instant and carry no slippage. The keyword-only a
 
 Returns a plain dict. Keys: `total_trades`, `winning_trades`, `losing_trades`, `initial_capital`, `final_capital`, `total_pnl`, `total_fees`, `net_pnl`, `gross_profit`, `gross_loss`, `max_drawdown`, `max_drawdown_pct`, `win_rate`, `profit_factor`, `sharpe_ratio`, `sortino_ratio`, `calmar_ratio`, `return_pct`, `unrealized_pnl`, `final_equity`. A position still open when the data ends is valued at the last price the run replayed for its symbol (a bar's close on bar replay, the last trade on tick replay; book records do not move it): `unrealized_pnl` is that valuation, with no exit fee, and `final_equity` is `initial_capital + net_pnl + unrealized_pnl`. `net_pnl`, `final_capital` and `return_pct` count closed trades only, and `open_positions()` lists what was left open. `Engine.run` returns a `Stats` object carrying the same two fields.
 
-Hooks attach after construction: `set_executor(executor)` (a subclass of `lrvx.Executor`), `set_risk_manager`, `set_kill_switch`, `set_order_validator`, `set_pnl_tracker`, `add_execution_listener`.
+Hooks attach after construction: `set_executor(executor)` (a subclass of `lrvx.Executor` that defines at least `submit`), `set_risk_manager`, `set_kill_switch`, `set_order_validator`, `set_pnl_tracker`, `add_execution_listener`.
 
 #### Venue physics
 
@@ -8008,6 +8008,7 @@ representative entries:
 | Code           | Message                                                       |
 |----------------|---------------------------------------------------------------|
 | [`E_SYM_001`](E_SYM_001.md) | Symbol is not registered                       |
+| [`E_SYM_002`](E_SYM_002.md) | Symbol name is ambiguous                       |
 | [`E_RUN_003`](E_RUN_003.md) | Invalid factory return value (GridSearch)      |
 | [`E_RUN_004`](E_RUN_004.md) | Order from another thread during a backtest    |
 | [`E_ADF_001`](E_ADF_001.md) | ADF — invalid regression mode                  |
@@ -8070,8 +8071,13 @@ to it.
   `resample("…", …)`) for a name that was never loaded.
 - `BacktestRunner.run_csv()`, `run_ohlcv()` and `WalkForwardRunner` when
   the `symbol` argument is not in the `SymbolRegistry` they were built with.
-- `Strategy` methods that take a symbol name (`market_buy(symbol="…")`,
-  `position("…")`) when the strategy was not created for that symbol.
+- `Strategy` methods that take a symbol (`market_buy(..., symbol="…")`,
+  `position("…")`) when the strategy was not created for a symbol of that name.
+
+With `BacktestRunner`, `WalkForwardRunner` and `Strategy` a symbol is given by
+name (`"BTCUSDT"`), by exchange and name (`"bybit:BTCUSDT"`), by id or as the
+`Symbol` that `add_symbol` returned. A name that two exchanges list is
+[`E_SYM_002`](E_SYM_002.md).
 
 ## How to fix
 
@@ -8126,6 +8132,63 @@ except lrvx.LrvxError as e:
     print(f"{e.code}: {e.message}")
     print(f"registered: {sorted(eng.symbols)}")
 ```
+
+------------------------------------------------------------------------------
+# Source: docs/errors/E_SYM_002.md
+# URL: https://docs.lrvx.dev/errors/E_SYM_002/
+------------------------------------------------------------------------------
+
+---
+code: E_SYM_002
+title: Symbol name is ambiguous
+severity: error
+since: 0.12.3
+---
+
+# E_SYM_002 — Symbol name is ambiguous
+
+A symbol was named by its name alone, and two exchanges list one under that
+name. lrvx does not guess which one was meant: an order for the wrong exchange
+is worse than an error. The message lists the choices:
+
+```text
+Symbol 'BTCUSDT' names more than one symbol: binance:BTCUSDT (id 1), bybit:BTCUSDT (id 2). Pass the name with its exchange, or the id.
+```
+
+## Where it fires
+
+- `Strategy` methods that take a symbol (`market_buy(..., symbol="…")`,
+  `position("…")`, `ctx("…")`), when the strategy is subscribed to both.
+- `BacktestRunner` and `WalkForwardRunner` methods with a `symbol` argument,
+  when both are in the `SymbolRegistry` they were built with.
+
+## How to fix
+
+Put the exchange in front of the name, or pass the symbol itself:
+
+```python
+import lrvx
+
+reg = lrvx.SymbolRegistry()
+binance = reg.add_symbol("binance", "BTCUSDT", 0.01)
+bybit = reg.add_symbol("bybit", "BTCUSDT", 0.1)
+
+
+class Spread(lrvx.Strategy):
+    def on_trade(self, ctx, trade):
+        self.market_buy(1.0, symbol="binance:BTCUSDT")
+        self.market_sell(1.0, symbol=bybit)
+
+
+strategy = Spread([binance, bybit])
+```
+
+The exchange is spelled as in `add_symbol`. A `Symbol`, its id and
+`"exchange:name"` work wherever the name does.
+
+## See also
+
+- [`E_SYM_001`](E_SYM_001.md): the name belongs to no symbol.
 
 ==============================================================================
 # Section: Reference: Python
@@ -8508,12 +8571,12 @@ Which event kinds an aggregator counts. Trades = TradeRecord only, BooksOnly = b
 - `end_session(self) -> typing.Any`
 - `equity_curve(self) -> typing.Any`
 - `open_positions(self) -> typing.Any`
-- `run_bars(self, start_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], end_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str = '', bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0) -> typing.Any`
-- `run_csv(self, path: str, symbol: str = '') -> typing.Any`
-- `run_ohlcv(self, ts: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str = '') -> typing.Any`
+- `run_bars(self, start_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], end_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str | typing.SupportsInt | typing.SupportsIndex = '', bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0) -> typing.Any`
+- `run_csv(self, path: str, symbol: str | typing.SupportsInt | typing.SupportsIndex = '') -> typing.Any`
+- `run_ohlcv(self, ts: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str | typing.SupportsInt | typing.SupportsIndex = '') -> typing.Any`
 - `run_tape(self, path: str) -> typing.Any`
-- `run_tape_bars(self, path: str, *, interval_seconds: typing.SupportsFloat | typing.SupportsIndex, symbol: str = '') -> typing.Any`
-- `run_tape_bars_on_ticks(self, path: str, *, interval_seconds: typing.SupportsFloat | typing.SupportsIndex, symbol: str = '') -> typing.Any`
+- `run_tape_bars(self, path: str, *, interval_seconds: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex = '') -> typing.Any`
+- `run_tape_bars_on_ticks(self, path: str, *, interval_seconds: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex = '') -> typing.Any`
 - `run_tapes(self, paths: collections.abc.Sequence[str]) -> typing.Any`
 - `session_book_snapshot(self, symbol: typing.Any, bid_levels: collections.abc.Sequence[tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], ask_levels: collections.abc.Sequence[tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], ts_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 - `session_fills(self) -> numpy.ndarray[typing.Any, numpy.dtype[numpy.void]]`
@@ -10292,13 +10355,13 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 **Members**
 
 - `bar_ring_capacity(self) -> int`
-- `bars_in_position(self, symbol: str | None = None) -> int`
-- `best_ask(self, symbol: str | None = None) -> float | None`
-- `best_bid(self, symbol: str | None = None) -> float | None`
-- `cancel_all_orders(self, symbol: str | None = None) -> None`
+- `bars_in_position(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `best_ask(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float | None`
+- `best_bid(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float | None`
+- `cancel_all_orders(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> None`
 - `cancel_order(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> None`
-- `close_position(self, symbol: str | None = None) -> int`
-- `ctx(self, symbol: typing.SupportsInt | typing.SupportsIndex | None = None) -> SymbolContext`
+- `close_position(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `ctx(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> SymbolContext`
 - `emit_cancel(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> None`
 - `emit_cancel_all(self, symbol: typing.SupportsInt | typing.SupportsIndex) -> None`
 - `emit_close_position(self, symbol: typing.SupportsInt | typing.SupportsIndex) -> int`
@@ -10317,16 +10380,16 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 - `emit_trailing_stop(self, symbol: typing.SupportsInt | typing.SupportsIndex, side: str, offset: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex) -> int`
 - `emit_trailing_stop_percent(self, symbol: typing.SupportsInt | typing.SupportsIndex, side: str, callback_bps: typing.SupportsInt | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex) -> int`
 - `emit_withdraw_liquidity(self, pool: typing.SupportsInt | typing.SupportsIndex, liquidity: typing.SupportsFloat | typing.SupportsIndex) -> int`
-- `entry_price(self, symbol: str | None = None) -> float | None`
+- `entry_price(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float | None`
 - `get_order_status(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> int`
 - `last_closed_bar(self, symbol_id: typing.SupportsInt | typing.SupportsIndex, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, param: typing.SupportsInt | typing.SupportsIndex = 0) -> dict | None`
 - `last_n_closed_bars(self, symbol_id: typing.SupportsInt | typing.SupportsIndex, bar_type: typing.SupportsInt | typing.SupportsIndex, param: typing.SupportsInt | typing.SupportsIndex, n: typing.SupportsInt | typing.SupportsIndex) -> list`
-- `last_price(self, symbol: str | None = None) -> float`
-- `limit_buy(self, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None, tif: str = 'gtc') -> int`
-- `limit_sell(self, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None, tif: str = 'gtc') -> int`
-- `market_buy(self, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int`
-- `market_sell(self, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int`
-- `mid_price(self, symbol: str | None = None) -> float | None`
+- `last_price(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float`
+- `limit_buy(self, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None, tif: str = 'gtc') -> int`
+- `limit_sell(self, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None, tif: str = 'gtc') -> int`
+- `market_buy(self, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `market_sell(self, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `mid_price(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float | None`
 - `modify_order(self, order_id: typing.SupportsInt | typing.SupportsIndex, new_price: typing.SupportsFloat | typing.SupportsIndex, new_qty: typing.SupportsFloat | typing.SupportsIndex) -> None`
 - `on_bar(self, ctx: SymbolContext, bar: BarData) -> None`
 - `on_book_update(self, ctx: SymbolContext) -> None`
@@ -10339,15 +10402,15 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 - `on_touch(self, ctx: SymbolContext) -> None`
 - `on_trade(self, ctx: SymbolContext, trade: TradeData) -> None`
 - `order_status(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> int`
-- `pos(self, symbol: str | None = None) -> float`
-- `position(self, symbol: typing.SupportsInt | typing.SupportsIndex | None = None) -> float`
+- `pos(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float`
+- `position(self, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> float`
 - `set_bar_ring_capacity(self, n: typing.SupportsInt | typing.SupportsIndex) -> None`
-- `stop_limit(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, limit_price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int`
-- `stop_market(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int`
-- `take_profit_limit(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, limit_price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int`
-- `take_profit_market(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int`
-- `trailing_stop(self, side: str, offset: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int`
-- `trailing_stop_percent(self, side: str, callback_bps: typing.SupportsInt | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | None = None) -> int`
+- `stop_limit(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, limit_price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `stop_market(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `take_profit_limit(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, limit_price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `take_profit_market(self, side: str, trigger: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `trailing_stop(self, side: str, offset: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
+- `trailing_stop_percent(self, side: str, callback_bps: typing.SupportsInt | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, symbol: str | typing.SupportsInt | typing.SupportsIndex | None = None) -> int`
 - *property* `primary_symbol_name: str`
 - *property* `symbol_names: list[str]`
 - *property* `symbols: list[int]`
@@ -10619,8 +10682,8 @@ Volume Profile aggregator. Tracks volume distribution across price levels.
 
 **Members**
 
-- `run_bars(self, start_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], end_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0) -> list`
-- `run_csv(self, path: str, symbol: str) -> list`
+- `run_bars(self, start_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], end_time_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol: str | typing.SupportsInt | typing.SupportsIndex, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0) -> list`
+- `run_csv(self, path: str, symbol: str | typing.SupportsInt | typing.SupportsIndex) -> list`
 - `set_strategy_factory(self, factory: typing.Any) -> None`
 
 ## lrvx.targets
@@ -11039,7 +11102,7 @@ placed in `on_start` and a cancel sent from `on_stop` find it running.
 
 ### Order Emission — Shorthand
 
-These methods use the first registered symbol when `symbol` is omitted. `symbol` is a symbol name.
+These methods use the first registered symbol when `symbol` is omitted. `symbol` is a name (`"BTCUSDT"`), an exchange and a name (`"bybit:BTCUSDT"`), a `Symbol` or its id. A name that two of the strategy's symbols share raises [`E_SYM_002`](../../errors/E_SYM_002.md), an unknown one [`E_SYM_001`](../../errors/E_SYM_001.md).
 
 | Method | Description |
 |--------|-------------|
@@ -11091,7 +11154,7 @@ Quantities are checked the same way when the symbol was registered with a quanti
 
 ### Context Queries
 
-`symbol` defaults to the first registered symbol when omitted.
+`symbol` defaults to the first registered symbol when omitted, and is given as for the shorthand emits: a name, `"exchange:name"`, a `Symbol` or an id.
 
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
@@ -11242,8 +11305,8 @@ runner.stop()
 
 | Method | Description |
 |--------|-------------|
-| `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy |
-| `replace_strategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `on_stop` fires, the bridge's internal state survives, the new strategy's `on_start` fires afterwards. WebSocket / gRPC connections are unaffected |
+| `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy, and between `start()` and `stop()`: add strategies before the runner starts |
+| `replace_strategy(index, strategy)` | Swap the strategy at `index` while the runner goes on: `on_stop` of the old one, then `on_start` of the new one. Subscriptions, orders and positions stay. Market data that comes in between is kept and handed to the new strategy after its `on_start`; see [Hot-reload a strategy](../../how-to/strategy-hot-reload.md) |
 | `start()` | Start the runner |
 | `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
@@ -11263,11 +11326,11 @@ runner.stop()
 | `set_kill_switch(ks)` | Attach a `KillSwitch` |
 | `set_order_validator(ov)` | Attach an `OrderValidator` |
 | `set_market_data_recorder(recorder)` | Attach a `MarketDataRecorderHook` or `BinaryLogRecorderHook` |
-| `set_executor(executor)` | Replace the executor |
+| `set_executor(executor)` | Replace the executor. `TypeError` when it does not define `submit(order)`. A call it does not define is refused, see `[unsupported_by_executor]` [below](#reading-why-a-signal-went-nowhere) |
 | `order_closed(order_id)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired) |
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
-| `drain()` | Wait until a threaded runner's strategies have been handed everything published so far |
+| `drain()` | Wait until the strategies have been handed everything published so far, the market data kept during a `replace_strategy` included |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
@@ -11365,6 +11428,7 @@ Every emit method (`market_buy`, `limit_sell`, `stop_market`, `cancel_order`, `m
 | `[order_validator]` | `OrderValidator.validate` returned `False` |
 | `[risk_manager]` | `RiskManager.allow` returned `False` |
 | `[unknown_order]` | a `modify_order` named an order the runner has no record of |
+| `[unsupported_by_executor]` | the executor does not define the method the signal needs: `cancel` for a cancel, `replace` for a modify, `submit_oco` for an OCO. Nothing was sent and the order stays as it was. A cancel-all without `cancel_all` is sent as a `cancel` for every order at work on the symbol. The log carries the reason as a warning too |
 
 A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
 
@@ -11378,7 +11442,7 @@ What is put to the gates depends on what runs the strategy:
 | `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
 | Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
 
-`on_signal` is an observer: a runner created without one gates and forwards its signals the same way.
+`on_signal` is an observer: a runner created with `on_signal=None` gates and forwards its signals the same way. An exception it raises is written to the log as an error and the order goes on to the executor.
 
 ```python
 def on_trade(self, ctx, trade):
@@ -11401,7 +11465,7 @@ snapshot and delta. A hook that does not define it is not called for tops.
 
 | Method | Description |
 |--------|-------------|
-| `attach_trace_recorder(recorder)` | Auto-capture every signal into a `.lrvxrun` recorder |
+| `attach_trace_recorder(recorder)` | Auto-capture every signal into a `.lrvxrun` recorder, on a synchronous and on a threaded runner. A record that cannot be written is reported in the log and does not hold the order back |
 | `set_trace_feed_ts_ns(feed_ts_ns)` | Stamp every recorded signal with this `feed_ts_ns` until the next call |
 | `trace_order_event(order_id, parent_signal_id, symbol_id, event_kind, side, order_type, price, qty, flags=0)` | Mirror an order event into the attached recorder |
 | `trace_fill(order_id, fill_id, price, qty, fee, symbol_id, side, liquidity=0)` | Mirror a fill into the attached recorder |
@@ -13347,8 +13411,9 @@ Batched book writer. Takes the same `(headers, levels)` pair that
 `DataReader.read_book_updates()` returns, so a read/write round-trip is
 lossless: `event_type` is the record byte, `0` snapshot, `1` delta, `2` top.
 Rows from `MergedTapeReader.read_books()` carry frame types (`2`, `3`, `6`) in
-the same field and need mapping first. A row with `event_type` above `2`
-raises `ValueError` before anything is written.
+the same field and need mapping first. A row with `event_type` above `2`,
+or one whose levels reach past the end of `levels`, raises `ValueError` before
+anything is written.
 
 #### `write_option_quotes(exchange_ts_ns, recv_ts_ns, mark_prices, index_prices, ivs, open_interest, symbol_ids, bid_prices=None, ask_prices=None, underlying_prices=None, bid_sizes=None, ask_sizes=None, bid_ivs=None, ask_ivs=None) -> int`
 

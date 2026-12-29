@@ -215,10 +215,13 @@ class BacktestRunner : public ISignalHandler
   void setKillSwitch(IKillSwitch* ks) noexcept { _killSwitch = ks; }
   void setPnLTracker(IPnLTracker* tracker) noexcept { _pnlTracker = tracker; }
 
-  /// A signal a pre-trade gate dropped. `gate` reads "kill switch", "order
-  /// validator" or "risk manager"; `token` is the same with an underscore;
-  /// `detail` is the reason the order validator gave, empty otherwise. A
-  /// dropped Modify carries the symbol and side of the order it names.
+  /// A signal a pre-trade gate dropped, or the custom executor has no call
+  /// for (IOrderExecutor::implements). `gate` reads "kill switch", "order
+  /// validator", "risk manager" or "executor"; `token` is the same with an
+  /// underscore, "unsupported_by_executor" for the last; `detail` is the
+  /// reason the order validator gave or the call that is missing, empty
+  /// otherwise. A Modify a gate dropped carries the symbol and side of the
+  /// order it names.
   struct SignalDrop
   {
     const Signal& signal;
@@ -228,7 +231,7 @@ class BacktestRunner : public ISignalHandler
   };
   using SignalDropHandler = std::function<void(const SignalDrop&)>;
 
-  /// Called once for every signal a gate drops, on the thread that emitted
+  /// Called once for every signal that is dropped, on the thread that emitted
   /// it, before onSignal returns. An OCO whose either leg is refused is one
   /// drop. Unset: a drop is silent.
   void setSignalDropHandler(SignalDropHandler handler) { _onSignalDrop = std::move(handler); }
@@ -415,6 +418,7 @@ class BacktestRunner : public ISignalHandler
   // `order` as the gates' rule for the Modify `sig` reads it.
   OrderAtWork atWork(const Order& order, const Signal& sig) const;
   bool passesPreTradeGate(const Order& order, const Signal& signal);
+  bool canTake(const IOrderExecutor& executor, ExecutorCall call, const Signal& signal);
   SignalDropHandler _onSignalDrop;
   // Routes an executor's order events into the position tracker, PnL
   // tracker and listener chain. Applied to the built-in executor in the

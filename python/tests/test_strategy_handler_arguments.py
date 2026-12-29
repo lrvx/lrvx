@@ -254,28 +254,32 @@ class HandlerTest(unittest.TestCase):
 
 # The fields of every event of feed() that are not empty. An order_id is
 # the place in s.ids, counted from 1.
-_BOOK = {"symbol_id": 1, "best_bid": 100.0, "best_ask": 102.0, "mid_price": 101.0,
+_BOOK = {"symbol_id": 1, "symbol": "AAA", "best_bid": 100.0, "best_ask": 102.0, "mid_price": 101.0,
          "last_update_ns": T0 + 1, "last_touch_ns": T0 + 1}
 _TRADED = {**_BOOK, "last_trade_price": 101.5, "last_update_ns": T0 + 2}
 _LONG = {**_TRADED, "position": 2.0, "entry_price": 100.0, "unrealized_pnl": 2.0}
 _BAR = {**_LONG, "last_trade_price": 12.0, "last_update_ns": T0 + 4, "bars_in_position": 1}
-_NO_BID = {"symbol_id": 1, "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
+_NO_BID = {"symbol_id": 1, "symbol": "AAA",
+           "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
            "last_trade_price": 12.0, "position": 2.0, "entry_price": 100.0,
            "unrealized_pnl": -176.0, "bars_in_position": 1}
-_FLAT = {"symbol_id": 1, "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
+_FLAT = {"symbol_id": 1, "symbol": "AAA",
+         "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
          "last_trade_price": 12.0}
-_EMPTY = {"symbol_id": 1, "last_update_ns": T0 + 8, "last_touch_ns": T0 + 8,
+_EMPTY = {"symbol_id": 1, "symbol": "AAA", "last_update_ns": T0 + 8, "last_touch_ns": T0 + 8,
           "last_trade_price": 12.0}
 LIVE_VALUES = [
     ("on_book_update", _BOOK),
     ("on_touch", _BOOK),
-    ("on_trade", _TRADED, {"symbol": 1, "price": 101.5, "quantity": 3.0, "is_buy": True,
+    ("on_trade", _TRADED, {"symbol": 1, "symbol_name": "AAA",
+                           "price": 101.5, "quantity": 3.0, "is_buy": True,
                            "side": "buy", "timestamp_ns": T0 + 2, "exchange_ts_ns": T0 + 2}),
     ("on_fill", _LONG, {"order_id": 1, "symbol_id": 1, "side": "buy", "order_type": "limit",
                         "status": "PARTIALLY_FILLED", "fill_qty": 2.0, "fill_price": 100.0,
                         "exchange_ts_ns": T0 + 3, "last_fill_at_ns": T0 + 3, "is_maker": True,
                         "fill_role": "maker"}),
-    ("on_bar", _BAR, {"symbol": 1, "bar_type": 1, "bar_type_param": 60, "open": 10.0,
+    ("on_bar", _BAR, {"symbol": 1, "symbol_name": "AAA",
+                      "bar_type": 1, "bar_type_param": 60, "open": 10.0,
                       "high": 14.0, "low": 9.0, "close": 12.0, "volume": 6.0, "buy_volume": 5.0,
                       "start_time_ns": T0, "end_time_ns": T0 + 4, "close_reason": 2}),
     ("on_order_update", _BAR, {"order_id": 2, "symbol_id": 1, "side": "buy",
@@ -293,9 +297,10 @@ LIVE_VALUES = [
                                  "order_type": "limit", "status": "ACCEPTED",
                                  "exchange_ts_ns": T0 + 9}),
     ("on_bar", {**_EMPTY, "last_trade_price": 20.0, "last_update_ns": 0},
-     {"symbol": 1, "open": 20.0, "high": 20.0, "low": 20.0, "close": 20.0}),
+     {"symbol": 1, "symbol_name": "AAA", "open": 20.0, "high": 20.0, "low": 20.0, "close": 20.0}),
     ("on_trade", {**_EMPTY, "last_trade_price": 99.5, "last_update_ns": T0 + 10},
-     {"symbol": 1, "price": 99.5, "quantity": 4.0, "side": "sell", "timestamp_ns": T0 + 10,
+     {"symbol": 1, "symbol_name": "AAA",
+      "price": 99.5, "quantity": 4.0, "side": "sell", "timestamp_ns": T0 + 10,
       "exchange_ts_ns": T0 + 10}),
 ]
 
@@ -327,7 +332,8 @@ class LiveValuesTests(HandlerTest):
     def test_position_kinds(self) -> None:
         """What the second order hears when the bid goes from 100 to its price."""
         now = T0 + 3 * SEC
-        ctx = {"symbol_id": 1, "best_bid": 100.0, "best_ask": 101.0, "mid_price": 100.5,
+        ctx = {"symbol_id": 1, "symbol": "AAA",
+               "best_bid": 100.0, "best_ask": 101.0, "mid_price": 100.5,
                "last_trade_price": 100.0, "last_update_ns": now - SEC // 2,
                "last_touch_ns": now - SEC}
         event = {"symbol_id": 1, "side": "buy", "order_type": "limit", "exchange_ts_ns": now}

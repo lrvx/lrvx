@@ -34,7 +34,7 @@ def test_venue_stack_executor_is_refused_with_guidance() -> None:
 
 def test_custom_executor_overload_still_accepted() -> None:
     class NullExecutor(lrvx.Executor):
-        def submit_order(self, order) -> None:  # noqa: ANN001
+        def submit(self, order) -> None:  # noqa: ANN001
             pass
 
     bt = _runner()

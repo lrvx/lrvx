@@ -19,8 +19,13 @@ to it.
   `resample("…", …)`) for a name that was never loaded.
 - `BacktestRunner.run_csv()`, `run_ohlcv()` and `WalkForwardRunner` when
   the `symbol` argument is not in the `SymbolRegistry` they were built with.
-- `Strategy` methods that take a symbol name (`market_buy(symbol="…")`,
-  `position("…")`) when the strategy was not created for that symbol.
+- `Strategy` methods that take a symbol (`market_buy(..., symbol="…")`,
+  `position("…")`) when the strategy was not created for a symbol of that name.
+
+With `BacktestRunner`, `WalkForwardRunner` and `Strategy` a symbol is given by
+name (`"BTCUSDT"`), by exchange and name (`"bybit:BTCUSDT"`), by id or as the
+`Symbol` that `add_symbol` returned. A name that two exchanges list is
+[`E_SYM_002`](E_SYM_002.md).
 
 ## How to fix
 

@@ -1025,6 +1025,13 @@ class PyDataWriter
                               std::to_string(h[i].event_type) +
                               "; it takes the record byte, 0 snapshot, 1 delta or 2 top");
       }
+      const uint64_t end = uint64_t{h[i].level_offset} + h[i].bid_count + h[i].ask_count;
+      if (end > static_cast<uint64_t>(levels.size()))
+      {
+        throw py::value_error("write_books: headers[" + std::to_string(i) +
+                              "] takes its levels up to " + std::to_string(end) +
+                              ", and levels has " + std::to_string(levels.size()));
+      }
     }
     std::vector<lrvx::replay::BookLevel> scratch;
     uint64_t written = 0;

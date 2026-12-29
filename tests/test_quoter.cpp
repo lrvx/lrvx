@@ -87,11 +87,28 @@ TEST(QuoterTest, LargeInventoryKeepsQuotesPositive)
 
 TEST(QuoterTest, ShouldRequoteRespectsTolerance)
 {
-  Price a = Price::fromDouble(100.0);
-  Price near = Price::fromRaw(a.raw() + 3);   // 3 ticks away
-  Price far = Price::fromRaw(a.raw() + 100);  // 100 ticks away
-  EXPECT_FALSE(Quoter::shouldRequote(a, near, 5));
-  EXPECT_TRUE(Quoter::shouldRequote(a, far, 5));
+  const Price tick = Price::fromDouble(0.01);
+  const Price resting = Price::fromDouble(100.0);
+  EXPECT_FALSE(Quoter::shouldRequote(resting, Price::fromDouble(100.05), tick, 5));
+  EXPECT_FALSE(Quoter::shouldRequote(resting, Price::fromDouble(99.95), tick, 5));
+  EXPECT_TRUE(Quoter::shouldRequote(resting, Price::fromDouble(100.051), tick, 5));
+  EXPECT_TRUE(Quoter::shouldRequote(resting, Price::fromDouble(99.94), tick, 5));
+  EXPECT_FALSE(Quoter::shouldRequote(resting, resting, tick, 0));
+  EXPECT_TRUE(Quoter::shouldRequote(resting, Price::fromDouble(100.01), tick, 0));
+}
+
+TEST(QuoterTest, LeavesOutBidsAtZeroAndBelow)
+{
+  // Offsets of 50%, 100% and 150%: only the first bid is above zero.
+  const auto levels = q(5000, 3, 5000, 0.0).quotes(Price::fromDouble(100.0), Quantity{});
+  std::vector<double> bids;
+  std::vector<double> asks;
+  for (const auto& level : levels)
+  {
+    (level.side == Side::BUY ? bids : asks).push_back(level.price.toDouble());
+  }
+  EXPECT_EQ(bids, std::vector<double>({50.0}));
+  EXPECT_EQ(asks, std::vector<double>({150.0, 200.0, 250.0}));
 }
 
 }  // namespace

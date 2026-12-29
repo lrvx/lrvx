@@ -393,8 +393,9 @@ Batched book writer. Takes the same `(headers, levels)` pair that
 `DataReader.read_book_updates()` returns, so a read/write round-trip is
 lossless: `event_type` is the record byte, `0` snapshot, `1` delta, `2` top.
 Rows from `MergedTapeReader.read_books()` carry frame types (`2`, `3`, `6`) in
-the same field and need mapping first. A row with `event_type` above `2`
-raises `ValueError` before anything is written.
+the same field and need mapping first. A row with `event_type` above `2`,
+or one whose levels reach past the end of `levels`, raises `ValueError` before
+anything is written.
 
 #### `write_option_quotes(exchange_ts_ns, recv_ts_ns, mark_prices, index_prices, ivs, open_interest, symbol_ids, bid_prices=None, ask_prices=None, underlying_prices=None, bid_sizes=None, ask_sizes=None, bid_ivs=None, ask_ivs=None) -> int`
 

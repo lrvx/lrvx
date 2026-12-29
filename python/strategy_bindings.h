@@ -44,6 +44,8 @@
 #include "lrvx/util/ohlcv_csv.h"
 #include "replay_bindings.h"
 #include "run_lease.h"
+#include "swap_queue.h"
+#include "symbol_names.h"
 #include "types_bindings.h"
 
 #include <algorithm>
@@ -133,6 +135,7 @@ inline PySymbolCtx toPySymbolCtx(const SymbolContext& c)
 {
   PySymbolCtx pc{};
   pc.symbol_id = c.symbolId;
+  pc.symbol = c.symbolName;
   pc.position = c.position.toDouble();
   pc.last_trade_price = c.lastTradePrice.toDouble();
   // The touch, not book.bestBid()/bestAsk(): it also follows the TOP_OF_BOOK
@@ -453,22 +456,31 @@ class PyStrategyBase
     return status ? static_cast<int32_t>(*status) : -1;
   }
 
-  double position(std::optional<uint32_t> symbol = std::nullopt) const
+  double position(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
       return 0.0;
     }
-    return _bridge->position(symbol.value_or(_symbols[0])).toDouble();
+    return _bridge->position(_resolve(symbol)).toDouble();
   }
 
-  PySymbolCtx ctx(std::optional<uint32_t> symbol = std::nullopt) const
+  PySymbolCtx ctx(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
       return {};
     }
-    return toPySymbolCtx(_bridge->ctx(symbol.value_or(_symbols[0])));
+    const SymbolId id = _resolve(symbol);
+    PySymbolCtx pc = toPySymbolCtx(_bridge->ctx(id));
+    if (pc.symbol.empty())
+    {
+      if (const auto info = _bridge->registry().getSymbolInfo(id))
+      {
+        pc.symbol = info->symbol;
+      }
+    }
+    return pc;
   }
 
   const std::vector<uint32_t>& symbols() const { return _symbols; }
@@ -487,75 +499,75 @@ class PyStrategyBase
   }
 
   // ------------------------------------------------------------------
-  // Ergonomic API: string symbols, kwargs, no emit_ prefix
+  // Ergonomic API: symbols by name, number or Symbol; kwargs; no emit_ prefix
   // ------------------------------------------------------------------
 
-  uint64_t market_buy(double qty, std::optional<std::string> symbol = std::nullopt)
+  uint64_t market_buy(double qty, const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_market_buy(_resolve(symbol), qty);
   }
 
-  uint64_t market_sell(double qty, std::optional<std::string> symbol = std::nullopt)
+  uint64_t market_sell(double qty, const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_market_sell(_resolve(symbol), qty);
   }
 
-  uint64_t limit_buy(double price, double qty, std::optional<std::string> symbol = std::nullopt,
+  uint64_t limit_buy(double price, double qty, const std::optional<SymbolArg>& symbol = std::nullopt,
                      const std::string& tif = "gtc")
   {
     return emit_limit_buy_tif(_resolve(symbol), price, qty, tif);
   }
 
-  uint64_t limit_sell(double price, double qty, std::optional<std::string> symbol = std::nullopt,
+  uint64_t limit_sell(double price, double qty, const std::optional<SymbolArg>& symbol = std::nullopt,
                       const std::string& tif = "gtc")
   {
     return emit_limit_sell_tif(_resolve(symbol), price, qty, tif);
   }
 
   uint64_t stop_market(const std::string& side, double trigger, double qty,
-                       std::optional<std::string> symbol = std::nullopt)
+                       const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_stop_market(_resolve(symbol), side, trigger, qty);
   }
 
   uint64_t stop_limit(const std::string& side, double trigger, double limit_price, double qty,
-                      std::optional<std::string> symbol = std::nullopt)
+                      const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_stop_limit(_resolve(symbol), side, trigger, limit_price, qty);
   }
 
   uint64_t take_profit_market(const std::string& side, double trigger, double qty,
-                              std::optional<std::string> symbol = std::nullopt)
+                              const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_take_profit_market(_resolve(symbol), side, trigger, qty);
   }
 
   uint64_t take_profit_limit(const std::string& side, double trigger, double limit_price,
-                             double qty, std::optional<std::string> symbol = std::nullopt)
+                             double qty, const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_take_profit_limit(_resolve(symbol), side, trigger, limit_price, qty);
   }
 
   uint64_t trailing_stop(const std::string& side, double offset, double qty,
-                         std::optional<std::string> symbol = std::nullopt)
+                         const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_trailing_stop(_resolve(symbol), side, offset, qty);
   }
 
   uint64_t trailing_stop_percent(const std::string& side, int32_t callback_bps, double qty,
-                                 std::optional<std::string> symbol = std::nullopt)
+                                 const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_trailing_stop_percent(_resolve(symbol), side, callback_bps, qty);
   }
 
-  uint64_t close_position(std::optional<std::string> symbol = std::nullopt)
+  uint64_t close_position(const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_close_position(_resolve(symbol));
   }
 
   void cancel_order(uint64_t order_id) { emit_cancel(order_id); }
 
-  void cancel_all_orders(std::optional<std::string> symbol = std::nullopt)
+  void cancel_all_orders(const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     emit_cancel_all(_resolve(symbol));
   }
@@ -568,12 +580,12 @@ class PyStrategyBase
     emit_modify(order_id, new_price, new_qty);
   }
 
-  double pos(std::optional<std::string> symbol = std::nullopt) const
+  double pos(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     return position(_resolve(symbol));
   }
 
-  double last_price(std::optional<std::string> symbol = std::nullopt) const
+  double last_price(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -583,7 +595,7 @@ class PyStrategyBase
   }
 
   // None when there is no quote (no book yet, or an empty side); 0.0 is a price.
-  std::optional<double> best_bid(std::optional<std::string> symbol = std::nullopt) const
+  std::optional<double> best_bid(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -593,7 +605,7 @@ class PyStrategyBase
     return bid ? std::optional<double>(bid->price.toDouble()) : std::nullopt;
   }
 
-  std::optional<double> best_ask(std::optional<std::string> symbol = std::nullopt) const
+  std::optional<double> best_ask(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -603,7 +615,7 @@ class PyStrategyBase
     return ask ? std::optional<double>(ask->price.toDouble()) : std::nullopt;
   }
 
-  std::optional<double> mid_price(std::optional<std::string> symbol = std::nullopt) const
+  std::optional<double> mid_price(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -613,7 +625,7 @@ class PyStrategyBase
     return mid ? std::optional<double>(mid->toDouble()) : std::nullopt;
   }
 
-  std::optional<double> entry_price(std::optional<std::string> symbol = std::nullopt) const
+  std::optional<double> entry_price(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -623,7 +635,7 @@ class PyStrategyBase
     return entry ? std::optional<double>(entry->toDouble()) : std::nullopt;
   }
 
-  uint32_t bars_in_position(std::optional<std::string> symbol = std::nullopt) const
+  uint32_t bars_in_position(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -720,8 +732,7 @@ class PyStrategyBase
 
   std::vector<uint32_t> _symbols;
   std::vector<std::string> _symbolNames;
-  std::unordered_map<std::string, uint32_t> _symbolMap;
-  std::unordered_map<uint32_t, std::string> _reverseMap;
+  lrvx::SymbolNames _names;
   lrvx::Leased<BridgeStrategy*> _bridge;
   std::optional<size_t> _barRingCapacity;
 
@@ -753,45 +764,29 @@ class PyStrategyBase
       return;
     }
     _symbolNames.clear();
-    _symbolMap.clear();
-    _reverseMap.clear();
+    _names.clear();
     const auto& reg = _bridge->registry();
     for (uint32_t id : _symbols)
     {
       auto [exchange, name] = reg.getSymbolName(id);
       _symbolNames.push_back(name);
-      _symbolMap[name] = id;
-      _reverseMap[id] = name;
+      _names.add(id, exchange, name);
     }
   }
 
-  uint32_t _resolve(std::optional<std::string> symbol) const
+  // The strategy's first symbol when none is given.
+  uint32_t _resolve(const std::optional<SymbolArg>& symbol) const
   {
-    if (!symbol.has_value())
+    if (!symbol)
     {
       return _symbols.empty() ? 0 : _symbols[0];
     }
-    auto it = _symbolMap.find(symbol.value());
-    if (it != _symbolMap.end())
+    if (const SymbolId* id = std::get_if<SymbolId>(&*symbol))
     {
-      return it->second;
+      return *id;
     }
-    throw lrvx::LrvxError(
-        "E_SYM_001",
-        "Symbol '" + symbol.value() +
-            "' is not registered with this strategy. Pass it in "
-            "Strategy(symbols).");
-  }
-
-  uint32_t _resolve(std::optional<uint32_t> symbol) const
-  {
-    return symbol.value_or(_symbols.empty() ? 0 : _symbols[0]);
-  }
-
-  std::string _reverseLookup(uint32_t id) const
-  {
-    auto it = _reverseMap.find(id);
-    return it != _reverseMap.end() ? it->second : "";
+    return _names.idOf(std::get<std::string>(*symbol),
+                       " with this strategy. Pass it in Strategy(symbols).");
   }
 };
 
@@ -855,25 +850,12 @@ class PyStrategyTrampoline : public PyStrategyBase
   }
 };
 
-inline PyTradeData toPyTrade(const TradeEvent& event)
-{
-  const Trade& trade = event.trade;
-  PyTradeData pt{};
-  pt.symbol = trade.symbol;
-  pt.price = trade.price.toDouble();
-  pt.quantity = trade.quantity.toDouble();
-  pt.is_buy = trade.isBuy;
-  pt.side = trade.isBuy ? "buy" : "sell";
-  pt.timestamp_ns = trade.exchangeTsNs.raw();
-  pt.exchange_ts_ns = trade.exchangeTsNs.raw();
-  return pt;
-}
-
-inline PyBarData toPyBar(const BarEvent& event)
+inline PyBarData toPyBar(const BarEvent& event, const std::string& symbolName)
 {
   const Bar& bar = event.bar;
   PyBarData pb{};
   pb.symbol = event.symbol;
+  pb.symbol_name = symbolName;
   pb.bar_type = static_cast<uint8_t>(event.barType);
   pb.bar_type_param = event.barTypeParam;
   pb.open = bar.open.toDouble();
@@ -984,6 +966,7 @@ struct PyStrategyHost final : public BridgeStrategy
   std::atomic<uint32_t> looked_up{0};
   std::atomic<uint32_t> missing{0};
   std::shared_ptr<lrvx::RunLease> lease;
+  lrvx::SwapQueue swap;
   std::tuple<lrvx::ReusableArgument<PySymbolCtx>, lrvx::ReusableArgument<PyTradeData>,
              lrvx::ReusableArgument<PyBarData>, lrvx::ReusableArgument<PyOrderEventData>>
       arguments;
@@ -1037,17 +1020,103 @@ struct PyStrategyHost final : public BridgeStrategy
     {
       return;
     }
+    withGil([&]
+            { callHandler(handler, fn); });
+  }
+
+  template <typename Fn>
+  void withGil(Fn&& fn)
+  {
     if (with_gil || (lease && lease->released()))
     {
       const lrvx::PythonCall call;
-      lookUp(handler);
-      lrvx::guardCallback(fn, kHandlerNames[handler]);
+      fn();
     }
     else
     {
-      lookUp(handler);
-      lrvx::guardCallback(fn, kHandlerNames[handler]);
+      fn();
     }
+  }
+
+  template <typename Fn>
+  void callHandler(Handler handler, Fn&& fn)
+  {
+    lookUp(handler);
+    lrvx::guardCallback(fn, kHandlerNames[handler]);
+  }
+
+  // The lock of the symbol, which its handlers run under. The thread that
+  // feeds a synchronous runner holds the GIL, and a handler on another thread
+  // may have the lock and wait for the GIL, so this one never waits for the
+  // lock holding it.
+  auto enter(SymbolId symbol)
+  {
+    auto& lock = lockFor(symbol);
+    std::unique_lock held(lock, std::try_to_lock);
+    while (!held)
+    {
+      std::optional<py::gil_scoped_release> nogil;
+      if (PyGILState_Check() != 0)
+      {
+        nogil.emplace();
+      }
+      {
+        const std::lock_guard freed(lock);
+      }
+      nogil.reset();
+      static_cast<void>(held.try_lock());
+    }
+    return held;
+  }
+
+  // dispatch() for market data, which waits while the strategy is replaced.
+  // `arguments` makes the handler's arguments, as they are when the event
+  // comes.
+  template <typename... Args, typename Make>
+  void dispatchMarketData(Handler handler, void (PyStrategyBase::*method)(const Args&...),
+                          SymbolId symbol, Make&& arguments)
+  {
+    if (isMissing(handler))
+    {
+      return;
+    }
+    withGil(
+        [&]
+        {
+          if (!swap.keep([&]
+                         { return later(handler, method, symbol, arguments()); }))
+          {
+            callHandler(handler, [&]
+                        { std::apply([&](Args&&... args)
+                                     { call(handler, method, std::move(args)...); },
+                                     arguments()); });
+          }
+        });
+  }
+
+  template <typename... Args>
+  lrvx::SwapQueue::Call later(Handler handler, void (PyStrategyBase::*method)(const Args&...),
+                              SymbolId symbol, std::tuple<Args...> arguments)
+  {
+    return [this, handler, method, symbol, arguments = std::move(arguments)]
+    {
+      // As on a thread that feeds the runner: with the GIL for the synchronous
+      // one, without it for the threaded one.
+      std::optional<py::gil_scoped_acquire> gil;
+      if (!with_gil)
+      {
+        gil.emplace();
+      }
+      const auto held = enter(symbol);
+      dispatchMarketData(handler, method, symbol, [&]
+                         { return arguments; });
+    };
+  }
+
+  void forgetHandlers()
+  {
+    looked_up.store(0, std::memory_order_release);
+    missing.store(0, std::memory_order_release);
   }
 
   bool isMissing(Handler handler) const
@@ -1070,7 +1139,9 @@ struct PyStrategyHost final : public BridgeStrategy
     const bool own = !py::isinstance<py::function>(found) ||
                      !py::reinterpret_borrow<py::function>(found).is_cpp_function();
     // Reading an attribute can run Python code, and that can replace the strategy.
-    if (strategy.load(std::memory_order_acquire) != s)
+    // Nothing is remembered during a swap: the new strategy is ready once its
+    // on_start is over.
+    if (strategy.load(std::memory_order_acquire) != s || swap.swapping())
     {
       return;
     }
@@ -1081,12 +1152,23 @@ struct PyStrategyHost final : public BridgeStrategy
     looked_up.fetch_or(bit, std::memory_order_acq_rel);
   }
 
-  // Atomically swap the user-facing strategy. Old strategy.on_stop
-  // fires before the swap, new strategy.on_start fires after. Bus
-  // subscriptions, in-flight orders and the state the engine keeps for the
-  // strategy survive untouched.
+  // on_stop of the old strategy, on_start of the new one, and from the one to
+  // the other no market data for either (swap_queue.h). Subscriptions, orders
+  // and the state the engine keeps for the strategy stay as they are, and the
+  // events of orders are delivered throughout.
   void replace_strategy(PyStrategyBase* new_strat)
   {
+    if (!swap.begin())
+    {
+      throw LrvxError("E_VAL_002",
+                      "replace_strategy: another thread is replacing this strategy already");
+    }
+    struct End
+    {
+      SwapQueue& swap;
+      ~End() { swap.end(); }
+    } const end{swap};
+    forgetHandlers();
     PyStrategyBase* old = strategy.load(std::memory_order_acquire);
     auto fire_lifecycle = [this](PyStrategyBase* s, bool start)
     {
@@ -1109,8 +1191,6 @@ struct PyStrategyHost final : public BridgeStrategy
     };
     fire_lifecycle(old, false);
     new_strat->_initBridge(this, lease);
-    looked_up.store(0, std::memory_order_release);
-    missing.store(0, std::memory_order_release);
     strategy.store(new_strat, std::memory_order_release);
     strategy_object = objectOf(new_strat);
     fire_lifecycle(new_strat, true);
@@ -1135,33 +1215,61 @@ struct PyStrategyHost final : public BridgeStrategy
 
   void stop() override
   {
+    swap.discard();
     dispatch(OnStop, [this]
              { strategy.load(std::memory_order_acquire)->on_stop(); });
+  }
+
+  void onTrade(const TradeEvent& event) override
+  {
+    swap.awaitDelivery();
+    const auto held = enter(event.trade.symbol);
+    BridgeStrategy::onTrade(event);
+  }
+
+  void onBookUpdate(const BookUpdateEvent& event) override
+  {
+    swap.awaitDelivery();
+    const auto held = enter(event.update.symbol);
+    BridgeStrategy::onBookUpdate(event);
+  }
+
+  void onBar(const BarEvent& event) override
+  {
+    swap.awaitDelivery();
+    const auto held = enter(event.symbol);
+    BridgeStrategy::onBar(event);
+  }
+
+  void onOrderEvent(const OrderEvent& event) override
+  {
+    const auto held = enter(event.order.symbol);
+    BridgeStrategy::onOrderEvent(event);
   }
 
  protected:
   void onSymbolTrade(SymbolContext& c, const TradeEvent& event) override
   {
-    dispatch(OnTrade, [&]
-             { call(OnTrade, &PyStrategyBase::on_trade, toPySymbolCtx(c), toPyTrade(event)); });
+    dispatchMarketData(OnTrade, &PyStrategyBase::on_trade, c.symbolId, [&]
+                       { return std::tuple(toPySymbolCtx(c), toPyTrade(event, c.symbolName)); });
   }
 
   void onSymbolBook(SymbolContext& c, const BookUpdateEvent& /*event*/) override
   {
-    dispatch(OnBookUpdate, [&]
-             { call(OnBookUpdate, &PyStrategyBase::on_book_update, toPySymbolCtx(c)); });
+    dispatchMarketData(OnBookUpdate, &PyStrategyBase::on_book_update, c.symbolId, [&]
+                       { return std::tuple(toPySymbolCtx(c)); });
   }
 
   void onSymbolTouch(SymbolContext& c, const BookUpdateEvent& /*event*/) override
   {
-    dispatch(OnTouch, [&]
-             { call(OnTouch, &PyStrategyBase::on_touch, toPySymbolCtx(c)); });
+    dispatchMarketData(OnTouch, &PyStrategyBase::on_touch, c.symbolId, [&]
+                       { return std::tuple(toPySymbolCtx(c)); });
   }
 
   void onSymbolBar(SymbolContext& c, const BarEvent& event) override
   {
-    dispatch(OnBar, [&]
-             { call(OnBar, &PyStrategyBase::on_bar, toPySymbolCtx(c), toPyBar(event)); });
+    dispatchMarketData(OnBar, &PyStrategyBase::on_bar, c.symbolId, [&]
+                       { return std::tuple(toPySymbolCtx(c), toPyBar(event, c.symbolName)); });
   }
 
   void onSymbolFill(SymbolContext& c, const OrderEvent& event) override
@@ -1215,11 +1323,10 @@ class PyRunner
     }
     else
     {
-      _sync = std::make_unique<Runner>([this](const Signal& signal)
-                                       { _on_signal(pySignalFromCxx(signal)); });
+      _sync = std::make_unique<Runner>(onSignal());
     }
     signals().setRefusalHandler([](const SignalRefusal& refusal)
-                                { noteLastError(refusal.reason); });
+                                { noteDroppedSignal(refusal.token, refusal.reason); });
   }
 
   // The threads of the engine need the GIL to finish.
@@ -1237,12 +1344,7 @@ class PyRunner
     {
       if (_live)
       {
-        _live->addStrategy(*host,
-                           [this](const Signal& signal)
-                           {
-                             const py::gil_scoped_acquire gil;
-                             _on_signal(pySignalFromCxx(signal));
-                           });
+        _live->addStrategy(*host, onSignal());
       }
       else
       {
@@ -1327,7 +1429,7 @@ class PyRunner
 
   void set_market_data_recorder(std::shared_ptr<PyMarketDataRecorderHook> hook)
   {
-    attachRecorder<cxx_adapters::PyMarketDataRecorderCxxAdapter>(std::move(hook));
+    attachRecorder<cxx_adapters::PyMarketDataRecorderCxxAdapter>(std::move(hook), *_reg);
   }
 
   // The built-in `.lrvx` recorder, in the slot the Python hook uses.
@@ -1363,20 +1465,21 @@ class PyRunner
   // A synchronous runner has delivered everything by the time a call returns.
   void drain()
   {
-    if (_live)
+    const py::gil_scoped_release nogil;
+    do
     {
-      const py::gil_scoped_release nogil;
-      _live->drain();
-    }
+      if (_live)
+      {
+        _live->drain();
+      }
+    } while (std::ranges::any_of(_hosts, [](const auto& host)
+                                 { return host->swap.awaitSwap(); }));
   }
 
   void attach_trace_recorder(run::TraceRecorder* recorder)
   {
-    if (_sync)
-    {
-      // Python owns it and keeps it alive as long as this runner.
-      signals().setTraceRecorder({recorder, [](run::TraceRecorder*) {}});
-    }
+    // Python owns it and keeps it alive as long as this runner.
+    signals().setTraceRecorder({recorder, [](run::TraceRecorder*) {}});
   }
 
   void set_trace_feed_ts_ns(int64_t ts_ns) { signals().setTraceFeedTsNs(ts_ns); }
@@ -1775,14 +1878,37 @@ class PyRunner
   LiveHost& liveHost() { return _live ? static_cast<LiveHost&>(*_live) : *_sync; }
   SignalPath& signals() { return liveHost().signals(); }
 
-  template <typename Adapter, typename Hook>
-  void attachRecorder(std::shared_ptr<Hook> hook)
+  // on_signal only watches: what it raises goes to the log, and the order on
+  // to the executor. Empty when Python gave None.
+  SignalPath::Observer onSignal()
+  {
+    if (_on_signal.is_none())
+    {
+      return {};
+    }
+    const auto show = [this](const Signal& signal)
+    { _on_signal(pySignalFromCxx(signal)); };
+    if (_live)
+    {
+      return [show](const Signal& signal)
+      { invokeUnderGil([&]
+                       { show(signal); },
+                       "on_signal"); };
+    }
+    return [show](const Signal& signal)
+    { guardCallback([&]
+                    { show(signal); },
+                    "on_signal"); };
+  }
+
+  template <typename Adapter, typename Hook, typename... Args>
+  void attachRecorder(std::shared_ptr<Hook> hook, const Args&... args)
   {
     if (hook != nullptr && hook == _recorder)
     {
       return;
     }
-    liveHost().setMarketDataRecorder(hook ? std::make_shared<Adapter>(hook) : nullptr);
+    liveHost().setMarketDataRecorder(hook ? std::make_shared<Adapter>(hook, args...) : nullptr);
     _recorder = std::move(hook);
   }
 
@@ -1961,8 +2087,9 @@ class PyBacktestRunner
     _runner->setSignalDropHandler(
         [](const BacktestRunner::SignalDrop& drop)
         {
-          noteLastError(droppedSignalReason(drop.signal, drop.gate, drop.token, drop.detail,
-                                            "it reached no executor"));
+          noteDroppedSignal(drop.token,
+                            droppedSignalReason(drop.signal, drop.gate, drop.token, drop.detail,
+                                                "it reached no executor"));
         });
   }
 
@@ -2122,11 +2249,10 @@ class PyBacktestRunner
     }
   }
 
-  py::object run_csv(const std::string& path, const std::string& symbol = "")
+  py::object run_csv(const std::string& path, const SymbolArg& symbol = "")
   {
     refuseWithoutDepth("run_csv");
-    std::string sym = symbol.empty() ? inferSymbol(path) : symbol;
-    auto id = resolveSymbol(sym);
+    const auto id = registeredSymbol(*_reg, unnamed(symbol) ? SymbolArg(inferSymbol(path)) : symbol);
     auto bars = loadCsv(path, id);
     return runBars(std::move(bars));
   }
@@ -2149,7 +2275,7 @@ class PyBacktestRunner
   // run_bars' rules. The trades stay on the C++ side: the reader streams them
   // into the aggregator, and only closed bars reach the strategy.
   py::object run_tape_bars(const std::string& path, double interval_seconds,
-                           const std::string& symbol = "")
+                           const SymbolArg& symbol = "")
   {
     if (!_host)
     {
@@ -2173,9 +2299,9 @@ class PyBacktestRunner
     }
     refuseWithoutDepth("run_tape_bars");
     std::optional<SymbolId> sid;
-    if (!symbol.empty())
+    if (!unnamed(symbol))
     {
-      sid = resolveSymbol(symbol);
+      sid = registeredSymbol(*_reg, symbol);
     }
     BacktestResult result;
     try
@@ -2189,7 +2315,7 @@ class PyBacktestRunner
       {
         throw lrvx::LrvxError("E_VAL_002",
                               "BacktestRunner.run_tape_bars: the tape has no trade for symbol '" +
-                                  symbol + "' (id " + std::to_string(*sid) +
+                                  _reg->getSymbolInfo(*sid)->symbol + "' (id " + std::to_string(*sid) +
                                   "); the registry id has to be the tape's symbol id");
       }
       throw lrvx::LrvxError("E_VAL_002", std::string(e.what()) + " as symbol=<name>");
@@ -2201,7 +2327,7 @@ class PyBacktestRunner
   // the bars run_tape_bars builds, and the orders it sends are matched by
   // run_tape's rules from the first trade at or after the bar's end.
   py::object run_tape_bars_on_ticks(const std::string& path, double interval_seconds,
-                                    const std::string& symbol = "")
+                                    const SymbolArg& symbol = "")
   {
     if (!_host)
     {
@@ -2222,9 +2348,9 @@ class PyBacktestRunner
               std::to_string(interval_seconds));
     }
     std::optional<SymbolId> sid;
-    if (!symbol.empty())
+    if (!unnamed(symbol))
     {
-      sid = resolveSymbol(symbol);
+      sid = registeredSymbol(*_reg, symbol);
     }
     BacktestResult result;
     try
@@ -2239,7 +2365,7 @@ class PyBacktestRunner
         throw lrvx::LrvxError("E_VAL_002",
                               "BacktestRunner.run_tape_bars_on_ticks: the tape has no trade for "
                               "symbol '" +
-                                  symbol + "' (id " + std::to_string(*sid) +
+                                  _reg->getSymbolInfo(*sid)->symbol + "' (id " + std::to_string(*sid) +
                                   "); the registry id has to be the tape's symbol id");
       }
       throw lrvx::LrvxError("E_VAL_002", std::string(e.what()) + " as symbol=<name>");
@@ -2329,11 +2455,17 @@ class PyBacktestRunner
   // seconds and rescaled by another 1e9, overflowing int64_t).
   py::object run_ohlcv(py::array_t<int64_t, py::array::c_style | py::array::forcecast> ts,
                        py::array_t<double, py::array::c_style | py::array::forcecast> close,
-                       const std::string& symbol = "")
+                       const SymbolArg& symbol = "")
   {
     refuseWithoutDepth("run_ohlcv");
     auto id = resolveRunSymbol(symbol);
     auto n = ts.size();
+    if (close.size() != n)
+    {
+      throw lrvx::LrvxError("E_LEN_001", "run_ohlcv: ts and close must have the same length, got " +
+                                             std::to_string(n) + " and " +
+                                             std::to_string(close.size()));
+    }
     std::vector<OhlcvBacktestReader::Bar> bars;
     bars.reserve(n);
     auto pts = ts.unchecked<1>();
@@ -2355,7 +2487,7 @@ class PyBacktestRunner
       py::array_t<double, py::array::c_style | py::array::forcecast> low,
       py::array_t<double, py::array::c_style | py::array::forcecast> close,
       py::array_t<double, py::array::c_style | py::array::forcecast> volume,
-      const std::string& symbol = "",
+      const SymbolArg& symbol = "",
       uint8_t bar_type = 0,
       uint64_t bar_type_param = 0)
   {
@@ -2728,7 +2860,9 @@ class PyBacktestRunner
       runner->onSignal(sig);
       if (!callback.is_none())
       {
-        callback(pySignalFromCxx(sig));
+        lrvx::guardCallback([&]
+                            { callback(pySignalFromCxx(sig)); },
+                            "on_signal");
       }
     }
   };
@@ -2803,39 +2937,23 @@ class PyBacktestRunner
     }
   }
 
-  // The symbol run_ohlcv and run_bars replay for: the one named, or with no
-  // name the registry's first symbol.
-  uint32_t resolveRunSymbol(const std::string& sym)
+  // Nothing named: the caller's default.
+  static bool unnamed(const SymbolArg& symbol)
   {
-    if (!sym.empty())
+    const auto* name = std::get_if<std::string>(&symbol);
+    return name != nullptr && name->empty();
+  }
+
+  // The symbol run_ohlcv and run_bars replay for: the one given, or without
+  // one the registry's first symbol.
+  uint32_t resolveRunSymbol(const SymbolArg& symbol) const
+  {
+    if (!unnamed(symbol))
     {
-      return resolveSymbol(sym);
+      return registeredSymbol(*_reg, symbol);
     }
     const auto all = _reg->getAllSymbols();
     return all.empty() ? 0 : all.front().id;
-  }
-
-  uint32_t resolveSymbol(const std::string& sym)
-  {
-    auto opt = _reg->getSymbolId("", sym);
-    if (!opt)
-    {
-      // try any exchange
-      auto all = _reg->getAllSymbols();
-      for (const auto& info : all)
-      {
-        if (info.symbol == sym)
-        {
-          return info.id;
-        }
-      }
-      throw lrvx::LrvxError(
-          "E_SYM_001",
-          "Symbol '" + sym +
-              "' is not registered. Add it to the runner's registry with "
-              "SymbolRegistry.add_symbol() before running.");
-    }
-    return *opt;
   }
 
   py::object runBars(std::vector<OhlcvBacktestReader::Bar> bars)
@@ -3327,7 +3445,7 @@ inline void bindStrategy(py::module_& m)
       .def("position", &PyStrategyBase::position, py::arg("symbol") = py::none())
       .def("ctx", &PyStrategyBase::ctx, py::arg("symbol") = py::none())
       .def_property_readonly("symbols", &PyStrategyBase::symbols)
-      // Ergonomic API: string symbols, kwargs, no emit_ prefix
+      // Ergonomic API: symbols by name, number or Symbol; kwargs; no emit_ prefix
       .def("market_buy", &PyStrategyBase::market_buy, py::arg("qty"),
            py::arg("symbol") = py::none())
       .def("market_sell", &PyStrategyBase::market_sell, py::arg("qty"),

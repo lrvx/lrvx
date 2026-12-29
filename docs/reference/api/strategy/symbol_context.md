@@ -18,6 +18,7 @@ struct SymbolContext
   Price lastTradePrice{};
   int64_t lastUpdateNs{0};
   SymbolId symbolId{0};
+  std::string symbolName;
 };
 ```
 
@@ -41,6 +42,7 @@ struct SymbolContext
 | `lastTradePrice` | `Price` | Most recent trade price |
 | `lastUpdateNs` | `int64_t` | Last update timestamp (nanoseconds) |
 | `symbolId` | `SymbolId` | Symbol identifier |
+| `symbolName` | `std::string` | Name as registered, for the symbols the strategy is subscribed to; empty for any other |
 
 ## Position facts
 
@@ -118,7 +120,7 @@ bool isFlat() const noexcept;   // position == 0
 void reset() noexcept;
 ```
 
-Clears all state: book, position, prices, timestamps.
+Clears all state: book, position, prices, timestamps. `symbolId` and `symbolName` stay.
 
 ## Cross-Symbol Helpers
 

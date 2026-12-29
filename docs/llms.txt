@@ -72,7 +72,8 @@ Documentation is grouped below by Diátaxis category — pick the section matchi
 ## Errors
 
 - [Error code reference](https://docs.lrvx.dev/errors/): Catalog of LrvxError codes, format, and lifecycle
-- [E_SYM_001 — Symbol is not registered](https://docs.lrvx.dev/errors/E_SYM_001/): Fix: call Engine.add_symbol() before referencing the symbol
+- [E_SYM_001 — Symbol is not registered](https://docs.lrvx.dev/errors/E_SYM_001/): Fix: load the data under that name, or register it with SymbolRegistry.add_symbol()
+- [E_SYM_002 — Symbol name is ambiguous](https://docs.lrvx.dev/errors/E_SYM_002/): Fix: pass "exchange:name", the Symbol or its id
 
 ## Reference: Python
 

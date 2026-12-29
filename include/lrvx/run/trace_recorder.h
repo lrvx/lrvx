@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -80,6 +81,7 @@ struct FillView
   FillLiquidity liquidity{FillLiquidity::Unknown};
 };
 
+// Any thread may write: the strategies of a live engine do, each from its own.
 class TraceRecorder
 {
  public:
@@ -97,7 +99,7 @@ class TraceRecorder
   void addTapeRef(TapeRef ref);
 
   // Optional: caller-provided run-end timestamp. Defaults to last seen ts.
-  void setRunEndedNs(int64_t ns) noexcept { _run_ended_ns = ns; }
+  void setRunEndedNs(int64_t ns);
 
   // Flush and finalize segment files + manifest.json. Idempotent.
   void close();
@@ -113,6 +115,8 @@ class TraceRecorder
     int64_t last_event_ns{0};
     uint32_t event_count{0};
     uint64_t size_bytes{0};
+    int64_t last_ts_ns{0};
+    bool sorted{true};
   };
 
   SegmentWriter& openSegment(RecordKind kind);
@@ -121,6 +125,7 @@ class TraceRecorder
   void writeManifest();
 
   std::string _root;
+  std::mutex _mutex;
   TraceRecorderOptions _options;
   int64_t _run_ended_ns{0};
   std::unique_ptr<SegmentWriter> _signals;
