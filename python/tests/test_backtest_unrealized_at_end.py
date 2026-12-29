@@ -20,6 +20,7 @@ numpy arrays aligned by row, like ``trades()``: ``symbol``, ``side`` (0 long,
 """
 from __future__ import annotations
 
+import csv
 import sys
 from pathlib import Path
 
@@ -301,6 +302,71 @@ def test_backtest_result_unmarked_symbol_uses_its_last_fill():
     r.record_fill(2, 1, "sell", 104.0, 1.0, T0 + SEC)
     assert r.stats()["unrealized_pnl"] == pytest.approx(4.0, abs=1e-9)
     assert r.open_positions()["mark_price"][0] == pytest.approx(104.0)
+
+
+# ── The side of a closed trade is the side of its position ───────────
+
+
+@pytest.mark.parametrize("step", [3.0, -3.0])
+def test_closed_trades_name_the_side_of_the_position(step):
+    """A long, a flip into a short, a partial close of it; the rest stays open.
+    With rising prices the long wins, with falling prices the short."""
+    runner, syms, _ = _runner()
+    runner.set_strategy(_BarOrders(syms, {0: 1.0, 2: -3.0, 4: 0.5}))
+    start = np.array([T0 + i * MIN for i in range(7)], dtype=np.int64)
+    opens = 100.0 + step * np.arange(7)
+    runner.run_bars(start, start + MIN, opens, opens + 1.0, opens - 1.0, opens,
+                    np.full(7, 10.0), symbol="BTCUSDT")
+    trades = runner.trades()
+    assert list(trades["side"]) == [0, 1]
+    # An order sent on a bar fills at the next bar's open.
+    assert list(trades["entry_price"]) == pytest.approx([opens[1], opens[3]])
+    assert list(trades["exit_price"]) == pytest.approx([opens[3], opens[5]])
+    assert list(trades["quantity"]) == pytest.approx([1.0, 0.5])
+    assert list(trades["pnl"]) == pytest.approx([2 * step, -step], abs=1e-9)
+
+    open_ = runner.open_positions()
+    assert list(open_["side"]) == [trades["side"][-1]], "the short that was partly closed"
+    assert open_["quantity"][0] == pytest.approx(1.5)
+
+
+def test_backtest_result_trades_and_open_positions_name_the_side_alike():
+    r = lrvx.BacktestResult(initial_capital=CAPITAL, fee_rate=FEE)
+    r.record_fill(1, 1, "buy", 100.0, 2.0, T0)
+    r.record_fill(2, 2, "sell", 50.0, 2.0, T0 + SEC)
+    r.record_fill(3, 1, "sell", 90.0, 1.0, T0 + 2 * SEC)
+    r.record_fill(4, 2, "buy", 40.0, 1.0, T0 + 3 * SEC)
+    trades = r.trades()
+    open_ = r.open_positions()
+    assert list(trades["symbol"]) == list(open_["symbol"]) == [1, 2]
+    assert list(trades["side"]) == list(open_["side"]) == [0, 1]
+    assert list(trades["pnl_raw"] / 1e8) == pytest.approx([-10.0, 10.0])
+
+
+# ── The CSV of the equity curve ──────────────────────────────────────
+
+
+def test_equity_curve_csv_reads_back_as_the_curve(tmp_path):
+    r = lrvx.BacktestResult(initial_capital=1_000_000.0, fee_rate=FEE)
+    prices = [100.0, 100.37, 101.0, 107.77, 95.03, 95.04, 0.07, 0.03]
+    for i, price in enumerate(prices):
+        r.record_fill(i + 1, 1, "sell" if i % 4 in (1, 2) else "buy", price, 1.0,
+                      T0 + i * SEC)
+    path = tmp_path / "equity.csv"
+    assert r.write_equity_curve_csv(str(path))
+    curve = r.equity_curve()
+    with open(path, newline="", encoding="ascii") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == len(curve) == 4
+    assert [int(row["timestamp_ns"]) for row in rows] == curve["timestamp_ns"].tolist()
+    assert [float(row["equity"]) for row in rows] == curve["equity"].tolist()
+    assert [float(row["drawdown_pct"]) for row in rows] == curve["drawdown_pct"].tolist()
+    assert curve["drawdown_pct"].max() > 0.0
+
+
+def test_equity_curve_csv_that_cannot_be_written_returns_false(tmp_path):
+    r = lrvx.BacktestResult(initial_capital=CAPITAL, fee_rate=FEE)
+    assert r.write_equity_curve_csv(str(tmp_path / "missing" / "equity.csv")) is False
 
 
 # ── Walk-forward: each window's stats value its own open position ─────

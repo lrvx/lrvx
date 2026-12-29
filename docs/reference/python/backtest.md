@@ -401,7 +401,7 @@ the run replayed (see
 | Field | Type | Description |
 |-------|------|-------------|
 | `symbol` | `uint32` | Symbol ID |
-| `side` | `uint8` | 0 = buy, 1 = sell |
+| `side` | `uint8` | Side of the position: 0 = long, 1 = short |
 | `entry_price_raw` | `int64` | Entry price * 10^8 |
 | `exit_price_raw` | `int64` | Exit price * 10^8 |
 | `quantity_raw` | `int64` | Trade quantity * 10^8 |

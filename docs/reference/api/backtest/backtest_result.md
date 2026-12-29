@@ -187,7 +187,7 @@ struct EquityPoint
 };
 ```
 
-One point is appended to the equity curve on every closed trade, and none for a position still open. The curve is accessible via `BacktestResult::equityCurve()` and can be written to a CSV file with header `timestamp_ns,equity,drawdown_pct` via `writeEquityCurveCsv(path)`.
+One point is appended to the equity curve on every closed trade, and none for a position still open. The curve is accessible via `BacktestResult::equityCurve()` and can be written to a CSV file with header `timestamp_ns,equity,drawdown_pct` via `writeEquityCurveCsv(path)`. The numbers in the file are the exact values of the curve.
 
 ## BacktestResult
 
@@ -212,7 +212,7 @@ public:
 };
 ```
 
-Each `TradeRecord` now carries both the entry and exit price, the closed quantity, and the entry/exit timestamps. These fields drive the duration statistics and enable equity-curve analysis per trade.
+Each `TradeRecord` carries the side of the position (`BUY` for a long, `SELL` for a short), the entry and exit price, the closed quantity, and the entry/exit timestamps. These fields drive the duration statistics and enable equity-curve analysis per trade.
 
 `entryTimeNs` and `exitTimeNs` are the timestamps of the fills that opened and closed the position, and a fill is stamped with the simulated clock when it happens. On bar replay (`runBars`, `runTapeBars`) the clock reads each bar's end time while that bar is walked, so both are the **end of the bar in which the fill happened** -- whether it matched at that bar's open (an order held from the previous bar's callback), at an intrabar high or low (a stop or take-profit), or at its close. A fill inside a daily bar is therefore stamped with the next day's 00:00. On tick and book replay they are the timestamp of the event that filled the order.
 

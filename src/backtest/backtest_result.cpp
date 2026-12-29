@@ -9,9 +9,12 @@
 
 #include "lrvx/backtest/backtest_result.h"
 
+#include "lrvx/util/c_locale_number.h"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <locale>
 #include <vector>
 
 namespace lrvx
@@ -71,7 +74,7 @@ void BacktestResult::recordFill(const Fill& fill)
               : 0;
       const Volume tradeFee =
           Volume::fromRaw(entryFeePortionRaw + feeFractionRaw(closeQty));
-      recordTrade(fill.symbol, Side::BUY, pos.avgPrice, fill.price, closeQty,
+      recordTrade(fill.symbol, Side::SELL, pos.avgPrice, fill.price, closeQty,
                   pos.entryTimeNs, fill.timestampNs, pnl, tradeFee);
       pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() - entryFeePortionRaw);
       const Quantity openQty =
@@ -101,7 +104,7 @@ void BacktestResult::recordFill(const Fill& fill)
               : 0;
       const Volume tradeFee =
           Volume::fromRaw(entryFeePortionRaw + feeFractionRaw(closeQty));
-      recordTrade(fill.symbol, Side::SELL, pos.avgPrice, fill.price, closeQty,
+      recordTrade(fill.symbol, Side::BUY, pos.avgPrice, fill.price, closeQty,
                   pos.entryTimeNs, fill.timestampNs, pnl, tradeFee);
       pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() - entryFeePortionRaw);
       const Quantity openQty =
@@ -326,13 +329,14 @@ bool BacktestResult::writeEquityCurveCsv(const std::string& path) const
   {
     return false;
   }
+  out.imbue(std::locale::classic());
   out << "timestamp_ns,equity,drawdown_pct\n";
   for (const auto& p : _equityCurve)
   {
-    out << p.timestampNs.raw() << ',' << p.equity << ','
-        << p.drawdownPct << '\n';
+    out << p.timestampNs.raw() << ',' << util::formatDouble(p.equity) << ','
+        << util::formatDouble(p.drawdownPct) << '\n';
   }
-  return static_cast<bool>(out);
+  return static_cast<bool>(out.flush());
 }
 
 BacktestResult::Position& BacktestResult::getPosition(SymbolId symbol)

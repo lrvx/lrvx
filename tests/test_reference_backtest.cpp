@@ -157,10 +157,13 @@ TEST(ReferenceBacktest, FirstAndLastTradeArePinned)
   const auto& trades = run.result.trades();
   ASSERT_EQ(trades.size(), 47u);
 
+  // The strategy only goes long.
+  for (const TradeRecord& trade : trades)
+  {
+    EXPECT_EQ(trade.side, Side::BUY);
+  }
+
   const TradeRecord& first = trades.front();
-  // A trade record carries the side of the fill that closed it: SELL for
-  // every round trip of this long-only strategy.
-  EXPECT_EQ(first.side, Side::SELL);
   EXPECT_EQ(first.entryTimeNs.raw(), 1776609420000000000LL);
   EXPECT_NEAR(first.entryPrice.toDouble(), 75822.85, 1e-9);
   EXPECT_EQ(first.exitTimeNs.raw(), 1776611280000000000LL);

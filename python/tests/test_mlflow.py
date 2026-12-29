@@ -11,6 +11,7 @@ test in this module is skipped with a clear reason.
 from __future__ import annotations
 
 import csv
+import io
 import math
 import os
 import sys
@@ -314,6 +315,20 @@ class TableShapeTests(unittest.TestCase):
                        lrvx_mlflow._trades_csv_bytes):
             self.assertEqual(to_csv(columns), expected)
             self.assertEqual(to_csv(rows), expected)
+
+    def test_trades_csv_names_the_side_of_the_position(self) -> None:
+        from lrvx import mlflow as lrvx_mlflow
+
+        bt, stats = _finished_backtest()
+        text = lrvx_mlflow._trades_csv_bytes(bt.trades()).decode("utf-8")
+        sides = [row["side"] for row in csv.DictReader(io.StringIO(text))]
+        self.assertGreater(len(sides), 0)
+        self.assertEqual(sides, ["0"] * stats["total_trades"], "every trade was a long")
+
+        # A losing long and a winning short.
+        self.assertEqual(
+            lrvx_mlflow._trades_csv_bytes({"side": np.array([0, 1]), "pnl": np.array([-1.0, 1.0])}),
+            b"side,pnl\r\n0,-1.0\r\n1,1.0\r\n")
 
     def test_png_from_a_dict_of_columns(self) -> None:
         from lrvx import mlflow as lrvx_mlflow
