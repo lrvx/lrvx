@@ -3942,6 +3942,8 @@ export namespace composite {
       barTypeParam: number | bigint,
       n: number,
     ): ClosedBar[];
+    barRingCapacity?(): number;
+    setBarRingCapacity?(n: number): void;
   }
 
   /** A numeric node: an indicator over one (symbol, timeframe). */

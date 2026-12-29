@@ -100,6 +100,30 @@ class _Indicator(_Node):
         self._param = param
         self._n = _validate_period(period)
         self._kind = kind
+        self._ensure_capacity()
+
+    def _ensure_capacity(self) -> None:
+        needed = self._needed()
+        get_cap = getattr(self._s, "bar_ring_capacity", None)
+        set_cap = getattr(self._s, "set_bar_ring_capacity", None)
+        if not callable(get_cap) or not callable(set_cap):
+            return
+        current = get_cap()
+        if current >= needed:
+            return
+        try:
+            set_cap(needed)
+        except Exception as exc:
+            raise RuntimeError(
+                f"cannot raise bar ring capacity to {needed} for "
+                f"{self._kind}({self._n}): {exc}"
+            ) from exc
+        after = get_cap()
+        if after < needed:
+            raise RuntimeError(
+                f"cannot raise bar ring capacity to {needed} for "
+                f"{self._kind}({self._n}): strategy kept capacity {after}"
+            )
 
     def _bars(self) -> List[Any]:
         return self._s.last_n_closed_bars(self._sym, self._bt, self._param, self._needed())

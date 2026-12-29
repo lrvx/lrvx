@@ -177,5 +177,42 @@ console.log('=== a BigInt barTypeParam reads the same ring as the Number ===');
   runner.stop();
 }
 
+console.log('=== composite DSL raises bar ring capacity for periods 64, 65 and 200 ===');
+{
+  const { when, BAR_TYPE_TIME } = lrvx.composite;
+  for (const [kind, period, expectedCap] of [
+    ['ema', 64, 64],
+    ['rsi', 64, 65],
+    ['ema', 65, 65],
+    ['ema', 200, 200],
+    ['rsi', 200, 201],
+  ]) {
+    const r = rig();
+    let ind = null;
+    r.push(0, 6000);
+    ind = when(r.emit, r.sym, BAR_TYPE_TIME, 0)[kind](period);
+    check(r.emit.barRingCapacity() === expectedCap,
+          `${kind}(${period}) raises capacity to ${expectedCap} (${r.emit.barRingCapacity()})`);
+    for (let i = 1; i < expectedCap - 1; ++i) r.push(i, 6000);
+    check(!ind.isReady(), `${kind}(${period}) not ready at ${expectedCap - 1} bars`);
+    r.push(expectedCap - 1, 6000);
+    check(ind.isReady(), `${kind}(${period}) ready at ${expectedCap} bars`);
+    r.stop();
+  }
+
+  // Never shrinks and preserves user-set larger capacity.
+  const r = rig();
+  r.push(0, 7000);
+  when(r.emit, r.sym, BAR_TYPE_TIME, 0).ema(200);
+  when(r.emit, r.sym, BAR_TYPE_TIME, 0).ema(50);
+  check(r.emit.barRingCapacity() === 200,
+        `smaller indicator keeps capacity 200 (${r.emit.barRingCapacity()})`);
+  r.emit.setBarRingCapacity(500);
+  when(r.emit, r.sym, BAR_TYPE_TIME, 0).rsi(200);
+  check(r.emit.barRingCapacity() === 500,
+        `user capacity 500 preserved (${r.emit.barRingCapacity()})`);
+  r.stop();
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

@@ -11,7 +11,7 @@ from typing import List
 
 import pytest
 
-from lrvx.composite import TIME_BARS, when
+from lrvx.composite import TIME_BARS, grid, when
 
 
 class StubStrategy:
@@ -34,6 +34,39 @@ class StubStrategy:
     def last_n_closed_bars(self, sym: int, bt: int, p: int, n: int) -> List[dict]:
         ring = self._bars.get((sym, bt, p), [])
         return ring[-n:]
+
+
+class CapacityStubStrategy(StubStrategy):
+    """Stub strategy exposing a bounded ring like the C++ Strategy."""
+
+    def __init__(self, capacity: int = 64, *, reject_raise: bool = False,
+                 max_capacity: int | None = None) -> None:
+        super().__init__()
+        self._capacity = capacity
+        self._reject_raise = reject_raise
+        self._max_capacity = max_capacity
+        self.set_calls: List[int] = []
+
+    def bar_ring_capacity(self) -> int:
+        return self._capacity
+
+    def set_bar_ring_capacity(self, n: int) -> None:
+        self.set_calls.append(n)
+        if self._reject_raise and n > self._capacity:
+            raise RuntimeError("bars have already arrived")
+        target = max(1, n)
+        if self._max_capacity is not None:
+            target = min(target, self._max_capacity)
+        self._capacity = target
+        for key, ring in self._bars.items():
+            if len(ring) > self._capacity:
+                self._bars[key] = ring[-self._capacity:]
+
+    def push(self, symbol_id: int, bar_type: int, param: int, close: float) -> None:
+        super().push(symbol_id, bar_type, param, close)
+        key = (symbol_id, bar_type, param)
+        if len(self._bars[key]) > self._capacity:
+            self._bars[key] = self._bars[key][-self._capacity:]
 
 
 H1 = 3_600_000_000_000
@@ -237,3 +270,93 @@ def test_indicator_accepts_period_one(kind) -> None:
     indicator = getattr(when(s, 1, TIME_BARS, H1), kind)(1)
     assert indicator.is_ready()
     assert indicator.value() == (50.0 if kind == "rsi" else 100.0)
+
+
+@pytest.mark.parametrize(
+    "kind, period, expected_cap",
+    [
+        ("sma", 64, 64),
+        ("ema", 64, 64),
+        ("rsi", 64, 65),
+        ("sma", 65, 65),
+        ("ema", 65, 65),
+        ("rsi", 65, 66),
+        ("sma", 200, 200),
+        ("ema", 200, 200),
+        ("rsi", 200, 201),
+    ],
+)
+def test_indicator_raises_ring_capacity_for_period(kind: str, period: int,
+                                                   expected_cap: int) -> None:
+    s = CapacityStubStrategy()
+    ind = getattr(when(s, 1, TIME_BARS, H1), kind)(period)
+    assert s.bar_ring_capacity() == expected_cap
+    if expected_cap == 64:
+        assert s.set_calls == []
+    else:
+        assert s.set_calls == [expected_cap]
+
+    for i in range(expected_cap - 1):
+        s.push(1, TIME_BARS, H1, 100.0 + i)
+    assert ind.is_ready() is False
+    assert math.isnan(ind.value())
+
+    s.push(1, TIME_BARS, H1, 100.0 + expected_cap - 1)
+    assert ind.is_ready() is True
+    assert math.isfinite(ind.value())
+
+
+def test_indicator_never_shrinks_ring_capacity() -> None:
+    s = CapacityStubStrategy()
+    when(s, 1, TIME_BARS, H1).ema(200)
+    assert s.bar_ring_capacity() == 200
+    calls = list(s.set_calls)
+
+    when(s, 1, TIME_BARS, H1).ema(50)
+    when(s, 1, TIME_BARS, H1).sma(10)
+    when(s, 1, TIME_BARS, H1).close()
+    assert s.bar_ring_capacity() == 200
+    assert s.set_calls == calls
+
+
+def test_user_set_larger_capacity_is_preserved() -> None:
+    s = CapacityStubStrategy(capacity=500)
+    when(s, 1, TIME_BARS, H1).ema(200)
+    when(s, 1, TIME_BARS, H1).rsi(200)
+    assert s.bar_ring_capacity() == 500
+    assert s.set_calls == []
+
+
+def test_grid_raises_ring_capacity() -> None:
+    s = CapacityStubStrategy()
+    grid(s, [1, 2], [H1, M5]).ema(200)
+    assert s.bar_ring_capacity() == 200
+    assert s.set_calls == [200]
+
+    s_rsi = CapacityStubStrategy()
+    grid(s_rsi, [1], [H1]).rsi(64)
+    assert s_rsi.bar_ring_capacity() == 65
+
+
+def test_unraisable_capacity_raises_naming_period_and_needed() -> None:
+    rejecting = CapacityStubStrategy(reject_raise=True)
+    with pytest.raises(RuntimeError) as exc_info:
+        when(rejecting, 1, TIME_BARS, H1).rsi(64)
+    msg = str(exc_info.value)
+    assert "64" in msg
+    assert "65" in msg
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+
+    capped = CapacityStubStrategy(max_capacity=64)
+    with pytest.raises(RuntimeError) as cap_info:
+        when(capped, 1, TIME_BARS, H1).ema(200)
+    cap_msg = str(cap_info.value)
+    assert "ema(200)" in cap_msg
+    assert "to 200" in cap_msg
+
+    capped_rsi = CapacityStubStrategy(max_capacity=64)
+    with pytest.raises(RuntimeError) as rsi_info:
+        when(capped_rsi, 1, TIME_BARS, H1).rsi(64)
+    rsi_msg = str(rsi_info.value)
+    assert "rsi(64)" in rsi_msg
+    assert "to 65" in rsi_msg
