@@ -449,6 +449,39 @@ class Strategy : public IStrategy
     return out;
   }
 
+  // Forgets what the strategy has seen of the market: the book, touch, last
+  // trade, entry price and bar count of every symbol, and the closed bars. The
+  // subscriptions, the attached managers and the order numbering stay. A
+  // BacktestRunner calls it before each run, so that a second run does not
+  // start with the quotes the first one ended on.
+  //
+  // Does not wait for a hook that is running on another thread: that hook may
+  // itself be waiting for the run that begins here. Its symbol keeps its state
+  // (all the subscribed symbols from 256 up, if it is one of those).
+  void resetMarketState()
+  {
+    for (size_t sym = 0; sym < kSlots; ++sym)
+    {
+      SymbolSlot& slot = (*_slots)[sym];
+      if (std::unique_lock<SymbolLock> held(slot.lock, std::try_to_lock); held)
+      {
+        resetSlot(static_cast<SymbolId>(sym), slot);
+      }
+    }
+    if (std::unique_lock<SymbolLock> held(_overflowLock, std::try_to_lock); held)
+    {
+      for (auto& [sym, slot] : _subscribedOverflowSlots)
+      {
+        resetSlot(sym, slot);
+      }
+    }
+    std::lock_guard<SymbolLock> others(_otherOverflowLock);
+    for (auto& [sym, slot] : _otherOverflowSlots)
+    {
+      resetSlot(sym, slot);
+    }
+  }
+
   // Signal emission
   void emit(const Signal& signal)
   {
@@ -848,6 +881,25 @@ class Strategy : public IStrategy
       _depth = 1;
     }
 
+    bool try_lock()
+    {
+      const std::thread::id me = std::this_thread::get_id();
+      if (_owner.load(std::memory_order_relaxed) == me)
+      {
+        ++_depth;
+        return true;
+      }
+      bool expected = false;
+      if (!_held.compare_exchange_strong(expected, true, std::memory_order_acquire,
+                                         std::memory_order_relaxed))
+      {
+        return false;
+      }
+      _owner.store(me, std::memory_order_relaxed);
+      _depth = 1;
+      return true;
+    }
+
     void unlock()
     {
       if (--_depth != 0)
@@ -892,6 +944,9 @@ class Strategy : public IStrategy
       SymbolContext* c = _ctx.load(std::memory_order_acquire);
       return c ? *c : create();
     }
+
+    // Null until the symbol is first used.
+    SymbolContext* existing() const { return _ctx.load(std::memory_order_acquire); }
 
    private:
     LRVX_NO_INLINE SymbolContext& create()
@@ -953,6 +1008,19 @@ class Strategy : public IStrategy
   }
 
   SymbolContext& contextFor(SymbolId sym) const { return slotFor(sym).context.get(); }
+
+  // Caller holds the lock the slot belongs to. A symbol without a context has
+  // had no bars either.
+  void resetSlot(SymbolId sym, SymbolSlot& slot)
+  {
+    if (SymbolContext* c = slot.context.existing())
+    {
+      c->reset();
+      slot.followedPositionRaw = 0;
+      std::lock_guard<std::mutex> rings(_barRingMutex);
+      _barRings.erase(sym);
+    }
+  }
 
   // On the heap: a strategy has no business carrying a padded slot per symbol
   // in its own footprint.

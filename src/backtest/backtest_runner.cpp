@@ -223,7 +223,8 @@ std::unique_ptr<replay::IMultiSegmentReader> openTapeDir(const std::filesystem::
 // Everything a finished run leaves behind. Without it a second run reports the
 // sum of both: cumulative fills, a position carried over from the first pass,
 // and a clock that never rewinds, so the equity curve still starts at the
-// first run's timestamps.
+// first run's timestamps. The strategy would start on the last quotes and
+// closed bars of the first run.
 void BacktestRunner::resetRunState()
 {
   sim().reset();
@@ -247,6 +248,10 @@ void BacktestRunner::resetRunState()
   _hasLastPrice.fill(false);
   _lastPricesOverflow.clear();
   _books.resetAll();
+  if (auto* strategy = dynamic_cast<Strategy*>(_strategy))
+  {
+    strategy->resetMarketState();
+  }
 }
 
 bool BacktestRunner::venueSends(bool (VenueAvailability::*feed)(int64_t))

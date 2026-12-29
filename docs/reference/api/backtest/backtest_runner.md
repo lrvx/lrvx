@@ -146,13 +146,17 @@ therefore accepted at a later bar's open, never inside the bar it was released i
 
 Every entry point — `run`, `runBars`, `runTape`, `runTapes`, `runTapeBars`, `runTapeBarsOnTicks` and interactive `start` — clears the
 previous run first: the executor's fills, live, held and conditional orders, market state and
-ladder, the built-in position tracker, the clock, and the event counters. A second run therefore
-reports that run, not the sum of every run so far, and repeats bit for bit.
+ladder, the built-in position tracker, the clock, the event counters, and what the strategy has seen
+of the market: the book, touch, last trade and entry price in `ctx`, and its closed bars. A second run
+therefore reports that run, not the sum of every run so far, and repeats bit for bit, except that the
+strategy goes on numbering its orders.
 
 What is **not** cleared: configuration of any kind (slippage, queue model, latencies, rate limits,
 gates, listeners, subscribers, breakpoints) and anything owned outside the runner — a `VenueStack`'s
 account, fee schedule, funding state and liquidation engine, and any book pushed by hand into the
-executor before the run. Push it again if the run depends on it.
+executor before the run. Push it again if the run depends on it. A latency model with random delays
+goes on with its random sequence: call `reset(seed)` on it to repeat a run. Fields and indicators of
+your own strategy class are yours to reset, in `start()` for example.
 
 ## Pre-Trade Gates
 
