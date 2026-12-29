@@ -20,7 +20,7 @@ def check(cond: bool, msg: str):
         print("ok  " + msg)
     else:
         failed += 1
-        print("FAIL  " + msg)
+        print("FAIL  " + msg, flush=True)
 
 
 def build_trades():
@@ -45,6 +45,28 @@ def check_well_formed(bars: List[AggBar], label: str, expect_nonempty: bool = Tr
                and b.low() <= b.open() and b.low() <= b.close() for b in bars)
     check(sane, f"{label}: every bar has low <= open/close <= high")
     check(bars[-1].close() > 0.0, f"{label}: last close is a real price (got {bars[-1].close()})")
+
+
+def same_length_only(label: str, aggregate):
+    """C reads all four lists at the length of the first."""
+    want = f"aggregate_{label}_bars: timestamps, prices, quantities, is_buy must have the same length"
+    for name, k in [("timestamps", 0), ("prices", 1), ("quantities", 2), ("is_buy", 3)]:
+        for size, n in [("long", 41), ("short", 39), ("empty", 0)]:
+            ts, px, qty, ib = build_trades()
+            ts = ([*ts, ts[-1] + 1])[:n if k == 0 else 40]
+            px = ([*px, 140.0])[:n if k == 1 else 40]
+            qty = ([*qty, 1.0])[:n if k == 2 else 40]
+            ib = ([*ib, True])[:n if k == 3 else 40]
+            said = ""
+            try:
+                aggregate(ts, px, qty, ib)
+            except ValueError as e:
+                said = e.message
+            check(said.startswith(want), f"{label}: a {size} {name} is refused: {said}")
+    ts, px, qty, ib = build_trades()
+    check(len(aggregate(ts, px, qty, ib)) > 0, f"{label}: lists of one length are not")
+    check(len(aggregate(List[int](), List[float](), List[float](), List[bool]())) == 0,
+          f"{label}: no trades give no bars")
 
 
 def run():
@@ -97,6 +119,13 @@ def run():
                   f"renko gap: brick {i} open (got {gap_bars[i + 1].open()})")
             check(abs(gap_bars[i + 1].close() - expected_closes[i]) < 1e-6,
                   f"renko gap: brick {i} close (got {gap_bars[i + 1].close()})")
+
+    same_length_only("time", lambda t, p, q, b: aggregate_time_bars(t, p, q, b, 5.0))
+    same_length_only("tick", lambda t, p, q, b: aggregate_tick_bars(t, p, q, b, 5))
+    same_length_only("volume", lambda t, p, q, b: aggregate_volume_bars(t, p, q, b, 5.0))
+    same_length_only("range", lambda t, p, q, b: aggregate_range_bars(t, p, q, b, 2.0))
+    same_length_only("renko", lambda t, p, q, b: aggregate_renko_bars(t, p, q, b, 2.0))
+    same_length_only("heikin_ashi", lambda t, p, q, b: aggregate_heikin_ashi_bars(t, p, q, b, 5.0))
 
     if failed > 0:
         raise ValueError(str(failed) + " check(s) failed")

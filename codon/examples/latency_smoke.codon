@@ -59,11 +59,16 @@ else:
     print("FAIL: empirical produced unexpected sample")
 assert_eq(emp.order_delay(), 0, "empirical order_delay (no samples)")
 emp.destroy()
+emp = EmpiricalLatency([10], [20], [30], 0)
+assert_eq(emp.feed_delay(), 10, "empirical feed_delay")
+assert_eq(emp.order_delay(), 20, "empirical order_delay")
+assert_eq(emp.fill_delay(), 30, "empirical fill_delay")
+emp.destroy()
 
 
 # cancel_all goes through the cancel ack latency like cancel_order: a trade
 # inside the ack window still fills the order it is pulling.
-from lrvx.backtest import SimulatedExecutor
+from lrvx.backtest import LatencyDistribution, SimulatedExecutor
 
 
 def cancel_all_then_trade(cancel_ack_ns: int) -> int:
@@ -84,6 +89,32 @@ def cancel_all_then_trade(cancel_ack_ns: int) -> int:
 
 assert_eq(cancel_all_then_trade(0), 0, "cancel_all without ack latency cancels at once")
 assert_eq(cancel_all_then_trade(10_000_000), 1, "cancel_all waits for the cancel ack")
+
+
+assert_eq(LatencyDistribution.empirical([300, 500, 100, 400, 200]).median_ns(), 300,
+          "median of an empirical distribution")
+
+
+# The bonus multiplier belongs to the orders named by set_lmm_orders: with 0
+# they have no share in the trade.
+def fills_without(lmm: List[int]) -> int:
+    ex = SimulatedExecutor()
+    ex.set_queue_model(5, 1)
+    ex.set_top_priority_share(0.0)
+    ex.set_lmm_bonus_multiplier(0.0)
+    ex.set_lmm_orders(lmm)
+    ex.advance_clock(1_000_000_000)
+    ex.on_best_levels(1, 100.0, 10.0, 101.0, 5.0)
+    for order_id in [1, 2, 3]:
+        ex.submit_order(order_id, "buy", 100.0, 1.0, "limit", 1)
+    ex.on_trade_qty(1, 100.0, 6.0, False)
+    n = ex.fill_count()
+    ex.close()
+    return n
+
+
+assert_eq(fills_without([]), 3, "a trade is split between three orders")
+assert_eq(fills_without([2, 3]), 1, "set_lmm_orders names two of them")
 
 
 # An unknown slippage model code raises instead of reading as none.
@@ -123,6 +154,30 @@ for good in range(7):
     ex.set_queue_model(good)
 print("ok  set_queue_model accepts codes 0..6")
 ex.close()
+
+# The estimate of a resting order's place, field by field.
+from lrvx.live_queue_position import LiveQueuePositionEstimator
+
+queue = LiveQueuePositionEstimator()
+queue.set_hidden_order_policy("trust_trade_flag")
+queue.on_order_placed(1, 0, 100.0, 77, 2.0, 20.0, 1000)
+queue.on_level_update(1, 0, 100.0, 30.0, 2000)
+queue.on_trade_with_flag(1, 100.0, 4.0, 3000, True)
+queue.on_trade(1, 100.0, 5.0, 4000)
+place = queue.snapshot(77, 4000)
+if place is None:
+    print("FAIL: no snapshot of a tracked order")
+elif (place.order_id == 77 and place.queue_ahead_est == 15.0 and place.total == 25.0
+      and place.last_update_ns == 4000 and place.hidden_volume_seen == 4.0
+      and 0.99 < place.confidence < 1.0):
+    print("ok  a queue snapshot has each value in its field")
+else:
+    print("FAIL: queue snapshot", place.order_id, place.queue_ahead_est, place.total,
+          place.last_update_ns, place.hidden_volume_seen, place.confidence)
+if queue.snapshot(78, 4000) is None:
+    print("ok  an order nobody placed has no snapshot")
+else:
+    print("FAIL: a snapshot of an order nobody placed")
 
 
 print("done")

@@ -1,3 +1,4 @@
+from lrvx.memory import list_data
 from lrvx.graph import StreamingIndicatorGraph, IndicatorGraph
 import math
 
@@ -8,7 +9,7 @@ import math
 def double_close_fn(user_data: cobj, g: cobj, sym: u32, out_len: Ptr[int]) -> Ptr[f64]:
     from lrvx.graph import lrvx_indicator_graph_close
     n = [0]
-    p = lrvx_indicator_graph_close(g, sym, n.arr.ptr)
+    p = lrvx_indicator_graph_close(g, sym, list_data(n))
     result = Ptr[f64](n[0])
     for i in range(n[0]):
         result[i] = p[i] * 2.0
@@ -34,6 +35,14 @@ bg.set_bars(0, closes)
 bg.add_node_raw("double_close", [], double_close_fn.__raw__())
 batch_out = bg.require(0, "double_close")
 assert abs(batch_out[-1] - last) < 1e-9, "streaming != batch"
+
+# Every input keeps its own place.
+sg.step(3, 10.0, 12.0, 8.0, 500.0)
+sg.step(3, 11.0, 13.0, 9.0, 600.0)
+assert sg.close(3) == [10.0, 11.0], f"close: {sg.close(3)}"
+assert sg.high(3) == [12.0, 13.0], f"high: {sg.high(3)}"
+assert sg.low(3) == [8.0, 9.0], f"low: {sg.low(3)}"
+assert sg.volume(3) == [500.0, 600.0], f"volume: {sg.volume(3)}"
 
 # Reset.
 sg.reset(0)

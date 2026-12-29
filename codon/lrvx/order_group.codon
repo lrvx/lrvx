@@ -10,6 +10,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_text, list_data
 
 from C import lrvx_order_group_create(u64, u8) -> cobj
 from C import lrvx_order_group_destroy(cobj)
@@ -160,12 +161,12 @@ class OrderGroup:
         max_actions = 2 * self.leg_count()
         buf = [i64(0)] * (max_actions * _ACTION_SLOTS)
         n = int(lrvx_order_group_recommended_actions(
-            self._h, cobj(buf.arr.ptr), u32(max_actions)))
+            self._h, cobj(list_data(buf)), u32(max_actions)))
         return (n, buf)
 
     def recommended_actions(self) -> List[OrderGroupAction]:
         n, buf = self._read_actions()
-        ip = Ptr[i64](buf.arr.ptr)
+        ip = Ptr[i64](list_data(buf))
         return [_action_from_slots(ip + i * _ACTION_SLOTS) for i in range(n)]
 
     def mark_action_dispatched(self, leg_index: int, kind: str):
@@ -191,7 +192,7 @@ class OrderGroup:
             Quantity.from_double(max_leg_qty).raw())
 
     def precheck_submission(self, equity: float = 0.0,
-                             market_ref_prices: List[float] = []) -> Tuple[bool, str, str]:
+                             market_ref_prices: List[float] = List[float]()) -> Tuple[bool, str, str]:
         """Run the configured limits against the current legs. Returns
         (denied, rule, detail). Pass `equity` only when
         `max_concentration_pct` is set."""
@@ -200,11 +201,11 @@ class OrderGroup:
         detail_buf = Ptr[byte](256)
         denied = int(lrvx_order_group_precheck_submission(
             self._h, f64(equity),
-            cobj() if len(raw_prices) == 0 else cobj(raw_prices.arr.ptr),
+            cobj() if len(raw_prices) == 0 else cobj(list_data(raw_prices)),
             u32(len(raw_prices)),
             cobj(rule_buf), 64, cobj(detail_buf), 256)) != 0
-        rule = str.from_ptr(rule_buf)
-        detail = str.from_ptr(detail_buf)
+        rule = c_text(rule_buf)
+        detail = c_text(detail_buf)
         return (denied, rule, detail)
 
     def set_pair_latency_budget_ns(self, budget_ns: int):
@@ -249,7 +250,7 @@ class OrderGroup:
                 n, buf = self._read_actions()
                 if n == 0:
                     break
-                slots = cobj(buf.arr.ptr)
+                slots = cobj(list_data(buf))
                 a = _action_from_slots(Ptr[i64](slots))
                 if a.kind == "cancel":
                     strategy.emit_cancel(a.order_id)

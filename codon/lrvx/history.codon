@@ -13,6 +13,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_text
 
 from C import lrvx_history_create(u32) -> cobj
 from C import lrvx_history_destroy(cobj)
@@ -34,7 +35,7 @@ class History:
             raise ValueError(f"History capacity must be >= 1; got {capacity}")
         self._h = lrvx_history_create(u32(capacity))
         if self._h == cobj():
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
 
     def __del__(self):
         self.close()

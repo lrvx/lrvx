@@ -1,6 +1,7 @@
 # Smoke test: ADF compiles + computes against the C API.
 
 from lrvx.indicators import adf
+from lrvx.tools import permutation_test
 
 
 def check(label: str, ok: bool):
@@ -24,5 +25,10 @@ check("test_stat matches the reference ADF regression",
 check("p_value matches the reference ADF regression",
       abs(r.p_value - 0.188015804029) < 1e-6)
 check("used_lag matches the requested max lag", r.used_lag == 1)
+
+low = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+high = [101.0, 102.0, 103.0, 104.0, 105.0, 106.0]
+check("permutation_test tells two groups apart", permutation_test(low, high, 1000) < 0.05)
+check("permutation_test of a group with itself", permutation_test(low, low, 1000) > 0.5)
 
 print("codon adf smoke ok")

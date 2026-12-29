@@ -14,6 +14,7 @@ import math
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_text, list_data
 
 from C import lrvx_indicator_sma(Ptr[f64], int, int, Ptr[f64])
 from C import lrvx_indicator_ema(Ptr[f64], int, int, Ptr[f64])
@@ -64,7 +65,7 @@ def _refused():
     lrvx_clear_last_error() before the C call; a successful call does not
     clear it."""
     if int(lrvx_last_error_code()) != 0:
-        raise ValueError(str.from_ptr(lrvx_last_error_message()))
+        raise ValueError(c_text(lrvx_last_error_message()))
 
 
 def _last1(data: List[float], period: int, fn) -> float:
@@ -73,7 +74,7 @@ def _last1(data: List[float], period: int, fn) -> float:
     if n == 0:
         return math.nan
     out = [0.0] * n
-    fn(data.arr.ptr, n, period, out.arr.ptr)
+    fn(list_data(data), n, period, list_data(out))
     return out[n - 1]
 
 
@@ -82,56 +83,56 @@ def _last1(data: List[float], period: int, fn) -> float:
 def sma(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_sma(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_sma(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def ema(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_ema(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_ema(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def rma(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_rma(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_rma(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def dema(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_dema(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_dema(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def tema(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_tema(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_tema(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def kama(data: List[float], period: int, fast: int = 2, slow: int = 30) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_kama(data.arr.ptr, n, period, fast, slow, out.arr.ptr)
+    lrvx_indicator_kama(list_data(data), n, period, fast, slow, list_data(out))
     _refused()
     return out
 
 def rsi(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_rsi(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_rsi(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def slope(data: List[float], length: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_slope(data.arr.ptr, n, length, out.arr.ptr)
+    lrvx_indicator_slope(list_data(data), n, length, list_data(out))
     _refused()
     return out
 
@@ -141,7 +142,7 @@ def atr(high: List[float], low: List[float], close: List[float], period: int) ->
         raise ValueError("atr: high, low, close must have the same length")
     out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_atr(high.arr.ptr, low.arr.ptr, close.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_atr(list_data(high), list_data(low), list_data(close), n, period, list_data(out))
     _refused()
     return out
 
@@ -151,7 +152,7 @@ def cci(high: List[float], low: List[float], close: List[float], period: int) ->
         raise ValueError("cci: high, low, close must have the same length")
     out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_cci(high.arr.ptr, low.arr.ptr, close.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_cci(list_data(high), list_data(low), list_data(close), n, period, list_data(out))
     _refused()
     return out
 
@@ -161,7 +162,7 @@ def chop(high: List[float], low: List[float], close: List[float], period: int) -
         raise ValueError("chop: high, low, close must have the same length")
     out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_chop(high.arr.ptr, low.arr.ptr, close.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_chop(list_data(high), list_data(low), list_data(close), n, period, list_data(out))
     _refused()
     return out
 
@@ -170,7 +171,7 @@ def obv(close: List[float], volume: List[float]) -> List[float]:
     if len(volume) != n:
         raise ValueError("obv: close, volume must have the same length")
     out = [0.0] * n
-    lrvx_indicator_obv(close.arr.ptr, volume.arr.ptr, n, out.arr.ptr)
+    lrvx_indicator_obv(list_data(close), list_data(volume), n, list_data(out))
     return out
 
 def vwap(close: List[float], volume: List[float], window: int) -> List[float]:
@@ -178,7 +179,7 @@ def vwap(close: List[float], volume: List[float], window: int) -> List[float]:
     if len(volume) != n:
         raise ValueError("vwap: close, volume must have the same length")
     out = [0.0] * n
-    lrvx_indicator_vwap(close.arr.ptr, volume.arr.ptr, n, window, out.arr.ptr)
+    lrvx_indicator_vwap(list_data(close), list_data(volume), n, window, list_data(out))
     return out
 
 def cvd(open_: List[float], high: List[float], low: List[float],
@@ -187,35 +188,35 @@ def cvd(open_: List[float], high: List[float], low: List[float],
     if len(open_) != n or len(high) != n or len(low) != n or len(volume) != n:
         raise ValueError("cvd: open, high, low, close, volume must have the same length")
     out = [0.0] * n
-    lrvx_indicator_cvd(open_.arr.ptr, high.arr.ptr, low.arr.ptr, close.arr.ptr,
-                       volume.arr.ptr, n, out.arr.ptr)
+    lrvx_indicator_cvd(list_data(open_), list_data(high), list_data(low), list_data(close),
+                       list_data(volume), n, list_data(out))
     return out
 
 def skewness(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_skewness(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_skewness(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def kurtosis(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_kurtosis(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_kurtosis(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def rolling_zscore(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_rolling_zscore(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_rolling_zscore(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def shannon_entropy(data: List[float], period: int, bins: int = 10) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_shannon_entropy(data.arr.ptr, n, period, bins, out.arr.ptr)
+    lrvx_indicator_shannon_entropy(list_data(data), n, period, bins, list_data(out))
     _refused()
     return out
 
@@ -225,7 +226,7 @@ def parkinson_vol(high: List[float], low: List[float], period: int) -> List[floa
         raise ValueError("parkinson_vol: high, low must have the same length")
     out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_parkinson_vol(high.arr.ptr, low.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_parkinson_vol(list_data(high), list_data(low), n, period, list_data(out))
     _refused()
     return out
 
@@ -236,8 +237,8 @@ def rogers_satchell_vol(open_: List[float], high: List[float], low: List[float],
         raise ValueError("rogers_satchell_vol: open, high, low, close must have the same length")
     out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_rogers_satchell_vol(open_.arr.ptr, high.arr.ptr, low.arr.ptr,
-                                        close.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_rogers_satchell_vol(list_data(open_), list_data(high), list_data(low),
+                                        list_data(close), n, period, list_data(out))
     _refused()
     return out
 
@@ -252,14 +253,14 @@ def rolling_correlation(x: List[float], y: List[float], period: int) -> List[flo
         raise ValueError("rolling_correlation: x, y must have the same length")
     out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_correlation(x.arr.ptr, y.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_correlation(list_data(x), list_data(y), n, period, list_data(out))
     _refused()
     return out
 
 def autocorrelation(data: List[float], window: int, lag: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_autocorrelation(data.arr.ptr, n, window, lag, out.arr.ptr)
+    lrvx_indicator_autocorrelation(list_data(data), n, window, lag, list_data(out))
     _refused()
     return out
 
@@ -268,14 +269,14 @@ def autocorrelation(data: List[float], window: int, lag: int) -> List[float]:
 def highest(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_highest(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_highest(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
 def lowest(data: List[float], period: int) -> List[float]:
     n = len(data); out = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_lowest(data.arr.ptr, n, period, out.arr.ptr)
+    lrvx_indicator_lowest(list_data(data), n, period, list_data(out))
     _refused()
     return out
 
@@ -295,8 +296,8 @@ def macd(data: List[float], fast: int = 12, slow: int = 26, signal: int = 9) -> 
     n = len(data)
     line = [0.0] * n; sig = [0.0] * n; hist = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_macd(data.arr.ptr, n, fast, slow, signal,
-                        line.arr.ptr, sig.arr.ptr, hist.arr.ptr)
+    lrvx_indicator_macd(list_data(data), n, fast, slow, signal,
+                        list_data(line), list_data(sig), list_data(hist))
     _refused()
     return MacdResult(line, sig, hist)
 
@@ -313,8 +314,8 @@ def bollinger(data: List[float], period: int = 20, multiplier: float = 2.0) -> B
     n = len(data)
     upper = [0.0] * n; middle = [0.0] * n; lower = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_bollinger(data.arr.ptr, n, period, multiplier,
-                             upper.arr.ptr, middle.arr.ptr, lower.arr.ptr)
+    lrvx_indicator_bollinger(list_data(data), n, period, multiplier,
+                             list_data(upper), list_data(middle), list_data(lower))
     _refused()
     return BollingerResult(upper, middle, lower)
 
@@ -332,8 +333,8 @@ def stochastic(high: List[float], low: List[float], close: List[float],
         raise ValueError("stochastic: high, low, close must have the same length")
     k = [0.0] * n; d = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_stochastic(high.arr.ptr, low.arr.ptr, close.arr.ptr, n,
-                               k_period, d_period, k.arr.ptr, d.arr.ptr)
+    lrvx_indicator_stochastic(list_data(high), list_data(low), list_data(close), n,
+                               k_period, d_period, list_data(k), list_data(d))
     _refused()
     return StochasticResult(k, d)
 
@@ -352,8 +353,8 @@ def adx(high: List[float], low: List[float], close: List[float], period: int = 1
         raise ValueError("adx: high, low, close must have the same length")
     a = [0.0] * n; pdi = [0.0] * n; ndi = [0.0] * n
     lrvx_clear_last_error()
-    lrvx_indicator_adx(high.arr.ptr, low.arr.ptr, close.arr.ptr, n, period,
-                       a.arr.ptr, pdi.arr.ptr, ndi.arr.ptr)
+    lrvx_indicator_adx(list_data(high), list_data(low), list_data(close), n, period,
+                       list_data(a), list_data(pdi), list_data(ndi))
     _refused()
     return AdxResult(a, pdi, ndi)
 
@@ -369,8 +370,8 @@ class AdfResult:
 def adf(data: List[float], max_lag: int = 4, regression: str = "c") -> AdfResult:
     n = len(data)
     ts = [0.0]; pv = [0.0]; ul = [0]
-    lrvx_indicator_adf(data.arr.ptr, n, max_lag, regression.c_str(),
-                       ts.arr.ptr, pv.arr.ptr, ul.arr.ptr)
+    lrvx_indicator_adf(list_data(data), n, max_lag, regression.c_str(),
+                       list_data(ts), list_data(pv), list_data(ul))
     return AdfResult(ts[0], pv[0], ul[0])
 
 
@@ -410,9 +411,9 @@ class _Stream:
     _h: cobj
 
     def __init__(self, name: str, args: List[float]):
-        self._h = lrvx_streaming_indicator_create(name.c_str(), args.arr.ptr, u32(len(args)))
+        self._h = lrvx_streaming_indicator_create(name.c_str(), list_data(args), u32(len(args)))
         if self._h == cobj():
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
 
     def __del__(self):
         self.close()

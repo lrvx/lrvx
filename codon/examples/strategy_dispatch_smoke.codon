@@ -31,7 +31,7 @@ def check(cond: bool, msg: str):
         print("ok  " + msg)
     else:
         failed += 1
-        print("FAIL  " + msg)
+        print("FAIL  " + msg, flush=True)
 
 
 def close_to(a: float, b: float) -> bool:
@@ -214,21 +214,37 @@ def check_live_runner(reg: cobj, sym: int):
         check(sig.symbol == sym, f"signal.symbol (got {sig.symbol})")
 
 
+def price_or(price: Optional[float], missing: float) -> float:
+    if price is None:
+        return missing
+    return price
+
+
 class TouchRecorder(Strategy):
     """Counts book and touch callbacks and keeps the bid on_touch saw."""
 
     books: int
     touches: int
     touch_bid: float
+    # What on_book_update and on_trade read: a side that is empty is -1.
+    seen: List[Tuple[float, float]]
 
     def __init__(self, symbols: List[int]):
         super().__init__(symbols)
         self.books = 0
+        self.seen = []
         self.touches = 0
         self.touch_bid = -1.0
 
+    def look(self, ctx: SymbolContext):
+        self.seen.append((price_or(ctx.best_bid(), -1.0), price_or(ctx.best_ask(), -1.0)))
+
     def on_book_update(self, ctx: SymbolContext):
         self.books += 1
+        self.look(ctx)
+
+    def on_trade(self, ctx: SymbolContext, trade: TradeData):
+        self.look(ctx)
 
     def on_touch(self, ctx: SymbolContext):
         self.touches += 1
@@ -259,6 +275,94 @@ def check_touch(reg: cobj, sym: int):
           f"ctx.best_bid() inside on_touch is the new touch (got {s.touch_bid})")
 
 
+# C is given one length for all the lists of a run, or per side of a book, and
+# reads a shorter list past its end. A refused call delivers nothing.
+def check_lists_of_one_length(reg: cobj, sym: int):
+    print("== lists of different lengths ==")
+    s = Recorder([sym])
+    bt = BacktestRunner(reg, 0.0004, 10_000.0)
+    bt.set_strategy(s)
+
+    want = "run_bars: start_ns, end_ns, opens, highs, lows, closes, volumes must have the same length"
+    for wrong, name in enumerate(["start_ns", "end_ns", "opens", "highs", "lows", "closes", "volumes"]):
+        for size, n in [("long", N + 1), ("short", N - 1), ("empty", 0)]:
+            start_ns, end_ns, opens, highs, lows, closes, volumes = bars_input()
+            times = [start_ns, end_ns]
+            values = [opens, highs, lows, closes, volumes]
+            if wrong < 2:
+                times[wrong] = (times[wrong] + [(N + 1) * M1])[:n]
+            else:
+                values[wrong - 2] = (values[wrong - 2] + [100.0])[:n]
+            said = ""
+            try:
+                bt.run_bars(times[0], times[1], values[0], values[1], values[2], values[3],
+                            values[4], SYMBOL, 0, M1)
+            except ValueError as e:
+                said = e.message
+            check(said.startswith(want), f"run_bars refuses {size} {name}: {said}")
+
+    _, end_ns, _, _, _, closes, _ = bars_input()
+    for ts, px, what in [(end_ns[:N - 1], closes, "short timestamps"),
+                         (end_ns + [(N + 1) * M1], closes, "long timestamps"),
+                         (List[int](), closes, "empty timestamps"),
+                         (end_ns, closes[:N - 1], "short closes"),
+                         (end_ns, closes + [100.0], "long closes"),
+                         (end_ns, List[float](), "empty closes")]:
+        said = ""
+        try:
+            bt.run_ohlcv(ts, px, SYMBOL)
+        except ValueError as e:
+            said = e.message
+        check(said.startswith("run_ohlcv: timestamps, closes must have the same length"),
+              f"run_ohlcv refuses {what}: {said}")
+    check(s.starts == 0 and s.bars == 0 and s.trades == 0,
+          f"no callback ran ({s.starts} starts, {s.bars} bars, {s.trades} trades)")
+    bt.run_ohlcv(end_ns, closes, SYMBOL)
+    check(s.trades == N and s.starts == 1, f"the same runner then runs lists of one length ({s.trades})")
+    bt.close()
+
+    def on_signal(sig: Signal):
+        pass
+
+    for threaded in [False, True]:
+        tag = "threaded" if threaded else "synchronous"
+        t = TouchRecorder([sym])
+        runner = Runner(reg, on_signal, threaded)
+        runner.add_strategy(t)
+        runner.start()
+        runner.on_book_snapshot(sym, [100.0, 99.9, 99.8], [1.0, 2.0, 3.0], [100.5], [4.0], 1_000)
+        runner.drain()
+        check(t.seen == [(100.0, 100.5)], f"{tag}: a book of three bids and one ask: {t.seen}")
+
+        # First the shapes that C, unchecked, would read without leaving a list.
+        for a, b, c, d, what in [(1, 2, 1, 1, "a long bid qty"), (1, 1, 1, 2, "a long ask qty"),
+                                 (0, 1, 1, 1, "an empty bid price"), (1, 1, 0, 1, "an empty ask price"),
+                                 (2, 1, 1, 1, "a short bid qty"), (1, 1, 2, 1, "a short ask qty"),
+                                 (1, 0, 1, 1, "an empty bid qty"), (1, 1, 1, 0, "an empty ask qty"),
+                                 (2, 1, 1, 2, "sides wrong by the same number")]:
+            said = ""
+            try:
+                runner.on_book_snapshot(sym, [100.1, 99.7][:a], [7.0, 7.0][:b],
+                                        [100.4, 100.6][:c], [7.0, 7.0][:d], 2_000)
+            except ValueError as e:
+                said = e.message
+            check(said.startswith("Runner.on_book_snapshot: bid price/qty and ask price/qty lists "
+                                  "must each have the same length"),
+                  f"{tag}: on_book_snapshot refuses {what}: {said}")
+        runner.drain()
+        check(t.books == 1 and t.touches == 1,
+              f"{tag}: no callback ran ({t.books} books, {t.touches} touches)")
+        # A threaded runner has one queue for trades and another for books.
+        runner.on_trade(sym, 100.2, 0.1, True, 3_000)
+        runner.drain()
+        runner.on_book_snapshot(sym, [], [], [100.6, 100.7], [1.0, 2.0], 4_000)
+        runner.on_book_snapshot(sym, [100.3], [1.0], [], [], 5_000)
+        runner.drain()
+        runner.stop()
+        check(t.seen == [(100.0, 100.5), (100.0, 100.5), (-1.0, 100.6), (100.3, -1.0)],
+              f"{tag}: the book is as it was, then has no bids, then no asks: {t.seen}")
+
+
 def check_unattached_strategy_is_loud(reg: cobj, sym: int):
     print("== an unattached strategy refuses to look healthy ==")
     s = Recorder([sym])
@@ -280,6 +384,7 @@ def run():
     check_run_ohlcv(registry, sym)
     check_live_runner(registry, sym)
     check_touch(registry, sym)
+    check_lists_of_one_length(registry, sym)
     check_unattached_strategy_is_loud(registry, sym)
 
     lrvx_registry_destroy(registry)

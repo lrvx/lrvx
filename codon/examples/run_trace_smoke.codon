@@ -4,18 +4,130 @@ from lrvx.run_trace import (TraceRecorder, TraceReader,
                             SIGNAL_FLAG_ENTER, ORDER_FLAG_POST_ONLY,
                             ORDER_KIND_SUBMIT, LIQUIDITY_MAKER)
 
+from lrvx.tools import validate_segment
+
+from C import getpid() -> i32
+from C import lrvx_last_error_code() -> i32
+
 import os
 
 
 def check(label: str, ok: bool):
     if not ok:
-        print("FAIL: " + label)
+        print("FAIL: " + label, flush=True)
         raise ValueError("smoke fail: " + label)
     print("ok: " + label)
 
 
-def run():
-    path = "/tmp/lrvx_run_codon_smoke"
+def refusal(call) -> str:
+    try:
+        call()
+    except ValueError as e:
+        return e.message
+    return ""
+
+
+def refused_records(path: str):
+    """The recorder's C functions return nothing: a record that is refused has
+    to raise, and one that is written must not."""
+    # The limit of a name is 65535 bytes, not characters.
+    fits = [("ASCII", "n" * 65535), ("2-byte", "ц" * 32767 + "n"), ("3-byte", "€" * 21845),
+            ("4-byte", "𝛼" * 16383 + "nnn")]
+    too_long = [("ASCII", "n" * 65536), ("2-byte", "ц" * 32768), ("3-byte", "€" * 21845 + "n"),
+                ("4-byte", "𝛼" * 16384)]
+    ids = list(range(65536))
+    want = List[Tuple[int, str, int]]()
+    rec = TraceRecorder(path)
+    at = 0
+    for i in range(len(fits)):
+        kind, name = fits[i]
+        at += 1
+        said = refusal(lambda: rec.write_signal(at, name, [1]))
+        check(f"a name of {len(name)} characters, 65535 bytes ({kind}), is written: {said}", said == "")
+        want.append((at, name, 1))
+        kind, name = too_long[i]
+        said = refusal(lambda: rec.write_signal(-1, name, [1]))
+        check(f"a name of {len(name)} characters, 65536 bytes ({kind}), is refused: {said}",
+              said.startswith("TraceRecorder.write_signal: ") and "uint16" in said)
+    said = refusal(lambda: rec.write_signal(-1, "ids", ids))
+    check("65536 symbol ids are refused: " + said,
+          said.startswith("TraceRecorder.write_signal: ") and "uint16" in said)
+    said = refusal(lambda: rec.write_signal(at + 1, "ids", ids[:65535]))
+    check("65535 are written: " + said, said == "")
+    want.append((at + 1, "ids", 65535))
+    said = refusal(lambda: rec.write_signal(at + 2, "last", [2, 3]))
+    check("and so is the next record: " + said, said == "")
+    want.append((at + 2, "last", 2))
+    rec.write_order_event(at + 3, order_id=1, reason="r" * 65536)
+    rec.write_fill(at + 4, order_id=1, fill_id=2, price_raw=3, qty_raw=4)
+    rec.close()
+
+    # Every kind of record, and close again, on a recorder that is closed.
+    said = refusal(lambda: rec.write_signal(-1, "late"))
+    check("a signal after close is refused: " + said,
+          said.startswith("TraceRecorder.write_signal: ") and "after close" in said)
+    said = refusal(lambda: rec.write_order_event(-1, order_id=9))
+    check("an order event after close is refused: " + said,
+          said.startswith("TraceRecorder.write_order_event: ") and "after close" in said)
+    said = refusal(lambda: rec.write_fill(-1, order_id=9, fill_id=9, price_raw=9, qty_raw=9))
+    check("a fill after close is refused: " + said,
+          said.startswith("TraceRecorder.write_fill: ") and "after close" in said)
+    said = refusal(lambda: rec.close())
+    check("a second close is not an error: " + said, said == "")
+
+    reader = TraceReader(path)
+    signals = reader.read_all_signals()
+    got = [(s.run_ts_ns, s.name, len(s.symbol_ids)) for s in signals]
+    check(f"the trace has the {len(want)} signals that were accepted, in order: {[g[0] for g in got]}",
+          got == want)
+    check("with all their symbols", signals[4].symbol_ids == ids[:65535] and signals[5].symbol_ids == [2, 3])
+    orders = [(o.run_ts_ns, o.order_id, len(o.reason)) for o in reader.read_all_order_events()]
+    check(f"the one order event: {orders}", orders == [(at + 3, 1, 65536)])
+    fills = [(f.run_ts_ns, f.order_id, f.fill_id) for f in reader.read_all_fills()]
+    check(f"and the one fill: {fills}", fills == [(at + 4, 1, 2)])
+    reader.close()
+    os.system("rm -rf " + path)
+
+
+def unwritable_manifest(path: str):
+    """A folder in the place of the manifest stops root as well."""
+    rec = TraceRecorder(path)
+    rec.write_signal(1, "n", [1])
+    os.mkdir(path + "/manifest.json")
+    said = refusal(lambda: rec.close())
+    check("a close that cannot write the manifest raises: " + said,
+          said.startswith("TraceRecorder.close: ") and path + "/manifest.json" in said)
+    os.system("rm -rf " + path)
+
+
+def errors_of_others(path: str):
+    """The library keeps the last error of the thread until the next one."""
+    def fail_elsewhere(before: str):
+        validate_segment(path + "/no_such_segment")
+        check("an error is left from another call before " + before, int(lrvx_last_error_code()) != 0)
+
+    rec = TraceRecorder(path)
+    fail_elsewhere("write_signal")
+    said = refusal(lambda: rec.write_signal(1, "n", [1]))
+    check("the signal is written: " + said, said == "")
+    fail_elsewhere("write_order_event")
+    said = refusal(lambda: rec.write_order_event(2, order_id=1))
+    check("the order event is written: " + said, said == "")
+    fail_elsewhere("write_fill")
+    said = refusal(lambda: rec.write_fill(3, order_id=1, fill_id=1, price_raw=1, qty_raw=1))
+    check("the fill is written: " + said, said == "")
+    fail_elsewhere("close")
+    said = refusal(lambda: rec.close())
+    check("the trace is closed: " + said, said == "")
+    reader = TraceReader(path)
+    counts = reader.counts()
+    check(f"and has one record of each kind: {counts.signals}, {counts.orders}, {counts.fills}",
+          counts.signals == 1 and counts.orders == 1 and counts.fills == 1)
+    reader.close()
+    os.system("rm -rf " + path)
+
+
+def run(path: str):
     os.system("rm -rf " + path)
 
     rec = TraceRecorder(path, strategy_id="codon-smoke",
@@ -108,13 +220,38 @@ def run():
     reader.close()
     os.system("rm -rf " + path)
 
+    # A signal without symbol_ids is a signal of no symbols.
+    rec = TraceRecorder(path)
+    rec.write_signal(1)
+    rec.write_signal(1, "", List[int]())
+    rec.write_signal(2, name="n", feed_ts_ns=3, signal_id=big, flags=5, strength_raw=6,
+                     payload="p")
+    rec.write_signal(2, "n", List[int](), 3, big, 5, 6, "p")
+    rec.close()
+    reader = TraceReader(path)
+    got = [(s.run_ts_ns, s.name, len(s.symbol_ids), s.feed_ts_ns, s.signal_id64, s.flags,
+            s.strength_raw, s.payload) for s in reader.read_all_signals()]
+    check("a signal of its time only", got[0] == (1, "", 0, 0, 0, 0, 0, ""))
+    check("a signal of everything but symbols", got[2] == (2, "n", 0, 3, big, 5, 6, "p"))
+    check("an empty list of symbols is the same", got[1] == got[0] and got[3] == got[2])
+    reader.close()
+    os.system("rm -rf " + path)
+
     said = ""
     try:
         TraceReader(path)
     except ValueError as e:
         said = e.message
     check("a missing trace raises with the reason: " + said, path in said)
+
+    refused_records(path)
+    unwritable_manifest(path)
+    errors_of_others(path)
     print("codon run-trace smoke ok")
 
 
-run()
+root = f"/tmp/lrvx_run_codon_smoke_{int(getpid())}"
+try:
+    run(root)
+finally:
+    os.system("rm -rf " + root)

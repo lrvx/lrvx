@@ -33,10 +33,10 @@ def check(cond: bool, msg: str):
         print("FAIL  " + msg)
 
 
-# str() of a whole float prints no decimals in Codon: 120.0 -> "120".
+# :g prints a whole float without decimals: 120.0 -> "120".
 def fmt(ctx: SymbolContext) -> str:
     e = ctx.entry_price()
-    s = "None" if e is None else str(e)
+    s = "None" if e is None else f"{float(e):g}"
     return s + "/" + str(ctx.bars_in_position())
 
 
@@ -72,7 +72,7 @@ class Facts(Strategy):
             self.market_buy(1.0)
 
     def on_fill(self, ctx: SymbolContext, ev: OrderEventData):
-        self.fills.append(str(ev.fill_price) + ":" + str(ctx.position()) + "/" + fmt(ctx))
+        self.fills.append(f"{ev.fill_price:g}" + ":" + f"{ctx.position():g}" + "/" + fmt(ctx))
 
 
 PLAN_A = {1: 1.0, 3: 1.0, 5: -1.0, 7: -3.0, 9: 2.0}

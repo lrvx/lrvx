@@ -5,11 +5,16 @@
 # back (read_all_signals / read_all_order_events / read_all_fills), with
 # the same fields the Python and Node readers return.
 
+import os
+
 # The C ABI handshake runs when this module is imported: see
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_path, c_text, c_text_n
 
+from C import lrvx_clear_last_error()
+from C import lrvx_last_error_code() -> i32
 from C import lrvx_last_error_message() -> cobj
 from C import lrvx_run_recorder_create(cobj, cobj, cobj, int) -> cobj
 from C import lrvx_run_recorder_destroy(cobj)
@@ -38,15 +43,6 @@ from C import lrvx_run_reader_signal_payload(cobj, int, cobj, int) -> int
 from C import lrvx_run_reader_order_event_header(cobj, int, Ptr[int], Ptr[int], Ptr[int], Ptr[int], Ptr[int], Ptr[int], Ptr[u32], Ptr[u8], Ptr[u8], Ptr[u8], Ptr[u32], Ptr[int])
 from C import lrvx_run_reader_order_event_reason(cobj, int, cobj, int) -> int
 from C import lrvx_run_reader_fill(cobj, int, Ptr[int], Ptr[int], Ptr[int], Ptr[int], Ptr[int], Ptr[int], Ptr[int], Ptr[u32], Ptr[u8], Ptr[u8])
-
-
-def _cstr(s: str) -> Ptr[byte]:
-    n = len(s)
-    buf = Ptr[byte](n + 1)
-    for i in range(n):
-        buf[i] = byte(int(s.ptr[i]))
-    buf[n] = byte(0)
-    return buf
 
 
 def _u32_array(values: List[int]) -> Ptr[byte]:
@@ -129,37 +125,48 @@ class TraceFill:
     liquidity: int
 
 
+def _check_recorded(what: str):
+    """The recorder's C functions return nothing and leave a refusal in the
+    last error, which the caller clears first."""
+    if int(lrvx_last_error_code()) != 0:
+        raise ValueError(what + ": " + c_text(lrvx_last_error_message()))
+
+
 class TraceRecorder:
     _h: cobj
 
     def __init__(self, path: str, strategy_id: str = "",
                  strategy_hash: str = "", run_started_ns: int = 0):
-        self._h = lrvx_run_recorder_create(_cstr(path), _cstr(strategy_id),
-                                            _cstr(strategy_hash), run_started_ns)
+        self._h = lrvx_run_recorder_create(c_path(path), strategy_id.c_str(),
+                                            strategy_hash.c_str(), run_started_ns)
         if not self._h:
-            raise ValueError("TraceRecorder: " + str.from_ptr(lrvx_last_error_message()))
+            raise ValueError("TraceRecorder: " + c_text(lrvx_last_error_message()))
 
     def add_tape_ref(self, path: str, content_hash: str = "",
                      first_event_ns: int = 0, last_event_ns: int = 0):
-        lrvx_run_recorder_add_tape_ref(self._h, _cstr(path), _cstr(content_hash),
+        lrvx_run_recorder_add_tape_ref(self._h, c_path(path), content_hash.c_str(),
                                         first_event_ns, last_event_ns)
 
     def set_run_ended_ns(self, ns: int):
         lrvx_run_recorder_set_run_ended_ns(self._h, ns)
 
     def write_signal(self, run_ts_ns: int, name: str = "",
-                     symbol_ids: List[int] = [], feed_ts_ns: int = 0,
+                     symbol_ids: List[int] = List[int](), feed_ts_ns: int = 0,
                      signal_id: int = 0, flags: int = 0,
                      strength_raw: int = 0, payload: str = ""):
-        name_buf = _cstr(name) if len(name) > 0 else cobj()
+        name_utf8 = name.encode()
+        payload_utf8 = payload.encode()
+        name_buf = name_utf8.c_str() if len(name_utf8) > 0 else cobj()
         sids_buf = _u32_array(symbol_ids) if len(symbol_ids) > 0 else cobj()
-        payload_buf = _cstr(payload) if len(payload) > 0 else cobj()
+        payload_buf = payload_utf8.c_str() if len(payload_utf8) > 0 else cobj()
+        lrvx_clear_last_error()
         # The whole 64-bit id is written; it used to be cut to 32 bits.
         lrvx_run_recorder_write_signal64(self._h, run_ts_ns, feed_ts_ns,
                                            signal_id, u32(flags), strength_raw,
-                                           name_buf, len(name),
+                                           name_buf, len(name_utf8),
                                            sids_buf, len(symbol_ids),
-                                           payload_buf, len(payload))
+                                           payload_buf, len(payload_utf8))
+        _check_recorded("TraceRecorder.write_signal")
 
     def write_order_event(self, run_ts_ns: int, order_id: int,
                           event_kind: int = 1, side: int = 0,
@@ -167,35 +174,42 @@ class TraceRecorder:
                           parent_signal_id: int = 0, price_raw: int = 0,
                           qty_raw: int = 0, flags: int = 0,
                           reason: str = "", feed_ts_ns: int = 0):
-        reason_buf = _cstr(reason) if len(reason) > 0 else cobj()
+        reason_utf8 = reason.encode()
+        reason_buf = reason_utf8.c_str() if len(reason_utf8) > 0 else cobj()
+        lrvx_clear_last_error()
         lrvx_run_recorder_write_order_event(self._h, run_ts_ns, feed_ts_ns,
                                               order_id, parent_signal_id,
                                               price_raw, qty_raw,
                                               u32(symbol_id), u8(event_kind),
                                               u8(side), u8(order_type),
-                                              u32(flags), reason_buf, len(reason))
+                                              u32(flags), reason_buf, len(reason_utf8))
+        _check_recorded("TraceRecorder.write_order_event")
 
     def write_fill(self, run_ts_ns: int, order_id: int, fill_id: int,
                    price_raw: int, qty_raw: int,
                    fee_raw: int = 0, symbol_id: int = 0,
                    side: int = 0, liquidity: int = 0,
                    feed_ts_ns: int = 0):
+        lrvx_clear_last_error()
         lrvx_run_recorder_write_fill(self._h, run_ts_ns, feed_ts_ns,
                                        order_id, fill_id, price_raw, qty_raw,
                                        fee_raw, u32(symbol_id), u8(side),
                                        u8(liquidity))
+        _check_recorded("TraceRecorder.write_fill")
 
     def close(self):
+        lrvx_clear_last_error()
         lrvx_run_recorder_close(self._h)
+        _check_recorded("TraceRecorder.close")
 
 
 class TraceReader:
     _h: cobj
 
     def __init__(self, path: str):
-        self._h = lrvx_run_reader_open(_cstr(path))
+        self._h = lrvx_run_reader_open(c_path(path))
         if not self._h:
-            raise ValueError("TraceReader: " + str.from_ptr(lrvx_last_error_message()))
+            raise ValueError("TraceReader: " + c_text(lrvx_last_error_message()))
 
     def run_started_ns(self) -> int:
         return lrvx_run_reader_run_started_ns(self._h)
@@ -218,19 +232,20 @@ class TraceReader:
     def strategy_id(self) -> str:
         n = lrvx_run_reader_strategy_id(self._h, cobj(), 0)
         buf = Ptr[byte](n + 1)
-        return str(buf, lrvx_run_reader_strategy_id(self._h, buf, n))
+        return c_text_n(buf, lrvx_run_reader_strategy_id(self._h, buf, n))
 
     def strategy_hash(self) -> str:
         n = lrvx_run_reader_strategy_hash(self._h, cobj(), 0)
         buf = Ptr[byte](n + 1)
-        return str(buf, lrvx_run_reader_strategy_hash(self._h, buf, n))
+        return c_text_n(buf, lrvx_run_reader_strategy_hash(self._h, buf, n))
 
     def tape_ref_paths(self) -> List[str]:
         out = List[str]()
         for i in range(lrvx_run_reader_tape_ref_count(self._h)):
             n = lrvx_run_reader_tape_ref_path(self._h, i, cobj(), 0)
             buf = Ptr[byte](n + 1)
-            out.append(str(buf, lrvx_run_reader_tape_ref_path(self._h, i, buf, n)))
+            got = lrvx_run_reader_tape_ref_path(self._h, i, buf, n)
+            out.append(os.fsdecode(bytes(buf, got)))
         return out
 
     def read_all_signals(self) -> List[TraceSignal]:
@@ -247,7 +262,7 @@ class TraceReader:
             lrvx_run_reader_signal_header(self._h, i, run_ts, feed_ts, sid, flags,
                                            strength, name_len, sym_count, payload_len)
             name_buf = Ptr[byte](name_len[0] + 1)
-            name = str(name_buf, lrvx_run_reader_signal_name(self._h, i, name_buf, name_len[0]))
+            name = c_text_n(name_buf, lrvx_run_reader_signal_name(self._h, i, name_buf, name_len[0]))
             symbols = List[int]()
             if sym_count[0] > 0:
                 sym_buf = Ptr[u32](sym_count[0])
@@ -255,8 +270,8 @@ class TraceReader:
                 for k in range(got):
                     symbols.append(int(sym_buf[k]))
             payload_buf = Ptr[byte](payload_len[0] + 1)
-            payload = str(payload_buf,
-                          lrvx_run_reader_signal_payload(self._h, i, payload_buf, payload_len[0]))
+            payload = c_text_n(payload_buf,
+                               lrvx_run_reader_signal_payload(self._h, i, payload_buf, payload_len[0]))
             out.append(TraceSignal(
                 run_ts_ns=run_ts[0], feed_ts_ns=feed_ts[0], signal_id=int(sid[0]),
                 signal_id64=lrvx_run_reader_signal_id64(self._h, i),
@@ -283,8 +298,8 @@ class TraceReader:
                                                 price, qty, symbol, kind, side, order_type,
                                                 flags, reason_len)
             reason_buf = Ptr[byte](reason_len[0] + 1)
-            reason = str(reason_buf,
-                         lrvx_run_reader_order_event_reason(self._h, i, reason_buf, reason_len[0]))
+            reason = c_text_n(reason_buf,
+                              lrvx_run_reader_order_event_reason(self._h, i, reason_buf, reason_len[0]))
             out.append(TraceOrderEvent(
                 run_ts_ns=run_ts[0], feed_ts_ns=feed_ts[0], order_id=order_id[0],
                 parent_signal_id=parent[0], price_raw=price[0], qty_raw=qty[0],

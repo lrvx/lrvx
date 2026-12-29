@@ -41,10 +41,12 @@ from lrvx.context import SymbolContext
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_text, list_data
 
 from C import lrvx_strategy_replace_callbacks_p(cobj, cobj)
-from C import fwrite(cobj, int, int, cobj) -> int
-from C import fdopen(int, cobj) -> cobj
+from C import write(i32, cobj, int) -> int
+from C import poll(cobj, u64, i32) -> i32
+from C import seq_errno() -> i32
 
 # Boehm GC (Codon's collector, exported by libcodonrt) and the pthread key
 # that remembers which threads are registered with it. See
@@ -124,8 +126,8 @@ def _gc_register_thread():
     sb[0] = cobj()
     sb[1] = cobj()
     mark = _GC_REGISTERED_ELSEWHERE
-    if (GC_get_stack_base(cobj(sb.ptr)) == i32(0)
-            and GC_register_my_thread(cobj(sb.ptr)) == i32(0)):
+    if (GC_get_stack_base(cobj(sb)) == i32(0)
+            and GC_register_my_thread(cobj(sb)) == i32(0)):
         mark = _GC_REGISTERED_HERE
     pthread_setspecific(_GC_KEY, _word_as_cobj(mark))
 
@@ -191,11 +193,28 @@ def _cstr_at(p: cobj, off: int) -> str:
     # The C side owns the string and keeps it only for the duration of the
     # call, so copy it here rather than handing the pointer on.
     q = Ptr[cobj](p + off)[0]
-    return str.from_ptr(q) if q != cobj() else ""
+    return c_text(q) if q != cobj() else ""
 
 
 def _ctx_symbol(ctx: cobj) -> int:
     return _u32_at(ctx, _CTX_SYMBOL_ID) if ctx != cobj() else 0
+
+
+# After a failed write: whether to try again. A signal can interrupt the
+# write, and a descriptor that another program has made non-blocking can be
+# full: that one gets a second, so that a reader that is gone does not stop
+# the strategy.
+def _stderr_goes_on() -> bool:
+    EINTR = 4
+    error = int(seq_errno())
+    if error == 11 or error == 35:  # EAGAIN on Linux and on macOS
+        POLLOUT = 4
+        request = [i32(2), i32(POLLOUT)]  # struct pollfd: int fd; short events, revents
+        ready = int(poll(cobj(list_data(request)), u64(1), i32(1000)))
+        if ready >= 0:
+            return ready > 0
+        error = int(seq_errno())
+    return error == EINTR
 
 
 # A strategy callback that raises must not unwind into the C++ frame that
@@ -205,9 +224,17 @@ def _ctx_symbol(ctx: cobj) -> int:
 # not optional.
 def _report_callback_error(name: str, what: str):
     msg = "lrvx: Strategy." + name + " raised and was not allowed to escape into the engine: " + what + "\n"
-    err = fdopen(2, "w".c_str())
-    if err != cobj():
-        fwrite(msg.c_str(), 1, len(msg), err)
+    # Straight to the descriptor, by length: nothing stays in a buffer if the
+    # process dies next. Encoding must not raise here either.
+    data = msg.encode(errors="backslashreplace")
+    text = data.c_str()
+    done = 0
+    while done < len(data):
+        n = write(i32(2), text + done, len(data) - done)
+        if n > 0:
+            done += n
+        elif n == 0 or not _stderr_goes_on():
+            break
 
 
 def _build_trade(s, ctx: cobj, ev: cobj, T: type) -> TradeData:

@@ -10,8 +10,8 @@
     {
       "language": "codon",
       "path": "docs/examples/codon_full_backtest.codon",
-      "sha256": "195003e34a1ab75e920f023fffab95772a2ab178c41d50f77274a9823d9a9d47",
-      "size_bytes": 7417,
+      "sha256": "5ddb5c09cbaf84a30c39cc221c99fe28cf94d98b74ad4537a53ecf43d6cf60d9",
+      "size_bytes": 7459,
       "topic": "backtest"
     },
     {

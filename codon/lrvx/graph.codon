@@ -16,6 +16,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import list_data
 
 from C import lrvx_indicator_graph_create() -> cobj
 from C import lrvx_indicator_graph_destroy(cobj)
@@ -66,44 +67,47 @@ class IndicatorGraph:
                  high: Optional[List[float]] = None, low: Optional[List[float]] = None,
                  volume: Optional[List[float]] = None):
         n = len(close)
-        h_ptr = high.arr.ptr if high is not None else Ptr[f64]()
-        l_ptr = low.arr.ptr if low is not None else Ptr[f64]()
-        v_ptr = volume.arr.ptr if volume is not None else Ptr[f64]()
-        lrvx_indicator_graph_set_bars(self._h, u32(symbol), close.arr.ptr,
+        if ((high is not None and len(high) != n) or (low is not None and len(low) != n)
+                or (volume is not None and len(volume) != n)):
+            raise ValueError("set_bars: high, low, volume must have the same length as close")
+        h_ptr = list_data(high) if high is not None else Ptr[f64]()
+        l_ptr = list_data(low) if low is not None else Ptr[f64]()
+        v_ptr = list_data(volume) if volume is not None else Ptr[f64]()
+        lrvx_indicator_graph_set_bars(self._h, u32(symbol), list_data(close),
                                       h_ptr, l_ptr, v_ptr, n)
 
     def require(self, symbol: int, name: str) -> List[float]:
         out_len = [0]
-        p = lrvx_indicator_graph_require(self._h, u32(symbol), name.c_str(), out_len.arr.ptr)
+        p = lrvx_indicator_graph_require(self._h, u32(symbol), name.c_str(), list_data(out_len))
         if int(p) == 0:
             raise ValueError("graph: require failed for node " + name)
         return _ptr_to_list(p, out_len[0])
 
     def get(self, symbol: int, name: str) -> Optional[List[float]]:
         out_len = [0]
-        p = lrvx_indicator_graph_get(self._h, u32(symbol), name.c_str(), out_len.arr.ptr)
+        p = lrvx_indicator_graph_get(self._h, u32(symbol), name.c_str(), list_data(out_len))
         if int(p) == 0:
             return None
         return _ptr_to_list(p, out_len[0])
 
     def close(self, symbol: int) -> List[float]:
         out_len = [0]
-        p = lrvx_indicator_graph_close(self._h, u32(symbol), out_len.arr.ptr)
+        p = lrvx_indicator_graph_close(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
 
     def high(self, symbol: int) -> List[float]:
         out_len = [0]
-        p = lrvx_indicator_graph_high(self._h, u32(symbol), out_len.arr.ptr)
+        p = lrvx_indicator_graph_high(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
 
     def low(self, symbol: int) -> List[float]:
         out_len = [0]
-        p = lrvx_indicator_graph_low(self._h, u32(symbol), out_len.arr.ptr)
+        p = lrvx_indicator_graph_low(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
 
     def volume(self, symbol: int) -> List[float]:
         out_len = [0]
-        p = lrvx_indicator_graph_volume(self._h, u32(symbol), out_len.arr.ptr)
+        p = lrvx_indicator_graph_volume(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
 
     def invalidate(self, symbol: int):
@@ -158,22 +162,22 @@ class StreamingIndicatorGraph:
 
     def close(self, symbol: int) -> List[float]:
         out_len = [0]
-        p = lrvx_streaming_graph_close(self._h, u32(symbol), out_len.arr.ptr)
+        p = lrvx_streaming_graph_close(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
 
     def high(self, symbol: int) -> List[float]:
         out_len = [0]
-        p = lrvx_streaming_graph_high(self._h, u32(symbol), out_len.arr.ptr)
+        p = lrvx_streaming_graph_high(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
 
     def low(self, symbol: int) -> List[float]:
         out_len = [0]
-        p = lrvx_streaming_graph_low(self._h, u32(symbol), out_len.arr.ptr)
+        p = lrvx_streaming_graph_low(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
 
     def volume(self, symbol: int) -> List[float]:
         out_len = [0]
-        p = lrvx_streaming_graph_volume(self._h, u32(symbol), out_len.arr.ptr)
+        p = lrvx_streaming_graph_volume(self._h, u32(symbol), list_data(out_len))
         return _ptr_to_list(p, out_len[0])
 
     # add_node_raw: same constraint as IndicatorGraph — fn_ptr must be a

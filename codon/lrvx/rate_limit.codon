@@ -6,6 +6,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import list_data
 
 from C import lrvx_rate_limit_policy_create() -> cobj
 from C import lrvx_rate_limit_policy_destroy(cobj)
@@ -18,18 +19,6 @@ from C import lrvx_rate_limit_policy_consecutive_rejects(cobj) -> u32
 from C import lrvx_rate_limit_policy_bucket_state(cobj, i64, cobj, u32) -> u32
 from C import lrvx_simulated_executor_set_rate_limit_policy(cobj, cobj)
 from C import lrvx_simulated_executor_clear_rate_limit_policy(cobj)
-
-
-def _cstr(s: str) -> cobj:
-    # `internal.gc.sys_alloc` does not exist in Codon 0.19.6, so this whole
-    # function failed to compile and took every method that calls it with it.
-    # run_trace.codon has always used the plain Ptr[byte] allocation.
-    n = len(s)
-    buf = Ptr[byte](n + 1)
-    for i in range(n):
-        buf[i] = byte(int(s.ptr[i]))
-    buf[n] = byte(0)
-    return cobj(buf)
 
 
 @dataclass
@@ -56,7 +45,7 @@ class RateLimitPolicy:
                    submit_weight: int = 1, cancel_weight: int = 1,
                    replace_weight: int = 2):
         lrvx_rate_limit_policy_add_bucket(
-            self._h, _cstr(name), i64(window_ns), u32(capacity),
+            self._h, name.c_str(), i64(window_ns), u32(capacity),
             u32(submit_weight), u32(cancel_weight), u32(replace_weight))
 
     def add_family_bucket(self, family, name: str, window_ns: int, capacity: int,
@@ -72,7 +61,7 @@ class RateLimitPolicy:
         else:
             code = u8(int(family))
         lrvx_rate_limit_policy_add_bucket_family(
-            self._h, _cstr(name), i64(window_ns), u32(capacity),
+            self._h, name.c_str(), i64(window_ns), u32(capacity),
             u32(1), u32(1), u32(2), code, u32(query_weight))
 
     def set_ban(self, after_consecutive_rejects: int, ban_duration_ns: int):
@@ -81,7 +70,7 @@ class RateLimitPolicy:
 
     def load_profile(self, name: str):
         """Canned: binance_um_futures, bybit_linear, okx_swap, deribit."""
-        if int(lrvx_rate_limit_policy_load_profile(self._h, _cstr(name))) == 0:
+        if int(lrvx_rate_limit_policy_load_profile(self._h, name.c_str())) == 0:
             raise ValueError("unknown rate limit policy profile: " + name)
     def ban_until_ns(self) -> int:
         return int(lrvx_rate_limit_policy_ban_until_ns(self._h))
@@ -95,7 +84,7 @@ class RateLimitPolicy:
             return []
         buf = [i64(0)] * (n * 4)
         lrvx_rate_limit_policy_bucket_state(
-            self._h, i64(now_ns), cobj(buf.arr.ptr), u32(n))
+            self._h, i64(now_ns), cobj(list_data(buf)), u32(n))
         out = list[BucketState]()
         for i in range(n):
             out.append(BucketState(

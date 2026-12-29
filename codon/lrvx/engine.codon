@@ -171,7 +171,8 @@ def _load_csv_bars(path: str) -> List[_OhlcvBar]:
     """
     bars = list[_OhlcvBar]()
     first = True
-    with open(path, "r") as f:
+    # Bytes that are not UTF-8 matter only in a column that is read.
+    with open(path, "r", errors="replace") as f:
         for line_no, line in enumerate(f, 1):
             line = line.strip()
             if len(line) == 0:
@@ -266,6 +267,10 @@ class Engine:
         """Load OHLCV bars from parallel lists."""
         key = self._canon(symbol)
         n = len(timestamps)
+        if (len(opens) != n or len(highs) != n or len(lows) != n
+                or len(closes) != n or len(volumes) != n):
+            raise ValueError("load_ohlcv: timestamps, opens, highs, lows, closes, volumes "
+                             "must have the same length")
         bars = list[_OhlcvBar]()
         for i in range(n):
             ts = timestamps[i]

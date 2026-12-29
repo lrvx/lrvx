@@ -7,46 +7,90 @@
 
 from lrvx.tools import CompositeBook
 
+failed = 0
+
+
+def check(cond: bool, msg: str):
+    global failed
+    if cond:
+        print("ok  " + msg)
+    else:
+        failed += 1
+        print("FAIL " + msg, flush=True)
+
+
 book = CompositeBook()
 
-empty_bid = book.best_bid(1)
-if empty_bid is None:
-    print("ok  empty book has no bid")
-else:
-    print("FAIL empty book should have no bid")
+check(book.best_bid(1) is None, "empty book has no bid")
 
 book.apply_snapshot(1, 1, [100.0], [1.5], [100.02], [0.5], 1000)
 
 bid = book.best_bid(1)
 ask = book.best_ask(1)
-if bid is not None and abs(bid[0] - 100.0) < 1e-9 and abs(bid[1] - 1.5) < 1e-9:
-    print("ok  best bid after snapshot")
-else:
-    print("FAIL best bid after snapshot:", bid)
-if ask is not None and abs(ask[0] - 100.02) < 1e-9:
-    print("ok  best ask after snapshot")
-else:
-    print("FAIL best ask after snapshot:", ask)
+check(bid is not None and abs(bid[0] - 100.0) < 1e-9 and abs(bid[1] - 1.5) < 1e-9,
+      f"best bid after snapshot: {bid}")
+check(ask is not None and abs(ask[0] - 100.02) < 1e-9, f"best ask after snapshot: {ask}")
 
 book.apply_snapshot(1, 7, [100.0], [1.0], [100.05], [2.0], 0)
 book.apply_delta(1, 7, [100.01], [3.0], [], [], 0)
 
 bid7 = book.best_bid(7)
 ask7 = book.best_ask(7)
-if bid7 is not None and abs(bid7[0] - 100.01) < 1e-9:
-    print("ok  bid-only delta moves the bid")
-else:
-    print("FAIL bid-only delta bid:", bid7)
-if ask7 is not None and abs(ask7[0] - 100.05) < 1e-9:
-    print("ok  bid-only delta leaves the ask side untouched")
-else:
-    print("FAIL bid-only delta wiped the ask side:", ask7)
+check(bid7 is not None and abs(bid7[0] - 100.01) < 1e-9, f"bid-only delta moves the bid: {bid7}")
+check(ask7 is not None and abs(ask7[0] - 100.05) < 1e-9,
+      f"bid-only delta leaves the ask side untouched: {ask7}")
 
 book.apply_snapshot(2, 3, [101.0], [1.0], [101.5], [1.0], 0)
 book.apply_snapshot(1, 3, [102.0], [1.0], [103.0], [1.0], 0)
-if book.has_arbitrage(3):
-    print("ok  arbitrage detected across exchanges")
-else:
-    print("FAIL expected arbitrage across exchanges")
+check(book.has_arbitrage(3), "arbitrage detected across exchanges")
 
+
+# C is given one length per side of the book.
+def refusal(delta: bool, bp: List[float], bq: List[float], ap: List[float], aq: List[float]) -> str:
+    try:
+        if delta:
+            book.apply_delta(1, 9, bp, bq, ap, aq)
+        else:
+            book.apply_snapshot(1, 9, bp, bq, ap, aq)
+    except ValueError as e:
+        return e.message
+    return ""
+
+
+def top(symbol: int) -> List[float]:
+    out = List[float]()
+    for side in [book.best_bid(symbol), book.best_ask(symbol)]:
+        if side is None:
+            out += [0.0, 0.0]
+        else:
+            out += [round(side[0], 8), round(side[1], 8)]
+    return out
+
+
+book.apply_snapshot(1, 9, [100.0, 99.9, 99.8], [1.0, 2.0, 3.0], [100.5], [4.0])
+check(top(9) == [100.0, 1.0, 100.5, 4.0], f"a snapshot of three bids and one ask: {top(9)}")
+
+# First the shapes that C, unchecked, would read without leaving a list: a
+# failure is then printed before a crash can hide it.
+SHAPES = [(1, 2, 1, 1, "a long bid qty"), (1, 1, 1, 2, "a long ask qty"),
+          (0, 1, 1, 1, "an empty bid price"), (1, 1, 0, 1, "an empty ask price"),
+          (2, 1, 1, 1, "a short bid qty"), (1, 1, 2, 1, "a short ask qty"),
+          (1, 0, 1, 1, "an empty bid qty"), (1, 1, 1, 0, "an empty ask qty"),
+          (2, 1, 1, 2, "sides wrong by the same number")]
+for call, delta in [("CompositeBook.apply_snapshot", False), ("CompositeBook.apply_delta", True)]:
+    for a, b, c, d, what in SHAPES:
+        said = refusal(delta, [100.1, 99.7][:a], [7.0, 7.0][:b], [100.4, 100.6][:c], [7.0, 7.0][:d])
+        check(said.startswith(call + ": bid price/qty and ask price/qty lists must each have the same length"),
+              f"{call} refuses {what}: {said}")
+        check(top(9) == [100.0, 1.0, 100.5, 4.0], f"and the book is as it was: {top(9)}")
+
+book.apply_delta(1, 9, [100.1], [5.0], [100.4, 100.5], [6.0, 0.0])
+check(top(9) == [100.1, 5.0, 100.4, 6.0], f"a delta of one bid and two asks: {top(9)}")
+book.apply_delta(1, 9, [], [], [100.3], [8.0])
+check(top(9) == [100.1, 5.0, 100.3, 8.0], f"a delta without bids: {top(9)}")
+book.apply_snapshot(1, 11, [], [], [100.5], [4.0])
+check(top(11) == [0.0, 0.0, 100.5, 4.0], f"a snapshot without bids: {top(11)}")
+
+if failed > 0:
+    raise ValueError(str(failed) + " check(s) failed")
 print("done")

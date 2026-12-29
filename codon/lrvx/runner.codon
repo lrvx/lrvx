@@ -35,6 +35,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_path, c_text, check_book_sides, list_data
 
 from C import lrvx_registry_create() -> cobj
 from C import lrvx_registry_destroy(cobj)
@@ -338,7 +339,7 @@ class Runner[F]:
             lrvx_runner_add_strategy(self._sync_handle, strategy._handle)
         if int(lrvx_last_error_code()) != 0:
             raise ValueError(
-                "Runner.add_strategy: " + str.from_ptr(lrvx_last_error_message()))
+                "Runner.add_strategy: " + c_text(lrvx_last_error_message()))
         self._strategy_ids.append(strategy._strategy_id)
 
     def start(self):
@@ -378,19 +379,21 @@ class Runner[F]:
                           bid_prices: List[float], bid_qtys: List[float],
                           ask_prices: List[float], ask_qtys: List[float],
                           ts_ns: int = 0):
+        check_book_sides("Runner.on_book_snapshot",
+                         len(bid_prices), len(bid_qtys), len(ask_prices), len(ask_qtys))
         nb = u32(len(bid_prices))
         na = u32(len(ask_prices))
         if self._threaded:
             lrvx_live_engine_publish_book_snapshot(
                 self._live_handle, u32(symbol),
-                bid_prices.arr.ptr, bid_qtys.arr.ptr, nb,
-                ask_prices.arr.ptr, ask_qtys.arr.ptr, na,
+                list_data(bid_prices), list_data(bid_qtys), nb,
+                list_data(ask_prices), list_data(ask_qtys), na,
                 i64(ts_ns))
         else:
             lrvx_runner_on_book_snapshot(
                 self._sync_handle, u32(symbol),
-                bid_prices.arr.ptr, bid_qtys.arr.ptr, nb,
-                ask_prices.arr.ptr, ask_qtys.arr.ptr, na,
+                list_data(bid_prices), list_data(bid_qtys), nb,
+                list_data(ask_prices), list_data(ask_qtys), na,
                 i64(ts_ns))
 
     def on_book_top(self, symbol: int,
@@ -439,8 +442,10 @@ class Runner[F]:
             raise ValueError(
                 "Runner.on_order_event: status " + str(status) + " or order_type " +
                 str(order_type) + " is not a code")
-        words = [i64(0) for _ in range(_EV_SIZE // 8)]
-        ev = cobj(words.arr.ptr)
+        # Pointers, not numbers: the collector does not look into a list of
+        # numbers, and the reason below is reachable only from here.
+        words = [cobj() for _ in range(_EV_SIZE // 8)]
+        ev = cobj(list_data(words))
         Ptr[u64](ev + _EV_ORDER_ID)[0] = u64(order_id)
         Ptr[u32](ev + _EV_SYMBOL_ID)[0] = u32(symbol)
         Ptr[u8](ev + _EV_SIDE)[0] = u8(0 if side == "buy" else 1)
@@ -461,7 +466,7 @@ class Runner[F]:
             lrvx_runner_on_order_event(self._sync_handle, ev)
         if int(lrvx_last_error_code()) != 0:
             raise ValueError(
-                "Runner.on_order_event: " + str.from_ptr(lrvx_last_error_message()))
+                "Runner.on_order_event: " + c_text(lrvx_last_error_message()))
 
     def seed_position(self, strategy, symbol: int, position: float,
                       avg_entry_price: float = 0.0):
@@ -486,7 +491,7 @@ class Runner[F]:
                 lrvx_price_from_double(avg_entry_price))
         if int(ok) == 0:
             raise ValueError(
-                "Runner.seed_position: " + str.from_ptr(lrvx_last_error_message()))
+                "Runner.seed_position: " + c_text(lrvx_last_error_message()))
 
     def drain(self):
         """Return once every strategy of a threaded runner has been handed
@@ -585,7 +590,7 @@ class BacktestRunner:
                 u64(cancel_ack_seed),
                 i64(replace_ack_latency_ns), i64(replace_ack_jitter_ns), latency_h)
             if self._handle == cobj():
-                raise ValueError("BacktestRunner: " + str.from_ptr(lrvx_last_error_message()))
+                raise ValueError("BacktestRunner: " + c_text(lrvx_last_error_message()))
 
     def close(self):
         if self._handle != cobj():
@@ -608,10 +613,10 @@ class BacktestRunner:
         lrvx_backtest_runner_set_strategy(self._handle, strategy._handle)
         if int(lrvx_last_error_code()) != 0:
             raise ValueError(
-                "BacktestRunner.set_strategy: " + str.from_ptr(lrvx_last_error_message()))
+                "BacktestRunner.set_strategy: " + c_text(lrvx_last_error_message()))
 
     def _parse_stats(self, buf: List[i64]) -> BacktestStats:
-        fp = Ptr[f64](buf.arr.ptr)
+        fp = Ptr[f64](list_data(buf))
         # The position the run left open is valued on its result, which
         # LrvxBacktestStats does not carry.
         unrealized = 0.0
@@ -663,9 +668,9 @@ class BacktestRunner:
         be parsed."""
         buf = [i64(0)] * 31
         ok = lrvx_backtest_runner_run_csv(
-            self._handle, path.c_str(), symbol.c_str(), buf.arr.ptr)
+            self._handle, c_path(path), symbol.c_str(), list_data(buf))
         if ok == i32(0):
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
         return self._parse_stats(buf)
 
     def run_tape(self, path: str) -> BacktestStats:
@@ -677,9 +682,9 @@ class BacktestRunner:
         missing or unreadable tape."""
         buf = [i64(0)] * 31
         ok = lrvx_backtest_runner_run_tape(
-            self._handle, path.c_str(), buf.arr.ptr)
+            self._handle, c_path(path), list_data(buf))
         if ok == i32(0):
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
         return self._parse_stats(buf)
 
     def run_tape_bars(self, path: str, interval_seconds: float,
@@ -705,9 +710,9 @@ class BacktestRunner:
         if symbol != "":
             sym = symbol.c_str()
         ok = lrvx_backtest_runner_run_tape_bars(
-            self._handle, path.c_str(), i64(interval_ns), sym, buf.arr.ptr)
+            self._handle, c_path(path), i64(interval_ns), sym, list_data(buf))
         if ok == i32(0):
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
         return self._parse_stats(buf)
 
     def run_tape_bars_on_ticks(self, path: str, interval_seconds: float,
@@ -732,9 +737,9 @@ class BacktestRunner:
         if symbol != "":
             sym = symbol.c_str()
         ok = lrvx_backtest_runner_run_tape_bars_on_ticks(
-            self._handle, path.c_str(), i64(interval_ns), sym, buf.arr.ptr)
+            self._handle, c_path(path), i64(interval_ns), sym, list_data(buf))
         if ok == i32(0):
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
         return self._parse_stats(buf)
 
     def run_tapes(self, paths: List[str]) -> BacktestStats:
@@ -753,28 +758,30 @@ class BacktestRunner:
         path_ptrs = [cobj() for _ in range(n_paths)]
         path_bufs = list[Ptr[byte]]()
         for i in range(n_paths):
-            buf_i = paths[i].c_str()
+            buf_i = c_path(paths[i])
             path_bufs.append(buf_i)
             path_ptrs[i] = buf_i
         buf = [i64(0)] * 31
         ok = lrvx_backtest_runner_run_tapes(
-            self._handle, path_ptrs.arr.ptr, u32(n_paths), buf.arr.ptr)
+            self._handle, list_data(path_ptrs), u32(n_paths), list_data(buf))
         if ok == i32(0):
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
         return self._parse_stats(buf)
 
     def run_ohlcv(self, timestamps: List[int], closes: List[float],
                   symbol: str) -> BacktestStats:
         """Replay raw OHLCV arrays. timestamps in nanoseconds."""
+        if len(closes) != len(timestamps):
+            raise ValueError("run_ohlcv: timestamps, closes must have the same length")
         n = u32(len(timestamps))
         ts_buf   = [i64(t) for t in timestamps]
         buf      = [i64(0)] * 31
         ok = lrvx_backtest_runner_run_ohlcv(
             self._handle,
-            ts_buf.arr.ptr, closes.arr.ptr, n,
-            symbol.c_str(), buf.arr.ptr)
+            list_data(ts_buf), list_data(closes), n,
+            symbol.c_str(), list_data(buf))
         if ok == i32(0):
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
         return self._parse_stats(buf)
 
     def run_bars(self, start_ns: List[int], end_ns: List[int],
@@ -784,20 +791,25 @@ class BacktestRunner:
                  symbol: str,
                  bar_type: int = 0, bar_type_param: int = 0) -> BacktestStats:
         """Replay full OHLCV bars. Strategy.on_bar fires; on_trade does NOT."""
-        n = u32(len(start_ns))
+        count = len(start_ns)
+        if (len(end_ns) != count or len(opens) != count or len(highs) != count
+                or len(lows) != count or len(closes) != count or len(volumes) != count):
+            raise ValueError("run_bars: start_ns, end_ns, opens, highs, lows, closes, volumes "
+                             "must have the same length")
+        n = u32(count)
         sn = [i64(t) for t in start_ns]
         en = [i64(t) for t in end_ns]
         buf = [i64(0)] * 31
         ok = lrvx_backtest_runner_run_bars(
             self._handle,
-            sn.arr.ptr, en.arr.ptr,
-            opens.arr.ptr, highs.arr.ptr, lows.arr.ptr,
-            closes.arr.ptr, volumes.arr.ptr,
+            list_data(sn), list_data(en),
+            list_data(opens), list_data(highs), list_data(lows),
+            list_data(closes), list_data(volumes),
             n, symbol.c_str(),
             u8(bar_type), u64(bar_type_param),
-            buf.arr.ptr)
+            list_data(buf))
         if ok == i32(0):
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
         return self._parse_stats(buf)
 
     def equity_curve(self) -> Tuple[List[int], List[float], List[float]]:
@@ -818,9 +830,9 @@ class BacktestRunner:
         if n > 0:
             buf = [i64(0)] * (n * 3)
             lrvx_backtest_result_equity_curve(result,
-                                              cobj(buf.arr.ptr), u32(n))
-            ip = Ptr[i64](buf.arr.ptr)
-            fp = Ptr[f64](buf.arr.ptr)
+                                              cobj(list_data(buf)), u32(n))
+            ip = Ptr[i64](list_data(buf))
+            fp = Ptr[f64](list_data(buf))
             for i in range(n):
                 ts_list.append(int(ip[i * 3]))
                 eq_list.append(float(fp[i * 3 + 1]))
@@ -861,11 +873,11 @@ class BacktestRunner:
             # [6] pnl         (f64)
             # [7] fee         (f64)
             buf = [i64(0)] * (n * 8)
-            lrvx_backtest_result_trades(result, cobj(buf.arr.ptr), u32(n))
-            ip = Ptr[i64](buf.arr.ptr)
-            fp = Ptr[f64](buf.arr.ptr)
-            u32p = Ptr[u32](buf.arr.ptr)
-            u8p = Ptr[u8](buf.arr.ptr)
+            lrvx_backtest_result_trades(result, cobj(list_data(buf)), u32(n))
+            ip = Ptr[i64](list_data(buf))
+            fp = Ptr[f64](list_data(buf))
+            u32p = Ptr[u32](list_data(buf))
+            u8p = Ptr[u8](list_data(buf))
             for i in range(n):
                 base_byte = i * 64  # 8 i64 slots = 64 bytes
                 sym_l.append(int(u32p[i * 16]))         # uint32 at offset 0 (i*64 / 4)

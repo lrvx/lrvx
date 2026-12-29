@@ -7,6 +7,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import list_data
 
 from C import lrvx_feed_clock_create(cobj, u32, u8, i64, u32, i64) -> cobj
 from C import lrvx_feed_clock_destroy(cobj)
@@ -45,7 +46,7 @@ class MultiFeedClock:
         # Pack symbol ids into a u32 buffer the C ABI can read.
         u32_buf = [u32(s) for s in symbols]
         self._h = lrvx_feed_clock_create(
-            cobj(u32_buf.arr.ptr), u32(len(symbols)),
+            cobj(list_data(u32_buf)), u32(len(symbols)),
             u8(policy), i64(timeout_ms),
             u32(leader_symbol), i64(staleness_budget_ms))
 

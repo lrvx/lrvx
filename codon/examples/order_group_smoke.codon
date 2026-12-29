@@ -43,10 +43,10 @@ class Recorder:
         self.emit(f"cancel {order_id}")
 
     def emit_market_buy(self, symbol: int, qty: float):
-        self.emit(f"buy {symbol} {qty}")
+        self.emit(f"buy {symbol} {qty:g}")
 
     def emit_market_sell(self, symbol: int, qty: float):
-        self.emit(f"sell {symbol} {qty}")
+        self.emit(f"sell {symbol} {qty:g}")
 
 
 # Reports a fill of leg 0 and reads the list inside every emit.
@@ -67,10 +67,10 @@ class Reader:
         self.emit(f"cancel {order_id}")
 
     def emit_market_buy(self, symbol: int, qty: float):
-        self.emit(f"buy {symbol} {qty}")
+        self.emit(f"buy {symbol} {qty:g}")
 
     def emit_market_sell(self, symbol: int, qty: float):
-        self.emit(f"sell {symbol} {qty}")
+        self.emit(f"sell {symbol} {qty:g}")
 
 
 # Handles leg 1 itself when leg 0 is cancelled: marks its action of `kind`.
@@ -97,11 +97,11 @@ class Marker:
         self.group.mark_action_dispatched(1, self.kind)
 
     def emit_market_buy(self, symbol: int, qty: float):
-        self.sent.append(f"buy {symbol} {qty}")
+        self.sent.append(f"buy {symbol} {qty:g}")
         self.position[symbol] += qty
 
     def emit_market_sell(self, symbol: int, qty: float):
-        self.sent.append(f"sell {symbol} {qty}")
+        self.sent.append(f"sell {symbol} {qty:g}")
         self.position[symbol] -= qty
 
 
@@ -122,7 +122,7 @@ def broken_pair() -> OrderGroup:
 
 
 def listed(g: OrderGroup) -> List[str]:
-    return [f"cancel {a.order_id}" if a.kind == "cancel" else f"revert {a.qty}"
+    return [f"cancel {a.order_id}" if a.kind == "cancel" else f"revert {a.qty:g}"
             for a in g.recommended_actions()]
 
 
@@ -235,6 +235,22 @@ def run():
     g6.set_risk_limits(max_concentration_pct=0.05)
     d6, _r6, _d6 = g6.precheck_submission(equity=100_000.0, market_ref_prices=[50_000.0])
     check("risk gate allows small basket", not d6)
+
+    # --- Without reference prices a limit leg counts at its own price and a
+    # market leg does not count.
+    g19 = OrderGroup(policy=BEST_EFFORT)
+    g19.add_market_leg(1, 0, 1_000_000.0)
+    g19.set_risk_limits(max_concentration_pct=0.05)
+    check("no reference prices: a market leg is allowed",
+          g19.precheck_submission(equity=100_000.0) == (False, "", ""))
+    g19.add_limit_leg(2, 0, 3000.0, 2.0)
+    d19 = g19.precheck_submission(equity=100_000.0)
+    check("no reference prices: a limit leg is denied", d19[0] and d19[1] == "maxConcentrationPct")
+    check("no reference prices: the same as an empty list",
+          d19 == g19.precheck_submission(100_000.0, List[float]()))
+    check("no arguments: the same as no equity and an empty list",
+          g19.precheck_submission() == (False, "", "") and
+          g19.precheck_submission(0.0, List[float]()) == (False, "", ""))
 
     # --- OneSided pair-latency budget.
     g7 = OrderGroup(parent_signal_id=7, policy=ONE_SIDED)

@@ -400,7 +400,7 @@ jobs:
 
     - name: Install Codon
       env:
-        CODON_VERSION: v0.19.6
+        CODON_VERSION: v0.20.9
       run: |
         mkdir -p ~/.codon && cd ~/.codon
         curl -fsSL "https://github.com/exaloop/codon/releases/download/${CODON_VERSION}/codon-linux-x86_64.tar.gz" \
@@ -661,7 +661,7 @@ jobs:
                    codon_funding_schedule_smoke \
                    codon_runner_strategy_ids_smoke codon_last_error_smoke \
                    codon_segment_ops_smoke codon_equity_curve_csv_smoke \
-                   codon_trade_id_smoke \
+                   codon_trade_id_smoke codon_text_smoke \
                    codon_recorder_directory_smoke \
                    codon_runner_order_event_smoke \
                    codon_order_quantity_lot_smoke \

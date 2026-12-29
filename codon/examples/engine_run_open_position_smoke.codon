@@ -21,7 +21,7 @@ def check(cond: bool, msg: str):
         print("ok  " + msg)
     else:
         failed += 1
-        print("FAIL  " + msg)
+        print("FAIL  " + msg, flush=True)
 
 
 def near(a: float, b: float) -> bool:
@@ -134,6 +134,40 @@ check(near(st.unrealized_pnl, 3.0 + 4.0),
       "out-of-order rows: A at its latest bar 103, not its last row 102; B at 54 ("
       + str(st.unrealized_pnl) + ")")
 identity(st, "out-of-order rows")
+
+# Six lists of one length: load_ohlcv walks all of them at the length of the
+# first. A refused call adds no bars and no symbol.
+def load_refusal(eng: Engine, wrong: int, n: int, symbol: str) -> str:
+    size = [n if k == wrong else 3 for k in range(6)]
+    px = [200.0, 200.0, 200.0, 200.0]
+    try:
+        eng.load_ohlcv([T0, T0 + SEC, T0 + 2 * SEC, T0 + 3 * SEC][:size[0]], px[:size[1]],
+                       px[:size[2]], px[:size[3]], px[:size[4]], px[:size[5]], symbol)
+    except ValueError as e:
+        return e.message
+    except IndexError as e:
+        return "IndexError: " + e.message
+    return ""
+
+
+eng = Engine(initial_capital=CAPITAL, fee_rate=0.0)
+load(eng, a_ts, [100.0, 101.0, 102.0, 103.0], "A")
+for wrong, name in enumerate(["timestamps", "opens", "highs", "lows", "closes", "volumes"]):
+    for size, n in [("short", 2), ("long", 4), ("empty", 0)]:
+        for symbol in ["A", "NEW"]:
+            said = load_refusal(eng, wrong, n, symbol)
+            check(said.startswith("load_ohlcv: timestamps, opens, highs, lows, closes, volumes "
+                                  "must have the same length"),
+                  f"load_ohlcv refuses a {size} {name}: {said}")
+        check(eng.bar_count("A") == 4 and eng.bar_count("NEW") == 0 and eng.symbols == ["A"],
+              f"and adds nothing: {eng.bar_count('A')} bars, {eng.symbols}")
+load(eng, [T0 + 240 * SEC], [110.0], "A")
+sb = SignalBuilder()
+sb.buy(a_ts[0], 1.0, "A")
+st = eng.run(sb)
+check(eng.bar_count("A") == 5 and near(st.unrealized_pnl, 10.0),
+      "lists of one length are added, and the run sees no other bar ("
+      + str(st.unrealized_pnl) + ")")
 
 if failed > 0:
     raise ValueError(str(failed) + " check(s) failed")

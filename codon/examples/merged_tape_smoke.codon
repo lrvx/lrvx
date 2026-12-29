@@ -20,7 +20,9 @@ from C import lrvx_runner_set_market_data_recorder(cobj, cobj)
 
 from C import lrvx_binary_log_recorder_hook_as_recorder(cobj) -> cobj
 
+from lrvx.runner import Runner, Signal
 from lrvx.tools import MergedTapeReader, BinaryLogRecorderHook, DataWriter, DataReader
+from lrvx.tools import BBO, BookLevel, BookUpdate
 
 
 def check(label: str, ok: bool):
@@ -170,5 +172,98 @@ w.close()
 written = DataReader(wb).read_book_updates()
 check("write_book update_type round-trips 0, 2, 1",
       [u.event_type for u in written] == [0, 2, 1])
+
+
+# ── Every reader of the book, field by field ─────────────────────────────
+
+UNIT = 100_000_000
+
+
+def levels(side: List[BookLevel]) -> List[Tuple[int, int, int]]:
+    return [(l.price_raw // UNIT, l.qty_raw // UNIT, l.side) for l in side]
+
+
+def fields(u: BookUpdate):
+    return (u.exchange_ts_ns - base_ns, u.recv_ts_ns - base_ns, u.seq, u.symbol_id,
+            u.event_type, levels(u.bids), levels(u.asks))
+
+
+def top(b: BBO):
+    return (b.exchange_ts_ns - base_ns, b.recv_ts_ns - base_ns, b.seq, b.symbol_id,
+            b.event_type, b.bid_price_raw // UNIT, b.bid_qty_raw // UNIT,
+            b.ask_price_raw // UNIT, b.ask_qty_raw // UNIT)
+
+
+two = root + "/two_events"
+os.system("mkdir -p " + two)
+w = DataWriter(two, 4, 0)
+for i in range(3):
+    w.write_trade(base_ns + i * 100, base_ns + i * 100 + 1, 100.0, 1.0, i + 1, 7 + i, 0)
+w.close()
+w = DataWriter(two, 4, 0)
+w.write_book(base_ns + 1000, base_ns + 1001, 5, 7, True,
+             [(99 * UNIT, 2 * UNIT), (98 * UNIT, 3 * UNIT)], [(101 * UNIT, 4 * UNIT)])
+w.write_book(base_ns + 2000, base_ns + 2002, 6, 8, True,
+             [(89 * UNIT, 5 * UNIT)], [(91 * UNIT, 6 * UNIT), (92 * UNIT, 7 * UNIT)])
+w.close()
+
+one = (1000, 1001, 5, 7, 0, [(99, 2, 0), (98, 3, 0)], [(101, 4, 1)])
+other = (2000, 2002, 6, 8, 0, [(89, 5, 0)], [(91, 6, 1), (92, 7, 1)])
+rd = DataReader(two)
+check("read_book_updates", [fields(u) for u in rd.read_book_updates()] == [one, other])
+check("read_book_updates_from",
+      [fields(u) for u in rd.read_book_updates_from(base_ns + 1500)] == [other])
+check("read_bbo", [top(b) for b in rd.read_bbo()]
+      == [(1000, 1001, 5, 7, 0, 99, 2, 101, 4), (2000, 2002, 6, 8, 0, 89, 5, 91, 6)])
+check("read_bbo_from", [top(b) for b in rd.read_bbo_from(base_ns + 1500)]
+      == [(2000, 2002, 6, 8, 0, 89, 5, 91, 6)])
+total = rd.summary()
+check("summary", total.first_event_ns == base_ns and total.last_event_ns == base_ns + 2000
+      and total.total_events == 5 and total.segment_count == 2
+      and total.total_bytes == sum(os.path.getsize(two + "/" + f) for f in os.listdir(two))
+      and abs(total.duration_seconds - 2e-6) < 1e-12)
+check("create_filtered takes two of three symbols",
+      [int(t.symbol_id) for t in DataReader.create_filtered(
+          two, base_ns, base_ns + 9999, [7, 9]).read_trades()] == [7, 9])
+check("create_ex takes two of three symbols",
+      [int(t.symbol_id) for t in DataReader.create_ex(two, symbols=[7, 9]).read_trades()] == [7, 9])
+
+
+# ── A book snapshot from a Runner to the readers ─────────────────────────
+
+def ignored(sig: Signal):
+    pass
+
+
+def snapshot_tape(threaded: bool) -> str:
+    out_dir = root + ("/threaded" if threaded else "/in_place")
+    os.system("mkdir -p " + out_dir)
+    registry = lrvx_registry_create()
+    sym = int(lrvx_registry_add_symbol(registry, "x".c_str(), "BTC".c_str(), 0.01))
+    hook = BinaryLogRecorderHook(out_dir, max_segment_mb=4, exchange_name="x",
+                                 instrument_type="spot")
+    hook.add_symbol(sym, "BTC")
+    runner = Runner(registry, ignored, threaded)
+    runner.set_market_data_recorder(lrvx_binary_log_recorder_hook_as_recorder(hook._h))
+    runner.start()
+    runner.on_book_snapshot(sym, [99.0, 98.0], [1.0, 2.0], [101.0, 102.0], [3.0, 4.0], base_ns)
+    runner.stop()
+    hook.close()
+    return out_dir
+
+
+for threaded in [False, True]:
+    out_dir = snapshot_tape(threaded)
+    want = ([(99, 1, 0), (98, 2, 0)], [(101, 3, 1), (102, 4, 1)])
+    got = [(levels(u.bids), levels(u.asks)) for u in DataReader(out_dir).read_book_updates()]
+    check(f"on_book_snapshot, threaded={threaded}: prices and quantities of both sides", got == [want])
+    reader = MergedTapeReader([out_dir])
+    got = [(levels(u.bids), levels(u.asks)) for u in reader.read_books()]
+    check(f"read_books, threaded={threaded}", got == [want])
+    reader.close()
+
+reader = MergedTapeReader([t1, t2], symbols=[1, 2])
+check("MergedTapeReader takes a list of two symbols", len(reader.read_trades()) == 8)
+reader.close()
 
 print("done")

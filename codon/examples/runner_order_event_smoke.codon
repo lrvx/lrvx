@@ -13,6 +13,8 @@
 from C import lrvx_registry_create() -> cobj
 from C import lrvx_registry_destroy(cobj)
 from C import lrvx_registry_add_symbol(cobj, cobj, cobj, float) -> u32
+from C import dlsym(int, cobj) -> cobj
+from C import GC_gcollect()
 
 from lrvx.runner import Runner, Signal
 from lrvx.runner import ORDER_STATUS_ACCEPTED, ORDER_STATUS_PARTIALLY_FILLED
@@ -29,11 +31,47 @@ def check(cond: bool, msg: str):
         print("ok  " + msg)
     else:
         failed += 1
-        print("FAIL  " + msg)
+        print("FAIL  " + msg, flush=True)
 
 
 def on_signal(sig: Signal):
     pass
+
+
+# on_order_event writes the address of the reason into a struct, calls
+# lrvx_clear_last_error and then hands the struct to C. This definition comes
+# before the one in the library, does the same, and when asked to it also
+# collects and writes over what the collector took: a reason that only the
+# struct leads to has to be there still.
+collecting = False
+collections = 0
+overwritten = List[cobj]()
+
+
+def collect_from_now_on(on: bool):
+    global collecting
+    collecting = on
+
+
+def collect_and_overwrite():
+    global collections
+    collections += 1
+    GC_gcollect()
+    overwritten.clear()
+    for size in range(16, 80, 8):
+        for _ in range(2000):
+            block = cobj(size)
+            for i in range(size):
+                block[i] = byte(90)
+            overwritten.append(block)
+
+
+@export
+def lrvx_clear_last_error():
+    RTLD_NEXT = -1
+    Function[[], NoneType](dlsym(RTLD_NEXT, "lrvx_clear_last_error".c_str()))()
+    if collecting:
+        collect_and_overwrite()
 
 
 # Every strategy here is an instance of this subclass; the program never runs
@@ -98,6 +136,19 @@ other = first.emit_limit_buy(sym, 100.0, 1.0)
 runner.on_order_event(other, sym, "buy", ORDER_STATUS_REJECTED, reject_reason="no margin")
 check(first.updates == 1 and first.last_reason == "no margin",
       "a rejection carries its reason: " + first.last_reason)
+
+wanted = List[str]()
+arrived = List[str]()
+collect_from_now_on(True)
+for i in range(20):
+    # Not ASCII: such a reason is encoded into a buffer nothing else points to.
+    wanted.append(f"цена отказа {i} €")
+    runner.on_order_event(other, sym, "buy", ORDER_STATUS_REJECTED, reject_reason=wanted[-1])
+    arrived.append(first.last_reason)
+collect_from_now_on(False)
+check(collections >= 20, "the collector ran before C read each of 20 reasons")
+check(arrived == wanted and first.updates == 21,
+      f"and every reason arrived whole: {arrived[0]}")
 
 refused = False
 reason = ""

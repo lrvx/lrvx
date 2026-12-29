@@ -28,7 +28,7 @@ def check(cond: bool, msg: str):
         print("ok  " + msg)
     else:
         failed += 1
-        print("FAIL  " + msg)
+        print("FAIL  " + msg, flush=True)
 
 
 def raises_value_error(fn) -> bool:
@@ -77,6 +77,23 @@ rc = rolling_correlation(long5, long5, 3)
 check(len(rc) == 5, "rolling_correlation returns one value per input element")
 sc = scalar_correlation(long5, long5)
 check(sc > 0.99, f"lrvx.tools.correlation is the scalar Pearson correlation (got {sc})")
+
+
+def scalar_refusal(x: List[float], y: List[float]) -> str:
+    try:
+        scalar_correlation(x, y)
+    except ValueError as e:
+        return e.message
+    return ""
+
+
+for x, y, what in [(long5, long5[:4], "a short y"), (long5, long5 + [6.0], "a long y"),
+                   (long5, List[float](), "an empty y"), (List[float](), long5, "an empty x")]:
+    said = scalar_refusal(x, y)
+    check(said.startswith("correlation: x, y must have the same length"),
+          f"lrvx.tools.correlation refuses {what}: {said}")
+down = scalar_correlation(long5, [5.0, 4.0, 3.0, 2.0, 1.0])
+check(abs(down + 1.0) < 1e-12, f"and still computes on matched lengths (got {down})")
 
 if failed:
     print(f"FAILED: {failed}")
