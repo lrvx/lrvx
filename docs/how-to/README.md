@@ -22,7 +22,6 @@ Solve specific problems. Assumes you know the basics.
 | [Sweep a signal over a tape](strategy-pump.md) | Monomorphic replay for indicator studies and parameter sweeps |
 | [Realistic fills](backtest-realistic-fills.md) | Slippage, queue position, partial fills |
 | [Record and replay tapes](tape-record.md) | Capture live market data to `.lrvx`, replay deterministically |
-| [Run a paper engine (`lrvx engine sim`)](engine-sim.md) | Replay a tape through a strategy behind a control server an agent can drive |
 | [Merge multiple tapes on read](multi-tape.md) | Cross-exchange research over N tapes with symbols rekeyed into one global id space |
 | [Aggregate tape events in a single pass](aggregate-tape-events.md) | Run a panel of streaming aggregators over a tape without materialising it |
 | [Import Binance public archives](import-binance-archive.md) | Convert `data.binance.vision` aggTrades zips into a `.lrvx` tape |
@@ -86,7 +85,6 @@ Solve specific problems. Assumes you know the basics.
 | [Route, arb, and ingest DEX pools](route-and-arb-dex-pools.md) | Multi-hop routing, arb detection, and pool-tape replay |
 | [Paper trading](paper-trading.md) | Drive a strategy off live data but route orders to a simulator |
 | [Reproducibility bundles](reproducibility-bundles.md) | Pack strategy + tape + expected output into a single tarball; replay and compare the fills field by field |
-| [Control a running engine over HTTP](control-server.md) | Place, cancel and flatten, flip the kill switch and read strategy state from a script or an AI agent, with a token for each |
 | [Lookahead-bias detector](lookahead-detector.md) | Static-analysis lint that flags `.shift(-N)`, forward-index arithmetic, future-named attributes |
 | [Portfolio-level risk aggregator](portfolio-risk.md) | Combine PnL and exposure across N strategies; portfolio-level kill switch on drawdown / loss / gross / concentration |
 | [Backtest with latency](backtest-with-latency.md) | Add feed / order / fill latency samples to a backtest for HFT-grade fill realism |

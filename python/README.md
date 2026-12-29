@@ -57,16 +57,6 @@ runner.start()
 runner.stop()
 ```
 
-## Run a paper engine in one command
-
-`lrvx engine sim` replays a tape through your strategy with simulated fills. It also starts a control server, so another program can list the strategies and place or cancel orders over HTTP, and writes positions, open orders and PnL to a file:
-
-```bash
-lrvx engine sim --strategy strategy.py --tape ./tape
-```
-
-It prints the address, the token and a `curl` command to try. See [Control a running engine over HTTP](https://docs.lrvx.dev/how-to/control-server/).
-
 ## AI coding agents
 
 The documentation is also plain text: [`llms.txt`](https://docs.lrvx.dev/llms.txt) is the index and [`llms-full.txt`](https://docs.lrvx.dev/llms-full.txt) has every page in it. The package ships type stubs, and `lrvx new` puts an `AGENTS.md` into the project it creates.

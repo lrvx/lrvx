@@ -14,7 +14,6 @@
 # together with the fix — do not let them accumulate.
 
 # --- placeholders: names the reader is expected to supply -----------------
-docs/how-to/control-server.md:MyKillSwitch  # "any object with .set(active, reason)" — reader-supplied class
 docs/how-to/mlflow.md:MyStrategy            # reader-supplied strategy class, defined outside the snippet
 docs/how-to/add-an-indicator.md:lrvx.MyIndicator  # the walkthrough's example indicator, deliberately not in the registry
 docs/contributors/extension-hook-pattern.md:lrvx.Xxx  # `Xxx` is the placeholder hook name used throughout the RFC

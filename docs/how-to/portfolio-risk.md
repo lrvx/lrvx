@@ -115,7 +115,7 @@ print(snap.to_dict())
 # }
 ```
 
-The result of `to_dict()` can be written as JSON, so you can save it to a file or return it from the [control server](control-server.md) to show the state of the whole portfolio.
+The result of `to_dict()` can be written as JSON, so you can save it to a file or send it to your own dashboard to show the state of the whole portfolio.
 
 ## Retiring a strategy
 
@@ -164,7 +164,3 @@ or `remove()`, so keep work bounded; enqueue slower work separately.
 - **Multi-process aggregation.** Phase 1 is single-process. Phase 2 will plug in shared state (Redis, file-locked JSON, or a small RPC) without changing the public API.
 - **Per-symbol concentration limits.** The current concentration rule is per-strategy. Per-symbol is a sensible follow-up when a real user hits the limitation.
 - **Time-window PnL.** The aggregator carries the values you push in. If you want rolling 1-hour or week-to-date PnL, compute it in your update loop and feed it through one of the existing fields.
-
-## See also
-
-* [Control a running engine over HTTP](control-server.md). Return the aggregator's `snapshot().to_dict()` from `strategy_state_provider`, and use `/explain_decision` to see what triggered the kill switch.

@@ -17,7 +17,7 @@ lrvx is the new name of FLOX. The engine, the Python module and the on-disk form
 | Repository | `github.com/FLOX-Foundation/flox` | `github.com/lrvx/lrvx` |
 | Documentation | `flox-foundation.github.io/flox` | `docs.lrvx.dev` |
 
-Current versions of lrvx have no Node.js, Codon or QuickJS packages and no public C API: move code that used them to Python or C++. The MCP server (`flox-mcp`, then `lrvx-mcp`) is no longer developed: the versions on PyPI stay there and get no updates. To work with a running engine from another program, use the [control server](control-server.md).
+Current versions of lrvx have no Node.js, Codon or QuickJS packages and no public C API: move code that used them to Python or C++. The MCP server (`flox-mcp`, then `lrvx-mcp`) is no longer developed: the versions on PyPI stay there and get no updates. The HTTP control server (`flox_py.control_server`), its event log (`flox_py.event_log`) and the `flox engine sim` command are gone too: replay a tape through a strategy with `BacktestRunner.run_tape`, and trade on paper with [`PaperBroker`](paper-trading.md).
 
 ## Install the new packages
 
