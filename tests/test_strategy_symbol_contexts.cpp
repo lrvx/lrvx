@@ -1875,6 +1875,117 @@ TEST(StrategySymbolContexts, AResetBlanksEverySymbolAndKeepsItsContextInPlace)
   }
 }
 
+// Nobody holds the symbol: an event sent from another thread reaches it.
+void expectFree(ProbeStrategy& strategy, SymbolId sym)
+{
+  strategy.tradeHook = nullptr;
+  std::atomic<bool> through{false};
+  std::thread event(
+      [&]
+      {
+        sendTrade(strategy, sym, px(8.0));
+        through.store(true, std::memory_order_release);
+      });
+  if (!waitFor([&]
+               { return through.load(std::memory_order_acquire); }))
+  {
+    ADD_FAILURE() << "symbol " << sym << " is still locked";
+    std::abort();
+  }
+  event.join();
+  EXPECT_EQ(strategy.ctx(sym).lastTradePrice.raw(), px(8.0).raw());
+}
+
+// For a hook: whether a reset on another thread ends while the hook runs. The
+// caller joins the thread after the hook.
+bool resetEnds(ProbeStrategy& strategy, std::thread& reset, std::atomic<bool>& done)
+{
+  reset = std::thread(
+      [&]
+      {
+        strategy.resetMarketState();
+        done.store(true, std::memory_order_release);
+      });
+  return waitFor([&]
+                 { return done.load(std::memory_order_acquire); });
+}
+
+// A hook may start a run of its own runner on another thread and wait for it,
+// so the reset at the start of that run must not wait for the hook.
+TEST(StrategySymbolContexts, AResetDoesNotWaitForAHookOnAnotherThread)
+{
+  auto registry = registryOf(300);
+  const std::vector<SymbolId> all = {1, 2, 255, 256, 300};
+  for (SymbolId busy : {1u, 255u, 256u, 300u})
+  {
+    SCOPED_TRACE("hook of symbol " + std::to_string(busy));
+    ProbeStrategy strategy(all, *registry);
+    for (SymbolId sym : all)
+    {
+      sendBar(strategy, sym, px(100.0));
+    }
+    std::thread reset;
+    std::atomic<bool> done{false};
+    bool endedInTheHook = false;
+    strategy.tradeHook = [&](SymbolContext&, const TradeEvent&)
+    { endedInTheHook = resetEnds(strategy, reset, done); };
+    sendTrade(strategy, busy, px(7.0));
+    reset.join();
+    ASSERT_TRUE(endedInTheHook);
+
+    for (SymbolId sym : all)
+    {
+      SCOPED_TRACE("symbol " + std::to_string(sym));
+      // The symbols from 256 up share a lock.
+      const bool kept = sym == busy || (sym >= 256 && busy >= 256);
+      EXPECT_EQ(strategy.lastClosedBar(sym, BarType::Time, 60).has_value(), kept);
+      if (!kept)
+      {
+        expectNothingSeen(strategy.ctx(sym));
+      }
+    }
+    EXPECT_EQ(strategy.ctx(busy).lastTradePrice.raw(), px(7.0).raw());
+
+    // The locks are free again: the next reset reaches every symbol.
+    strategy.resetMarketState();
+    for (SymbolId sym : all)
+    {
+      SCOPED_TRACE("symbol " + std::to_string(sym) + " after the hook");
+      expectNothingSeen(strategy.ctx(sym));
+      EXPECT_FALSE(strategy.lastClosedBar(sym, BarType::Time, 60).has_value());
+      expectFree(strategy, sym);
+    }
+  }
+}
+
+TEST(StrategySymbolContexts, AResetFromInsideAHookReachesItsOwnSymbol)
+{
+  auto registry = registryOf(300);
+  for (SymbolId sym : {1u, 300u})
+  {
+    SCOPED_TRACE("symbol " + std::to_string(sym));
+    ProbeStrategy strategy({sym}, *registry);
+    sendBar(strategy, sym, px(100.0));
+    std::thread reset;
+    std::atomic<bool> done{false};
+    strategy.tradeHook = [&](SymbolContext& c, const TradeEvent&)
+    {
+      strategy.resetMarketState();
+      expectNothingSeen(c);
+      EXPECT_FALSE(strategy.lastClosedBar(sym, BarType::Time, 60).has_value());
+
+      // The hook still holds its symbol: a reset on another thread leaves it.
+      c.lastTradePrice = px(9.0);
+      EXPECT_TRUE(resetEnds(strategy, reset, done));
+      EXPECT_EQ(c.lastTradePrice.raw(), px(9.0).raw());
+    };
+    sendTrade(strategy, sym, px(7.0));
+    reset.join();
+    EXPECT_EQ(strategy.ctx(sym).lastTradePrice.raw(), px(9.0).raw());
+    expectFree(strategy, sym);
+  }
+}
+
 TEST(StrategySymbolContextMemory, AResetMakesNoContexts)
 {
   auto registry = registryOf(300);

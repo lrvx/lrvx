@@ -264,6 +264,9 @@ the ring below, so a second run does not start with the quotes the first one end
 the ring capacity and the order numbering stay, and so do the fields of your own class: reset those in
 `start()`.
 
+The call does not wait for a hook that is running on another thread. The symbol of that hook keeps its
+state, and if its id is 256 or higher, so do the other subscribed symbols from 256 up.
+
 ## Multi-Timeframe Bar Ring
 
 `Strategy` keeps a ring of closed bars per (symbol, timeframe), so a multi-timeframe strategy can

@@ -6,6 +6,12 @@ there when the second one starts.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -23,6 +29,7 @@ SECOND = [100.0, 98.0, 97.0, 103.0, 101.0, 95.0, 104.0, 94.0]
 def _registry():
     reg = lrvx.SymbolRegistry()
     assert reg.add_symbol("test", "AAA", tick_size=0.01).id == 1
+    assert reg.add_symbol("test", "BBB", tick_size=0.01).id == 2
     return reg
 
 
@@ -30,14 +37,14 @@ def _level(price):
     return np.array([(round(price * 1e8), 5 * 10**8, 0)], dtype=LEVEL)
 
 
-def _tape(path, prices):
+def _tape(path, prices, symbol=1):
     """A trade and then a book in every minute."""
     w = lrvx.DataWriter(str(path))
     for i, px in enumerate(prices):
         ts = i * MIN + 10 * SEC
-        w.write_trade(ts, ts, px, 1.0, i + 1, 1, 0)
+        w.write_trade(ts, ts, px, 1.0, i + 1, symbol, 0)
         ts += 10 * SEC
-        w.write_book(ts, ts, i + 1, 1, True, _level(px - 1), _level(px + 1))
+        w.write_book(ts, ts, i + 1, symbol, True, _level(px - 1), _level(px + 1))
     w.close()
     return str(path)
 
@@ -99,3 +106,39 @@ def test_a_second_run_starts_with_no_market_seen(method, tmp_path):
     assert used.seen[0] == (None, None, 100.0, 0.0, None, 0, bars_held)
     assert used.seen == new.seen
     assert result == expected
+
+
+def _wait_in_a_handler_for_another_run(folder):
+    first, second = _tape(folder / "first", FIRST), _tape(folder / "second", SECOND, 2)
+
+    class Waits(lrvx.Strategy):
+        def __init__(self):
+            super().__init__([1, 2])
+            self.thread = None
+            self.prices = []
+
+        def on_trade(self, ctx, trade):
+            self.prices.append(trade.price)
+            if self.thread is None:
+                self.thread = threading.Thread(target=runner.run_tape, args=(second,))
+                self.thread.start()
+                self.thread.join()
+
+    strategy = Waits()
+    runner = lrvx.BacktestRunner(_registry(), 0.0, 10_000.0)
+    runner.set_strategy(strategy)
+    runner.run_tape(first)
+    assert strategy.prices == FIRST[:1] + SECOND + FIRST[1:], strategy.prices
+
+
+def test_a_handler_may_wait_for_a_run_on_another_thread(tmp_path):
+    """The reset at the start of the second run does not wait for the handler.
+
+    In a process of its own: a reset that waits stops the whole interpreter.
+    """
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    subprocess.run([sys.executable, __file__, str(tmp_path)], env=env, check=True, timeout=60)
+
+
+if __name__ == "__main__":
+    _wait_in_a_handler_for_another_run(Path(sys.argv[1]))

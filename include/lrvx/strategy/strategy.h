@@ -454,25 +454,32 @@ class Strategy : public IStrategy
   // subscriptions, the attached managers and the order numbering stay. A
   // BacktestRunner calls it before each run, so that a second run does not
   // start with the quotes the first one ended on.
+  //
+  // Does not wait for a hook that is running on another thread: that hook may
+  // itself be waiting for the run that begins here. Its symbol keeps its state
+  // (all the subscribed symbols from 256 up, if it is one of those).
   void resetMarketState()
   {
-    for (SymbolSlot& slot : *_slots)
+    for (size_t sym = 0; sym < kSlots; ++sym)
     {
-      std::lock_guard<SymbolLock> held(slot.lock);
-      resetSlot(slot);
+      SymbolSlot& slot = (*_slots)[sym];
+      if (std::unique_lock<SymbolLock> held(slot.lock, std::try_to_lock); held)
+      {
+        resetSlot(static_cast<SymbolId>(sym), slot);
+      }
     }
-    std::lock_guard<SymbolLock> overflow(_overflowLock);
-    for (auto& [sym, slot] : _subscribedOverflowSlots)
+    if (std::unique_lock<SymbolLock> held(_overflowLock, std::try_to_lock); held)
     {
-      resetSlot(slot);
+      for (auto& [sym, slot] : _subscribedOverflowSlots)
+      {
+        resetSlot(sym, slot);
+      }
     }
     std::lock_guard<SymbolLock> others(_otherOverflowLock);
     for (auto& [sym, slot] : _otherOverflowSlots)
     {
-      resetSlot(slot);
+      resetSlot(sym, slot);
     }
-    std::lock_guard<std::mutex> rings(_barRingMutex);
-    _barRings.clear();
   }
 
   // Signal emission
@@ -874,6 +881,25 @@ class Strategy : public IStrategy
       _depth = 1;
     }
 
+    bool try_lock()
+    {
+      const std::thread::id me = std::this_thread::get_id();
+      if (_owner.load(std::memory_order_relaxed) == me)
+      {
+        ++_depth;
+        return true;
+      }
+      bool expected = false;
+      if (!_held.compare_exchange_strong(expected, true, std::memory_order_acquire,
+                                         std::memory_order_relaxed))
+      {
+        return false;
+      }
+      _owner.store(me, std::memory_order_relaxed);
+      _depth = 1;
+      return true;
+    }
+
     void unlock()
     {
       if (--_depth != 0)
@@ -983,13 +1009,16 @@ class Strategy : public IStrategy
 
   SymbolContext& contextFor(SymbolId sym) const { return slotFor(sym).context.get(); }
 
-  // Caller holds the symbol lock.
-  static void resetSlot(SymbolSlot& slot) noexcept
+  // Caller holds the lock the slot belongs to. A symbol without a context has
+  // had no bars either.
+  void resetSlot(SymbolId sym, SymbolSlot& slot)
   {
     if (SymbolContext* c = slot.context.existing())
     {
       c->reset();
       slot.followedPositionRaw = 0;
+      std::lock_guard<std::mutex> rings(_barRingMutex);
+      _barRings.erase(sym);
     }
   }
 
