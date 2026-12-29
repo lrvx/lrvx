@@ -200,7 +200,15 @@ TEST(JsIntegrationTest, TargetsBindings)
 TEST(JsIntegrationTest, StatsBindingsUseDefaultArguments)
 {
   TempJsFile script(R"(
+    // Both optional arguments omitted.
     var ci = lrvx.bootstrapCI([1, 2, 3, 4, 5]);
+
+    // Confidence omitted, samples explicitly provided.
+    var ciDefaultConfidence = lrvx.bootstrapCI([1, 2, 3, 4, 5], undefined, 100);
+
+    // Samples omitted, confidence explicitly provided.
+    var ciDefaultSamples = lrvx.bootstrapCI([1, 2, 3, 4, 5], 0.9);
+
     var ciValid =
       Number.isFinite(ci.lower) &&
       Number.isFinite(ci.median) &&
@@ -208,20 +216,43 @@ TEST(JsIntegrationTest, StatsBindingsUseDefaultArguments)
       ci.lower <= ci.median &&
       ci.median <= ci.upper;
 
+    var partialCiValid =
+      Number.isFinite(ciDefaultConfidence.lower) &&
+      Number.isFinite(ciDefaultSamples.upper);
+
+    // Optional permutation count omitted.
     var p = lrvx.permutationTest([1, 2, 3], [4, 5, 6]);
+
+    // Optional permutation count explicitly undefined.
+    var pUndefined = lrvx.permutationTest([1, 2, 3], [4, 5, 6], undefined);
+
     var pValid = Number.isFinite(p) && p >= 0 && p <= 1;
+    var pUndefinedValid =
+      Number.isFinite(pUndefined) &&
+      pUndefined >= 0 &&
+      pUndefined <= 1;
   )");
 
   SymbolRegistry registry;
   LrvxJsStrategy jsStrat(script.path(), registry);
 
+  JSContext* ctx = jsStrat.engine().context();
+
   JSValue ci = jsStrat.engine().getGlobalProperty("ciValid");
-  EXPECT_TRUE(JS_ToBool(jsStrat.engine().context(), ci));
-  JS_FreeValue(jsStrat.engine().context(), ci);
+  EXPECT_TRUE(JS_ToBool(ctx, ci));
+  JS_FreeValue(ctx, ci);
+
+  JSValue partialCi = jsStrat.engine().getGlobalProperty("partialCiValid");
+  EXPECT_TRUE(JS_ToBool(ctx, partialCi));
+  JS_FreeValue(ctx, partialCi);
 
   JSValue p = jsStrat.engine().getGlobalProperty("pValid");
-  EXPECT_TRUE(JS_ToBool(jsStrat.engine().context(), p));
-  JS_FreeValue(jsStrat.engine().context(), p);
+  EXPECT_TRUE(JS_ToBool(ctx, p));
+  JS_FreeValue(ctx, p);
+
+  JSValue pUndefined = jsStrat.engine().getGlobalProperty("pUndefinedValid");
+  EXPECT_TRUE(JS_ToBool(ctx, pUndefined));
+  JS_FreeValue(ctx, pUndefined);
 }
 
 TEST(JsEngineTest, AdfBindingExposed)
