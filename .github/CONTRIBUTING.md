@@ -39,7 +39,6 @@ git ls-files '*.cpp' '*.h' '*.inl' | xargs clang-format -i
 python3 scripts/gen_indicator_docs.py
 python3 scripts/gen_api_index.py
 python3 scripts/gen_llms_txt.py
-python3 scripts/sync_mcp_data.py
 ```
 
 Keep the order: a script reads what the ones above it wrote. Commit every file
@@ -61,7 +60,7 @@ Some changes need one more step:
 | A new page in `docs/` | Add it to `nav` in `mkdocs.yml`. |
 
 Then run the tests for the part you changed. `scripts/ci-local.sh` runs most of
-what CI does on Linux: a clean build, the C++, Python and MCP suites and
+what CI does on Linux: a clean build, the C++ and Python suites and
 the documentation checks. It deletes `build/` first and takes a long time.
 
 ### Python type stubs

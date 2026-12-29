@@ -72,8 +72,7 @@ def test_bundle_records_the_version() -> None:
 # The code that reports the version at run time. Every one of them reads it
 # from the compiled library (lrvx_version(), from CMake's PROJECT_VERSION),
 # never from a literal of its own: scripts/set-version.sh rewrites the
-# release in CMakeLists.txt, pyproject.toml and the mcp /
-# compat manifests only, so a literal here would survive the next bump and
+# release in CMakeLists.txt, pyproject.toml and the compat manifest only, so a literal here would survive the next bump and
 # report the old release while every check above still passed on the day it
 # was written.
 _VERSION_REPORTERS = (

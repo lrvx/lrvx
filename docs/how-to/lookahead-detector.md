@@ -106,9 +106,9 @@ df.iloc[i, j:j+3]        # not flagged: j selects columns
 
 Attributes named `next_*`, `future_*`, or `lookahead_*` look like deliberate future references. The lint flags them so you confirm by hand. Some are legitimate (`next_funding_time` is published in advance by the exchange); the warning exists so the read is intentional, not accidental.
 
-## Use it from an AI client
+## Use it from Python
 
-The same logic is exposed as the `validate_strategy_no_lookahead` MCP tool. Paste a strategy into Cursor / Claude Code with `lrvx-mcp` connected and the agent can call the tool to triage before suggesting changes.
+`lrvx.lookahead.validate_strategy_no_lookahead(code)` takes the source of a strategy as a string and returns the findings as JSON. An AI agent with a terminal can run `lrvx lint lookahead --json strategy.py` for the same result.
 
 ## What it does not catch
 

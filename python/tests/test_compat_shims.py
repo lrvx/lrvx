@@ -1,15 +1,15 @@
-"""The deprecated flox-py and flox-mcp packages keep old code running.
+"""The deprecated flox-py package keeps old code running.
 
-scripts/build_compat_shims.sh builds both shims; each is installed into a
-scratch venv next to the package it forwards to, and code written against
-the old import name has to work there and say it is deprecated.
+scripts/build_compat_shims.sh builds the shim; it is installed into a
+scratch venv next to lrvx, and code written against the old import name has
+to work there and say it is deprecated.
 
 The lrvx wheel is the one named by LRVX_WHEEL when that is set. Otherwise
 a wheel is packed from the in-tree build (build/python/lrvx: the pure-Python
 package plus the compiled extension, which is what the published wheel
-ships), so the test needs no C++ rebuild. lrvx-mcp is packed from
-mcp/lrvx_mcp the same way. Both install with --no-deps; numpy, the one
-runtime dependency the checks touch, comes from this interpreter.
+ships), so the test needs no C++ rebuild. It installs with --no-deps;
+numpy, the one runtime dependency the checks touch, comes from this
+interpreter.
 """
 from __future__ import annotations
 
@@ -76,8 +76,6 @@ def env(tmp_path_factory):
                    env=dict(os.environ, PYTHON=sys.executable))
     wheels = work / "wheels"
     wheels.mkdir()
-    lrvx_mcp = _pack_wheel(REPO_ROOT / "mcp" / "lrvx_mcp", "lrvx_mcp",
-                             _version(REPO_ROOT / "mcp" / "pyproject.toml"), wheels)
 
     root = work / "venv"
     venv.EnvBuilder(with_pip=True).create(root)
@@ -89,7 +87,7 @@ def env(tmp_path_factory):
     (site / "_test_numpy.pth").write_text(str(Path(numpy.__file__).resolve().parents[1]) + "\n")
     subprocess.run(
         [str(py), "-m", "pip", "install", "--quiet", "--no-deps", "--no-index",
-         str(_lrvx_wheel(wheels)), str(lrvx_mcp),
+         str(_lrvx_wheel(wheels)),
          *map(str, sorted(shims.glob("*.whl")))],
         check=True, capture_output=True, text=True)
     return {"py": py, "bin": root / "bin", "shims": shims, "cwd": work}
@@ -145,36 +143,8 @@ def test_flox_command_says_it_is_renamed_and_runs_lrvx(env):
     assert "new" in out.stdout and "tape" in out.stdout
 
 
-def test_flox_mcp_reexports_lrvx_mcp_and_warns(env):
-    got = _run(env, r'''
-import json, warnings
-with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter("always")
-    import flox_mcp
-import lrvx_mcp, lrvx_mcp.tools.lookup
-import flox_mcp.tools.lookup
-print(json.dumps({
-    "warnings": [w.category.__name__ for w in caught],
-    "same_module": flox_mcp.tools.lookup is lrvx_mcp.tools.lookup,
-    "version": flox_mcp.__version__ == lrvx_mcp.__version__,
-}))
-''')
-    assert got["warnings"] == ["DeprecationWarning"]
-    assert got["same_module"] and got["version"]
-    # `init --print` is the one verb that needs no MCP SDK; it writes nothing.
-    out = subprocess.run([str(env["bin"] / "flox-mcp"), "init", "--print"],
-                         capture_output=True, text=True, cwd=env["cwd"])
-    assert out.returncode == 0, out.stderr
-    assert "flox-mcp is renamed to lrvx-mcp" in out.stderr
-    assert "mcpServers" in json.loads(out.stdout)
-
-
-def test_shims_pin_the_version_this_tree_builds(env):
-    for wheel, dist, pyproject in (
-            ("flox_py-*.whl", "lrvx", REPO_ROOT / "pyproject.toml"),
-            ("flox_mcp-*.whl", "lrvx-mcp", REPO_ROOT / "mcp" / "pyproject.toml")):
-        path = next(env["shims"].glob(wheel))
-        with zipfile.ZipFile(path) as zf:
-            meta = zf.read(next(n for n in zf.namelist() if n.endswith("METADATA"))).decode()
-        assert f"Requires-Dist: {dist}=={_version(pyproject)}" in meta
-        assert any(env["shims"].glob(wheel.replace("-*.whl", "-*.tar.gz")))
+def test_the_shim_pins_the_version_this_tree_builds(env):
+    with zipfile.ZipFile(next(env["shims"].glob("flox_py-*.whl"))) as zf:
+        meta = zf.read(next(n for n in zf.namelist() if n.endswith("METADATA"))).decode()
+    assert f"Requires-Dist: lrvx=={_version(REPO_ROOT / 'pyproject.toml')}" in meta
+    assert any(env["shims"].glob("flox_py-*.tar.gz"))

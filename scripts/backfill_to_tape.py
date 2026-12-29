@@ -20,9 +20,7 @@ Status code:
   2 — exchange / network error
   3 — quota cap exceeded (set --max-records to allow more)
 
-This script is the path the `record_data` MCP tool shells out to.
-Keeping it here (not bundled inside the MCP server) means CCXT is
-only a dependency when the user actually calls it.
+CCXT is needed only by this script, not by lrvx itself.
 """
 from __future__ import annotations
 

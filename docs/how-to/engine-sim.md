@@ -24,7 +24,7 @@ Ctrl+C so the engine can be introspected after the data ends.
 | `--tick-size SIZE` | Tick size for the registered symbol (default `0.01`). |
 | `--host` / `--port` | ControlServer bind address (default `127.0.0.1:8765`). |
 | `--token TOKEN` | Explicit ControlServer token. Generated if omitted. |
-| `--state-file PATH` | Runtime-state snapshot for the tier-4 MCP read tools. |
+| `--state-file PATH` | Where to write the [state file](#the-state-file) (default `$HOME/.lrvx/runtime.json`). |
 | `--threaded` | Use the Disruptor runner instead of the synchronous one. |
 
 ## Multi-symbol tapes need `--tape-symbol-id`
@@ -113,36 +113,42 @@ strategy thread happened to be, often after the tape had ended.
 
 The replay resets the simulator when it starts, as a backtest run does. The
 control server and the state writer open after that reset and before the first
-event (`Runner.replay_tape(on_start=...)`), so an order placed over MCP as soon
+event (`Runner.replay_tape(on_start=...)`), so an order placed over HTTP as soon
 as the banner prints is in the simulator for the whole tape. The server used to
 open first, and an order placed before the replay began was wiped by the reset.
 
 ## The state file
 
-`--state-file` is rewritten once a second from the simulator's fills:
+`--state-file` is a JSON file, rewritten once a second from the simulator's
+fills. Each write replaces the whole file, so a reader never sees half of it.
 
 | Section | Holds |
 |---------|-------|
+| `schema_version` | `1` |
+| `captured_at_ns` | when the file was written, in nanoseconds since the Unix epoch |
+| `kill_switch` | `active`, `reason` and `since_ns` |
+| `strategies` | `name`, `status` and `symbols` of the strategy |
 | `positions` | one row per symbol with a non-zero net of the fills: `qty` (signed), `avg_price` (average entry) and `unrealized_pnl`, the position valued at the last price the strategy saw for the symbol |
 | `open_orders` | the orders sent to the simulator, by the strategy or over the control server, that it has not finished: id, side, type, the quantity still to fill and the price |
 | `pnl` | realized PnL of the closed quantity, the unrealized PnL above, and the number of fills in `trades`. `fees` is 0: the simulator charges none here |
 
-All three used to be written empty, whatever the simulator held. The account is
+The last three used to be written empty, whatever the simulator held. The account is
 the simulator's as a whole: an order placed over the control server counts in
 it like the strategy's.
 
-## Drive it from an agent
+## Call it from another shell
 
-The banner prints a ready-made `lrvx-mcp init` invocation:
+The banner prints the address, the token and a command to try:
 
 ```bash
-lrvx-mcp init --overwrite --engine-url http://127.0.0.1:8765 --token <generated>
+curl -H 'Authorization: Bearer <generated>' http://127.0.0.1:8765/list_strategies -d '{}'
 ```
 
-From there the MCP tools can read positions, PnL and the event log, and flip
-the kill switch — see [Inspect a running engine over MCP](mcp-runtime-inspection.md)
-and [Control a running engine over MCP](mcp-control-plane.md). The kill switch gates the control server's
-mutating endpoints *and* halts the strategy's own signals.
+An AI agent with a terminal can use the same commands. The token has the `paper`
+scope: it can place and cancel orders for accounts named `paper` or `paper-...`,
+and it cannot flip the kill switch. Positions, open orders and PnL are in the
+state file. [Control a running engine over HTTP](control-server.md) lists the
+requests.
 
 ## Scope
 
@@ -152,6 +158,7 @@ never places a real order. For live execution see
 
 ## Related
 
+- [Control a running engine over HTTP](control-server.md) — the same server in your own app
 - [Record and replay market data](tape-record.md) — produce the tape this consumes
 - [Paper trading](paper-trading.md) — the same strategy class against a live feed
 - [Scaffold a project (`lrvx new`)](lrvx-new.md) — a strategy file to point `--strategy` at

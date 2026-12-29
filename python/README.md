@@ -2,7 +2,7 @@
 
 The Python package of [lrvx](https://github.com/lrvx/lrvx) — a framework for building trading systems. You write strategies in Python; the engine underneath is C++.
 
-One strategy class runs backtest, paper, and live. AI agents can look up the API and drive a running engine through an MCP server.
+One strategy class runs backtest, paper, and live.
 
 ## Install
 
@@ -59,24 +59,17 @@ runner.stop()
 
 ## Run a paper engine in one command
 
-For tier-5/6 control (live order placement, position queries, kill switch over HTTP), `lrvx engine sim` boots a `Runner` + `SimulatedExecutor` + `ControlServer` + state-snapshot writer:
+`lrvx engine sim` replays a tape through your strategy with simulated fills. It also starts a control server, so another program can list the strategies and place or cancel orders over HTTP, and writes positions, open orders and PnL to a file:
 
 ```bash
 lrvx engine sim --strategy strategy.py --tape ./tape
 ```
 
-Prints the engine URL and a copy-pasteable `lrvx-mcp init --overwrite --engine-url URL --token T` command for wiring into AI tools.
+It prints the address, the token and a `curl` command to try. See [Control a running engine over HTTP](https://docs.lrvx.dev/how-to/control-server/).
 
-## AI companion
+## AI coding agents
 
-`lrvx-mcp` is a Model Context Protocol server that gives coding agents (Claude Code, Cursor, Cline) grounded access to indicators, error codes, the Python and C++ API, and full-text doc search:
-
-```bash
-pip install lrvx-mcp
-lrvx-mcp init           # writes ./.mcp.json for the current project
-```
-
-See the [lrvx-mcp README](https://github.com/lrvx/lrvx/tree/main/mcp) for the tool list.
+The documentation is also plain text: [`llms.txt`](https://docs.lrvx.dev/llms.txt) is the index and [`llms-full.txt`](https://docs.lrvx.dev/llms-full.txt) has every page in it. The package ships type stubs, and `lrvx new` puts an `AGENTS.md` into the project it creates.
 
 ## Symbol and SymbolRegistry
 

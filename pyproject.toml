@@ -25,8 +25,6 @@ keywords = [
     "venue-realistic",
     "execution",
     "market-making",
-    "mcp",
-    "ai-agent",
     "indicators",
     "technical-analysis",
     "walk-forward",
@@ -57,7 +55,6 @@ classifiers = [
 [project.optional-dependencies]
 ccxt = ["ccxt[pro]>=4.0"]
 mlflow = ["mlflow>=2.0"]
-mcp = ["mcp>=2.0,<3"]
 
 [project.urls]
 Homepage = "https://docs.lrvx.dev/"
@@ -114,11 +111,9 @@ sdist.exclude = [
     "/demo",
     "/dist",
     "/docs",
-    "/mcp",
     "/mirror",
     "/scripts",
     "/tests",
     "/tools",
-    "/glama.json",
     "/mkdocs.yml",
 ]

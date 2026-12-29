@@ -48,7 +48,7 @@ Two helpers are shared. `python/series_arg.h` reads numpy arguments. `python/cal
 
 ### Type stubs
 
-The files under `python/lrvx/_lrvx/` are type stubs. `scripts/gen_pyi_stubs.py` writes them from the built module, so they are never edited by hand. The docstrings in `python/*.h` end up in the stubs, in the [API index](../reference/python/_api_index.md) and in the data of the `lrvx-mcp` server. Write them for the user of the function.
+The files under `python/lrvx/_lrvx/` are type stubs. `scripts/gen_pyi_stubs.py` writes them from the built module, so they are never edited by hand. The docstrings in `python/*.h` end up in the stubs and in the [API index](../reference/python/_api_index.md). Write them for the user of the function.
 
 ## The internal C layer
 

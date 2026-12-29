@@ -7,7 +7,7 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | Job | Platform | Compiler | Build Type | Description |
 |-----|----------|----------|------------|-------------|
 | `format-check` | ubuntu-latest | - | - | Validates code formatting with clang-format |
-| `verify-docs-current` | ubuntu-latest | - | - | Checks that the docs and the generated files match the code, then builds the Python module and runs the `lrvx-mcp` tests |
+| `verify-docs-current` | ubuntu-latest | - | - | Checks that the docs and the generated files match the code |
 | `linux-gcc` | Ubuntu 24.04 | GCC 14 | Release | Main Linux build: the C++ tests, the Python tests and type stubs, the examples from the docs, the demo |
 | `linux-clang` | Ubuntu 24.04 | Clang 18 + libc++ | Release | Clang with libc++ standard library |
 | `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan, UBSan and TSan: memory errors, undefined behavior, data races |

@@ -36,6 +36,12 @@ the scaffolded project.
 
 ## Templates
 
+Every template has an `AGENTS.md`, a file that AI coding agents read before they
+work on a project. It says where the lrvx API is described, how to run and check
+the code, and what not to do without asking: in `live`, that is anything that
+sends real orders. Edit it like the rest of the project, or delete it if you do
+not use an agent.
+
 ### `research` (default)
 
 A single-file SMA(10/30) crossover on BTCUSDT plus an optional

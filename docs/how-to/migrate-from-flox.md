@@ -1,6 +1,6 @@
 # Migrate from FLOX
 
-lrvx is the new name of FLOX. The engine, the Python module and the on-disk formats are the same; the packages, import names, commands, environment variables and CMake options carry the new name. Existing tapes and run traces read unchanged, and the `flox-py` and `flox-mcp` packages remain as deprecated shims, so Python code can move one piece at a time. The old environment variable and CMake option names are not read; the tables below map each one to its new name.
+lrvx is the new name of FLOX. The engine, the Python module and the on-disk formats are the same; the packages, import names, commands, environment variables and CMake options carry the new name. Existing tapes and run traces read unchanged, and the `flox-py` package remains as a deprecated shim, so Python code can move one piece at a time. The old environment variable and CMake option names are not read; the tables below map each one to its new name.
 
 ## New names
 
@@ -9,8 +9,6 @@ lrvx is the new name of FLOX. The engine, the Python module and the on-disk form
 | Python package (PyPI) | `flox-py` | `lrvx` |
 | Python import | `import flox_py` | `import lrvx` |
 | Python CLI | `flox` | `lrvx` |
-| MCP server package (PyPI) | `flox-mcp` | `lrvx-mcp` |
-| MCP server import / CLI | `flox_mcp` / `flox-mcp` | `lrvx_mcp` / `lrvx-mcp` |
 | C++ namespace / headers | `flox::`, `<flox/...>` | `lrvx::`, `<lrvx/...>` |
 | CMake package / target | `find_package(flox)`, `flox::flox` | `find_package(lrvx)`, `lrvx::lrvx` |
 | Tape / run / index | `.floxlog`, `.floxrun`, `index.floxidx` | `.lrvx`, `.lrvxrun`, `index.lrvxidx` |
@@ -19,25 +17,22 @@ lrvx is the new name of FLOX. The engine, the Python module and the on-disk form
 | Repository | `github.com/FLOX-Foundation/flox` | `github.com/lrvx/lrvx` |
 | Documentation | `flox-foundation.github.io/flox` | `docs.lrvx.dev` |
 
-Current versions of lrvx have no Node.js, Codon or QuickJS packages and no public C API: move code that used them to Python or C++.
+Current versions of lrvx have no Node.js, Codon or QuickJS packages and no public C API: move code that used them to Python or C++. The MCP server (`flox-mcp`, then `lrvx-mcp`) is no longer developed: the versions on PyPI stay there and get no updates. To work with a running engine from another program, use the [control server](control-server.md).
 
 ## Install the new packages
 
 ```bash
 pip uninstall flox-py flox-mcp
-pip install lrvx            # add lrvx-mcp for the MCP server
+pip install lrvx
 ```
 
-Then replace the imports: `import flox_py` (or `import flox_py as flox`) becomes `import lrvx`. In C++, `#include "flox/..."` becomes `#include "lrvx/..."` and `flox::` becomes `lrvx::`. For the MCP server, run `lrvx-mcp init` to write a client config that launches `lrvx-mcp`; the server entry is named `lrvx`, so tools appear under that prefix in the client. An `mcpServers.flox` entry that launches `flox-mcp` is replaced rather than kept next to it, and the engine URL and token it carried move over.
+Then replace the imports: `import flox_py` (or `import flox_py as flox`) becomes `import lrvx`. In C++, `#include "flox/..."` becomes `#include "lrvx/..."` and `flox::` becomes `lrvx::`. If an AI client starts `flox-mcp` or `lrvx-mcp`, remove that entry from its `mcpServers` settings.
 
-## Compatibility packages
+## Compatibility package
 
-`flox-py` 0.10.2 and `flox-mcp` 0.10.2 are deprecated shims for code that cannot move yet:
+`flox-py` 0.10.2 is a deprecated shim for code that cannot move yet. It depends on the matching `lrvx` release. `import flox_py` emits one `DeprecationWarning` and re-exports everything `lrvx` exports; `flox_py.<module>` (for example `flox_py.cli` or `flox_py.tape`) is the same module object as `lrvx.<module>`, and `flox_py.FloxError` is `lrvx.LrvxError`. The `flox` command prints a deprecation line to stderr and runs `lrvx`.
 
-- `flox-py` depends on the matching `lrvx` release. `import flox_py` emits one `DeprecationWarning` and re-exports everything `lrvx` exports; `flox_py.<module>` (for example `flox_py.cli` or `flox_py.tape`) is the same module object as `lrvx.<module>`, and `flox_py.FloxError` is `lrvx.LrvxError`. The `flox` command prints a deprecation line to stderr and runs `lrvx`.
-- `flox-mcp` does the same for `lrvx-mcp`: `import flox_mcp` forwards to `lrvx_mcp`, and the `flox-mcp` command runs `lrvx-mcp`.
-
-The shims add nothing of their own and receive no further development. They are built from `compat/` in the repository with `scripts/build_compat_shims.sh <outdir>`.
+The shim adds nothing of its own and receives no further development. It is built from `compat/` in the repository with `scripts/build_compat_shims.sh <outdir>`.
 
 ## Environment variables
 
@@ -47,11 +42,7 @@ Every variable reads only its `LRVX_*` name; the `FLOX_*` names are not read, so
 |---|---|---|
 | `FLOX_LIVE` | `LRVX_LIVE` | the `live` project template (`lrvx new --template=live`) |
 | `FLOX_ARCHIVE_CACHE` | `LRVX_ARCHIVE_CACHE` | the exchange archive importers |
-| `FLOX_RUNTIME_STATE` | `LRVX_RUNTIME_STATE` | `lrvx-mcp` runtime tools |
-| `FLOX_CONTROL_URL` | `LRVX_CONTROL_URL` | `lrvx-mcp` control and analytics tools |
-| `FLOX_CONTROL_TOKEN` | `LRVX_CONTROL_TOKEN` | `lrvx-mcp` control and analytics tools |
 | `FLOX_HL_SIGNER_SOCKET` | `LRVX_HL_SIGNER_SOCKET` | the Hyperliquid connector's signer client |
-| `FLOX_MCP_REQUIRE_DEPS` | `LRVX_MCP_REQUIRE_DEPS` | the `lrvx-mcp` test suite |
 | `FLOX_FUZZ_OPS` | `LRVX_FUZZ_OPS` | the venue differential fuzz test, for a deep run |
 | `FLOX_UPDATE_GOLDEN` | `LRVX_UPDATE_GOLDEN` | the venue golden replay test, to rewrite its hashes |
 | `FLOX_UPDATE_SESSION_TABLE` | `LRVX_UPDATE_SESSION_TABLE` | the venue session test, to rewrite its golden table |
@@ -61,7 +52,7 @@ Every variable reads only its `LRVX_*` name; the `FLOX_*` names are not read, so
 | `FLOX_PY_BUILD_DIR` | `LRVX_PY_BUILD_DIR` | `scripts/gen_pyi_stubs.py` |
 | `FLOX_CTEST_BUILD_DIR` | `LRVX_CTEST_BUILD_DIR` | `scripts/run-with-sanitizer-scan.sh` |
 
-Default locations carry the new name: the archive cache is `~/.lrvx/archive-cache` and the runtime snapshot is `/tmp/lrvx-runtime-state.json`. Point `LRVX_ARCHIVE_CACHE` at the old `~/.flox/archive-cache` to keep the downloads already cached there.
+The default archive cache carries the new name: `~/.lrvx/archive-cache`. Point `LRVX_ARCHIVE_CACHE` at the old `~/.flox/archive-cache` to keep the downloads already cached there.
 
 ## CMake options
 

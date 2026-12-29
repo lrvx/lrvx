@@ -40,6 +40,8 @@ calls the exchange. Useful for paper-trading-style verification.
 - `config.py` — Pydantic config model with validation.
 - `config.toml.example` — template. Copy to `config.toml`.
 - `requirements.txt` — `lrvx`, `ccxt`, `pydantic`.
+- `AGENTS.md` — notes for AI coding agents: where the API is described, how to
+  run and check the code.
 
 ## Order types
 

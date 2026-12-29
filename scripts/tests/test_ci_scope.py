@@ -123,7 +123,7 @@ def test_outside_a_repository(tmp_path):
 @pytest.mark.parametrize("name", [
     "README.md", "mkdocs.yml", "docs/how-to/ci.md", "docs/llms-full.txt",
     "docs/examples/live.py", "python/lrvx/ccxt.py", "python/lrvx/_lrvx/__init__.pyi",
-    "python/tests/test_cli.py", "mcp/lrvx_mcp/server.py",
+    "python/tests/test_cli.py",
 ])
 def test_light(name):
     assert ci_scope.is_light(name)

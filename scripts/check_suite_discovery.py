@@ -12,12 +12,11 @@ job (connectors/tests/ was not configured in any workflow until LRVX_
 BUILD_TESTS was added alongside LRVX_BUILD_CONNECTORS -- a prior version of
 this docstring's "twice over" claim did not hold for either half).
 
-Python and mcp/ had none of this. Because ci.yml listed test files one per
-named step, a file nobody remembered to add simply never ran -- 34 of 69
+Python had none of this. Because ci.yml listed test files one per named step, a file nobody remembered to add simply never ran -- 34 of 69
 Python files at the time this check was written. The tests existed in the repo
 and protected nothing.
 
-CI now runs the suites wholesale. This script is the other half: it fails when
+CI now runs the suite wholesale. This script is the other half: it fails when
 a test file exists that the suite runner would not pick up, so the failure mode
 cannot come back in a different shape.
 
@@ -26,8 +25,6 @@ What "reachable" means per suite:
   Python  pytest's default discovery from python/tests: files named test_*.py
           holding at least one test_* function or Test* class. A file with
           neither is dead weight pytest silently collects nothing from.
-  mcp     same rule as Python, applied to mcp/tests -- run via
-          `pytest mcp/tests/` in ci.yml, not the python/tests suite.
 
 Run:
     python3 scripts/check_suite_discovery.py
@@ -44,23 +41,21 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 PY_TESTS = REPO / "python" / "tests"
-MCP_TESTS = REPO / "mcp" / "tests"
 CI = REPO / ".github" / "workflows" / "ci.yml"
 
 
-def _pytest_dir_problems(test_dir: Path, *, label: str, verbose: bool) -> list[str]:
-    """Shared pytest-discovery check for python/tests and mcp/tests."""
+def python_problems(verbose: bool) -> list[str]:
     out: list[str] = []
-    if not test_dir.is_dir():
-        return [f"{test_dir} does not exist"]
+    if not PY_TESTS.is_dir():
+        return [f"{PY_TESTS} does not exist"]
 
-    for path in sorted(test_dir.glob("*.py")):
+    for path in sorted(PY_TESTS.glob("*.py")):
         if path.name in ("conftest.py", "__init__.py"):
             continue
         rel = path.relative_to(REPO)
         if not path.name.startswith("test_"):
             out.append(
-                f"{rel}: lives in {label} but is not named test_*.py, so "
+                f"{rel}: lives in python/tests but is not named test_*.py, so "
                 f"pytest will not collect it. Rename it, or move it out of the "
                 f"test directory if it is a helper."
             )
@@ -90,14 +85,6 @@ def _pytest_dir_problems(test_dir: Path, *, label: str, verbose: bool) -> list[s
     return out
 
 
-def python_problems(verbose: bool) -> list[str]:
-    return _pytest_dir_problems(PY_TESTS, label="python/tests", verbose=verbose)
-
-
-def mcp_problems(verbose: bool) -> list[str]:
-    return _pytest_dir_problems(MCP_TESTS, label="mcp/tests", verbose=verbose)
-
-
 def ci_problems() -> list[str]:
     """Guard the runners themselves, so nobody re-lists files by hand."""
     out: list[str] = []
@@ -109,11 +96,6 @@ def ci_problems() -> list[str]:
         out.append(
             "ci.yml no longer runs `pytest python/tests` -- the Python suite is "
             "not being run wholesale."
-        )
-    if "pytest mcp/tests" not in text:
-        out.append(
-            "ci.yml no longer runs `pytest mcp/tests` -- the mcp/ suite is not "
-            "being run wholesale."
         )
 
     # Re-listing individual files is the exact regression this guards against.
@@ -132,16 +114,10 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
-    problems = (
-        python_problems(args.verbose)
-        + mcp_problems(args.verbose)
-        + ci_problems()
-    )
+    problems = python_problems(args.verbose) + ci_problems()
 
     n_py = len(list(PY_TESTS.glob("test_*.py")))
-    n_mcp = len(list(MCP_TESTS.glob("test_*.py")))
-    print(f"Checked {n_py} Python and {n_mcp} mcp test files for suite "
-          f"reachability.")
+    print(f"Checked {n_py} Python test files for suite reachability.")
 
     if problems:
         print("\nerror: test files or runners that the suite would not cover:\n",

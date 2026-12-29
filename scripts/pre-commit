@@ -15,7 +15,7 @@
 #   *.cpp / *.h / *.inl ................... clang-format staged content
 #   python/*.{h,cpp} ...................... .pyi stubs (needs a built _lrvx)
 #   anything a generator reads ............ indicator pages, _api_index.md,
-#                                           llms*.txt, mcp bundled data
+#                                           llms*.txt
 
 set -e
 
@@ -155,18 +155,17 @@ if echo "$FILES" | grep -qE '^python/[^/]+\.(h|cpp)$'; then
   git add python/lrvx/__init__.pyi python/lrvx/_lrvx/
 fi
 
-# ── indicator pages, API index, llms*.txt, mcp data ─────────────────
+# ── indicator pages, API index, llms*.txt ───────────────────────────
 # None of these needs a build and together they take about two seconds, so
 # they run on a change under any directory one of them reads. The order
 # matters: gen_llms_txt.py embeds the pages the first two write.
-if echo "$FILES" | grep -qE '^(docs|include/lrvx|mcp|python)/'; then
-  echo "[pre-commit] regen docs and mcp bundled data..."
+if echo "$FILES" | grep -qE '^(docs|include/lrvx|python)/'; then
+  echo "[pre-commit] regen docs..."
   python3 scripts/gen_indicator_docs.py > /dev/null
   python3 scripts/gen_api_index.py > /dev/null
   python3 scripts/gen_llms_txt.py > /dev/null
-  python3 scripts/sync_mcp_data.py > /dev/null
   git add docs/reference/*/indicators.md docs/reference/python/_api_index.md \
-          docs/llms.txt docs/llms-full.txt mcp/lrvx_mcp/data/
+          docs/llms.txt docs/llms-full.txt
 fi
 
 exit 0

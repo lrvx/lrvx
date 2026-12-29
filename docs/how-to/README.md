@@ -84,11 +84,9 @@ Solve specific problems. Assumes you know the basics.
 | [Trade on Hyperliquid from C++](hyperliquid.md) | Orders, TWAP, trailing stop and dead man's switch through the executor; the private user stream; every info request, exchange action and websocket feed |
 | [Price a DEX swap](price-a-dex-swap.md) | Constant-product and concentrated-liquidity quote maths |
 | [Route, arb, and ingest DEX pools](route-and-arb-dex-pools.md) | Multi-hop routing, arb detection, and pool-tape replay |
-| [Inspect a running engine over MCP](mcp-runtime-inspection.md) | Read positions / PnL / kill-switch from a running engine via an AI client |
 | [Paper trading](paper-trading.md) | Drive a strategy off live data but route orders to a simulator |
 | [Reproducibility bundles](reproducibility-bundles.md) | Pack strategy + tape + expected output into a single tarball; replay and compare the fills field by field |
-| [Control a running engine over MCP](mcp-control-plane.md) | Send place / cancel / flatten / kill-switch from an AI client over a token-scoped HTTP control plane |
-| [Live engine analytics over MCP](mcp-live-analytics.md) | Read-only introspection of a running engine: list strategies, walk causal chains, replay-with-overrides |
+| [Control a running engine over HTTP](control-server.md) | Place, cancel and flatten, flip the kill switch and read strategy state from a script or an AI agent, with a token for each |
 | [Lookahead-bias detector](lookahead-detector.md) | Static-analysis lint that flags `.shift(-N)`, forward-index arithmetic, future-named attributes |
 | [Portfolio-level risk aggregator](portfolio-risk.md) | Combine PnL and exposure across N strategies; portfolio-level kill switch on drawdown / loss / gross / concentration |
 | [Backtest with latency](backtest-with-latency.md) | Add feed / order / fill latency samples to a backtest for HFT-grade fill realism |

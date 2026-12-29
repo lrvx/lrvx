@@ -333,25 +333,24 @@ flowchart LR
 
 `PaperBroker` runs the same `SimulatedExecutor` used in the realistic backtest, but on a live feed. `CcxtBroker` routes the same signals through a real exchange. Switching execution paths is a constructor change, not a code rewrite. See [Paper trading](../how-to/paper-trading.md) and [Connect lrvx to a CCXT exchange](../how-to/ccxt-adapter.md).
 
-## MCP control plane
+## Control server
 
-lrvx ships an MCP server that exposes the engine to AI agents under scoped tokens. Read tokens see strategy state, decision logs, and event history. Paper tokens can also place orders against a `PaperBroker`. Live tokens can route real orders, but each one passes through an out-of-band approval step and is written to the audit log.
+An app can start an HTTP server next to its engine, so a script or an AI agent can read strategy state and place, cancel or flatten orders while the engine runs. A `read` token sees state, decisions and events. A `paper` token can also place orders for paper accounts. A `live` token can place orders for any account, each with a separate approval from the operator.
 
 ```mermaid
 flowchart LR
-    AI[AI agent] -->|MCP, scoped token| SRV[lrvx MCP server]
+    CL[Script or AI agent] -->|HTTP, scoped token| SRV[ControlServer]
     SRV -->|read| STATE[Strategy state<br/>decisions, events]
-    SRV -->|paper / live| BR{Broker}
-    SRV -->|live order| OOB[Out-of-band approval]
-    OOB --> BR
+    SRV -->|paper / live| EX[Executor]
+    OP[Operator] -->|approval for a live order| SRV
     SRV --> AUDIT[Audit log]
 ```
 
-See [Control engine over MCP](../how-to/mcp-control-plane.md) and [MCP control plane](mcp-control-plane.md) for the design.
+See [Control a running engine over HTTP](../how-to/control-server.md).
 
 ## Next Steps
 
 - [The Disruptor Pattern](disruptor.md) — How event delivery works
 - [Memory Model](memory-model.md) — Zero-allocation design
-- [MCP control plane](mcp-control-plane.md) — scoped AI control over the engine
+- [Control a running engine over HTTP](../how-to/control-server.md) — the control server
 - [First Strategy](../tutorials/first-strategy.md) — Write your first strategy

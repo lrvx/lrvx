@@ -115,7 +115,7 @@ print(snap.to_dict())
 # }
 ```
 
-The `to_dict()` method is JSON-serializable, so you can drop it straight into the runtime-state snapshot file the MCP analytics tools read. If you do, `get_pnl` and `get_kill_switch` over MCP automatically reflect portfolio-level state.
+The result of `to_dict()` can be written as JSON, so you can save it to a file or return it from the [control server](control-server.md) to show the state of the whole portfolio.
 
 ## Retiring a strategy
 
@@ -167,5 +167,4 @@ or `remove()`, so keep work bounded; enqueue slower work separately.
 
 ## See also
 
-* [Inspect a running engine over MCP](mcp-runtime-inspection.md). Pair the aggregator's `snapshot().to_dict()` with the MCP analytics tools to expose portfolio-level state to an AI agent.
-* [Live engine analytics over MCP](mcp-live-analytics.md). When a breach fires, `explain_decision` against the event log answers "what triggered the kill switch".
+* [Control a running engine over HTTP](control-server.md). Return the aggregator's `snapshot().to_dict()` from `strategy_state_provider`, and use `/explain_decision` to see what triggered the kill switch.

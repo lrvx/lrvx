@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Build the deprecated flox-py and flox-mcp compatibility packages, an sdist
-# and a wheel each, into <outdir>. Nothing is uploaded; publishing them is a
-# separate, deliberate step.
+# Build the deprecated flox-py compatibility package, an sdist and a wheel,
+# into <outdir>. Nothing is uploaded; publishing it is a separate, deliberate
+# step.
 #
 # Usage: scripts/build_compat_shims.sh <outdir>
 #
-# The shims pin the exact lrvx / lrvx-mcp version this tree builds, and
-# the script refuses to build when a pin has drifted from the version in
-# pyproject.toml / mcp/pyproject.toml.
+# The shim pins the exact lrvx version this tree builds, and the script
+# refuses to build when the pin has drifted from the version in pyproject.toml.
 #
 # `python -m build` runs from a scratch directory: started from the
 # repository root, the build/ tree there shadows the `build` module.
@@ -26,16 +25,12 @@ outdir="$(cd -- "$1" && pwd)"
 
 version_of() { sed -n 's/^version = "\(.*\)"$/\1/p' "$1" | head -1; }
 
-check_pin() {
-  local pyproject="$1" dist="$2" version="$3"
-  if ! grep -q "\"$dist==$version\"" "$pyproject"; then
-    echo "::error::$pyproject must depend on $dist==$version, the version this tree builds" >&2
-    exit 1
-  fi
-}
-
-check_pin "$repo_root/compat/flox-py/pyproject.toml" lrvx "$(version_of "$repo_root/pyproject.toml")"
-check_pin "$repo_root/compat/flox-mcp/pyproject.toml" lrvx-mcp "$(version_of "$repo_root/mcp/pyproject.toml")"
+shim="$repo_root/compat/flox-py"
+version="$(version_of "$repo_root/pyproject.toml")"
+if ! grep -q "\"lrvx==$version\"" "$shim/pyproject.toml"; then
+  echo "::error::$shim/pyproject.toml must depend on lrvx==$version, the version this tree builds" >&2
+  exit 1
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -47,8 +42,6 @@ if ! "$py" -c "import build" 2>/dev/null; then
   py="$work/venv/bin/python"
 fi
 
-for shim in flox-py flox-mcp; do
-  "$py" -m build --outdir "$outdir" "$repo_root/compat/$shim"
-done
+"$py" -m build --outdir "$outdir" "$shim"
 
 ls -1 "$outdir"

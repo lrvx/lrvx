@@ -114,7 +114,7 @@ TEST(ControlPlane, EngineSuite)
   }
   CHECK(traded);
 
-  // Control-plane API (the gRPC/MCP surface): JSON request -> JSON result.
+  // Control-plane API (the gRPC surface): JSON request -> JSON result.
   std::printf("test_control_api\n");
   InstrumentRegistry reg2;
   ControlApi api(reg2);

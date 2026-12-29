@@ -46,7 +46,7 @@ A pull request that changes only documentation or `.py` files does not run the j
 
 A skipped job is grey, and GitHub counts it as passed. `sanitizers` and the rows of `build-matrix.yml` are green instead, after a few seconds in which every step was skipped: a matrix job that is skipped as a whole never reports the names that the branch rules wait for. The log of the step "Decide whether the C++ jobs have anything to check" gives the reason.
 
-Some C++ tests read a page or a data file under `docs/`, for example `test_reference_backtest`. That is fine as long as `linux-gcc` runs the test too. If a build file, or a test that `linux-gcc` does not run, starts to read something under `docs/`, `python/` or `mcp/`, add the path to `CPP_DIRS` in the script.
+Some C++ tests read a page or a data file under `docs/`, for example `test_reference_backtest`. That is fine as long as `linux-gcc` runs the test too. If a build file, or a test that `linux-gcc` does not run, starts to read something under `docs/` or `python/`, add the path to `CPP_DIRS` in the script.
 
 ## What runs in each gate
 
@@ -56,7 +56,7 @@ Some C++ tests read a page or a data file under `docs/`, for example `test_refer
 
 ### `verify-docs-current`
 
-Checks that need no build, in sequence, then a build and the lrvx-mcp suite:
+Checks that need no build, in sequence:
 
 | Step | What it does | If it fails |
 |------|--------------|-------------|
@@ -71,11 +71,8 @@ Checks that need no build, in sequence, then a build and the lrvx-mcp suite:
 | `gen_api_index.py --check` | `docs/reference/python/_api_index.md` matches `.pyi` | Run `python3 scripts/gen_api_index.py` |
 | `check_doc_snippets.py` | Doc snippets follow `--8<--` include pattern | Refactor inline snippets into includes |
 | `check_doc_symbols.py`, `check_doc_cpp_examples.py`, `check_doc_examples.py`, `check_doc_nav.py`, `check_doc_links.py`, `check_doc_conventions.py` | Hand-written pages name real symbols, their examples compile and run, links and navigation resolve | See [doc-gates.md](doc-gates.md) |
-| `sync_mcp_data.py --check` | `mcp/lrvx_mcp/data/` matches source | Run `python3 scripts/sync_mcp_data.py` |
-| `check_dep_pins.py` | CI installs the dependency range `mcp/pyproject.toml` declares | Change both together |
 | `check_wheel_matrix.py` | A wheel is built for every Python version the package claims | Align `pyproject.toml` and `python-wheels.yml` |
 | `check_sanitizer_scan.py` | Every job that builds with `-fsanitize=` runs its tests through the transcript scan | Wrap the step in `scripts/run-with-sanitizer-scan.sh` |
-| lrvx-mcp pytest | MCP server unit tests, with the compiled binding required | Fix the broken test, or build `_lrvx` if the step reports a missing dependency |
 
 ### `linux-gcc`
 
@@ -124,9 +121,8 @@ If you add a job with a cache, make sure that its key does not start with the re
 
 ## Green does not mean checked
 
-Two steps in this pipeline used to report success while checking less than
-their names implied. Both are fixed. The shapes are worth knowing because they
-recur.
+One step in this pipeline used to report success while checking less than its
+name implied. It is fixed. The shape is worth knowing because it recurs.
 
 ### A sanitizer report inside a passing test
 
@@ -162,21 +158,6 @@ gate. The matcher has a `--self-test` that feeds it every report shape it
 claims to catch, plus text it must not match — an unwatched detector is not a
 detector.
 
-### A test suite that quietly shrank
-
-`pytest mcp/tests/` skips the cases that need the compiled `lrvx` module when
-the module is not there, and still exits 0. The cases that drop out are the ones
-that touch real code rather than fixtures. Nothing separated the two runs but
-the numbers in the summary line.
-
-[`mcp/tests/conftest.py`](../../mcp/tests/conftest.py) probes the dependencies
-that shrink the suite — the compiled module and the `mcp` SDK — and closes the run with
-a banner naming each missing one and how many cases it cost. Where the run is
-meant to be complete, a missing dependency fails it instead of reducing it:
-that is the default under `CI`, and `LRVX_MCP_REQUIRE_DEPS=1` / `=0` forces it
-either way. A contributor who has not built the C++ side still gets the
-pure-Python half, and the count of what did not run.
-
 ## The docs sync chain
 
 The "verify-docs" gates each check that a generated artifact matches what's committed. Several of those artifacts depend on each other, so the order matters:
@@ -187,10 +168,9 @@ The "verify-docs" gates each check that a generated artifact matches what's comm
 3. scripts/gen_indicator_docs.py        → docs/reference/python/indicators.md
 4. scripts/gen_api_index.py             → docs/reference/python/_api_index.md from .pyi
 5. scripts/gen_llms_txt.py              → docs/llms.txt + llms-full.txt (embeds the pages from 3 and 4)
-6. scripts/sync_mcp_data.py             → mcp/lrvx_mcp/data/
 ```
 
-Steps 3 to 6 need no build and take about two seconds together. `sync_mcp_data.py` reads the public headers, the type stubs, the error pages and `docs/examples/`, so a new type in `include/lrvx/` is enough to make its output stale. Run the four on every change; the exact commands are in [CONTRIBUTING.md](https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#before-you-push).
+Steps 3 to 5 need no build and take about two seconds together. Run the three on every change; the exact commands are in [CONTRIBUTING.md](https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#before-you-push).
 
 ## What fails first (debugging guide)
 

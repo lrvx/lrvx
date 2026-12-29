@@ -92,13 +92,8 @@ jobs:
 
   verify-docs-current:
     runs-on: ubuntu-latest
-    # Observed: ~6 min when the ccache has nothing for the build of the
-    # Python binding.
-    timeout-minutes: 15
-    env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      # See linux-gcc: hash the compiler, not its mtime.
-      CCACHE_COMPILERCHECK: content
+    # Observed: ~1 min; nothing is built here.
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
@@ -171,16 +166,6 @@ jobs:
       run: python3 scripts/check_doc_links.py
     - name: Verify doc conventions (package names, build flags, no emoji)
       run: python3 scripts/check_doc_conventions.py
-    - name: Verify lrvx-mcp bundled data is in sync
-      run: |
-        # For docs.fts.sqlite (generated at package time, not
-        # committed) --check is a build step: it proves the index
-        # still builds from docs/, with nothing to diff against.
-        python3 scripts/sync_mcp_data.py --check
-    - name: Dependency ranges match between package and CI
-      # lrvx-mcp shipped `mcp>=1.0` while this file installed `mcp>=1.0,<2`, so
-      # CI was green on 1.x and users got the 2.0 SDK, which crashes on start.
-      run: python3 scripts/check_dep_pins.py
     - name: Wheel matrix covers every Python the package claims
       # 0.12.0 claimed requires-python >=3.10 and built no cp314 wheel, so
       # pip on Python 3.14 compiled the sdist instead.
@@ -196,84 +181,6 @@ jobs:
       run: |
         python3 scripts/scan_sanitizer_reports.py --self-test
         python3 scripts/check_sanitizer_scan.py
-
-    # Without a cache this build was four of the job's five minutes.
-    - name: Restore ccache
-      id: ccache-restore
-      uses: actions/cache/restore@v5
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ccache-${{ runner.os }}-gcc14-verify-docs-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
-        restore-keys: |
-          ccache-${{ runner.os }}-gcc14-verify-docs-
-
-    - name: Build lrvx (needed by mcp/tests)
-      # lrvx_mcp's bundled-data-reader and runtime-tool tests import
-      # lrvx; without a build on PYTHONPATH, 19 mcp/tests cases skip and
-      # the job's own "N passed, M skipped" summary reads identical to fully
-      # healthy either way. The suite refuses to pass in that state now (see
-      # mcp/tests/conftest.py), so a failure of this step surfaces there.
-      # Mirrors linux-gcc's configure/build, minus what this job doesn't
-      # need.
-      run: |
-        scripts/ci-apt-install.sh --no-install-recommends cmake ninja-build g++-14 ccache
-        python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy
-        cmake -B build -G Ninja \
-              -DCMAKE_CXX_COMPILER=g++-14 \
-              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DLRVX_LTO=OFF \
-              -DLRVX_NATIVE=OFF \
-              -DLRVX_BUILD_PYTHON=ON \
-              -DLRVX_ENABLE_BACKTEST=ON \
-              -Dpybind11_DIR="$(python3 -c 'import pybind11; print(pybind11.get_cmake_dir())')"
-        ccache -z
-        cmake --build build -j"$(nproc)"
-        ccache -s
-
-    - name: Generate docs.fts.sqlite
-      # mcp/tests open the index read-only the way the docs_search tool
-      # does at request time. The file is generated at package time,
-      # not committed, so the suite needs it built first. --check runs
-      # ahead of the write so a drifted committed artifact fails here
-      # instead of being silently rewritten into what the tests then
-      # read.
-      run: |
-        python3 scripts/sync_mcp_data.py --check
-        python3 scripts/sync_mcp_data.py
-
-    - name: lrvx-mcp unit tests
-      # `mcp` was never installed, so lrvx_mcp.server was unimportable and
-      # nothing tested the 37 tool schemas or the dispatch chain that has to
-      # match them. test_tool_dispatch.py needs it.
-      #
-      # LRVX_MCP_REQUIRE_DEPS makes a missing dependency fail the step instead
-      # of shrinking the run: without the binding the suite drops 19 cases and
-      # still reports a green summary, so the step above could stop producing
-      # an importable module and nothing here would say so. mcp/tests/
-      # conftest.py already infers this from CI=true; naming it here keeps the
-      # requirement greppable from the workflow.
-      env:
-        LRVX_MCP_REQUIRE_DEPS: '1'
-      run: |
-        # Keep this range identical to mcp/pyproject.toml; check_dep_pins.py
-        # enforces that.
-        python3 -m pip install --break-system-packages pytest "mcp>=2.0,<3"
-        PYTHONPATH=build/python python3 -m pytest mcp/tests/ -q
-
-    # See linux-gcc's Trim ccache.
-    - name: Trim ccache to what this run used
-      if: github.ref == 'refs/heads/main'
-      run: ccache --evict-older-than 3600s
-
-    # Main only; see linux-gcc's Save ccache.
-    - name: Save ccache
-      if: always() && github.ref == 'refs/heads/main'
-      uses: actions/cache/save@v5
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
 
   linux-gcc:
     needs: [format-check]
