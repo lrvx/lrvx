@@ -336,6 +336,10 @@ class SymbolRegistry : public ISubsystem
   VenueType venueTypeForSymbol(SymbolId symbol) const;
 
   // Symbol equivalence (cross-exchange mapping)
+  //
+  // Throws std::length_error, and changes nothing, for a group of more than
+  // kMaxEquivalentsPerSymbol symbols. The links are by id and are not saved:
+  // loadFromFile and deserialize leave none.
   void mapEquivalentSymbols(std::span<const SymbolId> equivalentSymbols);
   EquivalentSymbols getEquivalentSymbols(SymbolId symbol) const;
   SymbolId getEquivalentOnExchange(SymbolId symbol, ExchangeId exchange) const;

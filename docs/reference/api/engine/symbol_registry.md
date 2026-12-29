@@ -275,9 +275,16 @@ auto bybitEquiv = registry.getEquivalentOnExchange(btcBinance, bybitExchangeId);
 
 | Method                    | Description                                               |
 | ------------------------- | --------------------------------------------------------- |
-| `mapEquivalentSymbols`    | Links symbols as equivalent across exchanges.             |
+| `mapEquivalentSymbols`    | Links symbols as equivalent across exchanges. Throws for a group over `kMaxEquivalentsPerSymbol`. |
 | `getEquivalentSymbols`    | Returns a copy of the equivalence list, at most `kMaxEquivalentsPerSymbol` entries. |
 | `getEquivalentOnExchange` | Returns equivalent symbol on a specific exchange.         |
+
+A group holds at most `kMaxEquivalentsPerSymbol` (8) symbols. `mapEquivalentSymbols` throws
+`std::length_error` for a larger one, with the limit and the size of the group in the message, and
+leaves the links that were there. It used to keep the first 8 and drop the rest.
+
+The links are not saved. After `loadFromFile` or `deserialize` there are none, so map the symbols
+again after a load.
 
 ## Persistence
 
@@ -334,8 +341,11 @@ The overloads taking `std::string& why` set it to the reason for a `false`, for 
 `registry.json: the file is version 2, newer than the version 1 this build reads and writes`,
 `registry.json: two entries are named binance:BTCUSDT (ids 3 and 4)`,
 `registry.json: content after the end of the document at byte 181` or
-`1 byte(s) follow the last entry`, and to an empty string for a `true`. The exchanges and the equivalence table are not part of either
-format and are not touched by a load, failed or not.
+`1 byte(s) follow the last entry`, and to an empty string for a `true`. The exchanges are not part of either
+format and are not touched by a load, failed or not. The equivalence links are not part of either
+format too, but they point at symbols by id, so a load that replaces the symbols removes them, and
+so does a failed load that leaves the registry empty. They used to stay and to join whatever symbols
+got the same ids.
 
 Both formats keep `tickSizeKnown`, so a symbol whose tick was declared is checked the same way
 after a load as before the save. The JSON file writes `"tick_size_known": true` on such an entry;
