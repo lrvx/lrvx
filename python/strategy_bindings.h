@@ -41,6 +41,8 @@
 #include "replay_bindings.h"
 #include "types_bindings.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -51,6 +53,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -3381,6 +3384,71 @@ inline std::vector<uint32_t> symIds(const py::list& lst)
   return ids;
 }
 
+namespace
+{
+
+constexpr std::array<std::string_view, 4> kInstrumentTypeNames{"spot", "future", "inverse", "option"};
+constexpr std::array<std::string_view, 2> kOptionTypeNames{"call", "put"};
+static_assert(kInstrumentTypeNames[static_cast<size_t>(InstrumentType::Spot)] == "spot");
+static_assert(kInstrumentTypeNames[static_cast<size_t>(InstrumentType::Future)] == "future");
+static_assert(kInstrumentTypeNames[static_cast<size_t>(InstrumentType::Inverse)] == "inverse");
+static_assert(kInstrumentTypeNames[static_cast<size_t>(InstrumentType::Option)] == "option");
+static_assert(kOptionTypeNames[static_cast<size_t>(OptionType::CALL)] == "call");
+static_assert(kOptionTypeNames[static_cast<size_t>(OptionType::PUT)] == "put");
+
+template <typename Enum, size_t N>
+Enum parseSymbolType(std::string_view name, const std::array<std::string_view, N>& names,
+                     const char* error)
+{
+  const auto it = std::ranges::find(names, name);
+  if (it == names.end())
+  {
+    throw py::value_error(error);
+  }
+  return static_cast<Enum>(it - names.begin());
+}
+
+InstrumentType parseInstrumentType(std::string_view name)
+{
+  return parseSymbolType<InstrumentType>(name, kInstrumentTypeNames,
+                                         "instrument_type must be one of: spot, future, inverse, option");
+}
+
+std::optional<OptionType> parseOptionType(const std::optional<std::string>& name)
+{
+  if (!name)
+  {
+    return std::nullopt;
+  }
+  return parseSymbolType<OptionType>(*name, kOptionTypeNames, "option_type must be one of: call, put");
+}
+
+std::optional<Price> symbolStrike(const std::optional<double>& strike, const char* name)
+{
+  if (!strike)
+  {
+    return std::nullopt;
+  }
+  if (!std::isfinite(*strike))
+  {
+    throw py::value_error(std::string(name) + " must be finite");
+  }
+  // Both ends of the Price range round outward when expressed as a double.
+  constexpr double kStrikeLimit =
+      -static_cast<double>(std::numeric_limits<int64_t>::min()) / Price::Scale;
+  if (std::abs(*strike) >= kStrikeLimit)
+  {
+    throw py::value_error(std::string(name) + " is outside the Price range");
+  }
+  return Price::fromDouble(*strike);
+}
+
+std::optional<TimePoint> symbolExpiry(const std::optional<int64_t>& expiryNs)
+{
+  // The registry persists the Unix nanosecond count directly in its TimePoint.
+  return expiryNs ? std::optional{TimePoint(std::chrono::nanoseconds(*expiryNs))} : std::nullopt;
+}
+
 struct PySymbol
 {
   uint32_t id;
@@ -3389,6 +3457,32 @@ struct PySymbol
   double tick_size;
   // The declared quantity step; None when the symbol was registered without.
   std::optional<double> lot_size;
+  std::string instrument_type;
+  std::optional<std::string> underlying;
+  std::optional<double> strike;
+  std::optional<int64_t> expiry_ns;
+  std::optional<std::string> option_type;
+
+  static PySymbol fromInfo(const lrvx::SymbolInfo& info)
+  {
+    return {
+        info.id,
+        info.exchange,
+        info.symbol,
+        info.tickSize.toDouble(info.priceScale),
+        info.lotSize.raw() > 0 ? std::optional{info.lotSize.toDouble(info.qtyScale)} : std::nullopt,
+        std::string(kInstrumentTypeNames.at(static_cast<size_t>(info.type))),
+        info.underlying,
+        info.strike ? std::optional{info.strike->toDouble()} : std::nullopt,
+        info.expiry ? std::optional<int64_t>{std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                 info.expiry->time_since_epoch())
+                                                 .count()}
+                    : std::nullopt,
+        info.optionType
+            ? std::optional<std::string>{kOptionTypeNames.at(static_cast<size_t>(*info.optionType))}
+            : std::nullopt,
+    };
+  }
 
   std::string repr() const
   {
@@ -3396,6 +3490,84 @@ struct PySymbol
            ", id=" + std::to_string(id) + ")";
   }
 };
+
+PySymbol addPySymbol(SymbolRegistry& reg, const std::string& exchange, const std::string& symbol,
+                     std::optional<double> tickSize, std::optional<double> lotSize,
+                     const std::string& instrumentType, const std::optional<std::string>& underlying,
+                     std::optional<double> strike, std::optional<int64_t> expiryNs,
+                     const std::optional<std::string>& optionType)
+{
+  lrvx::SymbolInfo info;
+  info.exchange = exchange;
+  info.symbol = symbol;
+  if (tickSize)
+  {
+    info.tickSize = Price::fromDouble(*tickSize);
+    info.tickSizeKnown = true;
+  }
+  if (lotSize)
+  {
+    info.lotSize = Quantity::fromDouble(*lotSize);
+    if (info.lotSize.raw() <= 0)
+    {
+      throw py::value_error("add_symbol: lot_size must be a positive quantity, got " +
+                            std::to_string(*lotSize));
+    }
+  }
+  info.type = parseInstrumentType(instrumentType);
+  info.underlying = underlying;
+  info.strike = symbolStrike(strike, "strike");
+  info.expiry = symbolExpiry(expiryNs);
+  info.optionType = parseOptionType(optionType);
+  if (info.type == InstrumentType::Option)
+  {
+    if (!info.strike || !info.expiry || !info.optionType)
+    {
+      throw py::value_error("add_symbol: an option requires strike, expiry_ns, and option_type");
+    }
+  }
+  else if (info.strike || info.optionType)
+  {
+    throw py::value_error("add_symbol: strike and option_type are only valid for options");
+  }
+
+  info.id = reg.registerSymbol(info);
+  auto result = PySymbol::fromInfo(reg.getSymbolInfo(info.id).value_or(info));
+  // Keep the original return values for tick and lot when a name is re-added.
+  result.tick_size = info.tickSize.toDouble();
+  result.lot_size = lotSize ? std::optional{info.lotSize.toDouble()} : std::nullopt;
+  return result;
+}
+
+std::vector<PySymbol> findPySymbols(
+    const SymbolRegistry& reg, std::optional<std::string> exchange,
+    std::optional<std::string> underlying, const std::optional<std::string>& instrumentType,
+    const std::optional<std::string>& optionType, std::optional<double> strikeMin,
+    std::optional<double> strikeMax, std::optional<int64_t> expiryFromNs,
+    std::optional<int64_t> expiryToNs)
+{
+  const SymbolFilter filter{
+      .exchange = std::move(exchange),
+      .underlying = std::move(underlying),
+      .instrumentType = instrumentType ? std::optional{parseInstrumentType(*instrumentType)}
+                                       : std::nullopt,
+      .optionType = parseOptionType(optionType),
+      .strikeMin = symbolStrike(strikeMin, "strike_min"),
+      .strikeMax = symbolStrike(strikeMax, "strike_max"),
+      .expiryFrom = symbolExpiry(expiryFromNs),
+      .expiryTo = symbolExpiry(expiryToNs),
+  };
+  const auto found = reg.findSymbols(filter);
+  std::vector<PySymbol> result;
+  result.reserve(found.size());
+  for (const auto& info : found)
+  {
+    result.push_back(PySymbol::fromInfo(info));
+  }
+  return result;
+}
+
+}  // namespace
 
 inline void bindStrategy(py::module_& m)
 {
@@ -3405,6 +3577,11 @@ inline void bindStrategy(py::module_& m)
       .def_readonly("name", &PySymbol::name)
       .def_readonly("tick_size", &PySymbol::tick_size)
       .def_readonly("lot_size", &PySymbol::lot_size, "The quantity step the symbol was registered with, or None.")
+      .def_readonly("instrument_type", &PySymbol::instrument_type)
+      .def_readonly("underlying", &PySymbol::underlying)
+      .def_readonly("strike", &PySymbol::strike)
+      .def_readonly("expiry_ns", &PySymbol::expiry_ns)
+      .def_readonly("option_type", &PySymbol::option_type)
       .def("__repr__", &PySymbol::repr)
       .def("__str__", &PySymbol::repr)
       .def("__int__", [](const PySymbol& s)
@@ -3423,26 +3600,20 @@ inline void bindStrategy(py::module_& m)
       // order prices are not checked. lot_size is the venue's quantity step;
       // a backtest refuses an order whose quantity is not a whole number of
       // it. Left out, quantities are not checked.
-      .def("add_symbol", [](SymbolRegistry& reg, const std::string& exchange, const std::string& symbol, std::optional<double> tick_size, std::optional<double> lot_size) -> PySymbol
-           {
-             lrvx::SymbolInfo info;
-             info.exchange  = exchange;
-             info.symbol    = symbol;
-             if (tick_size)
-             {
-               info.tickSize = Price::fromDouble(*tick_size);
-               info.tickSizeKnown = true;
-             }
-             if (lot_size)
-             {
-               info.lotSize = Quantity::fromDouble(*lot_size);
-               if (info.lotSize.raw() <= 0)
-               {
-                 throw py::value_error("add_symbol: lot_size must be a positive quantity, got " + std::to_string(*lot_size));
-               }
-             }
-             uint32_t id = static_cast<uint32_t>(reg.registerSymbol(info));
-             return PySymbol{id, exchange, symbol, info.tickSize.toDouble(), lot_size ? std::optional<double>(info.lotSize.toDouble()) : std::nullopt}; }, py::arg("exchange"), py::arg("symbol"), py::arg("tick_size") = py::none(), py::arg("lot_size") = py::none(), "Register a symbol. tick_size is the venue's price increment and lot_size its quantity step; a backtest rejects an order priced off a given tick (price_off_tick) or sized off a given lot (quantity_off_lot). Left out, that side of the order is not checked.")
+      .def("add_symbol", &addPySymbol, py::arg("exchange"), py::arg("symbol"),
+           py::arg("tick_size") = py::none(), py::arg("lot_size") = py::none(), py::kw_only(),
+           py::arg("instrument_type") = "spot", py::arg("underlying") = py::none(),
+           py::arg("strike") = py::none(), py::arg("expiry_ns") = py::none(),
+           py::arg("option_type") = py::none(),
+           "Register a symbol. A backtest rejects orders off a supplied tick_size or lot_size. "
+           "An option requires strike, expiry_ns (Unix nanoseconds), and option_type.")
+      .def("find_symbols", &findPySymbols, py::kw_only(), py::arg("exchange") = py::none(),
+           py::arg("underlying") = py::none(), py::arg("instrument_type") = py::none(),
+           py::arg("option_type") = py::none(), py::arg("strike_min") = py::none(),
+           py::arg("strike_max") = py::none(), py::arg("expiry_from_ns") = py::none(),
+           py::arg("expiry_to_ns") = py::none(),
+           "Find symbols matching all supplied filters, with inclusive ranges and exact names. "
+           "Sort by expiry, strike, option type (call before put), and id, with missing values first.")
       .def("tick_size", [](const SymbolRegistry& reg, uint32_t symbol) -> double
            {
             const auto info = reg.getSymbolInfo(symbol);

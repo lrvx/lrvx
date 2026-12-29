@@ -38,6 +38,20 @@ struct SymbolInfo
   // scale-aware Decimal overloads.
   int64_t priceScale{Price::Scale};
   int64_t qtyScale{Quantity::Scale};
+
+  std::optional<std::string> underlying;
+};
+
+struct SymbolFilter
+{
+  std::optional<std::string> exchange;
+  std::optional<std::string> underlying;
+  std::optional<InstrumentType> instrumentType;
+  std::optional<OptionType> optionType;
+  std::optional<Price> strikeMin;
+  std::optional<Price> strikeMax;
+  std::optional<TimePoint> expiryFrom;
+  std::optional<TimePoint> expiryTo;
 };
 
 // Validate a symbol's per-symbol scale before registration. A scale must be
@@ -94,6 +108,7 @@ public:
   void clear();
   // In registration order (ascending id).
   std::vector<SymbolInfo> getAllSymbols() const;
+  std::vector<SymbolInfo> findSymbols(const SymbolFilter& filter = {}) const;
   size_t size() const;
 };
 ```
@@ -129,6 +144,22 @@ public:
 | `applyVenueTick`       | Writes a venue's tick into an existing entry whose tick is not declared, or was applied by an earlier call (see below). |
 | `applyVenueLot`        | The same for the venue's quantity step: writes it into an entry that declares no lot, or whose lot an earlier call applied. |
 | `venueTickLog`         | The ticks `applyVenueTick` and the lots `applyVenueLot` wrote, shared with copies taken earlier. |
+
+### Contract metadata and search
+
+Set `SymbolInfo::underlying` explicitly when registering a contract. The registry
+stores the supplied name and never infers it from the symbol name. `strike`
+uses the default `Price` scale, and `expiry` holds Unix nanoseconds.
+JSON and binary registry snapshots both preserve the underlying. Old snapshots
+load with no underlying. If no entry has an underlying, serialization produces
+the same bytes as earlier builds.
+
+Use `findSymbols` with a `SymbolFilter` to select by exchange, underlying,
+instrument or option type, or inclusive strike and expiry bounds. Strings
+match exactly. An entry must have a value to match a filter on that field.
+The result contains copies ordered by expiry, then strike, then option type
+(calls before puts), then id. Missing values sort first. An empty filter
+returns all entries in that order.
 
 ### Ids
 

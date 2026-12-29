@@ -3504,7 +3504,13 @@ class Symbol:
     def exchange(self) -> str:
         ...
     @property
+    def expiry_ns(self) -> int | None:
+        ...
+    @property
     def id(self) -> int:
+        ...
+    @property
+    def instrument_type(self) -> str:
         ...
     @property
     def lot_size(self) -> float | None:
@@ -3515,7 +3521,16 @@ class Symbol:
     def name(self) -> str:
         ...
     @property
+    def option_type(self) -> str | None:
+        ...
+    @property
+    def strike(self) -> float | None:
+        ...
+    @property
     def tick_size(self) -> float:
+        ...
+    @property
+    def underlying(self) -> str | None:
         ...
 class SymbolContext:
     symbol: str
@@ -3602,9 +3617,13 @@ class SymbolContext:
 class SymbolRegistry:
     def __init__(self) -> None:
         ...
-    def add_symbol(self, exchange: str, symbol: str, tick_size: typing.SupportsFloat | typing.SupportsIndex | None = None, lot_size: typing.SupportsFloat | typing.SupportsIndex | None = None) -> Symbol:
+    def add_symbol(self, exchange: str, symbol: str, tick_size: typing.SupportsFloat | typing.SupportsIndex | None = None, lot_size: typing.SupportsFloat | typing.SupportsIndex | None = None, *, instrument_type: str = 'spot', underlying: str | None = None, strike: typing.SupportsFloat | typing.SupportsIndex | None = None, expiry_ns: typing.SupportsInt | typing.SupportsIndex | None = None, option_type: str | None = None) -> Symbol:
         """
-        Register a symbol. tick_size is the venue's price increment and lot_size its quantity step; a backtest rejects an order priced off a given tick (price_off_tick) or sized off a given lot (quantity_off_lot). Left out, that side of the order is not checked.
+        Register a symbol. A backtest rejects orders off a supplied tick_size or lot_size. An option requires strike, expiry_ns (Unix nanoseconds), and option_type.
+        """
+    def find_symbols(self, *, exchange: str | None = None, underlying: str | None = None, instrument_type: str | None = None, option_type: str | None = None, strike_min: typing.SupportsFloat | typing.SupportsIndex | None = None, strike_max: typing.SupportsFloat | typing.SupportsIndex | None = None, expiry_from_ns: typing.SupportsInt | typing.SupportsIndex | None = None, expiry_to_ns: typing.SupportsInt | typing.SupportsIndex | None = None) -> list[Symbol]:
+        """
+        Find symbols matching all supplied filters, with inclusive ranges and exact names. Sort by expiry, strike, option type (call before put), and id, with missing values first.
         """
     def lot_size(self, symbol: typing.SupportsInt | typing.SupportsIndex) -> float | None:
         """
