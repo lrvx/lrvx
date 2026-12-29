@@ -23599,6 +23599,8 @@ Kaufman Adaptive Moving Average. Adjusts the smoothing factor based on an "effic
 
 Useful if you want one MA that self-adjusts across regimes rather than manually switching between a fast and a slow EMA.
 
+A NaN keeps the output NaN while it remains inside the `period + 1` input window, like SMA. Before seeding, that restarts the warm-up until a full clean window arrives; after seeding, KAMA continues from its last valid value once the NaN slides out.
+
 ### Slope
 
 Two-point rate of change over a rolling window, not a linear regression: the difference between the current value and the value `length` bars back, divided by the window length.
@@ -23639,6 +23641,8 @@ histogram   = MACD line − signal line
 ```
 
 Crossing zero signals a momentum shift. The histogram slope shows whether momentum is accelerating or fading. Watching the histogram flatten before the line crossover is a common entry filter.
+
+A NaN before the signal line has seeded resets the fast, slow and signal lines so MACD warms up again as a whole. After warm-up, a NaN leaves internal state unchanged and repeats the last line, signal and histogram values.
 
 ### Stochastic
 
@@ -23692,6 +23696,8 @@ ADX  = Wilder(|+DI − −DI| / (+DI + −DI), period)
 
 ADX above 25 typically means there's a trend worth following. Below 20 is choppy. +DI and −DI tell you direction; ADX tells you whether to care.
 
+Any bar with NaN in `high`, `low` or `close` is treated as missing, and the bar after it has no previous bar so its movement and true range are also unknown. During the DI warm-up a missing bar restarts DI and ADX warm-up from the next valid bar. Once DI has seeded, missing bars (and the bar after) leave smoothed DM/TR and DI unchanged and repeat the last `+DI`/`−DI`; during ADX warm-up that restarts the ADX seed count, and after ADX has seeded it leaves ADX unchanged and repeats the last ADX instead of writing `0`. A genuinely flat market (`sTr == 0`, no NaN) still writes `0`.
+
 ### CHOP
 
 *Streaming class `CHOP(period)` with `update(high, low, close)`, and batch `chop(high, low, close, period)`.*
@@ -23718,6 +23724,8 @@ ATR        = RMA(true_range, period)
 ```
 
 Not directional. Standard use: position sizing (stop = N × ATR from entry) and filtering signals by volatility regime.
+
+A NaN true range (from a NaN `high`, `low` or previous `close`) restarts the warm-up until `period` consecutive valid true ranges arrive. After warm-up it leaves state unchanged and repeats the last value. On a missing bar with NaN `close`, the bar immediately after it also has a NaN previous close and therefore a NaN true range.
 
 ### Parkinson volatility
 

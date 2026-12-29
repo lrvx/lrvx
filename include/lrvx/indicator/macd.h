@@ -25,10 +25,14 @@ namespace detail
 //
 // TA-Lib MACD seeds the fast EMA at the slow EMA's start point, not
 // independently: fast seed = mean(input[slow - fast .. slow - 1]), first
-// value at index slow - 1, then the plain EMA recursion (no NaN skipping,
-// so a NaN poisons the fast line). The slow EMA and the signal EMA follow
-// EMA's own step and NaN contract. TA-Lib convention: line, signal and
-// histogram all start where the signal is first valid and are NaN before.
+// value at index slow - 1, then the plain EMA recursion. The slow EMA and the
+// signal EMA follow EMA's own step contract. TA-Lib convention: line, signal
+// and histogram all start where the signal is first valid and are NaN before.
+//
+// NaN contract (matching EMA): a NaN before the signal line has seeded resets
+// fast, slow and signal so MACD warms up again as a whole. After the signal
+// has seeded, a NaN leaves all internal state unchanged and repeats the last
+// line, signal and histogram values.
 class MacdKernel
 {
  public:
@@ -49,11 +53,21 @@ class MacdKernel
 
   LRVX_INDICATOR_STEP Out step(double x) noexcept
   {
+    if (std::isnan(x))
+    {
+      if (!_seeded)
+      {
+        reset();
+        return {std::nan(""), std::nan(""), std::nan("")};
+      }
+      return _last;
+    }
+
     const size_t i = _index++;
     const double slow = _slow.step(x);
 
     double fast = std::nan("");
-    if (_slowP > 0)
+    if (_fastP > 0 && _slowP > 0)
     {
       if (i + 1 < _slowP)
       {
@@ -88,7 +102,9 @@ class MacdKernel
     {
       return {std::nan(""), std::nan(""), std::nan("")};
     }
-    return {line, sig, line - sig};
+    _seeded = true;
+    _last = {line, sig, line - sig};
+    return _last;
   }
 
   void reset() noexcept
@@ -98,6 +114,8 @@ class MacdKernel
     _signal.reset();
     _fastSum = 0.0;
     _fast = std::nan("");
+    _seeded = false;
+    _last = {std::nan(""), std::nan(""), std::nan("")};
   }
 
  private:
@@ -109,6 +127,8 @@ class MacdKernel
   size_t _index = 0;
   double _fastSum = 0.0;
   double _fast = std::nan("");
+  bool _seeded = false;
+  Out _last = {std::nan(""), std::nan(""), std::nan("")};
 };
 
 }  // namespace detail
