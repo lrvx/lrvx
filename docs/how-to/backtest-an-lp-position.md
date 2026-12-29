@@ -28,9 +28,10 @@ tape = dex.Tape(pool).from_swaps([
 ])
 bt = tape.replay()
 #   ts   price      reserve0              reserve1        lp_value      il         trade
-#   1    1900.95    1050000000000000...   1900473...      ...           -0.0006    True
+#   1    1814.32    1050000000000000...   1905034052484   3810068.10    -0.0011    True
 #   ...
 bt.attrs["drift_count"]        # checkpoints that disagreed with the replayed state
+# without pandas: sum(row["drift"] for row in bt)
 ```
 
 Each swap row carries the realized `price`, the post-swap `reserve0` / `reserve1` in wei,

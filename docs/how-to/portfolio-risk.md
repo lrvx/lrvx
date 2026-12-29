@@ -16,7 +16,6 @@ aggregator = PortfolioRiskAggregator(
         max_drawdown_pct=0.20,
         max_daily_loss=10_000,
         max_gross_exposure=500_000,
-        max_concentration_pct=0.40,
     ),
     initial_equity=100_000,
     on_breach=my_kill_switch.activate,
@@ -48,7 +47,7 @@ yet is the usual way to get one.
 | `max_drawdown_pct` | `(peak_equity - current_equity) / peak_equity` exceeds the threshold. Reported as a fraction between 0 and 1. |
 | `max_daily_loss` | Combined daily PnL across every strategy goes more negative than this. The sign you pass carries no meaning: `-10_000` and `10_000` both cap the loss at 10,000. |
 | `max_gross_exposure` | Sum of `gross_exposure` across all strategies exceeds this cap. |
-| `max_concentration_pct` | Any single strategy holds more than this share of total gross exposure. Only fires when two or more strategies actually carry gross exposure. A registered row sitting at zero does not count, so one of a pair flattening out does not turn the other into "100% of gross". |
+| `max_concentration_pct` | Any single strategy holds more than this share of total gross exposure. Only fires when two or more strategies actually carry gross exposure. A registered row sitting at zero does not count, so one of a pair flattening out does not turn the other into "100% of gross". The largest of N shares is never below 1/N, so with two active strategies any cap under 0.50 trips at once. The rule is checked at every update, also while the strategies are still opening their positions one after another: a cap of 0.40 trips when the second one opens, even if four equal positions were planned. |
 
 Each rule is independent. Setting any to `None` disables that rule. A breach on any rule trips the kill switch and fires the optional `on_breach` callback once.
 
@@ -73,8 +72,10 @@ aggregator = PortfolioRiskAggregator(
 
 An active kill switch refuses everything. Below that, the gate applies all four
 rules to any order that would grow the position, and lets risk-reducing orders
-through untouched. Every rejection it hands back names a rule `snapshot()` also
-reports, so an operator reading the snapshot can see why an order was refused.
+through untouched. The reason is in the returned `Breach`: log it there.
+`snapshot()` lists only the rules that the present totals break. It does not show
+an order that was refused because it would have gone over a cap, an
+`invalid_order`, or `kill_switch_active`.
 
 ### How the gate decides an order reduces risk
 

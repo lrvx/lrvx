@@ -16,15 +16,19 @@ node name. `require()` and `current()` both raise it.
 Register every node before requiring it:
 
 ```python
-from lrvx import IndicatorGraph
+from lrvx import IndicatorGraph, ema
 
 g = IndicatorGraph()
-g.add_node("close", deps=[], fn=...)
-g.add_node("ema_fast", deps=["close"], fn=lambda x: ema(x, 12))
-g.add_node("ema_slow", deps=["close"], fn=lambda x: ema(x, 26))
-g.add_node("macd", deps=["ema_fast", "ema_slow"], fn=...)
+g.add_node("close", deps=[], fn=lambda g, s: g.close(s))
+g.add_node("ema_fast", deps=["close"], fn=lambda g, s: ema(g.get(s, "close"), 12))
+g.add_node("ema_slow", deps=["close"], fn=lambda g, s: ema(g.get(s, "close"), 26))
+g.add_node("macd", deps=["ema_fast", "ema_slow"],
+           fn=lambda g, s: g.get(s, "ema_fast") - g.get(s, "ema_slow"))
 # macd → ema_fast → close — all required nodes exist
 ```
+
+Each `fn` is called as `fn(graph, symbol)` and reads its dependencies with
+`graph.get(symbol, name)`.
 
 ## Common causes
 

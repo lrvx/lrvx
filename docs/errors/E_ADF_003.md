@@ -12,17 +12,19 @@ data; the result would be undefined.
 
 ## How to fix
 
-Drop or fill NaN values before testing:
+Drop the NaN values before testing:
 
 ```python
 import numpy as np
 
 clean = prices[~np.isnan(prices)]
 result = lrvx.adf(clean, max_lag=8, regression="c")
-
-# Or, if you need same-length output (e.g. rolling test):
-filled = np.where(np.isnan(prices), 0.0, prices)
 ```
+
+Do not fill the gaps with a constant such as `0.0`. The jump between the
+constant and the prices looks like mean reversion, and a random walk then
+passes as stationary. In a rolling test, drop the NaN values inside each
+window and store the result under the last index of the window.
 
 ## Common causes
 

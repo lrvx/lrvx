@@ -65,12 +65,12 @@ print(exec.fok_mode())  # 'single_price'
 
     ```cpp
     lrvx::Order o{};
-    o.id = 1; o.side = lrvx::Side::BUY;
+    o.id = 1; o.symbol = symbol; o.side = lrvx::Side::BUY;
     o.price = lrvx::Price::fromDouble(50001.0);
     o.quantity = lrvx::Quantity::fromDouble(1.0);
     o.type = lrvx::OrderType::LIMIT;
     o.timeInForce = lrvx::TimeInForce::FOK;
-    o.flags.reduceOnly = 1;
+    // o.flags.reduceOnly = 1;   // for an order that may only reduce a position
     sim.submitOrder(o);
     ```
 

@@ -219,6 +219,11 @@ def on_signal(sig):
     # sig.side, sig.order_type, sig.quantity, sig.price, sig.order_id
     send_to_exchange(sig)
 
+def on_exchange_fill(sig, qty, price, ts_ns):
+    # Call this for every fill the exchange reports.
+    runner.on_order_event(sig.order_id, sig.symbol, sig.side, "FILLED",
+                          sig.order_type, qty, price, ts_ns)
+
 runner = lrvx.Runner(registry, on_signal)                  # synchronous
 runner = lrvx.Runner(registry, on_signal, threaded=True)   # Disruptor background thread
 
@@ -232,6 +237,8 @@ runner.on_book_snapshot(btc, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
+
+The runner learns about fills only from `on_order_event`. Without that call the position stays 0: `ctx.is_flat()` is always true, and this strategy buys on every trade while the fast average is above the slow one, and never sells. For a fill that leaves part of the order open, pass `"PARTIALLY_FILLED"`.
 
 ### Backtest
 
@@ -249,7 +256,7 @@ With these arguments fills are instant and carry no slippage. The keyword-only a
 
 `run_csv` stops at the first bad row and raises `lrvx.LrvxError` with the file path, line number and reason. Rows need at least six columns. A five-column header lets you omit volume. The timestamp must be a whole number that fits after conversion to nanoseconds. A trailing decimal fraction of zeros is allowed (`1700000000.0`). Fractional timestamps such as `1700000000.5` are rejected. The close must be finite and fit as a positive price at eight decimal places. The first physical line is skipped even if it is empty. Blank lines between rows, extra columns, surrounding spaces and CRLF line endings are accepted. `Engine.load_csv` reads all six columns and also checks that each other price is positive and volume is finite, in range and nonnegative.
 
-Returns a plain dict. Keys: `total_trades`, `winning_trades`, `losing_trades`, `initial_capital`, `final_capital`, `total_pnl`, `total_fees`, `net_pnl`, `gross_profit`, `gross_loss`, `max_drawdown`, `max_drawdown_pct`, `win_rate`, `profit_factor`, `sharpe_ratio`, `sortino_ratio`, `calmar_ratio`, `return_pct`, `unrealized_pnl`, `final_equity`. A position still open when the data ends is valued at the last price the run replayed for its symbol (a bar's close on bar replay, the last trade on tick replay; book records do not move it): `unrealized_pnl` is that valuation, with no exit fee, and `final_equity` is `initial_capital + net_pnl + unrealized_pnl`. `net_pnl`, `final_capital` and `return_pct` count closed trades only, and `open_positions()` lists what was left open. `Engine.run` returns a `Stats` object carrying the same two fields.
+Returns a plain dict. Keys: `total_trades`, `winning_trades`, `losing_trades`, `initial_capital`, `final_capital`, `total_pnl`, `total_fees`, `net_pnl`, `gross_profit`, `gross_loss`, `max_drawdown`, `max_drawdown_pct`, `win_rate`, `profit_factor`, `sharpe_ratio`, `sortino_ratio`, `calmar_ratio`, `return_pct`, `unrealized_pnl`, `final_equity`. A position still open when the data ends is valued at the last price the run replayed for its symbol (a bar's close on bar replay, the last trade on tick replay; book records do not move it): `unrealized_pnl` is that valuation, with no exit fee, and `final_equity` is `initial_capital + net_pnl + unrealized_pnl`. `net_pnl`, `final_capital` and `return_pct` hold the P&L of closed trades minus the fees of every fill, including the entry fee of a position still open, and `open_positions()` lists what was left open. `Engine.run` returns a `Stats` object carrying the same two fields.
 
 Hooks attach after construction: `set_executor(executor)` (a subclass of `lrvx.Executor`), `set_risk_manager`, `set_kill_switch`, `set_order_validator`, `set_pnl_tracker`, `add_execution_listener`.
 
@@ -405,8 +412,8 @@ Returns a `lrvx.Stats` object. Fields are readable as attributes or via `stats["
 | `total_trades` | Round-trip trade count |
 | `net_pnl` | Gross PnL minus all fees |
 | `total_fees` | Total execution fees |
-| `sharpe_ratio` | Annualized Sharpe ratio |
-| `sortino_ratio` | Annualized Sortino ratio |
+| `sharpe_ratio` | Sharpe ratio over the returns between closed trades, times sqrt(252). One period is one closed trade, not one day |
+| `sortino_ratio` | Sortino ratio over the same returns, with the same factor |
 | `calmar_ratio` | Calmar ratio |
 | `max_drawdown` | Peak-to-trough drawdown |
 | `max_drawdown_pct` | Drawdown as percentage |
@@ -523,6 +530,8 @@ All streaming indicators return `None` during warmup and a float once ready. Che
 ## 3. First strategy
 
 ```python
+import math
+
 import lrvx
 
 registry = lrvx.SymbolRegistry()
@@ -546,16 +555,26 @@ class SMACross(lrvx.Strategy):
 
 def on_signal(sig):
     print(sig.side, sig.order_type, sig.quantity)
+    # Send the order to your venue here, and report the fill when the venue
+    # sends it. This example fills every order at once, at the last price.
+    runner.on_order_event(sig.order_id, sig.symbol, sig.side, "FILLED",
+                          sig.order_type, sig.quantity, price, ts_ns)
 
 runner = lrvx.Runner(registry, on_signal)
 runner.add_strategy(SMACross([btc]))
 runner.start()
 
-# Feed market data from your source:
-# runner.on_trade(btc, price, qty, is_buy, ts_ns)
+# Feed market data from your source. Here it is a made-up wave.
+for i in range(200):
+    price = 100 + 5 * math.sin(i / 15)
+    ts_ns = i * 1_000_000_000
+    runner.on_trade(btc, price, 1.0, True, ts_ns)
 
 runner.stop()
 ```
+
+A live runner learns about fills only from `on_order_event`. Without that call
+the position stays 0, and the strategy keeps buying and never sells.
 
 ## 4. Backtest
 
@@ -600,9 +619,12 @@ and the venue-availability hook. Other factories: `bybit_linear`,
 
 `VenueStack` is a standalone simulation: you can drive its
 subsystems directly, as above, or call
-`runner.set_venue_stack(stack)` to have `BacktestRunner` drive it
-for you and pick up the venue's fill mechanics during `run_csv` /
-`run_bars`. `VenueStack` itself is never a constructor argument —
+`runner.set_venue_stack(stack)` to have `BacktestRunner` send your
+orders to its executor and take the venue's fill mechanics and fees
+during `run_csv` / `run_bars`. The runner does not drive the account:
+the stack's account holds no position until your strategy writes its
+fills there, and funding and liquidation run only when you call them.
+`VenueStack` itself is never a constructor argument —
 `BacktestRunner` takes it through `set_venue_stack` after
 construction.
 
@@ -1539,7 +1561,9 @@ The global index (`index.lrvxidx`) can be built separately using `GlobalIndexBui
 
 ## Recording metadata
 
-Each recording includes a `metadata.json` file with source information:
+A recording made with the recorder hook includes a `metadata.json` file with
+source information. `DataWriter` writes only the segments, and `MergedTapeReader`
+cannot open a recording without this file:
 
 ```json
 {
@@ -1795,8 +1819,8 @@ values off `BacktestStats`.
 | `total_trades` | `totalTrades` | Number of closed trades |
 | `final_capital` | `finalCapital` | Ending capital |
 | `return_pct` | `returnPct` | Total return % |
-| `sharpe_ratio` | `sharpeRatio` | Annualised Sharpe |
-| `sortino_ratio` | `sortinoRatio` | Annualised Sortino |
+| `sharpe_ratio` | `sharpeRatio` | Sharpe ratio over the returns between closed trades, times sqrt(252). One period is one closed trade, not one day |
+| `sortino_ratio` | `sortinoRatio` | Sortino ratio over the same returns, with the same factor |
 | `calmar_ratio` | `calmarRatio` | Calmar ratio |
 | `max_drawdown_pct` | `maxDrawdownPct` | Worst drawdown |
 | `win_rate` | `winRate` | Win rate (0-1) |
@@ -3264,8 +3288,15 @@ A 10/20 SMA crossover. Buy when fast crosses above slow, sell on the reverse.
             self.prices = deque(maxlen=slow)
             self.prev_above = False
 
+        # run_csv and run_tape call on_trade; the bar runs below call on_bar.
         def on_trade(self, ctx, trade):
-            self.prices.append(trade.price)
+            self.on_price(ctx, trade.price)
+
+        def on_bar(self, ctx, bar):
+            self.on_price(ctx, bar.close)
+
+        def on_price(self, ctx, price):
+            self.prices.append(price)
             if len(self.prices) < self.slow:
                 return
             fast_sma = sum(list(self.prices)[-self.fast:]) / self.fast
@@ -3296,10 +3327,21 @@ A 10/20 SMA crossover. Buy when fast crosses above slow, sell on the reverse.
       void stop() override  { _running = false; }
 
     protected:
+      // A tick run calls onSymbolTrade; the bar runs below call onSymbolBar.
       void onSymbolTrade(SymbolContext& /*ctx*/, const TradeEvent& ev) override
       {
+        onPrice(ev.trade.price.toDouble());
+      }
+      void onSymbolBar(SymbolContext& /*ctx*/, const BarEvent& ev) override
+      {
+        onPrice(ev.bar.close.toDouble());
+      }
+
+    private:
+      void onPrice(double price)
+      {
         if (!_running) return;
-        _prices.push_back(ev.trade.price.toDouble());
+        _prices.push_back(price);
         if (_prices.size() > _slow) _prices.pop_front();
         if (_prices.size() < _slow) return;
 
@@ -3310,7 +3352,6 @@ A 10/20 SMA crossover. Buy when fast crosses above slow, sell on the reverse.
         _prev_above = above;
       }
 
-    private:
       double sma(size_t n) const {
         double sum = 0; auto it = _prices.end();
         for (size_t i = 0; i < n; ++i) sum += *--it;
@@ -3382,7 +3423,7 @@ runs in the memory its bars need.
     ```python
     bt = lrvx.BacktestRunner(reg, fee_rate=0.0004, initial_capital=10_000,
                              slippage_model="fixed_bps", slippage_bps=1.0)
-    bt.set_strategy(strat)
+    bt.set_strategy(SmaCrossover([btc]))   # a new object: the old one still holds the last run's prices
     stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
     ```
 
@@ -3390,7 +3431,8 @@ runs in the memory its bars need.
 
     ```cpp
     BacktestRunner runner(config);
-    runner.setStrategy(&strat);
+    SmaCrossover barStrat(btcId, 10, 20, Quantity::fromDouble(1.0), registry);
+    runner.setStrategy(&barStrat);
     auto result = runner.runTapeBars("data/tape", std::chrono::minutes(5), btcId);
     ```
 
@@ -3472,12 +3514,15 @@ is fed the tape's own trades and book records, as `run_tape` feeds it.
 === "Python"
 
     ```python
+    bt.set_strategy(SmaCrossover([btc]))
     stats = bt.run_tape_bars_on_ticks("data/tape", interval_seconds=300, symbol="BTCUSDT")
     ```
 
 === "C++"
 
     ```cpp
+    SmaCrossover tickStrat(btcId, 10, 20, Quantity::fromDouble(1.0), registry);
+    runner.setStrategy(&tickStrat);
     auto result = runner.runTapeBarsOnTicks("data/tape", std::chrono::minutes(5), btcId);
     ```
 
@@ -3529,9 +3574,13 @@ fills of a bar strategy that the tape can actually support.
 
 ## Output
 
+The Python run on the sample file of the repository, `docs/examples/data/btcusdt_1m.csv`, prints:
+
 ```
-Final $10245.30  return 2.45%  trades 47  Sharpe 1.23  DD 3.21%
+Final $4911.48  return -50.89%  trades 81  Sharpe -6.60  DD 50.58%
 ```
+
+The strategy trades one whole BTC on a 10,000 account, and 4,913 of the 5,089 lost are fees.
 
 ### Two stats shapes, one set of key names
 
@@ -3621,7 +3670,8 @@ For repeated parameter sweeps over the same data, pre-aggregate bars once and re
 
     ```python
     import numpy as np
-    bt.run_bars(
+    bt.set_strategy(SmaCrossover([btc]))
+    stats = bt.run_bars(
         start_time_ns = ts_start_arr.astype(np.int64),
         end_time_ns   = ts_end_arr.astype(np.int64),
         open  = opens,  high = highs, low = lows, close = closes, volume = vols,
@@ -3634,9 +3684,17 @@ For repeated parameter sweeps over the same data, pre-aggregate bars once and re
     Pre-aggregate offline with the `preagg_bars` tool, then replay via `MmapBarReplaySource`:
 
     ```cpp
-    MmapBarStorage storage("/data/BTCUSDT/bars");
-    MmapBarReplaySource source(storage, symbol_id);
-    source.replay([&](const BarEvent& ev) { strat.onBar(ev); });
+    auto tf = TimeframeId::time(std::chrono::seconds(60));
+    MmapBarReplaySource source(
+        std::make_unique<MmapBarStorage>("/data/BTCUSDT/bars"), btcId);
+    std::vector<BarEvent> bars;
+    source.replay([&](const BarEvent& ev) {   // the bars of every timeframe in the folder
+      if (ev.barType == tf.type && ev.barTypeParam == tf.param) bars.push_back(ev);
+    });
+
+    SmaCrossover barStrat(btcId, 10, 20, Quantity::fromDouble(1.0), registry);
+    runner.setStrategy(&barStrat);
+    auto result = runner.runBars(bars);
     ```
 
 ## See Also
@@ -3763,8 +3821,8 @@ These are the fields on the dict returned by `run_csv` / `run_ohlcv` / `run_bars
 | `total_trades` | Number of closed trades |
 | `net_pnl` | Realized P&L of the closed trades minus the fees of every fill, including the entry fee of a position still open at the end ([details](../reference/python/strategy.md#a-position-open-at-the-end)) |
 | `return_pct` | Total return % |
-| `sharpe_ratio` | Annualised Sharpe |
-| `sortino_ratio` | Annualised Sortino |
+| `sharpe_ratio` | Sharpe ratio over the returns between closed trades, times sqrt(252). One period is one closed trade, not one day |
+| `sortino_ratio` | Sortino ratio over the same returns, with the same factor |
 | `calmar_ratio` | Calmar ratio |
 | `max_drawdown_pct` | Worst drawdown |
 | `win_rate` | Win rate |
@@ -4190,17 +4248,29 @@ The C++ `BacktestOptimizer` ships ranking, filtering, bootstrap CIs, and permuta
     print("mean Sharpe:", sharpes.mean(), " std:", sharpes.std())
     print("corr(Sharpe, return):", np.corrcoef(sharpes, returns)[0, 1])
 
-    # Bootstrap 95% CI for mean Sharpe -> (lower, median, upper)
-    print("CI:", lrvx.bootstrap_ci(sharpes, confidence=0.95, num_samples=10_000))
+    # Is the best cell better than luck? Ask on bars that the sweep has not seen.
+    # held_out: close prices of the bars after the sweep, shape (T,)
+    best = df.iloc[0]
+    fast = lrvx.sma(held_out, int(best["fast"]))
+    slow = lrvx.sma(held_out, int(best["slow"]))
+    long = (fast > slow)[:-1]  # the position held over each return
+    log_returns = np.diff(np.log(held_out))
 
-    # Two-sample permutation test: top-10 vs bottom-10 -> p-value
-    top, bot = np.sort(sharpes)[-10:], np.sort(sharpes)[:10]
-    print("p =", lrvx.permutation_test(top, bot, num_permutations=10_000))
+    # Bootstrap 95% CI for the mean return per bar -> (lower, median, upper)
+    print("CI:", lrvx.bootstrap_ci(log_returns * long, confidence=0.95, num_samples=10_000))
+
+    # Two-sample permutation test: bars in the position vs. the other bars -> p-value
+    print("p =", lrvx.permutation_test(log_returns[long], log_returns[~long], num_permutations=10_000))
 
     # Multiple-comparison correction across K candidate strategies.
     # excess: shape (K, T) of EXCESS returns -> {p_value, best_stat, best_index}
     print(lrvx.whites_reality_check(excess, num_bootstrap=10_000))
     ```
+
+    Do not run these two tests on the scores of the cells. The cells trade the
+    same prices, so their scores move together, and the best cells differ from
+    the worst ones by construction. A comparison of the top cells with the bottom
+    cells gives a small p-value on pure noise too.
 
     `lrvx` also ships `profit_factor(returns)`, `win_rate(trade_pnls)` and
     `trade_pnl(signal_long, signal_short, log_returns)`.
@@ -4233,7 +4303,7 @@ The C++ `BacktestOptimizer` ships ranking, filtering, bootstrap CIs, and permuta
 2. **Walk-forward** — optimise on train, validate on a held-out test slice
 3. **Parameter stability** — the best point should have good neighbours, not be an isolated peak; `grid_neighborhood` measures that
 4. **Realistic costs** — include slippage and exchange fees
-5. **Statistical significance** — bootstrap CI / permutation tests separate luck from edge; `pbo_cscv` and `deflated_sharpe` ask whether the selection itself overfit (see [Overfitting checks](robustness-statistics.md))
+5. **Statistical significance** — bootstrap CI / permutation tests on data the sweep has not seen separate luck from edge; `pbo_cscv` and `deflated_sharpe` ask whether the selection itself overfit (see [Overfitting checks](robustness-statistics.md))
 
 ## Type-erased `GridSearch` class
 
@@ -4702,12 +4772,13 @@ If you drive a `SimulatedExecutor` yourself, [`submit_bracket`](bracket-orders.m
 
 ## Checking exchange capabilities
 
-Real exchanges support different subsets of order types. Before using an advanced feature in live trading, ask the executor what it supports.
+Real exchanges support different subsets of order types. Before using an advanced feature in live trading, ask the executor what it supports. The engine does not ask for you: an order of a type the executor does not list is sent to it all the same.
 
 === "C++"
 
     ```cpp
-    auto caps = engine().executor().capabilities();
+    // executor: the IOrderExecutor you gave to the engine
+    auto caps = executor.capabilities();
     bool hasTrailing = caps.supports(OrderType::TRAILING_STOP);
     bool hasOCO      = caps.supportsOCO;
     ```
@@ -4724,8 +4795,8 @@ Real exchanges support different subsets of order types. Before using an advance
     `take_profit_market`, `take_profit_limit`, `trailing_stop`, `iceberg`, `oco`,
     `gtc`, `ioc`, `fok`, `gtd`, `post_only`, `reduce_only`, `close_position`, `batch_submit`.
     Python has no `supports(OrderType)` helper: read the flag directly.
-    `capabilities()` is a hook on `Executor`; an executor written in Python overrides it
-    and the engine queries it inline. `SimulatedExecutor` does not expose it.
+    `capabilities()` is a hook on `Executor`, and an executor written in Python overrides it.
+    `SimulatedExecutor` does not expose it.
 
 ## See also
 
@@ -5223,12 +5294,16 @@ Indicator compute releases the GIL in Python, so threads/processes give real spe
     ```python
     from concurrent.futures import ProcessPoolExecutor
 
-    def compute_one(sym_id_and_bars):
-        sym_id, bars = sym_id_and_bars
-        return sym_id, lrvx.EMA(50).compute(np.array([b.close for b in bars]))
+    def compute_one(sym_id_and_closes):
+        sym_id, closes = sym_id_and_closes
+        return sym_id, lrvx.EMA(50).compute(closes)
 
-    with ProcessPoolExecutor() as pool:
-        results = dict(pool.map(compute_one, by_sym.items()))
+    # The workers import this file again, so the pool needs the guard.
+    if __name__ == "__main__":
+        # Bar objects cannot be sent to another process, arrays can.
+        closes = {sym: np.array([b.close for b in bars]) for sym, bars in by_sym.items()}
+        with ProcessPoolExecutor() as pool:
+            results = dict(pool.map(compute_one, closes.items()))
     ```
 
 === "C++"
@@ -5385,8 +5460,13 @@ the trade arrays in-process with the batch aggregators and feeds the result to
     auto tf = TimeframeId::time(std::chrono::seconds(60));
     auto bars = storage.getBars(tf);                    // std::span<const Bar>
 
-    MmapBarReplaySource replay(storage, symbolId);
-    replay.replay([&](const BarEvent& ev) { strat.onBar(ev); });
+    MmapBarReplaySource replay(
+        std::make_unique<MmapBarStorage>("/data/bybit/BTCUSDT/bars"), symbolId);
+    std::vector<BarEvent> events;
+    replay.replay([&](const BarEvent& ev) {   // the bars of every timeframe in the folder
+      if (ev.barType == tf.type && ev.barTypeParam == tf.param) events.push_back(ev);
+    });
+    auto result = runner.runBars(events);     // runner: a BacktestRunner with your strategy
     ```
 
 ## Live aggregation (no offline step)
@@ -5406,8 +5486,14 @@ For real-time bar generation while you trade, configure the aggregator with the 
     MmapBarWriter writer("/data/bybit/BTCUSDT/bars");
     bus.subscribe(&writer);
 
+    bus.start();          // without it the bars never reach the writer
     aggregator.start();
     aggregator.onTrade(tradeEvent);
+
+    // at shutdown
+    aggregator.stop();
+    bus.stop();
+    writer.flush();
     ```
 
 === "Python"
@@ -13529,7 +13615,10 @@ print(f"Merged {result['segments_merged']} segments, {result['events_written']} 
 
 ### `merge_dir(input_dir, output_dir) -> dict`
 
-Merge all segments in a directory (shorthand for `merge`).
+Merge all segments in a directory (shorthand for `merge`). The output is named after the current
+time, `<time_ns>_merged.lrvx`, so every call writes a new file. A second call with the same
+`output_dir` leaves the first file there, and a reader of that directory gets every event twice.
+Use an empty `output_dir`, or `merge` with a fixed `output_name`.
 
 ```python
 result = lrvx.merge_dir("./raw_data", "./merged_data")
@@ -13537,9 +13626,10 @@ result = lrvx.merge_dir("./raw_data", "./merged_data")
 
 A segment that cannot be opened is skipped and listed in `errors` as `"Cannot open: <path>"`; a
 damaged one is listed too and gives the events that could be read. The others are still merged,
-`segments_merged` counts them, and `success` is `False` because `errors` is not empty. Such a
-partial result does not replace a file: if one is at the output it stays, `errors` says so, and
-`events_written` and `bytes_written` are 0. `merge` follows the same rule.
+`segments_merged` counts them, and `success` is `False` because `errors` is not empty. `merge`
+follows the same rule. A partial result does not replace a file: if one is at the output it stays,
+`errors` says so, and `events_written` and `bytes_written` are 0. With `merge_dir` no file is at the
+new name, so the partial file is written: check `success` before you read it.
 
 ---
 
@@ -13606,6 +13696,10 @@ result = lrvx.export_data(
 | `from_ns` | `int` | `None` | Start timestamp filter |
 | `to_ns` | `int` | `None` | End timestamp filter |
 | `symbols` | `list[int]` | `None` | Symbol ID filter |
+
+In the text formats prices and quantities are the raw integers of the tape: divide them by `1e8`
+to get the decimal value. The JSON keys are `price_raw` and `qty_raw`. The CSV has a row for every event, with the event kind in the column
+`type`. A book row has `price` and `qty` 0 and only the number of levels.
 
 **Returns dict:**
 
@@ -13700,7 +13794,7 @@ Each issue is a dict with `type`, `message`, `severity` (0 info, 1 warning, 2 er
 `file_offset`, `event_index` and `timestamp_ns`. `event_index` is the index, counted from 0, of the
 event an issue was found at, for the issues found at one event (a CRC mismatch, a timestamp out of
 order, a timestamp jump), with that event's timestamp in `timestamp_ns`; both are 0 for an issue of
-the whole file. The key used to be absent, and the index was only in the message. `type` is an int that says which check failed; compare it with
+the whole file. For a CRC mismatch `timestamp_ns` is 0, use `event_index` or `file_offset`. The key used to be absent, and the index was only in the message. `type` is an int that says which check failed; compare it with
 the module constants:
 
 | Constant | Meaning |
@@ -13779,7 +13873,9 @@ One partition per symbol.
 
 #### `partition_by_event_count(num_partitions) -> list[dict]`
 
-Split by event count.
+Split by event count. The cuts are at segment boundaries only, so a directory with one segment gives
+one partition. To cut inside a segment use `partition_by_time`, or cut the file first with
+`lrvx.split(..., mode="event_count")`.
 
 ### Partition Dict
 
@@ -14395,10 +14491,11 @@ random_pnls = np.array([
 p_value = float(np.mean(random_pnls >= base_pnl))
 print(f"Strategy PnL: {base_pnl:.2f}, p-value: {p_value:.4f}")
 
-# Confidence interval on per-trade PnLs
+# Confidence interval on per-trade PnLs. With fewer than about 100 trades
+# it comes out slightly too narrow.
 log_returns = np.diff(np.log(closes), prepend=np.log(closes[0]))
 signal_long = (fast > slow).astype(np.int8)
-signal_short = (fast < slow).astype(np.int8)
+signal_short = -(fast < slow).astype(np.int8)  # -1 while short, 0 otherwise
 
 trade_pnls = lrvx.trade_pnl(signal_long, signal_short, log_returns)
 lo, med, hi = lrvx.bootstrap_ci(trade_pnls)
