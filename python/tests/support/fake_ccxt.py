@@ -20,6 +20,9 @@ class FakeOrderExchange:
         self.bare_cancel_answer = bare_cancel_answer
         self.orders = {}
         self.calls = []
+        # One (call, order id, params) per create and edit, with None for the
+        # params of a call that had no such argument.
+        self.params = []
         self.orders_watched = 0
         self.fail_cancel = set()
         self.fail_fetch = set()
@@ -86,20 +89,28 @@ class FakeOrderExchange:
                          average=self.fill_market_at)
         return dict(order)
 
-    async def create_market_buy_order(self, sym, qty):
-        return self._place(sym, "market", "buy", qty, None)
+    def _note(self, call, oid, params):
+        self.params.append((call, oid, params[0] if params else None))
 
-    async def create_market_sell_order(self, sym, qty):
-        return self._place(sym, "market", "sell", qty, None)
+    def _create(self, params, *order):
+        answer = self._place(*order)
+        self._note("create", answer.get("id"), params)
+        return answer
 
-    async def create_limit_buy_order(self, sym, qty, price):
-        return self._place(sym, "limit", "buy", qty, price)
+    async def create_market_buy_order(self, sym, qty, *params):
+        return self._create(params, sym, "market", "buy", qty, None)
 
-    async def create_limit_sell_order(self, sym, qty, price):
-        return self._place(sym, "limit", "sell", qty, price)
+    async def create_market_sell_order(self, sym, qty, *params):
+        return self._create(params, sym, "market", "sell", qty, None)
 
-    async def create_order(self, sym, type_, side, qty, price=None, params=None):
-        return self._place(sym, type_, side, qty, price)
+    async def create_limit_buy_order(self, sym, qty, price, *params):
+        return self._create(params, sym, "limit", "buy", qty, price)
+
+    async def create_limit_sell_order(self, sym, qty, price, *params):
+        return self._create(params, sym, "limit", "sell", qty, price)
+
+    async def create_order(self, sym, type_, side, qty, price=None, *params):
+        return self._create(params, sym, type_, side, qty, price)
 
     async def cancel_order(self, oid, sym=None):
         self.calls.append(("cancel", oid, sym))
@@ -117,8 +128,9 @@ class FakeOrderExchange:
             raise RuntimeError(f"fetch of {oid} failed")
         return dict(self.orders[oid])
 
-    async def edit_order(self, oid, sym, type_, side, qty, price=None, params=None):
+    async def edit_order(self, oid, sym, type_, side, qty, price=None, *params):
         self.calls.append(("edit", oid, sym, type_, side, qty, price))
+        self._note("edit", oid, params)
         order = self.orders[oid]
         if self.on_edit.get("replace"):
             del self.orders[oid]

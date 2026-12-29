@@ -7,13 +7,16 @@ reported as ``CANCEL: no ccxt order id tracked`` and nothing was sent, and a
 moment later and stayed on the book while the strategy believed it was
 cancelled. The broker now remembers the cancel and sends it as soon as the id
 is known; an order that comes back filled, or a placement that fails, drops
-it. The fake exchange here answers a placement 50 ms after it is sent.
+it. A subclass that keeps the answer to itself is warned about. The fake exchange here answers a placement 50 ms after it is sent.
 """
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import sys
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -51,7 +54,8 @@ class SlowExchange(FakeOrderExchange):
         self.answer_without_id = answer_without_id
         self.fill_before_answer = fill_before_answer
 
-    async def _slow(self, place):
+    async def _slow(self, params, *order):
+        place = functools.partial(self._create, params, *order)
         if self.fill_before_answer:
             # The order goes on the book and fills at once; the orders stream
             # says so before the placement's own answer (still "open") comes.
@@ -67,22 +71,22 @@ class SlowExchange(FakeOrderExchange):
             answer.pop("id")
         return answer
 
-    async def create_limit_buy_order(self, sym, qty, price):
-        return await self._slow(lambda: self._place(sym, "limit", "buy", qty, price))
+    async def create_limit_buy_order(self, sym, qty, price, *params):
+        return await self._slow(params, sym, "limit", "buy", qty, price)
 
-    async def create_limit_sell_order(self, sym, qty, price):
-        return await self._slow(lambda: self._place(sym, "limit", "sell", qty, price))
+    async def create_limit_sell_order(self, sym, qty, price, *params):
+        return await self._slow(params, sym, "limit", "sell", qty, price)
 
-    async def create_market_buy_order(self, sym, qty):
-        return await self._slow(lambda: self._place(sym, "market", "buy", qty, None))
+    async def create_market_buy_order(self, sym, qty, *params):
+        return await self._slow(params, sym, "market", "buy", qty, None)
 
 
-def _run(fake, script, symbols=("BTC/USDT",)):
+def _run(fake, script, symbols=("BTC/USDT",), broker_class=CcxtBroker):
     """Run a broker over `fake` with no market data; `script(strategy, broker)`
     places and cancels orders, then the broker runs until every answer is in."""
     errors = []
-    broker = CcxtBroker("binance", exchange=fake,
-                        on_error=lambda where, e: errors.append((where, repr(e))))
+    broker = broker_class("binance", exchange=fake,
+                          on_error=lambda where, e: errors.append((where, repr(e))))
 
     async def go():
         syms = [await broker.add_symbol(s) for s in symbols]
@@ -279,3 +283,108 @@ def test_a_cancel_for_an_unknown_order_is_still_an_error():
     assert _cancels(fake) == []
     assert len(errors) == 1, errors
     assert "no ccxt order id tracked" in errors[0][1]
+
+
+# ── a subclass that places orders itself ─────────────────────────────
+
+
+class KeepsTheAnswer(CcxtBroker):
+    """Its placements do not hand the exchange's answer to the broker."""
+
+    async def _place_limit(self, sym, side, sig):
+        await self.exchange.create_limit_buy_order(sym, sig.quantity, sig.price)
+
+    async def _place_market(self, sym, side, sig):
+        await self.exchange.create_market_buy_order(sym, sig.quantity)
+
+
+class HandsItOver(CcxtBroker):
+    async def _place_limit(self, sym, side, sig):
+        res = await self.exchange.create_limit_buy_order(sym, sig.quantity, sig.price)
+        self._track_order(sym, sig, res)
+
+
+def _untracked_warnings(caplog):
+    return [r.getMessage() for r in caplog.records if "_track_order" in r.getMessage()]
+
+
+def test_an_override_that_keeps_the_answer_is_warned_about_once_per_order_type(caplog):
+    async def script(strategy, broker):
+        for price in (99.0, 98.0, 97.0):
+            strategy.limit_buy(price, 0.5)
+        await asyncio.sleep(DELAY * 2)
+        strategy.market_buy(0.5)
+        strategy.market_buy(0.5)
+        strategy.limit_buy(96.0, 0.5)
+
+    broker, errors = _run(SlowExchange(), script, broker_class=KeepsTheAnswer)
+    assert errors == []
+    warned = _untracked_warnings(caplog)
+    assert len(warned) == 2, warned
+    assert "LIMIT" in warned[0] and "MARKET" in warned[1]
+    assert broker._pending_placements == {}
+
+
+def test_every_broker_gives_the_warning_of_its_own(caplog):
+    async def script(strategy, broker):
+        strategy.limit_buy(99.0, 0.5)
+
+    for count in (1, 2):
+        _run(SlowExchange(), script, broker_class=KeepsTheAnswer)
+        assert len(_untracked_warnings(caplog)) == count
+
+
+@pytest.mark.parametrize("all_orders", [False, True])
+def test_a_cancel_of_an_order_whose_answer_was_kept_is_reported(all_orders):
+    """The order is on the book and the broker cannot name it: the strategy
+    hears that its cancel was not sent instead of believing it was."""
+    fake = SlowExchange()
+
+    async def script(strategy, broker):
+        oid = strategy.limit_buy(99.0, 0.5)
+        await asyncio.sleep(0.01)
+        strategy.cancel_all_orders() if all_orders else strategy.cancel_order(oid)
+
+    broker, errors = _run(fake, script, broker_class=KeepsTheAnswer)
+    assert fake.orders["100"]["status"] == "open"
+    assert _cancels(fake) == []
+    assert len(errors) == 1, errors
+    assert errors[0][0] == "BTC/USDT" and "no ccxt order id tracked" in errors[0][1]
+    assert broker._pending_placements == {}
+
+
+def test_an_override_that_hands_the_answer_over_keeps_its_cancel(caplog):
+    fake = SlowExchange()
+
+    async def script(strategy, broker):
+        oid = strategy.limit_buy(99.0, 0.5)
+        await asyncio.sleep(0.01)
+        strategy.cancel_order(oid)
+
+    _, errors = _run(fake, script, broker_class=HandsItOver)
+    assert errors == []
+    assert _cancels(fake) == [("cancel", "100", "BTC/USDT")]
+    assert _untracked_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("options", [
+    dict(), dict(answer_without_id=True), dict(fill_market_at=100.0),
+    dict(fill_before_answer=True), dict(fail_placement=InsufficientFunds("not enough")),
+    dict(fail_placement=RequestTimeout("timed out"))], ids=lambda o: next(iter(o), "accepted"))
+def test_the_brokers_own_placements_are_not_warned_about(options, caplog):
+    async def script(strategy, broker):
+        strategy.limit_buy(99.0, 0.5)
+        strategy.market_buy(0.5)
+
+    _run(SlowExchange(**options), script)
+    assert _untracked_warnings(caplog) == []
+
+
+def test_an_override_whose_placement_fails_is_not_warned_about(caplog):
+    async def script(strategy, broker):
+        strategy.limit_buy(99.0, 0.5)
+
+    _, errors = _run(SlowExchange(fail_placement=InsufficientFunds("not enough")), script,
+                     broker_class=KeepsTheAnswer)
+    assert len(errors) == 1, errors
+    assert _untracked_warnings(caplog) == []

@@ -489,6 +489,10 @@ extern "C"
     double range_lower;
     double range_upper;
     double liquidity;
+    /* What LrvxOrder.time_in_force and LrvxOrder.flags hold for the order the
+     * signal places. 0 on a signal that places none. */
+    uint8_t time_in_force;
+    uint8_t flags;
   } LrvxSignal;
 
 /* LRVX_SIGNAL_TYPE_* is the code space used ONLY by LrvxSignal.order_type

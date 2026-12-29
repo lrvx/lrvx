@@ -1905,6 +1905,8 @@ Members:
 - *property* `new_quantity: None`
 - *property* `order_id: int`
 - *property* `order_id: None`
+- *property* `post_only: bool`
+- *property* `post_only: None`
 - *property* `price: float`
 - *property* `price: None`
 - *property* `quantity: float`
@@ -1913,8 +1915,12 @@ Members:
 - *property* `range_lower: None`
 - *property* `range_upper: float`
 - *property* `range_upper: None`
+- *property* `reduce_only: bool`
+- *property* `reduce_only: None`
 - *property* `symbol: int`
 - *property* `symbol: None`
+- *property* `time_in_force: str`
+- *property* `time_in_force: None`
 - *property* `trailing_bps: int`
 - *property* `trailing_bps: None`
 - *property* `trailing_offset: float`
