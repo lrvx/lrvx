@@ -113,6 +113,6 @@ for i, p in enumerate(prices):
     threaded_runner.on_trade(btc, float(p), 0.1, i % 2 == 0, ts_ns)
     ts_ns += 1_000_000_000
 
-time.sleep(0.05)
+threaded_runner.drain()
 threaded_runner.stop()
 print(f"  Signals received: {len(live_signals)}")

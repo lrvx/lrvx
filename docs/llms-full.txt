@@ -319,6 +319,7 @@ runner.start()
 runner.on_trade(btc, price, qty, is_buy, ts_ns)
 runner.on_book_snapshot(btc, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 
+runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
 
@@ -626,6 +627,7 @@ runner.start();
 runner.onTrade(btc, price, qty, isBuy, tsNs);
 runner.onBookSnapshot(btc, bidPrices, bidQtys, askPrices, askQtys, tsNs);
 
+await runner.drain();  // threaded: wait for the callbacks still queued
 runner.stop();
 ```
 
@@ -874,6 +876,7 @@ runner.start()
 runner.on_trade(int(btc), price, qty, True, ts_ns)
 runner.on_book_snapshot(int(btc), bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 
+runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
 
@@ -13433,7 +13436,8 @@ Backtest only.
 
 #### `on_start()` / `on_stop()`
 
-Lifecycle callbacks.
+Lifecycle callbacks. `on_stop` is the last callback of a run. In a threaded `Runner` market data
+published while `start()` runs may arrive before `on_start`.
 
 ### Order Emission — Shorthand
 
@@ -13642,7 +13646,7 @@ runner.stop()
 | `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy |
 | `replace_strategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `on_stop` fires, the bridge's internal state survives, the new strategy's `on_start` fires afterwards. WebSocket / gRPC connections are unaffected |
 | `start()` | Start the runner |
-| `stop()` | Stop the runner |
+| `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns=0)` | Inject an order book snapshot |
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
@@ -13705,12 +13709,13 @@ Which thread runs the callbacks depends on the runner:
 | Thread | the calling thread, inside `on_order_event` | the strategy's order-event consumer thread; `on_order_event` queues the event and returns |
 | Order among order events | as reported | as reported |
 | Order against market data | as called | after every trade, book and bar published before the report has been handed to that strategy; market data published after the report may arrive on either side of it |
-| Not started, or stopped | the calling thread | the calling thread; an event queued before `stop()` is delivered before `stop()` returns |
+| Not started, or stopped | the calling thread | the calling thread; an order event queued before `stop()` is delivered before `stop()` returns |
 
 `runner.drain()` returns once every strategy has been handed everything published so far and
 whatever those callbacks published in turn; it is the barrier for a feeder that needs a threaded
-strategy to have finished with one event before it sends the next. Never call it from a strategy
-callback.
+strategy to have finished with one event before it sends the next, and what to call before
+`stop()` when the last events matter. Stop the feed first: while it publishes faster than the
+callbacks run, there is always something left to wait for. Never call it from a strategy callback.
 
 An unknown side, status or order type raises `ValueError`. `CcxtBroker` calls it for
 every order the exchange reports: see [Order updates and fills](../../how-to/ccxt-adapter.md#order-updates-and-fills).
@@ -17070,7 +17075,8 @@ In threaded mode, events are published to a lock-free ring buffer and callbacks 
 | `addStrategy(strategy)` | Register a strategy object. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Throws when the engine refuses the strategy |
 | `replaceStrategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `onStop` fires before the swap, the new one's `onStart` after; bus subscriptions, in-flight orders and connections are untouched. Must be invoked on the V8 thread |
 | `start()` | Start the runner |
-| `stop()` | Stop and clean up |
+| `stop()` | Stop the runner; `onStop` is each strategy's last callback. A threaded runner may drop the market data still queued, and an order sent from a callback that runs after the call does not reach `onSignal`: `await drain()` first |
+| `drain()` | A promise that resolves once the callbacks have run for everything published before the call and the signals they emitted have reached `onSignal`. At once on a synchronous runner |
 | `onTrade(symbol, price, qty, isBuy, tsNs)` | Inject a trade tick |
 | `onBookSnapshot(symbol, bidPrices, bidQtys, askPrices, askQtys, tsNs)` | Inject an L2 snapshot |
 | `onBookTop(symbol, bid, ask, tsNs)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `{ price, qty }`; `null` means that side of the book is empty |
@@ -18393,7 +18399,8 @@ def on_bar(self, ctx: SymbolContext, bar: BarData):
 
 #### `on_start()` / `on_stop()`
 
-Lifecycle callbacks.
+Lifecycle callbacks. `on_stop` is the last callback of a run. In a threaded `Runner` market data
+published while `start()` runs may arrive before `on_start`.
 
 #### `on_fill(ctx: SymbolContext, ev: OrderEventData)`
 
@@ -19276,7 +19283,8 @@ Runner(registry: cobj, on_signal, threaded: bool = False)
 |--------|-------------|
 | `add_strategy(strategy)` | Register a strategy instance and install its event callbacks. A strategy constructed without a `strategy_id` is given one no other strategy on this runner holds; raises `ValueError` when the strategy's explicit id is already attached here |
 | `start()` | Start the runner |
-| `stop()` | Stop and clean up |
+| `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
+| `drain()` | Return once a threaded runner's strategies have been handed everything published so far. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback |
 | `on_trade(symbol, price, qty, is_buy, ts_ns)` | Push a trade tick |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)` | Push a full L2 snapshot |
 | `on_book_top(symbol, has_bid, bid_price, bid_qty, has_ask, ask_price, ask_qty, ts_ns)` | Push a touch-only frame: moves the strategy's touch without a book callback. A side whose has-flag is false is empty |
@@ -21537,7 +21545,7 @@ subscribed to the symbol and counts in no position.
 | Thread | the calling thread | the strategy's order-event consumer thread; the call queues the event and returns |
 | Order among order events | as reported | as reported |
 | Order against market data | as called | after every trade, book update and bar published before the report has been handed to that strategy; market data published after the report may arrive on either side of it |
-| Engine not started, or stopped | | the calling thread; an event queued before `lrvx_live_engine_stop` is delivered before it returns |
+| Engine not started, or stopped | | the calling thread; an order event queued before `lrvx_live_engine_stop` is delivered before it returns |
 
 `lrvx_runner_seed_position(runner, strategy, symbol, position_raw, avg_entry_price_raw)` and
 `lrvx_live_engine_seed_position(...)` set what an attached strategy holds before any fill is
@@ -21553,7 +21561,13 @@ a pointer outside its callback read 0.
 
 `lrvx_live_engine_drain(engine)` returns once every strategy has been handed everything published so
 far (trades, books, bars, order events) and whatever those callbacks published in turn, and at once
-on an engine that is not running. It must not be called from a strategy callback.
+on an engine that is not running. Stop the feed first: while it publishes faster than the callbacks
+run, there is always something left to wait for. It must not be called from a strategy callback.
+
+`lrvx_live_engine_stop(engine)` joins the consumer threads, so it waits for the callbacks in
+progress, and then calls `on_stop` on each strategy. `on_stop` is a strategy's last callback of the
+run, unless another thread goes on reporting order events. A callback must not wait for `on_stop`.
+Market data still queued may be dropped: call `lrvx_live_engine_drain` first to have it delivered.
 
 While an executor or a gate is attached a runner and a live engine (one record for all its
 strategies) keep every order that can rest and passed the gates, by id: a modify is judged against that

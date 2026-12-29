@@ -2250,7 +2250,6 @@ allowlist_functions:
     lrvx_last_error_code: *no_napi_wrapper
     lrvx_last_error_message: *no_napi_wrapper
     lrvx_last_trade_price_raw: *no_napi_wrapper
-    lrvx_live_engine_drain: "a threaded Runner's callbacks run later on the JS thread; a call that blocks that thread until they are queued would say nothing about whether they ran"
     lrvx_market_data_recorder_create_p: *no_napi_wrapper
     lrvx_market_profile_num_levels: *no_napi_wrapper
     lrvx_mid_price_raw: *no_napi_wrapper

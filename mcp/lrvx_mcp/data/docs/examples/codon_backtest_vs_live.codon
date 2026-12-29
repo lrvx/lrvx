@@ -110,8 +110,6 @@ def main():
 
     print("\n── Runner (threaded=True) ────────────────────────────────────────")
 
-    from C import usleep(u32)
-
     engine_sigs: List[Signal] = []
 
     def on_engine_signal(sig: Signal):
@@ -126,7 +124,7 @@ def main():
         engine.on_trade(int(btc), p, 0.1, i % 2 == 0, int(ts_ns))
         ts_ns += i64(1_000_000_000)
 
-    usleep(u32(50_000))  # 50 ms
+    engine.drain()
     engine.stop()
     print(f"  Signals received: {len(engine_sigs)}")
 

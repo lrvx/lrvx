@@ -228,7 +228,8 @@ In threaded mode, events are published to a lock-free ring buffer and callbacks 
 | `addStrategy(strategy)` | Register a strategy object. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Throws when the engine refuses the strategy |
 | `replaceStrategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `onStop` fires before the swap, the new one's `onStart` after; bus subscriptions, in-flight orders and connections are untouched. Must be invoked on the V8 thread |
 | `start()` | Start the runner |
-| `stop()` | Stop and clean up |
+| `stop()` | Stop the runner; `onStop` is each strategy's last callback. A threaded runner may drop the market data still queued, and an order sent from a callback that runs after the call does not reach `onSignal`: `await drain()` first |
+| `drain()` | A promise that resolves once the callbacks have run for everything published before the call and the signals they emitted have reached `onSignal`. At once on a synchronous runner |
 | `onTrade(symbol, price, qty, isBuy, tsNs)` | Inject a trade tick |
 | `onBookSnapshot(symbol, bidPrices, bidQtys, askPrices, askQtys, tsNs)` | Inject an L2 snapshot |
 | `onBookTop(symbol, bid, ask, tsNs)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `{ price, qty }`; `null` means that side of the book is empty |

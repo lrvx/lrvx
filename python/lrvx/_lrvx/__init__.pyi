@@ -2813,7 +2813,7 @@ class Runner:
         ...
     def drain(self) -> None:
         """
-        Return once every strategy has been handed everything published so far (trades, books, bars, order events) and whatever those callbacks published in turn. A threaded runner's barrier; a synchronous runner has nothing queued and returns at once, as does a runner that is not started. Never call it from a strategy callback.
+        Return once every strategy has been handed everything published so far (trades, books, bars, order events) and whatever those callbacks published in turn. A threaded runner's barrier; a synchronous runner has nothing queued and returns at once, as does a runner that is not started. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback.
         """
     def on_bar(self, symbol: typing.Any, open: typing.SupportsFloat | typing.SupportsIndex, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex, volume: typing.SupportsFloat | typing.SupportsIndex = 0.0, buy_volume: typing.SupportsFloat | typing.SupportsIndex = 0.0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, end_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0, close_reason: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
@@ -2868,7 +2868,9 @@ class Runner:
     def start(self) -> None:
         ...
     def stop(self) -> None:
-        ...
+        """
+        Stop the runner: wait for the callbacks in progress, then call on_stop, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for on_stop. A threaded runner may drop the market data still queued; stop the feed and call drain() first to have it delivered.
+        """
     def trace_fill(self, order_id: typing.SupportsInt | typing.SupportsIndex, fill_id: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, fee: typing.SupportsFloat | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, side: typing.SupportsInt | typing.SupportsIndex, liquidity: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
     def trace_order_event(self, order_id: typing.SupportsInt | typing.SupportsIndex, parent_signal_id: typing.SupportsInt | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, event_kind: typing.SupportsInt | typing.SupportsIndex, side: typing.SupportsInt | typing.SupportsIndex, order_type: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, flags: typing.SupportsInt | typing.SupportsIndex = 0) -> None:

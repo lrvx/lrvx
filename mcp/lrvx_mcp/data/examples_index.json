@@ -3,8 +3,8 @@
     {
       "language": "codon",
       "path": "docs/examples/codon_backtest_vs_live.codon",
-      "sha256": "876251d494f40b800c63fa2751f2b0e07955e90b24b2bf8da78884579a7f6fe4",
-      "size_bytes": 4804,
+      "sha256": "c80022d923250463c82e14accba0f6a4b1e7bbbb96a631d5298142f71a240268",
+      "size_bytes": 4759,
       "topic": "backtest"
     },
     {
@@ -24,15 +24,15 @@
     {
       "language": "node",
       "path": "docs/examples/node_backtest_vs_live.js",
-      "sha256": "19c51694135b6c52deac9534d912dd831c34dd209b05912f5c3ce2c3321f7319",
-      "size_bytes": 4342,
+      "sha256": "6972f25b46b69d9620bc2fd143024e2003453a766d536fcf8cec72ba085fa0aa",
+      "size_bytes": 4330,
       "topic": "backtest"
     },
     {
       "language": "node",
       "path": "docs/examples/node_threaded_runner_lifetime.js",
-      "sha256": "757a52c57b4393104ab40fbd6b9f76fbb9df09c0d899692bcfd4dde83a16323b",
-      "size_bytes": 1223,
+      "sha256": "677fc168845741d29684caf5f9b45a4f614282fb89b60e13c09b5cfe35466c43",
+      "size_bytes": 1177,
       "topic": "strategy"
     },
     {
@@ -45,8 +45,8 @@
     {
       "language": "python",
       "path": "docs/examples/python_backtest_vs_live.py",
-      "sha256": "feb3adc52bcc89b5b5a891179a6da8dc69f99a7fd3f8fcfd9b6ac0a588f6dcb5",
-      "size_bytes": 4605,
+      "sha256": "ebc19955198502b9cb69b66b39a42fe16c41feba6a789c5845e9f2e350d8d437",
+      "size_bytes": 4612,
       "topic": "backtest"
     },
     {

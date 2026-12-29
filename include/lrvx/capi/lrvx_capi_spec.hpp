@@ -3506,7 +3506,8 @@ extern "C"
   //   4. lrvx_live_engine_start() — spawns consumer threads.
   //   5. Push market data: lrvx_live_engine_publish_trade / book_snapshot.
   //      Returns immediately; strategy callbacks fire in consumer threads.
-  //   6. lrvx_live_engine_stop() — drains buses, joins threads.
+  //   6. lrvx_live_engine_drain() to have what is still queued delivered,
+  //      then lrvx_live_engine_stop() — joins threads.
   // ============================================================
 
   typedef void* LrvxLiveEngineHandle;
@@ -3595,8 +3596,8 @@ extern "C"
   // needs more than that.
   //
   // Before lrvx_live_engine_start and after lrvx_live_engine_stop there is no
-  // consumer thread, and the callbacks run on the calling thread. An event
-  // queued before stop is delivered before stop returns.
+  // consumer thread, and the callbacks run on the calling thread. An order
+  // event queued before stop is delivered before stop returns.
   LRVX_EXPORT(group = "execution")
   void lrvx_live_engine_on_order_event(LrvxLiveEngineHandle engine,
                                        const LrvxOrderEventData* event);
@@ -3604,13 +3605,19 @@ extern "C"
   // Returns once every strategy has been handed everything published to the
   // engine so far (trades, books, bars and order events) and whatever those
   // callbacks published in turn. Returns at once on an engine that is not
-  // running. Never call it from a strategy callback: it would wait for the
-  // callback it is in.
+  // running. Stop the feed first: while it publishes faster than the callbacks
+  // run, there is always something left to wait for. Never call it from a
+  // strategy callback: it would wait for the callback it is in.
   LRVX_EXPORT(group = "lrvxliveengine_disruptor")
   void lrvx_live_engine_drain(LrvxLiveEngineHandle engine);
 
   LRVX_EXPORT(group = "lrvxliveengine_disruptor")
   void lrvx_live_engine_start(LrvxLiveEngineHandle engine);
+  // Joins the consumer threads, so it waits for the callbacks in progress, then
+  // calls on_stop on each strategy. on_stop is a strategy's last callback of the
+  // run, unless another thread goes on reporting order events. A callback must
+  // not wait for on_stop. Market data still queued may be dropped: stop the feed
+  // and call lrvx_live_engine_drain first to have it delivered.
   LRVX_EXPORT(group = "lrvxliveengine_disruptor")
   void lrvx_live_engine_stop(LrvxLiveEngineHandle engine);
 

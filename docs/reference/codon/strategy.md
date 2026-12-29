@@ -101,7 +101,8 @@ def on_bar(self, ctx: SymbolContext, bar: BarData):
 
 #### `on_start()` / `on_stop()`
 
-Lifecycle callbacks.
+Lifecycle callbacks. `on_stop` is the last callback of a run. In a threaded `Runner` market data
+published while `start()` runs may arrive before `on_start`.
 
 #### `on_fill(ctx: SymbolContext, ev: OrderEventData)`
 

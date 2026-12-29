@@ -126,7 +126,8 @@ Backtest only.
 
 #### `on_start()` / `on_stop()`
 
-Lifecycle callbacks.
+Lifecycle callbacks. `on_stop` is the last callback of a run. In a threaded `Runner` market data
+published while `start()` runs may arrive before `on_start`.
 
 ### Order Emission — Shorthand
 
@@ -335,7 +336,7 @@ runner.stop()
 | `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy |
 | `replace_strategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `on_stop` fires, the bridge's internal state survives, the new strategy's `on_start` fires afterwards. WebSocket / gRPC connections are unaffected |
 | `start()` | Start the runner |
-| `stop()` | Stop the runner |
+| `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns=0)` | Inject an order book snapshot |
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
@@ -398,12 +399,13 @@ Which thread runs the callbacks depends on the runner:
 | Thread | the calling thread, inside `on_order_event` | the strategy's order-event consumer thread; `on_order_event` queues the event and returns |
 | Order among order events | as reported | as reported |
 | Order against market data | as called | after every trade, book and bar published before the report has been handed to that strategy; market data published after the report may arrive on either side of it |
-| Not started, or stopped | the calling thread | the calling thread; an event queued before `stop()` is delivered before `stop()` returns |
+| Not started, or stopped | the calling thread | the calling thread; an order event queued before `stop()` is delivered before `stop()` returns |
 
 `runner.drain()` returns once every strategy has been handed everything published so far and
 whatever those callbacks published in turn; it is the barrier for a feeder that needs a threaded
-strategy to have finished with one event before it sends the next. Never call it from a strategy
-callback.
+strategy to have finished with one event before it sends the next, and what to call before
+`stop()` when the last events matter. Stop the feed first: while it publishes faster than the
+callbacks run, there is always something left to wait for. Never call it from a strategy callback.
 
 An unknown side, status or order type raises `ValueError`. `CcxtBroker` calls it for
 every order the exchange reports: see [Order updates and fills](../../how-to/ccxt-adapter.md#order-updates-and-fills).
