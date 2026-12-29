@@ -43,7 +43,7 @@ A combination is a fresh registry, runner and strategy; only the bar arrays are 
 --8<-- "examples/python_sweep_over_bars.py"
 ```
 
-Processes, not threads: a Python strategy runs under the GIL, so two threads take turns on the callbacks rather than run at once. Each worker process loads the bars the first time it runs a combination and keeps them; the tasks it receives are parameters only.
+Processes, not threads: `on_bar` is Python code and only one thread at a time runs Python, so two threads take turns on the callbacks rather than run at once. (Threads do help a strategy that is called rarely: see [several runs at once](backtest.md#several-runs-at-once).) Each worker process loads the bars the first time it runs a combination and keeps them; the tasks it receives are parameters only.
 
 From C++, `BacktestOptimizer::runLocal(numThreads)` and `GridSearch::run(numThreads)` run the combinations on threads, with the bar vector loaded once and shared read-only; see [grid search](grid-search.md).
 

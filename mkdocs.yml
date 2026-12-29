@@ -280,6 +280,7 @@ nav:
           - "E_RUN_001 — Backtest run before set_strategy()": errors/E_RUN_001.md
           - "E_RUN_002 — No data loaded": errors/E_RUN_002.md
           - "E_RUN_003 — Invalid factory return value": errors/E_RUN_003.md
+          - "E_RUN_004 — Order from another thread during a backtest": errors/E_RUN_004.md
           - "E_LEN_001 — Array length mismatch": errors/E_LEN_001.md
           - "E_LEN_002 — Empty input array": errors/E_LEN_002.md
           - "E_LEN_003 — Wrong array dimensionality": errors/E_LEN_003.md
