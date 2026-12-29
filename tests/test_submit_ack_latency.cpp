@@ -13,6 +13,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <random>
+#include <set>
+#include <vector>
+
 using namespace lrvx;
 
 namespace
@@ -51,6 +56,53 @@ BacktestConfig configWithSubmitLatency(int64_t latencyNs, int64_t jitterNs = 0)
   cfg.submitAckJitterNs = jitterNs;
   cfg.cancelAckSeed = 42;
   return cfg;
+}
+
+constexpr int64_t kMs = 1'000'000;
+
+// Recordings of 1 to 20 ms, each as likely, in long runs of slow and fast.
+LatencyDistribution burstyRecording()
+{
+  std::vector<int64_t> samples;
+  for (int64_t ms = 1; ms <= 20; ++ms)
+  {
+    samples.push_back(ms * kMs);
+  }
+  auto dist = LatencyDistribution::empirical(samples);
+  dist.setBurstCorrelation(0.9);
+  return dist;
+}
+
+// Three acks of five came at once, so the median is zero.
+LatencyDistribution mostlyZeros()
+{
+  return LatencyDistribution::empirical({0, 30 * kMs, 0, 30 * kMs, 0});
+}
+
+// Submits `count` orders one after another and returns how many milliseconds
+// each waited for its ack; 0 is an ack inside submitOrder().
+std::vector<int> submitWaits(SimulatedExecutor& exec, SimulatedClock& clock, int count)
+{
+  bool done = false;
+  exec.setOrderEventCallback([&done](const OrderEvent& ev)
+                             { done = done || ev.status == OrderEventStatus::ACCEPTED; });
+  std::vector<int> waits;
+  for (OrderId id = 1; id <= static_cast<OrderId>(count); ++id)
+  {
+    pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+    done = false;
+    exec.submitOrder(limitBuy(id, 1, 99.0, 1.0));
+    int ms = 0;
+    while (!done && ms < 100)
+    {
+      ++ms;
+      clock.advanceTo(clock.nowNs() + DurationNs{kMs});
+      pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+    }
+    waits.push_back(ms);
+  }
+  exec.setOrderEventCallback({});
+  return waits;
 }
 }  // namespace
 
@@ -218,4 +270,50 @@ TEST(SubmitAckLatency, ADistributionSetsWhenTheOrderIsAccepted)
   clock.advanceTo(start + DurationNs{kAck});
   pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
   EXPECT_EQ(accepted, 1);
+}
+
+TEST(SubmitAckLatency, ARunAfterResetRepeatsTheDelaysOfABurst)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithSubmitLatency(0));
+  exec.setSubmitAckLatencyDistribution(burstyRecording());
+
+  const auto first = submitWaits(exec, clock, 30);
+  EXPECT_GT(std::set<int>(first.begin(), first.end()).size(), 1u);
+  exec.reset();
+  clock.reset();
+  EXPECT_EQ(submitWaits(exec, clock, 30), first);
+}
+
+TEST(SubmitAckLatency, ADistributionDrawnFromBeforeStartsANewSeries)
+{
+  const auto waitsWith = [](const LatencyDistribution& dist)
+  {
+    SimulatedClock clock;
+    SimulatedExecutor exec(clock);
+    exec.applyConfig(configWithSubmitLatency(0));
+    exec.setSubmitAckLatencyDistribution(dist);
+    return submitWaits(exec, clock, 30);
+  };
+  auto drawnFrom = burstyRecording();
+  std::mt19937_64 rng(7);
+  for (int i = 0; i < 50; ++i)
+  {
+    drawnFrom.sample(rng);
+  }
+  EXPECT_EQ(waitsWith(drawnFrom), waitsWith(burstyRecording()));
+}
+
+TEST(SubmitAckLatency, ARecordingOfMostlyZerosStillDelays)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithSubmitLatency(0));
+  exec.setSubmitAckLatencyDistribution(mostlyZeros());
+
+  const auto waits = submitWaits(exec, clock, 200);
+  EXPECT_EQ(std::set<int>(waits.begin(), waits.end()), (std::set<int>{0, 30}))
+      << "a draw of zero accepts the order inside submitOrder()";
+  EXPECT_NEAR(static_cast<double>(std::count(waits.begin(), waits.end(), 30)), 80.0, 40.0);
 }
