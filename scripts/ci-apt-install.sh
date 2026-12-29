@@ -9,13 +9,20 @@
 # no code involved. `timeout` bounds each attempt from outside whatever the
 # cause, and a fresh attempt gets a fresh connection.
 #
+# A mirror can also be alive and slow: 100 kB/s against the usual 10 MB/s and
+# more. apt stays with it, so a retry goes to the next mirror of the runner.
+#
 # Usage: scripts/ci-apt-install.sh [apt-get install options] package...
 #   CI_APT_UPDATE_TIMEOUT  seconds per `apt-get update` attempt (default 90;
 #                          a healthy one takes about ten)
-#   CI_APT_TIMEOUT         seconds per attempt to download the packages, and per
+#   CI_APT_FIRST_TIMEOUT   seconds for the first attempt to download the
+#                          packages (default 60; a healthy one takes a few)
+#   CI_APT_TIMEOUT         seconds per later attempt to download them, and per
 #                          attempt to install them (default 300)
 #   CI_APT_ATTEMPTS        attempts per command (default 3)
 #   CI_APT_RETRY_PAUSE     seconds between attempts (default 10)
+#   CI_APT_MIRRORS         the mirror list of the runner (default
+#                          /etc/apt/apt-mirrors.txt)
 set -uo pipefail
 
 if [[ $# -eq 0 ]]; then
@@ -24,9 +31,11 @@ if [[ $# -eq 0 ]]; then
 fi
 
 update_limit="${CI_APT_UPDATE_TIMEOUT:-90}"
+first_download_limit="${CI_APT_FIRST_TIMEOUT:-60}"
 install_limit="${CI_APT_TIMEOUT:-300}"
 attempts="${CI_APT_ATTEMPTS:-3}"
 pause="${CI_APT_RETRY_PAUSE:-10}"
+mirrors="${CI_APT_MIRRORS:-/etc/apt/apt-mirrors.txt}"
 
 # timeout runs under sudo so it can signal apt, which runs as root; it signals
 # its whole process group, so apt's download helpers go with it. dpkg does too,
@@ -40,10 +49,11 @@ bounded() {
   sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=15 "$limit" "$@"
 }
 
-# retry NAME LIMIT RECOVER COMMAND...: RECOVER runs between two attempts.
+# retry NAME FIRST LIMIT RECOVER COMMAND...: the first attempt gets FIRST
+# seconds, the later ones LIMIT. RECOVER runs between two attempts.
 retry() {
-  local what="$1" limit="$2" recover="$3" attempt status
-  shift 3
+  local what="$1" limit="$2" later="$3" recover="$4" attempt status
+  shift 4
   for ((attempt = 1; attempt <= attempts; attempt++)); do
     bounded "$limit" "$@"
     status=$?
@@ -56,15 +66,24 @@ retry() {
     if ((attempt < attempts)); then
       sleep "$pause"
       "$recover"
+      limit="$later"
     fi
   done
   echo "::error::$what failed after $attempts attempts"
   exit 1
 }
 
+# The list names the mirror of the cloud first (azure.archive.ubuntu.com) and
+# archive.ubuntu.com after it. Take the first one out once it has failed.
+leave_cloud_mirror() {
+  grep -qs '//archive\.ubuntu\.com' "$mirrors" || return 0
+  bounded 10 sed -i.bak '/\.archive\.ubuntu\.com/d' "$mirrors" || true
+}
+
 # A fetch that 404s means the index went stale under us; refresh it once before
 # trying again. Its failure is not fatal, the download decides.
 refresh_index() {
+  leave_cloud_mirror
   bounded "$update_limit" apt-get update || true
 }
 
@@ -80,12 +99,14 @@ repair_dpkg() {
     -o Dpkg::Use-Pty=0 -o APT::Install-Recommends=false "${cut[@]}" || true
 }
 
-retry "apt-get update" "$update_limit" true apt-get update
+retry "apt-get update" "$update_limit" "$update_limit" leave_cloud_mirror \
+  apt-get update
 
 # The download is what a slow mirror drags out. On its own it can be killed
 # without touching dpkg, and the next attempt resumes where it stopped.
-retry "apt-get install --download-only" "$install_limit" refresh_index \
+retry "apt-get install --download-only" "$first_download_limit" \
+  "$install_limit" refresh_index \
   apt-get install --download-only -y "$@"
 
-retry "apt-get install" "$install_limit" repair_dpkg \
+retry "apt-get install" "$install_limit" "$install_limit" repair_dpkg \
   apt-get install -y -o Dpkg::Use-Pty=0 "$@"
