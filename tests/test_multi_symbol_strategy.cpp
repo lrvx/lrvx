@@ -301,6 +301,11 @@ TEST_F(SymbolStateMapTest, ConstAccessDoesNotMarkInitialized)
   EXPECT_EQ(map.size(), 0u);
   EXPECT_FALSE(map.contains(5));
   EXPECT_FALSE(map.contains(500));
+
+  map[5].value = 7;
+  ASSERT_NE(constMap.tryGet(5), nullptr);
+  EXPECT_EQ(constMap.tryGet(5)->value, 7);
+  EXPECT_EQ(constMap.tryGet(6), nullptr);
 }
 
 class SymbolContextTest : public ::testing::Test

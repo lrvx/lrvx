@@ -13,6 +13,7 @@
 #include "lrvx/log/log.h"
 
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <deque>
@@ -28,7 +29,9 @@ namespace lrvx
 // THREAD SAFETY: none. This is a container, not a synchronisation
 // primitive: concurrent access to the same symbol's slot has to be ordered
 // by whoever owns the state. `lrvx::Strategy` does that with a per-symbol
-// lock; see the ownership note in lrvx/strategy/strategy.h.
+// lock; see the ownership note in lrvx/strategy/strategy.h. A State made of
+// atomics needs no more than that for the flat table: one thread may create
+// the state of a symbol while others look it up.
 template <typename State, size_t MaxSymbols = 256>
 class SymbolStateMap
 {
@@ -419,6 +422,24 @@ class SymbolStateMap
     size_t size() const { return 0; }
   };
 
+  // Relaxed is enough: the states are built together with the table, so the
+  // flag publishes nothing.
+  class Flag
+  {
+   public:
+    Flag() = default;
+    Flag& operator=(const Flag& other) noexcept { return *this = static_cast<bool>(other); }
+    Flag& operator=(bool on) noexcept
+    {
+      _on.store(on, std::memory_order_relaxed);
+      return *this;
+    }
+    operator bool() const noexcept { return _on.load(std::memory_order_relaxed); }
+
+   private:
+    std::atomic<bool> _on{false};
+  };
+
   // The flat table dominates this type's footprint, and it used to sit
   // inside whatever object held the map. With a 512-level order book as the
   // State that is 8,384 bytes per slot in a release build and 16,640 with
@@ -436,7 +457,7 @@ class SymbolStateMap
   struct Table
   {
     alignas(64) std::array<State, kMaxSymbols> flat{};
-    std::array<bool, kMaxSymbols> initialized{};
+    std::array<Flag, kMaxSymbols> initialized{};
   };
 
   std::unique_ptr<Table> _table{std::make_unique<Table>()};

@@ -8,9 +8,23 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory_resource>
+#include <optional>
+#include <random>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 #include "lrvx/book/composite_book_matrix.h"
 #include "lrvx/engine/symbol_registry.h"
@@ -664,7 +678,7 @@ TEST_F(CompositeBookMatrixTest, BidOnlyDeltaDoesNotWipeAskSide)
   auto askAfter = matrix.askForExchange(1, 0);
 
   EXPECT_TRUE(bidAfter.valid);
-  EXPECT_EQ(bidAfter.priceRaw, 9990 * 10'000LL);
+  EXPECT_EQ(bidAfter.priceRaw, 100 * 1'000'000LL) << "99.90 is behind the best bid";
 
   // The ask side was not present in the delta and must survive untouched.
   EXPECT_TRUE(askAfter.valid) << "ask side must not be wiped by a bid-only delta";
@@ -692,7 +706,7 @@ TEST_F(CompositeBookMatrixTest, AskOnlyDeltaDoesNotWipeBidSide)
   EXPECT_EQ(bidAfter.priceRaw, 100 * 1'000'000LL);
 }
 
-TEST_F(CompositeBookMatrixTest, DeleteOnlyDeltaLeavesStaleSideRatherThanZero)
+TEST_F(CompositeBookMatrixTest, DeleteOnlyDeltaBehindTheBestBidKeepsIt)
 {
   CompositeBookMatrix<4> matrix;
   BookUpdateEvent ev(res_);
@@ -701,16 +715,14 @@ TEST_F(CompositeBookMatrixTest, DeleteOnlyDeltaLeavesStaleSideRatherThanZero)
                   5 * 1'000'000LL, BookUpdateType::SNAPSHOT);
   matrix.onBookUpdate(ev);
 
-  // A delta that only carries a deletion (qty 0) on the bid side: no
-  // replacement level is known, so the cached top must not become a
-  // "valid" $0.00 quote (that asymmetry was a real bug).
+  // A delta that ends a level behind the best one.
   setupBidOnlyDelta(ev, 1, 0, 99 * 1'000'000LL, 0);
   matrix.onBookUpdate(ev);
 
   auto bidAfter = matrix.bidForExchange(1, 0);
   EXPECT_TRUE(bidAfter.valid);
   EXPECT_EQ(bidAfter.priceRaw, 100 * 1'000'000LL)
-      << "no replacement bid level was seen; the last known bid must be kept";
+      << "the best bid is still in the book";
 }
 
 TEST_F(CompositeBookMatrixTest, SnapshotWithEmptySideInvalidatesThatSide)
@@ -732,6 +744,1287 @@ TEST_F(CompositeBookMatrixTest, SnapshotWithEmptySideInvalidatesThatSide)
 
   auto askAfter = matrix.askForExchange(1, 0);
   EXPECT_FALSE(askAfter.valid) << "a snapshot with no ask levels must invalidate the ask side";
+}
+
+// ---------------------------------------------------------------------------
+// The depth behind the quote. Every rule holds for bids and for asks, so a
+// level is named by its distance from an arbitrary price: 1 is better than 0,
+// -1 is worse, whichever the side.
+// ---------------------------------------------------------------------------
+
+class CompositeBookDepthTest : public CompositeBookMatrixTest,
+                               public ::testing::WithParamInterface<Side>
+{
+ protected:
+  using Level = std::pair<int64_t, int64_t>;  // distance, quantity
+  using Levels = std::vector<Level>;
+
+  static constexpr int64_t kPrice = 1000;
+  static constexpr int64_t kOtherSidePrice = 5000;
+  static constexpr int64_t kOtherSideQty = 77;
+  static constexpr std::optional<Level> kEmpty = std::nullopt;
+
+  static bool isBid() { return GetParam() == Side::BUY; }
+  static int64_t priceAt(int64_t distance) { return isBid() ? kPrice + distance : kPrice - distance; }
+  static int64_t distanceTo(int64_t price) { return isBid() ? price - kPrice : kPrice - price; }
+
+  static std::optional<Level> at(int64_t distance, int64_t qty) { return Level{distance, qty}; }
+
+  void apply(BookUpdateType type, const Levels& levels, const Levels& otherSide,
+             ExchangeId exchange = 0, SymbolId symbol = 1)
+  {
+    BookUpdateEvent ev(res_);
+    ev.update.symbol = symbol;
+    ev.sourceExchange = exchange;
+    ev.update.type = type;
+    ev.recvNs = MonoNanos{static_cast<uint64_t>(recvNs_)};
+    auto& side = isBid() ? ev.update.bids : ev.update.asks;
+    auto& other = isBid() ? ev.update.asks : ev.update.bids;
+    for (const auto& [distance, qty] : levels)
+    {
+      side.emplace_back(Price::fromRaw(priceAt(distance)), Quantity::fromRaw(qty));
+    }
+    for (const auto& [price, qty] : otherSide)
+    {
+      other.emplace_back(Price::fromRaw(price), Quantity::fromRaw(qty));
+    }
+    matrix_.onBookUpdate(ev);
+  }
+
+  void snapshot(const Levels& levels, ExchangeId exchange = 0, SymbolId symbol = 1)
+  {
+    apply(BookUpdateType::SNAPSHOT, levels, {{kOtherSidePrice, kOtherSideQty}}, exchange, symbol);
+  }
+  void delta(const Levels& levels, ExchangeId exchange = 0, SymbolId symbol = 1)
+  {
+    apply(BookUpdateType::DELTA, levels, {}, exchange, symbol);
+  }
+  void top(const Levels& levels, ExchangeId exchange = 0, SymbolId symbol = 1)
+  {
+    apply(BookUpdateType::TOP_OF_BOOK, levels, {{kOtherSidePrice, kOtherSideQty}}, exchange,
+          symbol);
+  }
+
+  std::optional<Level> quote(ExchangeId exchange = 0, SymbolId symbol = 1) const
+  {
+    const auto q = isBid() ? matrix_.bidForExchange(symbol, exchange)
+                           : matrix_.askForExchange(symbol, exchange);
+    return q.valid ? at(distanceTo(q.priceRaw), q.qtyRaw) : kEmpty;
+  }
+
+  // The price itself, not a distance.
+  std::optional<Level> otherSideQuote(ExchangeId exchange = 0, SymbolId symbol = 1) const
+  {
+    const auto q = isBid() ? matrix_.askForExchange(symbol, exchange)
+                           : matrix_.bidForExchange(symbol, exchange);
+    return q.valid ? at(q.priceRaw, q.qtyRaw) : kEmpty;
+  }
+
+  // Ends the best level until the side is empty: the whole book, best first.
+  Levels drain(ExchangeId exchange = 0, SymbolId symbol = 1)
+  {
+    constexpr size_t kMoreThanAnyTestHas = 16;
+    Levels seen;
+    for (auto best = quote(exchange, symbol); best && seen.size() < kMoreThanAnyTestHas;
+         best = quote(exchange, symbol))
+    {
+      seen.push_back(*best);
+      delta({{best->first, 0}}, exchange, symbol);
+    }
+    return seen;
+  }
+
+  CompositeBookMatrix<4> matrix_;
+  int64_t recvNs_{0};
+};
+
+INSTANTIATE_TEST_SUITE_P(Sides, CompositeBookDepthTest, ::testing::Values(Side::BUY, Side::SELL),
+                         [](const ::testing::TestParamInfo<Side>& info)
+                         { return info.param == Side::BUY ? "Bids" : "Asks"; });
+
+TEST_P(CompositeBookDepthTest, SnapshotMayListItsLevelsInAnyOrder)
+{
+  const Levels book{{0, 10}, {-1, 11}, {-2, 12}, {-3, 13}};
+
+  Levels listed = book;
+  std::ranges::sort(listed);
+  do
+  {
+    SCOPED_TRACE(::testing::PrintToString(listed));
+    snapshot(listed);
+    EXPECT_EQ(quote(), at(0, 10));
+    EXPECT_EQ(drain(), book);
+  } while (std::ranges::next_permutation(listed).found);
+}
+
+TEST_P(CompositeBookDepthTest, SnapshotLeavesNothingOfThePreviousOne)
+{
+  snapshot({{2, 10}, {0, 11}, {-3, 12}, {-5, 13}});
+  snapshot({{-1, 20}, {-4, 21}});
+
+  EXPECT_EQ(quote(), at(-1, 20));
+  EXPECT_EQ(drain(), (Levels{{-1, 20}, {-4, 21}}));
+}
+
+TEST_P(CompositeBookDepthTest, SnapshotWithAnEmptySideEndsAllItsLevels)
+{
+  snapshot({{0, 10}, {-1, 11}});
+  snapshot({});
+
+  EXPECT_EQ(quote(), kEmpty);
+  EXPECT_EQ(otherSideQuote(), at(kOtherSidePrice, kOtherSideQty));
+
+  delta({{-5, 12}});
+  EXPECT_EQ(drain(), (Levels{{-5, 12}}));
+}
+
+TEST_P(CompositeBookDepthTest, DeltaChangesTheQuantityOfTheBestLevel)
+{
+  snapshot({{0, 10}, {-1, 11}});
+
+  delta({{0, 25}});
+  EXPECT_EQ(quote(), at(0, 25));
+  delta({{0, 3}});
+  EXPECT_EQ(quote(), at(0, 3));
+
+  EXPECT_EQ(drain(), (Levels{{0, 3}, {-1, 11}}));
+}
+
+TEST_P(CompositeBookDepthTest, DeltaBehindTheBestLevelDoesNotMoveTheQuote)
+{
+  snapshot({{0, 10}, {-2, 12}});
+
+  delta({{-1, 21}});
+  EXPECT_EQ(quote(), at(0, 10));
+  delta({{-2, 22}});
+  EXPECT_EQ(quote(), at(0, 10));
+  delta({{-3, 23}});
+  EXPECT_EQ(quote(), at(0, 10));
+
+  EXPECT_EQ(drain(), (Levels{{0, 10}, {-1, 21}, {-2, 22}, {-3, 23}}));
+}
+
+TEST_P(CompositeBookDepthTest, DeltaWithABetterLevelMovesTheQuote)
+{
+  snapshot({{0, 10}});
+
+  delta({{2, 12}});
+  EXPECT_EQ(quote(), at(2, 12));
+
+  EXPECT_EQ(drain(), (Levels{{2, 12}, {0, 10}}));
+}
+
+TEST_P(CompositeBookDepthTest, DeltaThatEndsTheBestLevelRevealsTheNext)
+{
+  snapshot({{0, 10}, {-1, 11}, {-2, 12}});
+
+  delta({{0, 0}});
+  EXPECT_EQ(quote(), at(-1, 11));
+  delta({{-1, 0}});
+  EXPECT_EQ(quote(), at(-2, 12));
+}
+
+TEST_P(CompositeBookDepthTest, LevelEndedBehindTheBestIsNotRevealedLater)
+{
+  snapshot({{0, 10}, {-1, 11}, {-2, 12}});
+
+  delta({{-1, 0}});
+  EXPECT_EQ(quote(), at(0, 10));
+  delta({{0, 0}});
+  EXPECT_EQ(quote(), at(-2, 12));
+}
+
+TEST_P(CompositeBookDepthTest, DeltaThatEndsTheLastLevelEmptiesTheSide)
+{
+  snapshot({{0, 10}});
+
+  delta({{0, 0}});
+  EXPECT_EQ(quote(), kEmpty);
+
+  delta({{-4, 14}});
+  EXPECT_EQ(quote(), at(-4, 14));
+}
+
+TEST_P(CompositeBookDepthTest, EndOfAnUnknownLevelChangesNothing)
+{
+  delta({{0, 0}});
+  EXPECT_EQ(quote(), kEmpty);
+
+  snapshot({{0, 10}, {-2, 12}});
+  for (const int64_t unknown : {1, -1, -3})
+  {
+    delta({{unknown, 0}});
+    EXPECT_EQ(quote(), at(0, 10)) << "after the end of " << unknown;
+  }
+  EXPECT_EQ(drain(), (Levels{{0, 10}, {-2, 12}}));
+}
+
+TEST_P(CompositeBookDepthTest, DeltaLeavesTheSideItDoesNotMention)
+{
+  snapshot({{0, 10}, {-1, 11}});
+
+  delta({{0, 0}});
+  EXPECT_EQ(otherSideQuote(), at(kOtherSidePrice, kOtherSideQty));
+
+  apply(BookUpdateType::DELTA, {}, {{kOtherSidePrice, 0}});
+  EXPECT_EQ(otherSideQuote(), kEmpty);
+  EXPECT_EQ(quote(), at(-1, 11));
+
+  delta({});
+  EXPECT_EQ(quote(), at(-1, 11));
+  EXPECT_EQ(otherSideQuote(), kEmpty);
+}
+
+TEST_P(CompositeBookDepthTest, DeltaAppliesAllItsLevelsInAnyOrder)
+{
+  snapshot({{0, 10}, {-1, 11}, {-2, 12}});
+
+  delta({{-3, 23}, {0, 0}, {-1, 21}, {-2, 0}});
+  EXPECT_EQ(quote(), at(-1, 21));
+  EXPECT_EQ(drain(), (Levels{{-1, 21}, {-3, 23}}));
+}
+
+TEST_P(CompositeBookDepthTest, LastMentionOfAPriceInADeltaCounts)
+{
+  snapshot({{0, 10}, {-1, 11}});
+
+  delta({{0, 5}, {0, 7}});
+  EXPECT_EQ(quote(), at(0, 7));
+  delta({{0, 0}, {0, 8}});
+  EXPECT_EQ(quote(), at(0, 8));
+  delta({{0, 9}, {0, 0}});
+  EXPECT_EQ(quote(), at(-1, 11));
+  delta({{1, 9}, {1, 0}});
+  EXPECT_EQ(quote(), at(-1, 11));
+}
+
+TEST_P(CompositeBookDepthTest, LastMentionOfAPriceInASnapshotCounts)
+{
+  const Levels book{{0, 10}, {-1, 11}, {-2, 12}};
+  for (const Levels& listed : {
+           Levels{{0, 1}, {0, 10}, {-1, 11}, {-2, 12}},
+           Levels{{-2, 12}, {-1, 11}, {0, 1}, {0, 10}},
+           Levels{{0, 1}, {-2, 12}, {-1, 11}, {0, 10}},
+           Levels{{0, 1}, {0, 2}, {-1, 0}, {-1, 11}, {-2, 1}, {-2, 12}, {0, 10}},
+       })
+  {
+    SCOPED_TRACE(::testing::PrintToString(listed));
+    snapshot(listed);
+    EXPECT_EQ(drain(), book);
+  }
+
+  snapshot({{0, 10}, {0, 0}, {-1, 11}});
+  EXPECT_EQ(drain(), (Levels{{-1, 11}}));
+  snapshot({{-1, 11}, {0, 10}, {0, 0}});
+  EXPECT_EQ(drain(), (Levels{{-1, 11}}));
+}
+
+TEST_P(CompositeBookDepthTest, LevelWithoutAPositiveQuantityIsNotAQuote)
+{
+  for (const int64_t none : {int64_t{0}, int64_t{-5}, std::numeric_limits<int64_t>::min()})
+  {
+    SCOPED_TRACE(none);
+    snapshot({{0, none}, {-1, 11}, {-2, none}, {-3, 13}});
+    EXPECT_EQ(drain(), (Levels{{-1, 11}, {-3, 13}}));
+
+    snapshot({{0, 10}, {-1, 11}});
+    delta({{0, none}, {1, none}});
+    EXPECT_EQ(drain(), (Levels{{-1, 11}}));
+
+    snapshot({{0, 10}, {-1, 11}});
+    top({{0, none}});
+    EXPECT_EQ(quote(), kEmpty);
+  }
+}
+
+TEST_P(CompositeBookDepthTest, TopDropsTheLevelsBetterThanIt)
+{
+  snapshot({{0, 10}, {-1, 11}, {-2, 12}, {-3, 13}});
+
+  top({{-2, 22}});
+  EXPECT_EQ(quote(), at(-2, 22));
+  EXPECT_EQ(drain(), (Levels{{-2, 22}, {-3, 13}}));
+
+  snapshot({{0, 10}, {-1, 11}, {-3, 13}});
+  top({{-2, 22}});
+  EXPECT_EQ(quote(), at(-2, 22)) << "a price the book did not have";
+  EXPECT_EQ(drain(), (Levels{{-2, 22}, {-3, 13}}));
+}
+
+TEST_P(CompositeBookDepthTest, TopSetsTheQuantityOfTheTouch)
+{
+  snapshot({{0, 10}, {-1, 11}});
+
+  top({{0, 25}});
+  EXPECT_EQ(quote(), at(0, 25));
+  EXPECT_EQ(drain(), (Levels{{0, 25}, {-1, 11}}));
+}
+
+TEST_P(CompositeBookDepthTest, DeeperLevelsStayBehindABetterTop)
+{
+  snapshot({{0, 10}, {-1, 11}});
+  delta({{-2, 12}});
+
+  top({{1, 21}});
+  EXPECT_EQ(quote(), at(1, 21));
+  delta({{1, 0}});
+  EXPECT_EQ(quote(), at(0, 10));
+
+  EXPECT_EQ(drain(), (Levels{{0, 10}, {-1, 11}, {-2, 12}}));
+}
+
+TEST_P(CompositeBookDepthTest, TopWithAnEmptySideEndsAllItsLevels)
+{
+  snapshot({{0, 10}, {-1, 11}});
+
+  top({});
+  EXPECT_EQ(quote(), kEmpty);
+  EXPECT_EQ(otherSideQuote(), at(kOtherSidePrice, kOtherSideQty));
+
+  delta({{-5, 12}});
+  EXPECT_EQ(drain(), (Levels{{-5, 12}}));
+}
+
+TEST_P(CompositeBookDepthTest, TopWithoutAQuantityIsAnEmptySide)
+{
+  snapshot({{0, 10}, {-1, 11}});
+
+  top({{0, 0}});
+  EXPECT_EQ(quote(), kEmpty);
+
+  delta({{-5, 12}});
+  EXPECT_EQ(drain(), (Levels{{-5, 12}}));
+}
+
+TEST_P(CompositeBookDepthTest, TopWithSeveralLevelsMeansTheBestOfThem)
+{
+  snapshot({{3, 10}, {-2, 12}});
+
+  top({{0, 20}, {1, 21}, {-1, 22}});
+  EXPECT_EQ(quote(), at(1, 21));
+}
+
+TEST_P(CompositeBookDepthTest, TouchOnlyTopSpokeOfIsForgottenWhenTopMoves)
+{
+  snapshot({{0, 10}, {-3, 13}});
+
+  // Better and better.
+  top({{1, 21}});
+  top({{2, 22}});
+  top({{3, 23}});
+  delta({{3, 0}});
+  EXPECT_EQ(quote(), at(0, 10)) << "1 and 2 are touches of the past";
+
+  // Worse, to a price of its own and to one of the depth.
+  top({{2, 22}});
+  top({{1, 21}});
+  EXPECT_EQ(quote(), at(1, 21));
+  top({{0, 20}});
+  EXPECT_EQ(quote(), at(0, 20));
+  EXPECT_EQ(drain(), (Levels{{0, 20}, {-3, 13}}));
+}
+
+TEST_P(CompositeBookDepthTest, TouchThatOnlyChangedItsQuantityIsStillForgotten)
+{
+  snapshot({{0, 10}});
+
+  top({{1, 21}});
+  top({{1, 31}});
+  EXPECT_EQ(quote(), at(1, 31));
+  top({{2, 22}});
+  EXPECT_EQ(drain(), (Levels{{2, 22}, {0, 10}}));
+}
+
+TEST_P(CompositeBookDepthTest, TouchBehindABetterDeltaIsForgottenByTheNextTop)
+{
+  snapshot({{0, 10}});
+
+  top({{1, 21}});
+  delta({{3, 23}});
+  EXPECT_EQ(quote(), at(3, 23));
+  top({{2, 22}});
+  EXPECT_EQ(drain(), (Levels{{2, 22}, {0, 10}}));
+}
+
+TEST_P(CompositeBookDepthTest, TouchThatTheDepthKnowsStaysWhenTopMoves)
+{
+  snapshot({{0, 10}, {-1, 11}});
+
+  top({{0, 20}});
+  top({{1, 21}});
+  EXPECT_EQ(drain(), (Levels{{1, 21}, {0, 20}, {-1, 11}}));
+}
+
+TEST_P(CompositeBookDepthTest, TouchThatADeltaSpokeOfIsAnOrdinaryLevel)
+{
+  snapshot({{0, 10}});
+
+  top({{1, 21}});
+  delta({{1, 31}});
+  top({{2, 22}});
+  EXPECT_EQ(drain(), (Levels{{2, 22}, {1, 31}, {0, 10}}));
+}
+
+TEST_P(CompositeBookDepthTest, TouchThatADeltaEndedIsGone)
+{
+  snapshot({{0, 10}, {-1, 11}});
+
+  top({{1, 21}});
+  delta({{1, 0}});
+  EXPECT_EQ(quote(), at(0, 10));
+
+  top({{2, 22}});
+  EXPECT_EQ(drain(), (Levels{{2, 22}, {0, 10}, {-1, 11}}));
+}
+
+// The touch is behind the best level here, so that forgetting it twice would
+// cost the book a level it knows.
+TEST_P(CompositeBookDepthTest, TouchOfTheBookBeforeDoesNotTouchTheNewOne)
+{
+  const Levels book{{0, 10}, {-2, 12}};
+  const Levels bookUnderTop{{1, 21}, {0, 10}, {-2, 12}};
+
+  snapshot({{-2, 12}});
+  top({{-1, 11}});
+  snapshot(book);
+  top({{1, 21}});
+  EXPECT_EQ(drain(), bookUnderTop) << "a snapshot in between";
+
+  snapshot({{-2, 12}});
+  top({{-1, 11}});
+  top({});
+  delta(book);
+  top({{1, 21}});
+  EXPECT_EQ(drain(), bookUnderTop) << "an empty top in between";
+
+  snapshot({{-2, 12}});
+  top({{-1, 11}});
+  top({{-2, 12}});
+  delta({{0, 10}});
+  top({{1, 21}});
+  EXPECT_EQ(drain(), bookUnderTop) << "a top at a known price in between";
+}
+
+TEST_P(CompositeBookDepthTest, LevelsWithoutAPositivePriceAreIgnored)
+{
+  const int64_t zero = distanceTo(0);
+  const int64_t negative = distanceTo(-5);
+
+  snapshot({{negative, 1}});
+  EXPECT_EQ(quote(), kEmpty);
+  snapshot({{zero, 1}, {0, 10}, {negative, 1}});
+  EXPECT_EQ(quote(), at(0, 10));
+
+  delta({{negative, 2}, {zero, 2}});
+  EXPECT_EQ(quote(), at(0, 10));
+  EXPECT_EQ(drain(), (Levels{{0, 10}}));
+
+  for (const int64_t none : {zero, negative})
+  {
+    snapshot({{0, 10}});
+    top({{none, 3}});
+    EXPECT_EQ(quote(), kEmpty) << "a top without a price is an empty side";
+  }
+}
+
+TEST_P(CompositeBookDepthTest, BooksOfExchangesAndSymbolsAreApart)
+{
+  const Levels book{{0, 10}, {-1, 11}, {-2, 12}};
+  for (const ExchangeId exchange : {0, 1})
+  {
+    for (const SymbolId symbol : {1, 2})
+    {
+      snapshot(book, exchange, symbol);
+    }
+  }
+
+  delta({{0, 0}, {-1, 31}}, 0, 1);
+  top({{1, 21}}, 1, 1);
+  snapshot({{-7, 17}}, 0, 2);
+
+  EXPECT_EQ(drain(0, 1), (Levels{{-1, 31}, {-2, 12}}));
+  EXPECT_EQ(drain(1, 1), (Levels{{1, 21}, {0, 10}, {-1, 11}, {-2, 12}}));
+  EXPECT_EQ(drain(0, 2), (Levels{{-7, 17}}));
+  EXPECT_EQ(drain(1, 2), book);
+}
+
+TEST_P(CompositeBookDepthTest, StaleBookIsHiddenAndKept)
+{
+  const std::pair<const char*, std::function<void()>> waysToGoStale[] = {
+      {"markStale", [&]
+       { matrix_.markStale(0, 1); }},
+      {"markExchangeStale", [&]
+       { matrix_.markExchangeStale(0); }},
+      {"checkStaleness", [&]
+       { matrix_.checkStaleness(recvNs_ + 101, 100); }},
+  };
+  for (const auto& [name, goStale] : waysToGoStale)
+  {
+    SCOPED_TRACE(name);
+    recvNs_ += 1000;
+    snapshot({{0, 10}, {-1, 11}, {-2, 12}});
+
+    goStale();
+    EXPECT_EQ(quote(), kEmpty);
+    EXPECT_EQ(otherSideQuote(), kEmpty);
+
+    delta({{0, 0}});
+    EXPECT_EQ(quote(), at(-1, 11));
+    EXPECT_EQ(otherSideQuote(), at(kOtherSidePrice, kOtherSideQty));
+
+    goStale();
+    apply(BookUpdateType::DELTA, {}, {{kOtherSidePrice, 5}});
+    EXPECT_EQ(drain(), (Levels{{-1, 11}, {-2, 12}})) << "a delta for the other side";
+  }
+}
+
+TEST_P(CompositeBookDepthTest, EveryFrameMakesTheBookFresh)
+{
+  const std::pair<const char*, std::function<void()>> frames[] = {
+      {"snapshot", [&]
+       { snapshot({{0, 10}}); }},
+      {"delta", [&]
+       { delta({{0, 10}}); }},
+      {"delta behind the best level", [&]
+       { delta({{-1, 11}}); }},
+      {"delta without levels", [&]
+       { delta({}); }},
+      {"top", [&]
+       { top({{0, 10}}); }},
+  };
+  for (const auto& [name, frame] : frames)
+  {
+    SCOPED_TRACE(name);
+    recvNs_ = 1000;
+    snapshot({{0, 10}});
+    recvNs_ = 2000;
+    frame();
+
+    matrix_.checkStaleness(2100, 100);
+    EXPECT_EQ(quote(), at(0, 10));
+    matrix_.checkStaleness(2101, 100);
+    EXPECT_EQ(quote(), kEmpty);
+  }
+}
+
+TEST_F(CompositeBookMatrixTest, OnlyTheStaleBookIsHidden)
+{
+  CompositeBookMatrix<4> matrix;
+  BookUpdateEvent ev(res_);
+  const auto feed = [&](ExchangeId exchange, SymbolId symbol, uint64_t recvNs)
+  {
+    setupBookUpdate(ev, symbol, exchange, 100, 1, 101, 1);
+    ev.recvNs = MonoNanos{recvNs};
+    matrix.onBookUpdate(ev);
+  };
+  const auto hidden = [&]
+  {
+    std::string books;
+    for (const ExchangeId exchange : {0, 1})
+    {
+      for (const SymbolId symbol : {1, 2})
+      {
+        if (!matrix.bidForExchange(symbol, exchange).valid)
+        {
+          books += std::to_string(exchange) + "/" + std::to_string(symbol) + " ";
+        }
+      }
+    }
+    return books;
+  };
+  const auto feedAll = [&]
+  {
+    feed(0, 1, 1000);
+    feed(0, 2, 2000);
+    feed(1, 1, 2000);
+    feed(1, 2, 1000);
+  };
+
+  feedAll();
+  matrix.markStale(0, 1);
+  EXPECT_EQ(hidden(), "0/1 ");
+
+  feedAll();
+  matrix.markExchangeStale(1);
+  EXPECT_EQ(hidden(), "1/1 1/2 ");
+
+  feedAll();
+  matrix.checkStaleness(2100, 1100);
+  EXPECT_EQ(hidden(), "") << "exactly the threshold is not stale yet";
+  matrix.checkStaleness(2101, 1100);
+  EXPECT_EQ(hidden(), "0/1 1/2 ");
+}
+
+TEST_F(CompositeBookMatrixTest, CrossVenueQuotesFollowTheDeltas)
+{
+  CompositeBookMatrix<4> matrix;
+  BookUpdateEvent ev(res_);
+  const auto frame = [&](BookUpdateType type, ExchangeId exchange,
+                         std::vector<std::pair<int64_t, int64_t>> bids,
+                         std::vector<std::pair<int64_t, int64_t>> asks)
+  {
+    setupBookUpdate(ev, 1, exchange, 0, 0, 0, 0, type);
+    for (const auto& [price, qty] : bids)
+    {
+      ev.update.bids.emplace_back(Price::fromRaw(price), Quantity::fromRaw(qty));
+    }
+    for (const auto& [price, qty] : asks)
+    {
+      ev.update.asks.emplace_back(Price::fromRaw(price), Quantity::fromRaw(qty));
+    }
+    matrix.onBookUpdate(ev);
+  };
+  const auto expectBest = [&](int64_t bid, int64_t bidQty, ExchangeId bidExchange, int64_t ask,
+                              int64_t askQty, ExchangeId askExchange)
+  {
+    const auto bestBid = matrix.bestBid(1);
+    EXPECT_TRUE(bestBid.valid);
+    EXPECT_EQ(bestBid.priceRaw, bid);
+    EXPECT_EQ(bestBid.qtyRaw, bidQty);
+    EXPECT_EQ(bestBid.exchange, bidExchange);
+    const auto bestAsk = matrix.bestAsk(1);
+    EXPECT_TRUE(bestAsk.valid);
+    EXPECT_EQ(bestAsk.priceRaw, ask);
+    EXPECT_EQ(bestAsk.qtyRaw, askQty);
+    EXPECT_EQ(bestAsk.exchange, askExchange);
+    EXPECT_EQ(matrix.spreadRaw(1), ask - bid);
+  };
+
+  frame(BookUpdateType::SNAPSHOT, 0, {{100, 1}, {97, 2}}, {{104, 3}, {108, 4}});
+  frame(BookUpdateType::SNAPSHOT, 1, {{99, 5}, {98, 6}}, {{105, 7}, {106, 8}});
+  {
+    SCOPED_TRACE("snapshots");
+    expectBest(100, 1, 0, 104, 3, 0);
+    EXPECT_FALSE(matrix.hasArbitrageOpportunity(1));
+  }
+
+  // The best bid and the best ask of exchange 0 end.
+  frame(BookUpdateType::DELTA, 0, {{100, 0}}, {{104, 0}});
+  {
+    SCOPED_TRACE("exchange 1 takes over");
+    expectBest(99, 5, 1, 105, 7, 1);
+    EXPECT_FALSE(matrix.hasArbitrageOpportunity(1));
+  }
+
+  // A bid above the ask of the other exchange.
+  frame(BookUpdateType::DELTA, 0, {{107, 9}}, {});
+  {
+    SCOPED_TRACE("crossed venues");
+    expectBest(107, 9, 0, 105, 7, 1);
+    EXPECT_TRUE(matrix.hasArbitrageOpportunity(1));
+  }
+
+  // The asks it crossed end, one by one.
+  frame(BookUpdateType::DELTA, 1, {}, {{105, 0}});
+  {
+    SCOPED_TRACE("the next ask is still below the bid");
+    expectBest(107, 9, 0, 106, 8, 1);
+    EXPECT_TRUE(matrix.hasArbitrageOpportunity(1));
+  }
+  frame(BookUpdateType::DELTA, 1, {}, {{106, 0}});
+  {
+    SCOPED_TRACE("exchange 1 has no asks left");
+    expectBest(107, 9, 0, 108, 4, 0);
+    EXPECT_FALSE(matrix.hasArbitrageOpportunity(1));
+  }
+
+  frame(BookUpdateType::DELTA, 0, {}, {{108, 0}});
+  EXPECT_FALSE(matrix.bestAsk(1).valid);
+  EXPECT_FALSE(matrix.hasArbitrageOpportunity(1));
+  EXPECT_EQ(matrix.spreadRaw(1), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Random frames against a model with nothing clever in it.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+struct ModelBookSide
+{
+  struct Level
+  {
+    int64_t qty{0};
+    bool onlyTopSpokeOfIt{false};
+  };
+
+  Side side;
+  std::map<int64_t, Level> levels;
+
+  void apply(BookUpdateType type, const std::pmr::vector<BookLevel>& frame)
+  {
+    if (type == BookUpdateType::TOP_OF_BOOK)
+    {
+      applyTop(frame);
+      return;
+    }
+    if (type == BookUpdateType::SNAPSHOT)
+    {
+      levels.clear();
+    }
+    for (const auto& [price, qty] : frame)
+    {
+      if (price.raw() <= 0)
+      {
+        continue;
+      }
+      levels.erase(price.raw());
+      if (qty.raw() > 0)
+      {
+        levels[price.raw()] = {qty.raw(), false};
+      }
+    }
+  }
+
+  void applyTop(const std::pmr::vector<BookLevel>& frame)
+  {
+    if (frame.empty() || frame[0].price.raw() <= 0)
+    {
+      levels.clear();
+      return;
+    }
+    const int64_t touch = frame[0].price.raw();
+    std::erase_if(levels,
+                  [&](const auto& entry)
+                  {
+                    const auto& [price, level] = entry;
+                    const bool better = side == Side::BUY ? price > touch : price < touch;
+                    return better || (level.onlyTopSpokeOfIt && price != touch);
+                  });
+    const auto [it, isNew] = levels.try_emplace(touch, Level{0, true});
+    it->second.qty = frame[0].quantity.raw();
+  }
+
+  // Price and quantity, as the matrix reports them; zeros for an empty side.
+  std::pair<int64_t, int64_t> best() const
+  {
+    if (levels.empty())
+    {
+      return {0, 0};
+    }
+    const auto& [price, level] = side == Side::BUY ? *levels.rbegin() : *levels.begin();
+    return {price, level.qty};
+  }
+};
+
+// Few prices, so that the frames meet at the same levels.
+void fillRandomSide(std::mt19937& rng, BookUpdateType type, std::pmr::vector<BookLevel>& out)
+{
+  constexpr int64_t kPrices = 12;
+  out.clear();
+  const auto pick = [&](int64_t from, int64_t to)
+  { return from + static_cast<int64_t>(rng() % static_cast<uint32_t>(to - from + 1)); };
+  const auto add = [&](int64_t price, int64_t qty)
+  { out.emplace_back(Price::fromRaw(price), Quantity::fromRaw(qty)); };
+
+  switch (type)
+  {
+    case BookUpdateType::SNAPSHOT:
+    {
+      // Now and then a price is listed twice, is not a price or has no
+      // quantity. The list goes in one of the orders a venue may use.
+      const int64_t twice = pick(-1, 4 * kPrices);
+      for (int64_t price = -1; price <= kPrices; ++price)
+      {
+        for (int64_t left = price == twice ? 2 : pick(0, 2) == 0; left > 0; --left)
+        {
+          add(price, pick(-1, 9));
+        }
+      }
+      const int64_t order = pick(0, 2);
+      if (order == 1)
+      {
+        std::ranges::reverse(out);
+      }
+      else if (order == 2)
+      {
+        for (size_t i = out.size(); i > 1; --i)
+        {
+          std::swap(out[i - 1], out[rng() % i]);
+        }
+      }
+      break;
+    }
+    case BookUpdateType::DELTA:
+      for (int64_t left = pick(0, 4); left > 0; --left)
+      {
+        add(pick(-1, kPrices), pick(0, 1) * pick(-1, 9));
+      }
+      break;
+    case BookUpdateType::TOP_OF_BOOK:
+      if (pick(0, 15) != 0)
+      {
+        add(pick(0, 31) == 0 ? 0 : pick(1, kPrices), pick(1, 9));
+      }
+      break;
+  }
+}
+}  // namespace
+
+TEST_F(CompositeBookMatrixTest, QuotesMatchASimpleModelAfterEveryRandomFrame)
+{
+  constexpr uint32_t kSeeds = 150;
+  constexpr int kFrames = 300;
+  constexpr ExchangeId kExchanges = 2;
+
+  BookUpdateEvent ev(res_);
+  ev.update.symbol = 1;
+
+  for (uint32_t seed = 1; seed <= kSeeds; ++seed)
+  {
+    SCOPED_TRACE("seed " + std::to_string(seed));
+    std::mt19937 rng(seed);
+    CompositeBookMatrix<kExchanges> matrix;
+    std::array<ModelBookSide, kExchanges> bids{{{Side::BUY, {}}, {Side::BUY, {}}}};
+    std::array<ModelBookSide, kExchanges> asks{{{Side::SELL, {}}, {Side::SELL, {}}}};
+
+    for (int frame = 0; frame < kFrames; ++frame)
+    {
+      const uint32_t kind = rng() % 16;
+      ev.update.type = kind == 0  ? BookUpdateType::SNAPSHOT
+                       : kind < 6 ? BookUpdateType::TOP_OF_BOOK
+                                  : BookUpdateType::DELTA;
+      ev.sourceExchange = static_cast<ExchangeId>(rng() % kExchanges);
+      fillRandomSide(rng, ev.update.type, ev.update.bids);
+      fillRandomSide(rng, ev.update.type, ev.update.asks);
+
+      matrix.onBookUpdate(ev);
+      bids[ev.sourceExchange].apply(ev.update.type, ev.update.bids);
+      asks[ev.sourceExchange].apply(ev.update.type, ev.update.asks);
+
+      const auto same = [](const auto& quote, const std::pair<int64_t, int64_t>& expected)
+      {
+        return quote.valid == (expected.first != 0) &&
+               std::pair(quote.priceRaw, quote.qtyRaw) == expected;
+      };
+      for (ExchangeId ex = 0; ex < kExchanges; ++ex)
+      {
+        const auto bid = matrix.bidForExchange(1, ex);
+        const auto ask = matrix.askForExchange(1, ex);
+        ASSERT_TRUE(same(bid, bids[ex].best()))
+            << "frame " << frame << ", exchange " << ex << ": bid " << bid.qtyRaw << " at "
+            << bid.priceRaw << ", the model has " << bids[ex].best().second << " at "
+            << bids[ex].best().first;
+        ASSERT_TRUE(same(ask, asks[ex].best()))
+            << "frame " << frame << ", exchange " << ex << ": ask " << ask.qtyRaw << " at "
+            << ask.priceRaw << ", the model has " << asks[ex].best().second << " at "
+            << asks[ex].best().first;
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// One writer per exchange, any number of readers.
+// ---------------------------------------------------------------------------
+
+TEST_F(CompositeBookMatrixTest, ReadersSeeALiveQuoteWhileTheBooksChange)
+{
+  constexpr int kFrames = 100'000;
+  constexpr int64_t kLevels = 8;
+  constexpr ExchangeId kExchanges = 2;
+
+  // Bids of exchange 0 are at 100..107 and of exchange 1 at 110..117, asks at
+  // 207..200 and 217..210. The worst level never ends, so a side is never
+  // empty and a reader must see a valid quote at any moment.
+  const auto priceAt = [](Side side, ExchangeId ex, int64_t better)
+  { return (side == Side::BUY ? 100 + better : 200 + kLevels - 1 - better) + 10 * ex; };
+  const auto level = [&](Side side, ExchangeId ex, int64_t better, int64_t qty)
+  { return BookLevel{Price::fromRaw(priceAt(side, ex, better)), Quantity::fromRaw(qty)}; };
+
+  CompositeBookMatrix<kExchanges> matrix;
+  const auto snapshot = [&](BookUpdateEvent& ev, ExchangeId ex)
+  {
+    ev.clear();
+    ev.update.symbol = 1;
+    ev.sourceExchange = ex;
+    ev.update.type = BookUpdateType::SNAPSHOT;
+    ev.update.bids.push_back(level(Side::BUY, ex, 1, 2));
+    ev.update.bids.push_back(level(Side::BUY, ex, 0, 1));
+    ev.update.asks.push_back(level(Side::SELL, ex, 1, 2));
+    ev.update.asks.push_back(level(Side::SELL, ex, 0, 1));
+    matrix.onBookUpdate(ev);
+  };
+
+  // The readers expect a quote from the start.
+  for (ExchangeId ex = 0; ex < kExchanges; ++ex)
+  {
+    BookUpdateEvent ev(res_);
+    snapshot(ev, ex);
+  }
+
+  const auto write = [&](ExchangeId ex)
+  {
+    std::mt19937 rng(ex + 1u);
+    BookUpdateEvent ev(res_);
+    snapshot(ev, ex);
+    for (int frame = 0; frame < kFrames; ++frame)
+    {
+      const uint32_t kind = rng() % 8;
+      if (kind == 0)
+      {
+        snapshot(ev, ex);
+        continue;
+      }
+      ev.clear();
+      ev.update.type = kind < 3 ? BookUpdateType::TOP_OF_BOOK : BookUpdateType::DELTA;
+      for (const Side side : {Side::BUY, Side::SELL})
+      {
+        auto& levels = side == Side::BUY ? ev.update.bids : ev.update.asks;
+        const int64_t better = rng() % kLevels;
+        const bool ends = kind > 4 && better > 0;
+        levels.push_back(level(side, ex, better, ends ? 0 : 1 + rng() % 9));
+      }
+      matrix.onBookUpdate(ev);
+    }
+    snapshot(ev, ex);
+  };
+
+  // What is wrong with a quote, or nothing. A price and its quantity are two
+  // loads, so they may come from two frames: each is checked on its own.
+  const auto flaw = [&](Side side, const auto& quote) -> std::string
+  {
+    if (!quote.valid || quote.exchange >= kExchanges)
+    {
+      return "no quote";
+    }
+    const int64_t worst = priceAt(side, quote.exchange, 0);
+    const int64_t best = priceAt(side, quote.exchange, kLevels - 1);
+    if (quote.priceRaw < std::min(worst, best) || quote.priceRaw > std::max(worst, best))
+    {
+      return "price " + std::to_string(quote.priceRaw) + " of exchange " +
+             std::to_string(quote.exchange);
+    }
+    if (quote.qtyRaw < 1 || quote.qtyRaw > 9)
+    {
+      return "quantity " + std::to_string(quote.qtyRaw);
+    }
+    return {};
+  };
+
+  std::atomic<bool> written{false};
+  std::array<std::string, 2> flaws;
+  const auto read = [&](std::string& found)
+  {
+    do
+    {
+      for (const auto& quote : {matrix.bestBid(1), matrix.bidForExchange(1, 0),
+                                matrix.bidForExchange(1, 1)})
+      {
+        found = found.empty() ? flaw(Side::BUY, quote) : found;
+      }
+      for (const auto& quote : {matrix.bestAsk(1), matrix.askForExchange(1, 0),
+                                matrix.askForExchange(1, 1)})
+      {
+        found = found.empty() ? flaw(Side::SELL, quote) : found;
+      }
+      if (matrix.hasArbitrageOpportunity(1) || matrix.spreadRaw(1) <= 0)
+      {
+        found = "a bid at or above an ask";
+      }
+    } while (found.empty() && !written.load());
+  };
+
+  std::vector<std::thread> readers;
+  for (std::string& found : flaws)
+  {
+    readers.emplace_back(read, std::ref(found));
+  }
+  std::vector<std::thread> writers;
+  for (ExchangeId ex = 0; ex < kExchanges; ++ex)
+  {
+    writers.emplace_back(write, ex);
+  }
+  for (std::thread& writer : writers)
+  {
+    writer.join();
+  }
+  written = true;
+  for (std::thread& reader : readers)
+  {
+    reader.join();
+  }
+
+  for (const std::string& found : flaws)
+  {
+    EXPECT_EQ(found, "");
+  }
+  EXPECT_EQ(matrix.bestBid(1).priceRaw, priceAt(Side::BUY, 1, 1));
+  EXPECT_EQ(matrix.bestBid(1).qtyRaw, 2);
+  EXPECT_EQ(matrix.bestAsk(1).priceRaw, priceAt(Side::SELL, 0, 1));
+  EXPECT_EQ(matrix.bestAsk(1).qtyRaw, 2);
+}
+
+// For TSan: the first frame of a symbol makes its place in the table. The
+// relaxed flag makes the writer come second and orders nothing.
+TEST_F(CompositeBookMatrixTest, ReaderMayAskBeforeTheFirstFrameOfASymbol)
+{
+  CompositeBookMatrix<4> matrix;
+  std::atomic<bool> asked{false};
+  std::thread reader(
+      [&]
+      {
+        EXPECT_FALSE(matrix.bestBid(1).valid);
+        asked.store(true, std::memory_order_relaxed);
+      });
+  while (!asked.load(std::memory_order_relaxed))
+  {
+    std::this_thread::yield();
+  }
+
+  BookUpdateEvent ev(res_);
+  setupBookUpdate(ev, 1, 0, 100, 5, 101, 6);
+  matrix.onBookUpdate(ev);
+  reader.join();
+
+  EXPECT_EQ(matrix.bestBid(1).priceRaw, 100);
+}
+
+TEST_F(CompositeBookMatrixTest, ExchangesMayStartASymbolAtOnce)
+{
+  CompositeBookMatrix<2> matrix;
+  std::atomic<int> ready{0};
+  const auto write = [&](ExchangeId exchange)
+  {
+    BookUpdateEvent ev(res_);
+    setupBookUpdate(ev, 1, exchange, 100 + exchange, 5, 105 + exchange, 6);
+    ready.fetch_add(1, std::memory_order_relaxed);
+    while (ready.load(std::memory_order_relaxed) < 2)
+    {
+    }
+    matrix.onBookUpdate(ev);
+  };
+  std::thread other(write, ExchangeId{1});
+  write(ExchangeId{0});
+  other.join();
+
+  EXPECT_EQ(matrix.bestBid(1).priceRaw, 101);
+  EXPECT_EQ(matrix.bestAsk(1).priceRaw, 105);
+}
+
+// ---------------------------------------------------------------------------
+// Books of hundreds of levels.
+// ---------------------------------------------------------------------------
+
+class CompositeBookDeepTest : public CompositeBookDepthTest
+{
+ protected:
+  static constexpr int64_t kDepth = 500;
+  // Past 32 bits, and the prices lie across a point where the sign of their low
+  // 32 bits changes.
+  static constexpr int64_t kFar = (int64_t{12} << 32) + (int64_t{1} << 31) - kPrice;
+  static constexpr int64_t kQty = int64_t{5} << 32;
+
+  static Level level(int64_t behind)
+  {
+    return {(isBid() ? kFar : -kFar) + 100 - behind, kQty + behind};
+  }
+  static Levels book()
+  {
+    Levels levels;
+    for (int64_t i = 0; i < kDepth; ++i)
+    {
+      levels.push_back(level(i));
+    }
+    return levels;
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(Sides, CompositeBookDeepTest, ::testing::Values(Side::BUY, Side::SELL),
+                         [](const ::testing::TestParamInfo<Side>& info)
+                         { return info.param == Side::BUY ? "Bids" : "Asks"; });
+
+TEST_P(CompositeBookDeepTest, EveryLevelOfADeepSnapshotIsKept)
+{
+  std::mt19937 rng(1);
+  Levels worstFirst = book();
+  std::ranges::reverse(worstFirst);
+  Levels shuffled = book();
+  std::ranges::shuffle(shuffled, rng);
+
+  for (const Levels& listed : {book(), worstFirst, shuffled})
+  {
+    snapshot(listed);
+    const auto moved = [](int64_t i)
+    { return Level{level(i).first, level(i).second + (i % 3 == 0 ? 1000 : 0)}; };
+    for (int64_t i = 0; i < kDepth; i += 3)
+    {
+      delta({moved(i)});
+    }
+    for (int64_t i = 0; i < kDepth; ++i)
+    {
+      ASSERT_EQ(quote(), moved(i)) << i;
+      delta({{level(i).first, 0}});
+    }
+    EXPECT_EQ(quote(), kEmpty);
+  }
+}
+
+TEST_P(CompositeBookDeepTest, EveryLevelOfALongDeltaIsApplied)
+{
+  snapshot(book());
+
+  Levels ends;
+  for (int64_t i = 0; i < kDepth - 1; ++i)
+  {
+    ends.emplace_back(level(i).first, 0);
+  }
+  delta(ends);
+  EXPECT_EQ(quote(), level(kDepth - 1));
+}
+
+TEST_P(CompositeBookDeepTest, TopDropsAnyNumberOfBetterLevels)
+{
+  snapshot(book());
+
+  top({{level(400).first, 7}});
+  EXPECT_EQ(quote(), at(level(400).first, 7));
+  delta({{level(400).first, 0}});
+  EXPECT_EQ(quote(), level(401));
+}
+
+TEST_F(CompositeBookMatrixTest, EveryExchangeHasItsOwnDepth)
+{
+  constexpr ExchangeId kExchanges = 4;
+  CompositeBookMatrix<kExchanges> matrix;
+  BookUpdateEvent ev(res_);
+  for (ExchangeId ex = 0; ex < kExchanges; ++ex)
+  {
+    setupBookUpdate(ev, 1, ex, 100 + ex, 1 + ex, 200 + ex, 21 + ex);
+    ev.update.bids.emplace_back(Price::fromRaw(90 + ex), Quantity::fromRaw(11 + ex));
+    ev.update.asks.emplace_back(Price::fromRaw(210 + ex), Quantity::fromRaw(31 + ex));
+    matrix.onBookUpdate(ev);
+  }
+  for (ExchangeId ex = 0; ex < kExchanges; ++ex)
+  {
+    SCOPED_TRACE(ex);
+    EXPECT_EQ(matrix.bidForExchange(1, ex).priceRaw, 100 + ex);
+    EXPECT_EQ(matrix.askForExchange(1, ex).priceRaw, 200 + ex);
+    setupBookUpdate(ev, 1, ex, 100 + ex, 0, 200 + ex, 0, BookUpdateType::DELTA);
+    matrix.onBookUpdate(ev);
+    EXPECT_EQ(matrix.bidForExchange(1, ex).priceRaw, 90 + ex);
+    EXPECT_EQ(matrix.bidForExchange(1, ex).qtyRaw, 11 + ex);
+    EXPECT_EQ(matrix.askForExchange(1, ex).priceRaw, 210 + ex);
+    EXPECT_EQ(matrix.askForExchange(1, ex).qtyRaw, 31 + ex);
+  }
+  EXPECT_EQ(matrix.bestBid(1).exchange, 3);
+  EXPECT_EQ(matrix.bestAsk(1).exchange, 0);
+}
+
+TEST_F(CompositeBookMatrixTest, ExchangePastTheTableIsIgnored)
+{
+  CompositeBookMatrix<2> matrix;
+  BookUpdateEvent ev(res_);
+  // The state after the last exchange of symbol 1 is exchange 0 of symbol 2.
+  setupBookUpdate(ev, 2, 0, 50, 5, 60, 6);
+  matrix.onBookUpdate(ev);
+
+  for (const ExchangeId past : {ExchangeId{2}, ExchangeId{3}, InvalidExchangeId})
+  {
+    SCOPED_TRACE(past);
+    setupBookUpdate(ev, 1, past, 55, 9, 56, 9);
+    matrix.onBookUpdate(ev);
+    EXPECT_FALSE(matrix.bestBid(1).valid);
+    EXPECT_FALSE(matrix.bidForExchange(1, past).valid);
+    EXPECT_EQ(matrix.bestBid(2).priceRaw, 50);
+    EXPECT_EQ(matrix.bestAsk(2).priceRaw, 60);
+  }
+}
+
+TEST_F(CompositeBookMatrixTest, AnyFrameBringsAStaleBookBack)
+{
+  CompositeBookMatrix<2> matrix;
+  BookUpdateEvent ev(res_);
+  setupBookUpdate(ev, 1, 0, 100, 1, 200, 2);
+  matrix.onBookUpdate(ev);
+
+  matrix.markStale(0, 1);
+  EXPECT_FALSE(matrix.bestBid(1).valid);
+  BookUpdateEvent nothing(res_);
+  nothing.update.symbol = 1;
+  nothing.sourceExchange = 0;
+  nothing.update.type = BookUpdateType::DELTA;
+  matrix.onBookUpdate(nothing);
+  EXPECT_EQ(matrix.bestBid(1).priceRaw, 100);
+
+  matrix.markStale(0, 1);
+  setupBookUpdate(ev, 1, 0, 101, 3, 200, 2, BookUpdateType::TOP_OF_BOOK);
+  matrix.onBookUpdate(ev);
+  EXPECT_EQ(matrix.bestBid(1).priceRaw, 101);
+}
+
+TEST_F(CompositeBookMatrixTest, ReaderNeverSeesTheQuoteFromBeforeTheStaleMark)
+{
+  constexpr int64_t kRounds = 100'000;
+  CompositeBookMatrix<2> matrix;
+  std::atomic<int64_t> hiddenUpTo{0};  // the prices up to this one were marked stale
+
+  BookUpdateEvent ev(res_);
+  const auto snapshot = [&](int64_t price)
+  {
+    setupBookUpdate(ev, 1, 0, price, 1, price, 1);
+    matrix.onBookUpdate(ev);
+  };
+  snapshot(1);
+
+  int64_t old = 0;
+  std::thread reader(
+      [&]
+      {
+        for (int64_t hidden = 0; hidden < kRounds;)
+        {
+          hidden = hiddenUpTo.load(std::memory_order_acquire);
+          const auto bid = matrix.bidForExchange(1, 0);
+          old += bid.valid && bid.priceRaw <= hidden;
+          const auto ask = matrix.askForExchange(1, 0);
+          old += ask.valid && ask.priceRaw <= hidden;
+        }
+      });
+  for (int64_t round = 1; round <= kRounds; ++round)
+  {
+    matrix.markStale(0, 1);
+    hiddenUpTo.store(round, std::memory_order_release);
+    snapshot(round + 1);
+  }
+  reader.join();
+  EXPECT_EQ(old, 0);
+}
+
+// The price and the quantity are published one after the other.
+TEST_F(CompositeBookMatrixTest, QuoteOfASideThatComesAndGoesHasAQuantity)
+{
+  constexpr int kRounds = 100'000;
+  CompositeBookMatrix<2> matrix;
+  BookUpdateEvent quoted(res_);
+  setupBookUpdate(quoted, 1, 0, 100, 1, 200, 2);
+  BookUpdateEvent empty(res_);
+  empty.update.symbol = 1;
+  empty.sourceExchange = 0;
+  empty.update.type = BookUpdateType::SNAPSHOT;
+  matrix.onBookUpdate(quoted);
+
+  std::atomic<bool> done{false};
+  int64_t withoutQuantity = 0;
+  std::thread reader(
+      [&]
+      {
+        while (!done.load(std::memory_order_acquire))
+        {
+          for (const auto& quote : {matrix.bestBid(1), matrix.bestAsk(1),
+                                    matrix.bidForExchange(1, 0), matrix.askForExchange(1, 0)})
+          {
+            withoutQuantity += quote.valid && quote.qtyRaw == 0;
+          }
+        }
+      });
+  for (int round = 0; round < kRounds; ++round)
+  {
+    matrix.onBookUpdate(empty);
+    matrix.onBookUpdate(quoted);
+  }
+  done.store(true, std::memory_order_release);
+  reader.join();
+  EXPECT_EQ(withoutQuantity, 0);
 }
 
 // Writing an out-of-range symbol is guarded two ways, and both
@@ -766,6 +2059,29 @@ TEST_F(CompositeBookMatrixTest, OverflowSymbolDoesNotCorruptSymbolZero)
   ASSERT_TRUE(bidZero.valid);
   EXPECT_EQ(bidZero.priceRaw, 50 * 1'000'000LL)
       << "writing an out-of-range symbol must not corrupt symbol 0's data";
+}
+
+TEST_F(CompositeBookMatrixTest, SymbolsPastTheTableDisturbNoSymbolInIt)
+{
+  CompositeBookMatrix<4> matrix;
+  BookUpdateEvent ev(res_);
+
+  setupBookUpdate(ev, 255, 0, 50, 1, 51, 1);
+  matrix.onBookUpdate(ev);
+  for (const SymbolId past : {256u, 300u, 511u})
+  {
+    setupBookUpdate(ev, past, 0, 70, 1, 71, 1);
+    matrix.onBookUpdate(ev);
+    EXPECT_FALSE(matrix.bestBid(past).valid);
+    EXPECT_FALSE(matrix.bestAsk(past).valid);
+  }
+
+  for (SymbolId symbol = 0; symbol < 255; ++symbol)
+  {
+    EXPECT_FALSE(matrix.bestBid(symbol).valid) << symbol;
+  }
+  EXPECT_EQ(matrix.bestBid(255).priceRaw, 50) << "the last symbol with a place";
+  EXPECT_EQ(matrix.bestAsk(255).priceRaw, 51);
 }
 
 #else  // !NDEBUG
