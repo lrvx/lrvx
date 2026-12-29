@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -522,8 +523,11 @@ class BacktestRunner : public ISignalHandler
   // The book of every symbol as the tape has left it, for its delta records.
   replay::DeltaBookReplayer _books;
 
-  // Memory pool for book updates
-  std::unique_ptr<std::pmr::monotonic_buffer_resource> _pool;
+  // Keeps the memory of the last book event for the next one. Blocks above the
+  // limit go to the system every time, and libstdc++ puts it at 4 KiB by itself,
+  // which is 256 levels.
+  std::pmr::unsynchronized_pool_resource _bookMemory{
+      std::pmr::pool_options{.max_blocks_per_chunk = 0, .largest_required_pool_block = 1024 * 1024}};
 };
 
 }  // namespace lrvx

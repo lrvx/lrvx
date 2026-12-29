@@ -16,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <thread>
 
@@ -88,7 +89,11 @@ class ReplayConnector : public IReplaySource
   std::condition_variable _wake;
   bool _stopped{false};
 
-  std::unique_ptr<std::pmr::monotonic_buffer_resource> _pmr_resource;
+  // Keeps the memory of the last book event for the next one. Blocks above the
+  // limit go to the system every time, and libstdc++ puts it at 4 KiB by itself,
+  // which is 256 levels.
+  std::pmr::unsynchronized_pool_resource _book_memory{
+      std::pmr::pool_options{.max_blocks_per_chunk = 0, .largest_required_pool_block = 1024 * 1024}};
 };
 
 }  // namespace lrvx
