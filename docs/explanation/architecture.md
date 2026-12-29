@@ -333,24 +333,8 @@ flowchart LR
 
 `PaperBroker` runs the same `SimulatedExecutor` used in the realistic backtest, but on a live feed. `CcxtBroker` routes the same signals through a real exchange. Switching execution paths is a constructor change, not a code rewrite. See [Paper trading](../how-to/paper-trading.md) and [Connect lrvx to a CCXT exchange](../how-to/ccxt-adapter.md).
 
-## Control server
-
-An app can start an HTTP server next to its engine, so a script or an AI agent can read strategy state and place, cancel or flatten orders while the engine runs. A `read` token sees state, decisions and events. A `paper` token can also place orders for paper accounts. A `live` token can place orders for any account, each with a separate approval from the operator.
-
-```mermaid
-flowchart LR
-    CL[Script or AI agent] -->|HTTP, scoped token| SRV[ControlServer]
-    SRV -->|read| STATE[Strategy state<br/>decisions, events]
-    SRV -->|paper / live| EX[Executor]
-    OP[Operator] -->|approval for a live order| SRV
-    SRV --> AUDIT[Audit log]
-```
-
-See [Control a running engine over HTTP](../how-to/control-server.md).
-
 ## Next Steps
 
 - [The Disruptor Pattern](disruptor.md) — How event delivery works
 - [Memory Model](memory-model.md) — Zero-allocation design
-- [Control a running engine over HTTP](../how-to/control-server.md) — the control server
 - [First Strategy](../tutorials/first-strategy.md) — Write your first strategy

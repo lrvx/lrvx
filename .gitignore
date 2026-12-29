@@ -22,4 +22,3 @@ compile_commands.json
 /dist/
 
 *.egg-info/
-node/authoring/index.js

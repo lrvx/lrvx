@@ -130,12 +130,6 @@ docs/how-to/paper-trading.md
 # CLI usage. Runnable surface tested by python/tests/test_bundle.py.
 docs/how-to/reproducibility-bundles.md
 
-# How-to: control server — ControlServer setup around an app the reader
-# has, plus the event-log pattern. The server contract is exercised by
-# python/tests/test_control_server.py and python/tests/test_event_log.py
-# end-to-end against an HTTP server.
-docs/how-to/control-server.md
-
 # How-to: lookahead detector — code samples are short illustrative
 # bug-vs-clean snippets used as test fixtures inside test_lookahead.py.
 docs/how-to/lookahead-detector.md

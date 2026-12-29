@@ -424,7 +424,6 @@ Returns a `lrvx.Stats` object. Fields are readable as attributes or via `stats["
 - [Paper trading](../how-to/paper-trading.md) — same strategy class against a live feed
 - [Connect lrvx to a CCXT exchange](../how-to/ccxt-adapter.md) — promote to live
 - [Inspect a tape and run in the replay viewer](../how-to/replay-viewer.md)
-- [Control a running engine over HTTP](../how-to/control-server.md) — place orders and read state from another process
 - [Grid Search](../how-to/grid-search.md) — parameter optimization
 
 ==============================================================================
@@ -662,8 +661,6 @@ Python module.
   promote to live.
 - [Inspect a tape and run in the replay viewer](../how-to/replay-viewer.md) —
   visualize what your strategy did.
-- [Control a running engine over HTTP](../how-to/control-server.md) —
-  place orders and read state from a script or an AI agent.
 - [Indicators reference](../reference/python/indicators.md) — full indicator API.
 - [Python package guide](../bindings/python.md) — vectorised engine, live runner, paper and live brokers.
 - [Backtesting how-to](../how-to/backtest.md).
@@ -2159,7 +2156,6 @@ Solve specific problems. Assumes you know the basics.
 | [Sweep a signal over a tape](strategy-pump.md) | Monomorphic replay for indicator studies and parameter sweeps |
 | [Realistic fills](backtest-realistic-fills.md) | Slippage, queue position, partial fills |
 | [Record and replay tapes](tape-record.md) | Capture live market data to `.lrvx`, replay deterministically |
-| [Run a paper engine (`lrvx engine sim`)](engine-sim.md) | Replay a tape through a strategy behind a control server an agent can drive |
 | [Merge multiple tapes on read](multi-tape.md) | Cross-exchange research over N tapes with symbols rekeyed into one global id space |
 | [Aggregate tape events in a single pass](aggregate-tape-events.md) | Run a panel of streaming aggregators over a tape without materialising it |
 | [Import Binance public archives](import-binance-archive.md) | Convert `data.binance.vision` aggTrades zips into a `.lrvx` tape |
@@ -2223,7 +2219,6 @@ Solve specific problems. Assumes you know the basics.
 | [Route, arb, and ingest DEX pools](route-and-arb-dex-pools.md) | Multi-hop routing, arb detection, and pool-tape replay |
 | [Paper trading](paper-trading.md) | Drive a strategy off live data but route orders to a simulator |
 | [Reproducibility bundles](reproducibility-bundles.md) | Pack strategy + tape + expected output into a single tarball; replay and compare the fills field by field |
-| [Control a running engine over HTTP](control-server.md) | Place, cancel and flatten, flip the kill switch and read strategy state from a script or an AI agent, with a token for each |
 | [Lookahead-bias detector](lookahead-detector.md) | Static-analysis lint that flags `.shift(-N)`, forward-index arithmetic, future-named attributes |
 | [Portfolio-level risk aggregator](portfolio-risk.md) | Combine PnL and exposure across N strategies; portfolio-level kill switch on drawdown / loss / gross / concentration |
 | [Backtest with latency](backtest-with-latency.md) | Add feed / order / fill latency samples to a backtest for HFT-grade fill realism |
@@ -11271,7 +11266,7 @@ runner.stop()
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
 | `drain()` | Wait until a threaded runner's strategies have been handed everything published so far |
-| `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. Returns a dict of counts. `lrvx engine sim` is built on it: see [What the simulator sees and does](../../how-to/engine-sim.md#what-the-simulator-sees-and-does) |
+| `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
 While an executor or a pre-trade gate is attached the runner keeps every order that can rest and passed the gates, by id: a strategy's `modify_order` is judged against that order, and reaches `Executor.replace` as it with its price and quantity changed. Call `order_closed(order_id)` from wherever the host learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A fill reported with `on_order_event` is counted on the entry and does not drop it, not even the last one, so a host that never calls `order_closed` lets the record grow. That goes for a host that has gates and routes its orders from `on_signal`, without an executor, as well. A `cancel_order` from the strategy drops the entry by itself, and market, IOC and FOK orders are never kept. Attaching, detaching or swapping an executor empties the record; so do, without an executor, attaching the first gate and detaching the last one.
@@ -14802,26 +14797,10 @@ flowchart LR
 
 `PaperBroker` runs the same `SimulatedExecutor` used in the realistic backtest, but on a live feed. `CcxtBroker` routes the same signals through a real exchange. Switching execution paths is a constructor change, not a code rewrite. See [Paper trading](../how-to/paper-trading.md) and [Connect lrvx to a CCXT exchange](../how-to/ccxt-adapter.md).
 
-## Control server
-
-An app can start an HTTP server next to its engine, so a script or an AI agent can read strategy state and place, cancel or flatten orders while the engine runs. A `read` token sees state, decisions and events. A `paper` token can also place orders for paper accounts. A `live` token can place orders for any account, each with a separate approval from the operator.
-
-```mermaid
-flowchart LR
-    CL[Script or AI agent] -->|HTTP, scoped token| SRV[ControlServer]
-    SRV -->|read| STATE[Strategy state<br/>decisions, events]
-    SRV -->|paper / live| EX[Executor]
-    OP[Operator] -->|approval for a live order| SRV
-    SRV --> AUDIT[Audit log]
-```
-
-See [Control a running engine over HTTP](../how-to/control-server.md).
-
 ## Next Steps
 
 - [The Disruptor Pattern](disruptor.md) — How event delivery works
 - [Memory Model](memory-model.md) — Zero-allocation design
-- [Control a running engine over HTTP](../how-to/control-server.md) — the control server
 - [First Strategy](../tutorials/first-strategy.md) — Write your first strategy
 
 ------------------------------------------------------------------------------

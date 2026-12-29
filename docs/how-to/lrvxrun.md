@@ -82,7 +82,7 @@ Every record carries two timestamps:
 
 To line up a trace against the tape that produced it, merge on `feed_ts_ns`. To inspect strategy behavior on its own wall clock (latency between feed event and decision, for instance), order by `run_ts_ns`. A diff tool comparing two runs against the same tape uses `feed_ts_ns` as the alignment key.
 
-If a record was not triggered by a specific tape event (a periodic rebalance, a manual order from a control plane), set `feed_ts_ns = 0`.
+If a record was not triggered by a specific tape event (a periodic rebalance, an order placed by hand), set `feed_ts_ns = 0`.
 
 ## Reading back
 
