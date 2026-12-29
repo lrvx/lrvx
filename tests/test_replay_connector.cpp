@@ -498,6 +498,41 @@ TEST_F(ReplayPaceTest, SeekAfterTheEndPlaysFromThere)
   EXPECT_TRUE(replay->isFinished());
 }
 
+TEST_F(ReplayPaceTest, DataRangeIsRightWhileTheTapeIsSoughtAfterItsEnd)
+{
+  record({0, kSecond, 2 * kSecond});
+
+  auto replay = replayAt(ReplaySpeed::max());
+  replay->start();
+  ASSERT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+
+  std::atomic<bool> done{false};
+  std::atomic<int> seeks{0};
+  std::thread seeker([&]
+                     {
+                       while (!done.load())
+                       {
+                         replay->seekTo(kStart);
+                         ++seeks;
+                         waitFor([&]
+                                 { return replay->isFinished(); });
+                       } });
+
+  int wrong = 0;
+  int answers = 0;
+  for (; answers < 1000 || seeks.load() < 50; ++answers)
+  {
+    const auto range = replay->dataRange();
+    wrong += !range || range->start_ns != kStart || range->end_ns != kStart + 2 * kSecond;
+  }
+  done = true;
+  seeker.join();
+  EXPECT_EQ(wrong, 0) << "of " << answers;
+
+  replay->stop();
+}
+
 TEST_F(ReplayPaceTest, SeekDuringAPauseTakesEffectAtOnce)
 {
   record({0, kHour});

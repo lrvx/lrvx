@@ -64,8 +64,8 @@ void ReplayConnector::start()
     }
     _stopped = false;
     _finished.store(false);
+    _reader = std::move(reader);
   }
-  _reader = std::move(reader);
 
   _replay_thread = makeThread("lrvx.replay.connector", [this]
                               { replayLoop(); });
@@ -84,6 +84,7 @@ void ReplayConnector::stop()
   {
     _replay_thread.join();
   }
+  std::lock_guard lock(_mutex);
   _reader.reset();
 }
 
@@ -155,7 +156,9 @@ void ReplayConnector::replayLoop()
     {
       if (reopen)
       {
-        _reader = openReader();
+        auto reader = openReader();
+        std::lock_guard guard(_mutex);
+        _reader = std::move(reader);
       }
       reopen = true;
       replayFrom(from_ts);
@@ -290,6 +293,7 @@ void ReplayConnector::emitBookFromRecord(const replay::BookRecordHeader& header,
 
 std::optional<TimeRange> ReplayConnector::dataRange() const
 {
+  std::lock_guard lock(_mutex);
   if (!_reader)
   {
     return std::nullopt;

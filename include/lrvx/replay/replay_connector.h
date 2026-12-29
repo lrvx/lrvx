@@ -82,7 +82,9 @@ class ReplayConnector : public IReplaySource
   // The replay thread waits on _wake, for the next event or, after the last
   // one, for a seek. _running, _seek_target and _speed_multiplier change under
   // _mutex, so that no change is missed; the replay reads them without it.
-  std::mutex _mutex;
+  // _reader is replaced under _mutex too, because dataRange() reads it on the
+  // caller's thread.
+  mutable std::mutex _mutex;
   std::condition_variable _wake;
   bool _stopped{false};
 
