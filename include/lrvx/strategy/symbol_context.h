@@ -106,14 +106,23 @@ struct SymbolContext
     return posQty * (markPx - entryPx);
   }
 
+  // Marked at the mid of the touch, or at the last trade while a side has no
+  // quote. Empty with neither.
   [[nodiscard]] std::optional<double> unrealizedPnl() const noexcept
   {
-    auto midOpt = mid();
-    if (!midOpt)
+    if (position.isZero())
+    {
+      return 0.0;
+    }
+    if (const auto mid = touchMid())
+    {
+      return unrealizedPnl(*mid);
+    }
+    if (lastTradePrice.isZero())
     {
       return std::nullopt;
     }
-    return unrealizedPnl(*midOpt);
+    return unrealizedPnl(lastTradePrice);
   }
 
   bool isLong() const noexcept { return position.raw() > 0; }

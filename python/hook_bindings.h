@@ -7,18 +7,17 @@
  * license information.
  */
 
-// pybind11 wrappers for the C-ABI extension hooks.
+// pybind11 wrappers for the extension hooks.
 //
 // Pattern (used for every hook):
 //
 //   PyXxx           — Pythonic base class users subclass; virtual methods.
 //   PyXxxTrampoline — pybind11 trampoline for PYBIND11_OVERRIDE dispatch.
-//   xxxBridge*      — C-ABI callbacks that acquire the GIL, invoke virtual.
-//   PyXxxOwner      — RAII over LrvxXxxHandle; non-copyable.
+//   PyXxxCxxAdapter — the engine interface over a shared_ptr to a PyXxx; takes
+//                     the GIL and contains what Python raises.
 //
-// PyRunner / PyBacktestRunner own the Owner, holding both the C-ABI handle
-// and a shared_ptr to the Python object so it survives the engine's
-// non-owning use of `user_data`.
+// A live runner puts its gates and observers to functions of a Signal, not to
+// interfaces: gateOf() and observerOf() make those from a hook.
 
 #pragma once
 
@@ -28,23 +27,31 @@
 
 #include "bindings_common.h"
 #include "callback_guard.h"
-#include "lrvx/capi/lrvx_capi.h"
-#include "lrvx/capi/order_type_names.hpp"
 #include "lrvx/common.h"
 #include "lrvx/execution/abstract_execution_listener.h"
 #include "lrvx/execution/abstract_executor.h"
 #include "lrvx/execution/exchange_capabilities.h"
 #include "lrvx/execution/order.h"
+#include "lrvx/execution/order_type_names.h"
 #include "lrvx/killswitch/abstract_killswitch.h"
+#include "lrvx/live/market_data_recorder.h"
+#include "lrvx/live/signal_path.h"
 #include "lrvx/log/console_logger.h"
+#include "lrvx/log/log.h"
 #include "lrvx/metrics/abstract_pnl_tracker.h"
 #include "lrvx/risk/abstract_risk_manager.h"
 #include "lrvx/validation/abstract_order_validator.h"
 #include "run_lease.h"
 #include "types_bindings.h"
 
+#include <algorithm>
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -53,7 +60,7 @@ namespace py = pybind11;
 namespace lrvx
 {
 
-// ── Shared Py-side mirrors of C-ABI structs ─────────────────────────────
+// ── Shared Py-side mirrors of engine structs ────────────────────────────
 
 struct PyOrder
 {
@@ -80,72 +87,6 @@ struct PyOrder
   int64_t exchange_ts_ns{0};
 };
 
-inline PyOrder pyOrderFromC(const LrvxOrder* o)
-{
-  static constexpr const char* kTif[] = {"gtc", "ioc", "fok", "gtd", "post_only"};
-  PyOrder po{};
-  po.id = o->id;
-  po.client_order_id = o->client_order_id;
-  po.symbol = o->symbol;
-  po.strategy_id = o->strategy_id;
-  po.order_tag = o->order_tag;
-  po.side = o->side == 0 ? "buy" : "sell";
-  po.order_type = lrvx::capi::orderTypeNameLower(o->type);
-  po.time_in_force = o->time_in_force < 5 ? kTif[o->time_in_force] : "unknown";
-  po.reduce_only = (o->flags & 0x01) != 0;
-  po.close_position = (o->flags & 0x02) != 0;
-  po.post_only = (o->flags & 0x04) != 0;
-  po.price = static_cast<double>(o->price_raw) / 1e8;
-  po.quantity = static_cast<double>(o->quantity_raw) / 1e8;
-  po.filled_quantity = static_cast<double>(o->filled_quantity_raw) / 1e8;
-  po.trigger_price = static_cast<double>(o->trigger_price_raw) / 1e8;
-  po.trailing_offset = static_cast<double>(o->trailing_offset_raw) / 1e8;
-  // The struct has no field for it: read while the callback that was handed
-  // `o` is still running.
-  po.trailing_bps = lrvx_order_trailing_bps(o);
-  po.created_at_ns = o->created_at_ns;
-  po.exchange_ts_ns = o->exchange_ts_ns;
-  return po;
-}
-
-inline LrvxOrder cOrderFromPy(const PyOrder& po)
-{
-  LrvxOrder o{};
-  o.id = po.id;
-  o.client_order_id = po.client_order_id;
-  o.symbol = po.symbol;
-  o.strategy_id = po.strategy_id;
-  o.order_tag = po.order_tag;
-  o.side = parseSide(po.side) == lrvx::Side::BUY ? 0u : 1u;
-  if (!lrvx::capi::orderTypeCodeFromName(po.order_type, &o.type))
-  {
-    throw pybind11::value_error(lrvx::capi::unknownOrderTypeMessage(po.order_type));
-  }
-  o.time_in_force = static_cast<uint8_t>(parseTimeInForceWithExpiry(po.time_in_force));
-  uint8_t flags = 0;
-  if (po.reduce_only)
-  {
-    flags |= 0x01;
-  }
-  if (po.close_position)
-  {
-    flags |= 0x02;
-  }
-  if (po.post_only)
-  {
-    flags |= 0x04;
-  }
-  o.flags = flags;
-  o.price_raw = static_cast<int64_t>(std::llround((po.price) * 1e8));
-  o.quantity_raw = static_cast<int64_t>(std::llround((po.quantity) * 1e8));
-  o.filled_quantity_raw = static_cast<int64_t>(std::llround((po.filled_quantity) * 1e8));
-  o.trigger_price_raw = static_cast<int64_t>(std::llround((po.trigger_price) * 1e8));
-  o.trailing_offset_raw = static_cast<int64_t>(std::llround((po.trailing_offset) * 1e8));
-  o.created_at_ns = po.created_at_ns;
-  o.exchange_ts_ns = po.exchange_ts_ns;
-  return o;
-}
-
 struct PyExchangeCapabilities
 {
   bool stop_market{false};
@@ -165,57 +106,14 @@ struct PyExchangeCapabilities
   bool batch_submit{false};
 };
 
-inline LrvxExchangeCapabilities cCapsFromPy(const PyExchangeCapabilities& p)
-{
-  LrvxExchangeCapabilities c{};
-  c.supports_stop_market = p.stop_market ? 1 : 0;
-  c.supports_stop_limit = p.stop_limit ? 1 : 0;
-  c.supports_take_profit_market = p.take_profit_market ? 1 : 0;
-  c.supports_take_profit_limit = p.take_profit_limit ? 1 : 0;
-  c.supports_trailing_stop = p.trailing_stop ? 1 : 0;
-  c.supports_iceberg = p.iceberg ? 1 : 0;
-  c.supports_oco = p.oco ? 1 : 0;
-  c.supports_gtc = p.gtc ? 1 : 0;
-  c.supports_ioc = p.ioc ? 1 : 0;
-  c.supports_fok = p.fok ? 1 : 0;
-  c.supports_gtd = p.gtd ? 1 : 0;
-  c.supports_post_only = p.post_only ? 1 : 0;
-  c.supports_reduce_only = p.reduce_only ? 1 : 0;
-  c.supports_close_position = p.close_position ? 1 : 0;
-  c.supports_batch_submit = p.batch_submit ? 1 : 0;
-  return c;
-}
-
-inline PyExchangeCapabilities pyCapsFromC(const LrvxExchangeCapabilities& c)
-{
-  PyExchangeCapabilities p{};
-  p.stop_market = c.supports_stop_market != 0;
-  p.stop_limit = c.supports_stop_limit != 0;
-  p.take_profit_market = c.supports_take_profit_market != 0;
-  p.take_profit_limit = c.supports_take_profit_limit != 0;
-  p.trailing_stop = c.supports_trailing_stop != 0;
-  p.iceberg = c.supports_iceberg != 0;
-  p.oco = c.supports_oco != 0;
-  p.gtc = c.supports_gtc != 0;
-  p.ioc = c.supports_ioc != 0;
-  p.fok = c.supports_fok != 0;
-  p.gtd = c.supports_gtd != 0;
-  p.post_only = c.supports_post_only != 0;
-  p.reduce_only = c.supports_reduce_only != 0;
-  p.close_position = c.supports_close_position != 0;
-  p.batch_submit = c.supports_batch_submit != 0;
-  return p;
-}
-
 // ── Helper: invoke Python callback under GIL, contain exceptions ────────
 //
-// Hooks fire from C-ABI consumer threads (live engine) or the publisher
+// Hooks fire from the consumer threads of a live engine or the publisher
 // thread (sync runner). Either way we must hold the GIL while invoking
-// virtual dispatch. An exception from Python is contained here and its
-// text is reported through the engine log — propagating it across the C
-// ABI boundary is undefined behaviour. callback_guard.h states the whole
-// policy. Returns true when the callback completed; `source` names it in
-// the report and defaults to the enclosing bridge function.
+// virtual dispatch. An exception from Python is contained here and its text
+// is reported through the engine log. callback_guard.h states the whole
+// policy. Returns true when the callback completed; `source` names it in the
+// report and defaults to the enclosing function.
 
 template <typename Fn>
 inline bool invokeUnderGil(Fn fn, const char* source = nullptr,
@@ -244,40 +142,6 @@ class PyPnLTrackerTrampoline : public PyPnLTracker
   }
 };
 
-inline void pnlOnSignalBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyPnLTracker*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_signal(pySignalFromC(sig)); });
-}
-
-class PyPnLTrackerOwner
-{
- public:
-  explicit PyPnLTrackerOwner(std::shared_ptr<PyPnLTracker> delegate)
-      : _delegate(std::move(delegate))
-  {
-    LrvxPnLTrackerCallbacks cb{};
-    cb.on_signal = pnlOnSignalBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_pnl_tracker_create(cb);
-  }
-  ~PyPnLTrackerOwner()
-  {
-    if (_handle)
-    {
-      lrvx_pnl_tracker_destroy(_handle);
-    }
-  }
-  PyPnLTrackerOwner(const PyPnLTrackerOwner&) = delete;
-  PyPnLTrackerOwner& operator=(const PyPnLTrackerOwner&) = delete;
-  LrvxPnLTrackerHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyPnLTracker> _delegate;
-  LrvxPnLTrackerHandle _handle{nullptr};
-};
-
 // ── StorageSink hook ────────────────────────────────────────────────────
 
 class PyStorageSink
@@ -295,40 +159,6 @@ class PyStorageSinkTrampoline : public PyStorageSink
   {
     PYBIND11_OVERRIDE(void, PyStorageSink, store, sig);
   }
-};
-
-inline void storageStoreBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyStorageSink*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->store(pySignalFromC(sig)); });
-}
-
-class PyStorageSinkOwner
-{
- public:
-  explicit PyStorageSinkOwner(std::shared_ptr<PyStorageSink> delegate)
-      : _delegate(std::move(delegate))
-  {
-    LrvxStorageSinkCallbacks cb{};
-    cb.store = storageStoreBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_storage_sink_create(cb);
-  }
-  ~PyStorageSinkOwner()
-  {
-    if (_handle)
-    {
-      lrvx_storage_sink_destroy(_handle);
-    }
-  }
-  PyStorageSinkOwner(const PyStorageSinkOwner&) = delete;
-  PyStorageSinkOwner& operator=(const PyStorageSinkOwner&) = delete;
-  LrvxStorageSinkHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyStorageSink> _delegate;
-  LrvxStorageSinkHandle _handle{nullptr};
 };
 
 // ── RiskManager hook ────────────────────────────────────────────────────
@@ -351,46 +181,6 @@ class PyRiskManagerTrampoline : public PyRiskManager
   }
 };
 
-inline uint8_t riskAllowBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyRiskManager*>(ud);
-  // Deny unless the callable says otherwise: a gate that raised, or
-  // answered with something that is not a bool, did not let the signal
-  // through. See callback_guard.h.
-  uint8_t result = kGateDenied;
-  invokeUnderGil([&]
-                 { result = py_obj->allow(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-                 "RiskManager.allow");
-  return result;
-}
-
-class PyRiskManagerOwner
-{
- public:
-  explicit PyRiskManagerOwner(std::shared_ptr<PyRiskManager> delegate)
-      : _delegate(std::move(delegate))
-  {
-    LrvxRiskManagerCallbacks cb{};
-    cb.allow = riskAllowBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_risk_manager_create(cb);
-  }
-  ~PyRiskManagerOwner()
-  {
-    if (_handle)
-    {
-      lrvx_risk_manager_destroy(_handle);
-    }
-  }
-  PyRiskManagerOwner(const PyRiskManagerOwner&) = delete;
-  PyRiskManagerOwner& operator=(const PyRiskManagerOwner&) = delete;
-  LrvxRiskManagerHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyRiskManager> _delegate;
-  LrvxRiskManagerHandle _handle{nullptr};
-};
-
 // ── KillSwitch hook ─────────────────────────────────────────────────────
 
 class PyKillSwitch
@@ -409,46 +199,6 @@ class PyKillSwitchTrampoline : public PyKillSwitch
   {
     PYBIND11_OVERRIDE(bool, PyKillSwitch, check, sig);
   }
-};
-
-inline uint8_t killCheckBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyKillSwitch*>(ud);
-  // Deny unless the callable says otherwise: a gate that raised, or
-  // answered with something that is not a bool, did not let the signal
-  // through. See callback_guard.h.
-  uint8_t result = kGateDenied;
-  invokeUnderGil([&]
-                 { result = py_obj->check(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-                 "KillSwitch.check");
-  return result;
-}
-
-class PyKillSwitchOwner
-{
- public:
-  explicit PyKillSwitchOwner(std::shared_ptr<PyKillSwitch> delegate)
-      : _delegate(std::move(delegate))
-  {
-    LrvxKillSwitchCallbacks cb{};
-    cb.check = killCheckBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_kill_switch_create(cb);
-  }
-  ~PyKillSwitchOwner()
-  {
-    if (_handle)
-    {
-      lrvx_kill_switch_destroy(_handle);
-    }
-  }
-  PyKillSwitchOwner(const PyKillSwitchOwner&) = delete;
-  PyKillSwitchOwner& operator=(const PyKillSwitchOwner&) = delete;
-  LrvxKillSwitchHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyKillSwitch> _delegate;
-  LrvxKillSwitchHandle _handle{nullptr};
 };
 
 // ── OrderValidator hook ─────────────────────────────────────────────────
@@ -470,46 +220,6 @@ class PyOrderValidatorTrampoline : public PyOrderValidator
   }
 };
 
-inline uint8_t orderValidateBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyOrderValidator*>(ud);
-  // Deny unless the callable says otherwise: a gate that raised, or
-  // answered with something that is not a bool, did not let the signal
-  // through. See callback_guard.h.
-  uint8_t result = kGateDenied;
-  invokeUnderGil([&]
-                 { result = py_obj->validate(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-                 "OrderValidator.validate");
-  return result;
-}
-
-class PyOrderValidatorOwner
-{
- public:
-  explicit PyOrderValidatorOwner(std::shared_ptr<PyOrderValidator> delegate)
-      : _delegate(std::move(delegate))
-  {
-    LrvxOrderValidatorCallbacks cb{};
-    cb.validate = orderValidateBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_order_validator_create(cb);
-  }
-  ~PyOrderValidatorOwner()
-  {
-    if (_handle)
-    {
-      lrvx_order_validator_destroy(_handle);
-    }
-  }
-  PyOrderValidatorOwner(const PyOrderValidatorOwner&) = delete;
-  PyOrderValidatorOwner& operator=(const PyOrderValidatorOwner&) = delete;
-  LrvxOrderValidatorHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyOrderValidator> _delegate;
-  LrvxOrderValidatorHandle _handle{nullptr};
-};
-
 // ── MarketDataRecorder hook ─────────────────────────────────────────────
 
 class PyMarketDataRecorderHook
@@ -529,11 +239,6 @@ class PyMarketDataRecorderHook
                            int64_t /*ts_ns*/) {}
   virtual void on_start() {}
   virtual void on_stop() {}
-
-  // Set when the hook is attached: whether a subclass defines on_book_top.
-  // A hook that does not is not called for tops at all, so it pays no GIL
-  // round trip per top.
-  bool wants_book_top{false};
 };
 
 class PyMarketDataRecorderHookTrampoline : public PyMarketDataRecorderHook
@@ -565,112 +270,6 @@ class PyMarketDataRecorderHookTrampoline : public PyMarketDataRecorderHook
   {
     PYBIND11_OVERRIDE(void, PyMarketDataRecorderHook, on_stop);
   }
-};
-
-inline void recOnTradeBridge(void* ud, const LrvxTradeData* t)
-{
-  auto* py_obj = static_cast<PyMarketDataRecorderHook*>(ud);
-  invokeUnderGil([&]
-                 {
-    PyTradeData pt{};
-    pt.symbol = t->symbol;
-    pt.price = static_cast<double>(t->price_raw) / 1e8;
-    pt.quantity = static_cast<double>(t->quantity_raw) / 1e8;
-    pt.is_buy = t->is_buy != 0;
-    pt.exchange_ts_ns = t->exchange_ts_ns;
-    py_obj->on_trade(pt); });
-}
-
-inline void recOnBookBridge(void* ud, uint32_t symbol, uint8_t is_snap,
-                            const LrvxBookLevel* bids, uint32_t n_bids,
-                            const LrvxBookLevel* asks, uint32_t n_asks,
-                            int64_t ts)
-{
-  auto* py_obj = static_cast<PyMarketDataRecorderHook*>(ud);
-  // The byte is 1 snapshot, 0 delta, 2 top-of-book. on_book_update's
-  // signature is a bool, so a top goes to on_book_top instead, and only
-  // when the hook defines it; one that does not skips tops the way an old
-  // reader skips the frame.
-  if (is_snap == 2)
-  {
-    if (!py_obj->wants_book_top)
-    {
-      return;
-    }
-    invokeUnderGil([&]
-                   {
-      auto level = [](const LrvxBookLevel* l, uint32_t n) -> std::optional<std::pair<double, double>>
-      {
-        if (n == 0)
-        {
-          return std::nullopt;
-        }
-        return std::make_pair(static_cast<double>(l[0].price_raw) / 1e8,
-                              static_cast<double>(l[0].quantity_raw) / 1e8);
-      };
-      py_obj->on_book_top(symbol, level(bids, n_bids), level(asks, n_asks), ts); },
-                   "MarketDataRecorderHook.on_book_top");
-    return;
-  }
-  invokeUnderGil([&]
-                 {
-    std::vector<std::pair<double, double>> b, a;
-    b.reserve(n_bids);
-    a.reserve(n_asks);
-    for (uint32_t i = 0; i < n_bids; ++i){
-      b.emplace_back(static_cast<double>(bids[i].price_raw) / 1e8,
-                     static_cast<double>(bids[i].quantity_raw) / 1e8);
-}
-    for (uint32_t i = 0; i < n_asks; ++i){
-      a.emplace_back(static_cast<double>(asks[i].price_raw) / 1e8,
-                     static_cast<double>(asks[i].quantity_raw) / 1e8);
-}
-    py_obj->on_book_update(symbol, is_snap != 0, b, a, ts); });
-}
-
-inline void recOnStartBridge(void* ud)
-{
-  auto* py_obj = static_cast<PyMarketDataRecorderHook*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_start(); });
-}
-inline void recOnStopBridge(void* ud)
-{
-  auto* py_obj = static_cast<PyMarketDataRecorderHook*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_stop(); });
-}
-
-class PyMarketDataRecorderHookOwner
-{
- public:
-  explicit PyMarketDataRecorderHookOwner(std::shared_ptr<PyMarketDataRecorderHook> delegate)
-      : _delegate(std::move(delegate))
-  {
-    // Called from Python (set_market_data_recorder), so the GIL is held.
-    _delegate->wants_book_top = static_cast<bool>(py::get_override(_delegate.get(), "on_book_top"));
-    LrvxMarketDataRecorderCallbacks cb{};
-    cb.on_trade = recOnTradeBridge;
-    cb.on_book_update = recOnBookBridge;
-    cb.on_start = recOnStartBridge;
-    cb.on_stop = recOnStopBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_market_data_recorder_create(cb);
-  }
-  ~PyMarketDataRecorderHookOwner()
-  {
-    if (_handle)
-    {
-      lrvx_market_data_recorder_destroy(_handle);
-    }
-  }
-  PyMarketDataRecorderHookOwner(const PyMarketDataRecorderHookOwner&) = delete;
-  PyMarketDataRecorderHookOwner& operator=(const PyMarketDataRecorderHookOwner&) = delete;
-  LrvxMarketDataRecorderHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyMarketDataRecorderHook> _delegate;
-  LrvxMarketDataRecorderHandle _handle{nullptr};
 };
 
 // ── ReplaySource hook ───────────────────────────────────────────────────
@@ -715,126 +314,6 @@ class PyReplaySourceTrampoline : public PyReplaySource
   {
     PYBIND11_OVERRIDE(std::optional<PyReplayEvent>, PyReplaySource, next);
   }
-};
-
-// Storage for book level arrays — must outlive the `next()` callback so
-// pointers remain valid until the engine consumes them.
-struct PyReplaySourceBookBuffers
-{
-  std::vector<LrvxBookLevel> bids;
-  std::vector<LrvxBookLevel> asks;
-};
-
-inline uint8_t replayNextBridge(void* ud, LrvxReplayEvent* out)
-{
-  // Bind the buffers to the Python object so they survive across calls.
-  // This works because the engine consumes each event before calling
-  // next() again (single-threaded forEach contract).
-  struct Bound : PyReplaySourceBookBuffers
-  {
-  };
-  static thread_local Bound buf;
-
-  auto* py_obj = static_cast<PyReplaySource*>(ud);
-  uint8_t produced = 0;
-  invokeUnderGil([&]
-                 {
-    auto opt = py_obj->next();
-    if (!opt.has_value())
-    {
-      return;
-    }
-    const PyReplayEvent& ev = *opt;
-    out->timestamp_ns = ev.timestamp_ns;
-    if (ev.type == "trade")
-    {
-      out->type = 1;
-      out->trade_symbol = ev.trade_symbol;
-      out->trade_is_buy = ev.trade_is_buy ? 1 : 0;
-      out->trade_price_raw = static_cast<int64_t>(std::llround((ev.trade_price ) * 1e8));
-      out->trade_quantity_raw = static_cast<int64_t>(std::llround((ev.trade_quantity ) * 1e8));
-      out->n_bids = 0;
-      out->n_asks = 0;
-      out->bids = nullptr;
-      out->asks = nullptr;
-    }
-    else
-    {
-      out->type = parseChoice<uint8_t>("replay event type", ev.type,
-                                       {{"book_snapshot", 2}, {"book_delta", 3}});
-      out->book_symbol = ev.book_symbol;
-      buf.bids.clear();
-      buf.asks.clear();
-      buf.bids.reserve(ev.bids.size());
-      buf.asks.reserve(ev.asks.size());
-      for (const auto& [p, q] : ev.bids){
-        buf.bids.push_back({static_cast<int64_t>(std::llround((p ) * 1e8)), static_cast<int64_t>(std::llround((q ) * 1e8))});
-}
-      for (const auto& [p, q] : ev.asks){
-        buf.asks.push_back({static_cast<int64_t>(std::llround((p ) * 1e8)), static_cast<int64_t>(std::llround((q ) * 1e8))});
-}
-      out->n_bids = static_cast<uint32_t>(buf.bids.size());
-      out->n_asks = static_cast<uint32_t>(buf.asks.size());
-      out->bids = buf.bids.empty() ? nullptr : buf.bids.data();
-      out->asks = buf.asks.empty() ? nullptr : buf.asks.data();
-      out->trade_symbol = 0;
-      out->trade_is_buy = 0;
-      out->trade_price_raw = 0;
-      out->trade_quantity_raw = 0;
-    }
-    produced = 1; });
-  return produced;
-}
-
-inline void replayOnStartBridge(void* ud)
-{
-  auto* py_obj = static_cast<PyReplaySource*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_start(); });
-}
-inline void replayOnStopBridge(void* ud)
-{
-  auto* py_obj = static_cast<PyReplaySource*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_stop(); });
-}
-inline uint8_t replaySeekBridge(void* ud, int64_t ts)
-{
-  auto* py_obj = static_cast<PyReplaySource*>(ud);
-  uint8_t result = 0;
-  invokeUnderGil([&]
-                 { result = py_obj->seek_to(ts) ? 1u : 0u; });
-  return result;
-}
-
-class PyReplaySourceOwner
-{
- public:
-  explicit PyReplaySourceOwner(std::shared_ptr<PyReplaySource> delegate)
-      : _delegate(std::move(delegate))
-  {
-    LrvxReplaySourceCallbacks cb{};
-    cb.on_start = replayOnStartBridge;
-    cb.on_stop = replayOnStopBridge;
-    cb.seek_to = replaySeekBridge;
-    cb.next = replayNextBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_replay_source_create(cb);
-  }
-  ~PyReplaySourceOwner()
-  {
-    if (_handle)
-    {
-      lrvx_replay_source_destroy(_handle);
-    }
-  }
-  PyReplaySourceOwner(const PyReplaySourceOwner&) = delete;
-  PyReplaySourceOwner& operator=(const PyReplaySourceOwner&) = delete;
-  LrvxReplaySourceHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyReplaySource> _delegate;
-  LrvxReplaySourceHandle _handle{nullptr};
 };
 
 // ── ExecutionListener hook ──────────────────────────────────────────────
@@ -912,90 +391,6 @@ class PyExecutionListenerTrampoline : public PyExecutionListener
   }
 };
 
-#define _BRIDGE_ORDER_FN(NAME, METHOD)                        \
-  inline void NAME(void* ud, const LrvxOrder* o)              \
-  {                                                           \
-    auto* py_obj = static_cast<PyExecutionListener*>(ud);     \
-    invokeUnderGil([&] { py_obj->METHOD(pyOrderFromC(o)); }); \
-  }
-
-_BRIDGE_ORDER_FN(execOnSubmittedBridge, on_submitted)
-_BRIDGE_ORDER_FN(execOnAcceptedBridge, on_accepted)
-_BRIDGE_ORDER_FN(execOnFilledBridge, on_filled)
-_BRIDGE_ORDER_FN(execOnPendingCancelBridge, on_pending_cancel)
-_BRIDGE_ORDER_FN(execOnCanceledBridge, on_canceled)
-_BRIDGE_ORDER_FN(execOnExpiredBridge, on_expired)
-_BRIDGE_ORDER_FN(execOnPendingTriggerBridge, on_pending_trigger)
-_BRIDGE_ORDER_FN(execOnTriggeredBridge, on_triggered)
-#undef _BRIDGE_ORDER_FN
-
-inline void execOnPartialFillBridge(void* ud, const LrvxOrder* o, int64_t fill_qty_raw)
-{
-  auto* py_obj = static_cast<PyExecutionListener*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_partially_filled(pyOrderFromC(o), static_cast<double>(fill_qty_raw) / 1e8); });
-}
-
-inline void execOnRejectedBridge(void* ud, const LrvxOrder* o, const char* reason)
-{
-  auto* py_obj = static_cast<PyExecutionListener*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_rejected(pyOrderFromC(o), reason ? std::string(reason) : std::string{}); });
-}
-
-inline void execOnReplacedBridge(void* ud, const LrvxOrder* old_o, const LrvxOrder* new_o)
-{
-  auto* py_obj = static_cast<PyExecutionListener*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_replaced(pyOrderFromC(old_o), pyOrderFromC(new_o)); });
-}
-
-inline void execOnTrailingUpdateBridge(void* ud, const LrvxOrder* o, int64_t new_trigger_raw)
-{
-  auto* py_obj = static_cast<PyExecutionListener*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_trailing_stop_updated(pyOrderFromC(o),
-                                                    static_cast<double>(new_trigger_raw) / 1e8); });
-}
-
-class PyExecutionListenerOwner
-{
- public:
-  explicit PyExecutionListenerOwner(std::shared_ptr<PyExecutionListener> delegate)
-      : _delegate(std::move(delegate))
-  {
-    LrvxExecutionListenerCallbacks cb{};
-    cb.on_submitted = execOnSubmittedBridge;
-    cb.on_accepted = execOnAcceptedBridge;
-    cb.on_partially_filled = execOnPartialFillBridge;
-    cb.on_filled = execOnFilledBridge;
-    cb.on_pending_cancel = execOnPendingCancelBridge;
-    cb.on_canceled = execOnCanceledBridge;
-    cb.on_expired = execOnExpiredBridge;
-    cb.on_rejected = execOnRejectedBridge;
-    cb.on_replaced = execOnReplacedBridge;
-    cb.on_pending_trigger = execOnPendingTriggerBridge;
-    cb.on_triggered = execOnTriggeredBridge;
-    cb.on_trailing_stop_updated = execOnTrailingUpdateBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_execution_listener_create(cb);
-  }
-  ~PyExecutionListenerOwner()
-  {
-    if (_handle)
-    {
-      lrvx_execution_listener_destroy(_handle);
-    }
-  }
-  PyExecutionListenerOwner(const PyExecutionListenerOwner&) = delete;
-  PyExecutionListenerOwner& operator=(const PyExecutionListenerOwner&) = delete;
-  LrvxExecutionListenerHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyExecutionListener> _delegate;
-  LrvxExecutionListenerHandle _handle{nullptr};
-};
-
 // ── Executor hook ───────────────────────────────────────────────────────
 
 class PyExecutor
@@ -1044,89 +439,6 @@ class PyExecutorTrampoline : public PyExecutor
   void on_stop() override { PYBIND11_OVERRIDE(void, PyExecutor, on_stop); }
 };
 
-inline void execSubmitBridge(void* ud, const LrvxOrder* o)
-{
-  auto* py_obj = static_cast<PyExecutor*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->submit(pyOrderFromC(o)); });
-}
-inline void execCancelBridge(void* ud, uint64_t id)
-{
-  auto* py_obj = static_cast<PyExecutor*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->cancel(id); });
-}
-inline void execCancelAllBridge(void* ud, uint32_t s)
-{
-  auto* py_obj = static_cast<PyExecutor*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->cancel_all(s); });
-}
-inline void execReplaceBridge(void* ud, uint64_t old_id, const LrvxOrder* o)
-{
-  auto* py_obj = static_cast<PyExecutor*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->replace(old_id, pyOrderFromC(o)); });
-}
-inline void execSubmitOcoBridge(void* ud, const LrvxOrder* a, const LrvxOrder* b)
-{
-  auto* py_obj = static_cast<PyExecutor*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->submit_oco(pyOrderFromC(a), pyOrderFromC(b)); });
-}
-inline void execCapsBridge(void* ud, LrvxExchangeCapabilities* out)
-{
-  auto* py_obj = static_cast<PyExecutor*>(ud);
-  invokeUnderGil([&]
-                 { *out = cCapsFromPy(py_obj->capabilities()); });
-}
-inline void execorOnStartBridge(void* ud)
-{
-  auto* py_obj = static_cast<PyExecutor*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_start(); });
-}
-inline void execorOnStopBridge(void* ud)
-{
-  auto* py_obj = static_cast<PyExecutor*>(ud);
-  invokeUnderGil([&]
-                 { py_obj->on_stop(); });
-}
-
-class PyExecutorOwner
-{
- public:
-  explicit PyExecutorOwner(std::shared_ptr<PyExecutor> delegate)
-      : _delegate(std::move(delegate))
-  {
-    LrvxExecutorCallbacks cb{};
-    cb.submit = execSubmitBridge;
-    cb.cancel = execCancelBridge;
-    cb.cancel_all = execCancelAllBridge;
-    cb.replace = execReplaceBridge;
-    cb.submit_oco = execSubmitOcoBridge;
-    cb.capabilities = execCapsBridge;
-    cb.on_start = execorOnStartBridge;
-    cb.on_stop = execorOnStopBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_executor_create(cb);
-  }
-  ~PyExecutorOwner()
-  {
-    if (_handle)
-    {
-      lrvx_executor_destroy(_handle);
-    }
-  }
-  PyExecutorOwner(const PyExecutorOwner&) = delete;
-  PyExecutorOwner& operator=(const PyExecutorOwner&) = delete;
-  LrvxExecutorHandle handle() const noexcept { return _handle; }
-
- private:
-  std::shared_ptr<PyExecutor> _delegate;
-  LrvxExecutorHandle _handle{nullptr};
-};
-
 // ── Logger callback ─────────────────────────────────────────────────────
 
 // Deliberately leaked: the slot holds a Python object, and a static
@@ -1138,30 +450,126 @@ inline py::object& globalLogCallback()
   return *cb;
 }
 
-inline void loggerBridge(void* /*ud*/, int32_t level, const char* msg)
+inline void logToPython(lrvx::LogLevel level, std::string_view msg)
 {
   invokeUnderGil([&]
                  {
     // A copy: the callback can be replaced while it runs.
     const py::object cb = globalLogCallback();
-    const std::string text = msg ? msg : "";
     if (cb.is_none())
     {
-      lrvx::ConsoleLogger().log(static_cast<lrvx::LogLevel>(level), text);
+      lrvx::ConsoleLogger().log(level, msg);
       return;
     }
-    cb(level, text); },
+    cb(static_cast<int32_t>(level), std::string(msg)); },
                  "the log callback");
 }
 
+// The logger behind lrvx.set_log_callback. One object is the global logger
+// from the first call on and is never freed, so a thread that loaded it just
+// before a replacement still calls into live memory; with no callback set it
+// writes to the console, as the default logger does. A replacement waits for
+// the calls already inside the old callback on other threads to return: once
+// set() is back, the old callback is neither running elsewhere nor called
+// again.
+class PyCallbackLogger : public lrvx::ILogger
+{
+ public:
+  void info(std::string_view msg) override { dispatch(lrvx::LogLevel::Info, msg); }
+  void warn(std::string_view msg) override { dispatch(lrvx::LogLevel::Warn, msg); }
+  void error(std::string_view msg) override { dispatch(lrvx::LogLevel::Error, msg); }
+
+  // Without the GIL: the calls waited for need it to get out.
+  void set(bool toPython)
+  {
+    std::shared_ptr<Installed> old;
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      old = std::exchange(_installed, toPython ? std::make_shared<Installed>() : nullptr);
+    }
+    if (old == nullptr)
+    {
+      return;
+    }
+    // A callback that replaces or removes itself, at any depth of logging
+    // from inside itself, has its own calls in flight on this thread; it
+    // waits only for the other threads'.
+    const auto& frames = threadFrames();
+    const auto own = static_cast<int>(std::count(frames.begin(), frames.end(), old.get()));
+    while (old->inFlight.load(std::memory_order_acquire) > own)
+    {
+      std::this_thread::yield();
+    }
+  }
+
+ private:
+  // One callback for as long as it is set.
+  struct Installed
+  {
+    std::atomic<int> inFlight{0};
+  };
+
+  // Ends one call into a callback, however it leaves: a call left counted
+  // would make every later replacement wait for it forever.
+  class Frame
+  {
+   public:
+    explicit Frame(std::shared_ptr<Installed> installed) : _installed(std::move(installed))
+    {
+      threadFrames().push_back(_installed.get());
+    }
+    ~Frame()
+    {
+      threadFrames().pop_back();
+      _installed->inFlight.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    Frame(const Frame&) = delete;
+    Frame& operator=(const Frame&) = delete;
+
+   private:
+    std::shared_ptr<Installed> _installed;
+  };
+
+  // The callbacks this thread is inside, innermost last.
+  static std::vector<const Installed*>& threadFrames()
+  {
+    static thread_local std::vector<const Installed*> frames;
+    return frames;
+  }
+
+  void dispatch(lrvx::LogLevel level, std::string_view msg)
+  {
+    std::shared_ptr<Installed> installed;
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      installed = _installed;
+      if (installed != nullptr)
+      {
+        installed->inFlight.fetch_add(1, std::memory_order_acq_rel);
+      }
+    }
+    if (installed == nullptr)
+    {
+      _console.log(level, msg);
+      return;
+    }
+    const Frame frame(std::move(installed));
+    logToPython(level, msg);
+  }
+
+  std::mutex _mutex;
+  std::shared_ptr<Installed> _installed;
+  lrvx::ConsoleLogger _console;
+};
+
 inline void setPythonLogCallback(py::object cb)
 {
-  const LrvxLogCallback bridge = cb.is_none() ? nullptr : loggerBridge;
+  static auto* logger = new PyCallbackLogger;
+  const bool toPython = !cb.is_none();
   globalLogCallback() = std::move(cb);
-  // Waits until the other threads are out of the callback, and they need the
-  // GIL to get out.
   py::gil_scoped_release nogil;
-  lrvx_set_log_callback(bridge, nullptr);
+  logger->set(toPython);
+  lrvx::setGlobalLogger(logger);
 }
 
 // Detach the sink before the interpreter tears down. A Python callable
@@ -1170,45 +578,10 @@ inline void setPythonLogCallback(py::object cb)
 // Registered with atexit at module init.
 inline void logCallbackTeardown() { setPythonLogCallback(py::none()); }
 
-// ── Direct-C++ adapters for BacktestRunner ──────────────────────────────
-//
-// PyBacktestRunner currently wraps lrvx::BacktestRunner directly (no C-ABI
-// indirection). Its setExecutor / addExecutionListener methods take
-// lrvx::IOrderExecutor* and lrvx::IOrderExecutionListener* — so we bridge
-// the Pythonic delegate to those C++ interfaces here, mirroring the
-// CapiExecutor / CapiExecutionListener adapters that live in
-// src/capi/lrvx_capi.cpp.
+// ── The engine's interfaces over the hooks ──────────────────────────────
 
 namespace cxx_adapters
 {
-
-inline lrvx::Order pyOrderToLrvx(const PyOrder& po)
-{
-  lrvx::Order o{};
-  o.id = po.id;
-  o.clientOrderId = po.client_order_id;
-  o.symbol = po.symbol;
-  o.strategyId = po.strategy_id;
-  o.orderTag = po.order_tag;
-  o.side = parseSide(po.side);
-  uint8_t typeCode = 0;
-  if (!lrvx::capi::orderTypeCodeFromName(po.order_type, &typeCode))
-  {
-    throw pybind11::value_error(lrvx::capi::unknownOrderTypeMessage(po.order_type));
-  }
-  o.type = static_cast<lrvx::OrderType>(typeCode);
-  o.timeInForce = parseTimeInForceWithExpiry(po.time_in_force);
-  o.flags.reduceOnly = po.reduce_only ? 1 : 0;
-  o.flags.closePosition = po.close_position ? 1 : 0;
-  o.flags.postOnly = po.post_only ? 1 : 0;
-  o.price = lrvx::Price::fromDouble(po.price);
-  o.quantity = lrvx::Quantity::fromDouble(po.quantity);
-  o.filledQuantity = lrvx::Quantity::fromDouble(po.filled_quantity);
-  o.triggerPrice = lrvx::Price::fromDouble(po.trigger_price);
-  o.trailingOffset = lrvx::Price::fromDouble(po.trailing_offset);
-  o.trailingCallbackRate = po.trailing_bps;
-  return o;
-}
 
 inline PyOrder lrvxOrderToPy(const lrvx::Order& o)
 {
@@ -1219,33 +592,7 @@ inline PyOrder lrvxOrderToPy(const lrvx::Order& o)
   po.strategy_id = o.strategyId;
   po.order_tag = o.orderTag;
   po.side = (o.side == lrvx::Side::BUY) ? "buy" : "sell";
-  switch (o.type)
-  {
-    case lrvx::OrderType::LIMIT:
-      po.order_type = "limit";
-      break;
-    case lrvx::OrderType::MARKET:
-      po.order_type = "market";
-      break;
-    case lrvx::OrderType::STOP_MARKET:
-      po.order_type = "stop_market";
-      break;
-    case lrvx::OrderType::STOP_LIMIT:
-      po.order_type = "stop_limit";
-      break;
-    case lrvx::OrderType::TAKE_PROFIT_MARKET:
-      po.order_type = "tp_market";
-      break;
-    case lrvx::OrderType::TAKE_PROFIT_LIMIT:
-      po.order_type = "tp_limit";
-      break;
-    case lrvx::OrderType::TRAILING_STOP:
-      po.order_type = "trailing_stop";
-      break;
-    case lrvx::OrderType::ICEBERG:
-      po.order_type = "iceberg";
-      break;
-  }
+  po.order_type = lrvx::orderTypeNameLower(static_cast<uint8_t>(o.type));
   switch (o.timeInForce)
   {
     case lrvx::TimeInForce::GTC:
@@ -1273,6 +620,8 @@ inline PyOrder lrvxOrderToPy(const lrvx::Order& o)
   po.trigger_price = o.triggerPrice.toDouble();
   po.trailing_offset = o.trailingOffset.toDouble();
   po.trailing_bps = o.trailingCallbackRate;
+  po.created_at_ns = o.createdAt.time_since_epoch().count();
+  po.exchange_ts_ns = o.exchangeTimestamp ? o.exchangeTimestamp->time_since_epoch().count() : 0;
   return po;
 }
 
@@ -1320,7 +669,8 @@ class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
   }
   lrvx::ExchangeCapabilities capabilities() const override
   {
-    lrvx::ExchangeCapabilities out{};
+    // A venue that did not say what it can do is not sent what it may not know.
+    auto out = lrvx::ExchangeCapabilities::none();
     invokeUnderGil([&]
                    {
       auto pc = _delegate->capabilities();
@@ -1420,12 +770,6 @@ class PyExecutionListenerCxxAdapter : public lrvx::IOrderExecutionListener
   std::shared_ptr<PyExecutionListener> _delegate;
 };
 
-// PyExecutionListenerCxxAdapter doesn't override on_submitted etc. — it
-// uses the C++ method names. The Python class uses on_submitted,
-// on_accepted, ..., which the adapter forwards to via the _BR1 macros.
-// (Mapping is one-to-one: onOrderSubmitted → on_submitted, etc., done in
-// each macro instance.)
-
 // ── Pre-trade gate adapters ────────────────────────────────
 //
 // Bridge the existing PyRiskManager / PyKillSwitch / PyOrderValidator /
@@ -1442,33 +786,7 @@ inline PySignal pySignalFromOrder(const lrvx::Order& o)
   ps.order_id = o.id;
   ps.symbol = o.symbol;
   ps.side = (o.side == lrvx::Side::BUY) ? "buy" : "sell";
-  switch (o.type)
-  {
-    case lrvx::OrderType::LIMIT:
-      ps.order_type = "limit";
-      break;
-    case lrvx::OrderType::MARKET:
-      ps.order_type = "market";
-      break;
-    case lrvx::OrderType::STOP_MARKET:
-      ps.order_type = "stop_market";
-      break;
-    case lrvx::OrderType::STOP_LIMIT:
-      ps.order_type = "stop_limit";
-      break;
-    case lrvx::OrderType::TAKE_PROFIT_MARKET:
-      ps.order_type = "tp_market";
-      break;
-    case lrvx::OrderType::TAKE_PROFIT_LIMIT:
-      ps.order_type = "tp_limit";
-      break;
-    case lrvx::OrderType::TRAILING_STOP:
-      ps.order_type = "trailing_stop";
-      break;
-    case lrvx::OrderType::ICEBERG:
-      ps.order_type = "iceberg";
-      break;
-  }
+  ps.order_type = lrvx::orderTypeNameLower(static_cast<uint8_t>(o.type));
   ps.price = o.price.toDouble();
   ps.quantity = o.quantity.toDouble();
   ps.trigger_price = o.triggerPrice.toDouble();
@@ -1486,7 +804,7 @@ class PyRiskManagerCxxAdapter : public lrvx::IRiskManager
   }
   bool allow(const lrvx::Order& order) const override
   {
-    // Same rule as the C-ABI bridge: no answer means deny.
+    // No answer means deny. See callback_guard.h.
     bool result = false;
     invokeUnderGil([&]
                    { result = _delegate->allow(pySignalFromOrder(order)); },
@@ -1548,7 +866,7 @@ class PyOrderValidatorCxxAdapter : public lrvx::IOrderValidator
   // can raise via the engine's REJECTED order event.
   bool validate(const lrvx::Order& order, std::string& /*reason*/) const override
   {
-    // Same rule as the C-ABI bridge: no answer means reject.
+    // No answer means reject. See callback_guard.h.
     bool valid = false;
     invokeUnderGil([&]
                    { valid = _delegate->validate(pySignalFromOrder(order)); },
@@ -1575,6 +893,123 @@ class PyPnLTrackerCxxAdapter : public lrvx::IPnLTracker
 
  private:
   std::shared_ptr<PyPnLTracker> _delegate;
+};
+
+// ── Hooks of a live runner ─────────────────────────────────
+
+// An empty function, which detaches, for no hook.
+template <typename Hook>
+SignalPath::Gate gateOf(std::shared_ptr<Hook> hook, bool (Hook::*answer)(const PySignal&),
+                        const char* source)
+{
+  if (!hook)
+  {
+    return {};
+  }
+  return [hook = std::move(hook), answer, source](const Signal& signal)
+  {
+    // Deny unless the callable says otherwise. See callback_guard.h.
+    bool allowed = false;
+    invokeUnderGil([&]
+                   { allowed = (hook.get()->*answer)(pySignalFromCxx(signal)); },
+                   source);
+    return allowed;
+  };
+}
+
+template <typename Hook>
+SignalPath::Observer observerOf(std::shared_ptr<Hook> hook, void (Hook::*seen)(const PySignal&),
+                                const char* source)
+{
+  if (!hook)
+  {
+    return {};
+  }
+  return [hook = std::move(hook), seen, source](const Signal& signal)
+  {
+    invokeUnderGil([&]
+                   { (hook.get()->*seen)(pySignalFromCxx(signal)); },
+                   source);
+  };
+}
+
+class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
+{
+ public:
+  // Made in Python's set_market_data_recorder, so the GIL is held.
+  explicit PyMarketDataRecorderCxxAdapter(std::shared_ptr<PyMarketDataRecorderHook> delegate)
+      : _delegate(std::move(delegate)),
+        _wantsBookTop(static_cast<bool>(py::get_override(_delegate.get(), "on_book_top")))
+  {
+  }
+  void start() override
+  {
+    invokeUnderGil([&]
+                   { _delegate->on_start(); });
+  }
+  void stop() override
+  {
+    invokeUnderGil([&]
+                   { _delegate->on_stop(); });
+  }
+  void onTrade(const TradeEvent& event) override
+  {
+    invokeUnderGil([&]
+                   {
+      PyTradeData trade{};
+      trade.symbol = event.trade.symbol;
+      trade.price = event.trade.price.toDouble();
+      trade.quantity = event.trade.quantity.toDouble();
+      trade.is_buy = event.trade.isBuy;
+      trade.exchange_ts_ns = event.trade.exchangeTsNs.raw();
+      _delegate->on_trade(trade); });
+  }
+  // on_book_update tells a snapshot from a delta and has no room for a third
+  // kind, so a top goes to on_book_top, and only when the hook defines it.
+  void onBookUpdate(const BookUpdateEvent& event) override
+  {
+    const BookUpdate& book = event.update;
+    if (book.type == BookUpdateType::TOP_OF_BOOK)
+    {
+      if (!_wantsBookTop)
+      {
+        return;
+      }
+      invokeUnderGil([&]
+                     { _delegate->on_book_top(book.symbol, top(book.bids), top(book.asks),
+                                              book.exchangeTsNs.raw()); },
+                     "MarketDataRecorderHook.on_book_top");
+      return;
+    }
+    invokeUnderGil([&]
+                   { _delegate->on_book_update(book.symbol, book.type == BookUpdateType::SNAPSHOT,
+                                               levels(book.bids), levels(book.asks),
+                                               book.exchangeTsNs.raw()); });
+  }
+
+ private:
+  using Level = std::pair<double, double>;
+
+  static Level level(const BookLevel& l) { return {l.price.toDouble(), l.quantity.toDouble()}; }
+  static std::optional<Level> top(const std::pmr::vector<BookLevel>& side)
+  {
+    return side.empty() ? std::nullopt : std::optional<Level>(level(side.front()));
+  }
+  static std::vector<Level> levels(const std::pmr::vector<BookLevel>& side)
+  {
+    std::vector<Level> out;
+    out.reserve(side.size());
+    for (const BookLevel& l : side)
+    {
+      out.push_back(level(l));
+    }
+    return out;
+  }
+
+  std::shared_ptr<PyMarketDataRecorderHook> _delegate;
+  // A hook without on_book_top is not called for tops at all, so it pays no
+  // GIL round trip per top.
+  bool _wantsBookTop;
 };
 
 }  // namespace cxx_adapters

@@ -21,7 +21,6 @@
 
 #include "lrvx/capi/bridge_strategy.h"
 #include "lrvx/capi/lrvx_capi.h"
-#include "lrvx/capi/order_type_names.hpp"
 
 #include <gtest/gtest.h>
 
@@ -185,16 +184,6 @@ TEST(CapiSignalCodesTest, WithdrawLiquidityCarriesAmountAcrossTheBoundary)
   // Withdraw has no upper bound; both C++ Signal and the wire struct leave
   // it at zero.
   EXPECT_NEAR(seen.rangeUppers[0], 0.0, 1e-9);
-}
-
-TEST(CapiSignalCodesTest, EveryCodeHasAName)
-{
-  using lrvx::capi::signalTypeName;
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_ICEBERG), "iceberg");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_OCO), "oco");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_PROVIDE_LIQUIDITY), "provide_liquidity");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY), "withdraw_liquidity");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY + 1), "unknown");
 }
 
 TEST(CapiBarCodes, GapCloseReasonCrossesTheAbiAsByteOne)

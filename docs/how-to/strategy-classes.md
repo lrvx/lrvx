@@ -108,7 +108,7 @@ anything else raises `ValueError`.
 | `mid_price` | `touchMid()` | `(best_bid + best_ask) / 2` |
 | `last_update_ns` | `lastUpdateNs` | Exchange timestamp of the last dispatched event: trade, depth frame or bar |
 | `last_touch_ns` | `lastTouchNs` | Exchange timestamp of the frame that last wrote the touch. A `TOP_OF_BOOK` frame moves it and leaves `last_update_ns` alone, so it can be the fresher of the two |
-| `unrealized_pnl` | `unrealizedPnl()` | Unrealized PnL on the current position. With no entry price available it is `NaN` in Python and an empty optional in C++ |
+| `unrealized_pnl` | `unrealizedPnl()` | Unrealized PnL on the current position at the mid of the touch, or at the last trade while a side of the book has no quote. `0` when flat. With no entry price, or no market price yet, it is `NaN` in Python and an empty optional in C++ |
 | `is_long()` / `is_short()` / `is_flat()` | `isLong()` / `isShort()` / `isFlat()` | Position state |
 | `book_spread()` | `bookSpread()` | Best ask minus best bid |
 
@@ -128,8 +128,9 @@ itself. A sweep can hold thousands of them.
 
 `unrealized_pnl` is measured against the average entry price the attached
 position manager reports. A manager that keeps no cost basis reports none, and
-the field comes through as `NaN` instead of a number. Test for it before comparing
-against a threshold. The two shipped managers, `PositionTracker` and
+the field comes through as `NaN` instead of a number. It is also `NaN` until the
+symbol has had a price: a quote on both sides, a trade or a bar. Test for it before
+comparing against a threshold. The two shipped managers, `PositionTracker` and
 `MultiModePositionTracker`, report an entry price whenever a position is open.
 
 ## Reference

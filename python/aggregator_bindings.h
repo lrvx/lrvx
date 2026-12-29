@@ -79,17 +79,15 @@ inline PyExtBar barToExtBar(const Bar& b)
 // Batch aggregation: takes pre-extracted vectors (no GIL needed).
 //
 // The steps are OpenBar's (lrvx/aggregator/open_bar.h), shared with
-// BarAggregator, MultiTimeframeAggregator, doAggregateC in the C ABI and the
-// bars BacktestRunner builds from a recording, so all of them produce the same
-// bars for the same trades.
+// BarAggregator, MultiTimeframeAggregator and the bars BacktestRunner builds
+// from a recording, so all of them produce the same bars for the same trades.
 //
 // Only fully closed bars are returned -- the trailing bar still open when
-// the input runs out is dropped, exactly like the C ABI's doAggregateC
-// (src/capi/lrvx_capi.cpp). This used to append that trailing bar
+// the input runs out is dropped. This used to append that trailing bar
 // unconditionally, which made the bar count input-order-dependent (appending
 // one more trade could silently turn "the last real bar" into "a different,
-// still-open bar" with no way to tell the two apart -- LrvxBar/PyExtBar
-// carry no closed/partial flag). A batch call's result has to depend only on
+// still-open bar" with no way to tell the two apart -- PyExtBar carries no
+// closed/partial flag). A batch call's result has to depend only on
 // its input, not on where the caller happened to stop feeding it; a
 // consumer that wants the currently-open bar during live streaming has that
 // through a different, already-existing path: BarAggregator (bus-fed) via

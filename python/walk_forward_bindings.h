@@ -116,8 +116,8 @@ class PyWalkForwardRunner
 
     // Keep strategies and their hosts alive across the whole walk-forward
     // run. Each call holds a Python ref so on_trade etc. on the wrapped
-    // object stay valid until run() returns. The hosts own the
-    // BridgeStrategy that the engine uses.
+    // object stay valid until run() returns. A host is the
+    // strategy that the engine uses.
     std::vector<py::object> aliveStrategies;
     std::vector<std::unique_ptr<PyStrategyHost>> aliveHosts;
     uint32_t hostId = 1;
@@ -129,7 +129,7 @@ class PyWalkForwardRunner
           py::object pyStrat = _factory(foldIdx);
           auto* strat = pyStrat.cast<PyStrategyBase*>();
           auto host = std::make_unique<PyStrategyHost>(strat, _reg, hostId++, false);
-          lrvx::IStrategy* iface = host->bridge.get();
+          lrvx::IStrategy* iface = host.get();
           aliveStrategies.push_back(std::move(pyStrat));
           aliveHosts.push_back(std::move(host));
           return iface;
@@ -208,7 +208,7 @@ class PyWalkForwardRunner
           py::object pyStrat = _factory(foldIdx);
           auto* strat = pyStrat.cast<PyStrategyBase*>();
           auto host = std::make_unique<PyStrategyHost>(strat, _reg, hostId++, false);
-          lrvx::IStrategy* iface = host->bridge.get();
+          lrvx::IStrategy* iface = host.get();
           aliveStrategies.push_back(std::move(pyStrat));
           aliveHosts.push_back(std::move(host));
           return iface;

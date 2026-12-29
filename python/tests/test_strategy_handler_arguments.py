@@ -51,8 +51,15 @@ KINDS = (*FED, "on_queue_position_change", "on_market_position_change")
 Copy = tuple[dict, ...]
 
 
+def read(arg, name: str):
+    """The value of a field. The profit of a position no price was seen for yet
+    is NaN, which is not equal to itself, so it reads as text here."""
+    value = getattr(arg, name)
+    return value if value == value else "NaN"
+
+
 def copies(args: Iterable) -> Copy:
-    return tuple({n: getattr(a, n) for n in FIELDS[type(a)]} for a in args)
+    return tuple({n: read(a, n) for n in FIELDS[type(a)]} for a in args)
 
 
 def nothing(args: Iterable) -> None:
@@ -250,11 +257,11 @@ class HandlerTest(unittest.TestCase):
 _BOOK = {"symbol_id": 1, "best_bid": 100.0, "best_ask": 102.0, "mid_price": 101.0,
          "last_update_ns": T0 + 1, "last_touch_ns": T0 + 1}
 _TRADED = {**_BOOK, "last_trade_price": 101.5, "last_update_ns": T0 + 2}
-_LONG = {**_TRADED, "position": 2.0, "entry_price": 100.0}
+_LONG = {**_TRADED, "position": 2.0, "entry_price": 100.0, "unrealized_pnl": 2.0}
 _BAR = {**_LONG, "last_trade_price": 12.0, "last_update_ns": T0 + 4, "bars_in_position": 1}
 _NO_BID = {"symbol_id": 1, "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
            "last_trade_price": 12.0, "position": 2.0, "entry_price": 100.0,
-           "bars_in_position": 1}
+           "unrealized_pnl": -176.0, "bars_in_position": 1}
 _FLAT = {"symbol_id": 1, "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
          "last_trade_price": 12.0}
 _EMPTY = {"symbol_id": 1, "last_update_ns": T0 + 8, "last_touch_ns": T0 + 8,

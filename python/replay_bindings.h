@@ -108,6 +108,71 @@ class PyBinaryLogRecorderHook
   std::string currentSegmentPath() const { return _hook->currentSegmentPath().string(); }
 };
 
+// The recorder in a live runner. It stays in C++, so it needs no GIL.
+class PyBinaryLogRecorderAdapter : public lrvx::IMarketDataRecorder
+{
+ public:
+  explicit PyBinaryLogRecorderAdapter(std::shared_ptr<PyBinaryLogRecorderHook> recorder)
+      : _recorder(std::move(recorder))
+  {
+  }
+  void start() override { _recorder->raw()->start(); }
+  void stop() override { _recorder->raw()->stop(); }
+
+  void onTrade(const lrvx::TradeEvent& event) override
+  {
+    const lrvx::Trade& trade = event.trade;
+    _recorder->raw()->onTrade(trade.symbol, trade.price.raw(), trade.quantity.raw(), trade.isBuy,
+                              trade.exchangeTsNs.raw(), 0);
+  }
+
+  void onBookUpdate(const lrvx::BookUpdateEvent& event) override
+  {
+    const lrvx::BookUpdate& book = event.update;
+    const Levels bids(book.bids);
+    const Levels asks(book.asks);
+    const uint8_t type = book.type == lrvx::BookUpdateType::SNAPSHOT ? 1
+                         : book.type == lrvx::BookUpdateType::DELTA  ? 0
+                                                                     : 2;
+    _recorder->raw()->onBookUpdate(book.symbol, type, bids.data(), bids.size(), asks.data(),
+                                   asks.size(), book.exchangeTsNs.raw(), 0);
+  }
+
+ private:
+  // One side of a book as the tape stores it: on the stack up to a small
+  // depth, on the heap past it.
+  class Levels
+  {
+   public:
+    explicit Levels(const std::pmr::vector<lrvx::BookLevel>& side)
+        : _size(static_cast<uint32_t>(side.size()))
+    {
+      lrvx::replay::BookLevel* out = _stack.data();
+      if (side.size() > _stack.size())
+      {
+        _heap.resize(side.size());
+        out = _heap.data();
+      }
+      for (const lrvx::BookLevel& level : side)
+      {
+        *out++ = {level.price.raw(), level.quantity.raw()};
+      }
+    }
+    const lrvx::replay::BookLevel* data() const
+    {
+      return _heap.empty() ? _stack.data() : _heap.data();
+    }
+    uint32_t size() const { return _size; }
+
+   private:
+    std::array<lrvx::replay::BookLevel, 64> _stack;
+    std::vector<lrvx::replay::BookLevel> _heap;
+    uint32_t _size;
+  };
+
+  std::shared_ptr<PyBinaryLogRecorderHook> _recorder;
+};
+
 }  // namespace lrvx
 
 namespace

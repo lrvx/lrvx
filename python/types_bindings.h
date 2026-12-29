@@ -1,14 +1,12 @@
 // python/types_bindings.h
 //
-// Shared Pythonic mirrors of small C-ABI structs. Used by both
-// strategy_bindings.h and hook_bindings.h; broken out to avoid the
-// circular include that would otherwise arise when hook trampolines
-// receive PySignal / PyTradeData arguments.
+// Pythonic mirrors of small engine structs. Used by both strategy_bindings.h
+// and hook_bindings.h; broken out to avoid the circular include that would
+// otherwise arise when hook trampolines receive PySignal / PyTradeData
+// arguments.
 
 #pragma once
 
-#include "lrvx/capi/lrvx_capi.h"
-#include "lrvx/capi/order_type_names.hpp"
 #include "lrvx/strategy/signal.h"
 
 #include <cstdint>
@@ -48,89 +46,38 @@ struct PySignal
   double liquidity{0.0};
 };
 
-inline PySignal pySignalFromC(const LrvxSignal* s)
+// The engine spells the take-profit types out; Python has always read tp_*.
+inline const char* pySignalTypeName(lrvx::SignalType type)
 {
-  PySignal ps{};
-  ps.order_id = s->order_id;
-  ps.symbol = s->symbol;
-  ps.side = s->side == 0 ? "buy" : "sell";
-  ps.order_type = lrvx::capi::signalTypeName(s->order_type);
-  ps.price = s->price;
-  ps.quantity = s->quantity;
-  ps.trigger_price = s->trigger_price;
-  ps.trailing_offset = s->trailing_offset;
-  ps.trailing_bps = s->trailing_bps;
-  ps.new_price = s->new_price;
-  ps.new_quantity = s->new_quantity;
-  ps.range_lower = s->range_lower;
-  ps.range_upper = s->range_upper;
-  ps.liquidity = s->liquidity;
-  return ps;
+  switch (type)
+  {
+    case lrvx::SignalType::TakeProfitMarket:
+      return "tp_market";
+    case lrvx::SignalType::TakeProfitLimit:
+      return "tp_limit";
+    default:
+      return lrvx::signalTypeName(type);
+  }
 }
 
-// The same Signal, read from the C++ struct rather than the C ABI copy.
 inline PySignal pySignalFromCxx(const lrvx::Signal& s)
 {
-  using lrvx::SignalType;
-  uint8_t code = LRVX_SIGNAL_TYPE_MARKET;
-  switch (s.type)
-  {
-    case SignalType::Market:
-      code = LRVX_SIGNAL_TYPE_MARKET;
-      break;
-    case SignalType::Limit:
-      code = LRVX_SIGNAL_TYPE_LIMIT;
-      break;
-    case SignalType::StopMarket:
-      code = LRVX_SIGNAL_TYPE_STOP_MARKET;
-      break;
-    case SignalType::StopLimit:
-      code = LRVX_SIGNAL_TYPE_STOP_LIMIT;
-      break;
-    case SignalType::TakeProfitMarket:
-      code = LRVX_SIGNAL_TYPE_TAKE_PROFIT_MARKET;
-      break;
-    case SignalType::TakeProfitLimit:
-      code = LRVX_SIGNAL_TYPE_TAKE_PROFIT_LIMIT;
-      break;
-    case SignalType::TrailingStop:
-      code = LRVX_SIGNAL_TYPE_TRAILING_STOP;
-      break;
-    case SignalType::Cancel:
-      code = LRVX_SIGNAL_TYPE_CANCEL;
-      break;
-    case SignalType::CancelAll:
-      code = LRVX_SIGNAL_TYPE_CANCEL_ALL;
-      break;
-    case SignalType::Modify:
-      code = LRVX_SIGNAL_TYPE_MODIFY;
-      break;
-    case SignalType::OCO:
-      code = LRVX_SIGNAL_TYPE_OCO;
-      break;
-    case SignalType::ProvideLiquidity:
-      code = LRVX_SIGNAL_TYPE_PROVIDE_LIQUIDITY;
-      break;
-    case SignalType::WithdrawLiquidity:
-      code = LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY;
-      break;
-  }
-  LrvxSignal c{};
-  c.order_id = s.orderId;
-  c.symbol = s.symbol;
-  c.side = s.side == lrvx::Side::BUY ? 0 : 1;
-  c.order_type = code;
-  c.price = s.price.toDouble();
-  c.quantity = s.quantity.toDouble();
-  c.trigger_price = s.triggerPrice.toDouble();
-  c.trailing_offset = s.trailingOffset.toDouble();
-  c.trailing_bps = s.trailingCallbackRate;
-  c.new_price = s.newPrice.toDouble();
-  c.new_quantity = s.newQuantity.toDouble();
-  c.range_lower = s.priceLower.toDouble();
-  c.range_upper = s.priceUpper.toDouble();
-  c.liquidity = s.liquidity.toDouble();
-  return pySignalFromC(&c);
+  PySignal ps{};
+  ps.order_id = s.orderId;
+  ps.symbol = s.symbol;
+  ps.side = s.side == lrvx::Side::BUY ? "buy" : "sell";
+  ps.order_type = pySignalTypeName(s.type);
+  ps.price = s.price.toDouble();
+  ps.quantity = s.quantity.toDouble();
+  ps.trigger_price = s.triggerPrice.toDouble();
+  ps.trailing_offset = s.trailingOffset.toDouble();
+  ps.trailing_bps = s.trailingCallbackRate;
+  ps.new_price = s.newPrice.toDouble();
+  ps.new_quantity = s.newQuantity.toDouble();
+  ps.range_lower = s.priceLower.toDouble();
+  ps.range_upper = s.priceUpper.toDouble();
+  ps.liquidity = s.liquidity.toDouble();
+  return ps;
 }
 
 }  // namespace

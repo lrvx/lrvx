@@ -35,7 +35,7 @@ A third prefix gates compiler/portability flags rather than features:
 | `LRVX_BUILD_TOOLS` | OFF | Build the CLI tools under `tools/`. | optionally `LRVX_ENABLE_BACKTEST` |
 | `LRVX_BUILD_VENUE` | **ON** | Build the venue module (matching engine, clearing, venue risk) under `venue/`. Force-enables `LRVX_ENABLE_BACKTEST`. Turned off automatically with MSVC `cl`. | — |
 | `LRVX_BUILD_PYTHON` | OFF | Build the `lrvx` Python module (pybind11) into `build/python/lrvx/`. | pybind11 3.1+, Python 3.10+ |
-| `LRVX_BUILD_CAPI` | OFF | Build the internal C layer in `src/capi/` as a library for the runner and live-engine tests, which link it. It has no stable ABI and is not installed. The Python module compiles the same source in and does not need this flag. Force-enables `LRVX_ENABLE_BACKTEST`. | — |
+| `LRVX_BUILD_CAPI` | OFF | Build the internal C layer in `src/capi/` as a library, only for the runner and live-engine tests that link it. It has no stable ABI and is not installed. Force-enables `LRVX_ENABLE_BACKTEST`. | — |
 | `LRVX_BUILD_CONNECTORS` | OFF | Build the native exchange connectors module under `connectors/`. | OpenSSL / zlib / libcurl, plus `ixwebsocket` and `simdjson` via FetchContent |
 
 `LRVX_VENUE_LITE=ON` is a profile, not an artefact: it builds only the execution venue and turns the other options off. See [Venue build profiles](../venue/build-profiles.md).

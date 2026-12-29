@@ -73,7 +73,7 @@ struct SymbolContext
   std::optional<Price> mid() const noexcept;      // Mid price
   std::optional<Price> bookSpread() const noexcept; // Bid-ask spread
   std::optional<double> unrealizedPnl(Price markPrice) const noexcept;
-  std::optional<double> unrealizedPnl() const noexcept;  // Uses mid()
+  std::optional<double> unrealizedPnl() const noexcept;  // touchMid(), else the last trade
 
   bool isLong() const noexcept;
   bool isShort() const noexcept;

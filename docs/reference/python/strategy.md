@@ -269,7 +269,7 @@ threshold is notional: price times quantity, in the quote currency.
 | `best_bid` | `float \| None` | Best bid price; `None` when the bid side has no level (`0.0` is a price) |
 | `best_ask` | `float \| None` | Best ask price; `None` when the ask side has no level |
 | `mid_price` | `float \| None` | Mid price; `None` unless both sides have a level |
-| `unrealized_pnl` | `float` | Unrealized P&L, or `NaN` when the position manager reports no entry price (see below) |
+| `unrealized_pnl` | `float` | Unrealized P&L at the mid price, or at the last trade while a side has no quote. `0.0` when flat, `NaN` with no price to measure with (see below) |
 | `last_update_ns` | `int` | Exchange timestamp (ns) of the last dispatched event: trade, depth frame or bar |
 | `last_touch_ns` | `int` | Exchange timestamp (ns) of the frame that last wrote the touch. A `TOP_OF_BOOK` frame moves it without firing `on_book_update`, so it can be fresher than `last_update_ns` |
 | `entry_price` | `float \| None` | Quantity-weighted average entry of the open position: an add moves it, a partial close leaves it, a fill that flips the position sets it to that fill's price. `None` when flat. Fees do not move it |
@@ -284,7 +284,8 @@ manager attached to the strategy. A manager that keeps no cost basis reports
 none, and the field is `NaN` rather than a number. Check it with
 `math.isnan()` before comparing against a threshold; the two shipped managers,
 `PositionTracker` and `MultiModePositionTracker`, always report one while a
-position is open.
+position is open. It is also `NaN` until the symbol has had a price: a quote on
+both sides, a trade or a bar.
 
 `entry_price` and `bars_in_position` are what a bar strategy needs to exit at
 a percentage from its entry or after N bars, with no bookkeeping of its own.

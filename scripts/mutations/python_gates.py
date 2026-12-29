@@ -2,8 +2,8 @@
 """Mutation harness for the Python binding exception/GIL contract.
 
 python_gates_bindings_key/summary: RiskManager/KillSwitch/OrderValidator must
-deny when their Python callable raises, the nine strategy bridge callbacks
-must not let a Python exception cross the C ABI, and Runner.on_trade /
+deny when their Python callable raises, the strategy callbacks must not let a
+Python exception into the engine, and Runner.on_trade /
 on_book_snapshot / on_bar must not publish while holding the GIL. This script
 breaks that contract one piece at a time, in python/hook_bindings.h,
 python/strategy_bindings.h and python/callback_guard.h, and checks that the
@@ -31,7 +31,7 @@ Usage:
 
     python3 scripts/mutations/python_gates.py             # control, mutations, control
     python3 scripts/mutations/python_gates.py --list
-    python3 scripts/mutations/python_gates.py --only gate-risk-manager-starts-allowed
+    python3 scripts/mutations/python_gates.py --only live-gate-starts-allowed
     python3 scripts/mutations/python_gates.py --skip-full-suite-check
 
 The build directory is expected to be configured already, the way CI does it:
@@ -114,36 +114,17 @@ class Mutation:
 
 
 MUTATIONS: list[Mutation] = [
-    # ── the three pre-trade gate bridges, individually, starting from allow ──
+    # ── the pre-trade gates of a live runner, starting from allow ──
     Mutation(
-        name="gate-risk-manager-bridge-starts-allowed",
-        why="riskAllowBridge's default answer before the callable runs is flipped to allow, "
-            "so a callable that raises (never reaching the assignment) lets the signal through",
+        name="live-gate-starts-allowed",
+        why="gateOf's default answer before the callable runs is flipped to allow, so a "
+            "RiskManager, KillSwitch or OrderValidator that raises (never reaching the "
+            "assignment) lets the signal through",
         file=HOOKS,
-        old="uint8_t result = kGateDenied;",
-        new="uint8_t result = kGateAllowed;",
-        occurrence=1,
-        expected_occurrences=3,
-    ),
-    Mutation(
-        name="gate-kill-switch-bridge-starts-allowed",
-        why="killCheckBridge's default is flipped to allow: a KillSwitch.check that raises "
-            "lets trading continue instead of halting it",
-        file=HOOKS,
-        old="uint8_t result = kGateDenied;",
-        new="uint8_t result = kGateAllowed;",
+        old="bool allowed = false;",
+        new="bool allowed = true;",
         occurrence=2,
-        expected_occurrences=3,
-    ),
-    Mutation(
-        name="gate-order-validator-bridge-starts-allowed",
-        why="orderValidateBridge's default is flipped to allow: a validator that raises "
-            "accepts the order it never actually validated",
-        file=HOOKS,
-        old="uint8_t result = kGateDenied;",
-        new="uint8_t result = kGateAllowed;",
-        occurrence=3,
-        expected_occurrences=3,
+        expected_occurrences=2,
     ),
     # ── the three BacktestRunner-side C++ adapters, individually, starting from allow ──
     Mutation(
@@ -161,6 +142,8 @@ MUTATIONS: list[Mutation] = [
         file=HOOKS,
         old="bool allowed = false;",
         new="bool allowed = true;",
+        occurrence=1,
+        expected_occurrences=2,
     ),
     Mutation(
         name="backtest-order-validator-adapter-starts-allowed",
@@ -233,154 +216,98 @@ MUTATIONS: list[Mutation] = [
         new="lrvx::LogStream(lrvx::LogLevel::Info) << text;",
         equivalent_reason="",
     ),
-    # ── nine strategy bridges bypassing the dispatch helper, individually ──
+    # ── strategy callbacks bypassing the dispatch helper, individually ──
     Mutation(
-        name="strategy-bridge-on-trade-bypasses-dispatch",
-        why="onTrade calls the lambda directly instead of through PyStrategyHost::dispatch, "
-            "so a raise in Strategy.on_trade is unguarded again",
+        name="strategy-host-on-trade-bypasses-dispatch",
+        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+            "so a raise in Strategy.on_trade is unguarded",
         file=STRATEGY,
-        old='dispatch(self, "Strategy.on_trade", call);',
-        new="call();",
+        old="dispatch(OnTrade, [&]",
+        new="std::invoke([&]",
     ),
     Mutation(
-        name="strategy-bridge-on-book-update-bypasses-dispatch",
-        why="onBook calls the lambda directly instead of through dispatch",
+        name="strategy-host-on-book-update-bypasses-dispatch",
+        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+            "so a raise in Strategy.on_book_update is unguarded",
         file=STRATEGY,
-        old='dispatch(self, "Strategy.on_book_update", call);',
-        new="call();",
+        old="dispatch(OnBookUpdate, [&]",
+        new="std::invoke([&]",
     ),
     Mutation(
-        name="strategy-bridge-on-bar-bypasses-dispatch",
-        why="onBar calls the lambda directly instead of through dispatch",
+        name="strategy-host-on-touch-bypasses-dispatch",
+        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+            "so a raise in Strategy.on_touch is unguarded",
         file=STRATEGY,
-        old='dispatch(self, "Strategy.on_bar", call);',
-        new="call();",
+        old="dispatch(OnTouch, [&]",
+        new="std::invoke([&]",
     ),
     Mutation(
-        name="strategy-bridge-on-start-bypasses-dispatch",
-        why="onStart calls Strategy.on_start directly, skipping dispatch entirely",
+        name="strategy-host-on-bar-bypasses-dispatch",
+        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+            "so a raise in Strategy.on_bar is unguarded",
         file=STRATEGY,
-        old="""  static void onStart(void* ud)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    dispatch(self, "Strategy.on_start",
-             [self]
-             { self->strategy.load(std::memory_order_acquire)->on_start(); });
-  }""",
-        new="""  static void onStart(void* ud)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    self->strategy.load(std::memory_order_acquire)->on_start();
-  }""",
+        old="dispatch(OnBar, [&]",
+        new="std::invoke([&]",
     ),
     Mutation(
-        name="strategy-bridge-on-stop-bypasses-dispatch",
-        why="onStop calls Strategy.on_stop directly, skipping dispatch entirely",
+        name="strategy-host-on-start-bypasses-dispatch",
+        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+            "so a raise in Strategy.on_start is unguarded",
         file=STRATEGY,
-        old="""  static void onStop(void* ud)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    dispatch(self, "Strategy.on_stop",
-             [self]
-             { self->strategy.load(std::memory_order_acquire)->on_stop(); });
-  }""",
-        new="""  static void onStop(void* ud)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    self->strategy.load(std::memory_order_acquire)->on_stop();
-  }""",
+        old="dispatch(OnStart, [this]",
+        new="std::invoke([this]",
     ),
     Mutation(
-        name="strategy-bridge-on-fill-bypasses-dispatch",
-        why="onFill calls the lambda directly instead of through dispatch -- this is the "
-            "BacktestRunner attach point, where the original bug tore the run down mid-run",
+        name="strategy-host-on-stop-bypasses-dispatch",
+        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+            "so a raise in Strategy.on_stop is unguarded",
         file=STRATEGY,
-        old='dispatch(self, "Strategy.on_fill", call);',
-        new="call();",
+        old="dispatch(OnStop, [this]",
+        new="std::invoke([this]",
     ),
     Mutation(
-        name="strategy-bridge-on-order-update-bypasses-dispatch",
-        why="onOrderUpdate calls the lambda directly instead of through dispatch",
+        name="strategy-host-order-callbacks-bypass-dispatch",
+        why="onOrder, behind on_fill, on_order_update, on_queue_position_change and "
+            "on_market_position_change, calls the handler directly instead of through dispatch",
         file=STRATEGY,
-        old='dispatch(self, "Strategy.on_order_update", call);',
-        new="call();",
-    ),
-    Mutation(
-        name="strategy-bridge-on-queue-position-change-bypasses-dispatch",
-        why="onQueuePositionChange calls the lambda directly instead of through dispatch",
-        file=STRATEGY,
-        old='dispatch(self, "Strategy.on_queue_position_change", call);',
-        new="call();",
-    ),
-    Mutation(
-        name="strategy-bridge-on-market-position-change-bypasses-dispatch",
-        why="onMarketPositionChange calls the lambda directly instead of through dispatch -- "
-            "this is the venue-stack attach point",
-        file=STRATEGY,
-        old='dispatch(self, "Strategy.on_market_position_change", call);',
-        new="call();",
+        old="dispatch(handler, [&]",
+        new="std::invoke([&]",
     ),
     # ── the with_gil branch acquires the GIL on the wrong side ──
     Mutation(
         name="strategy-host-dispatch-with-gil-inverted",
-        why="dispatch's with_gil test is inverted: the live/threaded path (with_gil=true, a "
-            "bus consumer thread with no GIL of its own) now calls into Python without "
-            "acquiring it, and the sync path acquires a GIL it already holds",
+        why="dispatch's test is inverted: the threaded path (a bus consumer with no GIL of its "
+            "own) calls into Python without acquiring it",
         file=STRATEGY,
-        equivalent_reason="every strategy callback reaches Python through PYBIND11_OVERRIDE, which opens with its own gil_scoped_acquire, and error_already_set acquires in its destructor; dispatch's acquire is redundant on both paths, so inverting the branch is not observable from Python (the contention test at test_binding_callback_exceptions.py:1097 stays green either way)",
-        old="""  template <typename Fn>
-  static void dispatch(const PyStrategyHost* self, const char* source, Fn&& fn)
-  {
-    if (self->with_gil)
-    {
-      py::gil_scoped_acquire gil;
-      lrvx::guardCallback(fn, source);
-    }
-    else
-    {
-      lrvx::guardCallback(fn, source);
-    }
-  }""",
-        new="""  template <typename Fn>
-  static void dispatch(const PyStrategyHost* self, const char* source, Fn&& fn)
-  {
-    if (!self->with_gil)
-    {
-      py::gil_scoped_acquire gil;
-      lrvx::guardCallback(fn, source);
-    }
-    else
-    {
-      lrvx::guardCallback(fn, source);
-    }
-  }""",
+        old="    if (with_gil || (lease && lease->released()))",
+        new="    if (!(with_gil || (lease && lease->released())))",
     ),
-    # ── gil_scoped_release removed from the three publish_* methods ──
+    # ── the GIL kept while a threaded runner publishes ──
     Mutation(
         name="publish-trade-holds-the-gil",
-        why="PyLiveEngine::publish_trade no longer releases the GIL before publishing, so a "
-            "consumer blocked in its Python callback past the ring cannot get the GIL back "
-            "to drain it",
+        why="PyRunner::on_trade no longer releases the GIL before publishing, so a consumer "
+            "blocked in its Python callback past the ring cannot get the GIL back to drain it",
         file=STRATEGY,
-        old="""    py::gil_scoped_release release;
-    lrvx_live_engine_publish_trade(_engine, symbol, price, qty,""",
-        new="    lrvx_live_engine_publish_trade(_engine, symbol, price, qty,",
-    ),
-    Mutation(
-        name="publish-book-snapshot-holds-the-gil",
-        why="PyLiveEngine::publish_book_snapshot no longer releases the GIL before publishing",
-        file=STRATEGY,
-        old="""    py::gil_scoped_release release;
-    lrvx_live_engine_publish_book_snapshot(_engine, symbol,""",
-        new="    lrvx_live_engine_publish_book_snapshot(_engine, symbol,",
+        old="""      const py::gil_scoped_release nogil;
+      _live->publishTrade(event);""",
+        new="      _live->publishTrade(event);",
     ),
     Mutation(
         name="publish-bar-holds-the-gil",
-        why="PyLiveEngine::publish_bar no longer releases the GIL before publishing",
+        why="PyRunner::on_bar no longer releases the GIL before publishing",
         file=STRATEGY,
-        old="""    py::gil_scoped_release release;
-    lrvx_live_engine_publish_bar(_engine, symbol, bar_type, bar_type_param,""",
-        new="    lrvx_live_engine_publish_bar(_engine, symbol, bar_type, bar_type_param,",
+        old="""      const py::gil_scoped_release nogil;
+      _live->publishBar(event);""",
+        new="      _live->publishBar(event);",
+    ),
+    Mutation(
+        name="publish-book-holds-the-gil",
+        why="PyRunner::onBook, behind on_book_snapshot, on_book_top and on_book, no longer "
+            "releases the GIL before publishing",
+        file=STRATEGY,
+        old="""    const py::gil_scoped_release nogil;
+    if (auto event = _live->acquireBook())""",
+        new="    if (auto event = _live->acquireBook())",
     ),
     # ── the side SIGSEGV fix, undone piece by piece ──
     Mutation(
@@ -415,7 +342,7 @@ MUTATIONS: list[Mutation] = [
         name="recursion-guard-on-raising-log-sink-removed",
         why="reportCallbackError no longer short-circuits when it is already reporting on this "
             "thread, so a Python log sink that itself raises recurses back into "
-            "reportCallbackError through loggerBridge -> invokeUnderGil, without bound",
+            "reportCallbackError through logToPython -> invokeUnderGil, without bound",
         file=GUARD,
         old="""  if (g_reportingCallbackError)
   {
@@ -445,67 +372,12 @@ MUTATIONS: list[Mutation] = [
     ),
     # ── adversarial mutations of our own ──────────────────────────────────
     Mutation(
-        name="adv-kill-switch-bridge-ignores-the-answer",
-        why="killCheckBridge always returns kGateDenied, whatever KillSwitch.check() answers. "
-            "Every test that exercises KillSwitch (test_kill_switch_drops_signal, the raise "
-            "cases) expects a deny and still gets one -- nothing in python/tests ever gives a "
-            "KillSwitch a chance to allow and checks that the signal got through, so the "
-            "allow half of the contract is unguarded on this bridge",
+        name="adv-live-gate-ignores-the-answer",
+        why="gateOf always denies, whatever the callable answers: a test that only expects a "
+            "deny does not notice",
         file=HOOKS,
-        old="""inline uint8_t killCheckBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyKillSwitch*>(ud);
-  // Deny unless the callable says otherwise: a gate that raised, or
-  // answered with something that is not a bool, did not let the signal
-  // through. See callback_guard.h.
-  uint8_t result = kGateDenied;
-  invokeUnderGil([&]
-                 { result = py_obj->check(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-                 "KillSwitch.check");
-  return result;
-}""",
-        new="""inline uint8_t killCheckBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyKillSwitch*>(ud);
-  uint8_t result = kGateDenied;
-  invokeUnderGil([&]
-                 { result = py_obj->check(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-                 "KillSwitch.check");
-  (void)result;
-  // BUG: the callable's answer is computed and then thrown away.
-  return kGateDenied;
-}""",
-    ),
-    Mutation(
-        name="adv-order-validator-bridge-ignores-the-answer",
-        why="orderValidateBridge always returns kGateDenied, the same gap as the KillSwitch "
-            "one above: test_order_validator_drops_signal expects a deny and still gets one, "
-            "and nothing in python/tests ever checks that OrderValidator.validate() returning "
-            "True lets an order through this bridge",
-        file=HOOKS,
-        old="""inline uint8_t orderValidateBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyOrderValidator*>(ud);
-  // Deny unless the callable says otherwise: a gate that raised, or
-  // answered with something that is not a bool, did not let the signal
-  // through. See callback_guard.h.
-  uint8_t result = kGateDenied;
-  invokeUnderGil([&]
-                 { result = py_obj->validate(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-                 "OrderValidator.validate");
-  return result;
-}""",
-        new="""inline uint8_t orderValidateBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyOrderValidator*>(ud);
-  uint8_t result = kGateDenied;
-  invokeUnderGil([&]
-                 { result = py_obj->validate(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-                 "OrderValidator.validate");
-  (void)result;
-  // BUG: the callable's answer is computed and then thrown away.
-  return kGateDenied;
-}""",
+        old="    return allowed;",
+        new="    return false;",
     ),
     Mutation(
         name="adv-report-once-per-source-then-never-again",
@@ -517,8 +389,8 @@ MUTATIONS: list[Mutation] = [
         edits=[
             Edit(
                 file=GUARD,
-                old="#include <cstdint>\n#include <exception>\n#include <source_location>\n#include <string>",
-                new="#include <cstdint>\n#include <exception>\n#include <set>\n"
+                old="#include <exception>\n#include <source_location>\n#include <string>",
+                new="#include <exception>\n#include <set>\n"
                     "#include <source_location>\n#include <string>",
             ),
             Edit(
@@ -543,76 +415,35 @@ MUTATIONS: list[Mutation] = [
         ],
     ),
     Mutation(
-        name="adv-risk-manager-latches-deny-after-first-raise",
-        why="riskAllowBridge latches: once RiskManager.allow() has raised once, every later "
-            "call denies without even invoking the callable again -- whatever it would have "
-            "answered. No test in python/tests calls a gate a second time after it raised and "
-            "checks that a later, non-raising call still gets a real answer",
+        name="adv-live-gate-latches-deny-after-first-raise",
+        why="gateOf latches: once a gate has raised, every later call denies without invoking "
+            "the callable again",
         file=HOOKS,
-        old="""inline uint8_t riskAllowBridge(void* ud, const LrvxSignal* sig)
-{
-  auto* py_obj = static_cast<PyRiskManager*>(ud);
-  // Deny unless the callable says otherwise: a gate that raised, or
-  // answered with something that is not a bool, did not let the signal
-  // through. See callback_guard.h.
-  uint8_t result = kGateDenied;
-  invokeUnderGil([&]
-                 { result = py_obj->allow(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-                 "RiskManager.allow");
-  return result;
-}""",
-        new="""inline uint8_t riskAllowBridge(void* ud, const LrvxSignal* sig)
-{
-  static bool everRaised = false;
-  if (everRaised)
-  {
-    return kGateDenied;
-  }
-  auto* py_obj = static_cast<PyRiskManager*>(ud);
-  uint8_t result = kGateDenied;
-  bool completed = invokeUnderGil(
-      [&]
-      { result = py_obj->allow(pySignalFromC(sig)) ? kGateAllowed : kGateDenied; },
-      "RiskManager.allow");
-  if (!completed)
-  {
-    everRaised = true;
-  }
-  return result;
-}""",
+        old="""    bool allowed = false;
+    invokeUnderGil([&]
+                   { allowed = (hook.get()->*answer)(pySignalFromCxx(signal)); },
+                   source);
+    return allowed;""",
+        new="""    static bool everRaised = false;
+    bool allowed = false;
+    if (!everRaised)
+    {
+      everRaised = !invokeUnderGil(
+          [&]
+          { allowed = (hook.get()->*answer)(pySignalFromCxx(signal)); },
+          source);
+    }
+    return allowed;""",
     ),
     Mutation(
         name="adv-threaded-dispatch-drops-the-guard-only",
-        why="dispatch keeps acquiring the GIL correctly on the with_gil (live bus consumer) "
-            "path, but calls fn() directly instead of through guardCallback there -- only the "
-            "containment is gone, not the GIL discipline. The sync path is untouched",
+        why="dispatch keeps acquiring the GIL on the threaded path but calls fn() directly "
+            "instead of through guardCallback there: only the containment is gone",
         file=STRATEGY,
-        old="""  template <typename Fn>
-  static void dispatch(const PyStrategyHost* self, const char* source, Fn&& fn)
-  {
-    if (self->with_gil)
-    {
-      py::gil_scoped_acquire gil;
-      lrvx::guardCallback(fn, source);
-    }
-    else
-    {
-      lrvx::guardCallback(fn, source);
-    }
-  }""",
-        new="""  template <typename Fn>
-  static void dispatch(const PyStrategyHost* self, const char* source, Fn&& fn)
-  {
-    if (self->with_gil)
-    {
-      py::gil_scoped_acquire gil;
-      fn();
-    }
-    else
-    {
-      lrvx::guardCallback(fn, source);
-    }
-  }""",
+        old="      lrvx::guardCallback(fn, kHandlerNames[handler]);",
+        new="      fn();",
+        occurrence=1,
+        expected_occurrences=2,
     ),
 ]
 

@@ -352,23 +352,15 @@ def test_log_callback():
         msgs.append((level, msg))
 
     lrvx.set_log_callback(cb)
-    # Emit a log line — for now just detach to prove the wiring doesn't
-    # crash. The C ABI lacks a public Python-driven log emitter.
+    # Python has no call that writes a log line, so this only detaches.
     lrvx.set_log_callback(None)
     check(True, "set_log_callback wires + detaches without crash")
 
 
 # ── Pre-trade gates must fail closed ─────────────────────────────────
 #
-# Returning 0 (deny) drops the signal entirely; returning 1 (allow) lets it
-# propagate.
-# include/lrvx/capi/lrvx_capi.h:47 — a call the engine had to stop
-# "returns its failure value and leaves a description behind". A gate
-# that raised never answered, so its failure value is deny.
-#
-# Red today: python/hook_bindings.h:364 (also :420, :475) pre-initialises
-# `uint8_t result = 1` and invokeUnderGil (:220) swallows the exception,
-# so a broken gate is an open gate.
+# A gate that raised never answered, so the signal is dropped
+# (python/callback_guard.h). A broken gate must not be an open gate.
 
 
 def _gate_denies_on_raise(name, hook, attach):
