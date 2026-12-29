@@ -25,11 +25,12 @@ exec "$@"
 FAKE
 
 # apt-get: logs its arguments, then acts on the plan for this sub-command.
-# A plan is one word per call: ok, fail, or hang. `install --download-only` and
+# A plan is one word per call: ok, fail, slow (2 seconds), or hang. `install --download-only` and
 # `install --fix-broken` have plans of their own, called download and fix.
 cat > "$work/bin/apt-get" <<'FAKE'
 #!/usr/bin/env bash
 echo "apt-get $*" >> "$FAKE_LOG"
+[[ -f "$CI_APT_MIRRORS" ]] && echo "$1 from $(head -n 1 "$CI_APT_MIRRORS" | cut -f 1)" >> "$FAKE_DIR/mirrors.log"
 sub="$1"
 [[ " $* " == *" --download-only "* ]] && sub=download
 [[ " $* " == *" --fix-broken "* ]] && sub=fix
@@ -38,6 +39,7 @@ action="$(head -n 1 "$plan_file" 2>/dev/null || echo ok)"
 [[ -f "$plan_file" ]] && sed -i.bak '1d' "$plan_file"
 case "$action" in
   hang) sleep 60 ;;
+  slow) sleep 2 ;;
   fail) exit 100 ;;
   *) exit 0 ;;
 esac
@@ -58,7 +60,8 @@ chmod +x "$work/bin/"*
 
 export PATH="$work/bin:$PATH"
 export FAKE_DIR="$work" FAKE_LOG="$work/log"
-export CI_APT_TIMEOUT=1 CI_APT_UPDATE_TIMEOUT=1 CI_APT_RETRY_PAUSE=0
+export CI_APT_FIRST_TIMEOUT=1 CI_APT_TIMEOUT=1 CI_APT_UPDATE_TIMEOUT=1 CI_APT_RETRY_PAUSE=0
+export CI_APT_MIRRORS="$work/apt-mirrors.txt"
 
 download="apt-get install --download-only -y"
 install="apt-get install -y -o Dpkg::Use-Pty=0"
@@ -139,6 +142,47 @@ start=$SECONDS
 PLAN_install="hang ok" run cmake
 check "$status" 0 "a hung install is killed and the retry succeeds"
 check "$((SECONDS - start < 20))" 1 "the hung install was bounded"
+
+CI_APT_FIRST_TIMEOUT=1 CI_APT_TIMEOUT=10 PLAN_download="slow slow" run cmake
+check "$status" 0 "a later download attempt gets the longer time limit"
+check "$(grep -c "^$download" "$FAKE_LOG")" 2 "only the first download attempt is cut short"
+
+# The list as the runners have it, and which mirror comes first at every call.
+azure="http://azure.archive.ubuntu.com/ubuntu/"
+archive="https://archive.ubuntu.com/ubuntu/"
+security="https://security.ubuntu.com/ubuntu/"
+with_mirrors() {
+  local mirror n=0
+  : > "$CI_APT_MIRRORS"
+  for mirror in $1; do printf '%s\tpriority:%d\n' "$mirror" "$((++n))" >> "$CI_APT_MIRRORS"; done
+  rm -f "$work/mirrors.log"
+  run cmake
+  used="$(tr '\n' ' ' < "$work/mirrors.log")"
+  left="$(cut -f 1 "$CI_APT_MIRRORS" | tr '\n' ' ')"
+  rm -f "$CI_APT_MIRRORS"*
+}
+
+with_mirrors "$azure $archive $security"
+check "$left" "$azure $archive $security " "a clean run leaves the mirror list alone"
+
+PLAN_download="hang ok" with_mirrors "$azure $archive $security"
+check "$status" 0 "a download from a slow mirror succeeds on the retry"
+check "$used" "update from $azure install from $azure update from $archive install from $archive install from $archive " \
+  "after a slow download the index and the packages come from the next mirror"
+check "$left" "$archive $security " "only the mirror of the cloud is taken out"
+
+PLAN_download="hang hang ok" with_mirrors "$azure $archive $security"
+check "$left" "$archive $security " "a second slow download takes no other mirror out"
+
+PLAN_update="hang ok" with_mirrors "$azure $archive $security"
+check "$used" "update from $azure update from $archive install from $archive install from $archive " \
+  "after a slow update the next mirror is asked"
+
+PLAN_install="fail ok" with_mirrors "$azure $archive $security"
+check "$left" "$azure $archive $security " "a failed install does not blame the mirror"
+
+PLAN_download="hang ok" with_mirrors "$azure"
+check "$left" "$azure " "the only mirror stays in the list"
 
 run
 check "$status" 2 "no packages is a usage error"
