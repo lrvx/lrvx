@@ -5,6 +5,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import list_data
 
 from C import lrvx_position_raw(cobj, u32) -> i64
 from C import lrvx_last_trade_price_raw(cobj, u32) -> i64
@@ -78,7 +79,7 @@ class SymbolContext:
     # of eight and index the buffer directly.
     def _stamp_at(self, off: int) -> int:
         buf = [i64(0)] * (_CTX_SIZE // 8)
-        lrvx_get_symbol_context(self._handle, self.symbol_id, cobj(buf.arr.ptr))
+        lrvx_get_symbol_context(self._handle, self.symbol_id, cobj(list_data(buf)))
         return int(buf[off // 8])
 
     def last_update_ns(self) -> int:

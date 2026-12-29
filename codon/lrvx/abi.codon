@@ -15,6 +15,8 @@
 
 from sys import exit
 
+from lrvx.memory import c_text
+
 from C import lrvx_capi_abi_version() -> u32
 from C import lrvx_last_error_message() -> cobj
 from C import lrvx_version() -> cobj
@@ -49,11 +51,11 @@ def last_error() -> str:
     returning False, extract_symbols / extract_time_range returning 0. Each
     clears it on entry, so "" after one means it did not fail. The text opens
     with the name of the C function."""
-    return str.from_ptr(lrvx_last_error_message())
+    return c_text(lrvx_last_error_message())
 
 
 def version() -> str:
     """The release the loaded library was built from (lrvx_version()): the
     same string as Python's lrvx.__version__ and Node's lrvx.version(), and a
     separate thing from LRVX_CAPI_ABI_VERSION."""
-    return str.from_ptr(lrvx_version())
+    return c_text(lrvx_version())

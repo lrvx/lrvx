@@ -8,7 +8,7 @@
 
 import os
 
-from lrvx.tools import DataWriter, Partitioner
+from lrvx.tools import DataWriter, Partition, Partitioner
 
 
 def check(label: str, ok: bool):
@@ -57,5 +57,31 @@ check("the default unit is a month",
       [p.from_ns for p in part.by_calendar()] == months)
 check("a plain 1 splits by day", starts(1) == days)
 
+
+# The other ways to split; the warm-up reaches back before the start.
+def bounds(parts: List[Partition]) -> List[Tuple[int, int, int]]:
+    return [((p.from_ns - START) // DAY, (p.warmup_from_ns - START) // DAY, p.estimated_events)
+            for p in parts]
+
+
+check("by_time", bounds(part.by_time(2, DAY)) == [(0, 0, 30), (29, 28, 31)])
+check("by_duration", bounds(part.by_duration(30 * DAY, DAY)) == [(0, 0, 31), (30, 29, 31)])
+part.close()
+
+# Two segments: four days of symbol 1, then two of symbol 2.
+two = root + "/two"
+os.system("mkdir -p " + two)
+for symbol, first, count in [(1, 0, 4), (2, 10, 2)]:
+    w = DataWriter(two, 64, 0)
+    for i in range(first, first + count):
+        w.write_trade(START + i * DAY, START + i * DAY, 100.0, 1.0, i + 1, symbol, 0)
+    w.close()
+part = Partitioner(two)
+check("by_symbol: a partition for each of two symbols",
+      [p.partition_id for p in part.by_symbol(2)] == [0, 1])
+alone = part.per_symbol()
+check("per_symbol: the same, with the events of all",
+      [p.partition_id for p in alone] == [0, 1] and sum(p.estimated_events for p in alone) == 6)
+check("by_event_count", bounds(part.by_event_count(2)) == [(0, 0, 4), (10, 10, 2)])
 part.close()
 print("partitioner calendar smoke: all ok")

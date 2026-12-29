@@ -5,6 +5,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version, last_error
+from lrvx.memory import c_path, list_data
 
 from C import lrvx_funding_schedule_create() -> cobj
 from C import lrvx_funding_schedule_destroy(cobj)
@@ -16,18 +17,6 @@ from C import lrvx_funding_schedule_set_constant_rate(cobj, f64)
 from C import lrvx_funding_schedule_reset(cobj)
 from C import lrvx_funding_schedule_tick_exact(cobj, i64, cobj, cobj, cobj, u32, cobj, cobj, u32) -> u32
 from C import lrvx_clear_last_error()
-
-
-def _cstr(s: str) -> cobj:
-    # `internal.gc.sys_alloc` does not exist in Codon 0.19.6, so this whole
-    # function failed to compile and took every method that calls it with it.
-    # run_trace.codon has always used the plain Ptr[byte] allocation.
-    n = len(s)
-    buf = Ptr[byte](n + 1)
-    for i in range(n):
-        buf[i] = byte(int(s.ptr[i]))
-    buf[n] = byte(0)
-    return cobj(buf)
 
 
 @dataclass
@@ -63,23 +52,25 @@ class FundingSchedule:
         """Per-symbol tape: each (ts, symbol, rate) row settles only the
         matching symbol at that timestamp. symbol == 0 acts as a wildcard."""
         n = len(timestamps_ns)
+        if len(symbols) != n or len(rates) != n:
+            raise ValueError("set_tape_by_symbol: timestamps_ns, symbols, rates must have the same length")
         if n == 0:
             return
         ts = [i64(t) for t in timestamps_ns]
         sy = [u32(s) for s in symbols]
         rs = [f64(r) for r in rates]
         lrvx_funding_schedule_set_tape_by_symbol(
-            self._h, cobj(ts.arr.ptr), cobj(sy.arr.ptr), cobj(rs.arr.ptr), u32(n))
+            self._h, cobj(list_data(ts)), cobj(list_data(sy)), cobj(list_data(rs)), u32(n))
 
     def load_tape(self, path: str) -> bool:
         """Read CSV with columns timestamp_ns, symbol, funding_rate. False
         when the file cannot be opened; lrvx.abi.last_error() then names it."""
         lrvx_clear_last_error()
-        return bool(int(lrvx_funding_schedule_load_tape(self._h, _cstr(path))))
+        return bool(int(lrvx_funding_schedule_load_tape(self._h, c_path(path))))
 
     def load_profile(self, name: str):
         """name: binance_um_futures | bybit_linear | okx_swap | bitget_hourly."""
-        if int(lrvx_funding_schedule_load_profile(self._h, _cstr(name))) == 0:
+        if int(lrvx_funding_schedule_load_profile(self._h, name.c_str())) == 0:
             raise ValueError("unknown funding schedule profile: " + name)
     def set_constant_rate(self, rate: float):
         lrvx_funding_schedule_set_constant_rate(self._h, f64(rate))
@@ -90,6 +81,8 @@ class FundingSchedule:
     def tick(self, now_ns: int, symbols: List[int], positions: List[float],
              mark_prices: List[float]) -> List[FundingPayment]:
         n = len(symbols)
+        if len(positions) != n or len(mark_prices) != n:
+            raise ValueError("tick: symbols, positions, mark_prices must have the same length")
         if n == 0:
             return []
         sy = [u32(s) for s in symbols]
@@ -102,16 +95,16 @@ class FundingSchedule:
         ts = [i64(0)] * room
         buf = [f64(0.0)] * (room * 6)
         count = int(lrvx_funding_schedule_tick_exact(
-            self._h, i64(now_ns), cobj(sy.arr.ptr), cobj(ps.arr.ptr),
-            cobj(mp.arr.ptr), u32(n), cobj(ts.arr.ptr), cobj(buf.arr.ptr),
+            self._h, i64(now_ns), cobj(list_data(sy)), cobj(list_data(ps)),
+            cobj(list_data(mp)), u32(n), cobj(list_data(ts)), cobj(list_data(buf)),
             u32(room)))
         if count > room:
             room = count
             ts = [i64(0)] * room
             buf = [f64(0.0)] * (room * 6)
             count = int(lrvx_funding_schedule_tick_exact(
-                self._h, i64(now_ns), cobj(sy.arr.ptr), cobj(ps.arr.ptr),
-                cobj(mp.arr.ptr), u32(n), cobj(ts.arr.ptr), cobj(buf.arr.ptr),
+                self._h, i64(now_ns), cobj(list_data(sy)), cobj(list_data(ps)),
+                cobj(list_data(mp)), u32(n), cobj(list_data(ts)), cobj(list_data(buf)),
                 u32(room)))
         out = list[FundingPayment]()
         for i in range(count):

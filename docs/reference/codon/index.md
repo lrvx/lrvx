@@ -1,7 +1,7 @@
 # Codon API Reference
 
 lrvx Codon bindings provide a Python-like API compiled to native code via the
-[Codon compiler](https://github.com/exaloop/codon).
+[Codon compiler](https://github.com/exaloop/codon), version 0.20 or newer.
 
 ## Modules
 

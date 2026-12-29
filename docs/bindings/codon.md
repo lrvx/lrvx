@@ -5,7 +5,7 @@ lrvx provides Codon bindings via the C API, so strategies compile to binaries wi
 
 ## Prerequisites
 
-- [Codon compiler](https://github.com/exaloop/codon) installed
+- [Codon compiler](https://github.com/exaloop/codon) 0.20 or newer
 - lrvx built with `-DLRVX_BUILD_CAPI=ON`
 
 ## Build
@@ -106,6 +106,21 @@ All methods accept an optional `symbol` kwarg to target a specific symbol by nam
 | `best_bid()` | Best bid, `None` when the bid side has no level (`0.0` is a price) |
 | `best_ask()` | Best ask, `None` when the ask side has no level |
 | `mid_price()` | Mid price, `None` unless both sides have a level |
+
+Codon raises `TypeError` when an optional value gets a number format, even after
+a `None` check. Convert it first:
+
+```codon
+bid = self.best_bid()
+if bid is not None:
+    print(f"bid {float(bid):.2f}")
+```
+
+## Lists that go together
+
+Calls that take several lists for the same rows, such as `run_bars`, `set_bars`,
+`load_ohlcv`, `aggregate_time_bars` or the price and quantity lists of
+`apply_snapshot`, raise `ValueError` when the lists differ in length.
 
 ## Runner (live)
 

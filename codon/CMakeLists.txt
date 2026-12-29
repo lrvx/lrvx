@@ -6,7 +6,16 @@ if(NOT CODON_COMPILER)
   return()
 endif()
 
-message(STATUS "Found Codon compiler: ${CODON_COMPILER}")
+execute_process(COMMAND ${CODON_COMPILER} --version
+                OUTPUT_VARIABLE LRVX_CODON_VERSION
+                OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(LRVX_CODON_VERSION VERSION_LESS 0.20)
+  message(WARNING "Codon 0.20 or newer is needed, ${CODON_COMPILER} is "
+                  "'${LRVX_CODON_VERSION}'. Skipping Codon build.")
+  return()
+endif()
+
+message(STATUS "Found Codon compiler: ${CODON_COMPILER} (${LRVX_CODON_VERSION})")
 
 # Compile a Codon source file to a native executable
 # A Codon executable compiles in the binding modules it imports, so a change
@@ -283,6 +292,9 @@ add_codon_executable(codon_equity_curve_csv_smoke
 
 add_codon_executable(codon_trade_id_smoke
   ${CMAKE_CURRENT_SOURCE_DIR}/examples/trade_id_smoke.codon)
+
+add_codon_executable(codon_text_smoke
+  ${CMAKE_CURRENT_SOURCE_DIR}/examples/text_smoke.codon)
 
 # The documented backtest-and-live walkthrough. Built here because it was
 # broken for as long as nothing compiled it: it passed List[u32] where

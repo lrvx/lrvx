@@ -5,6 +5,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_text, list_data
 
 from C import lrvx_strategy_create_p(u32, Ptr[u32], u32, cobj, cobj) -> cobj
 from C import lrvx_strategy_set_id(cobj, u32)
@@ -54,10 +55,20 @@ from lrvx.layout import _LRVXBAR_BUY_VOLUME_RAW
 # fills it.
 _CALLBACKS_BYTES = 88
 
-# Room for an exchange or instrument name coming back from the registry.
-# The C entry point truncates to the length it is given rather than
-# overrunning, so this is a cap and not an assumption about the data.
-_SYMBOL_NAME_CAP = 128
+
+def _registered_name(registry: cobj, symbol: int) -> str:
+    """The name the registry holds for a symbol id, "" when it has none."""
+    exchange = Ptr[byte](1)
+    size = 128
+    while True:
+        name = Ptr[byte](size)
+        if lrvx_registry_get_symbol_name(registry, u32(symbol), cobj(exchange), 1,
+                                         cobj(name), size) == u8(0):
+            return ""
+        # C cuts a name to the buffer and does not say so.
+        if len(bytes.from_ptr(cobj(name))) < size - 1:
+            return c_text(cobj(name))
+        size *= 2
 
 
 def _lrvxbar_to_bardata(buf: Ptr[byte], symbol: int, bar_type: int,
@@ -158,7 +169,7 @@ class Strategy:
     def _create_handle(self, registry: cobj):
         sym_buf = [u32(s) for s in self._symbols]
         self._handle = lrvx_strategy_create_p(
-            u32(self._strategy_id), Ptr[u32](sym_buf.arr.ptr),
+            u32(self._strategy_id), Ptr[u32](list_data(sym_buf)),
             u32(len(self._symbols)), registry, cobj(self._callbacks_buf))
         self._load_symbol_names(registry)
 
@@ -176,16 +187,8 @@ class Strategy:
         self._symbol_names = list[str]()
         self._symbol_map = dict[str, int]()
         self._reverse_map = dict[int, str]()
-        exch_buf = Ptr[byte](_SYMBOL_NAME_CAP)
-        name_buf = Ptr[byte](_SYMBOL_NAME_CAP)
         for sym in self._symbols:
-            for i in range(_SYMBOL_NAME_CAP):
-                exch_buf[i] = byte(0)
-                name_buf[i] = byte(0)
-            ok = lrvx_registry_get_symbol_name(
-                registry, u32(sym), cobj(exch_buf), _SYMBOL_NAME_CAP,
-                cobj(name_buf), _SYMBOL_NAME_CAP)
-            name = str.from_ptr(cobj(name_buf)) if ok != u8(0) else ""
+            name = _registered_name(registry, sym)
             self._symbol_names.append(name)
             if name != "":
                 self._symbol_map[name] = sym

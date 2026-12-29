@@ -29,6 +29,14 @@ except ValueError:
     refused = True
 check(refused, "History(0) is refused")
 
+# The C side takes 32 bits of the capacity and is left with 0.
+said = ""
+try:
+    History(1 << 32)
+except ValueError as e:
+    said = e.message
+check("capacity must be >= 1" in said, "a refusal of the C side is passed on: " + said)
+
 h = History(3)
 check(h.capacity == 3, "History.capacity")
 check(len(h) == 0 and not h.full, "History: empty")

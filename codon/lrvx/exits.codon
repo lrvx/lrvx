@@ -19,6 +19,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_text
 
 from C import lrvx_exit_atr_stop_create(f64) -> cobj
 from C import lrvx_exit_chandelier_create(u32, f64) -> cobj
@@ -49,7 +50,7 @@ def _side(side: str) -> u8:
 
 def _require(h: cobj) -> cobj:
     if h == cobj():
-        raise ValueError(str.from_ptr(lrvx_last_error_message()))
+        raise ValueError(c_text(lrvx_last_error_message()))
     return h
 
 
@@ -57,7 +58,7 @@ def _arm(h: cobj, side: u8, entry_price: float, atr: float):
     lrvx_clear_last_error()
     lrvx_exit_rule_arm(h, side, entry_price, atr)
     if int(lrvx_last_error_code()) != 0:
-        raise ValueError(str.from_ptr(lrvx_last_error_message()))
+        raise ValueError(c_text(lrvx_last_error_message()))
 
 
 def _positive_pct(rule: str, pct: float) -> float:

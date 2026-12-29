@@ -11,6 +11,7 @@ from lrvx.order_type_codes import order_type_code_from_str
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_path, c_text, list_data
 
 from C import lrvx_simulated_executor_create() -> cobj
 from C import lrvx_simulated_executor_destroy(cobj)
@@ -340,7 +341,7 @@ class LatencyDistribution:
         d = LatencyDistribution()
         buf = [i64(s) for s in samples_ns]
         lrvx_latency_distribution_set_empirical(
-            d._h, cobj() if len(buf) == 0 else cobj(buf.arr.ptr), u32(len(buf)))
+            d._h, cobj() if len(buf) == 0 else cobj(list_data(buf)), u32(len(buf)))
         return d
 
     def set_burst_correlation(self, rho: float):
@@ -451,7 +452,7 @@ class SimulatedExecutor:
         lrvx_simulated_executor_set_default_slippage(self._handle, i32(model), i32(ticks),
                                            tick_size, bps, impact_coeff)
         if int(lrvx_last_error_code()) != 0:
-            raise ValueError("set_default_slippage: " + str.from_ptr(lrvx_last_error_message()))
+            raise ValueError("set_default_slippage: " + c_text(lrvx_last_error_message()))
 
     def set_symbol_slippage(self, symbol: int, model: int, ticks: int = 0,
                             tick_size: float = 0.0, bps: float = 0.0,
@@ -460,7 +461,7 @@ class SimulatedExecutor:
         lrvx_simulated_executor_set_symbol_slippage(self._handle, u32(symbol), i32(model),
                                           i32(ticks), tick_size, bps, impact_coeff)
         if int(lrvx_last_error_code()) != 0:
-            raise ValueError("set_symbol_slippage: " + str.from_ptr(lrvx_last_error_message()))
+            raise ValueError("set_symbol_slippage: " + c_text(lrvx_last_error_message()))
 
     def set_queue_model(self, model: int, depth: int = 1):
         """model is a QUEUE_* code; an unknown one raises ValueError with
@@ -468,7 +469,7 @@ class SimulatedExecutor:
         lrvx_clear_last_error()
         lrvx_simulated_executor_set_queue_model(self._handle, i32(model), u32(depth))
         if int(lrvx_last_error_code()) != 0:
-            raise ValueError("set_queue_model: " + str.from_ptr(lrvx_last_error_message()))
+            raise ValueError("set_queue_model: " + c_text(lrvx_last_error_message()))
 
     def submit_bracket(self, bracket_id: int, symbol: int,
                        entry_side: str, entry_type: str, entry_price: float,
@@ -519,7 +520,7 @@ class SimulatedExecutor:
             return
         buf = [u64(i) for i in ids]
         lrvx_simulated_executor_set_lmm_orders(
-            self._handle, cobj(buf.arr.ptr), u32(n))
+            self._handle, cobj(list_data(buf)), u32(n))
 
     def set_lmm_bonus_multiplier(self, multiplier: float):
         lrvx_simulated_executor_set_lmm_bonus_multiplier(self._handle, f64(multiplier))
@@ -574,15 +575,7 @@ class SimulatedExecutor:
             self._handle, i64(latency_ns), i64(jitter_ns))
 
     def apply_latency_profile(self, name: str):
-        # Codon strings are utf-8; pass as cobj pointer to bytes.
-        # The C side reads name as const char*.
-        # `internal.gc.sys_alloc` does not exist in Codon 0.19.6.
-        n = len(name)
-        buf = Ptr[byte](n + 1)
-        for i in range(n):
-            buf[i] = byte(int(name.ptr[i]))
-        buf[n] = byte(0)
-        if int(lrvx_simulated_executor_apply_latency_profile(self._handle, cobj(buf))) == 0:
+        if int(lrvx_simulated_executor_apply_latency_profile(self._handle, name.c_str())) == 0:
             raise ValueError("unknown latency profile: " + name)
 
     def set_submit_ack_latency_distribution(self, dist: LatencyDistribution):
@@ -717,7 +710,7 @@ class LiquidationEngine:
             syms[i] = u32(marks[i][0])
             prices[i] = f64(marks[i][1])
         return int(lrvx_liquidation_engine_on_marks(
-            self._h, u32(n), Ptr[u32](syms.arr.ptr), Ptr[f64](prices.arr.ptr),
+            self._h, u32(n), Ptr[u32](list_data(syms)), Ptr[f64](list_data(prices)),
             i64(ts_ns)))
 
     def liquidations_count(self) -> int:
@@ -872,7 +865,7 @@ class Account:
         syms = [u32(0) for _ in range(n)]
         totals = [f64(0.0) for _ in range(n)]
         lrvx_account_rolling_notional_by_symbol_copy(
-            self._h, Ptr[u32](syms.arr.ptr), Ptr[f64](totals.arr.ptr),
+            self._h, Ptr[u32](list_data(syms)), Ptr[f64](list_data(totals)),
             u32(n))
         return [(int(syms[i]), float(totals[i])) for i in range(n)]
 
@@ -951,10 +944,10 @@ def _open_positions_of(result: cobj) -> Tuple[List[int], List[int], List[float],
         # side | padding, [1] quantity, [2] entry_price, [3] mark_price,
         # [4] unrealized_pnl -- 40 bytes.
         buf = [i64(0)] * (n * 5)
-        lrvx_backtest_result_open_positions(result, cobj(buf.arr.ptr), u32(n))
-        fp = Ptr[f64](buf.arr.ptr)
-        u32p = Ptr[u32](buf.arr.ptr)
-        u8p = Ptr[u8](buf.arr.ptr)
+        lrvx_backtest_result_open_positions(result, cobj(list_data(buf)), u32(n))
+        fp = Ptr[f64](list_data(buf))
+        u32p = Ptr[u32](list_data(buf))
+        u8p = Ptr[u8](list_data(buf))
         for i in range(n):
             sym_l.append(int(u32p[i * 10]))
             side_l.append(int(u8p[i * 40 + 4]))
@@ -996,7 +989,7 @@ class BacktestResult:
         return int(lrvx_backtest_result_equity_curve(self._handle, cobj(), u32(0)))
 
     def write_equity_curve_csv(self, path: str) -> bool:
-        return int(lrvx_backtest_result_write_equity_curve_csv(self._handle, path.c_str())) == 1
+        return int(lrvx_backtest_result_write_equity_curve_csv(self._handle, c_path(path))) == 1
 
     def stats(self) -> BacktestStats:
         """Return backtest performance metrics.
@@ -1006,8 +999,8 @@ class BacktestResult:
         are read back via a Ptr[f64] alias over the same buffer.
         """
         buf = [i64(0)] * 31
-        lrvx_backtest_result_stats(self._handle, buf.arr.ptr)
-        fp = Ptr[f64](buf.arr.ptr)
+        lrvx_backtest_result_stats(self._handle, list_data(buf))
+        fp = Ptr[f64](list_data(buf))
         return BacktestStats(
             total_trades=int(buf[0]),
             winning_trades=int(buf[1]),

@@ -254,6 +254,9 @@ The Codon reader returns the same records: `read_all_signals()`, `read_all_order
 above as attributes, next to `strategy_id()`, `strategy_hash()`, `tape_ref_paths()` and `counts()`.
 A signal's `payload` is a `str`.
 
+The Codon recorder raises `ValueError` for a record it could not write: a signal name over 65,535
+bytes, or any write after `close()`.
+
 ## What is in a `.lrvxrun` directory
 
 ```

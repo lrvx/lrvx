@@ -11,7 +11,10 @@
 # bits: python/tests/test_funding_tick_across_bindings.py reads them and
 # compares them with what the Python binding returns for the same schedule.
 
+from lrvx.memory import list_data
+from lrvx.fee_schedule import FeeSchedule
 from lrvx.funding_schedule import FundingSchedule, FundingPayment
+from lrvx.rate_limit import RateLimitPolicy
 
 failed = 0
 
@@ -22,12 +25,12 @@ def check(cond: bool, msg: str):
         print("ok  " + msg)
     else:
         failed += 1
-        print("FAIL  " + msg)
+        print("FAIL  " + msg, flush=True)
 
 
 def bits(x: float) -> int:
     cell = [x]
-    return int(Ptr[i64](cell.arr.ptr.as_byte())[0])
+    return int(Ptr[i64](list_data(cell).as_byte())[0])
 
 
 T1 = 1_700_000_000_123_456_789
@@ -73,6 +76,54 @@ if len(burst) == 40:
 
 fs.close()
 many.close()
+
+
+# C reads every list at the length of the first. The numbers in a refused
+# call are not the ones the schedule holds, so that one that got through shows.
+def refusal(call) -> str:
+    try:
+        call()
+    except ValueError as e:
+        return e.message
+    return ""
+
+
+held = FundingSchedule()
+held.set_tape_by_symbol([T1, T2], [1, 2], [0.0001, 0.0002])
+for a, b, c, size, which in [(1, 2, 2, "short", 0), (3, 2, 2, "long", 0), (0, 2, 2, "empty", 0),
+                             (2, 1, 2, "short", 1), (2, 3, 2, "long", 1), (2, 0, 2, "empty", 1),
+                             (2, 2, 1, "short", 2), (2, 2, 3, "long", 2), (2, 2, 0, "empty", 2)]:
+    said = refusal(lambda: held.set_tape_by_symbol([T1, T2, T2 + 1][:a], [0, 0, 0][:b],
+                                                   [0.5, 0.5, 0.5][:c]))
+    check(said.startswith("set_tape_by_symbol: timestamps_ns, symbols, rates must have the same length"),
+          f"set_tape_by_symbol refuses {size} {['timestamps_ns', 'symbols', 'rates'][which]}: {said}")
+    said = refusal(lambda: held.tick(T2 + 1, [1, 2, 3][:a], [1.0, 1.0, 1.0][:b],
+                                     [10.0, 10.0, 10.0][:c]))
+    check(said.startswith("tick: symbols, positions, mark_prices must have the same length"),
+          f"tick refuses {size} {['symbols', 'positions', 'mark_prices'][which]}: {said}")
+paid = [(e.timestamp_ns, e.symbol, e.rate, e.amount)
+        for e in held.tick(T2, [1, 2], [2.0, -3.0], [100.0, 1000.0]) if e.rate != 0.0]
+check(paid == [(T1, 1, 0.0001, -2.0 * 100.0 * 0.0001), (T2, 2, 0.0002, 3.0 * 1000.0 * 0.0002)],
+      f"after the refusals the first tape is still there and nothing of it is settled: {paid}")
+held.close()
+
+# The other schedules that return lists.
+fees = FeeSchedule()
+fees.add_tier(0.0, 1.0, 2.0)
+fees.add_tier(100.0, 0.5, 1.0)
+fees.add_tier(200.0, 0.2, 0.5)
+fees.record_fill(T1, 150.0)
+fees.record_fill(T1 + 7, 150.0)
+check(fees.tier_transition_ts_ns() == [T1, T1 + 7],
+      f"each change of the fee tier has its time: {fees.tier_transition_ts_ns()}")
+fees.close()
+
+limits = RateLimitPolicy()
+limits.add_bucket("first", 1000, 5)
+limits.add_bucket("second", 2000, 9)
+states = [(b.window_ns, b.used, b.capacity) for b in limits.bucket_states(T1)]
+check(states == [(1000, 0, 5), (2000, 0, 9)], f"each rate limit bucket has its state: {states}")
+limits.close()
 
 if failed > 0:
     raise ValueError(str(failed) + " check(s) failed")

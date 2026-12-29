@@ -12,6 +12,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import list_data
 
 from C import lrvx_live_queue_position_create() -> cobj
 from C import lrvx_live_queue_position_destroy(cobj)
@@ -109,10 +110,10 @@ class LiveQueuePositionEstimator:
         """Returns LiveQueueSnapshot or None if the order is not tracked."""
         buf = [i64(0)] * 6
         ok = int(lrvx_live_queue_position_snapshot(
-            self._h, u64(order_id), i64(now_ns), cobj(buf.arr.ptr)))
+            self._h, u64(order_id), i64(now_ns), cobj(list_data(buf))))
         if ok == 0:
             return None
-        fp = Ptr[f64](buf.arr.ptr)
+        fp = Ptr[f64](list_data(buf))
         return LiveQueueSnapshot(
             order_id=int(buf[0]),
             queue_ahead_est=float(buf[1]) / 1e8,

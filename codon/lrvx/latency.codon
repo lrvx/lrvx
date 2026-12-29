@@ -8,6 +8,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import list_data
 
 from C import lrvx_latency_constant_create(int, int, int) -> cobj
 from C import lrvx_latency_gaussian_create(f64, f64, f64, f64, f64, f64, int) -> cobj
@@ -94,9 +95,9 @@ class EmpiricalLatency:
 
     def __init__(self, feed_samples: List[int], order_samples: List[int],
                  fill_samples: List[int], seed: int = 0):
-        feed_ptr = feed_samples.arr.ptr if len(feed_samples) > 0 else Ptr[int]()
-        order_ptr = order_samples.arr.ptr if len(order_samples) > 0 else Ptr[int]()
-        fill_ptr = fill_samples.arr.ptr if len(fill_samples) > 0 else Ptr[int]()
+        feed_ptr = list_data(feed_samples) if len(feed_samples) > 0 else Ptr[int]()
+        order_ptr = list_data(order_samples) if len(order_samples) > 0 else Ptr[int]()
+        fill_ptr = list_data(fill_samples) if len(fill_samples) > 0 else Ptr[int]()
         self._h = lrvx_latency_empirical_create(
             feed_ptr, len(feed_samples),
             order_ptr, len(order_samples),

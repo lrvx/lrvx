@@ -1,6 +1,9 @@
 # Smoke test: OrderBook tick validation, sub-cent ticks, and the tick window
 # following a delta-only feed.
 
+from C import lrvx_book_get_bids(cobj, Ptr[f64], Ptr[f64], u32) -> u32
+from C import lrvx_book_get_asks(cobj, Ptr[f64], Ptr[f64], u32) -> u32
+
 from lrvx.tools import OrderBook
 
 failed = 0
@@ -12,7 +15,7 @@ def check(cond: bool, msg: str):
         print("ok  " + msg)
     else:
         failed += 1
-        print("FAIL " + msg)
+        print("FAIL " + msg, flush=True)
 
 
 # A zero tick divided by zero while building the reciprocal and left a book that
@@ -87,6 +90,61 @@ for step in range(1, 601):
 check(alive, "book tracks 600 ticks of delta-only drift")
 check(abs(last_bid - r8(bid_top + 600.0 * tick)) < 1e-6, "best bid after $60 of drift")
 check(abs(last_ask - r8(ask_top + 600.0 * tick)) < 1e-6, "best ask after $60 of drift")
+
+
+# C is given one length per side of the book.
+def levels(b: OrderBook) -> List[List[Tuple[float, float]]]:
+    out = List[List[Tuple[float, float]]]()
+    prices = Ptr[f64](16)
+    sizes = Ptr[f64](16)
+    for asks in [False, True]:
+        n = int(lrvx_book_get_asks(b._h, prices, sizes, u32(16)) if asks
+                else lrvx_book_get_bids(b._h, prices, sizes, u32(16)))
+        out.append([(r8(prices[i]), r8(sizes[i])) for i in range(n)])
+    return out
+
+
+def book_refusal(b: OrderBook, delta: bool, bp: List[float], bq: List[float],
+                 ap: List[float], aq: List[float]) -> str:
+    try:
+        if delta:
+            b.apply_delta(bp, bq, ap, aq)
+        else:
+            b.apply_snapshot(bp, bq, ap, aq)
+    except ValueError as e:
+        return e.message
+    return ""
+
+
+uneven = OrderBook(0.1)
+uneven.apply_snapshot([100.0, 99.9, 99.8], [1.0, 2.0, 3.0], [100.5], [4.0])
+want = [[(100.0, 1.0), (99.9, 2.0), (99.8, 3.0)], [(100.5, 4.0)]]
+check(levels(uneven) == want, f"a snapshot of three bids and one ask: {levels(uneven)}")
+
+# First the shapes that C, unchecked, would read without leaving a list: a
+# failure is then printed before a crash can hide it.
+SHAPES = [(1, 2, 1, 1, "a long bid qty"), (1, 1, 1, 2, "a long ask qty"),
+          (0, 1, 1, 1, "an empty bid price"), (1, 1, 0, 1, "an empty ask price"),
+          (2, 1, 1, 1, "a short bid qty"), (1, 1, 2, 1, "a short ask qty"),
+          (1, 0, 1, 1, "an empty bid qty"), (1, 1, 1, 0, "an empty ask qty"),
+          (2, 1, 1, 2, "sides wrong by the same number")]
+for call, delta in [("OrderBook.apply_snapshot", False), ("OrderBook.apply_delta", True)]:
+    for a, b, c, d, what in SHAPES:
+        said = book_refusal(uneven, delta, [100.1, 99.7][:a], [7.0, 7.0][:b],
+                            [100.4, 100.6][:c], [7.0, 7.0][:d])
+        check(said.startswith(call + ": bid price/qty and ask price/qty lists must each have the same length"),
+              f"{call} refuses {what}: {said}")
+        check(levels(uneven) == want, f"and the book is as it was: {levels(uneven)}")
+
+uneven.apply_delta([99.9], [0.0], [100.6, 100.7], [5.0, 6.0])
+want = [[(100.0, 1.0), (99.8, 3.0)], [(100.5, 4.0), (100.6, 5.0), (100.7, 6.0)]]
+check(levels(uneven) == want, f"a delta of one bid and two asks: {levels(uneven)}")
+uneven.apply_delta([], [], [100.6], [0.0])
+want[1] = [(100.5, 4.0), (100.7, 6.0)]
+check(levels(uneven) == want, f"a delta without bids: {levels(uneven)}")
+uneven.apply_snapshot([], [], [100.5], [4.0])
+check(levels(uneven) == [List[Tuple[float, float]](), [(100.5, 4.0)]],
+      f"a snapshot without bids: {levels(uneven)}")
 
 if failed > 0:
     raise ValueError("order book window smoke test failed")

@@ -173,13 +173,13 @@ def main():
     mid = book.mid()
     spread = book.spread()
     if bb is not None:
-        print(f"  Best bid: {bb:.2f}")
+        print(f"  Best bid: {float(bb):.2f}")
     if ba is not None:
-        print(f"  Best ask: {ba:.2f}")
+        print(f"  Best ask: {float(ba):.2f}")
     if mid is not None:
-        print(f"  Mid:      {mid:.2f}")
+        print(f"  Mid:      {float(mid):.2f}")
     if spread is not None:
-        print(f"  Spread:   {spread:.2f}")
+        print(f"  Spread:   {float(spread):.2f}")
 
     # -- L3 Book --
     print("\nL3 order book test...")
@@ -192,9 +192,9 @@ def main():
     l3_bid = l3.best_bid()
     l3_ask = l3.best_ask()
     if l3_bid is not None:
-        print(f"  Best bid: {l3_bid:.2f}")
+        print(f"  Best bid: {float(l3_bid):.2f}")
     if l3_ask is not None:
-        print(f"  Best ask: {l3_ask:.2f}")
+        print(f"  Best ask: {float(l3_ask):.2f}")
     print(f"  Bid qty @ 50000: {l3.bid_at_price(50000.0):.2f}")
 
     # -- Statistics --

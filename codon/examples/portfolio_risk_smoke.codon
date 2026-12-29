@@ -58,6 +58,33 @@ if abs(nan_agg.summary().total_daily_pnl - 250.0) < 1e-9:
 else:
     print("FAIL daily PnL after refused update =", nan_agg.summary().total_daily_pnl)
 
+# Accounts and liquidations by symbol: every symbol with its own number.
+from lrvx.backtest import Account, LiquidationEngine
+
+account = Account(1, 100.0)
+account.record_fill(1000, 11.0, 5)
+account.record_fill(1000, 22.0, 6)
+rolling = sorted(account.rolling_notional_by_symbol_30d())
+if rolling == [(5, 11.0), (6, 22.0)]:
+    print("ok  rolling notional by symbol")
+else:
+    print("FAIL rolling notional by symbol =", rolling)
+account.close()
+
+engine = LiquidationEngine()
+engine.add_tier(0.0, 0.01)
+for symbol in [5, 6]:
+    engine.open_position(symbol, symbol, 10.0, 100.0, 50.0)
+if engine.on_marks([(5, 100.0), (6, 100.0)], 1) == 0:
+    print("ok  marks at the entry price liquidate nothing")
+else:
+    print("FAIL marks at the entry price liquidated something")
+if engine.on_marks([(5, 100.0), (6, 90.0)], 2) == 1:
+    print("ok  a fall of one of two symbols liquidates one position")
+else:
+    print("FAIL liquidations =", engine.liquidations_count())
+engine.close()
+
 agg.destroy()
 loss_agg.destroy()
 nan_agg.destroy()

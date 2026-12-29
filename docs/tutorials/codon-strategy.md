@@ -7,7 +7,7 @@ reverse crossover.
 ## Prerequisites
 
 1. lrvx built with C API enabled
-2. Codon compiler installed
+2. Codon compiler 0.20 or newer installed
 
 ```bash
 cmake -B build -DLRVX_BUILD_CAPI=ON -DLRVX_ENABLE_BACKTEST=ON -DCMAKE_BUILD_TYPE=Release

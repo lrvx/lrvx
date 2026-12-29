@@ -9,6 +9,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import check_book_sides
 
 from C import lrvx_delta_book_encoder_create(u32) -> cobj
 from C import lrvx_delta_book_encoder_destroy(cobj)
@@ -53,6 +54,8 @@ class DeltaBookEncoder:
     def encode(self, symbol_id: int,
                bid_prices: List[int], bid_qtys: List[int],
                ask_prices: List[int], ask_qtys: List[int]) -> DeltaBookEncodeSummary:
+        check_book_sides("DeltaBookEncoder.encode",
+                         len(bid_prices), len(bid_qtys), len(ask_prices), len(ask_qtys))
         bids = _build_levels_buffer(bid_prices, bid_qtys)
         asks = _build_levels_buffer(ask_prices, ask_qtys)
         is_delta_buf = Ptr[byte](1)
@@ -89,6 +92,8 @@ class DeltaBookReplayer:
     def apply(self, type_byte: int, symbol_id: int,
               bid_prices: List[int], bid_qtys: List[int],
               ask_prices: List[int], ask_qtys: List[int]) -> DeltaBookReplaySummary:
+        check_book_sides("DeltaBookReplayer.apply",
+                         len(bid_prices), len(bid_qtys), len(ask_prices), len(ask_qtys))
         bids = _build_levels_buffer(bid_prices, bid_qtys)
         asks = _build_levels_buffer(ask_prices, ask_qtys)
         bcnt = Ptr[int](1)

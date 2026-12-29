@@ -9,6 +9,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_text
 
 from C import lrvx_portfolio_risk_create(cobj, f64) -> cobj
 from C import lrvx_portfolio_risk_destroy(cobj)
@@ -125,7 +126,7 @@ class PortfolioRiskAggregator:
         lrvx_portfolio_risk_update(self._h, name.c_str(), cobj(buf),
                                    u8(field_mask))
         if int(lrvx_last_error_code()) != 0:
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
 
     def remove(self, name: str):
         lrvx_portfolio_risk_remove(self._h, name.c_str())

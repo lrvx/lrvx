@@ -1,6 +1,8 @@
 # lrvx/tools.codon -- Order book, executor, position tracking, profiles.
 # Wrappers over the C API for non-strategy infrastructure.
 
+import os
+
 from lrvx.order_type_codes import order_type_code_from_str
 from lrvx.layout import _LRVXBAR_SIZE, _LRVXBAR_START_NS, _LRVXBAR_END_NS
 from lrvx.layout import _LRVXBAR_OPEN_RAW, _LRVXBAR_HIGH_RAW, _LRVXBAR_LOW_RAW
@@ -11,6 +13,7 @@ from lrvx.layout import _LRVXBAR_BUY_VOLUME_RAW, _LRVXBAR_TRADE_COUNT, _LRVXBAR_
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_path, c_text, check_book_sides, list_data
 
 from C import lrvx_book_create(f64) -> cobj
 from C import lrvx_book_destroy(cobj)
@@ -213,7 +216,7 @@ def _decode_agg_bars(buf: List[byte], count: int) -> List[AggBar]:
     # the IDL spec; tests/test_capi_event_layout.cpp holds them to offsetof.
     result = list[AggBar]()
     for i in range(count):
-        p = Ptr[byte](buf.arr.ptr) + i * _LRVXBAR_SIZE
+        p = Ptr[byte](list_data(buf)) + i * _LRVXBAR_SIZE
         result.append(AggBar(
             start_time_ns=int(Ptr[i64](p + _LRVXBAR_START_NS)[0]),
             end_time_ns=int(Ptr[i64](p + _LRVXBAR_END_NS)[0]),
@@ -229,15 +232,23 @@ def _decode_agg_bars(buf: List[byte], count: int) -> List[AggBar]:
     return result
 
 
-def _run_aggregate_f64(fn, timestamps: List[int], prices: List[float],
+def _check_trade_lists(what: str, timestamps: List[int], prices: List[float],
+                       quantities: List[float], is_buy: List[bool]):
+    n = len(timestamps)
+    if len(prices) != n or len(quantities) != n or len(is_buy) != n:
+        raise ValueError(what + ": timestamps, prices, quantities, is_buy must have the same length")
+
+
+def _run_aggregate_f64(what: str, fn, timestamps: List[int], prices: List[float],
                        quantities: List[float], is_buy: List[bool],
                        threshold: float, max_bars: int) -> List[AggBar]:
+    _check_trade_lists(what, timestamps, prices, quantities, is_buy)
     ts = [i64(t) for t in timestamps]
     ib = [u8(1) if b else u8(0) for b in is_buy]
     n = len(timestamps)
     buf = [byte(0)] * (max_bars * 72)
-    count = int(fn(ts.arr.ptr, prices.arr.ptr, quantities.arr.ptr, ib.arr.ptr, n,
-                   threshold, Ptr[byte](buf.arr.ptr), u32(max_bars)))
+    count = int(fn(list_data(ts), list_data(prices), list_data(quantities), list_data(ib), n,
+                   threshold, Ptr[byte](list_data(buf)), u32(max_bars)))
     return _decode_agg_bars(buf, count)
 
 
@@ -245,8 +256,8 @@ def aggregate_time_bars(timestamps: List[int], prices: List[float],
                         quantities: List[float], is_buy: List[bool],
                         interval_seconds: float) -> List[AggBar]:
     """Aggregate trades into fixed-duration time bars."""
-    return _run_aggregate_f64(lrvx_aggregate_time_bars, timestamps, prices,
-                              quantities, is_buy, interval_seconds,
+    return _run_aggregate_f64("aggregate_time_bars", lrvx_aggregate_time_bars,
+                              timestamps, prices, quantities, is_buy, interval_seconds,
                               len(timestamps))
 
 
@@ -254,14 +265,15 @@ def aggregate_tick_bars(timestamps: List[int], prices: List[float],
                         quantities: List[float], is_buy: List[bool],
                         tick_count: int) -> List[AggBar]:
     """Aggregate trades into bars of a fixed trade count each."""
+    _check_trade_lists("aggregate_tick_bars", timestamps, prices, quantities, is_buy)
     n = len(timestamps)
     ts = [i64(t) for t in timestamps]
     ib = [u8(1) if b else u8(0) for b in is_buy]
     max_bars = n // tick_count + 1
     buf = [byte(0)] * (max_bars * 72)
     count = int(lrvx_aggregate_tick_bars(
-        ts.arr.ptr, prices.arr.ptr, quantities.arr.ptr, ib.arr.ptr, n,
-        u32(tick_count), Ptr[byte](buf.arr.ptr), u32(max_bars)))
+        list_data(ts), list_data(prices), list_data(quantities), list_data(ib), n,
+        u32(tick_count), Ptr[byte](list_data(buf)), u32(max_bars)))
     return _decode_agg_bars(buf, count)
 
 
@@ -270,8 +282,8 @@ def aggregate_volume_bars(timestamps: List[int], prices: List[float],
                           volume_threshold: float) -> List[AggBar]:
     """Aggregate trades into bars that close once traded volume crosses
     the threshold."""
-    return _run_aggregate_f64(lrvx_aggregate_volume_bars, timestamps, prices,
-                              quantities, is_buy, volume_threshold,
+    return _run_aggregate_f64("aggregate_volume_bars", lrvx_aggregate_volume_bars,
+                              timestamps, prices, quantities, is_buy, volume_threshold,
                               len(timestamps))
 
 
@@ -280,14 +292,16 @@ def aggregate_range_bars(timestamps: List[int], prices: List[float],
                          range_size: float) -> List[AggBar]:
     """Aggregate trades into bars that close once price has moved
     `range_size` from the bar's open."""
-    return _run_aggregate_f64(lrvx_aggregate_range_bars, timestamps, prices,
-                              quantities, is_buy, range_size, len(timestamps))
+    return _run_aggregate_f64("aggregate_range_bars", lrvx_aggregate_range_bars,
+                              timestamps, prices, quantities, is_buy, range_size,
+                              len(timestamps))
 
 
 def aggregate_renko_bars(timestamps: List[int], prices: List[float],
                          quantities: List[float], is_buy: List[bool],
                          brick_size: float) -> List[AggBar]:
     """Aggregate trades into Renko bricks of a fixed price size."""
+    _check_trade_lists("aggregate_renko_bars", timestamps, prices, quantities, is_buy)
     # Every other aggregator here closes at most one bar per input trade,
     # so max_bars = len(timestamps) is always enough room. Renko is the
     # exception: a trade that gaps past more than one brick width closes
@@ -305,13 +319,13 @@ def aggregate_renko_bars(timestamps: List[int], prices: List[float],
     max_bars = n
     buf = [byte(0)] * (max_bars * 72)
     count = int(lrvx_aggregate_renko_bars(
-        ts.arr.ptr, prices.arr.ptr, quantities.arr.ptr, ib.arr.ptr, n,
-        brick_size, Ptr[byte](buf.arr.ptr), u32(max_bars)))
+        list_data(ts), list_data(prices), list_data(quantities), list_data(ib), n,
+        brick_size, Ptr[byte](list_data(buf)), u32(max_bars)))
     if count > max_bars:
         buf = [byte(0)] * (count * 72)
         count = int(lrvx_aggregate_renko_bars(
-            ts.arr.ptr, prices.arr.ptr, quantities.arr.ptr, ib.arr.ptr, n,
-            brick_size, Ptr[byte](buf.arr.ptr), u32(count)))
+            list_data(ts), list_data(prices), list_data(quantities), list_data(ib), n,
+            brick_size, Ptr[byte](list_data(buf)), u32(count)))
     return _decode_agg_bars(buf, count)
 
 
@@ -319,8 +333,8 @@ def aggregate_heikin_ashi_bars(timestamps: List[int], prices: List[float],
                                quantities: List[float], is_buy: List[bool],
                                interval_seconds: float) -> List[AggBar]:
     """Aggregate trades into Heikin-Ashi bars over a fixed duration."""
-    return _run_aggregate_f64(lrvx_aggregate_heikin_ashi_bars, timestamps,
-                              prices, quantities, is_buy, interval_seconds,
+    return _run_aggregate_f64("aggregate_heikin_ashi_bars", lrvx_aggregate_heikin_ashi_bars,
+                              timestamps, prices, quantities, is_buy, interval_seconds,
                               len(timestamps))
 
 from C import lrvx_stat_permutation_test(Ptr[f64], int, Ptr[f64], int, u32) -> f64
@@ -414,15 +428,19 @@ class OrderBook:
 
     def apply_snapshot(self, bid_prices: List[float], bid_qtys: List[float],
                        ask_prices: List[float], ask_qtys: List[float]):
+        check_book_sides("OrderBook.apply_snapshot",
+                         len(bid_prices), len(bid_qtys), len(ask_prices), len(ask_qtys))
         lrvx_book_apply_snapshot(self._h,
-                                 bid_prices.arr.ptr, bid_qtys.arr.ptr, len(bid_prices),
-                                 ask_prices.arr.ptr, ask_qtys.arr.ptr, len(ask_prices))
+                                 list_data(bid_prices), list_data(bid_qtys), len(bid_prices),
+                                 list_data(ask_prices), list_data(ask_qtys), len(ask_prices))
 
     def apply_delta(self, bid_prices: List[float], bid_qtys: List[float],
                     ask_prices: List[float], ask_qtys: List[float]):
+        check_book_sides("OrderBook.apply_delta",
+                         len(bid_prices), len(bid_qtys), len(ask_prices), len(ask_qtys))
         lrvx_book_apply_delta(self._h,
-                              bid_prices.arr.ptr, bid_qtys.arr.ptr, len(bid_prices),
-                              ask_prices.arr.ptr, ask_qtys.arr.ptr, len(ask_prices))
+                              list_data(bid_prices), list_data(bid_qtys), len(bid_prices),
+                              list_data(ask_prices), list_data(ask_qtys), len(ask_prices))
 
     def best_bid(self) -> Optional[float]:
         p = 0.0
@@ -562,16 +580,18 @@ class VolumeProfile:
 
 
 def correlation(x: List[float], y: List[float]) -> float:
-    n = min(len(x), len(y))
-    return lrvx_stat_correlation(x.arr.ptr, y.arr.ptr, n)
+    n = len(x)
+    if len(y) != n:
+        raise ValueError("correlation: x, y must have the same length")
+    return lrvx_stat_correlation(list_data(x), list_data(y), n)
 
 
 def profit_factor(pnl: List[float]) -> float:
-    return lrvx_stat_profit_factor(pnl.arr.ptr, len(pnl))
+    return lrvx_stat_profit_factor(list_data(pnl), len(pnl))
 
 
 def win_rate(pnl: List[float]) -> float:
-    return lrvx_stat_win_rate(pnl.arr.ptr, len(pnl))
+    return lrvx_stat_win_rate(list_data(pnl), len(pnl))
 
 
 class OrderTracker:
@@ -722,18 +742,22 @@ class CompositeBook:
                        bid_prices: List[float], bid_qtys: List[float],
                        ask_prices: List[float], ask_qtys: List[float],
                        recv_ns: int = 0):
+        check_book_sides("CompositeBook.apply_snapshot",
+                         len(bid_prices), len(bid_qtys), len(ask_prices), len(ask_qtys))
         lrvx_composite_book_apply_snapshot(self._h, u32(exchange), u32(symbol),
-                                           bid_prices.arr.ptr, bid_qtys.arr.ptr, len(bid_prices),
-                                           ask_prices.arr.ptr, ask_qtys.arr.ptr, len(ask_prices),
+                                           list_data(bid_prices), list_data(bid_qtys), len(bid_prices),
+                                           list_data(ask_prices), list_data(ask_qtys), len(ask_prices),
                                            i64(recv_ns))
 
     def apply_delta(self, exchange: int, symbol: int,
                     bid_prices: List[float], bid_qtys: List[float],
                     ask_prices: List[float], ask_qtys: List[float],
                     recv_ns: int = 0):
+        check_book_sides("CompositeBook.apply_delta",
+                         len(bid_prices), len(bid_qtys), len(ask_prices), len(ask_qtys))
         lrvx_composite_book_apply_delta(self._h, u32(exchange), u32(symbol),
-                                        bid_prices.arr.ptr, bid_qtys.arr.ptr, len(bid_prices),
-                                        ask_prices.arr.ptr, ask_qtys.arr.ptr, len(ask_prices),
+                                        list_data(bid_prices), list_data(bid_qtys), len(bid_prices),
+                                        list_data(ask_prices), list_data(ask_qtys), len(ask_prices),
                                         i64(recv_ns))
 
     def best_bid(self, symbol: int) -> Optional[Tuple[float, float]]:
@@ -827,7 +851,7 @@ def _raise_last_error(what: str):
     """After lrvx_clear_last_error() and a call: a successful call does not
     clear the error."""
     if int(lrvx_last_error_code()) != 0:
-        raise ValueError(what + ": " + str.from_ptr(lrvx_last_error_message()))
+        raise ValueError(what + ": " + c_text(lrvx_last_error_message()))
 
 
 class DataWriter:
@@ -836,9 +860,9 @@ class DataWriter:
     def __init__(self, output_dir: str, max_segment_mb: int = 256,
                  exchange_id: int = 0):
         self._h = lrvx_data_writer_create(
-            output_dir.c_str(), u64(max_segment_mb), u8(exchange_id))
+            c_path(output_dir), u64(max_segment_mb), u8(exchange_id))
         if not self._h:
-            raise ValueError("DataWriter: " + str.from_ptr(lrvx_last_error_message()))
+            raise ValueError("DataWriter: " + c_text(lrvx_last_error_message()))
 
     def write_trade(self, exchange_ts_ns: int, recv_ts_ns: int,
                     price: float, qty: float, trade_id,
@@ -881,8 +905,8 @@ class DataWriter:
         return lrvx_data_writer_write_book(
             self._h, i64(exchange_ts_ns), i64(recv_ts_ns), i64(seq),
             u32(symbol_id), kind,
-            Ptr[byte](bid_buf.arr.ptr), u32(n_bids),
-            Ptr[byte](ask_buf.arr.ptr), u32(n_asks)) != u8(0)
+            Ptr[byte](list_data(bid_buf)), u32(n_bids),
+            Ptr[byte](list_data(ask_buf)), u32(n_asks)) != u8(0)
 
     def flush(self):
         """Raises ValueError when some of the events did not reach the disk."""
@@ -900,7 +924,7 @@ class DataWriter:
 def _opened_reader(h: cobj) -> cobj:
     """A create function returns no handle when the directory does not exist."""
     if not h:
-        raise ValueError("DataReader: " + str.from_ptr(lrvx_last_error_message()))
+        raise ValueError("DataReader: " + c_text(lrvx_last_error_message()))
     return h
 
 
@@ -908,7 +932,7 @@ class DataReader:
     _h: cobj
 
     def __init__(self, data_dir: str):
-        self._h = _opened_reader(lrvx_data_reader_create(data_dir.c_str()))
+        self._h = _opened_reader(lrvx_data_reader_create(c_path(data_dir)))
 
     def count(self) -> int:
         return int(lrvx_data_reader_count(self._h))
@@ -917,7 +941,7 @@ class DataReader:
 def permutation_test(group1: List[float], group2: List[float],
                      num_permutations: int = 10000) -> float:
     return lrvx_stat_permutation_test(
-        group1.arr.ptr, len(group1), group2.arr.ptr, len(group2),
+        list_data(group1), len(group1), list_data(group2), len(group2),
         u32(num_permutations))
 
 
@@ -926,7 +950,7 @@ def bootstrap_ci(data: List[float], confidence: float = 0.95,
     lo = 0.0
     med = 0.0
     hi = 0.0
-    lrvx_stat_bootstrap_ci(data.arr.ptr, len(data), confidence,
+    lrvx_stat_bootstrap_ci(list_data(data), len(data), confidence,
                             u32(num_samples), __ptr__(lo), __ptr__(med),
                             __ptr__(hi))
     return (lo, med, hi)
@@ -937,7 +961,7 @@ def validate_segment(path: str) -> bool:
     not be read; last_error() is empty for the first and says why for the
     second."""
     lrvx_clear_last_error()
-    return lrvx_segment_validate(path.c_str()) != u8(0)
+    return lrvx_segment_validate(c_path(path)) != u8(0)
 
 
 def merge_segments(input_dir: str, output_path: str) -> bool:
@@ -946,7 +970,7 @@ def merge_segments(input_dir: str, output_path: str) -> bool:
     be opened or are damaged while the others were written; last_error() says
     which."""
     lrvx_clear_last_error()
-    return lrvx_segment_merge(input_dir.c_str(), output_path.c_str()) != u8(0)
+    return lrvx_segment_merge(c_path(input_dir), c_path(output_path)) != u8(0)
 
 
 # ======================================================================
@@ -1167,11 +1191,11 @@ class DataReader:
         if len(symbols) > 0:
             sym_buf = [u32(s) for s in symbols]
             r._h = _opened_reader(lrvx_data_reader_create_filtered(
-                data_dir.c_str(), i64(from_ns), i64(to_ns),
-                sym_buf.arr.ptr, u32(len(sym_buf))))
+                c_path(data_dir), i64(from_ns), i64(to_ns),
+                list_data(sym_buf), u32(len(sym_buf))))
         else:
             r._h = _opened_reader(lrvx_data_reader_create_filtered(
-                data_dir.c_str(), i64(from_ns), i64(to_ns), Ptr[u32](), u32(0)))
+                c_path(data_dir), i64(from_ns), i64(to_ns), Ptr[u32](), u32(0)))
         return r
 
     @staticmethod
@@ -1190,8 +1214,8 @@ class DataReader:
         r = DataReader.__new__()
         sym_buf = [u32(s) for s in symbols]
         r._h = _opened_reader(lrvx_data_reader_create_ex(
-            data_dir.c_str(), i64(from_ns), i64(to_ns),
-            sym_buf.arr.ptr if len(sym_buf) > 0 else Ptr[u32](),
+            c_path(data_dir), i64(from_ns), i64(to_ns),
+            list_data(sym_buf) if len(sym_buf) > 0 else Ptr[u32](),
             u32(len(sym_buf)), i64(reorder_window_ns),
             i32(1 if strict_ordering else 0),
             i32(1 if order_segments_by_time else 0),
@@ -1209,10 +1233,10 @@ class DataReader:
         #   f64 duration_seconds (offset 40)
         #   total: 48 bytes
         buf = [byte(0)] * 48
-        lrvx_data_reader_summary_p(self._h, buf.arr.ptr)
-        lp = Ptr[i64](buf.arr.ptr)
-        up = Ptr[u32](buf.arr.ptr)
-        fp = Ptr[f64](buf.arr.ptr)
+        lrvx_data_reader_summary_p(self._h, list_data(buf))
+        lp = Ptr[i64](list_data(buf))
+        up = Ptr[u32](list_data(buf))
+        fp = Ptr[f64](list_data(buf))
         return DatasetSummary(
             first_event_ns=int(lp[0]),
             last_event_ns=int(lp[1]),
@@ -1226,7 +1250,7 @@ class DataReader:
         """Return reader I/O statistics."""
         # LrvxReaderStats: 13 x u64 = 104 bytes (ABI version 7)
         buf = [i64(0)] * 13
-        lrvx_data_reader_stats_p(self._h, Ptr[byte](buf.arr.ptr))
+        lrvx_data_reader_stats_p(self._h, Ptr[byte](list_data(buf)))
         return ReaderStats(
             files_read=int(buf[0]),
             events_read=int(buf[1]),
@@ -1262,13 +1286,13 @@ class DataReader:
         #   total: 48 bytes (with alignment)
         stride = 48
         raw = [byte(0)] * (n * stride)
-        got = int(lrvx_data_reader_read_trades(self._h, Ptr[byte](raw.arr.ptr), u64(n)))
+        got = int(lrvx_data_reader_read_trades(self._h, Ptr[byte](list_data(raw)), u64(n)))
         result = list[TradeRecord]()
         for i in range(got):
             base = i * stride
-            lp = Ptr[i64](Ptr[byte](raw.arr.ptr) + base)
-            up = Ptr[u32](Ptr[byte](raw.arr.ptr) + base)
-            bp = Ptr[u8](Ptr[byte](raw.arr.ptr) + base)
+            lp = Ptr[i64](Ptr[byte](list_data(raw)) + base)
+            up = Ptr[u32](Ptr[byte](list_data(raw)) + base)
+            bp = Ptr[u8](Ptr[byte](list_data(raw)) + base)
             result.append(TradeRecord(
                 exchange_ts_ns=int(lp[0]),
                 recv_ts_ns=int(lp[1]),
@@ -1300,13 +1324,13 @@ class DataReader:
         #   u8  event_type      (60) + 3 bytes pad
         stride = 64
         raw = [byte(0)] * (n * stride)
-        got = int(lrvx_data_reader_read_bbo(self._h, Ptr[byte](raw.arr.ptr), u64(n)))
+        got = int(lrvx_data_reader_read_bbo(self._h, Ptr[byte](list_data(raw)), u64(n)))
         result = list[BBO]()
         for i in range(got):
             base = i * stride
-            lp = Ptr[i64](Ptr[byte](raw.arr.ptr) + base)
-            up = Ptr[u32](Ptr[byte](raw.arr.ptr) + base)
-            bp = Ptr[u8](Ptr[byte](raw.arr.ptr) + base)
+            lp = Ptr[i64](Ptr[byte](list_data(raw)) + base)
+            up = Ptr[u32](Ptr[byte](list_data(raw)) + base)
+            bp = Ptr[u8](Ptr[byte](list_data(raw)) + base)
             result.append(BBO(
                 exchange_ts_ns=int(lp[0]),
                 recv_ts_ns=int(lp[1]),
@@ -1347,16 +1371,16 @@ class DataReader:
         lraw = [byte(0)] * (n_levels * lstride)
         got = int(lrvx_data_reader_read_book_updates(
             self._h,
-            Ptr[byte](hraw.arr.ptr), u64(n_events),
-            Ptr[byte](lraw.arr.ptr), u64(n_levels)))
+            Ptr[byte](list_data(hraw)), u64(n_events),
+            Ptr[byte](list_data(lraw)), u64(n_levels)))
 
         result = list[BookUpdate]()
         for i in range(got):
             hbase = i * hstride
-            lp = Ptr[i64](Ptr[byte](hraw.arr.ptr) + hbase)
-            up = Ptr[u32](Ptr[byte](hraw.arr.ptr) + hbase)
-            us = Ptr[u16](Ptr[byte](hraw.arr.ptr) + hbase)
-            bp = Ptr[u8](Ptr[byte](hraw.arr.ptr) + hbase)
+            lp = Ptr[i64](Ptr[byte](list_data(hraw)) + hbase)
+            up = Ptr[u32](Ptr[byte](list_data(hraw)) + hbase)
+            us = Ptr[u16](Ptr[byte](list_data(hraw)) + hbase)
+            bp = Ptr[u8](Ptr[byte](list_data(hraw)) + hbase)
             level_offset = int(lp[3])         # u64 at offset 24 -> i64 index 3
             symbol_id    = int(up[8])         # u32 at offset 32 -> u32 index 8
             bid_count    = int(us[18])        # u16 at offset 36 -> u16 index 18
@@ -1366,8 +1390,8 @@ class DataReader:
             bids = list[BookLevel]()
             for k in range(bid_count):
                 lbase = (level_offset + k) * lstride
-                llp = Ptr[i64](Ptr[byte](lraw.arr.ptr) + lbase)
-                lbp = Ptr[u8](Ptr[byte](lraw.arr.ptr) + lbase)
+                llp = Ptr[i64](Ptr[byte](list_data(lraw)) + lbase)
+                lbp = Ptr[u8](Ptr[byte](list_data(lraw)) + lbase)
                 bids.append(BookLevel(
                     price_raw=int(llp[0]),
                     qty_raw=int(llp[1]),
@@ -1376,8 +1400,8 @@ class DataReader:
             asks = list[BookLevel]()
             for k in range(ask_count):
                 lbase = (level_offset + bid_count + k) * lstride
-                llp = Ptr[i64](Ptr[byte](lraw.arr.ptr) + lbase)
-                lbp = Ptr[u8](Ptr[byte](lraw.arr.ptr) + lbase)
+                llp = Ptr[i64](Ptr[byte](list_data(lraw)) + lbase)
+                lbp = Ptr[u8](Ptr[byte](list_data(lraw)) + lbase)
                 asks.append(BookLevel(
                     price_raw=int(llp[0]),
                     qty_raw=int(llp[1]),
@@ -1409,13 +1433,13 @@ class DataReader:
         stride = 48
         raw = [byte(0)] * (n * stride)
         got = int(lrvx_data_reader_read_trades_from(
-            self._h, i64(start_ts_ns), Ptr[byte](raw.arr.ptr), u64(n)))
+            self._h, i64(start_ts_ns), Ptr[byte](list_data(raw)), u64(n)))
         result = list[TradeRecord]()
         for i in range(got):
             base = i * stride
-            lp = Ptr[i64](Ptr[byte](raw.arr.ptr) + base)
-            up = Ptr[u32](Ptr[byte](raw.arr.ptr) + base)
-            bp = Ptr[u8](Ptr[byte](raw.arr.ptr) + base)
+            lp = Ptr[i64](Ptr[byte](list_data(raw)) + base)
+            up = Ptr[u32](Ptr[byte](list_data(raw)) + base)
+            bp = Ptr[u8](Ptr[byte](list_data(raw)) + base)
             result.append(TradeRecord(
                 exchange_ts_ns=int(lp[0]),
                 recv_ts_ns=int(lp[1]),
@@ -1437,13 +1461,13 @@ class DataReader:
         stride = 64
         raw = [byte(0)] * (n * stride)
         got = int(lrvx_data_reader_read_bbo_from(
-            self._h, i64(start_ts_ns), Ptr[byte](raw.arr.ptr), u64(n)))
+            self._h, i64(start_ts_ns), Ptr[byte](list_data(raw)), u64(n)))
         result = list[BBO]()
         for i in range(got):
             base = i * stride
-            lp = Ptr[i64](Ptr[byte](raw.arr.ptr) + base)
-            up = Ptr[u32](Ptr[byte](raw.arr.ptr) + base)
-            bp = Ptr[u8](Ptr[byte](raw.arr.ptr) + base)
+            lp = Ptr[i64](Ptr[byte](list_data(raw)) + base)
+            up = Ptr[u32](Ptr[byte](list_data(raw)) + base)
+            bp = Ptr[u8](Ptr[byte](list_data(raw)) + base)
             result.append(BBO(
                 exchange_ts_ns=int(lp[0]),
                 recv_ts_ns=int(lp[1]),
@@ -1472,16 +1496,16 @@ class DataReader:
         lraw = [byte(0)] * (n_levels * lstride)
         got = int(lrvx_data_reader_read_book_updates_from(
             self._h, i64(start_ts_ns),
-            Ptr[byte](hraw.arr.ptr), u64(n_events),
-            Ptr[byte](lraw.arr.ptr), u64(n_levels)))
+            Ptr[byte](list_data(hraw)), u64(n_events),
+            Ptr[byte](list_data(lraw)), u64(n_levels)))
 
         result = list[BookUpdate]()
         for i in range(got):
             hbase = i * hstride
-            lp = Ptr[i64](Ptr[byte](hraw.arr.ptr) + hbase)
-            up = Ptr[u32](Ptr[byte](hraw.arr.ptr) + hbase)
-            us = Ptr[u16](Ptr[byte](hraw.arr.ptr) + hbase)
-            bp = Ptr[u8](Ptr[byte](hraw.arr.ptr) + hbase)
+            lp = Ptr[i64](Ptr[byte](list_data(hraw)) + hbase)
+            up = Ptr[u32](Ptr[byte](list_data(hraw)) + hbase)
+            us = Ptr[u16](Ptr[byte](list_data(hraw)) + hbase)
+            bp = Ptr[u8](Ptr[byte](list_data(hraw)) + hbase)
             level_offset = int(lp[3])
             symbol_id    = int(up[8])
             bid_count    = int(us[18])
@@ -1491,8 +1515,8 @@ class DataReader:
             bids = list[BookLevel]()
             for k in range(bid_count):
                 lbase = (level_offset + k) * lstride
-                llp = Ptr[i64](Ptr[byte](lraw.arr.ptr) + lbase)
-                lbp = Ptr[u8](Ptr[byte](lraw.arr.ptr) + lbase)
+                llp = Ptr[i64](Ptr[byte](list_data(lraw)) + lbase)
+                lbp = Ptr[u8](Ptr[byte](list_data(lraw)) + lbase)
                 bids.append(BookLevel(
                     price_raw=int(llp[0]),
                     qty_raw=int(llp[1]),
@@ -1501,8 +1525,8 @@ class DataReader:
             asks = list[BookLevel]()
             for k in range(ask_count):
                 lbase = (level_offset + bid_count + k) * lstride
-                llp = Ptr[i64](Ptr[byte](lraw.arr.ptr) + lbase)
-                lbp = Ptr[u8](Ptr[byte](lraw.arr.ptr) + lbase)
+                llp = Ptr[i64](Ptr[byte](list_data(lraw)) + lbase)
+                lbp = Ptr[u8](Ptr[byte](list_data(lraw)) + lbase)
                 asks.append(BookLevel(
                     price_raw=int(llp[0]),
                     qty_raw=int(llp[1]),
@@ -1582,7 +1606,7 @@ class MergedTapeReader:
         path_ptrs = [cobj() for _ in range(n_paths)]
         path_bufs = list[Ptr[byte]]()
         for i in range(n_paths):
-            buf = paths[i].c_str()
+            buf = c_path(paths[i])
             path_bufs.append(buf)
             path_ptrs[i] = buf
 
@@ -1591,15 +1615,15 @@ class MergedTapeReader:
         n_filter = u32(0)
         if symbols is not None and len(symbols) > 0:
             sym_buf = [u32(s) for s in symbols]
-            sym_ptr = sym_buf.arr.ptr
+            sym_ptr = list_data(sym_buf)
             n_filter = u32(len(sym_buf))
 
         self._handle = lrvx_merged_tape_reader_create(
-            path_ptrs.arr.ptr, u32(n_paths),
+            list_data(path_ptrs), u32(n_paths),
             i64(from_ns), i64(to_ns),
             sym_ptr, n_filter)
         if self._handle == cobj():
-            raise ValueError(str.from_ptr(lrvx_last_error_message()))
+            raise ValueError(c_text(lrvx_last_error_message()))
 
     def __del__(self):
         if self._handle != cobj():
@@ -1631,20 +1655,20 @@ class MergedTapeReader:
         stride = 24
         buf = [byte(0)] * (n * stride)
         got = int(lrvx_merged_tape_reader_get_symbols(
-            self._handle, buf.arr.ptr, u32(n)))
+            self._handle, list_data(buf), u32(n)))
         result = list[MergedSymbol]()
         for i in range(got):
             base = i * stride
-            up = Ptr[u32](Ptr[byte](buf.arr.ptr) + base)
-            sp = Ptr[i8](Ptr[byte](buf.arr.ptr) + base)
-            cp = Ptr[cobj](Ptr[byte](buf.arr.ptr) + base)
+            up = Ptr[u32](Ptr[byte](list_data(buf)) + base)
+            sp = Ptr[i8](Ptr[byte](list_data(buf)) + base)
+            cp = Ptr[cobj](Ptr[byte](list_data(buf)) + base)
             # cobj slots live at byte offsets 8 and 16 -> indices 1 and 2.
             exchange_ptr = cp[1]
             name_ptr = cp[2]
             result.append(MergedSymbol(
                 global_id=int(up[0]),
-                exchange=str.from_ptr(exchange_ptr),
-                name=str.from_ptr(name_ptr),
+                exchange=c_text(exchange_ptr),
+                name=c_text(name_ptr),
                 price_precision=int(sp[4]),
                 qty_precision=int(sp[5]),
             ))
@@ -1664,17 +1688,17 @@ class MergedTapeReader:
         stride = 40
         buf = [byte(0)] * (n * stride)
         got = int(lrvx_merged_tape_reader_get_tape_stats(
-            self._handle, buf.arr.ptr, u32(n)))
+            self._handle, list_data(buf), u32(n)))
         result = list[MergedTapeStats]()
         for i in range(got):
             base = i * stride
-            lp = Ptr[i64](Ptr[byte](buf.arr.ptr) + base)
-            cp = Ptr[cobj](Ptr[byte](buf.arr.ptr) + base)
+            lp = Ptr[i64](Ptr[byte](list_data(buf)) + base)
+            cp = Ptr[cobj](Ptr[byte](list_data(buf)) + base)
             # i64 at offsets 0/8/16/24 -> indices 0..3.
             # cobj at offset 32 -> index 4.
             path_ptr = cp[4]
             result.append(MergedTapeStats(
-                path=str.from_ptr(path_ptr),
+                path=os.fsdecode(bytes.from_ptr(path_ptr)),
                 trades=int(lp[2]),
                 books=int(lp[3]),
                 first_event_ns=int(lp[0]),
@@ -1704,13 +1728,13 @@ class MergedTapeReader:
         stride = 48
         raw = [byte(0)] * (n * stride)
         got = int(lrvx_merged_tape_reader_read_trades(
-            self._handle, raw.arr.ptr, u64(n)))
+            self._handle, list_data(raw), u64(n)))
         result = list[TradeRecord]()
         for i in range(got):
             base = i * stride
-            lp = Ptr[i64](Ptr[byte](raw.arr.ptr) + base)
-            up = Ptr[u32](Ptr[byte](raw.arr.ptr) + base)
-            bp = Ptr[u8](Ptr[byte](raw.arr.ptr) + base)
+            lp = Ptr[i64](Ptr[byte](list_data(raw)) + base)
+            up = Ptr[u32](Ptr[byte](list_data(raw)) + base)
+            bp = Ptr[u8](Ptr[byte](list_data(raw)) + base)
             result.append(TradeRecord(
                 exchange_ts_ns=int(lp[0]),
                 recv_ts_ns=int(lp[1]),
@@ -1739,16 +1763,16 @@ class MergedTapeReader:
         lraw = [byte(0)] * (n_levels * lstride)
         got = int(lrvx_merged_tape_reader_read_books(
             self._handle,
-            hraw.arr.ptr, u64(n_events),
-            lraw.arr.ptr, u64(n_levels)))
+            list_data(hraw), u64(n_events),
+            list_data(lraw), u64(n_levels)))
 
         result = list[BookUpdate]()
         for i in range(got):
             hbase = i * hstride
-            lp = Ptr[i64](Ptr[byte](hraw.arr.ptr) + hbase)
-            up = Ptr[u32](Ptr[byte](hraw.arr.ptr) + hbase)
-            us = Ptr[u16](Ptr[byte](hraw.arr.ptr) + hbase)
-            bp = Ptr[u8](Ptr[byte](hraw.arr.ptr) + hbase)
+            lp = Ptr[i64](Ptr[byte](list_data(hraw)) + hbase)
+            up = Ptr[u32](Ptr[byte](list_data(hraw)) + hbase)
+            us = Ptr[u16](Ptr[byte](list_data(hraw)) + hbase)
+            bp = Ptr[u8](Ptr[byte](list_data(hraw)) + hbase)
             level_offset = int(lp[3])         # u64 at offset 24
             symbol_id    = int(up[8])         # u32 at offset 32
             bid_count    = int(us[18])        # u16 at offset 36
@@ -1758,8 +1782,8 @@ class MergedTapeReader:
             bids = list[BookLevel]()
             for k in range(bid_count):
                 lbase = (level_offset + k) * lstride
-                llp = Ptr[i64](Ptr[byte](lraw.arr.ptr) + lbase)
-                lbp = Ptr[u8](Ptr[byte](lraw.arr.ptr) + lbase)
+                llp = Ptr[i64](Ptr[byte](list_data(lraw)) + lbase)
+                lbp = Ptr[u8](Ptr[byte](list_data(lraw)) + lbase)
                 bids.append(BookLevel(
                     price_raw=int(llp[0]),
                     qty_raw=int(llp[1]),
@@ -1768,8 +1792,8 @@ class MergedTapeReader:
             asks = list[BookLevel]()
             for k in range(ask_count):
                 lbase = (level_offset + bid_count + k) * lstride
-                llp = Ptr[i64](Ptr[byte](lraw.arr.ptr) + lbase)
-                lbp = Ptr[u8](Ptr[byte](lraw.arr.ptr) + lbase)
+                llp = Ptr[i64](Ptr[byte](list_data(lraw)) + lbase)
+                lbp = Ptr[u8](Ptr[byte](list_data(lraw)) + lbase)
                 asks.append(BookLevel(
                     price_raw=int(llp[0]),
                     qty_raw=int(llp[1]),
@@ -1799,7 +1823,7 @@ class DataWriter:
         """Return writer I/O statistics."""
         # LrvxWriterStats: 4 x u64 = 32 bytes
         buf = [i64(0)] * 4
-        lrvx_data_writer_stats_p(self._h, Ptr[byte](buf.arr.ptr))
+        lrvx_data_writer_stats_p(self._h, Ptr[byte](list_data(buf)))
         return WriterStats(
             bytes_written=int(buf[0]),
             events_written=int(buf[1]),
@@ -1843,16 +1867,16 @@ class BinaryLogRecorderHook:
             raise ValueError("compression must be 'none' or 'lz4'")
         if len(exchange_name) > 0 or len(instrument_type) > 0:
             self._h = lrvx_binary_log_recorder_hook_create_ex(
-                output_dir.c_str(), u64(max_segment_mb),
+                c_path(output_dir), u64(max_segment_mb),
                 u8(exchange_id), u8(comp),
                 exchange_name.c_str(), instrument_type.c_str())
         else:
             self._h = lrvx_binary_log_recorder_hook_create(
-                output_dir.c_str(), u64(max_segment_mb),
+                c_path(output_dir), u64(max_segment_mb),
                 u8(exchange_id), u8(comp))
         if not self._h:
             raise ValueError("BinaryLogRecorderHook: " +
-                             str.from_ptr(lrvx_last_error_message()))
+                             c_text(lrvx_last_error_message()))
 
     def close(self):
         if self._h != cobj():
@@ -1876,7 +1900,7 @@ class BinaryLogRecorderHook:
 
     def stats(self) -> RecorderStats:
         buf = [i64(0)] * 4
-        lrvx_binary_log_recorder_hook_stats_p(self._h, Ptr[byte](buf.arr.ptr))
+        lrvx_binary_log_recorder_hook_stats_p(self._h, Ptr[byte](list_data(buf)))
         return RecorderStats(
             bytes_written=int(buf[0]),
             events_written=int(buf[1]),
@@ -1907,7 +1931,7 @@ class Partitioner:
     CALENDAR_MONTHLY: ClassVar[int] = 3
 
     def __init__(self, data_dir: str):
-        self._h = lrvx_partitioner_create(data_dir.c_str())
+        self._h = lrvx_partitioner_create(c_path(data_dir))
 
     def close(self):
         if self._h != cobj():
@@ -1927,8 +1951,8 @@ class Partitioner:
         result = list[Partition]()
         for i in range(n):
             base = i * stride
-            up = Ptr[u32](Ptr[byte](buf.arr.ptr) + base)
-            lp = Ptr[i64](Ptr[byte](buf.arr.ptr) + base)
+            up = Ptr[u32](Ptr[byte](list_data(buf)) + base)
+            lp = Ptr[i64](Ptr[byte](list_data(buf)) + base)
             result.append(Partition(
                 partition_id=int(up[0]),
                 from_ns=int(lp[1]),
@@ -1948,7 +1972,7 @@ class Partitioner:
         buf = [byte(0)] * (n * 48)
         lrvx_partitioner_by_time(
             self._h, u32(num_partitions), i64(warmup_ns),
-            cobj(buf.arr.ptr), u32(n))
+            cobj(list_data(buf)), u32(n))
         return self._read_partitions(n, buf)
 
     def by_duration(self, duration_ns: int, warmup_ns: int = 0) -> List[Partition]:
@@ -1960,7 +1984,7 @@ class Partitioner:
         buf = [byte(0)] * (n * 48)
         lrvx_partitioner_by_duration(
             self._h, i64(duration_ns), i64(warmup_ns),
-            cobj(buf.arr.ptr), u32(n))
+            cobj(list_data(buf)), u32(n))
         return self._read_partitions(n, buf)
 
     # The default is CALENDAR_MONTHLY, written as a number: Codon reads a
@@ -1974,7 +1998,7 @@ class Partitioner:
         buf = [byte(0)] * (n * 48)
         lrvx_partitioner_by_calendar(
             self._h, u8(unit), i64(warmup_ns),
-            cobj(buf.arr.ptr), u32(n))
+            cobj(list_data(buf)), u32(n))
         return self._read_partitions(n, buf)
 
     def by_symbol(self, num_partitions: int) -> List[Partition]:
@@ -1986,7 +2010,7 @@ class Partitioner:
         buf = [byte(0)] * (n * 48)
         lrvx_partitioner_by_symbol(
             self._h, u32(num_partitions),
-            cobj(buf.arr.ptr), u32(n))
+            cobj(list_data(buf)), u32(n))
         return self._read_partitions(n, buf)
 
     def per_symbol(self) -> List[Partition]:
@@ -1995,7 +2019,7 @@ class Partitioner:
         if n == 0:
             return list[Partition]()
         buf = [byte(0)] * (n * 48)
-        lrvx_partitioner_per_symbol(self._h, cobj(buf.arr.ptr), u32(n))
+        lrvx_partitioner_per_symbol(self._h, cobj(list_data(buf)), u32(n))
         return self._read_partitions(n, buf)
 
     def by_event_count(self, num_partitions: int) -> List[Partition]:
@@ -2007,7 +2031,7 @@ class Partitioner:
         buf = [byte(0)] * (n * 48)
         lrvx_partitioner_by_event_count(
             self._h, u32(num_partitions),
-            cobj(buf.arr.ptr), u32(n))
+            cobj(list_data(buf)), u32(n))
         return self._read_partitions(n, buf)
 
 
@@ -2023,7 +2047,7 @@ def recompress_segment(input_path: str, output_path: str,
     output may be the input itself."""
     lrvx_clear_last_error()
     return lrvx_segment_recompress(
-        input_path.c_str(), output_path.c_str(), u8(compression)) != u8(0)
+        c_path(input_path), c_path(output_path), u8(compression)) != u8(0)
 
 
 def extract_symbols(input_path: str, output_path: str,
@@ -2031,29 +2055,38 @@ def extract_symbols(input_path: str, output_path: str,
     sym_buf = [u32(s) for s in symbols]
     lrvx_clear_last_error()
     return int(lrvx_segment_extract_symbols(
-        input_path.c_str(), output_path.c_str(),
-        sym_buf.arr.ptr, u32(len(sym_buf))))
+        c_path(input_path), c_path(output_path),
+        list_data(sym_buf), u32(len(sym_buf))))
 
 
 def extract_time_range(input_path: str, output_path: str,
                        from_ns: int, to_ns: int) -> int:
     lrvx_clear_last_error()
     return int(lrvx_segment_extract_time_range(
-        input_path.c_str(), output_path.c_str(), i64(from_ns), i64(to_ns)))
+        c_path(input_path), c_path(output_path), i64(from_ns), i64(to_ns)))
 
 
 def merge_dir(input_dir: str, output_dir: str) -> MergeResult:
     # LrvxMergeResult: u8 + pad7 + 3xu64 = 32 bytes
     buf = [byte(0)] * 32
     path_buf = [byte(0)] * 4096
-    err_buf = [byte(0)] * 65536
+    # The report has at most a line for each file of the directory and one for
+    # the output, each a path and what is wrong with it. C cuts what does not
+    # fit, and a second call would merge again.
+    err_size = 65536
+    try:
+        for name in os.listdir(input_dir):
+            err_size += len(os.fsencode(input_dir)) + len(os.fsencode(name)) + 256
+    except OSError:
+        pass
+    err_buf = [byte(0)] * err_size
     lrvx_clear_last_error()
-    lrvx_segment_merge_dir_report(input_dir.c_str(), output_dir.c_str(), buf.arr.ptr,
-                                  path_buf.arr.ptr, 4096, err_buf.arr.ptr, 65536)
-    lp = Ptr[u64](buf.arr.ptr)
+    lrvx_segment_merge_dir_report(c_path(input_dir), c_path(output_dir), list_data(buf),
+                                  list_data(path_buf), 4096, list_data(err_buf), err_size)
+    lp = Ptr[u64](list_data(buf))
     # One error per line of the report.
     errors = List[str]()
-    errors_text = str.from_ptr(err_buf.arr.ptr)
+    errors_text = c_text(list_data(err_buf))
     if len(errors_text) > 0:
         errors = errors_text.split("\n")
     return MergeResult(
@@ -2061,7 +2094,7 @@ def merge_dir(input_dir: str, output_dir: str) -> MergeResult:
         segments_merged=int(lp[1]),
         events_written=int(lp[2]),
         bytes_written=int(lp[3]),
-        output_path=str.from_ptr(path_buf.arr.ptr),
+        output_path=os.fsdecode(bytes.from_ptr(list_data(path_buf))),
         errors=errors
     )
 
@@ -2077,11 +2110,11 @@ def split_segment(input_path: str, output_dir: str,
         raise ValueError("split_segment: the size of a file must not be negative")
     lrvx_clear_last_error()
     lrvx_segment_split_p(
-        input_path.c_str(), output_dir.c_str(),
+        c_path(input_path), c_path(output_dir),
         u8(mode), i64(time_interval_ns), u64(per_file),
-        buf.arr.ptr)
-    up = Ptr[u32](buf.arr.ptr)
-    lp = Ptr[u64](buf.arr.ptr)
+        list_data(buf))
+    up = Ptr[u32](list_data(buf))
+    lp = Ptr[u64](list_data(buf))
     return SplitResult(
         success=int(buf[0]) != 0,
         segments_created=int(up[1]),
@@ -2099,15 +2132,15 @@ def export_segment(input_path: str, output_path: str,
     if len(symbols) > 0:
         sym_buf = [u32(s) for s in symbols]
         lrvx_segment_export_p(
-            input_path.c_str(), output_path.c_str(),
+            c_path(input_path), c_path(output_path),
             u8(format), i64(from_ns), i64(to_ns),
-            sym_buf.arr.ptr, u32(len(sym_buf)), buf.arr.ptr)
+            list_data(sym_buf), u32(len(sym_buf)), list_data(buf))
     else:
         lrvx_segment_export_p(
-            input_path.c_str(), output_path.c_str(),
+            c_path(input_path), c_path(output_path),
             u8(format), i64(from_ns), i64(to_ns),
-            Ptr[u32](), u32(0), buf.arr.ptr)
-    lp = Ptr[u64](buf.arr.ptr)
+            Ptr[u32](), u32(0), list_data(buf))
+    lp = Ptr[u64](list_data(buf))
     return ExportResult(
         success=int(buf[0]) != 0,
         events_exported=int(lp[1]),
@@ -2126,12 +2159,12 @@ def validate_segment_full(path: str, verify_crc: bool = True,
     #   total: 56 bytes
     buf = [byte(0)] * 56
     lrvx_segment_validate_full_p(
-        path.c_str(),
+        c_path(path),
         u8(1 if verify_crc else 0),
         u8(1 if verify_timestamps else 0),
-        buf.arr.ptr)
-    lp = Ptr[u64](buf.arr.ptr)
-    up = Ptr[u32](buf.arr.ptr)
+        list_data(buf))
+    lp = Ptr[u64](list_data(buf))
+    up = Ptr[u32](list_data(buf))
     return SegmentValidation(
         valid=int(buf[0]) != 0,
         header_valid=int(buf[1]) != 0,
@@ -2161,9 +2194,9 @@ def validate_dataset(data_dir: str) -> DatasetValidation:
     # A directory that is missing or cannot be listed leaves its reason in
     # last_error(); one whose segments fail their checks leaves "".
     lrvx_clear_last_error()
-    lrvx_dataset_validate_p(data_dir.c_str(), buf.arr.ptr)
-    up = Ptr[u32](buf.arr.ptr)
-    lp = Ptr[i64](buf.arr.ptr)
+    lrvx_dataset_validate_p(c_path(data_dir), list_data(buf))
+    up = Ptr[u32](list_data(buf))
+    lp = Ptr[i64](list_data(buf))
     return DatasetValidation(
         valid=int(buf[0]) != 0,
         total_segments=int(up[1]),

@@ -5346,11 +5346,27 @@
         },
         {
           "kind": "function",
+          "name": "c_path"
+        },
+        {
+          "kind": "function",
+          "name": "c_text"
+        },
+        {
+          "kind": "function",
+          "name": "c_text_n"
+        },
+        {
+          "kind": "function",
           "name": "cci"
         },
         {
           "kind": "function",
           "name": "check_abi_version"
+        },
+        {
+          "kind": "function",
+          "name": "check_book_sides"
         },
         {
           "kind": "function",
@@ -5435,6 +5451,10 @@
         {
           "kind": "function",
           "name": "last_error"
+        },
+        {
+          "kind": "function",
+          "name": "list_data"
         },
         {
           "kind": "function",

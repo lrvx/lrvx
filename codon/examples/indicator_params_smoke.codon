@@ -97,6 +97,11 @@ check(refused(lambda: Bollinger(0, 2.0)), "Bollinger(0, 2.0) raises")
 check(refused(lambda: bollinger(d, 0, 2.0)), "bollinger(d, 0, 2.0) raises")
 check(works(lambda: bollinger(d, 1, 2.0)), "bollinger(d, 1, 2.0) works")
 
+# These three take no such argument; every input in its own place.
+check(obv([1.0, 2.0, 1.5], [10.0, 20.0, 5.0]) == [10.0, 30.0, 25.0], "obv")
+check(vwap([1.0, 2.0, 4.0], [10.0, 30.0, 10.0], 2)[1:] == [1.75, 2.5], "vwap")
+check(cvd([1.0, 2.0], [3.0, 5.0], [0.5, 1.0], [2.5, 1.5], [10.0, 20.0]) == [6.0, 3.5], "cvd")
+
 # A refusal leaves nothing behind for the next call.
 check(works(lambda: sma(d, 3)), "a valid call after a refusal works")
 

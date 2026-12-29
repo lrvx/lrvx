@@ -11,6 +11,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import c_path, c_text
 
 from C import lrvx_last_error_message() -> cobj
 from C import lrvx_tape_diff_create(cobj, cobj, u32, int) -> cobj
@@ -36,10 +37,10 @@ class TapeDiffSummary:
 def diff_tapes(left: str, right: str,
                max_mismatches: int = 16,
                field_tolerance_ns: int = 0) -> TapeDiffSummary:
-    h = lrvx_tape_diff_create(left.c_str(), right.c_str(),
+    h = lrvx_tape_diff_create(c_path(left), c_path(right),
                               u32(max_mismatches), field_tolerance_ns)
     if not h:
-        raise ValueError("tape_diff: " + str.from_ptr(lrvx_last_error_message()))
+        raise ValueError("tape_diff: " + c_text(lrvx_last_error_message()))
 
     lc = lrvx_tape_diff_left_count(h)
     rc = lrvx_tape_diff_right_count(h)

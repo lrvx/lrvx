@@ -5,6 +5,7 @@
 # lrvx/abi.codon. Every module that declares a `from C import`
 # pulls it in, so no entry point into the binding skips it.
 from lrvx.abi import check_abi_version
+from lrvx.memory import list_data
 
 from C import lrvx_fee_schedule_create() -> cobj
 from C import lrvx_fee_schedule_destroy(cobj)
@@ -19,18 +20,6 @@ from C import lrvx_fee_schedule_tier_transitions(cobj, cobj, u32) -> u32
 from C import lrvx_fee_schedule_reset_rolling(cobj)
 from C import lrvx_fee_schedule_bind_account(cobj, cobj)
 from C import lrvx_fee_schedule_clear_account_binding(cobj)
-
-
-def _cstr(s: str) -> cobj:
-    # `internal.gc.sys_alloc` does not exist in Codon 0.19.6, so this whole
-    # function failed to compile and took every method that calls it with it.
-    # run_trace.codon has always used the plain Ptr[byte] allocation.
-    n = len(s)
-    buf = Ptr[byte](n + 1)
-    for i in range(n):
-        buf[i] = byte(int(s.ptr[i]))
-    buf[n] = byte(0)
-    return cobj(buf)
 
 
 class FeeSchedule:
@@ -54,7 +43,7 @@ class FeeSchedule:
 
     def load_profile(self, name: str):
         """name: binance_um_futures | bybit_linear | okx_swap | deribit."""
-        if int(lrvx_fee_schedule_load_profile(self._h, _cstr(name))) == 0:
+        if int(lrvx_fee_schedule_load_profile(self._h, name.c_str())) == 0:
             raise ValueError("unknown fee schedule profile: " + name)
     def record_fill(self, ts_ns: int, notional: float):
         lrvx_fee_schedule_record_fill(self._h, i64(ts_ns), f64(notional))
@@ -77,7 +66,7 @@ class FeeSchedule:
         if n == 0:
             return []
         buf = [i64(0)] * n
-        lrvx_fee_schedule_tier_transitions(self._h, cobj(buf.arr.ptr), u32(n))
+        lrvx_fee_schedule_tier_transitions(self._h, cobj(list_data(buf)), u32(n))
         return [int(buf[i]) for i in range(n)]
 
     def reset_rolling(self):

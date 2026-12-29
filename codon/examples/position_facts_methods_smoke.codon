@@ -36,10 +36,10 @@ def check(cond: bool, msg: str):
 
 
 def show(e: Optional[float]) -> str:
-    return "None" if e is None else str(e)
+    return "None" if e is None else f"{float(e):g}"
 
 
-# str() of a whole float prints no decimals in Codon: 120.0 -> "120".
+# :g prints a whole float without decimals: 120.0 -> "120".
 def ctx_facts(ctx: SymbolContext) -> str:
     return show(ctx.entry_price()) + "/" + str(ctx.bars_in_position())
 
@@ -104,7 +104,7 @@ class Methods(Strategy):
 
     def on_fill(self, ctx: SymbolContext, ev: OrderEventData):
         self.record(ctx, "fill at " + str(ev.fill_price))
-        self.eth_fills.append(str(ev.fill_price) + ":" + self.by_name("ETHUSDT") + "|"
+        self.eth_fills.append(f"{ev.fill_price:g}" + ":" + self.by_name("ETHUSDT") + "|"
                               + self.by_name("BTCUSDT") + "|" + self.no_arg())
 
 

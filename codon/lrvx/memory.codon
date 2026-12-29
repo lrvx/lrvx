@@ -1,0 +1,49 @@
+# lrvx/memory.codon -- what the binding needs from the inside of Codon's own
+# types to exchange lists and text with C. A Codon release that changes them
+# is dealt with here.
+#
+# A str counts characters and C counts bytes. Text with a length next to it
+# goes to C as `data = s.encode()`, `data.c_str()`, `len(data)`.
+#
+# A path goes to C through c_path and comes back through os.fsdecode.
+
+import os
+
+if not hasattr(List[int], "_ptr"):
+    compile_error("lrvx needs Codon 0.20 or newer")
+
+
+def list_data(values: List[T], T: type) -> Ptr[T]:
+    """The elements of a list, for a C function that reads or fills an array.
+    List has no public accessor for them. The pointer is good until the list
+    grows."""
+    return values._ptr
+
+
+def check_book_sides(what: str, bid_prices: int, bid_qtys: int, ask_prices: int, ask_qtys: int):
+    """Raise when a side of a book has a different number of prices and
+    quantities. C is given one length per side and would read past the shorter
+    list."""
+    if bid_prices != bid_qtys or ask_prices != ask_qtys:
+        raise ValueError(what + ": bid price/qty and ask price/qty lists must each have the same length")
+
+
+def c_text(text: cobj) -> str:
+    """The NUL-terminated text a C function returned or wrote into a buffer.
+    str.from_ptr raises on bytes that are not UTF-8, and those do arrive: a
+    fixed buffer can cut a character in half, and a file name on Linux can
+    hold any bytes."""
+    return bytes.from_ptr(text).decode(errors="replace")
+
+
+def c_text_n(text: cobj, size: int) -> str:
+    """The `size` bytes of text a C function wrote into a buffer. str(text,
+    size) takes them for ASCII without looking."""
+    return bytes(text, size).decode(errors="replace")
+
+
+def c_path(path: str) -> cobj:
+    """A file path for C. A file name on Linux can hold any bytes, and
+    os.listdir keeps the ones that are not UTF-8 in a form that c_str()
+    raises on."""
+    return os.fsencode(path).c_str()
