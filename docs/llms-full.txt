@@ -10954,6 +10954,15 @@ Strategy(symbols: list[Symbol | int])
 
 ### Overridable Callbacks
 
+A handler is a method of your subclass or a Python function assigned to an
+object of it (`strategy.on_trade = f`, called without `self`). A runner looks
+for each handler at the first event of that kind after the strategy is
+attached, so `on_start` may still assign it. When there is none, the runner delivers no
+events of that kind until the strategy is attached again: by `set_strategy`,
+`add_strategy` or `replace_strategy`, or to another runner. A handler assigned
+between two runs of one `BacktestRunner` needs `set_strategy` before the second
+run.
+
 #### `on_trade(ctx: SymbolContext, trade: TradeData)`
 
 Called on each trade event for subscribed symbols.

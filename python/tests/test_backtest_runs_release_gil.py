@@ -378,7 +378,7 @@ class SameRunTests(TempDirTest):
 
         for make, calls in ((in_class, 5), (on_instance, 5), (in_on_start, 5),
                             (deleted_by_its_second_call, 2),
-                            (assigned_after_a_run_without_it, 0), (none, 0)):
+                            (assigned_after_a_run_without_it, 5), (none, 0)):
             with self.subTest(make.__name__):
                 seen: list = []
                 make_runner(make(seen)).run_tape(tape)
