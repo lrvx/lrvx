@@ -527,7 +527,8 @@ endif()
 # took (an upper bound, or a ratio of two timings), so a neighbour on the same
 # cores can fail it: each runs with nothing beside it. COST -1 puts them after
 # everything else, which empties the machine once rather than once per test.
-# A new test that asserts elapsed time belongs here.
+# A new test that asserts elapsed time belongs here. test_js_runner asserts
+# none, but the engine stops a script callback after two seconds.
 foreach(name IN ITEMS
     test_event_bus
     test_event_bus_batch
@@ -536,6 +537,7 @@ foreach(name IN ITEMS
     test_event_bus_wake_set
     test_highest_lowest
     test_indicator_streaming_cost
+    test_js_runner
     test_quickjs
     test_replay_connector
     test_socket_poll_and_family
