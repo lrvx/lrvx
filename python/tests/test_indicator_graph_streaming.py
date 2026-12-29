@@ -223,7 +223,7 @@ class LibraryIndicatorTests(GraphTestCase):
                 lambda n: bars["volume"][:n] * 2.0,
             ),
         }
-        for first, (define_first, first_values) in definitions.items():
+        for first, (define_first, _) in definitions.items():
             for second, (define_second, second_values) in definitions.items():
                 with self.subTest(first=first, second=second):
                     graph = lrvx.IndicatorGraph()
@@ -232,8 +232,8 @@ class LibraryIndicatorTests(GraphTestCase):
                     graph.require(0, "node")
 
                     define_second(graph)
-                    self.assertSame(graph.get(0, "node"), first_values(10))
-                    self.assertSame(graph.require(0, "node"), first_values(10))
+                    self.assertIsNone(graph.get(0, "node"))
+                    self.assertSame(graph.require(0, "node"), second_values(10))
                     for n in range(11, 15):
                         self.step(graph, bars, n - 1)
                         self.assertSame(graph.require(0, "node"), second_values(n))

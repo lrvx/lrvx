@@ -632,8 +632,19 @@ TEST(CapiStreamingGraphTest, StepAndCurrent)
   lrvx_streaming_graph_add_node(sg, "sum", deps, 1, sumWithDouble, &stateB);
 
   // Before any steps current returns NaN.
+  lrvx_clear_last_error();
   EXPECT_TRUE(std::isnan(lrvx_streaming_graph_current(sg, 0, "double_close")));
+  EXPECT_EQ(lrvx_last_error_code(), 0);
   EXPECT_EQ(lrvx_streaming_graph_bar_count(sg, 0), 0u);
+
+  // An unknown name is NaN with a reason, which a good call leaves in place.
+  EXPECT_TRUE(std::isnan(lrvx_streaming_graph_current(sg, 0, "double_clos")));
+  EXPECT_NE(std::string(lrvx_last_error_message()).find("E_GRAPH_001"), std::string::npos);
+  EXPECT_TRUE(std::isnan(lrvx_streaming_graph_current(sg, 0, "double_close")));
+  EXPECT_NE(std::string(lrvx_last_error_message()).find("E_GRAPH_001"), std::string::npos);
+  lrvx_clear_last_error();
+  EXPECT_TRUE(std::isnan(lrvx_streaming_graph_current(sg, 0, "double_close")));
+  EXPECT_EQ(lrvx_last_error_code(), 0);
 
   std::vector<double> closes = {1.0, 2.0, 3.0, 4.0, 5.0};
   for (size_t i = 0; i < closes.size(); ++i)

@@ -563,9 +563,8 @@ TEST(IndicatorGraphStreaming, RedefinedNodeTakesEffectAtTheNextComputation)
       g.require(0, "x");
 
       second.define(g);
-      ASSERT_NE(g.get(0, "x"), nullptr);
-      EXPECT_TRUE(same(*g.get(0, "x"), first.expected(all.first(30))));
-      EXPECT_TRUE(same(g.require(0, "x"), first.expected(all.first(30))));
+      EXPECT_EQ(g.get(0, "x"), nullptr);
+      EXPECT_TRUE(same(g.require(0, "x"), second.expected(all.first(30))));
       EXPECT_TRUE(same(g.require(1, "x"), second.expected(all.first(30))));
 
       for (size_t count = 31; count <= 33; ++count)
@@ -727,8 +726,12 @@ TEST(IndicatorGraphStreaming, ErrorsAndMissingBarsLeaveTheGraphUsable)
     EXPECT_EQ(errorCode([&]
                         { g.require(0, "a"); }),
               "E_GRAPH_002");
-    EXPECT_TRUE(std::isnan(g.current(0, "missing")));
-    EXPECT_TRUE(std::isnan(g.current(0, "a")));
+    EXPECT_EQ(errorCode([&]
+                        { g.current(0, "missing"); }),
+              "E_GRAPH_001");
+    EXPECT_EQ(errorCode([&]
+                        { g.current(0, "a"); }),
+              "E_GRAPH_002");
     EXPECT_TRUE(same(g.require(0, "sum"), runningSum(closes)));
   }
 

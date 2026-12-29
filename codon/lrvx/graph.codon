@@ -18,6 +18,10 @@
 from lrvx.abi import check_abi_version
 from lrvx.memory import list_data
 
+from C import lrvx_clear_last_error()
+from C import lrvx_last_error_code() -> i32
+from C import lrvx_last_error_message() -> cobj
+
 from C import lrvx_indicator_graph_create() -> cobj
 from C import lrvx_indicator_graph_destroy(cobj)
 from C import lrvx_indicator_graph_set_bars(cobj, u32, Ptr[f64], Ptr[f64], Ptr[f64], Ptr[f64], int)
@@ -148,8 +152,14 @@ class StreamingIndicatorGraph:
         l = low if low >= 0.0 else close
         lrvx_streaming_graph_step(self._h, u32(symbol), close, h, l, close, volume)
 
+    # The latest value, NaN before warm-up. Raises ValueError for an unknown
+    # name or dependency (E_GRAPH_001) and for a cycle (E_GRAPH_002).
     def current(self, symbol: int, name: str) -> float:
-        return lrvx_streaming_graph_current(self._h, u32(symbol), name.c_str())
+        lrvx_clear_last_error()
+        value = lrvx_streaming_graph_current(self._h, u32(symbol), name.c_str())
+        if int(lrvx_last_error_code()) != 0:
+            raise ValueError("graph: " + str.from_ptr(lrvx_last_error_message()))
+        return value
 
     def bar_count(self, symbol: int) -> int:
         return int(lrvx_streaming_graph_bar_count(self._h, u32(symbol)))

@@ -37,6 +37,7 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace lrvx;
@@ -1513,6 +1514,94 @@ TEST(IndicatorGraph, CurrentRecoversAfterComputeThrowsAndInvalidate)
   shouldThrow = false;
   g.invalidateAll();
   EXPECT_DOUBLE_EQ(g.current(0, "flaky"), 7.0);
+}
+
+namespace
+{
+std::string currentError(IndicatorGraph& g, const std::string& name)
+{
+  try
+  {
+    g.current(0, name);
+    return "none";
+  }
+  catch (const lrvx::LrvxError& e)
+  {
+    return e.code();
+  }
+}
+
+std::vector<double> closeTimes(IndicatorGraph& g, SymbolId sym, double factor)
+{
+  std::vector<double> out = g.close(sym);
+  for (double& v : out)
+  {
+    v *= factor;
+  }
+  return out;
+}
+}  // namespace
+
+TEST(IndicatorGraph, CurrentThrowsForUnknownNamesAndCycles)
+{
+  IndicatorGraph g;
+  auto twice = [](IndicatorGraph& g, SymbolId sym)
+  { return closeTimes(g, sym, 2.0); };
+  g.addNode("fast", {}, twice);
+  g.addNode("typo", {"fast", "fats"}, twice);
+  g.addNode("a", {"b"}, twice);
+  g.addNode("b", {"a"}, twice);
+  g.addNode("self", {"self"}, twice);
+  // Two nodes that share a dependency are not a cycle.
+  g.addNode("left", {"fast"}, twice);
+  g.addNode("both", {"left", "fast"}, twice);
+
+  // The same before the first bar and after it.
+  for (int bars = 0; bars < 2; ++bars)
+  {
+    EXPECT_EQ(currentError(g, "fats"), "E_GRAPH_001");
+    EXPECT_EQ(currentError(g, "typo"), "E_GRAPH_001");
+    EXPECT_EQ(currentError(g, "a"), "E_GRAPH_002");
+    EXPECT_EQ(currentError(g, "self"), "E_GRAPH_002");
+    EXPECT_EQ(std::isnan(g.current(0, "both")), bars == 0);
+
+    Bar bar;
+    bar.close = Price::fromDouble(3.0);
+    g.step(0, bar);
+  }
+  EXPECT_DOUBLE_EQ(g.current(0, "both"), 6.0);
+
+  g.reset(0);
+  EXPECT_TRUE(std::isnan(g.current(0, "both")));
+}
+
+TEST(IndicatorGraph, ReplacedNodeDropsCachedResults)
+{
+  IndicatorGraph g;
+  g.addNode("base", {}, [](IndicatorGraph& g, SymbolId sym)
+            { return closeTimes(g, sym, 2.0); });
+  g.addNode("plus_one", {"base"},
+            [](IndicatorGraph& g, SymbolId sym)
+            {
+              auto out = *g.get(sym, "base");
+              for (double& v : out)
+              {
+                v += 1.0;
+              }
+              return out;
+            });
+  Bar bar;
+  bar.close = Price::fromDouble(3.0);
+  g.step(0, bar);
+  g.step(1, bar);
+  EXPECT_DOUBLE_EQ(g.current(0, "plus_one"), 7.0);
+  EXPECT_DOUBLE_EQ(g.require(1, "plus_one").back(), 7.0);
+
+  g.addNode("base", {}, [](IndicatorGraph& g, SymbolId sym)
+            { return closeTimes(g, sym, 10.0); });
+  EXPECT_DOUBLE_EQ(g.current(0, "base"), 30.0);
+  EXPECT_DOUBLE_EQ(g.current(0, "plus_one"), 31.0);
+  EXPECT_DOUBLE_EQ(g.require(1, "plus_one").back(), 31.0);
 }
 
 TEST(IndicatorGraph, CacheInvalidation)

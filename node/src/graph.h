@@ -14,6 +14,8 @@
 #include "lrvx/indicator/indicator_pipeline.h"
 #include "lrvx/indicator/streaming_graph.h"
 
+#include "error_translator.h"
+
 namespace node_lrvx
 {
 
@@ -128,16 +130,9 @@ class IndicatorGraphWrap : public Napi::ObjectWrap<IndicatorGraphWrap>
   {
     uint32_t symbol = argUint32(info[0], "require: symbol");
     std::string name = argString(info[1], "require: name");
-    try
-    {
-      const auto& v = _graph.require(static_cast<lrvx::SymbolId>(symbol), name);
-      return vec2arr(info.Env(), v);
-    }
-    catch (const std::exception& e)
-    {
-      Napi::Error::New(info.Env(), e.what()).ThrowAsJavaScriptException();
-      return info.Env().Undefined();
-    }
+    return node_lrvx::tryLrvx(
+        info.Env(), [&]() -> Napi::Value
+        { return vec2arr(info.Env(), _graph.require(static_cast<lrvx::SymbolId>(symbol), name)); });
   }
 
   Napi::Value Get(const Napi::CallbackInfo& info)
@@ -281,8 +276,10 @@ class StreamingIndicatorGraphWrap : public Napi::ObjectWrap<StreamingIndicatorGr
   {
     uint32_t symbol = argUint32(info[0], "current: symbol");
     std::string name = argString(info[1], "current: name");
-    return Napi::Number::New(info.Env(),
-                             _sg.current(static_cast<lrvx::SymbolId>(symbol), name));
+    return node_lrvx::tryLrvx(
+        info.Env(), [&]() -> Napi::Value
+        { return Napi::Number::New(info.Env(),
+                                   _sg.current(static_cast<lrvx::SymbolId>(symbol), name)); });
   }
 
   Napi::Value BarCount(const Napi::CallbackInfo& info)

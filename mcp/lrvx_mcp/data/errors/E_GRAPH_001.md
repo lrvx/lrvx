@@ -9,7 +9,7 @@ since: 0.5.7
 
 The indicator pipeline asked for a node by name, but no node with that
 name has been registered. The error message includes the missing
-node name.
+node name. `require()` and `current()` both raise it.
 
 ## How to fix
 
