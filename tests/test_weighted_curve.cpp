@@ -65,4 +65,79 @@ TEST(WeightedCurveTest, ApplySwapAndClone)
   EXPECT_EQ(copy->balances()[0].toDec(), "2000000000000000000000000");  // clone intact
 }
 
+// 2,000,000 USDC (6 decimals) and 1,000 WETH (18 decimals), 50/50. With a fee of
+// 25% the largest input is 40% of the balance, so a limit checked before the
+// fee would refuse it.
+WeightedCurve usdcWeth()
+{
+  return WeightedCurve({e("2000000000000"), e("1000000000000000000000")},
+                       {u256::pow10(30), u256::pow10(18)},
+                       {e("500000000000000000"), e("500000000000000000")},
+                       e("250000000000000000"));
+}
+
+// The input whose part after the fee is exactly 30% of the balance, per token.
+const u256 kLimitIn[] = {e("800000000000"), e("400000000000000000000")};
+
+TEST(WeightedCurveTest, InputUpToThirtyPercentOfTheBalanceIsPriced)
+{
+  const WeightedCurve pool = usdcWeth();
+  for (std::size_t i : {0u, 1u})
+  {
+    SCOPED_TRACE(i);
+    const std::size_t j = 1 - i;
+    EXPECT_FALSE(pool.amountOut(i, j, kLimitIn[i] - u256(1)).isZero());
+    EXPECT_FALSE(pool.amountOut(i, j, kLimitIn[i]).isZero());
+    // Two units: the fee is rounded up, so one more unit can go to it whole.
+    EXPECT_TRUE(pool.amountOut(i, j, kLimitIn[i] + u256(2)).isZero());
+  }
+  // One USDC unit is 1e12 in the 1e18 space, so there a single unit is enough.
+  EXPECT_TRUE(pool.amountOut(0, 1, kLimitIn[0] + u256(1)).isZero());
+}
+
+// The same edge with no fee, where every unit of the input counts.
+TEST(WeightedCurveTest, OneUnitOverTheLimitIsRefused)
+{
+  const WeightedCurve pool({e("2000000000000"), e("1000000000000000000000")},
+                           {u256::pow10(30), u256::pow10(18)},
+                           {e("500000000000000000"), e("500000000000000000")}, u256(0));
+  const u256 limit[] = {e("600000000000"), e("300000000000000000000")};
+  for (std::size_t i : {0u, 1u})
+  {
+    SCOPED_TRACE(i);
+    const std::size_t j = 1 - i;
+    EXPECT_FALSE(pool.amountOut(i, j, limit[i] - u256(1)).isZero());
+    EXPECT_FALSE(pool.amountOut(i, j, limit[i]).isZero());
+    EXPECT_TRUE(pool.amountOut(i, j, limit[i] + u256(1)).isZero());
+  }
+}
+
+TEST(WeightedCurveTest, RefusedSwapLeavesTheBalances)
+{
+  for (std::size_t i : {0u, 1u})
+  {
+    SCOPED_TRACE(i);
+    const std::size_t j = 1 - i;
+    WeightedCurve pool = usdcWeth();
+    const std::vector<u256> before = pool.balances();
+    EXPECT_TRUE(pool.applySwap(i, j, kLimitIn[i] + u256(2)).isZero());
+    EXPECT_EQ(pool.balances()[0].toDec(), before[0].toDec());
+    EXPECT_EQ(pool.balances()[1].toDec(), before[1].toDec());
+
+    // At the limit the swap goes through.
+    const u256 out = pool.applySwap(i, j, kLimitIn[i]);
+    EXPECT_FALSE(out.isZero());
+    EXPECT_EQ(pool.balances()[i].toDec(), (before[i] + kLimitIn[i]).toDec());
+    EXPECT_EQ(pool.balances()[j].toDec(), (before[j] - out).toDec());
+  }
+}
+
+// An output of 0 is not a refusal: the pool takes an input this small.
+TEST(WeightedCurveTest, InputThatRoundsToNothingIsStillTaken)
+{
+  WeightedCurve pool = usdcWeth();
+  EXPECT_TRUE(pool.applySwap(1, 0, u256(1000)).isZero());
+  EXPECT_EQ(pool.balances()[1].toDec(), "1000000000000000001000");
+}
+
 }  // namespace

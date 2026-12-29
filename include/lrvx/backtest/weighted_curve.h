@@ -233,6 +233,10 @@ inline u256 powUp(const u256& x, const u256& y)
 // Amounts are native wei; scalingFactors carry each token to the 1e18 space the
 // math works in (1e18 for an 18-decimal token). weights are normalized to 1e18
 // and sum to 1e18; swapFee is the pool fee in 1e18.
+//
+// The contract refuses an input of more than 30% of the pool's balance of that
+// token (MAX_IN_RATIO, BAL#304). amountOut and applySwap return 0 for one, and
+// applySwap leaves the balances as they were.
 class WeightedCurve : public INTokenCurve
 {
  public:
@@ -260,8 +264,11 @@ class WeightedCurve : public INTokenCurve
     }
     const u256 bIn = mulDown(_b[i], _sf[i]);
     const u256 bOut = mulDown(_b[j], _sf[j]);
-    const u256 aIn = mulDown(dx, _sf[i]);
-    const u256 aInAfterFee = aIn - mulUp(aIn, _fee);
+    const u256 aInAfterFee = scaledInAfterFee(i, dx);
+    if (aInAfterFee > maxIn(bIn))
+    {
+      return u256(0);
+    }
     const u256 denom = bIn + aInAfterFee;
     const u256 base = divUp(bIn, denom);
     const u256 exponent = divDown(_w[i], _w[j]);
@@ -272,6 +279,12 @@ class WeightedCurve : public INTokenCurve
 
   u256 applySwap(std::size_t i, std::size_t j, const u256& dx) override
   {
+    // Asked here and not read off a zero output: an input under the limit can
+    // round to an output of 0, and the pool still takes it.
+    if (scaledInAfterFee(i, dx) > maxIn(weighted_detail::mulDown(_b[i], _sf[i])))
+    {
+      return u256(0);
+    }
     const u256 out = amountOut(i, j, dx);
     _b[i] = _b[i] + dx;
     _b[j] = _b[j] - out;
@@ -284,6 +297,19 @@ class WeightedCurve : public INTokenCurve
   }
 
  private:
+  // The input after the swap fee, in the 1e18 space.
+  u256 scaledInAfterFee(std::size_t i, const u256& dx) const
+  {
+    const u256 aIn = weighted_detail::mulDown(dx, _sf[i]);
+    return aIn - weighted_detail::mulUp(aIn, _fee);
+  }
+
+  // WeightedMath._MAX_IN_RATIO, 0.3e18, of a balance in the 1e18 space.
+  static u256 maxIn(const u256& balanceIn)
+  {
+    return weighted_detail::mulDown(balanceIn, u256(3) * u256::pow10(17));
+  }
+
   std::vector<u256> _b;
   std::vector<u256> _sf;
   std::vector<u256> _w;
