@@ -27,16 +27,14 @@ inline constexpr double EPS_QTY = 1e-12;
 struct FastDiv64
 {
   uint64_t d;     // divisor; must be > 0, see make_fastdiv64
-  uint64_t m;     // magic (high 64 bits of reciprocal); unused when pow2Shift >= 0
-  unsigned k;     // extra shift (0 or 1 is enough for 64-bit)
+  uint64_t m;     // ceil(2^(64+k) / d); unused when pow2Shift >= 0
+  unsigned k;     // floor(log2(d)): the largest shift for which m fits 64 bits
   int pow2Shift;  // log2(d) when d is a power of two, otherwise -1
 };
 
-// A power-of-two divisor is a plain right shift, and routing it that way is
-// what keeps 1 and 2 working at all: their magic, ceil(2^(64+k)/d), needs 65
-// and 64 bits, truncated to zero in a uint64_t, and the single correction step
-// then answered 1 for every numerator. A raw tick size of 1 or 2 is ordinary
-// for sub-cent pairs, so this is a live path, not a corner.
+// A power-of-two divisor is a plain right shift. Its m would need 65 bits. A
+// raw tick size of 1 or 2 is ordinary for sub-cent pairs, so this is a live
+// path, not a corner.
 // A zero divisor lands here too and is treated as a shift of 0, which keeps the
 // result defined (it answers n) instead of dividing by zero while building the
 // reciprocal. That is a fallback, not a guard: callers still have to reject a
@@ -54,169 +52,55 @@ static inline int fastdiv_pow2_shift(uint64_t d)
   return std::countr_zero(d);
 }
 
-// Whoever has the type. clang-cl on Windows has it too: the runtime helpers
-// it needs (__udivti3 and friends) come from clang_rt.builtins, which the
-// build links -- see CMakeLists.txt. Excluding Windows here was the older
-// belief, and it silently sent clang-cl down a narrower path.
-#if defined(__SIZEOF_INT128__)
-
-// Build reciprocal: m = ceil( 2^(64+k) / d )
-static inline FastDiv64 make_fastdiv64(uint64_t d, unsigned k = 1)
+static inline FastDiv64 make_fastdiv64(uint64_t d)
 {
   // Debug-only: the assert compiles out under NDEBUG, which is how this
   // library ships. A caller that can receive a zero divisor has to check it.
   assert(d > 0 && "make_fastdiv64: divisor must be positive");
 
-  FastDiv64 fd;
-  fd.d = d;
-  fd.m = 0;
-  fd.k = k;
-  fd.pow2Shift = fastdiv_pow2_shift(d);
-
+  FastDiv64 fd{d, 0, 0, fastdiv_pow2_shift(d)};
   if (fd.pow2Shift >= 0)
   {
     return fd;
   }
+  fd.k = static_cast<unsigned>(std::bit_width(d)) - 1;
 
-  __uint128_t one = (__uint128_t)1;
-  __uint128_t M = ((one << (64 + k)) + d - 1) / d;  // ceil
-  fd.m = (uint64_t)M;
-  return fd;
-}
-
-// Unsigned floor(n / d) using magic; exact after a two-sided correction.
-//
-// The estimate lands within one of the true quotient in either direction. The
-// old code corrected only upwards and computed the remainder as an unsigned
-// n - q*d, so an over-estimate wrapped that subtraction to a huge value, the
-// r >= d test fired, and the quotient came back two too high. Multiplying back
-// in 128 bits and comparing against n first catches both directions.
-static inline uint64_t udiv_fast(uint64_t n, const FastDiv64& fd)
-{
-  if (fd.pow2Shift >= 0)
-  {
-    return n >> fd.pow2Shift;
-  }
-
-  __uint128_t prod = (__uint128_t)n * fd.m;
-  uint64_t q = (uint64_t)(prod >> (64 + fd.k));
-
-  __uint128_t back = (__uint128_t)q * fd.d;
-  if (back > (__uint128_t)n)
-  {
-    --q;
-    back -= fd.d;
-  }
-  if ((__uint128_t)n - back >= (__uint128_t)fd.d)
-  {
-    ++q;
-  }
-
-  return q;
-}
-
-#elif defined(_WIN32)
-
-// Windows implementation (MSVC and clang-cl)
-// Note: clang-cl has __uint128_t for multiplication but lacks __udivti3 for division
-static inline FastDiv64 make_fastdiv64(uint64_t d, unsigned k = 1)
-{
-  // Debug-only: the assert compiles out under NDEBUG, which is how this
-  // library ships. A caller that can receive a zero divisor has to check it.
-  assert(d > 0 && "make_fastdiv64: divisor must be positive");
-
-  // Compute ceil(2^(64+k) / d) using 128-bit arithmetic emulation
-  // For k=1: M = ceil(2^65 / d)
-  FastDiv64 fd;
-  fd.d = d;
-  fd.k = k;
-  fd.m = 0;
-  fd.pow2Shift = fastdiv_pow2_shift(d);
-
-  if (fd.pow2Shift >= 0)
-  {
-    return fd;
-  }
-
-  // 2^64 / d gives us the base, then we need to shift and add for ceiling
-  uint64_t q = ~0ULL / d;  // floor(2^64-1 / d)
+  // Long division of 2^(64+k), rounded up. d is not a power of two, so it does
+  // not divide 2^64 and the remainder is never zero.
+  uint64_t q = ~0ULL / d;
   uint64_t r = ~0ULL % d + 1;
-  if (r == d)
+  for (unsigned i = 0; i < fd.k; ++i)
   {
-    q++;
-    r = 0;
+    const bool carry = r >= d - r;
+    q = (q << 1) | (carry ? 1u : 0u);
+    r = carry ? r - (d - r) : r << 1;
   }
-  // Now q = floor(2^64 / d), r = 2^64 mod d
-
-  // Shift left by k and compute ceiling
-  for (unsigned i = 0; i < k; ++i)
-  {
-    q = (q << 1) | (r >= (d - r) ? 1 : 0);
-    r = (r << 1);
-    if (r >= d)
-    {
-      r -= d;
-    }
-  }
-  if (r > 0)
-  {
-    q++;  // ceiling
-  }
-
-  fd.m = q;
+  fd.m = q + 1;
   return fd;
 }
 
-// Unsigned floor(n / d) using magic; exact after a two-sided correction.
+// floor(n / d).
+//
+// m is above 2^(64+k) / d by less than one, so n * m / 2^(64+k) is above n / d
+// by less than n / 2^(64+k). Below n = 2^63 that is less than 1 / d, too little
+// to reach the next integer, and the quotient needs no correction.
 static inline uint64_t udiv_fast(uint64_t n, const FastDiv64& fd)
 {
   if (fd.pow2Shift >= 0)
   {
     return n >> fd.pow2Shift;
   }
-
-  uint64_t high;
-#if defined(_MSC_VER) && !defined(__clang__)
-  // Pure MSVC
-  uint64_t low = _umul128(n, fd.m, &high);
-  (void)low;
-#else
-  // clang-cl: use __uint128_t for multiplication (no division involved)
-  __uint128_t prod = (__uint128_t)n * fd.m;
-  high = (uint64_t)(prod >> 64);
-#endif
-
-  uint64_t q = high >> fd.k;
-
-  // Two-sided correction, as in the 128-bit path above. q*d is below 2^65, so
-  // the product needs one carry bit; once q has been walked down, (q-1)*d is at
-  // most n and the borrow lands back inside 64 bits.
-  uint64_t backHigh;
-  uint64_t backLow;
-#if defined(_MSC_VER) && !defined(__clang__)
-  backLow = _umul128(q, fd.d, &backHigh);
-#else
-  __uint128_t back = (__uint128_t)q * fd.d;
-  backLow = (uint64_t)back;
-  backHigh = (uint64_t)(back >> 64);
-#endif
-
-  if (backHigh != 0 || backLow > n)
+  if (static_cast<int64_t>(n) < 0)
   {
-    --q;
-    backLow -= fd.d;
+    return n / fd.d;
   }
-  if (n - backLow >= fd.d)
-  {
-    ++q;
-  }
-
-  return q;
+#if defined(__SIZEOF_INT128__)
+  const auto high = static_cast<uint64_t>((static_cast<__uint128_t>(n) * fd.m) >> 64);
+#else
+  const uint64_t high = __umulh(n, fd.m);
+#endif
+  return high >> fd.k;
 }
-
-#else
-#error "No 128-bit integer support available"
-#endif
 
 // Signed division with rounding to nearest, ties away from zero: q = round(n / d).
 // The magnitude is divided unsigned and the sign reapplied afterwards. Feeding
