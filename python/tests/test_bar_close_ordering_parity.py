@@ -23,7 +23,9 @@ def _drive(seconds_in_order: list[int]) -> list[int]:
     r = lrvx.BarDispatchRecorder()
     for s in seconds_in_order:
         r.add_time_interval_seconds(s)
-    r.on_trade(symbol=1, price=100.0, qty=0.1, ts_ns=0)
+    # A second before the boundary: a warm trade at 0 left a gap of four hours,
+    # and the M5 and H1 bars hold a trade that far ahead until the next one.
+    r.on_trade(symbol=1, price=100.0, qty=0.1, ts_ns=H4_NS - 1_000_000_000)
     r.on_trade(symbol=1, price=101.0, qty=0.1, ts_ns=H4_NS)
     r.finalize()
     return [r.param_at(i) for i in range(r.count())]

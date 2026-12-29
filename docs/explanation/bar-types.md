@@ -59,6 +59,14 @@ TimeBarAggregator aggregator(TimeBarPolicy(std::chrono::seconds(60)), &bus);
 
 The rule is about the *bucket*, not about arrival order. A trade that arrives out of order but still falls inside the live bucket is ordinary data and is folded in like any other; only a trade from an earlier bucket is dropped. If the count keeps climbing, the feed merge upstream is delivering trades later than one bar interval and the interval — or the merge — needs to change.
 
+**Trades far ahead**: one trade with a wrong timestamp, say a day ahead, would open a bar a day ahead, and every trade after it would then be late and dropped: no bars for a day. So a trade more than one hour past the end of the open bar (or more than the bar interval, if that is longer) is not applied at once. It waits for the next trade of the same symbol:
+
+- If the next trade is in an earlier interval than the waiting one, the waiting trade was wrong. It is dropped and counted in `BarAggregator::farAheadTradeCount()` (and `MultiTimeframeAggregator::farAheadTradeCount()`), and the next trade is handled as if it had never come.
+- If the next trade is in the same interval or a later one, the market really was silent, and both are applied in order.
+- When the aggregator stops, or a batch call's input ends, a waiting trade is applied.
+
+The limit can be changed where the aggregator is created in C++: `TimeBarPolicy::setFarAheadLimit()`, or the second argument of `MultiTimeframeAggregator::addTimeInterval()`. Input without such jumps gives the same bars as without the rule. `BarAggregator`, `MultiTimeframeAggregator`, the batch `aggregate_time_bars` in Python and the bars a backtest builds from a recording all take these steps from one place, `OpenBar` in `lrvx/aggregator/open_bar.h`.
+
 ## Tick Bars
 
 ```cpp

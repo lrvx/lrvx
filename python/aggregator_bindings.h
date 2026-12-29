@@ -9,6 +9,7 @@
 #include "bindings_common.h"
 #include "lrvx/aggregator/aggregation_policy.h"
 #include "lrvx/aggregator/bar.h"
+#include "lrvx/aggregator/open_bar.h"
 #include "lrvx/aggregator/policies/heikin_ashi_bar_policy.h"
 #include "lrvx/aggregator/policies/range_bar_policy.h"
 #include "lrvx/aggregator/policies/renko_bar_policy.h"
@@ -77,12 +78,10 @@ inline PyExtBar barToExtBar(const Bar& b)
 
 // Batch aggregation: takes pre-extracted vectors (no GIL needed).
 //
-// This is one of four copies of the close path (the others: BarAggregator,
-// MultiTimeframeAggregator, and doAggregateC in the C ABI). The two policy
-// customization points -- a late trade the policy recognizes, and a policy
-// that owns its own close, both declared in aggregation_policy.h -- are
-// branched on here in the same order and with the same meaning, so the four
-// produce the same bars for the same trades.
+// The steps are OpenBar's (lrvx/aggregator/open_bar.h), shared with
+// BarAggregator, MultiTimeframeAggregator, doAggregateC in the C ABI and the
+// bars BacktestRunner builds from a recording, so all of them produce the same
+// bars for the same trades.
 //
 // Only fully closed bars are returned -- the trailing bar still open when
 // the input runs out is dropped, exactly like the C ABI's doAggregateC
@@ -102,8 +101,10 @@ std::vector<PyExtBar> doAggregate(Policy& policy, const int64_t* ts, const doubl
 {
   std::vector<PyExtBar> bars;
   bars.reserve(n / 10);  // rough estimate
-  Bar currentBar;
-  bool initialized = false;
+  OpenBar open;
+  DroppedTradeCounts dropped;
+  const auto emit = [&bars](const Bar& bar, InstrumentType)
+  { bars.push_back(barToExtBar(bar)); };
 
   for (size_t i = 0; i < n; ++i)
   {
@@ -114,40 +115,11 @@ std::vector<PyExtBar> doAggregate(Policy& policy, const int64_t* ts, const doubl
     trade.trade.exchangeTsNs = UnixNanos::fromRaw(ts[i]);
     trade.trade.symbol = 1;
     trade.trade.instrument = InstrumentType::Spot;
-
-    if (!initialized)
-    {
-      policy.initBar(trade, currentBar);
-      initialized = true;
-      continue;
-    }
-
-    if constexpr (lrvx::DetectsLateTrades<Policy>)
-    {
-      if (policy.isLate(trade, currentBar))
-      {
-        continue;
-      }
-    }
-
-    if (policy.shouldClose(trade, currentBar))
-    {
-      if constexpr (lrvx::ClosesAndReopens<Policy>)
-      {
-        policy.closeAndReopen(trade, currentBar,
-                              [&bars](const Bar& bar)
-                              { bars.push_back(barToExtBar(bar)); });
-      }
-      else
-      {
-        bars.push_back(barToExtBar(currentBar));
-        policy.initBar(trade, currentBar);
-      }
-      continue;
-    }
-
-    policy.update(trade, currentBar);
+    open.add(policy, trade, dropped, emit);
   }
+  // A trade still held as far ahead is applied when the input ends; the bar
+  // left open after it is not returned.
+  open.finish(policy, dropped, emit);
 
   return bars;
 }

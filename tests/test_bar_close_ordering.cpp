@@ -74,9 +74,11 @@ TEST(BarCloseOrdering, RegistrationOrderIsDispatchOrderOnTie)
   agg.start();
 
   // Drive a tape that crosses an H4 boundary so all three timeframes
-  // close on the same trade timestamp. Warm with one trade just after
-  // midnight, then a second trade at the next H4 boundary.
-  agg.onTrade(makeTrade(1, 100.0, 0));
+  // close on the same trade timestamp. Warm with one trade a second before
+  // the boundary, then a second trade at it. (A warm trade at midnight left
+  // a gap of four hours, and the M5 and H1 bars now hold a trade that far
+  // ahead until the next one: see TimeBarPolicy::isFarAhead.)
+  agg.onTrade(makeTrade(1, 100.0, static_cast<int64_t>(H4_NS) - 1'000'000'000));
   agg.onTrade(makeTrade(1, 101.0, static_cast<int64_t>(H4_NS)));
   agg.stop();
   bus.stop();
@@ -111,7 +113,7 @@ TEST(BarCloseOrdering, ReverseRegistrationOrderProducesReverseDispatch)
 
   bus.start();
   agg.start();
-  agg.onTrade(makeTrade(1, 100.0, 0));
+  agg.onTrade(makeTrade(1, 100.0, static_cast<int64_t>(H4_NS) - 1'000'000'000));
   agg.onTrade(makeTrade(1, 101.0, static_cast<int64_t>(H4_NS)));
   agg.stop();
   bus.stop();
