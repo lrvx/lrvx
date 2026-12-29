@@ -25825,7 +25825,22 @@
         },
         {
           "kind": "method",
+          "name": "interrupted",
+          "parent": "ReplayConnector"
+        },
+        {
+          "kind": "method",
           "name": "isFinished",
+          "parent": "ReplayConnector"
+        },
+        {
+          "kind": "method",
+          "name": "openReader",
+          "parent": "ReplayConnector"
+        },
+        {
+          "kind": "method",
+          "name": "replayFrom",
           "parent": "ReplayConnector"
         },
         {
@@ -25851,6 +25866,11 @@
         {
           "kind": "method",
           "name": "stop",
+          "parent": "ReplayConnector"
+        },
+        {
+          "kind": "method",
+          "name": "waitUntilDue",
           "parent": "ReplayConnector"
         },
         {

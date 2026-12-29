@@ -75,9 +75,9 @@ struct ReplaySpeed
 | `start()`         | Begin replay in background thread              |
 | `stop()`          | Stop replay and join thread                    |
 | `dataRange()`     | Returns time range of available data           |
-| `setSpeed()`      | Change playback speed during replay            |
-| `seekTo()`        | Jump to a specific timestamp                   |
-| `isFinished()`    | Returns true when all events have been emitted |
+| `setSpeed()`      | Change playback speed during replay. The new pace counts from that moment |
+| `seekTo()`        | Jump to a specific timestamp, also after the end. Returns false after `stop()` |
+| `isFinished()`    | Returns true when all events have been emitted, or when the recording cannot be read |
 | `currentPosition()` | Returns current replay timestamp             |
 
 ## Usage
@@ -144,10 +144,14 @@ connector->seekTo(target_timestamp_ns);
 int64_t pos = connector->currentPosition();
 ```
 
+A seek after the end plays the recording again from the given time: `isFinished()` is false until the new end. The replay thread waits for such a seek until `stop()`, and after `stop()` `seekTo()` returns false.
+
+A replay that waits for its next event wakes up at once for `stop()`, `seekTo()` and `setSpeed()`.
+
 ## Notes
 
 * At `max()` speed, events are emitted without any wall-clock delays.
 * The replay thread runs independently; events are emitted via callbacks.
 * Seeking creates a new reader instance positioned at the target timestamp.
-* `isFinished()` returns true only after all matching events are emitted.
+* `isFinished()` returns true only after all matching events are emitted, or when the recording cannot be read. The reason is in the log then. `start()` also throws `TapeDirectoryNotFoundError` when the directory does not exist.
 * Deterministic: same input data always produces same event sequence.

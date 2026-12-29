@@ -13,7 +13,10 @@
 #include "lrvx/replay/readers/binary_log_reader.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 namespace lrvx
@@ -46,7 +49,20 @@ class ReplayConnector : public IReplaySource
   int64_t currentPosition() const override;
 
  private:
+  // Where the pace is counted from: `ts` in the recording was reached at
+  // `wall`, and since then the recording moves at `speed`.
+  struct Pace
+  {
+    double speed{0.0};
+    int64_t ts{0};
+    std::chrono::steady_clock::time_point wall;
+  };
+
+  std::unique_ptr<replay::BinaryLogReader> openReader() const;
   void replayLoop();
+  void replayFrom(int64_t from_ts);
+  bool interrupted() const;
+  bool waitUntilDue(int64_t ts, int64_t last_ts, Pace& pace);
   void emitTradeFromRecord(const replay::TradeRecord& record);
   void emitBookFromRecord(const replay::BookRecordHeader& header,
                           const std::vector<replay::BookLevel>& bids,
@@ -62,7 +78,15 @@ class ReplayConnector : public IReplaySource
   std::atomic<double> _speed_multiplier{0.0};
 
   std::atomic<int64_t> _seek_target{-1};
-  mutable std::mutex _seek_mutex;
+
+  // The replay thread waits on _wake, for the next event or, after the last
+  // one, for a seek. _running, _seek_target and _speed_multiplier change under
+  // _mutex, so that no change is missed; the replay reads them without it.
+  // _reader is replaced under _mutex too, because dataRange() reads it on the
+  // caller's thread.
+  mutable std::mutex _mutex;
+  std::condition_variable _wake;
+  bool _stopped{false};
 
   std::unique_ptr<std::pmr::monotonic_buffer_resource> _pmr_resource;
 };

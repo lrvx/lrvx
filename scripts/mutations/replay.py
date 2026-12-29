@@ -738,14 +738,14 @@ MUTATIONS: list[Mutation] = [
             "the previous book event's header with both sides emptied -- a wipe of a "
             "book nobody touched",
         file=CONNECTOR_CPP,
-        old="        case replay::EventType::OptionQuote:\n"
-            "        case replay::EventType::PoolState:\n"
-            "          break;",
-        new="        case replay::EventType::OptionQuote:\n"
-            "          emitBookFromRecord(event.book_header, event.bids, event.asks);\n"
-            "          break;\n"
-            "        case replay::EventType::PoolState:\n"
-            "          break;",
+        old="      case replay::EventType::OptionQuote:\n"
+            "      case replay::EventType::PoolState:\n"
+            "        break;",
+        new="      case replay::EventType::OptionQuote:\n"
+            "        emitBookFromRecord(event.book_header, event.bids, event.asks);\n"
+            "        break;\n"
+            "      case replay::EventType::PoolState:\n"
+            "        break;",
         targets=[FRAMES],
         gtest_filter="ReplaySideChannelTest.*",
     ),
@@ -753,14 +753,14 @@ MUTATIONS: list[Mutation] = [
         name="pool-state-publishes-a-phantom-book",
         why="same hole on the DEX pool-state frame",
         file=CONNECTOR_CPP,
-        old="        case replay::EventType::OptionQuote:\n"
-            "        case replay::EventType::PoolState:\n"
-            "          break;",
-        new="        case replay::EventType::OptionQuote:\n"
-            "          break;\n"
-            "        case replay::EventType::PoolState:\n"
-            "          emitBookFromRecord(event.book_header, event.bids, event.asks);\n"
-            "          break;",
+        old="      case replay::EventType::OptionQuote:\n"
+            "      case replay::EventType::PoolState:\n"
+            "        break;",
+        new="      case replay::EventType::OptionQuote:\n"
+            "        break;\n"
+            "      case replay::EventType::PoolState:\n"
+            "        emitBookFromRecord(event.book_header, event.bids, event.asks);\n"
+            "        break;",
         targets=[FRAMES],
         gtest_filter="ReplaySideChannelTest.*",
     ),

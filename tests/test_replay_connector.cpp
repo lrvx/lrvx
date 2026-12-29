@@ -13,6 +13,8 @@
 #include "lrvx/book/bus/book_update_bus.h"
 #include "lrvx/book/bus/trade_bus.h"
 #include "lrvx/common.h"
+#include "lrvx/log/abstract_logger.h"
+#include "lrvx/log/log_stream.h"
 #include "lrvx/strategy/abstract_strategy.h"
 #include "lrvx/util/memory/pool.h"
 
@@ -20,7 +22,9 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 using namespace lrvx;
 using namespace lrvx::replay;
@@ -389,4 +393,250 @@ TEST_F(ReplayConnectorTest, SeekTo)
   // Should have received events from ~50s onwards
   EXPECT_GE(first_received_ts.load(), 50LL * 1000000000LL);
   EXPECT_LE(trade_count.load(), 60);  // Approx 50 events (50s to 100s) + some tolerance
+}
+
+// ── Pace, pauses and the end ──────────────────────────────────────────
+//
+// The recordings here have pauses of an hour, so a replay thread that does not
+// wake up is a test that does not end in time.
+
+namespace
+{
+
+constexpr int64_t kStart = 1'700'000'000'000'000'000LL;
+constexpr int64_t kSecond = 1'000'000'000LL;
+constexpr int64_t kHour = 3600 * kSecond;
+
+class ErrorCounter final : public ILogger
+{
+ public:
+  ErrorCounter() { setGlobalLogger(this); }
+  ~ErrorCounter() override { setGlobalLogger(nullptr); }
+
+  void info(std::string_view) override {}
+  void warn(std::string_view) override {}
+  void error(std::string_view) override { ++errors; }
+
+  std::atomic<int> errors{0};
+};
+
+template <typename Condition>
+bool waitFor(Condition condition)
+{
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (!condition())
+  {
+    if (std::chrono::steady_clock::now() > deadline)
+    {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+}  // namespace
+
+class ReplayPaceTest : public ReplayConnectorTest
+{
+ protected:
+  // One trade at each of these times after kStart.
+  void record(const std::vector<int64_t>& offsets)
+  {
+    BinaryLogWriter writer(WriterConfig{.output_dir = _test_dir});
+    for (int64_t offset : offsets)
+    {
+      TradeRecord trade{};
+      trade.exchange_ts_ns = kStart + offset;
+      trade.recv_ts_ns = trade.exchange_ts_ns;
+      trade.price_raw = 1000000;
+      trade.qty_raw = 1000000;
+      trade.symbol_id = 1;
+      writer.writeTrade(trade);
+    }
+    writer.close();
+  }
+
+  std::unique_ptr<ReplayConnector> replayAt(ReplaySpeed speed)
+  {
+    auto replay = std::make_unique<ReplayConnector>(
+        ReplayConnectorConfig{.data_dir = _test_dir, .speed = speed});
+    replay->setCallbacks([](const BookUpdateEvent&) {}, [this](const TradeEvent&)
+                         { ++_trades; });
+    return replay;
+  }
+
+  std::atomic<int> _trades{0};
+};
+
+TEST_F(ReplayPaceTest, SeekAfterTheEndPlaysFromThere)
+{
+  std::vector<int64_t> offsets;
+  for (int i = 0; i < 100; ++i)
+  {
+    offsets.push_back(i * kSecond);
+  }
+  record(offsets);
+
+  auto replay = replayAt(ReplaySpeed::max());
+  replay->start();
+  ASSERT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+  EXPECT_EQ(_trades.load(), 100);
+
+  for (int64_t from : {0, 60})
+  {
+    _trades = 0;
+    EXPECT_TRUE(replay->seekTo(kStart + from * kSecond));
+    ASSERT_TRUE(waitFor([&]
+                        { return replay->isFinished(); }));
+    EXPECT_EQ(_trades.load(), 100 - from);
+  }
+
+  replay->stop();
+  EXPECT_FALSE(replay->seekTo(kStart));
+  EXPECT_TRUE(replay->isFinished());
+}
+
+TEST_F(ReplayPaceTest, DataRangeIsRightWhileTheTapeIsSoughtAfterItsEnd)
+{
+  record({0, kSecond, 2 * kSecond});
+
+  auto replay = replayAt(ReplaySpeed::max());
+  replay->start();
+  ASSERT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+
+  std::atomic<bool> done{false};
+  std::atomic<int> seeks{0};
+  std::thread seeker([&]
+                     {
+                       while (!done.load())
+                       {
+                         replay->seekTo(kStart);
+                         ++seeks;
+                         waitFor([&]
+                                 { return replay->isFinished(); });
+                       } });
+
+  int wrong = 0;
+  int answers = 0;
+  for (; answers < 1000 || seeks.load() < 50; ++answers)
+  {
+    const auto range = replay->dataRange();
+    wrong += !range || range->start_ns != kStart || range->end_ns != kStart + 2 * kSecond;
+  }
+  done = true;
+  seeker.join();
+  EXPECT_EQ(wrong, 0) << "of " << answers;
+
+  replay->stop();
+}
+
+TEST_F(ReplayPaceTest, SeekDuringAPauseTakesEffectAtOnce)
+{
+  record({0, kHour});
+  auto replay = replayAt(ReplaySpeed::realtime());
+  replay->start();
+  ASSERT_TRUE(waitFor([&]
+                      { return _trades == 1; }));
+  EXPECT_FALSE(replay->isFinished());
+
+  EXPECT_TRUE(replay->seekTo(kStart + kHour));
+  EXPECT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+  EXPECT_EQ(_trades.load(), 2);
+}
+
+TEST_F(ReplayPaceTest, MaxSpeedDuringAPauseTakesEffectAtOnce)
+{
+  record({0, kHour, 2 * kHour});
+  auto replay = replayAt(ReplaySpeed::realtime());
+  replay->start();
+  ASSERT_TRUE(waitFor([&]
+                      { return _trades == 1; }));
+
+  replay->setSpeed(ReplaySpeed::max());
+  EXPECT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+  EXPECT_EQ(_trades.load(), 3);
+}
+
+TEST_F(ReplayPaceTest, StopDuringAPauseReturnsAtOnce)
+{
+  record({0, kHour});
+  auto replay = replayAt(ReplaySpeed::realtime());
+  replay->start();
+  ASSERT_TRUE(waitFor([&]
+                      { return _trades == 1; }));
+
+  const auto before = std::chrono::steady_clock::now();
+  replay->stop();
+  EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(30));
+  EXPECT_EQ(_trades.load(), 1);
+}
+
+TEST_F(ReplayPaceTest, ASlowerSpeedCountsFromTheChange)
+{
+  // The hour takes 1 s. At the new speed the last 36 s take 1 s. Counted from
+  // the start of the recording, they would be due after 100 s.
+  record({0, kHour, kHour + 36 * kSecond});
+  auto replay = replayAt(ReplaySpeed::fast(3600));
+  replay->setCallbacks([](const BookUpdateEvent&) {},
+                       [&](const TradeEvent&)
+                       {
+                         if (++_trades == 2)
+                         {
+                           replay->setSpeed(ReplaySpeed::fast(36));
+                         }
+                       });
+  replay->start();
+  EXPECT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+  EXPECT_EQ(_trades.load(), 3);
+}
+
+TEST_F(ReplayPaceTest, AFasterSpeedDoesNotCatchUp)
+{
+  // At the new speed an hour takes 0.25 s. Counted from the start of the
+  // replay, the 0.5 s before the change would stand for the first two hours.
+  record({0, kHour, 2 * kHour, 3 * kHour, 4 * kHour});
+  auto replay = replayAt(ReplaySpeed::fast(0.001));
+  replay->start();
+  ASSERT_TRUE(waitFor([&]
+                      { return _trades == 1; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+  const auto before = std::chrono::steady_clock::now();
+  replay->setSpeed(ReplaySpeed::fast(4 * 3600));
+  ASSERT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+  EXPECT_GT(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(900));
+  EXPECT_EQ(_trades.load(), 5);
+}
+
+TEST_F(ReplayPaceTest, ARecordingThatCannotBeReadIsFinished)
+{
+  ErrorCounter log;
+  record({0, kSecond});
+  auto replay = replayAt(ReplaySpeed::max());
+  replay->start();
+  ASSERT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+  EXPECT_EQ(log.errors.load(), 0);
+
+  // The directory goes away before a seek opens it again.
+  std::filesystem::remove_all(_test_dir);
+  _trades = 0;
+  EXPECT_TRUE(replay->seekTo(kStart));
+  EXPECT_TRUE(waitFor([&]
+                      { return replay->isFinished(); }));
+  EXPECT_EQ(_trades.load(), 0);
+  EXPECT_EQ(log.errors.load(), 1);
+  replay->stop();
+
+  auto missing = replayAt(ReplaySpeed::max());
+  EXPECT_THROW(missing->start(), TapeDirectoryNotFoundError);
+  EXPECT_TRUE(missing->isFinished());
+  EXPECT_EQ(log.errors.load(), 2);
 }
