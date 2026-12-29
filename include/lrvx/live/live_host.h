@@ -88,9 +88,9 @@ class LiveHost
 
   /// The strategy that issued the order: it is the one that hears of it and
   /// whose position counts it. The second leg of an OCO belongs to the
-  /// strategy of its first leg for as long as the pair is on record. nullopt
-  /// for an id no attached strategy issued (an order placed by hand): every
-  /// strategy hears of it and no position counts it.
+  /// strategy of its first leg. nullopt for an id no attached strategy issued
+  /// (an order placed by hand): every strategy hears of it and no position
+  /// counts it.
   std::optional<SubscriberId> ownerOf(OrderId id) const;
 
   /// Hands the event to the strategy that owns its order, on this thread.

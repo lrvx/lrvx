@@ -1,6 +1,6 @@
 """An executor and a market data recorder run for longer than the strategies:
 orders placed in ``on_start`` and sent from ``on_stop`` find the executor
-running.
+running. Attaching the one that is there already does not restart it.
 """
 from __future__ import annotations
 
@@ -88,3 +88,62 @@ def test_a_runner_dropped_while_it_runs_stops_the_recorder_and_the_executor(thre
     del runner
     gc.collect()
     assert log == ["recorder stop", "executor stop"]
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+def test_attaching_the_part_that_is_there_does_not_restart_it(threaded):
+    log = []
+    runner = lrvx.Runner(lrvx.SymbolRegistry(), lambda signal: None, threaded=threaded)
+    executor, recorder = Executor(log), Recorder(log)
+    runner.set_executor(executor)
+    runner.set_market_data_recorder(recorder)
+    runner.start()
+    runner.set_executor(executor)
+    runner.set_market_data_recorder(recorder)
+    assert log == ["executor start", "recorder start"]
+
+    log.clear()
+    runner.set_executor(Executor(log))
+    runner.set_market_data_recorder(Recorder(log))
+    assert log == ["executor stop", "executor start", "recorder stop", "recorder start"]
+    runner.set_executor(None)
+    runner.set_executor(executor)
+    runner.stop()
+    assert log[4:] == ["executor stop", "executor start", "recorder stop", "executor stop"]
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+def test_attaching_the_binary_log_recorder_again_goes_on_with_its_segment(threaded, tmp_path):
+    registry = lrvx.SymbolRegistry()
+    btc = registry.add_symbol("test", "BTC", 0.01)
+    runner = lrvx.Runner(registry, lambda signal: None, threaded=threaded)
+    recorder = lrvx.BinaryLogRecorderHook(str(tmp_path))
+    runner.set_market_data_recorder(recorder)
+    runner.start()
+    for n in range(3):
+        runner.set_market_data_recorder(recorder)
+        runner.on_trade(btc, 100.0 + n, 1.0, True, 1_000 + n)
+    runner.stop()
+    assert len(list(tmp_path.glob("*.lrvx"))) == 1
+    assert recorder.stats()["trades_written"] == 3
+
+
+def test_attaching_the_executor_again_keeps_its_orders_on_record():
+    class Replaces(Executor):
+        def replace(self, order_id, order):
+            self.log.append(("replace", order.price))
+
+    log = []
+    registry = lrvx.SymbolRegistry()
+    btc = registry.add_symbol("test", "BTC", 0.01)
+    strategy = lrvx.Strategy([btc])
+    runner = lrvx.Runner(registry, lambda signal: None)
+    runner.add_strategy(strategy)
+    executor = Replaces(log)
+    runner.set_executor(executor)
+    runner.start()
+    order_id = strategy.limit_buy(99.0, 1.0)
+    runner.set_executor(executor)
+    strategy.modify_order(order_id, 98.0, 1.0)
+    runner.stop()
+    assert log == ["executor start", "submit", ("replace", 98.0), "executor stop"]

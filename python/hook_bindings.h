@@ -667,6 +667,7 @@ class PyMarketDataRecorderHookOwner
   PyMarketDataRecorderHookOwner(const PyMarketDataRecorderHookOwner&) = delete;
   PyMarketDataRecorderHookOwner& operator=(const PyMarketDataRecorderHookOwner&) = delete;
   LrvxMarketDataRecorderHandle handle() const noexcept { return _handle; }
+  bool isFor(const std::shared_ptr<PyMarketDataRecorderHook>& hook) const noexcept { return _delegate == hook; }
 
  private:
   std::shared_ptr<PyMarketDataRecorderHook> _delegate;
@@ -1121,6 +1122,7 @@ class PyExecutorOwner
   PyExecutorOwner(const PyExecutorOwner&) = delete;
   PyExecutorOwner& operator=(const PyExecutorOwner&) = delete;
   LrvxExecutorHandle handle() const noexcept { return _handle; }
+  bool isFor(const std::shared_ptr<PyExecutor>& hook) const noexcept { return _delegate == hook; }
 
  private:
   std::shared_ptr<PyExecutor> _delegate;

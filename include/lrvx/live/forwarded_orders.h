@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lrvx/common.h"
+#include "lrvx/engine/abstract_subscriber.h"
 #include "lrvx/execution/order.h"
 
 #include <atomic>
@@ -17,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 namespace lrvx
 {
@@ -107,11 +109,6 @@ class ForwardedOrders
   /// cancelled, so whatever takes one off the record takes both.
   void putOco(const Order& first, const Order& second);
 
-  /// The id an OCO's second leg was issued beside: the first leg's, which is
-  /// in its strategy's block. nullopt for anything that is not a second leg on
-  /// record.
-  std::optional<OrderId> firstLegOf(OrderId id) const;
-
   void erase(OrderId id);
   void eraseSymbol(SymbolId symbol);
 
@@ -126,9 +123,14 @@ class ForwardedOrders
   /// less than nothing can be left, however much is reported.
   void countFill(OrderId id, Quantity filled);
 
-  /// From the runner's own block, as the backtest runner counts them, so no
-  /// strategy's (subscriber id << 32) + n can equal one.
-  OrderId nextLegId() noexcept { return _nextLegId.fetch_add(1, std::memory_order_relaxed); }
+  /// An id for the second leg of the OCO whose first leg is `first`. From the
+  /// runner's own block, as the backtest runner counts them, so no strategy's
+  /// (subscriber id << 32) + n can equal one.
+  OrderId nextLegId(OrderId first);
+
+  /// The strategy whose order it is. A second leg is its first leg's for good,
+  /// on record or not: the venue may fill it before a cancel gets there.
+  SubscriberId issuerOf(OrderId id) const;
 
  private:
   static constexpr uint8_t kGates = kKillSwitch | kOrderValidator | kRiskManager;
@@ -149,7 +151,8 @@ class ForwardedOrders
   std::unordered_map<OrderId, Order> _orders;
   // Each OCO leg on record -> the other leg.
   std::unordered_map<OrderId, OrderId> _ocoSibling;
-  std::atomic<OrderId> _nextLegId{kRunnerOrderIdBase + 1};
+  // Whose the second legs are, in the order their ids were given out.
+  std::vector<SubscriberId> _legIssuers;
 };
 
 }  // namespace lrvx

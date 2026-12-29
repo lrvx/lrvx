@@ -1060,8 +1060,7 @@ extern "C"
   //
   // The strategy that issued the order (its id is order_id >> 32) receives
   // the event, and the second leg of an OCO goes to the strategy of its
-  // first leg while the pair is on record (report a leg's events before
-  // lrvx_runner_order_closed). An id no attached strategy issued goes to
+  // first leg. An id no attached strategy issued goes to
   // every strategy subscribed to the symbol and counts in no position. Runs
   // the callbacks on the calling thread. A status, side or order type
   // outside its range is refused: nothing is delivered and the reason is in

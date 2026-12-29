@@ -544,6 +544,127 @@ TEST(Runner, AnOrderEventGoesToTheStrategyThatIssuedTheOrderAndAForeignOneToAll)
   EXPECT_EQ(runner.positionsOf(second)->getPosition(kSymbol), quantity(3.0));
 }
 
+// The strategy asks, from inside the callback, for more than is left and less
+// than there was: the gate is asked only if the fill was counted already.
+TEST(Runner, AFillIsCountedBeforeItsStrategyHearsOfIt)
+{
+  int asked = 0;
+  HookedStrategy strategy(1);
+  Runner runner;
+  runner.addStrategy(strategy);
+  runner.signals().setRiskManager([&](const Signal&)
+                                  { ++asked; return true; });
+  const OrderId id = orderIdOf(1, 1);
+  strategy.whenOrder = [&](const OrderEvent&)
+  { strategy.emit(Signal::modify(id, price(100.0), quantity(2.5))); };
+  strategy.emit(Signal::limitBuy(kSymbol, price(100.0), quantity(3.0), id));
+  ASSERT_EQ(asked, 1);
+
+  runner.onOrderEvent(fillOf(id, kSymbol, Side::BUY, 1.0, 100.0));
+  EXPECT_EQ(asked, 2);
+}
+
+class OcoExecutor : public CountingExecutor
+{
+ public:
+  void submitOCO(const OCOParams& params) override { ocos.push_back(params); }
+  std::vector<OCOParams> ocos;
+};
+
+// The second legs carry ids of the host's own, which name no strategy.
+TEST(Runner, BothLegsOfAnOcoBelongToTheStrategyThatAskedForIt)
+{
+  Journal journal;
+  HookedStrategy first(1);
+  HookedStrategy second(2);
+  first.whenOrder = [&](const OrderEvent& event)
+  { journal.add("first hears of " + std::to_string(event.order.id)); };
+  second.whenOrder = [&](const OrderEvent& event)
+  { journal.add("second hears of " + std::to_string(event.order.id)); };
+  Runner runner;
+  runner.addStrategy(first);
+  runner.addStrategy(second);
+  const auto executor = std::make_shared<OcoExecutor>();
+  runner.signals().setExecutor(executor);
+  first.emit(Signal::oco(kSymbol, Side::SELL, price(110.0), price(90.0), kOne, orderIdOf(1, 1)));
+  second.emit(Signal::oco(kSymbol, Side::SELL, price(110.0), price(90.0), kOne, orderIdOf(2, 1)));
+  ASSERT_EQ(executor->ocos.size(), 2u);
+
+  Lines expected;
+  for (size_t i = 0; i < 2; ++i)
+  {
+    for (const Order& leg : {executor->ocos[i].order1, executor->ocos[i].order2})
+    {
+      runner.onOrderEvent(fillOf(leg.id, kSymbol, Side::SELL, 1.0, 100.0));
+      expected.push_back((i == 0 ? "first hears of " : "second hears of ") +
+                         std::to_string(leg.id));
+    }
+  }
+  EXPECT_EQ(journal.lines(), expected);
+  EXPECT_EQ(runner.positionsOf(first)->getPosition(kSymbol), quantity(-2.0));
+  EXPECT_EQ(runner.positionsOf(second)->getPosition(kSymbol), quantity(-2.0));
+}
+
+// The venue may fill the leg before the cancel gets there, and IOC and FOK
+// pairs are never on record.
+TEST(Runner, ALateFillOfASecondLegStillCountsForItsStrategy)
+{
+  int heardByOther = 0;
+  HookedStrategy other(1);
+  HookedStrategy strategy(2);
+  other.whenOrder = [&](const OrderEvent&)
+  { ++heardByOther; };
+  Runner runner;
+  runner.addStrategy(other);
+  runner.addStrategy(strategy);
+  const auto executor = std::make_shared<OcoExecutor>();
+  runner.signals().setExecutor(executor);
+
+  const OrderId id = orderIdOf(2, 1);
+  const Signal oco = Signal::oco(kSymbol, Side::BUY, price(90.0), price(110.0), kOne, id);
+  const std::vector<std::function<void()>> pairsOffTheRecord = {
+      [&]
+      { strategy.emit(oco); strategy.emit(Signal::cancel(id)); },
+      [&]
+      { strategy.emit(oco); runner.orderClosed(id); },
+      [&]
+      { strategy.emit(oco); runner.signals().setExecutor(nullptr); runner.signals().setExecutor(executor); },
+      [&]
+      { strategy.emit(Signal(oco).withTimeInForce(TimeInForce::IOC)); },
+      [&]
+      { strategy.emit(Signal(oco).withTimeInForce(TimeInForce::FOK)); },
+  };
+  for (size_t i = 0; i < pairsOffTheRecord.size(); ++i)
+  {
+    SCOPED_TRACE(i);
+    pairsOffTheRecord[i]();
+    ASSERT_EQ(executor->ocos.size(), i + 1);
+    runner.onOrderEvent(fillOf(executor->ocos[i].order2.id, kSymbol, Side::BUY, 1.0, 110.0));
+    EXPECT_EQ(runner.positionsOf(strategy)->getPosition(kSymbol),
+              quantity(static_cast<double>(i + 1)));
+  }
+  EXPECT_EQ(heardByOther, 0);
+}
+
+TEST(Runner, AnOrderThatIsReportedClosedCanNoLongerBeModified)
+{
+  std::vector<std::string> refused;
+  HookedStrategy strategy(1);
+  Runner runner;
+  runner.addStrategy(strategy);
+  runner.signals().setRefusalHandler([&](const SignalRefusal& refusal)
+                                     { refused.emplace_back(refusal.token); });
+  runner.signals().setExecutor(std::make_shared<CountingExecutor>());
+  const OrderId id = orderIdOf(1, 1);
+  strategy.emit(Signal::limitBuy(kSymbol, price(100.0), kOne, id));
+  strategy.emit(Signal::modify(id, price(101.0), kOne));
+  EXPECT_TRUE(refused.empty());
+
+  runner.orderClosed(id);
+  strategy.emit(Signal::modify(id, price(102.0), kOne));
+  EXPECT_EQ(refused, std::vector<std::string>{"unknown_order"});
+}
+
 // What is refused is not half attached either: it hears nothing, and the
 // strategy whose ids it would have shared keeps its fills.
 TEST(Runner, AStrategyThatWouldShareOrderIdsIsRefused)

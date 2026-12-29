@@ -76,7 +76,7 @@ void run(const SymbolRegistry& registry, SymbolId btc)
 
 ### Order events
 
-Report what the venue says about an order with `onOrderEvent()` (`reportOrderEvent()` of `LiveEngine`). An order id is `(subscriber id << 32) + n`, so the event goes to the strategy that issued the order. That strategy's position counts the fill before the strategy hears of it. The second leg of an OCO belongs to the strategy of the first leg. An order that no attached strategy issued, such as one placed by hand, is heard by every strategy and counted by no position.
+Report what the venue says about an order with `onOrderEvent()` (`reportOrderEvent()` of `LiveEngine`). An order id is `(subscriber id << 32) + n`, so the event goes to the strategy that issued the order. That strategy's position counts the fill before the strategy hears of it. The second leg of an OCO belongs to the strategy of the first leg, also when its fill arrives after the strategy cancelled the pair. An order that no attached strategy issued, such as one placed by hand, is heard by every strategy and counted by no position.
 
 A reported status alone does not take the order off the host's record. Call `orderClosed()` for that.
 

@@ -35,6 +35,8 @@ class Runner final : public LiveHost
 
   void addStrategy(IStrategy& strategy) { attach(strategy, _onSignal); }
 
+  /// An exception from a strategy's start() leaves the runner running, with
+  /// that strategy and those after it not started: call stop().
   void start() { startParts(); }
   void stop() { stopParts(); }
 
