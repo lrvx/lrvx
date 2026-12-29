@@ -33,8 +33,12 @@ permissions:
 # cleared. It runs in parallel with the matrix now, not ahead of it -- its
 # own status check still has to go green, it just no longer holds the
 # matrix's start line.
+#
+# The weekly run is in a group of its own: it runs on main too, and a merge
+# would cancel what only it does (affinity-tests, venue-deep-fuzz, the venue
+# profile with link-time optimisation).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'weekly' || github.ref }}
   cancel-in-progress: true
 
 # git waits forever on a connection that has gone quiet: a clone of a dependency

@@ -20,14 +20,14 @@ macOS and MSVC with link-time optimisation are not in the matrix. [`macos.yml`](
 Three mechanisms keep the pipeline cheap on bad pushes:
 
 1. **`needs:` dependency.** Every build job in [`ci.yml`](../../.github/workflows/ci.yml) declares `needs: [format-check]`. If the formatting is wrong, they are skipped. `verify-docs-current` runs beside them: it takes minutes, and the build jobs would wait for it.
-2. **`concurrency.cancel-in-progress`.** A new push to the same branch / PR cancels the in-flight workflow run for that ref. No more "two builds racing on stale code".
+2. **`concurrency.cancel-in-progress`.** A new push to the same branch / PR cancels the in-flight workflow run for that ref. No more "two builds racing on stale code". The weekly run of `ci.yml` is in a group of its own, so a merge does not cancel it.
 3. **`push:` is filtered to `main`.** With an unfiltered `push:` alongside `pull_request:`, every push to a branch with an open PR ran the whole matrix twice, and three `clang-format` jobs because `build-matrix.yml` duplicated `ci.yml`'s. A branch now gets exactly one run, from `pull_request`.
 
 The first two in the workflow:
 
 ```yaml
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'weekly' || github.ref }}
   cancel-in-progress: true
 
 jobs:
