@@ -150,6 +150,7 @@ else()
       src/clearing/*.cpp
       src/engine/*.cpp
       src/execution/*.cpp
+      src/live/*.cpp
       src/log/*.cpp
       src/replay/*.cpp
       src/report/*.cpp

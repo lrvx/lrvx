@@ -14,7 +14,6 @@
 #include "lrvx/log/abstract_logger.h"
 #include "lrvx/log/console_logger.h"
 #include "lrvx/log/log_stream.h"
-#include "queued_order_event.h"
 #include "tracker_ownership.h"
 
 #include "lrvx/aggregator/bar.h"
@@ -52,6 +51,8 @@
 #include "lrvx/execution/exchange_capabilities.h"
 #include "lrvx/execution/order.h"
 #include "lrvx/execution/order_tracker.h"
+#include "lrvx/live/live_engine.h"
+#include "lrvx/live/runner.h"
 #include "lrvx/position/position_group.h"
 #include "lrvx/position/position_tracker.h"
 #include "lrvx/replay/binary_log_recorder_hook.h"
@@ -63,6 +64,8 @@
 #include "lrvx/replay/writers/binary_log_writer.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
 #include "lrvx/strategy/history.h"
+#include "lrvx/strategy/signal_order.h"
+#include "lrvx/strategy/signal_refusal.h"
 #include "lrvx/util/int/i256.h"
 #include "lrvx/util/int/u256.h"
 #include "lrvx/util/memory/pool.h"
@@ -181,6 +184,15 @@ void lrvxCapiNoteException(const char* fn, const char* what) noexcept
   }
 }
 
+// A refusal inside a call that itself succeeds: the reason says where it
+// comes from.
+void lrvxCapiNoteReason(const std::string& reason)
+{
+  auto& e = lrvxCapiLastError();
+  e.code = kLrvxCapiErrException;
+  e.message = reason;
+}
+
 // lrvx_binary_log_recorder_hook_as_recorder hands back a pointer the hook
 // still owns. A caller cannot tell that apart from an owned handle, because
 // both are void*, so wrapping every handle in a finaliser would delete the
@@ -242,74 +254,16 @@ class LrvxBorrowedHandles
 
 }  // namespace
 
-// The names a captured signal carries in a trace, and the ones the reason
-// for a drop uses.
-static const char* signalTypeName(lrvx::SignalType type) noexcept
-{
-  switch (type)
-  {
-    case SignalType::Market:
-      return "market";
-    case SignalType::Limit:
-      return "limit";
-    case SignalType::Cancel:
-      return "cancel";
-    case SignalType::CancelAll:
-      return "cancel_all";
-    case SignalType::Modify:
-      return "modify";
-    case SignalType::StopMarket:
-      return "stop_market";
-    case SignalType::StopLimit:
-      return "stop_limit";
-    case SignalType::TakeProfitMarket:
-      return "take_profit_market";
-    case SignalType::TakeProfitLimit:
-      return "take_profit_limit";
-    case SignalType::TrailingStop:
-      return "trailing_stop";
-    case SignalType::OCO:
-      return "oco";
-    case SignalType::ProvideLiquidity:
-      return "provide_liquidity";
-    case SignalType::WithdrawLiquidity:
-      return "withdraw_liquidity";
-  }
-  return "unknown";
-}
-
-void lrvxCapiNoteDroppedSignal(const lrvx::Signal& sig, std::string_view gate,
-                               std::string_view token, std::string_view detail,
-                               std::string_view outcome) noexcept
+void lrvxCapiNoteBacktestDrop(const lrvx::BacktestRunner::SignalDrop& drop) noexcept
 {
   try
   {
-    std::string why = std::string(signalTypeName(sig.type)) + " signal for order " +
-                      std::to_string(sig.orderId) + " on symbol " + std::to_string(sig.symbol) +
-                      " was dropped by the ";
-    why += gate;
-    if (!detail.empty())
-    {
-      why += " (";
-      why += detail;
-      why += ")";
-    }
-    why += "; ";
-    why += outcome;
-    why += " [";
-    why += token;
-    why += "]";
-    lrvxCapiNoteException("emit", why.c_str());
+    lrvxCapiNoteReason(droppedSignalReason(drop.signal, drop.gate, drop.token, drop.detail,
+                                           "it reached no executor"));
   }
   catch (...)
   {
   }
-}
-
-void lrvxCapiNoteBacktestDrop(const lrvx::BacktestRunner::SignalDrop& drop) noexcept
-{
-  lrvxCapiNoteDroppedSignal(drop.signal, drop.gate, drop.token, drop.detail,
-                            "it reached no executor");
 }
 
 // Every _destroy opens with this. Destroying NULL has always been legal and
@@ -2268,7 +2222,7 @@ LrvxPartitionerHandle lrvx_partitioner_create(const char* data_dir)
 }
 
 // ============================================================
-// Shared internals: RunnerSignalHandler, LrvxRunnerImpl, LrvxLiveEngineImpl
+// Shared internals: the hook handles, LrvxRunnerImpl, LrvxLiveEngineImpl
 // ============================================================
 
 namespace capi_impl
@@ -2595,12 +2549,11 @@ struct LrvxExecutorImpl
 };
 
 // Adapter that exposes a binding's LrvxExecutorCallbacks as a
-// lrvx::IOrderExecutor — pluggable into BacktestRunner via setExecutor()
-// and into LrvxLiveEngineImpl's executor slot.
+// lrvx::IOrderExecutor, for a backtest runner, a runner and a live engine.
 class CapiExecutor : public lrvx::IOrderExecutor
 {
  public:
-  explicit CapiExecutor(LrvxExecutorImpl* impl) : _impl(impl) {}
+  explicit CapiExecutor(std::shared_ptr<LrvxExecutorImpl> impl) : _impl(std::move(impl)) {}
 
   void start() override
   {
@@ -2684,7 +2637,7 @@ class CapiExecutor : public lrvx::IOrderExecutor
   }
 
  private:
-  LrvxExecutorImpl* _impl;
+  std::shared_ptr<LrvxExecutorImpl> _impl;
 };
 
 // Adapter that exposes a binding's LrvxReplaySourceCallbacks as a
@@ -2786,1338 +2739,380 @@ class CapiReplaySourceReader : public lrvx::replay::IMultiSegmentReader
   std::vector<lrvx::replay::SegmentInfo> _empty_segments;
 };
 
-// Build a LrvxOrder from a Signal for the binding-side executor hook.
-// Maps SignalType → OrderType for the order types that turn into orders;
-// flow-control signals (Cancel/CancelAll/Modify/OCO) don't go through
-// this path because they call cancel/replace/submit_oco on the executor.
-inline LrvxOrder signalToLrvxOrder(const Signal& sig) noexcept
-{
-  LrvxOrder fo{};
-  fo.id = sig.orderId;
-  fo.symbol = sig.symbol;
-  fo.side = (sig.side == Side::BUY) ? 0 : 1;
-  fo.time_in_force = static_cast<uint8_t>(sig.timeInForce);
-  uint8_t flags = 0;
-  flags |= (sig.reduceOnly ? 0x01 : 0);
-  flags |= (sig.postOnly ? 0x04 : 0);
-  fo.flags = flags;
-  fo.price_raw = sig.price.raw();
-  fo.quantity_raw = sig.quantity.raw();
-  fo.trigger_price_raw = sig.triggerPrice.raw();
-  fo.trailing_offset_raw = sig.trailingOffset.raw();
-
-  switch (sig.type)
-  {
-    case SignalType::Market:
-      fo.type = static_cast<uint8_t>(OrderType::MARKET);
-      break;
-    case SignalType::Limit:
-      fo.type = static_cast<uint8_t>(OrderType::LIMIT);
-      break;
-    case SignalType::StopMarket:
-      fo.type = static_cast<uint8_t>(OrderType::STOP_MARKET);
-      break;
-    case SignalType::StopLimit:
-      fo.type = static_cast<uint8_t>(OrderType::STOP_LIMIT);
-      break;
-    case SignalType::TakeProfitMarket:
-      fo.type = static_cast<uint8_t>(OrderType::TAKE_PROFIT_MARKET);
-      break;
-    case SignalType::TakeProfitLimit:
-      fo.type = static_cast<uint8_t>(OrderType::TAKE_PROFIT_LIMIT);
-      break;
-    case SignalType::TrailingStop:
-      fo.type = static_cast<uint8_t>(OrderType::TRAILING_STOP);
-      break;
-    default:
-      fo.type = static_cast<uint8_t>(OrderType::MARKET);
-      break;
-  }
-  return fo;
-}
-
-// lrvx::OrderType and the LRVX_SIGNAL_TYPE_* wire codes disagree on 0
-// and 1 (OrderType::LIMIT is 0, the wire code for LIMIT is 1), so a raw
-// static_cast here made LrvxSignal.order_type mean one thing on the
-// strategy-signal path and the opposite on the risk-manager /
-// kill-switch / order-validator / PnL-tracker callbacks. Map explicitly.
-inline uint8_t signalTypeCodeFromOrderType(OrderType type) noexcept
+// lrvx::SignalType and the LRVX_SIGNAL_TYPE_* wire codes are numbered
+// differently.
+inline uint8_t signalTypeCode(SignalType type) noexcept
 {
   switch (type)
   {
-    case OrderType::MARKET:
+    case SignalType::Market:
       return LRVX_SIGNAL_TYPE_MARKET;
-    case OrderType::LIMIT:
+    case SignalType::Limit:
       return LRVX_SIGNAL_TYPE_LIMIT;
-    case OrderType::STOP_MARKET:
+    case SignalType::StopMarket:
       return LRVX_SIGNAL_TYPE_STOP_MARKET;
-    case OrderType::STOP_LIMIT:
+    case SignalType::StopLimit:
       return LRVX_SIGNAL_TYPE_STOP_LIMIT;
-    case OrderType::TAKE_PROFIT_MARKET:
+    case SignalType::TakeProfitMarket:
       return LRVX_SIGNAL_TYPE_TAKE_PROFIT_MARKET;
-    case OrderType::TAKE_PROFIT_LIMIT:
+    case SignalType::TakeProfitLimit:
       return LRVX_SIGNAL_TYPE_TAKE_PROFIT_LIMIT;
-    case OrderType::TRAILING_STOP:
+    case SignalType::TrailingStop:
       return LRVX_SIGNAL_TYPE_TRAILING_STOP;
-    case OrderType::ICEBERG:
-      return LRVX_SIGNAL_TYPE_ICEBERG;
+    case SignalType::Cancel:
+      return LRVX_SIGNAL_TYPE_CANCEL;
+    case SignalType::CancelAll:
+      return LRVX_SIGNAL_TYPE_CANCEL_ALL;
+    case SignalType::Modify:
+      return LRVX_SIGNAL_TYPE_MODIFY;
+    case SignalType::OCO:
+      return LRVX_SIGNAL_TYPE_OCO;
+    case SignalType::ProvideLiquidity:
+      return LRVX_SIGNAL_TYPE_PROVIDE_LIQUIDITY;
+    case SignalType::WithdrawLiquidity:
+      return LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY;
   }
   return LRVX_SIGNAL_TYPE_MARKET;
 }
 
-// An order as a gate or a PnL tracker is shown it. A Modify is shown as the
-// order it would become, so new_price and new_quantity stay 0.
-inline LrvxSignal orderToLrvxSignal(const LrvxOrder& order, int32_t trailingBps) noexcept
+inline LrvxSignal toLrvxSignal(const Signal& sig) noexcept
 {
   LrvxSignal fs{};
-  fs.order_id = order.id;
-  fs.symbol = order.symbol;
-  fs.side = order.side;
-  fs.order_type = signalTypeCodeFromOrderType(static_cast<OrderType>(order.type));
-  fs.price = Price::fromRaw(order.price_raw).toDouble();
-  fs.quantity = Quantity::fromRaw(order.quantity_raw).toDouble();
-  fs.trigger_price = Price::fromRaw(order.trigger_price_raw).toDouble();
-  fs.trailing_offset = Price::fromRaw(order.trailing_offset_raw).toDouble();
-  fs.trailing_bps = trailingBps;
+  fs.order_id = sig.orderId;
+  fs.symbol = sig.symbol;
+  fs.side = (sig.side == Side::BUY) ? 0 : 1;
+  fs.order_type = signalTypeCode(sig.type);
+  fs.price = sig.price.toDouble();
+  fs.quantity = sig.quantity.toDouble();
+  fs.trigger_price = sig.triggerPrice.toDouble();
+  fs.trailing_offset = sig.trailingOffset.toDouble();
+  fs.trailing_bps = sig.trailingCallbackRate;
+  fs.new_price = sig.newPrice.toDouble();
+  fs.new_quantity = sig.newQuantity.toDouble();
+  fs.range_lower = sig.priceLower.toDouble();
+  fs.range_upper = sig.priceUpper.toDouble();
+  fs.liquidity = sig.liquidity.toDouble();
   return fs;
 }
 
-// The orders a live host has at work, by id, and the ids of the OCO second
-// legs sent to an executor. A Modify carries an id, a price and a quantity;
-// this is where the rest of the order comes from, for the executor that
-// replaces it and for the gates that judge the change. One per executor path:
-// a runner has one handler and one of these, a live engine gives every
-// strategy its own handler and all of them this one record, because they
-// share the executor and the gates, and a strategy may modify or cancel an
-// order another one placed.
-//
-// Kept while an executor or a gate is attached, and empty otherwise, so a
-// host with neither pays for nothing. Without an executor it starts with the
-// first gate and ends with the last: what the host did to an order while no
-// gate watched is not known here. Attaching, detaching or swapping an
-// executor starts it over, because the orders of one are unknown to the next.
-//
-// Only an order that can rest and passed the gates is kept (see
-// restsOnTheVenue), and an entry goes with its cancel or when the host reports
-// the order closed (lrvx_runner_order_closed / lrvx_live_engine_order_closed);
-// a reported status alone takes nothing off. The two legs of an OCO go
-// together. filled_quantity_raw of an entry counts the fills reported since
-// the order was placed or last modified.
-//
-// Signals arrive from more than one consumer thread, fills and closes from the
-// host's threads, hence the lock. It is never held while host code runs.
-class ForwardedOrders
+// The hooks of a C host as the core one takes them. Each holds a strong
+// reference to its callbacks (see tracker_ownership.h) and is empty for a
+// NULL handle. A gate without a callback lets everything pass, but is
+// attached all the same.
+template <typename Impl, typename Fn>
+SignalPath::Gate toGate(Impl* handle, Fn check)
 {
- public:
-  // What keeps the record.
-  enum Hook : uint8_t
+  auto impl = TrackerRegistry<Impl>::lookup(handle);
+  if (!impl)
   {
-    kKillSwitch = 1,
-    kOrderValidator = 2,
-    kRiskManager = 4,
-    kExecutor = 8,
+    return {};
+  }
+  return [impl, check](const Signal& sig)
+  {
+    if (impl->cb.*check == nullptr)
+    {
+      return true;
+    }
+    const LrvxSignal fs = toLrvxSignal(sig);
+    return (impl->cb.*check)(impl->cb.user_data, &fs) != 0;
   };
-
-  // Who works the orders: an executor, or the host itself from on_signal.
-  enum class Route : uint8_t
-  {
-    Executor,
-    OnSignal,
-  };
-
-  struct Entry
-  {
-    LrvxOrder order;
-    // The callback rate a percent trailing stop was sent with; 0 for every
-    // other order.
-    int32_t trailingBps;
-  };
-
-  bool keepsNothing() const noexcept { return hooks() == 0; }
-  // Gates and no executor: the host works its orders from on_signal, and the
-  // gates judge a Modify of them by this record.
-  bool servesGatesAlone() const noexcept
-  {
-    const uint8_t attached = hooks();
-    return attached != 0 && (attached & kExecutor) == 0;
-  }
-
-  // Attach or detach a gate. `setSlots` puts it where the signal handlers
-  // read it, or takes it away. The record is kept before the first order can
-  // be put to a new gate and until none can be put to the last one. One change
-  // at a time, so the record and the slots agree on what is attached.
-  template <typename SetSlots>
-  void changeGate(Hook gate, bool attached, SetSlots&& setSlots)
-  {
-    std::lock_guard change(_changeMutex);
-    if (attached)
-    {
-      noteGate(gate, true);
-      setSlots();
-    }
-    else
-    {
-      setSlots();
-      noteGate(gate, false);
-    }
-  }
-
-  // Attach, detach or swap the executor, likewise.
-  template <typename SetSlots>
-  void changeExecutor(bool attached, SetSlots&& setSlots)
-  {
-    std::lock_guard change(_changeMutex);
-    noteExecutor(attached);
-    setSlots();
-  }
-
-  void put(Route route, const LrvxOrder& order, int32_t trailingBps = 0)
-  {
-    std::lock_guard lock(_mutex);
-    if (!keepsFor(route))
-    {
-      return;
-    }
-    _orders[order.id] = order;
-    if (trailingBps != 0)
-    {
-      _trailingBps[order.id] = trailingBps;
-    }
-  }
-  // The two legs of an OCO. The venue cancels one when the other fills or
-  // is cancelled, so whatever takes one off the record takes both.
-  void putOco(const LrvxOrder& first, const LrvxOrder& second)
-  {
-    std::lock_guard lock(_mutex);
-    if (!keepsFor(Route::Executor))
-    {
-      return;
-    }
-    _orders[first.id] = first;
-    _orders[second.id] = second;
-    _ocoSibling[first.id] = second.id;
-    _ocoSibling[second.id] = first.id;
-  }
-  // The id an OCO's second leg was issued beside: the first leg's, which is
-  // in its strategy's block. nullopt for anything that is not a second leg on
-  // record.
-  std::optional<uint64_t> firstLegOf(uint64_t id)
-  {
-    if (id < lrvx::kRunnerOrderIdBase)
-    {
-      return std::nullopt;
-    }
-    std::lock_guard lock(_mutex);
-    const auto it = _ocoSibling.find(id);
-    return it == _ocoSibling.end() ? std::nullopt : std::optional<uint64_t>{it->second};
-  }
-  void erase(uint64_t id)
-  {
-    if (keepsNothing())
-    {
-      return;
-    }
-    std::lock_guard lock(_mutex);
-    _orders.erase(id);
-    _trailingBps.erase(id);
-    if (const auto it = _ocoSibling.find(id); it != _ocoSibling.end())
-    {
-      const uint64_t sibling = it->second;
-      _ocoSibling.erase(it);
-      _ocoSibling.erase(sibling);
-      _orders.erase(sibling);
-    }
-  }
-  void eraseSymbol(uint32_t symbol)
-  {
-    std::lock_guard lock(_mutex);
-    // order: not observable -- every order of the symbol is dropped
-    std::erase_if(_orders,
-                  [&](const auto& entry)
-                  { return entry.second.symbol == symbol; });
-    // order: not observable -- every pair whose legs are gone is dropped
-    std::erase_if(_ocoSibling,
-                  [&](const auto& entry)
-                  { return _orders.find(entry.first) == _orders.end(); });
-    // order: not observable -- every rate whose order is gone is dropped
-    std::erase_if(_trailingBps,
-                  [&](const auto& entry)
-                  { return _orders.find(entry.first) == _orders.end(); });
-  }
-  // A copy of what is on record under `id`.
-  std::optional<Entry> find(uint64_t id)
-  {
-    std::lock_guard lock(_mutex);
-    const auto it = _orders.find(id);
-    if (it == _orders.end())
-    {
-      return std::nullopt;
-    }
-    const auto rate = _trailingBps.find(id);
-    return Entry{it->second, rate == _trailingBps.end() ? 0 : rate->second};
-  }
-  // Puts `order` in place of the one on record under its id. False when there
-  // is none any more; nothing is added then.
-  bool replace(const LrvxOrder& order)
-  {
-    std::lock_guard lock(_mutex);
-    const auto it = _orders.find(order.id);
-    if (it == _orders.end())
-    {
-      return false;
-    }
-    it->second = order;
-    return true;
-  }
-  // A reported fill of the order. Counting stops at the whole quantity: no
-  // less than nothing can be left, however much a host reports.
-  void countFill(uint64_t id, Quantity filled)
-  {
-    if (filled.raw() <= 0 || keepsNothing())
-    {
-      return;
-    }
-    std::lock_guard lock(_mutex);
-    const auto it = _orders.find(id);
-    if (it == _orders.end())
-    {
-      return;
-    }
-    LrvxOrder& order = it->second;
-    const int64_t left = std::max<int64_t>(order.quantity_raw - order.filled_quantity_raw, 0);
-    order.filled_quantity_raw += std::min(filled.raw(), left);
-  }
-  // From the runner's own block, as the backtest runner counts them, so no
-  // strategy's (subscriber id << 32) + n can equal one.
-  uint64_t nextLegId() noexcept { return _nextLegId.fetch_add(1, std::memory_order_relaxed); }
-
- private:
-  static constexpr uint8_t kGates = kKillSwitch | kOrderValidator | kRiskManager;
-
-  uint8_t hooks() const noexcept { return _hooks.load(std::memory_order_acquire); }
-
-  // With _mutex held. An order on its way in is dropped when what it was meant
-  // for has been detached, or an executor has taken over, since it set out.
-  bool keepsFor(Route route) const noexcept
-  {
-    const bool executor = (hooks() & kExecutor) != 0;
-    return route == Route::Executor ? executor : !executor && !keepsNothing();
-  }
-  void noteGate(Hook gate, bool attached)
-  {
-    std::lock_guard lock(_mutex);
-    const uint8_t before = hooks();
-    const uint8_t after = attached ? static_cast<uint8_t>(before | gate)
-                                   : static_cast<uint8_t>(before & ~gate);
-    _hooks.store(after, std::memory_order_release);
-    if ((after & kExecutor) == 0 && ((before & kGates) == 0 || (after & kGates) == 0))
-    {
-      clearLocked();
-    }
-  }
-  void noteExecutor(bool attached)
-  {
-    std::lock_guard lock(_mutex);
-    const uint8_t before = hooks();
-    if (!attached && (before & kExecutor) == 0)
-    {
-      return;
-    }
-    _hooks.store(attached ? static_cast<uint8_t>(before | kExecutor)
-                          : static_cast<uint8_t>(before & ~kExecutor),
-                 std::memory_order_release);
-    clearLocked();
-  }
-  void clearLocked()
-  {
-    _orders.clear();
-    _ocoSibling.clear();
-    _trailingBps.clear();
-  }
-
-  // Serializes attaching and detaching. Taken before _mutex, never by a signal.
-  std::mutex _changeMutex;
-  std::mutex _mutex;
-  // The hooks attached, as a set of Hook bits. Written with _mutex held, read
-  // without it by a signal that may have nothing to do here.
-  std::atomic<uint8_t> _hooks{0};
-  std::unordered_map<uint64_t, LrvxOrder> _orders;
-  // Each OCO leg on record -> the other leg.
-  std::unordered_map<uint64_t, uint64_t> _ocoSibling;
-  // Percent trailing stops on record -> their callback rate in bps.
-  std::unordered_map<uint64_t, int32_t> _trailingBps;
-  std::atomic<uint64_t> _nextLegId{lrvx::kRunnerOrderIdBase + 1};
-};
-
-// What a runner or a live engine refuses to attach: a strategy whose
-// subscriber id is already attached there would issue the same order ids as
-// the first, and one holding the runner's own block would issue the ids of
-// OCO second legs.
-static void requireAttachableId(const std::vector<BridgeStrategy*>& attached,
-                                const BridgeStrategy* s)
-{
-  if (s->id() == lrvx::kRunnerOrderIdSubscriber)
-  {
-    throw std::invalid_argument(
-        "subscriber id " + std::to_string(s->id()) +
-        " is the block the runner takes its own order ids from; give the strategy another id");
-  }
-  for (const auto* other : attached)
-  {
-    if (other->id() == s->id())
-    {
-      throw std::invalid_argument(
-          "a strategy with subscriber id " + std::to_string(s->id()) +
-          " is already attached; order ids are (subscriber id << 32) + n, so the two would "
-          "issue the same ids. Give each strategy its own id");
-    }
-  }
 }
 
-class RunnerSignalHandler : public ISignalHandler
+template <typename Impl, typename Fn>
+SignalPath::Observer toObserver(Impl* handle, Fn observe)
+{
+  auto impl = TrackerRegistry<Impl>::lookup(handle);
+  if (!impl || impl->cb.*observe == nullptr)
+  {
+    return {};
+  }
+  return [impl, observe](const Signal& sig)
+  {
+    const LrvxSignal fs = toLrvxSignal(sig);
+    (impl->cb.*observe)(impl->cb.user_data, &fs);
+  };
+}
+
+inline SignalPath::Observer toOnSignal(LrvxOnSignalCallback cb, void* ud)
+{
+  if (cb == nullptr)
+  {
+    return {};
+  }
+  return [cb, ud](const Signal& sig)
+  {
+    const LrvxSignal fs = toLrvxSignal(sig);
+    cb(ud, &fs);
+  };
+}
+
+// A recorder's callbacks as a lrvx::IMarketDataRecorder.
+class CapiMarketDataRecorder : public lrvx::IMarketDataRecorder
 {
  public:
-  RunnerSignalHandler(LrvxOnSignalCallback cb, void* ud,
-                      std::shared_ptr<ForwardedOrders> forwarded =
-                          std::make_shared<ForwardedOrders>())
-      : _cb(cb), _ud(ud), _forwarded(std::move(forwarded))
-  {
-  }
+  explicit CapiMarketDataRecorder(const LrvxMarketDataRecorderCallbacks& cb) : _cb(cb) {}
 
-  ForwardedOrders& forwarded() noexcept { return *_forwarded; }
-
-  // Set or clear the optional pre-trade hooks. Safe to call from any
-  // thread while consumer threads are active: the handle is resolved to a
-  // strong reference through the registry, and set() swaps that reference
-  // into the slot atomically. See tracker_ownership.h for why a bare
-  // pointer swap is not enough here -- a dispatch thread may already be
-  // inside the previous hook's callback with the old reference in hand.
-  void setRiskManager(LrvxRiskManagerImpl* rm)
+  void start() override
   {
-    _risk.set(TrackerRegistry<LrvxRiskManagerImpl>::lookup(rm));
-  }
-  void setKillSwitch(LrvxKillSwitchImpl* ks)
-  {
-    _kill.set(TrackerRegistry<LrvxKillSwitchImpl>::lookup(ks));
-  }
-  void setOrderValidator(LrvxOrderValidatorImpl* ov)
-  {
-    _validator.set(TrackerRegistry<LrvxOrderValidatorImpl>::lookup(ov));
-  }
-  void setPnLTracker(LrvxPnLTrackerImpl* p)
-  {
-    _pnl.set(TrackerRegistry<LrvxPnLTrackerImpl>::lookup(p));
-  }
-  void setStorageSink(LrvxStorageSinkImpl* s)
-  {
-    _sink.set(TrackerRegistry<LrvxStorageSinkImpl>::lookup(s));
-  }
-  // The owner tells the forwarded-order record of the hooks it attaches
-  // (ForwardedOrders::changeGate, changeExecutor); a handler that only joins
-  // an engine's hooks must leave it alone.
-  void setExecutor(LrvxExecutorImpl* e)
-  {
-    _executor.set(TrackerRegistry<LrvxExecutorImpl>::lookup(e));
-  }
-  void setTraceRecorder(void* rec) noexcept
-  {
-    _traceRecorder.store(rec, std::memory_order_release);
-  }
-  void* traceRecorder() const noexcept
-  {
-    return _traceRecorder.load(std::memory_order_acquire);
-  }
-  void setTraceFeedTsNs(int64_t ts) noexcept
-  {
-    _traceFeedTsNs.store(ts, std::memory_order_relaxed);
-  }
-  int64_t traceFeedTsNs() const noexcept
-  {
-    return _traceFeedTsNs.load(std::memory_order_relaxed);
-  }
-
-  void onSignal(const Signal& sig) override
-  {
-    // Auto-capture into the attached TraceRecorder, if any. Done before
-    // the user callback so the recorded signal is in flight even if the
-    // user mutates state in their callback.
-    if (auto* rec = _traceRecorder.load(std::memory_order_acquire))
+    if (_cb.on_start != nullptr)
     {
-      auto* recorder = static_cast<lrvx::run::TraceRecorder*>(rec);
-      lrvx::run::SignalView view;
-      view.run_ts_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                           std::chrono::system_clock::now().time_since_epoch())
-                           .count();
-      view.feed_ts_ns = _traceFeedTsNs.load(std::memory_order_relaxed);
-      view.signal_id = static_cast<uint64_t>(sig.orderId);
-      view.flags = 0;
-      switch (sig.type)
-      {
-        case SignalType::Market:
-        case SignalType::Limit:
-        case SignalType::StopMarket:
-        case SignalType::StopLimit:
-        case SignalType::TakeProfitMarket:
-        case SignalType::TakeProfitLimit:
-        case SignalType::TrailingStop:
-        case SignalType::OCO:
-          view.flags = static_cast<uint32_t>(lrvx::run::SignalFlags::Enter);
-          break;
-        case SignalType::Cancel:
-        case SignalType::CancelAll:
-          view.flags = static_cast<uint32_t>(lrvx::run::SignalFlags::Exit);
-          break;
-        case SignalType::Modify:
-        case SignalType::ProvideLiquidity:
-        case SignalType::WithdrawLiquidity:
-          // Neither an entry nor an exit: a modify keeps the position it
-          // already has, and the liquidity pair acts on a pool, not a
-          // position. Listed rather than left to a default so the next
-          // SignalType added does not silently join them.
-          break;
-      }
-      view.strength_raw = 0;
-      view.symbol_ids = {static_cast<uint32_t>(sig.symbol)};
-      view.name = signalTypeName(sig.type);
-      const std::string payload = lrvx::run::conditionalTriggerPayload(sig);
-      view.payload = payload;
-      recorder->writeSignal(view);
+      _cb.on_start(_cb.user_data);
     }
-
-    LrvxSignal fs{};
-    fs.order_id = sig.orderId;
-    fs.symbol = sig.symbol;
-    fs.side = (sig.side == Side::BUY) ? 0 : 1;
-    fs.price = sig.price.toDouble();
-    fs.quantity = sig.quantity.toDouble();
-    fs.trigger_price = sig.triggerPrice.toDouble();
-    fs.trailing_offset = sig.trailingOffset.toDouble();
-    fs.trailing_bps = sig.trailingCallbackRate;
-    fs.new_price = sig.newPrice.toDouble();
-    fs.new_quantity = sig.newQuantity.toDouble();
-    fs.range_lower = sig.priceLower.toDouble();
-    fs.range_upper = sig.priceUpper.toDouble();
-    fs.liquidity = sig.liquidity.toDouble();
-
-    switch (sig.type)
+  }
+  void stop() override
+  {
+    if (_cb.on_stop != nullptr)
     {
-      case SignalType::Market:
-        fs.order_type = LRVX_SIGNAL_TYPE_MARKET;
-        break;
-      case SignalType::Limit:
-        fs.order_type = LRVX_SIGNAL_TYPE_LIMIT;
-        break;
-      case SignalType::StopMarket:
-        fs.order_type = LRVX_SIGNAL_TYPE_STOP_MARKET;
-        break;
-      case SignalType::StopLimit:
-        fs.order_type = LRVX_SIGNAL_TYPE_STOP_LIMIT;
-        break;
-      case SignalType::TakeProfitMarket:
-        fs.order_type = LRVX_SIGNAL_TYPE_TAKE_PROFIT_MARKET;
-        break;
-      case SignalType::TakeProfitLimit:
-        fs.order_type = LRVX_SIGNAL_TYPE_TAKE_PROFIT_LIMIT;
-        break;
-      case SignalType::TrailingStop:
-        fs.order_type = LRVX_SIGNAL_TYPE_TRAILING_STOP;
-        break;
-      case SignalType::Cancel:
-        fs.order_type = LRVX_SIGNAL_TYPE_CANCEL;
-        break;
-      case SignalType::CancelAll:
-        fs.order_type = LRVX_SIGNAL_TYPE_CANCEL_ALL;
-        break;
-      case SignalType::Modify:
-        fs.order_type = LRVX_SIGNAL_TYPE_MODIFY;
-        break;
-      case SignalType::OCO:
-        fs.order_type = LRVX_SIGNAL_TYPE_OCO;
-        break;
-      case SignalType::ProvideLiquidity:
-        fs.order_type = LRVX_SIGNAL_TYPE_PROVIDE_LIQUIDITY;
-        break;
-      case SignalType::WithdrawLiquidity:
-        fs.order_type = LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY;
-        break;
+      _cb.on_stop(_cb.user_data);
     }
+  }
 
-    // What a Modify makes of the order it names, judged once against the
-    // record as it is now. Empty for an id that is not on record: whatever
-    // comes under that id later has not been judged.
-    std::optional<ForwardedOrders::Entry> modified;
-
-    // Pre-trade gates, evaluated in order: KillSwitch → OrderValidator →
-    // RiskManager. Each is optional; an unset hook or a NULL fn pointer
-    // is a no-op (let the signal through). Returning 0 drops the signal
-    // and skips the remaining hooks. A Cancel, a CancelAll, a reduce-only
-    // order and a Modify that surely adds no risk are not put to them, as in
-    // the backtest runner; any other Modify is, as the order it would become.
-    //
-    // A drop is not silent: the emit that produced the signal returned an
-    // order id, so the reason is left in the last error of this thread, which
-    // is the thread that emitted.
-    if (sig.type == SignalType::Modify)
-    {
-      if (!_forwarded->keepsNothing())
-      {
-        modified = _forwarded->find(sig.orderId);
-      }
-      if (modified)
-      {
-        LrvxOrder& order = modified->order;
-        const bool unasked = modifyPassesPreTradeGatesUnasked(sig, atWork(order));
-        applyModify(order, sig);
-        if (!unasked)
-        {
-          Signal named = sig;
-          named.symbol = order.symbol;
-          named.side = order.side == 0 ? Side::BUY : Side::SELL;
-          if (!passesPreTradeGates(named, orderToLrvxSignal(order, modified->trailingBps)))
-          {
-            return;
-          }
-        }
-      }
-    }
-    else if (!passesPreTradeGatesUnasked(sig) && !passesPreTradeGates(sig, fs))
+  void onTrade(const TradeEvent& ev) override
+  {
+    if (_cb.on_trade == nullptr)
     {
       return;
     }
+    LrvxTradeData td{};
+    td.symbol = ev.trade.symbol;
+    td.price_raw = ev.trade.price.raw();
+    td.quantity_raw = ev.trade.quantity.raw();
+    td.is_buy = ev.trade.isBuy ? 1 : 0;
+    td.exchange_ts_ns = ev.trade.exchangeTsNs.raw();
+    _cb.on_trade(_cb.user_data, &td);
+  }
 
-    // Without an executor the host works its orders from on_signal and may
-    // answer from inside it, so the record is written first.
-    if (_forwarded->servesGatesAlone() && !recordForOnSignal(sig, modified))
+  void onBookUpdate(const BookUpdateEvent& ev) override
+  {
+    if (_cb.on_book_update == nullptr)
     {
-      lrvxCapiNoteException(
-          "modify",
-          ("order " + std::to_string(sig.orderId) +
-           " is not on record with this runner (not seen while a gate was attached, not an "
-           "order that rests, cancelled, or reported closed); on_signal did not see the "
-           "request [" +
-           kRejectUnknownOrder + "]")
-              .c_str());
       return;
     }
-
-    // on_signal observes what passed the gates. Without one the signal is
-    // gated and forwarded just the same.
-    if (_cb != nullptr)
-    {
-      _cb(_ud, &fs);
-    }
-
-    // Binding-supplied executor — alternative path for order routing.
-    // Runs after the user on_signal so existing on_signal-based wiring
-    // (where the user submits orders directly) keeps working unchanged.
-    // If a user has both an executor and on_signal-based submission, the
-    // order will be sent twice — that's the user's responsibility.
-    if (auto exec = _executor.get(); exec)
-    {
-      switch (sig.type)
-      {
-        case SignalType::Market:
-        case SignalType::Limit:
-        case SignalType::StopMarket:
-        case SignalType::StopLimit:
-        case SignalType::TakeProfitMarket:
-        case SignalType::TakeProfitLimit:
-        case SignalType::TrailingStop:
-        {
-          const LrvxOrder fo = signalToLrvxOrder(sig);
-          // An order that cannot rest has nothing left to modify or cancel
-          // once the venue has answered, and nothing would ever take it off
-          // the record.
-          if (restsOnTheVenue(sig))
-          {
-            _forwarded->put(ForwardedOrders::Route::Executor, fo, sig.trailingCallbackRate);
-          }
-          if (exec->cb.submit != nullptr)
-          {
-            const TrailingBpsScope rate(&fo, sig.trailingCallbackRate);
-            exec->cb.submit(exec->cb.user_data, &fo);
-          }
-          break;
-        }
-        case SignalType::Cancel:
-        {
-          _forwarded->erase(sig.orderId);
-          if (exec->cb.cancel != nullptr)
-          {
-            exec->cb.cancel(exec->cb.user_data, sig.orderId);
-          }
-          break;
-        }
-        case SignalType::CancelAll:
-        {
-          _forwarded->eraseSymbol(sig.symbol);
-          if (exec->cb.cancel_all != nullptr)
-          {
-            exec->cb.cancel_all(exec->cb.user_data, sig.symbol);
-          }
-          break;
-        }
-        case SignalType::Modify:
-        {
-          // A Modify names an id and its new price and quantity. Without the
-          // order on record there is no symbol, side or type to send: the
-          // request is refused here, not forwarded as a guess.
-          if (!modified || !_forwarded->replace(modified->order))
-          {
-            lrvxCapiNoteException(
-                "modify",
-                ("order " + std::to_string(sig.orderId) +
-                 " is not on record with this executor (never sent to it, not an order that "
-                 "rests, cancelled, or reported closed); nothing was sent [" +
-                 kRejectUnknownOrder + "]")
-                    .c_str());
-            break;
-          }
-          if (exec->cb.replace != nullptr)
-          {
-            const TrailingBpsScope rate(&modified->order, modified->trailingBps);
-            exec->cb.replace(exec->cb.user_data, sig.orderId, &modified->order);
-          }
-          break;
-        }
-        case SignalType::OCO:
-        {
-          // Two limit orders, as in the backtest runner: the first keeps the
-          // signal's id and price, the second takes an id from the runner's
-          // own block and the signal's second price.
-          const LrvxOrder fo1 = firstOcoLeg(sig);
-          LrvxOrder fo2 = fo1;
-          fo2.id = _forwarded->nextLegId();
-          fo2.price_raw = sig.triggerPrice.raw();
-          if (restsOnTheVenue(sig))
-          {
-            _forwarded->putOco(fo1, fo2);
-          }
-          if (exec->cb.submit_oco != nullptr)
-          {
-            exec->cb.submit_oco(exec->cb.user_data, &fo1, &fo2);
-          }
-          break;
-        }
-        case SignalType::ProvideLiquidity:
-        case SignalType::WithdrawLiquidity:
-          // DEX/AMM liquidity ops are handled by the on-chain connector,
-          // not the CEX executor callback surface.
-          break;
-      }
-    }
-
-    // Post-emission observers, fired in declared order: PnL → Storage.
-    // Return type is void; observers cannot drop the signal (it's already
-    // been delivered). The user callback runs first so the binding's
-    // hot-path latency isn't affected by observer cost.
-    if (auto pnl = _pnl.get(); pnl && pnl->cb.on_signal != nullptr)
-    {
-      pnl->cb.on_signal(pnl->cb.user_data, &fs);
-    }
-    if (auto sink = _sink.get(); sink && sink->cb.store != nullptr)
-    {
-      sink->cb.store(sink->cb.user_data, &fs);
-    }
+    const Levels bids(ev.update.bids);
+    const Levels asks(ev.update.asks);
+    const uint8_t type = (ev.update.type == BookUpdateType::SNAPSHOT) ? 1u
+                         : (ev.update.type == BookUpdateType::DELTA)  ? 0u
+                                                                      : 2u;
+    _cb.on_book_update(_cb.user_data, ev.update.symbol, type, bids.data(), bids.size(),
+                       asks.data(), asks.size(), ev.update.exchangeTsNs.raw());
   }
 
  private:
-  // The tokens a drop's reason ends in, as a refused Modify's ends in
-  // [unknown_order].
-  static constexpr const char* kDroppedByKillSwitch = "kill_switch";
-  static constexpr const char* kDroppedByOrderValidator = "order_validator";
-  static constexpr const char* kDroppedByRiskManager = "risk_manager";
-
-  static void noteDropped(const Signal& sig, const char* gate, const char* token) noexcept
+  // One side of a book in the C layout: on the stack up to a small depth, on
+  // the heap past it.
+  class Levels
   {
-    lrvxCapiNoteDroppedSignal(sig, gate, token, {},
-                              "it reached neither on_signal nor the executor");
-  }
-
-  // Market orders and IOC / FOK orders are answered at once and never rest.
-  static bool restsOnTheVenue(const Signal& sig) noexcept
-  {
-    return sig.type != SignalType::Market && sig.timeInForce != TimeInForce::IOC &&
-           sig.timeInForce != TimeInForce::FOK;
-  }
-
-  // Asks the attached gates in order; the first that says no drops `sig`.
-  // `shown` is what they see of it. Each get() returns a strong reference that
-  // outlives whatever destroy() may do concurrently on another thread for the
-  // rest of its scope -- see tracker_ownership.h.
-  bool passesPreTradeGates(const Signal& sig, const LrvxSignal& shown)
-  {
-    if (auto ks = _kill.get(); ks && ks->cb.check != nullptr)
+   public:
+    explicit Levels(const std::pmr::vector<BookLevel>& side)
+        : _size(static_cast<uint32_t>(side.size()))
     {
-      if (ks->cb.check(ks->cb.user_data, &shown) == 0)
+      LrvxBookLevel* out = _stack.data();
+      if (side.size() > _stack.size())
       {
-        noteDropped(sig, "kill switch", kDroppedByKillSwitch);
-        return false;
+        _heap.resize(side.size());
+        out = _heap.data();
+      }
+      for (const BookLevel& level : side)
+      {
+        out->price_raw = level.price.raw();
+        out->quantity_raw = level.quantity.raw();
+        ++out;
       }
     }
-    if (auto ov = _validator.get(); ov && ov->cb.validate != nullptr)
-    {
-      if (ov->cb.validate(ov->cb.user_data, &shown) == 0)
-      {
-        noteDropped(sig, "order validator", kDroppedByOrderValidator);
-        return false;
-      }
-    }
-    if (auto rm = _risk.get(); rm && rm->cb.allow != nullptr)
-    {
-      if (rm->cb.allow(rm->cb.user_data, &shown) == 0)
-      {
-        noteDropped(sig, "risk manager", kDroppedByRiskManager);
-        return false;
-      }
-    }
-    return true;
-  }
+    const LrvxBookLevel* data() const { return _heap.empty() ? _stack.data() : _heap.data(); }
+    uint32_t size() const { return _size; }
 
-  // The one price a Modify carries is the price the order works at, as in the
-  // backtest runner (worksAtTrigger).
-  static int64_t& workingPriceRaw(LrvxOrder& order) noexcept
-  {
-    return worksAtTrigger(static_cast<OrderType>(order.type)) ? order.trigger_price_raw
-                                                              : order.price_raw;
-  }
+   private:
+    std::array<LrvxBookLevel, 64> _stack;
+    std::vector<LrvxBookLevel> _heap;
+    uint32_t _size;
+  };
 
-  static OrderAtWork atWork(LrvxOrder& order) noexcept
-  {
-    return {.price = Price::fromRaw(workingPriceRaw(order)),
-            .quantity = Quantity::fromRaw(order.quantity_raw),
-            .filled = Quantity::fromRaw(order.filled_quantity_raw),
-            .reduceOnly = (order.flags & 0x01) != 0};
-  }
-
-  // A Modify signal names an order and its new price and quantity, nothing
-  // else; id, symbol, side and type stay.
-  static void applyModify(LrvxOrder& order, const Signal& sig) noexcept
-  {
-    workingPriceRaw(order) = sig.newPrice.raw();
-    order.quantity_raw = sig.newQuantity.raw();
-    // The replacement is a fresh order: newQuantity is what is left to work.
-    order.filled_quantity_raw = 0;
-  }
-
-  // The first leg of an OCO: a limit order. The signal's triggerPrice is the
-  // price of the second one, and neither has a trigger.
-  static LrvxOrder firstOcoLeg(const Signal& sig) noexcept
-  {
-    LrvxOrder leg = signalToLrvxOrder(sig);
-    leg.type = static_cast<uint8_t>(OrderType::LIMIT);
-    leg.trigger_price_raw = 0;
-    return leg;
-  }
-
-  // Puts what on_signal is about to be shown on the record the gates judge a
-  // Modify by. False for a Modify of an order that is not there, or left while
-  // the gates ran: they had nothing to judge, and on_signal must not see it.
-  bool recordForOnSignal(const Signal& sig,
-                         const std::optional<ForwardedOrders::Entry>& modified)
-  {
-    constexpr auto kRoute = ForwardedOrders::Route::OnSignal;
-    switch (sig.type)
-    {
-      case SignalType::Market:
-      case SignalType::Limit:
-      case SignalType::StopMarket:
-      case SignalType::StopLimit:
-      case SignalType::TakeProfitMarket:
-      case SignalType::TakeProfitLimit:
-      case SignalType::TrailingStop:
-        if (restsOnTheVenue(sig))
-        {
-          _forwarded->put(kRoute, signalToLrvxOrder(sig), sig.trailingCallbackRate);
-        }
-        return true;
-      case SignalType::OCO:
-        // The host places the second leg under an id of its own, which no
-        // strategy is told: only the first can be named by a Modify.
-        if (restsOnTheVenue(sig))
-        {
-          _forwarded->put(kRoute, firstOcoLeg(sig));
-        }
-        return true;
-      case SignalType::Cancel:
-        _forwarded->erase(sig.orderId);
-        return true;
-      case SignalType::CancelAll:
-        _forwarded->eraseSymbol(sig.symbol);
-        return true;
-      case SignalType::Modify:
-        return modified && _forwarded->replace(modified->order);
-      case SignalType::ProvideLiquidity:
-      case SignalType::WithdrawLiquidity:
-        return true;
-    }
-    return true;
-  }
-
-  LrvxOnSignalCallback _cb;
-  void* _ud;
-  std::shared_ptr<ForwardedOrders> _forwarded;
-  TrackerSlot<LrvxRiskManagerImpl> _risk;
-  TrackerSlot<LrvxKillSwitchImpl> _kill;
-  TrackerSlot<LrvxOrderValidatorImpl> _validator;
-  TrackerSlot<LrvxPnLTrackerImpl> _pnl;
-  TrackerSlot<LrvxStorageSinkImpl> _sink;
-  TrackerSlot<LrvxExecutorImpl> _executor;
-  // Optional trace recorder. Owned by caller; written into on every
-  // signal so the run captures without per-strategy instrumentation.
-  std::atomic<void*> _traceRecorder{nullptr};
-  std::atomic<int64_t> _traceFeedTsNs{0};
+  LrvxMarketDataRecorderCallbacks _cb;
 };
 
-// Re-pack a book event into LrvxBookLevel arrays and hand it to a recorder
-// hook. Shared by the runner and the live engine: both mirror every book
-// push, and the byte space (1 snapshot, 0 delta, 2 top) has to be computed
-// in exactly one place.
-static void mirrorBookToRecorder(LrvxMarketDataRecorderImpl* r, const BookUpdateEvent& ev,
-                                 uint32_t symbol, uint32_t n_bids, uint32_t n_asks,
-                                 int64_t ts_ns)
+// Refuses a status, side or order type out of range.
+static OrderEvent toOrderEvent(const LrvxOrderEventData& d)
 {
-  if (r == nullptr || r->cb.on_book_update == nullptr)
+  if (d.status > static_cast<uint8_t>(OrderEventStatus::REPLACED_GAS))
   {
-    return;
+    throw std::invalid_argument("order event status " + std::to_string(d.status) +
+                                " is not an order event status");
   }
-  // Stack buffers up to a small threshold; heap-fall back for deep books.
-  constexpr uint32_t kStackLevels = 64;
-  LrvxBookLevel stackBids[kStackLevels];
-  LrvxBookLevel stackAsks[kStackLevels];
-  std::vector<LrvxBookLevel> heapBids;
-  std::vector<LrvxBookLevel> heapAsks;
-  LrvxBookLevel* bidPtr = stackBids;
-  LrvxBookLevel* askPtr = stackAsks;
-  if (n_bids > kStackLevels)
+  if (d.side > 1)
   {
-    heapBids.resize(n_bids);
-    bidPtr = heapBids.data();
+    throw std::invalid_argument("order event side " + std::to_string(d.side) +
+                                " is neither 0 (buy) nor 1 (sell)");
   }
-  if (n_asks > kStackLevels)
+  if (d.order_type > static_cast<uint8_t>(OrderType::ICEBERG))
   {
-    heapAsks.resize(n_asks);
-    askPtr = heapAsks.data();
+    throw std::invalid_argument("order event order_type " + std::to_string(d.order_type) +
+                                " is not an order type");
   }
+  OrderEvent ev;
+  ev.status = static_cast<OrderEventStatus>(d.status);
+  ev.order.id = d.order_id;
+  ev.order.symbol = d.symbol_id;
+  ev.order.side = d.side == 0 ? Side::BUY : Side::SELL;
+  ev.order.type = static_cast<OrderType>(d.order_type);
+  ev.fillQty = Quantity::fromRaw(d.fill_qty_raw);
+  ev.fillPrice = Price::fromRaw(d.fill_price_raw);
+  ev.exchangeTsNs = UnixNanos{d.exchange_ts_ns};
+  if (d.reject_reason != nullptr)
+  {
+    ev.rejectReason = d.reject_reason;
+  }
+  ev.queueAhead = Quantity::fromRaw(d.queue_ahead_raw);
+  ev.queueTotal = Quantity::fromRaw(d.queue_total_raw);
+  ev.timestamps.submittedAtNs = UnixNanos{d.submitted_at_ns};
+  ev.timestamps.acceptedAtNs = UnixNanos{d.accepted_at_ns};
+  ev.timestamps.firstFillAtNs = UnixNanos{d.first_fill_at_ns};
+  ev.timestamps.lastFillAtNs = UnixNanos{d.last_fill_at_ns};
+  ev.timestamps.canceledAtNs = UnixNanos{d.canceled_at_ns};
+  ev.timestamps.rejectedAtNs = UnixNanos{d.rejected_at_ns};
+  ev.timestamps.triggeredAtNs = UnixNanos{d.triggered_at_ns};
+  ev.timestamps.expiredAtNs = UnixNanos{d.expired_at_ns};
+  ev.isMaker = d.is_maker != 0;
+  ev.marketPosition = static_cast<MarketPosition>(d.market_position);
+  ev.distanceToBestTicks = d.distance_to_best_ticks;
+  return ev;
+}
+
+static TradeEvent toTradeEvent(uint32_t symbol, double price, double qty, bool is_buy,
+                               int64_t ts_ns)
+{
+  TradeEvent ev{};
+  ev.trade.symbol = symbol;
+  ev.trade.price = Price::fromDouble(price);
+  ev.trade.quantity = Quantity::fromDouble(qty);
+  ev.trade.isBuy = is_buy;
+  ev.trade.exchangeTsNs = UnixNanos(ts_ns);
+  return ev;
+}
+
+static void fillBookSnapshot(BookUpdate& book, uint32_t symbol, const double* bid_prices,
+                             const double* bid_qtys, uint32_t n_bids, const double* ask_prices,
+                             const double* ask_qtys, uint32_t n_asks, int64_t ts_ns)
+{
+  book.symbol = symbol;
+  book.type = BookUpdateType::SNAPSHOT;
+  book.exchangeTsNs = UnixNanos(ts_ns);
   for (uint32_t i = 0; i < n_bids; ++i)
   {
-    bidPtr[i].price_raw = ev.update.bids[i].price.raw();
-    bidPtr[i].quantity_raw = ev.update.bids[i].quantity.raw();
+    book.bids.push_back({Price::fromDouble(bid_prices[i]), Quantity::fromDouble(bid_qtys[i])});
   }
   for (uint32_t i = 0; i < n_asks; ++i)
   {
-    askPtr[i].price_raw = ev.update.asks[i].price.raw();
-    askPtr[i].quantity_raw = ev.update.asks[i].quantity.raw();
+    book.asks.push_back({Price::fromDouble(ask_prices[i]), Quantity::fromDouble(ask_qtys[i])});
   }
-  const uint8_t updateType = (ev.update.type == BookUpdateType::SNAPSHOT) ? 1u
-                             : (ev.update.type == BookUpdateType::DELTA)  ? 0u
-                                                                          : 2u;
-  r->cb.on_book_update(r->cb.user_data, symbol, updateType,
-                       bidPtr, n_bids, askPtr, n_asks, ts_ns);
 }
 
-// Order events a venue reported, on their way to the strategies of a runner
-// or a live engine. Each strategy has a position tracker of its own, as it
-// has in a backtest: it counts the fills of the orders that strategy issued
-// and nothing else. The tracker sees an event before the strategy does, as
-// in the backtest runner, so the context a strategy's on_fill reads already
-// counts the fill.
-class ReportedOrderEvents
+static void fillBookTop(BookUpdate& book, uint32_t symbol, bool has_bid, double bid_price,
+                        double bid_qty, bool has_ask, double ask_price, double ask_qty,
+                        int64_t ts_ns)
 {
- public:
-  void attach(BridgeStrategy* s)
+  book.symbol = symbol;
+  book.type = BookUpdateType::TOP_OF_BOOK;
+  book.exchangeTsNs = UnixNanos(ts_ns);
+  if (has_bid)
   {
-    auto positions = std::make_shared<MultiModePositionTracker>(0xFEFEFEFEu);
-    s->sharePositionManager(positions);
-    _positions[s->id()] = std::move(positions);
+    book.bids.push_back({Price::fromDouble(bid_price), Quantity::fromDouble(bid_qty)});
   }
-
-  MultiModePositionTracker* positionsOf(SubscriberId strategy) const
+  if (has_ask)
   {
-    const auto it = _positions.find(strategy);
-    return it == _positions.end() ? nullptr : it->second.get();
+    book.asks.push_back({Price::fromDouble(ask_price), Quantity::fromDouble(ask_qty)});
   }
+}
 
-  // What the strategy holds before any fill is reported here: the position
-  // an account already has when a host starts or restarts. Signed; applied
-  // as one opening fill at the average entry price.
-  void seed(const BridgeStrategy* s, SymbolId symbol, Quantity position, Price avgEntry) const
-  {
-    auto* positions = positionsOf(s->id());
-    if (positions == nullptr)
-    {
-      throw std::invalid_argument("the strategy with subscriber id " + std::to_string(s->id()) +
-                                  " is not attached here");
-    }
-    if (const Quantity held = positions->getPosition(symbol); held.raw() != 0)
-    {
-      throw std::invalid_argument(
-          "the strategy with subscriber id " + std::to_string(s->id()) +
-          " already holds " + std::to_string(held.toDouble()) + " of symbol " +
-          std::to_string(symbol) + "; a position is seeded once, before any fill is reported");
-    }
-    if (position.raw() > 0)
-    {
-      positions->openLong(symbol, avgEntry, position);
-    }
-    else if (position.raw() < 0)
-    {
-      positions->openShort(symbol, avgEntry, Quantity::fromRaw(-position.raw()));
-    }
-  }
-
-  // Refuses a status, side or order type out of range.
-  static OrderEvent toEvent(const LrvxOrderEventData& d)
-  {
-    if (d.status > static_cast<uint8_t>(OrderEventStatus::REPLACED_GAS))
-    {
-      throw std::invalid_argument("order event status " + std::to_string(d.status) +
-                                  " is not an order event status");
-    }
-    if (d.side > 1)
-    {
-      throw std::invalid_argument("order event side " + std::to_string(d.side) +
-                                  " is neither 0 (buy) nor 1 (sell)");
-    }
-    if (d.order_type > static_cast<uint8_t>(OrderType::ICEBERG))
-    {
-      throw std::invalid_argument("order event order_type " + std::to_string(d.order_type) +
-                                  " is not an order type");
-    }
-    OrderEvent ev;
-    ev.status = static_cast<OrderEventStatus>(d.status);
-    ev.order.id = d.order_id;
-    ev.order.symbol = d.symbol_id;
-    ev.order.side = d.side == 0 ? Side::BUY : Side::SELL;
-    ev.order.type = static_cast<OrderType>(d.order_type);
-    ev.fillQty = Quantity::fromRaw(d.fill_qty_raw);
-    ev.fillPrice = Price::fromRaw(d.fill_price_raw);
-    ev.exchangeTsNs = UnixNanos{d.exchange_ts_ns};
-    if (d.reject_reason != nullptr)
-    {
-      ev.rejectReason = d.reject_reason;
-    }
-    ev.queueAhead = Quantity::fromRaw(d.queue_ahead_raw);
-    ev.queueTotal = Quantity::fromRaw(d.queue_total_raw);
-    ev.timestamps.submittedAtNs = UnixNanos{d.submitted_at_ns};
-    ev.timestamps.acceptedAtNs = UnixNanos{d.accepted_at_ns};
-    ev.timestamps.firstFillAtNs = UnixNanos{d.first_fill_at_ns};
-    ev.timestamps.lastFillAtNs = UnixNanos{d.last_fill_at_ns};
-    ev.timestamps.canceledAtNs = UnixNanos{d.canceled_at_ns};
-    ev.timestamps.rejectedAtNs = UnixNanos{d.rejected_at_ns};
-    ev.timestamps.triggeredAtNs = UnixNanos{d.triggered_at_ns};
-    ev.timestamps.expiredAtNs = UnixNanos{d.expired_at_ns};
-    ev.isMaker = d.is_maker != 0;
-    ev.marketPosition = static_cast<MarketPosition>(d.market_position);
-    ev.distanceToBestTicks = d.distance_to_best_ticks;
-    return ev;
-  }
-
-  // An order id is (subscriber id << 32) + n: the strategy that issued the
-  // order is the one that hears of it and whose position counts it. The
-  // second leg of an OCO has an id from the runner's block and belongs to
-  // the strategy of its first leg for as long as the pair is on record.
-  // nullopt for an id no attached strategy issued (an order placed by hand):
-  // every strategy hears of it and no position counts it.
-  std::optional<SubscriberId> ownerOf(uint64_t orderId, ForwardedOrders& forwarded) const
-  {
-    const uint64_t issued = forwarded.firstLegOf(orderId).value_or(orderId);
-    const auto owner = static_cast<SubscriberId>(issued >> 32);
-    return _positions.find(owner) != _positions.end() ? std::optional<SubscriberId>{owner}
-                                                      : std::nullopt;
-  }
-
-  // Runs on the thread that hands the strategy its order events.
-  void deliverOwned(BridgeStrategy* owner, const OrderEvent& ev) const
-  {
-    if (auto* positions = positionsOf(owner->id()))
-    {
-      ev.dispatchTo(*positions);
-    }
-    owner->onOrderEvent(ev);
-  }
-
-  // The whole delivery on the calling thread.
-  void deliver(const std::vector<BridgeStrategy*>& strategies, ForwardedOrders& forwarded,
-               const OrderEvent& ev) const
-  {
-    const std::optional<SubscriberId> owner = ownerOf(ev.order.id, forwarded);
-    for (BridgeStrategy* s : strategies)
-    {
-      if (!owner)
-      {
-        s->onOrderEvent(ev);
-      }
-      else if (s->id() == *owner)
-      {
-        deliverOwned(s, ev);
-        return;
-      }
-    }
-  }
-
- private:
-  // Written while strategies are attached, before any event is reported.
-  std::unordered_map<SubscriberId, std::shared_ptr<MultiModePositionTracker>> _positions;
-};
-
-struct LrvxRunnerImpl
+static BarEvent toBarEvent(uint32_t symbol, uint8_t bar_type, uint64_t bar_type_param,
+                           double open, double high, double low, double close, double volume,
+                           double buy_volume, int64_t start_time_ns, int64_t end_time_ns,
+                           uint8_t close_reason)
 {
-  SymbolRegistry* registry;
-  RunnerSignalHandler handler;
-  std::vector<BridgeStrategy*> strategies;
-  ReportedOrderEvents orderEvents;
-  std::pmr::unsynchronized_pool_resource pool;
+  BarEvent ev{};
+  ev.symbol = symbol;
+  ev.barType = static_cast<BarType>(bar_type);
+  ev.barTypeParam = bar_type_param;
+  ev.bar.open = Price::fromDouble(open);
+  ev.bar.high = Price::fromDouble(high);
+  ev.bar.low = Price::fromDouble(low);
+  ev.bar.close = Price::fromDouble(close);
+  ev.bar.volume = Volume::fromDouble(volume);
+  ev.bar.buyVolume = Volume::fromDouble(buy_volume);
+  ev.bar.startTime = TimePoint{std::chrono::nanoseconds{start_time_ns}};
+  ev.bar.endTime = TimePoint{std::chrono::nanoseconds{end_time_ns}};
+  ev.bar.reason = static_cast<BarCloseReason>(close_reason);
+  return ev;
+}
 
-  // Optional market data recorder hook. Owned by caller; non-owning ptr.
-  std::atomic<LrvxMarketDataRecorderImpl*> recorder{nullptr};
-  // Tracks whether on_start has fired without a matching on_stop, so that
-  // attaching mid-run or detaching emits the right lifecycle callback.
-  std::atomic<bool> recorderRunning{false};
+// What the two C hosts share: the hooks go to the core host behind them, and
+// a refused signal leaves its reason in the last error of the thread that
+// emitted it.
+template <typename Host>
+struct CapiHost
+{
+  Host host;
 
-  // Optional binding-supplied executor. Same lifecycle pattern as recorder.
-  std::atomic<LrvxExecutorImpl*> executor{nullptr};
-  std::atomic<bool> executorRunning{false};
-
-  LrvxRunnerImpl(SymbolRegistry* reg, LrvxOnSignalCallback cb, void* ud)
-      : registry(reg), handler(cb, ud)
+  template <typename... Args>
+  explicit CapiHost(Args&&... args) : host(std::forward<Args>(args)...)
   {
+    host.signals().setRefusalHandler([](const SignalRefusal& refusal)
+                                     { lrvxCapiNoteReason(refusal.reason); });
   }
 
-  void addStrategy(BridgeStrategy* s)
+  template <typename... OnSignal>
+  void addStrategy(BridgeStrategy* s, OnSignal&&... onSignal)
   {
-    requireAttachableId(strategies, s);
-    s->setSignalHandler(&handler);
-    orderEvents.attach(s);
-    strategies.push_back(s);
+    host.addStrategy(*s, std::forward<OnSignal>(onSignal)...);
+    // A bridge may be asked for its position after the host is gone.
+    s->sharePositionManager(host.positionsOf(*s));
   }
 
   void setRiskManager(LrvxRiskManagerImpl* rm)
   {
-    handler.forwarded().changeGate(ForwardedOrders::kRiskManager, rm != nullptr,
-                                   [&]
-                                   { handler.setRiskManager(rm); });
+    host.signals().setRiskManager(toGate(rm, &LrvxRiskManagerCallbacks::allow));
   }
   void setKillSwitch(LrvxKillSwitchImpl* ks)
   {
-    handler.forwarded().changeGate(ForwardedOrders::kKillSwitch, ks != nullptr,
-                                   [&]
-                                   { handler.setKillSwitch(ks); });
+    host.signals().setKillSwitch(toGate(ks, &LrvxKillSwitchCallbacks::check));
   }
   void setOrderValidator(LrvxOrderValidatorImpl* ov)
   {
-    handler.forwarded().changeGate(ForwardedOrders::kOrderValidator, ov != nullptr,
-                                   [&]
-                                   { handler.setOrderValidator(ov); });
+    host.signals().setOrderValidator(toGate(ov, &LrvxOrderValidatorCallbacks::validate));
   }
-  void setPnLTracker(LrvxPnLTrackerImpl* p) { handler.setPnLTracker(p); }
-  void setStorageSink(LrvxStorageSinkImpl* s) { handler.setStorageSink(s); }
-  void attachTraceRecorder(void* rec) { handler.setTraceRecorder(rec); }
-  void setTraceFeedTsNs(int64_t ts) { handler.setTraceFeedTsNs(ts); }
-  lrvx::run::TraceRecorder* traceRecorder() const noexcept
+  void setPnLTracker(LrvxPnLTrackerImpl* p)
   {
-    return static_cast<lrvx::run::TraceRecorder*>(handler.traceRecorder());
+    host.signals().setPnLTracker(toObserver(p, &LrvxPnLTrackerCallbacks::on_signal));
   }
-  int64_t traceFeedTsNs() const noexcept { return handler.traceFeedTsNs(); }
-
-  // Attach / detach a binding-supplied executor. Lifecycle (on_start /
-  // on_stop) is balanced against runner start/stop, with hot-swap
-  // semantics so attach-while-running and detach fire the lifecycle
-  // callbacks correctly.
+  void setStorageSink(LrvxStorageSinkImpl* s)
+  {
+    host.signals().setStorageSink(toObserver(s, &LrvxStorageSinkCallbacks::store));
+  }
   void setExecutor(LrvxExecutorImpl* e)
   {
-    LrvxExecutorImpl* prev = nullptr;
-    handler.forwarded().changeExecutor(e != nullptr,
-                                       [&]
-                                       {
-                                         prev = executor.exchange(e, std::memory_order_acq_rel);
-                                         handler.setExecutor(e);
-                                       });
-    if (executorRunning.load(std::memory_order_acquire))
-    {
-      if (prev != nullptr && prev->cb.on_stop != nullptr)
-      {
-        prev->cb.on_stop(prev->cb.user_data);
-      }
-      if (e != nullptr && e->cb.on_start != nullptr)
-      {
-        e->cb.on_start(e->cb.user_data);
-      }
-    }
+    auto impl = TrackerRegistry<LrvxExecutorImpl>::lookup(e);
+    host.signals().setExecutor(impl ? std::make_shared<CapiExecutor>(std::move(impl)) : nullptr);
   }
-
-  // Attach / detach a market data recorder. If the runner is already started
-  // (recorderRunning == true), fire on_stop on the outgoing recorder and
-  // on_start on the incoming one so the lifecycle stays balanced.
-  void setMarketDataRecorder(LrvxMarketDataRecorderImpl* r)
+  void setMarketDataRecorder(const LrvxMarketDataRecorderImpl* r)
   {
-    auto* prev = recorder.exchange(r, std::memory_order_acq_rel);
-    if (recorderRunning.load(std::memory_order_acquire))
-    {
-      if (prev != nullptr && prev->cb.on_stop != nullptr)
-      {
-        prev->cb.on_stop(prev->cb.user_data);
-      }
-      if (r != nullptr && r->cb.on_start != nullptr)
-      {
-        r->cb.on_start(r->cb.user_data);
-      }
-    }
+    host.setMarketDataRecorder(r != nullptr ? std::make_shared<CapiMarketDataRecorder>(r->cb)
+                                            : nullptr);
   }
+};
 
-  void start()
+struct LrvxRunnerImpl : CapiHost<Runner>
+{
+  using CapiHost::CapiHost;
+
+  // The caller owns the recorder and detaches it before destroying it.
+  void attachTraceRecorder(lrvx::run::TraceRecorder* recorder)
   {
-    for (auto* s : strategies)
-    {
-      s->start();
-    }
-    recorderRunning.store(true, std::memory_order_release);
-    if (auto* r = recorder.load(std::memory_order_acquire);
-        r != nullptr && r->cb.on_start != nullptr)
-    {
-      r->cb.on_start(r->cb.user_data);
-    }
-    executorRunning.store(true, std::memory_order_release);
-    if (auto* e = executor.load(std::memory_order_acquire);
-        e != nullptr && e->cb.on_start != nullptr)
-    {
-      e->cb.on_start(e->cb.user_data);
-    }
+    host.signals().setTraceRecorder(
+        std::shared_ptr<lrvx::run::TraceRecorder>(recorder, [](lrvx::run::TraceRecorder*) {}));
   }
 
-  void stop()
-  {
-    if (auto* e = executor.load(std::memory_order_acquire);
-        e != nullptr && e->cb.on_stop != nullptr)
-    {
-      e->cb.on_stop(e->cb.user_data);
-    }
-    executorRunning.store(false, std::memory_order_release);
-    if (auto* r = recorder.load(std::memory_order_acquire);
-        r != nullptr && r->cb.on_stop != nullptr)
-    {
-      r->cb.on_stop(r->cb.user_data);
-    }
-    recorderRunning.store(false, std::memory_order_release);
-    for (auto* s : strategies)
-    {
-      s->stop();
-    }
-  }
-
-  void onTrade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)
-  {
-    Trade trade{};
-    trade.symbol = symbol;
-    trade.price = Price::fromDouble(price);
-    trade.quantity = Quantity::fromDouble(qty);
-    trade.isBuy = is_buy;
-    trade.exchangeTsNs = UnixNanos(ts_ns);
-
-    TradeEvent ev{};
-    ev.trade = trade;
-
-    for (auto* s : strategies)
-    {
-      s->onTrade(ev);
-    }
-
-    if (auto* r = recorder.load(std::memory_order_acquire);
-        r != nullptr && r->cb.on_trade != nullptr)
-    {
-      LrvxTradeData td{};
-      td.symbol = symbol;
-      td.price_raw = trade.price.raw();
-      td.quantity_raw = trade.quantity.raw();
-      td.is_buy = is_buy ? 1 : 0;
-      td.exchange_ts_ns = ts_ns;
-      r->cb.on_trade(r->cb.user_data, &td);
-    }
-  }
-
-  void onBookSnapshot(uint32_t symbol,
-                      const double* bid_prices, const double* bid_qtys, uint32_t n_bids,
-                      const double* ask_prices, const double* ask_qtys, uint32_t n_asks,
-                      int64_t ts_ns)
-  {
-    BookUpdateEvent ev(&pool);
-    ev.update.symbol = symbol;
-    ev.update.type = BookUpdateType::SNAPSHOT;
-    ev.update.exchangeTsNs = UnixNanos(ts_ns);
-
-    for (uint32_t i = 0; i < n_bids; ++i)
-    {
-      ev.update.bids.push_back({Price::fromDouble(bid_prices[i]),
-                                Quantity::fromDouble(bid_qtys[i])});
-    }
-    for (uint32_t i = 0; i < n_asks; ++i)
-    {
-      ev.update.asks.push_back({Price::fromDouble(ask_prices[i]),
-                                Quantity::fromDouble(ask_qtys[i])});
-    }
-
-    dispatchBook(ev, symbol, n_bids, n_asks, ts_ns);
-  }
-
-  void onBookTop(uint32_t symbol, bool has_bid, double bid_price, double bid_qty,
-                 bool has_ask, double ask_price, double ask_qty, int64_t ts_ns)
-  {
-    BookUpdateEvent ev(&pool);
-    ev.update.symbol = symbol;
-    ev.update.type = BookUpdateType::TOP_OF_BOOK;
-    ev.update.exchangeTsNs = UnixNanos(ts_ns);
-
-    if (has_bid)
-    {
-      ev.update.bids.push_back({Price::fromDouble(bid_price), Quantity::fromDouble(bid_qty)});
-    }
-    if (has_ask)
-    {
-      ev.update.asks.push_back({Price::fromDouble(ask_price), Quantity::fromDouble(ask_qty)});
-    }
-
-    dispatchBook(ev, symbol, static_cast<uint32_t>(ev.update.bids.size()),
-                 static_cast<uint32_t>(ev.update.asks.size()), ts_ns);
-  }
-
-  // Shared tail of onBookSnapshot / onBookTop: strategy dispatch, then the
-  // recorder mirror.
-  void dispatchBook(const BookUpdateEvent& ev, uint32_t symbol, uint32_t n_bids,
-                    uint32_t n_asks, int64_t ts_ns)
-  {
-    for (auto* s : strategies)
-    {
-      s->onBookUpdate(ev);
-    }
-    mirrorBookToRecorder(recorder.load(std::memory_order_acquire), ev, symbol,
-                         n_bids, n_asks, ts_ns);
-  }
-
-  void onBar(uint32_t symbol, uint8_t bar_type, uint64_t bar_type_param,
-             double open, double high, double low, double close,
-             double volume, double buy_volume,
-             int64_t start_time_ns, int64_t end_time_ns,
-             uint8_t close_reason)
-  {
-    BarEvent ev{};
-    ev.symbol = symbol;
-    ev.barType = static_cast<BarType>(bar_type);
-    ev.barTypeParam = bar_type_param;
-    ev.bar.open = Price::fromDouble(open);
-    ev.bar.high = Price::fromDouble(high);
-    ev.bar.low = Price::fromDouble(low);
-    ev.bar.close = Price::fromDouble(close);
-    ev.bar.volume = Volume::fromDouble(volume);
-    ev.bar.buyVolume = Volume::fromDouble(buy_volume);
-    ev.bar.startTime = TimePoint{std::chrono::nanoseconds{start_time_ns}};
-    ev.bar.endTime = TimePoint{std::chrono::nanoseconds{end_time_ns}};
-    ev.bar.reason = static_cast<BarCloseReason>(close_reason);
-
-    for (auto* s : strategies)
-    {
-      s->onBar(ev);
-    }
-  }
+  // Behind the levels of a book event for the length of a call.
+  std::pmr::unsynchronized_pool_resource bookMemory;
 };
 
 static LrvxRunnerImpl* toRunner(LrvxRunnerHandle h)
@@ -4125,448 +3120,8 @@ static LrvxRunnerImpl* toRunner(LrvxRunnerHandle h)
   return static_cast<LrvxRunnerImpl*>(h);
 }
 
-// ============================================================
-// LrvxLiveEngineImpl — real Disruptor-based live engine
-// ============================================================
-
-struct LrvxLiveEngineImpl
+struct LrvxLiveEngineImpl : CapiHost<LiveEngine>
 {
-  SymbolRegistry* registry;
-  std::unique_ptr<TradeBus> tradeBus;
-  std::unique_ptr<BookUpdateBus> bookBus;
-  std::unique_ptr<BarBus> barBus;
-  pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> bookPool;
-
-  // Per-strategy signal handlers (owned here, outlive strategies)
-  std::vector<std::unique_ptr<RunnerSignalHandler>> handlers;
-  // The one record of the orders at work, shared by every handler.
-  std::shared_ptr<ForwardedOrders> forwarded{std::make_shared<ForwardedOrders>()};
-  std::vector<BridgeStrategy*> strategies;
-  ReportedOrderEvents orderEvents;
-
-  // A strategy's consumer on the order-event bus: its own thread, like the
-  // ones the trade, book and bar buses give it.
-  struct OrderEventConsumer
-  {
-    LrvxLiveEngineImpl* engine;
-    BridgeStrategy* strategy;
-    // The strategy's consumer index on every bus of this engine.
-    uint32_t index;
-
-    void onQueuedOrderEvent(const QueuedOrderEvent& queued)
-    {
-      if (!queued.toEveryone && queued.owner != strategy->id())
-      {
-        return;
-      }
-      engine->awaitMarketData(index, queued.marketHead);
-      if (queued.toEveryone)
-      {
-        strategy->onOrderEvent(queued.event);
-      }
-      else
-      {
-        engine->orderEvents.deliverOwned(strategy, queued.event);
-      }
-    }
-  };
-  using OrderEventBus = EventBus<QueuedOrderEvent>;
-  std::unique_ptr<OrderEventBus> orderBus;
-  std::vector<std::unique_ptr<OrderEventConsumer>> orderConsumers;
-
-  // Latest pre-trade hooks attached to this engine. Stored here (rather
-  // than only on the handlers) so newly-added strategies inherit the
-  // existing setting. Caller owns the *Impl objects; we hold non-owning ptrs.
-  std::atomic<LrvxRiskManagerImpl*> riskManager{nullptr};
-  std::atomic<LrvxKillSwitchImpl*> killSwitch{nullptr};
-  std::atomic<LrvxOrderValidatorImpl*> orderValidator{nullptr};
-  std::atomic<LrvxPnLTrackerImpl*> pnlTracker{nullptr};
-  std::atomic<LrvxStorageSinkImpl*> storageSink{nullptr};
-  std::atomic<LrvxMarketDataRecorderImpl*> recorder{nullptr};
-  std::atomic<bool> recorderRunning{false};
-  std::atomic<LrvxExecutorImpl*> executor{nullptr};
-  std::atomic<bool> executorRunning{false};
-
-  explicit LrvxLiveEngineImpl(SymbolRegistry* reg)
-      : registry(reg),
-        tradeBus(std::make_unique<TradeBus>()),
-        bookBus(std::make_unique<BookUpdateBus>()),
-        barBus(std::make_unique<BarBus>()),
-        orderBus(std::make_unique<OrderEventBus>())
-  {
-    // A fill reported just before stop() still reaches its strategy.
-    orderBus->enableDrainOnStop();
-  }
-
-  // Holds an order event back until consumer `index` has been handed the
-  // market data published before the event was reported. A bus that is not
-  // running or whose consumer has failed is not waited for.
-  void awaitMarketData(uint32_t index, const std::array<int64_t, 3>& head) const
-  {
-    const auto passed = [index](const auto& bus, int64_t seq)
-    {
-      return !bus.running() || bus.consumerFailed(index) || bus.consumedThrough(index) >= seq;
-    };
-    BusyBackoff backoff;
-    while (!(passed(*tradeBus, head[0]) && passed(*bookBus, head[1]) &&
-             passed(*barBus, head[2])))
-    {
-      backoff.pause();
-    }
-  }
-
-  // Queues the event for the strategies' order-event consumers. With the
-  // engine not running there is no consumer thread, and the event is
-  // delivered on the calling thread.
-  void reportOrderEvent(const OrderEvent& ev)
-  {
-    // On the calling thread, so that a Modify emitted from now on is judged
-    // against what is left.
-    forwarded->countFill(ev.order.id, ev.fillQty);
-    const std::optional<SubscriberId> owner = orderEvents.ownerOf(ev.order.id, *forwarded);
-    QueuedOrderEvent queued;
-    queued.event = ev;
-    queued.owner = owner.value_or(SubscriberId{});
-    queued.toEveryone = !owner.has_value();
-    queued.marketHead = {tradeBus->claimedThrough(), bookBus->claimedThrough(),
-                         barBus->claimedThrough()};
-    if (orderBus->publish(std::move(queued)) < 0)
-    {
-      orderEvents.deliver(strategies, *forwarded, ev);
-    }
-  }
-
-  // Returns once every consumer in service has handled everything published
-  // so far on the four buses, including what those callbacks published in
-  // turn. Returns at once when the engine is not running.
-  void drain() const
-  {
-    const auto heads = [this]
-    {
-      return std::array<int64_t, 4>{tradeBus->claimedThrough(), bookBus->claimedThrough(),
-                                    barBus->claimedThrough(), orderBus->claimedThrough()};
-    };
-    const auto consumed = [](const auto& bus, int64_t seq)
-    {
-      const uint32_t n = bus.consumerCount();
-      for (uint32_t i = 0; i < n; ++i)
-      {
-        if (!bus.consumerFailed(i) && bus.consumedThrough(i) < seq)
-        {
-          return false;
-        }
-      }
-      return true;
-    };
-    BusyBackoff backoff;
-    for (;;)
-    {
-      if (!orderBus->running())
-      {
-        return;
-      }
-      const auto before = heads();
-      if (consumed(*tradeBus, before[0]) && consumed(*bookBus, before[1]) &&
-          consumed(*barBus, before[2]) && consumed(*orderBus, before[3]) && heads() == before)
-      {
-        return;
-      }
-      backoff.pause();
-    }
-  }
-
-  void addStrategy(BridgeStrategy* s, LrvxOnSignalCallback cb, void* ud)
-  {
-    requireAttachableId(strategies, s);
-    auto h = std::make_unique<RunnerSignalHandler>(cb, ud, forwarded);
-    h->setRiskManager(riskManager.load(std::memory_order_acquire));
-    h->setKillSwitch(killSwitch.load(std::memory_order_acquire));
-    h->setOrderValidator(orderValidator.load(std::memory_order_acquire));
-    h->setPnLTracker(pnlTracker.load(std::memory_order_acquire));
-    h->setStorageSink(storageSink.load(std::memory_order_acquire));
-    h->setExecutor(executor.load(std::memory_order_acquire));
-    s->setSignalHandler(h.get());
-    orderEvents.attach(s);
-    handlers.push_back(std::move(h));
-    tradeBus->subscribe(s);
-    bookBus->subscribe(s);
-    barBus->subscribe(s);
-    orderConsumers.push_back(std::make_unique<OrderEventConsumer>(
-        OrderEventConsumer{this, s, static_cast<uint32_t>(strategies.size())}));
-    // Parked: order events are rare next to market data, and a fourth
-    // spinning consumer per strategy would cost more than their wake-up.
-    orderBus->subscribeStatic(orderConsumers.back().get(), true, OrderEventBus::WaitMode::PARKED);
-    strategies.push_back(s);
-  }
-
-  // Update the pre-trade hooks on every existing handler and remember the
-  // setting so subsequently-added strategies inherit it.
-  void setRiskManager(LrvxRiskManagerImpl* rm)
-  {
-    forwarded->changeGate(ForwardedOrders::kRiskManager, rm != nullptr,
-                          [&]
-                          {
-                            riskManager.store(rm, std::memory_order_release);
-                            for (auto& h : handlers)
-                            {
-                              h->setRiskManager(rm);
-                            }
-                          });
-  }
-  void setKillSwitch(LrvxKillSwitchImpl* ks)
-  {
-    forwarded->changeGate(ForwardedOrders::kKillSwitch, ks != nullptr,
-                          [&]
-                          {
-                            killSwitch.store(ks, std::memory_order_release);
-                            for (auto& h : handlers)
-                            {
-                              h->setKillSwitch(ks);
-                            }
-                          });
-  }
-  void setOrderValidator(LrvxOrderValidatorImpl* ov)
-  {
-    forwarded->changeGate(ForwardedOrders::kOrderValidator, ov != nullptr,
-                          [&]
-                          {
-                            orderValidator.store(ov, std::memory_order_release);
-                            for (auto& h : handlers)
-                            {
-                              h->setOrderValidator(ov);
-                            }
-                          });
-  }
-  void setPnLTracker(LrvxPnLTrackerImpl* p)
-  {
-    pnlTracker.store(p, std::memory_order_release);
-    for (auto& h : handlers)
-    {
-      h->setPnLTracker(p);
-    }
-  }
-  void setStorageSink(LrvxStorageSinkImpl* s)
-  {
-    storageSink.store(s, std::memory_order_release);
-    for (auto& h : handlers)
-    {
-      h->setStorageSink(s);
-    }
-  }
-
-  // Attach / detach a market data recorder. Lifecycle (on_start/on_stop)
-  // is balanced against engine.start()/stop(), mirroring runner semantics.
-  void setMarketDataRecorder(LrvxMarketDataRecorderImpl* r)
-  {
-    auto* prev = recorder.exchange(r, std::memory_order_acq_rel);
-    if (recorderRunning.load(std::memory_order_acquire))
-    {
-      if (prev != nullptr && prev->cb.on_stop != nullptr)
-      {
-        prev->cb.on_stop(prev->cb.user_data);
-      }
-      if (r != nullptr && r->cb.on_start != nullptr)
-      {
-        r->cb.on_start(r->cb.user_data);
-      }
-    }
-  }
-
-  // Attach / detach a binding-supplied executor. Updates every existing
-  // signal handler (each strategy has its own) and remembers the setting
-  // so subsequently-added strategies inherit it. Lifecycle balanced
-  // against engine.start()/stop().
-  void setExecutor(LrvxExecutorImpl* e)
-  {
-    LrvxExecutorImpl* prev = nullptr;
-    forwarded->changeExecutor(e != nullptr,
-                              [&]
-                              {
-                                prev = executor.exchange(e, std::memory_order_acq_rel);
-                                for (auto& h : handlers)
-                                {
-                                  h->setExecutor(e);
-                                }
-                              });
-    if (executorRunning.load(std::memory_order_acquire))
-    {
-      if (prev != nullptr && prev->cb.on_stop != nullptr)
-      {
-        prev->cb.on_stop(prev->cb.user_data);
-      }
-      if (e != nullptr && e->cb.on_start != nullptr)
-      {
-        e->cb.on_start(e->cb.user_data);
-      }
-    }
-  }
-
-  void start()
-  {
-    tradeBus->start();
-    bookBus->start();
-    barBus->start();
-    orderBus->start();
-    for (auto* s : strategies)
-    {
-      s->start();
-    }
-    recorderRunning.store(true, std::memory_order_release);
-    if (auto* r = recorder.load(std::memory_order_acquire);
-        r != nullptr && r->cb.on_start != nullptr)
-    {
-      r->cb.on_start(r->cb.user_data);
-    }
-    executorRunning.store(true, std::memory_order_release);
-    if (auto* e = executor.load(std::memory_order_acquire);
-        e != nullptr && e->cb.on_start != nullptr)
-    {
-      e->cb.on_start(e->cb.user_data);
-    }
-  }
-
-  void stop()
-  {
-    // First, while the market-data consumers it may be waiting for still run.
-    orderBus->stop();
-    tradeBus->stop();
-    bookBus->stop();
-    barBus->stop();
-    // The consumer threads are gone, so on_stop is the last callback of this
-    // run and the only one in progress, unless order events are still being
-    // reported: those now run on the threads that report them.
-    if (auto* e = executor.load(std::memory_order_acquire);
-        e != nullptr && e->cb.on_stop != nullptr)
-    {
-      e->cb.on_stop(e->cb.user_data);
-    }
-    executorRunning.store(false, std::memory_order_release);
-    if (auto* r = recorder.load(std::memory_order_acquire);
-        r != nullptr && r->cb.on_stop != nullptr)
-    {
-      r->cb.on_stop(r->cb.user_data);
-    }
-    recorderRunning.store(false, std::memory_order_release);
-    for (auto* s : strategies)
-    {
-      s->stop();
-    }
-  }
-
-  void publishTrade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)
-  {
-    TradeEvent ev{};
-    ev.trade.symbol = symbol;
-    ev.trade.price = Price::fromDouble(price);
-    ev.trade.quantity = Quantity::fromDouble(qty);
-    ev.trade.isBuy = is_buy;
-    ev.trade.exchangeTsNs = UnixNanos(ts_ns);
-    tradeBus->publish(ev);
-
-    // Recorder runs on the publisher thread (caller), before publish
-    // becomes visible to consumer-side strategies. This mirrors "the
-    // engine is being fed this event"; consumer-side timing isn't part
-    // of the recorder contract.
-    if (auto* r = recorder.load(std::memory_order_acquire);
-        r != nullptr && r->cb.on_trade != nullptr)
-    {
-      LrvxTradeData td{};
-      td.symbol = symbol;
-      td.price_raw = ev.trade.price.raw();
-      td.quantity_raw = ev.trade.quantity.raw();
-      td.is_buy = is_buy ? 1 : 0;
-      td.exchange_ts_ns = ts_ns;
-      r->cb.on_trade(r->cb.user_data, &td);
-    }
-  }
-
-  void publishBookSnapshot(uint32_t symbol,
-                           const double* bid_prices, const double* bid_qtys, uint32_t n_bids,
-                           const double* ask_prices, const double* ask_qtys, uint32_t n_asks,
-                           int64_t ts_ns)
-  {
-    auto evOpt = bookPool.acquire();
-    if (!evOpt)
-    {
-      return;
-    }
-    auto& ev = *evOpt;
-    ev->update.symbol = symbol;
-    ev->update.type = BookUpdateType::SNAPSHOT;
-    ev->update.exchangeTsNs = UnixNanos(ts_ns);
-    ev->update.bids.clear();
-    ev->update.asks.clear();
-    for (uint32_t i = 0; i < n_bids; ++i)
-    {
-      ev->update.bids.push_back({Price::fromDouble(bid_prices[i]),
-                                 Quantity::fromDouble(bid_qtys[i])});
-    }
-    for (uint32_t i = 0; i < n_asks; ++i)
-    {
-      ev->update.asks.push_back({Price::fromDouble(ask_prices[i]),
-                                 Quantity::fromDouble(ask_qtys[i])});
-    }
-
-    // Mirror to recorder before publish — see publishTrade comment.
-    mirrorBookToRecorder(recorder.load(std::memory_order_acquire), *ev, symbol,
-                         n_bids, n_asks, ts_ns);
-
-    bookBus->publish(std::move(evOpt.value()));
-  }
-
-  void publishBookTop(uint32_t symbol,
-                      bool has_bid, double bid_price, double bid_qty,
-                      bool has_ask, double ask_price, double ask_qty,
-                      int64_t ts_ns)
-  {
-    auto evOpt = bookPool.acquire();
-    if (!evOpt)
-    {
-      return;
-    }
-    auto& ev = *evOpt;
-    ev->update.symbol = symbol;
-    ev->update.type = BookUpdateType::TOP_OF_BOOK;
-    ev->update.exchangeTsNs = UnixNanos(ts_ns);
-    ev->update.bids.clear();
-    ev->update.asks.clear();
-    if (has_bid)
-    {
-      ev->update.bids.push_back({Price::fromDouble(bid_price), Quantity::fromDouble(bid_qty)});
-    }
-    if (has_ask)
-    {
-      ev->update.asks.push_back({Price::fromDouble(ask_price), Quantity::fromDouble(ask_qty)});
-    }
-
-    mirrorBookToRecorder(recorder.load(std::memory_order_acquire), *ev, symbol,
-                         static_cast<uint32_t>(ev->update.bids.size()),
-                         static_cast<uint32_t>(ev->update.asks.size()), ts_ns);
-
-    bookBus->publish(std::move(evOpt.value()));
-  }
-
-  void publishBar(uint32_t symbol, uint8_t bar_type, uint64_t bar_type_param,
-                  double open, double high, double low, double close,
-                  double volume, double buy_volume,
-                  int64_t start_time_ns, int64_t end_time_ns,
-                  uint8_t close_reason)
-  {
-    BarEvent ev{};
-    ev.symbol = symbol;
-    ev.barType = static_cast<BarType>(bar_type);
-    ev.barTypeParam = bar_type_param;
-    ev.bar.open = Price::fromDouble(open);
-    ev.bar.high = Price::fromDouble(high);
-    ev.bar.low = Price::fromDouble(low);
-    ev.bar.close = Price::fromDouble(close);
-    ev.bar.volume = Volume::fromDouble(volume);
-    ev.bar.buyVolume = Volume::fromDouble(buy_volume);
-    ev.bar.startTime = TimePoint{std::chrono::nanoseconds{start_time_ns}};
-    ev.bar.endTime = TimePoint{std::chrono::nanoseconds{end_time_ns}};
-    ev.bar.reason = static_cast<BarCloseReason>(close_reason);
-    barBus->publish(ev);
-  }
 };
 
 static LrvxLiveEngineImpl* toLiveEngine(LrvxLiveEngineHandle h)
@@ -4648,15 +3203,20 @@ class OhlcvBacktestReader : public replay::IMultiSegmentReader
 // LrvxKillSwitchImpl / LrvxOrderValidatorImpl / LrvxPnLTrackerImpl
 // into engine-side I* interfaces so the new BacktestRunner setters
 // (which are C++-typed) accept the existing C ABI handles bindings
-// already create. The live runner doesn't need this bridge — it
-// gates at signal-level inside RunnerSignalHandler — but the
-// engine-level BacktestRunner takes Order-shaped callbacks, so we
+// already create. The live hosts don't need this bridge: their gates
+// judge a signal (see toGate). BacktestRunner's take an Order, so we
 // build a LrvxSignal from the Order and forward.
 // ──────────────────────────────────────────────────────────────
 
+// An iceberg order has a wire code of its own and no signal that places it.
 inline LrvxSignal orderToLrvxSignal(const Order& order) noexcept
 {
-  return orderToLrvxSignal(packOrder(order), order.trailingCallbackRate);
+  LrvxSignal fs = toLrvxSignal(signalFromOrder(order));
+  if (order.type == OrderType::ICEBERG)
+  {
+    fs.order_type = LRVX_SIGNAL_TYPE_ICEBERG;
+  }
+  return fs;
 }
 
 class CapiBacktestRiskManager : public lrvx::IRiskManager
@@ -4824,7 +3384,7 @@ struct LrvxBacktestRunnerImpl
       executorAdapter.reset();
       return;
     }
-    executorAdapter = std::make_unique<CapiExecutor>(impl);
+    executorAdapter = std::make_unique<CapiExecutor>(TrackerRegistry<LrvxExecutorImpl>::lookup(impl));
     runner->setExecutor(executorAdapter.get());
   }
 
@@ -5523,8 +4083,7 @@ LrvxRunnerHandle lrvx_runner_create(LrvxRegistryHandle registry,
                                     void* user_data)
 {
   LRVX_CAPI_ENTER(registry);
-  return static_cast<LrvxRunnerHandle>(
-      new LrvxRunnerImpl(toRegistry(registry), on_signal, user_data));
+  return static_cast<LrvxRunnerHandle>(new LrvxRunnerImpl(toOnSignal(on_signal, user_data)));
   LRVX_CAPI_LEAVE;
 }
 
@@ -5595,9 +4154,9 @@ uint8_t lrvx_runner_seed_position(LrvxRunnerHandle runner, LrvxStrategyHandle st
 {
   LRVX_CAPI_ENTER(runner);
   LRVX_CAPI_REQUIRE(strategy);
-  toRunner(runner)->orderEvents.seed(toStrategy(strategy), symbol,
-                                     Quantity::fromRaw(position_raw),
-                                     Price::fromRaw(avg_entry_price_raw));
+  toRunner(runner)->host.seedPosition(*toStrategy(strategy), symbol,
+                                      Quantity::fromRaw(position_raw),
+                                      Price::fromRaw(avg_entry_price_raw));
   return 1;
   LRVX_CAPI_LEAVE;
 }
@@ -5608,9 +4167,9 @@ uint8_t lrvx_live_engine_seed_position(LrvxLiveEngineHandle engine, LrvxStrategy
 {
   LRVX_CAPI_ENTER(engine);
   LRVX_CAPI_REQUIRE(strategy);
-  toLiveEngine(engine)->orderEvents.seed(toStrategy(strategy), symbol,
-                                         Quantity::fromRaw(position_raw),
-                                         Price::fromRaw(avg_entry_price_raw));
+  toLiveEngine(engine)->host.seedPosition(*toStrategy(strategy), symbol,
+                                          Quantity::fromRaw(position_raw),
+                                          Price::fromRaw(avg_entry_price_raw));
   return 1;
   LRVX_CAPI_LEAVE;
 }
@@ -5626,7 +4185,7 @@ int32_t lrvx_order_trailing_bps(const LrvxOrder* order)
 void lrvx_runner_order_closed(LrvxRunnerHandle runner, uint64_t order_id)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  toRunner(runner)->handler.forwarded().erase(order_id);
+  toRunner(runner)->host.orderClosed(order_id);
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5634,10 +4193,7 @@ void lrvx_runner_on_order_event(LrvxRunnerHandle runner, const LrvxOrderEventDat
 {
   LRVX_CAPI_ENTER_VOID(runner);
   LRVX_CAPI_REQUIRE_VOID(event);
-  auto* impl = toRunner(runner);
-  const OrderEvent ev = ReportedOrderEvents::toEvent(*event);
-  impl->handler.forwarded().countFill(ev.order.id, ev.fillQty);
-  impl->orderEvents.deliver(impl->strategies, impl->handler.forwarded(), ev);
+  toRunner(runner)->host.onOrderEvent(toOrderEvent(*event));
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5655,14 +4211,14 @@ void lrvx_runner_attach_trace_recorder(LrvxRunnerHandle runner, LrvxRunRecorderH
   LRVX_CAPI_ENTER_VOID(runner);
   // recorder is a `lrvx::run::TraceRecorder*` (from
   // `lrvx_run_recorder_create`) or NULL to detach.
-  toRunner(runner)->attachTraceRecorder(static_cast<void*>(recorder));
+  toRunner(runner)->attachTraceRecorder(static_cast<lrvx::run::TraceRecorder*>(recorder));
   LRVX_CAPI_LEAVE_VOID;
 }
 
 void lrvx_runner_set_trace_feed_ts_ns(LrvxRunnerHandle runner, int64_t feed_ts_ns)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  toRunner(runner)->setTraceFeedTsNs(feed_ts_ns);
+  toRunner(runner)->host.signals().setTraceFeedTsNs(feed_ts_ns);
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5672,7 +4228,8 @@ void lrvx_runner_trace_order_event(LrvxRunnerHandle runner, uint64_t order_id,
                                    int64_t price_raw, int64_t qty_raw, uint32_t flags)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  auto* rec = toRunner(runner)->traceRecorder();
+  SignalPath& signals = toRunner(runner)->host.signals();
+  const auto rec = signals.traceRecorder();
   if (!rec)
   {
     return;
@@ -5681,7 +4238,7 @@ void lrvx_runner_trace_order_event(LrvxRunnerHandle runner, uint64_t order_id,
   e.run_ts_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::system_clock::now().time_since_epoch())
                     .count();
-  e.feed_ts_ns = toRunner(runner)->traceFeedTsNs();
+  e.feed_ts_ns = signals.traceFeedTsNs();
   e.order_id = order_id;
   e.parent_signal_id = parent_signal_id;
   e.symbol_id = symbol_id;
@@ -5700,7 +4257,8 @@ void lrvx_runner_trace_fill(LrvxRunnerHandle runner, uint64_t order_id, uint64_t
                             uint32_t symbol_id, uint8_t side, uint8_t liquidity)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  auto* rec = toRunner(runner)->traceRecorder();
+  SignalPath& signals = toRunner(runner)->host.signals();
+  const auto rec = signals.traceRecorder();
   if (!rec)
   {
     return;
@@ -5709,7 +4267,7 @@ void lrvx_runner_trace_fill(LrvxRunnerHandle runner, uint64_t order_id, uint64_t
   f.run_ts_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::system_clock::now().time_since_epoch())
                     .count();
-  f.feed_ts_ns = toRunner(runner)->traceFeedTsNs();
+  f.feed_ts_ns = signals.traceFeedTsNs();
   f.order_id = order_id;
   f.fill_id = fill_id;
   f.price_raw = price_raw;
@@ -5725,14 +4283,14 @@ void lrvx_runner_trace_fill(LrvxRunnerHandle runner, uint64_t order_id, uint64_t
 void lrvx_runner_start(LrvxRunnerHandle runner)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  toRunner(runner)->start();
+  toRunner(runner)->host.start();
   LRVX_CAPI_LEAVE_VOID;
 }
 
 void lrvx_runner_stop(LrvxRunnerHandle runner)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  toRunner(runner)->stop();
+  toRunner(runner)->host.stop();
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5741,7 +4299,8 @@ void lrvx_runner_on_trade(LrvxRunnerHandle runner, uint32_t symbol,
                           int64_t exchange_ts_ns)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  toRunner(runner)->onTrade(symbol, price, qty, is_buy != 0, exchange_ts_ns);
+  toRunner(runner)->host.onTrade(
+      toTradeEvent(symbol, price, qty, is_buy != 0, exchange_ts_ns));
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5753,10 +4312,11 @@ void lrvx_runner_on_book_snapshot(LrvxRunnerHandle runner, uint32_t symbol,
                                   int64_t exchange_ts_ns)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  toRunner(runner)->onBookSnapshot(symbol,
-                                   bid_prices, bid_qtys, n_bids,
-                                   ask_prices, ask_qtys, n_asks,
-                                   exchange_ts_ns);
+  auto* impl = toRunner(runner);
+  BookUpdateEvent ev(&impl->bookMemory);
+  fillBookSnapshot(ev.update, symbol, bid_prices, bid_qtys, n_bids, ask_prices, ask_qtys, n_asks,
+                   exchange_ts_ns);
+  impl->host.onBookUpdate(ev);
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5766,8 +4326,11 @@ void lrvx_runner_on_book_top(LrvxRunnerHandle runner, uint32_t symbol,
                              int64_t exchange_ts_ns)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  toRunner(runner)->onBookTop(symbol, has_bid != 0, bid_price, bid_qty,
-                              has_ask != 0, ask_price, ask_qty, exchange_ts_ns);
+  auto* impl = toRunner(runner);
+  BookUpdateEvent ev(&impl->bookMemory);
+  fillBookTop(ev.update, symbol, has_bid != 0, bid_price, bid_qty, has_ask != 0, ask_price,
+              ask_qty, exchange_ts_ns);
+  impl->host.onBookUpdate(ev);
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5779,9 +4342,9 @@ void lrvx_runner_on_bar(LrvxRunnerHandle runner, uint32_t symbol,
                         uint8_t close_reason)
 {
   LRVX_CAPI_ENTER_VOID(runner);
-  toRunner(runner)->onBar(symbol, bar_type, bar_type_param,
-                          open, high, low, close, volume, buy_volume,
-                          start_time_ns, end_time_ns, close_reason);
+  toRunner(runner)->host.onBar(toBarEvent(symbol, bar_type, bar_type_param, open, high, low, close,
+                                          volume, buy_volume, start_time_ns, end_time_ns,
+                                          close_reason));
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5792,7 +4355,7 @@ void lrvx_runner_on_bar(LrvxRunnerHandle runner, uint32_t symbol,
 LrvxLiveEngineHandle lrvx_live_engine_create(LrvxRegistryHandle registry)
 {
   LRVX_CAPI_ENTER(registry);
-  return static_cast<LrvxLiveEngineHandle>(new LrvxLiveEngineImpl(toRegistry(registry)));
+  return static_cast<LrvxLiveEngineHandle>(new LrvxLiveEngineImpl);
   LRVX_CAPI_LEAVE;
 }
 
@@ -5810,7 +4373,7 @@ void lrvx_live_engine_add_strategy(LrvxLiveEngineHandle engine,
 {
   LRVX_CAPI_ENTER_VOID(engine);
   LRVX_CAPI_REQUIRE_VOID(strategy);
-  toLiveEngine(engine)->addStrategy(toStrategy(strategy), on_signal, user_data);
+  toLiveEngine(engine)->addStrategy(toStrategy(strategy), toOnSignal(on_signal, user_data));
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5878,7 +4441,7 @@ void lrvx_live_engine_set_executor(LrvxLiveEngineHandle engine,
 void lrvx_live_engine_order_closed(LrvxLiveEngineHandle engine, uint64_t order_id)
 {
   LRVX_CAPI_ENTER_VOID(engine);
-  toLiveEngine(engine)->forwarded->erase(order_id);
+  toLiveEngine(engine)->host.orderClosed(order_id);
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5886,28 +4449,28 @@ void lrvx_live_engine_on_order_event(LrvxLiveEngineHandle engine, const LrvxOrde
 {
   LRVX_CAPI_ENTER_VOID(engine);
   LRVX_CAPI_REQUIRE_VOID(event);
-  toLiveEngine(engine)->reportOrderEvent(ReportedOrderEvents::toEvent(*event));
+  toLiveEngine(engine)->host.reportOrderEvent(toOrderEvent(*event));
   LRVX_CAPI_LEAVE_VOID;
 }
 
 void lrvx_live_engine_drain(LrvxLiveEngineHandle engine)
 {
   LRVX_CAPI_ENTER_VOID(engine);
-  toLiveEngine(engine)->drain();
+  toLiveEngine(engine)->host.drain();
   LRVX_CAPI_LEAVE_VOID;
 }
 
 void lrvx_live_engine_start(LrvxLiveEngineHandle engine)
 {
   LRVX_CAPI_ENTER_VOID(engine);
-  toLiveEngine(engine)->start();
+  toLiveEngine(engine)->host.start();
   LRVX_CAPI_LEAVE_VOID;
 }
 
 void lrvx_live_engine_stop(LrvxLiveEngineHandle engine)
 {
   LRVX_CAPI_ENTER_VOID(engine);
-  toLiveEngine(engine)->stop();
+  toLiveEngine(engine)->host.stop();
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5917,7 +4480,8 @@ void lrvx_live_engine_publish_trade(LrvxLiveEngineHandle engine,
                                     int64_t exchange_ts_ns)
 {
   LRVX_CAPI_ENTER_VOID(engine);
-  toLiveEngine(engine)->publishTrade(symbol, price, qty, is_buy != 0, exchange_ts_ns);
+  toLiveEngine(engine)->host.publishTrade(
+      toTradeEvent(symbol, price, qty, is_buy != 0, exchange_ts_ns));
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5932,10 +4496,13 @@ void lrvx_live_engine_publish_book_snapshot(LrvxLiveEngineHandle engine,
                                             int64_t exchange_ts_ns)
 {
   LRVX_CAPI_ENTER_VOID(engine);
-  toLiveEngine(engine)->publishBookSnapshot(symbol,
-                                            bid_prices, bid_qtys, n_bids,
-                                            ask_prices, ask_qtys, n_asks,
-                                            exchange_ts_ns);
+  LiveEngine& host = toLiveEngine(engine)->host;
+  if (auto ev = host.acquireBook())
+  {
+    fillBookSnapshot((*ev)->update, symbol, bid_prices, bid_qtys, n_bids, ask_prices, ask_qtys,
+                     n_asks, exchange_ts_ns);
+    host.publishBook(std::move(*ev));
+  }
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5945,8 +4512,13 @@ void lrvx_live_engine_publish_book_top(LrvxLiveEngineHandle engine, uint32_t sym
                                        int64_t exchange_ts_ns)
 {
   LRVX_CAPI_ENTER_VOID(engine);
-  toLiveEngine(engine)->publishBookTop(symbol, has_bid != 0, bid_price, bid_qty,
-                                       has_ask != 0, ask_price, ask_qty, exchange_ts_ns);
+  LiveEngine& host = toLiveEngine(engine)->host;
+  if (auto ev = host.acquireBook())
+  {
+    fillBookTop((*ev)->update, symbol, has_bid != 0, bid_price, bid_qty, has_ask != 0, ask_price,
+                ask_qty, exchange_ts_ns);
+    host.publishBook(std::move(*ev));
+  }
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5959,9 +4531,9 @@ void lrvx_live_engine_publish_bar(LrvxLiveEngineHandle engine,
                                   uint8_t close_reason)
 {
   LRVX_CAPI_ENTER_VOID(engine);
-  toLiveEngine(engine)->publishBar(symbol, bar_type, bar_type_param,
-                                   open, high, low, close, volume, buy_volume,
-                                   start_time_ns, end_time_ns, close_reason);
+  toLiveEngine(engine)->host.publishBar(toBarEvent(symbol, bar_type, bar_type_param, open, high,
+                                                   low, close, volume, buy_volume, start_time_ns,
+                                                   end_time_ns, close_reason));
   LRVX_CAPI_LEAVE_VOID;
 }
 

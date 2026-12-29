@@ -35,6 +35,42 @@ enum class SignalType : uint8_t
   WithdrawLiquidity
 };
 
+// The name a signal goes by in a captured trace and in the reason for a
+// refusal.
+constexpr const char* signalTypeName(SignalType type) noexcept
+{
+  switch (type)
+  {
+    case SignalType::Market:
+      return "market";
+    case SignalType::Limit:
+      return "limit";
+    case SignalType::Cancel:
+      return "cancel";
+    case SignalType::CancelAll:
+      return "cancel_all";
+    case SignalType::Modify:
+      return "modify";
+    case SignalType::StopMarket:
+      return "stop_market";
+    case SignalType::StopLimit:
+      return "stop_limit";
+    case SignalType::TakeProfitMarket:
+      return "take_profit_market";
+    case SignalType::TakeProfitLimit:
+      return "take_profit_limit";
+    case SignalType::TrailingStop:
+      return "trailing_stop";
+    case SignalType::OCO:
+      return "oco";
+    case SignalType::ProvideLiquidity:
+      return "provide_liquidity";
+    case SignalType::WithdrawLiquidity:
+      return "withdraw_liquidity";
+  }
+  return "unknown";
+}
+
 struct Signal
 {
   SignalType type{SignalType::Market};
