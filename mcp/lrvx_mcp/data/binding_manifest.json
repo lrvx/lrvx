@@ -21050,6 +21050,11 @@
         },
         {
           "kind": "method",
+          "name": "checkDependencies",
+          "parent": "IndicatorGraph"
+        },
+        {
+          "kind": "method",
           "name": "close",
           "parent": "IndicatorGraph"
         },
@@ -21115,7 +21120,22 @@
         },
         {
           "kind": "method",
+          "name": "setNode",
+          "parent": "IndicatorGraph"
+        },
+        {
+          "kind": "method",
           "name": "step",
+          "parent": "IndicatorGraph"
+        },
+        {
+          "kind": "method",
+          "name": "throwCircularDependency",
+          "parent": "IndicatorGraph"
+        },
+        {
+          "kind": "method",
+          "name": "throwUnknownNode",
           "parent": "IndicatorGraph"
         },
         {
