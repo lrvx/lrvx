@@ -15,7 +15,11 @@
 // This binary replaces the global operator new with a counter, which is why it
 // is a separate executable rather than a case in a shared test binary.
 
+#include "lrvx/aggregator/custom/footprint_bar.h"
+#include "lrvx/aggregator/custom/market_profile.h"
+#include "lrvx/aggregator/custom/volume_profile.h"
 #include "lrvx/book/events/book_update_event.h"
+#include "lrvx/book/events/trade_event.h"
 #include "lrvx/engine/abstract_market_data_subscriber.h"
 #include "lrvx/util/eventing/event_bus.h"
 #include "lrvx/util/memory/pool.h"
@@ -260,4 +264,127 @@ TEST(HotPathAllocation, ArenaHeapFallbackIsCounted)
       << "arena fell back to the heap without counting it";
   EXPECT_GT(pool->upstreamBytes(), 0u);
   EXPECT_GE(memory::CountingResource::totalAllocations(), pool->upstreamAllocations());
+}
+
+namespace
+{
+
+constexpr int kProfileLevels = 64;
+constexpr int kProfilePeriods = 26;
+
+// Every level in every expected period, from the middle of the range outwards.
+template <typename Profile>
+void trade(Profile& profile, int levels)
+{
+  for (int period = 0; period < kProfilePeriods; ++period)
+  {
+    for (int i = 0; i < levels; ++i)
+    {
+      const int offset = i % 2 == 0 ? i / 2 : -(i + 1) / 2;
+      TradeEvent ev;
+      ev.trade.price = Price::fromDouble(1000 + offset);
+      ev.trade.quantity = Quantity::fromDouble(1 + i % 5);
+      ev.trade.isBuy = i % 3 == 0;
+      ev.trade.exchangeTsNs = UnixNanos::fromRaw(period * 1'800'000'000'000);
+      profile.addTrade(ev);
+    }
+  }
+}
+
+// Everything that answers without a container of its own.
+template <typename Profile>
+int64_t readAll(const Profile& profile)
+{
+  int64_t sum = 0;
+  if constexpr (requires { profile.poc(); })
+  {
+    sum += profile.poc().raw() + profile.valueAreaHigh().raw() + profile.valueAreaLow().raw();
+  }
+  if constexpr (requires { profile.currentPeriod(); })
+  {
+    sum += profile.initialBalanceHigh().raw() + profile.initialBalanceLow().raw() +
+           profile.highPrice().raw() + profile.lowPrice().raw() +
+           (profile.isPoorHigh() ? 1 : 0) + (profile.isPoorLow() ? 1 : 0);
+  }
+  for (int price = 900; price < 1100; ++price)
+  {
+    if constexpr (requires { profile.volumeAt(Price{}); })
+    {
+      sum += profile.volumeAt(Price::fromDouble(price)).raw();
+    }
+    else
+    {
+      sum += profile.levelAt(Price::fromDouble(price)) != nullptr ? 1 : 0;
+    }
+  }
+  return sum;
+}
+
+template <typename Profile>
+class ProfileAllocation : public ::testing::Test
+{
+};
+
+using ProfileTypes = ::testing::Types<VolumeProfile<kProfileLevels>, FootprintBar<kProfileLevels>,
+                                      MarketProfile<kProfileLevels, kProfilePeriods>>;
+TYPED_TEST_SUITE(ProfileAllocation, ProfileTypes);
+
+}  // namespace
+
+TYPED_TEST(ProfileAllocation, NothingUpToTheExpectedLevels)
+{
+  SKIP_UNDER_SANITIZER();
+  TypeParam profile;
+  int64_t sum = 0;
+  {
+    CountingScope counting;
+    trade(profile, kProfileLevels);
+    sum = readAll(profile);
+    EXPECT_EQ(counting.count(), 0);
+  }
+  EXPECT_NE(sum, 0);
+  ASSERT_EQ(profile.numLevels(), static_cast<size_t>(kProfileLevels));
+
+  // Guard the guard: growing past the expected levels has to be counted.
+  {
+    CountingScope counting;
+    trade(profile, 10 * kProfileLevels);
+    EXPECT_GT(counting.count(), 0);
+  }
+  ASSERT_EQ(profile.numLevels(), static_cast<size_t>(10 * kProfileLevels));
+
+  {
+    CountingScope counting;
+    sum = readAll(profile);
+    EXPECT_EQ(counting.count(), 0) << "reading a grown profile allocated";
+  }
+  EXPECT_NE(sum, 0);
+}
+
+TYPED_TEST(ProfileAllocation, TheMemoryStaysAfterClear)
+{
+  SKIP_UNDER_SANITIZER();
+  TypeParam profile;
+  trade(profile, 10 * kProfileLevels);
+  {
+    CountingScope counting;
+    profile.clear();
+    trade(profile, 10 * kProfileLevels);
+    EXPECT_EQ(counting.count(), 0);
+  }
+  EXPECT_EQ(profile.numLevels(), static_cast<size_t>(10 * kProfileLevels));
+}
+
+TYPED_TEST(ProfileAllocation, NothingUpToTheExpectedLevelsInACopy)
+{
+  SKIP_UNDER_SANITIZER();
+  TypeParam original;
+  trade(original, 3);
+  TypeParam copy = original;
+  {
+    CountingScope counting;
+    trade(copy, kProfileLevels);
+    EXPECT_EQ(counting.count(), 0);
+  }
+  EXPECT_EQ(copy.numLevels(), static_cast<size_t>(kProfileLevels));
 }

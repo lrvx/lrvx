@@ -35,7 +35,7 @@ if (currentPrice < poc) {
 
 ### Value Area (VA)
 
-The price range containing 70% of total volume. Represents "fair value":
+The price range containing at least 70% of total volume. It starts at the POC and grows by the heavier of the two levels next to it. Represents "fair value":
 
 ```cpp
 Price vaLow = profile.valueAreaLow();
@@ -67,11 +67,13 @@ if (delta.raw() > 0) {
 ### Configuration
 
 ```cpp
-VolumeProfile<MaxLevels> profile;
+VolumeProfile<ExpectedLevels> profile;
 
 // Set tick size for price quantization
 profile.setTickSize(Price::fromDouble(1.0));
 ```
+
+`ExpectedLevels` (default 256) is how many levels get their memory when the profile is constructed. It is not a limit: a profile with more levels keeps all of them and allocates as it grows.
 
 ### Adding Trades
 
@@ -116,6 +118,8 @@ struct Level {
   Volume delta() const;       // buyVolume - sellVolume
 };
 ```
+
+A pointer to a level holds until a trade at a new price: past `ExpectedLevels` the levels move as the profile grows.
 
 ### Reset
 
@@ -189,12 +193,12 @@ void onSessionEnd() {
 
 | Operation | Complexity |
 |-----------|------------|
-| addTrade | O(n) worst case, O(1) average |
+| addTrade | O(1) at the price of the previous trade, O(log n) at another known price, O(n) at a new one |
 | poc | O(n) |
-| valueAreaLow/High | O(n log n) |
-| volumeAt | O(n) |
+| valueAreaLow/High | O(n) |
+| volumeAt | O(log n) |
 
-Where n = number of active price levels (≤ MaxLevels).
+Where n = number of active price levels.
 
 ## Example Output
 
