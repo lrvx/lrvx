@@ -16,8 +16,8 @@ Usage:
 
 Status code:
   0 — success
-  1 — argument error
-  2 — exchange / network error
+  1 — argument error or recorder write error
+  2 — exchange / network error or no data returned for range
   3 — quota cap exceeded (set --max-records to allow more)
 
 CCXT is needed only by this script, not by lrvx itself.
@@ -256,6 +256,24 @@ def main() -> int:
         }))
         return 2
 
+    if errors > 0:
+        print(json.dumps({
+            "error": f"recorder could not write {errors} record(s)",
+            "written_records": written,
+            "http_calls_made": http_calls,
+            "out_path": args.out,
+            "exchange": args.exchange,
+            "symbol": args.symbol,
+            "type": args.type,
+            "from_ms": from_ms,
+            "to_ms": to_ms,
+            "first_ts_ms": first_ts_ms,
+            "last_ts_ms": last_ts_ms,
+            "possible_gaps": possible_gaps,
+            "stats": stats,
+        }))
+        return 1
+
     if written == 0:
         print(json.dumps({
             "error": "the exchange returned no data for this range",
@@ -285,7 +303,7 @@ def main() -> int:
         "possible_gaps": possible_gaps,
         "stats": stats,
     }))
-    return 1 if errors > 0 else 0
+    return 0
 
 
 def _timeframe_minutes(tf: str) -> float:

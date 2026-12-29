@@ -65,6 +65,16 @@ class fakex:
                 {"id": str(i), "timestamp": T0 + i, "price": 100.0, "amount": 1.0, "side": "buy"}
                 for i in range(10)
             ]
+        elif symbol == "DISKERR/USDT":
+            import os, shutil
+            out = os.environ.get("BACKFILL_TEST_OUT")
+            if out and self.calls == 1 and os.path.isdir(out):
+                shutil.rmtree(out)
+                open(out, "w").close()
+            rows = [
+                {"id": str(i), "timestamp": T0 + i, "price": 100.0, "amount": 1.0, "side": "buy"}
+                for i in range(10)
+            ]
         else:
             rows = []
         return [r for r in rows if since <= r["timestamp"] <= since + HOUR][:limit]
@@ -87,6 +97,7 @@ def _run(tmp_path: Path, symbol: str, kind: str = "trades", *, from_: str = "202
     env = dict(
         os.environ,
         PYTHONPATH=os.pathsep.join([str(fake_dir), os.environ.get("PYTHONPATH", "")]),
+        BACKFILL_TEST_OUT=str(out),
     )
     proc = subprocess.run(
         [
@@ -168,3 +179,10 @@ def test_exchange_error_mid_run_exits_2_with_written_count(tmp_path: Path):
     assert "RuntimeError" in payload["error"]
     assert payload["written_records"] == 10
     assert len(lrvx.DataReader(str(out)).read_trades()) == 10
+
+
+def test_recorder_write_error_exits_1_and_reports_recorder_error(tmp_path: Path):
+    proc, payload, _ = _run(tmp_path, "DISKERR/USDT")
+    assert proc.returncode == 1
+    assert payload["stats"]["errors"] > 0
+    assert "recorder" in payload["error"].lower()
