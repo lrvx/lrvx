@@ -39,11 +39,11 @@ Output:
 
 ```
 backtest on btcusdt_sample.csv
-  return : -1.2103%
-  trades : 187  win=66.3%
-  sharpe : -4.5746
-  max DD : 1.5030%
-  net PnL: -121.0296
+  return : -0.1478%
+  trades : 10  win=20.0%
+  sharpe : -18.1046
+  max DD : 0.1478%
+  net PnL: -14.7771
   report : /path/to/my-strategy/report.html
 ```
 
@@ -52,8 +52,8 @@ The last line is an HTML report the template always writes next to
 browser.
 
 That is the actual result of an SMA(10/30) crossover on 500 minutes of
-BTC. 66% of trades closed in the green, but small wins do not pay for
-fees and the few losers — net result is a 1.2% drawdown. Useful as a
+BTC. Only 2 of the 10 trades closed in the green. The trades lost 8.76
+before fees, and the fees took 6.01 more. Useful as a
 sanity check and a baseline; also useful as a reminder that
 "SMA crossover" is not a strategy.
 

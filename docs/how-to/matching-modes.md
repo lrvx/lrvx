@@ -60,9 +60,13 @@ queue priority is part of the strategy.
 
 ## Configure
 
-The setter is on `SimulatedExecutor`. Set the model once at
-strategy startup; switching mid-run is allowed but only affects
-orders submitted after the call.
+The setter is on a `SimulatedExecutor` that you drive yourself. Set the
+model once, before the first order: the executor has one model, and a
+switch mid-run applies at once to the resting orders too.
+
+`BacktestRunner` does not take a `SimulatedExecutor`. A strategy gets its
+model from a [venue stack](realistic-backtest.md#attach-a-venuestack-to-backtestrunner):
+`full` in most of the stacks, `pro_rata_with_fifo` in `VenueStack.deribit`.
 
 ```python
 import lrvx

@@ -9,7 +9,7 @@ This page covers the write-then-read loop. Format details live in the [lrvxrun s
 - During a backtest, so the viewer can scrub through signals and orders alongside the input tape.
 - During paper trading, so a post-run diff confirms the strategy did what its expected output says it should.
 - During live trading, when you want a structured trace separate from the engine log.
-- Inside a `lrvx bundle pack` artifact as the canonical "expected output". The bundle CLI integration is a follow-up task; today the recorder takes any path.
+- Inside a `lrvx bundle pack` artifact as the canonical "expected output". `lrvx bundle pack` writes it to `expected.lrvxrun/`.
 
 ## Quick start
 
@@ -86,7 +86,7 @@ If a record was not triggered by a specific tape event (a periodic rebalance, an
 
 ## Reading back
 
-The reader returns parsed records in chronological order. If a run never wrote a given record kind, its accessor returns an empty list; the format does not require every segment file to exist.
+The reader returns parsed records in the order they were written. If a run never wrote a given record kind, its accessor returns an empty list; the format does not require every segment file to exist.
 
 ```python
 reader = TraceReader("run.lrvxrun")

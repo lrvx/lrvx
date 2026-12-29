@@ -135,10 +135,11 @@ random_pnls = np.array([
 p_value = float(np.mean(random_pnls >= base_pnl))
 print(f"Strategy PnL: {base_pnl:.2f}, p-value: {p_value:.4f}")
 
-# Confidence interval on per-trade PnLs
+# Confidence interval on per-trade PnLs. With fewer than about 100 trades
+# it comes out slightly too narrow.
 log_returns = np.diff(np.log(closes), prepend=np.log(closes[0]))
 signal_long = (fast > slow).astype(np.int8)
-signal_short = (fast < slow).astype(np.int8)
+signal_short = -(fast < slow).astype(np.int8)  # -1 while short, 0 otherwise
 
 trade_pnls = lrvx.trade_pnl(signal_long, signal_short, log_returns)
 lo, med, hi = lrvx.bootstrap_ci(trade_pnls)

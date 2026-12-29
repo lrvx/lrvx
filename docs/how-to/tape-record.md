@@ -111,12 +111,16 @@ sym = registry.add_symbol("bybit", "BTCUSDT", tick_size=0.01)
 recorder = make_recorder_hook("./tapes/run-1", max_segment_mb=64)
 runner = lrvx.Runner(registry, on_signal=lambda sig: None)
 runner.set_market_data_recorder(recorder)
+runner.start()
 
 # ... feed events through runner.on_trade(...) ...
 
+runner.stop()
 recorder.close()
 print(recorder.stats())
 ```
+
+Call `runner.start()` before the first event. A runner that is not started drops the events, and the tape stays empty.
 
 `recorder.stats()` returns a dict with `trades_written`, `book_updates_written`, `bytes_written`, `segments_created`, and `errors`: the events that were refused, and at least 1 when anything else did not reach the disk.
 
@@ -143,9 +147,11 @@ sym = registry.add_symbol("bybit", "BTCUSDT", tick_size=0.01)
 recorder = make_recorder_hook("./tapes/bybit-btc-apr-week-1", max_segment_mb=64)
 runner = lrvx.Runner(registry, on_signal=lambda s: None)
 runner.set_market_data_recorder(recorder)
+runner.start()
 
 while since_ms < end_ms:
     bars = ex.fetch_ohlcv("BTC/USDT", "1m", since=since_ms, limit=1000)
+    bars = [bar for bar in bars if bar[0] < end_ms]
     if not bars:
         break
     for ts_ms, o, h, l, c, v in bars:
@@ -157,6 +163,7 @@ while since_ms < end_ms:
     since_ms = bars[-1][0] + 60_000
     time.sleep(ex.rateLimit / 1000)
 
+runner.stop()
 recorder.close()
 print(recorder.stats())
 ```
@@ -165,7 +172,7 @@ Use `fetch_trades` when fidelity matters (every print, with native side and id) 
 
 ## Limitations
 
-* Trade IDs are written as `0`. Replay deduplicates by `(symbol_id, exchange_ts_ns, price_raw, qty_raw)` instead.
+* Trade IDs are written as `0`. Replay does not remove duplicates: a trade that was recorded twice is replayed twice.
 * The format version is `v1`. A reader from a newer lrvx release reads v1 tapes; a v1 reader does not read newer tapes. Migration paths come with the public format spec.
 
 ## Runnable example

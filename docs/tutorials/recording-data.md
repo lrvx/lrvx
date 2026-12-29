@@ -251,7 +251,9 @@ The global index (`index.lrvxidx`) can be built separately using `GlobalIndexBui
 
 ## Recording metadata
 
-Each recording includes a `metadata.json` file with source information:
+A recording made with the recorder hook includes a `metadata.json` file with
+source information. `DataWriter` writes only the segments, and `MergedTapeReader`
+cannot open a recording without this file:
 
 ```json
 {
