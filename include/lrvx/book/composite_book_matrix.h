@@ -15,14 +15,22 @@
 #include "lrvx/engine/abstract_market_data_subscriber.h"
 #include "lrvx/strategy/symbol_state_map.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <ranges>
+#include <span>
+#include <vector>
 
 namespace lrvx
 {
 
+// The best quote of every exchange, side by side. The depth of each book is
+// kept so that a DELTA that ends the best level leaves the next one on top.
+// One thread writes the books of an exchange, any thread reads the quotes.
 template <size_t MaxExchanges = 4>
 class CompositeBookMatrix : public IMarketDataSubscriber
 {
@@ -47,67 +55,27 @@ class CompositeBookMatrix : public IMarketDataSubscriber
     }
 
     auto& state = _books[ev.update.symbol];
+    if (!_books.contains(ev.update.symbol)) [[unlikely]]
+    {
+      return;  // past the table, in a slot that nobody reads
+    }
     auto& exState = state.byExchange[ex];
 
-    // Find the best bid/ask level actually carried by this update, if any.
-    bool hasBidLevel = false;
-    int64_t bestBidPrice = 0;
-    int64_t bestBidQty = 0;
-    for (const auto& [price, qty] : ev.update.bids)
+    if (!exState.depth)
     {
-      if (qty.isZero())
-      {
-        continue;
-      }
-      hasBidLevel = true;
-      if (price.raw() > bestBidPrice)
-      {
-        bestBidPrice = price.raw();
-        bestBidQty = qty.raw();
-      }
+      exState.depth = std::make_unique<Depth>();
     }
-
-    bool hasAskLevel = false;
-    int64_t bestAskPrice = std::numeric_limits<int64_t>::max();
-    int64_t bestAskQty = 0;
-    for (const auto& [price, qty] : ev.update.asks)
+    if (exState.depth->bids.apply(ev.update.bids, ev.update.type))
     {
-      if (qty.isZero())
-      {
-        continue;
-      }
-      hasAskLevel = true;
-      if (price.raw() < bestAskPrice)
-      {
-        bestAskPrice = price.raw();
-        bestAskQty = qty.raw();
-      }
+      const Level best = exState.depth->bids.best();
+      exState.bidPrice.store(best.priceRaw, std::memory_order_release);
+      exState.bidQty.store(best.qtyRaw, std::memory_order_release);
     }
-    if (!hasAskLevel)
+    if (exState.depth->asks.apply(ev.update.asks, ev.update.type))
     {
-      bestAskPrice = 0;  // No valid ask
-    }
-
-    // A SNAPSHOT replaces both sides wholesale, so a side that is empty in
-    // the update really is empty (e.g. no bids left) and must be published
-    // as such. TOP_OF_BOOK makes the same promise about the touch: it is
-    // the venue's complete word on the best bid/ask, so an empty side means
-    // that side of the book is empty. A DELTA only carries the side(s) that
-    // changed (a typical Bybit delta touches only bids or only asks); a
-    // side absent from the delta must be left exactly as it was, not zeroed
-    // out. Zeroing the untouched side used to make one exchange's ask (or
-    // bid) vanish from cross-venue comparison on every bid-only (or
-    // ask-only) delta.
-    const bool replacesSides = ev.update.type != BookUpdateType::DELTA;
-    if (replacesSides || hasBidLevel)
-    {
-      exState.bidPrice.store(bestBidPrice, std::memory_order_release);
-      exState.bidQty.store(bestBidQty, std::memory_order_release);
-    }
-    if (replacesSides || hasAskLevel)
-    {
-      exState.askPrice.store(bestAskPrice, std::memory_order_release);
-      exState.askQty.store(bestAskQty, std::memory_order_release);
+      const Level best = exState.depth->asks.best();
+      exState.askPrice.store(best.priceRaw, std::memory_order_release);
+      exState.askQty.store(best.qtyRaw, std::memory_order_release);
     }
     exState.lastUpdateNs.store(static_cast<int64_t>(ev.recvNs.raw()), std::memory_order_release);
     exState.stale.store(false, std::memory_order_release);
@@ -133,8 +101,13 @@ class CompositeBookMatrix : public IMarketDataSubscriber
       int64_t price = exState.bidPrice.load(std::memory_order_acquire);
       if (price > best.priceRaw)
       {
+        const int64_t qty = exState.bidQty.load(std::memory_order_acquire);
+        if (qty == 0)
+        {
+          continue;  // the writer is between the two
+        }
         best.priceRaw = price;
-        best.qtyRaw = exState.bidQty.load(std::memory_order_acquire);
+        best.qtyRaw = qty;
         best.exchange = static_cast<ExchangeId>(ex);
         best.valid = true;
       }
@@ -164,8 +137,13 @@ class CompositeBookMatrix : public IMarketDataSubscriber
       int64_t price = exState.askPrice.load(std::memory_order_acquire);
       if (price > 0 && price < best.priceRaw)
       {
+        const int64_t qty = exState.askQty.load(std::memory_order_acquire);
+        if (qty == 0)
+        {
+          continue;  // the writer is between the two
+        }
         best.priceRaw = price;
-        best.qtyRaw = exState.askQty.load(std::memory_order_acquire);
+        best.qtyRaw = qty;
         best.exchange = static_cast<ExchangeId>(ex);
         best.valid = true;
       }
@@ -255,8 +233,9 @@ class CompositeBookMatrix : public IMarketDataSubscriber
       return {};
     }
 
-    int64_t price = exState.bidPrice.load(std::memory_order_acquire);
-    if (price == 0)
+    const int64_t price = exState.bidPrice.load(std::memory_order_acquire);
+    const int64_t qty = exState.bidQty.load(std::memory_order_acquire);
+    if (price == 0 || qty == 0)
     {
       // Symmetric with askForExchange: a zero price means "no bid known",
       // not "a bid at price zero". Previously only the ask side checked
@@ -267,7 +246,7 @@ class CompositeBookMatrix : public IMarketDataSubscriber
 
     BestQuote result{};
     result.priceRaw = price;
-    result.qtyRaw = exState.bidQty.load(std::memory_order_acquire);
+    result.qtyRaw = qty;
     result.exchange = exchange;
     result.valid = true;
     return result;
@@ -292,21 +271,187 @@ class CompositeBookMatrix : public IMarketDataSubscriber
       return {};
     }
 
-    int64_t price = exState.askPrice.load(std::memory_order_acquire);
-    if (price == 0)
+    const int64_t price = exState.askPrice.load(std::memory_order_acquire);
+    const int64_t qty = exState.askQty.load(std::memory_order_acquire);
+    if (price == 0 || qty == 0)
     {
       return {};
     }
 
     BestQuote result{};
     result.priceRaw = price;
-    result.qtyRaw = exState.askQty.load(std::memory_order_acquire);
+    result.qtyRaw = qty;
     result.exchange = exchange;
     result.valid = true;
     return result;
   }
 
  private:
+  struct Level
+  {
+    int64_t priceRaw{0};
+    int64_t qtyRaw{0};
+  };
+
+  // One side of one exchange's book, the best level last: most updates are near
+  // the touch and move few levels there.
+  template <Side S>
+  class DepthSide
+  {
+   public:
+    // Returns whether the best level may have changed. A SNAPSHOT is the whole
+    // side and a TOP_OF_BOOK the whole touch, so an empty one empties the side.
+    // A DELTA lists the levels that changed.
+    bool apply(std::span<const BookLevel> levels, BookUpdateType type)
+    {
+      if (type == BookUpdateType::DELTA)
+      {
+        for (const BookLevel& level : levels)
+        {
+          set(level);
+        }
+        return !levels.empty();
+      }
+      if (type == BookUpdateType::TOP_OF_BOOK)
+      {
+        showTouch(levels);
+        return true;
+      }
+      replace(levels);
+      return true;
+    }
+
+    // The price is zero when the side is empty.
+    Level best() const { return _levels.empty() ? Level{} : _levels.back(); }
+
+   private:
+    static bool isBetter(int64_t a, int64_t b) { return S == Side::BUY ? a > b : a < b; }
+
+    void replace(std::span<const BookLevel> levels)
+    {
+      _levels.clear();
+      _touchOnly = 0;
+      bool bestFirst = true;
+      bool worstFirst = true;
+      for (const BookLevel& level : levels)
+      {
+        const int64_t price = level.price.raw();
+        if (price <= 0)
+        {
+          continue;
+        }
+        if (!_levels.empty())
+        {
+          bestFirst &= isBetter(_levels.back().priceRaw, price);
+          worstFirst &= isBetter(price, _levels.back().priceRaw);
+        }
+        _levels.push_back(Level{price, level.quantity.raw()});
+      }
+      if (!worstFirst && bestFirst)
+      {
+        std::ranges::reverse(_levels);
+      }
+      else if (!worstFirst)
+      {
+        std::ranges::stable_sort(_levels, [](int64_t a, int64_t b)
+                                 { return isBetter(b, a); }, &Level::priceRaw);
+        // Of several mentions of a price the last one counts, as in a DELTA.
+        const auto repeats = std::ranges::unique(std::views::reverse(_levels), {}, &Level::priceRaw);
+        _levels.erase(_levels.begin(), repeats.begin().base());
+      }
+      std::erase_if(_levels, [](const Level& level)
+                    { return level.qtyRaw <= 0; });
+    }
+
+    void set(const BookLevel& level)
+    {
+      const int64_t price = level.price.raw();
+      if (price <= 0)
+      {
+        return;
+      }
+      if (price == _touchOnly)
+      {
+        _touchOnly = 0;
+      }
+      const auto it = find(price);
+      const bool known = it != _levels.end() && it->priceRaw == price;
+      if (level.quantity.raw() <= 0)
+      {
+        if (known)
+        {
+          _levels.erase(it);
+        }
+      }
+      else if (known)
+      {
+        it->qtyRaw = level.quantity.raw();
+      }
+      else
+      {
+        _levels.insert(it, Level{price, level.quantity.raw()});
+      }
+    }
+
+    // Levels better than the touch are gone, deeper ones stay. The touch itself
+    // stays only until the next one, unless the depth feed speaks of it: a
+    // throttled depth feed never reports the end of a level it did not show.
+    void showTouch(std::span<const BookLevel> levels)
+    {
+      const BookLevel* touch = nullptr;
+      for (const BookLevel& level : levels)
+      {
+        if (level.price.raw() > 0 && level.quantity.raw() > 0 &&
+            (!touch || isBetter(level.price.raw(), touch->price.raw())))
+        {
+          touch = &level;
+        }
+      }
+      if (!touch)
+      {
+        _levels.clear();
+        _touchOnly = 0;
+        return;
+      }
+      const int64_t price = touch->price.raw();
+      if (_touchOnly != 0 && _touchOnly != price)
+      {
+        _levels.erase(find(_touchOnly));
+        _touchOnly = 0;
+      }
+      while (!_levels.empty() && isBetter(_levels.back().priceRaw, price))
+      {
+        _levels.pop_back();
+      }
+      if (_levels.empty() || _levels.back().priceRaw != price)
+      {
+        _levels.push_back(Level{price, 0});
+        _touchOnly = price;
+      }
+      _levels.back().qtyRaw = touch->quantity.raw();
+    }
+
+    // The first level that is not worse than `price`.
+    auto find(int64_t price)
+    {
+      if (_levels.empty() || isBetter(price, _levels.back().priceRaw))
+      {
+        return _levels.end();
+      }
+      return std::ranges::lower_bound(_levels, price, [](int64_t a, int64_t b)
+                                      { return isBetter(b, a); }, &Level::priceRaw);
+    }
+
+    std::vector<Level> _levels;
+    int64_t _touchOnly{0};  // the price of a level only a TOP_OF_BOOK spoke of
+  };
+
+  struct Depth
+  {
+    DepthSide<Side::BUY> bids;
+    DepthSide<Side::SELL> asks;
+  };
+
   struct alignas(64) ExchangeBookState
   {
     std::atomic<int64_t> bidPrice{0};
@@ -315,7 +460,9 @@ class CompositeBookMatrix : public IMarketDataSubscriber
     std::atomic<int64_t> askQty{0};
     std::atomic<int64_t> lastUpdateNs{0};
     std::atomic<bool> stale{true};
+    std::unique_ptr<Depth> depth;  // the writer's own
   };
+  static_assert(sizeof(ExchangeBookState) == 64);
 
   struct SymbolBooks
   {

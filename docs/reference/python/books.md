@@ -207,7 +207,7 @@ matrix.update_book(
 `is_delta` controls how the two sides are combined with what this exchange already published:
 
 - `is_delta=False` (the default) is a **snapshot**: both sides are replaced wholesale, so an empty `bid_prices`/`ask_prices` means that side is genuinely empty.
-- `is_delta=True` is a **delta**: only the side(s) you pass a non-empty array for are updated. A side you leave empty is left exactly as it was -- it is not cleared. This matters because a real exchange delta commonly touches only one side per message:
+- `is_delta=True` is a **delta**: the levels you pass take their new quantity, a level with quantity 0 ends, and every other level stays. When the best level ends, the next one becomes the best. A side you leave empty is left exactly as it was -- it is not cleared. This matters because a real exchange delta commonly touches only one side per message:
 
 ```python
 # Bybit-style incremental frame that only touches the bid side; the ask
@@ -218,6 +218,16 @@ matrix.update_book(
     ask_prices=np.array([]), ask_quantities=np.array([]),
     is_delta=True,
 )
+matrix.best_bid(symbol=1)["price"]  # 50000.0: 49999.9 is behind it
+
+# The best bid is gone, the level behind it is the best one now.
+matrix.update_book(
+    exchange=0, symbol=1,
+    bid_prices=np.array([50000.0]), bid_quantities=np.array([0.0]),
+    ask_prices=np.array([]), ask_quantities=np.array([]),
+    is_delta=True,
+)
+matrix.best_bid(symbol=1)["price"]  # 49999.9
 ```
 
 #### `best_bid(symbol) -> dict | None`

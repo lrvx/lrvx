@@ -23,7 +23,7 @@ The container uses a two-tier approach:
 
 ```cpp
 alignas(64) std::array<State, kMaxSymbols> _flat{};
-std::array<bool, kMaxSymbols> _initialized{};
+std::array<Flag, kMaxSymbols> _initialized{};  // relaxed atomic flags
 OverflowStorage<State, std::is_move_constructible_v<State>> _overflowStorage;
 ```
 
@@ -48,6 +48,11 @@ overload actually gets picked — a `mutable` member is never `const`, so `mutab
 `member[symbol]` inside a `const` method binds the non-const overload regardless of the method's own
 constness, silently creating state on a read. `PositionTracker` had exactly this bug; see
 [position_tracker.md](../position/position_tracker.md).
+
+The container does not synchronise anything: access to the state of one symbol has to be ordered by
+whoever owns it. A `State` made of atomics needs no more than that for symbols below `kMaxSymbols`,
+because one thread may create the state of a symbol while others look it up. `CompositeBookMatrix`
+and `AggregatedPositionTracker` rely on it.
 
 ## API
 

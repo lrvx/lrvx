@@ -172,10 +172,11 @@ inline void bindCompositeBook(py::module_& m)
            py::arg("staleness_threshold_ms") = 5000)
       .def("update_book", &PyCompositeBookMatrix::updateBook,
            "Feed a book update from an exchange. is_delta=False (the default) replaces "
-           "both sides of that exchange's top-of-book wholesale, as a real snapshot "
-           "would. is_delta=True only updates the side(s) present in bid_prices/"
-           "ask_prices; a side not present in a delta call is left exactly as it was, "
-           "not cleared.",
+           "both sides of that exchange's book wholesale, as a real snapshot would. "
+           "is_delta=True changes only the levels present in bid_prices/ask_prices: a "
+           "level with quantity 0 ends, and when it was the best one, the next level "
+           "becomes the best. A side not present in a delta call is left exactly as "
+           "it was, not cleared.",
            py::arg("exchange"), py::arg("symbol"),
            py::arg("bid_prices"), py::arg("bid_quantities"),
            py::arg("ask_prices"), py::arg("ask_quantities"),
