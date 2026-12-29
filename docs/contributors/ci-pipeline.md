@@ -117,7 +117,7 @@ Builds the full project (engine + C ABI + tests + benchmarks + Python + Node + C
 
 The Linux jobs run `ctest -j"$(nproc)"`. Two kinds of tests carry a property for that:
 
-- **A test that asserts how long something took** has `RUN_SERIAL`, so nothing runs beside it. This covers an upper bound on elapsed time and a comparison of two timings. A lower bound ("waited at least 50 ms") and a deadline that only stops a hung test do not need it.
+- **A test that asserts how long something took** has `RUN_SERIAL`, so nothing runs beside it. This covers an upper bound on elapsed time and a comparison of two timings. It also covers a test of code that the library itself stops by the clock: `test_js_runner` runs long scripts, and the JavaScript engine interrupts a callback after two seconds. A lower bound ("waited at least 50 ms") and a deadline that only stops a hung test do not need it.
 - **The longest tests** have a `COST`, so ctest starts them first.
 
 Both lists are at the end of `tests/CMakeLists.txt`, `venue/CMakeLists.txt` and `connectors/tests/CMakeLists.txt`. If you add a test that asserts elapsed time, add its name to the first list.
