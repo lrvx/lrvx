@@ -159,9 +159,9 @@ repr(stats)           # Stats(trades=... pnl=... ret=...% sharpe_ratio=... dd=..
 | `losing_trades` | `int` | Losing trade count |
 | `initial_capital` | `float` | Starting capital |
 | `final_capital` | `float` | Ending capital |
-| `total_pnl` | `float` | Gross PnL |
-| `total_fees` | `float` | Total fees paid |
-| `net_pnl` | `float` | PnL after fees |
+| `total_pnl` | `float` | Realized PnL of the closed trades, before fees |
+| `total_fees` | `float` | Fees of every fill, including the entry fill of a position still open |
+| `net_pnl` | `float` | `total_pnl - total_fees` |
 | `gross_profit` | `float` | Sum of winning trades |
 | `gross_loss` | `float` | Sum of losing trades |
 | `max_drawdown` | `float` | Maximum drawdown (absolute) |
@@ -170,10 +170,12 @@ repr(stats)           # Stats(trades=... pnl=... ret=...% sharpe_ratio=... dd=..
 | `profit_factor` | `float` | Gross profit / gross loss |
 | `avg_win` | `float` | Average winning trade |
 | `avg_loss` | `float` | Average losing trade |
-| `sharpe_ratio` | `float` | Annualized Sharpe ratio |
-| `sortino_ratio` | `float` | Annualized Sortino ratio |
+| `sharpe_ratio` | `float` | Sharpe ratio over the returns between closed trades, scaled by sqrt(252); one period is one closed trade, not one day, so it is not annualized by time |
+| `sortino_ratio` | `float` | Sortino ratio over the same per-trade returns, scaled the same way |
 | `calmar_ratio` | `float` | Calmar ratio |
 | `return_pct` | `float` | Net return percentage |
+| `unrealized_pnl` | `float` | P&L of the positions still open, at their mark; no exit fee |
+| `final_equity` | `float` | `initial_capital + net_pnl + unrealized_pnl` |
 
 `BacktestResult.stats()` in [Backtest Components](backtest.md#backtestresult) returns a dict with a different, larger key set — the ratios are named `sharpe_ratio` / `sortino_ratio` / `calmar_ratio` there.
 

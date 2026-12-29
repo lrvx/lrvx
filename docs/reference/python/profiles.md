@@ -197,11 +197,11 @@ Price levels visited in only one TPO period (potential support/resistance).
 
 #### `is_poor_high() -> bool`
 
-Whether the profile has a poor high (weak auction at top).
+`True` when the highest level was visited in only one TPO period.
 
 #### `is_poor_low() -> bool`
 
-Whether the profile has a poor low.
+`True` when the lowest level was visited in only one TPO period.
 
 #### `num_levels() -> int`
 

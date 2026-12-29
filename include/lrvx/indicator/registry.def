@@ -51,4 +51,4 @@ LRVX_INDICATOR(Correlation,       correlation,         PairInput,    (size_t per
 
 // ---- Multi-output -------------------------------------------------------
 LRVX_INDICATOR(MACD,              macd,                MultiOutput,  (size_t fast, size_t slow, size_t signal))
-LRVX_INDICATOR(Bollinger,         bollinger,           MultiOutput,  (size_t period, double stddev))
+LRVX_INDICATOR(Bollinger,         bollinger,           MultiOutput,  (size_t period, double multiplier))

@@ -424,7 +424,7 @@ for v in stream:
 | `RogersSatchellVol` | `lrvx.RogersSatchellVol(period)` | OhlcInput |
 | `Correlation` | `lrvx.Correlation(period)` | PairInput |
 | `MACD` | `lrvx.MACD(fast, slow, signal)` | MultiOutput |
-| `Bollinger` | `lrvx.Bollinger(period, stddev)` | MultiOutput |
+| `Bollinger` | `lrvx.Bollinger(period, multiplier)` | MultiOutput |
 
 Discovery: `lrvx.list_indicators()` returns the full list at runtime.
 
