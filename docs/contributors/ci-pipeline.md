@@ -4,29 +4,12 @@ Mental model for the CI workflow under [`.github/workflows/`](../../.github/work
 
 ## Workflow shape
 
-```
-┌────────────────────────────────────────────────────────────────────┐
-│  Quick gates (parallel, ~30s each)                                  │
-│                                                                     │
-│  ┌──────────────┐   ┌─────────────────────┐   ┌─────────────────┐  │
-│  │ format-check │   │ verify-docs-current │   │  codegen-check  │  │
-│  └──────────────┘   └─────────────────────┘   └─────────────────┘  │
-└────────────────────────────────────────────────────────────────────┘
-                              │
-                  needs: [format-check, verify-docs-current]
-                              │
-                              ▼
-┌────────────────────────────────────────────────────────────────────┐
-│  OS build matrix (parallel, ~5–10 min each)                         │
-│                                                                     │
-│  ┌──────────┐ ┌───────────┐ ┌─────────────┐ ┌──────────┐           │
-│  │linux-gcc │ │linux-clang│ │windows-msvc │ │win-clang │           │
-│  └──────────┘ └───────────┘ └─────────────┘ └──────────┘           │
-│  ┌────────────────────┐ ┌────────────────────────┐                 │
-│  │sanitizers (address)│ │sanitizers (undefined)  │                 │
-│  └────────────────────┘ └────────────────────────┘                 │
-└────────────────────────────────────────────────────────────────────┘
-```
+| Stage | Jobs | Starts |
+|-------|------|--------|
+| Quick gates | `format-check`, `verify-docs-current`, `codegen-check` | At once |
+| Flag combinations ([`build-matrix.yml`](../../.github/workflows/build-matrix.yml)) | `minimal-core`, `tests-only`, `python-only`, `capi-only`, `codon-only`, `quickjs-only`, `connectors-bybit-only`, `production-typical` | At once |
+| Bindings and the engine | `linux-gcc` | After `format-check` |
+| Other compilers and configurations | `linux-clang`, `windows-msvc`, `windows-clang-cl`, `sanitizers` (`address`, `undefined`, `thread`), `connectors-build`, `venue-gate-reachability`, `venue-optional`, `venue-lite`, `venue-lite-standalone` | After `format-check`, and only for [a change that can matter to them](#pull-requests-without-c) |
 
 `codegen-check` runs in a separate workflow ([`codegen.yml`](../../.github/workflows/codegen.yml)) — it's not in the dependency chain because it's already fast (~30s) and runs in parallel.
 
@@ -34,24 +17,38 @@ macOS and MSVC with link-time optimisation are not in the matrix. [`macos.yml`](
 
 ## Fast-fail wiring
 
-Two mechanisms keep the pipeline cheap on bad pushes:
+Three mechanisms keep the pipeline cheap on bad pushes:
 
-1. **`needs:` dependency.** Every OS build job in [`ci.yml`](../../.github/workflows/ci.yml) declares `needs: [format-check, verify-docs-current]`. If either quick gate fails, the multi-OS matrix is skipped — saving ~50 compute minutes (10 min × 5 jobs).
-2. **`concurrency.cancel-in-progress`.** A new push to the same branch / PR cancels the in-flight workflow run for that ref. No more "two builds racing on stale code".
+1. **`needs:` dependency.** Every build job in [`ci.yml`](../../.github/workflows/ci.yml) declares `needs: [format-check]`. If the formatting is wrong, they are skipped. `verify-docs-current` runs beside them: it takes minutes, and the build jobs would wait for it.
+2. **`concurrency.cancel-in-progress`.** A new push to the same branch / PR cancels the in-flight workflow run for that ref. No more "two builds racing on stale code". The weekly run of `ci.yml` is in a group of its own, so a merge does not cancel it.
 3. **`push:` is filtered to `main`.** With an unfiltered `push:` alongside `pull_request:`, every push to a branch with an open PR ran the whole matrix twice, and three `clang-format` jobs because `build-matrix.yml` duplicated `ci.yml`'s. A branch now gets exactly one run, from `pull_request`.
 
-Both are at the workflow top:
+The first two in the workflow:
 
 ```yaml
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'weekly' || github.ref }}
   cancel-in-progress: true
 
 jobs:
   linux-gcc:
-    needs: [format-check, verify-docs-current]
+    needs: [format-check]
     ...
 ```
+
+## Pull requests without C++
+
+A pull request that changes only documentation, or the Python, Node, Codon and QuickJS sources, does not run the jobs of the last row of the table above, nor the rows of `build-matrix.yml` without Python. They would compile and test the same C++ as the last run on `main`. `linux-gcc`, `verify-docs-current`, `codegen-check`, `python-only` and `production-typical` run for every pull request, and between them they run every binding's suite.
+
+[`scripts/ci_scope.py`](../../scripts/ci_scope.py) decides, from the list of changed files:
+
+- **One file that can matter is enough** for the full set. Every C++ and CMake file does, wherever it is, and so does every path that the script does not know.
+- **Some places look harmless and are not on its list.** `quickjs/lrvx/` is compiled into the QuickJS library, the venue's tests and its standalone mirror read `docs/venue/`, and the jobs themselves run `scripts/` and `.github/`.
+- **A push to `main` always runs everything**, and so do the scheduled runs.
+
+A skipped job is grey, and GitHub counts it as passed. `sanitizers` and the rows of `build-matrix.yml` are green instead, after a few seconds in which every step was skipped: a matrix job that is skipped as a whole never reports the names that the branch rules wait for. The log of the step "Decide whether the C++ jobs have anything to check" gives the reason.
+
+Some C++ tests read a page or a data file under `docs/`, for example `test_reference_backtest`. That is fine as long as `linux-gcc` runs the test too. If a build file, or a test that `linux-gcc` does not run, starts to read something under `docs/`, `python/`, `node/`, `codon/`, `quickjs/` or `mcp/`, add the path to `CPP_DIRS` in the script.
 
 ## What runs in each gate
 
@@ -241,7 +238,7 @@ When CI is red, look at the topmost failed step:
 - **OS build fails** → reproduce locally with the matching toolchain (most issues are platform-specific compile errors visible in the log)
 - **OS build but only on sanitizers** → the bug exists, sanitizers caught what regular tests missed; address it, don't disable the sanitizer
 
-The fast-fail wiring means if quick gates fail, build matrix is `SKIPPED` (gray, not red) — which is the design. If you see all build jobs gray and only one quick gate red, fix that gate; everything else will run on the next push.
+If `format-check` fails, the build jobs of `ci.yml` are `SKIPPED` (gray, not red). Fix the formatting; they run on the next push.
 
 ## Adding a new gate
 
@@ -249,6 +246,6 @@ To add a new check that should block builds:
 
 1. Add a step under `verify-docs-current` (if it's a docs/sync check) or `format-check` (if it's a static check on source).
 2. Make sure the script exits non-zero on failure with a clear `::error::` annotation.
-3. Verify the build jobs already `needs: [format-check, verify-docs-current]` — they do — so failures will short-circuit the matrix automatically.
+3. A step in `format-check` also holds back the build jobs, which wait for that job, so keep it to seconds. A step in `verify-docs-current` does not.
 
-If a check needs to run on every OS (e.g. exercising the platform-specific `.dylib` / `.dll`), put it in each OS build job instead. The fast-fail logic still applies — it won't even start if quick gates failed.
+If a check needs to run on every OS (e.g. exercising the platform-specific `.dylib` / `.dll`), put it in each OS build job instead. It does not start if `format-check` failed.
