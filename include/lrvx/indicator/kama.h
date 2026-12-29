@@ -18,8 +18,11 @@ namespace detail
 // batch loop, so outputs keep their exact values.
 //
 // TA-Lib seeds KAMA with input[period - 1]; the first output is at index
-// `period`. A NaN input poisons the recursion from that point on. A zero
-// period never produces a value.
+// `period`. A NaN keeps output NaN while it remains inside the `period + 1`
+// input window (as SMA does). Before seeding, a NaN therefore restarts the
+// warm-up until a full clean window arrives; after seeding, the recursion
+// holds its last valid value and resumes from it once the NaN slides out. A
+// zero period never produces a value.
 class KamaKernel
 {
  public:
@@ -29,8 +32,20 @@ class KamaKernel
 
   LRVX_INDICATOR_STEP double step(double x)
   {
+    if (_period == 0)
+    {
+      return std::nan("");
+    }
+    if (_win.full() && std::isnan(_win.oldest()))
+    {
+      --_nanCount;
+    }
+    if (std::isnan(x))
+    {
+      ++_nanCount;
+    }
     _win.push(x);
-    if (_period == 0 || !_win.full())
+    if (!_win.full() || _nanCount != 0)
     {
       return std::nan("");
     }
@@ -57,6 +72,7 @@ class KamaKernel
   void reset()
   {
     _win.clear();
+    _nanCount = 0;
     _seeded = false;
     _prev = 0.0;
   }
@@ -66,6 +82,7 @@ class KamaKernel
   double _fr;
   double _sr;
   Ring _win;
+  size_t _nanCount = 0;
   bool _seeded = false;
   double _prev = 0.0;
 };

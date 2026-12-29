@@ -2,6 +2,7 @@
 
 #include "lrvx/aggregator/bar.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <span>
@@ -22,9 +23,18 @@ class ADX
  public:
   explicit ADX(size_t period) noexcept : _period(period) {}
 
-  // Matches TA-Lib ADX/PLUS_DI/MINUS_DI exactly: DI is valid from index
-  // `period` and ADX from index `2*period - 1` (TA-Lib's lookback), and a
-  // flat true range (sTr == 0) writes 0, not NaN.
+  // Matches TA-Lib ADX/PLUS_DI/MINUS_DI exactly on NaN-free series: DI is
+  // valid from index `period` and ADX from index `2*period - 1` (TA-Lib's
+  // lookback), and a flat true range (sTr == 0) writes 0, not NaN.
+  //
+  // NaN contract: any bar with NaN in high, low or close is missing, and the
+  // bar after it has no valid previous bar so its directional movement and
+  // true range are also unknown. During the DI warm-up a missing bar restarts
+  // the DI and ADX warm-up from the next valid bar. Once DI has seeded, a
+  // missing bar (and the bar after it) leaves smoothed DM/TR and DI unchanged
+  // and repeats the last +DI/-DI; during the ADX warm-up it restarts the ADX
+  // seed count, and after ADX has seeded it leaves ADX unchanged and repeats
+  // the last ADX (never writing 0 for NaN).
   AdxResult compute(std::span<const double> high, std::span<const double> low,
                     std::span<const double> close) const
   {
@@ -41,70 +51,130 @@ class ADX
       return result;
     }
 
-    std::vector<double> posDm(n, 0.0);
-    std::vector<double> negDm(n, 0.0);
-    std::vector<double> tr(n, 0.0);
-    for (size_t i = 1; i < n; ++i)
+    bool hasPrev = false;
+    double prevHigh = 0.0;
+    double prevLow = 0.0;
+    double prevClose = 0.0;
+
+    size_t dmCount = 0;
+    double sPdm = 0.0;
+    double sNdm = 0.0;
+    double sTr = 0.0;
+    bool diSeeded = false;
+    double lastPdi = std::nan("");
+    double lastNdi = std::nan("");
+
+    size_t dxCount = 0;
+    double dxSum = 0.0;
+    bool adxSeeded = false;
+    double lastAdx = std::nan("");
+
+    for (size_t i = 0; i < n; ++i)
     {
-      double up = high[i] - high[i - 1];
-      double dn = low[i - 1] - low[i];
-      if (up > dn && up > 0)
+      const double hi = high[i];
+      const double lo = low[i];
+      const double cl = close[i];
+      const bool barValid = !(std::isnan(hi) || std::isnan(lo) || std::isnan(cl));
+
+      if (!barValid)
       {
-        posDm[i] = up;
+        hasPrev = false;
+        if (!diSeeded)
+        {
+          dmCount = 0;
+          sPdm = 0.0;
+          sNdm = 0.0;
+          sTr = 0.0;
+        }
+        if (!adxSeeded)
+        {
+          dxCount = 0;
+          dxSum = 0.0;
+        }
+        result.plus_di[i] = lastPdi;
+        result.minus_di[i] = lastNdi;
+        result.adx[i] = lastAdx;
+        continue;
       }
-      if (dn > up && dn > 0)
+
+      if (!hasPrev)
       {
-        negDm[i] = dn;
+        prevHigh = hi;
+        prevLow = lo;
+        prevClose = cl;
+        hasPrev = true;
+        if (!adxSeeded)
+        {
+          dxCount = 0;
+          dxSum = 0.0;
+        }
+        result.plus_di[i] = lastPdi;
+        result.minus_di[i] = lastNdi;
+        result.adx[i] = lastAdx;
+        continue;
       }
-      tr[i] = std::max({high[i] - low[i], std::abs(high[i] - close[i - 1]),
-                        std::abs(low[i] - close[i - 1])});
-    }
 
-    double sPdm = 0, sNdm = 0, sTr = 0;
-    for (size_t i = 1; i < p; ++i)
-    {
-      sPdm += posDm[i];
-      sNdm += negDm[i];
-      sTr += tr[i];
-    }
+      const double up = hi - prevHigh;
+      const double dn = prevLow - lo;
+      const double posDm = (up > dn && up > 0) ? up : 0.0;
+      const double negDm = (dn > up && dn > 0) ? dn : 0.0;
+      const double tr = std::max({hi - lo, std::abs(hi - prevClose), std::abs(lo - prevClose)});
+      prevHigh = hi;
+      prevLow = lo;
+      prevClose = cl;
 
-    std::vector<double> dx(n, std::nan(""));
-    for (size_t i = p; i < n; ++i)
-    {
-      sPdm = sPdm - sPdm / dp + posDm[i];
-      sNdm = sNdm - sNdm / dp + negDm[i];
-      sTr = sTr - sTr / dp + tr[i];
+      if (!diSeeded)
+      {
+        ++dmCount;
+        if (dmCount < p)
+        {
+          sPdm += posDm;
+          sNdm += negDm;
+          sTr += tr;
+          continue;
+        }
+        diSeeded = true;
+      }
 
+      sPdm = sPdm - sPdm / dp + posDm;
+      sNdm = sNdm - sNdm / dp + negDm;
+      sTr = sTr - sTr / dp + tr;
+
+      double dx = 0.0;
       if (sTr > 0)
       {
-        double pdi = 100.0 * sPdm / sTr;
-        double ndi = 100.0 * sNdm / sTr;
-        result.plus_di[i] = pdi;
-        result.minus_di[i] = ndi;
-        double s = pdi + ndi;
-        dx[i] = s > 0 ? 100.0 * std::abs(pdi - ndi) / s : 0.0;
+        const double pdi = 100.0 * sPdm / sTr;
+        const double ndi = 100.0 * sNdm / sTr;
+        lastPdi = pdi;
+        lastNdi = ndi;
+        const double s = pdi + ndi;
+        dx = s > 0 ? 100.0 * std::abs(pdi - ndi) / s : 0.0;
       }
       else
       {
         // Flat true range (no movement at all): TA-Lib writes 0, not NaN.
-        result.plus_di[i] = 0.0;
-        result.minus_di[i] = 0.0;
-        dx[i] = 0.0;
+        lastPdi = 0.0;
+        lastNdi = 0.0;
       }
-    }
+      result.plus_di[i] = lastPdi;
+      result.minus_di[i] = lastNdi;
 
-    double dxSum = 0.0;
-    for (size_t i = p; i < 2 * p; ++i)
-    {
-      dxSum += std::isnan(dx[i]) ? 0.0 : dx[i];
-    }
-    size_t adxStart = 2 * p - 1;
-    result.adx[adxStart] = dxSum / dp;
-
-    for (size_t i = adxStart + 1; i < n; ++i)
-    {
-      double v = std::isnan(dx[i]) ? 0.0 : dx[i];
-      result.adx[i] = (result.adx[i - 1] * (dp - 1.0) + v) / dp;
+      if (!adxSeeded)
+      {
+        dxSum += dx;
+        ++dxCount;
+        if (dxCount == p)
+        {
+          adxSeeded = true;
+          lastAdx = dxSum / dp;
+          result.adx[i] = lastAdx;
+        }
+      }
+      else
+      {
+        lastAdx = (lastAdx * (dp - 1.0) + dx) / dp;
+        result.adx[i] = lastAdx;
+      }
     }
 
     return result;

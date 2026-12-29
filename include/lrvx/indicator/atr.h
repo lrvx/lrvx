@@ -20,9 +20,12 @@ namespace detail
 //
 // TR[0] has no previous close and is NaN -- matches TA-Lib seeding from
 // TR[1..period]: the first output, at index `period`, is the plain mean of
-// TR[1..period] (a NaN there makes that output NaN, and the recursion stays
-// NaN). After the seed a NaN TR (NaN high, low or previous close) holds the
-// previous output.
+// TR[1..period]. A bar whose true range is NaN (a NaN high, low or previous
+// close) follows EMA's contract: during the warm-up it restarts the seed
+// window so `period` consecutive valid true ranges are needed again, and
+// after the seed it leaves state unchanged and repeats the last output. On a
+// missing bar (NaN close), the following bar also has a NaN previous close
+// and therefore a NaN true range. A zero period never produces a value.
 class AtrKernel
 {
  public:
@@ -30,28 +33,32 @@ class AtrKernel
 
   LRVX_INDICATOR_STEP double step(double high, double low, double close) noexcept
   {
-    const size_t i = _index++;
+    if (_period == 0)
+    {
+      return std::nan("");
+    }
     double tr = std::nan("");
-    if (i > 0 && !(std::isnan(high) || std::isnan(low) || std::isnan(_prevClose)))
+    if (!(std::isnan(high) || std::isnan(low) || std::isnan(_prevClose)))
     {
       tr = std::max({high - low, std::abs(high - _prevClose), std::abs(low - _prevClose)});
     }
     _prevClose = close;
 
-    if (i < _period)
+    if (!_seeded)
     {
-      if (i >= 1)
+      if (std::isnan(tr))
       {
-        _sum += tr;
+        _validCount = 0;
+        _sum = 0.0;
+        return std::nan("");
       }
-      return std::nan("");
-    }
-    if (i == _period)
-    {
-      if (i >= 1)
+      _sum += tr;
+      ++_validCount;
+      if (_validCount != _period)
       {
-        _sum += tr;
+        return std::nan("");
       }
+      _seeded = true;
       _last = _sum / static_cast<double>(_period);
       return _last;
     }
@@ -67,17 +74,19 @@ class AtrKernel
 
   void reset() noexcept
   {
-    _index = 0;
     _prevClose = std::nan("");
+    _validCount = 0;
     _sum = 0.0;
+    _seeded = false;
     _last = std::nan("");
   }
 
  private:
   size_t _period;
-  size_t _index = 0;
   double _prevClose = std::nan("");
+  size_t _validCount = 0;
   double _sum = 0.0;
+  bool _seeded = false;
   double _last = std::nan("");
 };
 
