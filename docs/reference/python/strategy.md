@@ -200,9 +200,9 @@ Quantities are checked the same way when the symbol was registered with a quanti
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `emit_market_buy(symbol, qty)` | `int` | Market buy, returns order ID |
-| `emit_market_sell(symbol, qty)` | `int` | Market sell |
-| `emit_limit_buy(symbol, price, qty)` | `int` | Limit buy |
+| `emit_market_buy(symbol, quantity)` | `int` | Market buy, returns order ID |
+| `emit_market_sell(symbol, quantity)` | `int` | Market sell |
+| `emit_limit_buy(symbol, price, quantity)` | `int` | Limit buy |
 | `emit_limit_sell(symbol, price, quantity)` | `int` | Limit sell |
 | `emit_limit_buy_tif(symbol, price, quantity, tif='gtc')` | `int` | Limit buy with an explicit time in force |
 | `emit_limit_sell_tif(symbol, price, quantity, tif='gtc')` | `int` | Limit sell with an explicit time in force |
@@ -347,7 +347,7 @@ class Breakout(lrvx.Strategy):
 | Property | Type | Description |
 |----------|------|-------------|
 | `symbol` | `int` | Symbol ID |
-| `symbol_name` | `str` | Symbol name |
+| `symbol_name` | `str` | Not filled: always an empty string. Tell symbols apart by `symbol` |
 | `price` | `float` | Trade price |
 | `quantity` | `float` | Trade quantity |
 | `is_buy` | `bool` | Buy-side aggressor |

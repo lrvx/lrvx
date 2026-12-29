@@ -150,12 +150,12 @@ Feed a trade for order matching.
 executor.on_trade(symbol=1, price=50000.0, is_buy=True)
 ```
 
-#### `on_trade_qty(symbol, price, qty, is_buy)`
+#### `on_trade_qty(symbol, price, quantity, is_buy)`
 
 Feed a trade with quantity. Required for queue simulation.
 
 ```python
-executor.on_trade_qty(symbol=1, price=50000.0, qty=0.5, is_buy=True)
+executor.on_trade_qty(symbol=1, price=50000.0, quantity=0.5, is_buy=True)
 ```
 
 #### `on_best_levels(symbol, bid_price, bid_qty, ask_price, ask_qty)`
@@ -392,6 +392,7 @@ the run replayed (see
 | `order_id` | `uint64` | Order ID |
 | `symbol` | `uint32` | Symbol ID |
 | `side` | `uint8` | 0 = buy, 1 = sell |
+| `is_maker` | `uint8` | 1 = maker fill, 0 = taker fill; selects the fee |
 | `price_raw` | `int64` | Fill price * 10^8 |
 | `quantity_raw` | `int64` | Fill quantity * 10^8 |
 | `timestamp_ns` | `int64` | Fill timestamp (ns) |
