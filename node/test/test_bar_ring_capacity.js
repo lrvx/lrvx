@@ -191,12 +191,12 @@ console.log('=== composite DSL raises bar ring capacity for periods 64, 65 and 2
     let ind = null;
     r.push(0, 6000);
     ind = when(r.emit, r.sym, BAR_TYPE_TIME, 0)[kind](period);
-    check(`${kind}(${period}) raises capacity to ${expectedCap} (${r.emit.barRingCapacity()})`,
-          r.emit.barRingCapacity() === expectedCap);
+    check(r.emit.barRingCapacity() === expectedCap,
+          `${kind}(${period}) raises capacity to ${expectedCap} (${r.emit.barRingCapacity()})`);
     for (let i = 1; i < expectedCap - 1; ++i) r.push(i, 6000);
-    check(`${kind}(${period}) not ready at ${expectedCap - 1} bars`, !ind.isReady());
+    check(!ind.isReady(), `${kind}(${period}) not ready at ${expectedCap - 1} bars`);
     r.push(expectedCap - 1, 6000);
-    check(`${kind}(${period}) ready at ${expectedCap} bars`, ind.isReady());
+    check(ind.isReady(), `${kind}(${period}) ready at ${expectedCap} bars`);
     r.stop();
   }
 
@@ -205,12 +205,12 @@ console.log('=== composite DSL raises bar ring capacity for periods 64, 65 and 2
   r.push(0, 7000);
   when(r.emit, r.sym, BAR_TYPE_TIME, 0).ema(200);
   when(r.emit, r.sym, BAR_TYPE_TIME, 0).ema(50);
-  check(`smaller indicator keeps capacity 200 (${r.emit.barRingCapacity()})`,
-        r.emit.barRingCapacity() === 200);
+  check(r.emit.barRingCapacity() === 200,
+        `smaller indicator keeps capacity 200 (${r.emit.barRingCapacity()})`);
   r.emit.setBarRingCapacity(500);
   when(r.emit, r.sym, BAR_TYPE_TIME, 0).rsi(200);
-  check(`user capacity 500 preserved (${r.emit.barRingCapacity()})`,
-        r.emit.barRingCapacity() === 500);
+  check(r.emit.barRingCapacity() === 500,
+        `user capacity 500 preserved (${r.emit.barRingCapacity()})`);
   r.stop();
 }
 

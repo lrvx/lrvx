@@ -7,6 +7,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -473,6 +474,10 @@ class PyStrategyBase
   void _initBridge(BridgeStrategy* bridge)
   {
     _bridge = bridge;
+    if (_bridge && _barRingCapacity)
+    {
+      _bridge->setBarRingCapacity(*_barRingCapacity);
+    }
     _buildSymbolMap();
   }
 
@@ -681,7 +686,7 @@ class PyStrategyBase
 
   size_t bar_ring_capacity() const
   {
-    return _bridge ? _bridge->barRingCapacity() : 0;
+    return _bridge ? _bridge->barRingCapacity() : _barRingCapacity.value_or(64);
   }
 
   void set_bar_ring_capacity(size_t n)
@@ -691,6 +696,7 @@ class PyStrategyBase
       throw lrvx::LrvxError("E_VAL_002", "set_bar_ring_capacity: capacity must be 0..4294967295, got " +
                                              std::to_string(n));
     }
+    _barRingCapacity = std::max<size_t>(n, 1);
     if (_bridge)
     {
       _bridge->setBarRingCapacity(n);
@@ -712,6 +718,7 @@ class PyStrategyBase
   std::unordered_map<std::string, uint32_t> _symbolMap;
   std::unordered_map<uint32_t, std::string> _reverseMap;
   BridgeStrategy* _bridge = nullptr;
+  std::optional<size_t> _barRingCapacity;
 
   // What every emit calls through. The last error is cleared first, so
   // lrvx.last_error() read right after an emit is '' unless that emit left a
