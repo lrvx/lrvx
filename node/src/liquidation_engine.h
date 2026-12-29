@@ -197,15 +197,9 @@ class LiquidationEngineWrap : public Napi::ObjectWrap<LiquidationEngineWrap>
   void LoadProfile(const Napi::CallbackInfo& info)
   {
     const std::string name = argString(info[0], "loadProfile: name");
-    uint8_t p = 0;
-    if (name == "bybit_linear")
-    {
-      p = 1;
-    }
-    else if (name == "okx_swap")
-    {
-      p = 2;
-    }
+    const uint8_t p = static_cast<uint8_t>(argNameCode(
+        info.Env(), "loadProfile: name", name,
+        {{"binance_um_futures", 0}, {"bybit_linear", 1}, {"okx_swap", 2}}));
     lrvx_liquidation_engine_load_profile(_h, p);
   }
   void SetExecutor(const Napi::CallbackInfo& info)

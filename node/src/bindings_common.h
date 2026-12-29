@@ -21,6 +21,7 @@
 #include <initializer_list>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace node_lrvx
@@ -262,6 +263,27 @@ inline uint32_t argNamedCode(const Napi::Value& v, const char* what,
   }
   throw Napi::TypeError::New(v.Env(), std::string(what) + " must be one of " + list +
                                           " or a code");
+}
+
+// A setting given only by name, where the codes are not the names'
+// positions (aliases share a code, and a default code may have a name of
+// its own). An unknown name used to be taken as whichever code the
+// comparisons fell through to -- another venue, another outage kind --
+// with no error. The message names what was given and every allowed name.
+inline uint32_t argNameCode(Napi::Env env, const char* what, const std::string& s,
+                            std::initializer_list<std::pair<const char*, uint32_t>> table)
+{
+  std::string list;
+  for (const auto& [name, code] : table)
+  {
+    if (s == name)
+    {
+      return code;
+    }
+    list += (list.empty() ? "'" : ", '") + std::string(name) + "'";
+  }
+  throw Napi::TypeError::New(env, std::string(what) + " must be one of " + list +
+                                      "; got '" + s + "'");
 }
 
 struct LogSink;

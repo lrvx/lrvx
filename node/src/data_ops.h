@@ -1256,20 +1256,10 @@ inline Napi::Value seg_merge_dir(const Napi::CallbackInfo& info)
 
 inline Napi::Value seg_split(const Napi::CallbackInfo& info)
 {
-  uint8_t mode = 0;  // time
-  std::string m = given(info[2]) ? argString(info[2], "split: mode") : "time";
-  if (m == "event_count")
-  {
-    mode = 1;
-  }
-  else if (m == "size")
-  {
-    mode = 2;
-  }
-  else if (m == "symbol")
-  {
-    mode = 3;
-  }
+  const std::string m = given(info[2]) ? argString(info[2], "split: mode") : "time";
+  const uint8_t mode = static_cast<uint8_t>(argNameCode(
+      info.Env(), "split: mode", m,
+      {{"time", 0}, {"event_count", 1}, {"size", 2}, {"symbol", 3}}));
   // One number for every mode. The count of a part used to be read from the
   // argument after it, which still gives it when splitArg does not.
   int64_t each = given(info[3]) ? toInt64Ns(info[3], "split: splitArg") : 0;
@@ -1294,23 +1284,11 @@ inline Napi::Value seg_split(const Napi::CallbackInfo& info)
 
 inline Napi::Value seg_export(const Napi::CallbackInfo& info)
 {
-  uint8_t fmt = 0;
-  if (given(info[2]))
-  {
-    std::string f = argString(info[2], "exportData: format");
-    if (f == "json")
-    {
-      fmt = 1;
-    }
-    else if (f == "jsonlines")
-    {
-      fmt = 2;
-    }
-    else if (f == "binary")
-    {
-      fmt = 3;
-    }
-  }
+  const std::string f =
+      given(info[2]) ? argString(info[2], "exportData: format") : "csv";
+  const uint8_t fmt = static_cast<uint8_t>(argNameCode(
+      info.Env(), "exportData: format", f,
+      {{"csv", 0}, {"json", 1}, {"jsonlines", 2}, {"binary", 3}}));
   lrvx_clear_last_error();
   auto r = lrvx_segment_export(
       argString(info[0], "exportData: inputPath").c_str(),

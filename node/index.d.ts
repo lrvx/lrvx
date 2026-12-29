@@ -2865,8 +2865,8 @@ export interface ExportResult {
 /** Mode for `split`. `time` = by duration ns, `event_count` = by event count, `size` = by bytes, `symbol` = by symbol id. */
 export type SplitMode = "time" | "event_count" | "size" | "symbol";
 
-/** Output format for `exportData`. `binary` (raw segments), `json`, `jsonlines`. */
-export type ExportFormat = "binary" | "json" | "jsonlines";
+/** Output format for `exportData`. `csv` (the default), `binary` (raw segments), `json`, `jsonlines`. */
+export type ExportFormat = "csv" | "binary" | "json" | "jsonlines";
 
 /** Compression codec for `recompress`. `lz4` is the default. */
 export type RecompressCodec = "lz4" | "none";

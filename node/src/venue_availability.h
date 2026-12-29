@@ -17,42 +17,24 @@
 namespace node_lrvx
 {
 
-inline uint8_t parseOnOutage(const std::string& s)
+inline uint8_t parseOnOutage(Napi::Env env, const char* what, const std::string& s)
 {
-  if (s == "hold")
-  {
-    return 1;
-  }
-  if (s == "expire_gtc_after")
-  {
-    return 2;
-  }
-  return 0;  // cancel_all
+  return static_cast<uint8_t>(argNameCode(
+      env, what, s, {{"cancel_all", 0}, {"hold", 1}, {"expire_gtc_after", 2}}));
 }
 
-inline uint8_t parseOutageType(const std::string& s)
+inline uint8_t parseOutageType(Napi::Env env, const char* what, const std::string& s)
 {
-  if (s == "submit_only_down" || s == "submit_only")
-  {
-    return 1;
-  }
-  if (s == "cancel_only_down" || s == "cancel_only")
-  {
-    return 2;
-  }
-  if (s == "slow_degradation")
-  {
-    return 3;
-  }
-  if (s == "stale_book")
-  {
-    return 4;
-  }
-  if (s == "wrong_side_recovery")
-  {
-    return 5;
-  }
-  return 0;  // total
+  return static_cast<uint8_t>(argNameCode(
+      env, what, s,
+      {{"total", 0},
+       {"submit_only_down", 1},
+       {"submit_only", 1},
+       {"cancel_only_down", 2},
+       {"cancel_only", 2},
+       {"slow_degradation", 3},
+       {"stale_book", 4},
+       {"wrong_side_recovery", 5}}));
 }
 
 class VenueAvailabilityWrap : public Napi::ObjectWrap<VenueAvailabilityWrap>
@@ -102,7 +84,7 @@ class VenueAvailabilityWrap : public Napi::ObjectWrap<VenueAvailabilityWrap>
                              ? argString(info[2], "scheduleOutage: onOpenOrders")
                              : "cancel_all";
     int64_t ttl = given(info[3]) ? argInteger(info[3], "scheduleOutage: gtcTtlNs") : 0;
-    lrvx_venue_availability_schedule_outage(_h, start, duration, parseOnOutage(policy),
+    lrvx_venue_availability_schedule_outage(_h, start, duration, parseOnOutage(info.Env(), "scheduleOutage: onOpenOrders", policy),
                                             ttl);
   }
   void AutoRandomOutages(const Napi::CallbackInfo& info)
@@ -114,7 +96,7 @@ class VenueAvailabilityWrap : public Napi::ObjectWrap<VenueAvailabilityWrap>
                              : "cancel_all";
     uint64_t seed = given(info[3]) ? argInteger(info[3], "autoRandomOutages: seed") : 0xC0FFEEULL;
     lrvx_venue_availability_auto_random_outages(_h, perDay, meanDur,
-                                                parseOnOutage(policy), seed);
+                                                parseOnOutage(info.Env(), "autoRandomOutages: onOpenOrders", policy), seed);
   }
   Napi::Value IsUp(const Napi::CallbackInfo& info)
   {
@@ -135,7 +117,8 @@ class VenueAvailabilityWrap : public Napi::ObjectWrap<VenueAvailabilityWrap>
     double degr = given(info[5]) ? argNumber(info[5], "scheduleOutageEx: degradationLatencyMultiplier") : 1.0;
     double wsBps = given(info[6]) ? argNumber(info[6], "scheduleOutageEx: wrongSideRecoveryBps") : 0.0;
     lrvx_venue_availability_schedule_outage_ex(
-        _h, start, duration, parseOutageType(outageType), parseOnOutage(policy),
+        _h, start, duration, parseOutageType(info.Env(), "scheduleOutageEx: outageType", outageType),
+        parseOnOutage(info.Env(), "scheduleOutageEx: onOpenOrders", policy),
         ttl, degr, wsBps);
   }
   Napi::Value SubmitsAllowed(const Napi::CallbackInfo& info)
