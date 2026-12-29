@@ -26,6 +26,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -255,7 +256,9 @@ inline void writeGarbage(const fs::path& path)
 inline std::string slurp(const fs::path& p)
 {
   std::ifstream in(p, std::ios::binary);
-  return std::string((std::istreambuf_iterator<char>(in)), {});
+  std::ostringstream bytes;
+  bytes << in.rdbuf();
+  return std::move(bytes).str();
 }
 
 inline void spit(const fs::path& p, const std::string& bytes)

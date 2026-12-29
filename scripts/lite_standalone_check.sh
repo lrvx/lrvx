@@ -97,7 +97,7 @@ echo "[lite-standalone] building"
 cmake --build build-venue-lite -j"$njobs"
 
 echo "[lite-standalone] testing"
-ctest --preset venue-lite --output-on-failure
+ctest --preset venue-lite --output-on-failure -j"$njobs"
 
 n_tests=$(ctest --test-dir build-venue-lite -N | sed -n 's/^Total Tests: //p')
 echo "[lite-standalone] OK: $n_paths files, $n_tests tests"

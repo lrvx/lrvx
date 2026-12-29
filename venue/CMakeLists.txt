@@ -306,4 +306,27 @@ endif()
     endif()
     add_test(NAME ${test_name} COMMAND ${test_name})
   endforeach()
+
+  # Same two groups as at the end of tests/CMakeLists.txt: tests that assert
+  # elapsed time run alone and last, the longest ones start first.
+  foreach(name IN ITEMS
+      test_venue_checkpoint
+      test_venue_checkpoint_pause
+      test_venue_ladder_book_contract
+      test_venue_liveness
+      test_venue_md_distribution
+      test_venue_shard_wake_set)
+    if(TEST ${name})
+      set_tests_properties(${name} PROPERTIES RUN_SERIAL ON COST -1)
+    endif()
+  endforeach()
+  foreach(name IN ITEMS
+      test_venue_golden_replay
+      test_venue_perp_venue
+      test_venue_scripted_counterparty_wire
+      test_venue_sequenced)
+    if(TEST ${name})
+      set_tests_properties(${name} PROPERTIES COST 10)
+    endif()
+  endforeach()
 endif()

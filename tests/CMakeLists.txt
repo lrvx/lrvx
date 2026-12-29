@@ -521,3 +521,39 @@ endif()
 if(LRVX_ENABLE_CPU_AFFINITY)
     add_lrvx_test(test_cpu_affinity)
 endif()
+
+# How ctest -j schedules the suite. The first group asserts how long something
+# took (an upper bound, or a ratio of two timings), so a neighbour on the same
+# cores can fail it: each runs with nothing beside it. COST -1 puts them after
+# everything else, which empties the machine once rather than once per test.
+# A new test that asserts elapsed time belongs here.
+foreach(name IN ITEMS
+    test_event_bus
+    test_event_bus_batch
+    test_event_bus_health
+    test_event_bus_park
+    test_event_bus_wake_set
+    test_highest_lowest
+    test_indicator_streaming_cost
+    test_quickjs
+    test_replay_connector
+    test_socket_poll_and_family
+    test_socket_portability
+    test_sync_order_execution_bus)
+  if(TEST ${name})
+    set_tests_properties(${name} PROPERTIES RUN_SERIAL ON COST -1)
+  endif()
+endforeach()
+
+# The longest ones start first, or one of them ends up running alone after the
+# rest have finished.
+foreach(name IN ITEMS
+    test_modify_gates
+    test_runner_book_deltas
+    test_segment_ops_metadata
+    test_segment_ops_output
+    test_simulator_request_order)
+  if(TEST ${name})
+    set_tests_properties(${name} PROPERTIES COST 10)
+  endif()
+endforeach()

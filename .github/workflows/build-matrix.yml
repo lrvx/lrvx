@@ -22,6 +22,11 @@ concurrency:
   group: build-matrix-${{ github.ref }}
   cancel-in-progress: true
 
+# See ci.yml: end a clone that has gone quiet, so that CMake can repeat it.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+
 jobs:
   # No format-check here: ci.yml runs one, and duplicating it burned a third
   # clang-format job on every push. Formatting never breaks a build, so
@@ -151,6 +156,11 @@ jobs:
     - name: ccache stats
       if: always()
       run: ccache -s
+
+    # See ci.yml's linux-gcc Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 3600s
 
     # Main only; see ci.yml's linux-gcc Save ccache for why.
     - name: Save ccache

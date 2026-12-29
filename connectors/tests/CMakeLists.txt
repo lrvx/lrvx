@@ -56,3 +56,19 @@ foreach(test_src IN LISTS TEST_SOURCES)
         add_test(NAME ${test_name} COMMAND ${test_name})
     endif()
 endforeach()
+
+# Same two groups as at the end of tests/CMakeLists.txt: tests that assert
+# elapsed time run alone and last, the longest one starts first.
+foreach(name IN ITEMS
+    unit_test_connector_health_stale
+    unit_test_curl_transport_timeout
+    unit_test_hyperliquid_trigger_orders
+    unit_test_ix_ws_client_shutdown
+    unit_test_ix_ws_client_stop_latency)
+  if(TEST ${name})
+    set_tests_properties(${name} PROPERTIES RUN_SERIAL ON COST -1)
+  endif()
+endforeach()
+if(TEST unit_test_hl_signer_transport)
+  set_tests_properties(unit_test_hl_signer_transport PROPERTIES COST 10)
+endif()

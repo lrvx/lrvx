@@ -116,6 +116,29 @@ Re-runs the IDL→header/codon/markdown emitters and verifies the output matches
 
 Builds the full project (engine + C ABI + tests + benchmarks + Python + Node + Codon + QuickJS), runs `ctest`, runs all the integration tests, runs cross-binding parity tests (Python ↔ Node, same C++ math), and exercises example programs.
 
+### Tests run in parallel
+
+The Linux jobs run `ctest -j"$(nproc)"`. Two kinds of tests carry a property for that:
+
+- **A test that asserts how long something took** has `RUN_SERIAL`, so nothing runs beside it. This covers an upper bound on elapsed time and a comparison of two timings. A lower bound ("waited at least 50 ms") and a deadline that only stops a hung test do not need it.
+- **The longest tests** have a `COST`, so ctest starts them first.
+
+Both lists are at the end of `tests/CMakeLists.txt`, `venue/CMakeLists.txt` and `connectors/tests/CMakeLists.txt`. If you add a test that asserts elapsed time, add its name to the first list.
+
+Test programs also share the machine's temporary directory. Name temporary files after the test, and let the system choose the port of a socket.
+
+### Downloads
+
+The build clones some dependencies, such as simdjson. The workflows set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME`, so git gives up on a connection that has been silent for a minute. CMake then repeats the clone, up to three times. A workflow that builds the project needs the same two lines.
+
+### Compiler caches
+
+Every Linux job that compiles much keeps its own ccache in the GitHub Actions cache, under a key of its own. Only a run on `main` saves one; a pull request restores the newest cache of `main`. Before saving, a green run deletes the objects that it did not use. Without that step a cache only grows, and GitHub evicts the caches of other jobs when the repository passes its limit.
+
+If you add a job with a cache, make sure that its key does not start with the restore prefix of another job. `venue-lite-` as a prefix also matches `venue-lite-standalone-`, and then each job restores the other's objects.
+
+`venue-lite` and `venue-lite-standalone` build without link-time optimisation on pull requests and on `main`. The weekly run builds them with it, as the preset does.
+
 ## Green does not mean checked
 
 Two steps in this pipeline used to report success while checking less than
@@ -147,7 +170,7 @@ returned 0, and the failure names the test and the verdict ctest gave it.
 Locally, same call:
 
 ```bash
-scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
+scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(nproc)"
 ```
 
 `scripts/check_sanitizer_scan.py` keeps the wiring in place: a job that
