@@ -51,6 +51,10 @@ A hook can emit an order that an executor fills straight away, which calls the s
 
 The per-(symbol, timeframe) bar rings behind `lastClosedBar` and `lastNClosedBars` have their own lock and are safe to read from any thread.
 
+### When there is only one thread
+
+A host that makes every call into a strategy from one thread has nobody for the lock to keep out, and can switch it off with `setSymbolLocking(Strategy::SymbolLocking::NONE)`. `InlineEngine` (`lrvx/engine/inline_engine.h`, a prototype) does this between `start()` and `stop()` and puts the lock back afterwards, so the same strategy class runs there, in a backtest and on the buses. It is the host's switch, not the strategy's: a strategy left on `NONE` and subscribed to a bus is a data race.
+
 ## Where the state lives
 
 The context table is 256 slots, each holding a full 512-level order book. That is 8,384 bytes per slot in a release build and 16,640 with `LRVX_SCALE_CHECKS` on, since the scale checks widen `Price` and `Quantity` from 8 bytes to 16.

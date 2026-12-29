@@ -33,6 +33,11 @@ add_lrvx_benchmark(latency_contour_benchmark)
 add_lrvx_benchmark(pairs_strategy_hook_benchmark)
 target_include_directories(pairs_strategy_hook_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../demo/include)
 
+# Linux sockets and thread pinning; prints percentiles itself.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_lrvx_benchmark(inline_engine_benchmark)
+endif()
+
 if(LRVX_ENABLE_CPU_AFFINITY)
     add_lrvx_benchmark(cpu_affinity_benchmark)
 endif()

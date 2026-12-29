@@ -13959,6 +13959,16 @@
           "name": "IndividualPosition"
         },
         {
+          "header": "include/lrvx/engine/inline_engine.h",
+          "kind": "type",
+          "name": "InlineEngine"
+        },
+        {
+          "header": "include/lrvx/engine/inline_engine.h",
+          "kind": "type",
+          "name": "InlineSignalGateway"
+        },
+        {
           "header": "include/lrvx/util/transport.h",
           "kind": "type",
           "name": "IoUring"
@@ -21130,6 +21140,91 @@
         },
         {
           "kind": "method",
+          "name": "gateway",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "onBar",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "onBookUpdate",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "onOrderEvent",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "onOwnerThread",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "onTrade",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "setExecutionListener",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "start",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "stop",
+          "parent": "InlineEngine"
+        },
+        {
+          "kind": "method",
+          "name": "drop",
+          "parent": "InlineSignalGateway"
+        },
+        {
+          "kind": "method",
+          "name": "dropped",
+          "parent": "InlineSignalGateway"
+        },
+        {
+          "kind": "method",
+          "name": "modify",
+          "parent": "InlineSignalGateway"
+        },
+        {
+          "kind": "method",
+          "name": "onOrderEvent",
+          "parent": "InlineSignalGateway"
+        },
+        {
+          "kind": "method",
+          "name": "onSignal",
+          "parent": "InlineSignalGateway"
+        },
+        {
+          "kind": "method",
+          "name": "ordersAtWork",
+          "parent": "InlineSignalGateway"
+        },
+        {
+          "kind": "method",
+          "name": "setDropHandler",
+          "parent": "InlineSignalGateway"
+        },
+        {
+          "kind": "method",
+          "name": "submit",
+          "parent": "InlineSignalGateway"
+        },
+        {
+          "kind": "method",
           "name": "readAll",
           "parent": "IoUring"
         },
@@ -27805,6 +27900,11 @@
         },
         {
           "kind": "method",
+          "name": "guardedLock",
+          "parent": "Strategy"
+        },
+        {
+          "kind": "method",
           "name": "id",
           "parent": "Strategy"
         },
@@ -27945,12 +28045,22 @@
         },
         {
           "kind": "method",
+          "name": "setSymbolLocking",
+          "parent": "Strategy"
+        },
+        {
+          "kind": "method",
           "name": "symbol",
           "parent": "Strategy"
         },
         {
           "kind": "method",
           "name": "symbolInfos",
+          "parent": "Strategy"
+        },
+        {
+          "kind": "method",
+          "name": "symbolLocking",
           "parent": "Strategy"
         },
         {

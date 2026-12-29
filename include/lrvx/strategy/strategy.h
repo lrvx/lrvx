@@ -166,6 +166,20 @@ class Strategy : public IStrategy
   void setOrderTracker(OrderTracker* tracker) noexcept { _orderTracker = tracker; }
   void setPositionManager(IPositionManager* pm) noexcept override { _positionManager = pm; }
 
+  // Whether a dispatch takes the symbol's lock (see OWNERSHIP above). NONE is
+  // for a host that makes every call into this strategy from one thread, where
+  // the lock has nobody to keep out. The host sets it, not the strategy's
+  // author: InlineEngine does so between start() and stop(). A strategy left
+  // on NONE and subscribed to an EventBus is a data race. Change it only while
+  // nothing is being dispatched.
+  enum class SymbolLocking : uint8_t
+  {
+    PER_SYMBOL,
+    NONE
+  };
+  void setSymbolLocking(SymbolLocking locking) noexcept { _symbolLocking = locking; }
+  SymbolLocking symbolLocking() const noexcept { return _symbolLocking; }
+
   void onTrade(const TradeEvent& ev) final
   {
     SymbolId sym = ev.trade.symbol;
@@ -174,7 +188,7 @@ class Strategy : public IStrategy
       return;
     }
 
-    std::lock_guard<SymbolLock> owned(lockFor(sym));
+    const SymbolGuard owned(guardedLock(sym));
     auto& c = _contexts[sym];
     followVenueTick(c, sym);
     c.lastTradePrice = ev.trade.price;
@@ -198,7 +212,7 @@ class Strategy : public IStrategy
     // depth frame's book at touch rate, stamped fresh.
     if (ev.update.type == BookUpdateType::TOP_OF_BOOK)
     {
-      std::lock_guard<SymbolLock> owned(lockFor(sym));
+      const SymbolGuard owned(guardedLock(sym));
       auto& c = _contexts[sym];
       followVenueTick(c, sym);
       const auto bid = ev.update.bids.empty() ? std::nullopt
@@ -217,7 +231,7 @@ class Strategy : public IStrategy
       return;
     }
 
-    std::lock_guard<SymbolLock> owned(lockFor(sym));
+    const SymbolGuard owned(guardedLock(sym));
     auto& c = _contexts[sym];
     followVenueTick(c, sym);
     const auto prevBid = c.touchBid;
@@ -243,7 +257,7 @@ class Strategy : public IStrategy
       return;
     }
 
-    std::lock_guard<SymbolLock> owned(lockFor(sym));
+    const SymbolGuard owned(guardedLock(sym));
     auto& c = _contexts[sym];
     followVenueTick(c, sym);
     c.lastTradePrice = ev.bar.close;
@@ -278,7 +292,7 @@ class Strategy : public IStrategy
     {
       return;
     }
-    std::lock_guard<SymbolLock> owned(lockFor(sym));
+    const SymbolGuard owned(guardedLock(sym));
     auto& c = _contexts[sym];
     followVenueTick(c, sym);
     // The runner hands a fill to the position manager before it reaches the
@@ -886,10 +900,42 @@ class Strategy : public IStrategy
     return sym < kLockSlots ? (*_ctxLocks)[sym] : _overflowLock;
   }
 
+  // Holds a symbol's lock for a scope, or nothing at all under
+  // SymbolLocking::NONE.
+  class SymbolGuard
+  {
+   public:
+    explicit SymbolGuard(SymbolLock* lock) : _lock(lock)
+    {
+      if (_lock != nullptr)
+      {
+        _lock->lock();
+      }
+    }
+    ~SymbolGuard()
+    {
+      if (_lock != nullptr)
+      {
+        _lock->unlock();
+      }
+    }
+    SymbolGuard(const SymbolGuard&) = delete;
+    SymbolGuard& operator=(const SymbolGuard&) = delete;
+
+   private:
+    SymbolLock* _lock;
+  };
+
+  SymbolLock* guardedLock(SymbolId sym) const noexcept
+  {
+    return _symbolLocking == SymbolLocking::NONE ? nullptr : &lockFor(sym);
+  }
+
   // On the heap for the same reason the context table is: a strategy has no
   // business carrying a padded lock per symbol in its own footprint.
   std::unique_ptr<LockTable> _ctxLocks{std::make_unique<LockTable>()};
   mutable SymbolLock _overflowLock;
+  SymbolLocking _symbolLocking{SymbolLocking::PER_SYMBOL};
 
   std::atomic<OrderId> _nextOrderId{1};
 
