@@ -139,17 +139,30 @@ surf.implied_vol(log_moneyness=0.0, t=0.5)  # vol to mark a 6-month ATM option
 surf.is_calendar_free()                     # True when variance rises with time
 ```
 
-For a historical backtest, build the surface from timestamped quotes and pass the
-as-of time. Only quotes stamped on or before it are used, so the surface is exactly
-what you could have seen then — no peeking at the future:
+`add_slice` raises `ValueError` for parameters that are not a smile: `t` or `sigma` not
+above zero, `b` below zero, `rho` outside (-1, 1), or a total variance that goes below
+zero at some strike.
+
+For a historical backtest, build the surface from timestamped quotes. Pass the as-of
+time and the length of one snapshot of the option chain:
 
 ```python
-# quotes: list of (ts_ns, t, log_moneyness, iv)
-surf = lrvx.build_surface_as_of(quotes, asof_ns=cutoff)
+# quotes: list of (ts_ns, t, log_moneyness, iv), t in years of 365 days from ts_ns
+surf = lrvx.build_surface_as_of(quotes, asof_ns=cutoff, window_ns=60 * 10**9)
 ```
 
-Expiries with fewer than five quotes are skipped — too thin to identify the five SVI
-parameters.
+The surface comes from the last snapshot you could have seen at `cutoff`. Quotes stamped
+later are not used, and neither are quotes stamped more than `window_ns` before the
+newest one left: averaged in, they would drag the surface back to an older market. Set
+`window_ns` to the time one pass over the chain takes, or to 0 when all the quotes of a
+snapshot carry the same timestamp. Within the window, a quote replaces the earlier ones
+at the same log-moneyness.
+
+Times to expiry in the surface count from `cutoff`, so ask for
+`(expiry_ns - cutoff) / (365 * 86400 * 10**9)`. An expiry that has passed by then is left
+out, and so is one with fewer than five strikes, too thin to identify the five SVI
+parameters. `surf.slice_count()` says how many are left. A quote whose `iv` or `t` is not
+above zero is skipped, and a NaN, infinite or overflowing value raises `ValueError`.
 
 ## Volatility cone (realized vs implied)
 
