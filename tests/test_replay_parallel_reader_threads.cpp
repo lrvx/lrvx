@@ -488,6 +488,40 @@ TEST_F(ParallelReaderThreads, NoSegmentIsStartedAfterAnException)
   EXPECT_LE(calls.load(), 3u);
 }
 
+// Only the first call throws. The other thread is in its own call by then and
+// may finish it, but must not take another segment.
+TEST_F(ParallelReaderThreads, TheOtherThreadsStopAfterAnException)
+{
+  std::atomic<int> calls{0};
+  const auto first_call_throws = [&]
+  {
+    if (++calls == 1)
+    {
+      throw std::runtime_error("first");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  };
+
+  EXPECT_THROW(reader(2)->forEachBatch(
+                   [&](const std::vector<ReplayEvent>&)
+                   {
+                     first_call_throws();
+                     return true;
+                   }),
+               std::runtime_error);
+  EXPECT_LE(calls.load(), 2);
+
+  calls = 0;
+  EXPECT_THROW(reader(2)->mapSegments<int>(
+                   [&](const std::vector<ReplayEvent>&, const SegmentInfo&)
+                   {
+                     first_call_throws();
+                     return 1;
+                   }),
+               std::runtime_error);
+  EXPECT_LE(calls.load(), 2);
+}
+
 // Both threads are in the callback before either throws, and the second one
 // waits long enough for the first exception to be the first.
 TEST_F(ParallelReaderThreads, TheFirstOfTwoExceptionsIsThrown)
