@@ -18,6 +18,7 @@
 #include "tracker_ownership.h"
 
 #include "lrvx/aggregator/bar.h"
+#include "lrvx/aggregator/open_bar.h"
 #include "lrvx/aggregator/policies/tick_bar_policy.h"
 #include "lrvx/aggregator/policies/time_bar_policy.h"
 #include "lrvx/aggregator/policies/volume_bar_policy.h"
@@ -2927,23 +2928,19 @@ static LrvxBar toLrvxBar(const Bar& bar)
           static_cast<uint8_t>(bar.reason)};
 }
 
-// The batch copy of the close path. It has to agree bar for bar with
-// BarAggregator::onTrade and MultiTimeframeAggregator::processPolicy, so the
-// two policy customization points -- a late trade the policy recognizes, and
-// a policy that owns its own close -- are branched on here in the same order
-// and with the same meaning.
+// The batch aggregation. The steps are OpenBar's (lrvx/aggregator/open_bar.h),
+// shared with BarAggregator, MultiTimeframeAggregator and the Python batch
+// function, so it agrees with them bar for bar.
 template <typename Policy>
 static uint32_t doAggregateC(Policy& policy, const int64_t* ts, const double* px,
                              const double* qty, const uint8_t* ib, size_t n, LrvxBar* bars_out,
                              uint32_t max_bars)
 {
   uint32_t count = 0;
-  Bar currentBar;
-  bool initialized = false;
 
   // Reports the true total even past max_bars so a caller that sized its
   // buffer to the trade count can tell the result was truncated and retry.
-  const auto writeBar = [&](const Bar& bar)
+  const auto writeBar = [&](const Bar& bar, InstrumentType)
   {
     if (count < max_bars)
     {
@@ -2952,6 +2949,8 @@ static uint32_t doAggregateC(Policy& policy, const int64_t* ts, const double* px
     count++;
   };
 
+  OpenBar open;
+  DroppedTradeCounts dropped;
   for (size_t i = 0; i < n; ++i)
   {
     TradeEvent trade;
@@ -2961,37 +2960,11 @@ static uint32_t doAggregateC(Policy& policy, const int64_t* ts, const double* px
     trade.trade.exchangeTsNs = UnixNanos::fromRaw(ts[i]);
     trade.trade.symbol = 1;
     trade.trade.instrument = InstrumentType::Spot;
-
-    if (!initialized)
-    {
-      policy.initBar(trade, currentBar);
-      initialized = true;
-      continue;
-    }
-
-    if constexpr (DetectsLateTrades<Policy>)
-    {
-      if (policy.isLate(trade, currentBar))
-      {
-        continue;
-      }
-    }
-
-    if (policy.shouldClose(trade, currentBar))
-    {
-      if constexpr (ClosesAndReopens<Policy>)
-      {
-        policy.closeAndReopen(trade, currentBar, writeBar);
-      }
-      else
-      {
-        writeBar(currentBar);
-        policy.initBar(trade, currentBar);
-      }
-      continue;
-    }
-    policy.update(trade, currentBar);
+    open.add(policy, trade, dropped, writeBar);
   }
+  // A trade still held as far ahead is applied when the input ends; the bar
+  // left open after it is not returned.
+  open.finish(policy, dropped, writeBar);
   return count;
 }
 

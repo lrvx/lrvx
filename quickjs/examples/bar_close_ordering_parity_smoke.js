@@ -21,7 +21,9 @@ const M5_NS = M5 * NS;
 function drive(secondsInOrder) {
     const r = new lrvx.BarDispatchRecorder();
     for (const s of secondsInOrder) r.addTimeIntervalSeconds(s);
-    r.onTrade(1, 100.0, 0.1, 0);
+    // A second before the boundary: a warm trade at 0 left a gap of four hours,
+    // and the M5 and H1 bars hold a trade that far ahead until the next one.
+    r.onTrade(1, 100.0, 0.1, H4_NS - NS);
     r.onTrade(1, 101.0, 0.1, H4_NS);
     r.finalize();
     const out = [];
