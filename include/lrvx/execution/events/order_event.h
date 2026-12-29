@@ -13,6 +13,9 @@
 #include "lrvx/execution/order.h"
 #include "lrvx/util/base/time.h"
 
+#include <string>
+#include <string_view>
+
 namespace lrvx
 {
 
@@ -92,6 +95,10 @@ struct OrderTimestamps
   UnixNanos expiredAtNs{};
 };
 
+// A cancel the venue refuses is reported as REJECTED on the order, with a
+// reason that starts with this. The order goes on working.
+inline constexpr std::string_view kCancelRejectedPrefix = "cancel rejected: ";
+
 struct OrderEvent
 {
   using Listener = IOrderExecutionListener;
@@ -100,6 +107,12 @@ struct OrderEvent
   Order newOrder{};
   Quantity fillQty{0};
   std::string rejectReason;
+
+  bool isRefusedCancel() const noexcept
+  {
+    return status == OrderEventStatus::REJECTED &&
+           std::string_view{rejectReason}.starts_with(kCancelRejectedPrefix);
+  }
 
   // On-chain (DEX) metadata, filled by the connector. txHash identifies
   // the broadcast transaction; confirmations counts blocks since
@@ -117,6 +130,12 @@ struct OrderEvent
   // false if the order arrived marketable and crossed the book
   // (taker). Meaningless for non-fill statuses.
   bool isMaker{false};
+
+  // For fills of a live venue: the order that filled had this id before, and
+  // another order has it now. A replace that keeps the id puts a new order of
+  // the venue under it, and the one it replaced can still report a fill. The
+  // position moves by it, the order under the id has filled no more.
+  bool isOfEarlierOrder{false};
 
   // For QUEUE_POSITION_UPDATED, PARTIALLY_FILLED, FILLED events on
   // backtest limit orders: volume ahead and total volume at the

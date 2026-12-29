@@ -18,6 +18,7 @@
 #include "lrvx/position/abstract_position_manager.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
 #include "lrvx/strategy/abstract_strategy.h"
+#include "lrvx/strategy/own_orders.h"
 #include "lrvx/strategy/signal.h"
 #include "lrvx/strategy/symbol_context.h"
 #include "lrvx/strategy/symbol_state_map.h"
@@ -279,6 +280,11 @@ class Strategy : public IStrategy
 
   void onOrderEvent(const OrderEvent& ev) override
   {
+    if (_orderTracker == nullptr)
+    {
+      // Before the hooks, so that one reads the status its event has just set.
+      _ownOrders.note(ev);
+    }
     SymbolId sym = ev.order.symbol;
     if (!isSubscribed(sym))
     {
@@ -366,14 +372,17 @@ class Strategy : public IStrategy
 
   Quantity position() const { return position(_symbols[0]); }
 
+  // As the strategy's own order events left it, or as the attached tracker has
+  // it. nullopt before the first event of the order, and once
+  // OwnOrders::kFinishedKept other orders have ended after it.
   std::optional<OrderEventStatus> getOrderStatus(OrderId orderId) const
   {
-    return _orderTracker ? _orderTracker->getStatus(orderId) : std::nullopt;
+    return _orderTracker ? _orderTracker->getStatus(orderId) : _ownOrders.getStatus(orderId);
   }
 
   std::optional<OrderState> getOrder(OrderId orderId) const
   {
-    return _orderTracker ? _orderTracker->get(orderId) : std::nullopt;
+    return _orderTracker ? _orderTracker->get(orderId) : _ownOrders.get(orderId);
   }
 
  public:
@@ -451,10 +460,11 @@ class Strategy : public IStrategy
   }
 
   // Forgets what the strategy has seen of the market: the book, touch, last
-  // trade, entry price and bar count of every symbol, and the closed bars. The
-  // subscriptions, the attached managers and the order numbering stay. A
-  // BacktestRunner calls it before each run, so that a second run does not
-  // start with the quotes the first one ended on.
+  // trade, entry price and bar count of every symbol, and the closed bars. What
+  // it has heard of its orders goes too. The subscriptions, the attached
+  // managers and the order numbering stay. A BacktestRunner calls it before
+  // each run, so that a second run does not start with the quotes the first one
+  // ended on.
   //
   // Does not wait for a hook that is running on another thread: that hook may
   // itself be waiting for the run that begins here. Its symbol keeps its state
@@ -481,6 +491,7 @@ class Strategy : public IStrategy
     {
       resetSlot(sym, slot);
     }
+    _ownOrders.clear();
   }
 
   // Signal emission
@@ -700,6 +711,12 @@ class Strategy : public IStrategy
       return;
     }
     seen = revision;
+    takeVenueTick(c, sym);
+  }
+
+  // Out of line: it is rare, and the room for a new book would slow down every event.
+  LRVX_NO_INLINE void takeVenueTick(SymbolContext& c, SymbolId sym)
+  {
     const auto tick = _venueTicks->tickFor(sym);
     if (tick && tick->raw() > 0 && tick->raw() != c.book.tickSize().raw())
     {
@@ -1044,6 +1061,7 @@ class Strategy : public IStrategy
   SubscriberId _id;
   ISignalHandler* _signalHandler{nullptr};
   OrderTracker* _orderTracker{nullptr};
+  OwnOrders _ownOrders;
   IPositionManager* _positionManager{nullptr};
   std::vector<SymbolId> _symbols;
   std::vector<SymbolInfo> _symbolInfos;
