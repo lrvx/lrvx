@@ -41,6 +41,17 @@ public:
 };
 ```
 
+A check that is off adds no issue and does not change `valid`. The others still run, and a bad
+header is an error with any configuration.
+
+* `scan_all_events = false` reads the header and the index only. The number of events in the header
+  is not compared with the file. The result has `events_scanned == false`, and
+  `actual_event_count`, `actual_first_ts`, `actual_last_ts` and the per-type counts are 0 because
+  nobody counted. A `DatasetValidator` with this option reports `total_events` as 0 and does not
+  look for overlapping segments.
+* `verify_index = false` does not read the index. The result has `index_checked == false`, and
+  `index_valid` stays false.
+
 ## Issue Types
 
 | Type                        | Description                              |
@@ -107,12 +118,14 @@ struct SegmentValidationResult
   bool is_compressed;
   CompressionType compression_type;
 
+  bool events_scanned;          // false: scan_all_events was off, the counts are 0
   uint32_t actual_event_count;
   int64_t actual_first_ts;
   int64_t actual_last_ts;
   uint64_t bytes_scanned;
 
   bool has_index;
+  bool index_checked;           // false: verify_index was off
   bool index_valid;
   uint32_t index_entry_count;
 
@@ -230,6 +243,16 @@ recorded (on a compressed segment, arrival order); a header left at zero is
 filled from the first non-zero and last events in stored order. A block that
 cannot be decoded fails the rebuild and leaves the segment as it was.
 
+`success` is true only when the file passes a full validation after the repair. Otherwise `errors`
+says what is still wrong. The repair fixes the header and the index, not the frames, so a file with
+a damaged frame ends with `success == false`. When the scan finds fewer events than the header
+because of such a frame, the header keeps its event count and its time range: smaller ones would
+hide the events after the damage. A file whose recorder was killed, with a header that says 0
+events, gets the count and the time range of the events that are there.
+
+`repair(path, validation)` with a result from a validator that skipped the events or the index
+validates the file again first.
+
 ### Repair Usage
 
 ```cpp
@@ -243,6 +266,10 @@ if (validation.hasErrors()) {
     if (repair.success) {
         for (const auto& action : repair.actions_taken) {
             std::cout << "Fixed: " << action << "\n";
+        }
+    } else {
+        for (const auto& error : repair.errors) {
+            std::cerr << error << "\n";
         }
     }
 }
@@ -259,6 +286,7 @@ bool ok = replay::isValidDataset("/data/market");
 ## Notes
 
 * Validation scans entire file by default for complete integrity check.
+* `scan_all_events = false` is a quick look at the header and the index, not an integrity check.
 * CRC verification can be disabled for faster validation.
 * Timestamp jump detection catches clock sync issues in recorded data.
 * Repair always creates backups unless explicitly disabled.

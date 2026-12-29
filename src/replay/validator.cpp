@@ -40,6 +40,8 @@ SegmentValidationResult SegmentValidator::validate(const std::filesystem::path& 
 {
   SegmentValidationResult result;
   result.path = segment_path;
+  result.events_scanned = _config.scan_all_events;
+  result.index_checked = _config.verify_index;
 
   // Check file exists
   if (!std::filesystem::exists(segment_path))
@@ -101,8 +103,8 @@ SegmentValidationResult SegmentValidator::validate(const std::filesystem::path& 
 
   std::fclose(file);
 
-  // Check header vs actual data
-  if (result.reported_event_count != result.actual_event_count)
+  // Check header vs actual data, when the data was read
+  if (_config.scan_all_events && result.reported_event_count != result.actual_event_count)
   {
     if (result.reported_event_count == 0 && result.actual_event_count > 0)
     {
@@ -124,7 +126,7 @@ SegmentValidationResult SegmentValidator::validate(const std::filesystem::path& 
 
   // A segment that claims an index it does not carry sends every seek to the
   // wrong place; it is not a valid segment either.
-  if (result.has_index && !result.index_valid)
+  if (_config.verify_index && result.has_index && !result.index_valid)
   {
     addIssue(result, IssueType::IndexOutOfBounds, IssueSeverity::Error,
              "Header carries the index flag but no readable index was found");
@@ -877,6 +879,33 @@ DatasetValidationResult DatasetValidator::validate(const std::filesystem::path& 
   return result;
 }
 
+namespace
+{
+
+// The scan met a frame or a block it could not read, so events after it may be
+// missing from its count.
+bool hasFrameDamage(const SegmentValidationResult& validation)
+{
+  return std::any_of(validation.issues.begin(), validation.issues.end(),
+                     [](const ValidationIssue& issue)
+                     {
+                       switch (issue.type)
+                       {
+                         case IssueType::FrameCrcMismatch:
+                         case IssueType::FrameSizeTooLarge:
+                         case IssueType::FrameTruncated:
+                         case IssueType::BlockMagicInvalid:
+                         case IssueType::BlockDecompressionFailed:
+                         case IssueType::BlockSizeMismatch:
+                           return true;
+                         default:
+                           return false;
+                       }
+                     });
+}
+
+}  // namespace
+
 SegmentRepairer::SegmentRepairer(RepairConfig config) : _config(std::move(config)) {}
 
 RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
@@ -889,6 +918,12 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
 RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path,
                                      const SegmentValidationResult& validation)
 {
+  // A validation that skipped a check has no numbers to repair from.
+  if (!validation.events_scanned || !validation.index_checked)
+  {
+    return repair(segment_path);
+  }
+
   RepairResult result;
   result.path = segment_path;
 
@@ -907,8 +942,14 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path,
     }
   }
 
+  // Behind a damaged frame the scan counts fewer events than the header. The
+  // header is the better witness then: a smaller count, or the time range of the
+  // part before the damage, would hide the events after it.
+  const bool keepHeader = hasFrameDamage(validation) &&
+                          validation.actual_event_count < validation.reported_event_count;
+
   // Fix header timestamps if needed
-  if (_config.fix_header_timestamps && validation.actual_first_ts > 0)
+  if (_config.fix_header_timestamps && !keepHeader && validation.actual_first_ts > 0)
   {
     if (validation.reported_first_ts != validation.actual_first_ts ||
         validation.reported_last_ts != validation.actual_last_ts)
@@ -918,10 +959,13 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path,
   }
 
   // Fix event count if needed
-  if (_config.fix_event_count && validation.reported_event_count != validation.actual_event_count)
+  if (_config.fix_event_count && !keepHeader &&
+      validation.reported_event_count != validation.actual_event_count)
   {
     fixEventCount(segment_path, validation, result);
   }
+
+  const bool headerWritten = result.errors.empty();
 
   // Rebuild index if needed
   if (_config.rebuild_index && validation.has_index && !validation.index_valid)
@@ -929,6 +973,20 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path,
     rebuildIndex(segment_path, result);
   }
 
+  // What the file is now decides, not that every step went through: the repair
+  // does not touch frames, so a damaged one is still there.
+  if (headerWritten)
+  {
+    const auto after = SegmentValidator().validate(segment_path);
+    for (const auto& issue : after.issues)
+    {
+      if (issue.severity == IssueSeverity::Error || issue.severity == IssueSeverity::Critical)
+      {
+        result.errors.push_back("Still wrong after the repair: " + issue.message + ": " +
+                                segment_path.string());
+      }
+    }
+  }
   result.success = result.errors.empty();
   return result;
 }
