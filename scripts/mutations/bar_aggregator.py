@@ -1,31 +1,32 @@
 #!/usr/bin/env python3
 """Mutation harness for the bar-aggregator fix (Renko brick geometry, the gap
-bound, and dropped late trades in a time bar).
+bound, dropped late trades in a time bar, and a trade held while it is far
+ahead of the time bar).
 
 A test that passes proves nothing on its own; what it has to do is fail when
 the code it covers is wrong. This script breaks the fix one piece at a time,
 in the source, and checks that the tests written for it go red -- and that an
 unmutated tree goes green before and after.
 
-The fix touches four independent copies of the same close path
-(BarAggregator::onTrade, MultiTimeframeAggregator::processPolicy, doAggregateC
-in the C ABI, and doAggregate in the Python bindings) plus the two policies
-that drive it (RenkoBarPolicy, TimeBarPolicy). Three C++ binaries answer for
-most mutations:
+The close path lives in one place, OpenBar (include/lrvx/aggregator/open_bar.h),
+which BarAggregator, MultiTimeframeAggregator, doAggregateC in the C ABI and
+doAggregate in the Python bindings all call; the two policies that drive it are
+RenkoBarPolicy and TimeBarPolicy. Four C++ binaries answer for most mutations:
 
     test_bar_aggregator            the pre-existing suite, two tests updated
     test_bar_aggregator_semantics  the acceptance tests for this fix
-    test_capi_bar_aggregation      the C ABI's own copy of the close path
+    test_capi_bar_aggregation      the C ABI's path through OpenBar
+    test_time_bar_far_ahead        the trade held while it is far ahead (#961)
 
 test_bar_close_ordering and test_sync_bar_aggregator never assert on Renko or
 on a late trade, so they cannot kill any mutation here on their own -- they
 are swept for compile-time and structural regressions only.
 
-A handful of mutations live where no C++ binary can see them at all: the
-Python copy of the close path (python/aggregator_bindings.h) is only ever
-instantiated from python/lrvx.cpp. Those are built and run against a
-throwaway venv with pybind11 and checked with the existing Python test suite
-under python/tests/.
+Since the steps are in OpenBar, a mutation there is seen by the C++ binaries
+whichever caller it breaks. The Python bindings (python/aggregator_bindings.h,
+only ever instantiated from python/lrvx.cpp) still get the Python sweep: it is
+built and run against a throwaway venv with pybind11 and checked with the
+existing Python test suite under python/tests/.
 
 Every run is honest about the build: the mutated file's hash is printed
 before and after, the target's own object files are deleted before every
@@ -38,13 +39,10 @@ is itself the finding.
 
 A mutation can also be *equivalent*: syntactically a change, but behaviourally
 inert because the code it edits is never instantiated for any policy actually
-reachable through that path. MultiTimeframeAggregator only ever instantiates
-its close path with TimeBarPolicy, TickBarPolicy or VolumeBarPolicy -- none of
-which satisfies ClosesAndReopens -- so the `if constexpr (ClosesAndReopens<Policy>)`
-branch in its processPolicy() is discarded at compile time for every type that
-reaches it and a mutation strictly inside it cannot be observed by any test,
-ever. Such mutations are marked `equivalent=True` with a reason instead of
-being reported as a hole.
+reachable through that path. Such mutations are marked with an `equivalent`
+reason instead of being reported as a hole. None is listed today: the Renko
+branch that MultiTimeframeAggregator could never reach is now OpenBar's, which
+BarAggregator reaches with RenkoBarPolicy.
 
 Usage:
 
@@ -92,10 +90,12 @@ AGG_H = "include/lrvx/aggregator/bar_aggregator.h"
 MTF_H = "include/lrvx/aggregator/multi_timeframe_aggregator.h"
 CAPI_CPP = "src/capi/lrvx_capi.cpp"
 PY_H = "python/aggregator_bindings.h"
+OPEN_H = "include/lrvx/aggregator/open_bar.h"
 
 T_BAR = "test_bar_aggregator"
 T_SEM = "test_bar_aggregator_semantics"
 T_CAPI = "test_capi_bar_aggregation"
+T_FAR = "test_time_bar_far_ahead"
 
 # Never kill anything on their own (no Renko, no late-trade assertion) -- run
 # on every mutation as a compile/structural safety net, per the sweep
@@ -105,7 +105,7 @@ SWEEP_ALWAYS = ["test_bar_close_ordering", "test_sync_bar_aggregator"]
 # Files whose mutations can, in principle, be observed through the Python
 # binding (python/aggregator_bindings.h includes none of these directly, but
 # is templated over the same Policy types defined here).
-PYTHON_RELEVANT_FILES = {RENKO_H, TIME_H, BAR_H, POLICY_H, PY_H}
+PYTHON_RELEVANT_FILES = {RENKO_H, TIME_H, BAR_H, POLICY_H, PY_H, OPEN_H}
 
 PY_TEST_MODULES = ["python.tests.test_renko_gap_bricks"]
 
@@ -397,81 +397,63 @@ MUTATIONS: list[Mutation] = [
         name="late-trade-count-not-incremented",
         why="the trade is still dropped, but the counter that is supposed to make the drop "
             "observable is never touched -- a silent loss with no operator-visible signal",
-        file=AGG_H,
-        old="""      // Dropped, not folded in: see TimeBarPolicy::isLate.
-      if (_policy.isLate(trade, state.bar)) [[unlikely]]
+        file=OPEN_H,
+        old="""      if (policy.isLate(trade, _bar)) [[unlikely]]
       {
-        ++_lateTradeCount;
+        ++dropped.late;
         return;
       }""",
-        new="""      // Dropped, not folded in: see TimeBarPolicy::isLate.
-      if (_policy.isLate(trade, state.bar)) [[unlikely]]
+        new="""      if (policy.isLate(trade, _bar)) [[unlikely]]
       {
         return;
       }""",
         cpp_targets=[T_SEM],
-        needs_capi=False,
+        needs_capi=True,
         gtest_filter="TimeBarLateTradeTest.DroppedTradesAreCounted",
     ),
     Mutation(
-        name="late-trade-folded-anyway-on-multi-timeframe",
-        why="MultiTimeframeAggregator::processPolicy's isLate check is short-circuited to "
-            "never fire, so its copy of the close path regresses to the pre-fix behaviour "
-            "even though BarAggregator's copy is correct",
-        file=MTF_H,
-        old="""      if (policy.isLate(trade, state.bar)) [[unlikely]]
-      {
-        ++_lateTradeCount;
-        return;
-      }""",
-        new="""      if (false && policy.isLate(trade, state.bar)) [[unlikely]]
-      {
-        ++_lateTradeCount;
-        return;
-      }""",
-        cpp_targets=[T_SEM],
-        needs_capi=False,
-        gtest_filter="TimeBarLateTradeTest.MultiTimeframeAggregatorDropsTheLateTradeToo",
-    ),
-    Mutation(
-        name="capi-doaggregatec-skips-the-late-trade-check",
-        why="the C ABI's own copy of the close path (doAggregateC, called by every "
-            "lrvx_aggregate_*_bars entry point and every language binding beyond Python) "
-            "never gets the isLate branch at all -- no test in test_capi_bar_aggregation.cpp "
-            "exercises a late trade through this path",
-        file=CAPI_CPP,
-        old="""    if constexpr (DetectsLateTrades<Policy>)
-    {
-      if (policy.isLate(trade, currentBar))
-      {
-        continue;
-      }
-    }
-
-    if (policy.shouldClose(trade, currentBar))""",
-        new="""    if (policy.shouldClose(trade, currentBar))""",
-        cpp_targets=[T_CAPI],
+        name="late-trade-check-never-fires",
+        why="OpenBar's isLate check is short-circuited to never fire, so every caller -- "
+            "BarAggregator, MultiTimeframeAggregator, the C ABI and the Python bindings -- "
+            "folds a late trade into the live bar again, the pre-fix behaviour",
+        file=OPEN_H,
+        old="      if (policy.isLate(trade, _bar)) [[unlikely]]",
+        new="      if (false && policy.isLate(trade, _bar)) [[unlikely]]",
+        cpp_targets=[T_SEM, T_CAPI],
         needs_capi=True,
-        gtest_filter="CapiBarAggregationTest.*",
+        gtest_filter="TimeBarLateTradeTest.*:CapiBarAggregationTest.*",
+    ),
+    # ======================================================================
+    # Issue 961 -- a trade far ahead of the time bar is held
+    # ======================================================================
+    Mutation(
+        name="held-trade-applied-though-the-next-is-earlier",
+        why="the held trade is applied even when the next trade falls in an earlier "
+            "interval, so one wrong timestamp in the future closes the bar and every "
+            "later trade is dropped as late -- the defect of issue 961",
+        file=OPEN_H,
+        old="        if (policy.bucketOf(trade) < policy.bucketOf(held))",
+        new="        if (false && policy.bucketOf(trade) < policy.bucketOf(held))",
+        cpp_targets=[T_FAR],
+        needs_capi=True,
+        gtest_filter="TimeBarFarAheadTest.*",
     ),
     Mutation(
-        name="python-doaggregate-skips-the-late-trade-check",
-        why="python/aggregator_bindings.h's doAggregate -- the fourth copy of the close path, "
-            "reached only from the Python extension -- never gets the isLate branch; no C++ "
-            "binary even compiles this file, and no Python test asserts anything about a late "
-            "trade, so this is checked against the Python build directly",
-        file=PY_H,
-        old="""    if constexpr (lrvx::DetectsLateTrades<Policy>)
-    {
-      if (policy.isLate(trade, currentBar))
-      {
-        continue;
-      }
+        name="finish-does-not-apply-the-held-trade",
+        why="finish() forgets a trade still held when the input ends, so a real silence "
+            "at the end of the data loses its last trade instead of applying it",
+        file=OPEN_H,
+        old="""      _held.reset();
+      step(policy, held, dropped, emit);
     }
-
-    if (policy.shouldClose(trade, currentBar))""",
-        new="""    if (policy.shouldClose(trade, currentBar))""",
-        python_only=True,
+  }""",
+        new="""      _held.reset();
+      (void)held;
+    }
+  }""",
+        cpp_targets=[T_FAR],
+        needs_capi=True,
+        gtest_filter="TimeBarFarAheadTest.AWrongTimestampInTheLastTradeIsAppliedAtStop",
     ),
     # ======================================================================
     # Adversarial (not asked for by name; found by attacking the same code)
@@ -530,27 +512,6 @@ MUTATIONS: list[Mutation] = [
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
         gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
-    ),
-    Mutation(
-        name="multi-timeframe-closeandreopen-branch-is-dead-code",
-        why="MultiTimeframeAggregator only ever instantiates its close path with TimeBarPolicy, "
-            "TickBarPolicy or VolumeBarPolicy (PolicyTag has no Renko slot), none of which "
-            "satisfies ClosesAndReopens -- so the `if constexpr (ClosesAndReopens<Policy>)` "
-            "branch in processPolicy() is discarded at compile time for every type that ever "
-            "reaches it. A mutation strictly inside it cannot be observed by any test that "
-            "exists today, on this policy set, ever -- not a coverage hole, a dead branch",
-        file=MTF_H,
-        old="""        policy.closeAndReopen(trade, state.bar, [&](const Bar& bar)
-                              { publishBar(slotIdx, symbol, instrument, bar); });""",
-        new="""        policy.closeAndReopen(trade, state.bar, [&](const Bar& bar)
-                              { publishBar(slotIdx, symbol, symbol, bar); });""",
-        cpp_targets=[T_SEM],
-        needs_capi=False,
-        gtest_filter="TimeBarLateTradeTest.MultiTimeframeAggregatorDropsTheLateTradeToo",
-        equivalent="ClosesAndReopens<Policy> is false for every Policy type "
-                   "MultiTimeframeAggregator ever instantiates (Time/Tick/Volume only); this "
-                   "branch is eliminated by if constexpr for all of them and never compiles "
-                   "into the binary, so the edit is inert by construction.",
     ),
 ]
 
@@ -630,7 +591,7 @@ def report(target: str, gtest_filter: str | None, code: int, output: str) -> Non
             print(f"    {line}")
 
 
-ALL_CPP_TARGETS = [T_BAR, T_SEM, T_CAPI] + SWEEP_ALWAYS
+ALL_CPP_TARGETS = [T_BAR, T_SEM, T_CAPI, T_FAR] + SWEEP_ALWAYS
 
 
 def control_cpp() -> bool:
@@ -823,7 +784,7 @@ def run_mutation(m: Mutation, skip_python: bool) -> tuple[str, str]:
             for target in ALL_CPP_TARGETS:
                 for obj in target_objects(target):
                     obj.unlink()
-            if source == CAPI_CPP or source in (RENKO_H, TIME_H, POLICY_H, BAR_H):
+            if source == CAPI_CPP or source in (RENKO_H, TIME_H, POLICY_H, BAR_H, OPEN_H):
                 for obj in target_objects("lrvx_capi"):
                     obj.unlink()
 

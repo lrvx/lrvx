@@ -149,7 +149,8 @@ class OpenBar
         // stands": the brick has to be finished at the boundary and the next
         // one opened there, and a single trade can span several bricks.
         const InstrumentType instrument = _instrument;
-        policy.closeAndReopen(trade, _bar, [&](const Bar& bar) { emit(bar, instrument); });
+        policy.closeAndReopen(trade, _bar, [&](const Bar& bar)
+                              { emit(bar, instrument); });
       }
       else
       {
