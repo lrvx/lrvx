@@ -3875,7 +3875,7 @@ class VolSurface:
         ...
     def add_slice(self, t: typing.SupportsFloat | typing.SupportsIndex, a: typing.SupportsFloat | typing.SupportsIndex, b: typing.SupportsFloat | typing.SupportsIndex, rho: typing.SupportsFloat | typing.SupportsIndex, m: typing.SupportsFloat | typing.SupportsIndex, sigma: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
-        Add a calibrated SVI slice at expiry t (years).
+        Add a calibrated SVI slice at expiry t (years). ValueError unless t > 0, b >= 0, -1 < rho < 1, sigma > 0 and the total variance is non-negative at every strike.
         """
     def implied_vol(self, log_moneyness: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex) -> float:
         """
@@ -4187,9 +4187,9 @@ def bs_vega(spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.Su
     """
     Black-Scholes vega (call/put identical).
     """
-def build_surface_as_of(quotes: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], asof_ns: typing.SupportsInt | typing.SupportsIndex) -> VolSurface:
+def build_surface_as_of(quotes: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], asof_ns: typing.SupportsInt | typing.SupportsIndex, *, window_ns: typing.SupportsInt | typing.SupportsIndex) -> VolSurface:
     """
-    Build a point-in-time VolSurface from (ts_ns, t, log_moneyness, iv) quotes, using ONLY those stamped on or before asof_ns — the no-lookahead guarantee for honest backtests. Expiries with < 5 quotes are skipped.
+    Build the VolSurface as it was at asof_ns from (ts_ns, t, log_moneyness, iv) quotes: no quote stamped later is used, and none stamped more than window_ns before the newest one that is. window_ns is the time one pass over the option chain takes, 0 when a snapshot has a single timestamp. t is years of 365 days from ts_ns; the slices count from asof_ns. Expiries with < 5 strikes are skipped.
     """
 def calibrate_svi(log_moneyness: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], total_variance: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> dict:
     """

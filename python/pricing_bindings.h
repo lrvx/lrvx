@@ -209,7 +209,9 @@ inline void bindPricing(py::module_& m)
                double sigma)
             { s.addSlice(t, lrvx::pricing::SVIParams{a, b, rho, mm, sigma}); },
             py::arg("t"), py::arg("a"), py::arg("b"), py::arg("rho"), py::arg("m"), py::arg("sigma"),
-            "Add a calibrated SVI slice at expiry t (years).")
+            "Add a calibrated SVI slice at expiry t (years). ValueError unless t > 0, "
+            "b >= 0, -1 < rho < 1, sigma > 0 and the total variance is non-negative at "
+            "every strike.")
         .def("implied_vol", &lrvx::pricing::VolSurface::impliedVol, py::arg("log_moneyness"),
              py::arg("t"), "Black-Scholes implied vol at (log-moneyness, expiry).")
         .def("total_variance", &lrvx::pricing::VolSurface::totalVariance, py::arg("log_moneyness"),
@@ -223,7 +225,7 @@ inline void bindPricing(py::module_& m)
   m.def(
       "build_surface_as_of",
       [](const std::vector<std::tuple<int64_t, double, double, double>>& quotes,
-         int64_t asof_ns) -> lrvx::pricing::VolSurface
+         int64_t asof_ns, int64_t window_ns) -> lrvx::pricing::VolSurface
       {
         std::vector<lrvx::pricing::DatedVolQuote> dq;
         dq.reserve(quotes.size());
@@ -231,12 +233,15 @@ inline void bindPricing(py::module_& m)
         {
           dq.push_back({std::get<0>(q), std::get<1>(q), std::get<2>(q), std::get<3>(q)});
         }
-        return lrvx::pricing::buildSurfaceAsOf(dq, asof_ns);
+        return lrvx::pricing::buildSurfaceAsOf(dq, asof_ns, window_ns);
       },
-      py::arg("quotes"), py::arg("asof_ns"),
-      "Build a point-in-time VolSurface from (ts_ns, t, log_moneyness, iv) "
-      "quotes, using ONLY those stamped on or before asof_ns — the no-lookahead "
-      "guarantee for honest backtests. Expiries with < 5 quotes are skipped.");
+      py::arg("quotes"), py::arg("asof_ns"), py::kw_only(), py::arg("window_ns"),
+      "Build the VolSurface as it was at asof_ns from (ts_ns, t, log_moneyness, iv) "
+      "quotes: no quote stamped later is used, and none stamped more than window_ns "
+      "before the newest one that is. window_ns is the time one pass over the option "
+      "chain takes, 0 when a snapshot has a single timestamp. t is years of 365 days "
+      "from ts_ns; the slices count from asof_ns. Expiries with < 5 strikes are "
+      "skipped.");
 
   // ── Volatility cone (realized vs implied) ───────────────────────────────
   m.def(
