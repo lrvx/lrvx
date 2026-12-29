@@ -365,6 +365,12 @@ curve is exactly what the tape replay produces from the same deltas, so a strate
 sees an identical book live and from a tape -- the live transport (a poll, an
 `eth_subscribe`, a Geyser stream) only changes where the deltas come from.
 
+After a reorg a strategy gets one book, built from the state without the dropped swaps,
+also when no swap remains. It gets no trades, because it has already seen those of the
+swaps that remain, and nothing tells it which of the earlier trades are gone. The book
+has the time given to `reorg`, or without one the time of the last swap the feed has
+seen. A reorg that drops no swap publishes nothing.
+
 ## What it does not touch
 
 The CLOB SimulatedExecutor is unchanged. A centralized-exchange backtest fills
