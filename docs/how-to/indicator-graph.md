@@ -69,7 +69,7 @@ Bars are supplied as plain float64 arrays, not a structured array. Only `close` 
 
     ```python
     g.indicator("ema50", lrvx.EMA(50), source="close")
-    # equivalent to add_node("ema50", [], lambda gr, sym: ind.compute(gr.close(sym)))
+    # same values as add_node("ema50", [], lambda gr, sym: ind.compute(gr.close(sym)))
     ```
 
     `indicator()` only fits indicators whose `compute()` takes one series; multi-input
@@ -116,6 +116,13 @@ Bars are supplied as plain float64 arrays, not a structured array. Only `close` 
           out[i] = (atr[i] > 0 && !std::isnan(slope[i])) ? slope[i] / atr[i] : 0.0;
         return out;
     });
+    ```
+
+    For an indicator that reads one series of the bars there is `addIndicator`:
+
+    ```cpp
+    g.addIndicator("ema50", EMA(50));                       // over close
+    g.addIndicator("high20", Highest(20), BarField::High);
     ```
 
 ## Computing
@@ -177,6 +184,11 @@ When new data arrives, call `set_bars` (or `invalidate`) and the next `require()
 `StreamingIndicatorGraph` appends bars one at a time instead of setting a whole series. `step()` pushes a bar and invalidates that symbol; `current()` returns the latest value of a node (NaN before warm-up or after a reset); `bar_count()` reports how many bars are buffered; `reset()` / `reset_all()` drop the buffered bars.
 
 Node definitions are the same as the batch graph — the compute function still returns the full array, and `current()` takes its last element. A batch graph fed the same closes produces the same value in its last slot.
+
+What a bar costs depends on how the node is defined:
+
+- A node added with `add_node` / `addNode` runs its function over the whole history after every bar, so each bar costs more than the one before it.
+- A node added with `indicator()` in Python or `addIndicator()` in C++ computes the new bar only, however long the history is. In Python this holds for the single-input indicators of the library over `close`, `high`, `low` or `volume`; an indicator class of your own, or any other source, is computed over the whole history.
 
 === "Python"
 

@@ -5,6 +5,7 @@
 
 #include <pybind11/stl.h>
 #include "bindings_common.h"
+#include "graph_bindings.h"
 #include "lrvx/error/lrvx_error.h"
 #include "series_arg.h"
 
@@ -125,7 +126,12 @@ inline std::optional<double> optFloat(double v)
 template <typename T>
 auto bindSingleIndicator(py::module_& m, const char* name)
 {
-  return py::class_<T>(m, name)
+  py::class_<T> cls(m, name);
+  singleIndicatorTypes()[reinterpret_cast<const PyTypeObject*>(cls.ptr())] =
+      [](lrvx::indicator::IndicatorGraph& graph, const std::string& node, py::handle indicator,
+         lrvx::indicator::BarField source)
+  { graph.addIndicator(node, indicator.cast<const T&>(), source); };
+  return cls
       .def("compute", [](const T& self, lrvx_py::Series<double, "input"> arr)
            {
              auto buf = arr.request();

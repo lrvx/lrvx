@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cmath>
+#include <concepts>
+#include <cstdint>
 #include <functional>
 #include <span>
 #include <stdexcept>
@@ -40,10 +42,22 @@ namespace lrvx::indicator
 //   auto& ns = g.require(0, "norm_slope");
 //   // computed: ema50, atr14, norm_slope (only what's needed)
 
+// The series of a bar a node can read.
+enum class BarField
+{
+  Close,
+  High,
+  Low,
+  Volume
+};
+
 class IndicatorGraph
 {
  public:
   using ComputeFn = std::function<std::vector<double>(IndicatorGraph&, SymbolId)>;
+  // Runs an indicator over the next stretch of its input, one output per
+  // value, and remembers where it stopped.
+  using ExtendFn = std::function<void(std::span<const double> input, std::span<double> output)>;
 
   void setBars(SymbolId symbol, std::span<const Bar> bars)
   {
@@ -59,37 +73,85 @@ class IndicatorGraph
 
   const std::vector<double>& close(SymbolId sym)
   {
-    return fieldCache(sym, 0, [](const Bar& b)
-                      { return b.close.toDouble(); });
+    return field(sym, BarField::Close);
   }
   const std::vector<double>& high(SymbolId sym)
   {
-    return fieldCache(sym, 1, [](const Bar& b)
-                      { return b.high.toDouble(); });
+    return field(sym, BarField::High);
   }
   const std::vector<double>& low(SymbolId sym)
   {
-    return fieldCache(sym, 2, [](const Bar& b)
-                      { return b.low.toDouble(); });
+    return field(sym, BarField::Low);
   }
   const std::vector<double>& volume(SymbolId sym)
   {
-    return fieldCache(sym, 3, [](const Bar& b)
-                      { return b.volume.toDouble(); });
+    return field(sym, BarField::Volume);
+  }
+
+  // One series of the bars. step() makes it longer by one value; it is not
+  // built again.
+  const std::vector<double>& field(SymbolId symbol, BarField which)
+  {
+    const auto b = bars(symbol);
+    auto& out = _fields[FieldKey{symbol, static_cast<int>(which)}];
+    out.reserve(out.empty() ? b.size() : 0);
+    for (size_t i = out.size(); i < b.size(); ++i)
+    {
+      out.push_back(valueOf(b[i], which));
+    }
+    return out;
   }
 
   void addNode(const std::string& name, std::vector<std::string> deps, ComputeFn fn)
   {
-    _nodes[name] = {std::move(deps), std::move(fn)};
+    _nodes[name] = {std::move(deps), std::move(fn), BarField::Close, {}, ++_lastNodeId};
+  }
+
+  // A node that runs an indicator over one series of the bars. After step()
+  // only the new bar is computed, so the cost does not depend on the length of
+  // the history; the values are those of a node that computes it whole.
+  // `start` returns the indicator in its initial state. It is called for every
+  // symbol, and again after setBars(), invalidate() or reset().
+  void addIndicator(const std::string& name, std::function<ExtendFn()> start,
+                    BarField source = BarField::Close)
+  {
+    _nodes[name] = {{}, {}, source, std::move(start), ++_lastNodeId};
+  }
+
+  // addIndicator("ema50", EMA(50)): any indicator with update() and value().
+  template <typename Indicator>
+    requires requires(Indicator& i) {
+      i.update(0.0);
+      { i.value() } -> std::convertible_to<double>;
+      i.reset();
+    }
+  void addIndicator(const std::string& name, Indicator indicator,
+                    BarField source = BarField::Close)
+  {
+    indicator.reset();
+    addIndicator(
+        name,
+        [indicator]() -> ExtendFn
+        {
+          return [state = indicator](std::span<const double> input,
+                                     std::span<double> output) mutable
+          {
+            for (size_t i = 0; i < input.size(); ++i)
+            {
+              state.update(input[i]);
+              output[i] = state.value();
+            }
+          };
+        },
+        source);
   }
 
   const std::vector<double>& require(SymbolId symbol, const std::string& name)
   {
     auto key = CacheKey{symbol, name};
-    auto it = _cache.find(key);
-    if (it != _cache.end())
+    if (const auto* known = get(symbol, name))
     {
-      return it->second;
+      return *known;
     }
 
     auto nodeIt = _nodes.find(name);
@@ -117,19 +179,27 @@ class IndicatorGraph
     _computing.insert(cycleKey);
     ComputingGuard computingGuard{_computing, cycleKey};
 
+    if (nodeIt->second.start)
+    {
+      return extend(key, nodeIt->second);
+    }
+
     for (const auto& dep : nodeIt->second.deps)
     {
       require(symbol, dep);
     }
 
-    auto result = nodeIt->second.fn(*this, symbol);
-    return _cache.emplace(key, std::move(result)).first->second;
+    auto values = nodeIt->second.fn(*this, symbol);
+    auto& result = _cache[key];
+    // Counted after the call: a node may load the bars itself.
+    result = {std::move(values), barCount(symbol), {}, 0};
+    return result.values;
   }
 
   const std::vector<double>* get(SymbolId symbol, const std::string& name) const
   {
     auto it = _cache.find(CacheKey{symbol, name});
-    return it != _cache.end() ? &it->second : nullptr;
+    return it != _cache.end() && it->second.bars == barCount(symbol) ? &it->second.values : nullptr;
   }
 
   void invalidate(SymbolId symbol)
@@ -182,13 +252,10 @@ class IndicatorGraph
   }
 
   // ── Streaming path ─────────────────────────────────────────────────
-  // Append one bar; cached node results for that symbol are invalidated.
-  // Combines naturally with set_bars: set_bars seeds, then step appends.
-  void step(SymbolId symbol, const Bar& bar)
-  {
-    _bars[symbol].push_back(bar);
-    invalidate(symbol);
-  }
+  // Append one bar; results computed for that symbol before it are no longer
+  // returned. Combines naturally with set_bars: set_bars seeds, then step
+  // appends.
+  void step(SymbolId symbol, const Bar& bar) { _bars[symbol].push_back(bar); }
 
   // Latest value of a given node for the symbol. NaN if no bars yet, or if
   // the node hasn't warmed up. Triggers compute on first access for the
@@ -235,6 +302,17 @@ class IndicatorGraph
   {
     std::vector<std::string> deps;
     ComputeFn fn;
+    BarField source;
+    std::function<ExtendFn()> start;  // set for an indicator, empty for a function
+    uint64_t id;
+  };
+
+  struct Result
+  {
+    std::vector<double> values;
+    size_t bars{0};   // how many bars the values were computed from
+    ExtendFn extend;  // an indicator that has seen those bars
+    uint64_t node{0};
   };
 
   using CacheKey = std::pair<SymbolId, std::string>;
@@ -265,29 +343,53 @@ class IndicatorGraph
     ~ComputingGuard() { set.erase(key); }
   };
 
-  template <typename Fn>
-  const std::vector<double>& fieldCache(SymbolId symbol, int fieldIdx, Fn fn)
+  static double valueOf(const Bar& bar, BarField which)
   {
-    auto key = FieldKey{symbol, fieldIdx};
-    auto it = _fields.find(key);
-    if (it != _fields.end())
+    switch (which)
     {
-      return it->second;
+      case BarField::High:
+        return bar.high.toDouble();
+      case BarField::Low:
+        return bar.low.toDouble();
+      case BarField::Volume:
+        return bar.volume.toDouble();
+      case BarField::Close:
+        break;
     }
-    auto b = bars(symbol);
-    std::vector<double> out(b.size());
-    for (size_t i = 0; i < b.size(); ++i)
+    return bar.close.toDouble();
+  }
+
+  const std::vector<double>& extend(const CacheKey& key, const Node& node)
+  {
+    const auto& input = field(key.first, node.source);
+    auto& result = _cache[key];
+    try
     {
-      out[i] = fn(b[i]);
+      if (result.node != node.id)
+      {
+        result = {{}, 0, node.start(), node.id};
+      }
+      const size_t from = result.values.size();
+      result.values.resize(input.size());
+      result.extend(std::span<const double>(input).subspan(from),
+                    std::span<double>(result.values).subspan(from));
+      result.bars = input.size();
     }
-    return _fields.emplace(key, std::move(out)).first->second;
+    catch (...)
+    {
+      // The indicator may have seen part of the bars.
+      _cache.erase(key);
+      throw;
+    }
+    return result.values;
   }
 
   std::unordered_map<SymbolId, std::vector<Bar>> _bars;
   std::unordered_map<std::string, Node> _nodes;
-  std::unordered_map<CacheKey, std::vector<double>, CacheKeyHash> _cache;
+  std::unordered_map<CacheKey, Result, CacheKeyHash> _cache;
   std::unordered_map<FieldKey, std::vector<double>, FieldKeyHash> _fields;
   std::unordered_set<CacheKey, CacheKeyHash> _computing;
+  uint64_t _lastNodeId{0};
 };
 
 }  // namespace lrvx::indicator
