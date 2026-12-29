@@ -9,14 +9,17 @@
 
 #pragma once
 
+#include "lrvx/aggregator/custom/price_levels.h"
 #include "lrvx/book/events/trade_event.h"
 #include "lrvx/common.h"
 
 #include <algorithm>
-#include <array>
 #include <bitset>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace lrvx
 {
@@ -25,22 +28,24 @@ namespace lrvx
 // Tracks price activity across time periods, building a distribution profile.
 // Each time period (typically 30 min) gets a letter (A, B, C...).
 // Useful for identifying value areas, single prints, poor highs/lows.
-template <size_t MaxLevels = 256, size_t MaxPeriods = 26>
+// There is no limit on the levels or the periods: ExpectedLevels is how many
+// levels get their memory in advance, and a period from ExpectedPeriods on costs
+// each of its levels four more bytes.
+template <size_t ExpectedLevels = 256, size_t ExpectedPeriods = 26>
 class MarketProfile
 {
  public:
-  static constexpr size_t kMaxLevels = MaxLevels;
-  static constexpr size_t kMaxPeriods = MaxPeriods;
-
   struct Level
   {
     Price price{};
-    std::bitset<MaxPeriods> tpos;  // Which periods traded at this price
-    uint32_t tpoCount = 0;         // Number of periods with activity
+    std::bitset<ExpectedPeriods> tpos;  // Which periods traded at this price
+    std::vector<uint32_t> laterTpos;    // The same from period ExpectedPeriods on, sorted
+    uint32_t tpoCount = 0;              // Number of periods with activity
 
     bool hasPeriod(size_t period) const noexcept
     {
-      return period < MaxPeriods && tpos.test(period);
+      return period < ExpectedPeriods ? tpos.test(period)
+                                      : std::ranges::binary_search(laterTpos, period);
     }
 
     bool isSinglePrint() const noexcept { return tpoCount == 1; }
@@ -55,37 +60,40 @@ class MarketProfile
     _periodDurationNs = std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
   }
 
-  void setSessionStart(uint64_t sessionStartNs) noexcept { _sessionStartNs = sessionStartNs; }
-
-  void addTrade(const TradeEvent& trade) noexcept
+  // Trades before the start are not a part of the session. Zero, the default,
+  // is no start: period A is then the one with the first trade in it, counted
+  // from the epoch, and takes the trades that are earlier still.
+  void setSessionStart(uint64_t sessionStartNs) noexcept
   {
-    const size_t period = calculatePeriod(static_cast<uint64_t>(trade.trade.exchangeTsNs.raw()));
-    if (period >= MaxPeriods)
+    _hasStart = sessionStartNs != 0;
+    if (_hasStart)
     {
-      return;  // Beyond max periods
+      _firstPeriodNs = static_cast<int64_t>(sessionStartNs);
     }
+  }
 
-    const auto quantizedPrice = quantize(trade.trade.price);
-    auto* level = findOrCreateLevel(quantizedPrice);
-    if (!level)
+  void addTrade(const TradeEvent& trade)
+  {
+    const int64_t tradeNs = trade.trade.exchangeTsNs.raw();
+    if (_hasStart && tradeNs < _firstPeriodNs)
     {
-      return;  // Profile full
+      return;
     }
+    const size_t period = calculatePeriod(tradeNs);
 
-    if (!level->tpos.test(period))
+    Level& level = _levels.at(quantize(trade.trade.price));
+    if (!level.hasPeriod(period))
     {
-      level->tpos.set(period);
-      ++level->tpoCount;
-    }
-
-    // Track high/low for the session
-    if (_numLevels == 1 || quantizedPrice.raw() > _highPrice.raw())
-    {
-      _highPrice = quantizedPrice;
-    }
-    if (_numLevels == 1 || quantizedPrice.raw() < _lowPrice.raw())
-    {
-      _lowPrice = quantizedPrice;
+      if (period < ExpectedPeriods)
+      {
+        level.tpos.set(period);
+      }
+      else
+      {
+        auto& later = level.laterTpos;
+        later.insert(std::ranges::upper_bound(later, period), static_cast<uint32_t>(period));
+      }
+      ++level.tpoCount;
     }
 
     _currentPeriod = std::max(_currentPeriod, period);
@@ -94,20 +102,8 @@ class MarketProfile
   // Point of Control - price with most TPOs
   Price poc() const noexcept
   {
-    if (_numLevels == 0)
-    {
-      return Price{};
-    }
-
-    const Level* maxLevel = &_levels[0];
-    for (size_t i = 1; i < _numLevels; ++i)
-    {
-      if (_levels[i].tpoCount > maxLevel->tpoCount)
-      {
-        maxLevel = &_levels[i];
-      }
-    }
-    return maxLevel->price;
+    const Level* level = _levels.heaviest(&Level::tpoCount);
+    return level ? level->price : Price{};
   }
 
   // Value Area High - upper bound of 70% TPO concentration
@@ -127,89 +123,70 @@ class MarketProfile
   // Initial Balance High - high of first two periods (A+B)
   Price initialBalanceHigh() const noexcept
   {
-    Price ibHigh{};
-    for (size_t i = 0; i < _numLevels; ++i)
+    for (size_t rank = _levels.size(); rank > 0; --rank)
     {
-      if (_levels[i].hasPeriod(0) || _levels[i].hasPeriod(1))
+      if (inInitialBalance(_levels.byPrice(rank - 1)))
       {
-        if (ibHigh.raw() == 0 || _levels[i].price.raw() > ibHigh.raw())
-        {
-          ibHigh = _levels[i].price;
-        }
+        return _levels.byPrice(rank - 1).price;
       }
     }
-    return ibHigh;
+    return Price{};
   }
 
   // Initial Balance Low - low of first two periods (A+B)
   Price initialBalanceLow() const noexcept
   {
-    Price ibLow{};
-    for (size_t i = 0; i < _numLevels; ++i)
+    for (size_t rank = 0; rank < _levels.size(); ++rank)
     {
-      if (_levels[i].hasPeriod(0) || _levels[i].hasPeriod(1))
+      if (inInitialBalance(_levels.byPrice(rank)))
       {
-        if (ibLow.raw() == 0 || _levels[i].price.raw() < ibLow.raw())
-        {
-          ibLow = _levels[i].price;
-        }
+        return _levels.byPrice(rank).price;
       }
     }
-    return ibLow;
+    return Price{};
   }
 
-  Price highPrice() const noexcept { return _highPrice; }
-  Price lowPrice() const noexcept { return _lowPrice; }
+  Price highPrice() const noexcept
+  {
+    return _levels.empty() ? Price{} : _levels.byPrice(_levels.size() - 1).price;
+  }
+  Price lowPrice() const noexcept
+  {
+    return _levels.empty() ? Price{} : _levels.byPrice(0).price;
+  }
 
-  size_t numLevels() const noexcept { return _numLevels; }
+  size_t numLevels() const noexcept { return _levels.size(); }
   size_t currentPeriod() const noexcept { return _currentPeriod; }
 
-  const Level* level(size_t idx) const noexcept
-  {
-    return idx < _numLevels ? &_levels[idx] : nullptr;
-  }
+  // In the order of the first trade at each price.
+  const Level* level(size_t idx) const noexcept { return _levels.get(idx); }
 
-  const Level* levelAt(Price price) const noexcept
+  const Level* levelAt(Price price) const noexcept { return _levels.find(quantize(price)); }
+
+  // Find single prints (potential support/resistance): how many, and their prices
+  std::pair<size_t, std::vector<Price>> singlePrints() const
   {
-    const auto quantizedPrice = quantize(price);
-    for (size_t i = 0; i < _numLevels; ++i)
+    std::vector<Price> result;
+    for (const Level& level : _levels)
     {
-      if (_levels[i].price == quantizedPrice)
+      if (level.isSinglePrint())
       {
-        return &_levels[i];
+        result.push_back(level.price);
       }
     }
-    return nullptr;
-  }
-
-  // Find single prints (potential support/resistance)
-  std::pair<size_t, std::array<Price, MaxLevels>> singlePrints() const noexcept
-  {
-    std::array<Price, MaxLevels> result{};
-    size_t count = 0;
-
-    for (size_t i = 0; i < _numLevels && count < MaxLevels; ++i)
-    {
-      if (_levels[i].isSinglePrint())
-      {
-        result[count++] = _levels[i].price;
-      }
-    }
-    return {count, result};
+    return {result.size(), std::move(result)};
   }
 
   // Check if price is a poor high (single TPO at extreme)
   bool isPoorHigh() const noexcept
   {
-    const auto* highLevel = levelAt(_highPrice);
-    return highLevel && highLevel->isSinglePrint();
+    return !_levels.empty() && _levels.byPrice(_levels.size() - 1).isSinglePrint();
   }
 
   // Check if price is a poor low (single TPO at extreme)
   bool isPoorLow() const noexcept
   {
-    const auto* lowLevel = levelAt(_lowPrice);
-    return lowLevel && lowLevel->isSinglePrint();
+    return !_levels.empty() && _levels.byPrice(0).isSinglePrint();
   }
 
   // Get TPO count at a specific price
@@ -219,28 +196,44 @@ class MarketProfile
     return lvl ? lvl->tpoCount : 0;
   }
 
-  // Get letter for period (A=0, B=1, etc.)
+  // Get letter for period (A=0, B=1, etc., after Z come a to z)
   static char periodLetter(size_t period) noexcept
   {
-    return period < 26 ? static_cast<char>('A' + period) : '?';
+    return period < 26   ? static_cast<char>('A' + period)
+           : period < 52 ? static_cast<char>('a' + (period - 26))
+                         : '?';
   }
 
   void clear() noexcept
   {
-    _numLevels = 0;
+    _levels.clear();
     _currentPeriod = 0;
-    _highPrice = Price{};
-    _lowPrice = Price{};
   }
 
  private:
-  size_t calculatePeriod(uint64_t tradeNs) const noexcept
+  size_t calculatePeriod(int64_t tradeNs) noexcept
   {
-    if (_periodDurationNs == 0 || tradeNs < _sessionStartNs)
+    if (_periodDurationNs == 0)
     {
       return 0;
     }
-    return static_cast<size_t>((tradeNs - _sessionStartNs) / _periodDurationNs);
+    if (!_hasStart && _levels.empty())
+    {
+      _firstPeriodNs = tradeNs - tradeNs % _periodDurationNs;
+    }
+    if (tradeNs < _firstPeriodNs)
+    {
+      return 0;
+    }
+    // Unsigned: the two may be further apart than an int64_t holds.
+    const uint64_t sinceStart =
+        static_cast<uint64_t>(tradeNs) - static_cast<uint64_t>(_firstPeriodNs);
+    return static_cast<size_t>(sinceStart / static_cast<uint64_t>(_periodDurationNs));
+  }
+
+  static bool inInitialBalance(const Level& level) noexcept
+  {
+    return level.hasPeriod(0) || level.hasPeriod(1);
   }
 
   Price quantize(Price price) const noexcept
@@ -253,107 +246,23 @@ class MarketProfile
     return Price::fromRaw(ticks * _tickSize.raw());
   }
 
-  Level* findOrCreateLevel(Price price) noexcept
-  {
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      if (_levels[i].price == price)
-      {
-        return &_levels[i];
-      }
-    }
-
-    if (_numLevels >= MaxLevels)
-    {
-      return nullptr;
-    }
-
-    auto& newLevel = _levels[_numLevels++];
-    newLevel.price = price;
-    newLevel.tpos.reset();
-    newLevel.tpoCount = 0;
-    return &newLevel;
-  }
-
   std::pair<Price, Price> calculateValueArea() const
   {
-    if (_numLevels == 0)
+    int64_t tpos = 0;
+    for (const Level& level : _levels)
     {
-      return {Price{}, Price{}};
+      tpos += level.tpoCount;
     }
-
-    // Sort indices by price
-    std::array<size_t, MaxLevels> indices;
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      indices[i] = i;
-    }
-    std::sort(indices.begin(), indices.begin() + _numLevels,
-              [this](size_t a, size_t b)
-              { return _levels[a].price.raw() < _levels[b].price.raw(); });
-
-    // Calculate total TPOs
-    uint32_t totalTpos = 0;
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      totalTpos += _levels[i].tpoCount;
-    }
-
-    // Find POC index in sorted array
-    size_t pocIdx = 0;
-    uint32_t maxTpos = 0;
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      if (_levels[indices[i]].tpoCount > maxTpos)
-      {
-        maxTpos = _levels[indices[i]].tpoCount;
-        pocIdx = i;
-      }
-    }
-
-    // Expand from POC until we have 70% of TPOs
-    const uint32_t targetTpos = static_cast<uint32_t>(totalTpos * 0.70);
-    uint32_t currentTpos = _levels[indices[pocIdx]].tpoCount;
-    size_t lowIdx = pocIdx;
-    size_t highIdx = pocIdx;
-
-    while (currentTpos < targetTpos && (lowIdx > 0 || highIdx < _numLevels - 1))
-    {
-      const uint32_t lowTpos = (lowIdx > 0) ? _levels[indices[lowIdx - 1]].tpoCount : 0;
-      const uint32_t highTpos = (highIdx < _numLevels - 1) ? _levels[indices[highIdx + 1]].tpoCount : 0;
-
-      if (lowTpos >= highTpos && lowIdx > 0)
-      {
-        --lowIdx;
-        currentTpos += lowTpos;
-      }
-      else if (highIdx < _numLevels - 1)
-      {
-        ++highIdx;
-        currentTpos += highTpos;
-      }
-      else if (lowIdx > 0)
-      {
-        --lowIdx;
-        currentTpos += lowTpos;
-      }
-      else
-      {
-        break;
-      }
-    }
-
-    return {_levels[indices[lowIdx]].price, _levels[indices[highIdx]].price};
+    return _levels.valueArea([](const Level& level)
+                             { return level.tpoCount; }, tpos, 0.70);
   }
 
-  std::array<Level, MaxLevels> _levels{};
-  size_t _numLevels = 0;
+  PriceLevels<Level> _levels{ExpectedLevels};
   size_t _currentPeriod = 0;
-  Price _highPrice{};
-  Price _lowPrice{};
   Price _tickSize{Price::fromRaw(1)};
-  uint64_t _periodDurationNs = 30ULL * 60 * 1'000'000'000;  // 30 min default
-  uint64_t _sessionStartNs = 0;
+  int64_t _periodDurationNs = 30LL * 60 * 1'000'000'000;  // 30 min default
+  int64_t _firstPeriodNs = 0;                             // Where period A starts
+  bool _hasStart = false;                                 // Whether the caller set it
 };
 
 }  // namespace lrvx

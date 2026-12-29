@@ -7,7 +7,7 @@ Market Profile tracks price activity across time periods using TPO (Time Price O
 ```cpp
 #include "lrvx/aggregator/custom/market_profile.h"
 
-MarketProfile<256, 26> profile;  // 256 price levels, 26 periods (A-Z)
+MarketProfile<256, 26> profile;  // Memory for 256 price levels and 26 periods (A-Z)
 profile.setTickSize(Price::fromDouble(1.0));
 profile.setPeriodDuration(std::chrono::minutes(30));
 profile.setSessionStart(sessionOpenNanoseconds);
@@ -45,7 +45,7 @@ Price poc = profile.poc();
 
 ### Value Area (VA)
 
-Price range containing 70% of all TPOs:
+Price range containing at least 70% of all TPOs. It starts at the POC and grows by the heavier of the two levels next to it:
 
 ```cpp
 Price vaLow = profile.valueAreaLow();
@@ -93,12 +93,14 @@ if (profile.isPoorLow()) {
 ### Configuration
 
 ```cpp
-MarketProfile<MaxLevels, MaxPeriods> profile;
+MarketProfile<ExpectedLevels, ExpectedPeriods> profile;
 
 profile.setTickSize(Price::fromDouble(0.25));
 profile.setPeriodDuration(std::chrono::minutes(30));
 profile.setSessionStart(sessionStartNs);  // Unix nanoseconds
 ```
+
+`ExpectedLevels` (default 256) is how many levels get their memory when the profile is constructed, and `ExpectedPeriods` (default 26) is how many periods each of them has a bit for. Neither is a limit: a round-the-clock session of 48 half-hour periods is kept whole, and each period past the expected ones takes four more bytes at the levels it traded at.
 
 ### Adding Trades
 
@@ -106,7 +108,9 @@ profile.setSessionStart(sessionStartNs);  // Unix nanoseconds
 profile.addTrade(tradeEvent);
 ```
 
-The period is calculated from `(tradeTs - sessionStart) / periodDuration`.
+The period is calculated from `(tradeTs - sessionStart) / periodDuration`. A trade before the session start is not a part of the session and changes nothing.
+
+Without `setSessionStart`, or with 0, the session starts with its first trade: periods are counted from the epoch in steps of `periodDuration`, and period A is the one that trade is in. A trade that comes later but is earlier than that period is counted in period A too. After `clear()` the next trade starts a session the same way. Setting 0 after an earlier start, without `clear()`, keeps the periods where they are.
 
 ### Key Levels
 
@@ -142,19 +146,22 @@ uint32_t tpos = profile.tpoCountAt(price);
 // Level structure
 struct Level {
   Price price;
-  std::bitset<MaxPeriods> tpos;  // Which periods traded here
-  uint32_t tpoCount;             // Number of active periods
+  std::bitset<ExpectedPeriods> tpos;  // Which periods traded here
+  std::vector<uint32_t> laterTpos;    // The same from period ExpectedPeriods on
+  uint32_t tpoCount;                  // Number of active periods
 
   bool hasPeriod(size_t period) const;  // Did period trade here?
   bool isSinglePrint() const;           // Only one TPO
 };
 ```
 
+A pointer to a level holds until a trade at a new price: past `ExpectedLevels` the levels move as the profile grows.
+
 ### Period Info
 
 ```cpp
 size_t currentPeriod = profile.currentPeriod();  // Latest active period
-char letter = MarketProfile<>::periodLetter(0);  // 'A'
+char letter = MarketProfile<>::periodLetter(0);  // 'A' to 'Z', then 'a' to 'z', then '?'
 ```
 
 ### Reset
@@ -246,13 +253,14 @@ Based on IB extension and value area:
 
 | Operation | Complexity |
 |-----------|------------|
-| addTrade | O(n) worst case |
+| addTrade | O(1) at the price of the previous trade, O(log n) at another known price, O(n) at a new one |
 | poc | O(n) |
-| valueAreaLow/High | O(n log n) |
+| valueAreaLow/High | O(n) |
 | singlePrints | O(n) |
-| isPoorHigh/Low | O(n) |
+| levelAt | O(log n) |
+| isPoorHigh/Low | O(1) |
 
-Where n = number of active price levels (≤ MaxLevels).
+Where n = number of active price levels.
 
 ## Example Output
 

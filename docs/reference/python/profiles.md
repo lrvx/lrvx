@@ -157,7 +157,9 @@ mp = lrvx.MarketProfile(tick_size=0.01, period_minutes=30, session_start_ns=star
 |-----------|------|-------------|
 | `tick_size` | `float` | Price level granularity |
 | `period_minutes` | `int` | TPO period duration |
-| `session_start_ns` | `int64` | Session start timestamp (unix ns) |
+| `session_start_ns` | `int64` | Session start timestamp (unix ns). Trades before it are left out. `0` starts the session with its first trade |
+
+A session may have any number of periods. With `session_start_ns=0` periods are counted from the epoch in steps of `period_minutes`, and period 0 is the one the first trade is in.
 
 ### Methods
 
@@ -183,11 +185,11 @@ Value area low.
 
 #### `initial_balance_high() -> float`
 
-Initial balance high (first period's high).
+Initial balance high (the high of the first two periods).
 
 #### `initial_balance_low() -> float`
 
-Initial balance low (first period's low).
+Initial balance low (the low of the first two periods).
 
 #### `single_prints() -> list[float]`
 
@@ -221,4 +223,4 @@ All levels with TPO data.
 
 #### `clear()`
 
-Reset all data.
+Reset all data. The session start stays, so for a session with another start create a new `MarketProfile`.

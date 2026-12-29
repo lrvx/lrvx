@@ -64,9 +64,11 @@ if (ratio > 0.7) {
 ### Configuration
 
 ```cpp
-FootprintBar<MaxLevels> footprint;
+FootprintBar<ExpectedLevels> footprint;
 footprint.setTickSize(Price::fromDouble(0.25));  // Price quantization
 ```
+
+`ExpectedLevels` (default 64) is how many levels get their memory when the footprint is constructed. It is not a limit: a footprint with more levels keeps all of them and allocates as it grows.
 
 ### Adding Trades
 
@@ -107,6 +109,8 @@ struct Level {
 };
 ```
 
+A pointer to a level holds until a trade at a new price: past `ExpectedLevels` the levels move as the footprint grows.
+
 All three are `noexcept`. There is no `isSinglePrint()` on `FootprintBar::Level` — that method belongs
 to `MarketProfile::Level`.
 
@@ -123,13 +127,13 @@ Price sellPressure = footprint.highestSellingPressure();
 Price imbalance = footprint.strongestImbalance(0.7);
 ```
 
-`strongestImbalance(threshold)` is **direction-agnostic**. It scores each level by
-`|imbalanceRatio - 0.5| * 2` and returns the price of the highest-scoring level whose score is at
-least `(threshold - 0.5) * 2`. So it finds the strongest imbalance in *either* direction, not the
-strongest buy-side imbalance. Returns a default-constructed `Price` when no level qualifies.
+`strongestImbalance(threshold)` is **direction-agnostic**. It takes the share of the heavier side in
+the volume of each level and returns the price where that share is the largest, if it is at least
+`threshold`. So it finds the strongest imbalance in *either* direction, not the strongest buy-side
+imbalance. Returns a default-constructed `Price` when no level qualifies.
 
-Because the gate is `(threshold - 0.5) * 2`, a `threshold` at or below 0.5 disables the gate entirely
-and the call returns the single strongest imbalanced level regardless of direction. To distinguish
+The heavier side always has at least half of the volume, so a `threshold` at or below 0.5 lets every
+level through except the ones where the two sides are equal, which are not an imbalance. To distinguish
 buying from selling pressure, read `imbalanceRatio()` at the returned price, or use
 `highestBuyingPressure()` / `highestSellingPressure()`.
 
@@ -218,13 +222,13 @@ void onBar(const BarEvent& ev) {
 
 | Operation | Complexity |
 |-----------|------------|
-| addTrade | O(n) worst case |
+| addTrade | O(1) at the price of the previous trade, O(log n) at another known price, O(n) at a new one |
 | totalDelta | O(n) |
 | highestBuyingPressure | O(n) |
 | strongestImbalance | O(n) |
-| levelAt | O(n) |
+| levelAt | O(log n) |
 
-Where n = number of active price levels (≤ MaxLevels).
+Where n = number of active price levels.
 
 ## Example Output
 
