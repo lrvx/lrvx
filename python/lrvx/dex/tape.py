@@ -45,6 +45,13 @@ class Tape:
         return self
 
     def checkpoint(self, ts: int, reserve0, reserve1) -> "Tape":
+        """The reserves the chain had at ``ts``.
+
+        ``replay()`` compares them with the replayed ones, flags a difference as drift and
+        goes on from the recorded reserves, with the pool's fee. A ``UniswapV3`` pool cannot
+        be rebuilt from two reserves: there a checkpoint is only compared, and the replay
+        goes on from the replayed state.
+        """
         self._checkpoints[int(ts)] = (self._to_wei(reserve0, self.pool.token0),
                                       self._to_wei(reserve1, self.pool.token1))
         return self
@@ -95,6 +102,10 @@ class Tape:
         Columns: ts, price (token0 in token1), reserve0, reserve1, lp_value (in token1),
         il (impermanent loss vs holding the starting mix), drift (a checkpoint that
         disagreed with the replayed state).
+
+        After a checkpoint the pool has the recorded reserves, see ``checkpoint()``. The
+        starting mix grows or shrinks with them, by sqrt(reserve0 * reserve1), so that added
+        or removed liquidity is no gain or loss in ``il``.
         """
         work = self.pool.clone()
         t0, t1 = self.pool.token0, self.pool.token1
@@ -126,6 +137,15 @@ class Tape:
                 bal = work._c.balances()
                 mismatch = (bal[0] != r0 or bal[1] != r1)
                 drift_count += int(mismatch)
+                anchored = work._with_reserves(r0, r1) if mismatch else None
+                if anchored is not None:
+                    with localcontext(_DEX_CTX):
+                        before = (Decimal(int(bal[0])) * Decimal(int(bal[1]))).sqrt()
+                        if before > 0:
+                            scale = (Decimal(r0) * Decimal(r1)).sqrt() / before
+                            start0, start1 = start0 * scale, start1 * scale
+                    work = anchored
+                    bal = work._c.balances()
                 rows.append({"ts": ts, "price": float(work.spot_price), "reserve0": int(bal[0]),
                              "reserve1": int(bal[1]), "lp_value": None, "il": None,
                              "drift": mismatch, "trade": False})

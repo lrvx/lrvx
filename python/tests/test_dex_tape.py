@@ -98,12 +98,152 @@ def test_from_evm_logs_decodes_v2_swaps():
     assert rows[0]["ts"] == 16
 
 
+def _uniswap(r0, r1):
+    return dex.UniswapV2(WETH, USDC, reserves=(f"{r0} WETH", f"{r1} USDC"), fee="0.30%")
+
+
+def _raydium(r0, r1):
+    # The creator fee is taken from the output, which is not the default.
+    return dex.RaydiumCp(WETH, USDC, reserves=(f"{r0} WETH", f"{r1} USDC"), trade_fee="0.25%",
+                         creator_fee="0.10%", creator_fee_on_input=False)
+
+
+VENUES = (_uniswap, _raydium)
+
+
+def _final(bt, work_rows):
+    if isinstance(bt, list):
+        return work_rows[-1]["reserve0"], work_rows[-1]["reserve1"]
+    return bt.attrs["final_reserve0"], bt.attrs["final_reserve1"]
+
+
+def _drifts(bt):
+    return sum(r["drift"] for r in bt) if isinstance(bt, list) else bt.attrs["drift_count"]
+
+
+def _reserves(pool):
+    return tuple(a.wei for a in pool.reserves)
+
+
+def test_a_matching_checkpoint_changes_nothing():
+    for make in VENUES:
+        swaps = [(1, "50 WETH"), (3, "1000 USDC")]
+        after_first = make(1000, 2_000_000)
+        after_first.swap("50 WETH")
+        r0, r1 = after_first.reserves
+
+        plain = _rows(dex.Tape(make(1000, 2_000_000)).from_swaps(swaps).replay())
+        bt = dex.Tape(make(1000, 2_000_000)).from_swaps(swaps).checkpoint(2, r0, r1).replay()
+        rows = _rows(bt)
+        assert [r["ts"] for r in rows] == [1, 2, 3]
+        assert not any(r["drift"] for r in rows) and _drifts(bt) == 0
+        assert (rows[1]["reserve0"], rows[1]["reserve1"]) == (r0.wei, r1.wei)
+        for got, want in ((rows[0], plain[0]), (rows[2], plain[1])):
+            assert (got["reserve0"], got["reserve1"], got["il"]) == (
+                want["reserve0"], want["reserve1"], want["il"])
+
+
+def test_the_rows_after_a_checkpoint_go_on_from_its_reserves():
+    for make in VENUES:
+        pool = make(1000, 2_000_000)
+        tape = dex.Tape(pool).from_swaps([(1, "1000 USDC"), (3, "1000 USDC"), (4, "5 WETH")])
+        tape.checkpoint(2, "2000 WETH", "4_002_000 USDC")
+        bt = tape.replay()
+        rows = _rows(bt)
+
+        assert [r["drift"] for r in rows] == [False, True, False, False]
+        assert _drifts(bt) == 1
+        assert (rows[1]["reserve0"], rows[1]["reserve1"]) == (2000 * 10**18, 4_002_000 * 10**6)
+        # The same fees as before: a new pool with these reserves makes the same swaps.
+        fresh = make(2000, 4_002_000)
+        assert rows[1]["price"] == float(fresh.spot_price)
+        fresh.swap("1000 USDC")
+        assert (rows[2]["reserve0"], rows[2]["reserve1"]) == _reserves(fresh)
+        fresh.swap("5 WETH")
+        assert (rows[3]["reserve0"], rows[3]["reserve1"]) == _reserves(fresh)
+        assert _final(bt, rows) == _reserves(fresh)
+        # Neither the pool nor the tape has moved.
+        assert _reserves(pool) == (1000 * 10**18, 2_000_000 * 10**6)
+        again = _rows(tape.replay())
+        assert [r["reserve0"] for r in again] == [r["reserve0"] for r in rows]
+
+
+def test_two_checkpoints_in_a_row():
+    for make in VENUES:
+        # The second one repeats the first, so it matches the state the first one left.
+        tape = dex.Tape(make(1000, 2_000_000)).swap(1, "1000 USDC")
+        tape.checkpoint(2, "2000 WETH", "4_000_000 USDC")
+        tape.checkpoint(3, "2000 WETH", "4_000_000 USDC")
+        bt = tape.replay()
+        assert [r["drift"] for r in _rows(bt)] == [False, True, False]
+        assert _drifts(bt) == 1
+
+        # Another state is another drift, and the last one stands.
+        tape.checkpoint(3, "500 WETH", "1_000_000 USDC")
+        bt = tape.replay()
+        rows = _rows(bt)
+        assert [r["drift"] for r in rows] == [False, True, True]
+        assert _drifts(bt) == 2
+        assert _final(bt, rows) == (500 * 10**18, 1_000_000 * 10**6)
+
+
+def test_a_checkpoint_before_the_first_swap():
+    for make in VENUES:
+        tape = dex.Tape(make(1000, 2_000_000)).swap(2, "10 WETH")
+        tape.checkpoint(1, "3000 WETH", "6_000_000 USDC")
+        rows = _rows(tape.replay())
+        assert [r["drift"] for r in rows] == [True, False]
+        fresh = make(3000, 6_000_000)
+        fresh.swap("10 WETH")
+        assert (rows[1]["reserve0"], rows[1]["reserve1"]) == _reserves(fresh)
+        # Same as a tape that starts with these reserves.
+        plain = _rows(dex.Tape(make(3000, 6_000_000)).swap(2, "10 WETH").replay())
+        assert abs(rows[1]["il"] - plain[0]["il"]) < 1e-15
+
+
+def test_added_and_removed_liquidity_is_no_gain_or_loss():
+    for make in VENUES:
+        swaps = [(1, "100 WETH"), (3, "0.01 WETH")]
+        moved = make(1000, 2_000_000)
+        moved.swap("100 WETH")
+        r0, r1 = moved.reserves
+        for factor in (Decimal(3), Decimal("0.25")):
+            tape = dex.Tape(make(1000, 2_000_000)).from_swaps(swaps)
+            tape.checkpoint(2, r0.human * factor, r1.human * factor)
+            rows = _rows(tape.replay())
+            assert rows[1]["drift"]
+            # The price moved before the liquidity did, and that loss stays. The last swap
+            # is small against the pool and adds little to it.
+            assert rows[0]["il"] < -1e-3
+            assert abs(rows[2]["il"] - rows[0]["il"]) < 1e-5
+
+
+def test_a_uniswap_v3_checkpoint_is_only_compared():
+    def pool():
+        return dex.UniswapV3.from_price(WETH, USDC, 2000, 10**18, fee="0.05%")
+
+    plain = _rows(dex.Tape(pool()).from_swaps([(1, "0.1 WETH"), (3, "0.1 WETH")]).replay())
+    tape = dex.Tape(pool()).from_swaps([(1, "0.1 WETH"), (3, "0.1 WETH")])
+    tape.checkpoint(2, "5 WETH", "5 USDC")
+    bt = tape.replay()
+    rows = _rows(bt)
+    assert [r["drift"] for r in rows] == [False, True, False] and _drifts(bt) == 1
+    assert rows[1]["price"] == plain[0]["price"]
+    assert rows[2]["price"] == plain[1]["price"]
+
+
 if __name__ == "__main__":
     for fn in (test_replay_matches_raw_curve_to_the_wei,
                test_il_is_zero_at_entry_and_negative_after_a_move,
                test_il_matches_constant_product_closed_form,
                test_checkpoint_drift_is_flagged,
-               test_from_evm_logs_decodes_v2_swaps):
+               test_from_evm_logs_decodes_v2_swaps,
+               test_a_matching_checkpoint_changes_nothing,
+               test_the_rows_after_a_checkpoint_go_on_from_its_reserves,
+               test_two_checkpoints_in_a_row,
+               test_a_checkpoint_before_the_first_swap,
+               test_added_and_removed_liquidity_is_no_gain_or_loss,
+               test_a_uniswap_v3_checkpoint_is_only_compared):
         fn()
         print("ok:", fn.__name__)
     print("test_dex_tape: OK")
