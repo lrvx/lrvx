@@ -102,6 +102,7 @@ PY_TEST_FILES = [
 ]
 
 JS_BINDINGS = "src/quickjs/js_bindings.cpp"
+CSV_READER = "include/lrvx/util/ohlcv_csv.h"
 JS_STRATEGY = "src/quickjs/js_strategy.cpp"
 BRIDGE_STRATEGY = "include/lrvx/capi/bridge_strategy.h"
 LRVX_CAPI_CPP = "src/capi/lrvx_capi.cpp"
@@ -170,21 +171,19 @@ MUTATIONS: list[Mutation] = [
         why="js_load_csv computes a millisecond value alongside the nanosecond one, the first "
             "half of the pre-fix pattern -- but by itself this only adds an unused local "
             "(ts_ms is never read anywhere below), so nothing observable changes yet; the "
-            "property write is still JS_NewBigInt64(ts_ns). Confirmed equivalent, not a hole: "
+            "property write still uses row.timestampNs. Confirmed equivalent, not a hole: "
             "see loadcsv-back-to-ms-number-wire, which changes the actual JS_SetPropertyStr "
             "call to use it and is killed",
         kind="cpp",
         file=JS_BINDINGS,
-        old="""      int64_t ts_ns = detectTimestampNs(std::stoll(parts[0]));
-      double o = std::stod(parts[1]);""",
-        new="""      int64_t ts_ns = detectTimestampNs(std::stoll(parts[0]));
-      int64_t ts_ms = ts_ns / 1'000'000LL;
-      double o = std::stod(parts[1]);""",
+        old='JS_SetPropertyStr(c, bar, "ts", JS_NewBigInt64(c, row.timestampNs));',
+        new="""[[maybe_unused]] int64_t ts_ms = row.timestampNs / 1'000'000LL;
+            JS_SetPropertyStr(c, bar, "ts", JS_NewBigInt64(c, row.timestampNs));""",
         cpp_target="test_quickjs",
         gtest_filter="JsBarTimestampUnits.LoadCsvBarTimestampIsBigIntNanoseconds:"
                      "JsBarTimestampUnits.CsvAndAggregatorBarsMixWithoutTypeError",
         equivalent_reason="adds an unused local (ts_ms computed, never read); the property "
-            "write two lines below is untouched by this edit alone, so no test can observe a "
+            "write is untouched by this edit alone, so no test can observe a "
             "difference. The real revert is loadcsv-back-to-ms-number-wire, which mutates the "
             "JS_SetPropertyStr call itself and is killed by the same two tests.",
     ),
@@ -194,8 +193,8 @@ MUTATIONS: list[Mutation] = [
             "revert above (a Number, not a BigInt)",
         kind="cpp",
         file=JS_BINDINGS,
-        old='JS_SetPropertyStr(c, o2, "ts", JS_NewBigInt64(c, ts_ns));',
-        new='JS_SetPropertyStr(c, o2, "ts", JS_NewInt64(c, ts_ns / 1000000));',
+        old='JS_SetPropertyStr(c, bar, "ts", JS_NewBigInt64(c, row.timestampNs));',
+        new='JS_SetPropertyStr(c, bar, "ts", JS_NewInt64(c, row.timestampNs / 1000000));',
         cpp_target="test_quickjs",
         gtest_filter="JsBarTimestampUnits.LoadCsvBarTimestampIsBigIntNanoseconds:"
                      "JsBarTimestampUnits.CsvAndAggregatorBarsMixWithoutTypeError",
@@ -208,44 +207,34 @@ MUTATIONS: list[Mutation] = [
             "type is right",
         kind="cpp",
         file=JS_BINDINGS,
-        old='JS_SetPropertyStr(c, o2, "ts", JS_NewBigInt64(c, ts_ns));',
-        new='JS_SetPropertyStr(c, o2, "ts", JS_NewBigInt64(c, ts_ns / 1000000));',
+        old='JS_SetPropertyStr(c, bar, "ts", JS_NewBigInt64(c, row.timestampNs));',
+        new='JS_SetPropertyStr(c, bar, "ts", JS_NewBigInt64(c, row.timestampNs / 1000000));',
         cpp_target="test_quickjs",
         gtest_filter="JsBarTimestampUnits.LoadCsvBarTimestampIsBigIntNanoseconds:"
                      "JsBarTimestampUnits.CsvAndAggregatorBarsMixWithoutTypeError",
     ),
     Mutation(
         name="detect-ts-already-ns-bucket-divided",
-        why="detectTimestampNs's terminal branch (\"already ns\", the bucket every CSV "
-            "timestamp in these tests actually falls into -- 19 digits, >= 1e18) divides by "
+        why="csvTimestamp's terminal branch (\"already ns\", 19 digits, >= 1e18) divides by "
             "1000 instead of returning the value unchanged: a column-detection off-by-one-power "
             "at the top of the ladder instead of the bottom",
         kind="cpp",
-        file=JS_BINDINGS,
-        old="  return ts;  // already ns\n}",
-        new="  return ts / 1'000LL;  // already ns\n}",
+        file=CSV_READER,
+        old="return t * scale;",
+        new="return scale == 1 ? t / 1000 : t * scale;",
         cpp_target="test_quickjs",
         gtest_filter="JsBarTimestampUnits.LoadCsvBarTimestampIsBigIntNanoseconds:"
                      "JsBarTimestampUnits.CsvAndAggregatorBarsMixWithoutTypeError",
     ),
     Mutation(
         name="adv-detect-ts-seconds-and-us-multipliers-swapped",
-        why="the seconds-to-ns and microseconds-to-ns multipliers are swapped (x1000 where the "
-            "comment says seconds, x1e9 where it says microseconds) -- a real column-detection "
-            "bug, but every CSV timestamp exercised by the suite is a 19-digit already-ns value "
-            "that never reaches either branch, so nothing here can tell. "
-            "Closed since by LoadCsvScalesSecondsMillisecondsAndMicrosecondsToNanoseconds, which "
+        why="seconds get the microsecond multiplier instead of x1e9. Caught by "
+            "LoadCsvScalesSecondsMillisecondsAndMicrosecondsToNanoseconds, which "
             "loads the same instant written in all four units",
         kind="cpp",
-        file=JS_BINDINGS,
-        old="""  if (ts < 1'000'000'000'000LL)
-  {
-    return ts * 1'000'000'000LL;  // seconds → ns
-  }""",
-        new="""  if (ts < 1'000'000'000'000LL)
-  {
-    return ts * 1'000LL;  // seconds → ns
-  }""",
+        file=CSV_READER,
+        old="return t * scale;",
+        new="return t * (scale == 1000000000 ? 1000 : scale);",
         cpp_target="test_quickjs",
         gtest_filter="JsBarTimestampUnits.LoadCsvBarTimestampIsBigIntNanoseconds:"
                      "JsBarTimestampUnits.CsvAndAggregatorBarsMixWithoutTypeError:"

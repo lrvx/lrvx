@@ -2,7 +2,7 @@
 #include "js_cstring.h"
 #include "lrvx/capi/abi_check.hpp"
 #include "lrvx/capi/lrvx_capi.h"
-#include "lrvx/util/c_locale_number.h"
+#include "lrvx/util/ohlcv_csv.h"
 
 #include <algorithm>
 #include <atomic>
@@ -10,11 +10,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -7802,103 +7800,34 @@ static JSValue js_seg_extract_time(JSContext* c, JSValueConst, int, JSValueConst
 // loadCsv -- read OHLCV CSV and return array of bar objects
 // ============================================================
 
-static int64_t detectTimestampNs(int64_t ts)
-{
-  // Best-effort unit guess for a raw CSV column -- genuinely unit-less
-  // input, valid only for that case. Never apply this to a value whose
-  // unit the API already declares as nanoseconds; a copy of this same
-  // heuristic did exactly that in python/strategy_bindings.h's run_bars
-  // and silently corrupted legitimate small nanosecond values (a 60s-in
-  // bar offset read as 60 seconds-since-epoch and rescaled again).
-  //
-  // Thresholds match Python normalizeTimestamp and Codon _parse_ts.
-  // Modern unix-ms timestamps (~1.78e12 in 2026) exceed 1e12, so the
-  // seconds/ms boundary must be at 1e12 for seconds, 1e15 for ms. Do not
-  // retune these -- the unit ranges overlap on real timestamps, so any
-  // cutoff is a bet on which dates show up.
-  if (ts < 1'000'000'000'000LL)
-  {
-    return ts * 1'000'000'000LL;  // seconds → ns
-  }
-  if (ts < 1'000'000'000'000'000LL)
-  {
-    return ts * 1'000'000LL;  // ms → ns
-  }
-  if (ts < 1'000'000'000'000'000'000LL)
-  {
-    return ts * 1'000LL;  // us → ns
-  }
-  return ts;  // already ns
-}
-
 static JSValue js_load_csv(JSContext* c, JSValueConst, int, JSValueConst* a)
 {
   LRVX_JS_CSTRING_OR_THROW(path, c, a[0]);
-  std::ifstream f(path);
-  if (!f.is_open())
-  {
-    return JS_ThrowTypeError(c, "loadCsv: file not found");
-  }
-
   JSValue arr = JS_NewArray(c);
-  uint32_t idx = 0;
-  bool firstLine = true;
-  std::string line;
-  while (std::getline(f, line))
+  if (JS_IsException(arr))
   {
-    if (line.empty())
-    {
-      continue;
-    }
-    // Parse comma-separated: ts,open,high,low,close,volume
-    std::vector<std::string> parts;
-    std::istringstream ss(line);
-    std::string tok;
-    while (std::getline(ss, tok, ','))
-    {
-      parts.push_back(tok);
-    }
-    if (parts.size() < 6)
-    {
-      continue;
-    }
-    // Detect header: first field non-numeric
-    if (firstLine)
-    {
-      firstLine = false;
-      char* ep;
-      strtoll(parts[0].c_str(), &ep, 10);
-      if (*ep != '\0')
-      {
-        continue;  // header row
-      }
-    }
-    try
-    {
-      // Store ts in nanoseconds, as a BigInt. Every other bar source here
-      // (the aggregators, the live onBar path) reports a nanosecond
-      // BigInt, and a millisecond Number both truncated everything below
-      // the millisecond and threw a TypeError the moment a script
-      // subtracted a CSV bar's ts from an aggregator bar's ts.
-      int64_t ts_ns = detectTimestampNs(std::stoll(parts[0]));
-      double o = lrvx::util::stodC(parts[1]);
-      double h = lrvx::util::stodC(parts[2]);
-      double l = lrvx::util::stodC(parts[3]);
-      double cl = lrvx::util::stodC(parts[4]);
-      double v = lrvx::util::stodC(parts[5]);
-      JSValue o2 = JS_NewObject(c);
-      JS_SetPropertyStr(c, o2, "ts", JS_NewBigInt64(c, ts_ns));
-      JS_SetPropertyStr(c, o2, "open", JS_NewFloat64(c, o));
-      JS_SetPropertyStr(c, o2, "high", JS_NewFloat64(c, h));
-      JS_SetPropertyStr(c, o2, "low", JS_NewFloat64(c, l));
-      JS_SetPropertyStr(c, o2, "close", JS_NewFloat64(c, cl));
-      JS_SetPropertyStr(c, o2, "volume", JS_NewFloat64(c, v));
-      JS_SetPropertyUint32(c, arr, idx++, o2);
-    }
-    catch (...)
-    {
-      continue;
-    }
+    return arr;
+  }
+  uint32_t idx = 0;
+  try
+  {
+    util::readOhlcvCsv(path.get(), util::CsvColumns::Ohlcv, util::CsvHeader::Detect,
+                       [&](const util::OhlcvCsvRow& row)
+                       {
+                         JSValue bar = JS_NewObject(c);
+                         JS_SetPropertyStr(c, bar, "ts", JS_NewBigInt64(c, row.timestampNs));
+                         JS_SetPropertyStr(c, bar, "open", JS_NewFloat64(c, row.open));
+                         JS_SetPropertyStr(c, bar, "high", JS_NewFloat64(c, row.high));
+                         JS_SetPropertyStr(c, bar, "low", JS_NewFloat64(c, row.low));
+                         JS_SetPropertyStr(c, bar, "close", JS_NewFloat64(c, row.close));
+                         JS_SetPropertyStr(c, bar, "volume", JS_NewFloat64(c, row.volume));
+                         JS_SetPropertyUint32(c, arr, idx++, bar);
+                       });
+  }
+  catch (const std::exception& e)
+  {
+    JS_FreeValue(c, arr);
+    return JS_ThrowTypeError(c, "loadCsv: %s", e.what());
   }
   return arr;
 }
