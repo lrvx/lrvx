@@ -1,0 +1,613 @@
+/*
+ * lrvx Engine
+ * Developed by lrvx contributors (https://github.com/lrvx)
+ *
+ * Copyright (c) 2026 lrvx contributors
+ * Licensed under the MIT License. See LICENSE file in the project root for full
+ * license information.
+ */
+
+// Runner: who hears of an event and in which order, and the parts of a host
+// that are started and stopped with it.
+
+#include "lrvx/live/runner.h"
+
+#include "lrvx/live/attached.h"
+#include "support/live_host_parts.h"
+
+#include <gtest/gtest.h>
+
+#include <functional>
+#include <memory>
+#include <memory_resource>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace
+{
+
+using namespace lrvx;
+using namespace lrvx::test_support;
+
+constexpr SymbolId kSymbol = 5;
+const Quantity kOne = Quantity::fromDouble(1.0);
+
+Quantity quantity(double value) { return Quantity::fromDouble(value); }
+Price price(double value) { return Price::fromDouble(value); }
+
+// A part that counts its starts and stops.
+template <typename Interface>
+class Counting : public Interface
+{
+ public:
+  void start() override { ++starts; }
+  void stop() override { ++stops; }
+
+  int starts = 0;
+  int stops = 0;
+};
+
+// A part that writes down its calls and does what a test puts in them.
+class HookedPart : public ISubsystem
+{
+ public:
+  HookedPart(Journal& journal, std::string name) : _journal(journal), _name(std::move(name)) {}
+
+  std::function<void()> whenStarted;
+  std::function<void()> whenStopped;
+
+  void start() override { call("start", whenStarted); }
+  void stop() override { call("stop", whenStopped); }
+
+ private:
+  void call(const std::string& what, const std::function<void()>& hook)
+  {
+    _journal.add(_name + " " + what);
+    if (hook)
+    {
+      hook();
+    }
+  }
+
+  Journal& _journal;
+  std::string _name;
+};
+
+class CountingRecorder : public Counting<IMarketDataRecorder>
+{
+};
+
+class CountingExecutor : public Counting<IOrderExecutor>
+{
+ public:
+  void submitOrder(const Order&) override {}
+};
+
+template <typename Part>
+void expectRan(const Part& part, int starts, int stops)
+{
+  EXPECT_EQ(part.starts, starts);
+  EXPECT_EQ(part.stops, stops);
+}
+
+struct RecorderOfAHost
+{
+  using Part = CountingRecorder;
+  static void attach(Runner& runner, const std::shared_ptr<Part>& part)
+  {
+    runner.setMarketDataRecorder(part);
+  }
+};
+
+struct ExecutorOfAHost
+{
+  using Part = CountingExecutor;
+  static void attach(Runner& runner, const std::shared_ptr<Part>& part)
+  {
+    runner.signals().setExecutor(part);
+  }
+};
+
+template <typename Slot>
+class PartOfARunningHost : public testing::Test
+{
+};
+
+using Slots = testing::Types<RecorderOfAHost, ExecutorOfAHost>;
+TYPED_TEST_SUITE(PartOfARunningHost, Slots);
+
+}  // namespace
+
+TEST(Attached, HandsBackWhatItHeldAndIsEmptyAfterANull)
+{
+  Attached<int> slot;
+  EXPECT_EQ(slot.get(), nullptr);
+
+  const auto first = std::make_shared<int>(1);
+  const auto second = std::make_shared<int>(2);
+  EXPECT_EQ(slot.exchange(first), nullptr);
+  EXPECT_EQ(slot.get(), first);
+  EXPECT_EQ(slot.exchange(second), first);
+  EXPECT_EQ(slot.get(), second);
+  EXPECT_EQ(slot.exchange(nullptr), second);
+  EXPECT_EQ(slot.get(), nullptr);
+
+  EXPECT_EQ(first.use_count(), 1) << "a part that was swapped out is let go of";
+  EXPECT_EQ(second.use_count(), 1);
+}
+
+TEST(AttachedSubsystem, TheTwoStepsOfASwapStartAndStopInTheSecond)
+{
+  AttachedSubsystem<ISubsystem> slot;
+  const auto first = std::make_shared<Counting<ISubsystem>>();
+  const auto second = std::make_shared<Counting<ISubsystem>>();
+  slot.start();
+
+  slot.exchange(first);
+  slot.settle();
+  expectRan(*first, 1, 0);
+
+  const auto previous = slot.exchange(second);
+  EXPECT_EQ(previous, first);
+  EXPECT_EQ(slot.get(), second);
+  expectRan(*first, 1, 0);
+  expectRan(*second, 0, 0);
+  slot.settle();
+  expectRan(*first, 1, 1);
+  expectRan(*second, 1, 0);
+
+  slot.stop();
+  expectRan(*first, 1, 1);
+  expectRan(*second, 1, 1);
+}
+
+TEST(AttachedSubsystem, APartThatIsAttachedAgainIsLeftRunning)
+{
+  AttachedSubsystem<ISubsystem> slot;
+  const auto part = std::make_shared<Counting<ISubsystem>>();
+  slot.set(part);
+  slot.start();
+  slot.set(part);
+  slot.start();
+  expectRan(*part, 1, 0);
+  slot.stop();
+  slot.stop();
+  expectRan(*part, 1, 1);
+}
+
+// The first part is held inside its stop() while another thread detaches the
+// second, which nobody has started yet.
+TEST(AttachedSubsystem, APartDetachedWhileItsPredecessorStopsIsNeverStarted)
+{
+  Journal journal;
+  AttachedSubsystem<ISubsystem> slot;
+  HeldCall stopping;
+  const auto first = std::make_shared<HookedPart>(journal, "first");
+  const auto second = std::make_shared<HookedPart>(journal, "second");
+  first->whenStopped = [&]
+  { stopping.hold(); };
+  slot.set(first);
+  slot.start();
+
+  std::thread swapping([&]
+                       { slot.set(second); });
+  stopping.waitUntilEntered();
+  slot.set(nullptr);
+  stopping.release();
+  swapping.join();
+
+  EXPECT_EQ(journal.lines(), (Lines{"first start", "first stop"}));
+}
+
+TEST(AttachedSubsystem, APartDetachedInsideItsStartIsStoppedOnceItHasStarted)
+{
+  Journal journal;
+  AttachedSubsystem<ISubsystem> slot;
+  HeldCall starting;
+  const auto part = std::make_shared<HookedPart>(journal, "part");
+  part->whenStarted = [&]
+  {
+    starting.hold();
+    journal.add("part has started");
+  };
+  slot.start();
+
+  std::thread attaching([&]
+                        { slot.set(part); });
+  starting.waitUntilEntered();
+  slot.set(nullptr);
+  EXPECT_EQ(journal.lines(), (Lines{"part start"}));
+  starting.release();
+  attaching.join();
+
+  EXPECT_EQ(journal.lines(), (Lines{"part start", "part has started", "part stop"}));
+}
+
+TEST(AttachedSubsystem, APartAttachedWhileTheHostStopsIsStartedWithTheNextRun)
+{
+  Journal journal;
+  AttachedSubsystem<ISubsystem> slot;
+  HeldCall stopping;
+  const auto first = std::make_shared<HookedPart>(journal, "first");
+  const auto second = std::make_shared<HookedPart>(journal, "second");
+  first->whenStopped = [&]
+  { stopping.hold(); };
+  slot.set(first);
+  slot.start();
+
+  std::thread host([&]
+                   { slot.stop(); });
+  stopping.waitUntilEntered();
+  slot.set(second);
+  stopping.release();
+  host.join();
+  EXPECT_EQ(journal.lines(), (Lines{"first start", "first stop"}));
+
+  slot.start();
+  slot.stop();
+  EXPECT_EQ(journal.lines(), (Lines{"first start", "first stop", "second start", "second stop"}));
+}
+
+TEST(AttachedSubsystem, APartMayReplaceItselfFromItsOwnStart)
+{
+  Journal journal;
+  AttachedSubsystem<ISubsystem> slot;
+  const auto first = std::make_shared<HookedPart>(journal, "first");
+  const auto second = std::make_shared<HookedPart>(journal, "second");
+  first->whenStarted = [&]
+  { slot.set(second); };
+  slot.set(first);
+  slot.start();
+  slot.stop();
+
+  EXPECT_EQ(journal.lines(), (Lines{"first start", "first stop", "second start", "second stop"}));
+}
+
+TEST(AttachedSubsystem, APartThatCannotStartIsNotStoppedAndLeavesTheSlotUsable)
+{
+  Journal journal;
+  AttachedSubsystem<ISubsystem> slot;
+  const auto broken = std::make_shared<HookedPart>(journal, "broken");
+  broken->whenStarted = []
+  { throw std::runtime_error("no connection"); };
+  slot.set(broken);
+  EXPECT_THROW(slot.start(), std::runtime_error);
+
+  slot.set(std::make_shared<HookedPart>(journal, "working"));
+  slot.stop();
+  EXPECT_EQ(journal.lines(), (Lines{"broken start", "working start", "working stop"}));
+}
+
+TYPED_TEST(PartOfARunningHost, IsStoppedByTheDestructorOfAHostThatRunsAndOnlyThen)
+{
+  const auto part = std::make_shared<typename TypeParam::Part>();
+  {
+    Runner runner;
+    TypeParam::attach(runner, part);
+  }
+  expectRan(*part, 0, 0);
+  {
+    Runner runner;
+    TypeParam::attach(runner, part);
+    runner.start();
+    runner.stop();
+  }
+  expectRan(*part, 1, 1);
+  {
+    Runner runner;
+    TypeParam::attach(runner, part);
+    runner.start();
+  }
+  expectRan(*part, 2, 2);
+}
+
+TYPED_TEST(PartOfARunningHost, IsStartedAndStoppedAsOftenAsItRuns)
+{
+  const auto attach = [](Runner& runner, const auto& part)
+  { TypeParam::attach(runner, part); };
+  using Part = typename TypeParam::Part;
+  const auto never = std::make_shared<Part>();
+  const auto fromTheStart = std::make_shared<Part>();
+  const auto replacement = std::make_shared<Part>();
+  const auto last = std::make_shared<Part>();
+  const std::shared_ptr<Part> none;
+
+  Runner runner;
+  attach(runner, never);
+  attach(runner, fromTheStart);
+  expectRan(*never, 0, 0);
+  expectRan(*fromTheStart, 0, 0);
+
+  runner.start();
+  expectRan(*fromTheStart, 1, 0);
+
+  attach(runner, replacement);
+  expectRan(*fromTheStart, 1, 1);
+  expectRan(*replacement, 1, 0);
+
+  attach(runner, none);
+  expectRan(*replacement, 1, 1);
+
+  attach(runner, last);
+  expectRan(*last, 1, 0);
+  runner.stop();
+  expectRan(*last, 1, 1);
+
+  runner.start();
+  expectRan(*last, 2, 1);
+  runner.stop();
+  expectRan(*last, 2, 2);
+
+  attach(runner, never);
+  expectRan(*last, 2, 2);
+  expectRan(*never, 0, 0);
+  expectRan(*fromTheStart, 1, 1);
+  expectRan(*replacement, 1, 1);
+}
+
+TEST(Runner, DestroyedWhileItRunsItStopsTheRecorderAndTheExecutorButNoStrategy)
+{
+  Journal journal;
+  HookedStrategy strategy(1);
+  strategy.whenStopped = [&]
+  { journal.add("strategy stop"); };
+  {
+    Runner runner;
+    runner.addStrategy(strategy);
+    runner.setMarketDataRecorder(std::make_shared<JournalRecorder>(journal));
+    runner.signals().setExecutor(std::make_shared<JournalExecutor>(journal));
+    runner.start();
+  }
+  EXPECT_EQ(journal.lines(),
+            (Lines{"executor start", "recorder start", "recorder stop", "executor stop"}));
+}
+
+// The executor runs for longer than the strategies: an order placed in start()
+// and one sent from stop() both find it running.
+TEST(Runner, StartsTheExecutorTheRecorderAndTheStrategiesAndStopsThemInReverse)
+{
+  Journal journal;
+  HookedStrategy strategy(1);
+  uint64_t orders = 0;
+  strategy.whenStarted = [&]
+  {
+    journal.add("strategy start");
+    strategy.emit(Signal::marketBuy(kSymbol, kOne, orderIdOf(1, ++orders)));
+  };
+  strategy.whenStopped = [&]
+  {
+    journal.add("strategy stop");
+    strategy.emit(Signal::marketSell(kSymbol, kOne, orderIdOf(1, ++orders)));
+  };
+  Runner runner;
+  runner.addStrategy(strategy);
+  runner.setMarketDataRecorder(std::make_shared<JournalRecorder>(journal));
+  runner.signals().setExecutor(std::make_shared<JournalExecutor>(journal));
+
+  runner.start();
+  runner.stop();
+
+  EXPECT_EQ(journal.lines(),
+            (Lines{"executor start", "recorder start", "strategy start",
+                   "order " + std::to_string(orderIdOf(1, 1)), "strategy stop",
+                   "order " + std::to_string(orderIdOf(1, 2)), "recorder stop",
+                   "executor stop"}));
+}
+
+TEST(Runner, ItsObserverSeesTheSignalsOfEveryStrategyThatPassedTheGates)
+{
+  std::vector<OrderId> seen;
+  HookedStrategy first(1);
+  HookedStrategy second(2);
+  Runner runner([&](const Signal& signal)
+                { seen.push_back(signal.orderId); });
+  runner.addStrategy(first);
+  runner.addStrategy(second);
+  runner.signals().setKillSwitch([](const Signal& signal)
+                                 { return signal.side == Side::BUY; });
+
+  first.emit(Signal::marketBuy(kSymbol, kOne, orderIdOf(1, 1)));
+  second.emit(Signal::marketSell(kSymbol, kOne, orderIdOf(2, 1)));
+  second.emit(Signal::marketBuy(kSymbol, kOne, orderIdOf(2, 2)));
+
+  EXPECT_EQ(seen, (std::vector<OrderId>{orderIdOf(1, 1), orderIdOf(2, 2)}));
+}
+
+TEST(Runner, TheRecorderSeesTheSameEventAfterEveryStrategy)
+{
+  class AddressRecorder : public IMarketDataRecorder
+  {
+   public:
+    explicit AddressRecorder(std::vector<std::pair<std::string, const void*>>& seen) : _seen(seen)
+    {
+    }
+    void onTrade(const TradeEvent& event) override { _seen.emplace_back("recorder", &event); }
+    void onBookUpdate(const BookUpdateEvent& event) override
+    {
+      _seen.emplace_back("recorder", &event);
+    }
+
+   private:
+    std::vector<std::pair<std::string, const void*>>& _seen;
+  };
+
+  std::vector<std::pair<std::string, const void*>> seen;
+  HookedStrategy first(1);
+  HookedStrategy second(2);
+  const auto watch = [&seen](HookedStrategy& strategy, const std::string& name)
+  {
+    strategy.whenTrade = [&seen, name](const TradeEvent& event)
+    { seen.emplace_back(name, &event); };
+    strategy.whenBook = [&seen, name](const BookUpdateEvent& event)
+    { seen.emplace_back(name, &event); };
+    strategy.whenBar = [&seen, name](const BarEvent& event)
+    { seen.emplace_back(name, &event); };
+  };
+  watch(first, "first");
+  watch(second, "second");
+  Runner runner;
+  runner.addStrategy(first);
+  runner.addStrategy(second);
+  runner.setMarketDataRecorder(std::make_shared<AddressRecorder>(seen));
+  runner.start();
+
+  const TradeEvent trade = tradeAt(kSymbol, 100.0);
+  const BookUpdateEvent book(std::pmr::get_default_resource());
+  BarEvent bar;
+  bar.symbol = kSymbol;
+  runner.onTrade(trade);
+  runner.onBookUpdate(book);
+  runner.onBar(bar);
+  runner.stop();
+
+  using Seen = std::vector<std::pair<std::string, const void*>>;
+  EXPECT_EQ(seen, (Seen{{"first", &trade}, {"second", &trade}, {"recorder", &trade}, {"first", &book}, {"second", &book}, {"recorder", &book}, {"first", &bar}, {"second", &bar}}))
+      << "a bar is not shown to the recorder";
+}
+
+// The recorder is let go of by everybody but the call that is inside it.
+TEST(Runner, AReplacedRecorderOutlivesTheCallThatIsInsideIt)
+{
+  class HeldRecorder : public CountingRecorder
+  {
+   public:
+    HeldRecorder(HeldCall& call, double& last) : _call(call), _last(last) {}
+    void onTrade(const TradeEvent& event) override
+    {
+      _call.hold();
+      _last = event.trade.price.toDouble() + _offset;
+    }
+
+   private:
+    HeldCall& _call;
+    double& _last;
+    // Read after the hold: gone if the recorder is.
+    double _offset{1000.0};
+  };
+
+  HeldCall call;
+  double last = 0.0;
+  Runner runner;
+  auto replaced = std::make_shared<HeldRecorder>(call, last);
+  const std::weak_ptr<HeldRecorder> watched = replaced;
+  runner.setMarketDataRecorder(std::move(replaced));
+  runner.start();
+  std::thread feed([&]
+                   { runner.onTrade(tradeAt(kSymbol, 100.0)); });
+  call.waitUntilEntered();
+
+  const auto next = std::make_shared<CountingRecorder>();
+  runner.setMarketDataRecorder(next);
+  EXPECT_FALSE(watched.expired());
+
+  call.release();
+  feed.join();
+  EXPECT_EQ(last, 1100.0);
+  EXPECT_TRUE(watched.expired());
+  runner.stop();
+  expectRan(*next, 1, 1);
+}
+
+TEST(Runner, AnOrderEventGoesToTheStrategyThatIssuedTheOrderAndAForeignOneToAll)
+{
+  Journal journal;
+  HookedStrategy first(1);
+  HookedStrategy second(2);
+  const auto watch = [&journal](HookedStrategy& strategy, const std::string& name)
+  {
+    strategy.whenOrder = [&journal, &strategy, name](const OrderEvent& event)
+    {
+      journal.add(name + " hears of " + std::to_string(event.order.id) + " holding " +
+                  std::to_string(static_cast<int>(strategy.position(kSymbol).toDouble())));
+    };
+  };
+  watch(first, "first");
+  watch(second, "second");
+  Runner runner;
+  runner.addStrategy(first);
+  runner.addStrategy(second);
+  runner.start();
+
+  const OrderId own = orderIdOf(2, 1);
+  const OrderId foreign = orderIdOf(9, 1);
+  runner.onOrderEvent(fillOf(own, kSymbol, Side::BUY, 3.0, 100.0));
+  runner.onOrderEvent(fillOf(foreign, kSymbol, Side::BUY, 5.0, 100.0));
+  runner.stop();
+
+  EXPECT_EQ(journal.lines(), (Lines{"second hears of " + std::to_string(own) + " holding 3",
+                                    "first hears of " + std::to_string(foreign) + " holding 0",
+                                    "second hears of " + std::to_string(foreign) + " holding 3"}));
+  EXPECT_EQ(runner.positionsOf(first)->getPosition(kSymbol), quantity(0.0));
+  EXPECT_EQ(runner.positionsOf(second)->getPosition(kSymbol), quantity(3.0));
+}
+
+// What is refused is not half attached either: it hears nothing, and the
+// strategy whose ids it would have shared keeps its fills.
+TEST(Runner, AStrategyThatWouldShareOrderIdsIsRefused)
+{
+  int heardByRefused = 0;
+  HookedStrategy attached(1);
+  HookedStrategy sameId(1);
+  HookedStrategy hostsOwnId(kRunnerOrderIdSubscriber);
+  sameId.whenStarted = [&]
+  { ++heardByRefused; };
+  sameId.whenTrade = [&](const TradeEvent&)
+  { ++heardByRefused; };
+  sameId.whenOrder = [&](const OrderEvent&)
+  { ++heardByRefused; };
+  Runner runner;
+  runner.addStrategy(attached);
+
+  EXPECT_THROW(runner.addStrategy(sameId), std::invalid_argument);
+  EXPECT_THROW(runner.addStrategy(hostsOwnId), std::invalid_argument);
+
+  EXPECT_EQ(runner.positionsOf(hostsOwnId), nullptr);
+  runner.start();
+  runner.onTrade(tradeAt(kSymbol, 100.0));
+  runner.onOrderEvent(fillOf(orderIdOf(1, 1), kSymbol, Side::BUY, 2.0, 100.0));
+  runner.stop();
+  EXPECT_EQ(heardByRefused, 0);
+  EXPECT_EQ(runner.positionsOf(attached)->getPosition(kSymbol), quantity(2.0));
+}
+
+TEST(Runner, APositionIsSeededOnceAndOnlyForAnAttachedStrategy)
+{
+  HookedStrategy strategy(1);
+  HookedStrategy stranger(2);
+  Runner runner;
+  runner.addStrategy(strategy);
+  const auto seed = [&](const IStrategy& whose, SymbolId symbol, double position, double entry)
+  { runner.seedPosition(whose, symbol, quantity(position), price(entry)); };
+
+  EXPECT_THROW(seed(stranger, kSymbol, 1.0, 100.0), std::invalid_argument);
+
+  seed(strategy, kSymbol, -2.0, 100.0);
+  EXPECT_THROW(seed(strategy, kSymbol, 5.0, 90.0), std::invalid_argument);
+  const auto positions = runner.positionsOf(strategy);
+  ASSERT_NE(positions, nullptr);
+  EXPECT_EQ(positions->getPosition(kSymbol), quantity(-2.0));
+  EXPECT_EQ(positions->getAverageEntryPrice(kSymbol), price(100.0));
+
+  constexpr SymbolId other = kSymbol + 1;
+  runner.onOrderEvent(fillOf(orderIdOf(1, 1), other, Side::BUY, 1.0, 50.0));
+  EXPECT_THROW(seed(strategy, other, 1.0, 50.0), std::invalid_argument)
+      << "a fill was counted already";
+  EXPECT_EQ(positions->getPosition(other), quantity(1.0));
+}
+
+// A strategy that was refused for its id shares the id with the one that is
+// attached. Seeding it would move the other one's position.
+TEST(Runner, AStrategyThatSharesAnIdWithTheAttachedOneHasNoPositionsHere)
+{
+  HookedStrategy attached(1);
+  HookedStrategy namesake(1);
+  Runner runner;
+  runner.addStrategy(attached);
+
+  EXPECT_EQ(runner.positionsOf(namesake).get(), nullptr);
+  EXPECT_THROW(runner.seedPosition(namesake, kSymbol, kOne, price(100.0)), std::invalid_argument);
+  EXPECT_EQ(runner.positionsOf(attached)->getPosition(kSymbol), quantity(0.0));
+}

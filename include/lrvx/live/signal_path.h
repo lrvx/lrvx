@@ -39,7 +39,8 @@ namespace lrvx
 /// a Modify that surely adds no risk, as in the backtest runner; any other
 /// Modify is put to them as the order it would become. A signal a gate drops
 /// goes no further. A signal that is dropped, or a Modify of an order that is
-/// not on record, is reported to the refusal handler.
+/// not on record, is reported to the refusal handler. Such a Modify reaches no
+/// executor; on_signal sees it when an executor is attached and not otherwise.
 ///
 /// A host has one of these and every one of its strategies emits into it, each
 /// through a handler of its own. The parts can be swapped from any thread

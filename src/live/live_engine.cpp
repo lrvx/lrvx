@@ -127,6 +127,7 @@ LiveEngine::LiveEngine() : _buses(std::make_unique<Buses>())
 LiveEngine::~LiveEngine()
 {
   _buses->stop();
+  stopSubsystems();
 }
 
 void LiveEngine::addStrategy(IStrategy& strategy, SignalPath::Observer onSignal)
@@ -206,6 +207,7 @@ std::optional<pool::Handle<BookUpdateEvent>> LiveEngine::acquireBook()
     book.prevSeq = 0;
     book.recvNs = MonoNanos{0};
     book.publishTsNs = MonoNanos{0};
+    book.tickSequence = 0;
     book.sourceExchange = InvalidExchangeId;
   }
   return event;

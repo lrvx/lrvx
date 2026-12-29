@@ -77,10 +77,14 @@ class LiveHost
 
   const std::vector<IStrategy*>& strategies() const noexcept { return _strategies; }
 
-  /// The strategies, then the recorder, then the executor; stop() in reverse,
-  /// so on_stop of a strategy is the last callback of a run.
+  /// The executor, then the recorder, then the strategies; stop() in reverse.
+  /// An order a strategy emits from its start() or stop() finds the executor
+  /// running.
   void startParts();
   void stopParts();
+  /// The recorder and the executor only: for a host that is destroyed while it
+  /// runs.
+  void stopSubsystems();
 
   /// The strategy that issued the order: it is the one that hears of it and
   /// whose position counts it. The second leg of an OCO belongs to the
@@ -100,8 +104,13 @@ class LiveHost
   SignalPath _signals;
   std::vector<IStrategy*> _strategies;
   std::vector<std::unique_ptr<ISignalHandler>> _handlers;
+  struct Positions
+  {
+    const IStrategy* strategy;
+    std::shared_ptr<MultiModePositionTracker> tracker;
+  };
   // Written while strategies are attached, before any event is reported.
-  std::unordered_map<SubscriberId, std::shared_ptr<MultiModePositionTracker>> _positions;
+  std::unordered_map<SubscriberId, Positions> _positions;
 };
 
 }  // namespace lrvx

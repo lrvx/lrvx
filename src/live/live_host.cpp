@@ -48,7 +48,7 @@ void LiveHost::attach(IStrategy& strategy, SignalPath::Observer onSignal)
 
   auto positions = std::make_shared<MultiModePositionTracker>(kPositionTrackerId);
   strategy.setPositionManager(positions.get());
-  _positions.emplace(strategy.id(), std::move(positions));
+  _positions.emplace(strategy.id(), Positions{&strategy, std::move(positions)});
   _handlers.push_back(_signals.handler(std::move(onSignal)));
   strategy.setSignalHandler(_handlers.back().get());
   _strategies.push_back(&strategy);
@@ -82,27 +82,33 @@ void LiveHost::seedPosition(const IStrategy& strategy, SymbolId symbol, Quantity
 std::shared_ptr<MultiModePositionTracker> LiveHost::positionsOf(const IStrategy& strategy) const
 {
   const auto it = _positions.find(strategy.id());
-  return it == _positions.end() ? nullptr : it->second;
+  // Another strategy may have the id of an attached one.
+  return it == _positions.end() || it->second.strategy != &strategy ? nullptr : it->second.tracker;
 }
 
 void LiveHost::startParts()
 {
+  _signals.startExecutor();
+  _recorder.start();
   for (IStrategy* strategy : _strategies)
   {
     strategy->start();
   }
-  _recorder.start();
-  _signals.startExecutor();
 }
 
 void LiveHost::stopParts()
 {
-  _signals.stopExecutor();
-  _recorder.stop();
   for (IStrategy* strategy : _strategies)
   {
     strategy->stop();
   }
+  stopSubsystems();
+}
+
+void LiveHost::stopSubsystems()
+{
+  _recorder.stop();
+  _signals.stopExecutor();
 }
 
 std::optional<SubscriberId> LiveHost::ownerOf(OrderId id) const

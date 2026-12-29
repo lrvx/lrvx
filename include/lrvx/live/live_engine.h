@@ -29,8 +29,9 @@ class LiveEngine final : public LiveHost
 {
  public:
   LiveEngine();
-  /// Stops the threads if stop() was not called. What was reported about
-  /// orders by then is still delivered; the strategies are not told to stop.
+  /// Stops the threads, the recorder and the executor if stop() was not called.
+  /// What was reported about orders by then is still delivered; the strategies
+  /// are not told to stop.
   ~LiveEngine();
 
   /// `onSignal` sees the signals of this strategy that passed the gates, on
@@ -44,6 +45,7 @@ class LiveEngine final : public LiveHost
   /// not.
   void stop();
 
+  /// What is published while the engine is not running reaches no strategy.
   void publishTrade(const TradeEvent& event);
   void publishBar(const BarEvent& event);
 

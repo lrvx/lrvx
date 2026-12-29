@@ -11041,6 +11041,9 @@ Backtest only.
 Lifecycle callbacks. `on_stop` is the last callback of a run. In a threaded `Runner` market data
 published while `start()` runs may arrive before `on_start`.
 
+An executor attached to the runner starts before the strategies and stops after them, so an order
+placed in `on_start` and a cancel sent from `on_stop` find it running.
+
 ### Order Emission — Shorthand
 
 These methods use the first registered symbol when `symbol` is omitted. `symbol` is a symbol name.

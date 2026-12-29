@@ -106,7 +106,7 @@ void SignalPath::setExecutor(const std::shared_ptr<IOrderExecutor>& executor)
   _orders.changeExecutor(executor != nullptr,
                          [&]
                          { previous = _executor.exchange(executor); });
-  _executor.handOver(previous, executor);
+  _executor.settle();
 }
 
 void SignalPath::setTraceRecorder(std::shared_ptr<run::TraceRecorder> recorder)

@@ -29,6 +29,9 @@ class Runner final : public LiveHost
   /// `onSignal` sees every signal of every strategy that passed the gates; may
   /// be empty.
   explicit Runner(SignalPath::Observer onSignal = {}) : _onSignal(std::move(onSignal)) {}
+  /// Stops the recorder and the executor if stop() was not called; the
+  /// strategies are not told to stop.
+  ~Runner() { stopSubsystems(); }
 
   void addStrategy(IStrategy& strategy) { attach(strategy, _onSignal); }
 

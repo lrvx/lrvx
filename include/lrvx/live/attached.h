@@ -51,56 +51,111 @@ class Attached
   std::shared_ptr<T> _part;
 };
 
-/// An Attached part with a start() and a stop() of its own. They are balanced
-/// against the host's: a part attached to a running host is started at once,
-/// one that is swapped out or detached is stopped.
+/// An Attached part with a start() and a stop() of its own, which follow the
+/// host's: a part attached to a running host is started at once, one that is
+/// swapped out or detached is stopped. Attaching the part that is there already
+/// changes nothing.
+///
+/// Every start() of a part is followed by exactly one stop(), and only one of
+/// these calls is in progress at a time, whichever threads swap parts and start
+/// or stop the host. No lock is held during the call. A thread that finds
+/// another one inside such a call returns at once, and that other thread does
+/// what is left to do.
 template <typename T>
 class AttachedSubsystem
 {
  public:
   std::shared_ptr<T> get() const { return _slot.get(); }
 
-  void set(const std::shared_ptr<T>& next) { handOver(_slot.exchange(next), next); }
+  void set(std::shared_ptr<T> next)
+  {
+    const auto previous = exchange(std::move(next));
+    settle();
+  }
 
   /// set() in two steps, for a host that has to swap under a lock of its own
-  /// and must not hold it while the parts are stopped and started.
-  std::shared_ptr<T> exchange(const std::shared_ptr<T>& next) { return _slot.exchange(next); }
-  void handOver(const std::shared_ptr<T>& previous, const std::shared_ptr<T>& next)
+  /// and must not hold it while the parts are stopped and started: settle()
+  /// does that part.
+  std::shared_ptr<T> exchange(std::shared_ptr<T> next) { return _slot.exchange(std::move(next)); }
+
+  void settle()
   {
-    if (!_running.load(std::memory_order_acquire))
+    std::unique_lock lock(_mutex);
+    if (_settling)
     {
       return;
     }
-    if (previous)
+    const Settling settling(_settling);
+    for (;;)
     {
-      previous->stop();
-    }
-    if (next)
-    {
-      next->start();
+      auto wanted = _running ? _slot.get() : nullptr;
+      if (wanted == _started)
+      {
+        return;
+      }
+      auto previous = std::exchange(_started, nullptr);
+      {
+        const Unlocked unlocked(lock);
+        if (previous)
+        {
+          // Both are let go of here: that may run code that is not ours.
+          wanted.reset();
+          previous->stop();
+          previous.reset();
+        }
+        else
+        {
+          wanted->start();
+        }
+      }
+      _started = std::move(wanted);
     }
   }
 
-  void start()
-  {
-    _running.store(true, std::memory_order_release);
-    if (const auto part = get())
-    {
-      part->start();
-    }
-  }
-  void stop()
-  {
-    if (const auto part = get())
-    {
-      part->stop();
-    }
-    _running.store(false, std::memory_order_release);
-  }
+  void start() { run(true); }
+  void stop() { run(false); }
 
  private:
+  // Ends with settle(), also when a part throws.
+  class Settling
+  {
+   public:
+    explicit Settling(bool& flag) : _flag(flag) { _flag = true; }
+    ~Settling() { _flag = false; }
+    Settling(const Settling&) = delete;
+    Settling& operator=(const Settling&) = delete;
+
+   private:
+    bool& _flag;
+  };
+
+  class Unlocked
+  {
+   public:
+    explicit Unlocked(std::unique_lock<std::mutex>& lock) : _lock(lock) { _lock.unlock(); }
+    ~Unlocked() { _lock.lock(); }
+    Unlocked(const Unlocked&) = delete;
+    Unlocked& operator=(const Unlocked&) = delete;
+
+   private:
+    std::unique_lock<std::mutex>& _lock;
+  };
+
+  void run(bool running)
+  {
+    {
+      const std::lock_guard lock(_mutex);
+      _running = running;
+    }
+    settle();
+  }
+
   Attached<T> _slot;
-  std::atomic<bool> _running{false};
+  std::mutex _mutex;
+  bool _running{false};
+  bool _settling{false};
+  // The part that has been started and not stopped yet.
+  std::shared_ptr<T> _started;
 };
 
 }  // namespace lrvx

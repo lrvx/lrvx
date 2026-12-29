@@ -41,7 +41,7 @@ An `onSignal` that places orders itself sends them twice when an executor is att
 
 ## Modify
 
-A Modify carries an id, a new price and a new quantity. The rest of the order comes from the record the path keeps while a gate or an executor is attached. A Modify of an order that is not on record is refused. An order leaves the record with its cancel or when `orderClosed()` names it.
+A Modify carries an id, a new price and a new quantity. The rest of the order comes from the record the path keeps while a gate or an executor is attached. A Modify of an order that is not on record is refused: the executor is sent nothing, and `onSignal` sees it only when an executor is attached. An order leaves the record with its cancel or when `orderClosed()` names it.
 
 ## Refusals
 

@@ -31,7 +31,7 @@ class LiveEngine final : public LiveHost
 | Method | Description |
 |--------|-------------|
 | `addStrategy` | Before `start()` only: throws `std::logic_error` afterwards, and when the buses have no room for another strategy. `onSignal` sees the signals of this strategy, on the thread that emitted them. |
-| `start` | Starts the buses, then the strategies, the recorder and the executor. |
+| `start` | Starts the buses, then the executor, the recorder and the strategies. |
 | `stop` | Stops the threads. Order events already reported are delivered; market data still queued is not. Call `drain()` first to have it handled. |
 | `acquireBook` | An empty book event from the engine's pool. `nullopt` when every event of the pool is on the bus or held by a caller. |
 | `publishBook` | Hands the filled event to the bus. |
@@ -56,8 +56,8 @@ if (auto book = engine.acquireBook())
 
 ## Notes
 
-* A strategy's callbacks for trades, books and bars may run at the same time. `Strategy` serializes them per symbol; state shared between symbols needs a lock of its own.
+* A strategy's callbacks for trades, books, bars and order events may run at the same time. `Strategy` serializes them per symbol; state shared between symbols needs a lock of its own.
 * The gates and the executor are shared by all strategies and are called from their threads, so they must be thread-safe.
 * `stop()`, then `start()` again is a new run with the same strategies.
-* A destructor without `stop()` stops the threads. Order events already reported are still delivered, and `stop()` of the strategies is not called.
-* With the engine stopped, `reportOrderEvent()` delivers on the calling thread.
+* A destructor without `stop()` stops the threads, the recorder and the executor. Order events already reported are still delivered, and `stop()` of the strategies is not called.
+* With the engine stopped, `reportOrderEvent()` delivers on the calling thread and the `publish*()` calls reach no strategy.
