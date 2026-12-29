@@ -256,6 +256,14 @@ emitClosePosition(symbol);
 emitLimitBuy(symbol, price, qty, TimeInForce::IOC);
 ```
 
+## A New Backtest Run
+
+A `BacktestRunner` calls `resetMarketState()` on the strategy before every run. It forgets the book,
+touch, last trade, entry price and bar count in the context of every symbol, and the closed bars of
+the ring below, so a second run does not start with the quotes the first one ended on. Subscriptions,
+the ring capacity and the order numbering stay, and so do the fields of your own class: reset those in
+`start()`.
+
 ## Multi-Timeframe Bar Ring
 
 `Strategy` keeps a ring of closed bars per (symbol, timeframe), so a multi-timeframe strategy can

@@ -449,6 +449,32 @@ class Strategy : public IStrategy
     return out;
   }
 
+  // Forgets what the strategy has seen of the market: the book, touch, last
+  // trade, entry price and bar count of every symbol, and the closed bars. The
+  // subscriptions, the attached managers and the order numbering stay. A
+  // BacktestRunner calls it before each run, so that a second run does not
+  // start with the quotes the first one ended on.
+  void resetMarketState()
+  {
+    for (SymbolSlot& slot : *_slots)
+    {
+      std::lock_guard<SymbolLock> held(slot.lock);
+      resetSlot(slot);
+    }
+    std::lock_guard<SymbolLock> overflow(_overflowLock);
+    for (auto& [sym, slot] : _subscribedOverflowSlots)
+    {
+      resetSlot(slot);
+    }
+    std::lock_guard<SymbolLock> others(_otherOverflowLock);
+    for (auto& [sym, slot] : _otherOverflowSlots)
+    {
+      resetSlot(slot);
+    }
+    std::lock_guard<std::mutex> rings(_barRingMutex);
+    _barRings.clear();
+  }
+
   // Signal emission
   void emit(const Signal& signal)
   {
@@ -893,6 +919,9 @@ class Strategy : public IStrategy
       return c ? *c : create();
     }
 
+    // Null until the symbol is first used.
+    SymbolContext* existing() const { return _ctx.load(std::memory_order_acquire); }
+
    private:
     LRVX_NO_INLINE SymbolContext& create()
     {
@@ -953,6 +982,16 @@ class Strategy : public IStrategy
   }
 
   SymbolContext& contextFor(SymbolId sym) const { return slotFor(sym).context.get(); }
+
+  // Caller holds the symbol lock.
+  static void resetSlot(SymbolSlot& slot) noexcept
+  {
+    if (SymbolContext* c = slot.context.existing())
+    {
+      c->reset();
+      slot.followedPositionRaw = 0;
+    }
+  }
 
   // On the heap: a strategy has no business carrying a padded slot per symbol
   // in its own footprint.

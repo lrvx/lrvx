@@ -225,6 +225,7 @@ class ProbeStrategy : public Strategy
   }
 
   using Strategy::ctx;
+  using Strategy::getOrderStatus;
   using Strategy::symbols;
   const SymbolContext& constCtx(SymbolId sym) const { return ctx(sym); }
   const SymbolContext& constCtx() const { return ctx(); }
@@ -325,11 +326,8 @@ void sendOneOfEach(Strategy& s, SymbolId sym, Price bid, Price ask)
   sendCancel(s, sym);
 }
 
-void expectUntouched(const SymbolContext& c, SymbolId sym)
+void expectNothingSeen(const SymbolContext& c)
 {
-  SCOPED_TRACE("symbol " + std::to_string(sym));
-  EXPECT_EQ(c.symbolId, 0u);
-  EXPECT_EQ(c.book.tickSize().raw(), px(0.01).raw());
   EXPECT_FALSE(c.book.bestBid().has_value());
   EXPECT_FALSE(c.book.bestAsk().has_value());
   EXPECT_FALSE(c.touchBid.has_value());
@@ -341,6 +339,14 @@ void expectUntouched(const SymbolContext& c, SymbolId sym)
   EXPECT_EQ(c.barsInPosition, 0u);
   EXPECT_EQ(c.lastTradePrice.raw(), 0);
   EXPECT_EQ(c.lastUpdateNs, 0);
+}
+
+void expectUntouched(const SymbolContext& c, SymbolId sym)
+{
+  SCOPED_TRACE("symbol " + std::to_string(sym));
+  EXPECT_EQ(c.symbolId, 0u);
+  EXPECT_EQ(c.book.tickSize().raw(), px(0.01).raw());
+  expectNothingSeen(c);
 }
 
 // Lets a group of threads start each round together.
@@ -1794,5 +1800,170 @@ TEST(StrategySymbolContexts, AVenueTickReplacesTheBookAndNothingElse)
     EXPECT_EQ(c.barsInPosition, 2u) << "symbol " << sym;
     ASSERT_TRUE(c.entryPrice.has_value());
     EXPECT_EQ(c.entryPrice->raw(), px(30.0).raw()) << "symbol " << sym;
+  }
+}
+
+// ------------------------------------------------------------------ reset
+
+namespace
+{
+
+// Knows how much is held and not what was paid for it.
+class PositionsWithoutCost : public IPositionManager
+{
+ public:
+  PositionsWithoutCost() : IPositionManager(1) {}
+  SubscriberId id() const override { return 1; }
+  Quantity getPosition(SymbolId) const override { return held; }
+
+  Quantity held{};
+};
+
+class SignalLog : public ISignalHandler
+{
+ public:
+  void onSignal(const Signal& signal) override { ids.push_back(signal.orderId); }
+
+  std::vector<OrderId> ids;
+};
+
+}  // namespace
+
+TEST(StrategySymbolContexts, AResetBlanksEverySymbolAndKeepsItsContextInPlace)
+{
+  auto registry = registryOf(300);
+  PositionTracker positions{1};
+  const std::vector<SymbolId> subscribed = {1, 255, 256, 300};
+  const std::vector<SymbolId> named = {2, 254, 257, 299};
+  ProbeStrategy strategy(subscribed, *registry);
+  strategy.setPositionManager(&positions);
+  registry->applyVenueTick(255, px(0.5));
+  registry->applyVenueTick(300, px(0.5));
+
+  std::vector<const SymbolContext*> places;
+  for (SymbolId sym : subscribed)
+  {
+    sendOneOfEach(strategy, sym, px(99.0), px(101.0));
+    sendFill(strategy, positions, sym, Side::BUY, qty(1.0), px(100.0));
+    sendBar(strategy, sym, px(100.0));
+    ASSERT_EQ(strategy.ctx(sym).barsInPosition, 1u);
+    places.push_back(&strategy.ctx(sym));
+  }
+  for (size_t i = 0; i < named.size(); ++i)
+  {
+    // A copy of a used context: every field is set.
+    strategy.ctx(named[i]) = strategy.ctx(subscribed[i]);
+    strategy.ctx(named[i]).symbolId = named[i];
+    places.push_back(&strategy.ctx(named[i]));
+  }
+
+  strategy.resetMarketState();
+
+  std::vector<SymbolId> all = subscribed;
+  all.insert(all.end(), named.begin(), named.end());
+  for (size_t i = 0; i < all.size(); ++i)
+  {
+    SCOPED_TRACE("symbol " + std::to_string(all[i]));
+    const SymbolContext& c = strategy.ctx(all[i]);
+    EXPECT_EQ(&c, places[i]);
+    EXPECT_EQ(c.symbolId, all[i]);
+    const bool coarse = i % subscribed.size() == 1 || i % subscribed.size() == 3;
+    EXPECT_EQ(c.book.tickSize().raw(), px(coarse ? 0.5 : 0.01).raw());
+    expectNothingSeen(c);
+    EXPECT_FALSE(strategy.lastClosedBar(all[i], BarType::Time, 60).has_value());
+    EXPECT_TRUE(strategy.lastNClosedBars(all[i], BarType::Time, 60, 10).empty());
+  }
+}
+
+TEST(StrategySymbolContextMemory, AResetMakesNoContexts)
+{
+  auto registry = registryOf(300);
+  ProbeStrategy strategy({1, 300}, *registry);
+  sendOneOfEach(strategy, 1, px(99.0), px(101.0));
+  sendOneOfEach(strategy, 300, px(99.0), px(101.0));
+
+  const size_t before = g_bytesRequested.load();
+  strategy.resetMarketState();
+  EXPECT_LT(g_bytesRequested.load() - before, sizeof(SymbolContext));
+}
+
+TEST(StrategySymbolContexts, AfterAResetTheStrategyGoesOnWithWhatIsAttached)
+{
+  auto registry = registryOf(300);
+  for (SymbolId sym : {1u, 300u})
+  {
+    SCOPED_TRACE("symbol " + std::to_string(sym));
+    PositionTracker positions{1};
+    OrderTracker orders;
+    SignalLog signals;
+    ProbeStrategy strategy({sym}, *registry);
+    strategy.setPositionManager(&positions);
+    strategy.setOrderTracker(&orders);
+    strategy.setSignalHandler(&signals);
+    strategy.setBarRingCapacity(3);
+
+    sendFill(strategy, positions, sym, Side::BUY, qty(2.0), px(30.0));
+    sendTouch(strategy, sym, px(99.0), px(101.0));
+    Order order;
+    order.id = strategy.emitMarketBuy(sym, qty(1.0));
+    order.symbol = sym;
+    order.quantity = qty(1.0);
+    ASSERT_TRUE(orders.onSubmitted(order, "venue-1"));
+
+    strategy.resetMarketState();
+
+    EXPECT_EQ(strategy.symbols(), std::vector<SymbolId>{sym});
+    EXPECT_TRUE(strategy.getOrderStatus(order.id).has_value());
+    strategy.emitMarketBuy(sym, qty(1.0));
+    EXPECT_EQ(signals.ids, (std::vector<OrderId>{order.id, order.id + 1}));
+
+    // The quote it had before the reset is news again.
+    const int calls = strategy.hookCalls;
+    sendTouch(strategy, sym, px(99.0), px(101.0));
+    EXPECT_EQ(strategy.hookCalls, calls + 1);
+    EXPECT_EQ(strategy.ctx(sym).position.raw(), qty(2.0).raw());
+    ASSERT_TRUE(strategy.ctx(sym).entryPrice.has_value());
+    EXPECT_EQ(strategy.ctx(sym).entryPrice->raw(), px(30.0).raw());
+
+    EXPECT_EQ(strategy.barRingCapacity(), 3u);
+    for (double close : {1.0, 2.0, 3.0, 4.0, 5.0})
+    {
+      sendBar(strategy, sym, px(close));
+    }
+    const std::vector<Bar> bars = strategy.lastNClosedBars(sym, BarType::Time, 60, 10);
+    ASSERT_EQ(bars.size(), 3u);
+    EXPECT_EQ(bars.front().close.raw(), px(3.0).raw());
+  }
+}
+
+// The entry follows the change in position, so a reset has to forget the old
+// position too. Seen with a position manager that has no price to fall back on.
+TEST(StrategySymbolContexts, TheFirstFillAfterAResetSetsTheEntryPrice)
+{
+  auto registry = registryOf(300);
+  for (SymbolId sym : {1u, 300u})
+  {
+    for (double size : {1.0, 2.0, 3.0, -2.0})
+    {
+      SCOPED_TRACE("symbol " + std::to_string(sym) + ", position " + std::to_string(size));
+      PositionsWithoutCost positions;
+      ProbeStrategy strategy({sym}, *registry);
+      strategy.setPositionManager(&positions);
+
+      OrderEvent fill;
+      fill.status = OrderEventStatus::FILLED;
+      fill.order.symbol = sym;
+      fill.fillPrice = px(20.0);
+      positions.held = qty(2.0);
+      strategy.onOrderEvent(fill);
+      ASSERT_TRUE(strategy.ctx(sym).entryPrice.has_value());
+
+      strategy.resetMarketState();
+      fill.fillPrice = px(50.0);
+      positions.held = qty(size);
+      strategy.onOrderEvent(fill);
+      ASSERT_TRUE(strategy.ctx(sym).entryPrice.has_value());
+      EXPECT_EQ(strategy.ctx(sym).entryPrice->raw(), px(50.0).raw());
+    }
   }
 }
