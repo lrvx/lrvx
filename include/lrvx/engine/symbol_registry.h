@@ -77,6 +77,21 @@ struct SymbolInfo
   // here and converts through the scale-aware Decimal overloads.
   int64_t priceScale{Price::Scale};
   int64_t qtyScale{Quantity::Scale};
+
+  // Provided by the caller, independent of the venue's symbol spelling.
+  std::optional<std::string> underlying;
+};
+
+struct SymbolFilter
+{
+  std::optional<std::string> exchange;
+  std::optional<std::string> underlying;
+  std::optional<InstrumentType> instrumentType;
+  std::optional<OptionType> optionType;
+  std::optional<Price> strikeMin;
+  std::optional<Price> strikeMax;
+  std::optional<TimePoint> expiryFrom;
+  std::optional<TimePoint> expiryTo;
 };
 
 // Validate a symbol's per-symbol scale before registration. A scale must
@@ -360,6 +375,10 @@ class SymbolRegistry : public ISubsystem
   // In registration order (ascending id): front() is the first symbol
   // registered.
   std::vector<SymbolInfo> getAllSymbols() const;
+  // Inclusive bounds, exact string matches. Missing metadata cannot satisfy
+  // a filter on that field. Sorts by expiry, strike, option type and id,
+  // with missing values first and calls before puts.
+  std::vector<SymbolInfo> findSymbols(const SymbolFilter& filter = {}) const;
   size_t size() const;
 
 #ifdef LRVX_UNIT_TEST

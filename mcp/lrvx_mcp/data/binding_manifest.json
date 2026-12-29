@@ -15091,6 +15091,11 @@
         {
           "header": "include/lrvx/engine/symbol_registry.h",
           "kind": "type",
+          "name": "SymbolFilter"
+        },
+        {
+          "header": "include/lrvx/engine/symbol_registry.h",
+          "kind": "type",
           "name": "SymbolInfo"
         },
         {
@@ -28241,6 +28246,11 @@
         {
           "kind": "method",
           "name": "exchangeCount",
+          "parent": "SymbolRegistry"
+        },
+        {
+          "kind": "method",
+          "name": "findSymbols",
           "parent": "SymbolRegistry"
         },
         {
@@ -42661,7 +42671,17 @@
         },
         {
           "kind": "method",
+          "name": "expiry_ns",
+          "parent": "Symbol"
+        },
+        {
+          "kind": "method",
           "name": "id",
+          "parent": "Symbol"
+        },
+        {
+          "kind": "method",
+          "name": "instrument_type",
           "parent": "Symbol"
         },
         {
@@ -42676,7 +42696,22 @@
         },
         {
           "kind": "method",
+          "name": "option_type",
+          "parent": "Symbol"
+        },
+        {
+          "kind": "method",
+          "name": "strike",
+          "parent": "Symbol"
+        },
+        {
+          "kind": "method",
           "name": "tick_size",
+          "parent": "Symbol"
+        },
+        {
+          "kind": "method",
+          "name": "underlying",
           "parent": "Symbol"
         },
         {
@@ -42757,6 +42792,11 @@
         {
           "kind": "method",
           "name": "add_symbol",
+          "parent": "SymbolRegistry"
+        },
+        {
+          "kind": "method",
+          "name": "find_symbols",
           "parent": "SymbolRegistry"
         },
         {

@@ -389,6 +389,8 @@ void expectSameSymbol(const SymbolInfo& got, const SymbolInfo& want)
   EXPECT_EQ(got.settlementCcy, want.settlementCcy);
   EXPECT_EQ(got.priceScale, want.priceScale);
   EXPECT_EQ(got.qtyScale, want.qtyScale);
+  EXPECT_EQ(got.lotSize, want.lotSize);
+  EXPECT_EQ(got.underlying, want.underlying);
 }
 
 std::string readAll(const std::filesystem::path& p)
@@ -435,11 +437,14 @@ TEST(SymbolRegistryTest, JsonRoundTripKeepsWhatBinaryKeeps)
   dex.settlementCcy = "WETH";
   dex.priceScale = 1'000'000'000'000'000;
   dex.qtyScale = 10'000;
+  dex.underlying = "W\"E\\TH";
+  dex.lotSize = Quantity::fromRaw(2);
 
   SymbolInfo plain;
   plain.exchange = "binance";
   plain.symbol = "BTCUSDT";
   plain.qtyScale = 1'000'000;
+  plain.lotSize = Quantity::fromRaw(3);
 
   SymbolRegistry registry;
   dex.id = registry.registerSymbol(dex);
@@ -469,6 +474,124 @@ TEST(SymbolRegistryTest, JsonRoundTripKeepsWhatBinaryKeeps)
   }
 }
 
+TEST(SymbolRegistryTest, UnderlyingKeepsLegacyBinaryBytes)
+{
+  // Captured from main before the underlying field, first with a plain
+  // symbol (v4), then with a second symbol declaring a lot (v5).
+  constexpr char version4[] =
+      "\x53\x52\x45\x47\x04\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00"
+      "\x01\x00\x78\x03\x00\x42\x54\x43\x00\x40\x42\x0f\x00\x00\x00\x00"
+      "\x00\x00\x00\x00\x00\x00\x00\x00\xf0\x3f\x00\x00\x00\xe1\xf5\x05"
+      "\x00\x00\x00\x00\x00\xe1\xf5\x05\x00\x00\x00\x00";
+  constexpr char version5[] =
+      "\x53\x52\x45\x47\x05\x00\x00\x00\x02\x00\x00\x00\x01\x00\x00\x00"
+      "\x01\x00\x78\x03\x00\x42\x54\x43\x00\x40\x42\x0f\x00\x00\x00\x00"
+      "\x00\x00\x00\x00\x00\x00\x00\x00\xf0\x3f\x00\x00\x00\xe1\xf5\x05"
+      "\x00\x00\x00\x00\x00\xe1\xf5\x05\x00\x00\x00\x00\x02\x00\x00\x00"
+      "\x01\x00\x78\x03\x00\x45\x54\x48\x00\x40\x42\x0f\x00\x00\x00\x00"
+      "\x00\x20\x00\x00\x00\x00\x00\x00\xf0\x3f\x00\x00\x00\xe1\xf5\x05"
+      "\x00\x00\x00\x00\x00\xe1\xf5\x05\x00\x00\x00\x00\x01\x00\x00\x00"
+      "\x00\x00\x00\x00";
+  SymbolRegistry registry;
+  SymbolInfo info;
+  info.exchange = "x";
+  info.symbol = "BTC";
+  ASSERT_EQ(registry.registerSymbol(info), 1u);
+
+  const auto expectLegacy = [&](std::span<const char> sample)
+  {
+    const auto bytes = std::as_bytes(sample);
+    EXPECT_EQ(registry.serialize(), (std::vector<std::byte>{bytes.begin(), bytes.end()}));
+    SymbolRegistry loaded;
+    ASSERT_TRUE(loaded.deserialize(bytes));
+    ASSERT_EQ(loaded.size(), registry.size());
+    for (const auto& symbol : loaded.getAllSymbols())
+    {
+      EXPECT_FALSE(symbol.underlying.has_value());
+    }
+  };
+  expectLegacy(std::span{version4, sizeof(version4) - 1});
+  info.symbol = "ETH";
+  info.lotSize = Quantity::fromRaw(1);
+  ASSERT_EQ(registry.registerSymbol(info), 2u);
+  expectLegacy(std::span{version5, sizeof(version5) - 1});
+}
+
+TEST(SymbolRegistryTest, FindSymbolsFiltersAndSortsContractMetadata)
+{
+  SymbolRegistry registry;
+  const auto near = TimePoint(std::chrono::nanoseconds(10));
+  const auto far = TimePoint(std::chrono::nanoseconds(20));
+  const Price low = Price::fromDouble(90.0);
+  const Price high = Price::fromDouble(110.0);
+
+  SymbolInfo info;
+  info.exchange = "deribit";
+  info.symbol = "BTC-P";
+  info.underlying = "BTC";
+  info.type = InstrumentType::Option;
+  info.optionType = OptionType::PUT;
+  info.expiry = near;
+  info.strike = low;
+  const auto put = registry.registerSymbol(info);
+
+  info.symbol = "BTC-C";
+  info.optionType = OptionType::CALL;
+  const auto call = registry.registerSymbol(info);
+  info.symbol = "BTC-C2";
+  const auto secondCall = registry.registerSymbol(info);
+
+  info.symbol = "BTC-C-HIGH";
+  info.strike = high;
+  const auto highCall = registry.registerSymbol(info);
+  info.symbol = "BTC-C-FAR";
+  info.expiry = far;
+  info.strike = low;
+  const auto farCall = registry.registerSymbol(info);
+
+  info.exchange = "other";
+  info.symbol = "ETH-C";
+  info.underlying = "ETH";
+  const auto eth = registry.registerSymbol(info);
+  const auto spot = registry.registerSymbol("deribit", "BTC");
+
+  info.symbol = "ETH-FUTURES";
+  info.type = InstrumentType::Future;
+  info.optionType.reset();
+  info.strike.reset();
+  const auto future = registry.registerSymbol(info);
+
+  const auto ids = [&](const SymbolFilter& filter)
+  {
+    std::vector<SymbolId> result;
+    for (const auto& symbol : registry.findSymbols(filter))
+    {
+      result.push_back(symbol.id);
+    }
+    return result;
+  };
+  using Ids = std::vector<SymbolId>;
+  EXPECT_EQ(ids({}), (Ids{spot, call, secondCall, put, highCall, future, farCall, eth}));
+  EXPECT_EQ(ids({.exchange = "deribit"}), (Ids{spot, call, secondCall, put, highCall, farCall}));
+  EXPECT_EQ(ids({.underlying = "BTC"}), (Ids{call, secondCall, put, highCall, farCall}));
+  EXPECT_TRUE(ids({.underlying = "btc"}).empty());
+  EXPECT_EQ(ids({.instrumentType = InstrumentType::Future}), (Ids{future}));
+  EXPECT_EQ(ids({.optionType = OptionType::PUT}), (Ids{put}));
+  EXPECT_EQ(ids({.strikeMin = high}), (Ids{highCall}));
+  EXPECT_EQ(ids({.strikeMax = low}), (Ids{call, secondCall, put, farCall, eth}));
+  EXPECT_EQ(ids({.expiryFrom = far}), (Ids{future, farCall, eth}));
+  EXPECT_EQ(ids({.expiryTo = near}), (Ids{call, secondCall, put, highCall}));
+  EXPECT_EQ(ids({.exchange = "deribit",
+                 .underlying = "BTC",
+                 .instrumentType = InstrumentType::Option,
+                 .optionType = OptionType::CALL,
+                 .strikeMin = low,
+                 .strikeMax = high,
+                 .expiryFrom = near,
+                 .expiryTo = far}),
+            (Ids{call, secondCall, highCall, farCall}));
+}
+
 // A file written before the scales were persisted carries neither key and
 // loads every symbol at the 1e8 default, as before. Saving it again writes the
 // same bytes: an entry at the default scale gains no key.
@@ -495,6 +618,7 @@ TEST(SymbolRegistryTest, JsonWithoutScalesLoadsAsBefore)
     ASSERT_TRUE(info.has_value());
     EXPECT_EQ(info->priceScale, Price::Scale);
     EXPECT_EQ(info->qtyScale, Quantity::Scale);
+    EXPECT_FALSE(info->underlying.has_value());
   }
   EXPECT_DOUBLE_EQ(registry.getSymbolInfo(2)->contractMultiplier, 100.0);
 

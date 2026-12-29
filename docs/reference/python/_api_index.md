@@ -2168,10 +2168,15 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 **Members**
 
 - *property* `exchange: str`
+- *property* `expiry_ns: int | None`
 - *property* `id: int`
+- *property* `instrument_type: str`
 - *property* `lot_size: float | None`
 - *property* `name: str`
+- *property* `option_type: str | None`
+- *property* `strike: float | None`
 - *property* `tick_size: float`
+- *property* `underlying: str | None`
 
 ### `class SymbolContext`
 
@@ -2217,7 +2222,8 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 
 **Members**
 
-- `add_symbol(self, exchange: str, symbol: str, tick_size: typing.SupportsFloat | typing.SupportsIndex | None = None, lot_size: typing.SupportsFloat | typing.SupportsIndex | None = None) -> Symbol`
+- `add_symbol(self, exchange: str, symbol: str, tick_size: typing.SupportsFloat | typing.SupportsIndex | None = None, lot_size: typing.SupportsFloat | typing.SupportsIndex | None = None, *, instrument_type: str = 'spot', underlying: str | None = None, strike: typing.SupportsFloat | typing.SupportsIndex | None = None, expiry_ns: typing.SupportsInt | typing.SupportsIndex | None = None, option_type: str | None = None) -> Symbol`
+- `find_symbols(self, *, exchange: str | None = None, underlying: str | None = None, instrument_type: str | None = None, option_type: str | None = None, strike_min: typing.SupportsFloat | typing.SupportsIndex | None = None, strike_max: typing.SupportsFloat | typing.SupportsIndex | None = None, expiry_from_ns: typing.SupportsInt | typing.SupportsIndex | None = None, expiry_to_ns: typing.SupportsInt | typing.SupportsIndex | None = None) -> list[Symbol]`
 - `lot_size(self, symbol: typing.SupportsInt | typing.SupportsIndex) -> float | None`
 - `symbol_count(self) -> int`
 - `tick_size(self, symbol: typing.SupportsInt | typing.SupportsIndex) -> float`

@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -528,6 +529,37 @@ std::vector<SymbolInfo> SymbolRegistry::getAllSymbols() const
   return result;
 }
 
+std::vector<SymbolInfo> SymbolRegistry::findSymbols(const SymbolFilter& filter) const
+{
+  std::vector<SymbolInfo> result;
+  {
+    std::shared_lock lock(_mutex);
+    // order: not observable -- sorted below
+    for (const auto& [id, info] : _symbols)
+    {
+      if ((filter.exchange && info.exchange != *filter.exchange) ||
+          (filter.underlying && info.underlying != filter.underlying) ||
+          (filter.instrumentType && info.type != *filter.instrumentType) ||
+          (filter.optionType && info.optionType != filter.optionType) ||
+          (filter.strikeMin && (!info.strike || *info.strike < *filter.strikeMin)) ||
+          (filter.strikeMax && (!info.strike || *info.strike > *filter.strikeMax)) ||
+          (filter.expiryFrom && (!info.expiry || *info.expiry < *filter.expiryFrom)) ||
+          (filter.expiryTo && (!info.expiry || *info.expiry > *filter.expiryTo)))
+      {
+        continue;
+      }
+      result.push_back(info);
+    }
+  }
+  std::sort(result.begin(), result.end(),
+            [](const SymbolInfo& a, const SymbolInfo& b)
+            {
+              return std::tie(a.expiry, a.strike, a.optionType, a.id) <
+                     std::tie(b.expiry, b.strike, b.optionType, b.id);
+            });
+  return result;
+}
+
 size_t SymbolRegistry::size() const
 {
   std::lock_guard lock(_mutex);
@@ -756,6 +788,11 @@ class RegistryJsonReader : private util::JsonText
       }
       else
       {
+        if (k == "underlying")
+        {
+          _reason = "entry " + std::to_string(index) + ": \"underlying\" must be a string";
+          return false;
+        }
         const size_t start = _p;
         while (_p < _t.size() && _t[_p] != ',' && _t[_p] != '}' && !isSpace(_t[_p]))
         {
@@ -911,6 +948,10 @@ bool SymbolRegistry::saveToFile(const std::filesystem::path& path) const
     if (sym.optionType.has_value())
     {
       std::fprintf(f, ", \"option_type\": %d", static_cast<int>(*sym.optionType));
+    }
+    if (sym.underlying)
+    {
+      std::fprintf(f, ", \"underlying\": %s", jsonString(*sym.underlying).c_str());
     }
 
     // The shortest of %.10g (the form files have always carried) and %.17g
@@ -1128,6 +1169,10 @@ bool SymbolRegistry::loadFromFile(const std::filesystem::path& path, std::string
       {
         info.optionType = static_cast<OptionType>(std::stoi(*v));
       }
+      if (const auto* v = field("underlying"))
+      {
+        info.underlying = *v;
+      }
       // Contract spec (older files omit these; defaults already on `info`).
       if (const auto* v = field("contract_multiplier"))
       {
@@ -1205,12 +1250,13 @@ bool SymbolRegistry::loadFromFile(const std::filesystem::path& path, std::string
 //   [1 byte] instrument type
 //   [8 bytes] tick_size (v2+)
 //   [1 byte] flags (0x01 strike, 0x02 expiry, 0x04 option_type,
-//            0x08 settlement_ccy, 0x10 tick_size_known, 0x20 lot_size)
+//            0x08 settlement_ccy, 0x10 tick_size_known, 0x20 lot_size, 0x40 underlying)
 //   [8 bytes] strike (if flag set)
 //   [8 bytes] expiry (if flag set)
 //   [1 byte] option_type (if flag set)
 //   ... v3 contract spec, v4 scales ...
-//   [8 bytes] lot_size (v5, if flag set)
+//   [8 bytes] lot_size (v5+, if flag set)
+//   [8-byte length + bytes] underlying (v6+, if flag set)
 
 static constexpr uint32_t kSymbolRegistryMagic = 0x47455253;  // "SREG"
 // v3 adds the contract spec (multiplier / settlement_type / exercise_style /
@@ -1224,7 +1270,10 @@ static constexpr uint32_t kSymbolRegistryVersion = 4;
 // and a build that predates lots still reads it; such a build refuses v5
 // rather than misreading the extra bytes.
 static constexpr uint32_t kSymbolRegistryVersionWithLots = 5;
+// Only registries with an underlying use v6. Older readers reject them.
+static constexpr uint32_t kSymbolRegistryVersionWithUnderlying = 6;
 static constexpr uint8_t kFlagLotSize = 0x20;
+static constexpr uint8_t kFlagUnderlying = 0x40;
 // A flag bit rather than a version: a reader that predates it ignores the bit
 // and loads the symbol as it always did.
 static constexpr uint8_t kFlagTickSizeKnown = 0x10;
@@ -1280,16 +1329,24 @@ std::vector<std::byte> SymbolRegistry::serialize() const
     }
   };
 
-  bool anyLot = false;
-  // order: not observable -- any declared lot decides the version
+  uint32_t version = kSymbolRegistryVersion;
+  // order: not observable -- the newest required format wins
   for (const auto& [id, sym] : _symbols)
   {
-    anyLot = anyLot || sym.lotSize.raw() > 0;
+    if (sym.underlying)
+    {
+      version = kSymbolRegistryVersionWithUnderlying;
+      break;
+    }
+    if (sym.lotSize.raw() > 0)
+    {
+      version = kSymbolRegistryVersionWithLots;
+    }
   }
 
   // Header
   write_u32(kSymbolRegistryMagic);
-  write_u32(anyLot ? kSymbolRegistryVersionWithLots : kSymbolRegistryVersion);
+  write_u32(version);
   write_u32(static_cast<uint32_t>(_symbols.size()));
 
   // Symbols
@@ -1327,6 +1384,10 @@ std::vector<std::byte> SymbolRegistry::serialize() const
     {
       flags |= kFlagLotSize;
     }
+    if (sym.underlying)
+    {
+      flags |= kFlagUnderlying;
+    }
     write_u8(flags);
 
     if (sym.strike.has_value())
@@ -1362,6 +1423,12 @@ std::vector<std::byte> SymbolRegistry::serialize() const
     if (sym.lotSize.raw() > 0)
     {
       write_i64(sym.lotSize.raw());
+    }
+    if (sym.underlying)
+    {
+      const auto bytes = std::as_bytes(std::span(*sym.underlying));
+      write_i64(static_cast<int64_t>(bytes.size()));
+      result.insert(result.end(), bytes.begin(), bytes.end());
     }
   }
 
@@ -1462,16 +1529,16 @@ bool SymbolRegistry::deserialize(std::span<const std::byte> data, std::string& w
     return d;
   };
 
-  auto read_string = [&data, &pos, &truncated, &read_u16]() -> std::string
+  auto read_string = [&data, &pos, &truncated](uint64_t length) -> std::string
   {
-    uint16_t len = read_u16();
-    if (data.size() - pos < len)
+    if (data.size() - pos < length)
     {
       truncated = true;
       return "";
     }
+    const size_t len = static_cast<size_t>(length);
     std::string s(len, '\0');
-    for (uint16_t i = 0; i < len; ++i)
+    for (size_t i = 0; i < len; ++i)
     {
       s[i] = static_cast<char>(data[pos + i]);
     }
@@ -1487,11 +1554,11 @@ bool SymbolRegistry::deserialize(std::span<const std::byte> data, std::string& w
   }
 
   uint32_t version = read_u32();
-  if (version < 1 || version > kSymbolRegistryVersionWithLots)
+  if (version < 1 || version > kSymbolRegistryVersionWithUnderlying)
   {
     return fail("the data is version " + std::to_string(version) +
                 "; this build reads versions 1 to " +
-                std::to_string(kSymbolRegistryVersionWithLots));
+                std::to_string(kSymbolRegistryVersionWithUnderlying));
   }
 
   uint32_t count = read_u32();
@@ -1504,8 +1571,8 @@ bool SymbolRegistry::deserialize(std::span<const std::byte> data, std::string& w
   {
     SymbolInfo info;
     info.id = read_u32();
-    info.exchange = read_string();
-    info.symbol = read_string();
+    info.exchange = read_string(read_u16());
+    info.symbol = read_string(read_u16());
     info.type = static_cast<InstrumentType>(read_u8());
 
     if (version >= 2)
@@ -1538,7 +1605,7 @@ bool SymbolRegistry::deserialize(std::span<const std::byte> data, std::string& w
       info.exerciseStyle = static_cast<ExerciseStyle>(read_u8());
       if (flags & 0x08)
       {
-        info.settlementCcy = read_string();
+        info.settlementCcy = read_string(read_u16());
       }
     }
 
@@ -1552,6 +1619,10 @@ bool SymbolRegistry::deserialize(std::span<const std::byte> data, std::string& w
     if (version >= kSymbolRegistryVersionWithLots && (flags & kFlagLotSize) != 0)
     {
       info.lotSize = Quantity::fromRaw(read_i64());
+    }
+    if (version >= kSymbolRegistryVersionWithUnderlying && (flags & kFlagUnderlying) != 0)
+    {
+      info.underlying = read_string(static_cast<uint64_t>(read_i64()));
     }
 
     // A scale registerSymbol would refuse makes the blob malformed, as it

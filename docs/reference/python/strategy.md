@@ -4,7 +4,7 @@ Event-driven strategy classes for Python. Mirrors C++ `lrvx::Strategy`.
 
 ## Class: `lrvx.Symbol`
 
-Returned by `SymbolRegistry.add_symbol`. Works transparently as an `int` wherever a symbol ID is expected.
+Returned by `SymbolRegistry.add_symbol` and `SymbolRegistry.find_symbols`. Works transparently as an `int` wherever a symbol ID is expected.
 
 | Property | Type | Description |
 |----------|------|-------------|
@@ -12,6 +12,12 @@ Returned by `SymbolRegistry.add_symbol`. Works transparently as an `int` whereve
 | `name` | `str` | Symbol name, e.g. `"BTCUSDT"` |
 | `exchange` | `str` | Exchange name, e.g. `"binance"` |
 | `tick_size` | `float` | Minimum price increment |
+| `lot_size` | `float \| None` | Quantity increment, when declared |
+| `instrument_type` | `str` | `spot`, `future`, `inverse`, or `option` |
+| `underlying` | `str \| None` | Caller-supplied name of the underlying instrument |
+| `strike` | `float \| None` | Option strike price |
+| `expiry_ns` | `int \| None` | Expiry in Unix nanoseconds |
+| `option_type` | `str \| None` | `call` or `put` for an option |
 
 ```python
 int(btc)   # 1
@@ -27,7 +33,8 @@ btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `add_symbol(exchange, symbol, tick_size=None, lot_size=None)` | `Symbol` | Register a symbol and return its `Symbol` object |
+| `add_symbol(exchange, symbol, tick_size=None, lot_size=None, *, instrument_type="spot", underlying=None, strike=None, expiry_ns=None, option_type=None)` | `Symbol` | Register a symbol and return its `Symbol` object |
+| `find_symbols(*, exchange=None, underlying=None, instrument_type=None, option_type=None, strike_min=None, strike_max=None, expiry_from_ns=None, expiry_to_ns=None)` | `list[Symbol]` | Find registered symbols matching all supplied filters |
 | `symbol_count()` | `int` | Number of registered symbols |
 | `tick_size(symbol)` | `float` | The price tick the entry holds now |
 | `tick_size_declared(symbol)` | `bool` | Whether order prices on the symbol are checked against it |
@@ -35,9 +42,31 @@ btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
 
 `tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01.
 
-The three getters take a `Symbol` or its id and read the registry entry, where a `Symbol` only carries what `add_symbol` was given: `tick_size(symbol)` is 0.01 with `tick_size_declared(symbol)` `False` for a symbol registered without a tick, and both follow a tick or lot a connector applies to the entry later. An id that is not registered raises `ValueError`.
+The three getters take a `Symbol` or its id and read the current registry entry. They reflect a tick or lot a connector applies later. `tick_size(symbol)` is 0.01 with `tick_size_declared(symbol)` `False` for a symbol registered without a tick. An unregistered id raises `ValueError`.
 
 `lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. A `lot_size` that is not positive raises `ValueError`.
+
+Options require `strike`, `expiry_ns`, and `option_type`. Supplying `strike`
+or `option_type` for another instrument raises `ValueError`. A future, such
+as a perpetual, can leave out `expiry_ns`. Unknown instrument and option
+types raise `ValueError` with the allowed names.
+
+```python
+registry.add_symbol(
+    "deribit", "BTC-27MAR26-100000-C", tick_size=5.0,
+    instrument_type="option", underlying="BTC", strike=100_000.0,
+    expiry_ns=1_774_598_400_000_000_000, option_type="call",
+)
+calls = registry.find_symbols(
+    underlying="BTC", option_type="call", strike_min=90_000.0,
+    strike_max=110_000.0, expiry_to_ns=1_775_000_000_000_000_000,
+)
+```
+
+Search uses exact string matches and inclusive bounds. An entry must have a
+value to match a filter on that field. With no filters, the search returns
+every symbol. Results sort by expiry, strike, option type (calls before
+puts), then id. Missing values sort first.
 
 ## Class: `lrvx.Strategy`
 
