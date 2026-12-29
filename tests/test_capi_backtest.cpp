@@ -8,11 +8,14 @@
  */
 
 #include "lrvx/capi/lrvx_capi.h"
+#include "lrvx/util/c_locale_number.h"
 
 #include <gtest/gtest.h>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 TEST(CapiBacktest, SlippageFixedBps)
 {
@@ -183,5 +186,93 @@ TEST(CapiBacktest, ResultStatsAndEquityCurve)
   EXPECT_EQ(line, "timestamp_ns,equity,drawdown_pct");
   std::filesystem::remove(path);
 
+  lrvx_backtest_result_destroy(result);
+}
+
+// The side of a closed trade is the side of its position, in the code
+// lrvx_backtest_result_open_positions uses: 0 long, 1 short.
+TEST(CapiBacktest, ClosedTradesAndOpenPositionsNameTheSideAlike)
+{
+  constexpr uint8_t kBuy = 0;
+  constexpr uint8_t kSell = 1;
+  for (const uint8_t opening : {kBuy, kSell})
+  {
+    SCOPED_TRACE(opening == kBuy ? "long first" : "short first");
+    const uint8_t closing = opening == kBuy ? kSell : kBuy;
+    auto result = lrvx_backtest_result_create(10000.0, 0.0, 1, 0.0, 0.0, 252.0);
+
+    lrvx_backtest_result_record_fill(result, 1, 1, opening, 100.0, 2.0, 1000);
+    LrvxBacktestOpenPosition open{};
+    ASSERT_EQ(lrvx_backtest_result_open_positions(result, &open, 1), 1u);
+    const uint8_t held = open.side;
+    EXPECT_EQ(held, opening);
+
+    lrvx_backtest_result_record_fill(result, 2, 1, closing, 110.0, 1.0, 2000);
+    // Closes the last unit and opens three the other way.
+    lrvx_backtest_result_record_fill(result, 3, 1, closing, 104.0, 4.0, 3000);
+    ASSERT_EQ(lrvx_backtest_result_open_positions(result, &open, 1), 1u);
+    EXPECT_EQ(open.side, closing);
+    EXPECT_DOUBLE_EQ(open.quantity, 3.0);
+    lrvx_backtest_result_record_fill(result, 4, 1, opening, 101.0, 3.0, 4000);
+
+    ASSERT_EQ(lrvx_backtest_result_trades(result, nullptr, 0), 3u);
+    std::vector<LrvxBacktestTrade> t(3);
+    ASSERT_EQ(lrvx_backtest_result_trades(result, t.data(), 3), 3u);
+    EXPECT_EQ(t[0].side, held);
+    EXPECT_EQ(t[1].side, held);
+    EXPECT_EQ(t[2].side, open.side);
+
+    const double exits[] = {110.0, 104.0, 101.0};
+    const double entries[] = {100.0, 100.0, 104.0};
+    const double quantities[] = {1.0, 1.0, 3.0};
+    for (size_t i = 0; i < t.size(); ++i)
+    {
+      EXPECT_DOUBLE_EQ(t[i].entry_price, entries[i]);
+      EXPECT_DOUBLE_EQ(t[i].exit_price, exits[i]);
+      EXPECT_DOUBLE_EQ(t[i].quantity, quantities[i]);
+      const double move = t[i].exit_price - t[i].entry_price;
+      EXPECT_NEAR(t[i].pnl, (t[i].side == 0 ? move : -move) * t[i].quantity, 1e-9) << i;
+    }
+    lrvx_backtest_result_destroy(result);
+  }
+}
+
+TEST(CapiBacktest, EquityCurveCsvHoldsTheValuesOfTheCurve)
+{
+  auto result = lrvx_backtest_result_create(100000.0, 0.0, 1, 0.0, 0.0, 252.0);
+  constexpr int64_t kT0 = 1767225600000000000LL;
+  lrvx_backtest_result_record_fill(result, 1, 1, 0, 100.0, 1.0, kT0);
+  lrvx_backtest_result_record_fill(result, 2, 1, 1, 100.37, 1.0, kT0 + 1);
+  lrvx_backtest_result_record_fill(result, 3, 1, 1, 100.0, 1.0, kT0 + 2);
+  lrvx_backtest_result_record_fill(result, 4, 1, 0, 100.13, 1.0, kT0 + 3);
+
+  LrvxEquityPoint pts[2];
+  ASSERT_EQ(lrvx_backtest_result_equity_curve(result, pts, 2), 2u);
+  const auto path = std::filesystem::temp_directory_path() / "lrvx_capi_eq_values.csv";
+  ASSERT_EQ(lrvx_backtest_result_write_equity_curve_csv(result, path.string().c_str()), 1);
+  std::ifstream in(path);
+  std::string line;
+  std::getline(in, line);
+  for (const auto& p : pts)
+  {
+    ASSERT_TRUE(std::getline(in, line));
+    const size_t a = line.find(',');
+    const size_t b = line.find(',', a + 1);
+    ASSERT_NE(b, std::string::npos) << line;
+    EXPECT_EQ(line.substr(0, a), std::to_string(p.timestamp_ns));
+    EXPECT_EQ(lrvx::util::stodC(line.substr(a + 1)), p.equity) << line;
+    EXPECT_EQ(lrvx::util::stodC(line.substr(b + 1)), p.drawdown_pct) << line;
+  }
+  EXPECT_GT(pts[1].drawdown_pct, 0.0);
+  in.close();
+  std::filesystem::remove(path);
+  lrvx_backtest_result_destroy(result);
+}
+
+TEST(CapiBacktest, EquityCurveCsvThatCannotBeWrittenReturnsZero)
+{
+  auto result = lrvx_backtest_result_create(100000.0, 0.0, 1, 0.0, 0.0, 252.0);
+  const auto path = std::filesystem::temp_directory_path() / "lrvx_no_such_dir" / "equity.csv";
+  EXPECT_EQ(lrvx_backtest_result_write_equity_curve_csv(result, path.string().c_str()), 0);
   lrvx_backtest_result_destroy(result);
 }
