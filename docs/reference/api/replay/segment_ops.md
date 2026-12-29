@@ -293,7 +293,8 @@ SegmentOps::recompress("/data/uncompressed.lrvx",
 `filter`, `extractSymbols` and `extractTimeRange` write to `output_dir` / `output_filename` of their
 `WriterConfig`; the `output_path` argument does not choose the file. Without an `output_filename`
 the writer names its files in `output_dir` and rotates them as it goes, and the ones it has closed
-stay after a failure.
+stay after a failure. A file named `output_filename` is written over, whatever `replace_existing`
+says.
 
 All four take an optional `error`. It is empty when the operation ran, so a count of 0 with an empty
 `error` means that nothing matched.

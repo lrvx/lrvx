@@ -16,17 +16,22 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 namespace lrvx::replay
 {
 
+// Over all the runs of a recorder.
 struct RecorderStats
 {
   uint64_t trades_written{0};
   uint64_t book_updates_written{0};
   uint64_t bytes_written{0};
   uint64_t segments_created{0};
+  // Events that were refused, and at least 1 when anything else did not reach
+  // the disk. An event can wait in a buffer: the whole answer is there after
+  // stop().
   uint64_t errors{0};
 };
 
@@ -43,6 +48,8 @@ struct BinaryLogRecorderHookConfig
 /// trade and book-update events from a runner or live engine into the
 /// binary log without crossing a managed-language boundary.
 ///
+/// Its methods may be called from several threads.
+///
 /// Attach via the C-API helper
 /// `lrvx_binary_log_recorder_hook_as_recorder()`, which returns a
 /// `LrvxMarketDataRecorderHandle` usable with
@@ -51,6 +58,9 @@ struct BinaryLogRecorderHookConfig
 class BinaryLogRecorderHook
 {
  public:
+  // Nothing is written before start(). Throws LrvxError when output_dir holds
+  // segments whose metadata.json cannot be joined with this recording:
+  // E_INPUT_004, or E_INPUT_002 when it cannot be read.
   explicit BinaryLogRecorderHook(BinaryLogRecorderHookConfig config);
   ~BinaryLogRecorderHook();
 
@@ -60,7 +70,10 @@ class BinaryLogRecorderHook
   BinaryLogRecorderHook& operator=(BinaryLogRecorderHook&&) noexcept = delete;
 
   // Lifecycle. Idempotent: start() on an already-started hook is a
-  // no-op, same for stop().
+  // no-op, same for stop(). A start() after a stop() goes on in the same
+  // directory, in a new segment. One that throws, for the reasons the
+  // constructor does, leaves the recorder stopped. No event is written once
+  // stop() has returned.
   void start();
   void stop();
   bool isRecording() const noexcept
@@ -80,17 +93,23 @@ class BinaryLogRecorderHook
                     const BookLevel* asks, uint32_t n_asks,
                     int64_t exchange_ts_ns, int64_t recv_ts_ns) noexcept;
 
-  // Symbol metadata + maintenance.
+  // Symbol metadata + maintenance. addSymbol throws LrvxError E_INPUT_004 when
+  // the id is that of another symbol, in this recording or in the
+  // metadata.json of output_dir; the recording goes on without it.
   void addSymbol(const SymbolInfo& info);
   void flush();
   RecorderStats stats() const noexcept;
   std::filesystem::path currentSegmentPath() const;
 
  private:
+  RecorderStats statsLocked() const;
+
+  mutable std::mutex _mutex;  // everything below, but for _recording
   BinaryLogRecorderHookConfig _config;
-  std::unique_ptr<BinaryLogWriter> _writer;
+  std::unique_ptr<BinaryLogWriter> _writer;               // while recording
+  std::unique_ptr<detail::DirectoryMetadata> _directory;  // while not recording
   std::atomic<bool> _recording{false};
-  mutable RecorderStats _stats;
+  RecorderStats _stats;  // of the runs that are over
 };
 
 }  // namespace lrvx::replay

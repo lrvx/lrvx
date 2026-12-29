@@ -222,10 +222,13 @@ inline WriterConfig oneFile(const fs::path& path, CompressionType compression)
                       .compression = compression};
 }
 
+// Replaces a segment of that name.
 inline void writeSegment(const fs::path& path, const Events& events,
                          CompressionType compression = CompressionType::None)
 {
-  BinaryLogWriter w(oneFile(path, compression));
+  WriterConfig config = oneFile(path, compression);
+  config.replace_existing = true;
+  BinaryLogWriter w(config);
   for (const auto& ev : events)
   {
     ASSERT_TRUE(writeEvent(w, ev));

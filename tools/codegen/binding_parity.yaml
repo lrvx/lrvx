@@ -569,6 +569,7 @@ groups:
         lrvx_binary_log_recorder_hook_as_recorder: __lrvx_blrh_as_recorder
         lrvx_binary_log_recorder_hook_create_ex: __lrvx_blrh_create
         lrvx_binary_log_recorder_hook_destroy: __lrvx_blrh_destroy
+        lrvx_binary_log_recorder_hook_errors: __lrvx_blrh_stats
         lrvx_binary_log_recorder_hook_flush: __lrvx_blrh_flush
         lrvx_binary_log_recorder_hook_stats: __lrvx_blrh_stats
 
@@ -1492,6 +1493,7 @@ allowlist_functions:
     lrvx_binary_log_recorder_hook_create: *cpp_direct
     lrvx_binary_log_recorder_hook_create_ex: *cpp_direct
     lrvx_binary_log_recorder_hook_destroy: *cpp_direct
+    lrvx_binary_log_recorder_hook_errors: *cpp_direct
     lrvx_binary_log_recorder_hook_flush: *cpp_direct
     lrvx_binary_log_recorder_hook_stats: *cpp_direct
     lrvx_binary_log_recorder_hook_stats_p: *cpp_direct

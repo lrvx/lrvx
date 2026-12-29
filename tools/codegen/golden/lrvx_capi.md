@@ -2,7 +2,7 @@
 
 Generated from `include/lrvx/capi/lrvx_capi_spec.hpp`. Source of truth for FFI consumers (Codon, QuickJS, Rust, Go cgo, Python ctypes). The pybind11 (Python) and NAPI (Node) bindings wrap this surface but expose richer language-native APIs that live in `python/` and `node/` respectively — see those for the Python/TS-flavored interfaces.
 
-**Surface:** 831 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
+**Surface:** 832 functions, 62 handles, 60 structs, 44 callback typedefs, 3 enums, 17 macro constants, 76 groups.
 
 ## Opaque handles
 
@@ -1075,6 +1075,7 @@ All handles are typedef'd `void*`. Treat them as opaque; manage lifetime via the
 - `void lrvx_binary_log_recorder_hook_add_symbol(LrvxBinaryLogRecorderHookHandle hook, uint32_t symbol_id, const char * name, const char * base, const char * quote, int8_t price_precision, int8_t qty_precision)`
 - `void lrvx_binary_log_recorder_hook_flush(LrvxBinaryLogRecorderHookHandle hook)`
 - `LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHandle hook)`
+- `uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle hook)`
 
 ### capi_diagnostics
 

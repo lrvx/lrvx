@@ -324,7 +324,9 @@ TEST(BacktestRunTape, ThrowsWithoutAReadableSegment)
   for (int s = 0; s < 3; ++s)
   {
     replay::BinaryLogWriter w(replay::WriterConfig{
-        .output_dir = td, .output_filename = segment(s).filename().string()});
+        .output_dir = td,
+        .output_filename = segment(s).filename().string(),
+        .replace_existing = true});
     for (size_t i = 0; i < kTrades; ++i)
     {
       replay::TradeRecord t{};

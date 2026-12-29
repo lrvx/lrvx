@@ -232,7 +232,8 @@ std::unique_ptr<CustomBusRecorder> attachRecorder(lrvx::TradeBus& tradeBus,
 | Option | Default | Description |
 |--------|---------|-------------|
 | `output_dir` | Required | Directory for segment files |
-| `output_filename` | Auto | Override auto-generated filename |
+| `output_filename` | Auto | Override auto-generated filename; a file with that name is an error |
+| `replace_existing` | false | Write over a file named `output_filename` |
 | `max_segment_bytes` | 256 MB | Rotate to new file at this size |
 | `buffer_size` | 64 KB | Write buffer size |
 | `sync_on_rotate` | true | fsync before starting new segment |
@@ -336,7 +337,8 @@ hook.addSymbol(sym);
 
 // Attach via lrvx_runner_set_market_data_recorder (see the C-API
 // recorder-hook section); start/stop fire automatically with the
-// runner. metadata.json is written on stop().
+// runner. metadata.json is there from the first event on, and complete
+// after stop().
 ```
 
 ### Manual Metadata with BinaryLogWriter
@@ -356,8 +358,17 @@ config.metadata = meta;
 BinaryLogWriter writer(config);
 writer.addSymbol({.symbol_id = 1, .name = "ETHUSDT"});
 // ... write events ...
-writer.close();  // Saves metadata.json
+writer.close();  // Completes metadata.json
 ```
+
+### Recording into the same directory again
+
+A recording into a directory that holds segments adds its symbols to the
+`metadata.json` there, so a recorder may be restarted into the same
+directory. The ids have to mean the same symbols: an id that already
+stands for another one is refused before anything is recorded
+([`E_INPUT_004`](../errors/E_INPUT_004.md)). Use a directory per exchange
+and market.
 
 ## Monitoring recording
 

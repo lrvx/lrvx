@@ -48,7 +48,19 @@ inline void appendUtf8(std::string& out, uint32_t cp)
 class JsonText
 {
  public:
-  explicit JsonText(std::string_view text) : _t(text) {}
+  // What to do with an escape JSON does not define. Some of the files the
+  // library reads were once written without escapes: a backslash in a name of
+  // theirs reads back as the backslash it was.
+  enum class Escapes
+  {
+    kKeepUnknown,
+    kJsonOnly
+  };
+
+  explicit JsonText(std::string_view text, Escapes escapes = Escapes::kKeepUnknown)
+      : _t(text), _escapes(escapes)
+  {
+  }
 
  protected:
   // A string, or the text of a number or literal.
@@ -68,9 +80,6 @@ class JsonText
     return !v.empty();
   }
 
-  // A JSON string. An escape JSON does not define is kept as written: the
-  // writer before this one put names into the file unescaped, and a
-  // backslash in such a name reads back as the backslash it was.
   bool string(std::string& out)
   {
     if (!eat('"'))
@@ -117,6 +126,10 @@ class JsonText
           uint32_t cp = 0;
           if (!hex4(cp))
           {
+            if (_escapes == Escapes::kJsonOnly)
+            {
+              return false;
+            }
             out += "\\u";
             break;
           }
@@ -139,6 +152,10 @@ class JsonText
           break;
         }
         default:
+          if (_escapes == Escapes::kJsonOnly)
+          {
+            return false;
+          }
           out += '\\';
           out += e;
       }
@@ -200,6 +217,9 @@ class JsonText
 
   std::string_view _t;
   size_t _p{0};
+
+ private:
+  Escapes _escapes;
 };
 
 }  // namespace lrvx::util

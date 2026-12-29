@@ -345,6 +345,7 @@ from C import lrvx_data_reader_stats_p(cobj, Ptr[byte])
 
 # MergedTapeReader -- N-tape merged consumption.
 from C import lrvx_last_error_message() -> cobj
+from C import lrvx_last_error_code() -> i32
 from C import lrvx_clear_last_error()
 from lrvx.abi import last_error
 from C import lrvx_merged_tape_reader_create(Ptr[cobj], u32, i64, i64,
@@ -373,6 +374,7 @@ from C import lrvx_binary_log_recorder_hook_as_recorder(cobj) -> cobj
 from C import lrvx_binary_log_recorder_hook_add_symbol(cobj, u32, cobj, cobj, cobj, i8, i8)
 from C import lrvx_binary_log_recorder_hook_flush(cobj)
 from C import lrvx_binary_log_recorder_hook_stats_p(cobj, Ptr[byte])
+from C import lrvx_binary_log_recorder_hook_errors(cobj) -> u64
 
 # Partitioner
 from C import lrvx_partitioner_create(cobj) -> cobj
@@ -821,6 +823,13 @@ class FootprintBar:
         lrvx_footprint_clear(self._h)
 
 
+def _raise_last_error(what: str):
+    """After lrvx_clear_last_error() and a call: a successful call does not
+    clear the error."""
+    if int(lrvx_last_error_code()) != 0:
+        raise ValueError(what + ": " + str.from_ptr(lrvx_last_error_message()))
+
+
 class DataWriter:
     _h: cobj
 
@@ -828,6 +837,8 @@ class DataWriter:
                  exchange_id: int = 0):
         self._h = lrvx_data_writer_create(
             output_dir.c_str(), u64(max_segment_mb), u8(exchange_id))
+        if not self._h:
+            raise ValueError("DataWriter: " + str.from_ptr(lrvx_last_error_message()))
 
     def write_trade(self, exchange_ts_ns: int, recv_ts_ns: int,
                     price: float, qty: float, trade_id,
@@ -874,10 +885,16 @@ class DataWriter:
             Ptr[byte](ask_buf.arr.ptr), u32(n_asks)) != u8(0)
 
     def flush(self):
+        """Raises ValueError when some of the events did not reach the disk."""
+        lrvx_clear_last_error()
         lrvx_data_writer_flush(self._h)
+        _raise_last_error("flush")
 
     def close(self):
+        """Raises ValueError when some of the events did not reach the disk."""
+        lrvx_clear_last_error()
         lrvx_data_writer_close(self._h)
+        _raise_last_error("close")
 
 
 def _opened_reader(h: cobj) -> cobj:
@@ -1057,6 +1074,17 @@ class WriterStats:
     events_written: int
     segments_created: int
     trades_written: int
+
+
+@dataclass
+class RecorderStats:
+    bytes_written: int
+    events_written: int
+    segments_created: int
+    trades_written: int
+    # Events that were refused, and at least 1 when anything else did not
+    # reach the disk.
+    errors: int
 
 
 @dataclass
@@ -1822,6 +1850,9 @@ class BinaryLogRecorderHook:
             self._h = lrvx_binary_log_recorder_hook_create(
                 output_dir.c_str(), u64(max_segment_mb),
                 u8(exchange_id), u8(comp))
+        if not self._h:
+            raise ValueError("BinaryLogRecorderHook: " +
+                             str.from_ptr(lrvx_last_error_message()))
 
     def close(self):
         if self._h != cobj():
@@ -1831,22 +1862,27 @@ class BinaryLogRecorderHook:
     def add_symbol(self, symbol_id: int, name: str, base: str = "",
                    quote: str = "", price_precision: int = 8,
                    qty_precision: int = 8):
+        """Raises ValueError when the id is that of another symbol, in this
+        recording or in the metadata.json of the segments in output_dir."""
+        lrvx_clear_last_error()
         lrvx_binary_log_recorder_hook_add_symbol(
             self._h, u32(symbol_id),
             name.c_str(), base.c_str(), quote.c_str(),
             i8(price_precision), i8(qty_precision))
+        _raise_last_error("add_symbol")
 
     def flush(self):
         lrvx_binary_log_recorder_hook_flush(self._h)
 
-    def stats(self) -> WriterStats:
+    def stats(self) -> RecorderStats:
         buf = [i64(0)] * 4
         lrvx_binary_log_recorder_hook_stats_p(self._h, Ptr[byte](buf.arr.ptr))
-        return WriterStats(
+        return RecorderStats(
             bytes_written=int(buf[0]),
             events_written=int(buf[1]),
             segments_created=int(buf[2]),
-            trades_written=int(buf[3])
+            trades_written=int(buf[3]),
+            errors=int(lrvx_binary_log_recorder_hook_errors(self._h))
         )
 
     def _as_recorder_handle(self) -> cobj:

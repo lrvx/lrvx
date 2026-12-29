@@ -478,7 +478,7 @@ class BinaryLogRecorderHook:
         """
     def add_symbol(self, symbol_id: typing.SupportsInt | typing.SupportsIndex, name: str, base: str = '', quote: str = '', price_precision: typing.SupportsInt | typing.SupportsIndex = 8, qty_precision: typing.SupportsInt | typing.SupportsIndex = 8) -> None:
         """
-        Register a symbol for recording metadata
+        Register a symbol for recording metadata. Raises LrvxError E_INPUT_004 when the id is that of another symbol, in this recording or in the metadata.json of the segments that are in output_dir already.
         """
     def close(self) -> None:
         """
@@ -494,7 +494,7 @@ class BinaryLogRecorderHook:
         """
     def stats(self) -> dict:
         """
-        Return recorder statistics as a dict
+        Return recorder statistics as a dict, over all runs. errors counts the events that were refused, and is at least 1 when anything else did not reach the disk; look at it after close(), which does not raise.
         """
 class Bollinger:
     def __init__(self, period: typing.SupportsInt | typing.SupportsIndex = 20, multiplier: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> None:
@@ -731,7 +731,7 @@ class DataWriter:
         """
     def close(self) -> None:
         """
-        Close the writer and finalize all segments
+        Close the writer and finalize all segments. Raises as flush() does
         """
     def current_segment_path(self) -> str:
         """
@@ -739,7 +739,7 @@ class DataWriter:
         """
     def flush(self) -> None:
         """
-        Flush buffered data to disk
+        Flush buffered data to disk. Raises LrvxError E_IO_002 when some of the events did not reach it
         """
     def stats(self) -> dict:
         """

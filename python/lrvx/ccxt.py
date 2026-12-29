@@ -705,10 +705,7 @@ class CcxtBroker:
         add_symbol = getattr(recorder, "add_symbol", None) if recorder else None
         if callable(add_symbol):
             flat_name = ccxt_sym.replace("/", "").split(":")[0]
-            try:
-                add_symbol(int(sym), flat_name, "", "", price_precision, qty_precision)
-            except Exception:
-                pass
+            add_symbol(int(sym), flat_name, "", "", price_precision, qty_precision)
         return sym
 
     def add_strategy(self, strategy: Any) -> None:
@@ -750,9 +747,13 @@ class CcxtBroker:
         Without this step a script that records directly via the
         broker leaves ``metadata.json::symbols`` empty and
         :class:`lrvx.MergedTapeReader` can't rekey events on read.
+
+        What the recorder's ``add_symbol`` raises is passed on, here and
+        from :meth:`add_symbol`: an id that is another symbol in the
+        directory it records to would mix the two.
         """
         self._market_data_recorder = recorder
-        # Best-effort: skip if the hook lacks an `add_symbol`
+        # Skip if the hook lacks an `add_symbol`
         # method (e.g. a user-defined `MarketDataRecorderHook`
         # subclass that doesn't speak the BinaryLogRecorderHook
         # surface).
@@ -767,11 +768,7 @@ class CcxtBroker:
             price_precision, qty_precision = self._sym_precision.get(
                 int(lrvx_sid), (2, 8)
             )
-            try:
-                add_symbol(int(lrvx_sid), flat_name, "", "", price_precision, qty_precision)
-            except Exception:
-                # Hook may reject duplicate adds; not our problem.
-                pass
+            add_symbol(int(lrvx_sid), flat_name, "", "", price_precision, qty_precision)
 
     # ── Run loop ──────────────────────────────────────────────────────
 

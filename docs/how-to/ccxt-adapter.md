@@ -218,7 +218,7 @@ class BybitBroker(CcxtBroker):
 
 ## Recording market data
 
-`broker.set_market_data_recorder(recorder)` attaches a `MarketDataRecorderHook` subclass that sees every trade and book update flowing through the broker. This is the hook `lrvx tape record` uses, and it is also the fix when a capture's `metadata.json` comes out with an empty `symbols` list — attach the recorder before `run()` so the symbol registrations are captured.
+`broker.set_market_data_recorder(recorder)` attaches a `MarketDataRecorderHook` subclass that sees every trade and book update flowing through the broker. This is the hook `lrvx tape record` uses, and it is also the fix when a capture's `metadata.json` comes out with an empty `symbols` list — attach the recorder before `run()` so the symbol registrations are captured. It registers the symbols with the recorder's `add_symbol`, and what that raises is passed on: a directory that already holds another symbol under the same id is refused ([`E_INPUT_004`](../errors/E_INPUT_004.md)).
 
 ## Multi-exchange
 

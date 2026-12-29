@@ -286,8 +286,8 @@ writer.close()
 |--------|---------|-------------|
 | `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side)` | `bool` | Write a trade record. `trade_id` is an `int` or a `u64` |
 | `write_book(exchange_ts_ns, recv_ts_ns, seq, symbol_id, is_snapshot, bids, asks, update_type=None)` | `bool` | Write a book update; `bids` / `asks` are `(price_raw, qty_raw)` tuples |
-| `flush()` | `None` | Flush to disk |
-| `close()` | `None` | Close and finalize |
+| `flush()` | `None` | Flush to disk. Raises `ValueError` when some of the events did not reach it |
+| `close()` | `None` | Close and finalize. Raises as `flush()` does |
 | `stats()` | `WriterStats` | Write statistics |
 
 `update_type` is the record byte `read_book_updates()` returns in `event_type`: `0` snapshot, `1` delta, `2` top-of-book. When given it decides the type; `is_snapshot` is the older two-way form, and `True` with an `update_type` other than `0` raises `ValueError`.
@@ -340,11 +340,15 @@ hook.add_symbol(symbol_id, "BTCUSDT", base="BTC", quote="USDT")
 
 | Method | Description |
 |--------|-------------|
-| `add_symbol(symbol_id, name, base="", quote="", price_precision=8, qty_precision=8)` | Register a symbol in the recording metadata. |
+| `add_symbol(symbol_id, name, base="", quote="", price_precision=8, qty_precision=8)` | Register a symbol in the recording metadata. Raises `ValueError` when the id is that of another symbol, in this recording or in the `metadata.json` of the segments that are in the directory already ([`E_INPUT_004`](../../errors/E_INPUT_004.md)). |
 | `flush()` | Flush buffered bytes to disk. |
-| `stats()` | Returns trade / book / byte counters. |
+| `stats()` | `RecorderStats`: the fields of `WriterStats` and `errors`, the events that were refused, and at least 1 when anything else did not reach the disk. Look at it after `close()`, which does not raise. |
 | `close()` | Stop the underlying writer (idempotent). |
 | `_as_recorder_handle()` | Borrowed `LrvxMarketDataRecorderHandle` for runner attach. |
+
+A second recording into a directory adds its symbols and counts to the `metadata.json` there. The
+constructor raises `ValueError` when `exchange_name` or `instrument_type` is another than in that
+file.
 
 ---
 

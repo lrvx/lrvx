@@ -41,6 +41,26 @@ public:
 };
 ```
 
+Its methods may be called from several threads: `stats()` or `addSymbol()` while the engine
+delivers events. After `stop()` has returned nothing more is written.
+
+`start()` after a `stop()` goes on in the same directory, in a new segment. `metadata.json` keeps the
+symbols and the counts of all runs, and `stats()` counts on.
+
+## A directory that already holds a tape
+
+Recording again into a directory, after a restart for example, adds to its `metadata.json`: the
+symbols of both recordings stay in it. When the two cannot share one, because an id would stand for
+two symbols or the exchange is another, the constructor, `start()` and `addSymbol()` throw
+`LrvxError` [`E_INPUT_004`](../../../errors/E_INPUT_004.md). See
+[`metadata.json`](binary_log_writer.md#metadatajson) for the rules.
+
+## Events that did not reach the disk
+
+`stats().errors` counts the events that were refused, and is at least 1 when anything else could not
+be written: a full disk can show only when a buffer is flushed or the segment is closed. Look at it
+after `stop()`.
+
 ## Attaching to an engine
 
 The hook is wired through the C-API:
@@ -75,8 +95,9 @@ point. Internally `start()` / `stop()` fire on the engine's lifecycle.
 | Codon | `BinaryLogRecorderHook` |
 
 All four accept the same constructor signature `(output_dir,
-max_segment_mb, exchange_id, compression)` and expose `add_symbol`,
-`flush`, `stats`, and `close`.
+max_segment_mb, exchange_id, compression, exchange_name,
+instrument_type)` and expose `add_symbol`, `flush` and `stats`; Python
+and Codon have `close` as well.
 
 ## Configuration
 
@@ -86,7 +107,7 @@ max_segment_mb, exchange_id, compression)` and expose `add_symbol`,
 | `max_segment_bytes` | 256 MB | Maximum segment size before rotation; `0` is the default. |
 | `exchange_id` | 0 | Exchange identifier in segment headers. |
 | `compression` | `None` | `None` or `LZ4`. |
-| `metadata` | `nullopt` | Optional `RecordingMetadata` written alongside segments. |
+| `metadata` | `nullopt` | `RecordingMetadata` for the `metadata.json` beside the segments. The file is written without it too, with the symbols of `addSymbol()`. |
 
 ## See also
 

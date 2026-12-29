@@ -10,6 +10,7 @@
 #include "lrvx/replay/merged_tape_reader.h"
 
 #include "lrvx/error/lrvx_error.h"
+#include "lrvx/log/log.h"
 #include "lrvx/replay/aggregator.h"
 #include "lrvx/replay/readers/binary_log_reader.h"
 #include "segment_bounds.h"
@@ -275,6 +276,18 @@ bool MergedTapeReader::symbolPassesFilter(uint32_t global_id) const
          _config.symbol_filter.end();
 }
 
+uint32_t MergedTapeReader::globalIdToRead(uint32_t tape_index, uint32_t local_id)
+{
+  const uint32_t gid = globalIdForLocal(tape_index, local_id);
+  if (gid == 0 && _unnamed.emplace(tape_index, local_id).second)
+  {
+    LRVX_LOG_WARN("No symbol " << local_id << " in "
+                               << RecordingMetadata::metadataPath(_config.tape_dirs[tape_index]).string()
+                               << ": MergedTapeReader leaves its events out");
+  }
+  return gid != 0 && symbolPassesFilter(gid) ? gid : 0;
+}
+
 std::vector<MergedTradeRow> MergedTapeReader::readTrades()
 {
   std::vector<MergedTradeRow> rows;
@@ -289,9 +302,8 @@ std::vector<MergedTradeRow> MergedTapeReader::readTrades()
           {
             return true;
           }
-          uint32_t gid = globalIdForLocal(static_cast<uint32_t>(i),
-                                          ev.trade.symbol_id);
-          if (gid == 0 || !symbolPassesFilter(gid))
+          const uint32_t gid = globalIdToRead(static_cast<uint32_t>(i), ev.trade.symbol_id);
+          if (gid == 0)
           {
             return true;
           }
@@ -352,9 +364,9 @@ MergedTapeReader::readBooks()
           {
             return true;
           }
-          uint32_t gid = globalIdForLocal(static_cast<uint32_t>(i),
-                                          ev.book_header.symbol_id);
-          if (gid == 0 || !symbolPassesFilter(gid))
+          const uint32_t gid =
+              globalIdToRead(static_cast<uint32_t>(i), ev.book_header.symbol_id);
+          if (gid == 0)
           {
             return true;
           }
@@ -689,8 +701,8 @@ bool MergedTapeReader::streamEvents(StreamCallback callback)
     const uint32_t ti = top.tape_index;
     ReplayEvent& ev = heads[ti];
 
-    const uint32_t gid = globalIdForLocal(ti, ev.symbolId());
-    if (gid != 0 && symbolPassesFilter(gid))
+    const uint32_t gid = globalIdToRead(ti, ev.symbolId());
+    if (gid != 0)
     {
       ev.setSymbolId(gid);
       if (!callback(ti, ev))

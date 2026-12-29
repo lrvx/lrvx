@@ -12,6 +12,7 @@ using RotationCallback = std::filesystem::path (*)(
 struct WriterConfig {
   std::filesystem::path output_dir;
   std::string output_filename;              // Optional: first segment name
+  bool replace_existing{false};             // May write over output_filename
   uint64_t max_segment_bytes{256ull << 20}; // 256 MB default
   uint64_t buffer_size{64ull << 10};        // 64 KB buffer
   uint8_t exchange_id{0};
@@ -45,6 +46,7 @@ public:
   void flush();
   void close();
   bool failed() const;
+  std::string failure() const;              // What went wrong first
 
   WriterStats stats() const;
   std::filesystem::path currentSegmentPath() const;
@@ -70,7 +72,8 @@ public:
 | Field | Default | Description |
 |-------|---------|-------------|
 | `output_dir` | - | Directory for segment files. |
-| `output_filename` | - | Optional filename for first segment. |
+| `output_filename` | - | Optional filename for first segment. When a file with that name is there, the constructor throws `LrvxError` [`E_IO_002`](../../../errors/E_IO_002.md). |
+| `replace_existing` | false | Write over a file named `output_filename`, and over the `_0002` files of an earlier rotation. |
 | `max_segment_bytes` | 256 MB (`kDefaultMaxSegmentBytes`) | Maximum segment size before rotation. `0` is read as the default by the writer's constructor, so it means the same through every binding and the C API. |
 | `buffer_size` | 64 KB | Internal write buffer size. |
 | `exchange_id` | 0 | Exchange identifier in segment header. |
@@ -81,7 +84,7 @@ public:
 | `rotation_callback` | nullptr | Custom callback for segment naming on rotation. |
 | `rotation_user_data` | nullptr | User data passed to rotation callback. |
 | `stdio_buffer_size` | 64 KB | `setvbuf` size. `0` falls back to the system default of 8 KB. |
-| `metadata` | unset | Optional `RecordingMetadata`. When set, a `metadata.json` is created in `output_dir`. |
+| `metadata` | unset | Optional `RecordingMetadata`. When set, a [`metadata.json`](#metadatajson) is written in `output_dir`. |
 
 ## Methods
 
@@ -92,14 +95,15 @@ public:
 | `writePoolState(header, payload, payload_size)` | Write a DEX pool-state record: the fixed header, whose `payload_len` must equal `payload_size`, followed by `payload_size` bytes of u256-native pool payload. |
 | `writeBook(header, bids, asks)` | Write a book update. Returns `true` on success. |
 | `flush()` | Flush internal buffers to disk. |
-| `close()` | Close current segment, write index and header. |
-| `failed()` | `true` once a segment could not be opened, or a write, flush or close of one failed. Never goes back to `false`, and moves with the writer. |
+| `close()` | Close current segment, write index, header and `metadata.json`. Events written after it begin another segment. |
+| `failed()` | `true` once a segment could not be opened, a write, flush or close of one failed, or `metadata.json` could not be written. Never goes back to `false`, and moves with the writer. |
+| `failure()` | What failed first, with the path and the reason: `Cannot write /data/market/1.lrvx: No space left on device`. Empty while nothing did. |
 | `stats()` | Returns write statistics. |
 | `currentSegmentPath()` | Returns path to current segment file. |
-| `setMetadata(meta)` | Replace the recording metadata. Callable during recording. |
+| `setMetadata(meta)` | Replace the recording metadata. Callable during recording. Throws what the constructor does. |
 | `metadata()` | Mutable pointer to the metadata, or `nullptr` when unset. |
-| `addSymbol(symbol)` | Append a `SymbolInfo` to the metadata. |
-| `setHasTrades(v)` / `setHasBookSnapshots(v)` / `setHasBookDeltas(v)` | Set the content flags in the metadata. |
+| `addSymbol(symbol)` | Add a `SymbolInfo` to the metadata. Throws [`E_INPUT_004`](../../../errors/E_INPUT_004.md) when its id stands for another symbol. |
+| `setHasTrades(v)` / `setHasBookSnapshots(v)` / `setHasBookDeltas(v)` | Set the content flags in the metadata. The events written set them as well. |
 
 ## Statistics
 
@@ -145,7 +149,7 @@ writer.flush();
 writer.close();
 if (writer.failed())
 {
-  // Some of what was written is not on disk.
+  std::cerr << writer.failure() << "\n";  // Some of what was written is not on disk.
 }
 ```
 
@@ -154,9 +158,32 @@ compression in the block that is still being filled. A full disk can therefore s
 buffer is flushed or the segment is closed. `flush()` and `close()` return nothing; `failed()` after
 `close()` says whether everything reached the file.
 
+## metadata.json
+
+With metadata, the writer keeps `metadata.json` in `output_dir`. The file is there from the first
+event on, so a tape whose recorder was killed still has the names of its symbols; its counts are 0,
+which means "not known", until `close()`. The `has_*` flags follow from the events written. It is
+replaced whole: a reader never finds half of one.
+
+A directory may hold the segments of earlier recordings. Then the writer adds to the file: the
+symbols of both are in it, the flags are joined, the counts and the time range cover both. Of the
+texts, such as `description`, the new one stands unless it is empty. The counts are 0 when those of
+the earlier recordings are not known.
+
+One file cannot describe both when an id would stand for two instruments, or when `exchange`,
+`exchange_type`, `instrument_type`, `price_scale` or `qty_scale` differ. The constructor,
+`setMetadata` and `addSymbol` throw `LrvxError` [`E_INPUT_004`](../../../errors/E_INPUT_004.md)
+then, before an event is written, and [`E_INPUT_002`](../../../errors/E_INPUT_002.md) for a file
+that cannot be read. A file with no other segments beside it describes nothing and is replaced.
+
+Two processes that write the file at the same moment can lose what one of them put there. Give each
+a directory of its own.
+
 ## Custom Rotation Callback
 
-By default, rotated segments use timestamp-based names. To customize naming:
+By default, a rotated segment is named by the clock, or `<output_filename>_0002.lrvx` and so on when
+there is an `output_filename`; a name that is taken is passed over. To customize naming (a file that
+has the name the callback returns is written over):
 
 ```cpp
 // Context for the callback
