@@ -16,3 +16,11 @@
 #else
 #define LRVX_FORCE_INLINE __attribute__((always_inline)) inline
 #endif
+
+/// Keeps a rare branch out of line, so that the hot path around it stays small
+/// enough to be inlined itself.
+#ifdef _MSC_VER
+#define LRVX_NO_INLINE __declspec(noinline)
+#else
+#define LRVX_NO_INLINE __attribute__((noinline))
+#endif

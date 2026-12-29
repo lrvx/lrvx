@@ -22,6 +22,7 @@
 #include "lrvx/strategy/symbol_context.h"
 #include "lrvx/strategy/symbol_state_map.h"
 #include "lrvx/util/performance/busy_backoff.h"
+#include "lrvx/util/performance/force_inline.h"
 
 #include <array>
 #include <atomic>
@@ -110,9 +111,14 @@ class Strategy : public IStrategy
       {
         throw std::invalid_argument("Symbol " + std::to_string(sym) + " not found in registry");
       }
-      _contexts[sym] = SymbolContext(info->tickSize);
-      _contexts[sym].symbolId = sym;
-      _venueTickSeen[sym] = revision;
+      if (sym >= kSlots)
+      {
+        _subscribedOverflowSlots.try_emplace(sym);
+      }
+      SymbolContext& c = contextFor(sym);
+      c = SymbolContext(info->tickSize);
+      c.symbolId = sym;
+      slotFor(sym).venueTickSeen = revision;
       _symbolInfos.push_back(*info);
     }
   }
@@ -175,7 +181,7 @@ class Strategy : public IStrategy
     }
 
     std::lock_guard<SymbolLock> owned(lockFor(sym));
-    auto& c = _contexts[sym];
+    auto& c = contextFor(sym);
     followVenueTick(c, sym);
     c.lastTradePrice = ev.trade.price;
     c.lastUpdateNs = ev.trade.exchangeTsNs.raw();
@@ -199,7 +205,7 @@ class Strategy : public IStrategy
     if (ev.update.type == BookUpdateType::TOP_OF_BOOK)
     {
       std::lock_guard<SymbolLock> owned(lockFor(sym));
-      auto& c = _contexts[sym];
+      auto& c = contextFor(sym);
       followVenueTick(c, sym);
       const auto bid = ev.update.bids.empty() ? std::nullopt
                                               : std::optional<BookLevel>(ev.update.bids.front());
@@ -218,7 +224,7 @@ class Strategy : public IStrategy
     }
 
     std::lock_guard<SymbolLock> owned(lockFor(sym));
-    auto& c = _contexts[sym];
+    auto& c = contextFor(sym);
     followVenueTick(c, sym);
     const auto prevBid = c.touchBid;
     const auto prevAsk = c.touchAsk;
@@ -244,7 +250,7 @@ class Strategy : public IStrategy
     }
 
     std::lock_guard<SymbolLock> owned(lockFor(sym));
-    auto& c = _contexts[sym];
+    auto& c = contextFor(sym);
     followVenueTick(c, sym);
     c.lastTradePrice = ev.bar.close;
     c.lastUpdateNs = ev.bar.endTime.time_since_epoch().count();
@@ -279,7 +285,7 @@ class Strategy : public IStrategy
       return;
     }
     std::lock_guard<SymbolLock> owned(lockFor(sym));
-    auto& c = _contexts[sym];
+    auto& c = contextFor(sym);
     followVenueTick(c, sym);
     // The runner hands a fill to the position manager before it reaches the
     // strategy, so the context a fill or order-update hook reads already
@@ -340,11 +346,11 @@ class Strategy : public IStrategy
   // signed ticks from best on our side. Backtest only.
   virtual void onSymbolMarketPositionChange(SymbolContext& ctx, const OrderEvent& ev) {}
 
-  SymbolContext& ctx(SymbolId sym) noexcept { return _contexts[sym]; }
-  const SymbolContext& ctx(SymbolId sym) const noexcept { return _contexts[sym]; }
+  SymbolContext& ctx(SymbolId sym) noexcept { return contextFor(sym); }
+  const SymbolContext& ctx(SymbolId sym) const noexcept { return contextFor(sym); }
 
-  SymbolContext& ctx() noexcept { return _contexts[_symbols[0]]; }
-  const SymbolContext& ctx() const noexcept { return _contexts[_symbols[0]]; }
+  SymbolContext& ctx() noexcept { return contextFor(_symbols[0]); }
+  const SymbolContext& ctx() const noexcept { return contextFor(_symbols[0]); }
 
   SymbolId symbol() const noexcept { return _symbols[0]; }
 
@@ -655,7 +661,7 @@ class Strategy : public IStrategy
   void followVenueTick(SymbolContext& c, SymbolId sym)
   {
     const uint64_t revision = _venueTicks->revision();
-    uint64_t& seen = _venueTickSeen[sym];
+    uint64_t& seen = slotFor(sym).venueTickSeen;
     if (revision == seen)
     {
       return;
@@ -694,13 +700,6 @@ class Strategy : public IStrategy
     }
   }
 
-  // Per-symbol bookkeeping behind SymbolContext::entryPrice and
-  // barsInPosition. Written under the symbol's lock only.
-  struct PositionFacts
-  {
-    int64_t positionRaw{0};
-  };
-
   // Moves the entry price by the change in position since the last refresh.
   // `fillPrice` is the price of the fill that caused it, when the caller
   // knows one. A change that arrives without one (a seeded position, or a
@@ -709,14 +708,14 @@ class Strategy : public IStrategy
   void followEntry(SymbolContext& c, SymbolId sym, const PositionSnapshot& snap,
                    const Price* fillPrice) noexcept
   {
-    PositionFacts& f = _positionFacts[sym];
-    const int64_t prev = f.positionRaw;
+    int64_t& followed = slotFor(sym).followedPositionRaw;
+    const int64_t prev = followed;
     const int64_t now = snap.position.raw();
     if (now == prev && (now == 0 || c.entryPrice))
     {
       return;
     }
-    f.positionRaw = now;
+    followed = now;
     if (now == 0)
     {
       c.entryPrice.reset();
@@ -789,11 +788,9 @@ class Strategy : public IStrategy
     return !a || (a->price == b->price && a->quantity == b->quantity);
   }
 
-  // One lock per flat slot, padded to its own cache line so that locking
-  // one symbol does not bounce a neighbour's line between bus threads.
-  // Symbols past the flat table share a single lock, which also serialises
-  // the map's overflow vector -- that one is a std::vector and two threads
-  // appending different out-of-range symbols would corrupt it outright.
+  // One lock per slot of the table below, on its own cache line so that
+  // locking one symbol does not bounce a neighbour's line between bus threads.
+  // Symbols past the table share a single lock.
   //
   // Reentrant, because a hook can emit an order that an executor fills
   // synchronously and re-enters this strategy for the same symbol on the
@@ -869,27 +866,104 @@ class Strategy : public IStrategy
     static_assert(std::atomic<std::thread::id>::is_always_lock_free,
                   "SymbolLock needs a lock-free atomic thread id");
 
-    // The alignment sits on the member rather than on the class, so a
-    // `SymbolLock` still occupies a whole cache line and the source-
-    // scanning codegen does not read `alignas` as a member name.
-    alignas(64) std::atomic<bool> _held{false};
+    std::atomic<bool> _held{false};
     // A default-constructed id is "no thread", which is the free state.
     std::atomic<std::thread::id> _owner{};
     uint32_t _depth{0};
   };
 
-  static constexpr size_t kLockSlots = SymbolStateMap<SymbolContext>::kMaxSymbols;
-  using LockTable = std::array<SymbolLock, kLockSlots>;
+  // One symbol's context: nothing until the symbol is first used, then a heap
+  // block that stays where it is for the life of the strategy. A context
+  // carries a full 512-level book, about 8 KB, so a strategy pays for the
+  // symbols it uses and not for every id the table has room for.
+  //
+  // The subscribed symbols get theirs in the constructor. ctx() may also name
+  // a symbol the strategy is not subscribed to, from the hooks of two symbols
+  // at once, so the first use is settled by a compare-exchange.
+  class ContextSlot
+  {
+   public:
+    ContextSlot() = default;
+    ContextSlot(const ContextSlot&) = delete;
+    ContextSlot& operator=(const ContextSlot&) = delete;
+    ~ContextSlot() { delete _ctx.load(std::memory_order_acquire); }
+
+    SymbolContext& get()
+    {
+      SymbolContext* c = _ctx.load(std::memory_order_acquire);
+      return c ? *c : create();
+    }
+
+   private:
+    LRVX_NO_INLINE SymbolContext& create()
+    {
+      auto fresh = std::make_unique<SymbolContext>();
+      SymbolContext* current = nullptr;
+      if (_ctx.compare_exchange_strong(current, fresh.get(), std::memory_order_acq_rel,
+                                       std::memory_order_acquire))
+      {
+        return *fresh.release();
+      }
+      return *current;
+    }
+
+    std::atomic<SymbolContext*> _ctx{nullptr};
+  };
+
+  // What a dispatch needs for one symbol, on one cache line: taking the lock
+  // brings the rest in with it. The alignment sits on the member rather than
+  // on the struct, so that the source-scanning codegen does not read `alignas`
+  // as a member name.
+  struct SymbolSlot
+  {
+    alignas(64) SymbolLock lock;
+    ContextSlot context;
+    // The venue tick log revision the symbol's book last followed
+    // (followVenueTick). Written under the lock only.
+    uint64_t venueTickSeen{0};
+    // The position SymbolContext::entryPrice and barsInPosition were last
+    // brought up to (followEntry). Written under the lock only.
+    int64_t followedPositionRaw{0};
+  };
+  static_assert(sizeof(SymbolSlot) == 64);
+
+  static constexpr size_t kSlots = 256;
+  using SlotTable = std::array<SymbolSlot, kSlots>;
+
+  SymbolSlot& slotFor(SymbolId sym) const
+  {
+    return sym < kSlots ? (*_slots)[sym] : overflowSlot(sym);
+  }
+
+  // The subscribed symbols past the table have their slots made in the
+  // constructor, and that map does not change afterwards, so it is read without
+  // a lock. A slot for any other symbol is made when a hook first names it, and
+  // hooks of two symbols may do that at once: that map has a lock of its own,
+  // held for the lookup only.
+  LRVX_NO_INLINE SymbolSlot& overflowSlot(SymbolId sym) const
+  {
+    if (auto it = _subscribedOverflowSlots.find(sym); it != _subscribedOverflowSlots.end())
+    {
+      return it->second;
+    }
+    std::lock_guard<SymbolLock> owned(_otherOverflowLock);
+    return _otherOverflowSlots[sym];
+  }
 
   SymbolLock& lockFor(SymbolId sym) const noexcept
   {
-    return sym < kLockSlots ? (*_ctxLocks)[sym] : _overflowLock;
+    return sym < kSlots ? (*_slots)[sym].lock : _overflowLock;
   }
 
-  // On the heap for the same reason the context table is: a strategy has no
-  // business carrying a padded lock per symbol in its own footprint.
-  std::unique_ptr<LockTable> _ctxLocks{std::make_unique<LockTable>()};
-  mutable SymbolLock _overflowLock;
+  SymbolContext& contextFor(SymbolId sym) const { return slotFor(sym).context.get(); }
+
+  // On the heap: a strategy has no business carrying a padded slot per symbol
+  // in its own footprint.
+  std::unique_ptr<SlotTable> _slots{std::make_unique<SlotTable>()};
+  mutable std::unordered_map<SymbolId, SymbolSlot> _subscribedOverflowSlots;
+  alignas(64) mutable SymbolLock _overflowLock;
+  alignas(64) mutable SymbolLock _otherOverflowLock;
+  mutable std::unordered_map<SymbolId, SymbolSlot> _otherOverflowSlots;
 
   std::atomic<OrderId> _nextOrderId{1};
 
@@ -899,19 +973,9 @@ class Strategy : public IStrategy
   IPositionManager* _positionManager{nullptr};
   std::vector<SymbolId> _symbols;
   std::vector<SymbolInfo> _symbolInfos;
-  // Venue ticks applied after construction, and the log revision each
-  // symbol's book last followed (followVenueTick). The seen table is written
-  // under the symbol's lock only.
+  // Venue ticks applied after construction.
   std::shared_ptr<const VenueTickLog> _venueTicks;
-  mutable SymbolStateMap<uint64_t> _venueTickSeen;
   std::set<SymbolId> _symbolSet;
-  // 256 SymbolContext slots, each carrying a full 512-level book. The table
-  // lives in one heap block owned by the map (see symbol_state_map.h), so a
-  // strategy object is small enough to sit on a stack again: it used to be
-  // roughly 2 MB in a release build and 4 MB with LRVX_SCALE_CHECKS on, and
-  // two of them in one frame overran a default 8 MB stack.
-  mutable SymbolStateMap<SymbolContext> _contexts;
-  SymbolStateMap<PositionFacts> _positionFacts;
 
   // Per-(symbol, timeframe) ring of the most recent closed bars.
   // Capacity is the same for every (symbol, tf) slot; tune with

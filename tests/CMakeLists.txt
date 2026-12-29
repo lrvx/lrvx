@@ -197,6 +197,7 @@ add_lrvx_test(test_trace_handlers)
 add_lrvx_test(test_bar_close_ordering)
 
 add_lrvx_test(test_multi_symbol_strategy)
+add_lrvx_test(test_strategy_symbol_contexts)
 
 add_lrvx_test(test_order_group_replace)
 add_lrvx_test(test_order_group_unwind)
