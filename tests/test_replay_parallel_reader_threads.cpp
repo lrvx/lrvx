@@ -63,6 +63,7 @@ namespace
 // The allocation of a segment's event buffer: its size, how many there were,
 // which of them fails (0 for none) and how many threads made them.
 std::atomic<std::size_t> gBufferSize{0};
+std::atomic<std::size_t> gLastSize{0};
 std::atomic<int> gBuffers{0};
 std::atomic<int> gFailingBuffer{0};
 std::atomic<int> gRun{0};
@@ -78,6 +79,7 @@ std::atomic<uint32_t> gReadingThreads{0};
 
 void* operator new(std::size_t size)
 {
+  gLastSize.store(size);
   if (size != 0 && size == gBufferSize.load())
   {
     thread_local int seen_in_run = 0;
@@ -148,6 +150,18 @@ class Gauge
   size_t _peak{0};
 };
 
+// What reserving a segment's events asks operator new for. Measured, because it
+// is not always count * sizeof: MSVC's std::allocator pads large blocks.
+std::size_t eventBufferSize()
+{
+  std::vector<ReplayEvent> events;
+  events.reserve(kTrades);
+  // Publishing the pointer keeps the allocation from being optimized away.
+  static std::atomic<const void*> sink{nullptr};
+  sink.store(events.data());
+  return gLastSize.load();
+}
+
 // Watches the event buffers while it lives; failing_buffer = k makes the k-th
 // one fail with std::bad_alloc.
 class WatchReads
@@ -159,7 +173,7 @@ class WatchReads
     gBuffers.store(0);
     gReadingThreads.store(0);
     gFailingBuffer.store(failing_buffer);
-    gBufferSize.store(kTrades * sizeof(ReplayEvent));
+    gBufferSize.store(eventBufferSize());
   }
   ~WatchReads() { gBufferSize.store(0); }
 

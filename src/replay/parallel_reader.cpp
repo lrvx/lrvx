@@ -8,6 +8,7 @@
  */
 
 #include "lrvx/replay/readers/parallel_reader.h"
+#include "lrvx/util/concurrency/thread_body.h"
 
 #include <algorithm>
 #include <chrono>
@@ -293,7 +294,7 @@ void ParallelReader::runOnSegments(const SegmentTask& task)
   {
     for (size_t i = 0; i < thread_count; ++i)
     {
-      threads.emplace_back(work);
+      threads.push_back(makeThread("lrvx.replay.parallel_reader", work));
     }
   }
   catch (...)
