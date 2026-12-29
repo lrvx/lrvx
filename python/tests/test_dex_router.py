@@ -191,6 +191,45 @@ def test_tape_from_solana_vault_deltas():
     assert rows[0]["ts"] == 1700
 
 
+def _solana_tx(block_time, change0, change1):
+    """A transaction that changes the balances of the two vaults by these amounts."""
+    def balances(a, b):
+        return [{"accountIndex": 0, "uiTokenAmount": {"amount": str(a)}},
+                {"accountIndex": 1, "uiTokenAmount": {"amount": str(b)}}]
+    return {"blockTime": block_time,
+            "transaction": {"message": {"accountKeys": ["vault0", "vault1"]}},
+            "meta": {"preTokenBalances": balances(10**21, 10**13),
+                     "postTokenBalances": balances(10**21 + change0, 10**13 + change1)}}
+
+
+def test_tape_from_solana_takes_signatures_from_new_to_old():
+    # Three swaps in one second, then one in the next: only the order of the node tells them apart.
+    history = {"a": _solana_tx(100, 10**19, -1),        # sells 10 WETH
+               "b": _solana_tx(100, -1, 5 * 10**9),     # buys WETH for 5,000 USDC
+               "c": _solana_tx(100, 2 * 10**19, -1),    # sells 20 WETH
+               "d": _solana_tx(101, -1, 7 * 10**9)}     # buys WETH for 7,000 USDC
+
+    def rpc(method, params):
+        if method == "getSignaturesForAddress":
+            return [{"signature": s} for s in ("d", "c", "b", "a")]
+        return history[params[0]]
+
+    def pool():
+        return dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"))
+
+    signatures = [s["signature"] for s in rpc("getSignaturesForAddress", ["pool"])]
+    bt = dex.tape_from_solana(pool(), signatures, rpc, "vault0", "vault1").replay()
+    rows = bt if isinstance(bt, list) else bt.to_dict("records")
+
+    expected = pool()
+    reserves = []
+    for amount in ("10 WETH", "5000 USDC", "20 WETH", "7000 USDC"):
+        expected.swap(amount)
+        reserves.append(tuple(r.wei for r in expected.reserves))
+    assert [(int(r["reserve0"]), int(r["reserve1"])) for r in rows] == reserves
+    assert [r["ts"] for r in rows] == [100, 100, 100, 101]
+
+
 if __name__ == "__main__":
     for fn in (test_router_best_matches_direct_quote,
                test_router_compares_outputs_with_different_decimals,
@@ -200,7 +239,8 @@ if __name__ == "__main__":
                test_arb_profit_is_the_maximum,
                test_from_evm_pool_v2_and_v3,
                test_tape_from_evm_logs,
-               test_tape_from_solana_vault_deltas):
+               test_tape_from_solana_vault_deltas,
+               test_tape_from_solana_takes_signatures_from_new_to_old):
         fn()
         print("ok:", fn.__name__)
     print("test_dex_router: OK")
