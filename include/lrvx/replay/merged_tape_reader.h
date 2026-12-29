@@ -74,14 +74,12 @@ struct MergedTapeReaderConfig
   // Filter applied post-rekey. Empty = all symbols.
   std::vector<uint32_t> symbol_filter;
 
-  // Per-tape cross-block reorder window applied by `streamEvents` /
-  // `run()`. Same semantics as `ReaderConfig::reorder_window_ns`: for
-  // segments without the Sorted flag, each per-tape stream is
-  // re-ordered through a bounded min-heap so the N-way merge sees
-  // monotonic per-tape input. Events arriving past the window throw
-  // LrvxError E_DATA_002. Memory bound: N_tapes × reorder_window_ns
-  // × peak_event_rate × sizeof(ReplayEvent). Default matches
-  // ReaderConfig (10s).
+  // Reorder window of `streamEvents` / `run()` for a tape that has a segment
+  // without the Sorted flag: its events pass through a bounded min-heap, so
+  // the N-way merge sees each tape in time order. An event later than the
+  // window throws LrvxError E_DATA_002. Such a tape holds about
+  // reorder_window_ns × peak_event_rate × sizeof(ReplayEvent) in memory. A
+  // tape of Sorted segments needs no window. Default as in ReaderConfig (10s).
   int64_t reorder_window_ns{10'000'000'000};
 };
 
@@ -100,10 +98,8 @@ class OverlappingBookStreamError : public std::runtime_error
 /// prints several events on one nanosecond, so the tie is the normal case and
 /// its resolution is what makes a replay reproducible.
 ///
-/// V1 materialization: `read_trades` / `read_books` collect all events
-/// across tapes, then sort. Memory bound = total events × row size.
-/// A streaming heap-based iterator is a follow-up; the materialization
-/// path keeps API parity with `DataReader`.
+/// `readTrades` / `readBooks` collect all events across tapes, then sort:
+/// memory grows with the tapes. `streamEvents` and `run` read as they go.
 class MergedTapeReader
 {
  public:
@@ -140,10 +136,11 @@ class MergedTapeReader
   // the returned levels vector.
   std::pair<std::vector<MergedBookRow>, std::vector<BookLevel>> readBooks();
 
-  // Streaming walk via N-way heap merge over per-tape iterators.
-  // O(N tapes) peak memory regardless of total event count — the
-  // path to take for long captures where `readTrades` / `readBooks`
-  // would blow the heap budget.
+  // Streaming walk via N-way heap merge over per-tape iterators. Overlapping
+  // Sorted segments of one tape are merged as well. Memory does not depend on
+  // the length of the tapes: one block of every segment open at a time, and
+  // the reorder window of a tape that needs one. The path to take for long
+  // captures where `readTrades` / `readBooks` would blow the heap budget.
   //
   // `callback` is invoked once per event in (exchange_ts_ns,
   // tape_index) order. Returning `false` aborts the walk. The
@@ -204,10 +201,8 @@ class MergedTapeReader
   // Per tape: local_id (manifest entry) → global_id. -1 = unmapped.
   std::vector<std::vector<int64_t>> _local_to_global;
   std::vector<PerTapeStats> _per_tape_stats;
-  // total_events from `BinaryLogReader::inspect` at construction time
-  // — `_per_tape_stats[i].trades + .books` is only filled after a
-  // `readTrades`/`readBooks` pass, so this is the only count available
-  // for `summary()` on a freshly constructed reader.
+  // total_events from `BinaryLogReader::inspect` at construction time, for
+  // `summary()` where the manifest has no counts.
   std::vector<uint64_t> _inspect_total_events;
   std::pair<int64_t, int64_t> _time_range{0, 0};
   std::set<std::pair<uint32_t, uint32_t>> _unnamed;  // tape, local id: logged

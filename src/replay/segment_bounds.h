@@ -7,8 +7,9 @@
  * license information.
  */
 
-// What a segment's header and index prove about where its events lie, shared
-// by the readers in src/replay. Not installed.
+// What a segment's header and index prove about where its events lie, and what
+// is said of an event out of its place. Shared by the readers in src/replay.
+// Not installed.
 
 #pragma once
 
@@ -16,8 +17,11 @@
 #include "lrvx/replay/readers/binary_log_reader.h"
 
 #include <cstdint>
+#include <filesystem>
+#include <limits>
 #include <optional>
 #include <span>
+#include <string>
 
 namespace lrvx::replay::detail
 {
@@ -91,5 +95,18 @@ struct SegmentSpan
 };
 
 SegmentSpan segmentSpan(const SegmentInfo& segment);
+
+// Where a reorder window that ends at the latest event read starts; an event
+// before it is late. The lowest int64_t is no event read yet.
+inline int64_t windowStart(int64_t watermark_ns, int64_t window_ns)
+{
+  constexpr int64_t kLowest = std::numeric_limits<int64_t>::min();
+  return watermark_ns < kLowest + window_ns ? kLowest : watermark_ns - window_ns;
+}
+
+// Text of E_DATA_002: an event that comes `delta_ns` behind the watermark, and
+// where in the file it is. Defined in binary_log_reader.cpp.
+std::string lateEventMessage(const ReplayEvent& event, int64_t delta_ns, int64_t window_ns,
+                             const std::filesystem::path& file, uint64_t file_offset);
 
 }  // namespace lrvx::replay::detail

@@ -20,8 +20,7 @@
 // independently; the tests below pin that down as well.
 //
 // MergedTapeReader::streamEvents walks each tape's segments in the same read
-// order but merges overlapping segments only inside its per-tape reorder
-// window, so it is left out of the overlap cases.
+// order with a merge of its own; test_merged_tape_segments covers it.
 
 #include "lrvx/common.h"
 #include "lrvx/replay/abstract_event_reader.h"

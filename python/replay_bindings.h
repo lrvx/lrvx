@@ -1076,7 +1076,7 @@ class PyMergedTapeReader
 
   static lrvx::replay::MergedTapeReaderConfig
   buildConfig(const std::vector<std::string>& paths, py::object from_ns,
-              py::object to_ns, py::object symbols)
+              py::object to_ns, py::object symbols, py::object reorder_window_ns)
   {
     lrvx::replay::MergedTapeReaderConfig cfg{};
     cfg.tape_dirs.reserve(paths.size());
@@ -1099,14 +1099,18 @@ class PyMergedTapeReader
         cfg.symbol_filter.push_back(h.cast<uint32_t>());
       }
     }
+    if (!reorder_window_ns.is_none())
+    {
+      cfg.reorder_window_ns = reorder_window_ns.cast<int64_t>();
+    }
     return cfg;
   }
 
  public:
   PyMergedTapeReader(const std::vector<std::string>& paths, py::object from_ns,
-                     py::object to_ns, py::object symbols)
+                     py::object to_ns, py::object symbols, py::object reorder_window_ns)
       : _reader(buildConfig(paths, std::move(from_ns), std::move(to_ns),
-                            std::move(symbols)))
+                            std::move(symbols), std::move(reorder_window_ns)))
   {
   }
 
@@ -1221,8 +1225,7 @@ class PyMergedTapeReader
     return out;
   }
 
-  // Streaming walk via the C++ N-way heap merge. O(N tapes) peak
-  // memory regardless of total event count. on_trade / on_book /
+  // Streaming walk via the C++ N-way heap merge. on_trade / on_book /
   // on_book_top are optional Python callables; returning False from any
   // aborts. Lossless raw int64 prices/qty preserved (no float conversion).
   // on_book takes a bool, so tops go to on_book_top and are skipped when
@@ -1622,14 +1625,18 @@ inline void bindReplay(py::module_& m)
   // MergedTapeReader — k-tape consumption primitive.
   py::class_<PyMergedTapeReader>(m, "MergedTapeReader")
       .def(py::init<const std::vector<std::string>&, py::object, py::object,
-                    py::object>(),
+                    py::object, py::object>(),
            "Open N `.lrvx` directories and expose a merged trade / book "
            "stream. Symbols are rekeyed into a global id space, keyed by "
            "(metadata.exchange, name). Ties on exchange_ts_ns are broken by "
            "tape order in `paths`. read_trades / read_books are eager — "
-           "they materialise the merged arrays.",
+           "they materialise the merged arrays. `reorder_window_ns` (default "
+           "10s) is how late an event may stand, for stream_events and run, in "
+           "a tape that has a segment without the Sorted flag; a later one "
+           "raises LrvxError E_DATA_002.",
            py::arg("paths"), py::arg("from_ns") = py::none(),
-           py::arg("to_ns") = py::none(), py::arg("symbols") = py::none())
+           py::arg("to_ns") = py::none(), py::arg("symbols") = py::none(),
+           py::arg("reorder_window_ns") = py::none())
       .def("symbol_table", &PyMergedTapeReader::symbolTable,
            "List of dicts: global_id, exchange, name, price_precision, "
            "qty_precision.")
@@ -1637,8 +1644,7 @@ inline void bindReplay(py::module_& m)
            "(min first_event_ns, max last_event_ns) across all tapes.")
       .def("summary", &PyMergedTapeReader::summary,
            "Aggregate stats: first_event_ns, last_event_ns, "
-           "total_events (populated after readTrades/readBooks), "
-           "tape_count, symbol_count.")
+           "total_events, tape_count, symbol_count.")
       .def("read_trades", &PyMergedTapeReader::readTrades,
            "Merged trades as PyTrade structured numpy array, sorted by "
            "exchange_ts_ns; tie-break by tape order.")
@@ -1648,8 +1654,8 @@ inline void bindReplay(py::module_& m)
       .def("per_tape_stats", &PyMergedTapeReader::perTapeStats,
            "Per-tape breakdown — useful for debugging an empty input.")
       .def("stream_events", &PyMergedTapeReader::streamEvents,
-           "Walk the merged stream via N-way heap merge (O(N tapes) "
-           "peak memory). Calls on_trade(exchange_ts_ns, recv_ts_ns, "
+           "Walk the merged stream via N-way heap merge, reading the tapes "
+           "as it goes. Calls on_trade(exchange_ts_ns, recv_ts_ns, "
            "price_raw, qty_raw, symbol_id, tape_index, side) and "
            "on_book(exchange_ts_ns, recv_ts_ns, symbol_id, "
            "tape_index, is_snapshot, bids, asks) for snapshots and "

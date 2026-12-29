@@ -67,7 +67,7 @@ public:
 | to_ns      | `optional<int64_t>`     | End timestamp filter (inclusive)         |
 | symbols    | `set<uint32_t>`         | Symbol IDs to include (empty = all)      |
 | verify_crc | `bool`                  | Check each frame's payload against its CRC32 and skip a frame that fails (default: true). `false` delivers such a frame as it parses. See [ReaderStats](#readerstats) for the cost |
-| reorder_window_ns | `int64_t`        | Bounded reorder buffer, default 10 s. Events arriving more than this far behind the emit cursor cannot be placed in order any more, so the reader throws `LrvxError` with the observed delta. The default covers exchange-WS jitter and the 99th percentile of reconnect-induced cross-block inversions on real tapes. Memory bound is roughly `reorder_window_ns x peak_event_rate x sizeof(ReplayEvent)` — about 36 MB at 10 s and a 10k ev/s burst |
+| reorder_window_ns | `int64_t`        | Bounded reorder buffer, default 10 s. Events arriving more than this far behind the emit cursor cannot be placed in order any more: the reader drops them and counts them in `late_dropped`, or with `strict_ordering` throws `E_DATA_002` with the observed delta. A negative value throws `E_VAL_002`. The default covers exchange-WS jitter and the 99th percentile of reconnect-induced cross-block inversions on real tapes. Memory bound is roughly `reorder_window_ns x peak_event_rate x sizeof(ReplayEvent)` — about 36 MB at 10 s and a 10k ev/s burst |
 | skip_segments_by_time | `bool`           | With `from_ns` or `to_ns` set, do not decode segments that provably hold nothing in range (default: true). See [Time-ranged reads](#time-ranged-reads). The events returned are the same either way |
 | order_segments_by_time | `bool`          | Read segments in time order of their first event and merge overlapping ones (default: true). `false` reads them in file-name order. See [Ordering guarantee](#ordering-guarantee) |
 
@@ -412,7 +412,7 @@ A segment holding no events (left by a writer killed right after opening it, or 
 
 `stats().segments_reordered` counts the segments visited at a different position than their file name gives them. `stats().segments_interleaved` counts the segments whose events were merged with another segment's. `order_segments_by_time = false` restores plain file-name order. `segmentsInReadOrder()` lists the segments in the order they are visited; `segments()` keeps file-name order.
 
-`MergedTapeReader::streamEvents` walks each tape's segments in this read order. It merges overlapping segments of one tape only inside its per-tape reorder window. With `from_ns` / `to_ns` it leaves out a segment only on the proven bounds above, and the first event past `to_ns` ends the current `Sorted` segment, not the tape.
+`MergedTapeReader::streamEvents` walks each tape's segments in this read order. Overlapping `Sorted` segments of one tape are merged event by event, as here. If the tape also has a segment without the `Sorted` flag, the whole tape passes through its reorder window, and an event later than that throws `E_DATA_002`. A segment that can no longer be opened throws `E_IO_001`, and a segment with no events when the walk starts is left out even if its writer adds some meanwhile. With `from_ns` / `to_ns` it leaves out a segment only on the proven bounds above, and the first event past `to_ns` ends the current `Sorted` segment, not the tape.
 
 `ParallelReader` and `MmapReader` visit segments in the same read order (`segmentsInReadOrder()`); see their pages for what each delivers.
 

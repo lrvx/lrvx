@@ -52,7 +52,7 @@ Segments are read in time order of their first event, not in file-name order, so
 
 With `from_ns` or `to_ns` set, segments whose proven time bounds lie outside the range are not decoded (`stats()["segments_skipped"]`); `skip_segments_by_time=False` decodes every segment. The events returned are the same either way. See [Time-ranged reads](../api/replay/binary_log_reader.md#time-ranged-reads).
 
-`reorder_window_ns` controls the bounded reorder buffer used by `run()` and `streamForEach` on segments without the `Sorted` flag. Events arriving more than `reorder_window_ns` past the watermark raise `LrvxError(code="E_DATA_002")`. See [Aggregate tape events](../../how-to/aggregate-tape-events.md#out-of-order-tapes-and-the-reorder-buffer) for details.
+`reorder_window_ns` controls the bounded reorder buffer used by `run()` and `streamForEach` on segments without the `Sorted` flag. Events arriving more than `reorder_window_ns` behind the watermark are dropped and counted in `stats()["late_dropped"]`; with `strict_ordering=True` the first one raises `LrvxError(code="E_DATA_002")`. A negative window raises `E_VAL_002`. See [Aggregate tape events](../../how-to/aggregate-tape-events.md#out-of-order-tapes-and-the-reorder-buffer) for details.
 
 A `data_dir` that does not exist raises `FileNotFoundError` with its path. A directory without segments is an empty tape.
 
