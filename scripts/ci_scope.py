@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-LIGHT_DIRS = ("docs", "python", "mcp")
+LIGHT_DIRS = ("docs", "python")
 LIGHT_FILES = {"mkdocs.yml"}
 
 # Inside LIGHT_DIRS, but part of the C++ build: the venue's tests and its

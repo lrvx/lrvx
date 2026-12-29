@@ -2,8 +2,8 @@
 
 The log is a fixed-capacity ring buffer of structured records. The
 user's lrvx app emits to it from inside hooks (signal emitted, order
-placed, fill received, risk check passed/failed); the MCP analytics
-tools read from it through the control plane.
+placed, fill received, risk check passed/failed); clients read it
+through the ``ControlServer``.
 
 The buffer keeps the most recent ``capacity`` records; older ones
 fall off the back. ``causal_parent_id`` lets analytics walk a

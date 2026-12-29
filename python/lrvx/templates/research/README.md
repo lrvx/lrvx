@@ -42,6 +42,8 @@ __PROJECT_ENV__=/path/to/btcusdt_1h.csv python main.py
 - `requirements.txt` — `lrvx` plus numpy for offline analysis.
 - `data/btcusdt_sample.csv` — 500 BTC/USDT 1m bars.
   Replace or delete once you have your own data.
+- `AGENTS.md` — notes for AI coding agents: where the API is described, how to
+  run and check the code.
 
 ## Next steps
 

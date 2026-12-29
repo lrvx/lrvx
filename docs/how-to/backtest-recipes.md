@@ -23,15 +23,3 @@ and exercises a specific composition of the venue-stack subsystems.
   the funding-rate drag shows up in the backtest PnL.
 - Market-making cadence (>100 actions/sec) → **rate_limit_aware**
   so the venue's ban policy doesn't surprise you in live.
-
-## Discoverability
-
-Each recipe is indexed by `sync_mcp_data.py` and surfaces via:
-
-- `mcp__lrvx__get_example(topic="backtest", language="python")` —
-  topics: strategy, connector, indicator, event-handler, risk, backtest.
-- `mcp__lrvx__docs_search("venue factory")` — full-text over the docs.
-
-There is no `examples_search` tool. AI agents writing a backtest from
-scratch should call `get_example` first; copying a recipe and adapting
-beats deriving the composition from the per-subsystem API surface.

@@ -133,30 +133,3 @@ def test_csv_input(files, reader):
                 assert seen == CLOSES
             else:
                 assert seen[-2:] == CLOSES[-2:]
-
-
-def test_csv_bar_worker(files, tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "mcp"))
-    from lrvx_mcp.tools._runtime_worker import _run_bars_from_csv
-
-    class Capture:
-        def run_bars(self, starts, ends, opens, highs, lows, closes, volumes, symbol):
-            assert starts.tolist() == [1700000000, 1700000060, 1700000120, 1700000180]
-            assert ends.tolist() == [s + 60 for s in starts]
-            assert opens.tolist() == CLOSES
-            assert highs.tolist() == [101, 102, 103, 104]
-            assert lows.tolist() == [99, 100, 101, 102]
-            assert closes.tolist() == CLOSES
-            assert volumes[2] in (0, 5)
-
-    # This reader also takes a file without a header.
-    headerless = tmp_path / "headerless.csv"
-    headerless.write_bytes(b"\n" + Path(files[0][0]).read_bytes().split(b"\n", 1)[1])
-
-    for path, error, _ in [*files, (str(headerless), "ok", False)]:
-        if error == "ok":
-            _run_bars_from_csv(Capture(), path, "BTCUSDT")
-        else:
-            with pytest.raises(ValueError) as exc:
-                _run_bars_from_csv(Capture(), path, "BTCUSDT")
-            assert all(word in str(exc.value) for word in (path, "line 5", error))

@@ -1,22 +1,20 @@
-"""HTTP control plane for lrvx engines — Phase 2 of the MCP positions
-work. The user's lrvx app embeds a ``ControlServer`` that exposes a
-small set of mutating endpoints over localhost. The lrvx-mcp child
-process spawned by an AI client connects with a scoped bearer token
-and sends typed JSON requests; the server enforces the scope, audit
-log, rate limits, and dry-run defaults before touching the engine.
+"""HTTP control plane for lrvx engines. The user's lrvx app embeds a
+``ControlServer`` that exposes a small set of endpoints over localhost.
+A client (a script, a dashboard, an AI agent) connects with a scoped
+bearer token and sends JSON requests; the server enforces the scope,
+audit log, rate limits, and dry-run defaults before touching the engine.
 
 Why HTTP and not a Unix socket:
 
 * Cross-platform (Windows works without a separate code path)
 * Standard bearer-token auth pattern that any HTTP client speaks
-* Trivial to debug with curl when wiring up an MCP client
+* Trivial to call with curl
 
 Why token-scoped rather than open localhost:
 
-* The MCP server runs as a child of the AI client. Anything else on
-  the machine that can read the user's env vars can also send to
-  ``LRVX_CONTROL_URL`` — token scope plus rate limiting plus the
-  out-of-band approval channel for live tier are the layered defense.
+* Any process on the machine can reach a localhost port — token scope
+  plus rate limiting plus the out-of-band approval for live orders are
+  the layered defense.
 
 Three scopes:
 
@@ -247,7 +245,7 @@ class _Caller:
 @dataclass
 class ControlServer:
     """Embed in your lrvx app. Pass live engine handles in; the server
-    routes mutating MCP requests through them with the security model
+    routes mutating requests through them with the security model
     described in the module docstring.
 
     ``executor`` must support ``submit_order(id, side, price, quantity,
@@ -544,7 +542,7 @@ class ControlServer:
 
     def handle_set_kill_switch(self, caller: _Caller, args: Dict[str, Any]) -> Dict[str, Any]:
         # The kill switch halts trading at the engine level (see
-        # docs/how-to/mcp-control-plane.md) -- it is not scoped to any one
+        # docs/how-to/control-server.md) -- it is not scoped to any one
         # account, so the paper/"accounts starting with paper-" carve-out
         # that applies to every other mutating op does not apply here:
         # there is no paper-only kill switch to grant. A paper token (the

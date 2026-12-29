@@ -2,7 +2,7 @@
 
 Replaces the 50-line ``engine.py`` users would otherwise hand-roll
 to wire a strategy, ``SimulatedExecutor``, ``ControlServer``, and the
-runtime-state writer that tier-4 MCP read tools poll.
+runtime-state writer that other processes can poll.
 
 Out of scope for v1:
 
@@ -121,12 +121,11 @@ def _empty_account(strategy_name: str) -> Dict[str, Any]:
 
 
 class _StateWriter:
-    """Periodically dumps a runtime snapshot for tier-4 MCP read tools.
+    """Periodically dumps a runtime snapshot for other processes to read.
 
-    Schema version 1, the one the MCP read tools (``get_positions``,
-    ``get_open_orders``, ``get_pnl``) parse. ``account`` is a callable
-    that answers the positions, the open orders and the PnL of the moment
-    (the simulator bridge's ``account``); they used to be written as empty
+    Schema version 1, described in docs/how-to/engine-sim.md. ``account``
+    is a callable that answers the positions, the open orders and the PnL of
+    the moment (the simulator bridge's ``account``); they used to be written as empty
     arrays and zeros whatever the simulator held. Without one they still
     are: a writer with nothing to ask writes a valid, empty account.
     """
@@ -169,7 +168,7 @@ class _StateWriter:
     def _write_once(self) -> None:
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            # Atomic-ish write so a tier-4 reader never sees a partial
+            # Atomic-ish write so a reader never sees a partial
             # JSON document mid-flush.
             tmp = self._path.with_suffix(self._path.suffix + ".tmp")
             tmp.write_text(json.dumps(self._snapshot(), indent=2, sort_keys=True), encoding="utf-8")
@@ -186,7 +185,7 @@ class _StateWriter:
 
     def start(self) -> None:
         # Write immediately so the file exists by the time the user
-        # sees the banner — they may run an MCP query straight away.
+        # sees the banner — they may read it straight away.
         self._write_once()
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="lrvx-state-writer",
@@ -213,11 +212,10 @@ def _print_banner(strategy_name: str, strategy_path: Path,
     print(f"  control:    {control_url}")
     print(f"  token:      {token}")
     print()
-    print("To wire into MCP, run in another shell:")
+    print("To call the control server, run in another shell:")
     print()
-    print(f"    lrvx-mcp init --overwrite \\")
-    print(f"        --engine-url {control_url} \\")
-    print(f"        --token {token}")
+    print(f"    curl -H 'Authorization: Bearer {token}' \\")
+    print(f"        {control_url}/list_strategies -d '{{}}'")
     print()
     print("Press Ctrl-C to stop.")
     print()
@@ -336,7 +334,7 @@ def _make_sim_bridge(sim: Any) -> Any:
     and is not a subclass of it, so handing one straight to the runner raises
     TypeError. This adapter is the join: the runner sees an ``Executor``, and
     the ControlServer talks to ``bridge.control`` (see :class:`_SimControl`),
-    so orders from the strategy and orders placed over MCP land in one book,
+    so orders from the strategy and orders placed over HTTP land in one book,
     behind one lock and in one account of what is still working.
 
     Built inside a function because ``lrvx`` is imported lazily here --
@@ -615,7 +613,7 @@ def _make_kill_switch_bridge(state: "_KillSwitch") -> Any:
     ``_KillSwitch`` exists for ControlServer and the state writer, which want
     ``set`` / ``state``. The runner wants a ``lrvx.KillSwitch`` whose
     ``check(signal)`` returns False to halt trading. Without this adapter the
-    two were never connected, so flipping the switch over MCP gated the
+    two were never connected, so flipping the switch over HTTP gated the
     control endpoints while the strategy kept trading -- the opposite of what
     an operator kill switch is for.
 
@@ -638,7 +636,7 @@ def cmd_engine_sim(args: argparse.Namespace) -> int:
 
     signal.signal(signal.SIGINT, _on_signal)
     signal.signal(signal.SIGTERM, _on_signal)
-    # Hold until SIGINT so the user can introspect via MCP after the tape
+    # Hold until SIGINT so the user can query the engine after the tape
     # ends.
     return _engine_sim(args, lambda _context: stop_evt.wait())
 
@@ -714,7 +712,7 @@ def _engine_sim(args: argparse.Namespace, hold: Any) -> int:
 
     def _serve() -> None:
         # Called by the replay once it has reset the simulator. The server
-        # used to open before that, and an order placed over MCP in between
+        # used to open before that, and an order placed over HTTP in between
         # was wiped by the reset.
         server.start()
         writer.start()

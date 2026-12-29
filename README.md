@@ -8,7 +8,7 @@ lrvx is a framework for building trading systems.
 
 Write strategies in Python, or in C++ when you need compiled code. One C++ engine is behind both: the same order books, indicators, bar aggregation and fill simulation.
 
-Backtests, paper trading and live execution sit behind one toolkit. In Python, one strategy class runs all three. AI agents can look up the API and drive a running engine through an MCP server.
+Backtests, paper trading and live execution sit behind one toolkit. In Python, one strategy class runs all three.
 
 Documentation is available at [docs.lrvx.dev](https://docs.lrvx.dev)
 
@@ -53,15 +53,9 @@ print(stats["return_pct"], stats["sharpe_ratio"], stats["max_drawdown_pct"])
 
 A C++ strategy has the same callbacks. [Your first strategy](https://docs.lrvx.dev/tutorials/first-strategy/) shows both side by side.
 
-## AI companion
+## AI coding agents
 
-`lrvx-mcp` is a Model Context Protocol server that gives AI coding agents (Cursor, Claude Code, Cline) grounded access to the lrvx surface — C++ and Python symbol lookups, scaffolders, indicator and backtest tools, full-text doc search.
-
-```bash
-pip install lrvx-mcp
-```
-
-See [the package README](./mcp/README.md) for setup and the full tool list.
+The documentation is also plain text: [`llms.txt`](https://docs.lrvx.dev/llms.txt) is the index and [`llms-full.txt`](https://docs.lrvx.dev/llms-full.txt) has every page in it. The Python package ships type stubs, and `lrvx new` puts an `AGENTS.md` into the project it creates.
 
 ## Connectors
 

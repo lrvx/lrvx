@@ -104,12 +104,6 @@ docs/how-to/mlflow.md
 # whites_reality_check covered by python/tests/test_whites_reality_check.py.
 docs/how-to/whites-reality-check.md
 
-# How-to: MCP runtime inspection — illustrative `write_snapshot` pattern
-# (the function takes hook instances by name; not standalone runnable
-# without a real engine setup). Tools themselves are tested via
-# mcp/tests/test_positions.py.
-docs/how-to/mcp-runtime-inspection.md
-
 # How-to: cross-symbol indicators — illustrative streaming + batch
 # patterns for two-input pair indicators (Correlation, AutoCorrelation).
 # The Correlation / AutoCorrelation surface itself is covered by
@@ -136,16 +130,11 @@ docs/how-to/paper-trading.md
 # CLI usage. Runnable surface tested by python/tests/test_bundle.py.
 docs/how-to/reproducibility-bundles.md
 
-# How-to: MCP control plane — illustrative ControlServer setup plus
-# the operator approval CLI snippet. Server contract is exercised by
-# python/tests/test_control_server.py end-to-end against an HTTP server.
-docs/how-to/mcp-control-plane.md
-
-# How-to: MCP live analytics — illustrative ControlServer wiring with
-# the analytics providers plus event-log emit pattern. Server contract
-# is exercised by python/tests/test_control_server.py and
-# python/tests/test_event_log.py end-to-end.
-docs/how-to/mcp-live-analytics.md
+# How-to: control server — ControlServer setup around an app the reader
+# has, plus the event-log pattern. The server contract is exercised by
+# python/tests/test_control_server.py and python/tests/test_event_log.py
+# end-to-end against an HTTP server.
+docs/how-to/control-server.md
 
 # How-to: lookahead detector — code samples are short illustrative
 # bug-vs-clean snippets used as test fixtures inside test_lookahead.py.

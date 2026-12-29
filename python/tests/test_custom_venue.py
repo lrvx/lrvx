@@ -6,22 +6,7 @@ liquidation, executor routed for liquidation orders).
 """
 from __future__ import annotations
 
-import pytest
-
-# The compiled lrvx module isn't installed in MCP-only CI jobs
-# (e.g. verify-docs-current). Skip rather than ImportError when the
-# build artifact isn't on the path. The import is guarded here instead of
-# going through pytest.importorskip at module scope so that the cases stay
-# collectable and each one is reported as a skip of its own: a module skipped
-# at import time counts as one line in the summary no matter how many tests it
-# holds, which understates what a run without the binding actually missed.
-# conftest.py puts build/python on sys.path.
-try:
-    import lrvx
-except ImportError:
-    lrvx = None
-
-pytestmark = pytest.mark.skipif(lrvx is None, reason="lrvx not importable")
+import lrvx
 
 
 def _build_custom():

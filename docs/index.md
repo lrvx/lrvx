@@ -7,8 +7,7 @@ One C++ engine is behind both: the same order books, indicators,
 bar aggregation and fill simulation.
 
 Backtests, paper trading and live execution sit behind one toolkit.
-In Python, one strategy class runs all three. AI agents can look up
-the API and drive a running engine through an MCP server.
+In Python, one strategy class runs all three.
 
 [![GitHub](https://img.shields.io/badge/GitHub-lrvx--dev%2Flrvx-blue?logo=github)](https://github.com/lrvx/lrvx)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/lrvx/lrvx/blob/main/LICENSE)
@@ -105,7 +104,7 @@ Pick your language:
 | Binary replay system | Record live data, replay for backtesting |
 | Backtest analytics | [Grid search](how-to/grid-search.md), [walk-forward](how-to/walk-forward.md), [heatmap](how-to/heatmap.md), [White's reality check](how-to/whites-reality-check.md), [MLflow logging](how-to/mlflow.md) |
 | Python and C++ | One engine; the Python module wraps the C++ classes |
-| AI companion | [`lrvx-mcp`](https://github.com/lrvx/lrvx/tree/main/mcp) — Model Context Protocol server for Cursor / Claude Code / Cline |
+| Docs for AI agents | The same docs as plain text: [`llms.txt`](https://docs.lrvx.dev/llms.txt) is the index, [`llms-full.txt`](https://docs.lrvx.dev/llms-full.txt) has every page |
 | Type-safe primitives | Strong types for Price, Quantity, SymbolId |
 | Modular architecture | Use only what you need |
 

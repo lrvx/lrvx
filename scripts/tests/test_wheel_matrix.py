@@ -43,7 +43,7 @@ def test_the_wheel_matrix_includes_python_3_14():
 
 def test_ci_runs_the_wheel_matrix_check():
     assert "scripts/check_wheel_matrix.py" in CI.read_text(), \
-        "add a step running `python3 scripts/check_wheel_matrix.py` next to check_dep_pins.py"
+        "add a step running `python3 scripts/check_wheel_matrix.py` to it"
 
 
 # ── A miniature tree ──────────────────────────────────────────────────

@@ -174,11 +174,9 @@ nav:
           - Sweep a signal over a tape: how-to/strategy-pump.md
           - Multi-Exchange Trading: how-to/multi-exchange-trading.md
           - Trade on Hyperliquid (C++): how-to/hyperliquid.md
-          - Inspect engine over MCP: how-to/mcp-runtime-inspection.md
           - Paper trading: how-to/paper-trading.md
           - Reproducibility bundles: how-to/reproducibility-bundles.md
-          - Control engine over MCP: how-to/mcp-control-plane.md
-          - Live analytics over MCP: how-to/mcp-live-analytics.md
+          - Control a running engine: how-to/control-server.md
           - Lookahead-bias detector: how-to/lookahead-detector.md
           - Portfolio risk aggregator: how-to/portfolio-risk.md
           - Backtest with latency: how-to/backtest-with-latency.md
@@ -230,7 +228,6 @@ nav:
       - Per-symbol strategy state: explanation/strategy-state-ownership.md
       - The touch and the book: explanation/the-touch.md
       - Integration Flow: explanation/integration-flow.md
-      - MCP control plane: explanation/mcp-control-plane.md
       - Indicators: explanation/indicators.md
       - Connectors: explanation/connectors.md
       - Venue types: explanation/venue-types.md

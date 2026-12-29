@@ -31,6 +31,8 @@ add to it.
 - `pyproject.toml` — `hatchling` build, `lrvx` runtime dep,
   `[dev]` extras for `pytest`/`ruff`.
 - `.github/workflows/ci.yml` — runs lint + tests on push.
+- `AGENTS.md` — notes for AI coding agents: where the API is described, how to
+  run and check the code.
 
 ## The streaming indicator contract
 

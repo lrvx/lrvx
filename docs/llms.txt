@@ -74,10 +74,6 @@ Documentation is grouped below by Diátaxis category — pick the section matchi
 - [Error code reference](https://docs.lrvx.dev/errors/): Catalog of LrvxError codes, format, and lifecycle
 - [E_SYM_001 — Symbol is not registered](https://docs.lrvx.dev/errors/E_SYM_001/): Fix: call Engine.add_symbol() before referencing the symbol
 
-## AI tooling (MCP)
-
-- [lrvx-mcp — Model Context Protocol server](https://docs.lrvx.dev/mcp/): Local MCP server that gives AI agents grounded access to indicators, error codes, and the docs
-
 ## Reference: Python
 
 - [Python reference index](https://docs.lrvx.dev/reference/python/): All Python binding modules

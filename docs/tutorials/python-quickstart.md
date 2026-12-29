@@ -167,8 +167,8 @@ Python module.
   promote to live.
 - [Inspect a tape and run in the replay viewer](../how-to/replay-viewer.md) —
   visualize what your strategy did.
-- [Control engine over MCP](../how-to/mcp-control-plane.md) —
-  AI agents driving the engine with scoped permission and audit.
+- [Control a running engine over HTTP](../how-to/control-server.md) —
+  place orders and read state from a script or an AI agent.
 - [Indicators reference](../reference/python/indicators.md) — full indicator API.
 - [Python package guide](../bindings/python.md) — vectorised engine, live runner, paper and live brokers.
 - [Backtesting how-to](../how-to/backtest.md).

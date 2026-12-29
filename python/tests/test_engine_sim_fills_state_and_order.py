@@ -271,7 +271,7 @@ def test_replay_tape_calls_on_start_after_the_reset_and_before_the_first_event(t
 
 
 class FakeControlServer:
-    """Places a market order the moment it opens, as an MCP client might."""
+    """Places a market order the moment it opens, as a client might."""
 
     opened = []
 

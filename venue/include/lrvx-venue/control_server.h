@@ -45,8 +45,8 @@ class ControlServer
 };
 
 // Network-exposed control plane: a loopback TCP admin server that serves the
-// same line-delimited JSON request/response surface. A gRPC gateway or an MCP
-// bridge fronts this in production; here it is directly reachable for admin
+// same line-delimited JSON request/response surface. A gRPC gateway
+// fronts this in production; here it is directly reachable for admin
 // tooling and tests.
 class TcpControlServer
 {

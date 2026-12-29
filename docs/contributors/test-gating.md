@@ -66,6 +66,6 @@ ends with `OK — N test targets, gating consistent.`
 
 `check_test_gating.py` guarantees a C++ test is *registered*.
 [`check_suite_discovery.py`](../../scripts/check_suite_discovery.py) is the
-counterpart for the Python tests in `python/tests` and `mcp/tests`. CI runs
-both suites as a whole, and the script fails if a test file would not be
+counterpart for the Python tests in `python/tests`. CI runs
+the suite as a whole, and the script fails if a test file would not be
 picked up, or if anyone lists files one by one in `ci.yml`.

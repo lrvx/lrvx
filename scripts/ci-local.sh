@@ -48,12 +48,6 @@ echo "=== Python type stubs ==="
 echo "=== Python test suite ==="
 PYTHONPATH="$BUILD_DIR/python" "$PY" -m pytest python/tests -q
 
-# This script builds the binding, so a skip for a missing one means the build
-# it just did is not importable. LRVX_MCP_REQUIRE_DEPS turns that into a
-# failure instead of a summary line that reads the same as a healthy run.
-echo "=== lrvx-mcp test suite ==="
-LRVX_MCP_REQUIRE_DEPS=1 PYTHONPATH="$BUILD_DIR/python" "$PY" -m pytest mcp/tests -q
-
 echo "=== Demo ==="
 ./scripts/run-with-sanitizer-scan.sh "$BUILD_DIR/demo/lrvx_demo"
 
@@ -86,8 +80,6 @@ git diff --exit-code -- docs/ >/dev/null || {
 "$PY" scripts/check_doc_links.py
 "$PY" scripts/check_doc_conventions.py
 "$PY" scripts/check_doc_examples.py
-"$PY" scripts/sync_mcp_data.py --check
-"$PY" scripts/check_dep_pins.py
 "$PY" scripts/check_wheel_matrix.py
 
 echo "=== All CI checks passed ==="

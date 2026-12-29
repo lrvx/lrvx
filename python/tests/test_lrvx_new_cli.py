@@ -146,6 +146,36 @@ class LrvxNewCliTests(unittest.TestCase):
         self.assertNotIn("__PROJECT_ENV__", cfg)
         self.assertNotIn("__PROJECT_SLUG__", cfg)
 
+    # ── AGENTS.md ─────────────────────────────────────────────────
+
+    def test_every_template_ships_agent_notes(self) -> None:
+        names = cli._list_templates()
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(template=name):
+                rc = cli.main(["new", f"Agent-{name}", "--template", name])
+                self.assertEqual(rc, 0)
+                proj = self.tmp / f"Agent-{name}"
+                notes = (proj / "AGENTS.md").read_text(encoding="utf-8")
+                self.assertIn(f"Agent-{name}", notes)
+                self.assertNotIn("__PROJECT_", notes)
+                self.assertIn("https://docs.lrvx.dev/llms.txt", notes)
+
+    def test_live_agent_notes_name_every_switch_to_real_orders(self) -> None:
+        self.assertEqual(cli.main(["new", "Live-Bot", "--template", "live"]), 0)
+        proj = self.tmp / "Live-Bot"
+        notes = (proj / "AGENTS.md").read_text(encoding="utf-8")
+        code = (proj / "config.py").read_text(encoding="utf-8")
+        for in_code, in_notes in (
+            ("LRVX_LIVE", "LRVX_LIVE=1"),
+            ("dry_run", "dry_run = false"),
+            ("sandbox", "sandbox = false"),
+            ("order_qty", "order_qty"),
+        ):
+            self.assertIn(in_code, code)
+            self.assertIn(in_notes, notes)
+        self.assertIn("LIVE_BOT_API_KEY", notes)
+
     # ── indicator-library template ────────────────────────────────
 
     def test_templates_lists_indicator_library(self) -> None:

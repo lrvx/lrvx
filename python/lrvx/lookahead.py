@@ -53,7 +53,7 @@ types.
 
 The detector returns a list of ``Finding`` objects; ``lrvx lint
 lookahead`` prints them, and ``validate_strategy_no_lookahead``
-exposes them as an MCP tool.
+returns them as JSON for source held in a string.
 """
 from __future__ import annotations
 
@@ -448,9 +448,8 @@ def analyze_path(path: str | Path) -> Report:
 
 
 def validate_strategy_no_lookahead(code: str) -> str:
-    """MCP-friendly entry point. Takes raw Python source, returns a
-    JSON string with the findings. Same shape as the rest of the
-    lrvx-mcp lint tools."""
+    """Takes raw Python source, returns a JSON string with the findings,
+    in the shape ``lrvx lint lookahead --json`` prints."""
     report = analyze_source(code)
     return json.dumps(report.to_dict(), indent=2, sort_keys=True)
 
