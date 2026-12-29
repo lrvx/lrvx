@@ -329,6 +329,13 @@ jobs:
     - name: Python test suite
       run: PYTHONPATH=build/python python3 -m pytest python/tests -q
 
+    # LrvxTradingEnv is a gymnasium.Env where gymnasium is installed and has
+    # its own spaces where it is not. The suite above covers the second case.
+    - name: RL environment with gymnasium
+      run: |
+        python3 -m pip install --break-system-packages "gymnasium>=1,<2"
+        PYTHONPATH=build/python python3 -m pytest python/tests/test_rl_*.py -q
+
     - name: Replay-equivalence CI gate
       run: python3 scripts/replay_equivalence_gate.py
 
@@ -414,7 +421,7 @@ jobs:
       run: PYTHONPATH=build/python python3 scripts/check_doc_blocks.py --require-runtime
 
     - name: RL env→paper alpha-decay gate (synthetic)
-      run: PYTHONPATH=build/python python3 scripts/rl_alpha_decay_gate.py --max-decay 0.30
+      run: PYTHONPATH=build/python python3 scripts/rl_alpha_decay_gate.py
 
     - name: Run demo
       run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo

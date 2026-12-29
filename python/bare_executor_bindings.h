@@ -160,11 +160,13 @@ inline void bindBareExecutor(py::module_& m)
           py::arg("symbol"), py::arg("close_price"))
       .def(
           "fills_list",
-          [](const lrvx::SimulatedExecutor& self)
+          [](const lrvx::SimulatedExecutor& self, size_t first)
           {
             py::list out;
-            for (const auto& f : self.fills())
+            const auto& fills = self.fills();
+            for (size_t i = first; i < fills.size(); ++i)
             {
+              const auto& f = fills[i];
               py::dict d;
               d["order_id"] = f.orderId;
               d["symbol"] = f.symbol;
@@ -177,7 +179,10 @@ inline void bindBareExecutor(py::module_& m)
             }
             return out;
           },
-          "Every fill recorded on this executor as a list of dicts.")
+          "The fills recorded on this executor as a list of dicts. `first` "
+          "skips that many of the oldest: pass how many were read before to "
+          "get only the new ones.",
+          py::arg("first") = 0)
       .def_property_readonly(
           "fill_count",
           [](const lrvx::SimulatedExecutor& self)

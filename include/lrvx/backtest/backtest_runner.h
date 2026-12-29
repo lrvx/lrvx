@@ -109,6 +109,7 @@ class BacktestRunner : public ISignalHandler
   using PauseCallback = std::function<void(const BacktestState&)>;
 
   explicit BacktestRunner(const BacktestConfig& config = {});
+  ~BacktestRunner();
 
   // Strategy setup
   void setStrategy(IStrategy* strategy);
@@ -160,7 +161,16 @@ class BacktestRunner : public ISignalHandler
   ///
   /// Caller retains ownership. Pass (nullptr, nullptr) to revert to the
   /// built-in executor.
+  ///
+  /// The executor keeps the symbol registry of this runner. If it is going to
+  /// outlive the runner or that registry, call releaseSimulatedExecutor()
+  /// first.
   void setSimulatedExecutor(SimulatedExecutor* executor, SimulatedClock* clock);
+  /// Reverts to the built-in executor and takes the callback and the symbol
+  /// registry of this runner back from the one it was given, which must still
+  /// exist. An executor that another runner has been given since is left as
+  /// it is.
+  void releaseSimulatedExecutor();
   SimulatedExecutor* simulatedExecutorOverride() const noexcept { return _venueExecutor; }
 
   /// Where the simulated executor reads each symbol's tick; it refuses
@@ -417,9 +427,11 @@ class BacktestRunner : public ISignalHandler
   bool passesPreTradeGate(const Order& order, const Signal& signal);
   SignalDropHandler _onSignalDrop;
   // Routes an executor's order events into the position tracker, PnL
-  // tracker and listener chain. Applied to the built-in executor in the
-  // constructor and to a venue executor in setSimulatedExecutor().
-  void installOrderEventCallback(SimulatedExecutor& exec);
+  // tracker and listener chain. Called by the built-in executor and by a
+  // venue executor.
+  void onExecutorEvent(const OrderEvent& ev);
+  // Stops the venue executor's events, whether it still exists or not.
+  void cutVenueLink() noexcept;
   // Points the built-in and venue executors at symbolRegistry().
   void attachSymbolRegistry();
   // The executor that receives market data and owns the fills for this
@@ -464,6 +476,9 @@ class BacktestRunner : public ISignalHandler
   // When non-null it receives market data and owns the run's fills.
   SimulatedExecutor* _venueExecutor{nullptr};
   SimulatedClock* _venueClock{nullptr};
+  // What the callback in the venue executor reaches this runner through. The
+  // executor can outlive the runner; the link then holds nullptr.
+  std::shared_ptr<BacktestRunner*> _venueLink;
   const SymbolRegistry* _registry{nullptr};
   // The strategy's own symbol entries, rebuilt by setStrategy; the tick
   // source when no registry was passed.

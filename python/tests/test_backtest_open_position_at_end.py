@@ -4,8 +4,7 @@
 counts every fill, so it also holds the entry fee of the position still open
 at the end, and ``net_pnl`` (``total_pnl - total_fees``) is lower than the
 closed trades' net by exactly that fee. The open position's unrealized PnL is
-in none of them. When no trade closed at all, every statistic is zero,
-``total_fees`` included.
+in none of them. The entry fee is counted when no trade closed at all, too.
 
 A caller tells that a position was left open from ``Strategy.position()``:
 read it in ``on_stop()``, which the runner calls at the end of the run, or on
@@ -92,7 +91,7 @@ def test_flat_at_the_end_net_pnl_matches_the_closed_trades() -> None:
     assert strategy.position() == 0.0
 
 
-def test_no_closed_trade_reports_zero_fees_and_pnl() -> None:
+def test_no_closed_trade_reports_the_open_entry_fee() -> None:
     closes = [PRICE] * 6
     stats, trades, equity, strategy, _runner = _run(
         lambda s: _BuySellBuy(s, close_at=10_000, reopen_at=10_000), closes)
@@ -100,6 +99,8 @@ def test_no_closed_trade_reports_zero_fees_and_pnl() -> None:
     assert len(trades["pnl"]) == 0
     assert len(equity["equity"]) == 0
     assert stats["total_trades"] == 0
-    assert stats["total_fees"] == 0.0
-    assert stats["net_pnl"] == 0.0
+    assert stats["total_pnl"] == 0.0
+    assert abs(stats["total_fees"] - OPEN_ENTRY_FEE) < 1e-9
+    assert abs(stats["net_pnl"] + OPEN_ENTRY_FEE) < 1e-9
+    assert abs(stats["final_capital"] - (10_000.0 - OPEN_ENTRY_FEE)) < 1e-9
     assert abs(strategy.position_at_stop - QTY) < 1e-12

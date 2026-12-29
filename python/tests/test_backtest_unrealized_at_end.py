@@ -179,7 +179,9 @@ def test_no_closed_trade_still_values_the_open_position():
     ts = np.array([T0 + i * MIN for i in range(len(closes))], dtype=np.int64)
     stats = runner.run_ohlcv(ts, np.array(closes), symbol="BTCUSDT")
     assert stats["total_trades"] == 0
-    assert stats["net_pnl"] == 0.0
+    # Nothing is closed, but the entry's fee is paid.
+    assert stats["total_fees"] == pytest.approx(100.0 * FEE, abs=1e-9)
+    assert stats["net_pnl"] == pytest.approx(-100.0 * FEE, abs=1e-9)
     assert stats["unrealized_pnl"] == pytest.approx(-4.0, abs=1e-9)
     _equity_identity(stats)
 

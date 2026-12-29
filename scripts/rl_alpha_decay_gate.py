@@ -1,33 +1,28 @@
 #!/usr/bin/env python3
-"""RL env → paper alpha-decay measurement gate.
+"""RL env → live policy alpha-decay gate.
 
-The Phase 2 North Star for the RL env is "one policy, three deployment
-modes." This script enforces a CI-checkable bound on the drift between
-modes: a canonical deterministic policy is run through
-``LrvxTradingEnv`` and through ``PaperBroker`` against an identical
-synthetic tape; the script asserts that the per-step reward
-distributions stay close (paper equity-at-end within a configured
-percentage of env equity-at-end).
+A policy is trained in ``LrvxTradingEnv`` and then runs live through
+``make_rl_policy``. This script checks that both trade the same: it runs
+deterministic policies through the env and, as a strategy on the engine,
+over one tape and two equal venue stacks, and compares the fills and the
+change of equity.
 
-All inputs are synthetic and deterministic from a single seed. No real
-market data and no recorded exchange sessions ship in the repo. The
-``--tape`` flag exists for local sanity checks against private data;
-when set the script refuses to write CI artifacts so private data does
-not leak into public logs.
+The tape is synthetic and follows from the seed. No market data ships in
+the repo. ``--tape`` runs the gate over a private tape instead.
 
 Exit codes:
-- 0 — decay is below the configured cap
-- 1 — decay exceeds the cap (drift between modes)
-- 2 — gate setup error (missing env, fixture generation failure, etc.)
+- 0: the change of equity differs by no more than the cap
+- 1: it differs by more, or only one of the two traded
+- 2: nothing to compare: neither traded
 """
 from __future__ import annotations
 
 import argparse
-import math
 import random
 import sys
+import tempfile
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 for cand in ("build/python", "build-py312/python"):
@@ -41,8 +36,9 @@ def _generate_synthetic_tape(
     seed: int, n_events: int = 4000, anchor_price: float = 50_000.0
 ) -> List[Tuple[int, float, float, int]]:
     """Deterministic Ornstein-Uhlenbeck price walk with occasional
-    jumps. Inter-event timing follows an exponential distribution at
-    around 10ms cadence. The tape has the right shape — float prices,
+    jumps. The time between trades is exponential, a second on average:
+    a policy that acts on every trade then stays within the order rate
+    limits of the venue. The tape has the right shape — float prices,
     positive quantities, alternating sides — without resembling any
     real venue's distribution. The gate only needs the same code path
     to exercise on every run."""
@@ -63,186 +59,140 @@ def _generate_synthetic_tape(
 
         qty = rng.lognormvariate(-3.0, 1.0)
         side = 0 if rng.random() < 0.5 else 1
-        ts_ns += int(rng.expovariate(1.0 / 10_000_000.0))
-        trades.append((ts_ns, float(price), float(qty), side))
+        ts_ns += int(rng.expovariate(1.0 / 1_000_000_000.0))
+        trades.append((ts_ns, round(price, 1), round(qty, 3), side))
     return trades
 
 
-def _stub_policy(observation: Sequence[float]) -> List[float]:
-    """Deterministic policy that buys on a downtrend and sells on an
-    uptrend of the last few observed prices. Always emits a market
-    order so fees and queue position do not enter the decay signal —
-    the gate measures whether the broker pipeline preserves the same
-    physics as the env on the simplest possible action stream."""
-    # Use the first ~8 normalised price entries as the signal.
-    n_signal = min(8, len(observation) - 2)
-    if n_signal <= 1:
-        return [0.0, 0.0, 0.0]
-    window = list(observation[:n_signal])
-    delta = window[-1] - window[0]
-    if delta > 0.0005:
-        return [-1.0, 0.0, 0.0]  # short
-    if delta < -0.0005:
-        return [1.0, 0.0, 0.0]  # long
-    return [0.0, 0.0, 0.0]
+Trades = Sequence[Tuple[int, float, float, int]]
+Action = List[float]
+
+EQUITY = 10_000.0
+TICK_SIZE = 0.1
+N_OPEN_SLOTS = 2
 
 
-def _equity_trajectory_env(
-    trades: Sequence[Tuple[int, float, float, int]],
-    *,
-    qty: float,
-    window_size: int,
-) -> List[float]:
+def _against_the_move(observation: Sequence[float], window_size: int) -> float:
+    """Long after a fall over the window, short after a rise."""
+    move = observation[window_size - 1] - observation[0]
+    if abs(move) < 1e-4:
+        return 0.0
+    return -1.0 if move > 0 else 1.0
+
+
+def _market_policy(observation: Sequence[float], window_size: int) -> Action:
+    return [_against_the_move(observation, window_size), 0.0, 0.0]
+
+
+def _resting_policy(observation: Sequence[float], window_size: int) -> Action:
+    """The same positions through limit orders one tick behind the market,
+    so orders wait, fill in parts and get canceled."""
+    return [_against_the_move(observation, window_size), -1.0, 0.0]
+
+
+POLICIES: Dict[str, Callable[[Sequence[float], int], Action]] = {
+    "market orders": _market_policy,
+    "resting orders": _resting_policy,
+}
+
+
+def _stack() -> Any:
     import lrvx
+
+    return lrvx.VenueStack.binance_um_futures(account_id=1, equity=EQUITY)
+
+
+def _run_env(
+    trades: Trades, policy: Callable[[Sequence[float], int], Action], qty: float, window_size: int
+) -> Tuple[float, List[dict]]:
+    """Returns the change of equity and the fills."""
     from lrvx.rl_env import LrvxTradingEnv
 
-    stack = lrvx.VenueStack.binance_um_futures(
-        account_id=1, equity=10_000.0
-    )
+    stack = _stack()
     env = LrvxTradingEnv.from_venue_stack(
-        stack, tape=trades, qty=qty, max_position=qty,
-        window_size=window_size, symbol_id=1, n_open_slots=0,
-        tick_size=0.5,
+        stack, tape=trades, qty=qty, window_size=window_size, n_open_slots=N_OPEN_SLOTS,
+        tick_size=TICK_SIZE,
     )
-    obs, _ = env.reset(seed=0)
-    equities: List[float] = []
-    done = False
-    while not done:
-        action = _stub_policy(obs)
-        obs, _r, term, trunc, info = env.step(action)
-        eq = info.get("equity_at_mark", info.get("equity"))
-        if eq is not None:
-            equities.append(float(eq))
-        done = term or trunc
-    return equities
+    env.reset(seed=0)
+    # The policy has seen no trade before the first one, so it holds.
+    observation, _, over, truncated, info = env.step([0.0, 0.0, 0.0])
+    while not (over or truncated):
+        observation, _, over, truncated, info = env.step(policy(observation, window_size))
+    return info["equity_at_mark"] - EQUITY, stack.executor().fills_list()
 
 
-def _equity_trajectory_paper(
-    trades: Sequence[Tuple[int, float, float, int]],
-    *,
-    qty: float,
-    window_size: int,
-) -> List[float]:
-    """Run the same stub policy through PaperBroker by hand. We do
-    not invoke the real Runner because the stub policy is not a
-    lrvx.Strategy subclass; instead we simulate what the adapter
-    does: on each tick, update the obs builder, run the policy,
-    emit an order through the paper executor. The resulting equity
-    trajectory is what the broker would have produced."""
+def _run_live(
+    trades: Trades, policy: Callable[[Sequence[float], int], Action], qty: float, window_size: int
+) -> Tuple[float, List[dict]]:
+    """The same through ``make_rl_policy`` on the engine."""
     import lrvx
-    from lrvx.rl_env import ObservationBuilder
+    from lrvx.rl_env import ActionDecoder, ObservationBuilder, make_rl_policy
 
-    stack = lrvx.VenueStack.binance_um_futures(
-        account_id=2, equity=10_000.0
-    )
-    exec_ = stack.executor()
-    acct = stack.account()
-    fees = stack.fees()
+    class Model:
+        seen = 0
+        action = [0.0, 0.0, 0.0]
 
-    builder = ObservationBuilder(
-        window_size=window_size, n_open_slots=0,
-        tick_size=0.5, max_price_offset_ticks=50, max_position=qty,
-    )
-    builder.reset(first_price=float(trades[0][1]))
+        def predict(self, observation: Any, deterministic: bool = True) -> Tuple[Action, None]:
+            self.seen += 1
+            # An episode is over at the last trade, so nothing is decided there.
+            if self.seen < len(trades):
+                self.action = policy(observation, window_size)
+            return self.action, None
 
-    position = 0.0
-    entry_price = 0.0
-    next_order_id = 0
-    last_fill_idx = 0
-    equities: List[float] = []
-    venue_entry = 0.0
-
-    def realize_and_set(new_pos: float, fill_price: float) -> None:
-        nonlocal position, venue_entry
-        old_pos = position
-        if abs(old_pos) < 1e-12:
-            if abs(new_pos) > 1e-12:
-                acct.open_position(1, new_pos, fill_price)
-                venue_entry = fill_price
-        elif old_pos * new_pos < 0:
-            direction = 1.0 if old_pos > 0 else -1.0
-            realized = (fill_price - venue_entry) * direction * abs(old_pos)
-            acct.add_equity(realized)
-            acct.close_position(1)
-            acct.open_position(1, new_pos, fill_price)
-            venue_entry = fill_price
-        elif abs(new_pos) < 1e-12:
-            direction = 1.0 if old_pos > 0 else -1.0
-            realized = (fill_price - venue_entry) * direction * abs(old_pos)
-            acct.add_equity(realized)
-            acct.close_position(1)
-            venue_entry = 0.0
-        else:
-            acct.close_position(1)
-            acct.open_position(1, new_pos, fill_price)
-            venue_entry = fill_price
-        position = new_pos
-
-    for ts_ns, price, trade_qty, trade_side in trades:
-        builder.on_trade(float(price))
-        builder.set_position(position, venue_entry)
-        obs = builder.build()
-        action = _stub_policy(obs)
-        signed_frac = max(-1.0, min(1.0, float(action[0])))
-        target = signed_frac * qty
-        delta = target - position
-        if abs(delta) > 1e-12:
-            side = "buy" if delta > 0 else "sell"
-            next_order_id += 1
-            exec_.submit_order(
-                id=next_order_id,
-                side=side,
-                price=float(price),
-                quantity=abs(delta),
-                type="market",
-                symbol=1,
-                tif="gtc",
-                account_id=acct.account_id(),
-            )
-        exec_.on_trade_qty(1, float(price), float(trade_qty), trade_side == 0)
-
-        fills = exec_.fills_list()
-        for f in fills[last_fill_idx:]:
-            fill_qty = float(f["quantity"])
-            fill_price = float(f["price"])
-            signed = fill_qty if f["side"] == "buy" else -fill_qty
-            realize_and_set(position + signed, fill_price)
-            notional = fill_price * fill_qty
-            fees.record_fill(int(ts_ns), notional)
-            fee = float(fees.fee_for(int(ts_ns), notional, False))
-            acct.add_equity(-fee)
-        last_fill_idx = len(fills)
-
-        acct.set_mark(1, float(price), int(ts_ns))
-        equities.append(float(acct.equity() + acct.total_unrealised_pnl()))
-
-    return equities
+    registry = lrvx.SymbolRegistry()
+    symbol = registry.add_symbol("gate", "SYNTHETIC", tick_size=TICK_SIZE)
+    stack = _stack()
+    runner = lrvx.BacktestRunner(registry, 0.0, EQUITY)
+    runner.set_venue_stack(stack)
+    runner.set_strategy(make_rl_policy(
+        Model(), int(symbol),
+        observation_builder=ObservationBuilder(
+            window_size=window_size, n_open_slots=N_OPEN_SLOTS, tick_size=TICK_SIZE,
+            max_position=qty,
+        ),
+        action_decoder=ActionDecoder(max_position=qty, tick_size=TICK_SIZE),
+    ))
+    with tempfile.TemporaryDirectory() as folder:
+        writer = lrvx.DataWriter(folder, 256, 0)
+        for i, (ts_ns, price, trade_qty, side) in enumerate(trades):
+            writer.write_trade(ts_ns, ts_ns, price, trade_qty, i, int(symbol), side)
+        writer.close()
+        stats = runner.run_tape(folder)
+    return stats["final_equity"] - EQUITY, stack.executor().fills_list()
 
 
-def _summary(eq: Sequence[float]) -> dict:
-    if not eq:
-        return {"start": 0.0, "end": 0.0, "return_pct": 0.0, "sharpe": 0.0}
-    start = eq[0]
-    end = eq[-1]
-    return_pct = (end - start) / start * 100.0 if start != 0 else 0.0
-    diffs = [eq[i + 1] - eq[i] for i in range(len(eq) - 1)]
-    if diffs:
-        mean = sum(diffs) / len(diffs)
-        var = sum((d - mean) ** 2 for d in diffs) / max(len(diffs) - 1, 1)
-        std = math.sqrt(var)
-        sharpe = mean / std if std > 0 else 0.0
-    else:
-        sharpe = 0.0
-    return {
-        "start": start, "end": end, "return_pct": return_pct, "sharpe": sharpe
-    }
+def decay(change_env: float, change_live: float) -> float:
+    """The difference as a fraction of the larger change."""
+    scale = max(abs(change_env), abs(change_live))
+    return abs(change_env - change_live) / scale if scale else 0.0
+
+
+def check(
+    name: str, env: Tuple[float, List[dict]], live: Tuple[float, List[dict]], max_decay: float
+) -> int:
+    """Compare two runs and say what was found. Returns the exit code."""
+    (change_env, fills_env), (change_live, fills_live) = env, live
+    share = decay(change_env, change_live)
+    print(f"{name}: fills env={len(fills_env)} live={len(fills_live)}, "
+          f"change of equity env={change_env:+.4f} live={change_live:+.4f}, "
+          f"decay={share:.4%} (cap={max_decay:.4%})")
+    if not fills_env and not fills_live:
+        print("ERROR: neither path traded, so nothing was compared")
+        return 2
+    if not fills_env or not fills_live:
+        print(f"FAIL: the {'env' if not fills_env else 'live'} path did not trade")
+        return 1
+    if not share <= max_decay:  # NaN fails too
+        print(f"FAIL: decay {share:.4%} exceeds cap {max_decay:.4%}")
+        return 1
+    return 0
 
 
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--max-decay", type=float, default=0.30,
-        help="Maximum |Δequity| / |env_change| allowed between env and paper.",
+        "--max-decay", type=float, default=1e-6,
+        help="Largest difference between the changes of equity, as a fraction of the larger one.",
     )
     parser.add_argument(
         "--seed", type=int, default=42,
@@ -252,64 +202,39 @@ def main(argv: Sequence[str]) -> int:
         "--n-events", type=int, default=4000,
         help="Number of synthetic trades in the tape.",
     )
-    parser.add_argument(
-        "--qty", type=float, default=0.001,
-        help="Order quantity. Small enough to keep equity drift moderate.",
-    )
+    parser.add_argument("--qty", type=float, default=0.1, help="Largest position.")
     parser.add_argument(
         "--window-size", type=int, default=8,
         help="Observation window size. Matches default env window.",
     )
     parser.add_argument(
         "--tape", type=str, default="",
-        help="Optional local-only path to a real .lrvx tape. When "
-             "set the gate refuses to write CI artifacts.",
+        help="Path to a .lrvx tape to run over instead. Local use only: do "
+             "not publish what the gate prints about private data.",
     )
     args = parser.parse_args(argv)
 
     if args.tape:
-        # Real data path is opt-in and stays out of CI.
-        try:
-            from lrvx.rl_env import _load_tape_trades  # type: ignore
-        except ImportError:
-            print("error: lrvx not importable", file=sys.stderr)
-            return 2
+        from lrvx.rl_env import _load_tape_trades
+
         trades = _load_tape_trades(args.tape)
-        print(f"# loaded {len(trades)} real trades from {args.tape}")
-        print("# CI artifacts refused — running in local-only mode")
+        print(f"# loaded {len(trades)} trades from {args.tape}")
     else:
         trades = _generate_synthetic_tape(args.seed, args.n_events)
         print(f"# generated {len(trades)} synthetic trades (seed={args.seed})")
 
-    print("running env path...")
-    env_eq = _equity_trajectory_env(
-        trades, qty=args.qty, window_size=args.window_size
-    )
-    env_s = _summary(env_eq)
-
-    print("running paper path...")
-    paper_eq = _equity_trajectory_paper(
-        trades, qty=args.qty, window_size=args.window_size
-    )
-    paper_s = _summary(paper_eq)
-
-    env_change = env_s["end"] - env_s["start"]
-    paper_change = paper_s["end"] - paper_s["start"]
-    denom = abs(env_change) if abs(env_change) > 1.0 else 1.0
-    decay = abs(env_change - paper_change) / denom
-
-    print()
-    print(f"env   start={env_s['start']:.4f} end={env_s['end']:.4f} "
-          f"return={env_s['return_pct']:+.4f}% sharpe={env_s['sharpe']:+.4f}")
-    print(f"paper start={paper_s['start']:.4f} end={paper_s['end']:.4f} "
-          f"return={paper_s['return_pct']:+.4f}% sharpe={paper_s['sharpe']:+.4f}")
-    print(f"Δequity_env={env_change:+.4f} Δequity_paper={paper_change:+.4f}")
-    print(f"decay={decay * 100:.2f}% (cap={args.max_decay * 100:.2f}%)")
-
-    if decay > args.max_decay:
-        print(f"FAIL: decay {decay * 100:.2f}% exceeds cap {args.max_decay * 100:.2f}%")
-        return 1
-    print(f"PASS: decay within cap")
+    codes = [
+        check(
+            name,
+            _run_env(trades, policy, args.qty, args.window_size),
+            _run_live(trades, policy, args.qty, args.window_size),
+            args.max_decay,
+        )
+        for name, policy in POLICIES.items()
+    ]
+    if any(codes):
+        return 1 if 1 in codes else 2
+    print("PASS: decay within cap")
     return 0
 
 

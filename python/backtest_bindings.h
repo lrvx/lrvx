@@ -576,11 +576,13 @@ class PySimulatedExecutor
     return result;
   }
 
-  py::list fillsList() const
+  py::list fillsList(size_t first) const
   {
     py::list result;
-    for (const auto& f : _executor.fills())
+    const std::vector<Fill>& fills = _executor.fills();
+    for (size_t i = first; i < fills.size(); ++i)
     {
+      const Fill& f = fills[i];
       py::dict d;
       d["order_id"] = f.orderId;
       d["symbol"] = f.symbol;
@@ -973,7 +975,9 @@ inline void bindBacktest(py::module_& m)
       .def("fills", &PySimulatedExecutor::fills,
            "Get all fills as numpy structured array")
       .def("fills_list", &PySimulatedExecutor::fillsList,
-           "Get all fills as list of dicts")
+           "The fills as a list of dicts. `first` skips that many of the "
+           "oldest: pass how many were read before to get only the new ones.",
+           py::arg("first") = 0)
       .def("set_rate_limit_policy", &PySimulatedExecutor::setRateLimitPolicy,
            py::arg("policy"))
       .def("set_stp_mode", &PySimulatedExecutor::setSTPMode,
