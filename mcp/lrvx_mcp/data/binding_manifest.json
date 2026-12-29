@@ -420,6 +420,11 @@
         {
           "group": "binary_log_recorder_hook",
           "kind": "function",
+          "name": "lrvx_binary_log_recorder_hook_errors"
+        },
+        {
+          "group": "binary_log_recorder_hook",
+          "kind": "function",
           "name": "lrvx_binary_log_recorder_hook_flush"
         },
         {
@@ -5114,6 +5119,10 @@
         {
           "kind": "class",
           "name": "ReaderStats"
+        },
+        {
+          "kind": "class",
+          "name": "RecorderStats"
         },
         {
           "kind": "class",
@@ -9891,6 +9900,10 @@
         },
         {
           "kind": "c_import",
+          "name": "lrvx_binary_log_recorder_hook_errors"
+        },
+        {
+          "kind": "c_import",
           "name": "lrvx_binary_log_recorder_hook_flush"
         },
         {
@@ -14281,6 +14294,11 @@
           "name": "OHLCBinAggregator"
         },
         {
+          "header": "include/lrvx/util/ohlcv_csv.h",
+          "kind": "type",
+          "name": "OhlcvCsvRow"
+        },
+        {
           "header": "include/lrvx/replay/ohlcv_replay_source.h",
           "kind": "type",
           "name": "OhlcvReplaySource"
@@ -16747,6 +16765,16 @@
         },
         {
           "kind": "method",
+          "name": "readAhead",
+          "parent": "BinaryLogIterator"
+        },
+        {
+          "kind": "method",
+          "name": "seekFile",
+          "parent": "BinaryLogIterator"
+        },
+        {
+          "kind": "method",
           "name": "seekToBlockOffset",
           "parent": "BinaryLogIterator"
         },
@@ -16997,6 +17025,11 @@
         },
         {
           "kind": "method",
+          "name": "statsLocked",
+          "parent": "BinaryLogRecorderHook"
+        },
+        {
+          "kind": "method",
           "name": "stop",
           "parent": "BinaryLogRecorderHook"
         },
@@ -17022,12 +17055,22 @@
         },
         {
           "kind": "method",
+          "name": "directory",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
           "name": "ensureOpen",
           "parent": "BinaryLogWriter"
         },
         {
           "kind": "method",
           "name": "failed",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "failure",
           "parent": "BinaryLogWriter"
         },
         {
@@ -17062,12 +17105,37 @@
         },
         {
           "kind": "method",
+          "name": "noteFailure",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "noteKind",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
           "name": "noteResult",
           "parent": "BinaryLogWriter"
         },
         {
           "kind": "method",
           "name": "noteUncompressedEventOrder",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "openSegment",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "saveMetadata",
+          "parent": "BinaryLogWriter"
+        },
+        {
+          "kind": "method",
+          "name": "setFlag",
           "parent": "BinaryLogWriter"
         },
         {
@@ -20957,6 +21025,11 @@
         },
         {
           "kind": "method",
+          "name": "addIndicator",
+          "parent": "IndicatorGraph"
+        },
+        {
+          "kind": "method",
           "name": "addNode",
           "parent": "IndicatorGraph"
         },
@@ -20977,11 +21050,6 @@
         },
         {
           "kind": "method",
-          "name": "checkDependencies",
-          "parent": "IndicatorGraph"
-        },
-        {
-          "kind": "method",
           "name": "close",
           "parent": "IndicatorGraph"
         },
@@ -20992,7 +21060,12 @@
         },
         {
           "kind": "method",
-          "name": "fieldCache",
+          "name": "extend",
+          "parent": "IndicatorGraph"
+        },
+        {
+          "kind": "method",
+          "name": "field",
           "parent": "IndicatorGraph"
         },
         {
@@ -21047,12 +21120,7 @@
         },
         {
           "kind": "method",
-          "name": "throwCircularDependency",
-          "parent": "IndicatorGraph"
-        },
-        {
-          "kind": "method",
-          "name": "throwUnknownNode",
+          "name": "valueOf",
           "parent": "IndicatorGraph"
         },
         {
@@ -21142,12 +21210,22 @@
         },
         {
           "kind": "method",
+          "name": "bucketDistance",
+          "parent": "L3OrderBook"
+        },
+        {
+          "kind": "method",
           "name": "buildFromSnapshot",
           "parent": "L3OrderBook"
         },
         {
           "kind": "method",
           "name": "deallocateOrderSlot",
+          "parent": "L3OrderBook"
+        },
+        {
+          "kind": "method",
+          "name": "eraseBucket",
           "parent": "L3OrderBook"
         },
         {
@@ -21192,6 +21270,11 @@
         },
         {
           "kind": "method",
+          "name": "homeBucket",
+          "parent": "L3OrderBook"
+        },
+        {
+          "kind": "method",
           "name": "insertOrderMapping",
           "parent": "L3OrderBook"
         },
@@ -21213,6 +21296,21 @@
         {
           "kind": "method",
           "name": "modifyOrder",
+          "parent": "L3OrderBook"
+        },
+        {
+          "kind": "method",
+          "name": "nextBucket",
+          "parent": "L3OrderBook"
+        },
+        {
+          "kind": "method",
+          "name": "orderBucket",
+          "parent": "L3OrderBook"
+        },
+        {
+          "kind": "method",
+          "name": "priceBucket",
           "parent": "L3OrderBook"
         },
         {
@@ -22338,6 +22436,11 @@
         {
           "kind": "method",
           "name": "globalIdForLocal",
+          "parent": "MergedTapeReader"
+        },
+        {
+          "kind": "method",
+          "name": "globalIdToRead",
           "parent": "MergedTapeReader"
         },
         {
@@ -27612,6 +27715,11 @@
         },
         {
           "kind": "method",
+          "name": "contextFor",
+          "parent": "Strategy"
+        },
+        {
+          "kind": "method",
           "name": "countBarInPosition",
           "parent": "Strategy"
         },
@@ -27827,6 +27935,11 @@
         },
         {
           "kind": "method",
+          "name": "overflowSlot",
+          "parent": "Strategy"
+        },
+        {
+          "kind": "method",
           "name": "position",
           "parent": "Strategy"
         },
@@ -27868,6 +27981,11 @@
         {
           "kind": "method",
           "name": "setSubscriberId",
+          "parent": "Strategy"
+        },
+        {
+          "kind": "method",
+          "name": "slotFor",
           "parent": "Strategy"
         },
         {
@@ -35262,6 +35380,11 @@
         {
           "kind": "method",
           "name": "attachTraceRecorder",
+          "parent": "Runner"
+        },
+        {
+          "kind": "method",
+          "name": "drain",
           "parent": "Runner"
         },
         {
@@ -42823,6 +42946,16 @@
         },
         {
           "kind": "method",
+          "name": "record_order_events",
+          "parent": "VenueExecutor"
+        },
+        {
+          "kind": "method",
+          "name": "reset",
+          "parent": "VenueExecutor"
+        },
+        {
+          "kind": "method",
           "name": "set_rate_limit_policy",
           "parent": "VenueExecutor"
         },
@@ -46133,6 +46266,7 @@
         "lrvx_binary_log_recorder_hook_create",
         "lrvx_binary_log_recorder_hook_create_ex",
         "lrvx_binary_log_recorder_hook_destroy",
+        "lrvx_binary_log_recorder_hook_errors",
         "lrvx_binary_log_recorder_hook_flush",
         "lrvx_binary_log_recorder_hook_stats"
       ],

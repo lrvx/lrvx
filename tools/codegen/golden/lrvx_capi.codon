@@ -168,6 +168,7 @@ from C import lrvx_binary_log_recorder_hook_as_recorder(cobj) -> cobj
 from C import lrvx_binary_log_recorder_hook_add_symbol(cobj, u32, cobj, cobj, cobj, i8, i8)
 from C import lrvx_binary_log_recorder_hook_flush(cobj)
 from C import lrvx_binary_log_recorder_hook_stats(cobj) -> cobj
+from C import lrvx_binary_log_recorder_hook_errors(cobj) -> u64
 
 # ── capi_diagnostics ──
 from C import lrvx_capi_abi_version() -> u32

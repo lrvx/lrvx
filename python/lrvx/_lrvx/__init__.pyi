@@ -478,7 +478,7 @@ class BinaryLogRecorderHook:
         """
     def add_symbol(self, symbol_id: typing.SupportsInt | typing.SupportsIndex, name: str, base: str = '', quote: str = '', price_precision: typing.SupportsInt | typing.SupportsIndex = 8, qty_precision: typing.SupportsInt | typing.SupportsIndex = 8) -> None:
         """
-        Register a symbol for recording metadata
+        Register a symbol for recording metadata. Raises LrvxError E_INPUT_004 when the id is that of another symbol, in this recording or in the metadata.json of the segments that are in output_dir already.
         """
     def close(self) -> None:
         """
@@ -494,7 +494,7 @@ class BinaryLogRecorderHook:
         """
     def stats(self) -> dict:
         """
-        Return recorder statistics as a dict
+        Return recorder statistics as a dict, over all runs. errors counts the events that were refused, and is at least 1 when anything else did not reach the disk; look at it after close(), which does not raise.
         """
 class Bollinger:
     def __init__(self, period: typing.SupportsInt | typing.SupportsIndex = 20, multiplier: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> None:
@@ -731,7 +731,7 @@ class DataWriter:
         """
     def close(self) -> None:
         """
-        Close the writer and finalize all segments
+        Close the writer and finalize all segments. Raises as flush() does
         """
     def current_segment_path(self) -> str:
         """
@@ -739,7 +739,7 @@ class DataWriter:
         """
     def flush(self) -> None:
         """
-        Flush buffered data to disk
+        Flush buffered data to disk. Raises LrvxError E_IO_002 when some of the events did not reach it
         """
     def stats(self) -> dict:
         """
@@ -2813,7 +2813,7 @@ class Runner:
         ...
     def drain(self) -> None:
         """
-        Return once every strategy has been handed everything published so far (trades, books, bars, order events) and whatever those callbacks published in turn. A threaded runner's barrier; a synchronous runner has nothing queued and returns at once, as does a runner that is not started. Never call it from a strategy callback.
+        Return once every strategy has been handed everything published so far (trades, books, bars, order events) and whatever those callbacks published in turn. A threaded runner's barrier; a synchronous runner has nothing queued and returns at once, as does a runner that is not started. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback.
         """
     def on_bar(self, symbol: typing.Any, open: typing.SupportsFloat | typing.SupportsIndex, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex, volume: typing.SupportsFloat | typing.SupportsIndex = 0.0, buy_volume: typing.SupportsFloat | typing.SupportsIndex = 0.0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, end_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0, close_reason: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
@@ -2868,7 +2868,9 @@ class Runner:
     def start(self) -> None:
         ...
     def stop(self) -> None:
-        ...
+        """
+        Stop the runner: wait for the callbacks in progress, then call on_stop, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for on_stop. A threaded runner may drop the market data still queued; stop the feed and call drain() first to have it delivered.
+        """
     def trace_fill(self, order_id: typing.SupportsInt | typing.SupportsIndex, fill_id: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, fee: typing.SupportsFloat | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, side: typing.SupportsInt | typing.SupportsIndex, liquidity: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
     def trace_order_event(self, order_id: typing.SupportsInt | typing.SupportsIndex, parent_signal_id: typing.SupportsInt | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, event_kind: typing.SupportsInt | typing.SupportsIndex, side: typing.SupportsInt | typing.SupportsIndex, order_type: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, flags: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
@@ -3787,6 +3789,14 @@ class VenueExecutor:
     def on_trade_qty(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None:
         """
         Feed a trade tick with quantity (enables queue-fill simulation).
+        """
+    def record_order_events(self, action: collections.abc.Callable) -> list:
+        """
+        Call `action` and return the order events it caused, in order, as a list of dicts with `order_id`, `symbol`, `status` (`ACCEPTED`, `FILLED`, `CANCELED`, `REJECTED`, `REJECTED_RATE_LIMIT`, ...), `reason` (why the venue refused, may be empty) and `timestamp_ns`. Changes of the queue or market position of a resting order are left out.
+        """
+    def reset(self) -> None:
+        """
+        Drop orders, fills, the market state and everything else a run leaves behind. The configuration stays, and the rate limit starts again as it was installed. The clock is not touched: set it with VenueStack.clock().reset().
         """
     def set_rate_limit_policy(self, policy: RateLimitPolicy) -> None:
         ...

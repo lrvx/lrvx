@@ -7,30 +7,38 @@
  * license information.
  */
 
-// BinaryLogWriter::failed(): whether everything the writer was given reached
-// its file.
+// BinaryLogWriter::failed() and failure(): whether everything the writer was
+// given reached its files, and what went wrong first when it did not.
 //
 // An event sits in the stdio buffer, and in the block buffer of a compressed
 // segment, after writeTrade has returned true. A full disk may show only on
 // the flush or the close, and neither returns anything.
 
 #include "lrvx/replay/binary_format_v1.h"
+#include "lrvx/replay/recording_metadata.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
+#include "support/captured_log.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cerrno>
 #include <csignal>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
 
 using namespace lrvx::replay;
+using lrvx::test_support::CapturedLog;
 
 namespace
 {
@@ -76,6 +84,24 @@ class WriterFailedTest : public ::testing::Test
   std::filesystem::path _dir;
 };
 
+bool contains(const std::string& text, const std::string& what)
+{
+  return text.find(what) != std::string::npos;
+}
+
+void put(const std::filesystem::path& path, const std::string& text)
+{
+  std::ofstream(path, std::ios::binary) << text;
+}
+
+RecordingMetadata bitcoin()
+{
+  RecordingMetadata m;
+  m.exchange = "bybit";
+  m.symbols = {{1, "BTCUSDT", "BTC", "USDT", 2, 5}};
+  return m;
+}
+
 TEST_F(WriterFailedTest, StaysFalseOnAGoodFile)
 {
   for (const auto compression : kCompressions)
@@ -94,6 +120,7 @@ TEST_F(WriterFailedTest, StaysFalseOnAGoodFile)
     EXPECT_FALSE(w.failed());
     w.close();
     EXPECT_FALSE(w.failed());
+    EXPECT_EQ(w.failure(), "");
   }
 }
 
@@ -104,6 +131,7 @@ TEST_F(WriterFailedTest, StaysFalseOnAWriterThatWasGivenNothing)
   EXPECT_FALSE(w.failed());
   w.close();
   EXPECT_FALSE(w.failed());
+  EXPECT_EQ(w.failure(), "");
 }
 
 TEST_F(WriterFailedTest, StaysFalseAcrossRotations)
@@ -121,6 +149,7 @@ TEST_F(WriterFailedTest, StaysFalseAcrossRotations)
     w.close();
     EXPECT_GT(w.stats().segments_created, 1u);
     EXPECT_FALSE(w.failed());
+    EXPECT_EQ(w.failure(), "");
   }
 }
 
@@ -133,17 +162,97 @@ TEST_F(WriterFailedTest, ASegmentThatCannotBeOpened)
     std::filesystem::create_directory(_dir / cfg.output_filename);
     BinaryLogWriter w(cfg);
     EXPECT_FALSE(w.failed());
+    EXPECT_EQ(w.failure(), "");
     EXPECT_FALSE(w.writeTrade(trade(0)));
     EXPECT_TRUE(w.failed());
+    EXPECT_TRUE(contains(w.failure(), (_dir / cfg.output_filename).string())) << w.failure();
     w.close();
     EXPECT_TRUE(w.failed());
   }
 }
 
+// The directory is a file by then, so that no segment and no metadata.json can
+// be written.
+TEST_F(WriterFailedTest, TheFirstFailureStaysAndIsLoggedOnce)
+{
+  const CapturedLog log;
+  const auto dir = _dir / "tape";
+  auto cfg = config(CompressionType::None);
+  cfg.output_dir = dir;
+  cfg.metadata = bitcoin();
+  BinaryLogWriter w(cfg);
+  std::filesystem::remove_all(dir);
+  put(dir, "not a directory");
+  EXPECT_FALSE(w.writeTrade(trade(0)));
+  const std::string first = w.failure();
+  EXPECT_TRUE(contains(first, (dir / cfg.output_filename).string())) << first;
+#ifndef _WIN32
+  EXPECT_TRUE(contains(first, std::generic_category().message(ENOTDIR))) << first;
+#endif
+
+  EXPECT_FALSE(w.writeTrade(trade(1)));
+  w.flush();
+  EXPECT_NO_THROW(w.close());
+  EXPECT_NO_THROW(w.close());
+  EXPECT_EQ(w.failure(), first);
+  const auto errors = log.errors();
+  ASSERT_EQ(errors.size(), 1u);
+  EXPECT_TRUE(contains(errors[0], first)) << errors[0];
+}
+
+TEST_F(WriterFailedTest, AMetadataFileThatCannotBeWritten)
+{
+  for (const bool at_close : {false, true})
+  {
+    SCOPED_TRACE(at_close ? "at close" : "at the first event");
+    const auto dir = _dir / (at_close ? "close" : "event");
+    const auto file = RecordingMetadata::metadataPath(dir);
+    auto cfg = config(CompressionType::None);
+    cfg.output_dir = dir;
+    cfg.metadata = bitcoin();
+    const CapturedLog log;
+    std::optional<BinaryLogWriter> w;
+    w.emplace(cfg);
+    if (at_close)
+    {
+      EXPECT_TRUE(w->writeTrade(trade(0)));
+      EXPECT_FALSE(w->failed());
+      std::filesystem::remove(file);
+    }
+    std::filesystem::create_directory(file);
+    put(file / "note.txt", "mine");
+    w->writeTrade(trade(1));
+    EXPECT_NO_THROW(w->close());
+    EXPECT_TRUE(w->failed());
+    EXPECT_TRUE(contains(w->failure(), file.string())) << w->failure();
+    EXPECT_EQ(log.errors().size(), 1u);
+    EXPECT_TRUE(std::filesystem::exists(file / "note.txt"));
+    EXPECT_EQ(w->stats().trades_written, at_close ? 2u : 1u);
+  }
+}
+
+// The destructor closes the recording and must not throw either: an exception
+// that leaves it ends the program.
+TEST_F(WriterFailedTest, TheDestructorOfAWriterThatCannotWrite)
+{
+  auto cfg = config(CompressionType::None);
+  cfg.metadata = bitcoin();
+  const auto file = RecordingMetadata::metadataPath(_dir);
+  const CapturedLog log;
+  {
+    BinaryLogWriter w(cfg);
+    EXPECT_TRUE(w.writeTrade(trade(0)));
+    std::filesystem::remove(file);
+    std::filesystem::create_directory(file);
+    put(file / "note.txt", "mine");
+  }
+  EXPECT_EQ(CapturedLog::mentioning(log.errors(), file.string()), 1u);
+}
+
 #ifndef _WIN32
 // Makes every write past `bytes` of a file fail while it lives. The limit is
-// the whole process's, so nothing is printed and nothing else is written under
-// it.
+// the whole process's, so nothing is printed, the failure the writer logs
+// included, and nothing else is written under it.
 class FileSizeCap
 {
  public:
@@ -175,6 +284,7 @@ TEST_F(WriterFailedTest, AWriteThatOverflowsTheBuffers)
   for (const auto compression : kCompressions)
   {
     SCOPED_TRACE(nameOf(compression));
+    const CapturedLog log;
     BinaryLogWriter w(config(compression));
     bool capped = false;
     {
@@ -187,17 +297,23 @@ TEST_F(WriterFailedTest, AWriteThatOverflowsTheBuffers)
     }
     ASSERT_TRUE(capped);
     EXPECT_TRUE(w.failed());
+    const std::string first = w.failure();
+    EXPECT_TRUE(contains(first, "Cannot write " + w.currentSegmentPath().string())) << first;
+    EXPECT_TRUE(contains(first, std::generic_category().message(EFBIG))) << first;
     // The disk having room again does not bring the lost events back.
     w.writeTrade(trade(3000));
     w.flush();
     EXPECT_TRUE(w.failed());
     w.close();
     EXPECT_TRUE(w.failed());
+    EXPECT_EQ(w.failure(), first);
+    EXPECT_EQ(log.errors().size(), 1u);
   }
 }
 
 TEST_F(WriterFailedTest, AFlushThatFails)
 {
+  const CapturedLog log;
   for (const auto compression : kCompressions)
   {
     SCOPED_TRACE(nameOf(compression));
@@ -217,6 +333,8 @@ TEST_F(WriterFailedTest, AFlushThatFails)
     }
     ASSERT_TRUE(capped);
     EXPECT_TRUE(w.failed());
+    EXPECT_TRUE(contains(w.failure(), w.currentSegmentPath().string())) << w.failure();
+    EXPECT_TRUE(contains(w.failure(), std::generic_category().message(EFBIG))) << w.failure();
     w.close();
     EXPECT_TRUE(w.failed());
   }
@@ -224,6 +342,7 @@ TEST_F(WriterFailedTest, AFlushThatFails)
 
 TEST_F(WriterFailedTest, ACloseThatFails)
 {
+  const CapturedLog log;
   for (const auto compression : kCompressions)
   {
     uint64_t whole = 0;
@@ -243,7 +362,9 @@ TEST_F(WriterFailedTest, ACloseThatFails)
     {
       SCOPED_TRACE(std::string(nameOf(compression)) + ", room for " + std::to_string(cap) +
                    " of " + std::to_string(whole) + " bytes");
-      BinaryLogWriter w(config(compression));
+      auto again = config(compression);
+      again.replace_existing = true;
+      BinaryLogWriter w(again);
       for (int i = 0; i < 20; ++i)
       {
         ASSERT_TRUE(w.writeTrade(trade(i)));
@@ -257,12 +378,15 @@ TEST_F(WriterFailedTest, ACloseThatFails)
       }
       ASSERT_TRUE(capped);
       EXPECT_TRUE(w.failed());
+      EXPECT_TRUE(contains(w.failure(), (_dir / again.output_filename).string())) << w.failure();
+      EXPECT_TRUE(contains(w.failure(), std::generic_category().message(EFBIG))) << w.failure();
     }
   }
 }
 
 TEST_F(WriterFailedTest, ASegmentLostOnRotationIsNotForgottenInTheNext)
 {
+  const CapturedLog log;
   auto cfg = config(CompressionType::None);
   cfg.max_segment_bytes = 2000;
   BinaryLogWriter w(cfg);
@@ -273,6 +397,7 @@ TEST_F(WriterFailedTest, ASegmentLostOnRotationIsNotForgottenInTheNext)
   }
   ASSERT_EQ(w.stats().segments_created, 1u);
   EXPECT_FALSE(w.failed());
+  const auto lost = w.currentSegmentPath();
   bool capped = false;
   {
     FileSizeCap limit(500);
@@ -283,10 +408,13 @@ TEST_F(WriterFailedTest, ASegmentLostOnRotationIsNotForgottenInTheNext)
   w.writeTrade(trade(kFits + 1));
   w.close();
   EXPECT_TRUE(w.failed());
+  ASSERT_NE(w.currentSegmentPath(), lost);
+  EXPECT_TRUE(contains(w.failure(), lost.string())) << w.failure();
 }
 
 TEST_F(WriterFailedTest, AMovedWriterKeepsTheAnswer)
 {
+  const CapturedLog log;
   BinaryLogWriter bad(config(CompressionType::None));
   ASSERT_TRUE(bad.writeTrade(trade(0)));
   bool capped = false;
@@ -297,9 +425,12 @@ TEST_F(WriterFailedTest, AMovedWriterKeepsTheAnswer)
   }
   ASSERT_TRUE(capped);
   ASSERT_TRUE(bad.failed());
+  const std::string why = bad.failure();
+  EXPECT_NE(why, "");
 
   BinaryLogWriter constructed(std::move(bad));
   EXPECT_TRUE(constructed.failed());
+  EXPECT_EQ(constructed.failure(), why);
 
   auto other = config(CompressionType::None);
   other.output_filename = "other.lrvx";
@@ -307,6 +438,7 @@ TEST_F(WriterFailedTest, AMovedWriterKeepsTheAnswer)
   EXPECT_FALSE(assigned.failed());
   assigned = std::move(constructed);
   EXPECT_TRUE(assigned.failed());
+  EXPECT_EQ(assigned.failure(), why);
 }
 #endif
 

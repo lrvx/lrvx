@@ -123,6 +123,10 @@ params = lrvx.calibrate_svi(log_moneyness=[-0.4, -0.2, 0.0, 0.2, 0.4],
 params["rho"]  # skew of the fitted slice
 ```
 
+`calibrate_svi` raises `ValueError` when the two lists have different lengths, when
+there are fewer than five points, and when a value is NaN or infinite or a variance
+is negative. The message has the two lengths or the index of the bad value.
+
 Stack slices into a surface and read an implied vol at any strike and expiry. The
 surface interpolates in total-variance space and can check itself for calendar
 arbitrage:

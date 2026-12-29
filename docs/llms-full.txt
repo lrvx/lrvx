@@ -319,6 +319,7 @@ runner.start()
 runner.on_trade(btc, price, qty, is_buy, ts_ns)
 runner.on_book_snapshot(btc, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 
+runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
 
@@ -335,6 +336,8 @@ print(stats["return_pct"], stats["sharpe_ratio"], stats["max_drawdown_pct"])
 The constructor takes `(registry, fee_rate=0.0004, initial_capital=100000.0)` — nothing else. Flat fee rate, no funding, no liquidation, no rate limits, no queue position. Useful for an indicator sanity check; not enough for a decision about real capital.
 
 `run_csv` reads OHLCV **bars**: one header line, then `timestamp,open,high,low,close,volume`. Only the timestamp and close columns are used; each bar is replayed as one trade, so `on_trade` fires and `on_bar` does not. Timestamps below `1e12` are treated as seconds and scaled to nanoseconds, because a raw CSV column's unit is genuinely unknown. `run_ohlcv(ts, close, symbol)` and `run_bars(...)` (full OHLC, fires `on_bar`) are both different: `ts` and `start_time_ns` / `end_time_ns` are nanoseconds by contract — the same contract the C ABI, Node, and Codon bindings use for the same calls — so they are used exactly as given, with no unit guessing at all. Other entry points: `run_tape(path)` and `run_tapes(paths)` replay `.lrvx` tapes tick by tick (`on_trade`), `run_tape_bars(path, interval_seconds=..., symbol=...)` replays a tape as time bars (`on_bar`, `run_bars`' fill rules), and `run_tape_bars_on_ticks(path, interval_seconds=..., symbol=...)` shows the strategy the same bars while the executor fills on the tape's prints.
+
+`run_csv` stops at the first bad row and raises `lrvx.LrvxError` with the file path, line number and reason. Rows need at least six columns. A five-column header lets you omit volume. The timestamp must be a whole number that fits after conversion to nanoseconds. A trailing decimal fraction of zeros is allowed (`1700000000.0`). Fractional timestamps such as `1700000000.5` are rejected. The close must be finite and fit as a positive price at eight decimal places. The first physical line is skipped even if it is empty. Blank lines between rows, extra columns, surrounding spaces and CRLF line endings are accepted. `Engine.load_csv` reads all six columns and also checks that each other price is positive and volume is finite, in range and nonnegative.
 
 Returns a plain dict. Keys: `total_trades`, `winning_trades`, `losing_trades`, `initial_capital`, `final_capital`, `total_pnl`, `total_fees`, `net_pnl`, `gross_profit`, `gross_loss`, `max_drawdown`, `max_drawdown_pct`, `win_rate`, `profit_factor`, `sharpe_ratio`, `sortino_ratio`, `calmar_ratio`, `return_pct`, `unrealized_pnl`, `final_equity`. A position still open when the data ends is valued at the last price the run replayed for its symbol (a bar's close on bar replay, the last trade on tick replay; book records do not move it): `unrealized_pnl` is that valuation, with no exit fee, and `final_equity` is `initial_capital + net_pnl + unrealized_pnl`. `net_pnl`, `final_capital` and `return_pct` count closed trades only, and `open_positions()` lists what was left open. `Engine.run` returns a `Stats` object carrying the same two fields.
 
@@ -624,6 +627,7 @@ runner.start();
 runner.onTrade(btc, price, qty, isBuy, tsNs);
 runner.onBookSnapshot(btc, bidPrices, bidQtys, askPrices, askQtys, tsNs);
 
+await runner.drain();  // threaded: wait for the callbacks still queued
 runner.stop();
 ```
 
@@ -766,13 +770,15 @@ cmake --build build
 
 Produces `build/src/capi/liblrvx_capi.so` and the example binaries in `build/codon/`.
 
-Compile a strategy:
+Compile a strategy from the root of the repository. `LIBRARY_PATH` tells the
+linker where `liblrvx_capi` is, and `CODON_PATH` tells Codon where the `lrvx`
+module is:
 
 ```bash
-codon build -exe \
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe \
   -o my_strategy \
-  -L build/src/capi \
-  -llrvx_capi \
+  -l lrvx_capi \
   my_strategy.codon
 ```
 
@@ -870,6 +876,7 @@ runner.start()
 runner.on_trade(int(btc), price, qty, True, ts_ns)
 runner.on_book_snapshot(int(btc), bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 
+runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
 
@@ -2062,10 +2069,10 @@ class SmaCrossover(Strategy):
 ## Step 2: Compile to Native Binary
 
 ```bash
-codon build -exe \
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe \
   -o my_sma_strategy \
-  -L build/src/capi \
-  -llrvx_capi \
+  -l lrvx_capi \
   my_sma_strategy.codon
 ```
 
@@ -3054,7 +3061,8 @@ std::unique_ptr<CustomBusRecorder> attachRecorder(lrvx::TradeBus& tradeBus,
 | Option | Default | Description |
 |--------|---------|-------------|
 | `output_dir` | Required | Directory for segment files |
-| `output_filename` | Auto | Override auto-generated filename |
+| `output_filename` | Auto | Override auto-generated filename; a file with that name is an error |
+| `replace_existing` | false | Write over a file named `output_filename` |
 | `max_segment_bytes` | 256 MB | Rotate to new file at this size |
 | `buffer_size` | 64 KB | Write buffer size |
 | `sync_on_rotate` | true | fsync before starting new segment |
@@ -3158,7 +3166,8 @@ hook.addSymbol(sym);
 
 // Attach via lrvx_runner_set_market_data_recorder (see the C-API
 // recorder-hook section); start/stop fire automatically with the
-// runner. metadata.json is written on stop().
+// runner. metadata.json is there from the first event on, and complete
+// after stop().
 ```
 
 ### Manual Metadata with BinaryLogWriter
@@ -3178,8 +3187,17 @@ config.metadata = meta;
 BinaryLogWriter writer(config);
 writer.addSymbol({.symbol_id = 1, .name = "ETHUSDT"});
 // ... write events ...
-writer.close();  // Saves metadata.json
+writer.close();  // Completes metadata.json
 ```
+
+### Recording into the same directory again
+
+A recording into a directory that holds segments adds its symbols to the
+`metadata.json` there, so a recorder may be restarted into the same
+directory. The ids have to mean the same symbols: an id that already
+stands for another one is refused before anything is recorded
+([`E_INPUT_004`](../errors/E_INPUT_004.md)). Use a directory per exchange
+and market.
 
 ## Monitoring recording
 
@@ -3729,8 +3747,9 @@ node docs/examples/node_backtest_vs_live.js
 The same `SMAStrategy` class runs in backtest, synchronous live, and threaded live modes. Identical logic to the [Python example](python-backtest-vs-live.md), compiled to native.
 
 ```bash
-codon build -exe -o build/codon/codon_backtest_vs_live \
-  -L build/src/capi -llrvx_capi docs/examples/codon_backtest_vs_live.codon
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe -o build/codon/codon_backtest_vs_live \
+  -l lrvx_capi docs/examples/codon_backtest_vs_live.codon
 
 DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \
   ./build/codon/codon_backtest_vs_live
@@ -3750,8 +3769,9 @@ DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \
 Exercises the Codon API end-to-end on synthetic data: streaming indicators, `SimulatedExecutor`, position tracking, order books, volume profile, footprint bars, statistics. No CSV required.
 
 ```bash
-codon build -exe -o build/codon/codon_full_backtest \
-  -L build/src/capi -llrvx_capi docs/examples/codon_full_backtest.codon
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe -o build/codon/codon_full_backtest \
+  -l lrvx_capi docs/examples/codon_full_backtest.codon
 
 DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \
   ./build/codon/codon_full_backtest
@@ -4133,12 +4153,9 @@ namespace for that strategy's order ids, which number from 1 within each
 strategy. Duplicate ids mean duplicate order ids, which the executor and the
 order tracker cannot tell apart. The bindings assign ids for you.
 
-Allocate a C++ `Strategy` on the heap. It holds 256 per-symbol context slots by
-value and each one carries a full 512-level book, so the object comes to about
-2 MB in a release build and about 4 MB in a checked one. Two in the same
-function overrun a default 8 MB stack wherever scale checks are on, and the
-overflow lands in the constructor prologue before a single line of the strategy
-has run. The bindings allocate for you.
+A strategy costs memory for the symbols it uses: about 8 KB each for the
+context, most of it a 512-level book, on top of about 17 KB for the strategy
+itself. A sweep can hold thousands of them.
 
 `unrealized_pnl` is measured against the average entry price the attached
 position manager reports. A manager that keeps no cost basis reports none, and
@@ -7114,7 +7131,7 @@ Bars are supplied as plain float64 arrays, not a structured array. Only `close` 
 
     ```python
     g.indicator("ema50", lrvx.EMA(50), source="close")
-    # equivalent to add_node("ema50", [], lambda gr, sym: ind.compute(gr.close(sym)))
+    # same values as add_node("ema50", [], lambda gr, sym: ind.compute(gr.close(sym)))
     ```
 
     `indicator()` only fits indicators whose `compute()` takes one series; multi-input
@@ -7161,6 +7178,13 @@ Bars are supplied as plain float64 arrays, not a structured array. Only `close` 
           out[i] = (atr[i] > 0 && !std::isnan(slope[i])) ? slope[i] / atr[i] : 0.0;
         return out;
     });
+    ```
+
+    For an indicator that reads one series of the bars there is `addIndicator`:
+
+    ```cpp
+    g.addIndicator("ema50", EMA(50));                       // over close
+    g.addIndicator("high20", Highest(20), BarField::High);
     ```
 
 ## Computing
@@ -7221,11 +7245,16 @@ When new data arrives, call `set_bars` (or `invalidate`) and the next `require()
 
 `StreamingIndicatorGraph` appends bars one at a time instead of setting a whole series. `step()` pushes a bar and invalidates that symbol; `current()` returns the latest value of a node (NaN before warm-up or after a reset); `bar_count()` reports how many bars are buffered; `reset()` / `reset_all()` drop the buffered bars.
 
-`current()` raises for a name or a dependency that was never added (`E_GRAPH_001`) and for nodes that depend on each other in a circle (`E_GRAPH_002`), as `require()` does, so a misspelled name does not look like a warm-up that never ends. NaN means that there are no bars, that the node has not warmed up, or that a compute function threw. In the C API `lrvx_indicator_graph_current()` returns NaN for these errors, too, and `lrvx_last_error_message()` has the reason.
+`current()` raises for a name or a dependency that was never added (`E_GRAPH_001`) and for nodes that depend on each other in a circle (`E_GRAPH_002`), as `require()` does, so a misspelled name does not look like a warm-up that never ends. NaN means that there are no bars, that the node has not warmed up, or that a compute function threw. In the C API `lrvx_indicator_graph_current()` returns NaN for these errors, too, and `lrvx_last_error_message()` has the reason; call `lrvx_clear_last_error()` before it to tell such an error from "no value yet".
 
 `add_node()` with a name that already exists replaces the node and drops the cached results, so the next `current()` or `require()` uses the new one.
 
 Node definitions are the same as the batch graph — the compute function still returns the full array, and `current()` takes its last element. A batch graph fed the same closes produces the same value in its last slot.
+
+What a bar costs depends on how the node is defined:
+
+- A node added with `add_node` / `addNode` runs its function over the whole history after every bar, so each bar costs more than the one before it.
+- A node added with `indicator()` in Python or `addIndicator()` in C++ computes the new bar only, however long the history is. In Python this holds for the single-input indicators of the library over `close`, `high`, `low` or `volume`; an indicator class of your own, or any other source, is computed over the whole history.
 
 === "Python"
 
@@ -9971,7 +10000,7 @@ the pool-vs-bus sizing rule.
 
 # Continuous Integration
 
-lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS runs nightly and on request, see [macOS](#macos-nightly-and-on-request).
+lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS and the Windows build with link-time optimisation run nightly and on request, see [Nightly and on request](#nightly-and-on-request). A pull request that changes no C++ runs only the jobs that can see its change, see [Pull requests without C++](../contributors/ci-pipeline.md#pull-requests-without-c).
 
 ## CI Matrix
 
@@ -9981,9 +10010,10 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | `verify-docs-current` | ubuntu-latest | - | - | Regenerates indicator docs, `llms.txt` / `llms-full.txt`, and checks `node/index.d.ts` exports and class members against the C++ binding |
 | `linux-gcc` | Ubuntu 24.04 | GCC 14 | Release | Main Linux build |
 | `linux-clang` | Ubuntu 24.04 | Clang 18 + libc++ | Release | Clang with libc++ standard library |
-| `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan and UBSan for memory/UB detection |
+| `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan, UBSan and TSan: memory errors, undefined behavior, data races |
 | `macos` | macOS latest | Apple Clang | Release | macOS compatibility, with UBSan (nightly, or by label) |
-| `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain |
+| `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain, without link-time optimisation |
+| `windows-lto` | Windows latest | MSVC | Release | The same with link-time optimisation, as in the released packages (nightly, or by label) |
 | `windows-clang-cl` | Windows latest | Clang-CL | Release | Windows with Clang frontend |
 | `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | Weekly CPU affinity tests (scheduled) |
 | `connectors-build` | Ubuntu 24.04 | GCC 14 | Release | Native exchange connectors module |
@@ -9992,31 +10022,35 @@ A second workflow, `.github/workflows/build-matrix.yml`, configures and builds o
 
 ## Build Configuration
 
-All builds use **Release mode only**. Debug builds are intentionally excluded because:
+All builds except `sanitizers` use **Release mode only**. Debug builds are intentionally excluded because:
 
-1. Sanitizers (ASan, UBSan) catch memory and undefined behavior issues better than Debug assertions
+1. Sanitizers catch memory errors, undefined behavior and data races better than Debug assertions
 2. Release mode tests the actual production code path
 3. Reduces CI time and resource usage
 
 ## Sanitizers
 
-The `sanitizers` job runs with both AddressSanitizer and UndefinedBehaviorSanitizer:
+The `sanitizers` job runs the test suite once under each of three sanitizers:
 
 ```yaml
 matrix:
-  sanitizer: [address, undefined]
+  sanitizer: [address, undefined, thread]
 ```
 
 | Sanitizer | Detects |
 |-----------|---------|
 | AddressSanitizer | Buffer overflows, use-after-free, memory leaks |
 | UndefinedBehaviorSanitizer | Signed overflow, null pointer dereference, alignment issues |
+| ThreadSanitizer | Data races, lock-order inversions |
+
+The builds are not optimised, except for ThreadSanitizer, which gets `-O1`: without it the suite is several times slower.
 
 Sanitizer options:
 
 ```
 ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
-UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
+TSAN_OPTIONS: halt_on_error=0:exitcode=66:second_deadlock_stack=1
 ```
 
 ## Weekly Affinity Tests
@@ -10027,16 +10061,25 @@ CPU affinity tests run weekly (Sunday 3:00 UTC) because:
 - GitHub runners don't have isolated cores for reliable affinity testing
 - Tests verify the affinity API works, not that it improves performance
 
-## macOS: nightly and on request
+## Nightly and on request
 
-`.github/workflows/macos.yml` builds the project and runs the tests on macOS every night at 5:23 UTC, on `main`. It is not one of the checks that a pull request has to pass, because GitHub often has no free macOS machine.
+Besides the benchmarks, two jobs run on `main` every night. They are not among the checks that a pull request has to pass.
 
-To run it on a pull request, a maintainer adds the `macos` label: the job starts at once and repeats on every later push. If your change touches the build files, sockets, threads or code under `__APPLE__`, ask for the label in the pull request.
+| Workflow | Time, UTC | Label | What it runs | Why it does not run on every push |
+|----------|-----------|-------|--------------|-----------------------------------|
+| `.github/workflows/windows-lto.yml` | 4:23 | `windows-lto` | The tests on MSVC with `/GL` + `/LTCG` | Linking about 280 executables with link-time optimisation takes 15 to 18 minutes, and no cache helps |
+| `.github/workflows/macos.yml` | 5:23 | `macos` | The tests on macOS | GitHub often has no free macOS machine |
 
-To run it on a branch of the repository:
+To run one of them on a pull request, a maintainer adds its label: the job starts at once and repeats on every later push. Ask for the label in the pull request if your change touches:
+
+- `macos`: the build files, sockets, threads or code under `__APPLE__`;
+- `windows-lto`: the build options of MSVC, or code that behaves differently in the released Windows packages than in a local build.
+
+To run one on a branch of the repository:
 
 ```bash
 gh workflow run macos.yml --ref <branch>
+gh workflow run windows-lto.yml --ref <branch>
 ```
 
 ## Running CI Locally
@@ -10060,7 +10103,7 @@ cmake -B build -G Ninja \
   -DLRVX_ENABLE_BACKTEST=ON
 
 cmake --build build -j$(nproc)
-ctest --output-on-failure --test-dir build
+ctest --output-on-failure --test-dir build -j$(nproc)
 ```
 
 ### Build with Sanitizers
@@ -10074,7 +10117,7 @@ cmake -B build -G Ninja \
   -DLRVX_BUILD_TESTS=ON
 
 cmake --build build
-ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 ctest --output-on-failure --test-dir build
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 ctest --output-on-failure --test-dir build -j$(nproc)
 ```
 
 ## Dependencies
@@ -10393,7 +10436,7 @@ hosting; nothing leaves the machine.
 | `lookup_symbol` | Take any binding-local spelling (`LrvxBarData`, `BarData`, `lrvx_indicator_ema`, `ema`) and return what the symbol is called in C-API, Python, Node, and Codon. |
 | `list_bindings` | Enumerate the exports of one binding (capi, python, node, codon, quickjs). Substring filter and limit. |
 | `get_example` | Code from `docs/examples/` matching a topic (strategy, connector, indicator, event-handler, risk, backtest), optionally filtered by language. |
-| `scaffold_strategy` | Starter strategy class for Python or Node. Three kinds: bar-driven, trade-driven, hybrid. The Python output goes through `ast.parse` + `validate_strategy`; the Node output goes through `node --check`. CI fails if either breaks, so templates can't quietly rot. |
+| `scaffold_strategy` | Starter strategy class for Python or Node. Three kinds: bar-driven, trade-driven, hybrid. The Python output goes through `ast.parse` + `validate_strategy`; the Node output goes through `node --check`, and CI runs the Node and QuickJS strategies until they open and close a position. CI fails if one breaks, so templates can't quietly rot. |
 | `docs_search` | Top-k FTS5 search over the docs. The index is built from an allowlist of roots; private trackers and `CLAUDE.md` are not in that allowlist. |
 | `run_backtest` | Run a Python strategy against a CSV dataset in a sandboxed subprocess. Caps CPU, memory, and output size; wall-clock timeout. **MVP sandbox** — caps resources but does not isolate filesystem or network. Treat the same way as any untrusted Python; use nsjail / firejail / Docker for production. |
 | `compute_indicator` | Run one lrvx indicator over a list of floats, or over several named lists for one that takes more (`{"high": [...], "low": [...], "close": [...]}` for `ATR`). Accepts class-form (`EMA`) or function-form (`ema`) names and forwards extra kwargs to the constructor. Input capped at 1 MiB. Needs `lrvx` installed (`pip install "lrvx-mcp[lrvx]"`). |
@@ -12940,6 +12983,8 @@ Executor handed out by VenueStack.executor(). Same simulated
 - `on_bar(self, symbol: typing.SupportsInt | typing.SupportsIndex, close_price: typing.SupportsFloat | typing.SupportsIndex) -> None`
 - `on_trade(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None`
 - `on_trade_qty(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None`
+- `record_order_events(self, action: collections.abc.Callable) -> list`
+- `reset(self) -> None`
 - `set_rate_limit_policy(self, policy: RateLimitPolicy) -> None`
 - `set_venue_availability(self, venue_availability: VenueAvailability) -> None`
 - `submit_order(self, id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, type: str = 'market', symbol: typing.SupportsInt | typing.SupportsIndex = 1, tif: str = 'gtc', reduce_only: bool = False, expires_at_ns: typing.SupportsInt | typing.SupportsIndex = 0, account_id: typing.SupportsInt | typing.SupportsIndex = 0, trigger: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None`
@@ -13395,7 +13440,8 @@ Backtest only.
 
 #### `on_start()` / `on_stop()`
 
-Lifecycle callbacks.
+Lifecycle callbacks. `on_stop` is the last callback of a run. In a threaded `Runner` market data
+published while `start()` runs may arrive before `on_start`.
 
 ### Order Emission — Shorthand
 
@@ -13604,7 +13650,7 @@ runner.stop()
 | `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy |
 | `replace_strategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `on_stop` fires, the bridge's internal state survives, the new strategy's `on_start` fires afterwards. WebSocket / gRPC connections are unaffected |
 | `start()` | Start the runner |
-| `stop()` | Stop the runner |
+| `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns=0)` | Inject an order book snapshot |
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
@@ -13667,12 +13713,13 @@ Which thread runs the callbacks depends on the runner:
 | Thread | the calling thread, inside `on_order_event` | the strategy's order-event consumer thread; `on_order_event` queues the event and returns |
 | Order among order events | as reported | as reported |
 | Order against market data | as called | after every trade, book and bar published before the report has been handed to that strategy; market data published after the report may arrive on either side of it |
-| Not started, or stopped | the calling thread | the calling thread; an event queued before `stop()` is delivered before `stop()` returns |
+| Not started, or stopped | the calling thread | the calling thread; an order event queued before `stop()` is delivered before `stop()` returns |
 
 `runner.drain()` returns once every strategy has been handed everything published so far and
 whatever those callbacks published in turn; it is the barrier for a feeder that needs a threaded
-strategy to have finished with one event before it sends the next. Never call it from a strategy
-callback.
+strategy to have finished with one event before it sends the next, and what to call before
+`stop()` when the last events matter. Stop the feed first: while it publishes faster than the
+callbacks run, there is always something left to wait for. Never call it from a strategy callback.
 
 An unknown side, status or order type raises `ValueError`. `CcxtBroker` calls it for
 every order the exchange reports: see [Order updates and fills](../../how-to/ccxt-adapter.md#order-updates-and-fills).
@@ -14344,7 +14391,7 @@ pnls = lrvx.trade_pnl(signal_long, signal_short, log_returns)
 
 ### `profit_factor(returns) -> float`
 
-Ratio of gross profit to gross loss. Values > 1.0 indicate profitability.
+Ratio of gross profit to gross loss. Values > 1.0 indicate profitability. A NaN in `returns` returns NaN.
 
 ```python
 pf = lrvx.profit_factor(returns)
@@ -14352,7 +14399,7 @@ pf = lrvx.profit_factor(returns)
 
 ### `win_rate(trade_pnls) -> float`
 
-Fraction of trades with positive PnL.
+Fraction of trades with positive PnL. A NaN in `trade_pnls` returns NaN.
 
 ```python
 wr = lrvx.win_rate(pnls)
@@ -15620,6 +15667,9 @@ writer = lrvx.DataWriter(
 `max_segment_mb=0` is the 256 MB default, for `DataWriter` and `BinaryLogRecorderHook` alike. It
 used to be a bound of zero bytes, which gave every event a segment of its own.
 
+`DataWriter` writes no `metadata.json`, so its tapes have no symbol names; `MergedTapeReader` needs
+one. Use `BinaryLogRecorderHook` for those.
+
 ### Methods
 
 #### `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side) -> bool`
@@ -15706,11 +15756,13 @@ pricing and moneyness, as opposed to `index_prices` (spot index); `bid_ivs` /
 
 #### `flush()`
 
-Flush buffered data to disk.
+Flush buffered data to disk. Raises `LrvxError`
+[`E_IO_002`](../../errors/E_IO_002.md) when some of the events did not reach
+it, with the file and the reason.
 
 #### `close()`
 
-Close the writer and finalize all segments.
+Close the writer and finalize all segments. Raises as `flush()` does.
 
 #### `stats() -> dict`
 
@@ -15763,7 +15815,10 @@ to merge.
 
 #### `add_symbol(symbol_id, name, base="", quote="", price_precision=8, qty_precision=8)`
 
-Register a symbol in the recording metadata.
+Register a symbol in the recording metadata. Raises `LrvxError`
+[`E_INPUT_004`](../../errors/E_INPUT_004.md) when the id is that of another
+symbol, in this recording or in the `metadata.json` of the segments that are
+in `output_dir` already.
 
 #### `flush()`
 
@@ -15786,7 +15841,18 @@ Path of the segment currently being written. Empty before `start()`.
 | `book_updates_written` | `int` | Book updates recorded |
 | `bytes_written` | `int` | Bytes written |
 | `segments_created` | `int` | Segments written |
-| `errors` | `int` | Writer rejections |
+| `errors` | `int` | Events that were refused, and at least 1 when anything else did not reach the disk. Look at it after `close()`, which does not raise |
+
+The numbers cover all runs of the hook.
+
+### Recording into the same directory again
+
+A second recording into a directory, after a restart for example, adds its
+symbols and counts to the `metadata.json` there. An id that would stand for two
+symbols, or another `exchange_name` or `instrument_type`, raises
+[`E_INPUT_004`](../../errors/E_INPUT_004.md) before anything is written.
+`metadata.json` is there from the first event on; until the recording ends its
+counts are 0, which means "not known".
 
 ------------------------------------------------------------------------------
 # Source: docs/reference/python/segment_ops.md
@@ -16609,7 +16675,7 @@ p_value = lrvx.permutation_test(group1, group2, num_permutations=10000)
 | `group2` | `float64[]` | — | Second sample |
 | `num_permutations` | `int` | `10000` | Number of permutation iterations |
 
-**Returns:** `float` — p-value (probability of observing the actual difference by chance).
+**Returns:** `float` — p-value (probability of observing the actual difference by chance). It is `(count + 1) / (num_permutations + 1)`, so it is never exactly 0. A NaN or an infinity in either group, an empty group or `num_permutations=0` returns NaN.
 
 ```python
 # Test if strategy returns are significantly different from random
@@ -16664,7 +16730,7 @@ lower, median, upper = lrvx.bootstrap_ci(data, confidence=0.95, num_samples=1000
 | `confidence` | `float` | `0.95` | Confidence level (e.g., 0.95 for 95%) |
 | `num_samples` | `int` | `10000` | Bootstrap iterations |
 
-**Returns:** `tuple[float, float, float]` — `(lower, median, upper)` bounds.
+**Returns:** `tuple[float, float, float]` — `(lower, median, upper)` bounds. A NaN or an infinity in `data`, a NaN `confidence` or `num_samples=0` returns NaN for all three. An empty `data` raises `LrvxError` (`E_LEN_002`).
 
 ```python
 # Estimate confidence interval for strategy Sharpe ratio
@@ -17013,7 +17079,8 @@ In threaded mode, events are published to a lock-free ring buffer and callbacks 
 | `addStrategy(strategy)` | Register a strategy object. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Throws when the engine refuses the strategy |
 | `replaceStrategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `onStop` fires before the swap, the new one's `onStart` after; bus subscriptions, in-flight orders and connections are untouched. Must be invoked on the V8 thread |
 | `start()` | Start the runner |
-| `stop()` | Stop and clean up |
+| `stop()` | Stop the runner; `onStop` is each strategy's last callback. A threaded runner may drop the market data still queued, and an order sent from a callback that runs after the call does not reach `onSignal`: `await drain()` first |
+| `drain()` | A promise that resolves once the callbacks have run for everything published before the call and the signals they emitted have reached `onSignal`. At once on a synchronous runner |
 | `onTrade(symbol, price, qty, isBuy, tsNs)` | Inject a trade tick |
 | `onBookSnapshot(symbol, bidPrices, bidQtys, askPrices, askQtys, tsNs)` | Inject an L2 snapshot |
 | `onBookTop(symbol, bid, ask, tsNs)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `{ price, qty }`; `null` means that side of the book is empty |
@@ -17929,10 +17996,10 @@ Inputs are `Float64Array`, except the signal arrays of `barReturns` / `tradePnl`
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `correlation(x, y)` | `number` | Pearson correlation |
-| `profitFactor(pnl)` | `number` | Gross profit / gross loss |
-| `winRate(pnl)` | `number` | Fraction of positive values |
-| `bootstrapCI(data, confidence?, samples?)` | `{ lower, median, upper }` | Bootstrap confidence interval (default: 0.95, 10000 samples) |
-| `permutationTest(group1, group2, samples?)` | `number` | Two-sample permutation p-value (default: 10000) |
+| `profitFactor(pnl)` | `number` | Gross profit / gross loss; `NaN` if `pnl` has a `NaN` |
+| `winRate(pnl)` | `number` | Fraction of positive values; `NaN` if `pnl` has a `NaN` |
+| `bootstrapCI(data, confidence?, samples?)` | `{ lower, median, upper }` | Bootstrap confidence interval (default: 0.95, 10000 samples); all three `NaN` if `data` has a `NaN` or an infinity, is empty or `samples` is 0, or `confidence` is `NaN` |
+| `permutationTest(group1, group2, samples?)` | `number` | Two-sample permutation p-value (default: 10000), `(count + 1) / (samples + 1)`; `NaN` if a group has a `NaN` or an infinity or is empty, or `samples` is 0 |
 | `barReturns(longSignals: Int8Array, shortSignals: Int8Array, logReturns)` | `Float64Array` | Per-bar returns given signal arrays |
 | `tradePnl(longSignals: Int8Array, shortSignals: Int8Array, logReturns)` | `Float64Array` | PnL per closed trade |
 
@@ -17959,6 +18026,11 @@ writer.close();
 `maxSegmentMb` of 0, or left out, is the 256 MB default; the same holds for
 `BinaryLogRecorderHook`. An explicit 0 used to be a bound of zero bytes, which gave every event a
 segment of its own.
+
+The constructor throws when the directory cannot be created, and `flush()` and `close()` throw when
+some of the events they were to write did not reach the disk, with the file and the reason
+(`Cannot write ./out/1714123456000000000.lrvx: No space left on device`). The writer stores no
+symbol names; use `BinaryLogRecorderHook` for a tape that `MergedTapeReader` is to read.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
@@ -18063,14 +18135,17 @@ console.log(hook.stats());
 
 | Method | Description |
 |--------|-------------|
-| `addSymbol(symbolId, name, base, quote, pricePrecision, qtyPrecision)` | Register a symbol in the recording metadata. |
+| `addSymbol(symbolId, name, base, quote, pricePrecision, qtyPrecision)` | Register a symbol in the recording metadata. Throws when the id is that of another symbol, in this recording or in the `metadata.json` of the segments that are in `outputDir` already ([`E_INPUT_004`](../../errors/E_INPUT_004.md)). |
 | `flush()` | Flush buffered bytes to disk. |
-| `stats()` | Returns `{ tradesWritten, bookUpdatesWritten, bytesWritten, segmentsCreated, errors }` as BigInts. |
+| `stats()` | Returns `{ tradesWritten, bookUpdatesWritten, bytesWritten, segmentsCreated, errors }` as BigInts, over all runs. `errors` counts the events that were refused, and is at least `1n` when anything else did not reach the disk; look at it after `runner.stop()`. |
 
 `exchangeName` is stamped into the tape manifest as `metadata.exchange` and is
 required for `MergedTapeReader` keying — tapes recorded without it refuse to
 merge. `instrumentType` is stamped as `metadata.instrument_type` (`"spot"`,
 `"perpetual"`, `"futures"`, `"option"`).
+
+A second recording into a directory adds its symbols and counts to the `metadata.json` there. The
+constructor throws when `exchangeName` or `instrumentType` is another than in that file.
 
 ---
 
@@ -18207,9 +18282,10 @@ class MyStrategy(Strategy):
             self.emit_market_buy(self._symbols[0], 1.0)
 ```
 
-Compile with:
+Compile with, from the root of the repository:
 ```bash
-codon build -exe -o my_strategy -llrvx_capi my_strategy.codon
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe -o my_strategy -l lrvx_capi my_strategy.codon
 ```
 
 ## Architecture
@@ -18327,7 +18403,8 @@ def on_bar(self, ctx: SymbolContext, bar: BarData):
 
 #### `on_start()` / `on_stop()`
 
-Lifecycle callbacks.
+Lifecycle callbacks. `on_stop` is the last callback of a run. In a threaded `Runner` market data
+published while `start()` runs may arrive before `on_start`.
 
 #### `on_fill(ctx: SymbolContext, ev: OrderEventData)`
 
@@ -19210,7 +19287,8 @@ Runner(registry: cobj, on_signal, threaded: bool = False)
 |--------|-------------|
 | `add_strategy(strategy)` | Register a strategy instance and install its event callbacks. A strategy constructed without a `strategy_id` is given one no other strategy on this runner holds; raises `ValueError` when the strategy's explicit id is already attached here |
 | `start()` | Start the runner |
-| `stop()` | Stop and clean up |
+| `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
+| `drain()` | Return once a threaded runner's strategies have been handed everything published so far. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback |
 | `on_trade(symbol, price, qty, is_buy, ts_ns)` | Push a trade tick |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)` | Push a full L2 snapshot |
 | `on_book_top(symbol, has_bid, bid_price, bid_qty, has_ask, ask_price, ask_qty, ts_ns)` | Push a touch-only frame: moves the strategy's touch without a book callback. A side whose has-flag is false is empty |
@@ -19780,6 +19858,11 @@ lo, med, hi = bootstrap_ci(data, confidence=0.95, num_samples=10000)
 | `permutation_test(g1, g2, n=10000)` | `float` | Two-sample permutation p-value |
 | `bootstrap_ci(data, confidence=0.95, n=10000)` | `Tuple[float, float, float]` | `(lower, median, upper)` |
 
+A NaN in the data makes every number in the result NaN. For `permutation_test`
+and `bootstrap_ci`, so do an infinity in the data, an empty group, 0 samples
+and a NaN confidence level. The p-value is
+`(count + 1) / (n + 1)`, the same as in C++, Python and Node.js.
+
 ---
 
 ## Bar aggregation
@@ -19829,10 +19912,10 @@ writer.close()
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side)` | `bool` | Write a trade record |
+| `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side)` | `bool` | Write a trade record. `trade_id` is an `int` or a `u64` |
 | `write_book(exchange_ts_ns, recv_ts_ns, seq, symbol_id, is_snapshot, bids, asks, update_type=None)` | `bool` | Write a book update; `bids` / `asks` are `(price_raw, qty_raw)` tuples |
-| `flush()` | `None` | Flush to disk |
-| `close()` | `None` | Close and finalize |
+| `flush()` | `None` | Flush to disk. Raises `ValueError` when some of the events did not reach it |
+| `close()` | `None` | Close and finalize. Raises as `flush()` does |
 | `stats()` | `WriterStats` | Write statistics |
 
 `update_type` is the record byte `read_book_updates()` returns in `event_type`: `0` snapshot, `1` delta, `2` top-of-book. When given it decides the type; `is_snapshot` is the older two-way form, and `True` with an `update_type` other than `0` raises `ValueError`.
@@ -19865,7 +19948,7 @@ A directory that does not exist raises `ValueError` with its path; one without s
 
 `DatasetSummary` fields: `first_event_ns`, `last_event_ns`, `total_events`, `segment_count`, `total_bytes`, `duration_seconds`.
 
-`TradeRecord` fields: `exchange_ts_ns`, `recv_ts_ns`, `price_raw`, `qty_raw`, `trade_id`, `symbol_id`, `side`. Methods: `price()`, `qty()`, `is_buy()`.
+`TradeRecord` fields: `exchange_ts_ns`, `recv_ts_ns`, `price_raw`, `qty_raw`, `trade_id`, `symbol_id`, `side`. `trade_id` is a `u64`, because ids go up to 2^64 - 1; the other fields are `int`. Methods: `price()`, `qty()`, `is_buy()`.
 
 `BBO` fields: `exchange_ts_ns`, `recv_ts_ns`, `seq`, `symbol_id`, `event_type` (0=snapshot, 1=delta, 2=top-of-book — the record byte, not the frame type), `bid_price_raw`, `bid_qty_raw`, `ask_price_raw`, `ask_qty_raw`. Methods: `bid_price()`, `ask_price()`, `bid_qty()`, `ask_qty()`.
 
@@ -19885,11 +19968,15 @@ hook.add_symbol(symbol_id, "BTCUSDT", base="BTC", quote="USDT")
 
 | Method | Description |
 |--------|-------------|
-| `add_symbol(symbol_id, name, base="", quote="", price_precision=8, qty_precision=8)` | Register a symbol in the recording metadata. |
+| `add_symbol(symbol_id, name, base="", quote="", price_precision=8, qty_precision=8)` | Register a symbol in the recording metadata. Raises `ValueError` when the id is that of another symbol, in this recording or in the `metadata.json` of the segments that are in the directory already ([`E_INPUT_004`](../../errors/E_INPUT_004.md)). |
 | `flush()` | Flush buffered bytes to disk. |
-| `stats()` | Returns trade / book / byte counters. |
+| `stats()` | `RecorderStats`: the fields of `WriterStats` and `errors`, the events that were refused, and at least 1 when anything else did not reach the disk. Look at it after `close()`, which does not raise. |
 | `close()` | Stop the underlying writer (idempotent). |
 | `_as_recorder_handle()` | Borrowed `LrvxMarketDataRecorderHandle` for runner attach. |
+
+A second recording into a directory adds its symbols and counts to the `metadata.json` there. The
+constructor raises `ValueError` when `exchange_name` or `instrument_type` is another than in that
+file.
 
 ---
 
@@ -20543,6 +20630,11 @@ lrvx.bootstrapCI([1, 2, 3, 4, 5], 0.95, 10000);  // { lower, median, upper }
 lrvx.permutationTest([1, 2, 3], [4, 5, 6], 10000); // p-value
 ```
 
+A `NaN` in the data makes every number in the result `NaN`. For
+`permutationTest` and `bootstrapCI`, so do an infinity in the data, an empty
+group, 0 samples and a `NaN` confidence level. The p-value is
+`(count + 1) / (samples + 1)`, the same as in C++, Python and Node.js.
+
 ---
 
 ## Segment operations
@@ -20663,8 +20755,18 @@ writer.stats();          // { bytesWritten, eventsWritten, segmentsCreated, trad
 const hook = new BinaryLogRecorderHook('./out', maxSegmentMb, exchangeId, 'none');
 hook.addSymbol(symbolId, name, base, quote, pricePrecision, qtyPrecision);
 // attach via the runner's market-data-recorder slot; lifecycle is engine-driven.
+hook.stats();            // { tradesWritten, bookUpdatesWritten, bytesWritten, segmentsCreated, errors }
 hook.destroy();
 ```
+
+`flush()` and `close()` of `DataWriter` throw when some of the events did not reach the disk, with
+the file and the reason. `errors` of the hook counts the events that were refused, and is at least 1
+when anything else did not reach the disk; look at it once the recorder has stopped.
+
+A second recording into a directory adds its symbols and counts to the `metadata.json` there.
+`addSymbol` throws when the id is that of another symbol, in this recording or in that file
+([`E_INPUT_004`](../../errors/E_INPUT_004.md)), and the constructor when `exchangeName` or
+`instrumentType` is another than in the file.
 
 ------------------------------------------------------------------------------
 # Source: docs/reference/quickjs/backtest.md
@@ -21447,7 +21549,7 @@ subscribed to the symbol and counts in no position.
 | Thread | the calling thread | the strategy's order-event consumer thread; the call queues the event and returns |
 | Order among order events | as reported | as reported |
 | Order against market data | as called | after every trade, book update and bar published before the report has been handed to that strategy; market data published after the report may arrive on either side of it |
-| Engine not started, or stopped | | the calling thread; an event queued before `lrvx_live_engine_stop` is delivered before it returns |
+| Engine not started, or stopped | | the calling thread; an order event queued before `lrvx_live_engine_stop` is delivered before it returns |
 
 `lrvx_runner_seed_position(runner, strategy, symbol, position_raw, avg_entry_price_raw)` and
 `lrvx_live_engine_seed_position(...)` set what an attached strategy holds before any fill is
@@ -21463,7 +21565,13 @@ a pointer outside its callback read 0.
 
 `lrvx_live_engine_drain(engine)` returns once every strategy has been handed everything published so
 far (trades, books, bars, order events) and whatever those callbacks published in turn, and at once
-on an engine that is not running. It must not be called from a strategy callback.
+on an engine that is not running. Stop the feed first: while it publishes faster than the callbacks
+run, there is always something left to wait for. It must not be called from a strategy callback.
+
+`lrvx_live_engine_stop(engine)` joins the consumer threads, so it waits for the callbacks in
+progress, and then calls `on_stop` on each strategy. `on_stop` is a strategy's last callback of the
+run, unless another thread goes on reporting order events. A callback must not wait for `on_stop`.
+Market data still queued may be dropped: call `lrvx_live_engine_drain` first to have it delivered.
 
 While an executor or a gate is attached a runner and a live engine (one record for all its
 strategies) keep every order that can rest and passed the gates, by id: a modify is judged against that
@@ -22010,6 +22118,11 @@ void     lrvx_footprint_clear(LrvxFootprintHandle footprint);
 | `lrvx_stat_permutation_test(g1, l1, g2, l2, n)` | `double` | Two-sample permutation p-value |
 | `lrvx_stat_bootstrap_ci(data, len, conf, n, &lo, &med, &hi)` | `void` | Bootstrap confidence interval |
 
+A NaN in the data makes every number these four return NaN. An infinity in the
+data, an empty group or `n == 0` gives NaN for `lrvx_stat_permutation_test` and
+`lrvx_stat_bootstrap_ci`, and so does a NaN confidence level for the bootstrap.
+The p-value is `(count + 1) / (n + 1)`.
+
 ---
 
 ## Data writer
@@ -22050,6 +22163,8 @@ uint64_t lrvx_data_writer_write_books(LrvxDataWriterHandle writer,
                                       const LrvxLevel* levels,
                                       uint64_t total_levels);
 
+// Both record an error (lrvx_last_error_message) when some of the events
+// did not reach the disk, and every later call does again.
 void lrvx_data_writer_flush(LrvxDataWriterHandle writer);
 void lrvx_data_writer_close(LrvxDataWriterHandle writer);
 void lrvx_data_writer_stats_p(LrvxDataWriterHandle writer, void* out); // → LrvxWriterStats
@@ -22153,6 +22268,9 @@ void lrvx_binary_log_recorder_hook_destroy(LrvxBinaryLogRecorderHookHandle hook)
 LrvxMarketDataRecorderHandle
 lrvx_binary_log_recorder_hook_as_recorder(LrvxBinaryLogRecorderHookHandle hook);
 
+// Records an error (lrvx_last_error_message) and adds nothing when the id is
+// that of another symbol, in this recording or in the metadata.json of the
+// segments that are in output_dir already.
 void lrvx_binary_log_recorder_hook_add_symbol(LrvxBinaryLogRecorderHookHandle hook,
                                               uint32_t symbol_id, const char* name,
                                               const char* base, const char* quote,
@@ -22162,7 +22280,14 @@ void lrvx_binary_log_recorder_hook_add_symbol(LrvxBinaryLogRecorderHookHandle ho
 void lrvx_binary_log_recorder_hook_flush(LrvxBinaryLogRecorderHookHandle hook);
 LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHandle hook);
 void lrvx_binary_log_recorder_hook_stats_p(void* hook, void* out);
+
+// Events that were refused, and at least 1 when anything else did not reach
+// the disk. The whole answer is there once the recorder has stopped.
+uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle hook);
 ```
+
+The constructor returns NULL when `output_dir` holds segments whose `metadata.json` cannot be
+joined with this recording ([`E_INPUT_004`](../../../errors/E_INPUT_004.md)).
 
 ---
 
@@ -23501,6 +23626,8 @@ Kaufman Adaptive Moving Average. Adjusts the smoothing factor based on an "effic
 
 Useful if you want one MA that self-adjusts across regimes rather than manually switching between a fast and a slow EMA.
 
+A NaN keeps the output NaN while it remains inside the `period + 1` input window, like SMA. Before seeding, that restarts the warm-up until a full clean window arrives; after seeding, KAMA continues from its last valid value once the NaN slides out.
+
 ### Slope
 
 Two-point rate of change over a rolling window, not a linear regression: the difference between the current value and the value `length` bars back, divided by the window length.
@@ -23541,6 +23668,8 @@ histogram   = MACD line − signal line
 ```
 
 Crossing zero signals a momentum shift. The histogram slope shows whether momentum is accelerating or fading. Watching the histogram flatten before the line crossover is a common entry filter.
+
+A NaN before the signal line has seeded resets the fast, slow and signal lines so MACD warms up again as a whole. After warm-up, a NaN leaves internal state unchanged and repeats the last line, signal and histogram values.
 
 ### Stochastic
 
@@ -23594,6 +23723,8 @@ ADX  = Wilder(|+DI − −DI| / (+DI + −DI), period)
 
 ADX above 25 typically means there's a trend worth following. Below 20 is choppy. +DI and −DI tell you direction; ADX tells you whether to care.
 
+Any bar with NaN in `high`, `low` or `close` is treated as missing, and the bar after it has no previous bar so its movement and true range are also unknown. During the DI warm-up a missing bar restarts DI and ADX warm-up from the next valid bar. Once DI has seeded, missing bars (and the bar after) leave smoothed DM/TR and DI unchanged and repeat the last `+DI`/`−DI`; during ADX warm-up that restarts the ADX seed count, and after ADX has seeded it leaves ADX unchanged and repeats the last ADX instead of writing `0`. A genuinely flat market (`sTr == 0`, no NaN) still writes `0`.
+
 ### CHOP
 
 *Streaming class `CHOP(period)` with `update(high, low, close)`, and batch `chop(high, low, close, period)`.*
@@ -23620,6 +23751,8 @@ ATR        = RMA(true_range, period)
 ```
 
 Not directional. Standard use: position sizing (stop = N × ATR from entry) and filtering signals by volatility regime.
+
+A NaN true range (from a NaN `high`, `low` or previous `close`) restarts the warm-up until `period` consecutive valid true ranges arrive. After warm-up it leaves state unchanged and repeats the last value. On a missing bar with NaN `close`, the bar immediately after it also has a NaN previous close and therefore a NaN true range.
 
 ### Parkinson volatility
 

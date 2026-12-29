@@ -64,7 +64,8 @@ Runner(registry: cobj, on_signal, threaded: bool = False)
 |--------|-------------|
 | `add_strategy(strategy)` | Register a strategy instance and install its event callbacks. A strategy constructed without a `strategy_id` is given one no other strategy on this runner holds; raises `ValueError` when the strategy's explicit id is already attached here |
 | `start()` | Start the runner |
-| `stop()` | Stop and clean up |
+| `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
+| `drain()` | Return once a threaded runner's strategies have been handed everything published so far. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback |
 | `on_trade(symbol, price, qty, is_buy, ts_ns)` | Push a trade tick |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)` | Push a full L2 snapshot |
 | `on_book_top(symbol, has_bid, bid_price, bid_qty, has_ask, ask_price, ask_qty, ts_ns)` | Push a touch-only frame: moves the strategy's touch without a book callback. A side whose has-flag is false is empty |

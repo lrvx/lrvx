@@ -56,8 +56,9 @@
 #include "lrvx/stats/deflated_sharpe.h"
 #include "lrvx/stats/grid_neighborhood.h"
 #include "lrvx/stats/pbo_cscv.h"
+#include "lrvx/stats/resampling.h"
 #include "lrvx/stats/whites_reality_check.h"
-#include "lrvx/util/c_locale_number.h"
+#include "lrvx/util/ohlcv_csv.h"
 #include "lrvx/version.h"
 
 #include "lrvx/indicator/adf.h"
@@ -147,13 +148,12 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
-#include <fstream>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <mutex>
 #include <set>
 #include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -2349,11 +2349,12 @@ double lrvx_indicator_graph_current(LrvxIndicatorGraphHandle g, uint32_t symbol,
   LRVX_CAPI_ENTER(g);
   try
   {
+    LrvxCapiLastError before = lrvxCapiLastError();
     const double value =
         static_cast<LrvxGraphImpl*>(g)->graph.current(static_cast<SymbolId>(symbol), name);
     // A compute function that failed gives NaN, not an error: what it left
     // here must not read as one of current() itself.
-    lrvx_clear_last_error();
+    lrvxCapiLastError() = std::move(before);
     return value;
   }
   catch (const LrvxError& e)
@@ -3730,6 +3731,10 @@ double lrvx_stat_profit_factor(const double* pnl, size_t len)
   double gross_profit = 0, gross_loss = 0;
   for (size_t i = 0; i < len; i++)
   {
+    if (std::isnan(pnl[i]))
+    {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
     if (pnl[i] > 0)
     {
       gross_profit += pnl[i];
@@ -3753,6 +3758,10 @@ double lrvx_stat_win_rate(const double* pnl, size_t len)
   size_t wins = 0;
   for (size_t i = 0; i < len; i++)
   {
+    if (std::isnan(pnl[i]))
+    {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
     if (pnl[i] > 0)
     {
       wins++;
@@ -4560,17 +4569,29 @@ uint64_t lrvx_data_writer_write_books(LrvxDataWriterHandle h,
   LRVX_CAPI_LEAVE;
 }
 
+static void throwOnLoss(const replay::BinaryLogWriter& writer)
+{
+  if (writer.failed())
+  {
+    throw LrvxError("E_IO_002", writer.failure());
+  }
+}
+
 void lrvx_data_writer_flush(LrvxDataWriterHandle h)
 {
   LRVX_CAPI_ENTER_VOID(h);
-  static_cast<replay::BinaryLogWriter*>(h)->flush();
+  auto* writer = static_cast<replay::BinaryLogWriter*>(h);
+  writer->flush();
+  throwOnLoss(*writer);
   LRVX_CAPI_LEAVE_VOID;
 }
 
 void lrvx_data_writer_close(LrvxDataWriterHandle h)
 {
   LRVX_CAPI_ENTER_VOID(h);
-  static_cast<replay::BinaryLogWriter*>(h)->close();
+  auto* writer = static_cast<replay::BinaryLogWriter*>(h);
+  writer->close();
+  throwOnLoss(*writer);
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -4658,34 +4679,7 @@ double lrvx_stat_permutation_test(const double* group1, size_t len1, const doubl
                                   size_t len2, uint32_t num_permutations)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  auto mean = [](const double* d, size_t n)
-  {
-    double s = 0;
-    for (size_t i = 0; i < n; i++)
-    {
-      s += d[i];
-    }
-    return n > 0 ? s / static_cast<double>(n) : 0.0;
-  };
-
-  double observed = std::abs(mean(group1, len1) - mean(group2, len2));
-
-  std::vector<double> combined(len1 + len2);
-  std::copy(group1, group1 + len1, combined.begin());
-  std::copy(group2, group2 + len2, combined.begin() + len1);
-
-  std::mt19937 rng(42);
-  uint32_t count = 0;
-  for (uint32_t i = 0; i < num_permutations; i++)
-  {
-    std::shuffle(combined.begin(), combined.end(), rng);
-    double diff = std::abs(mean(combined.data(), len1) - mean(combined.data() + len1, len2));
-    if (diff >= observed)
-    {
-      count++;
-    }
-  }
-  return static_cast<double>(count) / static_cast<double>(num_permutations);
+  return lrvx::stats::permutationTest(group1, len1, group2, len2, num_permutations);
   LRVX_CAPI_LEAVE;
 }
 
@@ -4694,29 +4688,10 @@ void lrvx_stat_bootstrap_ci(const double* data, size_t len, double confidence,
                             double* upper_out)
 {
   LRVX_CAPI_ENTER_NOHANDLE;
-  std::mt19937 rng(42);
-  std::uniform_int_distribution<size_t> dist(0, len - 1);
-
-  std::vector<double> means(num_samples);
-  for (uint32_t s = 0; s < num_samples; s++)
-  {
-    double sum = 0;
-    for (size_t i = 0; i < len; i++)
-    {
-      sum += data[dist(rng)];
-    }
-    means[s] = sum / static_cast<double>(len);
-  }
-  std::sort(means.begin(), means.end());
-
-  double alpha = (1.0 - confidence) / 2.0;
-  size_t lo = static_cast<size_t>(alpha * num_samples);
-  size_t hi = static_cast<size_t>((1.0 - alpha) * num_samples);
-  size_t mid = num_samples / 2;
-
-  *lower_out = means[lo];
-  *median_out = means[mid];
-  *upper_out = means[std::min(hi, static_cast<size_t>(num_samples - 1))];
+  const auto ci = lrvx::stats::bootstrapCI(data, len, confidence, num_samples);
+  *lower_out = ci[0];
+  *median_out = ci[1];
+  *upper_out = ci[2];
   LRVX_CAPI_LEAVE_VOID;
 }
 
@@ -5682,90 +5657,6 @@ uint32_t resolveRunSymbol(const SymbolRegistry* registry, const char* symbol)
   throw std::invalid_argument(std::string("symbol '") + symbol + "' is not registered");
 }
 
-// Guesses a timestamp's unit from its magnitude and scales it to
-// nanoseconds. This is ONLY valid where the unit is genuinely unknown --
-// a CSV column can hold seconds, milliseconds, microseconds, or
-// nanoseconds depending on who wrote the file, and there is no contract
-// to consult. readOhlcvCsv() is the one caller with that excuse.
-//
-// run_ohlcv and run_bars are not: their C ABI parameters are
-// documented and named as nanoseconds already (timestamps_ns,
-// start_time_ns / end_time_ns). Running an already-correct nanosecond
-// value back through this guesser corrupts it instead of leaving it
-// alone -- anything under 1e12 ns (the first eleven and a half days
-// after the epoch, an ordinary timestamp for synthetic/offset test data)
-// reads as "probably seconds" and gets rescaled by another 1e9, which
-// silently wraps on overflow in a release build and aborts under a
-// sanitizer. Contract-known callers pass their values through untouched.
-int64_t normalizeTs(int64_t t)
-{
-  if (t < static_cast<int64_t>(1e12))
-  {
-    return t * 1'000'000'000LL;
-  }
-  if (t < static_cast<int64_t>(1e15))
-  {
-    return t * 1'000'000LL;
-  }
-  if (t < static_cast<int64_t>(1e18))
-  {
-    return t * 1'000LL;
-  }
-  return t;
-}
-
-// Reads timestamp,open,high,low,close[,volume] rows after a header line and
-// hands each row's timestamp (in nanoseconds) and close to onBar. A file that
-// cannot be opened or a row that cannot be parsed throws with the path and
-// the line: a partly read file would be a backtest over data the caller
-// never supplied.
-template <typename OnBar>
-void readOhlcvCsv(const char* path, OnBar&& onBar)
-{
-  errno = 0;
-  std::ifstream f(path);
-  if (!f.is_open())
-  {
-    std::string why = std::string("cannot open '") + path + "'";
-    if (errno != 0)
-    {
-      why += std::string(": ") + std::strerror(errno);
-    }
-    throw std::runtime_error(why);
-  }
-
-  std::string line;
-  std::getline(f, line);  // skip header
-  size_t lineNo = 1;
-  while (std::getline(f, line))
-  {
-    ++lineNo;
-    if (line.empty())
-    {
-      continue;
-    }
-    try
-    {
-      std::istringstream ss(line);
-      std::string tok;
-      std::getline(ss, tok, ',');
-      const int64_t ts = normalizeTs(std::stoll(tok));
-      std::getline(ss, tok, ',');  // open
-      std::getline(ss, tok, ',');  // high
-      std::getline(ss, tok, ',');  // low
-      std::getline(ss, tok, ',');
-      const double close = lrvx::util::stodC(tok);
-      onBar(ts, close);
-    }
-    catch (const std::logic_error&)
-    {
-      // std::stoll / std::stod say only "no conversion".
-      throw std::runtime_error(std::string("'") + path + "' line " + std::to_string(lineNo) +
-                               ": expected timestamp,open,high,low,close[,volume], got '" +
-                               line + "'");
-    }
-  }
-}
 }  // namespace
 
 void lrvx_backtest_result_stats(LrvxBacktestResultHandle h, LrvxBacktestStats* out)
@@ -9271,6 +9162,14 @@ struct LrvxLiveEngineImpl
 
   void stop()
   {
+    // First, while the market-data consumers it may be waiting for still run.
+    orderBus->stop();
+    tradeBus->stop();
+    bookBus->stop();
+    barBus->stop();
+    // The consumer threads are gone, so on_stop is the last callback of this
+    // run and the only one in progress, unless order events are still being
+    // reported: those now run on the threads that report them.
     if (auto* e = executor.load(std::memory_order_acquire);
         e != nullptr && e->cb.on_stop != nullptr)
     {
@@ -9287,11 +9186,6 @@ struct LrvxLiveEngineImpl
     {
       s->stop();
     }
-    // First, while the market-data consumers it may be waiting for still run.
-    orderBus->stop();
-    tradeBus->stop();
-    bookBus->stop();
-    barBus->stop();
   }
 
   void publishTrade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)
@@ -9856,8 +9750,9 @@ struct LrvxBacktestRunnerImpl
     refuseWithoutDepth("run_csv");
     const uint32_t id = resolveSymbol(symbol);
     std::vector<OhlcvBacktestReader::Bar> bars;
-    readOhlcvCsv(path, [&](int64_t ts, double close)
-                 { bars.push_back({ts, Price::fromDouble(close).raw(), id}); });
+    util::readOhlcvCsv(path, util::CsvColumns::CloseOnly, util::CsvHeader::Skip,
+                       [&](const util::OhlcvCsvRow& row)
+                       { bars.push_back({row.timestampNs, Price::fromDouble(row.close).raw(), id}); });
     return runBars(std::move(bars), out);
   }
 
@@ -9872,7 +9767,7 @@ struct LrvxBacktestRunnerImpl
     {
       // ts[i] is lrvx_backtest_runner_run_ohlcv's documented
       // timestamps_ns -- already nanoseconds by contract, not run through
-      // normalizeTs()'s unit guesser (see its comment).
+      // csvTimestamp's unit guesser (see its comment).
       bars.push_back({ts[i], Price::fromDouble(close[i]).raw(), id});
     }
     return runBars(std::move(bars), out);
@@ -9901,7 +9796,7 @@ struct LrvxBacktestRunnerImpl
       ev.bar.volume = Volume::fromDouble(volume ? volume[i] : 0.0);
       // start_ns[i] / end_ns[i] are lrvx_backtest_runner_run_bars's
       // documented start_time_ns / end_time_ns -- already nanoseconds by
-      // contract, not run through normalizeTs()'s unit guesser (see its
+      // contract, not run through csvTimestamp's unit guesser (see its
       // comment).
       ev.bar.startTime = TimePoint{std::chrono::nanoseconds{start_ns[i]}};
       ev.bar.endTime = TimePoint{std::chrono::nanoseconds{end_ns[i]}};
@@ -10269,6 +10164,13 @@ LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHan
   auto s = static_cast<capi_impl::LrvxBinaryLogRecorderHookImpl*>(h)->hook.stats();
   return {s.bytes_written, s.trades_written + s.book_updates_written,
           s.segments_created, s.trades_written};
+  LRVX_CAPI_LEAVE;
+}
+
+uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle h)
+{
+  LRVX_CAPI_ENTER(h);
+  return static_cast<capi_impl::LrvxBinaryLogRecorderHookImpl*>(h)->hook.stats().errors;
   LRVX_CAPI_LEAVE;
 }
 
@@ -11277,13 +11179,9 @@ std::vector<OhlcvReplaySource::Bar> readWalkForwardBars(const SymbolRegistry* re
 {
   const uint32_t symId = resolveRunSymbol(registry, symbol);
   std::vector<OhlcvReplaySource::Bar> bars;
-  readOhlcvCsv(csv_path, [&](int64_t ts, double close)
-               {
-                 OhlcvReplaySource::Bar bar;
-                 bar.ts_ns = ts;
-                 bar.price_raw = Price::fromDouble(close).raw();
-                 bar.symbol_id = symId;
-                 bars.push_back(bar); });
+  util::readOhlcvCsv(csv_path, util::CsvColumns::CloseOnly, util::CsvHeader::Skip,
+                     [&](const util::OhlcvCsvRow& row)
+                     { bars.push_back({row.timestampNs, Price::fromDouble(row.close).raw(), symId}); });
   return bars;
 }
 

@@ -420,6 +420,10 @@ inline bool isKnownEventType(uint8_t type) noexcept
 // length field, not a record.
 inline constexpr uint32_t kMaxFrameBytes = 10u * 1024u * 1024u;
 
+// How much of an uncompressed segment the iterator reads at a time. A longer
+// frame is read whole.
+inline constexpr size_t kReadAheadBytes = 64 * 1024;
+
 // Recovers the counters of an uncompressed segment whose header still reads
 // zero -- the state a collector leaves behind when it is killed before close.
 // The frames themselves are intact and self-describing, so a straight walk of
@@ -2701,7 +2705,7 @@ BinaryLogIterator::BinaryLogIterator(const std::filesystem::path& segment_path)
     return;
   }
 
-  _payload_buffer.reserve(64 * 1024);  // 64KB initial buffer
+  _payload_buffer.reserve(kReadAheadBytes);
 }
 
 BinaryLogIterator::~BinaryLogIterator()
@@ -2739,25 +2743,21 @@ bool BinaryLogIterator::nextUncompressed(ReplayEvent& out)
   for (;;)
   {
     // Check if we've hit the index (stop reading events)
-    if (_header.hasIndex())
+    if (_header.hasIndex() &&
+        static_cast<int64_t>(_frame_offset) >= static_cast<int64_t>(_header.index_offset))
     {
-      long current_pos = std::ftell(_file);
-      if (current_pos >= static_cast<long>(_header.index_offset))
-      {
-        return false;  // Reached index, no more events
-      }
+      return false;  // Reached index, no more events
     }
-
-    const long frame_pos = std::ftell(_file);
 
     // Read frame header. With an index the data must run up to it, so a file
     // ending first has lost bytes; without one this is the end of the data
     // or the tail of a segment still being written.
-    FrameHeader frame;
-    if (std::fread(&frame, sizeof(frame), 1, _file) != 1)
+    if (!readAhead(sizeof(FrameHeader)))
     {
       return liveTail() ? false : truncate();
     }
+    FrameHeader frame;
+    std::memcpy(&frame, _payload_buffer.data() + _read_pos, sizeof(frame));
 
     // A length this large is a corrupt header, not a record: there is no safe
     // way to find the next frame, so stop.
@@ -2767,16 +2767,18 @@ bool BinaryLogIterator::nextUncompressed(ReplayEvent& out)
     }
 
     // Read payload
-    _payload_buffer.resize(frame.size);
-    if (std::fread(_payload_buffer.data(), 1, frame.size, _file) != frame.size)
+    const size_t frame_bytes = sizeof(frame) + frame.size;
+    if (!readAhead(frame_bytes))
     {
       return liveTail() ? false : truncate();
     }
-    _bytes_consumed += sizeof(frame) + frame.size;
+    const std::byte* payload = _payload_buffer.data() + _read_pos + sizeof(frame);
+    _last_event_offset = _frame_offset;
+    _read_pos += frame_bytes;
+    _frame_offset += frame_bytes;
+    _bytes_consumed += frame_bytes;
 
-    _last_event_offset = frame_pos >= 0 ? static_cast<uint64_t>(frame_pos) : 0;
-
-    if (_verify_crc && Crc32::compute(_payload_buffer) != frame.crc32)
+    if (_verify_crc && Crc32::compute(payload, frame.size) != frame.crc32)
     {
       ++_crc_errors;
       continue;
@@ -2788,7 +2790,7 @@ bool BinaryLogIterator::nextUncompressed(ReplayEvent& out)
       continue;
     }
 
-    if (parseFrame(static_cast<EventType>(frame.type), _payload_buffer.data(), frame.size, out))
+    if (parseFrame(static_cast<EventType>(frame.type), payload, frame.size, out))
     {
       return true;
     }
@@ -2797,6 +2799,43 @@ bool BinaryLogIterator::nextUncompressed(ReplayEvent& out)
     // the next one starts, so keep going instead of calling it EOF.
     ++_crc_errors;
   }
+}
+
+bool BinaryLogIterator::readAhead(size_t size)
+{
+  while (_read_end - _read_pos < size)
+  {
+    // The end once reported stays the end until a seek, whatever is appended
+    // since. Not left to fread: libraries differ in whether it looks again.
+    if (std::feof(_file))
+    {
+      return false;
+    }
+    if (_read_pos > 0)
+    {
+      std::memmove(_payload_buffer.data(), _payload_buffer.data() + _read_pos,
+                   _read_end - _read_pos);
+      _read_end -= _read_pos;
+      _read_pos = 0;
+    }
+    if (_payload_buffer.size() < std::max(size, kReadAheadBytes))
+    {
+      _payload_buffer.resize(std::max(size, kReadAheadBytes));
+    }
+
+    const size_t got = std::fread(_payload_buffer.data() + _read_end, 1,
+                                  _payload_buffer.size() - _read_end, _file);
+    if (got == 0)
+    {
+      return false;
+    }
+    _read_end += got;
+    // A short read stops at what is written so far, and a segment still being
+    // written may have grown by the time these bytes are walked: that is not
+    // the end yet.
+    std::clearerr(_file);
+  }
+  return true;
 }
 
 bool BinaryLogIterator::nextCompressed(ReplayEvent& out)
@@ -3053,7 +3092,7 @@ bool BinaryLogIterator::seekToBlockOffset(uint64_t file_offset)
   {
     return false;
   }
-  if (std::fseek(_file, static_cast<long>(file_offset), SEEK_SET) != 0)
+  if (!seekFile(file_offset))
   {
     return false;
   }
@@ -3067,7 +3106,7 @@ bool BinaryLogIterator::seekToBlockOffset(uint64_t file_offset)
 
 bool BinaryLogIterator::seekToFileOffset(uint64_t file_offset)
 {
-  if (!_file || std::fseek(_file, static_cast<long>(file_offset), SEEK_SET) != 0)
+  if (!_file || !seekFile(file_offset))
   {
     return false;
   }
@@ -3083,7 +3122,7 @@ bool BinaryLogIterator::loadIndex()
   }
 
   // Seek to index position
-  if (std::fseek(_file, static_cast<long>(_header.index_offset), SEEK_SET) != 0)
+  if (!seekFile(_header.index_offset))
   {
     return false;
   }
@@ -3093,13 +3132,13 @@ bool BinaryLogIterator::loadIndex()
   if (std::fread(&idx_header, sizeof(idx_header), 1, _file) != 1)
   {
     // Seek back to data start
-    std::fseek(_file, sizeof(SegmentHeader), SEEK_SET);
+    seekFile(sizeof(SegmentHeader));
     return false;
   }
 
   if (!idx_header.isValid() || idx_header.entry_count == 0)
   {
-    std::fseek(_file, sizeof(SegmentHeader), SEEK_SET);
+    seekFile(sizeof(SegmentHeader));
     return false;
   }
 
@@ -3109,7 +3148,7 @@ bool BinaryLogIterator::loadIndex()
       idx_header.entry_count)
   {
     _index_entries.clear();
-    std::fseek(_file, sizeof(SegmentHeader), SEEK_SET);
+    seekFile(sizeof(SegmentHeader));
     return false;
   }
 
@@ -3119,12 +3158,12 @@ bool BinaryLogIterator::loadIndex()
   if (computed_crc != idx_header.crc32)
   {
     _index_entries.clear();
-    std::fseek(_file, sizeof(SegmentHeader), SEEK_SET);
+    seekFile(sizeof(SegmentHeader));
     return false;
   }
 
   // Seek back to data start
-  std::fseek(_file, sizeof(SegmentHeader), SEEK_SET);
+  seekFile(sizeof(SegmentHeader));
   return true;
 }
 
@@ -3156,6 +3195,21 @@ bool BinaryLogIterator::seekToTimestamp(int64_t target_ts_ns)
   // seekToFileOffset also drops a decompressed block the iterator may hold,
   // whose tail would otherwise be replayed after the seek.
   return seekToFileOffset(window->start);
+}
+
+bool BinaryLogIterator::seekFile(uint64_t file_offset)
+{
+  // Checked first: a refused fseek still drops the buffer on Windows, and the
+  // position with it.
+  if (file_offset > static_cast<uint64_t>(std::numeric_limits<long>::max()) ||
+      std::fseek(_file, static_cast<long>(file_offset), SEEK_SET) != 0)
+  {
+    return false;
+  }
+  _frame_offset = file_offset;
+  _read_pos = 0;
+  _read_end = 0;
+  return true;
 }
 
 bool BinaryLogIterator::truncate()

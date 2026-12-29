@@ -11,8 +11,12 @@
 #include "lrvx/replay/ops/compression.h"
 
 #include "closing_metadata.h"
+#include "directory_metadata.h"
+#include "lrvx/error/lrvx_error.h"
+#include "lrvx/log/log.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -31,13 +35,23 @@ BinaryLogWriter::BinaryLogWriter(WriterConfig config) : _config(std::move(config
   // Reserve for typical max book payload: header + 2 * max_depth * sizeof(BookLevel)
   // Uses buffer_size as a reasonable upper bound for any single event payload
   _payload_buffer.reserve(_config.buffer_size);
-  std::filesystem::create_directories(_config.output_dir);
 
-  // Initialize metadata from config if provided
+  const std::filesystem::path first = _config.output_dir / _config.output_filename;
+  std::error_code ec;
+  if (!_config.output_filename.empty() && !_config.replace_existing &&
+      std::filesystem::is_regular_file(first, ec))
+  {
+    throw LrvxError("E_IO_002", first.string() +
+                                    " is there already, and a recording does not take the place "
+                                    "of an earlier one. Choose another output_filename, or set "
+                                    "replace_existing.");
+  }
   if (_config.metadata)
   {
+    directory().check(*_config.metadata);
     _metadata = *_config.metadata;
   }
+  std::filesystem::create_directories(_config.output_dir);
 }
 
 BinaryLogWriter::~BinaryLogWriter() { close(); }
@@ -79,8 +93,14 @@ void BinaryLogWriter::takeFrom(BinaryLogWriter& other) noexcept
   _segment_has_inversion = other._segment_has_inversion;
   _payload_buffer = std::move(other._payload_buffer);
   _failed = other._failed;
+  _failure = std::move(other._failure);
   // Taken away, or closing `other` would write a metadata.json of its own.
   _metadata = std::exchange(other._metadata, std::nullopt);
+  _metadata_pending = other._metadata_pending;
+  _closed_with = std::move(other._closed_with);
+  _kinds = other._kinds;
+  _own_segments = std::move(other._own_segments);
+  _directory = std::move(other._directory);
 }
 
 std::filesystem::path BinaryLogWriter::generateSegmentPath()
@@ -126,18 +146,49 @@ std::filesystem::path BinaryLogWriter::generateSegmentPath()
   return _config.output_dir / (std::to_string(ns) + ".lrvx");
 }
 
+bool BinaryLogWriter::openSegment()
+{
+  for (;;)
+  {
+    _current_path = generateSegmentPath();
+    const bool first_name = _segment_number == 1 && !_config.output_filename.empty();
+    const bool from_callback = !first_name && _config.rotation_callback != nullptr;
+    const bool replace =
+        from_callback || (_config.replace_existing && !_config.output_filename.empty());
+    errno = 0;
+    _file = std::fopen(_current_path.string().c_str(), replace ? "wb" : "wbx");
+    if (_file)
+    {
+      break;
+    }
+    const int error = errno;
+    std::error_code ec;
+    // A name the writer made up itself, and that a segment has already: the
+    // next one is as good.
+    if (error != EEXIST || first_name || !std::filesystem::is_regular_file(_current_path, ec))
+    {
+      noteFailure(detail::cannotWrite(_current_path, error));
+      return false;
+    }
+  }
+  const std::filesystem::path dir = _current_path.parent_path();
+  std::error_code ec;
+  if (dir == _config.output_dir ||
+      std::filesystem::equivalent(dir.empty() ? "." : dir, _config.output_dir, ec))
+  {
+    _own_segments.insert(_current_path.filename());
+  }
+  return true;
+}
+
 bool BinaryLogWriter::ensureOpen()
 {
   if (_file)
   {
     return true;
   }
-
-  _current_path = generateSegmentPath();
-  _file = std::fopen(_current_path.string().c_str(), "wb");
-  if (!_file)
+  if (!openSegment())
   {
-    _failed = true;
     return false;
   }
   if (_config.stdio_buffer_size > 0)
@@ -210,6 +261,98 @@ bool BinaryLogWriter::writeBytes(const void* data, size_t size)
   const bool ok = std::fwrite(data, 1, size, _file) == size;
   noteResult(ok);
   return ok;
+}
+
+void BinaryLogWriter::noteResult(bool ok)
+{
+  if (!ok && !_failed)
+  {
+    noteFailure(detail::cannotWrite(_current_path, errno));
+  }
+}
+
+void BinaryLogWriter::noteFailure(const std::string& why) noexcept
+{
+  if (std::exchange(_failed, true))
+  {
+    return;
+  }
+  try
+  {
+    _failure = why;
+    LRVX_LOG_ERROR(why);
+  }
+  catch (...)
+  {
+  }
+}
+
+detail::DirectoryMetadata& BinaryLogWriter::directory()
+{
+  if (!_directory)
+  {
+    const bool replaces = _config.replace_existing && _segment_number == 0;
+    _directory = std::make_unique<detail::DirectoryMetadata>(
+        _config.output_dir, _own_segments,
+        replaces ? std::filesystem::path(_config.output_filename) : std::filesystem::path());
+  }
+  return *_directory;
+}
+
+void BinaryLogWriter::noteKind(EventType type)
+{
+  const uint32_t kind = 1u << static_cast<unsigned>(type);
+  if (_metadata_pending || (_kinds & kind) == 0)
+  {
+    _kinds |= kind;
+    saveMetadata(false);
+  }
+}
+
+void BinaryLogWriter::saveMetadata(bool closed) noexcept
+{
+  _metadata_pending = closed;
+  if (!_metadata)
+  {
+    return;
+  }
+  try
+  {
+    const auto wrote = [this](EventType type)
+    { return (_kinds >> static_cast<unsigned>(type) & 1u) != 0; };
+    RecordingMetadata& metadata = *_metadata;
+    metadata.has_trades = metadata.has_trades || wrote(EventType::Trade);
+    metadata.has_book_snapshots = metadata.has_book_snapshots || wrote(EventType::BookSnapshot);
+    metadata.has_book_deltas = metadata.has_book_deltas || wrote(EventType::BookDelta);
+    metadata.has_book_tops = metadata.has_book_tops || wrote(EventType::BookTop);
+    if (!closed)
+    {
+      _closed_with.reset();
+    }
+    else
+    {
+      metadata.total_trades = _stats.trades_written;
+      metadata.total_book_updates = _stats.book_updates_written;
+      if (metadata == _closed_with)
+      {
+        return;  // what is in the file since may be the user's
+      }
+      detail::completeMetadata(metadata, _stats);
+    }
+    const std::string why = directory().save(metadata, _own_segments, closed);
+    if (!why.empty())
+    {
+      noteFailure(why);
+    }
+    else if (closed)
+    {
+      _closed_with = metadata;
+    }
+  }
+  catch (const std::exception& e)
+  {
+    noteFailure(e.what());
+  }
 }
 
 bool BinaryLogWriter::writeFrame(EventType type, const void* payload, size_t size)
@@ -385,10 +528,14 @@ bool BinaryLogWriter::flushBlock()
 
   // Compress the block
   size_t max_compressed = Compressor::maxCompressedSize(_config.compression, _block_buffer.size());
+  const auto cannotCompress = [this]
+  {
+    noteFailure("Cannot compress the events for " + _current_path.string());
+    return false;
+  };
   if (max_compressed == 0)
   {
-    _failed = true;
-    return false;  // Compression not available
+    return cannotCompress();  // Compression not available
   }
 
   _compress_buffer.resize(max_compressed);
@@ -398,8 +545,7 @@ bool BinaryLogWriter::flushBlock()
 
   if (compressed_size == 0)
   {
-    _failed = true;
-    return false;  // Compression failed
+    return cannotCompress();
   }
 
   // Build and write block header
@@ -516,6 +662,7 @@ bool BinaryLogWriter::writeTrade(const TradeRecord& trade)
   if (ok)
   {
     ++_stats.trades_written;
+    noteKind(EventType::Trade);
   }
   return ok;
 }
@@ -587,6 +734,7 @@ bool BinaryLogWriter::writeOptionQuote(const OptionQuoteRecord& quote)
   if (ok)
   {
     ++_stats.option_quotes_written;
+    noteKind(EventType::OptionQuote);
   }
   return ok;
 }
@@ -671,6 +819,10 @@ bool BinaryLogWriter::writePoolState(const PoolStateRecordHeader& hdr, const voi
     ok = true;
   }
 
+  if (ok)
+  {
+    noteKind(EventType::PoolState);
+  }
   return ok;
 }
 
@@ -702,13 +854,6 @@ bool BinaryLogWriter::writeBook(const BookRecordHeader& hdr, std::span<const Boo
   EventType type = (hdr.type == 0)   ? EventType::BookSnapshot
                    : (hdr.type == 2) ? EventType::BookTop
                                      : EventType::BookDelta;
-  // Inline, not setHasBookTops(): writeBook already holds _mutex and the
-  // setter takes it again. Only flags, never creates: an implicit
-  // RecordingMetadata would make close() emit a half-empty metadata.json.
-  if (hdr.type == 2 && _metadata)
-  {
-    _metadata->has_book_tops = true;
-  }
 
   bool ok;
   if (isCompressed())
@@ -769,6 +914,7 @@ bool BinaryLogWriter::writeBook(const BookRecordHeader& hdr, std::span<const Boo
   if (ok)
   {
     ++_stats.book_updates_written;
+    noteKind(type);
   }
   return ok;
 }
@@ -877,13 +1023,7 @@ void BinaryLogWriter::close()
 {
   std::lock_guard lock(_mutex);
   closeInternal();
-
-  // Write metadata.json if metadata is set
-  if (_metadata)
-  {
-    detail::completeMetadata(*_metadata, _stats);
-    _metadata->save(RecordingMetadata::metadataPath(_config.output_dir));
-  }
+  saveMetadata(true);
 }
 
 WriterStats BinaryLogWriter::stats() const
@@ -898,6 +1038,12 @@ bool BinaryLogWriter::failed() const
   return _failed;
 }
 
+std::string BinaryLogWriter::failure() const
+{
+  std::lock_guard lock(_mutex);
+  return _failed && _failure.empty() ? "Some of the events were not written" : _failure;
+}
+
 std::filesystem::path BinaryLogWriter::currentSegmentPath() const
 {
   std::lock_guard lock(_mutex);
@@ -907,57 +1053,55 @@ std::filesystem::path BinaryLogWriter::currentSegmentPath() const
 void BinaryLogWriter::setMetadata(const RecordingMetadata& meta)
 {
   std::lock_guard lock(_mutex);
+  directory().check(meta);
   _metadata = meta;
+  _metadata_pending = true;
 }
 
 void BinaryLogWriter::addSymbol(const SymbolInfo& symbol)
 {
   std::lock_guard lock(_mutex);
-  if (!_metadata)
+  if (_metadata)
   {
-    _metadata = RecordingMetadata{};
+    directory().addSymbol(*_metadata, symbol);
   }
-  _metadata->symbols.push_back(symbol);
+  else
+  {
+    RecordingMetadata metadata;
+    metadata.symbols.push_back(symbol);
+    directory().check(metadata);
+    _metadata = std::move(metadata);
+  }
+  _metadata_pending = true;
 }
 
-void BinaryLogWriter::setHasTrades(bool v)
+void BinaryLogWriter::setFlag(bool RecordingMetadata::*flag, bool v)
 {
   std::lock_guard lock(_mutex);
   if (!_metadata)
   {
-    _metadata = RecordingMetadata{};
+    _metadata.emplace();
   }
-  _metadata->has_trades = v;
+  else if ((*_metadata).*flag == v)
+  {
+    return;
+  }
+  (*_metadata).*flag = v;
+  _metadata_pending = true;
 }
+
+void BinaryLogWriter::setHasTrades(bool v) { setFlag(&RecordingMetadata::has_trades, v); }
 
 void BinaryLogWriter::setHasBookSnapshots(bool v)
 {
-  std::lock_guard lock(_mutex);
-  if (!_metadata)
-  {
-    _metadata = RecordingMetadata{};
-  }
-  _metadata->has_book_snapshots = v;
+  setFlag(&RecordingMetadata::has_book_snapshots, v);
 }
 
-void BinaryLogWriter::setHasBookTops(bool v)
-{
-  std::lock_guard lock(_mutex);
-  if (!_metadata)
-  {
-    _metadata = RecordingMetadata{};
-  }
-  _metadata->has_book_tops = v;
-}
+void BinaryLogWriter::setHasBookTops(bool v) { setFlag(&RecordingMetadata::has_book_tops, v); }
 
 void BinaryLogWriter::setHasBookDeltas(bool v)
 {
-  std::lock_guard lock(_mutex);
-  if (!_metadata)
-  {
-    _metadata = RecordingMetadata{};
-  }
-  _metadata->has_book_deltas = v;
+  setFlag(&RecordingMetadata::has_book_deltas, v);
 }
 
 void BinaryLogWriter::noteUncompressedEventOrder(int64_t event_ts_ns)

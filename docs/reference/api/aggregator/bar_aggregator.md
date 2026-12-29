@@ -235,6 +235,12 @@ std::vector<Bar> historicalBars = loadFromDatabase();
 matrix->warmup(symbolId, timeframe::H1, historicalBars);
 ```
 
+Pass the bars from the oldest to the newest, the order `run_bars` takes. After
+the warm-up, index 0 is the last bar of the history. History sorted from the
+newest to the oldest works too: when the first bar starts later than the last
+one, it is read from the end. If it is longer than the depth of the matrix, the
+newest bars stay.
+
 ## TimeframeId
 
 `TimeframeId` encodes bar type and parameter:

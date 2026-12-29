@@ -8,7 +8,7 @@
 #include "lrvx/backtest/simulated_executor.h"
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
-#include "lrvx/util/c_locale_number.h"
+#include "lrvx/util/ohlcv_csv.h"
 
 #include "bindings_common.h"
 #include "error_translator.h"
@@ -16,10 +16,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
-#include <fstream>
 #include <map>
 #include <numeric>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -82,43 +80,14 @@ inline int64_t normalizeTs(int64_t t)
 
 inline std::vector<OhlcvBar> parseCsv(const std::string& path)
 {
-  std::ifstream file(path);
-  if (!file.is_open())
-  {
-    throw lrvx::LrvxError(
-        "E_IO_001",
-        "Cannot open file: '" + path +
-            "'. Check the path is correct and the file is readable.");
-  }
-
   std::vector<OhlcvBar> bars;
-  std::string line;
-  std::getline(file, line);
-
-  while (std::getline(file, line))
-  {
-    if (line.empty())
-    {
-      continue;
-    }
-    std::istringstream ss(line);
-    std::string tok;
-    std::getline(ss, tok, ',');
-    int64_t ts = normalizeTs(std::stoll(tok));
-    std::getline(ss, tok, ',');
-    double o = lrvx::util::stodC(tok);
-    std::getline(ss, tok, ',');
-    double h = lrvx::util::stodC(tok);
-    std::getline(ss, tok, ',');
-    double l = lrvx::util::stodC(tok);
-    std::getline(ss, tok, ',');
-    double c = lrvx::util::stodC(tok);
-    std::getline(ss, tok, ',');
-    double v = lrvx::util::stodC(tok);
-    bars.push_back({ts, Price::fromDouble(o).raw(), Price::fromDouble(h).raw(),
-                    Price::fromDouble(l).raw(), Price::fromDouble(c).raw(),
-                    Volume::fromDouble(v).raw()});
-  }
+  lrvx::util::readOhlcvCsv(path, lrvx::util::CsvColumns::Ohlcv, lrvx::util::CsvHeader::Skip,
+                           [&](const lrvx::util::OhlcvCsvRow& row)
+                           {
+                             bars.push_back({row.timestampNs, Price::fromDouble(row.open).raw(),
+                                             Price::fromDouble(row.high).raw(), Price::fromDouble(row.low).raw(),
+                                             Price::fromDouble(row.close).raw(), Volume::fromDouble(row.volume).raw()});
+                           });
   return bars;
 }
 

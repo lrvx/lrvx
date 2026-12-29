@@ -713,7 +713,7 @@ subscribed to the symbol and counts in no position.
 | Thread | the calling thread | the strategy's order-event consumer thread; the call queues the event and returns |
 | Order among order events | as reported | as reported |
 | Order against market data | as called | after every trade, book update and bar published before the report has been handed to that strategy; market data published after the report may arrive on either side of it |
-| Engine not started, or stopped | | the calling thread; an event queued before `lrvx_live_engine_stop` is delivered before it returns |
+| Engine not started, or stopped | | the calling thread; an order event queued before `lrvx_live_engine_stop` is delivered before it returns |
 
 `lrvx_runner_seed_position(runner, strategy, symbol, position_raw, avg_entry_price_raw)` and
 `lrvx_live_engine_seed_position(...)` set what an attached strategy holds before any fill is
@@ -729,7 +729,13 @@ a pointer outside its callback read 0.
 
 `lrvx_live_engine_drain(engine)` returns once every strategy has been handed everything published so
 far (trades, books, bars, order events) and whatever those callbacks published in turn, and at once
-on an engine that is not running. It must not be called from a strategy callback.
+on an engine that is not running. Stop the feed first: while it publishes faster than the callbacks
+run, there is always something left to wait for. It must not be called from a strategy callback.
+
+`lrvx_live_engine_stop(engine)` joins the consumer threads, so it waits for the callbacks in
+progress, and then calls `on_stop` on each strategy. `on_stop` is a strategy's last callback of the
+run, unless another thread goes on reporting order events. A callback must not wait for `on_stop`.
+Market data still queued may be dropped: call `lrvx_live_engine_drain` first to have it delivered.
 
 While an executor or a gate is attached a runner and a live engine (one record for all its
 strategies) keep every order that can rest and passed the gates, by id: a modify is judged against that
@@ -1276,6 +1282,11 @@ void     lrvx_footprint_clear(LrvxFootprintHandle footprint);
 | `lrvx_stat_permutation_test(g1, l1, g2, l2, n)` | `double` | Two-sample permutation p-value |
 | `lrvx_stat_bootstrap_ci(data, len, conf, n, &lo, &med, &hi)` | `void` | Bootstrap confidence interval |
 
+A NaN in the data makes every number these four return NaN. An infinity in the
+data, an empty group or `n == 0` gives NaN for `lrvx_stat_permutation_test` and
+`lrvx_stat_bootstrap_ci`, and so does a NaN confidence level for the bootstrap.
+The p-value is `(count + 1) / (n + 1)`.
+
 ---
 
 ## Data writer
@@ -1316,6 +1327,8 @@ uint64_t lrvx_data_writer_write_books(LrvxDataWriterHandle writer,
                                       const LrvxLevel* levels,
                                       uint64_t total_levels);
 
+// Both record an error (lrvx_last_error_message) when some of the events
+// did not reach the disk, and every later call does again.
 void lrvx_data_writer_flush(LrvxDataWriterHandle writer);
 void lrvx_data_writer_close(LrvxDataWriterHandle writer);
 void lrvx_data_writer_stats_p(LrvxDataWriterHandle writer, void* out); // → LrvxWriterStats
@@ -1419,6 +1432,9 @@ void lrvx_binary_log_recorder_hook_destroy(LrvxBinaryLogRecorderHookHandle hook)
 LrvxMarketDataRecorderHandle
 lrvx_binary_log_recorder_hook_as_recorder(LrvxBinaryLogRecorderHookHandle hook);
 
+// Records an error (lrvx_last_error_message) and adds nothing when the id is
+// that of another symbol, in this recording or in the metadata.json of the
+// segments that are in output_dir already.
 void lrvx_binary_log_recorder_hook_add_symbol(LrvxBinaryLogRecorderHookHandle hook,
                                               uint32_t symbol_id, const char* name,
                                               const char* base, const char* quote,
@@ -1428,7 +1444,14 @@ void lrvx_binary_log_recorder_hook_add_symbol(LrvxBinaryLogRecorderHookHandle ho
 void lrvx_binary_log_recorder_hook_flush(LrvxBinaryLogRecorderHookHandle hook);
 LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHandle hook);
 void lrvx_binary_log_recorder_hook_stats_p(void* hook, void* out);
+
+// Events that were refused, and at least 1 when anything else did not reach
+// the disk. The whole answer is there once the recorder has stopped.
+uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle hook);
 ```
+
+The constructor returns NULL when `output_dir` holds segments whose `metadata.json` cannot be
+joined with this recording ([`E_INPUT_004`](../../../errors/E_INPUT_004.md)).
 
 ---
 

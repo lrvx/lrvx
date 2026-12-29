@@ -53,11 +53,11 @@ The per-(symbol, timeframe) bar rings behind `lastClosedBar` and `lastNClosedBar
 
 ## Where the state lives
 
-The context table is 256 slots, each holding a full 512-level order book. That is 8,384 bytes per slot in a release build and 16,640 with `LRVX_SCALE_CHECKS` on, since the scale checks widen `Price` and `Quantity` from 8 bytes to 16.
+A strategy owns a table of 256 slots, one per symbol id. A slot is a single cache line: the symbol's lock, a pointer to its context and two numbers the dispatch keeps for itself. The context is a heap block of its own, because it carries a full 512-level order book: 8,448 bytes in a release build and 16,704 with `LRVX_SCALE_CHECKS` on, since the scale checks widen `Price` and `Quantity` from 8 bytes to 16.
 
-Those slots used to sit inside the strategy object by value, which put a strategy at roughly 2 MB release and 4 MB checked. Two of them in one stack frame overran a default 8 MB stack, and the overrun landed in the constructor prologue, before a single line of the strategy had run. It only showed up in checked builds, so the release run passed and the sanitiser lane crashed.
+The subscribed symbols get their context in the constructor. Any other symbol gets one the first time `ctx(symbol)` names it. A context never moves while the strategy lives, so a reference to it stays good.
 
-The table now lives in one heap block owned by the map, allocated once at construction. A strategy object is a few hundred bytes, so you can put it wherever you like:
+So a strategy on one symbol takes about 25 KB, and each further symbol adds about 8 KB. The object itself is a few hundred bytes, so you can put it wherever you like:
 
 ```cpp
 // All fine now.
@@ -66,11 +66,11 @@ auto onTheHeap = std::make_unique<MyStrategy>(2, symbols, registry);
 std::vector<std::unique_ptr<MyStrategy>> many;
 ```
 
-The hot path pays one extra dependent load for the indirection, and it measures as free: the pointer is in L1 after the first event, and dropping a blind store to the slot's initialised flag on every event gives the cost back. Taking the lock is the real price, about 2 ns per dispatch on an Apple M-series core when nothing else wants that symbol.
+The pointer costs the hot path nothing that shows: it sits on the cache line the lock has just brought in. Taking the lock is the real price, about 2 ns per dispatch on an Apple M-series core when nothing else wants that symbol.
 
 ## Symbols past the table
 
-`SymbolStateMap` holds 256 flat slots. A symbol id at or above that falls back to overflow storage, which is a linear scan, and every out-of-range symbol shares one lock. If your registry issues ids that high, raise the template parameter instead of paying for the scan.
+The table holds 256 slots. A symbol id at or above that has its slot in a hash map, and every such symbol shares one lock, so their hooks no longer run in parallel. Registries issue ids from the bottom up, so register the symbols you trade first.
 
 ## Related
 

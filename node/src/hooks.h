@@ -674,6 +674,7 @@ struct ExecutorHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->submit_fn.Call({orderToJs(self->env, o)});
   }
   static void cancelBridge(void* ud, uint64_t id)
@@ -683,6 +684,7 @@ struct ExecutorHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->cancel_fn.Call({Napi::Number::New(self->env, static_cast<double>(id))});
   }
   static void cancelAllBridge(void* ud, uint32_t s)
@@ -692,6 +694,7 @@ struct ExecutorHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->cancel_all_fn.Call({Napi::Number::New(self->env, s)});
   }
   static void replaceBridge(void* ud, uint64_t old_id, const LrvxOrder* o)
@@ -701,6 +704,7 @@ struct ExecutorHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->replace_fn.Call({
         Napi::Number::New(self->env, static_cast<double>(old_id)),
         orderToJs(self->env, o),
@@ -713,6 +717,7 @@ struct ExecutorHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->submit_oco_fn.Call({orderToJs(self->env, a), orderToJs(self->env, b)});
   }
   // Capabilities is synchronous — the engine queries it inline. It can only
@@ -733,6 +738,7 @@ struct ExecutorHost
     // one that answers with something other than an object of booleans,
     // which is reported too: a flag of another type used to read as false
     // without a word.
+    Napi::HandleScope scope(self->env);
     LrvxExchangeCapabilities caps{};
     try
     {
@@ -865,6 +871,7 @@ struct ExecutionListenerHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     fn.Call({orderToJs(self->env, o)});
   }
 
@@ -915,6 +922,7 @@ struct ExecutionListenerHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->on_partial_fn.Call({
         orderToJs(self->env, o),
         Napi::Number::New(self->env, fill_qty / 1e8),
@@ -927,6 +935,7 @@ struct ExecutionListenerHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->on_rejected_fn.Call({
         orderToJs(self->env, o),
         Napi::String::New(self->env, reason ? reason : ""),
@@ -939,6 +948,7 @@ struct ExecutionListenerHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->on_replaced_fn.Call({orderToJs(self->env, a), orderToJs(self->env, b)});
   }
   static void onTrailingUpdateBridge(void* ud, const LrvxOrder* o, int64_t new_trigger_raw)
@@ -948,6 +958,7 @@ struct ExecutionListenerHost
     {
       return;
     }
+    Napi::HandleScope scope(self->env);
     self->on_trailing_update_fn.Call({
         orderToJs(self->env, o),
         Napi::Number::New(self->env, new_trigger_raw / 1e8),

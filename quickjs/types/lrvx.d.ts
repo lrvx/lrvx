@@ -1454,6 +1454,9 @@ interface BinaryLogRecorderStats {
     readonly bookUpdatesWritten: number;
     readonly bytesWritten: number;
     readonly segmentsCreated: number;
+    // Events that were refused, and at least 1 when anything else did not
+    // reach the disk.
+    readonly errors: number;
 }
 
 declare class DataWriter {
@@ -1471,6 +1474,7 @@ declare class DataWriter {
               seq: bigint | number, symbolId: number,
               isSnapshot: boolean, bidsBuf: BigInt64Array | null,
               asksBuf: BigInt64Array | null, updateType?: 0 | 1 | 2): boolean;
+    // Both throw when some of the events did not reach the disk.
     flush(): void;
     close(): void;
     stats(): WriterStats;
@@ -1655,6 +1659,8 @@ declare class BinaryLogRecorderHook {
                 compression?: "none" | "lz4" | number,
                 exchangeName?: string, instrumentType?: string);
     destroy(): void;
+    // Throws when the id is that of another symbol, in this recording or in
+    // the metadata.json of the segments that are in outputDir already.
     addSymbol(symbolId: number, name: string, base?: string, quote?: string,
               pricePrecision?: number, qtyPrecision?: number): void;
     flush(): void;

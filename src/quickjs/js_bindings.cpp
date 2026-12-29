@@ -2,7 +2,7 @@
 #include "js_cstring.h"
 #include "lrvx/capi/abi_check.hpp"
 #include "lrvx/capi/lrvx_capi.h"
-#include "lrvx/util/c_locale_number.h"
+#include "lrvx/util/ohlcv_csv.h"
 
 #include <algorithm>
 #include <atomic>
@@ -10,11 +10,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -1040,12 +1038,12 @@ static std::vector<double> jsArrayToDoubles(JSContext* ctx, JSValueConst arr)
   return result;
 }
 
-// A registry batch call whose integer arguments are below their floor
-// (lrvx/indicator/params.h) writes nothing and records E_IND_001; it is
-// thrown here, as the streaming constructor throws the same refusal, instead
-// of handing back an array nobody wrote. The error is cleared first because
-// a successful call does not clear it.
-#define LRVX_JS_INDICATOR_CALL(ctx, ...)                                \
+// Makes a C API call and throws what it records as its error: a call whose
+// result alone does not say that it was refused, such as a registry batch
+// call with an argument below its floor (lrvx/indicator/params.h), which
+// writes nothing. The error is cleared first because a successful call does
+// not clear it.
+#define LRVX_JS_CHECKED_CALL(ctx, ...)                                  \
   do                                                                    \
   {                                                                     \
     lrvx_clear_last_error();                                            \
@@ -1061,7 +1059,7 @@ static JSValue js_indicator_sma(JSContext* ctx, JSValueConst, int, JSValueConst*
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_sma(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_sma(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1070,7 +1068,7 @@ static JSValue js_indicator_ema(JSContext* ctx, JSValueConst, int, JSValueConst*
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_ema(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_ema(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1079,7 +1077,7 @@ static JSValue js_indicator_rsi(JSContext* ctx, JSValueConst, int, JSValueConst*
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_rsi(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_rsi(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1112,7 +1110,7 @@ static JSValue js_indicator_atr(JSContext* ctx, JSValueConst, int, JSValueConst*
   uint32_t period = toUint32(ctx, argv[3]);
   size_t len = high.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_atr(high.data(), low.data(), close.data(), len, period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_atr(high.data(), low.data(), close.data(), len, period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1124,8 +1122,8 @@ static JSValue js_indicator_macd(JSContext* ctx, JSValueConst, int argc, JSValue
   uint32_t signal = (argc > 3) ? toUint32(ctx, argv[3]) : 9;
   size_t len = data.size();
   std::vector<double> macdOut(len), signalOut(len), histOut(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_macd(data.data(), len, fast, slow, signal, macdOut.data(), signalOut.data(),
-                                                  histOut.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_macd(data.data(), len, fast, slow, signal, macdOut.data(), signalOut.data(),
+                                                histOut.data()));
   JSValue result = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, result, "line", jsArrayFromDoubles(ctx, macdOut));
   JS_SetPropertyStr(ctx, result, "signal", jsArrayFromDoubles(ctx, signalOut));
@@ -1140,8 +1138,8 @@ static JSValue js_indicator_bollinger(JSContext* ctx, JSValueConst, int argc, JS
   double multiplier = (argc > 2) ? toDouble(ctx, argv[2]) : 2.0;
   size_t len = data.size();
   std::vector<double> upper(len), middle(len), lower(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_bollinger(data.data(), len, period, multiplier, upper.data(), middle.data(),
-                                                       lower.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_bollinger(data.data(), len, period, multiplier, upper.data(), middle.data(),
+                                                     lower.data()));
   JSValue result = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, result, "upper", jsArrayFromDoubles(ctx, upper));
   JS_SetPropertyStr(ctx, result, "middle", jsArrayFromDoubles(ctx, middle));
@@ -1154,7 +1152,7 @@ static JSValue js_indicator_rma(JSContext* ctx, JSValueConst, int, JSValueConst*
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_rma(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_rma(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1163,7 +1161,7 @@ static JSValue js_indicator_dema(JSContext* ctx, JSValueConst, int, JSValueConst
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_dema(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_dema(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1172,7 +1170,7 @@ static JSValue js_indicator_tema(JSContext* ctx, JSValueConst, int, JSValueConst
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_tema(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_tema(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1183,7 +1181,7 @@ static JSValue js_indicator_kama(JSContext* ctx, JSValueConst, int argc, JSValue
   uint32_t fast = (argc > 2) ? toUint32(ctx, argv[2]) : 2;
   uint32_t slow = (argc > 3) ? toUint32(ctx, argv[3]) : 30;
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_kama(data.data(), data.size(), period, fast, slow, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_kama(data.data(), data.size(), period, fast, slow, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1192,7 +1190,7 @@ static JSValue js_indicator_slope(JSContext* ctx, JSValueConst, int, JSValueCons
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t length = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_slope(data.data(), data.size(), length, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_slope(data.data(), data.size(), length, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1208,7 +1206,7 @@ static JSValue js_indicator_adx(JSContext* ctx, JSValueConst, int, JSValueConst*
   uint32_t period = toUint32(ctx, argv[3]);
   size_t len = high.size();
   std::vector<double> adxOut(len), plusDi(len), minusDi(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_adx(high.data(), low.data(), close.data(), len, period, adxOut.data(), plusDi.data(), minusDi.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_adx(high.data(), low.data(), close.data(), len, period, adxOut.data(), plusDi.data(), minusDi.data()));
   JSValue result = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, result, "adx", jsArrayFromDoubles(ctx, adxOut));
   JS_SetPropertyStr(ctx, result, "plusDi", jsArrayFromDoubles(ctx, plusDi));
@@ -1228,7 +1226,7 @@ static JSValue js_indicator_cci(JSContext* ctx, JSValueConst, int, JSValueConst*
   uint32_t period = toUint32(ctx, argv[3]);
   size_t len = high.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_cci(high.data(), low.data(), close.data(), len, period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_cci(high.data(), low.data(), close.data(), len, period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1245,8 +1243,8 @@ static JSValue js_indicator_stochastic(JSContext* ctx, JSValueConst, int argc, J
   uint32_t dPeriod = (argc > 4) ? toUint32(ctx, argv[4]) : 3;
   size_t len = high.size();
   std::vector<double> kOut(len), dOut(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_stochastic(high.data(), low.data(), close.data(), len, kPeriod, dPeriod,
-                                                        kOut.data(), dOut.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_stochastic(high.data(), low.data(), close.data(), len, kPeriod, dPeriod,
+                                                      kOut.data(), dOut.data()));
   JSValue result = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, result, "k", jsArrayFromDoubles(ctx, kOut));
   JS_SetPropertyStr(ctx, result, "d", jsArrayFromDoubles(ctx, dOut));
@@ -1261,7 +1259,7 @@ static JSValue js_indicator_chop(JSContext* ctx, JSValueConst, int, JSValueConst
   uint32_t period = toUint32(ctx, argv[3]);
   size_t len = high.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_chop(high.data(), low.data(), close.data(), len, period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_chop(high.data(), low.data(), close.data(), len, period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1305,7 +1303,7 @@ static JSValue js_indicator_skewness(JSContext* ctx, JSValueConst, int, JSValueC
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_skewness(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_skewness(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1314,7 +1312,7 @@ static JSValue js_indicator_kurtosis(JSContext* ctx, JSValueConst, int, JSValueC
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_kurtosis(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_kurtosis(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1323,7 +1321,7 @@ static JSValue js_indicator_rolling_zscore(JSContext* ctx, JSValueConst, int, JS
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_rolling_zscore(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_rolling_zscore(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1333,7 +1331,7 @@ static JSValue js_indicator_shannon_entropy(JSContext* ctx, JSValueConst, int, J
   uint32_t period = toUint32(ctx, argv[1]);
   uint32_t bins = toUint32(ctx, argv[2]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_shannon_entropy(data.data(), data.size(), period, bins, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_shannon_entropy(data.data(), data.size(), period, bins, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1344,7 +1342,7 @@ static JSValue js_indicator_parkinson_vol(JSContext* ctx, JSValueConst, int, JSV
   uint32_t period = toUint32(ctx, argv[2]);
   size_t len = high.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_parkinson_vol(high.data(), low.data(), len, period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_parkinson_vol(high.data(), low.data(), len, period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1358,8 +1356,8 @@ static JSValue js_indicator_rogers_satchell_vol(JSContext* ctx, JSValueConst, in
   uint32_t period = toUint32(ctx, argv[4]);
   size_t len = open.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_rogers_satchell_vol(open.data(), high.data(), low.data(), close.data(), len,
-                                                                 period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_rogers_satchell_vol(open.data(), high.data(), low.data(), close.data(), len,
+                                                               period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1370,7 +1368,7 @@ static JSValue js_indicator_correlation(JSContext* ctx, JSValueConst, int, JSVal
   uint32_t period = toUint32(ctx, argv[2]);
   size_t len = x.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_correlation(x.data(), y.data(), len, period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_correlation(x.data(), y.data(), len, period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1379,8 +1377,8 @@ static JSValue js_indicator_highest(JSContext* ctx, JSValueConst, int, JSValueCo
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx,
-                         lrvx_indicator_highest(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx,
+                       lrvx_indicator_highest(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1389,8 +1387,8 @@ static JSValue js_indicator_lowest(JSContext* ctx, JSValueConst, int, JSValueCon
   auto data = jsArrayToDoubles(ctx, argv[0]);
   uint32_t period = toUint32(ctx, argv[1]);
   std::vector<double> output(data.size());
-  LRVX_JS_INDICATOR_CALL(ctx,
-                         lrvx_indicator_lowest(data.data(), data.size(), period, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx,
+                       lrvx_indicator_lowest(data.data(), data.size(), period, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1625,7 +1623,7 @@ static JSValue js_indicator_autocorrelation(JSContext* ctx, JSValueConst, int,
   uint32_t lag = toUint32(ctx, argv[2]);
   size_t len = in.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_indicator_autocorrelation(in.data(), len, window, lag, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_indicator_autocorrelation(in.data(), len, window, lag, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1777,7 +1775,7 @@ static JSValue js_target_future_return(JSContext* ctx, JSValueConst, int, JSValu
   uint32_t horizon = toUint32(ctx, argv[1]);
   size_t len = close.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_target_future_return(close.data(), len, horizon, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_target_future_return(close.data(), len, horizon, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1788,7 +1786,7 @@ static JSValue js_target_future_ctc_volatility(JSContext* ctx, JSValueConst, int
   uint32_t horizon = toUint32(ctx, argv[1]);
   size_t len = close.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_target_future_ctc_volatility(close.data(), len, horizon, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_target_future_ctc_volatility(close.data(), len, horizon, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -1799,7 +1797,7 @@ static JSValue js_target_future_linear_slope(JSContext* ctx, JSValueConst, int,
   uint32_t horizon = toUint32(ctx, argv[1]);
   size_t len = close.size();
   std::vector<double> output(len);
-  LRVX_JS_INDICATOR_CALL(ctx, lrvx_target_future_linear_slope(close.data(), len, horizon, output.data()));
+  LRVX_JS_CHECKED_CALL(ctx, lrvx_target_future_linear_slope(close.data(), len, horizon, output.data()));
   return jsArrayFromDoubles(ctx, output);
 }
 
@@ -6523,8 +6521,12 @@ static JSValue js_dw_create(JSContext* c, JSValueConst, int, JSValueConst* a)
     mb = kDefaultSegmentMb;
   }
   uint8_t eid = (JS_IsUndefined(a[2]) || JS_IsNull(a[2])) ? 0 : static_cast<uint8_t>(toUint32(c, a[2]));
-  JSValue ret = createHandleObject(c, lrvx_data_writer_create(dir, mb, eid), lrvx_data_writer_destroy);
-  return ret;
+  const LrvxDataWriterHandle writer = lrvx_data_writer_create(dir, mb, eid);
+  if (writer == nullptr)
+  {
+    return JS_ThrowTypeError(c, "DataWriter: %s", lrvx_last_error_message());
+  }
+  return createHandleObject(c, writer, lrvx_data_writer_destroy);
 }
 
 static JSValue js_dw_destroy(JSContext* c, JSValueConst, int, JSValueConst* a)
@@ -6548,13 +6550,13 @@ static JSValue js_dw_write_trade(JSContext* c, JSValueConst, int, JSValueConst* 
 
 static JSValue js_dw_flush(JSContext* c, JSValueConst, int, JSValueConst* a)
 {
-  lrvx_data_writer_flush(static_cast<LrvxDataWriterHandle>(getHandle(c, a[0])));
+  LRVX_JS_CHECKED_CALL(c, lrvx_data_writer_flush(static_cast<LrvxDataWriterHandle>(getHandle(c, a[0]))));
   return JS_UNDEFINED;
 }
 
 static JSValue js_dw_close(JSContext* c, JSValueConst, int, JSValueConst* a)
 {
-  lrvx_data_writer_close(static_cast<LrvxDataWriterHandle>(getHandle(c, a[0])));
+  LRVX_JS_CHECKED_CALL(c, lrvx_data_writer_close(static_cast<LrvxDataWriterHandle>(getHandle(c, a[0]))));
   return JS_UNDEFINED;
 }
 
@@ -6681,9 +6683,13 @@ static JSValue js_blrh_create(JSContext* c, JSValueConst, int argc, JSValueConst
   {
     return JS_EXCEPTION;
   }
-  return createHandleObject(
-      c, lrvx_binary_log_recorder_hook_create_ex(dir, mb, eid, comp, exch, itype),
-      lrvx_binary_log_recorder_hook_destroy);
+  const LrvxBinaryLogRecorderHookHandle hook =
+      lrvx_binary_log_recorder_hook_create_ex(dir, mb, eid, comp, exch, itype);
+  if (hook == nullptr)
+  {
+    return JS_ThrowTypeError(c, "BinaryLogRecorderHook: %s", lrvx_last_error_message());
+  }
+  return createHandleObject(c, hook, lrvx_binary_log_recorder_hook_destroy);
 }
 
 // ── Recorder-handle drivers (used by smoke tests + bindings that want
@@ -6758,8 +6764,9 @@ static JSValue js_blrh_add_symbol(JSContext* c, JSValueConst, int argc, JSValueC
   }
   int8_t pp = argc > 5 ? static_cast<int8_t>(toInt64(c, a[5])) : 8;
   int8_t qp = argc > 6 ? static_cast<int8_t>(toInt64(c, a[6])) : 8;
-  lrvx_binary_log_recorder_hook_add_symbol(h, symbolId, name.get(), base.or_else(""),
-                                           quote.or_else(""), pp, qp);
+  LRVX_JS_CHECKED_CALL(
+      c, lrvx_binary_log_recorder_hook_add_symbol(h, symbolId, name.get(), base.or_else(""),
+                                                  quote.or_else(""), pp, qp));
   return JS_UNDEFINED;
 }
 
@@ -6772,8 +6779,8 @@ static JSValue js_blrh_flush(JSContext* c, JSValueConst, int, JSValueConst* a)
 
 static JSValue js_blrh_stats(JSContext* c, JSValueConst, int, JSValueConst* a)
 {
-  LrvxWriterStats s = lrvx_binary_log_recorder_hook_stats(
-      static_cast<LrvxBinaryLogRecorderHookHandle>(getHandle(c, a[0])));
+  const auto hook = static_cast<LrvxBinaryLogRecorderHookHandle>(getHandle(c, a[0]));
+  LrvxWriterStats s = lrvx_binary_log_recorder_hook_stats(hook);
   JSValue o = JS_NewObject(c);
   JS_SetPropertyStr(c, o, "tradesWritten", JS_NewInt64(c, static_cast<int64_t>(s.trades_written)));
   JS_SetPropertyStr(c, o, "bookUpdatesWritten",
@@ -6781,6 +6788,9 @@ static JSValue js_blrh_stats(JSContext* c, JSValueConst, int, JSValueConst* a)
   JS_SetPropertyStr(c, o, "bytesWritten", JS_NewInt64(c, static_cast<int64_t>(s.bytes_written)));
   JS_SetPropertyStr(c, o, "segmentsCreated",
                     JS_NewInt64(c, static_cast<int64_t>(s.segments_created)));
+  JS_SetPropertyStr(
+      c, o, "errors",
+      JS_NewInt64(c, static_cast<int64_t>(lrvx_binary_log_recorder_hook_errors(hook))));
   return o;
 }
 
@@ -7795,103 +7805,34 @@ static JSValue js_seg_extract_time(JSContext* c, JSValueConst, int, JSValueConst
 // loadCsv -- read OHLCV CSV and return array of bar objects
 // ============================================================
 
-static int64_t detectTimestampNs(int64_t ts)
-{
-  // Best-effort unit guess for a raw CSV column -- genuinely unit-less
-  // input, valid only for that case. Never apply this to a value whose
-  // unit the API already declares as nanoseconds; a copy of this same
-  // heuristic did exactly that in python/strategy_bindings.h's run_bars
-  // and silently corrupted legitimate small nanosecond values (a 60s-in
-  // bar offset read as 60 seconds-since-epoch and rescaled again).
-  //
-  // Thresholds match Python normalizeTimestamp and Codon _parse_ts.
-  // Modern unix-ms timestamps (~1.78e12 in 2026) exceed 1e12, so the
-  // seconds/ms boundary must be at 1e12 for seconds, 1e15 for ms. Do not
-  // retune these -- the unit ranges overlap on real timestamps, so any
-  // cutoff is a bet on which dates show up.
-  if (ts < 1'000'000'000'000LL)
-  {
-    return ts * 1'000'000'000LL;  // seconds → ns
-  }
-  if (ts < 1'000'000'000'000'000LL)
-  {
-    return ts * 1'000'000LL;  // ms → ns
-  }
-  if (ts < 1'000'000'000'000'000'000LL)
-  {
-    return ts * 1'000LL;  // us → ns
-  }
-  return ts;  // already ns
-}
-
 static JSValue js_load_csv(JSContext* c, JSValueConst, int, JSValueConst* a)
 {
   LRVX_JS_CSTRING_OR_THROW(path, c, a[0]);
-  std::ifstream f(path);
-  if (!f.is_open())
-  {
-    return JS_ThrowTypeError(c, "loadCsv: file not found");
-  }
-
   JSValue arr = JS_NewArray(c);
-  uint32_t idx = 0;
-  bool firstLine = true;
-  std::string line;
-  while (std::getline(f, line))
+  if (JS_IsException(arr))
   {
-    if (line.empty())
-    {
-      continue;
-    }
-    // Parse comma-separated: ts,open,high,low,close,volume
-    std::vector<std::string> parts;
-    std::istringstream ss(line);
-    std::string tok;
-    while (std::getline(ss, tok, ','))
-    {
-      parts.push_back(tok);
-    }
-    if (parts.size() < 6)
-    {
-      continue;
-    }
-    // Detect header: first field non-numeric
-    if (firstLine)
-    {
-      firstLine = false;
-      char* ep;
-      strtoll(parts[0].c_str(), &ep, 10);
-      if (*ep != '\0')
-      {
-        continue;  // header row
-      }
-    }
-    try
-    {
-      // Store ts in nanoseconds, as a BigInt. Every other bar source here
-      // (the aggregators, the live onBar path) reports a nanosecond
-      // BigInt, and a millisecond Number both truncated everything below
-      // the millisecond and threw a TypeError the moment a script
-      // subtracted a CSV bar's ts from an aggregator bar's ts.
-      int64_t ts_ns = detectTimestampNs(std::stoll(parts[0]));
-      double o = lrvx::util::stodC(parts[1]);
-      double h = lrvx::util::stodC(parts[2]);
-      double l = lrvx::util::stodC(parts[3]);
-      double cl = lrvx::util::stodC(parts[4]);
-      double v = lrvx::util::stodC(parts[5]);
-      JSValue o2 = JS_NewObject(c);
-      JS_SetPropertyStr(c, o2, "ts", JS_NewBigInt64(c, ts_ns));
-      JS_SetPropertyStr(c, o2, "open", JS_NewFloat64(c, o));
-      JS_SetPropertyStr(c, o2, "high", JS_NewFloat64(c, h));
-      JS_SetPropertyStr(c, o2, "low", JS_NewFloat64(c, l));
-      JS_SetPropertyStr(c, o2, "close", JS_NewFloat64(c, cl));
-      JS_SetPropertyStr(c, o2, "volume", JS_NewFloat64(c, v));
-      JS_SetPropertyUint32(c, arr, idx++, o2);
-    }
-    catch (...)
-    {
-      continue;
-    }
+    return arr;
+  }
+  uint32_t idx = 0;
+  try
+  {
+    util::readOhlcvCsv(path.get(), util::CsvColumns::Ohlcv, util::CsvHeader::Detect,
+                       [&](const util::OhlcvCsvRow& row)
+                       {
+                         JSValue bar = JS_NewObject(c);
+                         JS_SetPropertyStr(c, bar, "ts", JS_NewBigInt64(c, row.timestampNs));
+                         JS_SetPropertyStr(c, bar, "open", JS_NewFloat64(c, row.open));
+                         JS_SetPropertyStr(c, bar, "high", JS_NewFloat64(c, row.high));
+                         JS_SetPropertyStr(c, bar, "low", JS_NewFloat64(c, row.low));
+                         JS_SetPropertyStr(c, bar, "close", JS_NewFloat64(c, row.close));
+                         JS_SetPropertyStr(c, bar, "volume", JS_NewFloat64(c, row.volume));
+                         JS_SetPropertyUint32(c, arr, idx++, bar);
+                       });
+  }
+  catch (const std::exception& e)
+  {
+    JS_FreeValue(c, arr);
+    return JS_ThrowTypeError(c, "loadCsv: %s", e.what());
   }
   return arr;
 }

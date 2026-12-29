@@ -17,6 +17,11 @@ writer.close();
 `BinaryLogRecorderHook`. An explicit 0 used to be a bound of zero bytes, which gave every event a
 segment of its own.
 
+The constructor throws when the directory cannot be created, and `flush()` and `close()` throw when
+some of the events they were to write did not reach the disk, with the file and the reason
+(`Cannot write ./out/1714123456000000000.lrvx: No space left on device`). The writer stores no
+symbol names; use `BinaryLogRecorderHook` for a tape that `MergedTapeReader` is to read.
+
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `writeTrade(exchangeTsNs, recvTsNs, price, qty, tradeId, symbolId, side)` | `boolean` | Write a trade record |
@@ -120,14 +125,17 @@ console.log(hook.stats());
 
 | Method | Description |
 |--------|-------------|
-| `addSymbol(symbolId, name, base, quote, pricePrecision, qtyPrecision)` | Register a symbol in the recording metadata. |
+| `addSymbol(symbolId, name, base, quote, pricePrecision, qtyPrecision)` | Register a symbol in the recording metadata. Throws when the id is that of another symbol, in this recording or in the `metadata.json` of the segments that are in `outputDir` already ([`E_INPUT_004`](../../errors/E_INPUT_004.md)). |
 | `flush()` | Flush buffered bytes to disk. |
-| `stats()` | Returns `{ tradesWritten, bookUpdatesWritten, bytesWritten, segmentsCreated, errors }` as BigInts. |
+| `stats()` | Returns `{ tradesWritten, bookUpdatesWritten, bytesWritten, segmentsCreated, errors }` as BigInts, over all runs. `errors` counts the events that were refused, and is at least `1n` when anything else did not reach the disk; look at it after `runner.stop()`. |
 
 `exchangeName` is stamped into the tape manifest as `metadata.exchange` and is
 required for `MergedTapeReader` keying — tapes recorded without it refuse to
 merge. `instrumentType` is stamped as `metadata.instrument_type` (`"spot"`,
 `"perpetual"`, `"futures"`, `"option"`).
+
+A second recording into a directory adds its symbols and counts to the `metadata.json` there. The
+constructor throws when `exchangeName` or `instrumentType` is another than in that file.
 
 ---
 

@@ -2236,3 +2236,366 @@ TEST(Contract, EmptyAllSingleIndicators)
   EXPECT_TRUE(RollingZScore(5).compute(empty).empty());
   EXPECT_TRUE(ShannonEntropy(5).compute(empty).empty());
 }
+
+// ---------------------------------------------------------------------------
+// Issue #954: NaN gap recovery for MACD, KAMA, ATR and ADX
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+void expectSameOrBothNaN(double got, double want, double tol, const char* label, size_t idx)
+{
+  if (std::isnan(want))
+  {
+    EXPECT_TRUE(std::isnan(got)) << label << " index " << idx << ": expected NaN, got " << got;
+  }
+  else
+  {
+    ASSERT_FALSE(std::isnan(got)) << label << " index " << idx << ": expected " << want << ", got NaN";
+    EXPECT_NEAR(got, want, tol) << label << " index " << idx;
+  }
+}
+
+void expectMacdStreamMatchesBatch(const MACD& spec, size_t fast, size_t slow, size_t signal,
+                                  const std::vector<double>& input)
+{
+  const auto batch = spec.compute(input);
+  MACD stream(fast, slow, signal);
+  ASSERT_EQ(batch.line.size(), input.size());
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    stream.update(input[i]);
+    expectSameOrBothNaN(stream.value(), batch.line[i], 0.0, "MACD.stream.line", i);
+    expectSameOrBothNaN(stream.signalValue(), batch.signal[i], 0.0, "MACD.stream.signal", i);
+    expectSameOrBothNaN(stream.histogramValue(), batch.histogram[i], 0.0, "MACD.stream.hist", i);
+  }
+}
+
+void expectKamaStreamMatchesBatch(size_t period, const std::vector<double>& input)
+{
+  KAMA batchInd(period);
+  const auto batch = batchInd.compute(input);
+  KAMA stream(period);
+  ASSERT_EQ(batch.size(), input.size());
+  for (size_t i = 0; i < input.size(); ++i)
+  {
+    stream.update(input[i]);
+    expectSameOrBothNaN(stream.value(), batch[i], 0.0, "KAMA.stream", i);
+  }
+}
+
+void expectAtrStreamMatchesBatch(size_t period, const std::vector<double>& h,
+                                 const std::vector<double>& l, const std::vector<double>& c)
+{
+  ATR batchInd(period);
+  const auto batch = batchInd.compute(h, l, c);
+  ATR stream(period);
+  ASSERT_EQ(batch.size(), h.size());
+  for (size_t i = 0; i < h.size(); ++i)
+  {
+    stream.update(h[i], l[i], c[i]);
+    expectSameOrBothNaN(stream.value(), batch[i], 0.0, "ATR.stream", i);
+  }
+}
+
+// Hand-verified reference values for MACD(3, 5, 2) on {10, 11, 13, 12, 16, 15, 19}:
+//   alpha_fast = 1/2, alpha_slow = 1/3, alpha_sig = 2/3
+//   t=4 (16): slow = 62/5, fast = 41/3, line = 19/15 (signal warmup 1/2)
+//   t=5 (15): slow = 39.8/3, fast = 43/3, line = 16/15, signal = 7/6, hist = -0.1
+//   t=6 (19): slow = 136.6/9, fast = 50/3, line = 67/45, signal = 373/270, hist = 29/270
+constexpr double kMacdLine5 = 16.0 / 15.0;
+constexpr double kMacdSig5 = 7.0 / 6.0;
+constexpr double kMacdHist5 = -0.1;
+constexpr double kMacdLine6 = 67.0 / 45.0;
+constexpr double kMacdSig6 = 373.0 / 270.0;
+constexpr double kMacdHist6 = 29.0 / 270.0;
+
+// Hand-verified reference values for ADX(3) on 7 bars b0..b6:
+//   b0=(10,8,9), b1=(12,9,11), b2=(15,11,14), b3=(15,8,9),
+//   b4=(18,10,17), b5=(19,13,18), b6=(17,11,12)
+constexpr double kAdxPdi3 = 200.0 / 7.0;
+constexpr double kAdxNdi3 = 180.0 / 7.0;
+constexpr double kAdxDx3 = 100.0 / 19.0;
+constexpr double kAdxPdi4 = 4700.0 / 151.0;
+constexpr double kAdxNdi4 = 1800.0 / 151.0;
+constexpr double kAdxDx4 = 2900.0 / 65.0;
+constexpr double kAdxPdi5 = 12100.0 / 464.0;
+constexpr double kAdxNdi5 = 3600.0 / 464.0;
+constexpr double kAdxDx5 = 8500.0 / 157.0;
+constexpr double kAdxVal5 = (kAdxDx3 + kAdxDx4 + kAdxDx5) / 3.0;
+constexpr double kAdxPdi6 = 24200.0 / 1495.0;
+constexpr double kAdxNdi6 = 23400.0 / 1495.0;
+constexpr double kAdxDx6 = 200.0 / 119.0;
+constexpr double kAdxVal6 = (kAdxVal5 * 2.0 + kAdxDx6) / 3.0;
+
+}  // namespace
+
+TEST(MACD, NaNInsideSlowWarmupRestartsWholeWarmup)
+{
+  const double nan = std::nan("");
+  // NaN arrives at index 4, after fast (3) would have collected values, before slow (5) completes.
+  const std::vector<double> input = {100, 102, 104, 106, nan, 10, 11, 13, 12, 16, 15, 19};
+  MACD macd(3, 5, 2);
+  const auto r = macd.compute(input);
+  ASSERT_EQ(r.line.size(), input.size());
+  for (size_t i = 0; i < 10; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r.line[i])) << "line index " << i;
+    EXPECT_TRUE(std::isnan(r.signal[i])) << "signal index " << i;
+    EXPECT_TRUE(std::isnan(r.histogram[i])) << "histogram index " << i;
+  }
+  EXPECT_NEAR(r.line[10], kMacdLine5, 1e-12);
+  EXPECT_NEAR(r.signal[10], kMacdSig5, 1e-12);
+  EXPECT_NEAR(r.histogram[10], kMacdHist5, 1e-12);
+  EXPECT_NEAR(r.line[11], kMacdLine6, 1e-12);
+  EXPECT_NEAR(r.signal[11], kMacdSig6, 1e-12);
+  EXPECT_NEAR(r.histogram[11], kMacdHist6, 1e-12);
+
+  expectMacdStreamMatchesBatch(macd, 3, 5, 2, input);
+}
+
+TEST(MACD, NaNInsideSignalWarmupRestartsWholeWarmup)
+{
+  const double nan = std::nan("");
+  // NaN arrives at index 5, after fast/slow seeded at index 4, while signal (2) is still warming up.
+  const std::vector<double> input = {100, 102, 104, 106, 108, nan, 10, 11, 13, 12, 16, 15, 19};
+  MACD macd(3, 5, 2);
+  const auto r = macd.compute(input);
+  ASSERT_EQ(r.line.size(), input.size());
+  for (size_t i = 0; i < 11; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r.line[i])) << "line index " << i;
+    EXPECT_TRUE(std::isnan(r.signal[i])) << "signal index " << i;
+    EXPECT_TRUE(std::isnan(r.histogram[i])) << "histogram index " << i;
+  }
+  EXPECT_NEAR(r.line[11], kMacdLine5, 1e-12);
+  EXPECT_NEAR(r.signal[11], kMacdSig5, 1e-12);
+  EXPECT_NEAR(r.histogram[11], kMacdHist5, 1e-12);
+  EXPECT_NEAR(r.line[12], kMacdLine6, 1e-12);
+  EXPECT_NEAR(r.signal[12], kMacdSig6, 1e-12);
+  EXPECT_NEAR(r.histogram[12], kMacdHist6, 1e-12);
+
+  expectMacdStreamMatchesBatch(macd, 3, 5, 2, input);
+}
+
+TEST(MACD, NaNAfterWarmupHoldsLastValueAndState)
+{
+  const double nan = std::nan("");
+  const std::vector<double> input = {10, 11, 13, 12, 16, 15, nan, nan, 19};
+  MACD macd(3, 5, 2);
+  const auto r = macd.compute(input);
+  ASSERT_EQ(r.line.size(), input.size());
+  for (size_t i = 0; i < 5; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r.line[i])) << "line index " << i;
+  }
+  for (size_t i = 5; i <= 7; ++i)
+  {
+    EXPECT_NEAR(r.line[i], kMacdLine5, 1e-12) << "index " << i;
+    EXPECT_NEAR(r.signal[i], kMacdSig5, 1e-12) << "index " << i;
+    EXPECT_NEAR(r.histogram[i], kMacdHist5, 1e-12) << "index " << i;
+  }
+  EXPECT_NEAR(r.line[8], kMacdLine6, 1e-12);
+  EXPECT_NEAR(r.signal[8], kMacdSig6, 1e-12);
+  EXPECT_NEAR(r.histogram[8], kMacdHist6, 1e-12);
+
+  expectMacdStreamMatchesBatch(macd, 3, 5, 2, input);
+}
+
+TEST(KAMA, NaNInsideWarmupRestartsWarmup)
+{
+  const double nan = std::nan("");
+  // period=3 (window size 4), fast=2 (fr=2/3), slow=30 (sr=2/31).
+  // Clean tail {10,11,12,13,15}: seed=12, kama[5]=112/9, kama[6]=1100/81.
+  const std::vector<double> input = {100, nan, 10, 11, 12, 13, 15};
+  const auto r = KAMA(3).compute(input);
+  ASSERT_EQ(r.size(), input.size());
+  for (size_t i = 0; i < 5; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r[i])) << "index " << i;
+  }
+  EXPECT_NEAR(r[5], 112.0 / 9.0, 1e-12);
+  EXPECT_NEAR(r[6], 1100.0 / 81.0, 1e-12);
+
+  expectKamaStreamMatchesBatch(3, input);
+}
+
+TEST(KAMA, NaNAfterWarmupReturnsNaNInWindowThenContinuesFromLastValid)
+{
+  const double nan = std::nan("");
+  // period=3: kama[3]=112/9. Gap at 4 poisons windows ending at 4,5,6,7.
+  // At 8, window is {15,16,17,19} (er=1, sc=4/9), continuing from prev=112/9 -> 1244/81.
+  const std::vector<double> input = {10, 11, 12, 13, nan, 15, 16, 17, 19};
+  const auto r = KAMA(3).compute(input);
+  ASSERT_EQ(r.size(), input.size());
+  for (size_t i = 0; i < 3; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r[i])) << "index " << i;
+  }
+  EXPECT_NEAR(r[3], 112.0 / 9.0, 1e-12);
+  for (size_t i = 4; i <= 7; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r[i])) << "index " << i;
+  }
+  EXPECT_NEAR(r[8], 1244.0 / 81.0, 1e-12);
+
+  expectKamaStreamMatchesBatch(3, input);
+}
+
+TEST(ATR, NaNInsideWarmupRestartsWarmup)
+{
+  const double nan = std::nan("");
+  // Bar 2 is missing; bar 3 has no previous close so TR[3] is unknown.
+  // Fresh warm-up TRs: bar 4 (3), bar 5 (6), bar 6 (9) -> ATR[6]=6.0, ATR[7]=8.0.
+  const std::vector<double> h = {100, 105, nan, 110, 103, 106, 113, 122};
+  const std::vector<double> l = {99, 100, nan, 100, 100, 100, 104, 110};
+  const std::vector<double> c = {100, 102, nan, 100, 102, 104, 110, 120};
+  const auto r = ATR(3).compute(h, l, c);
+  ASSERT_EQ(r.size(), h.size());
+  for (size_t i = 0; i < 6; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r[i])) << "index " << i;
+  }
+  EXPECT_NEAR(r[6], 6.0, 1e-12);
+  EXPECT_NEAR(r[7], 8.0, 1e-12);
+
+  expectAtrStreamMatchesBatch(3, h, l, c);
+}
+
+TEST(ATR, NaNAfterWarmupHoldsLastValueAcrossGapAndNextBar)
+{
+  const double nan = std::nan("");
+  // TR[1]=3, TR[2]=6, TR[3]=9 -> ATR[3]=6.0.
+  // Bar 4 is missing (TR[4]=NaN), bar 5 has NaN prev close (TR[5]=NaN).
+  // Bar 6 has TR[6]=12 -> ATR[6]=(1/3)*12 + (2/3)*6.0 = 8.0.
+  const std::vector<double> h = {100, 103, 106, 113, nan, 150, 132};
+  const std::vector<double> l = {99, 100, 100, 104, nan, 100, 120};
+  const std::vector<double> c = {100, 102, 104, 110, nan, 120, 130};
+  const auto r = ATR(3).compute(h, l, c);
+  ASSERT_EQ(r.size(), h.size());
+  for (size_t i = 0; i < 3; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r[i])) << "index " << i;
+  }
+  for (size_t i = 3; i <= 5; ++i)
+  {
+    EXPECT_NEAR(r[i], 6.0, 1e-12) << "index " << i;
+  }
+  EXPECT_NEAR(r[6], 8.0, 1e-12);
+
+  expectAtrStreamMatchesBatch(3, h, l, c);
+}
+
+TEST(ADX, NaNInsideDiWarmupRestartsWarmup)
+{
+  const double nan = std::nan("");
+  // Gap at index 2 during DI warm-up; b0 at index 3 becomes the new anchor.
+  const std::vector<double> h = {50, 55, nan, 10, 12, 15, 15, 18, 19, 17};
+  const std::vector<double> l = {45, 48, nan, 8, 9, 11, 8, 10, 13, 11};
+  const std::vector<double> c = {47, 52, nan, 9, 11, 14, 9, 17, 18, 12};
+  const auto r = ADX(3).compute(h, l, c);
+  ASSERT_EQ(r.adx.size(), h.size());
+  for (size_t i = 0; i < 6; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r.plus_di[i])) << "plus_di index " << i;
+    EXPECT_TRUE(std::isnan(r.minus_di[i])) << "minus_di index " << i;
+  }
+  for (size_t i = 0; i < 8; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r.adx[i])) << "adx index " << i;
+  }
+  EXPECT_NEAR(r.plus_di[6], kAdxPdi3, 1e-12);
+  EXPECT_NEAR(r.minus_di[6], kAdxNdi3, 1e-12);
+  EXPECT_NEAR(r.plus_di[7], kAdxPdi4, 1e-12);
+  EXPECT_NEAR(r.minus_di[7], kAdxNdi4, 1e-12);
+  EXPECT_NEAR(r.plus_di[8], kAdxPdi5, 1e-12);
+  EXPECT_NEAR(r.minus_di[8], kAdxNdi5, 1e-12);
+  EXPECT_NEAR(r.adx[8], kAdxVal5, 1e-12);
+  EXPECT_NEAR(r.plus_di[9], kAdxPdi6, 1e-12);
+  EXPECT_NEAR(r.minus_di[9], kAdxNdi6, 1e-12);
+  EXPECT_NEAR(r.adx[9], kAdxVal6, 1e-12);
+}
+
+TEST(ADX, NaNInsideAdxWarmupHoldsDiAndRestartsAdxWarmup)
+{
+  const double nan = std::nan("");
+  // DI seeds at index 3 (b3). Gap at index 4 holds DI; index 5 repeats b3 as the new anchor so DI
+  // still holds and DX is unknown. Valid DX values resume at indices 6, 7, 8 (using b3->b4,
+  // b4->b5, b5->b6).
+  const std::vector<double> h = {10, 12, 15, 15, nan, 15, 18, 19, 17};
+  const std::vector<double> l = {8, 9, 11, 8, nan, 8, 10, 13, 11};
+  const std::vector<double> c = {9, 11, 14, 9, nan, 9, 17, 18, 12};
+  const auto r = ADX(3).compute(h, l, c);
+  ASSERT_EQ(r.adx.size(), h.size());
+  for (size_t i = 3; i <= 5; ++i)
+  {
+    EXPECT_NEAR(r.plus_di[i], kAdxPdi3, 1e-12) << "plus_di index " << i;
+    EXPECT_NEAR(r.minus_di[i], kAdxNdi3, 1e-12) << "minus_di index " << i;
+  }
+  for (size_t i = 0; i < 8; ++i)
+  {
+    EXPECT_TRUE(std::isnan(r.adx[i])) << "adx index " << i;
+  }
+  // Indices 6, 7, 8 use the exact same diffs as b3->b4, b4->b5, b5->b6.
+  EXPECT_NEAR(r.plus_di[6], kAdxPdi4, 1e-12);
+  EXPECT_NEAR(r.minus_di[6], kAdxNdi4, 1e-12);
+  EXPECT_NEAR(r.plus_di[7], kAdxPdi5, 1e-12);
+  EXPECT_NEAR(r.minus_di[7], kAdxNdi5, 1e-12);
+  EXPECT_NEAR(r.plus_di[8], kAdxPdi6, 1e-12);
+  EXPECT_NEAR(r.minus_di[8], kAdxNdi6, 1e-12);
+  EXPECT_NEAR(r.adx[8], (kAdxDx4 + kAdxDx5 + kAdxDx6) / 3.0, 1e-12);
+}
+
+TEST(ADX, NaNAfterWarmupHoldsLastValuesNotZero)
+{
+  const double nan = std::nan("");
+  // Gap at index 6 (after ADX seeds at index 5). Index 7 re-anchors at b5, index 8 applies b5->b6.
+  const std::vector<double> h = {10, 12, 15, 15, 18, 19, nan, 19, 17};
+  const std::vector<double> l = {8, 9, 11, 8, 10, 13, nan, 13, 11};
+  const std::vector<double> c = {9, 11, 14, 9, 17, 18, nan, 18, 12};
+  const auto r = ADX(3).compute(h, l, c);
+  ASSERT_EQ(r.adx.size(), h.size());
+  for (size_t i = 5; i <= 7; ++i)
+  {
+    EXPECT_NEAR(r.plus_di[i], kAdxPdi5, 1e-12) << "plus_di index " << i;
+    EXPECT_NEAR(r.minus_di[i], kAdxNdi5, 1e-12) << "minus_di index " << i;
+    EXPECT_NEAR(r.adx[i], kAdxVal5, 1e-12) << "adx index " << i;
+  }
+  EXPECT_NEAR(r.plus_di[8], kAdxPdi6, 1e-12);
+  EXPECT_NEAR(r.minus_di[8], kAdxNdi6, 1e-12);
+  EXPECT_NEAR(r.adx[8], kAdxVal6, 1e-12);
+}
+
+TEST(ADX, PartialNaNBarAfterWarmupHoldsLastValues)
+{
+  const double nan = std::nan("");
+  for (int field = 0; field < 3; ++field)
+  {
+    std::vector<double> h = {10, 12, 15, 15, 18, 19, 25, 19, 17};
+    std::vector<double> l = {8, 9, 11, 8, 10, 13, 15, 13, 11};
+    std::vector<double> c = {9, 11, 14, 9, 17, 18, 20, 18, 12};
+    if (field == 0)
+    {
+      h[6] = nan;
+    }
+    else if (field == 1)
+    {
+      l[6] = nan;
+    }
+    else
+    {
+      c[6] = nan;
+    }
+    const auto r = ADX(3).compute(h, l, c);
+    for (size_t i = 5; i <= 7; ++i)
+    {
+      EXPECT_NEAR(r.plus_di[i], kAdxPdi5, 1e-12) << "field " << field << " plus_di index " << i;
+      EXPECT_NEAR(r.minus_di[i], kAdxNdi5, 1e-12) << "field " << field << " minus_di index " << i;
+      EXPECT_NEAR(r.adx[i], kAdxVal5, 1e-12) << "field " << field << " adx index " << i;
+    }
+    EXPECT_NEAR(r.plus_di[8], kAdxPdi6, 1e-12) << "field " << field;
+    EXPECT_NEAR(r.minus_di[8], kAdxNdi6, 1e-12) << "field " << field;
+    EXPECT_NEAR(r.adx[8], kAdxVal6, 1e-12) << "field " << field;
+  }
+}

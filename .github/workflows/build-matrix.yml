@@ -6,9 +6,9 @@ name: Build matrix
 # on rapid pushes.
 #
 # This complements ci.yml — the latter handles the platform matrix
-# (linux-clang/-gcc, windows-msvc/-clang-cl; macOS is in macos.yml) for the
-# canonical "everything ON" build. build-matrix.yml is about flag isolation,
-# not platform coverage.
+# (linux-clang/-gcc, windows-msvc/-clang-cl; macOS is in macos.yml, MSVC
+# with LTO in windows-lto.yml) for the canonical "everything ON" build.
+# build-matrix.yml is about flag isolation, not platform coverage.
 
 on:
   push:
@@ -21,6 +21,11 @@ permissions:
 concurrency:
   group: build-matrix-${{ github.ref }}
   cancel-in-progress: true
+
+# See ci.yml: end a clone that has gone quiet, so that CMake can repeat it.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
 
 jobs:
   # No format-check here: ci.yml runs one, and duplicating it burned a third
@@ -77,8 +82,18 @@ jobs:
       CCACHE_COMPILERCHECK: content
     steps:
     - uses: actions/checkout@v5
+      with:
+        fetch-depth: 2
+
+    # As format-check in ci.yml does. The rows with Python run for every
+    # change: they are the only ones that install the wheel and import it.
+    - name: Decide whether this row has anything to check
+      id: scope
+      if: ${{ !matrix.needs_pybind }}
+      run: python3 scripts/ci_scope.py >> "$GITHUB_OUTPUT"
 
     - name: Install dependencies
+      if: steps.scope.outputs.cpp != 'false'
       run: |
         scripts/ci-apt-install.sh --no-install-recommends \
           cmake ninja-build g++-14 ccache \
@@ -90,6 +105,7 @@ jobs:
     # compiled every test from scratch on every run, about 17.5 minutes of
     # build on a cold cache.
     - name: Restore ccache
+      if: steps.scope.outputs.cpp != 'false'
       id: ccache-restore
       uses: actions/cache/restore@v5
       with:
@@ -99,7 +115,7 @@ jobs:
           ccache-${{ runner.os }}-gcc14-matrix-${{ matrix.name }}-
 
     - name: Install GoogleTest
-      if: matrix.needs_gtest
+      if: matrix.needs_gtest && steps.scope.outputs.cpp != 'false'
       run: |
         git clone --depth=1 https://github.com/google/googletest.git
         cmake -B gtest-build -S googletest -G Ninja \
@@ -131,6 +147,7 @@ jobs:
     # with SIGILL. OFF falls back to x86-64-v3, which every runner in the
     # fleet satisfies; ci.yml's Linux jobs disable it for the same reason.
     - name: Configure
+      if: steps.scope.outputs.cpp != 'false'
       run: |
         cmake -B build -G Ninja \
               -DCMAKE_CXX_COMPILER=g++-14 \
@@ -143,14 +160,21 @@ jobs:
               ${{ matrix.flags }}
 
     - name: ccache zero stats
+      if: steps.scope.outputs.cpp != 'false'
       run: ccache -z
 
     - name: Build
+      if: steps.scope.outputs.cpp != 'false'
       run: cmake --build build -j"$(nproc)"
 
     - name: ccache stats
-      if: always()
+      if: always() && steps.scope.outputs.cpp != 'false'
       run: ccache -s
+
+    # See ci.yml's linux-gcc Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 3600s
 
     # Main only; see ci.yml's linux-gcc Save ccache for why.
     - name: Save ccache

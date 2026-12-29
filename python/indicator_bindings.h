@@ -5,12 +5,14 @@
 
 #include <pybind11/stl.h>
 #include "bindings_common.h"
+#include "graph_bindings.h"
 #include "lrvx/error/lrvx_error.h"
 #include "series_arg.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -124,7 +126,12 @@ inline std::optional<double> optFloat(double v)
 template <typename T>
 auto bindSingleIndicator(py::module_& m, const char* name)
 {
-  return py::class_<T>(m, name)
+  py::class_<T> cls(m, name);
+  singleIndicatorTypes()[reinterpret_cast<const PyTypeObject*>(cls.ptr())] =
+      [](lrvx::indicator::IndicatorGraph& graph, const std::string& node, py::handle indicator,
+         lrvx::indicator::BarField source)
+  { graph.addIndicator(node, indicator.cast<const T&>(), source); };
+  return cls
       .def("compute", [](const T& self, lrvx_py::Series<double, "input"> arr)
            {
              auto buf = arr.request();
@@ -538,6 +545,10 @@ inline void bindIndicators(py::module_& m)
         double pos = 0.0, neg = 0.0;
         for (size_t i = 0; i < n; ++i)
         {
+          if (std::isnan(r[i]))
+          {
+            return std::numeric_limits<double>::quiet_NaN();
+          }
           if (r[i] > 0)
           {
             pos += r[i];
@@ -564,6 +575,10 @@ inline void bindIndicators(py::module_& m)
         size_t wins = 0;
         for (size_t i = 0; i < n; ++i)
         {
+          if (std::isnan(p[i]))
+          {
+            return std::numeric_limits<double>::quiet_NaN();
+          }
           if (p[i] > 0)
           {
             ++wins;

@@ -324,6 +324,7 @@ class SegmentOutput
       const auto dir = _file->path().parent_path();
       config.output_dir = dir.empty() ? "." : dir;
       config.output_filename = _file->path().filename().string();
+      config.replace_existing = true;  // the temporary file is there
       // The caller asked for one file at one path; a rotation would silently
       // put part of the result somewhere else.
       config.max_segment_bytes = std::numeric_limits<uint64_t>::max();

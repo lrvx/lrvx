@@ -127,6 +127,11 @@ lrvx.bootstrapCI([1, 2, 3, 4, 5], 0.95, 10000);  // { lower, median, upper }
 lrvx.permutationTest([1, 2, 3], [4, 5, 6], 10000); // p-value
 ```
 
+A `NaN` in the data makes every number in the result `NaN`. For
+`permutationTest` and `bootstrapCI`, so do an infinity in the data, an empty
+group, 0 samples and a `NaN` confidence level. The p-value is
+`(count + 1) / (samples + 1)`, the same as in C++, Python and Node.js.
+
 ---
 
 ## Segment operations
@@ -247,5 +252,15 @@ writer.stats();          // { bytesWritten, eventsWritten, segmentsCreated, trad
 const hook = new BinaryLogRecorderHook('./out', maxSegmentMb, exchangeId, 'none');
 hook.addSymbol(symbolId, name, base, quote, pricePrecision, qtyPrecision);
 // attach via the runner's market-data-recorder slot; lifecycle is engine-driven.
+hook.stats();            // { tradesWritten, bookUpdatesWritten, bytesWritten, segmentsCreated, errors }
 hook.destroy();
 ```
+
+`flush()` and `close()` of `DataWriter` throw when some of the events did not reach the disk, with
+the file and the reason. `errors` of the hook counts the events that were refused, and is at least 1
+when anything else did not reach the disk; look at it once the recorder has stopped.
+
+A second recording into a directory adds its symbols and counts to the `metadata.json` there.
+`addSymbol` throws when the id is that of another symbol, in this recording or in that file
+([`E_INPUT_004`](../../errors/E_INPUT_004.md)), and the constructor when `exchangeName` or
+`instrumentType` is another than in the file.

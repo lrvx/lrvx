@@ -8,7 +8,7 @@
 // Next pieces of the project (run these via the MCP server):
 //   docs_search("project layout") — strategy / data / backtest folder shape
 //   docs_search("record tape")    — capture market data into a .lrvx
-#   docs_search("realistic backtest") - wire fees, funding, liquidation, rate limits via lrvx.VenueStack
+//   docs_search("realistic backtest") - wire fees, funding, liquidation, rate limits via lrvx.VenueStack
 //   docs_search("backtest")       — drive this strategy off a recorded tape
 
 class ${name} extends Strategy {
@@ -29,9 +29,9 @@ class ${name} extends Strategy {
     onTrade(ctx, trade) {
         var f = this.tickEma.update(trade.price);
         if (!this.tickEma.ready || this.barTrend === 0) return;
-        if (this.barTrend > 0 && trade.price > f && ctx.isFlat()) {
+        if (this.barTrend > 0 && trade.price > f && ctx.position === 0) {
             this.marketBuy({ qty: this.orderSize });
-        } else if (this.barTrend < 0 && ctx.isLong()) {
+        } else if (this.barTrend < 0 && ctx.position > 0) {
             this.marketSell({ qty: this.orderSize });
         }
     }

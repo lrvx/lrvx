@@ -1,6 +1,6 @@
 # Continuous Integration
 
-lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS runs nightly and on request, see [macOS](#macos-nightly-and-on-request).
+lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on every push to `main` and on every pull request. macOS and the Windows build with link-time optimisation run nightly and on request, see [Nightly and on request](#nightly-and-on-request). A pull request that changes no C++ runs only the jobs that can see its change, see [Pull requests without C++](../contributors/ci-pipeline.md#pull-requests-without-c).
 
 ## CI Matrix
 
@@ -10,9 +10,10 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | `verify-docs-current` | ubuntu-latest | - | - | Regenerates indicator docs, `llms.txt` / `llms-full.txt`, and checks `node/index.d.ts` exports and class members against the C++ binding |
 | `linux-gcc` | Ubuntu 24.04 | GCC 14 | Release | Main Linux build |
 | `linux-clang` | Ubuntu 24.04 | Clang 18 + libc++ | Release | Clang with libc++ standard library |
-| `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan and UBSan for memory/UB detection |
+| `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan, UBSan and TSan: memory errors, undefined behavior, data races |
 | `macos` | macOS latest | Apple Clang | Release | macOS compatibility, with UBSan (nightly, or by label) |
-| `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain |
+| `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain, without link-time optimisation |
+| `windows-lto` | Windows latest | MSVC | Release | The same with link-time optimisation, as in the released packages (nightly, or by label) |
 | `windows-clang-cl` | Windows latest | Clang-CL | Release | Windows with Clang frontend |
 | `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | Weekly CPU affinity tests (scheduled) |
 | `connectors-build` | Ubuntu 24.04 | GCC 14 | Release | Native exchange connectors module |
@@ -21,31 +22,35 @@ A second workflow, `.github/workflows/build-matrix.yml`, configures and builds o
 
 ## Build Configuration
 
-All builds use **Release mode only**. Debug builds are intentionally excluded because:
+All builds except `sanitizers` use **Release mode only**. Debug builds are intentionally excluded because:
 
-1. Sanitizers (ASan, UBSan) catch memory and undefined behavior issues better than Debug assertions
+1. Sanitizers catch memory errors, undefined behavior and data races better than Debug assertions
 2. Release mode tests the actual production code path
 3. Reduces CI time and resource usage
 
 ## Sanitizers
 
-The `sanitizers` job runs with both AddressSanitizer and UndefinedBehaviorSanitizer:
+The `sanitizers` job runs the test suite once under each of three sanitizers:
 
 ```yaml
 matrix:
-  sanitizer: [address, undefined]
+  sanitizer: [address, undefined, thread]
 ```
 
 | Sanitizer | Detects |
 |-----------|---------|
 | AddressSanitizer | Buffer overflows, use-after-free, memory leaks |
 | UndefinedBehaviorSanitizer | Signed overflow, null pointer dereference, alignment issues |
+| ThreadSanitizer | Data races, lock-order inversions |
+
+The builds are not optimised, except for ThreadSanitizer, which gets `-O1`: without it the suite is several times slower.
 
 Sanitizer options:
 
 ```
 ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
-UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
+TSAN_OPTIONS: halt_on_error=0:exitcode=66:second_deadlock_stack=1
 ```
 
 ## Weekly Affinity Tests
@@ -56,16 +61,25 @@ CPU affinity tests run weekly (Sunday 3:00 UTC) because:
 - GitHub runners don't have isolated cores for reliable affinity testing
 - Tests verify the affinity API works, not that it improves performance
 
-## macOS: nightly and on request
+## Nightly and on request
 
-`.github/workflows/macos.yml` builds the project and runs the tests on macOS every night at 5:23 UTC, on `main`. It is not one of the checks that a pull request has to pass, because GitHub often has no free macOS machine.
+Besides the benchmarks, two jobs run on `main` every night. They are not among the checks that a pull request has to pass.
 
-To run it on a pull request, a maintainer adds the `macos` label: the job starts at once and repeats on every later push. If your change touches the build files, sockets, threads or code under `__APPLE__`, ask for the label in the pull request.
+| Workflow | Time, UTC | Label | What it runs | Why it does not run on every push |
+|----------|-----------|-------|--------------|-----------------------------------|
+| `.github/workflows/windows-lto.yml` | 4:23 | `windows-lto` | The tests on MSVC with `/GL` + `/LTCG` | Linking about 280 executables with link-time optimisation takes 15 to 18 minutes, and no cache helps |
+| `.github/workflows/macos.yml` | 5:23 | `macos` | The tests on macOS | GitHub often has no free macOS machine |
 
-To run it on a branch of the repository:
+To run one of them on a pull request, a maintainer adds its label: the job starts at once and repeats on every later push. Ask for the label in the pull request if your change touches:
+
+- `macos`: the build files, sockets, threads or code under `__APPLE__`;
+- `windows-lto`: the build options of MSVC, or code that behaves differently in the released Windows packages than in a local build.
+
+To run one on a branch of the repository:
 
 ```bash
 gh workflow run macos.yml --ref <branch>
+gh workflow run windows-lto.yml --ref <branch>
 ```
 
 ## Running CI Locally
@@ -89,7 +103,7 @@ cmake -B build -G Ninja \
   -DLRVX_ENABLE_BACKTEST=ON
 
 cmake --build build -j$(nproc)
-ctest --output-on-failure --test-dir build
+ctest --output-on-failure --test-dir build -j$(nproc)
 ```
 
 ### Build with Sanitizers
@@ -103,7 +117,7 @@ cmake -B build -G Ninja \
   -DLRVX_BUILD_TESTS=ON
 
 cmake --build build
-ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 ctest --output-on-failure --test-dir build
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 ctest --output-on-failure --test-dir build -j$(nproc)
 ```
 
 ## Dependencies

@@ -5,9 +5,10 @@
 #   - Runner:                  synchronous live, push ticks from your connector
 #   - Runner(threaded=True):   Disruptor-based, lock-free publish, consumer threads
 #
-# Build:
-#   codon build -exe -o build/codon/codon_backtest_vs_live \
-#     -L build/src/capi -llrvx_capi examples/codon_backtest_vs_live.codon
+# Build, from the root of the repository:
+#   LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+#     codon build -exe -o build/codon/codon_backtest_vs_live \
+#     -l lrvx_capi docs/examples/codon_backtest_vs_live.codon
 #
 # Run:
 #   DYLD_LIBRARY_PATH=build/src/capi:~/.local/lib/codon \
@@ -109,8 +110,6 @@ def main():
 
     print("\n── Runner (threaded=True) ────────────────────────────────────────")
 
-    from C import usleep(u32)
-
     engine_sigs: List[Signal] = []
 
     def on_engine_signal(sig: Signal):
@@ -125,7 +124,7 @@ def main():
         engine.on_trade(int(btc), p, 0.1, i % 2 == 0, int(ts_ns))
         ts_ns += i64(1_000_000_000)
 
-    usleep(u32(50_000))  # 50 ms
+    engine.drain()
     engine.stop()
     print(f"  Signals received: {len(engine_sigs)}")
 

@@ -738,7 +738,17 @@ export class Runner {
    *  the V8 thread. */
   replaceStrategy(index: number, strategy: Strategy): void;
   start(): void;
+  /** Stop the runner; each strategy's `onStop` is its last callback. A
+   *  threaded runner does not wait for its queues: market data published just
+   *  before the call may never reach a callback, and an order sent from a
+   *  callback that runs after the call does not reach `onSignal`. Await
+   *  `drain()` first to lose neither. */
   stop(): void;
+  /** Resolves once the strategies' callbacks have run for everything published
+   *  before the call, and the signals those callbacks emitted have reached
+   *  `onSignal`. Resolves at once on a synchronous runner, which has nothing
+   *  queued. */
+  drain(): Promise<void>;
   onTrade(
     symbol: Symbol | number,
     price: number,
@@ -2499,7 +2509,10 @@ export class DataWriter {
     asks: BigInt64Array,
     updateType?: 0 | 1 | 2,
   ): boolean;
+  /** Throws when some of the events did not reach the disk, as does every
+   *  later call; the message has the file and the reason. */
   flush(): void;
+  /** Throws as `flush()` does. */
   close(): void;
   stats(): DataWriterStats;
 }
@@ -2669,6 +2682,8 @@ export interface BinaryLogRecorderHookStats {
   bookUpdatesWritten: bigint;
   bytesWritten: bigint;
   segmentsCreated: bigint;
+  /** Events that were refused, and at least 1 when anything else did not
+   *  reach the disk. The whole answer is there once the runner has stopped. */
   errors: bigint;
 }
 
@@ -2687,6 +2702,8 @@ export class BinaryLogRecorderHook {
      *  (e.g. `"spot"`, `"perpetual"`, `"futures"`, `"option"`). */
     instrumentType?: string,
   );
+  /** Throws when the id is that of another symbol, in this recording or in
+   *  the `metadata.json` of the segments that are in `outputDir` already. */
   addSymbol(
     symbolId: number,
     name: string,

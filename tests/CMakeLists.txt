@@ -145,9 +145,15 @@ add_lrvx_test(test_event_bus)
 add_lrvx_test(test_binary_log)
 add_lrvx_test(test_tape_diff)
 add_lrvx_test(test_replay_tape_integrity)
+add_lrvx_test(test_uncompressed_segment_read)
 add_lrvx_test(test_replay_writer_rotation)
 add_lrvx_test(test_replay_writer_move)
 add_lrvx_test(test_replay_writer_failed)
+add_lrvx_test(test_replay_directory_metadata)
+add_lrvx_test(test_replay_segment_names)
+add_lrvx_test(test_recorder_restart)
+add_lrvx_test(test_recorder_threads)
+add_lrvx_test(test_merged_tape_unnamed_symbols)
 add_lrvx_test(test_replay_sorted_flag)
 add_lrvx_test(test_replay_range_skip)
 add_lrvx_test(test_replay_segment_order)
@@ -191,6 +197,7 @@ add_lrvx_test(test_trace_handlers)
 add_lrvx_test(test_bar_close_ordering)
 
 add_lrvx_test(test_multi_symbol_strategy)
+add_lrvx_test(test_strategy_symbol_contexts)
 
 add_lrvx_test(test_order_group_replace)
 add_lrvx_test(test_order_group_unwind)
@@ -349,6 +356,7 @@ endif()
 add_lrvx_test(test_indicators)
 add_lrvx_test(test_streaming_parity)
 add_lrvx_test(test_indicator_streaming_cost)
+add_lrvx_test(test_indicator_graph_streaming)
 add_lrvx_test(test_targets)
 add_lrvx_test(test_adf)
 add_lrvx_test(test_autocorrelation)
@@ -381,6 +389,8 @@ if(LRVX_BUILD_CAPI)
   target_link_libraries(test_modify_gates PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_live_order_events)
   target_link_libraries(test_capi_live_order_events PRIVATE lrvx_capi)
+  add_lrvx_test(test_capi_live_engine_stop)
+  target_link_libraries(test_capi_live_engine_stop PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_run_trace)
   target_link_libraries(test_capi_run_trace PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_dex_amount)
@@ -403,6 +413,8 @@ if(LRVX_BUILD_CAPI)
   target_link_libraries(test_capi_tracker_lifetime PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_market_data_recorder)
   target_link_libraries(test_capi_market_data_recorder PRIVATE lrvx_capi)
+  add_lrvx_test(test_capi_recorder_errors)
+  target_link_libraries(test_capi_recorder_errors PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_replay_source)
   target_link_libraries(test_capi_replay_source PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_execution_listener)
@@ -513,3 +525,41 @@ endif()
 if(LRVX_ENABLE_CPU_AFFINITY)
     add_lrvx_test(test_cpu_affinity)
 endif()
+
+# How ctest -j schedules the suite. The first group asserts how long something
+# took (an upper bound, or a ratio of two timings), so a neighbour on the same
+# cores can fail it: each runs with nothing beside it. COST -1 puts them after
+# everything else, which empties the machine once rather than once per test.
+# A new test that asserts elapsed time belongs here. test_js_runner asserts
+# none, but the engine stops a script callback after two seconds.
+foreach(name IN ITEMS
+    test_event_bus
+    test_event_bus_batch
+    test_event_bus_health
+    test_event_bus_park
+    test_event_bus_wake_set
+    test_highest_lowest
+    test_indicator_streaming_cost
+    test_js_runner
+    test_quickjs
+    test_replay_connector
+    test_socket_poll_and_family
+    test_socket_portability
+    test_sync_order_execution_bus)
+  if(TEST ${name})
+    set_tests_properties(${name} PROPERTIES RUN_SERIAL ON COST -1)
+  endif()
+endforeach()
+
+# The longest ones start first, or one of them ends up running alone after the
+# rest have finished.
+foreach(name IN ITEMS
+    test_modify_gates
+    test_runner_book_deltas
+    test_segment_ops_metadata
+    test_segment_ops_output
+    test_simulator_request_order)
+  if(TEST ${name})
+    set_tests_properties(${name} PROPERTIES COST 10)
+  endif()
+endforeach()

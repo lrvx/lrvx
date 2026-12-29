@@ -33,12 +33,14 @@
 #include "lrvx/backtest/rate_limit_policy.h"
 #include "lrvx/backtest/simulated_executor.h"
 #include "lrvx/backtest/venue_availability.h"
+#include "lrvx/capi/order_status_names.hpp"
 #include "lrvx/common.h"
 #include "lrvx/execution/order.h"
 #include "order_type_bindings.h"
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace py = pybind11;
 
@@ -190,6 +192,54 @@ inline void bindBareExecutor(py::module_& m)
           "on its own, so a caller that reuses one executor across "
           "repeated episodes (an RL training loop, a walk-forward fold) "
           "must call this explicitly or fills keep growing forever.")
+      .def(
+          "record_order_events",
+          [](lrvx::SimulatedExecutor& self, const py::function& action)
+          {
+            py::list out;
+            lrvx::SimulatedExecutor::OrderEventCallback outer = self.orderEventCallback();
+            struct Restore
+            {
+              lrvx::SimulatedExecutor& executor;
+              lrvx::SimulatedExecutor::OrderEventCallback& outer;
+              ~Restore() { executor.setOrderEventCallback(std::move(outer)); }
+            } restore{self, outer};
+            self.setOrderEventCallback(
+                [&](const OrderEvent& ev)
+                {
+                  if (ev.status != OrderEventStatus::QUEUE_POSITION_UPDATED &&
+                      ev.status != OrderEventStatus::MARKET_POSITION_CHANGED)
+                  {
+                    py::dict d;
+                    d["order_id"] = ev.order.id;
+                    d["symbol"] = ev.order.symbol;
+                    d["status"] =
+                        lrvx::capi::orderEventStatusName(static_cast<uint8_t>(ev.status));
+                    d["reason"] = ev.rejectReason;
+                    d["timestamp_ns"] = ev.exchangeTsNs.raw();
+                    out.append(d);
+                  }
+                  if (outer)
+                  {
+                    outer(ev);
+                  }
+                });
+            action();
+            return out;
+          },
+          "Call `action` and return the order events it caused, in order, as "
+          "a list of dicts with `order_id`, `symbol`, `status` (`ACCEPTED`, "
+          "`FILLED`, `CANCELED`, `REJECTED`, `REJECTED_RATE_LIMIT`, ...), "
+          "`reason` (why the venue refused, may be empty) and "
+          "`timestamp_ns`. Changes of the queue or market position of a "
+          "resting order are left out.",
+          py::arg("action"))
+      .def(
+          "reset", &lrvx::SimulatedExecutor::reset,
+          "Drop orders, fills, the market state and everything else a run "
+          "leaves behind. The configuration stays, and the rate limit starts "
+          "again as it was installed. The clock is not touched: set it with "
+          "VenueStack.clock().reset().")
       .def(
           "set_rate_limit_policy",
           [](lrvx::SimulatedExecutor& self, const lrvx::RateLimitPolicy& p)

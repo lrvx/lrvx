@@ -32,12 +32,15 @@ class DataWriterWrap : public Napi::ObjectWrap<DataWriterWrap>
     uint64_t maxMb = given(info[1]) ? argInteger(info[1], "DataWriter: maxSegmentMb") : 256;
     uint8_t exId = given(info[2]) ? argUint32(info[2], "DataWriter: exchangeId") : 0;
     _h = lrvx_data_writer_create(dir.c_str(), maxMb, exId);
+    if (!_h)
+    {
+      throw Napi::Error::New(info.Env(), "DataWriter: " + capiReason());
+    }
   }
   ~DataWriterWrap()
   {
     if (_h)
     {
-      lrvx_data_writer_close(_h);
       lrvx_data_writer_destroy(_h);
     }
   }
@@ -134,8 +137,16 @@ class DataWriterWrap : public Napi::ObjectWrap<DataWriterWrap>
                               lrvx_data_writer_write_book(_h, exchTs, recvTs, seq, symId,
                                                           isSnap, bids, nBids, asks, nAsks));
   }
-  void Flush(const Napi::CallbackInfo&) { lrvx_data_writer_flush(_h); }
-  void Close(const Napi::CallbackInfo&) { lrvx_data_writer_close(_h); }
+  void Flush(const Napi::CallbackInfo& info)
+  {
+    throwOnError(info.Env(), "flush", [&]
+                 { lrvx_data_writer_flush(_h); });
+  }
+  void Close(const Napi::CallbackInfo& info)
+  {
+    throwOnError(info.Env(), "close", [&]
+                 { lrvx_data_writer_close(_h); });
+  }
   Napi::Value Stats(const Napi::CallbackInfo& info)
   {
     auto s = lrvx_data_writer_stats(_h);
@@ -679,6 +690,10 @@ class BinaryLogRecorderHookWrap : public Napi::ObjectWrap<BinaryLogRecorderHookW
         dir.c_str(), maxMb, exId, compression,
         exchangeName.empty() ? nullptr : exchangeName.c_str(),
         instrumentType.empty() ? nullptr : instrumentType.c_str());
+    if (!_h)
+    {
+      throw Napi::Error::New(env, "BinaryLogRecorderHook: " + capiReason());
+    }
   }
   ~BinaryLogRecorderHookWrap()
   {
@@ -697,14 +712,19 @@ class BinaryLogRecorderHookWrap : public Napi::ObjectWrap<BinaryLogRecorderHookW
  private:
   void AddSymbol(const Napi::CallbackInfo& info)
   {
-    lrvx_binary_log_recorder_hook_add_symbol(
-        _h,
-        argUint32(info[0], "addSymbol: symbolId"),
-        argString(info[1], "addSymbol: name").c_str(),
-        given(info[2]) ? argString(info[2], "addSymbol: base").c_str() : "",
-        given(info[3]) ? argString(info[3], "addSymbol: quote").c_str() : "",
-        static_cast<int8_t>(given(info[4]) ? argInt32(info[4], "addSymbol: pricePrecision") : 8),
-        static_cast<int8_t>(given(info[5]) ? argInt32(info[5], "addSymbol: qtyPrecision") : 8));
+    const uint32_t id = argUint32(info[0], "addSymbol: symbolId");
+    const std::string name = argString(info[1], "addSymbol: name");
+    const std::string base = given(info[2]) ? argString(info[2], "addSymbol: base") : "";
+    const std::string quote = given(info[3]) ? argString(info[3], "addSymbol: quote") : "";
+    const int32_t price = given(info[4]) ? argInt32(info[4], "addSymbol: pricePrecision") : 8;
+    const int32_t qty = given(info[5]) ? argInt32(info[5], "addSymbol: qtyPrecision") : 8;
+    throwOnError(info.Env(), "addSymbol",
+                 [&]
+                 {
+                   lrvx_binary_log_recorder_hook_add_symbol(
+                       _h, id, name.c_str(), base.c_str(), quote.c_str(),
+                       static_cast<int8_t>(price), static_cast<int8_t>(qty));
+                 });
   }
   void Flush(const Napi::CallbackInfo&) { lrvx_binary_log_recorder_hook_flush(_h); }
   Napi::Value Stats(const Napi::CallbackInfo& info)
@@ -717,7 +737,7 @@ class BinaryLogRecorderHookWrap : public Napi::ObjectWrap<BinaryLogRecorderHookW
           Napi::BigInt::New(env, s.events_written - s.trades_written));
     o.Set("bytesWritten", Napi::BigInt::New(env, s.bytes_written));
     o.Set("segmentsCreated", Napi::BigInt::New(env, s.segments_created));
-    o.Set("errors", Napi::BigInt::New(env, uint64_t{0}));
+    o.Set("errors", Napi::BigInt::New(env, lrvx_binary_log_recorder_hook_errors(_h)));
     return o;
   }
   LrvxBinaryLogRecorderHookHandle _h = nullptr;

@@ -127,6 +127,7 @@ class IndexRebuildMixedTest : public ::testing::TestWithParam<CompressionType>
   {
     WriterConfig cfg{.output_dir = _dir,
                      .output_filename = "mixed.lrvx",
+                     .replace_existing = true,
                      .max_segment_bytes = 1ull << 30,
                      .index_interval = kInterval,
                      .compression = GetParam()};

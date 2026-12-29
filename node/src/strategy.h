@@ -877,6 +877,7 @@ struct NodeStrategyHost : TsfnHost
     else
     {
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       auto tradeObj = Napi::Object::New(env);
@@ -908,6 +909,7 @@ struct NodeStrategyHost : TsfnHost
     else
     {
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       self->on_book_fn.Call({ctxObj, self->emitter.Value()});
@@ -931,6 +933,7 @@ struct NodeStrategyHost : TsfnHost
     else
     {
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       self->on_touch_fn.Call({ctxObj, self->emitter.Value()});
@@ -954,6 +957,7 @@ struct NodeStrategyHost : TsfnHost
     else
     {
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       auto barObj = Napi::Object::New(env);
@@ -1131,6 +1135,7 @@ struct NodeStrategyHost : TsfnHost
     {
       auto& fn = pickFnRef(self, kind);
       auto env = self->env;
+      Napi::HandleScope scope(env);
       auto ctxObj = Napi::Object::New(env);
       buildCtxObj(env, ctxObj, ctx, factsOf(self, ctx->symbol_id));
       auto evObj = Napi::Object::New(env);
@@ -1868,6 +1873,7 @@ class RunnerNode : public Napi::ObjectWrap<RunnerNode>, public TsfnHost
             InstanceMethod("replaceStrategy", &RunnerNode::replaceStrategy),
             InstanceMethod("start", &RunnerNode::start),
             InstanceMethod("stop", &RunnerNode::stop),
+            InstanceMethod("drain", &RunnerNode::drain),
             InstanceMethod("onTrade", &RunnerNode::onTrade),
             InstanceMethod("onBookSnapshot", &RunnerNode::onBookSnapshot),
             InstanceMethod("onBookTop", &RunnerNode::onBookTop),
@@ -2038,10 +2044,11 @@ class RunnerNode : public Napi::ObjectWrap<RunnerNode>, public TsfnHost
       lrvx_runner_stop(_runner);
       return info.Env().Undefined();
     }
-    // Stopping the engine dispatches each strategy's onStop and then joins
-    // the bus threads, so by the time it returns nothing can queue more work.
-    // Closing after that hands back the event loop reference while leaving
-    // the queued onStop to run on a later tick.
+    // Stopping the engine joins the bus threads and then dispatches each
+    // strategy's onStop, so by the time it returns nothing can queue more
+    // work and onStop is the last item in the queue. Closing after that hands
+    // back the event loop reference while leaving the queue to run on a later
+    // tick.
     lrvx_live_engine_stop(_engine);
     _running = false;
     for (auto& h : _hosts)
@@ -2050,6 +2057,35 @@ class RunnerNode : public Napi::ObjectWrap<RunnerNode>, public TsfnHost
     }
     TsfnHost::closeChannel();
     return info.Env().Undefined();
+  }
+
+  // The engine's drain fills the queues; the promise then waits for them on the
+  // JS thread: the strategies' first, because their callbacks post the signals.
+  Napi::Value drain(const Napi::CallbackInfo& info)
+  {
+    auto done = Napi::Promise::Deferred::New(info.Env());
+    if (_mode == Mode::Sync)
+    {
+      done.Resolve(info.Env().Undefined());
+      return done.Promise();
+    }
+    // The consumer threads never wait for this one, so blocking it is safe.
+    lrvx_live_engine_drain(_engine);
+
+    Ref();
+    auto resolve = [this, done]
+    {
+      done.Resolve(Env().Undefined());
+      Unref();
+    };
+    const auto strategyDone = afterCalls(_hosts.size() + 1, [this, resolve]
+                                         { whenRan(resolve); });
+    for (auto& h : _hosts)
+    {
+      h->whenRan(strategyDone);
+    }
+    strategyDone();
+    return done.Promise();
   }
 
   Napi::Value onTrade(const Napi::CallbackInfo& info)

@@ -33,17 +33,43 @@ permissions:
 # cleared. It runs in parallel with the matrix now, not ahead of it -- its
 # own status check still has to go green, it just no longer holds the
 # matrix's start line.
+#
+# The weekly run is in a group of its own: it runs on main too, and a merge
+# would cancel what only it does (affinity-tests, venue-deep-fuzz, the venue
+# profile with link-time optimisation).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'weekly' || github.ref }}
   cancel-in-progress: true
+
+# git waits forever on a connection that has gone quiet: a clone of a dependency
+# held a build job until its time limit. With these it gives up after a minute,
+# and CMake tries the clone again, three times in all.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
 
 jobs:
   format-check:
     runs-on: ubuntu-latest
     # Observed: ~15s.
     timeout-minutes: 10
+    outputs:
+      cpp: ${{ steps.scope.outputs.cpp }}
     steps:
     - uses: actions/checkout@v5
+      with:
+        # The merge commit of a pull request and its parents: ci_scope.py
+        # compares them.
+        fetch-depth: 2
+
+    # A pull request that changes only documentation or the Python, Node,
+    # Codon and QuickJS sources gets linux-gcc, verify-docs-current and the
+    # Python rows of build-matrix.yml. The jobs with `outputs.cpp` in their
+    # condition would build and test the same C++ as the last run on main.
+    # The condition is `!= 'false'`, so a missing answer runs them.
+    - name: Decide whether the C++ jobs have anything to check
+      id: scope
+      run: python3 scripts/ci_scope.py >> "$GITHUB_OUTPUT"
 
     - name: Install clang-format
       # Pinned to an exact version via the PyPI wheel instead of
@@ -66,8 +92,13 @@ jobs:
 
   verify-docs-current:
     runs-on: ubuntu-latest
-    # Observed: ~3 min.
+    # Observed: ~6 min when the ccache has nothing for the build of the
+    # Python binding.
     timeout-minutes: 15
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # See linux-gcc: hash the compiler, not its mtime.
+      CCACHE_COMPILERCHECK: content
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
@@ -218,6 +249,16 @@ jobs:
         python3 scripts/scan_sanitizer_reports.py --self-test
         python3 scripts/check_sanitizer_scan.py
 
+    # Without a cache this build was four of the job's five minutes.
+    - name: Restore ccache
+      id: ccache-restore
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-${{ runner.os }}-gcc14-verify-docs-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
+        restore-keys: |
+          ccache-${{ runner.os }}-gcc14-verify-docs-
+
     - name: Build lrvx (needed by mcp/tests)
       # lrvx_mcp's bundled-data-reader and runtime-tool tests import
       # lrvx; without a build on PYTHONPATH, 19 mcp/tests cases skip and
@@ -227,16 +268,21 @@ jobs:
       # Mirrors linux-gcc's configure/build, minus the bindings this job
       # doesn't need.
       run: |
-        scripts/ci-apt-install.sh --no-install-recommends cmake ninja-build g++-14
+        scripts/ci-apt-install.sh --no-install-recommends cmake ninja-build g++-14 ccache
         python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy
         cmake -B build -G Ninja \
               -DCMAKE_CXX_COMPILER=g++-14 \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
               -DCMAKE_BUILD_TYPE=Release \
               -DLRVX_LTO=OFF \
+              -DLRVX_NATIVE=OFF \
               -DLRVX_BUILD_PYTHON=ON \
               -DLRVX_ENABLE_BACKTEST=ON \
               -Dpybind11_DIR="$(python3 -c 'import pybind11; print(pybind11.get_cmake_dir())')"
+        ccache -z
         cmake --build build -j"$(nproc)"
+        ccache -s
 
     - name: Generate docs.fts.sqlite
       # mcp/tests open the index read-only the way the docs_search tool
@@ -269,15 +315,26 @@ jobs:
         python3 -m pip install --break-system-packages pytest "mcp>=2.0,<3"
         PYTHONPATH=build/python python3 -m pytest mcp/tests/ -q
 
+    # See linux-gcc's Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 3600s
+
+    # Main only; see linux-gcc's Save ccache.
+    - name: Save ccache
+      if: always() && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
   linux-gcc:
     needs: [format-check]
     runs-on: ubuntu-24.04
-    # Observed: ~15-20 min normally; this is the job that hung for hours on
-    # PR #470 (one step never released a threaded Runner's ThreadSafeFunction,
-    # keeping the process alive with nothing left to do).
-    # Observed: about 30 min since the test suite grew past 320 binaries plus
-    # the Python and Node steps, so 30 cut the demo step off; 45 leaves the
-    # hang guard in place with a margin.
+    # Observed: ~10 min warm. This is the job that hung for hours on PR #470
+    # (one step never released a threaded Runner's ThreadSafeFunction, keeping
+    # the process alive with nothing left to do). On a cold cache 30 min once
+    # cut the demo step off; 45 leaves the hang guard in place with a margin.
     timeout-minutes: 45
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -388,8 +445,8 @@ jobs:
     # LRVX_LTO=OFF: with the suite on, the build is 370+ test executables
     # and each one redoes the whole-program step over the static library at
     # link time, 8-9 min that ccache cannot cache. The sanitizer jobs never
-    # had LTO; windows-msvc keeps it, so an LTO build still runs the suite
-    # on every push (and macos.yml's nightly run covers Clang's).
+    # had LTO; windows-lto.yml and macos.yml run the suite with it every
+    # night.
     - name: Configure
       run: |
         cmake -B build -G Ninja \
@@ -436,7 +493,7 @@ jobs:
       run: npm run typecheck
 
     - name: Run tests
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(nproc)"
 
     - name: Verify C API
       run: |
@@ -603,7 +660,9 @@ jobs:
                    codon_engine_run_open_position_smoke \
                    codon_funding_schedule_smoke \
                    codon_runner_strategy_ids_smoke codon_last_error_smoke \
-                   codon_segment_ops_smoke \
+                   codon_segment_ops_smoke codon_equity_curve_csv_smoke \
+                   codon_trade_id_smoke \
+                   codon_recorder_directory_smoke \
                    codon_runner_order_event_smoke \
                    codon_order_quantity_lot_smoke \
                    codon_position_facts_smoke codon_position_facts_methods_smoke \
@@ -648,6 +707,16 @@ jobs:
         ./build/src/quickjs/lrvx_js_runner quickjs/examples/clock_readings_smoke.js
         ./build/src/quickjs/lrvx_js_runner quickjs/examples/segment_ops_smoke.js
         ./build/src/quickjs/lrvx_js_runner quickjs/examples/explicit_zero_args_smoke.js
+
+    # verify-docs-current builds no Node addon and no lrvx_js_runner, so these
+    # cases skip there and run here. This job has no MCP SDK, which they do
+    # not need: hence LRVX_MCP_REQUIRE_DEPS=0.
+    - name: Run the strategies scaffold_strategy returns
+      env:
+        LRVX_MCP_REQUIRE_DEPS: '0'
+      run: |
+        test -f node/build/Release/lrvx_node.node
+        python3 -m pytest mcp/tests/test_scaffold_strategy.py -q
 
     # Every test_*.js, not a hand-listed subset (9 of 21 files were unrun).
     # byte_identical_fixture.js is a fixture helper, not a test, and is
@@ -708,6 +777,18 @@ jobs:
       if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'bench')
       run: ./scripts/run-benchmarks.sh build/benchmarks
 
+    # The restored cache holds every object earlier runs compiled, and ccache
+    # drops nothing until it reaches its own 5 GB limit, so an untrimmed
+    # entry grows with every merge: sanitizers (thread) stored 4.6 GB for a
+    # 0.5 GB build, and the caches together pushed each other out of the
+    # repository's budget. A hit refreshes the object's timestamp, so what
+    # this run did not touch is older than the job itself. Only after a green
+    # run: main's runs are cancelled by the next merge, and trimming after
+    # half a build would throw away the other half.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 3600s
+
     # Saved on pushes to main only. Every save is a new cache entry (the key
     # carries run_id) and the repository's 10 GB cache budget evicts by last
     # access, so two PR runs of this workflow (about 3.6 GB each across its
@@ -724,10 +805,10 @@ jobs:
 
   linux-clang:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
-    # Observed: about 30 min since the test suite grew past 320 binaries (the
-    # build alone takes 23 on a cold cache), so 30 cut ctest off mid-run; 45
-    # leaves a margin.
+    # Observed: ~4 min warm. On a cold cache the build alone takes 23, and a
+    # limit of 30 cut ctest off mid-run; 45 leaves a margin.
     timeout-minutes: 45
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -823,7 +904,7 @@ jobs:
       run: ccache -s
 
     - name: Run tests
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(nproc)"
 
     - name: Run demo
       run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
@@ -833,6 +914,11 @@ jobs:
     - name: Run benchmarks
       if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'bench')
       run: ./scripts/run-benchmarks.sh build/benchmarks
+
+    # See linux-gcc's Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 3600s
 
     # Main only; see linux-gcc's Save ccache.
     - name: Save ccache
@@ -845,8 +931,8 @@ jobs:
   sanitizers:
     needs: [format-check]
     runs-on: ubuntu-24.04
-    # Observed: ~16 min warm (thread: ~3.5 min build, ~12.5 min tests);
-    # a cold-cache build alone is ~17 min.
+    # Observed: ~6 min warm, 3 to 5 of them the tests (thread is the
+    # slowest); a cold-cache build alone is ~17 min.
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -864,10 +950,15 @@ jobs:
       # ccache in line with it.)
       CCACHE_COMPILERCHECK: content
 
+    # The condition is on each step and not on the job: a skipped matrix job
+    # reports one check named `sanitizers`, and the three required ones,
+    # `sanitizers (address)` and so on, would wait forever.
     steps:
     - uses: actions/checkout@v5
+      if: needs.format-check.outputs.cpp != 'false'
 
     - name: Install dependencies
+      if: needs.format-check.outputs.cpp != 'false'
       run: |
         scripts/ci-apt-install.sh cmake ninja-build liblz4-dev g++-14 ccache
 
@@ -877,6 +968,7 @@ jobs:
     # no hit-rate benefit -- separating them means each stays warm on its
     # own restore-keys prefix instead of getting evicted by the other two.
     - name: Restore ccache
+      if: needs.format-check.outputs.cpp != 'false'
       id: ccache-restore
       uses: actions/cache/restore@v5
       with:
@@ -886,6 +978,7 @@ jobs:
           ccache-${{ runner.os }}-gcc14-sanitizer-${{ matrix.sanitizer }}-
 
     - name: Build and Install GoogleTest
+      if: needs.format-check.outputs.cpp != 'false'
       run: |
         git clone --depth=1 https://github.com/google/googletest.git
         cmake -B gtest-build -S googletest -G Ninja \
@@ -897,11 +990,16 @@ jobs:
         cmake --build gtest-build
         cmake --install gtest-build
 
+    # -O1 for thread only: unoptimised, its test step took longer than the
+    # other two put together, and the ThreadSanitizer manual asks for -O1 or
+    # higher. address and undefined stay unoptimised, where the compiler has
+    # not dropped any of the accesses they check.
     - name: Configure with sanitizer
+      if: needs.format-check.outputs.cpp != 'false'
       run: |
         cmake -B build -G Ninja \
               -DCMAKE_CXX_COMPILER=g++-14 \
-              -DCMAKE_CXX_FLAGS="-fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer -g" \
+              -DCMAKE_CXX_FLAGS="-fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer -g ${{ matrix.sanitizer == 'thread' && '-O1' || '' }}" \
               -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ matrix.sanitizer }}" \
               -DCMAKE_C_COMPILER_LAUNCHER=ccache \
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -916,16 +1014,19 @@ jobs:
               -DLRVX_BUILD_QUICKJS=ON
 
     - name: ccache zero stats
+      if: needs.format-check.outputs.cpp != 'false'
       run: ccache -z
 
     - name: Build
+      if: needs.format-check.outputs.cpp != 'false'
       run: cmake --build build -j"$(nproc)"
 
     - name: ccache stats
-      if: always()
+      if: always() && needs.format-check.outputs.cpp != 'false'
       run: ccache -s
 
     - name: Run tests with sanitizer
+      if: needs.format-check.outputs.cpp != 'false'
       # ThreadSanitizer had no options of its own here and ran on its
       # defaults. They are spelled out now: keep going after a race so one
       # run reports every race rather than the first, and keep the nonzero
@@ -942,14 +1043,20 @@ jobs:
         ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
         TSAN_OPTIONS: halt_on_error=0:exitcode=66:second_deadlock_stack=1
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(nproc)"
 
     - name: Run demo with sanitizer
+      if: needs.format-check.outputs.cpp != 'false'
       env:
         ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
         TSAN_OPTIONS: halt_on_error=0:exitcode=66:second_deadlock_stack=1
       run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
+
+    # See linux-gcc's Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 3600s
 
     # Main only; see linux-gcc's Save ccache.
     - name: Save ccache
@@ -961,6 +1068,7 @@ jobs:
 
   windows-msvc:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: windows-latest
     # Observed: ~13 min. The step-level timeout-minutes below is separate --
     # that one bounds a single flaky-network step, not the whole job.
@@ -1106,6 +1214,9 @@ jobs:
         path: .vcpkg-archives
         key: ${{ steps.vcpkg-key.outputs.key }}
 
+    # LRVX_LTO=OFF: with /GL + /LTCG each of the ~280 executables redoes the
+    # whole-program step at link time, 15-18 min that sccache cannot cache.
+    # windows-lto.yml runs the suite with it on, nightly and by label.
     - name: Configure
       run: |
         cmake -B build -G Ninja `
@@ -1113,6 +1224,7 @@ jobs:
               -DCMAKE_C_COMPILER_LAUNCHER=sccache `
               -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
               -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" `
+              -DLRVX_LTO=OFF `
               -DLRVX_BUILD_TESTS=ON `
               -DLRVX_BUILD_BENCHMARKS=ON `
               -DLRVX_BUILD_DEMO=ON `
@@ -1123,7 +1235,7 @@ jobs:
       run: sccache -z
 
     - name: Build
-      # Retried once, Windows only. Parallel linking of ~150 test executables
+      # Retried once, Windows only. Parallel linking of ~280 executables
       # intermittently loses one to "the process cannot access the file because
       # it is being used by another process" -- a file lock, not a build error.
       # ninja is incremental, so a real compile or link error re-fails in
@@ -1157,6 +1269,7 @@ jobs:
 
   windows-clang-cl:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: windows-latest
     # Observed: ~7 min.
     timeout-minutes: 25
@@ -1419,6 +1532,7 @@ jobs:
 
   connectors-build:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     # Observed: ~11 min on a warm ccache, and about 25 min cold on a slow
     # runner while the test links still ran LTO. LRVX_BUILD_TESTS=ON below
@@ -1510,7 +1624,12 @@ jobs:
       run: test -f build/connectors/liblrvx-connectors.a
 
     - name: Run connector unit tests
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(nproc)"
+
+    # See linux-gcc's Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 3600s
 
     # Main only; see linux-gcc's Save ccache.
     - name: Save ccache
@@ -1530,6 +1649,7 @@ jobs:
   # never needs a compiled object.
   venue-gate-reachability:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     # Observed: ~30s (configure only, no build).
     timeout-minutes: 10
@@ -1573,6 +1693,7 @@ jobs:
   # (same compiler, mostly-overlapping sources) as a side benefit.
   venue-optional:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     # Observed: ~4 min (without-venue) + ~5 min (engine-only) run
     # sequentially now; was two ~4 min / ~5 min jobs on separate runners.
@@ -1630,7 +1751,7 @@ jobs:
       run: cmake --build build-without-venue -j"$(nproc)"
 
     - name: Test without the venue
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build-without-venue
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build-without-venue -j"$(nproc)"
 
     - name: Verify nothing venue-side was built
       run: |
@@ -1678,7 +1799,7 @@ jobs:
       run: ccache -s
 
     - name: Test engine-only build
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build-engine-only
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build-engine-only -j"$(nproc)"
 
     - name: Verify the engine is here and the perimeter is not
       run: |
@@ -1691,6 +1812,11 @@ jobs:
           ! ctest --test-dir build-engine-only -N | grep -qE "test_venue_$t\b" \
             || { echo "::error::perimeter test test_venue_$t was built without the perimeter"; exit 1; }
         done
+
+    # See linux-gcc's Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 3600s
 
     # Main only; see linux-gcc's Save ccache.
     - name: Save ccache
@@ -1755,9 +1881,9 @@ jobs:
   # own suite -- golden replay included -- passes in that configuration.
   venue-lite:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
-    # Observed: ~7 min cold, ~2 min warm. The 5-minute warm ceiling in the
-    # task this job came from is the number to watch.
+    # Observed: ~9 min on a cold cache.
     timeout-minutes: 20
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -1796,12 +1922,17 @@ jobs:
     - name: Check the lite surface closure reaches nowhere it should not
       run: python3 scripts/lite_closure.py
 
+    # The preset leaves LTO on, and with it each of the 113 test programs
+    # optimises the venue again at link time, which no compiler cache can
+    # help with: five minutes of a six-minute job. The weekly run keeps LTO,
+    # so the profile is still built the way the preset ships it.
     - name: Configure
       run: |
         cmake --preset venue-lite \
               -DCMAKE_CXX_COMPILER=g++-14 \
               -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DLRVX_LTO=${{ github.event_name == 'schedule' && 'ON' || 'OFF' }}
 
     - name: Build
       run: cmake --build build-venue-lite -j"$(nproc)"
@@ -1841,9 +1972,15 @@ jobs:
           -o -path '*/lrvx-connectors/*' | grep -q . \
           || { echo "::error::a forbidden directory reached the install surface"; exit 1; }
 
-    # Main only; see linux-gcc's Save ccache.
+    # See linux-gcc's Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main' && github.event_name != 'schedule'
+      run: ccache --evict-older-than 3600s
+
+    # Main only; see linux-gcc's Save ccache. Not from the weekly run: its LTO
+    # objects would leave every pull request with a cold cache.
     - name: Save ccache
-      if: always() && github.ref == 'refs/heads/main'
+      if: always() && github.ref == 'refs/heads/main' && github.event_name != 'schedule'
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}
@@ -1864,6 +2001,7 @@ jobs:
   # and runs the same profile there.
   venue-lite-standalone:
     needs: [format-check]
+    if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1873,6 +2011,7 @@ jobs:
         -DCMAKE_CXX_COMPILER=g++-14
         -DCMAKE_C_COMPILER_LAUNCHER=ccache
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        -DLRVX_LTO=${{ github.event_name == 'schedule' && 'ON' || 'OFF' }}
 
     steps:
     - uses: actions/checkout@v5
@@ -1890,9 +2029,9 @@ jobs:
       uses: actions/cache/restore@v5
       with:
         path: ${{ env.CCACHE_DIR }}
-        key: ccache-${{ runner.os }}-gcc14-venue-lite-standalone-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
+        key: ccache-${{ runner.os }}-gcc14-standalone-venue-lite-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
         restore-keys: |
-          ccache-${{ runner.os }}-gcc14-venue-lite-standalone-
+          ccache-${{ runner.os }}-gcc14-standalone-venue-lite-
 
     - name: ccache zero stats
       run: ccache -z
@@ -1937,9 +2076,15 @@ jobs:
       if: always()
       run: ccache -s
 
-    # Main only; see linux-gcc's Save ccache.
+    # See linux-gcc's Trim ccache.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main' && github.event_name != 'schedule'
+      run: ccache --evict-older-than 3600s
+
+    # Main only; see linux-gcc's Save ccache. Not from the weekly run: its LTO
+    # objects would leave every pull request with a cold cache.
     - name: Save ccache
-      if: always() && github.ref == 'refs/heads/main'
+      if: always() && github.ref == 'refs/heads/main' && github.event_name != 'schedule'
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}

@@ -2461,6 +2461,17 @@
     },
     {
       "group": "binary_log_recorder_hook",
+      "name": "lrvx_binary_log_recorder_hook_errors",
+      "params": [
+        {
+          "name": "hook",
+          "type": "LrvxBinaryLogRecorderHookHandle"
+        }
+      ],
+      "return_type": "uint64_t"
+    },
+    {
+      "group": "binary_log_recorder_hook",
       "name": "lrvx_binary_log_recorder_hook_flush",
       "params": [
         {

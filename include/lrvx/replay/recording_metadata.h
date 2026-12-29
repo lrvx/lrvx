@@ -28,6 +28,8 @@ struct SymbolInfo
   std::string quote_asset;    // e.g., "USDT"
   int8_t price_precision{8};  // decimal places
   int8_t qty_precision{8};    // decimal places
+
+  bool operator==(const SymbolInfo&) const = default;
 };
 
 /// Recording metadata stored as JSON alongside .lrvx files
@@ -78,6 +80,8 @@ struct RecordingMetadata
   // Custom key-value pairs. load() gives a number or a boolean as its text and
   // leaves out null, arrays and objects.
   std::map<std::string, std::string> custom;
+
+  bool operator==(const RecordingMetadata&) const = default;
 
   /// Save metadata to JSON file
   bool save(const std::filesystem::path& path) const;

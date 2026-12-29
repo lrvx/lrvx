@@ -76,6 +76,7 @@ runner.start()
 runner.on_trade(btc, price, qty, is_buy, ts_ns)
 runner.on_book_snapshot(btc, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 
+runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
 
@@ -92,6 +93,8 @@ print(stats["return_pct"], stats["sharpe_ratio"], stats["max_drawdown_pct"])
 The constructor takes `(registry, fee_rate=0.0004, initial_capital=100000.0)` — nothing else. Flat fee rate, no funding, no liquidation, no rate limits, no queue position. Useful for an indicator sanity check; not enough for a decision about real capital.
 
 `run_csv` reads OHLCV **bars**: one header line, then `timestamp,open,high,low,close,volume`. Only the timestamp and close columns are used; each bar is replayed as one trade, so `on_trade` fires and `on_bar` does not. Timestamps below `1e12` are treated as seconds and scaled to nanoseconds, because a raw CSV column's unit is genuinely unknown. `run_ohlcv(ts, close, symbol)` and `run_bars(...)` (full OHLC, fires `on_bar`) are both different: `ts` and `start_time_ns` / `end_time_ns` are nanoseconds by contract — the same contract the C ABI, Node, and Codon bindings use for the same calls — so they are used exactly as given, with no unit guessing at all. Other entry points: `run_tape(path)` and `run_tapes(paths)` replay `.lrvx` tapes tick by tick (`on_trade`), `run_tape_bars(path, interval_seconds=..., symbol=...)` replays a tape as time bars (`on_bar`, `run_bars`' fill rules), and `run_tape_bars_on_ticks(path, interval_seconds=..., symbol=...)` shows the strategy the same bars while the executor fills on the tape's prints.
+
+`run_csv` stops at the first bad row and raises `lrvx.LrvxError` with the file path, line number and reason. Rows need at least six columns. A five-column header lets you omit volume. The timestamp must be a whole number that fits after conversion to nanoseconds. A trailing decimal fraction of zeros is allowed (`1700000000.0`). Fractional timestamps such as `1700000000.5` are rejected. The close must be finite and fit as a positive price at eight decimal places. The first physical line is skipped even if it is empty. Blank lines between rows, extra columns, surrounding spaces and CRLF line endings are accepted. `Engine.load_csv` reads all six columns and also checks that each other price is positive and volume is finite, in range and nonnegative.
 
 Returns a plain dict. Keys: `total_trades`, `winning_trades`, `losing_trades`, `initial_capital`, `final_capital`, `total_pnl`, `total_fees`, `net_pnl`, `gross_profit`, `gross_loss`, `max_drawdown`, `max_drawdown_pct`, `win_rate`, `profit_factor`, `sharpe_ratio`, `sortino_ratio`, `calmar_ratio`, `return_pct`, `unrealized_pnl`, `final_equity`. A position still open when the data ends is valued at the last price the run replayed for its symbol (a bar's close on bar replay, the last trade on tick replay; book records do not move it): `unrealized_pnl` is that valuation, with no exit fee, and `final_equity` is `initial_capital + net_pnl + unrealized_pnl`. `net_pnl`, `final_capital` and `return_pct` count closed trades only, and `open_positions()` lists what was left open. `Engine.run` returns a `Stats` object carrying the same two fields.
 

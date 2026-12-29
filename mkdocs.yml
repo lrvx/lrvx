@@ -347,6 +347,7 @@ nav:
           - "E_DATA_003 — Aggregator cannot run on partitioned workers": errors/E_DATA_003.md
           - "E_INPUT_002 — Cannot load tape metadata.json": errors/E_INPUT_002.md
           - "E_INPUT_003 — Precision mismatch across tapes": errors/E_INPUT_003.md
+          - "E_INPUT_004 — Two recordings cannot share a metadata.json": errors/E_INPUT_004.md
           - "E_VAL_002 — Invalid argument to a binding constructor or function": errors/E_VAL_002.md
       - Core (C++ internals):
           - reference/api/README.md

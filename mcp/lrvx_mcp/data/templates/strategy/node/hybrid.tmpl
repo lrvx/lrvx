@@ -7,33 +7,33 @@
  * Next pieces of the project (run these via the MCP server):
  *   docs_search("project layout") — strategy / data / backtest folder shape
  *   docs_search("record tape")    — capture market data into a .lrvx
-#   docs_search("realistic backtest") - wire fees, funding, liquidation, rate limits via lrvx.VenueStack
+ *   docs_search("realistic backtest") - wire fees, funding, liquidation, rate limits via lrvx.VenueStack
  *   docs_search("backtest")       — drive this strategy off a recorded tape
  */
-import { SignalBuilder, EMA } from 'lrvx';
+import lrvx from '@lrvx/lrvx';
 
 export class ${name} {
-  constructor({ barPeriod = 20, tickPeriod = 5 } = {}) {
-    this.barEma = new EMA(barPeriod);
-    this.tickEma = new EMA(tickPeriod);
+  constructor(symbols, { barPeriod = 20, tickPeriod = 5 } = {}) {
+    this.symbols = symbols;
+    this.barEma = new lrvx.EMA(barPeriod);
+    this.tickEma = new lrvx.EMA(tickPeriod);
     this.barTrend = 0;
   }
 
-  onBar(ctx, bar) {
+  // Arrow functions: lrvx calls the callbacks without `this`.
+  onBar = (ctx, bar) => {
     const v = this.barEma.update(bar.close);
     if (v === null) return;
     this.barTrend = bar.close > v ? 1 : -1;
-  }
+  };
 
-  onTrade(ctx, trade) {
+  onTrade = (ctx, trade, emit) => {
     const f = this.tickEma.update(trade.price);
     if (f === null || this.barTrend === 0) return;
-    const builder = new SignalBuilder();
-    if (this.barTrend > 0 && trade.price > f && ctx.isFlat()) {
-      builder.marketBuy(0.01);
-    } else if (this.barTrend < 0 && ctx.isLong()) {
-      builder.marketSell(0.01);
+    if (this.barTrend > 0 && trade.price > f && ctx.position === 0) {
+      emit.marketBuy(0.01);
+    } else if (this.barTrend < 0 && ctx.position > 0) {
+      emit.marketSell(0.01);
     }
-    return builder.build();
-  }
+  };
 }

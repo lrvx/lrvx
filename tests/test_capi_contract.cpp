@@ -338,6 +338,57 @@ TEST(CapiContractTest, RunCsvWithAMalformedRowFailsInsteadOfTerminating)
   std::filesystem::remove_all(dir);
 }
 
+TEST(CapiContractTest, RunCsvChecksTheRowWidthAndTheTwoFieldsItReads)
+{
+  auto dir = scratchDir("run_csv_rows");
+  const auto path = (dir / "bars.csv").string();
+  std::ifstream cases(std::string(LRVX_REPO_ROOT) + "/tests/fixtures/ohlcv_rows.txt");
+  ASSERT_TRUE(cases);
+  std::string line;
+  while (std::getline(cases, line))
+  {
+    if (line.empty() || line.front() == '#')
+    {
+      continue;
+    }
+    SCOPED_TRACE(line);
+    const auto split = line.find('|');
+    ASSERT_NE(split, std::string::npos);
+    const auto expected = line.substr(0, split);
+    const bool five = expected == "five";
+    const char* eol = expected == "ok" ? "\r\n" : "\n";
+    {
+      std::ofstream f(path, std::ios::binary);
+      f << "timestamp,open,high,low,close" << (five ? "" : ",volume") << eol
+        << "1700000000,100,101,99,100" << (five ? "" : ",5") << eol << eol
+        << "1700000060,101,102,100,101" << (five ? "" : ",5") << eol
+        << line.substr(split + 1) << eol;
+    }
+
+    auto registry = lrvx_registry_create();
+    lrvx_registry_add_symbol(registry, "sim", "BTCUSDT", 0.01);
+    auto runner = lrvx_backtest_runner_create(registry, 0.0, 10000.0);
+    LrvxBacktestStats stats{};
+    lrvx_clear_last_error();
+    const auto ok = lrvx_backtest_runner_run_csv(runner, path.c_str(), "BTCUSDT", &stats);
+    if (expected == "columns" || expected == "timestamp" || expected == "close")
+    {
+      EXPECT_EQ(ok, 0);
+      const std::string error = lrvx_last_error_message();
+      EXPECT_NE(error.find(path), std::string::npos) << error;
+      EXPECT_NE(error.find("line 5"), std::string::npos) << error;
+      EXPECT_NE(error.find(expected), std::string::npos) << error;
+    }
+    else
+    {
+      EXPECT_EQ(ok, 1) << lrvx_last_error_message();
+    }
+    lrvx_backtest_runner_destroy(runner);
+    lrvx_registry_destroy(registry);
+  }
+  std::filesystem::remove_all(dir);
+}
+
 // The same class of escape, on a path with nothing to do with parsing:
 // create_directories throws when the target cannot exist, and the writer
 // constructor runs directly under C linkage.

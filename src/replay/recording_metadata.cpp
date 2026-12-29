@@ -120,7 +120,7 @@ bool isJsonNumber(std::string_view s)
 class MetadataReader : private util::JsonText
 {
  public:
-  using JsonText::JsonText;
+  explicit MetadataReader(std::string_view text) : JsonText(text, Escapes::kJsonOnly) {}
 
   // False, with the reason in `why`, for a text that is not one JSON object, or
   // whose "symbols" is not an array of objects.
@@ -553,6 +553,7 @@ bool RecordingMetadata::save(const std::filesystem::path& path) const
 
   file << "}\n";
 
+  file.close();  // a full disk shows when the buffer is written out
   return file.good();
 }
 

@@ -136,8 +136,10 @@ For most trading systems with < 256 symbols, all operations are O(1).
 - Initialized flags: `MaxSymbols` bytes
 - Overflow: dynamic allocation only when needed
 
-Default with `SymbolContext`: ~2 MB for 256 symbols. `SymbolContext` is ~8 KB, dominated by
-`NLevelOrderBook<512>`'s two `std::array<Quantity, 512>` (2 x 512 x 8 bytes = 8192 bytes).
+The flat array is allocated whole when the map is constructed, so a large `State` is expensive even
+for one symbol: with `SymbolContext`, which is ~8 KB, it comes to ~2 MB. `Strategy` keeps its
+contexts in its own table for that reason; see
+[Who owns a strategy's per-symbol state](../../../explanation/strategy-state-ownership.md).
 
 ## Template Parameters
 
@@ -153,4 +155,4 @@ template <typename State, size_t MaxSymbols = 256>
 ## See Also
 
 - [SymbolContext](symbol_context.md) - Per-symbol state struct
-- [Strategy](strategy.md) - Uses SymbolStateMap internally
+- [Strategy](strategy.md) - Strategy base class

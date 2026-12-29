@@ -10,6 +10,7 @@
 #include "lrvx/book/events/book_update_event.h"
 #include "lrvx/capi/bridge_strategy.h"
 #include "lrvx/capi/lrvx_capi.h"
+#include "lrvx/replay/recording_metadata.h"
 #include "lrvx/testing/comma_locale.h"
 
 #include "support/streaming_indicator_cases.h"
@@ -22,10 +23,17 @@
 #include <filesystem>
 #include <fstream>
 #include <memory_resource>
+#include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/resource.h>
+#include <csignal>
+#endif
 
 using namespace lrvx;
 
@@ -155,6 +163,38 @@ int TempJsFile::counter_ = 0;
 // ============================================================
 // Integration tests — full strategy lifecycle
 // ============================================================
+
+// An argument that is left out or undefined takes the documented default.
+TEST(JsIntegrationTest, StatFunctionsFillInOmittedArguments)
+{
+  TempJsFile script(R"(
+    var a = [1, 2, 3, 4, 5], b = [2, 3, 4, 5, 9];
+    var ci = (...rest) => JSON.stringify(lrvx.bootstrapCI(a, ...rest));
+    var p = (...rest) => lrvx.permutationTest(a, b, ...rest);
+
+    var checks = {
+      ciOneArgument: ci() === ci(0.95, 10000),
+      ciTwoArguments: ci(0.8) === ci(0.8, 10000),
+      ciUndefinedInTheMiddle: ci(undefined, 5000) === ci(0.95, 5000),
+      ciAllUndefined: ci(undefined, undefined) === ci(0.95, 10000),
+      ciUsesItsArguments: ci(0.5, 10000) !== ci(0.95, 10000),
+      pLeftOut: p() === p(10000),
+      pUndefined: p(undefined) === p(10000),
+      pIsAProbability: p() > 0 && p() < 1,
+    };
+    var failed = Object.keys(checks).filter((name) => !checks[name]).join(", ");
+  )");
+
+  SymbolRegistry registry;
+  LrvxJsStrategy jsStrat(script.path(), registry);
+
+  JSContext* ctx = jsStrat.engine().context();
+  JSValue value = jsStrat.engine().getGlobalProperty("failed");
+  const char* failed = JS_ToCString(ctx, value);
+  EXPECT_STREQ(failed, "");
+  JS_FreeCString(ctx, failed);
+  JS_FreeValue(ctx, value);
+}
 
 TEST(JsIntegrationTest, TargetsBindings)
 {
@@ -5966,3 +6006,289 @@ TEST(JsIntegrationTest, EngineRunValuesTheOpenPositionAtTheLastClose)
       << "A at 103, its latest bar, not 102, its last row; B at 54";
   EXPECT_NEAR(g.num("shuffledGap"), 0.0, 1e-9);
 }
+
+// ============================================================
+// Recording into a directory that already holds a recording, and events that
+// did not reach the disk
+// ============================================================
+
+namespace
+{
+
+class JsRecorderDirectoryTest : public ::testing::Test
+{
+ protected:
+  void SetUp() override
+  {
+    _dir = std::filesystem::temp_directory_path() /
+           ("lrvx_test_qjs_recorder_" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(_dir);
+    _script = std::make_unique<TempJsFile>("var tapeDir = '" + _dir.generic_string() + "';" + R"(
+      function recorder(exchange) {
+        return new BinaryLogRecorderHook(tapeDir, 4, 0, 'none', exchange || 'bybit', 'perpetual');
+      }
+      function start(hook) { __lrvx_recorder_on_start(hook._asRecorderHandle()); }
+      function stop(hook) { __lrvx_recorder_on_stop(hook._asRecorderHandle()); }
+      function trades(hook, symbolId, prices, second) {
+        prices.forEach(function (price, i) {
+          __lrvx_recorder_on_trade(hook._asRecorderHandle(), symbolId, price, 1, true,
+                                   (second * 1000 + i) * 1000000);
+        });
+      }
+      function said(call) {
+        try { call(); } catch (e) { return e instanceof Error ? e.message : 'not an Error'; }
+        return '';
+      }
+      function has(text, words) {
+        return words.every(function (word) { return text.indexOf(word) >= 0; });
+      }
+      function tape() {
+        var reader = new MergedTapeReader([tapeDir]);
+        var names = {};
+        reader.symbolTable().forEach(function (s) { names[s.globalId] = s.name; });
+        var prices = {};
+        reader.readTrades().forEach(function (t) {
+          var name = names[t.symbolId];
+          (prices[name] = prices[name] || []).push(t.price);
+        });
+        reader.destroy();
+        return Object.keys(prices).sort().map(function (name) {
+          return name + ' ' + prices[name].join(',');
+        }).join('; ');
+      }
+    )");
+    _strat = std::make_unique<LrvxJsStrategy>(_script->path(), _registry);
+  }
+  void TearDown() override
+  {
+    _strat.reset();
+    std::filesystem::remove_all(_dir);
+  }
+
+  bool eval(const std::string& code)
+  {
+    return _strat->engine().eval(code);
+  }
+  std::string str(const char* name) { return JsGlobals(*_strat).str(name); }
+  std::optional<replay::RecordingMetadata> metadata() const
+  {
+    return replay::RecordingMetadata::load(replay::RecordingMetadata::metadataPath(_dir));
+  }
+
+  std::filesystem::path _dir;
+  std::unique_ptr<TempJsFile> _script;
+  SymbolRegistry _registry;
+  std::unique_ptr<LrvxJsStrategy> _strat;
+};
+
+#ifndef _WIN32
+
+// No file of this process can grow past the limit, as on a full disk. A test
+// log can be a file as well, so the assertions wait until the limit is gone.
+class FileSizeCap
+{
+ public:
+  explicit FileSizeCap(rlim_t bytes)
+  {
+    _oldHandler = std::signal(SIGXFSZ, SIG_IGN);
+    getrlimit(RLIMIT_FSIZE, &_old);
+    rlimit capped = _old;
+    capped.rlim_cur = bytes;
+    _set = setrlimit(RLIMIT_FSIZE, &capped) == 0;
+  }
+  ~FileSizeCap()
+  {
+    setrlimit(RLIMIT_FSIZE, &_old);
+    std::signal(SIGXFSZ, _oldHandler);
+  }
+  FileSizeCap(const FileSizeCap&) = delete;
+  FileSizeCap& operator=(const FileSizeCap&) = delete;
+  bool set() const { return _set; }
+
+ private:
+  rlimit _old{};
+  void (*_oldHandler)(int){SIG_DFL};
+  bool _set{false};
+};
+
+#endif
+
+}  // namespace
+
+TEST_F(JsRecorderDirectoryTest, ASecondRecordingAddsToTheFirst)
+{
+  ASSERT_TRUE(eval(R"(
+    var first = recorder();
+    first.addSymbol(1, 'BTCUSDT', 'BTC', 'USDT', 2, 6);
+    start(first);
+    trades(first, 1, [100, 101, 102], 1);
+    stop(first);
+    first.destroy();
+    var second = recorder();
+    second.addSymbol(2, 'ETHUSDT', 'ETH', 'USDT', 2, 6);
+    start(second);
+    trades(second, 2, [200, 201], 2);
+    stop(second);
+    second.destroy();
+    var got = tape();
+  )"));
+  EXPECT_EQ(str("got"), "BTCUSDT 100,101,102; ETHUSDT 200,201");
+  const auto file = metadata();
+  ASSERT_TRUE(file.has_value());
+  EXPECT_EQ(file->total_trades, 5u);
+  EXPECT_EQ(file->total_book_updates, 0u);
+}
+
+TEST_F(JsRecorderDirectoryTest, WhatDoesNotFitIsRefusedAndTheRecordingGoesOn)
+{
+  ASSERT_TRUE(eval(R"(
+    var first = recorder();
+    first.addSymbol(1, 'BTCUSDT', 'BTC', 'USDT', 2, 6);
+    start(first);
+    trades(first, 1, [100, 101, 102], 1);
+    stop(first);
+    first.destroy();
+
+    var otherVenue = said(function () { recorder('binance').destroy(); });
+    var second = recorder();
+    var otherName = said(function () { second.addSymbol(1, 'ETHUSDT', 'ETH', 'USDT', 2, 6); });
+    second.addSymbol(2, 'ETHUSDT', 'ETH', 'USDT', 2, 6);
+    start(second);
+    trades(second, 2, [200], 2);
+    var whileRunning = said(function () { second.addSymbol(1, 'SOLUSDT', 'SOL', 'USDT', 2, 6); });
+    var ownId = said(function () { second.addSymbol(2, 'XRPUSDT', 'XRP', 'USDT', 2, 6); });
+    trades(second, 2, [201], 3);
+    stop(second);
+    second.destroy();
+
+    var venueOk = has(otherVenue, [tapeDir, 'metadata.json', 'bybit', 'binance']);
+    var nameOk = has(otherName, [tapeDir, 'metadata.json', 'BTCUSDT', 'ETHUSDT']);
+    var runningOk = has(whileRunning, [tapeDir, 'metadata.json', 'BTCUSDT', 'SOLUSDT']);
+    var ownOk = has(ownId, ['ETHUSDT', 'XRPUSDT']);
+    var got = tape();
+  )"));
+  EXPECT_EQ(str("venueOk"), "true") << "the constructor said: '" << str("otherVenue") << "'";
+  EXPECT_EQ(str("nameOk"), "true") << "addSymbol said: '" << str("otherName") << "'";
+  EXPECT_EQ(str("runningOk"), "true") << "addSymbol said: '" << str("whileRunning") << "'";
+  EXPECT_EQ(str("ownOk"), "true") << "addSymbol said: '" << str("ownId") << "'";
+  EXPECT_EQ(str("got"), "BTCUSDT 100,101,102; ETHUSDT 200,201");
+}
+
+TEST_F(JsRecorderDirectoryTest, TheMetadataIsThereWhileTheRecordingRuns)
+{
+  ASSERT_TRUE(eval(R"(
+    var hook = recorder();
+    hook.addSymbol(1, 'BTCUSDT', 'BTC', 'USDT', 2, 6);
+    start(hook);
+    trades(hook, 1, [100, 101], 1);
+  )"));
+  const auto running = metadata();
+  ASSERT_TRUE(eval("stop(hook); hook.destroy();"));
+  const auto closed = metadata();
+
+  ASSERT_TRUE(running.has_value()) << "no metadata.json after the first trade";
+  ASSERT_EQ(running->symbols.size(), 1u);
+  EXPECT_EQ(running->symbols[0].name, "BTCUSDT");
+  EXPECT_EQ(running->exchange, "bybit");
+  EXPECT_TRUE(running->has_trades);
+  EXPECT_EQ(running->total_trades, 0u) << "not known before the end";
+  EXPECT_EQ(running->recording_end, "");
+  ASSERT_TRUE(closed.has_value());
+  EXPECT_EQ(closed->total_trades, 2u);
+  EXPECT_NE(closed->recording_end, "");
+}
+
+TEST_F(JsRecorderDirectoryTest, StopAndStartGoesOnInTheSameDirectory)
+{
+  ASSERT_TRUE(eval(R"(
+    var hook = recorder();
+    hook.addSymbol(1, 'BTCUSDT', 'BTC', 'USDT', 2, 6);
+    start(hook);
+    trades(hook, 1, [100, 101], 1);
+    stop(hook);
+    hook.addSymbol(2, 'ETHUSDT', 'ETH', 'USDT', 2, 6);
+    start(hook);
+    trades(hook, 2, [200, 201, 202], 2);
+    stop(hook);
+    var st = hook.stats();
+    var stats = [st.tradesWritten, st.bookUpdatesWritten, st.segmentsCreated, st.errors].join(' ');
+    var kind = typeof st.errors;
+    hook.destroy();
+    var got = tape();
+  )"));
+  EXPECT_EQ(str("got"), "BTCUSDT 100,101; ETHUSDT 200,201,202");
+  EXPECT_EQ(str("stats"), "5 0 2 0") << "trades, book updates, segments and errors of both runs";
+  EXPECT_EQ(str("kind"), "number");
+  const auto file = metadata();
+  ASSERT_TRUE(file.has_value());
+  EXPECT_EQ(file->total_trades, 5u);
+}
+
+#ifndef _WIN32
+
+TEST_F(JsRecorderDirectoryTest, TheWriterThrowsWhenTradesAreLost)
+{
+  ASSERT_TRUE(eval(R"(
+    var writer = new DataWriter(tapeDir, 4, 0);
+    function write() {
+      for (var i = 0; i < 100; i++) writer.writeTrade(i + 1, i + 1, 100 + i, 1, i + 1, 1, true);
+    }
+    function lose() {
+      write();
+      return ['flush', 'flush', 'close', 'close'].map(function (name) {
+        return said(function () { writer[name](); });
+      });
+    }
+  )"));
+  bool capped = false;
+  bool ran = false;
+  {
+    FileSizeCap cap(1000);
+    capped = cap.set();
+    ran = eval("var messages = lose();");
+  }
+  if (!capped)
+  {
+    GTEST_SKIP() << "no limit on the size of a file here";
+  }
+  ASSERT_TRUE(ran);
+  ASSERT_TRUE(eval(R"(
+    var allSay = messages.every(function (m) { return has(m, [tapeDir, '.lrvx']); });
+    var all = JSON.stringify(messages);
+    var segments = writer.stats().segmentsCreated;
+    var destroyed = said(function () { writer.destroy(); });
+  )"));
+  EXPECT_EQ(str("allSay"), "true") << "flush, flush, close, close said: " << str("all");
+  EXPECT_EQ(str("segments"), "1");
+  EXPECT_EQ(str("destroyed"), "");
+}
+
+TEST_F(JsRecorderDirectoryTest, TheRecorderCountsWhatItLost)
+{
+  ASSERT_TRUE(eval(R"(
+    var hook = recorder();
+    hook.addSymbol(1, 'BTCUSDT', 'BTC', 'USDT', 2, 6);
+    var prices = [];
+    for (var i = 0; i < 100; i++) prices.push(100 + i);
+  )"));
+  bool capped = false;
+  bool ran = false;
+  {
+    FileSizeCap cap(1000);
+    capped = cap.set();
+    ran = eval("start(hook); trades(hook, 1, prices, 1); stop(hook);");
+  }
+  if (!capped)
+  {
+    GTEST_SKIP() << "no limit on the size of a file here";
+  }
+  EXPECT_TRUE(ran) << "stopping a recorder that lost trades does not throw";
+  ASSERT_TRUE(eval(R"(
+    var errors = hook.stats().errors;
+    var counted = typeof errors === 'number' && errors >= 1;
+    hook.destroy();
+  )"));
+  EXPECT_EQ(str("counted"), "true") << "errors: " << str("errors");
+}
+
+#endif

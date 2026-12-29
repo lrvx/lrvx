@@ -31,12 +31,13 @@ as ``__PROJECT_SLUG__/`` so it lands at e.g. ``my_indicators/`` for
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import shutil
 import sys
 from importlib import resources
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Dict, Iterable, Optional
 
 
 # Tape and run-trace directory suffixes; the FLOX-era names are accepted
@@ -416,22 +417,70 @@ def cmd_tape_record(args: argparse.Namespace) -> int:
     return asyncio.run(_run())
 
 
+# The size option of each slippage model, and the name the simulator reads
+# it under in slippage_params.
+_BUNDLE_SLIPPAGE_OPTIONS = {
+    "fixed_ticks": ("--slippage-ticks", "slippage_ticks", "ticks"),
+    "fixed_bps": ("--slippage-bps", "slippage_bps", "bps"),
+}
+
+
+def _bundle_slippage_params(args: argparse.Namespace) -> Dict[str, Any]:
+    """The slippage_params of the chosen model, from its size option.
+
+    Raises ValueError when the model's size is missing or not positive, or
+    when a size option of another model is given: either would pack a run
+    with a slippage other than the one asked for."""
+    model = args.slippage_model
+    for other, (flag, attr, _) in _BUNDLE_SLIPPAGE_OPTIONS.items():
+        if other != model and getattr(args, attr) is not None:
+            raise ValueError(
+                f"{flag} has no effect with --slippage-model {model}; "
+                f"leave it out or use --slippage-model {other}")
+    if model not in _BUNDLE_SLIPPAGE_OPTIONS:
+        return {}
+    flag, attr, key = _BUNDLE_SLIPPAGE_OPTIONS[model]
+    size = getattr(args, attr)
+    if size is None:
+        raise ValueError(f"--slippage-model {model} needs {flag}")
+    if not (math.isfinite(size) and size > 0):
+        raise ValueError(f"{flag} must be positive, got {size}")
+    if model != "fixed_ticks":
+        return {key: float(size)}
+    tick = args.tick_size
+    if tick is None:
+        raise ValueError(
+            "--slippage-model fixed_ticks needs --tick-size, the price of one tick")
+    if not (math.isfinite(tick) and tick > 0):
+        raise ValueError(f"--tick-size must be positive, got {tick}")
+    return {key: int(size), "tick_size": float(tick)}
+
+
 def cmd_bundle_pack(args: argparse.Namespace) -> int:
     from . import bundle as bundle_mod
 
+    try:
+        params = _bundle_slippage_params(args)
+    except ValueError as exc:
+        print(f"lrvx bundle pack: {exc}", file=sys.stderr)
+        return 2
     cfg = {
         "slippage_model": args.slippage_model,
-        "slippage_params": {"bps": float(args.slippage_bps)} if args.slippage_model == "fixed_bps" else {},
+        "slippage_params": params,
     }
-    out = bundle_mod.pack_bundle(
-        strategy=Path(args.strategy),
-        tape=Path(args.tape),
-        output=Path(args.output),
-        config=cfg,
-        symbol_name=args.symbol_name,
-        exchange=args.exchange,
-        tick_size=None if args.tick_size is None else float(args.tick_size),
-    )
+    try:
+        out = bundle_mod.pack_bundle(
+            strategy=Path(args.strategy),
+            tape=Path(args.tape),
+            output=Path(args.output),
+            config=cfg,
+            symbol_name=args.symbol_name,
+            exchange=args.exchange,
+            tick_size=None if args.tick_size is None else float(args.tick_size),
+        )
+    except ValueError as exc:
+        print(f"lrvx bundle pack: {exc}", file=sys.stderr)
+        return 2
     print(f"lrvx bundle pack: wrote {out}")
     return 0
 
@@ -1315,11 +1364,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument(
         "--slippage-model", default="none",
         choices=("none", "fixed_ticks", "fixed_bps", "volume_impact"),
-        help="Slippage model for the simulator (default: none).",
+        help="Slippage model for the simulator (default: none). "
+             "volume_impact is refused: a bundle has no order book for it.",
     )
     p_pack.add_argument(
-        "--slippage-bps", type=float, default=0.0,
-        help="Slippage in basis points (used when slippage-model=fixed_bps).",
+        "--slippage-ticks", type=int, default=None,
+        help="Slippage in ticks of --tick-size (needed with "
+             "--slippage-model fixed_ticks).",
+    )
+    p_pack.add_argument(
+        "--slippage-bps", type=float, default=None,
+        help="Slippage in basis points (needed with --slippage-model fixed_bps).",
     )
     p_pack.set_defaults(handler=cmd_bundle_pack)
 

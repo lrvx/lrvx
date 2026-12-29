@@ -52,8 +52,13 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <utility>
+#include <vector>
 
 // Deliberately NOT wrapped in a namespace: the node addon aggregates
 // headers under two different namespaces for historical reasons
@@ -88,6 +93,79 @@ struct TsfnNoPayload
 {
 };
 
+// JS thread. The returned function calls `then` on its nth call.
+inline std::function<void()> afterCalls(size_t n, std::function<void()> then)
+{
+  return [left = std::make_shared<size_t>(n), then = std::move(then)]
+  {
+    if (--*left == 0)
+    {
+      then();
+    }
+  };
+}
+
+// How far a channel has got. The queue is first in, first out, so when as many
+// items have run as had been queued at some moment, all of those have.
+class TsfnProgress
+{
+ public:
+  // Producer thread. Held across the call, so the count and the place in the
+  // queue agree when several threads produce.
+  template <typename TryQueue>
+  void queue(TryQueue tryQueue)
+  {
+    std::lock_guard lock(_mutex);
+    if (tryQueue())
+    {
+      ++_queued;
+    }
+  }
+
+  // JS thread, after an item's callback.
+  void ran()
+  {
+    ++_ran;
+    while (!_waiting.empty() && _waiting.front().first <= _ran)
+    {
+      const auto then = std::move(_waiting.front().second);
+      _waiting.pop_front();
+      then();
+    }
+  }
+
+  // JS thread. Calls `then` once everything queued so far has run: at once if
+  // it has already.
+  void whenRan(std::function<void()> then)
+  {
+    uint64_t queued;
+    {
+      std::lock_guard lock(_mutex);
+      queued = _queued;
+    }
+    if (queued <= _ran)
+    {
+      then();
+      return;
+    }
+    _waiting.emplace_back(queued, std::move(then));
+  }
+
+  // JS thread.
+  bool allRan()
+  {
+    std::lock_guard lock(_mutex);
+    return _queued == _ran;
+  }
+
+ private:
+  std::mutex _mutex;
+  uint64_t _queued{0};
+
+  uint64_t _ran{0};
+  std::deque<std::pair<uint64_t, std::function<void()>>> _waiting;
+};
+
 // Run-scoped queue. Created when a producer thread is about to exist,
 // released when the producer threads have been joined.
 class TsfnChannel
@@ -115,15 +193,17 @@ class TsfnChannel
   }
 
   // Producer thread. Takes ownership of `data` either way: a closed or full
-  // queue frees it rather than leaking it.
+  // queue frees it rather than leaking it, and the call returns false.
   template <typename T, typename Callback>
-  void call(T* data, Callback callback)
+  bool call(T* data, Callback callback)
   {
     if (_closed.load(std::memory_order_acquire) ||
         _tsfn.NonBlockingCall(data, callback) != napi_ok)
     {
       delete data;
+      return false;
     }
+    return true;
   }
 
  private:
@@ -134,7 +214,7 @@ class TsfnChannel
 // What an owner holds: the flag for its whole life, the channel for the
 // duration of a run.
 //
-// `_chan` is written only while no producer thread exists -- openChannel()
+// `_chan` and `_progress` are written only while no producer thread exists -- openChannel()
 // runs before the engine starts (or before the owner is handed to a running
 // one), closeChannel() runs after the engine has stopped and joined -- so the
 // thread create/join pair orders every write against every read.
@@ -163,6 +243,9 @@ class TsfnHost
   {
     if (!_chan)
     {
+      std::erase_if(_progress, [](const auto& p)
+                    { return p->allRan(); });
+      _progress.push_back(std::make_shared<TsfnProgress>());
       _chan = std::make_unique<TsfnChannel>(_env, fn, name);
     }
   }
@@ -190,14 +273,40 @@ class TsfnHost
   template <typename T, typename Callback>
   void post(T* data, Callback callback)
   {
-    if (_chan)
-    {
-      _chan->call(data, std::move(callback));
-    }
-    else
+    if (!_chan)
     {
       delete data;
+      return;
     }
+    auto counted = [callback = std::move(callback), progress = _progress.back()](
+                       Napi::Env env, Napi::Function fn, T* item)
+    {
+      try
+      {
+        callback(env, fn, item);
+      }
+      catch (...)
+      {
+        progress->ran();
+        throw;
+      }
+      progress->ran();
+    };
+    _progress.back()->queue([&]
+                            { return _chan->call(data, std::move(counted)); });
+  }
+
+  // JS thread. Calls `then` once everything posted so far has run. The queue of
+  // the previous run may still hold items, and Node serves it and the current
+  // one in turns, so each is waited for on its own.
+  void whenRan(std::function<void()> then)
+  {
+    const auto done = afterCalls(_progress.size() + 1, std::move(then));
+    for (auto& p : _progress)
+    {
+      p->whenRan(done);
+    }
+    done();
   }
 
  protected:
@@ -205,5 +314,7 @@ class TsfnHost
 
  private:
   TsfnOwnerPtr _owner{makeTsfnOwner()};
+  // One per channel that may still hold items; the open channel's is last.
+  std::vector<std::shared_ptr<TsfnProgress>> _progress;
   std::unique_ptr<TsfnChannel> _chan;
 };

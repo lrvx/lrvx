@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "lrvx/aggregator/bar.h"
@@ -23,6 +24,17 @@ namespace
 
 using contiguous_double_graph =
     py::array_t<double, py::array::c_style | py::array::forcecast>;
+
+// Python types of the single-input indicators the library provides, each with
+// what adds one to a graph as a node computed bar by bar.
+using AddIndicatorFn = void (*)(lrvx::indicator::IndicatorGraph& graph, const std::string& node,
+                                py::handle indicator, lrvx::indicator::BarField source);
+
+inline std::unordered_map<const PyTypeObject*, AddIndicatorFn>& singleIndicatorTypes()
+{
+  static std::unordered_map<const PyTypeObject*, AddIndicatorFn> types;
+  return types;
+}
 
 // Single Python class for the DAG. Same instance exposes BOTH:
 //   - batch path: set_bars(...) / require(...) / get(...) / field accessors
@@ -108,6 +120,28 @@ class PyIndicatorGraph
           const double* p = static_cast<const double*>(buf.ptr);
           return std::vector<double>(p, p + n);
         });
+  }
+
+  // False when the node has to call Python: an indicator or a graph that is
+  // not exactly one of the library's types may have its own compute() or
+  // close(), and a source may be any method of the graph.
+  bool addIndicator(const std::string& name, py::handle indicator, const std::string& source)
+  {
+    using lrvx::indicator::BarField;
+    static const std::unordered_map<std::string, BarField> fields{{"close", BarField::Close},
+                                                                  {"high", BarField::High},
+                                                                  {"low", BarField::Low},
+                                                                  {"volume", BarField::Volume}};
+    const auto type = singleIndicatorTypes().find(Py_TYPE(indicator.ptr()));
+    const auto field = fields.find(source);
+    if (type == singleIndicatorTypes().end() || field == fields.end() ||
+        !py::type::of(py::cast(this, py::return_value_policy::reference))
+             .is(py::type::of<PyIndicatorGraph>()))
+    {
+      return false;
+    }
+    type->second(_graph, name, indicator, field->second);
+    return true;
   }
 
   py::array_t<double> require(uint32_t symbol, const std::string& name)
@@ -221,13 +255,18 @@ inline void bindIndicatorGraph(py::module_& m)
   //
   //   g.add_node("ema5", [], lambda gr, sym: ind.compute(gr.<source>(sym)))
   //
-  // The indicator object is moved into the closure; pass a fresh instance
-  // per call.
+  // but after step() an indicator of the library computes the new bar only.
+  // Its parameters are taken from the object; what the object has seen through
+  // update() is not.
   cls.def(
       "indicator",
       [](PyIndicatorGraph& self, const std::string& name, py::object indicator_obj,
          const std::string& source)
       {
+        if (self.addIndicator(name, indicator_obj, source))
+        {
+          return;
+        }
         auto fn = py::cpp_function(
             [indicator_obj, source](py::object graph, uint32_t sym) -> py::object
             {

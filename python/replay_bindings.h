@@ -1029,9 +1029,17 @@ class PyDataWriter
     return written;
   }
 
-  void flush() { _writer.flush(); }
+  void flush()
+  {
+    _writer.flush();
+    throwOnLoss();
+  }
 
-  void close() { _writer.close(); }
+  void close()
+  {
+    _writer.close();
+    throwOnLoss();
+  }
 
   py::dict stats()
   {
@@ -1049,6 +1057,15 @@ class PyDataWriter
   }
 
   std::string currentSegmentPath() { return _writer.currentSegmentPath().string(); }
+
+ private:
+  void throwOnLoss() const
+  {
+    if (_writer.failed())
+    {
+      throw lrvx::LrvxError("E_IO_002", _writer.failure());
+    }
+  }
 };
 
 // ─── PyMergedTapeReader ────────────────────────────────────────────────────────
@@ -1555,9 +1572,10 @@ inline void bindReplay(py::module_& m)
            py::arg("bid_sizes") = py::none(), py::arg("ask_sizes") = py::none(),
            py::arg("bid_ivs") = py::none(), py::arg("ask_ivs") = py::none())
       .def("flush", &PyDataWriter::flush,
-           "Flush buffered data to disk")
+           "Flush buffered data to disk. Raises LrvxError E_IO_002 when some "
+           "of the events did not reach it")
       .def("close", &PyDataWriter::close,
-           "Close the writer and finalize all segments")
+           "Close the writer and finalize all segments. Raises as flush() does")
       .def("stats", &PyDataWriter::stats,
            "Return writer statistics as a dict")
       .def("current_segment_path", &PyDataWriter::currentSegmentPath,
@@ -1582,7 +1600,10 @@ inline void bindReplay(py::module_& m)
            py::arg("exchange_name") = "",
            py::arg("instrument_type") = "")
       .def("add_symbol", &lrvx::PyBinaryLogRecorderHook::addSymbol,
-           "Register a symbol for recording metadata",
+           "Register a symbol for recording metadata. Raises LrvxError "
+           "E_INPUT_004 when the id is that of another symbol, in this "
+           "recording or in the metadata.json of the segments that are in "
+           "output_dir already.",
            py::arg("symbol_id"), py::arg("name"),
            py::arg("base") = "", py::arg("quote") = "",
            py::arg("price_precision") = 8, py::arg("qty_precision") = 8)
@@ -1591,7 +1612,10 @@ inline void bindReplay(py::module_& m)
       .def("close", &lrvx::PyBinaryLogRecorderHook::close,
            "Stop recording (idempotent; engine on_stop also calls this)")
       .def("stats", &lrvx::PyBinaryLogRecorderHook::stats,
-           "Return recorder statistics as a dict")
+           "Return recorder statistics as a dict, over all runs. errors counts "
+           "the events that were refused, and is at least 1 when anything else "
+           "did not reach the disk; look at it after close(), which does not "
+           "raise.")
       .def("current_segment_path", &lrvx::PyBinaryLogRecorderHook::currentSegmentPath,
            "Return the path of the segment currently being written");
 

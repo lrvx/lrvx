@@ -1361,6 +1361,10 @@ extern "C"
                                                 int8_t price_precision, int8_t qty_precision);
   void lrvx_binary_log_recorder_hook_flush(LrvxBinaryLogRecorderHookHandle hook);
   LrvxWriterStats lrvx_binary_log_recorder_hook_stats(LrvxBinaryLogRecorderHookHandle hook);
+  /* Events that did not reach the disk: those the writer refused, and at
+   * least 1 when a segment or metadata.json could not be written for another
+   * reason. The whole answer is there once the recorder has stopped. */
+  uint64_t lrvx_binary_log_recorder_hook_errors(LrvxBinaryLogRecorderHookHandle hook);
 
   // ============================================================
   // Composite Book
@@ -1691,16 +1695,17 @@ extern "C"
   // needs more than that.
   //
   // Before lrvx_live_engine_start and after lrvx_live_engine_stop there is no
-  // consumer thread, and the callbacks run on the calling thread. An event
-  // queued before stop is delivered before stop returns.
+  // consumer thread, and the callbacks run on the calling thread. An order
+  // event queued before stop is delivered before stop returns.
   void lrvx_live_engine_on_order_event(LrvxLiveEngineHandle engine,
                                        const LrvxOrderEventData* event);
 
   // Returns once every strategy has been handed everything published to the
   // engine so far (trades, books, bars and order events) and whatever those
   // callbacks published in turn. Returns at once on an engine that is not
-  // running. Never call it from a strategy callback: it would wait for the
-  // callback it is in.
+  // running. Stop the feed first: while it publishes faster than the callbacks
+  // run, there is always something left to wait for. Never call it from a
+  // strategy callback: it would wait for the callback it is in.
   void lrvx_live_engine_drain(LrvxLiveEngineHandle engine);
   void lrvx_backtest_runner_add_execution_listener(LrvxBacktestRunnerHandle runner,
                                                    LrvxExecutionListenerHandle listener);
@@ -1798,6 +1803,11 @@ extern "C"
   void lrvx_live_engine_add_strategy(LrvxLiveEngineHandle engine, LrvxStrategyHandle strategy,
                                      LrvxOnSignalCallback on_signal, void* user_data);
   void lrvx_live_engine_start(LrvxLiveEngineHandle engine);
+  // Joins the consumer threads, so it waits for the callbacks in progress, then
+  // calls on_stop on each strategy. on_stop is a strategy's last callback of the
+  // run, unless another thread goes on reporting order events. A callback must
+  // not wait for on_stop. Market data still queued may be dropped: stop the feed
+  // and call lrvx_live_engine_drain first to have it delivered.
   void lrvx_live_engine_stop(LrvxLiveEngineHandle engine);
   void lrvx_live_engine_publish_trade(LrvxLiveEngineHandle engine, uint32_t symbol, double price,
                                       double qty, uint8_t is_buy, int64_t exchange_ts_ns);

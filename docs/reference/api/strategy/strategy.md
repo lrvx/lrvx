@@ -40,13 +40,14 @@ second run of the same tape in the same process reproducible. A grid search or
 a batch runner gets the same ids every time, so two traces of an identical run
 compare equal byte for byte.
 
-## Allocate it on the heap
+## Memory
 
-A `Strategy` holds 256 `SymbolContext` slots by value and each one carries a
-full 512-level book, so the object is about 2 MB in a release build and about
-4 MB in a checked one. Two of them in a single stack frame overrun a default
-8 MB stack wherever scale checks are on, and the overflow lands in the
-constructor prologue before a line of the strategy has run.
+The object itself is a few hundred bytes and can live on the stack. It owns a
+16 KB table of per-symbol slots and one `SymbolContext` for each symbol it uses:
+about 8 KB in a release build and 16 KB with `LRVX_SCALE_CHECKS` on, most of it
+the 512-level book. The subscribed symbols get their context in the constructor,
+any other symbol on the first `ctx(symbol)`. A context never moves while the
+strategy lives.
 
 ## Purpose
 

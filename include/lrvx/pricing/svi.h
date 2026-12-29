@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 // SVI (Stochastic Volatility Inspired) implied-volatility surface. A backtest
@@ -262,14 +264,29 @@ inline std::array<double, 5> nelderMeadSVI(std::array<double, 5> x0,
 }  // namespace detail
 
 // Calibrate a raw-SVI slice to observed (log-moneyness, total-variance) points
-// by least squares. Needs at least 5 points to identify the 5 parameters.
+// by least squares. Throws std::invalid_argument when the lengths differ, when
+// there are fewer than the 5 points that 5 parameters need, and when a value is
+// not finite or a variance is negative.
 inline SVIParams calibrateSVI(const std::vector<double>& k, const std::vector<double>& w,
                               int maxIter = 2000)
 {
-  SVIParams seed;
-  if (k.size() < 5)
+  if (k.size() != w.size() || k.size() < 5)
   {
-    return seed;  // under-determined; caller should check input size
+    throw std::invalid_argument(
+        "log_moneyness and total_variance must have the same length, at least 5; got " +
+        std::to_string(k.size()) + " and " + std::to_string(w.size()));
+  }
+  for (size_t i = 0; i < k.size(); ++i)
+  {
+    if (!std::isfinite(k[i]))
+    {
+      throw std::invalid_argument("log_moneyness[" + std::to_string(i) + "] is not finite");
+    }
+    if (!std::isfinite(w[i]) || w[i] < 0.0)
+    {
+      throw std::invalid_argument("total_variance[" + std::to_string(i) +
+                                  "] must be finite and not negative, got " + std::to_string(w[i]));
+    }
   }
 
   const double wMin = *std::min_element(w.begin(), w.end());

@@ -22,13 +22,15 @@ cmake --build build
 
 Produces `build/src/capi/liblrvx_capi.so` and the example binaries in `build/codon/`.
 
-Compile a strategy:
+Compile a strategy from the root of the repository. `LIBRARY_PATH` tells the
+linker where `liblrvx_capi` is, and `CODON_PATH` tells Codon where the `lrvx`
+module is:
 
 ```bash
-codon build -exe \
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe \
   -o my_strategy \
-  -L build/src/capi \
-  -llrvx_capi \
+  -l lrvx_capi \
   my_strategy.codon
 ```
 
@@ -126,6 +128,7 @@ runner.start()
 runner.on_trade(int(btc), price, qty, True, ts_ns)
 runner.on_book_snapshot(int(btc), bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 
+runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
 

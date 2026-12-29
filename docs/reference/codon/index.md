@@ -51,9 +51,10 @@ class MyStrategy(Strategy):
             self.emit_market_buy(self._symbols[0], 1.0)
 ```
 
-Compile with:
+Compile with, from the root of the repository:
 ```bash
-codon build -exe -o my_strategy -llrvx_capi my_strategy.codon
+LIBRARY_PATH=build/src/capi CODON_PATH=codon \
+  codon build -exe -o my_strategy -l lrvx_capi my_strategy.codon
 ```
 
 ## Architecture

@@ -17,6 +17,7 @@ Neither half unwinds by itself, so the addon hands both back at points it picks.
 | When | What happens |
 | --- | --- |
 | `runner.start()` | The channel opens, just before the engine's threads are created. |
+| `runner.drain()` | Nothing is released. The promise resolves when the callbacks for everything published before the call have run and the signals they emitted have reached `onSignal`. |
 | `runner.stop()` | The engine stops and joins its threads, then the channel is released. Whatever is already queued still runs. |
 | The runner is collected | The owner is retired first, then the channel is released. Queued items free their payload and return. |
 
@@ -51,8 +52,21 @@ Node's own teardown path returns before the callback wrapper is freed and takes
 the payload captured inside it along.
 
 What this means for a strategy author: everything queued before `stop()` returns
-is delivered normally, which is how a strategy's final `onStop` reaches JS. Events
-still in flight when the runner itself goes away are dropped.
+is delivered normally, which is how a strategy's final `onStop` reaches JS, after
+every other callback. Events still in flight when the runner itself goes away are
+dropped.
+
+## Drain before stopping
+
+Two things are lost when `stop()` comes right after the last event. Market data
+the engine's threads have not queued yet never reaches a callback. And a callback
+that runs after `stop()` finds the signal channel closed: an order it sends does
+not reach `onSignal`. `await runner.drain()` before `runner.stop()` waits for
+both.
+
+It waits for what was published before the call, so a feed that is still running
+does not hold it up. An event rejected by a full queue (see
+[Backpressure](#backpressure)) is not waited for.
 
 ## Swapping a strategy on a live engine
 

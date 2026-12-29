@@ -188,12 +188,9 @@ namespace for that strategy's order ids, which number from 1 within each
 strategy. Duplicate ids mean duplicate order ids, which the executor and the
 order tracker cannot tell apart. The bindings assign ids for you.
 
-Allocate a C++ `Strategy` on the heap. It holds 256 per-symbol context slots by
-value and each one carries a full 512-level book, so the object comes to about
-2 MB in a release build and about 4 MB in a checked one. Two in the same
-function overrun a default 8 MB stack wherever scale checks are on, and the
-overflow lands in the constructor prologue before a single line of the strategy
-has run. The bindings allocate for you.
+A strategy costs memory for the symbols it uses: about 8 KB each for the
+context, most of it a 512-level book, on top of about 17 KB for the strategy
+itself. A sweep can hold thousands of them.
 
 `unrealized_pnl` is measured against the average entry price the attached
 position manager reports. A manager that keeps no cost basis reports none, and
