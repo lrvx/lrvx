@@ -15,6 +15,7 @@
 #include "lrvx/replay/readers/binary_log_reader.h"
 #include "lrvx/replay/recording_metadata.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
+#include "row_blocks.h"
 #include "tape_aggregator_bindings.h"
 
 #include <cstring>
@@ -361,7 +362,7 @@ class PyDataReader
 
   py::array_t<PyTrade> readTrades()
   {
-    std::vector<PyTrade> trades;
+    RowBlocks<PyTrade> trades;
     {
       py::gil_scoped_release release;
       _reader.forEach(
@@ -375,17 +376,12 @@ class PyDataReader
           });
     }
 
-    py::array_t<PyTrade> result(trades.size());
-    if (!trades.empty())
-    {
-      std::memcpy(result.mutable_data(), trades.data(), trades.size() * sizeof(PyTrade));
-    }
-    return result;
+    return trades.toArray();
   }
 
   py::array_t<PyTrade> readTradesFrom(int64_t startTsNs)
   {
-    std::vector<PyTrade> trades;
+    RowBlocks<PyTrade> trades;
     {
       py::gil_scoped_release release;
       _reader.forEachFrom(startTsNs,
@@ -399,12 +395,7 @@ class PyDataReader
                           });
     }
 
-    py::array_t<PyTrade> result(trades.size());
-    if (!trades.empty())
-    {
-      std::memcpy(result.mutable_data(), trades.data(), trades.size() * sizeof(PyTrade));
-    }
-    return result;
+    return trades.toArray();
   }
 
   // Read option quotes (mark/iv/index/open-interest) as a structured numpy array.
@@ -428,7 +419,7 @@ class PyDataReader
         stop_ns > std::numeric_limits<int64_t>::max() - kReorderSlackNs
             ? std::numeric_limits<int64_t>::max()
             : stop_ns + kReorderSlackNs;
-    std::vector<PyOptionQuote> quotes;
+    RowBlocks<PyOptionQuote> quotes;
     {
       py::gil_scoped_release release;
       _reader.forEachFrom(startTsNs,
@@ -467,13 +458,7 @@ class PyDataReader
                           });
     }
 
-    py::array_t<PyOptionQuote> result(quotes.size());
-    if (!quotes.empty())
-    {
-      std::memcpy(result.mutable_data(), quotes.data(),
-                  quotes.size() * sizeof(PyOptionQuote));
-    }
-    return result;
+    return quotes.toArray();
   }
 
   // Read best bid/ask from every book update as a structured numpy array.
@@ -487,7 +472,7 @@ class PyDataReader
  private:
   py::array_t<PyBBO> readBBOInternal(std::optional<int64_t> fromTsNs)
   {
-    std::vector<PyBBO> bbos;
+    RowBlocks<PyBBO> bbos;
     auto cb = [&](const ReplayEvent& ev) -> bool
     {
       if (ev.type != EventType::BookSnapshot && ev.type != EventType::BookDelta &&
@@ -528,12 +513,7 @@ class PyDataReader
       }
     }
 
-    py::array_t<PyBBO> result(bbos.size());
-    if (!bbos.empty())
-    {
-      std::memcpy(result.mutable_data(), bbos.data(), bbos.size() * sizeof(PyBBO));
-    }
-    return result;
+    return bbos.toArray();
   }
 
  public:
@@ -555,8 +535,8 @@ class PyDataReader
  private:
   py::tuple readBookUpdatesInternal(std::optional<int64_t> fromTsNs)
   {
-    std::vector<PyBookUpdateHeader> headers;
-    std::vector<PyLevel> levels;
+    RowBlocks<PyBookUpdateHeader> headers;
+    RowBlocks<PyLevel> levels;
     auto cb = [&](const ReplayEvent& ev) -> bool
     {
       if (ev.type != EventType::BookSnapshot && ev.type != EventType::BookDelta &&
@@ -600,19 +580,7 @@ class PyDataReader
       }
     }
 
-    py::array_t<PyBookUpdateHeader> h_arr(headers.size());
-    if (!headers.empty())
-    {
-      std::memcpy(h_arr.mutable_data(), headers.data(), headers.size() * sizeof(PyBookUpdateHeader));
-    }
-
-    py::array_t<PyLevel> l_arr(levels.size());
-    if (!levels.empty())
-    {
-      std::memcpy(l_arr.mutable_data(), levels.data(), levels.size() * sizeof(PyLevel));
-    }
-
-    return py::make_tuple(h_arr, l_arr);
+    return py::make_tuple(headers.toArray(), levels.toArray());
   }
 
  public:
