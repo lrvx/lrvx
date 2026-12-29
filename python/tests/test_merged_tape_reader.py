@@ -75,6 +75,18 @@ class MergedTapeReaderTests(unittest.TestCase):
             # Global IDs are 1..N — single-tape single-symbol → 1.
             self.assertEqual(int(mr.symbol_table()[0]["global_id"]), 1)
 
+    def test_time_range_covers_every_tape(self):
+        """The first event is in the second tape, the last one in the first."""
+        with tempfile.TemporaryDirectory() as d:
+            t1 = os.path.join(d, "bybit")
+            t2 = os.path.join(d, "binance")
+            base = 1_700_000_000_000_000_000
+            _write_tape(t1, "bybit", "BTCUSDT",
+                        [(base + 5, 50000.0, 0.1, True), (base + 90, 50001.0, 0.1, True)])
+            _write_tape(t2, "binance", "ETHUSDT",
+                        [(base, 3000.0, 0.1, True), (base + 40, 3001.0, 0.1, True)])
+            self.assertEqual(lrvx.MergedTapeReader([t1, t2]).time_range(), (base, base + 90))
+
     def test_two_tapes_non_overlapping(self):
         """Trade count is N+M, sorted by exchange_ts_ns across tapes."""
         with tempfile.TemporaryDirectory() as d:

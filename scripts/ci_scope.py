@@ -3,10 +3,10 @@
 
 Prints `cpp=true` or `cpp=false`, the form that $GITHUB_OUTPUT takes, and the
 reason on stderr. It is false only when no changed file can alter what those
-jobs find: documentation, and the Python, Node, Codon and QuickJS sources. The
-few C++ tests that read a page or a data file under docs/ run in linux-gcc too,
-which every pull request gets. Anything else is true: an unknown path, a push
-to main, a git command that failed.
+jobs find: documentation and the Python sources. The few C++ tests that read a
+page or a data file under docs/ run in linux-gcc too, which every pull request
+gets. Anything else is true: an unknown path, a push to main, a git command
+that failed.
 
 The checkout has to be the merge commit of the pull request with its parents
 (actions/checkout with `fetch-depth: 2`).
@@ -18,12 +18,12 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-LIGHT_DIRS = ("docs", "python", "node", "codon", "quickjs", "mcp")
-LIGHT_FILES = {"mkdocs.yml", "tools/codegen/binding_parity.yaml"}
+LIGHT_DIRS = ("docs", "python", "mcp")
+LIGHT_FILES = {"mkdocs.yml"}
 
-# Inside LIGHT_DIRS, but part of the C++ build: the QuickJS library embeds
-# quickjs/lrvx, the venue's tests and its standalone mirror read docs/venue.
-CPP_DIRS = ("quickjs/lrvx", "docs/venue")
+# Inside LIGHT_DIRS, but part of the C++ build: the venue's tests and its
+# standalone mirror read docs/venue.
+CPP_DIRS = ("docs/venue",)
 CPP_SUFFIXES = {".c", ".cc", ".cmake", ".cpp", ".def", ".h", ".hpp", ".in", ".inl"}
 
 

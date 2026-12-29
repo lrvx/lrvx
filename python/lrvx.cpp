@@ -107,7 +107,7 @@ static int64_t normalizeTimestamp(int64_t t)
 static std::vector<OhlcvBar> parseCsv(const std::string& path)
 {
   std::vector<OhlcvBar> bars;
-  lrvx::util::readOhlcvCsv(path, lrvx::util::CsvColumns::Ohlcv, lrvx::util::CsvHeader::Skip,
+  lrvx::util::readOhlcvCsv(path, lrvx::util::CsvColumns::Ohlcv,
                            [&](const lrvx::util::OhlcvCsvRow& row)
                            {
                              bars.push_back({row.timestampNs, Price::fromDouble(row.open).raw(),
@@ -495,8 +495,8 @@ class Engine
         {
           throw lrvx::LrvxError("E_SYM_001",
                                 "Symbol '" + names[i] +
-                                    "' is not registered. Add it via "
-                                    "Engine.add_symbol() before referencing it.");
+                                    "' is not registered: no data is loaded for it. Load it with "
+                                    "Engine.load_csv(..., symbol=...) first.");
         }
         sigs[i].symbol_id = it->second.id;
       }
@@ -598,8 +598,8 @@ class Engine
     {
       throw lrvx::LrvxError("E_SYM_001",
                             "Symbol '" + symbol +
-                                "' is not registered. Add it via "
-                                "Engine.add_symbol() before referencing it.");
+                                "' is not registered: no data is loaded for it. Load it with "
+                                "Engine.load_csv(..., symbol=...) first.");
     }
     return it->second;
   }

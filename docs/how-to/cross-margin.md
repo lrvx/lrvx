@@ -15,28 +15,17 @@ per-position.
 
 ## Build an account
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
-
-    acct = lrvx.Account(account_id=42, equity=10_000.0)
-    acct.open_position(symbol=1, quantity=5.0, entry_price=50_000.0)
-    acct.open_position(symbol=2, quantity=-30.0, entry_price=3_000.0)
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    import { Account } from "@lrvx/lrvx";
-
-    const acct = new Account(42, 10_000);
-    acct.openPosition(1, 5.0, 50_000);
-    acct.openPosition(2, -30.0, 3_000);
-    ```
+acct = lrvx.Account(account_id=42, equity=10_000.0)
+acct.open_position(symbol=1, quantity=5.0, entry_price=50_000.0)
+acct.open_position(symbol=2, quantity=-30.0, entry_price=3_000.0)
+```
 
 The default margin mode is `cross`. Switch to `isolated` per-account
-with `set_margin_mode("isolated")` / `setMarginMode("isolated")`.
+with `set_margin_mode("isolated")`, in C++
+`setMarginMode(MarginMode::Isolated)`.
 
 ## Closing a position
 
@@ -54,29 +43,13 @@ there is no separate `add_equity` to remember. A leg on a symbol that
 was never marked is valued at entry and realises nothing, which is how
 it was already valued in every aggregate.
 
-=== "Python"
-
-    ```python
-    acct = lrvx.Account(account_id=42, equity=1_000_000.0)
-    acct.open_position(symbol=1, quantity=2.5, entry_price=30_000.0)
-    acct.set_mark(1, 31_234.5678)
-    acct.close_position(1)
-    acct.equity()  # 1_003_086.4195
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    const acct = new lrvx.Account(42, 1_000_000);
-    acct.openPosition(1, 2.5, 30_000);
-    acct.setMark(1, 31_234.5678);
-    acct.closePosition(1);
-    acct.equity();  // 1_003_086.4195
-    ```
-
-Before this, closing erased the legs and left equity untouched, so a
-run that opened and closed positions all day reported the equity it
-started with.
+```python
+acct = lrvx.Account(account_id=42, equity=1_000_000.0)
+acct.open_position(symbol=1, quantity=2.5, entry_price=30_000.0)
+acct.set_mark(1, 31_234.5678)
+acct.close_position(1)
+acct.equity()  # 1_003_086.4195
+```
 
 ## Cross-margin liquidation
 
@@ -93,27 +66,15 @@ available but is a footgun for multi-symbol accounts: forgetting
 to set the other symbols' marks leaves the cross-margin check
 evaluating against stale data.
 
-=== "Python"
+```python
+liq = lrvx.LiquidationEngine.binance_um_futures()
+liq.attach_account(acct)
 
-    ```python
-    liq = lrvx.LiquidationEngine.binance_um_futures()
-    liq.attach_account(acct)
-
-    # Atomic multi-symbol update; engine walks every attached
-    # account once it has fresh marks for every position.
-    out = liq.on_marks([(1, 47_000.0), (2, 2_800.0)], ts_ns=now)
-    print(out["liquidations_count"])
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    const liq = new lrvx.LiquidationEngine();
-    liq.loadProfile("binance_um_futures");
-    liq.attachAccount(acct);
-
-    const n = liq.onMarks([[1, 47_000], [2, 2_800]], now);
-    ```
+# Atomic multi-symbol update; engine walks every attached
+# account once it has fresh marks for every position.
+out = liq.on_marks([(1, 47_000.0), (2, 2_800.0)], ts_ns=now)
+print(out["liquidations_count"])
+```
 
 ### Stale-mark guard
 
@@ -121,22 +82,11 @@ When a backtest must refuse to walk on stale data, set timestamps
 explicitly via `set_mark(sym, price, ts_ns)` (or pass `ts_ns` to
 `on_marks`) and check the account before driving the engine:
 
-=== "Python"
-
-    ```python
-    if acct.has_stale_marks(now_ns=now, budget_ns=60_000_000_000):
-        raise RuntimeError("refresh marks before walking")
-    liq.on_marks(current_marks, ts_ns=now)
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    if (acct.hasStaleMarks(now, 60_000_000_000)) {
-        throw new Error("refresh marks before walking");
-    }
-    liq.onMarks(currentMarks, now);
-    ```
+```python
+if acct.has_stale_marks(now_ns=now, budget_ns=60_000_000_000):
+    raise RuntimeError("refresh marks before walking")
+liq.on_marks(current_marks, ts_ns=now)
+```
 
 When a profitable short backs a losing long, the account stays
 solvent and no liquidation fires. When both legs bleed, the engine
@@ -152,34 +102,18 @@ Real venues compute the VIP tier from aggregate 30-day notional
 across all symbols, not per-symbol. Binding the account to one or
 more `FeeSchedule`s makes them read the aggregate counter:
 
-=== "Python"
+```python
+btc_sched = lrvx.FeeSchedule.binance_um_futures()
+eth_sched = lrvx.FeeSchedule.binance_um_futures()
+btc_sched.bind_account(acct)
+eth_sched.bind_account(acct)
 
-    ```python
-    btc_sched = lrvx.FeeSchedule.binance_um_futures()
-    eth_sched = lrvx.FeeSchedule.binance_um_futures()
-    btc_sched.bind_account(acct)
-    eth_sched.bind_account(acct)
-
-    btc_sched.record_fill(ts_ns=0, notional=150_000)
-    eth_sched.record_fill(ts_ns=0, notional=150_000)
-    # Aggregate 300k crosses Binance VIP 1 (>= 250k). Both
-    # schedules now resolve at the higher tier.
-    assert btc_sched.current_tier_index() >= 1
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    const btcSched = new lrvx.FeeSchedule();
-    btcSched.loadProfile("binance_um_futures");
-    const ethSched = new lrvx.FeeSchedule();
-    ethSched.loadProfile("binance_um_futures");
-    btcSched.bindAccount(acct);
-    ethSched.bindAccount(acct);
-
-    btcSched.recordFill(0, 150_000);
-    ethSched.recordFill(0, 150_000);
-    ```
+btc_sched.record_fill(ts_ns=0, notional=150_000)
+eth_sched.record_fill(ts_ns=0, notional=150_000)
+# Aggregate 300k crosses Binance VIP 1 (>= 250k). Both
+# schedules now resolve at the higher tier.
+assert btc_sched.current_tier_index() >= 1
+```
 
 The account's rolling counter ages out fills older than 30 days
 automatically (matching the venue's window). The window's total is a
@@ -195,25 +129,14 @@ position carries its own posted-margin slice and liquidates
 independently. Switch via the margin mode and pass
 `isolated_equity` when opening each position:
 
-=== "Python"
-
-    ```python
-    acct = lrvx.Account(account_id=42, equity=0.0)
-    acct.set_margin_mode("isolated")
-    acct.open_position(symbol=1, quantity=5.0, entry_price=50_000.0,
-                       isolated_equity=2_500.0)
-    acct.open_position(symbol=2, quantity=-10.0, entry_price=3_000.0,
-                       isolated_equity=1_500.0)
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    const acct = new lrvx.Account(42, 0);
-    acct.setMarginMode("isolated");
-    acct.openPosition(1, 5.0, 50_000, 2_500);
-    acct.openPosition(2, -10.0, 3_000, 1_500);
-    ```
+```python
+acct = lrvx.Account(account_id=42, equity=0.0)
+acct.set_margin_mode("isolated")
+acct.open_position(symbol=1, quantity=5.0, entry_price=50_000.0,
+                   isolated_equity=2_500.0)
+acct.open_position(symbol=2, quantity=-10.0, entry_price=3_000.0,
+                   isolated_equity=1_500.0)
+```
 
 In isolated mode the account's `equity` field is unused; each
 position's `isolated_equity` slice is what backs it under the
@@ -230,17 +153,17 @@ and unrealised PnL are summed through `mulDivI64` and checked adds, so
 the aggregates the maintenance-margin check and the liquidation
 decision read are exact to the raw and identical on every toolchain.
 
-The Python, Node and C surfaces stay `float` / `number` / `double`:
-they quantise once at the boundary (`Volume::fromDouble` and friends)
-instead of letting a double travel through the margin arithmetic. C++
-callers should prefer the fixed-point overloads; the double-taking
-ones remain for configuration and for the bindings.
+Python takes and returns `float`. A value is rounded to fixed point once,
+when it enters (`Volume::fromDouble` and friends), so no double travels
+through the margin arithmetic. C++ callers should prefer the fixed-point
+overloads; the ones that take a double are for configuration and for the
+Python module.
 
 ## Notes
 
 - `Account` is non-owning from the engine's perspective. The
-  caller manages lifetime; the language binding's keep-alive
-  semantics prevent premature GC.
+  C++ caller manages its lifetime. In Python an attached account stays
+  alive as long as the engine does.
 - Multiple accounts may attach to the same engine — the walk
   iterates them all.
 - Multiple `FeeSchedule`s sharing the same account see a

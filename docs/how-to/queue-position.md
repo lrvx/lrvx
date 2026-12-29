@@ -10,16 +10,15 @@ from a strategy.
 For every fill or order-update event delivered to a strategy, the
 event payload carries two extra fields:
 
-- `queue_ahead` (Python / Codon) / `queueAhead` (Node / QuickJS) —
-  volume ahead of the order at its price level at the time of the
+- `queue_ahead` (`queueAhead` in C++) — volume ahead of the order at its price level at the time of the
   event
-- `queue_total` / `queueTotal` — quantity the other participants have at
+- `queue_total` (`queueTotal`) — quantity the other participants have at
   the order's price level
 
 A new event status, `QUEUE_POSITION_UPDATED`, fires when only the
 queue position changed (no fill, no cancel, no replace). It dispatches
-to an `on_queue_position_change` / `onQueuePositionChange` callback
-so strategies can react without subscribing to every order update.
+to an `on_queue_position_change` callback
+(`onSymbolQueuePositionChange` in C++) so strategies can react without subscribing to every order update.
 
 ## Configure the emission threshold
 
@@ -38,14 +37,6 @@ order's volume-at-arrival.
     ex.set_queue_position_min_change_fraction(0.05)   # 5%
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const ex = new lrvx.SimulatedExecutor();
-    ex.setQueueModel("tob", 1);   // depth is required in the .d.ts
-    ex.setQueuePositionMinChangeFraction(0.05);
-    ```
-
 === "C++"
 
     ```cpp
@@ -59,56 +50,16 @@ Set the fraction to `0.0` to fire on every change of the volume ahead
 
 ## Observe queue position from a strategy
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
-
-    class QueueWatcher(lrvx.Strategy):
-        def on_queue_position_change(self, ctx, ev):
-            ratio = ev.queue_ahead / ev.queue_total if ev.queue_total > 0 else 0.0
-            if ratio > 0.8:
-                # too far back, cancel and reprice
-                self.cancel(ev.order_id)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const strat = {
-      onQueuePositionChange(ctx, ev, emit) {
-        const ratio = ev.queueTotal > 0 ? ev.queueAhead / ev.queueTotal : 0;
-        if (ratio > 0.8) {
-          emit.cancel(ev.orderId);
-        }
-      },
-    };
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    class QueueWatcher extends Strategy {
-      onQueuePositionChange(ctx, ev) {
-        const ratio = ev.queueTotal > 0 ? ev.queueAhead / ev.queueTotal : 0;
-        if (ratio > 0.8) {
-          this.cancel({ orderId: ev.orderId });
-        }
-      }
-    }
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.strategy import Strategy
-
-    class QueueWatcher(Strategy):
-        def on_queue_position_change(self, ctx, ev):
-            ratio = ev.queue_ahead / ev.queue_total if ev.queue_total > 0 else 0.0
-            if ratio > 0.8:
-                self.cancel(ev.order_id)
-    ```
+class QueueWatcher(lrvx.Strategy):
+    def on_queue_position_change(self, ctx, ev):
+        ratio = ev.queue_ahead / ev.queue_total if ev.queue_total > 0 else 0.0
+        if ratio > 0.8:
+            # too far back, cancel and reprice
+            self.cancel_order(ev.order_id)
+```
 
 ## Notes
 

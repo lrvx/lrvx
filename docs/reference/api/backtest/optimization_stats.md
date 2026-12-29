@@ -145,8 +145,8 @@ Seeded the same way as `permutationTest` above: deterministic by default,
 override `seed` for an independent resample.
 
 Both functions call `lrvx::stats::permutationTest` and `lrvx::stats::bootstrapCI`
-(`lrvx/stats/resampling.h`), which the Python, Node.js, QuickJS and Codon
-bindings use too, so the same data gives the same numbers in every language.
+(`lrvx/stats/resampling.h`), which the Python module uses too, so the same
+data gives the same numbers in both languages.
 They draw their random indices from `std::mt19937`'s output alone, so a seed
 also gives the same numbers with every C++ standard library.
 
@@ -210,7 +210,7 @@ double pValue = Stats::permutationTest(topHalf, bottomHalf);
 
 ## Robustness statistics (`lrvx/stats/`)
 
-Header-only, outside `OptimizationStatistics`; each takes raw arrays so a binding can call it on its own buffers.
+Header-only, outside `OptimizationStatistics`; each takes raw arrays.
 
 ```cpp
 #include "lrvx/stats/pbo_cscv.h"

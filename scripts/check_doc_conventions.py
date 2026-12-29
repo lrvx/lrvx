@@ -11,13 +11,6 @@ Rules:
                   the `flox_py` module, and `import lrvx as lrvx` /
                   `import lrvx as flox`. The distribution and the module
                   are both `lrvx`, imported as plain `import lrvx`.
-* `NODE_PKG`    — the FLOX-era npm package `@flox-foundation/flox`. The
-                  package is `@lrvx/lrvx`: `require('@lrvx/lrvx')` /
-                  `import ... from '@lrvx/lrvx'`.
-* `QUICKJS_REQ` — `require(` inside a `docs/reference/quickjs/**` page. The
-                  embedded runtime has no module loader; classes arrive as
-                  globals. Lines that explicitly state the *absence* of
-                  `require()` are allowed.
 * `CMAKE_FLAG`  — a FLOX-era CMake option (`FLOX_BUILD_*`, `FLOX_ENABLE_*`,
                   `FLOX_NATIVE`, `FLOX_CONNECTORS`, ...) inside a runnable
                   shell / cmake block. The options are `LRVX_*`; CMake does
@@ -63,13 +56,10 @@ _PY_IMPORT_RE = re.compile(
     r"\bflox[_-]py\b"
     r"|^\s*import\s+lrvx\s+as\s+(?:lrvx|flox)\b"
 )
-_NODE_PKG_RE = re.compile(r"@flox-foundation/flox\b")
-_REQUIRE_RE = re.compile(r"\brequire\s*\(")
-_NO_REQUIRE_RE = re.compile(r"(?i)\b(?:no|not|without)\b[^.]{0,60}require\s*\(")
 _CMAKE_FLAG_RE = re.compile(
     r"(?:(?<=-D)|(?<!\w))FLOX_(?:BUILD_\w+|ENABLE_\w+|NATIVE|VENUE_LITE|VENUE_PERIMETER"
     r"|FETCH_GTEST|FIX_TLS|RUN_CONNECTOR_INTEGRATION_TESTS|CONNECTORS"
-    r"|DEFAULT_\w+|NODE_\w+)\b"
+    r"|DEFAULT_\w+)\b"
 )
 
 # Emoji, deliberately narrow: pictographs, dingbats, misc symbols, regional
@@ -87,29 +77,20 @@ _EMOJI_SINGLES = {0x2B05, 0x2B06, 0x2B07, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55,
                   0x203C, 0x2049, 0x2139}
 _EMOJI_EXEMPT = {0x2713, 0x2717, 0x2714, 0x2718}
 
-RULES = ("PY_IMPORT", "NODE_PKG", "QUICKJS_REQ", "CMAKE_FLAG", "EMOJI")
+RULES = ("PY_IMPORT", "CMAKE_FLAG", "EMOJI")
 
 # (page relative to repo root, rule) -> reason. Keep narrow: one page, one
 # rule. A `TODO:` marks a real defect this gate cannot fix from here.
 _EXEMPTIONS: Dict[Tuple[str, str], str] = {
     ("docs/contributors/doc-gates.md", "PY_IMPORT"):
         "the rule table names the FLOX-era Python names it flags",
-    ("docs/contributors/doc-gates.md", "NODE_PKG"):
-        "the rule table names the FLOX-era npm package it flags",
     ("docs/how-to/migrate-from-flox.md", "PY_IMPORT"):
         "the migration guide maps the FLOX-era Python names to the new ones",
-    ("docs/how-to/migrate-from-flox.md", "NODE_PKG"):
-        "the migration guide maps the FLOX-era npm package to the new one",
 }
 
 _FIX_HINT = {
     "PY_IMPORT": "use `pip install lrvx` and plain `import lrvx` "
                  "(flox-py / flox_py is the deprecated name)",
-    "NODE_PKG": "use `npm install @lrvx/lrvx` and `require('@lrvx/lrvx')` / "
-                "`import ... from '@lrvx/lrvx'` (@flox-foundation/flox is the "
-                "deprecated name)",
-    "QUICKJS_REQ": "drop the require: the embedded runtime injects classes "
-                   "as globals",
     "CMAKE_FLAG": "use the LRVX_* name (CMake does not recognise the FLOX_* "
                   "option names)",
     "EMOJI": "delete it: the project forbids emoji in docs and code",
@@ -128,7 +109,6 @@ def _is_emoji(ch: str) -> bool:
 def _scan(path: Path, rel: str, enabled: Set[str]) -> List[Tuple[str, int, str]]:
     """Return [(rule, line_no, detail)] for one page."""
     out: List[Tuple[str, int, str]] = []
-    in_quickjs = rel.startswith("docs/reference/quickjs/")
     fence_lang: str | None = None
     fence_mark = ""
 
@@ -157,16 +137,6 @@ def _scan(path: Path, rel: str, enabled: Set[str]) -> List[Tuple[str, int, str]]
             m = _PY_IMPORT_RE.search(line)
             if m:
                 out.append(("PY_IMPORT", lineno, m.group(0).strip()))
-
-        if "NODE_PKG" in enabled:
-            m = _NODE_PKG_RE.search(line)
-            if m:
-                out.append(("NODE_PKG", lineno, m.group(0)))
-
-        if ("QUICKJS_REQ" in enabled and in_quickjs
-                and _REQUIRE_RE.search(line)
-                and not _NO_REQUIRE_RE.search(line)):
-            out.append(("QUICKJS_REQ", lineno, line.strip()[:70]))
 
         if ("CMAKE_FLAG" in enabled and in_fence
                 and fence_lang in _SHELL_LANGS):

@@ -68,17 +68,8 @@ most instruments; `SymbolContext`'s 512 is tuned for many symbols at once.
 
 ## Tick size
 
-The tick size must be positive. The constructor throws `std::invalid_argument`
-otherwise, and the bindings surface that the way each language expects:
-
-| Surface | Bad tick size |
-| ------- | ------------- |
-| C++     | throws `std::invalid_argument` |
-| Python  | raises `ValueError` |
-| Node    | throws a `RangeError` |
-| QuickJS | throws a `RangeError` |
-| Codon   | raises `ValueError` |
-| C ABI   | `lrvx_book_create` returns `NULL` |
+The tick size must be positive. Otherwise the C++ constructor throws
+`std::invalid_argument`, and Python raises `ValueError`.
 
 A tick size arrives from instrument configuration and from user code, so a bad
 one is bad input, not a broken invariant, and it is reported rather than

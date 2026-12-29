@@ -2,9 +2,9 @@
 
 A backtest runs in instant mode by default: no order latency. On tick and book replay an order is tried the moment it is submitted, against the market state the strategy is reacting to, so a market order sent from `on_trade` takes the book standing at that moment, or that trade's own price when the tape carries no book, not the next print. On bar replay an order sent from the bar callback is held and fills at that symbol's next bar open, because the simulator has already walked the bar the strategy was shown (see [Bar callbacks fill at the next open](../reference/api/backtest/backtest_runner.md#bar-callbacks-fill-at-the-next-open)). That is fine for bar-driven strategies on minute-or-larger timeframes. For market-making, latency arbitrage, and HFT-style work, the gap between event arrival, decision, and round-trip to the exchange is what determines whether a fill happens at all.
 
-Latency models live in the C++ engine and are exposed through every binding (Python, Node, Codon, QuickJS) with the same surface. Each draw covers `feed` (event arrival to engine), `order` (engine submit to exchange), and `fill` (exchange match to engine notification).
+Latency models live in the C++ engine and have the same surface in Python. Each draw covers `feed` (event arrival to engine), `order` (engine submit to exchange), and `fill` (exchange match to engine notification).
 
-`BacktestConfig::latency` takes one of these models and the simulator applies its `order_delay()` itself: an order submitted at `T` is not marketable until `T + order_delay()`, and its fill is stamped at the time it actually matched. From Python, Node and Codon the same field is the `latency` argument of `BacktestRunner`, next to the venue ack latencies. `feed_delay()` and `fill_delay()` are a sampling primitive the user app applies to its own timestamps -- see [What is wired, what is not](#what-is-wired-what-is-not). On bar replay a deferred order moves by whole bars -- see [Latency on bar replay](#latency-on-bar-replay).
+`BacktestConfig::latency` takes one of these models and the simulator applies its `order_delay()` itself: an order submitted at `T` is not marketable until `T + order_delay()`, and its fill is stamped at the time it actually matched. In Python the same field is the `latency` argument of `BacktestRunner`, next to the venue ack latencies. `feed_delay()` and `fill_delay()` are a sampling primitive the user app applies to its own timestamps -- see [What is wired, what is not](#what-is-wired-what-is-not). On bar replay a deferred order moves by whole bars -- see [Latency on bar replay](#latency-on-bar-replay).
 
 ## The four models
 
@@ -19,62 +19,18 @@ Every model implements `feed_delay() / order_delay() / fill_delay()` returning n
 
 ## Quick start
 
-=== "Python"
+```python
+from lrvx.latency_models import GaussianLatency
 
-    ```python
-    from lrvx.latency_models import GaussianLatency
-
-    latency = GaussianLatency(
-        feed_mean_ns=600_000, feed_stddev_ns=80_000,
-        order_mean_ns=1_200_000, order_stddev_ns=200_000,
-        fill_mean_ns=600_000, fill_stddev_ns=80_000,
-        seed=42,
-    )
-    s = latency.sample()
-    print(s.feed_ns, s.order_ns, s.fill_ns)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    const latency = new lrvx.GaussianLatency({
-      feedMeanNs: 600_000, feedStddevNs: 80_000,
-      orderMeanNs: 1_200_000, orderStddevNs: 200_000,
-      fillMeanNs: 600_000, fillStddevNs: 80_000,
-      seed: 42,
-    });
-    const s = latency.sample();
-    console.log(s.feedNs, s.orderNs, s.fillNs);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.latency import GaussianLatency
-
-    latency = GaussianLatency(
-        feed_mean_ns=600_000.0, feed_stddev_ns=80_000.0,
-        order_mean_ns=1_200_000.0, order_stddev_ns=200_000.0,
-        fill_mean_ns=600_000.0, fill_stddev_ns=80_000.0,
-        seed=42)
-    s = latency.sample()
-    print(s.feed_ns, s.order_ns, s.fill_ns)
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    const latency = new lrvx.GaussianLatency({
-        feedMeanNs: 600000, feedStddevNs: 80000,
-        orderMeanNs: 1200000, orderStddevNs: 200000,
-        fillMeanNs: 600000, fillStddevNs: 80000,
-        seed: 42,
-    });
-    const s = latency.sample();
-    console.log(s.feedNs, s.orderNs, s.fillNs);
-    ```
+latency = GaussianLatency(
+    feed_mean_ns=600_000, feed_stddev_ns=80_000,
+    order_mean_ns=1_200_000, order_stddev_ns=200_000,
+    fill_mean_ns=600_000, fill_stddev_ns=80_000,
+    seed=42,
+)
+s = latency.sample()
+print(s.feed_ns, s.order_ns, s.fill_ns)
+```
 
 Pass `seed` for reproducible runs. `reset(seed)` replays the same sequence.
 
@@ -93,26 +49,6 @@ for the delay it draws:
         latency=lrvx.ConstantLatency(0, 5_000_000, 0),   # 5 ms order delay
         submit_ack_latency_ns=2_000_000,                  # plus 2 ms venue ack
     )
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const bt = new lrvx.BacktestRunner(reg, 0.0004, 10_000, {
-      latency: new lrvx.ConstantLatency({feedNs: 0, orderNs: 5_000_000, fillNs: 0}),
-      submitAckLatencyNs: 2_000_000,
-    });
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.runner import BacktestRunner
-    from lrvx.latency import ConstantLatency
-
-    model = ConstantLatency(0, 5_000_000, 0)   # must outlive the runner
-    bt = BacktestRunner(reg, 0.0004, 10_000.0, latency=model,
-                        submit_ack_latency_ns=2_000_000)
     ```
 
 === "C++"
@@ -156,8 +92,8 @@ sequence.
 
 ## Latency on bar replay
 
-A bar has no clock inside it. On bar replay (`run_bars`, `run_tape_bars`,
-`runBars`, `runTapeBars`) the simulated clock reads a bar's end time from the
+A bar has no clock inside it. On bar replay (`run_bars` and `run_tape_bars`
+in Python, `runBars` and `runTapeBars` in C++) the simulated clock reads a bar's end time from the
 moment the bar is walked until the next bar arrives, and an order sent from the
 bar callback is submitted at the next bar's open with that next bar's end on
 the clock. An order whose total deferral (`order_delay()` plus the drawn submit
@@ -192,72 +128,40 @@ fill, for the bars in between.
 The other two components are left to the user app. Around a
 `SimulatedExecutor` the pattern is:
 
-=== "Python"
+```python
+import lrvx
+from lrvx.latency_models import ExponentialLatency
 
-    ```python
-    import lrvx
-    from lrvx.latency_models import ExponentialLatency
+sim = lrvx.SimulatedExecutor()
+latency = ExponentialLatency(
+    feed_mean_ns=400_000,
+    order_mean_ns=900_000,
+    fill_mean_ns=400_000,
+    seed=7,
+)
 
-    sim = lrvx.SimulatedExecutor()
-    latency = ExponentialLatency(
-        feed_mean_ns=400_000,
-        order_mean_ns=900_000,
-        fill_mean_ns=400_000,
-        seed=7,
-    )
+def on_trade(ts_ns, sym_id, price, qty, is_buy):
+    s = latency.sample()
+    sim.advance_clock(ts_ns + s.feed_ns)
+    sim.on_trade_qty(sym_id, price, qty, is_buy)
+```
 
-    def on_trade(ts_ns, sym_id, price, qty, is_buy):
-        s = latency.sample()
-        sim.advance_clock(ts_ns + s.feed_ns)
-        sim.on_trade_qty(sym_id, price, qty, is_buy)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    const sim = new lrvx.SimulatedExecutor();
-    const latency = new lrvx.ExponentialLatency({
-      feedMeanNs: 400_000, orderMeanNs: 900_000, fillMeanNs: 400_000, seed: 7,
-    });
-
-    function onTrade(tsNs, symId, price, qty, isBuy) {
-      const s = latency.sample();
-      sim.advanceClock(tsNs + s.feedNs);
-      sim.onTradeQty(symId, price, qty, isBuy);
-    }
-    ```
-
-Same shape in every binding: pull a sample, add the right component to the relevant timestamp, hand the delayed value to the simulator.
+The pattern is always the same: pull a sample, add the right component to the relevant timestamp, hand the delayed value to the simulator.
 
 ## Calibrating from a recording
 
 If you have measured latencies from a live run, hand the arrays to `EmpiricalLatency`:
 
-=== "Python"
+```python
+from lrvx.latency_models import calibrate_from_samples
 
-    ```python
-    from lrvx.latency_models import calibrate_from_samples
-
-    latency = calibrate_from_samples(
-        feed_samples=feed_arr,
-        order_samples=order_arr,
-        fill_samples=fill_arr,
-        seed=11,
-    )
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const latency = new lrvx.EmpiricalLatency({
-      feedSamples: feedArr,
-      orderSamples: orderArr,
-      fillSamples: fillArr,
-      seed: 11,
-    });
-    ```
+latency = calibrate_from_samples(
+    feed_samples=feed_arr,
+    order_samples=order_arr,
+    fill_samples=fill_arr,
+    seed=11,
+)
+```
 
 Sampling is uniform with replacement. The resulting distribution shape matches the recording exactly, no smoothing or kernel density estimate. For a smoothed distribution, fit a parametric model and use `GaussianLatency` or `ExponentialLatency` instead.
 
@@ -277,16 +181,13 @@ For bar-driven strategies on minute-or-larger timeframes, instant mode is the ri
 | `feed_delay()` | Your app | Add it to the event timestamp before handing the event to the simulator |
 | `fill_delay()` | Your app | The simulator dispatches the fill callback as soon as the order matches |
 
-Not covered:
-
-- Per-symbol calibration. The models are global per component.
-- QuickJS has no `BacktestRunner`, so there the models stay a sampling primitive.
+Per-symbol calibration is not covered: the models are global per component.
 
 The venue ack latencies are independent of the models above and wired into the
 fill path too. On `BacktestRunner` they are constructor arguments
 (`submit_ack_latency_ns`, `submit_ack_jitter_ns`, `cancel_ack_latency_ns`,
 `cancel_ack_jitter_ns`, `cancel_ack_seed`, `replace_ack_latency_ns`,
-`replace_ack_jitter_ns`; camelCase in Node); on a `SimulatedExecutor` you drive
+`replace_ack_jitter_ns`); on a `SimulatedExecutor` you drive
 yourself they are setters:
 
 | Setter | Effect |
@@ -299,7 +200,7 @@ yourself they are setters:
 | `set_replace_ack_latency_distribution(dist)` | Same |
 | `apply_latency_profile(name)` | Sets all three from a named venue profile |
 
-`LatencyDistribution` (Node: `new lrvx.LatencyDistribution()` plus `setConstant` / `setUniform` / `setLognormal` / `setEmpirical` / `setBurstCorrelation`) is a separate type from the `*Latency` models above. See [Model cancellation ack latency](cancel-latency-modeling.md).
+`LatencyDistribution` is a separate type from the `*Latency` models above. See [Model cancellation ack latency](cancel-latency-modeling.md).
 
 ## See also
 

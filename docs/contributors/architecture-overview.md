@@ -1,82 +1,91 @@
-# Binding Architecture Overview
+# Architecture for contributors
 
-How lrvx exposes a single C++ engine to Python, Node.js, Codon, and QuickJS — and why each path is shaped the way it is.
+One C++ engine, one Python module on top of it. This page says what lives where, how a Python call reaches the engine and which files a change has to touch. For the engine's own design (buses, books, strategies) read [Architecture](../explanation/architecture.md).
 
 ## Layers
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│  C++ engine (src/, include/lrvx/) — the authoritative implementation │
-└─────────────────────────────────────────────────────────────────────┘
-                              ▲
-                              │ thin C ABI wrapper (src/capi/lrvx_capi.cpp)
+┌──────────────────────────────────────────────────────────────┐
+│  python/lrvx/          the package users import: pure Python │
+│                        modules, type stubs, py.typed         │
+└──────────────────────────────────────────────────────────────┘
+                              │ re-exports
                               ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  C ABI surface (include/lrvx/capi/lrvx_capi.h)                       │
-│  • declared in IDL spec (lrvx_capi_spec.hpp)                         │
-│  • frozen via .api/c-api.snapshot                                    │
-│  • 328+ functions, opaque handles, raw fixed-point integers          │
-└─────────────────────────────────────────────────────────────────────┘
-              │             │             │             │
-              ▼             ▼             ▼             ▼
-        ┌─────────┐   ┌─────────┐   ┌─────────┐   ┌─────────┐
-        │ pybind11│   │  NAPI   │   │  Codon  │   │ QuickJS │
-        │ python/ │   │  node/  │   │ codon/  │   │ quickjs/│
-        └─────────┘   └─────────┘   └─────────┘   └─────────┘
-        idiomatic     idiomatic     auto-gen      auto-gen
-        Python        Node.js       Codon FFI     JS bindings
+┌──────────────────────────────────────────────────────────────┐
+│  python/lrvx.cpp       the compiled extension lrvx._lrvx     │
+│  python/*.h            one pybind11 header per area          │
+└──────────────────────────────────────────────────────────────┘
+        │ most classes                 │ live Runner and hooks
+        │                              ▼
+        │              ┌───────────────────────────────────────┐
+        │              │  src/capi/   internal C layer,        │
+        │              │              compiled into _lrvx      │
+        │              └───────────────────────────────────────┘
+        ▼                              ▼
+┌──────────────────────────────────────────────────────────────┐
+│  include/lrvx/, src/, venue/        the C++ engine           │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-## Why this layout (not "C ABI all the way")
+## The C++ engine
 
-A reasonable question: "why not generate every binding from the C ABI? Single source of truth, bindings come for free."
+The engine is the static library `lrvx`. A C++ user links it and includes `lrvx/...` headers; nothing in it knows about Python. Behaviour, arithmetic and validation belong here, so a C++ strategy and a Python strategy get the same numbers.
 
-Two reasons it isn't done:
+## The Python module
 
-**Performance.** Python's [pybind11](https://pybind11.readthedocs.io/) gives numpy zero-copy via the [buffer protocol](https://docs.python.org/3/c-api/buffer.html) — bar arrays, indicator outputs, position equity curves cross C++↔Python without copying. A pure C ABI binding via cffi/ctypes requires either a copy or hand-rolled `ctypes.c_double * N` machinery, costing 20–40% on hot paths (large backtests, tick data ingestion). lrvx is a high-frequency trading framework; we don't trade that.
+`python/lrvx.cpp` defines the extension and calls one `bindXxx(m)` function per area. Each function lives in a header of its own, such as `python/book_bindings.h` or `python/indicator_bindings.h`. The headers are written by hand.
 
-Same logic applies to NAPI: native async / `Promise` / `Worker` patterns are ergonomic in Node and slow to fake from `node-ffi` / `koffi`.
+A binding header does four things:
 
-**Idiom.** Python users expect context managers, native exception hierarchies, type hints in their editor. Node users expect TypedArrays, `class extends`, Promise-based APIs. Auto-generating those from a C-shaped IR produces "C with a Python accent" — works, but every line of user code has to bend around the C ABI's choices instead of the language's.
+- converts arguments, for example `float` to the fixed-point `Price`, or a numpy array to a span;
+- checks them and raises `ValueError` or `lrvx.LrvxError` with a [documented code](../errors/index.md);
+- calls the C++ class;
+- returns plain Python values, dicts or numpy arrays.
 
-**Decision:** every binding is shaped to its language. The C ABI exists so Codon / QuickJS / future-Rust / future-Go can be wired up with codegen, while pybind11 / NAPI stay hand-written with idiom freedom.
+Two helpers are shared. `python/series_arg.h` reads numpy arguments. `python/callback_guard.h` is the one policy for a Python callback that raises: the exception stops there, its text goes to the log, and a pre-trade gate that raised denies the order. No binding has rules of its own for this. The user-side description is [When a callback raises](../bindings/python.md#when-a-callback-raises).
 
-## Per-binding paths
+`python/lrvx/` is the package around the extension. `__init__.py` re-exports the compiled names. The other modules, such as `lrvx.paper`, `lrvx.ccxt` and `lrvx.exits`, are pure Python. A feature that needs no speed and has no C++ user can be only there.
 
-### pybind11 (`python/`)
+### Type stubs
 
-- Wraps **C ABI handles**, not C++ classes directly. `python/strategy_bindings.h` calls `lrvx_runner_create`, `lrvx_runner_add_strategy`, etc. — same surface Codon and QuickJS see.
-- One exception: `PyBacktestRunner` wraps `lrvx::BacktestRunner` (C++) directly. It predates the C ABI on that surface; the hook setters work around it via `cxx_adapters` in `python/hook_bindings.h` that implement `lrvx::IOrderExecutor` / `IOrderExecutionListener` rather than going through C ABI handles. Subject to migration once the C ABI replay-source path covers OHLCV / CSV.
-- `.pyi` stubs auto-generated from the live module by `scripts/gen_pyi_stubs.py`. Type checkers and AI agents see the full typed surface.
+The files under `python/lrvx/_lrvx/` are type stubs. `scripts/gen_pyi_stubs.py` writes them from the built module, so they are never edited by hand. The docstrings in `python/*.h` end up in the stubs, in the [API index](../reference/python/_api_index.md) and in the data of the `lrvx-mcp` server. Write them for the user of the function.
 
-### NAPI (`node/`)
+## The internal C layer
 
-- All wrappers go through C ABI handles (`LrvxRunnerHandle`, `LrvxBacktestRunnerHandle`, etc.) — `node/src/strategy.h`, `backtest.h`, `engine.h`.
-- TypeScript declarations hand-written in `node/index.d.ts`. CI verifies declared exports match the C++ binding (`scripts/check_dts_exports.py`) and that `tsc --noEmit` passes (`node/test/test_types.ts`).
+`src/capi/lrvx_capi.cpp` and `include/lrvx/capi/lrvx_capi.h` hold the synchronous runner and the live engine that `lrvx.Runner` drives, together with the callback tables of the [hooks](extension-hook-pattern.md). `python/CMakeLists.txt` compiles `lrvx_capi.cpp` straight into `_lrvx`.
 
-### Codon (`codon/`, `tools/codegen/golden/lrvx_capi.codon`)
+It is an implementation detail:
 
-- 100% generated from the IDL spec by `tools/codegen/lrvx_codegen/emit_codon.py`. Each `LRVX_EXPORT(...)` becomes a `from C import ...` declaration.
-- Strategy / backtest examples in `codon/lrvx/` consume the golden file via re-export.
+- the headers under `lrvx/capi/` are not installed;
+- the functions and structs may change in any commit, together with their callers in `python/`;
+- `LRVX_BUILD_CAPI` builds the same file as a separate library, only for the C++ tests that link it.
 
-### QuickJS (`src/quickjs/`)
+No exception leaves a function of this layer. It returns its failure value, and `lrvx_last_error_message()` has the text, which the Python side turns into an exception.
 
-- Hand-written bindings in `js_bindings.cpp` / `js_strategy.cpp`, all going through C ABI. Used for the embedded JS runner; not the same module as NAPI.
+`strategy_bindings.h` and `hook_bindings.h` use this layer the most. `history_bindings.h`, `segment_ops_bindings.h` and `funding_schedule_bindings.h` go through it too. Everything else, `lrvx.BacktestRunner` included, holds the C++ object directly. For a new class, wrap the C++ class directly.
 
-## Build / packaging
+## Where a change goes
 
-| Binding   | Build mechanism                         | Distributed as                    |
-|-----------|-----------------------------------------|-----------------------------------|
-| pybind11  | CMake target `_lrvx` via pybind11    | Wheel on PyPI (`lrvx`)         |
-| NAPI      | `cmake-js` via `node/CMakeLists.txt`    | npm package (`lrvx`) |
-| Codon    | Codon compiler emits native binaries     | Linked against `liblrvx_capi.so`  |
-| QuickJS   | CMake target `lrvx_js_runner`           | In-tree binary                    |
+| You want to | Touch |
+|---|---|
+| Change behaviour | `include/lrvx/`, `src/`, and a test in `tests/` |
+| Expose a C++ class or function to Python | the matching `python/*_bindings.h`, a test in `python/tests/`, then the stubs |
+| Add a Python-only helper | `python/lrvx/`, and a test in `python/tests/` |
+| Add an indicator | [Add an indicator](../how-to/add-an-indicator.md) |
+| Add a callback hook | [Extension hook pattern](extension-hook-pattern.md) |
 
-The C++ engine and C ABI compile into `liblrvx_capi.so` (Linux) / `.dylib` (macOS) / `.dll` (Windows). All binding modules link against it.
+After a change in `python/*.h` or `python/lrvx.cpp`, build `_lrvx` and regenerate the stubs. The commands are in [CONTRIBUTING.md](https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#python-type-stubs).
+
+## Build and packaging
+
+| Part | CMake target | Distributed as |
+|---|---|---|
+| C++ engine | `lrvx` (static library) | source, installed with `cmake --install` and found with `find_package(lrvx)` |
+| Python module | `_lrvx`, with `LRVX_BUILD_PYTHON=ON` | the `lrvx` wheel on PyPI |
+
+The build puts the module at `build/python/lrvx/_lrvx.*.so` with the package files beside it, so `PYTHONPATH=build/python python3` imports the tree you have just built.
 
 ## Where to look next
 
-- **Adding a new C ABI export** end-to-end: see [adding-a-c-api-export.md](adding-a-c-api-export.md).
 - **Adding an extension hook** (PnLTracker / Executor / etc.): see [extension-hook-pattern.md](extension-hook-pattern.md).
-- **Cross-binding coverage gate** (catches "I forgot to wire pybind11 / NAPI"): see [parity-gate.md](parity-gate.md).
 - **CI pipeline** (fast-fail, docs sync chain): see [ci-pipeline.md](ci-pipeline.md).

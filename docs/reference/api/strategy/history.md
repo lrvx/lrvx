@@ -36,12 +36,8 @@ if (fast.full() && lrvx::crossedAbove(fast[1], fast[0], slow[1], slow[0]))
 }
 ```
 
-## Bindings
+## Python
 
-| Binding | History | Crossings |
-|---|---|---|
-| Python | `lrvx.History(capacity)`: `push`, `get(i)`, `h[i]`, `len(h)`, `capacity`, `full`; `IndexError` / `ValueError` | `lrvx.crossed_above`, `lrvx.crossed_below` (`None` is no cross) |
-| Node | `new History(capacity)`: `push`, `get(i)`, `size`, `capacity`, `full`; `RangeError` | `crossedAbove`, `crossedBelow` (`null` is no cross) |
-| QuickJS | `new History(capacity)`: `push`, `get(i)`, `length`, `capacity`, `full`; `RangeError` | `crossedAbove`, `crossedBelow` |
-| Codon | `lrvx.history.History(capacity)`: `push`, `get(i)`, `h[i]`, `len(h)`, `capacity`, `full` | `lrvx.history.crossed_above`, `crossed_below` |
-| C API | `LrvxHistoryHandle`, `lrvx_history_*` | `lrvx_crossed_above`, `lrvx_crossed_below` |
+`lrvx.History(capacity)` has `push`, `get(i)`, `h[i]`, `len(h)`, `capacity` and `full`. An index past the last value raises `IndexError`, a capacity of 0 raises `ValueError`.
+
+`lrvx.crossed_above` and `lrvx.crossed_below` take the same four numbers. `None` in place of a number is no cross, so an indicator that is still warming up can be passed as it is.

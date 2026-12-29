@@ -25,36 +25,6 @@ executor surfaces the replace event, the group needs three things:
     leg_idx = g.find_leg_by_order_id(order_id)  # None if not found
     ```
 
-=== "Node.js"
-
-    ```javascript
-    g.recordReplaceAccepted(legIdx, 201);
-    // OR: the replace ack arrived late, the leg is already filled
-    g.recordReplaceRejected(legIdx);
-
-    // Route the next executor event back to the leg:
-    const leg = g.findLegByOrderId(orderId);  // null if not found
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    g.recordReplaceAccepted(legIdx, 201);
-    // OR: the replace ack arrived late, the leg is already filled
-    g.recordReplaceRejected(legIdx);
-
-    // Route the next executor event back to the leg:
-    const leg = g.findLegByOrderId(orderId);  // null if not found
-    ```
-
-=== "Codon"
-
-    ```python
-    g.record_replace_accepted(leg_idx, 201)
-    g.record_replace_rejected(leg_idx)
-    leg_idx = g.find_leg_by_order_id(order_id)  # -1 if not found
-    ```
-
 === "C++"
 
     ```cpp

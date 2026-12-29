@@ -18,7 +18,6 @@ Complete technical documentation for all lrvx components.
 | [Aggregator](aggregator/bar.md) | Bar aggregation, footprint, volume and market profiles |
 | [Position](position/position_tracker.md) | Position tracking and reconciliation |
 | [CEX](cex/index.md) | Multi-exchange primitives: composite book, order router, split orders |
-| [C API](capi/lrvx_capi.md) | The C FFI surface every binding calls into |
 | [Metrics](metrics/abstract_pnl_tracker.md) | PnL and execution trackers |
 | [Log](log/log.md) | Logging |
 | [Net](net/abstract_transport.md) | HTTP and WebSocket transports |
@@ -72,14 +71,13 @@ Complete technical documentation for all lrvx components.
 
 ## Header Organization
 
-`include/lrvx/` has 27 subdirectories plus `common.h`. The ones with reference pages here:
+The parts of `include/lrvx/` with reference pages here:
 
 ```
 include/lrvx/
 ├── aggregator/     # Bar aggregation, footprint, volume/market profiles
 ├── backtest/       # Backtesting and optimization
 ├── book/           # Order book, trades, events
-├── capi/           # C FFI surface
 ├── connector/      # Exchange connectivity
 ├── engine/         # Core engine components
 ├── exchange/       # Exchange metadata
@@ -98,8 +96,9 @@ include/lrvx/
 └── common.h        # Shared enums, ids, fixed-point types
 ```
 
-The remaining directories — `error/`, `feed/`, `indicator/`, `pricing/`, `report/`, `run/`, `stats/`,
-`target/`, `testing/` — have no page under `docs/reference/api/` yet; read the headers directly.
+The remaining directories — `clearing/`, `error/`, `feed/`, `indicator/`, `ml/`, `pricing/`,
+`report/`, `run/`, `stats/`, `target/`, `testing/` — have no page under `docs/reference/api/` yet;
+read the headers directly. `capi/` is internal to the Python module and is not installed.
 
 Two documentation directories do not map one-to-one onto a header directory: `cex/` collects the
 multi-exchange primitives that live under `execution/`, `position/` and `exchange/`, and

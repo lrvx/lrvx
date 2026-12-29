@@ -50,11 +50,7 @@ struct BinaryLogRecorderHookConfig
 ///
 /// Its methods may be called from several threads.
 ///
-/// Attach via the C-API helper
-/// `lrvx_binary_log_recorder_hook_as_recorder()`, which returns a
-/// `LrvxMarketDataRecorderHandle` usable with
-/// `lrvx_runner_set_market_data_recorder` or
-/// `lrvx_live_engine_set_market_data_recorder`.
+/// In Python, attach it with `Runner.set_market_data_recorder()`.
 class BinaryLogRecorderHook
 {
  public:

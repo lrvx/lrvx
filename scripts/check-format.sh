@@ -13,7 +13,7 @@ fi
 # *.inl too: the venue engine's method definitions live in header fragments
 # with that extension, and an extension the check does not name is an
 # extension nothing formats.
-FILES=$(git ls-files '*.cpp' '*.h' '*.inl' | grep -v '^third_party/')
+FILES=$(git ls-files '*.cpp' '*.h' '*.inl')
 if [ -z "$FILES" ]; then
   echo "[check-format] No C++ source files found to check."
   exit 0

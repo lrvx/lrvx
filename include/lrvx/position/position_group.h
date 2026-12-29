@@ -112,7 +112,7 @@ class PositionGroupTracker
   // 600 realized. The quantity is zeroed on the way out for the same reason --
   // it stayed at its opening size, so partialClose kept double-counting
   // against a position that was already gone. Both in-tree engines check
-  // `closed` before calling; the caller reaching this through C or JS did not.
+  // `closed` before calling; a caller reaching this from outside did not.
   void closePosition(PositionId pid, Price exitPrice)
   {
     auto it = _positions.find(pid);

@@ -1335,6 +1335,24 @@ TEST(VolumeProfileTest, TracksDelta)
   EXPECT_EQ(profile.totalDelta(), Volume::fromDouble(-100.0));
 }
 
+TEST(VolumeProfileTest, ClearStartsAnEmptyProfileWithTheSameTick)
+{
+  VolumeProfile<64> profile;
+  profile.setTickSize(Price::fromDouble(2.0));
+  profile.addTrade(makeTrade(SYMBOL, 100, 5, 0));
+  profile.addTrade(makeTrade(SYMBOL, 102, 1, 1));
+
+  profile.clear();
+  EXPECT_EQ(profile.numLevels(), 0);
+  EXPECT_EQ(profile.totalVolume(), Volume{});
+  EXPECT_EQ(profile.volumeAt(Price::fromDouble(100.0)), Volume{});
+
+  profile.addTrade(makeTrade(SYMBOL, 103, 1, 2));
+  EXPECT_EQ(profile.numLevels(), 1);
+  EXPECT_EQ(profile.poc(), Price::fromDouble(102.0)) << "the tick of 2 is kept";
+  EXPECT_EQ(profile.totalVolume(), Volume::fromDouble(103.0));
+}
+
 // ============================================================================
 // FootprintBar Tests
 // ============================================================================

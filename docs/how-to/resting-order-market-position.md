@@ -24,46 +24,9 @@ event payload for strategies that want finer granularity.
 
 ## React from a strategy
 
-=== "Python"
-
-    ```python
-    --8<-- "examples/python_market_position.py"
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const strat = {
-      onMarketPositionChange(ctx, ev, emit) {
-        if (ev.marketPosition === "behind_best") {
-          emit.cancel(ev.orderId);
-        }
-      },
-    };
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    class Watcher extends Strategy {
-      onMarketPositionChange(ctx, ev) {
-        if (ev.marketPosition === "behind_best") {
-          this.cancel({ orderId: ev.orderId });
-        }
-      }
-    }
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.strategy import Strategy
-
-    class Watcher(Strategy):
-        def on_market_position_change(self, ctx, ev):
-            if ev.market_position == "behind_best":
-                self.cancel(ev.order_id)
-    ```
+```python
+--8<-- "examples/python_market_position.py"
+```
 
 ## Notes
 

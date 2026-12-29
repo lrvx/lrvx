@@ -103,14 +103,12 @@ install.components = ["python_module"]
 # `-DLRVX_BUILD_PYTHON=ON`, so the complement is "every input of that
 # configure": CMakeLists.txt, cmake/, include/, src/, venue/ (the
 # module is on by default and its sources are globbed at configure
-# time), third_party/ (paired with src/quickjs) and python/ itself.
+# time) and python/ itself.
 # Each entry is anchored at the root so python/tests and venue/tests
 # are unaffected.
 sdist.exclude = [
-    "/.api",
     "/.github",
     "/benchmarks",
-    "/codon",
     "/compat",
     "/connectors",
     "/demo",
@@ -118,8 +116,6 @@ sdist.exclude = [
     "/docs",
     "/mcp",
     "/mirror",
-    "/node",
-    "/quickjs",
     "/scripts",
     "/tests",
     "/tools",

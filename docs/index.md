@@ -2,10 +2,13 @@
 
 **Framework for building trading systems.**
 
-Strategies, backtests, paper trading, and live execution sit
-behind one toolkit. AI agents discover the surface and drive it
-end-to-end through an MCP control plane. One strategy class
-runs backtest, paper, and live.
+Write strategies in Python, or in C++ when you need compiled code.
+One C++ engine is behind both: the same order books, indicators,
+bar aggregation and fill simulation.
+
+Backtests, paper trading and live execution sit behind one toolkit.
+In Python, one strategy class runs all three. AI agents can look up
+the API and drive a running engine through an MCP server.
 
 [![GitHub](https://img.shields.io/badge/GitHub-lrvx--dev%2Flrvx-blue?logo=github)](https://github.com/lrvx/lrvx)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/lrvx/lrvx/blob/main/LICENSE)
@@ -19,7 +22,6 @@ Pick your language:
 | | |
 |---|---|
 | [**Python quickstart**](tutorials/python-quickstart.md) | Indicators, strategies, and backtesting from Python |
-| [**Node.js quickstart**](tutorials/node-quickstart.md) | Same API from JavaScript/TypeScript |
 | [**C++ quickstart**](tutorials/quickstart.md) | Build lrvx and run the demo |
 | [**Architecture**](explanation/architecture.md) | How the components fit together |
 
@@ -40,23 +42,6 @@ Pick your language:
         r = rsi.update(price)
         if e is not None and r is not None:
             print(f"EMA {e:.2f}  RSI {r:.1f}")
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    const ema = new lrvx.EMA(20);
-    const rsi = new lrvx.RSI(14);
-
-    for (const price of prices) {
-        const e = ema.update(price);
-        const r = rsi.update(price);
-        if (e !== null && r !== null) {
-            console.log(`EMA ${e.toFixed(2)}  RSI ${r.toFixed(1)}`);
-        }
-    }
     ```
 
 === "C++"
@@ -88,15 +73,12 @@ Pick your language:
 
 ---
 
-## Language bindings
+## Guides and references
 
 | Language | Guide | Reference |
 |---|---|---|
 | Python | [Python](bindings/python.md) | [reference](reference/python/index.md) |
-| Node.js | [Node.js](bindings/node.md) | [reference](reference/node/index.md) |
-| Codon | [Codon](bindings/codon.md) | [reference](reference/codon/index.md) |
-| JavaScript (embedded) | [JavaScript](bindings/javascript.md) | [reference](reference/quickjs/index.md) |
-| C API | [C API](bindings/capi.md) | [reference](reference/api/capi/lrvx_capi.md) |
+| C++ | [Your first strategy](tutorials/first-strategy.md) | [reference](reference/api/README.md) |
 
 ---
 
@@ -122,7 +104,7 @@ Pick your language:
 | Native connectors | [Bybit / Bitget / Hyperliquid / Polymarket](explanation/connectors.md) under `connectors/`, opt-in via `-DLRVX_BUILD_CONNECTORS=ON` |
 | Binary replay system | Record live data, replay for backtesting |
 | Backtest analytics | [Grid search](how-to/grid-search.md), [walk-forward](how-to/walk-forward.md), [heatmap](how-to/heatmap.md), [White's reality check](how-to/whites-reality-check.md), [MLflow logging](how-to/mlflow.md) |
-| Multi-language bindings | Python, Node.js, Codon, JavaScript, C API |
+| Python and C++ | One engine; the Python module wraps the C++ classes |
 | AI companion | [`lrvx-mcp`](https://github.com/lrvx/lrvx/tree/main/mcp) — Model Context Protocol server for Cursor / Claude Code / Cline |
 | Type-safe primitives | Strong types for Price, Quantity, SymbolId |
 | Modular architecture | Use only what you need |
@@ -131,16 +113,14 @@ Pick your language:
 
 ## Requirements
 
-Pick the row for your binding. The C++ engine itself only matters if you build from source.
+The Python wheels include the compiled engine, so you need a C++ compiler only if you build from source.
 
 | If you use | You need |
 |---|---|
 | **Python** | Python 3.10+. `pip install lrvx` for prebuilt wheels (CPython 3.10 to 3.15; Linux, macOS, Windows). |
-| **Node.js** | Node 20+. `npm install @lrvx/lrvx`. |
-| **Codon** | Codon compiler 0.20 or newer + `lrvx` built with `-DLRVX_BUILD_CAPI=ON`. |
 | **C++** | C++23 compiler (GCC 14+ / Clang 18+; MSVC or clang-cl on Windows), CMake 3.22+. |
 
-Optional across all bindings: LZ4 for binary log compression.
+Optional: LZ4 for binary log compression.
 
 ---
 

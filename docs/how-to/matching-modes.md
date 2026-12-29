@@ -64,69 +64,18 @@ The setter is on `SimulatedExecutor`. Set the model once at
 strategy startup; switching mid-run is allowed but only affects
 orders submitted after the call.
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
+exec = lrvx.SimulatedExecutor()
 
-    exec = lrvx.SimulatedExecutor()
+# Pure pro-rata.
+exec.set_queue_model("pro_rata", depth=4)
 
-    # Pure pro-rata.
-    exec.set_queue_model("pro_rata", depth=4)
-
-    # Or: FIFO top-3 then pro-rata across the rest.
-    exec.set_queue_model("pro_rata_with_fifo", depth=4)
-    exec.set_queue_fifo_top_n(3)
-    ```
-
-=== "TypeScript (Node)"
-
-    ```typescript
-    import { SimulatedExecutor } from "@lrvx/lrvx";
-
-    const exec = new SimulatedExecutor();
-
-    exec.setQueueModel("pro_rata", 4);
-
-    // Or hybrid:
-    exec.setQueueModel("pro_rata_with_fifo", 4);
-    exec.setQueueFifoTopN(3);
-    ```
-
-=== "TypeScript (QuickJS)"
-
-    ```typescript
-    const exec = new SimulatedExecutor();
-    exec.setQueueModel("pro_rata", 4);
-    exec.setQueueModel("pro_rata_with_fifo", 4);
-    exec.setQueueFifoTopN(3);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.backtest import SimulatedExecutor
-
-    # lrvx.backtest names only QUEUE_NONE / QUEUE_TOB / QUEUE_FULL. The
-    # pro-rata models are the remaining LrvxQueueModel values from the C
-    # ABI, passed as plain ints.
-    PRO_RATA = 3
-    PRO_RATA_WITH_FIFO = 4
-
-    exec = SimulatedExecutor()
-    exec.set_queue_model(PRO_RATA, 4)
-    exec.set_queue_model(PRO_RATA_WITH_FIFO, 4)
-    exec.set_queue_fifo_top_n(3)
-    ```
-
-=== "C"
-
-    ```c
-    LrvxSimulatedExecutorHandle exec = lrvx_simulated_executor_create();
-    lrvx_simulated_executor_set_queue_model(exec, LRVX_QUEUE_PRO_RATA, 4);
-    lrvx_simulated_executor_set_queue_model(exec, LRVX_QUEUE_PRO_RATA_WITH_FIFO, 4);
-    lrvx_simulated_executor_set_queue_fifo_top_n(exec, 3);
-    ```
+# Or: FIFO top-3 then pro-rata across the rest.
+exec.set_queue_model("pro_rata_with_fifo", depth=4)
+exec.set_queue_fifo_top_n(3)
+```
 
 A worked example (Python):
 
@@ -143,25 +92,14 @@ first order only while no volume of the book is ahead of it; otherwise
 it belongs to someone else. LMM (Lead Market Maker) orders
 in the tail carry a bonus multiplier.
 
-=== "Python"
-
-    ```python
-    exec.set_queue_model("top_pro_lmm", depth=4)
-    exec.set_top_priority_share(0.40)        # TOP gets 40% of each trade
-    exec.set_lmm_orders([order_id_a, order_id_b])
-    exec.set_lmm_bonus_multiplier(1.5)        # LMM bonus
-    # Optional per-order multiplier on top of LMM bonus:
-    exec.set_order_priority_multiplier(order_id_a, 1.25)
-    ```
-
-=== "Node"
-
-    ```javascript
-    exec.setQueueModel("top_pro_lmm", 4);
-    exec.setTopPriorityShare(0.40);
-    exec.setLmmOrders([orderIdA, orderIdB]);
-    exec.setLmmBonusMultiplier(1.5);
-    ```
+```python
+exec.set_queue_model("top_pro_lmm", depth=4)
+exec.set_top_priority_share(0.40)        # TOP gets 40% of each trade
+exec.set_lmm_orders([order_id_a, order_id_b])
+exec.set_lmm_bonus_multiplier(1.5)        # LMM bonus
+# Optional per-order multiplier on top of LMM bonus:
+exec.set_order_priority_multiplier(order_id_a, 1.25)
+```
 
 If the LMM list is empty, the tail distributes as pure pro-rata
 weighted by the per-order priority multiplier (default 1.0).
@@ -174,19 +112,10 @@ its size. Used to model ICE-style options
 matching where pinned MM agreements carry a static priority
 multiplier (e.g. 1.5) on top of raw size.
 
-=== "Python"
-
-    ```python
-    exec.set_queue_model("pro_rata_with_priority", depth=4)
-    exec.set_order_priority_multiplier(pinned_mm_id, 1.5)
-    ```
-
-=== "Node"
-
-    ```javascript
-    exec.setQueueModel("pro_rata_with_priority", 4);
-    exec.setOrderPriorityMultiplier(pinnedMmId, 1.5);
-    ```
+```python
+exec.set_queue_model("pro_rata_with_priority", depth=4)
+exec.set_order_priority_multiplier(pinned_mm_id, 1.5)
+```
 
 ## What the simulator guarantees
 

@@ -18,27 +18,20 @@ arrays). Common offenders: OHLCV bars where `high` / `low` / `close` /
 Pad / trim the arrays so they all share the same length, then re-pass
 to the API:
 
-=== "Python"
-    ```python
-    import numpy as np
+```python
+import numpy as np
 
-    # Make sure every array has the same length before passing.
-    n = min(len(opens), len(highs), len(lows), len(closes))
-    eng.load_ohlcv({
-        "ts": ts[:n],
-        "open": opens[:n],
-        "high": highs[:n],
-        "low": lows[:n],
-        "close": closes[:n],
-        "volume": volumes[:n],
-    }, symbol="BTCUSDT")
-    ```
-
-=== "Node.js"
-    ```js
-    const n = Math.min(opens.length, highs.length, lows.length, closes.length);
-    runner.runOhlcv(ts.slice(0, n), closes.slice(0, n), "BTC");
-    ```
+# Make sure every array has the same length before passing.
+n = min(len(opens), len(highs), len(lows), len(closes))
+eng.load_ohlcv({
+    "ts": ts[:n],
+    "open": opens[:n],
+    "high": highs[:n],
+    "low": lows[:n],
+    "close": closes[:n],
+    "volume": volumes[:n],
+}, symbol="BTCUSDT")
+```
 
 ## Common causes
 

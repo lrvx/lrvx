@@ -1,8 +1,8 @@
 # lrvx
 
-Python bindings for [lrvx](https://github.com/lrvx/lrvx) — a framework for building trading systems.
+The Python package of [lrvx](https://github.com/lrvx/lrvx) — a framework for building trading systems. You write strategies in Python; the engine underneath is C++.
 
-AI agents discover the surface and drive it end-to-end through an MCP control plane. One strategy class runs backtest, paper, and live.
+One strategy class runs backtest, paper, and live. AI agents can look up the API and drive a running engine through an MCP server.
 
 ## Install
 
@@ -69,7 +69,7 @@ Prints the engine URL and a copy-pasteable `lrvx-mcp init --overwrite --engine-u
 
 ## AI companion
 
-`lrvx-mcp` is a Model Context Protocol server that gives coding agents (Claude Code, Cursor, Cline) grounded access to indicators, error codes, the C-API surface, and full-text doc search:
+`lrvx-mcp` is a Model Context Protocol server that gives coding agents (Claude Code, Cursor, Cline) grounded access to indicators, error codes, the Python and C++ API, and full-text doc search:
 
 ```bash
 pip install lrvx-mcp
@@ -133,8 +133,8 @@ class MyStrategy(lrvx.Strategy):
 | `position` | `float` | Current position quantity |
 | `last_trade_price` | `float` | Last trade price |
 | `best_bid` | `float \| None` | Best bid, `None` when the side is empty |
-| `best_ask` | `float` | Best ask |
-| `mid_price` | `float` | Mid price |
+| `best_ask` | `float \| None` | Best ask, `None` when the side is empty |
+| `mid_price` | `float \| None` | Mid price, `None` without both sides |
 | `is_flat()` | `bool` | No position |
 | `is_long()` | `bool` | Long position |
 | `is_short()` | `bool` | Short position |
@@ -203,10 +203,10 @@ write_html("report.html", stats=stats, equity_curve=equity, trades=trades)
 The same risk-gate stack as the live `Runner` plugs into the backtest. Reduce-only / flatten orders bypass the gate by design (so a tightening cap cannot strand a position), and a modify that can add risk is put to it as the order it would become:
 
 ```python
-bt.set_risk_manager(my_risk_manager)        # IRiskManager: .allow(order)
-bt.set_kill_switch(my_kill_switch)          # IKillSwitch: .check(order), .is_triggered()
-bt.set_order_validator(my_validator)        # IOrderValidator: .validate(order, reason)
-bt.set_pnl_tracker(my_pnl_tracker)          # IPnLTracker: .on_order_filled(order)
+bt.set_risk_manager(my_risk_manager)        # lrvx.RiskManager: allow(signal) -> bool
+bt.set_kill_switch(my_kill_switch)          # lrvx.KillSwitch: check(signal) -> bool
+bt.set_order_validator(my_validator)        # lrvx.OrderValidator: validate(signal) -> bool
+bt.set_pnl_tracker(my_pnl_tracker)          # lrvx.PnLTracker: on_signal(signal)
 ```
 
 ### Stats dict
@@ -265,7 +265,7 @@ lrvx_mlflow.log_backtest(
 | Module | Description |
 |--------|-------------|
 | Strategy / Runner | Event-driven live and backtest strategies |
-| Engine | Batch backtest engine (signal arrays, parallel runs) |
+| Engine | Backtest of a pre-built signal list over loaded bars |
 | Indicators | EMA, SMA, RSI, MACD, ATR, Bollinger, ADX, Stochastic, CCI, VWAP, CVD, Correlation, AutoCorrelation, and more |
 | Aggregators | Time, tick, volume, range, renko, Heikin-Ashi bars |
 | Order Books | N-level, L3, cross-exchange CompositeBookMatrix |

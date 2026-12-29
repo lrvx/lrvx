@@ -32,7 +32,7 @@ The decision is the caller's. A winner whose neighbourhood mean is close to its 
 --8<-- "examples/python_robustness_statistics.py"
 ```
 
-In C++ the same functions are `lrvx::stats::pboCscv`, `lrvx::stats::deflatedSharpeRatio` and `lrvx::stats::gridNeighborhood` in `lrvx/stats/`; in Node they are `pboCscv`, `deflatedSharpe` and `gridNeighborhood`.
+In C++ the same functions are `lrvx::stats::pboCscv`, `lrvx::stats::deflatedSharpeRatio` and `lrvx::stats::gridNeighborhood` in `lrvx/stats/`.
 
 ## See also
 

@@ -263,3 +263,21 @@ TEST(AtrExitsValidation, RefusedArmPreservesChandelierExtremesAndBreakEvenFlag)
   EXPECT_TRUE(be.atBreakEven());
   EXPECT_DOUBLE_EQ(be.stop(), 103.0);
 }
+
+TEST(ChandelierExit, DisarmDropsTheStopUntilTheNextArm)
+{
+  ChandelierExit exitRule(0, 3.0);
+  exitRule.arm(Side::BUY, 100.0, 2.0);
+  EXPECT_FALSE(exitRule.update(110.0, 105.0, 2.0));
+  EXPECT_DOUBLE_EQ(exitRule.stop(), 104.0);
+
+  exitRule.disarm();
+  EXPECT_FALSE(exitRule.armed());
+  EXPECT_TRUE(std::isnan(exitRule.stop()));
+  EXPECT_FALSE(exitRule.update(90.0, 1.0, 2.0)) << "a disarmed rule reaches nothing";
+  EXPECT_TRUE(std::isnan(exitRule.stop()));
+
+  exitRule.arm(Side::BUY, 100.0, 2.0);
+  EXPECT_FALSE(exitRule.update(103.0, 99.0, 2.0));
+  EXPECT_DOUBLE_EQ(exitRule.stop(), 97.0) << "the high of 110 belongs to the first position";
+}

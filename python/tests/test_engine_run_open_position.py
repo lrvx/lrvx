@@ -13,9 +13,6 @@ not the last row loaded -- and the stats carry it:
 meaning (closed trades only). Valued at its last fill instead, the open
 unit below would read 4 rather than 10.
 
-Mirrors the ``Engine.run`` block of
-node/test/test_backtest_open_position_at_end.js.
-
 Run from repo root:
     PYTHONPATH=build/python python3 -m pytest python/tests/test_engine_run_open_position.py
 """

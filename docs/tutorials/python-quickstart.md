@@ -153,7 +153,7 @@ pip install --no-binary lrvx lrvx
 ```
 
 Expect minutes, not seconds — this compiles the core library and the
-binding.
+Python module.
 
 ---
 
@@ -170,5 +170,5 @@ binding.
 - [Control engine over MCP](../how-to/mcp-control-plane.md) —
   AI agents driving the engine with scoped permission and audit.
 - [Indicators reference](../reference/python/indicators.md) — full indicator API.
-- [Python bindings guide](../bindings/python.md) — vectorised engine, live runner, paper and live brokers.
+- [Python package guide](../bindings/python.md) — vectorised engine, live runner, paper and live brokers.
 - [Backtesting how-to](../how-to/backtest.md).

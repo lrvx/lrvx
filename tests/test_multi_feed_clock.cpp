@@ -158,10 +158,12 @@ TEST(MultiFeedClockTest, OutOfBandSymbolNeverFiresAndDoesNotAffectRegisteredStat
 
   auto before = clock.tick(kSecondNs, BTC);
   EXPECT_FALSE(before.fired);
+  EXPECT_EQ(clock.symbolCount(), 2u);
 
   auto oob = clock.tick(kSecondNs + 1, UNREGISTERED);
   EXPECT_FALSE(oob.fired);
   EXPECT_EQ(oob.triggeredBy, UNREGISTERED);
+  EXPECT_EQ(clock.symbolCount(), 2u) << "an out-of-band symbol is not taken in";
 
   // BTC's last-seen timestamp must be exactly what it was before the
   // out-of-band tick -- an unregistered symbol has no slot to update.

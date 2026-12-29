@@ -3,9 +3,7 @@
 The runner mirrors emitted signals into a TraceRecorder when one is
 attached. Driving real signals through the C ABI from a unit test is
 heavy, so this suite verifies the attach / detach surface is reachable
-and the per-tick `feed_ts_ns` setter is wired. End-to-end signal
-capture is exercised through the QuickJS / Codon parity path on a
-running engine.
+and the per-tick `feed_ts_ns` setter is wired.
 """
 from __future__ import annotations
 

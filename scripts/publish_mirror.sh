@@ -206,7 +206,7 @@ if [ -n "$denylist" ]; then
 else
   say "WARNING: no --denylist; the word scan did not run"
 fi
-for forbidden in backtest aggregator connectors/bitget connectors/bybit connectors/binance bindings python/ node/; do
+for forbidden in backtest aggregator connectors/bitget connectors/bybit connectors/binance bindings python/; do
   if ( cd "$cut" && git ls-tree -r --name-only refs/heads/publish | grep -q "^$forbidden" ); then
     die "the cut carries '$forbidden', which the mirror must not"
   fi

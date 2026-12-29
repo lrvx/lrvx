@@ -15,7 +15,7 @@ most mutations:
 
     test_bar_aggregator            the pre-existing suite, two tests updated
     test_bar_aggregator_semantics  the acceptance tests for this fix
-    test_capi_bar_aggregation      the C ABI's own copy of the close path
+    test_capi_bar_close_reason     the C layer's own copy of the close path
 
 test_bar_close_ordering and test_sync_bar_aggregator never assert on Renko or
 on a late trade, so they cannot kill any mutation here on their own -- they
@@ -95,7 +95,7 @@ PY_H = "python/aggregator_bindings.h"
 
 T_BAR = "test_bar_aggregator"
 T_SEM = "test_bar_aggregator_semantics"
-T_CAPI = "test_capi_bar_aggregation"
+T_CAPI = "test_capi_bar_close_reason"
 
 # Never kill anything on their own (no Renko, no late-trade assertion) -- run
 # on every mutation as a compile/structural safety net, per the sweep
@@ -197,7 +197,7 @@ MUTATIONS: list[Mutation] = [
     bar.reason = BarCloseReason::Threshold;""",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
+        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     Mutation(
         name="closed-brick-close-left-at-trade-price",
@@ -213,8 +213,7 @@ MUTATIONS: list[Mutation] = [
         needs_capi=True,
         gtest_filter="RenkoSemanticsTest.UpBrickClosesAtTheBrickBoundary:"
                      "RenkoSemanticsTest.NextBrickOpensAtTheBoundaryNotAtTheTradePrice:"
-                     "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes:"
-                     "CapiBarAggregationTest.RenkoBrickClosesAtTheBrickBoundary",
+                     "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes",
     ),
     Mutation(
         name="next-brick-opens-at-the-trade-price",
@@ -253,8 +252,7 @@ MUTATIONS: list[Mutation] = [
         ],
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.CrossingTradeIsCountedInTheBrickItCompletes:"
-                     "CapiBarAggregationTest.RenkoBrickClosesAtTheBrickBoundary",
+        gtest_filter="RenkoSemanticsTest.CrossingTradeIsCountedInTheBrickItCompletes",
     ),
     Mutation(
         name="reversal-brick-opens-at-the-mirrored-boundary",
@@ -295,7 +293,7 @@ MUTATIONS: list[Mutation] = [
         new="""    bar.reason = BarCloseReason::Threshold;""",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
+        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     # ======================================================================
     # Finding 17 -- the gap bound
@@ -310,7 +308,7 @@ MUTATIONS: list[Mutation] = [
         new="  static constexpr std::size_t kMaxGapBricks = 100000;",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoGapBoundTest.*:CapiBarAggregationTest.RenkoGapIsBounded",
+        gtest_filter="RenkoGapBoundTest.*",
     ),
     Mutation(
         name="kmax-gap-bricks-lowered-to-1023",
@@ -323,7 +321,7 @@ MUTATIONS: list[Mutation] = [
         new="  static constexpr std::size_t kMaxGapBricks = 1023;",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoGapBoundTest.*:CapiBarAggregationTest.RenkoGapIsBounded",
+        gtest_filter="RenkoGapBoundTest.*",
     ),
     Mutation(
         name="capped-remainder-not-absorbed-grid-desyncs",
@@ -435,10 +433,9 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="capi-doaggregatec-skips-the-late-trade-check",
-        why="the C ABI's own copy of the close path (doAggregateC, called by every "
-            "lrvx_aggregate_*_bars entry point and every language binding beyond Python) "
-            "never gets the isLate branch at all -- no test in test_capi_bar_aggregation.cpp "
-            "exercises a late trade through this path",
+        why="the C layer's own copy of the close path (doAggregateC, behind "
+            "lrvx_aggregate_time_bars) never gets the isLate branch, so a late trade is folded "
+            "into the live bar",
         file=CAPI_CPP,
         old="""    if constexpr (DetectsLateTrades<Policy>)
     {
@@ -452,7 +449,7 @@ MUTATIONS: list[Mutation] = [
         new="""    if (policy.shouldClose(trade, currentBar))""",
         cpp_targets=[T_CAPI],
         needs_capi=True,
-        gtest_filter="CapiBarAggregationTest.*",
+        gtest_filter="CapiTimeBars.ATradeFromAClosedBucketIsDropped",
     ),
     Mutation(
         name="python-doaggregate-skips-the-late-trade-check",
@@ -487,8 +484,7 @@ MUTATIONS: list[Mutation] = [
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
         gtest_filter="RenkoSemanticsTest.GapLeavesTheNextBrickOpenAtTheBoundary:"
-                     "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes:"
-                     "CapiBarAggregationTest.RenkoRetryWithReportedCountRecoversAllBars",
+                     "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes",
     ),
     Mutation(
         name="gap-reason-set-on-every-walked-brick",
@@ -517,7 +513,7 @@ MUTATIONS: list[Mutation] = [
     bar.buyVolume = Volume{};""",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
+        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     Mutation(
         name="reopened-brick-keeps-the-stale-volume",
@@ -529,7 +525,7 @@ MUTATIONS: list[Mutation] = [
         new="",
         cpp_targets=[T_BAR, T_SEM],
         needs_capi=True,
-        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*:CapiBarAggregationTest.Renko*",
+        gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     Mutation(
         name="multi-timeframe-closeandreopen-branch-is-dead-code",

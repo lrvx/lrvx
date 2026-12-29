@@ -206,24 +206,30 @@ TEST_F(ReplaySortedFlagTest, InOrderSegmentsKeepEveryEventWhenTheirRangesOverlap
   writeSegment("a.lrvx", CompressionType::None, late);
   writeSegment("b.lrvx", CompressionType::None, early);
 
-  ReaderConfig cfg{};
-  cfg.data_dir = _dir;
-  BinaryLogReader reader(cfg);
+  // Merged by time, and each segment on its own in file-name order.
+  for (const bool by_time : {true, false})
+  {
+    SCOPED_TRACE(by_time);
+    ReaderConfig cfg{};
+    cfg.data_dir = _dir;
+    cfg.order_segments_by_time = by_time;
+    BinaryLogReader reader(cfg);
 
-  size_t seen = 0;
-  reader.streamForEach(
-      [&](const ReplayEvent& ev)
-      {
-        if (ev.type == EventType::Trade)
+    size_t seen = 0;
+    reader.streamForEach(
+        [&](const ReplayEvent& ev)
         {
-          ++seen;
-        }
-        return true;
-      });
+          if (ev.type == EventType::Trade)
+          {
+            ++seen;
+          }
+          return true;
+        });
 
-  EXPECT_EQ(reader.stats().late_dropped, 0u)
-      << "the reader dropped events from a segment that was written in order";
-  EXPECT_EQ(seen, late.size() + early.size());
+    EXPECT_EQ(reader.stats().late_dropped, 0u)
+        << "the reader dropped events from a segment that was written in order";
+    EXPECT_EQ(seen, late.size() + early.size());
+  }
 }
 
 // The ordering check has to remember across whatever the writer counts in.
@@ -370,24 +376,30 @@ TEST_F(ReplaySortedFlagTest, InOrderSegmentsKeepEveryEventThroughStreamForEachFr
   writeSegment("a.lrvx", CompressionType::None, late);
   writeSegment("b.lrvx", CompressionType::None, early);
 
-  ReaderConfig cfg{};
-  cfg.data_dir = _dir;
-  BinaryLogReader reader(cfg);
+  // Merged by time, and each segment on its own in file-name order.
+  for (const bool by_time : {true, false})
+  {
+    SCOPED_TRACE(by_time);
+    ReaderConfig cfg{};
+    cfg.data_dir = _dir;
+    cfg.order_segments_by_time = by_time;
+    BinaryLogReader reader(cfg);
 
-  size_t seen = 0;
-  // kBaseNs is the earliest event in the dataset, so the window excludes
-  // nothing and every recorded event has to arrive.
-  reader.streamForEachFrom(kBaseNs,
-                           [&](const ReplayEvent& ev)
-                           {
-                             if (ev.type == EventType::Trade)
+    size_t seen = 0;
+    // kBaseNs is the earliest event in the dataset, so the window excludes
+    // nothing and every recorded event has to arrive.
+    reader.streamForEachFrom(kBaseNs,
+                             [&](const ReplayEvent& ev)
                              {
-                               ++seen;
-                             }
-                             return true;
-                           });
+                               if (ev.type == EventType::Trade)
+                               {
+                                 ++seen;
+                               }
+                               return true;
+                             });
 
-  EXPECT_EQ(reader.stats().late_dropped, 0u)
-      << "streamForEachFrom dropped events from a segment that was written in order";
-  EXPECT_EQ(seen, late.size() + early.size());
+    EXPECT_EQ(reader.stats().late_dropped, 0u)
+        << "streamForEachFrom dropped events from a segment that was written in order";
+    EXPECT_EQ(seen, late.size() + early.size());
+  }
 }

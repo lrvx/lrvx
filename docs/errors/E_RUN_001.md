@@ -13,21 +13,19 @@ with each bar.
 
 ## How to fix
 
-=== "Python"
-    ```python
-    import lrvx
+```python
+import lrvx
 
-    runner = lrvx.BacktestRunner(reg, fee_rate=0.001, initial_capital=10_000)
-    runner.set_strategy(MyStrategy())          # ← required first
-    runner.run_csv("data.csv")
-    ```
+class MyStrategy(lrvx.Strategy):
+    def on_trade(self, ctx, trade): ...
 
-=== "Node.js"
-    ```js
-    const runner = new lrvx.BacktestRunner(reg, 0.001, 10000);
-    runner.setStrategy({ /* ... */ });          // ← required first
-    runner.runCsv("data.csv", "BTC");
-    ```
+reg = lrvx.SymbolRegistry()
+btc = reg.add_symbol("binance", "BTCUSDT", tick_size=0.01)
+
+runner = lrvx.BacktestRunner(reg, fee_rate=0.001, initial_capital=10_000)
+runner.set_strategy(MyStrategy([btc]))     # ← required first
+runner.run_csv("data.csv", symbol="BTCUSDT")
+```
 
 ## Common causes
 

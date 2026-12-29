@@ -1,7 +1,7 @@
 """run_ohlcv and run_bars without a symbol replay for the first registered one.
 
 They looked up a symbol literally named "default" and raised E_SYM_001, where
-the C API (and so Node, Codon and QuickJS) takes the registry's first symbol.
+the C API takes the registry's first symbol.
 """
 from __future__ import annotations
 

@@ -2,11 +2,8 @@
 its `ts` array.
 
 `ts` is nanoseconds by contract -- the same contract
-lrvx_backtest_runner_run_ohlcv's timestamps_ns C ABI parameter documents,
-that Node's runOhlcv uses (a BigInt64Array passed straight through to that
-same C ABI call, no rescaling), and that Codon's run_ohlcv documents
-("timestamps in nanoseconds"). The Python binding used to be the one
-outlier: it ran every value through normalizeTs(), the same
+lrvx_backtest_runner_run_ohlcv's timestamps_ns C ABI parameter documents.
+The Python binding used to run every value through normalizeTs(), the same
 magnitude-based seconds/ms/us/ns guess run_csv legitimately uses for a
 raw, genuinely-unit-less CSV column. Any ts under 1e12 -- an ordinary
 value for synthetic or offset test data, ~11.5 days of nanoseconds -- got

@@ -40,9 +40,8 @@
 namespace lrvx
 {
 
-// Base class for every strategy, and the layer every binding sits on:
-// Python, Node, Codon and the JS engine all reach their user code through
-// the hooks below.
+// Base class for every strategy. The Python binding reaches its user code
+// through the hooks below too.
 //
 // OWNERSHIP OF THE PER-SYMBOL STATE
 //
@@ -911,9 +910,7 @@ class Strategy : public IStrategy
   };
 
   // What a dispatch needs for one symbol, on one cache line: taking the lock
-  // brings the rest in with it. The alignment sits on the member rather than
-  // on the struct, so that the source-scanning codegen does not read `alignas`
-  // as a member name.
+  // brings the rest in with it. The alignment sits on the member.
   struct SymbolSlot
   {
     alignas(64) SymbolLock lock;

@@ -10,15 +10,21 @@
 // What the validators say when they cannot read their input: the issue names
 // the file or the directory.
 
+#include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/replay/ops/validator.h"
+#include "lrvx/replay/writers/binary_log_writer.h"
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace lrvx::replay;
 
@@ -68,6 +74,81 @@ TEST(ValidatorMessages, AFileThatCannotBeOpenedIsNamed)
   const ValidationIssue* issue = find(result.issues, IssueType::FileReadError);
   ASSERT_NE(issue, nullptr);
   EXPECT_EQ(issue->message, "Cannot open file for reading: " + path.string());
+}
+
+TEST(ValidatorMessages, AFileShorterThanItsHeaderIsCritical)
+{
+  const auto dir = scratchDir("short");
+  const auto path = dir / "short.lrvx";
+  std::ofstream(path, std::ios::binary) << std::string(sizeof(SegmentHeader) - 1, 'x');
+  const auto result = SegmentValidator().validate(path);
+  std::filesystem::remove_all(dir);
+
+  EXPECT_FALSE(result.valid);
+  const ValidationIssue* issue = find(result.issues, IssueType::HeaderCorrupted);
+  ASSERT_NE(issue, nullptr);
+  EXPECT_EQ(issue->severity, IssueSeverity::Critical);
+  EXPECT_EQ(issue->message, "Cannot read segment header");
+}
+
+// Two of the five frames have a flipped payload byte.
+TEST(ValidatorMessages, EveryFrameWithAWrongCrcIsNamed)
+{
+  const auto dir = scratchDir("crc");
+  {
+    BinaryLogWriter writer(WriterConfig{.output_dir = dir, .output_filename = "crc.lrvx"});
+    for (int i = 0; i < 5; ++i)
+    {
+      TradeRecord trade{};
+      trade.exchange_ts_ns = 1'700'000'000'000'000'000LL + i;
+      trade.recv_ts_ns = trade.exchange_ts_ns;
+      trade.price_raw = 100;
+      trade.qty_raw = 100;
+      trade.symbol_id = 1;
+      ASSERT_TRUE(writer.writeTrade(trade));
+    }
+    writer.close();
+  }
+  const auto path = dir / "crc.lrvx";
+  constexpr size_t kFrame = sizeof(FrameHeader) + sizeof(TradeRecord);
+  const auto frameAt = [](size_t event)
+  { return sizeof(SegmentHeader) + event * kFrame; };
+  {
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    for (const size_t event : {1u, 3u})
+    {
+      const auto at = static_cast<std::streamoff>(frameAt(event) + sizeof(FrameHeader) +
+                                                  offsetof(TradeRecord, qty_raw));
+      file.seekp(at);
+      file.put('\x7f');
+    }
+  }
+
+  const auto all = SegmentValidator().validate(path);
+  const auto first = SegmentValidator(ValidatorConfig{.stop_on_first_error = true}).validate(path);
+  const auto unchecked = SegmentValidator(ValidatorConfig{.verify_crc = false}).validate(path);
+  std::filesystem::remove_all(dir);
+
+  EXPECT_FALSE(all.valid);
+  EXPECT_EQ(all.crc_errors, 2u);
+  EXPECT_EQ(all.actual_event_count, 5u) << "the frames after a wrong one are still read";
+  std::vector<std::pair<uint64_t, uint64_t>> places;
+  for (const auto& issue : all.issues)
+  {
+    if (issue.type == IssueType::FrameCrcMismatch)
+    {
+      EXPECT_EQ(issue.severity, IssueSeverity::Error);
+      places.emplace_back(issue.event_index, issue.file_offset);
+    }
+  }
+  const std::vector<std::pair<uint64_t, uint64_t>> expected = {{1, frameAt(1)}, {3, frameAt(3)}};
+  EXPECT_EQ(places, expected);
+
+  EXPECT_FALSE(first.valid);
+  EXPECT_EQ(first.crc_errors, 1u);
+
+  EXPECT_TRUE(unchecked.valid);
+  EXPECT_EQ(unchecked.crc_errors, 0u);
 }
 
 TEST(ValidatorMessages, AMissingDatasetDirectoryIsAnIssueThatNamesIt)

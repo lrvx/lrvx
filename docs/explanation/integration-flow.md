@@ -1,7 +1,7 @@
 # Integration Flow
 
 !!! info "C++ engine integration"
-    This page walks through wiring up the C++ engine end-to-end (registry → buses → strategies → executor → connector). If you use Python, Node.js, or Codon, all of this is hidden behind `Runner` and `BacktestRunner` — you don't wire buses by hand. Read this if you embed lrvx in a C++ host or want to understand what happens beneath the bindings.
+    This page walks through wiring up the C++ engine end-to-end (registry → buses → strategies → executor → connector). If you use Python, all of this is hidden behind `Runner` and `BacktestRunner` — you don't wire buses by hand. Read this if you embed lrvx in a C++ host or want to understand what happens beneath the Python API.
 
 Step-by-step guide to integrating lrvx components into a complete trading system.
 

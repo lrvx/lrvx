@@ -838,7 +838,7 @@ TEST_F(OrderPriceTickRunner, OnTickTakeProfitFillsAtItsTriggerOnBars)
 TEST_F(OrderPriceTickRunner, RunnerWithoutARegistryReadsTheStrategysTicks)
 {
   // No setSymbolRegistry: the runner takes the ticks the strategy was built
-  // with, as the Python, Node, Codon and C API runners do.
+  // with, as the Python runner does.
   auto [exits, fills] =
       runBars([](EntryThenExit& s, double e)
               { s.exitTakeProfit(e * 1.005); }, false);

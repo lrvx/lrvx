@@ -6,7 +6,7 @@
 > a synchronised pair of streams, see
 > [cross-symbol-indicators.md](cross-symbol-indicators.md).
 
-Run the same indicator pipeline across multiple symbols. The C++ engine ships a built-in helper for parallel execution; from Python and Node.js, group your data per symbol and either iterate or use a process pool.
+Run the same indicator pipeline across multiple symbols. The C++ engine ships a built-in helper for parallel execution; from Python, group your data per symbol and either iterate or use a process pool.
 
 ## Partition by symbol
 
@@ -23,16 +23,6 @@ Run the same indicator pipeline across multiple symbols. The C++ engine ships a 
     # ...or rely on numpy structured arrays already grouped
     btc_bars = bars[bars["symbol"] == 1]
     eth_bars = bars[bars["symbol"] == 2]
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const bySym = new Map();
-    for (const ev of barEvents) {
-      if (!bySym.has(ev.symbol)) bySym.set(ev.symbol, []);
-      bySym.get(ev.symbol).push(ev);
-    }
     ```
 
 === "C++"
@@ -56,16 +46,6 @@ Run the same indicator pipeline across multiple symbols. The C++ engine ships a 
     for sym_id, bars in by_sym.items():
         ema = lrvx.EMA(50).compute(np.array([b.close for b in bars]))
         # ...
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    for (const [sym, bars] of bySym) {
-      const closes = Float64Array.from(bars.map(b => b.close));
-      const ema = new lrvx.EMA(50).compute(closes);
-      // ...
-    }
     ```
 
 === "C++"
@@ -93,10 +73,6 @@ Indicator compute releases the GIL in Python, so threads/processes give real spe
     with ProcessPoolExecutor() as pool:
         results = dict(pool.map(compute_one, by_sym.items()))
     ```
-
-=== "Node.js"
-
-    Use [`worker_threads`](https://nodejs.org/api/worker_threads.html) or a tool like `piscina` to fan-out per symbol.
 
 === "C++"
 

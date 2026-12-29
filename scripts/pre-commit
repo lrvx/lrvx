@@ -13,7 +13,6 @@
 #
 # Triggers:
 #   *.cpp / *.h / *.inl ................... clang-format staged content
-#   include/lrvx/capi/lrvx_capi_spec.hpp .. tools/codegen/scripts/regenerate.sh
 #   python/*.{h,cpp} ...................... .pyi stubs (needs a built _lrvx)
 #   anything a generator reads ............ indicator pages, _api_index.md,
 #                                           llms*.txt, mcp bundled data
@@ -149,14 +148,6 @@ PYREFRESH
   fi
 fi
 
-# ── lrvx_capi_spec.hpp → codegen output ─────────────────────────────
-if echo "$FILES" | grep -qE '^include/lrvx/capi/lrvx_capi_spec\.hpp$'; then
-  echo "[pre-commit] regen codegen..."
-  bash tools/codegen/scripts/regenerate.sh > /dev/null
-  git add tools/codegen/golden/ .api/c-api.snapshot \
-          include/lrvx/capi/lrvx_capi_layout.h codon/lrvx/layout.codon
-fi
-
 # ── pybind11 → .pyi stubs ───────────────────────────────────────────
 if echo "$FILES" | grep -qE '^python/[^/]+\.(h|cpp)$'; then
   echo "[pre-commit] regen .pyi stubs..."
@@ -168,7 +159,7 @@ fi
 # None of these needs a build and together they take about two seconds, so
 # they run on a change under any directory one of them reads. The order
 # matters: gen_llms_txt.py embeds the pages the first two write.
-if echo "$FILES" | grep -qE '^(\.api|codon/lrvx|docs|include/lrvx|mcp|node|python|quickjs/lrvx|src/quickjs|tools/codegen)/'; then
+if echo "$FILES" | grep -qE '^(docs|include/lrvx|mcp|python)/'; then
   echo "[pre-commit] regen docs and mcp bundled data..."
   python3 scripts/gen_indicator_docs.py > /dev/null
   python3 scripts/gen_api_index.py > /dev/null

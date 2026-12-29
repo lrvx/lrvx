@@ -19,14 +19,14 @@ recognised. lrvx accepts:
 
 ## How to fix
 
-=== "Python"
-    ```python
-    eng.resample("5m")          # 5 minutes — OK
-    eng.resample("1h")          # 1 hour — OK
-    eng.resample("15s")         # 15 seconds — OK
-    eng.resample("1d")          # 1 day — OK
-    # Not OK: "5min", "5 min", "1H", "five-minute"
-    ```
+```python
+# resample(symbol, target, interval)
+eng.resample("BTCUSDT", "BTCUSDT_5m", "5m")     # 5 minutes — OK
+eng.resample("BTCUSDT", "BTCUSDT_1h", "1h")     # 1 hour — OK
+eng.resample("BTCUSDT", "BTCUSDT_15s", "15s")   # 15 seconds — OK
+eng.resample("BTCUSDT", "BTCUSDT_1d", "1d")     # 1 day — OK
+# Not OK: "5min", "5 min", "1H", "five-minute"
+```
 
 ## Common causes
 

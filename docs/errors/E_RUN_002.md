@@ -7,18 +7,23 @@ since: 0.5.7
 
 # E_RUN_002 — No data loaded
 
-`Engine.run()` was called but no market data has been loaded. Load
-OHLCV bars or trades before running.
+`Engine` was asked for bars before any market data was loaded. The same
+code covers two calls that have nothing to work on yet:
+`BacktestRunner.equity_curve()`, `trades()` or `open_positions()` before
+the first `run_*` finished, and `GridSearch.run()` with no axis.
 
 ## How to fix
 
-=== "Python"
-    ```python
-    eng = lrvx.Engine()
-    eng.add_symbol("BTCUSDT")
-    eng.load_csv("BTCUSDT", "btc.csv")        # ← load first
-    eng.run(MyStrategy())
-    ```
+Load OHLCV bars before using the engine:
+
+```python
+eng = lrvx.Engine()
+eng.load_csv("btc.csv", symbol="BTCUSDT")   # ← load first
+
+signals = lrvx.SignalBuilder()
+signals.buy(int(eng.ts()[0]), 1.0)
+eng.run(signals)
+```
 
 For OHLCV-from-arrays:
 
@@ -35,6 +40,6 @@ eng.load_ohlcv({
 
 ## Common causes
 
-- The data-loading call was skipped (e.g. only the symbol was registered).
-- A typo in the symbol name caused `add_symbol("BTC")` and
-  `load_csv("BTCUSDT", ...)` to refer to different symbols.
+- The data-loading call was skipped.
+- `BacktestRunner` results were read before a run, or `add_axis(...)` was
+  never called on a `GridSearch`.

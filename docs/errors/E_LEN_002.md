@@ -15,13 +15,12 @@ produce a value over zero observations.
 
 Check the array length before calling, or filter out empty cases:
 
-=== "Python"
-    ```python
-    if len(returns) > 0:
-        ci = lrvx.bootstrap_ci(returns, confidence=0.95)
-    else:
-        ci = (float("nan"), float("nan"), float("nan"))
-    ```
+```python
+if len(returns) > 0:
+    ci = lrvx.bootstrap_ci(returns, confidence=0.95)
+else:
+    ci = (float("nan"), float("nan"), float("nan"))
+```
 
 ## Common causes
 

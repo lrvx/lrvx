@@ -1,7 +1,7 @@
 """Stop a shrunken run of this suite from reading like a complete one.
 
 Most of what makes `lrvx_mcp` worth testing -- the runtime tools, the DEX
-tools, the custom-venue assembly, the 38 tool schemas and the dispatch chain
+tools, the custom-venue assembly, the 37 tool schemas and the dispatch chain
 behind them -- needs either the compiled `lrvx` binding or the `mcp`
 package. When one is absent those cases skip, and the summary line of a run
 that lost 19 of its cases ("229 passed, 20 skipped") reads exactly like a

@@ -1,6 +1,6 @@
 # Migrate from FLOX
 
-lrvx is the new name of FLOX. The engine, the bindings and the on-disk formats are the same; the packages, import names, commands, environment variables and CMake options carry the new name. Existing tapes and run traces read unchanged, and the `flox-py` and `flox-mcp` packages remain as deprecated shims, so Python code can move one piece at a time. The old environment variable and CMake option names are not read; the tables below map each one to its new name.
+lrvx is the new name of FLOX. The engine, the Python module and the on-disk formats are the same; the packages, import names, commands, environment variables and CMake options carry the new name. Existing tapes and run traces read unchanged, and the `flox-py` and `flox-mcp` packages remain as deprecated shims, so Python code can move one piece at a time. The old environment variable and CMake option names are not read; the tables below map each one to its new name.
 
 ## New names
 
@@ -11,28 +11,24 @@ lrvx is the new name of FLOX. The engine, the bindings and the on-disk formats a
 | Python CLI | `flox` | `lrvx` |
 | MCP server package (PyPI) | `flox-mcp` | `lrvx-mcp` |
 | MCP server import / CLI | `flox_mcp` / `flox-mcp` | `lrvx_mcp` / `lrvx-mcp` |
-| npm package | `@flox-foundation/flox` | `@lrvx/lrvx` |
-| Codon package | `from flox.strategy import ...` | `from lrvx.strategy import ...` |
-| Embedded QuickJS global | `flox` | `lrvx` |
 | C++ namespace / headers | `flox::`, `<flox/...>` | `lrvx::`, `<lrvx/...>` |
 | CMake package / target | `find_package(flox)`, `flox::flox` | `find_package(lrvx)`, `lrvx::lrvx` |
-| C API | `libflox_capi`, `flox_*`, `Flox*` | `liblrvx_capi`, `lrvx_*`, `Lrvx*` |
 | Tape / run / index | `.floxlog`, `.floxrun`, `index.floxidx` | `.lrvx`, `.lrvxrun`, `index.lrvxidx` |
 | Environment variables | `FLOX_*` | `LRVX_*` |
 | CMake options | `FLOX_*` | `LRVX_*` |
 | Repository | `github.com/FLOX-Foundation/flox` | `github.com/lrvx/lrvx` |
 | Documentation | `flox-foundation.github.io/flox` | `docs.lrvx.dev` |
 
+Current versions of lrvx have no Node.js, Codon or QuickJS packages and no public C API: move code that used them to Python or C++.
+
 ## Install the new packages
 
 ```bash
 pip uninstall flox-py flox-mcp
 pip install lrvx            # add lrvx-mcp for the MCP server
-npm uninstall @flox-foundation/flox
-npm install @lrvx/lrvx
 ```
 
-Then replace the imports: `import flox_py` (or `import flox_py as flox`) becomes `import lrvx`, `require('@flox-foundation/flox')` becomes `require('@lrvx/lrvx')`, and `from flox.<module> import ...` in Codon becomes `from lrvx.<module> import ...`. For the MCP server, run `lrvx-mcp init` to write a client config that launches `lrvx-mcp`; the server entry is named `lrvx`, so tools appear under that prefix in the client. An `mcpServers.flox` entry that launches `flox-mcp` is replaced rather than kept next to it, and the engine URL and token it carried move over.
+Then replace the imports: `import flox_py` (or `import flox_py as flox`) becomes `import lrvx`. In C++, `#include "flox/..."` becomes `#include "lrvx/..."` and `flox::` becomes `lrvx::`. For the MCP server, run `lrvx-mcp init` to write a client config that launches `lrvx-mcp`; the server entry is named `lrvx`, so tools appear under that prefix in the client. An `mcpServers.flox` entry that launches `flox-mcp` is replaced rather than kept next to it, and the engine URL and token it carried move over.
 
 ## Compatibility packages
 
@@ -60,7 +56,6 @@ Every variable reads only its `LRVX_*` name; the `FLOX_*` names are not read, so
 | `FLOX_UPDATE_GOLDEN` | `LRVX_UPDATE_GOLDEN` | the venue golden replay test, to rewrite its hashes |
 | `FLOX_UPDATE_SESSION_TABLE` | `LRVX_UPDATE_SESSION_TABLE` | the venue session test, to rewrite its golden table |
 | `FLOX_BENCH_RT` | `LRVX_BENCH_RT` | `batch_delivery_benchmark`, to opt in to real-time scheduling |
-| `FLOX_LIBCLANG_PATH` | `LRVX_LIBCLANG_PATH` | the C API code generator in `tools/codegen` |
 | `FLOX_LIBCLANG` | `LRVX_LIBCLANG` | `scripts/check_gate_reachability.py` |
 | `FLOX_COMPILE_COMMANDS`, `FLOX_CMAKE` | `LRVX_COMPILE_COMMANDS`, `LRVX_CMAKE` | `scripts/check_doc_cpp_examples.py` |
 | `FLOX_PY_BUILD_DIR` | `LRVX_PY_BUILD_DIR` | `scripts/gen_pyi_stubs.py` |
@@ -79,14 +74,11 @@ CMake does not recognise the `FLOX_*` option names. A `FLOX_*` value passed with
 | `FLOX_BUILD_DEMO` | `LRVX_BUILD_DEMO` |
 | `FLOX_BUILD_TOOLS` | `LRVX_BUILD_TOOLS` |
 | `FLOX_BUILD_PYTHON` | `LRVX_BUILD_PYTHON` |
-| `FLOX_BUILD_NODE` | `LRVX_BUILD_NODE` |
 | `FLOX_BUILD_CAPI` | `LRVX_BUILD_CAPI` |
-| `FLOX_BUILD_CODON` | `LRVX_BUILD_CODON` |
-| `FLOX_BUILD_QUICKJS` | `LRVX_BUILD_QUICKJS` |
 | `FLOX_BUILD_CONNECTORS` | `LRVX_BUILD_CONNECTORS` |
 | `FLOX_BUILD_VENUE` | `LRVX_BUILD_VENUE` |
 | `FLOX_BUILD_CONNECTOR_INTEGRATION_TESTS` | `LRVX_BUILD_CONNECTOR_INTEGRATION_TESTS` |
-| `FLOX_ENABLE_BENCHMARKS`, `FLOX_ENABLE_TESTS`, `FLOX_ENABLE_DEMO`, `FLOX_ENABLE_TOOLS`, `FLOX_ENABLE_PYTHON`, `FLOX_ENABLE_CAPI`, `FLOX_ENABLE_CODON`, `FLOX_ENABLE_QUICKJS`, the older spellings of the `FLOX_BUILD_*` options | the matching `LRVX_BUILD_*` |
+| `FLOX_ENABLE_BENCHMARKS`, `FLOX_ENABLE_TESTS`, `FLOX_ENABLE_DEMO`, `FLOX_ENABLE_TOOLS`, `FLOX_ENABLE_PYTHON`, `FLOX_ENABLE_CAPI`, the older spellings of the `FLOX_BUILD_*` options | the matching `LRVX_BUILD_*` |
 | `FLOX_ENABLE_BACKTEST` | `LRVX_ENABLE_BACKTEST` |
 | `FLOX_ENABLE_LZ4` | `LRVX_ENABLE_LZ4` |
 | `FLOX_ENABLE_ONNX` | `LRVX_ENABLE_ONNX` |
@@ -104,8 +96,6 @@ CMake does not recognise the `FLOX_*` option names. A `FLOX_*` value passed with
 | `FLOX_CONNECTORS` | `LRVX_CONNECTORS` |
 | `FLOX_DEFAULT_EVENTBUS_CAPACITY` | `LRVX_DEFAULT_EVENTBUS_CAPACITY` |
 | `FLOX_DEFAULT_EVENTBUS_MAX_CONSUMERS` | `LRVX_DEFAULT_EVENTBUS_MAX_CONSUMERS` |
-| `FLOX_NODE_CPU_AFFINITY` | `LRVX_NODE_CPU_AFFINITY` |
-| `FLOX_NODE_SANITIZE` | `LRVX_NODE_SANITIZE` |
 
 ## Compile-time defines
 

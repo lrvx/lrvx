@@ -6,7 +6,7 @@ A strategy has two views of the inside market. The book is the depth feed applie
 
 A venue may throttle its depth stream and run a separate best-bid/offer stream next to it. Hyperliquid is the case in the tree: it throttles `l2Book` server-side and offers `bbo` for the top. A strategy fed only `l2Book` sees a touch that is stale by up to one throttle interval; a strategy that merges `bbo` into its depth book corrupts the book.
 
-The engine keeps the two apart with a third kind of book update. `BookUpdateType` has `SNAPSHOT` (replace the book), `DELTA` (apply changes) and `TOP_OF_BOOK`: one level per side, nothing deeper. The Hyperliquid connector subscribes `bbo` next to `l2Book` by default (`subscribeBbo`) and publishes each frame as `TOP_OF_BOOK`. Bybit (`orderbook.1`) and Bitget (`books1`) do the same when their config's `subscribeBbo` is set, off by default since their depth streams are not throttled. Polymarket publishes depth only, and its best bid and ask are the top of that depth. A binding-side feed publishes a top itself: `Runner.on_book_top` in Python, which the ccxt adapter's `bbo` stream drives from `watch_bids_asks`, `onBookTop` in Node, `on_book_top` in Codon, and `lrvx_runner_on_book_top` or `lrvx_live_engine_publish_book_top` in the C API. A custom C++ connector publishes the type directly.
+The engine keeps the two apart with a third kind of book update. `BookUpdateType` has `SNAPSHOT` (replace the book), `DELTA` (apply changes) and `TOP_OF_BOOK`: one level per side, nothing deeper. The Hyperliquid connector subscribes `bbo` next to `l2Book` by default (`subscribeBbo`) and publishes each frame as `TOP_OF_BOOK`. Bybit (`orderbook.1`) and Bitget (`books1`) do the same when their config's `subscribeBbo` is set, off by default since their depth streams are not throttled. Polymarket publishes depth only, and its best bid and ask are the top of that depth. A Python feed publishes a top with `Runner.on_book_top`, which the ccxt adapter's `bbo` stream drives from `watch_bids_asks`. A custom C++ connector publishes the type directly.
 
 ## The contract of a top-of-book frame
 
@@ -22,7 +22,7 @@ Consumers that read it as a snapshot of the touch:
 
 - `CompositeBookMatrix`, the cross-venue matrix: a top replaces both sides of that venue's touch, like a snapshot would.
 - `SymbolContext`, the per-symbol state every strategy callback receives: a top writes the touch fields and fires `onSymbolTouch` when they changed (next section).
-- `SimulatedExecutor`, the backtest venue: a top moves the touch, drops its own levels that are more aggressive than it, keeps the deeper levels from the last depth frame, then runs the same matching pass as a depth update. The backtest runner routes top frames there, and a hand-driven executor takes one through `on_top_of_book` in Python, `onTopOfBook` in Node and embedded JavaScript, and `lrvx_simulated_executor_on_top_of_book` in the C API. The one-level `on_best_levels` feed goes the same way. A strategy that sees a fresher touch than the last depth frame therefore fills at that touch, not at the depth frame's best.
+- `SimulatedExecutor`, the backtest venue: a top moves the touch, drops its own levels that are more aggressive than it, keeps the deeper levels from the last depth frame, then runs the same matching pass as a depth update. The backtest runner routes top frames there, and a hand-driven executor takes one through `on_top_of_book` in Python. The one-level `on_best_levels` feed goes the same way. A strategy that sees a fresher touch than the last depth frame therefore fills at that touch, not at the depth frame's best.
 
 Consumers that ignore it:
 
@@ -46,28 +46,24 @@ A top fires `onSymbolTouch`, never `onSymbolBook`: the depth book did not move, 
 
 In the other callbacks the stamps tell what happened in between: `lastTouchNs` later than the `lastUpdateNs` a strategy saw on its last book callback means a top arrived since the last depth frame it was shown. The stamps are the venue's, at the venue's resolution. Hyperliquid stamps `l2Book` and `bbo` in milliseconds, so a top in the same millisecond as a depth frame carries the same stamp and reads as no move, and a frame the venue sends without a time is stamped 0. `onSymbolTouch` compares the quotes, not the stamps, so it sees those moves too.
 
-The bindings read the touch, not the book, wherever they expose a best price:
+Python reads the touch, not the book, wherever it exposes a best price:
 
 | | Best bid, best ask, mid | Stamps |
 |---|---|---|
 | C++ | `touchBid`, `touchAsk`, `touchMid()`; the depth book stays `book`, `mid()` | `lastTouchNs`, `lastUpdateNs` |
-| C API | `LrvxSymbolContext.book` (an `LrvxBookSnapshot` with `has_bid` / `has_ask`), `lrvx_best_bid_raw_opt` and its siblings | `last_touch_ns`, `last_update_ns` |
 | Python | `best_bid`, `best_ask`, `mid_price` | `last_touch_ns`, `last_update_ns` |
-| Node | `bestBid`, `bestAsk`, `midPrice` | `lastTouchNs`, `lastUpdateNs` (`BigInt`) |
-| Codon | `best_bid()`, `best_ask()`, `mid_price()` | `last_touch_ns()`, `last_update_ns()` |
-| Embedded JavaScript | `ctx.book` | `ctx.lastTouchNs`, `ctx.lastUpdateNs` (`BigInt`) |
 
-`None` / `null` on a side means that side of the touch is empty. A price of exactly zero is a price, never the empty marker.
+`None` on a side (an empty optional in C++) means that side of the touch is empty. A price of exactly zero is a price, never the empty marker.
 
-The callback is `onSymbolTouch` in C++, `on_touch` in the C API's `LrvxStrategyCallbacks`, in Python and in Codon, and `onTouch` in Node and embedded JavaScript.
+The callback is `onSymbolTouch` in C++ and `on_touch` in Python.
 
 ## On the tape
 
 The recorder keeps the frame as its own kind. A top is frame type `6` (`BookTop`) after `2` snapshot and `3` delta, with the same payload shape as a depth frame: a `BookRecordHeader` whose `type` byte is `2`, followed by up to one level per side. The frame is additive in the sense the format spec gives the word: a reader that predates it skips the frame by its size and goes on.
 
-Two byte spaces meet here and the readers say which they speak. The record byte is `0` snapshot, `1` delta, `2` top, and that is what `event_type` carries on the rows of `DataReader.read_book_updates()` and `read_bbo()` and on their C API, Node and Codon equivalents. The frame type is `2`, `3`, `6`, and that is what `event_type` carries on the rows of `MergedTapeReader.read_books()`. A consumer that reconstructs depth from either must treat the top value as a touch, or skip it; applying it as a delta is the stranded-level failure above.
+Two byte spaces meet here and the readers say which they speak. The record byte is `0` snapshot, `1` delta, `2` top, and that is what `event_type` carries on the rows of `DataReader.read_book_updates()` and `read_bbo()`. The frame type is `2`, `3`, `6`, and that is what `event_type` carries on the rows of `MergedTapeReader.read_books()`. A consumer that reconstructs depth from either must treat the top value as a touch, or skip it; applying it as a delta is the stranded-level failure above.
 
-The recorder hook's book callback carries a third value as well. Its `is_snapshot` argument is a byte: `1` snapshot, `0` delta, `2` top. The two boolean values predate the third and keep their meaning. Surfaces whose book callback is a bool keep it for snapshots and deltas and hand a top to a separate `on_book_top`, one level or `None` per side: the custom recorder hooks in Python and Node, `MergedTapeReader.stream_events` and `replay_tapes`. The Node hook's is `onBookTop`, with a `{ price, qty }` or `null` per side. Defining it does not take anything away from the bool-shaped callback, which still receives every snapshot and delta, and code that does not define it skips tops the way an old reader skips the frame. `DataWriter.write_book` writes a top when given `update_type=2` (`updateType` in Node and embedded JavaScript), the record byte, and the batched `write_books` takes the same byte, so rows read back from `read_book_updates()` write back as they were. `metadata.json` carries `has_book_tops` next to `has_book_snapshots` and `has_book_deltas`, and `EventTypeStatsAggregator` counts tops in a `book_tops` column next to its snapshot and delta columns.
+The C++ recorder hook has a byte space of its own: the `update_type` argument of `BinaryLogRecorderHook::onBookUpdate` is `1` snapshot, `0` delta, `2` top. In Python the book callback takes a bool, `is_snapshot`, for snapshots and deltas, and a top goes to a separate `on_book_top`, one level or `None` per side: this holds for `MarketDataRecorderHook`, `MergedTapeReader.stream_events` and `replay_tapes`. Defining it does not take anything away from the bool-shaped callback, which still receives every snapshot and delta, and code that does not define it skips tops the way an old reader skips the frame. `DataWriter.write_book` writes a top when given `update_type=2`, the record byte, and the batched `write_books` takes the same byte, so rows read back from `read_book_updates()` write back as they were. `metadata.json` carries `has_book_tops` next to `has_book_snapshots` and `has_book_deltas`, and `EventTypeStatsAggregator` counts tops in a `book_tops` column next to its snapshot and delta columns.
 
 A backtest from such a tape replays the frame the way live delivered it: the strategy's touch moves and `onSymbolTouch` fires, the depth book stays put, and the simulated venue fills at the touch the strategy saw.
 

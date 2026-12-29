@@ -16,7 +16,7 @@ from . import _data
 
 VALID_TOPICS = ("strategy", "connector", "indicator",
                 "event-handler", "risk", "backtest")
-VALID_LANGUAGES = ("python", "node", "codon", "cpp")
+VALID_LANGUAGES = ("python", "cpp")
 
 
 _REPO_ROOT_GUESS = Path(__file__).resolve().parents[3]
@@ -85,9 +85,7 @@ def get_example(topic: str, language: Optional[str] = None) -> str:
             lines.append("_(source file unavailable — index points at it but the "
                          "wheel did not bundle it)_")
         else:
-            fence_lang = {"node": "javascript",
-                          "cpp": "cpp"}.get(ex["language"], ex["language"])
-            lines.append(f"```{fence_lang}")
+            lines.append(f"```{ex['language']}")
             lines.append(code.rstrip())
             lines.append("```")
         lines.append("")
@@ -108,14 +106,11 @@ def _first_comment(code: Optional[str], language: str) -> str:
                 return line.strip("'\" ")
             if line.startswith("#"):
                 return line.lstrip("# ").strip()
-        elif language in ("node", "cpp"):
+        elif language == "cpp":
             if line.startswith("//"):
                 return line.lstrip("/ ").strip()
             if line.startswith("/*"):
                 return line.strip("/* ").strip()
-        elif language == "codon":
-            if line.startswith("#"):
-                return line.lstrip("# ").strip()
         # Reading actual code → stop.
         if not line.startswith(("#", "//", "/*", '"""', "'''")):
             return ""

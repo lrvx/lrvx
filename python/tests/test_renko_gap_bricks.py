@@ -14,9 +14,9 @@ the same gap the C++ suite covers: a jump from 100 to 155 on a brick size of
 10 (5.5 brick-widths) must come out as 5 bars walking cleanly from 100 to
 150 in steps of 10 -- the brick that was forming closes at the first
 boundary the gapping trade crossed (100 -> 110), then 4 synthesized bricks
-carry the price to 150. The trailing bar left open at 150 is not returned: doAggregate (python/aggregator_bindings.h) never
-flushes a still-open trailing bar for any policy, Renko included, so this
-agrees with node/test/test_renko_gap_bricks.js on the same input.
+carry the price to 150. The trailing bar left open at 150 is not returned:
+doAggregate (python/aggregator_bindings.h) never flushes a still-open
+trailing bar for any policy, Renko included.
 
 Run from repo root:
     PYTHONPATH=build-audit/python python3 -m pytest python/tests/test_renko_gap_bricks.py
@@ -51,13 +51,9 @@ class RenkoGapBricksTest(unittest.TestCase):
         bars = lrvx.aggregate_renko_bars(ts, px, qty, is_buy, brick_size=10.0)
 
         # doAggregate (python/aggregator_bindings.h) no longer flushes the
-        # trailing, still-open bar for any policy -- see the batch bar-count
-        # parity fix -- so this is the real bar (100 -> 110, closed at the
+        # trailing, still-open bar for any policy, so this is the real bar (100 -> 110, closed at the
         # boundary the gapping trade crossed) plus 4 synthesized bricks, 5
-        # bars total. No bar for the new brick left open at 150: that
-        # matches node/test/test_renko_gap_bricks.js, which goes through the
-        # same shared C ABI aggregator and never flushed a trailing bar to
-        # begin with.
+        # bars total. No bar for the new brick left open at 150.
         self.assertEqual(len(bars), 5, "1 real + 4 synthesized bricks")
 
         opens = bars["open_raw"] / PRICE_SCALE

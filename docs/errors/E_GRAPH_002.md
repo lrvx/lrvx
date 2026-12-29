@@ -15,20 +15,19 @@ itself. The error message names the node that closed the cycle.
 Trace the `deps=[...]` chain back to the cycle and break it. The
 indicator graph is a DAG — values only flow forward.
 
-=== "Python"
-    ```python
-    # ✗ cycle: a → b → c → a
-    g.add_node("a", deps=["c"], fn=...)
-    g.add_node("b", deps=["a"], fn=...)
-    g.add_node("c", deps=["b"], fn=...)
+```python
+# ✗ cycle: a → b → c → a
+g.add_node("a", deps=["c"], fn=...)
+g.add_node("b", deps=["a"], fn=...)
+g.add_node("c", deps=["b"], fn=...)
 
-    # ✓ fix: introduce a stateful "previous a" feature instead of
-    # making `c` literally depend on `a`.
-    g.add_node("a_prev", deps=[], fn=...)   # delayed copy
-    g.add_node("a",      deps=["c"], fn=...)
-    g.add_node("b",      deps=["a"], fn=...)
-    g.add_node("c",      deps=["a_prev", "b"], fn=...)
-    ```
+# ✓ fix: introduce a stateful "previous a" feature instead of
+# making `c` literally depend on `a`.
+g.add_node("a_prev", deps=[], fn=...)   # delayed copy
+g.add_node("a",      deps=["c"], fn=...)
+g.add_node("b",      deps=["a"], fn=...)
+g.add_node("c",      deps=["a_prev", "b"], fn=...)
+```
 
 ## Common causes
 

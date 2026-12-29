@@ -75,9 +75,7 @@ A segment that cannot be opened is skipped and listed in `errors` as `"Cannot op
 damaged one is listed too and gives the events that could be read. The others are still merged,
 `segments_merged` counts them, and `success` is `False` because `errors` is not empty. Such a
 partial result does not replace a file: if one is at the output it stays, `errors` says so, and
-`events_written` and `bytes_written` are 0. `merge` follows the same rule, and so does every other
-binding and the C API: `lrvx_segment_merge`, Node and QuickJS `mergeSegments` and Codon
-`merge_segments` return false for a merge that lacks events of an input.
+`events_written` and `bytes_written` are 0. `merge` follows the same rule.
 
 ---
 

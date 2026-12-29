@@ -832,7 +832,6 @@ def suggest_indicator(description: str, *, k: int = 3) -> str:
     lines += [
         "",
         "Confirm shape and exact kwargs with `list_indicators` "
-        "(class signatures) or `lookup_symbol(<name>)` "
-        "(cross-binding lookup).",
+        "(class signatures) or `lookup_symbol(<name>)`.",
     ]
     return "\n".join(lines)

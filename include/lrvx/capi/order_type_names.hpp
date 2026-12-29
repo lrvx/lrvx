@@ -10,11 +10,9 @@
 // order_type_names.hpp — the one canonical string <-> code table for each
 // order-type code space that crosses the C ABI.
 //
-// Every binding that turns an order-type code into a string, or a string
-// into a code, must go through this header instead of keeping its own
-// private copy. The order-type defects the binding audit turned up were all
-// downstream of hand-kept tables that drifted from each other and from the
-// two spaces below.
+// Code that turns an order-type code into a string, or a string into a code,
+// goes through this header instead of keeping its own copy: a hand-kept table
+// drifts from the two spaces below.
 //
 // Space A — lrvx::OrderType (include/lrvx/common.h). Governs
 // LrvxOrder.type, LrvxOrderEventData.order_type, and the order_type
@@ -41,7 +39,7 @@
 namespace lrvx::capi
 {
 
-// Space A, lower-case form (e.g. LrvxOrder.orderType as seen by JS/Python).
+// Space A, lower-case form (e.g. LrvxOrder.orderType as seen by Python).
 inline constexpr const char* kOrderTypeNamesLower[] = {
     "limit",
     "market",
@@ -54,7 +52,7 @@ inline constexpr const char* kOrderTypeNamesLower[] = {
 };
 
 // Space A, upper-case form (e.g. LrvxOrderEventData.orderType as seen by
-// JS/Python onFill / onOrderUpdate payloads).
+// Python on_fill / on_order_update payloads).
 inline constexpr const char* kOrderTypeNamesUpper[] = {
     "LIMIT",
     "MARKET",
@@ -109,7 +107,7 @@ inline std::string orderTypeNameList()
   return out;
 }
 
-// The one wording every binding uses when it refuses an order-type
+// The one wording for refusing an order-type
 // string. It names what it was handed and what it accepts, because the
 // caller typed one of those and needs to see the other.
 inline std::string unknownOrderTypeMessage(const std::string& name)
@@ -117,8 +115,8 @@ inline std::string unknownOrderTypeMessage(const std::string& name)
   return "unknown order type '" + name + "'; expected one of: " + orderTypeNameList();
 }
 
-// Space B (LrvxSignal.order_type, e.g. the Signal.orderType JS/Python
-// string seen by onSignal / storage-sink / gate hooks).
+// Space B (LrvxSignal.order_type, e.g. the Signal.order_type Python
+// string seen by on_signal / storage-sink / gate hooks).
 inline constexpr const char* kSignalTypeNames[] = {
     "market",
     "limit",

@@ -6,13 +6,8 @@ exception meeting the C ABI.
 1. A pre-trade gate (RiskManager / KillSwitch / OrderValidator) whose
    Python callable raises must fail *closed*.
 
-   `include/lrvx/capi/lrvx_capi_spec.hpp:2306` fixes what the two return
-   values mean:
-
-       "Returning 0 (deny) drops the signal entirely; returning 1 (allow)
-        lets it propagate."
-
-   and `include/lrvx/capi/lrvx_capi.h:47` fixes what a call that could
+   Returning 0 (deny) drops the signal entirely; returning 1 (allow) lets
+   it propagate. `include/lrvx/capi/lrvx_capi.h:47` fixes what a call that could
    not complete has to do:
 
        "Exceptions. None escape. The engine underneath is C++ and throws;
@@ -220,8 +215,8 @@ def test_gate_denies_when_the_python_callable_raises(gate, base, method, attach,
     """A gate that raised did not answer, so the signal must be dropped.
 
     lrvx_capi.h:47 -- "A call that was stopped this way returns its
-    failure value"; lrvx_capi_spec.hpp:2306 -- "Returning 0 (deny) drops
-    the signal entirely". The failure value of a gate is deny.
+    failure value". The failure value of a gate is deny (0), which drops
+    the signal entirely.
 
     Red today: hook_bindings.h:364/:420/:475 start from `uint8_t result =
     1` and invokeUnderGil swallows the raise, so the order goes through.

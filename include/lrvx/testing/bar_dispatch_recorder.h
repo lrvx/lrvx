@@ -21,9 +21,9 @@
 namespace lrvx::testing
 {
 
-// Cross-binding parity test fixture for the documented bar-close
-// dispatch order (registration order on tied closes). Wraps a BarBus,
-// a MultiTimeframeAggregator, and a recorder so a binding only needs
+// Test fixture for the documented bar-close dispatch order
+// (registration order on tied closes). Wraps a BarBus, a
+// MultiTimeframeAggregator, and a recorder so a Python test only needs
 // to register timeframes, push trades, and read back the dispatch
 // sequence.
 class BarDispatchRecorder

@@ -554,6 +554,19 @@ TEST_F(CompositeBookMatrixTest, SingleExchangeQuote)
   EXPECT_EQ(ask.exchange, 0);
 }
 
+TEST_F(CompositeBookMatrixTest, ASymbolWithoutABookHasNoQuote)
+{
+  CompositeBookMatrix<4> matrix;
+  BookUpdateEvent ev(res_);
+  setupBookUpdate(ev, 1, 0, 50000 * 1'000'000LL, 10 * 1'000'000LL, 50001 * 1'000'000LL,
+                  5 * 1'000'000LL);
+  matrix.onBookUpdate(ev);
+
+  EXPECT_FALSE(matrix.bestBid(2).valid);
+  EXPECT_FALSE(matrix.bestAsk(2).valid);
+  EXPECT_FALSE(matrix.hasArbitrageOpportunity(2));
+}
+
 TEST_F(CompositeBookMatrixTest, BestAcrossExchanges)
 {
   CompositeBookMatrix<4> matrix;

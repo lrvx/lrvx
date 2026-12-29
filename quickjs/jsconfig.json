@@ -1,8 +1,0 @@
-{
-    "compilerOptions": {
-        "checkJs": true,
-        "target": "ES2020"
-    },
-    "include": ["lrvx/**/*.js", "examples/**/*.js"],
-    "typeRoots": ["types"]
-}

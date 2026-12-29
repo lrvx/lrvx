@@ -31,56 +31,15 @@ A worked example (Python):
 --8<-- "examples/python_iceberg_orders.py"
 ```
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
-
-    exec = lrvx.SimulatedExecutor()
-    # 1ms refresh delay (most venues are instant; leave at 0 for those).
-    exec.set_iceberg_refresh_latency(1_000_000)
-    exec.submit_iceberg(order_id=1, side="buy", price=50000.0,
-                         total_quantity=20.0, visible_quantity=2.0)
-    ```
-
-=== "TypeScript (Node)"
-
-    ```typescript
-    import { SimulatedExecutor } from "@lrvx/lrvx";
-
-    const exec = new SimulatedExecutor();
-    exec.setIcebergRefreshLatency(1_000_000);
-    exec.submitIceberg(1, "buy", 50000.0, 20.0, 2.0);
-    ```
-
-=== "TypeScript (QuickJS)"
-
-    ```typescript
-    const exec = new SimulatedExecutor();
-    exec.setIcebergRefreshLatency(1_000_000);
-    exec.submitIceberg(1, "buy", 50000.0, 20.0, 2.0);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.backtest import SimulatedExecutor
-
-    exec = SimulatedExecutor()
-    exec.set_iceberg_refresh_latency(1_000_000)
-    exec.submit_iceberg(1, "buy", 50000.0, 20.0, 2.0)
-    ```
-
-=== "C"
-
-    ```c
-    LrvxSimulatedExecutorHandle exec = lrvx_simulated_executor_create();
-    lrvx_simulated_executor_set_iceberg_refresh_latency(exec, 1000000);
-    lrvx_simulated_executor_submit_iceberg(exec, /*id=*/1, /*side=*/0,
-                                           /*price=*/50000.0,
-                                           /*total=*/20.0, /*visible=*/2.0,
-                                           /*symbol=*/1);
-    ```
+exec = lrvx.SimulatedExecutor()
+# 1ms refresh delay (most venues are instant; leave at 0 for those).
+exec.set_iceberg_refresh_latency(1_000_000)
+exec.submit_iceberg(order_id=1, side="buy", price=50000.0,
+                     total_quantity=20.0, visible_quantity=2.0)
+```
 
 ## Behaviour the simulator guarantees
 
@@ -118,42 +77,24 @@ fill profile for queue-position strategies:
 | Size randomisation    | 0% (off)     | up to ±100% uniform per refresh          | Anti-detection ±10% on liquid spot |
 | Refresh queue priority| `back`       | `retain`                                 | CME options + some Eurex contracts |
 
-=== "Python"
+```python
+# Anti-detection: jitter each refreshed slice ±10% around visible.
+exec.set_iceberg_size_randomisation_pct(0.10)
+exec.set_iceberg_jitter_seed(42)  # reproducible draws
 
-    ```python
-    # Anti-detection: jitter each refreshed slice ±10% around visible.
-    exec.set_iceberg_size_randomisation_pct(0.10)
-    exec.set_iceberg_jitter_seed(42)  # reproducible draws
-
-    # CME-style: refreshed slice keeps the same queue position.
-    exec.set_iceberg_priority_mode("retain")
-    ```
-
-=== "TypeScript (Node)"
-
-    ```typescript
-    exec.setIcebergSizeRandomisationPct(0.10);
-    exec.setIcebergJitterSeed(42);
-    exec.setIcebergPriorityMode("retain");
-    ```
+# CME-style: refreshed slice keeps the same queue position.
+exec.set_iceberg_priority_mode("retain")
+```
 
 ## Inspect remaining hidden quantity
 
 For diagnostics, the executor exposes the raw fixed-point hidden
 remainder per order ID:
 
-=== "Python"
-
-    ```python
-    rem_raw = exec.iceberg_hidden_remaining_raw(order_id=1)
-    rem = rem_raw / 1e8  # Quantity is fixed-point with scale 1e-8
-    ```
-
-=== "TypeScript (Node)"
-
-    ```typescript
-    const remRaw = exec.icebergHiddenRemainingRaw(1);
-    ```
+```python
+rem_raw = exec.iceberg_hidden_remaining_raw(order_id=1)
+rem = rem_raw / 1e8  # Quantity is fixed-point with scale 1e-8
+```
 
 The value drops by `visible_quantity` on each refresh and reaches 0
 once the order is fully filled.

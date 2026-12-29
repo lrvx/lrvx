@@ -1,12 +1,11 @@
 # Add a new indicator
 
 !!! info "C++ extension point"
-    Indicators are defined once in C++ and surface automatically in every binding. Most users don't need this guide — the [built-in indicators](../reference/python/indicators.md) cover the standard set.
+    Indicators are written in C++ and bound to Python. Most users don't need this guide: the [built-in indicators](../reference/python/indicators.md) cover the standard set.
 
-Adding a new indicator takes **one C++ class plus one line in a
-registry**. After those two changes it appears in C++,
-Python, every binding, in `lrvx.list_indicators()` discovery, in the parity
-tests, and in the docs site, all automatically.
+A new indicator is one C++ class, one line in a registry, a short Python
+binding, and an entry in each test list. The batch and the streaming path
+share the same code, so the math is written once.
 
 ## 1. Write the C++ class
 
@@ -116,14 +115,74 @@ LRVX_INDICATOR(MyIndicator, my_indicator, SingleInput, (size_t period))
 
 The `Kind` matches the mixin you used (`SingleInput`, `BarInput`,
 `HighLowInput`, `OhlcInput`, `PairInput`, or `MultiOutput`).
+`lrvx.list_indicators()`, the reference page and the tests read this file.
 
-## 3. Build, regenerate docs, run tests
+If the constructor takes an integer length, add the smallest value that makes
+sense to `kRowParamFloors` in `include/lrvx/indicator/params.h`, under the
+snake-case name of the row:
+
+```cpp
+{"my_indicator", {{{"period", 1}}}, 1},
+```
+
+The C++ class accepts any value and answers NaN for a window it cannot fill.
+Python checks this table instead and raises `E_IND_001`.
+
+## 3. Bind it to Python
+
+In `python/indicator_bindings.h`, include the new header and add the class
+next to the others. The helper follows the `Kind` of the registry row:
+
+```cpp
+bindSingleIndicator<lrvx::indicator::MyIndicator>(m, "MyIndicator")
+    .def(checkedInit<lrvx::indicator::MyIndicator, size_t>("my_indicator"),
+         py::arg("period"));
+```
+
+| Kind | Helper |
+|---|---|
+| `SingleInput` | `bindSingleIndicator` |
+| `BarInput` | `bindBarIndicator` |
+| `HighLowInput` | `bindHighLowIndicator` |
+| `OhlcInput` | `bindOhlcIndicator` |
+| `PairInput` | `bindPairIndicator` |
+| `MultiOutput` | none: write the `py::class_` by hand, as `MACD` and `Bollinger` do |
+
+The built-in indicators also have a batch function, such as
+`lrvx.ema(arr, period)`. It is a separate `m.def` in the same file:
+
+```cpp
+m.def(
+    "my_indicator", [](lrvx_py::Series<double, "input"> input, size_t period)
+    { return computeSingle(checkedIndicator<lrvx::indicator::MyIndicator>("my_indicator", period), input); },
+    py::arg("input"), py::arg("period"));
+```
+
+## 4. Add it to the tests
+
+| File | What to add |
+|---|---|
+| `tests/test_streaming_parity.cpp` | The header, a case that compares `update()` with `compute()`, and the class name in `CoversEveryRegistryRow` |
+| `tests/support/streaming_indicator_cases.h` | The header and the constructor arguments in `kCases`. `tests/test_indicator_graph_streaming.cpp` takes its cases from here |
+| `tests/test_indicator_streaming_cost.cpp` | A `checkNoAllocation` line |
+| `python/tests/test_indicator_param_floors.py` | A row in `ROWS` with the class, its smallest arguments and the batch function |
+
+Three of these fail until you add the row: the parity test, the graph test
+and the Python one. The cost test does not notice a missing indicator.
+
+## 5. Build, regenerate, run the tests
 
 ```sh
 cmake --build build
 python3 scripts/gen_indicator_docs.py
+python3 scripts/gen_pyi_stubs.py
 ctest --test-dir build
+PYTHONPATH=build/python python3 python/tests/test_indicator_param_floors.py
 ```
+
+`gen_indicator_docs.py` rewrites the table in the
+[Python indicator reference](../reference/python/indicators.md), and
+`gen_pyi_stubs.py` the type stubs. CI fails when either is out of date.
 
 You now have:
 
@@ -131,35 +190,14 @@ You now have:
   `update()`/`value()`/`ready()`/`reset()` (streaming) on the same instance.
 - `lrvx.MyIndicator(...)` in Python with `compute(arr)` and
   `update(v)` / `value` / `ready` / `reset()` on the same instance.
-- `lrvx.MyIndicator(...)` in **Node.js** — same surface, same semantics
-  (thin N-API wrapper around the same C++ class).
-- A C API handle: `lrvx_streaming_indicator_create("my_indicator", args, n)`
-  creates one from the registry row, with `_update*` / `_value` / `_ready` /
-  `_count` / `_reset` / `_destroy` forwarding to the C++ class (include the
-  new header in `src/capi/lrvx_capi.cpp`). A `MultiOutput` row also needs a
-  `StreamingIndicatorOutputs` specialisation there, or it does not compile.
-  Add the row's constructor arguments to `kCases` in
-  `tests/support/streaming_indicator_cases.h`; the C API and QuickJS tests
-  fail until you do, and then hold the handle against the class bit for bit.
-- `MyIndicator` in **QuickJS** (`quickjs/lrvx/indicators.js`) — a 3-line
-  class on one of the `_Stream*` bases, which hold the C handle; same
-  `update`/`value`/`ready`/`count`/`reset`, one kernel step per update.
-- `MyIndicator` in **Codon** (`codon/lrvx/indicators.codon`) — a class
-  around `_Stream`, the same handle; add it to
-  `codon/examples/indicator_streaming_smoke.codon`.
-- The streaming-vs-batch parity test
-  (`tests/test_streaming_parity.cpp`) automatically covers it once you add
-  one line to the registry-driven test list.
-- `lrvx.list_indicators()` returns it (Python and Node).
-- The docs site lists it on every per-binding page (run
-  `python3 scripts/gen_indicator_docs.py`).
+- `"MyIndicator"` in `lrvx.list_indicators()`.
 
-The parity is **by construction**: `update()` runs one `step()` of the
+Batch and streaming agree **by construction**: `update()` runs one `step()` of the
 instance's kernel and `compute()` runs the same `step()` over the whole input
 on a fresh kernel, so there is no separate streaming logic to drift. The
 parity test compares every step bit for bit.
 
-## 4. Reading the existing 22 indicators
+## Reading the existing indicators
 
 Every indicator listed in `registry.def` (EMA, SMA, RSI, ATR, MACD, ...)
 follows exactly this pattern. Look at any `include/lrvx/indicator/<name>.h`

@@ -1,6 +1,6 @@
 # Bar aggregation pipeline
 
-Get from raw market data to bars you can backtest against. The pipeline has three stages — record, aggregate, replay — and each is reachable from every binding.
+Get from raw market data to bars you can backtest against. The pipeline has three stages — record, aggregate, replay — and each works from C++ and from Python.
 
 ```mermaid
 flowchart TB
@@ -43,17 +43,6 @@ Most users record from a live connector. The Python recorder writes the same `.l
     w.close()
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const w = new lrvx.DataWriter("/data/bybit/BTCUSDT", 256, 0);
-    w.writeTrade(tsNs, tsNs, price, qty, 0n, 1, 0);
-    const bids = new BigInt64Array([1005000000000n, 50000000n]);
-    const asks = new BigInt64Array([1005100000000n, 30000000n]);
-    w.writeBook(tsNs, tsNs, 0n, 1, true, bids, asks);
-    w.close();
-    ```
-
 === "C++"
 
     ```cpp
@@ -89,14 +78,11 @@ the trades of one symbol, because a bar file does not record which symbol it bel
 the tool refuses a directory with more than one. A second run replaces the files of the
 timeframes it is given.
 
-Same tool for every binding — it's a standalone CLI binary.
-
 ## 3. Load bars for backtesting
 
-`MmapBarStorage` / `MmapBarReplaySource` are C++-only — neither is exposed in
-the Python or Node.js bindings. From the bindings, a single run over a `.lrvx`
-tape is `run_tape_bars(path, interval_seconds=..., symbol=...)` (Node
-`runTapeBars`), which aggregates time bars while the tape streams -- see
+`MmapBarStorage` / `MmapBarReplaySource` are C++-only. In Python, a single run
+over a `.lrvx` tape is `run_tape_bars(path, interval_seconds=..., symbol=...)`,
+which aggregates time bars while the tape streams -- see
 [Bars from a tape in one call](backtest.md#bars-from-a-tape-in-one-call). The
 explicit form, for bars reused across runs or for other bar types, aggregates
 the trade arrays in-process with the batch aggregators and feeds the result to
@@ -125,49 +111,6 @@ the trade arrays in-process with the batch aggregators and feeds the result to
         volume = bars["volume_raw"] / lrvx.VOLUME_SCALE,
         symbol = "BTCUSDT",
     )
-    ```
-
-    Also available: `aggregate_tick_bars(..., tick_count)`,
-    `aggregate_volume_bars(..., volume_threshold)`,
-    `aggregate_range_bars(..., range_size)`,
-    `aggregate_renko_bars(..., brick_size)`,
-    `aggregate_heikin_ashi_bars(..., interval_seconds)`.
-
-=== "Node.js"
-
-    The `aggregate*` helpers return an array of objects (`startTimeNs`,
-    `endTimeNs`, `open`, `high`, `low`, `close`, `volume`, `buyVolume`,
-    `tradeCount`) — prices and volumes in floats, the two timestamps as
-    `bigint`, so build the typed arrays `runBars` wants from them.
-
-    The timestamp column they take is a `Float64Array` or a `BigInt64Array`;
-    pass the latter when the readings are real wall-clock nanoseconds, which
-    a double cannot hold exactly.
-
-    ```javascript
-    const bars = lrvx.aggregateTimeBars(timestamps, prices, quantities, isBuy, 60);
-
-    const startNs = BigInt64Array.from(bars, (b) => b.startTimeNs);
-    const endNs   = BigInt64Array.from(bars, (b) => b.endTimeNs);
-    const col = (k) => Float64Array.from(bars, (b) => b[k]);
-
-    bt.runBars(startNs, endNs, col('open'), col('high'), col('low'),
-               col('close'), col('volume'), "BTCUSDT");
-    ```
-
-=== "Codon"
-
-    Bars come back as `AggBar` records with `*_raw` fixed-point fields plus
-    float accessors (`open()`, `high()`, `low()`, `close()`, `volume()`,
-    `buy_volume()`).
-
-    ```python
-    from lrvx.tools import aggregate_time_bars
-
-    bars = aggregate_time_bars(timestamps, prices, quantities, is_buy,
-                               interval_seconds=60.0)
-    for b in bars:
-        print(b.start_time_ns, b.open(), b.high(), b.low(), b.close())
     ```
 
     Also available: `aggregate_tick_bars(..., tick_count)`,
@@ -211,9 +154,9 @@ For real-time bar generation while you trade, configure the aggregator with the 
     aggregator.onTrade(tradeEvent);
     ```
 
-=== "Python / Node.js / Codon"
+=== "Python"
 
-    The live `MultiTimeframeAggregator` / `MmapBarWriter` wiring above is C++-only. From the bindings, use the batch aggregators on a trade array — `aggregate_time_bars`, `aggregate_tick_bars`, `aggregate_volume_bars`, `aggregate_range_bars`, `aggregate_renko_bars`, `aggregate_heikin_ashi_bars` (Node: `aggregateTimeBars`, ...) — and replay the result through `run_bars` / `runBars`. Since `MmapBarStorage` is not bound, those functions are the only bar-aggregation path for Python, Node.js, and Codon.
+    The live `MultiTimeframeAggregator` / `MmapBarWriter` wiring above is C++-only. In Python, run a batch aggregator over a trade array — `aggregate_time_bars`, `aggregate_tick_bars`, `aggregate_volume_bars`, `aggregate_range_bars`, `aggregate_renko_bars`, `aggregate_heikin_ashi_bars` — and replay the result through `run_bars`. If your feed delivers closed bars, hand each one to `Runner.on_bar(...)`.
 
     `lrvx.BarDispatchRecorder` is a testing helper that records which (bar type, param) closes fired for a trade stream: `add_time_interval_seconds`, `on_trade(symbol, price, qty, ts_ns)`, `finalize`, then `count` / `type_at` / `param_at`.
 

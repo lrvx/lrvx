@@ -13,164 +13,49 @@ This page covers the write-then-read loop. Format details live in the [lrvxrun s
 
 ## Quick start
 
-=== "Python"
+```python
+from lrvx._lrvx import (
+    FillLiquidity, OrderEventKind, TapeRef, TraceReader, TraceRecorder,
+)
 
-    ```python
-    from lrvx._lrvx import (
-        FillLiquidity, OrderEventKind, TapeRef, TraceReader, TraceRecorder,
-    )
+rec = TraceRecorder(
+    path="run.lrvxrun",
+    strategy_id="ratio-cross",
+    strategy_hash="sha256:abc",
+    run_started_ns=1_700_000_000_000_000_000,
+    tape_refs=[TapeRef("BTCUSDT.lrvx", "sha256:def", 0, 0)],
+)
+rec.write_signal(
+    run_ts_ns=1_700_000_000_100_000_000,
+    signal_id=42,
+    name="ratio-cross",
+    symbol_ids=[1, 2],
+    payload=b'{"src":"ETH","dst":"BTC"}',
+)
+rec.write_order_event(
+    run_ts_ns=1_700_000_000_200_000_000,
+    order_id=7,
+    parent_signal_id=42,
+    symbol_id=1,
+    event_kind=OrderEventKind.SUBMIT,
+    side=0,
+    order_type=1,
+    price_raw=5_000_000_000_000,
+    qty_raw=100_000_000,
+)
+rec.write_fill(
+    run_ts_ns=1_700_000_000_300_000_000,
+    order_id=7,
+    fill_id=12345,
+    price_raw=5_000_000_000_000,
+    qty_raw=100_000_000,
+    liquidity=FillLiquidity.MAKER,
+)
+rec.close()
 
-    rec = TraceRecorder(
-        path="run.lrvxrun",
-        strategy_id="ratio-cross",
-        strategy_hash="sha256:abc",
-        run_started_ns=1_700_000_000_000_000_000,
-        tape_refs=[TapeRef("BTCUSDT.lrvx", "sha256:def", 0, 0)],
-    )
-    rec.write_signal(
-        run_ts_ns=1_700_000_000_100_000_000,
-        signal_id=42,
-        name="ratio-cross",
-        symbol_ids=[1, 2],
-        payload=b'{"src":"ETH","dst":"BTC"}',
-    )
-    rec.write_order_event(
-        run_ts_ns=1_700_000_000_200_000_000,
-        order_id=7,
-        parent_signal_id=42,
-        symbol_id=1,
-        event_kind=OrderEventKind.SUBMIT,
-        side=0,
-        order_type=1,
-        price_raw=5_000_000_000_000,
-        qty_raw=100_000_000,
-    )
-    rec.write_fill(
-        run_ts_ns=1_700_000_000_300_000_000,
-        order_id=7,
-        fill_id=12345,
-        price_raw=5_000_000_000_000,
-        qty_raw=100_000_000,
-        liquidity=FillLiquidity.MAKER,
-    )
-    rec.close()
-
-    reader = TraceReader("run.lrvxrun")
-    print(reader.strategy_id, len(reader.read_all_signals()))
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const { TraceRecorder, TraceReader } = require('@lrvx/lrvx');
-
-    const rec = new TraceRecorder({
-      path: 'run.lrvxrun',
-      strategyId: 'ratio-cross',
-      runStartedNs: 1_700_000_000_000_000_000,
-    });
-    rec.addTapeRef({ path: 'BTCUSDT.lrvx', contentHash: 'sha256:def' });
-    rec.writeSignal({
-      runTsNs: 1_700_000_000_100_000_000,
-      signalId: 42,
-      name: 'ratio-cross',
-      symbolIds: [1, 2],
-      payload: Buffer.from('{"src":"ETH","dst":"BTC"}'),
-    });
-    rec.writeOrderEvent({
-      runTsNs: 1_700_000_000_200_000_000,
-      orderId: 7,
-      parentSignalId: 42,
-      symbolId: 1,
-      eventKind: 1,
-      side: 0,
-      orderType: 1,
-      priceRaw: 5_000_000_000_000,
-      qtyRaw: 100_000_000,
-    });
-    rec.writeFill({
-      runTsNs: 1_700_000_000_300_000_000,
-      orderId: 7,
-      fillId: 12345,
-      priceRaw: 5_000_000_000_000,
-      qtyRaw: 100_000_000,
-      liquidity: 1,
-    });
-    rec.close();
-
-    const reader = new TraceReader('run.lrvxrun');
-    console.log(reader.strategyId(), reader.readAllSignals().length);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.run_trace import TraceRecorder, TraceReader, ORDER_KIND_SUBMIT, LIQUIDITY_MAKER
-
-    rec = TraceRecorder("run.lrvxrun", strategy_id="ratio-cross",
-                        run_started_ns=1700000000000000000)
-    rec.add_tape_ref("BTCUSDT.lrvx", "sha256:def")
-    rec.write_signal(1700000000100000000, name="ratio-cross",
-                     symbol_ids=[1, 2], signal_id=42,
-                     payload='{"src":"ETH","dst":"BTC"}')
-    rec.write_order_event(1700000000200000000, order_id=7,
-                          parent_signal_id=42, symbol_id=1,
-                          event_kind=ORDER_KIND_SUBMIT,
-                          price_raw=5000000000000, qty_raw=100000000)
-    rec.write_fill(1700000000300000000, order_id=7, fill_id=12345,
-                   price_raw=5000000000000, qty_raw=100000000,
-                   liquidity=LIQUIDITY_MAKER)
-    rec.close()
-
-    reader = TraceReader("run.lrvxrun")
-    print(reader.counts().signals)
-    for s in reader.read_all_signals():
-        print(s.run_ts_ns, s.name, s.signal_id64)
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    var rec = new lrvx.TraceRecorder({
-      path: 'run.lrvxrun',
-      strategyId: 'ratio-cross',
-      runStartedNs: 1700000000000000000n,
-    });
-    rec.addTapeRef({ path: 'BTCUSDT.lrvx' });
-    rec.writeSignal({
-      runTsNs: 1700000000100000000n,
-      signalId: 42,
-      name: 'ratio-cross',
-      symbolIds: [1, 2],
-      payload: '{"src":"ETH","dst":"BTC"}',
-    });
-    rec.writeOrderEvent({
-      runTsNs: 1700000000200000000n,
-      orderId: 7,
-      parentSignalId: 42,
-      symbolId: 1,
-      eventKind: 1,
-      priceRaw: 5000000000000,
-      qtyRaw: 100000000,
-    });
-    rec.writeFill({
-      runTsNs: 1700000000300000000n,
-      orderId: 7,
-      fillId: 12345,
-      priceRaw: 5000000000000,
-      qtyRaw: 100000000,
-      liquidity: 1,
-    });
-    rec.close();
-
-    var reader = new lrvx.TraceReader('run.lrvxrun');
-    console.log(reader.readAllSignals().length);
-    console.log(reader.runStartedNs() === 1700000000000000000n);  // true
-    ```
-
-    Timestamps are nanoseconds since the epoch and are past 2^53, where a Number no longer
-    holds every integer: write them as BigInt literals (`1700000000100000000n`). The reader
-    returns them, and every 64-bit id, as BigInt.
+reader = TraceReader("run.lrvxrun")
+print(reader.strategy_id, len(reader.read_all_signals()))
+```
 
 ## Multi-symbol decisions
 
@@ -215,47 +100,13 @@ for f in reader.read_all_fills():
     print(f["run_ts_ns"], f["order_id"], f["price_raw"], f["qty_raw"])
 ```
 
-A signal has two id fields. `signal_id` is the low 32 bits, as it has always read; `signal_id64`
-(`signalId64` in Node and QuickJS, `signal_id64` on a Codon `TraceSignal` and
-`TraceReader.signal_id64(index)`, `lrvx_run_reader_signal_id64` in C) is the whole id. They are
-equal for an id below 2^32. A signal a runner captured carries the id of the order it asks for,
+A signal has two id fields. `signal_id` is the low 32 bits and `signal_id64` is the whole id; in
+C++ they are `SignalRecord::signal_id` and `SignalRecord::signalId64()`. They are equal for an id
+below 2^32. A signal a runner captured carries the id of the order it asks for,
 `(subscriber id << 32) + n`: join it to that order's events on `signal_id64 == order_id`, and to
 the events the C++ capture listener writes on `parent_signal_id` as well.
 
-In Node and QuickJS the reader returns every 64-bit id as a BigInt: `signalId64` on a signal,
-`orderId` and `parentSignalId` on an order event, `orderId` and `fillId` on a fill. An order id is
-`(subscriber id << 32) + n`, so with a subscriber id of 2^21 or more it is past 2^53 and a Number
-no longer holds it; they used to be Numbers, with the low bits of such an id lost. Compare with
-`===` against a BigInt (`e.orderId === 7n`), or convert with `Number(e.orderId)` when the id is
-known to be small. The Node writers (`writeOrderEvent`, `writeFill`, and
-`Runner.traceOrderEvent` / `traceFill`) take `orderId`, `parentSignalId` and `fillId` as a
-non-negative integer Number or a BigInt and `priceRaw` / `qtyRaw` / `feeRaw` as an integer Number or
-a BigInt; anything else (NaN, a fraction, a negative id, a string) is a `TypeError` naming the
-field, where it used to be written as whatever the conversion made of it.
-
-`write_signal` takes the whole 64-bit id in every binding, so an order id can be passed as it
-is: Python `signal_id=`, Node and QuickJS `signalId` (a Number or a BigInt), Codon `signal_id=`,
-and `lrvx_run_recorder_write_signal64` in C (`lrvx_run_recorder_write_signal` keeps its 32-bit
-parameter). The id is stored the way a captured one is, and an id below 2^32 writes the same
-bytes as before. Python used to raise `TypeError` for an id of 2^32 or more; Node, QuickJS and
-Codon wrote its low 32 bits.
-
-The QuickJS writers check what they are given at the native boundary, as the Node ones do. An id
-(`signalId`, `orderId`, `parentSignalId`, `fillId`) is a non-negative integer Number, exact up to
-2^53, or a BigInt below 2^64; a raw value or a clock reading (`priceRaw`, `qtyRaw`, `feeRaw`,
-`strengthRaw`, `runTsNs`, `feedTsNs`) is an integer Number within 2^53 or a BigInt that fits 64
-signed bits; `symbolId`, `flags`, `side`, `eventKind`, `orderType` and `liquidity` are integers
-from 0 to 2^32 - 1. Anything else throws a `TypeError` naming the member (`writeFill: orderId must
-be ...`) and no record is written. `NaN` and a string used to be written as 0, a fraction
-truncated, a negative id as an id near 2^64 and a BigInt past 64 bits wrapped.
-
-The Codon reader returns the same records: `read_all_signals()`, `read_all_order_events()` and
-`read_all_fills()` give lists of `TraceSignal`, `TraceOrderEvent` and `TraceFill` with the fields
-above as attributes, next to `strategy_id()`, `strategy_hash()`, `tape_ref_paths()` and `counts()`.
-A signal's `payload` is a `str`.
-
-The Codon recorder raises `ValueError` for a record it could not write: a signal name over 65,535
-bytes, or any write after `close()`.
+`write_signal` takes the whole 64-bit id in `signal_id=`, so an order id can be passed as it is.
 
 ## What is in a `.lrvxrun` directory
 

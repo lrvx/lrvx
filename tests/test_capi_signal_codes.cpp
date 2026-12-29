@@ -11,14 +11,13 @@
 //
 // The switch that fills LrvxSignal.order_type covered ten of the thirteen;
 // OCO and the two liquidity signals fell into its default and came out as
-// LRVX_SIGNAL_TYPE_MARKET with price 0 and quantity 0. Both shipped bindings
-// can emit a liquidity signal (Python through Strategy, Node through
-// SignalBuilder), so a pre-trade gate filtering on notional waved them
-// through and had nothing to tell them apart from a real market order by.
+// LRVX_SIGNAL_TYPE_MARKET with price 0 and quantity 0. A Python strategy can
+// emit a liquidity signal, so a pre-trade gate filtering on notional waved
+// them through and had nothing to tell them apart from a real market order by.
 //
 // The strategy side goes through BridgeStrategy directly because the C ABI
-// has no emitter for these three; that is the same path python/strategy_
-// bindings.h and node/src/strategy.h take.
+// has no emitter for these three; that is the same path
+// python/strategy_bindings.h takes.
 
 #include "lrvx/capi/bridge_strategy.h"
 #include "lrvx/capi/lrvx_capi.h"
@@ -196,4 +195,48 @@ TEST(CapiSignalCodesTest, EveryCodeHasAName)
   EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_PROVIDE_LIQUIDITY), "provide_liquidity");
   EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY), "withdraw_liquidity");
   EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY + 1), "unknown");
+}
+
+TEST(CapiBarCodes, GapCloseReasonCrossesTheAbiAsByteOne)
+{
+  struct BarSeen
+  {
+    int calls = 0;
+    uint8_t closeReason = 255;
+  };
+  BarSeen seen;
+
+  RunnerCtx ctx;
+  ctx.registry = lrvx_registry_create();
+  ASSERT_NE(ctx.registry, nullptr);
+  ctx.symbol = lrvx_registry_add_symbol(ctx.registry, "test", "BTC-USDT", 0.01);
+
+  LrvxStrategyCallbacks cb{};
+  cb.user_data = &seen;
+  cb.on_bar = +[](void* ud, const LrvxSymbolContext*, const LrvxBarData* bar)
+  {
+    auto* st = static_cast<BarSeen*>(ud);
+    ++st->calls;
+    st->closeReason = bar->close_reason;
+  };
+
+  uint32_t syms[] = {ctx.symbol};
+  ctx.strategy = lrvx_strategy_create(/*id=*/1, syms, 1, ctx.registry, cb);
+  ASSERT_NE(ctx.strategy, nullptr);
+
+  ctx.runner = lrvx_runner_create(ctx.registry, nullptr, nullptr);
+  ASSERT_NE(ctx.runner, nullptr);
+  lrvx_runner_add_strategy(ctx.runner, ctx.strategy);
+  lrvx_runner_start(ctx.runner);
+
+  lrvx_runner_on_bar(ctx.runner, ctx.symbol, /*bar_type=*/3 /* Renko */,
+                     /*bar_type_param=*/10, /*open=*/100.0, /*high=*/1000.0, /*low=*/100.0,
+                     /*close=*/1000.0, /*volume=*/0.0, /*buy_volume=*/0.0,
+                     /*start_time_ns=*/1'000'000'000, /*end_time_ns=*/1'000'000'000,
+                     static_cast<uint8_t>(lrvx::BarCloseReason::Gap));
+
+  ASSERT_EQ(seen.calls, 1);
+  EXPECT_EQ(seen.closeReason, 1u) << "lrvx_capi.h documents Gap as close_reason 1";
+  EXPECT_NE(seen.closeReason, static_cast<uint8_t>(lrvx::BarCloseReason::Forced))
+      << "a gap bar must not arrive wearing Forced's byte";
 }

@@ -3,35 +3,23 @@
 
 Verify that every API symbol a hand-written doc names actually exists.
 
-The generated-doc gates (`gen_indicator_docs.py`, `gen_api_index.py`,
-`check_dts_exports.py`, ...) only prove that *generated* pages match the
+The generated-doc gates (`gen_indicator_docs.py`, `gen_api_index.py`, ...)
+only prove that *generated* pages match the
 source. Hand-written prose is unchecked, and that is where whole pages
 documenting functions that never existed come from. This gate closes that
 hole by extracting API-looking references from Markdown and resolving each
-against the real binding surface:
+against the real Python surface:
 
-* **Python** — `lrvx.<Name>`, `lrvx.<Name>`, `from lrvx import X`,
-  bare `Name(...)` calls that nothing in the snippet binds, and attribute
+* `lrvx.<Name>`, `from lrvx import X`, bare `Name(...)` calls that nothing in the snippet binds, and attribute
   access on a variable whose class is known from `x = lrvx.<Class>(...)`.
   Surface: `python/lrvx/_lrvx/__init__.pyi` (`__all__` + class/def
   names), `python/lrvx/__init__.pyi`, and the pure-Python submodules
   under `python/lrvx/`.
-* **Node** — `lrvx.<name>(`, `new lrvx.<Name>(` and destructured
-  `const { A, B } = require('@lrvx/lrvx')` inside
-  ```javascript / ```js / ```ts blocks. Surface: exported names in
-  `node/index.d.ts`.
-* **Codon** — `from lrvx.<mod> import X` inside Codon blocks. Surface:
-  `class X` / `def x` in `codon/lrvx/<mod>.codon`.
-
-Blocks are classified by fence language and by the enclosing `=== "..."` tab
-label (```codon, or any block under a "Codon" tab, is Codon; ```python is
-Python), and by page path. Only a fence without a language falls back to the
-`from lrvx.<mod> import` path, for a module only one package has. QuickJS
-blocks (embedded runtime, globals only, no `node/index.d.ts`) are not
-checked here.
+Code blocks are classified by fence language. Only a fence without a language
+falls back to the `from lrvx.<mod> import` path, for a module that exists.
 
 Prose (inline code outside fences) is checked leniently: a `lrvx.X`
-reference in prose only fails when `X` exists in *no* binding surface.
+reference in prose only fails when `X` exists in *no* Python module.
 
 False positives are expected on prose that reads like an API call. Add the
 symbol to `scripts/doc_symbols_allow.txt`, one per line, each with a `#`
@@ -58,8 +46,6 @@ from typing import Dict, List, Optional, Set, Tuple
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS_DIR = REPO_ROOT / "docs"
 PY_PKG_DIR = REPO_ROOT / "python" / "lrvx"
-NODE_DTS = REPO_ROOT / "node" / "index.d.ts"
-CODON_PKG_DIR = REPO_ROOT / "codon" / "lrvx"
 ALLOWLIST_PATH = REPO_ROOT / "scripts" / "doc_symbols_allow.txt"
 
 # Generated aggregates and the generated Python API index: their contents
@@ -72,8 +58,6 @@ EXCLUDED_DOCS = {
 }
 
 PY_LANGS = {"python", "py", "python3"}
-JS_LANGS = {"js", "javascript", "node", "ts", "typescript", "jsx", "tsx"}
-CODON_LANGS = {"codon"}
 
 # The name docs use for the Python package.
 PY_ALIASES = {"lrvx"}
@@ -81,12 +65,11 @@ PY_ALIASES = {"lrvx"}
 # Fences can be longer than three characters so a block can contain a fence
 # (the doc-gates page shows a ```python block inside a ````markdown one).
 _FENCE_RE = re.compile(r"^\s*(?P<mark>`{3,}|~{3,})(?P<lang>[A-Za-z0-9_+-]*)")
-_TAB_RE = re.compile(r'^\s*(?:===|\?{3})[+!]?\s+"(?P<label>[^"]*)"')
 _INCLUDE_RE = re.compile(r'^\s*--8<--\s+".+?"\s*$')
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _FILENAME_RE = re.compile(
-    r"^[\w.*/-]+\.(?:c|h|cc|cpp|hpp|py|pyi|pyx|ts|js|mjs|cjs|json|toml|yaml"
-    r"|yml|md|txt|so|dylib|dll|codon|sh|csv|zip|lrvx|lrvxrun|def|in|lock"
+    r"^[\w.*/-]+\.(?:c|h|cc|cpp|hpp|py|pyi|pyx|json|toml|yaml"
+    r"|yml|md|txt|so|dylib|dll|sh|csv|zip|lrvx|lrvxrun|def|in|lock"
     r"|cmake|cpython-\d+-\w+\.so)$"
 )
 
@@ -96,18 +79,6 @@ _ATTR_CHAIN_RE = re.compile(
 _PY_FROM_IMPORT_RE = re.compile(
     r"^\s*from\s+(?P<mod>lrvx(?:_py)?(?:\.[\w.]+)?)\s+import\s+(?P<names>.+)$"
 )
-_JS_DESTRUCTURE_RE = re.compile(
-    r"(?:const|let|var)\s*\{(?P<names>[^}]*)\}\s*=\s*require\(\s*"
-    r"['\"]lrvx['\"]\s*\)(?!\s*\.)"
-)
-# `require('@lrvx/lrvx').composite` — the sub-namespace itself
-# has to be an export.
-_JS_NAMESPACE_RE = re.compile(
-    r"require\(\s*['\"]lrvx['\"]\s*\)\.(?P<name>\w+)"
-)
-_JS_NEW_RE = re.compile(r"new\s+lrvx\.(?P<name>[A-Za-z_]\w*)")
-_JS_CALL_RE = re.compile(r"(?<![\w.])lrvx\.(?P<name>[A-Za-z_]\w*)")
-
 _BUILTINS = set(dir(builtins))
 # Names a doc snippet may use without the snippet binding them: stdlib and
 # scientific-stack conventions, plus typing.
@@ -130,8 +101,6 @@ _AMBIENT_NAMES = {
 class Surface:
     py_modules: Dict[str, Set[str]] = field(default_factory=dict)
     py_class_members: Dict[str, Set[str]] = field(default_factory=dict)
-    node_exports: Set[str] = field(default_factory=set)
-    codon_modules: Dict[str, Set[str]] = field(default_factory=dict)
 
     @property
     def py_root(self) -> Set[str]:
@@ -141,10 +110,6 @@ class Surface:
         out: Set[str] = set()
         for names in self.py_modules.values():
             out |= names
-        out |= self.node_exports
-        for names in self.codon_modules.values():
-            out |= names
-        out |= set(self.codon_modules)
         return out
 
 
@@ -244,81 +209,9 @@ def _load_python_surface(surface: Surface) -> None:
     surface.py_modules.setdefault("_lrvx", set()).update(root_names)
 
 
-_TS_EXPORT_RE = re.compile(
-    r"^\s*export\s+(?:declare\s+)?"
-    r"(?:abstract\s+)?"
-    r"(?:class|interface|type|function|const|let|var|enum|namespace)\s+"
-    r"(?P<name>[A-Za-z_]\w*)"
-)
-
-
-def _load_node_surface(surface: Surface) -> None:
-    if not NODE_DTS.exists():
-        return
-    depth = 0
-    for line in NODE_DTS.read_text(encoding="utf-8").splitlines():
-        match = _TS_EXPORT_RE.match(line)
-        if match and depth == 0:
-            surface.node_exports.add(match.group("name"))
-        elif match and depth > 0:
-            # `export ...` inside `declare namespace lrvx { ... }` is still
-            # reachable as `lrvx.<name>`.
-            surface.node_exports.add(match.group("name"))
-        depth += line.count("{") - line.count("}")
-        depth = max(depth, 0)
-
-
-_CODON_DEF_RE = re.compile(r"^(?:class|def)\s+(?P<name>[A-Za-z_]\w*)")
-_CODON_ASSIGN_RE = re.compile(r"^(?P<name>[A-Z][A-Z0-9_]*)\s*[:=]")
-
-
-def _load_codon_surface(surface: Surface) -> None:
-    if not CODON_PKG_DIR.is_dir():
-        return
-    for path in sorted(CODON_PKG_DIR.glob("*.codon")):
-        mod = path.stem
-        names: Set[str] = set()
-        for line in path.read_text(encoding="utf-8").splitlines():
-            match = _CODON_DEF_RE.match(line)
-            if match:
-                names.add(match.group("name"))
-                continue
-            match = _CODON_ASSIGN_RE.match(line)
-            if match:
-                names.add(match.group("name"))
-            if line.startswith("from ") or line.startswith("import "):
-                names |= _codon_imported_names(line)
-        surface.codon_modules[mod] = names
-
-
-def _codon_imported_names(line: str) -> Set[str]:
-    """Names a `.codon` module re-exports.
-
-    Handles Codon's C-FFI form too: `from C import lrvx_registry_create()
-    -> cobj` binds `lrvx_registry_create`.
-    """
-    match = re.match(r"^from\s+[\w.]+\s+import\s+(?P<names>.+)$", line)
-    if not match:
-        return set()
-    names = match.group("names").strip()
-    signature = re.match(r"(?P<name>[A-Za-z_]\w*)\s*\(", names)
-    if signature:
-        # `from C import fn(arg, arg) -> ret`: the commas are parameters.
-        return {signature.group("name")}
-    out: Set[str] = set()
-    for chunk in names.split(","):
-        name = chunk.strip().strip("()").split(" as ")[-1].strip()
-        ident = re.match(r"[A-Za-z_]\w*", name)
-        if ident and ident.group(0) != "*":
-            out.add(ident.group(0))
-    return out
-
-
 def load_surface() -> Surface:
     surface = Surface()
     _load_python_surface(surface)
-    _load_node_surface(surface)
-    _load_codon_surface(surface)
     return surface
 
 
@@ -328,7 +221,7 @@ def load_surface() -> Surface:
 
 @dataclass
 class Block:
-    kind: str            # "python" | "node" | "codon" | "prose" | "skip"
+    kind: str            # "python" | "prose" | "skip"
     lang: str
     start_line: int
     lines: List[str]
@@ -338,33 +231,14 @@ class Block:
         return "\n".join(self.lines)
 
 
-def _classify(lang: str, tab: str, page: Path, body: str,
-              surface: Surface) -> str:
-    label = tab.lower()
-    rel = page.relative_to(REPO_ROOT).as_posix()
-
-    quickjs_page = rel.startswith("docs/reference/quickjs/") or \
-        rel == "docs/bindings/javascript.md"
-    if "quickjs" in label or (quickjs_page and "node" not in label):
-        return "skip"
-
-    # The Python and the Codon package are both named `lrvx`, so an import
-    # path cannot tell their snippets apart. The fence language (and the
-    # content tab, which names the binding) decides.
-    if lang in CODON_LANGS or "codon" in label:
-        return "codon"
+def _classify(lang: str, body: str, surface: Surface) -> str:
     if lang in PY_LANGS:
         return "python"
-    if lang in JS_LANGS:
-        return "node"
     if lang:
         return "skip"
-    # No language: the import path decides, but only for a module that
-    # exists in one of the two packages and not the other.
+    # No language: an import of a module that exists decides.
     mods = set(re.findall(r"^\s*from\s+lrvx\.(\w+)\s+import", body, re.MULTILINE))
-    if mods and all(m in surface.codon_modules and m not in surface.py_modules for m in mods):
-        return "codon"
-    if mods and all(m in surface.py_modules and m not in surface.codon_modules for m in mods):
+    if mods and all(m in surface.py_modules for m in mods):
         return "python"
     return "skip"
 
@@ -379,7 +253,6 @@ def _segment(page: Path, surface: Surface) -> Tuple[List[Block], List[Tuple[int,
     fence_mark = ""
     fence_start = 0
     body: List[str] = []
-    tab = ""
 
     for lineno, line in enumerate(lines, 1):
         fence = _FENCE_RE.match(line)
@@ -390,11 +263,6 @@ def _segment(page: Path, surface: Surface) -> Tuple[List[Block], List[Tuple[int,
                 fence_start = lineno
                 body = []
                 continue
-            tab_match = _TAB_RE.match(line)
-            if tab_match:
-                tab = tab_match.group("label")
-            elif line.startswith("#"):
-                tab = ""  # a heading always ends the tab group
             prose.append((lineno, line))
             continue
 
@@ -403,7 +271,7 @@ def _segment(page: Path, surface: Surface) -> Tuple[List[Block], List[Tuple[int,
                 and len(fence.group("mark")) >= len(fence_mark)):
             text = "\n".join(body)
             if not any(_INCLUDE_RE.match(b) for b in body):
-                kind = _classify(fence_lang, tab, page, text, surface)
+                kind = _classify(fence_lang, text, surface)
                 if kind != "skip":
                     blocks.append(Block(kind, fence_lang, fence_start + 1, body))
             fence_lang = None
@@ -597,7 +465,7 @@ def _instance_types(tree: ast.AST, aliases: Set[str],
 
 
 def _page_bound_names(blocks: List[Block]) -> Set[str]:
-    """Names defined anywhere in the page's Python/Codon blocks.
+    """Names defined anywhere in the page's Python blocks.
 
     Doc pages routinely define `class SMACross(...)` in one block and use it
     two blocks later; without this the second block looks like it calls an
@@ -605,7 +473,7 @@ def _page_bound_names(blocks: List[Block]) -> Set[str]:
     """
     bound: Set[str] = set()
     for block in blocks:
-        if block.kind not in ("python", "codon"):
+        if block.kind != "python":
             continue
         try:
             tree = ast.parse(block.text)
@@ -629,82 +497,15 @@ def _page_bound_names(blocks: List[Block]) -> Set[str]:
     return bound
 
 
-def _check_node_block(block: Block, page: Path, surface: Surface) -> List[Violation]:
-    out: List[Violation] = []
-    for lineno, line in enumerate(block.lines, block.start_line):
-        for match in _JS_NAMESPACE_RE.finditer(line):
-            name = match.group("name")
-            if name not in surface.node_exports:
-                out.append(Violation(
-                    page, lineno, name,
-                    f"`require('@lrvx/lrvx').{name}` — "
-                    f"node/index.d.ts declares no `{name}`"))
-        for match in _JS_DESTRUCTURE_RE.finditer(line):
-            for chunk in match.group("names").split(","):
-                name = chunk.split(":")[0].strip()
-                if name and name not in surface.node_exports:
-                    out.append(Violation(
-                        page, lineno, name,
-                        f"`{name}` is destructured from "
-                        f"'lrvx' but node/index.d.ts does "
-                        f"not export it"))
-        seen: Set[str] = set()
-        for match in list(_JS_NEW_RE.finditer(line)) + list(_JS_CALL_RE.finditer(line)):
-            name = match.group("name")
-            if name in seen:
-                continue  # `new lrvx.X` matches both patterns
-            seen.add(name)
-            if name not in surface.node_exports:
-                out.append(Violation(
-                    page, lineno, name,
-                    f"`lrvx.{name}` is not exported by node/index.d.ts"))
-    return out
-
-
-_CODON_IMPORT_RE = re.compile(
-    r"^\s*from\s+lrvx\.(?P<mod>\w+)\s+import\s+(?P<names>.+)$"
-)
-
-
-def _check_codon_block(block: Block, page: Path, surface: Surface) -> List[Violation]:
-    out: List[Violation] = []
-    for lineno, line in enumerate(block.lines, block.start_line):
-        match = _CODON_IMPORT_RE.match(line)
-        if not match:
-            continue
-        mod = match.group("mod")
-        if mod not in surface.codon_modules:
-            out.append(Violation(
-                page, lineno, f"lrvx.{mod}",
-                f"`lrvx.{mod}` — no codon/lrvx/{mod}.codon"))
-            continue
-        members = surface.codon_modules[mod]
-        for chunk in match.group("names").split("#")[0].split(","):
-            name = chunk.strip().strip("()").split(" as ")[0].strip()
-            if not name or name == "*":
-                continue
-            if name not in members:
-                out.append(Violation(
-                    page, lineno, name,
-                    f"`from lrvx.{mod} import {name}` — "
-                    f"codon/lrvx/{mod}.codon defines no {name}"))
-    return out
-
-
 def _check_prose(prose: List[Tuple[int, str]], page: Path,
                  surface: Surface) -> List[Violation]:
     """Lenient: only flag `lrvx.X` in inline code that exists nowhere."""
     out: List[Violation] = []
-    rel = page.relative_to(REPO_ROOT).as_posix()
-    if rel.startswith("docs/reference/quickjs/") or rel == "docs/bindings/javascript.md":
-        # `lrvx` there is the QuickJS global namespace, whose surface lives
-        # in quickjs/lrvx/*.js and is not modelled by this gate.
-        return out
     known = surface.any_surface()
     for lineno, line in prose:
         for code in _INLINE_CODE_RE.findall(line):
             if _FILENAME_RE.match(code.strip()):
-                continue  # `lrvx.toml`, `lrvx.d.ts`, `lrvx.cpp`: not APIs
+                continue  # `lrvx.toml`, `lrvx.cpp`: not APIs
             for match in _ATTR_CHAIN_RE.finditer(code):
                 if match.group("root") not in PY_ALIASES:
                     continue
@@ -713,8 +514,8 @@ def _check_prose(prose: List[Tuple[int, str]], page: Path,
                     continue
                 out.append(Violation(
                     page, lineno, f"lrvx.{head}",
-                    f"`{match.group('root')}.{head}` appears in no binding "
-                    f"surface (Python / Node / Codon)"))
+                    f"`{match.group('root')}.{head}` appears nowhere in "
+                    f"the Python surface"))
     return out
 
 
@@ -749,7 +550,7 @@ def _allowed(violation: Violation, allowlist: Set[str]) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Check that API symbols named in hand-written docs "
-                    "exist in the Python / Node / Codon surface."
+                    "exist in the Python surface."
     )
     parser.add_argument("--quiet", action="store_true",
                         help="only print failures")
@@ -763,11 +564,6 @@ def main() -> int:
         print("::error::empty Python surface — is "
               "python/lrvx/_lrvx/__init__.pyi missing?", file=sys.stderr)
         return 1
-    if not surface.node_exports:
-        print("::error::empty Node surface — is node/index.d.ts missing?",
-              file=sys.stderr)
-        return 1
-
     allowlist = _load_allowlist()
     pages = sorted(p for p in DOCS_DIR.rglob("*.md") if p not in EXCLUDED_DOCS)
 
@@ -780,10 +576,6 @@ def main() -> int:
         for block in blocks:
             if block.kind == "python":
                 found += _check_python_block(block, page, surface, page_bound)
-            elif block.kind == "node":
-                found += _check_node_block(block, page, surface)
-            elif block.kind == "codon":
-                found += _check_codon_block(block, page, surface)
         found += _check_prose(prose, page, surface)
         for violation in found:
             if _allowed(violation, allowlist):
@@ -803,8 +595,8 @@ def main() -> int:
     rc = 0
     if violations:
         rc = 1
-        print(f"::error::{len(violations)} doc symbol(s) do not exist in any "
-              f"binding surface:", file=sys.stderr)
+        print(f"::error::{len(violations)} doc symbol(s) do not exist in the "
+              f"Python surface:", file=sys.stderr)
         for violation in sorted(violations, key=lambda v: (str(v.page), v.line)):
             rel = violation.page.relative_to(REPO_ROOT).as_posix()
             print(f"::error file={rel},line={violation.line}::"
@@ -815,9 +607,7 @@ def main() -> int:
 
     if not args.quiet:
         print(f"Resolved doc symbols across {len(pages)} pages against "
-              f"{len(surface.py_root)} Python names, "
-              f"{len(surface.node_exports)} Node exports, "
-              f"{len(surface.codon_modules)} Codon modules "
+              f"{len(surface.py_root)} Python names "
               f"({allowed_hits} allowlisted hit(s)).")
         if rc == 0:
             print("OK: every API symbol named in the docs exists.")

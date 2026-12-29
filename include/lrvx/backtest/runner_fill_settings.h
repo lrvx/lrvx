@@ -22,13 +22,10 @@ namespace lrvx
 
 class LatencyModel;
 
-/// The executor settings the binding runners (Python BacktestRunner, the C
-/// API's lrvx_backtest_runner_create_with_fill_settings, Node and Codon on
-/// top of it) take as arguments. Every field is a BacktestConfig field and
-/// means what it means there; applyTo() writes them into a config after
-/// checking them, so each binding refuses the same inputs with the same
-/// message. The messages name the fields by the snake_case keyword the
-/// bindings document.
+/// The executor settings the Python BacktestRunner takes as arguments. Every
+/// field is a BacktestConfig field and means what it means there; applyTo()
+/// writes them into a config after checking them. The messages name the
+/// fields by the snake_case keyword Python documents.
 ///
 /// The defaults are BacktestConfig's defaults: a runner built from a
 /// default RunnerFillSettings fills exactly like one built without it.

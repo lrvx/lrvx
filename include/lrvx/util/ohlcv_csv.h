@@ -33,11 +33,6 @@ enum class CsvColumns
   CloseOnly,
   Ohlcv
 };
-enum class CsvHeader
-{
-  Skip,
-  Detect
-};
 
 struct OhlcvCsvRow
 {
@@ -125,7 +120,7 @@ inline double csvNumber(const std::string& field, const char* name, bool volume 
 // Read only the columns the caller uses, but check the width first: a missing
 // close must never shift the volume into its place. Ignore trailing columns.
 template <typename OnBar>
-void readOhlcvCsv(const std::string& path, CsvColumns columns, CsvHeader header, OnBar&& onBar)
+void readOhlcvCsv(const std::string& path, CsvColumns columns, OnBar&& onBar)
 {
   errno = 0;
   std::ifstream input{path};
@@ -145,7 +140,6 @@ void readOhlcvCsv(const std::string& path, CsvColumns columns, CsvHeader header,
   std::array<std::string, 6> fields;
   std::size_t lineNo = 0;
   std::size_t required = 6;
-  bool detectHeader = header == CsvHeader::Detect;
   while (std::getline(input, line))
   {
     ++lineNo;
@@ -169,26 +163,14 @@ void readOhlcvCsv(const std::string& path, CsvColumns columns, CsvHeader header,
       }
       rest.remove_prefix(comma + 1);
     }
-    // Skip consumes physical line 1, even when the blank-line check above
-    // already skipped it. Detect examines the first nonempty line.
-    if (lineNo == 1 && header == CsvHeader::Skip)
+    // The header is physical line 1, even when that line is blank.
+    if (lineNo == 1)
     {
       if (columns == CsvColumns::CloseOnly && count == 5)
       {
         required = 5;
       }
       continue;
-    }
-    if (detectHeader)
-    {
-      detectHeader = false;
-      // QuickJS also accepts headerless files. Do not mistake a numeric
-      // timestamp that overflowed for a header.
-      const auto& ts = fields[0];
-      if (!ts.empty() && ts.find_first_not_of("+-.0123456789") != std::string::npos)
-      {
-        continue;
-      }
     }
 
     OhlcvCsvRow row;
@@ -213,7 +195,7 @@ void readOhlcvCsv(const std::string& path, CsvColumns columns, CsvHeader header,
     }
     catch (const std::logic_error& e)
     {
-      // A byte limit can split a UTF-8 sequence. Bindings must still be
+      // A byte limit can split a UTF-8 sequence. Python must still be
       // able to decode the diagnostic, even for an arbitrary input encoding.
       auto excerpt = line.substr(0, 120);
       for (char& c : excerpt)

@@ -57,13 +57,11 @@ exec.setSymbolSlippage(kBtcUsd,
                        {SlippageModel::FIXED_TICKS, 3, Price::fromDouble(0.25), 0.0, 0.0});
 ```
 
-## Bindings
+## Python
 
-| Language | Entry point |
-|----------|-------------|
-| Python | `SimulatedExecutor.set_default_slippage(model, ticks, tick_size, bps, impact_coeff)` / `set_symbol_slippage(symbol, ...)` |
-| C API | `lrvx_simulated_executor_set_default_slippage(exec, model, ticks, tick_size, bps, impact)` |
-| Codon | `SimulatedExecutor.set_default_slippage(model, ticks, tick_size, bps, impact_coeff)` |
-| JavaScript | `executor.setDefaultSlippage("fixed_bps", 0, 0, 5.0, 0)` |
+```python
+executor.set_default_slippage("fixed_bps", bps=5.0)
+executor.set_symbol_slippage(symbol, "fixed_ticks", ticks=3, tick_size=0.25)
+```
 
-All bindings accept the same model values (`none`, `fixed_ticks`, `fixed_bps`, `volume_impact`) either as strings (Python, JS, Codon enum constants) or as the `LrvxSlippageModel` enum in the C API. Pass `tick_size = 0.0` for `NONE` / `FIXED_BPS` / `VOLUME_IMPACT`; it is only meaningful for `FIXED_TICKS`.
+`model` is one of `"none"`, `"fixed_ticks"`, `"fixed_bps"`, `"volume_impact"`. The other arguments are `ticks`, `tick_size`, `bps` and `impact_coeff`, all 0 by default. `tick_size` is only meaningful for `"fixed_ticks"`.

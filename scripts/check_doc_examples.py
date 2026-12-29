@@ -5,12 +5,8 @@ Run every executable doc example so the `--8<--` include pattern is
 load-bearing: docs that inline a real file under `docs/examples/` go red the
 moment that file stops working.
 
-What it does:
-
-* `docs/examples/*.py` — execute with this interpreter, fail on non-zero
-  exit. Entries in `SKIP_PY` are skipped with a printed reason.
-* `docs/examples/*.js` — `node --check` (syntax only; running them needs the
-  built NAPI addon). Skipped with a notice when `node` is not on PATH.
+What it does: execute every `docs/examples/*.py` with this interpreter and
+fail on a non-zero exit. Entries in `SKIP_PY` are skipped with a printed reason.
 
 The Python extension `lrvx` is a compiled artifact. When it is not
 importable (a docs-only CI job, or a fresh checkout with no build), the
@@ -47,8 +43,6 @@ SKIP_PY: Dict[str, str] = {
         "opens a live websocket via ccxt.pro — needs network and, for the "
         "private streams, exchange credentials",
 }
-
-SKIP_JS: Dict[str, str] = {}
 
 # Per-example wall clock. Examples are backtests over small fixtures; a
 # minute is already pathological and means the example hung.
@@ -90,8 +84,7 @@ def _fail(path: Path, message: str, detail: str = "") -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Execute docs/examples/*.py and syntax-check "
-                    "docs/examples/*.js."
+        description="Execute docs/examples/*.py."
     )
     parser.add_argument("--require-runtime", action="store_true",
                         help="fail if lrvx cannot be imported instead of "
@@ -109,7 +102,6 @@ def main() -> int:
     notices: List[str] = []
 
     py_files = sorted(EXAMPLES_DIR.glob("*.py"))
-    js_files = sorted(EXAMPLES_DIR.glob("*.js"))
 
     runtime = _runtime_available(env)
     if not runtime:
@@ -165,27 +157,6 @@ def main() -> int:
                 proc.stderr or proc.stdout,
             ))
 
-    node = _which("node")
-    checked_js = 0
-    if node is None:
-        notices.append("::notice::node not on PATH — skipped `node --check` "
-                       "for docs/examples/*.js")
-    else:
-        for path in js_files:
-            if path.name in SKIP_JS:
-                if not args.quiet:
-                    print(f"SKIP {path.name}: {SKIP_JS[path.name]}")
-                continue
-            proc = subprocess.run(
-                [node, "--check", str(path)],
-                cwd=REPO_ROOT, capture_output=True, text=True,
-                timeout=TIMEOUT_S,
-            )
-            checked_js += 1
-            if proc.returncode != 0:
-                failures.append(_fail(
-                    path, "node --check failed", proc.stderr or proc.stdout))
-
     rc = 0
     for notice in notices:
         print(notice)
@@ -199,16 +170,10 @@ def main() -> int:
     if not args.quiet:
         print(f"Python examples: {executed} executed, {syntax_only} "
               f"syntax-checked, {skipped} skipped "
-              f"({len(py_files)} total). JS examples: {checked_js} "
-              f"node --check'ed ({len(js_files)} total).")
+              f"({len(py_files)} total).")
         if rc == 0:
             print("OK: every doc example is healthy.")
     return rc
-
-
-def _which(binary: str) -> str | None:
-    from shutil import which
-    return which(binary)
 
 
 if __name__ == "__main__":

@@ -2,18 +2,16 @@
 """Mutation harness for the negative-best-quote fix (bestBid/bestAsk deriving
 the tick from the ladder index instead of reading a cached tick and testing
 its sign; the C API _opt trio that separates "no quote" from a price of
-exactly 0.0; QuickJS returning null instead of 0.0 for no quote).
+exactly 0.0).
 
 A test that passes proves nothing on its own; what it has to do is fail when
 the code it covers is wrong. This script breaks the fix one piece at a time,
 in the source, and checks that a test goes red.
 
-Three areas, three kinds of primary target:
+Two areas, two primary targets:
 
     include/lrvx/book/nlevel_order_book.h   -> test_nlevel_order_book_negative_prices
-    src/capi/lrvx_capi.cpp,
-    include/lrvx/capi/lrvx_capi.h           -> test_capi_negative_book
-    src/quickjs/js_bindings.cpp             -> test_quickjs
+    src/capi/lrvx_capi.cpp                  -> test_capi_negative_book
 
 Every mutation runs its primary target first: a narrow gtest filter naming
 the test expected to catch it, falling back to the whole binary if the
@@ -26,14 +24,8 @@ check, only a repeat of the control run):
 
     book mutations  -> test_nlevel_order_book, test_nlevel_order_book_window,
                         test_nlevel_order_book_model, test_nlevel_tick_rounding,
-                        test_capi_negative_book, test_capi_infra
-    capi mutations   -> test_capi_infra
-    quickjs mutation -> (nothing else in the tree touches js_bindings.cpp)
-
-test_capi_book and test_capi_strategy, named in the task brief, are not
-build targets in this tree (grep tests/CMakeLists.txt); test_capi_infra is
-the actual binary exercising lrvx_book_*/lrvx_strategy_* through the C API
-and stands in for both.
+                        test_capi_negative_book
+    capi mutations   -> test_capi_book_snapshot
 
 Every run is honest about the build: the mutated file's hash is printed
 before and after, the primary target's own object files are deleted so
@@ -55,13 +47,7 @@ Usage:
 The build directory is expected to be configured already:
 
     cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLRVX_BUILD_TESTS=ON \
-          -DLRVX_BUILD_CAPI=ON -DLRVX_NATIVE=OFF -DLRVX_BUILD_QUICKJS=ON
-
-(LRVX_BUILD_QUICKJS=ON is not part of the task's baseline build line, but is
-needed to compile test_quickjs at all -- src/quickjs is not built without it.
-Every mutation here still applies with LRVX_BUILD_QUICKJS left OFF; the two
-quickjs-* mutations just have no target to run against and are skipped, not
-counted as survivors.)
+          -DLRVX_BUILD_CAPI=ON -DLRVX_NATIVE=OFF
 """
 
 from __future__ import annotations
@@ -85,29 +71,22 @@ TEST_TIMEOUT = 60
 
 BOOK = "include/lrvx/book/nlevel_order_book.h"
 CAPI_CPP = "src/capi/lrvx_capi.cpp"
-CAPI_H = "include/lrvx/capi/lrvx_capi.h"
-JS_BINDINGS = "src/quickjs/js_bindings.cpp"
 
 NLEVEL_NEG = "test_nlevel_order_book_negative_prices"
 CAPI_NEG = "test_capi_negative_book"
-QUICKJS = "test_quickjs"
 
 # The book sweep: every binary that includes nlevel_order_book.h, directly or
-# (for the two capi ones) via lrvx_capi.cpp. test_capi_book / test_capi_strategy
-# from the task brief do not exist in this tree -- test_capi_infra is the real
-# binary covering lrvx_book_*/lrvx_strategy_*.
+# via lrvx_capi.cpp.
 BOOK_SWEEP = [
     "test_nlevel_order_book",
     "test_nlevel_order_book_window",
     "test_nlevel_order_book_model",
     "test_nlevel_tick_rounding",
     "test_capi_negative_book",
-    "test_capi_infra",
 ]
 # The capi sweep: binaries that link lrvx_capi and exercise the strategy-side
 # book accessors, minus the primary target itself.
-CAPI_SWEEP = ["test_capi_infra"]
-QUICKJS_SWEEP: list[str] = []
+CAPI_SWEEP = ["test_capi_book_snapshot"]
 
 
 @dataclass
@@ -123,9 +102,6 @@ class Mutation:
     expected_occurrences: int = 1
     sweep: list[str] = field(default_factory=list)
     equivalent_reason: str | None = None
-    # Set when the primary target's binary does not exist under the
-    # configured build (quickjs mutations when LRVX_BUILD_QUICKJS=OFF).
-    optional_binary: bool = False
 
 
 MUTATIONS: list[Mutation] = [
@@ -483,18 +459,6 @@ MUTATIONS: list[Mutation] = [
     # C API: lrvx_capi.cpp / lrvx_capi.h
     # ========================================================================
     Mutation(
-        name="capi-macro-removed",
-        why="LRVX_HAS_OPTIONAL_RAW_BEST_QUOTE is removed from lrvx_capi.h, the "
-            "header the test includes, so the acceptance case compiles its "
-            "#else branch (an explicit FAIL())",
-        file=CAPI_H,
-        old="#define LRVX_HAS_OPTIONAL_RAW_BEST_QUOTE 1",
-        new="/* LRVX_HAS_OPTIONAL_RAW_BEST_QUOTE removed by mutation */",
-        primary=CAPI_NEG,
-        gtest_filter="CapiNegativeBook.StrategyRawBestQuotesSeparateNoQuoteFromAPriceOfZero",
-        sweep=CAPI_SWEEP,
-    ),
-    Mutation(
         name="capi-bid-opt-flag-inverted",
         why="lrvx_best_bid_raw_opt returns 1 for an empty side and 0 for a "
             "present one -- the presence flag inverted",
@@ -662,75 +626,6 @@ MUTATIONS: list[Mutation] = [
         gtest_filter="CapiNegativeBook.StrategyRawBestQuotesSeparateNoQuoteFromAPriceOfZero",
         sweep=CAPI_SWEEP,
     ),
-
-    # ========================================================================
-    # QuickJS: src/quickjs/js_bindings.cpp
-    # ========================================================================
-    Mutation(
-        name="quickjs-best-bid-zero-not-null",
-        why="js_best_bid returns the JS number 0.0 instead of JS_NULL when "
-            "there is no quote -- back to the bug the fix removed. No test in "
-            "the tree calls the strategy-level symbol.bestBid()/bestAsk()/"
-            "midPrice() JS wrappers (test_quickjs only exercises the unrelated "
-            "window-snapshot book.bestBid(n) method), so nothing catches it",
-        file=JS_BINDINGS,
-        old="""static JSValue js_best_bid(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
-{
-  GET_HANDLE_OR_THROW(ctx, argv);
-  uint32_t sym = toUint32(ctx, argv[1]);
-  int64_t raw = 0;
-  if (!lrvx_best_bid_raw_opt(h, sym, &raw))
-  {
-    return JS_NULL;
-  }
-  return JS_NewFloat64(ctx, lrvx_price_to_double(raw));
-}""",
-        new="""static JSValue js_best_bid(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
-{
-  GET_HANDLE_OR_THROW(ctx, argv);
-  uint32_t sym = toUint32(ctx, argv[1]);
-  int64_t raw = 0;
-  if (!lrvx_best_bid_raw_opt(h, sym, &raw))
-  {
-    return JS_NewFloat64(ctx, 0.0);
-  }
-  return JS_NewFloat64(ctx, lrvx_price_to_double(raw));
-}""",
-        primary=QUICKJS,
-        sweep=QUICKJS_SWEEP,
-        optional_binary=True,
-    ),
-    Mutation(
-        name="quickjs-mid-price-zero-not-null",
-        why="js_mid_price returns 0.0 instead of JS_NULL when there is no "
-            "quote -- same hole as the bid mutation above, on midPrice()",
-        file=JS_BINDINGS,
-        old="""static JSValue js_mid_price(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
-{
-  GET_HANDLE_OR_THROW(ctx, argv);
-  uint32_t sym = toUint32(ctx, argv[1]);
-  int64_t raw = 0;
-  if (!lrvx_mid_price_raw_opt(h, sym, &raw))
-  {
-    return JS_NULL;
-  }
-  return JS_NewFloat64(ctx, lrvx_price_to_double(raw));
-}""",
-        new="""static JSValue js_mid_price(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
-{
-  GET_HANDLE_OR_THROW(ctx, argv);
-  uint32_t sym = toUint32(ctx, argv[1]);
-  int64_t raw = 0;
-  if (!lrvx_mid_price_raw_opt(h, sym, &raw))
-  {
-    return JS_NewFloat64(ctx, 0.0);
-  }
-  return JS_NewFloat64(ctx, lrvx_price_to_double(raw));
-}""",
-        primary=QUICKJS,
-        sweep=QUICKJS_SWEEP,
-        optional_binary=True,
-    ),
 ]
 
 
@@ -764,14 +659,6 @@ class BuildFailed(Exception):
         super().__init__(f"rebuild of {target} failed")
         self.target = target
         self.output = output
-
-
-def target_exists(target: str) -> bool:
-    result = subprocess.run(
-        [CMAKE, "--build", str(BUILD), "--target", "help"],
-        capture_output=True, text=True, timeout=60, cwd=REPO,
-    )
-    return f"... {target}" in result.stdout
 
 
 def rebuild(target: str) -> str:
@@ -922,8 +809,7 @@ def main() -> int:
     if args.list:
         for m in MUTATIONS:
             eq = "  [equivalence claimed]" if m.equivalent_reason else ""
-            opt = "  [optional binary]" if m.optional_binary else ""
-            print(f"{m.name:<42} {m.file}  ->  {m.primary}{eq}{opt}")
+            print(f"{m.name:<42} {m.file}  ->  {m.primary}{eq}")
         return 0
 
     if not (BUILD / "CMakeCache.txt").is_file():
@@ -936,17 +822,6 @@ def main() -> int:
     selected = [m for m in MUTATIONS if not args.only or m.name in args.only]
     if not selected:
         raise SystemExit(f"no mutation matches {args.only}")
-
-    quickjs_available = (BIN_DIR / QUICKJS).is_file()
-    if not quickjs_available:
-        for m in selected:
-            if m.optional_binary:
-                print(f"[{m.name}] skipped -- {QUICKJS} was not built "
-                      f"(configure with -DLRVX_BUILD_QUICKJS=ON to include it)")
-        selected = [m for m in selected if not m.optional_binary]
-
-    if not selected:
-        raise SystemExit("nothing left to run")
 
     targets = sorted({m.primary for m in selected} | {t for m in selected for t in m.sweep})
 

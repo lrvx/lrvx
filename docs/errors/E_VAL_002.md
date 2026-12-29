@@ -1,13 +1,13 @@
 ---
 code: E_VAL_002
-title: Invalid argument to a binding constructor or function
+title: Invalid argument to a constructor or function
 severity: error
 since: 0.5.7
 ---
 
-# E_VAL_002 — Invalid argument to a binding constructor or function
+# E_VAL_002 — Invalid argument to a constructor or function
 
-A value passed into a lrvx binding fell outside the accepted range.
+A value passed into lrvx fell outside the accepted range.
 Common cases:
 
 - A latency model was constructed with a negative mean, stddev, or
@@ -29,29 +29,15 @@ value before construction. A negative latency mean is almost always a
 unit-conversion bug; an empty empirical sampler usually means the
 calibration step ran on no data.
 
-=== "Python"
+```python
+from lrvx.latency_models import GaussianLatency
 
-    ```python
-    from lrvx.latency_models import GaussianLatency
+# Bad — stddev cannot be negative.
+# GaussianLatency(feed_mean_ns=1000, feed_stddev_ns=-200, seed=42)
 
-    # Bad — stddev cannot be negative.
-    # GaussianLatency(feed_mean_ns=1000, feed_stddev_ns=-200, seed=42)
-
-    # Good.
-    GaussianLatency(feed_mean_ns=1000, feed_stddev_ns=200, seed=42)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    // Bad — feedNs cannot be negative.
-    // new lrvx.ConstantLatency({ feedNs: -1 });
-
-    // Good.
-    new lrvx.ConstantLatency({ feedNs: 100 });
-    ```
+# Good.
+GaussianLatency(feed_mean_ns=1000, feed_stddev_ns=200, seed=42)
+```
 
 ## Common causes
 

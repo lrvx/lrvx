@@ -42,7 +42,7 @@ public:
 `SymbolContext::avgEntryPrice` before each handler call, and
 `SymbolContext::unrealizedPnl()` is built on the entry price.
 A manager that reports nothing leaves the context's unrealized PnL empty, which
-surfaces as `NaN` through every binding. Substituting zero for the entry price
+surfaces as `NaN` in Python. Substituting zero for the entry price
 instead reports the position's whole notional as profit, which is what the
 field did before there was a method to ask.
 

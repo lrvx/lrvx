@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
-# Rehearse, by hand, the install-and-import gate that node-publish.yml and
-# python-wheels.yml now run before publishing. Takes an already-built npm
-# tarball (`npm pack` output), an already-built Python wheel, and/or an
-# already-built Python sdist; this script does not build any of them -- it
-# only proves that what would go to the registry actually installs and
-# loads on this machine.
-#
-# This is the check that would have caught the flat prebuilds/lrvx_node.node
-# bug: every npm publish since 0.7.1 shipped a package whose prebuilds/
-# directory held one file that overwrote all three platform artifacts on
-# download, while node/index.js requires prebuilds/<platform>-<arch>/..., so
-# `require('@lrvx/lrvx')` failed on every install. Nothing in the
-# old workflow ever ran that require -- publish went straight from
-# download-artifact to `npm publish`.
+# Rehearse, by hand, the install-and-import gate that python-wheels.yml runs
+# before publishing. Takes an already-built Python wheel and/or an
+# already-built Python sdist; this script builds neither -- it only proves
+# that what would go to the registry actually installs and loads on this
+# machine.
 #
 # --sdist is the slow one: it runs a real source build (cmake configures the
 # whole project and compiles the core plus the extension), which is the only
@@ -20,29 +11,23 @@
 # populated.
 #
 # Usage:
-#   scripts/check_published_package.sh --npm-tarball PATH [--wheel PATH]
-#   scripts/check_published_package.sh --wheel PATH [--npm-tarball PATH]
+#   scripts/check_published_package.sh --wheel PATH [--sdist PATH]
 #   scripts/check_published_package.sh --sdist PATH
 #
-# At least one of --npm-tarball / --wheel / --sdist is required. Exit status
-# is nonzero if any requested check fails.
+# At least one of --wheel / --sdist is required. Exit status is nonzero if any
+# requested check fails.
 set -euo pipefail
 
-npm_tarball=""
 wheel_path=""
 sdist_path=""
 
 usage() {
-  echo "usage: $0 [--npm-tarball PATH] [--wheel PATH] [--sdist PATH]" >&2
+  echo "usage: $0 [--wheel PATH] [--sdist PATH]" >&2
   exit 2
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --npm-tarball)
-      npm_tarball="$2"
-      shift 2
-      ;;
     --wheel)
       wheel_path="$2"
       shift 2
@@ -61,7 +46,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$npm_tarball" && -z "$wheel_path" && -z "$sdist_path" ]]; then
+if [[ -z "$wheel_path" && -z "$sdist_path" ]]; then
   usage
 fi
 
@@ -83,44 +68,6 @@ assert lrvx.SLIPPAGE_NONE == 0
 assert sid is not None
 print(sys.argv[1], "OK: import + SymbolRegistry.add_symbol() ->", sid)
 '
-
-check_npm_tarball() {
-  local tarball="$1"
-  if [[ ! -f "$tarball" ]]; then
-    echo "::error::npm tarball not found: $tarball" >&2
-    return 1
-  fi
-  tarball="$(cd -- "$(dirname -- "$tarball")" && pwd)/$(basename -- "$tarball")"
-
-  local work
-  work=$(mktemp -d)
-  trap 'rm -rf "$work"' RETURN
-
-  echo "[npm-check] installing $(basename "$tarball") into a clean directory..."
-  (
-    cd "$work"
-    npm init -y >/dev/null
-    npm install "$tarball" >/dev/null
-  )
-
-  echo "[npm-check] requiring the package and calling into the native addon..."
-  if ! node -e "
-    const lrvx = require('$work/node_modules/@lrvx/lrvx');
-    const pkgVersion = require('$work/node_modules/@lrvx/lrvx/package.json').version;
-    if (lrvx.version() !== pkgVersion) {
-      throw new Error('lrvx.version() is ' + lrvx.version() + ', package.json says ' + pkgVersion);
-    }
-    const reg = new lrvx.SymbolRegistry();
-    const sym = reg.addSymbol('bybit', 'BTCUSDT', 0.01);
-    if (sym === undefined || sym === null) {
-      throw new Error('native addon call returned nothing');
-    }
-    console.log('[npm-check] OK: require() + SymbolRegistry.addSymbol() ->', sym);
-  "; then
-    echo "::error::npm package failed to load or call the native addon" >&2
-    return 1
-  fi
-}
 
 check_wheel() {
   local wheel="$1"
@@ -196,12 +143,6 @@ check_sdist() {
     return 1
   fi
 }
-
-if [[ -n "$npm_tarball" ]]; then
-  if ! check_npm_tarball "$npm_tarball"; then
-    fail=1
-  fi
-fi
 
 if [[ -n "$wheel_path" ]]; then
   if ! check_wheel "$wheel_path"; then

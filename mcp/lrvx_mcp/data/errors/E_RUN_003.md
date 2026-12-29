@@ -14,20 +14,23 @@ a list, a non-dict mapping — fails fast.
 
 ## How to fix
 
-=== "Python"
+```python
+class MyStrategy(lrvx.Strategy):
+    def __init__(self, fast, slow):
+        super().__init__([btc])
+        self.fast, self.slow = lrvx.SMA(fast), lrvx.SMA(slow)
 
-    ```python
-    def factory(params):
-        fast, slow = int(params[0]), int(params[1])
-        if fast >= slow:
-            # Skip invalid combinations by returning an empty / zero
-            # stats dict (still a dict).
-            return {"sharpe_ratio": 0.0, "return_pct": 0.0, "total_trades": 0}
+def factory(params):
+    fast, slow = int(params[0]), int(params[1])
+    if fast >= slow:
+        # Skip invalid combinations by returning an empty / zero
+        # stats dict (still a dict).
+        return {"sharpe_ratio": 0.0, "return_pct": 0.0, "total_trades": 0}
 
-        bt = lrvx.BacktestRunner(reg, 0.0004, 10_000)
-        bt.set_strategy(MyStrategy(fast, slow))
-        return bt.run_csv("data.csv", symbol="BTCUSDT")  # ← dict
-    ```
+    bt = lrvx.BacktestRunner(reg, 0.0004, 10_000)
+    bt.set_strategy(MyStrategy(fast, slow))
+    return bt.run_csv("data.csv", symbol="BTCUSDT")  # ← dict
+```
 
 The grid runner reads `factory(params)`, expects `dict`, builds the
 result row, and moves on. If your factory throws, the exception

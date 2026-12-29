@@ -39,12 +39,12 @@ def test_round_trip_signal_order_fill() -> None:
         str(out),
         strategy_id="ratio-cross",
         strategy_hash="sha256:test",
-        run_started_ns=1_700_000_000_000_000_000,
+        run_started_ns=1_700_000_000_000_000_001,
         tape_refs=refs,
     )
     rec.write_signal(
-        run_ts_ns=1_700_000_000_100_000_000,
-        feed_ts_ns=1_700_000_000_099_000_000,
+        run_ts_ns=1_700_000_000_100_000_001,
+        feed_ts_ns=1_700_000_000_099_000_001,
         signal_id=42,
         flags=lrvx._lrvx.SIGNAL_FLAG_ENTER,
         strength_raw=75_000_000,
@@ -53,8 +53,8 @@ def test_round_trip_signal_order_fill() -> None:
         payload=b'{"src":"ETH","dst":"BTC"}',
     )
     rec.write_order_event(
-        run_ts_ns=1_700_000_000_200_000_000,
-        feed_ts_ns=1_700_000_000_099_000_000,
+        run_ts_ns=1_700_000_000_200_000_001,
+        feed_ts_ns=1_700_000_000_099_000_001,
         order_id=7,
         parent_signal_id=42,
         price_raw=50_000_00000000,
@@ -67,8 +67,8 @@ def test_round_trip_signal_order_fill() -> None:
         reason="",
     )
     rec.write_fill(
-        run_ts_ns=1_700_000_000_300_000_000,
-        feed_ts_ns=1_700_000_000_250_000_000,
+        run_ts_ns=1_700_000_000_300_000_001,
+        feed_ts_ns=1_700_000_000_250_000_001,
         order_id=7,
         fill_id=12345,
         price_raw=50_000_00000000,
@@ -78,16 +78,20 @@ def test_round_trip_signal_order_fill() -> None:
         side=0,
         liquidity=FillLiquidity.MAKER,
     )
-    rec.set_run_ended_ns(1_700_000_000_400_000_000)
+    rec.set_run_ended_ns(1_700_000_000_400_000_001)
     rec.close()
 
     reader = TraceReader(str(out))
+    # Odd nanosecond counts: a float64 anywhere on the way would round them.
     assert reader.strategy_id == "ratio-cross"
-    assert reader.run_ended_ns == 1_700_000_000_400_000_000
+    assert reader.run_started_ns == 1_700_000_000_000_000_001
+    assert reader.run_ended_ns == 1_700_000_000_400_000_001
     assert reader.tape_refs[0]["path"] == "BTCUSDT.lrvx"
 
     sigs = reader.read_all_signals()
     assert len(sigs) == 1
+    assert sigs[0]["run_ts_ns"] == 1_700_000_000_100_000_001
+    assert sigs[0]["feed_ts_ns"] == 1_700_000_000_099_000_001
     assert sigs[0]["signal_id"] == 42
     assert sigs[0]["name"] == "ratio-cross"
     assert sigs[0]["symbol_ids"] == [1, 2]
@@ -95,12 +99,16 @@ def test_round_trip_signal_order_fill() -> None:
 
     orders = reader.read_all_order_events()
     assert len(orders) == 1
+    assert orders[0]["run_ts_ns"] == 1_700_000_000_200_000_001
+    assert orders[0]["feed_ts_ns"] == 1_700_000_000_099_000_001
     assert orders[0]["order_id"] == 7
     assert orders[0]["parent_signal_id"] == 42
     assert orders[0]["event_kind"] == int(OrderEventKind.SUBMIT)
 
     fills = reader.read_all_fills()
     assert len(fills) == 1
+    assert fills[0]["run_ts_ns"] == 1_700_000_000_300_000_001
+    assert fills[0]["feed_ts_ns"] == 1_700_000_000_250_000_001
     assert fills[0]["fill_id"] == 12345
     assert fills[0]["liquidity"] == int(FillLiquidity.MAKER)
 

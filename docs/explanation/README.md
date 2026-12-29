@@ -1,6 +1,6 @@
 # Explanation
 
-Understand concepts and design decisions behind lrvx. These pages are language-agnostic; code samples use tabs where they help.
+Understand concepts and design decisions behind lrvx. They apply to Python and C++ alike; code samples use tabs where they help.
 
 ## Overview
 
@@ -37,4 +37,4 @@ Understand concepts and design decisions behind lrvx. These pages are language-a
 
 ## A note on language
 
-Some explanation pages — Disruptor Pattern, Memory Model — describe internals of the C++ engine itself. Code in those pages is C++ because that *is* the implementation. If you only use the Python, Node.js, or Codon bindings you can read them as background; the bindings expose the relevant behaviour through their own APIs without you needing to touch C++.
+Some explanation pages — Disruptor Pattern, Memory Model — describe internals of the C++ engine itself. Code in those pages is C++ because that *is* the implementation. If you only use Python you can read them as background; the Python API gives you the same behaviour without touching C++.

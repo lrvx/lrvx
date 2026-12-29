@@ -1,6 +1,6 @@
 # Realistic backtest fills
 
-Configure a backtest with realistic execution: slippage on market orders, queue simulation for limit orders, and an exported equity curve. Same model in every binding.
+Configure a backtest with realistic execution: slippage on market orders, queue simulation for limit orders, and an exported equity curve.
 
 ## What the fill model does before you configure anything
 
@@ -14,7 +14,7 @@ These rules hold in every backtest, with or without a slippage profile or a queu
 | A triggered stop or target cannot fill better than its trigger | It may fill worse — a sell stop armed at 95 on a bar that traded to 90 still books 90 — but a take-profit armed at 105 books 105, not the bar's high. |
 | A queue model fills on bars | A bar that trades strictly through a resting limit's price fills the order. A bar that only touches the price fills nothing; without a queue model a touch is enough. |
 | An order priced off the tick is rejected | A limit price, stop or take-profit trigger, or trailing distance that is not a whole number of the symbol's ticks is refused at submit with `REJECTED` and a reason (`price_off_tick`, `trigger_off_tick`, `trailing_offset_off_tick`), as a venue refuses it. A symbol registered without a tick is not checked. |
-| An order sized off the lot is rejected | When the symbol was registered with a quantity step (`lot_size` / `lotSize`), an order whose quantity is not a whole number of it is refused at submit with `REJECTED` and reason `quantity_off_lot`, and a modify with `REPLACE_REJECTED`. A symbol registered without a lot is not checked. |
+| An order sized off the lot is rejected | When the symbol was registered with a quantity step (`lot_size` in Python, `lotSize` in C++), an order whose quantity is not a whole number of it is refused at submit with `REJECTED` and reason `quantity_off_lot`, and a modify with `REPLACE_REJECTED`. A symbol registered without a lot is not checked. |
 | Each run starts clean | A second `run()` / `run_bars()` on the same runner reports that run, not the sum of every run so far. Configuration survives; state does not. |
 
 A strategy that prices an exit from its fill, such as a take-profit at `entry * 1.005`, rounds the
@@ -33,34 +33,18 @@ Details and the exact bounds: [SimulatedExecutor](../reference/api/backtest/simu
 `BacktestRunner` takes the default slippage profile as constructor arguments --
 `slippage_model` (`none`, `fixed_ticks`, `fixed_bps`, `volume_impact`) and the
 one parameter that model reads: `slippage_ticks` with `slippage_tick_size`,
-`slippage_bps`, or `slippage_impact_coeff` (camelCase in Node). Every model
+`slippage_bps`, or `slippage_impact_coeff`. Every model
 moves the fill against the taker. A parameter the chosen model does not read is
 refused rather than ignored, and `volume_impact` is refused by the bar and
 trade-only runs (`run_bars`, `run_tape_bars`, `run_csv`, `run_ohlcv`), which
 carry no book depth for it to divide by.
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
-
-    bt = lrvx.BacktestRunner(reg, fee_rate=0.0002, initial_capital=100_000,
-                             slippage_model="fixed_bps", slippage_bps=1.0)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const bt = new lrvx.BacktestRunner(reg, 0.0002, 100_000,
-        {slippageModel: "fixed_bps", slippageBps: 1.0});
-    ```
-
-=== "Codon"
-
-    ```python
-    bt = BacktestRunner(reg, 0.0002, 100_000.0,
-                        slippage_model="fixed_bps", slippage_bps=1.0)
-    ```
+bt = lrvx.BacktestRunner(reg, fee_rate=0.0002, initial_capital=100_000,
+                         slippage_model="fixed_bps", slippage_bps=1.0)
+```
 
 The queue model, per-symbol slippage and the rest of the executor's knobs are
 set on a `SimulatedExecutor` you drive yourself, or through `BacktestConfig` in
@@ -78,24 +62,6 @@ C++:
     ex.set_symbol_slippage(eth_usd, "volume_impact", impact_coeff=0.01)
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const ex = new lrvx.SimulatedExecutor();
-    ex.setDefaultSlippage("fixed_bps", 0, 0, 1.0, 0);    // ticks, tickSize, bps, impactCoeff
-    ex.setQueueModel("tob", 1);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.backtest import SimulatedExecutor, SLIPPAGE_FIXED_BPS, QUEUE_TOB
-
-    ex = SimulatedExecutor()
-    ex.set_default_slippage(SLIPPAGE_FIXED_BPS, 0, 0.0, 1.0, 0.0)
-    ex.set_queue_model(QUEUE_TOB, 1)
-    ```
-
 === "C++"
 
     ```cpp
@@ -110,10 +76,10 @@ C++:
     cfg.riskFreeRate = 0.0;
     cfg.metricsAnnualizationFactor = 252.0;
 
-    lrvx::BacktestRunner runner(cfg);
-
     cfg.perSymbolSlippage.emplace_back(
-        kEthUsd, lrvx::SlippageProfile{lrvx::SlippageModel::VOLUME_IMPACT, 0, 0.0, 0.01});
+        kEthUsd, lrvx::SlippageProfile{lrvx::SlippageModel::VOLUME_IMPACT, 0, lrvx::Price{}, 0.0, 0.01});
+
+    lrvx::BacktestRunner runner(cfg);
     ```
 
 ## 2. Run it
@@ -127,15 +93,6 @@ C++:
     stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const bt = new lrvx.BacktestRunner(reg, 0.0002, 100_000,
-        {slippageModel: "fixed_bps", slippageBps: 1.0});
-    bt.setStrategy(myStrategy);
-    const stats = bt.runTapeBars("data/tape", 300, "BTCUSDT");
-    ```
-
 === "C++"
 
     ```cpp
@@ -146,19 +103,19 @@ C++:
 
 ## 3. Inspect stats
 
-These are the fields on the dict returned by `run_csv` / `run_ohlcv` / `run_bars` / `run_tape` / `run_tapes` (snake_case in Python/Codon, camelCase in Node, `BacktestStats` struct in C++).
+These are the fields on the dict returned by `run_csv` / `run_ohlcv` / `run_bars` / `run_tape` / `run_tapes` in Python. The C++ `BacktestStats` struct has the same fields in camelCase, such as `netPnl`.
 
-| Python / Codon | Node.js | Description |
-|---|---|---|
-| `total_trades` | `totalTrades` | Number of closed trades |
-| `net_pnl` | `netPnl` | Realized P&L of the closed trades minus the fees of every fill, including the entry fee of a position still open at the end ([details](../reference/python/strategy.md#a-position-open-at-the-end)) |
-| `return_pct` | `returnPct` | Total return % |
-| `sharpe_ratio` | `sharpeRatio` | Annualised Sharpe |
-| `sortino_ratio` | `sortinoRatio` | Annualised Sortino |
-| `calmar_ratio` | `calmarRatio` | Calmar ratio |
-| `max_drawdown_pct` | `maxDrawdownPct` | Worst drawdown |
-| `win_rate` | `winRate` | Win rate |
-| `profit_factor` | `profitFactor` | Gross profit / gross loss |
+| Field | Description |
+|---|---|
+| `total_trades` | Number of closed trades |
+| `net_pnl` | Realized P&L of the closed trades minus the fees of every fill, including the entry fee of a position still open at the end ([details](../reference/python/strategy.md#a-position-open-at-the-end)) |
+| `return_pct` | Total return % |
+| `sharpe_ratio` | Annualised Sharpe |
+| `sortino_ratio` | Annualised Sortino |
+| `calmar_ratio` | Calmar ratio |
+| `max_drawdown_pct` | Worst drawdown |
+| `win_rate` | Win rate |
+| `profit_factor` | Gross profit / gross loss |
 
 `BacktestResult.stats()` is a *different* dict with a wider field set, but the same key names. See [Running a backtest](backtest.md#two-stats-shapes-one-set-of-key-names).
 
@@ -175,15 +132,6 @@ These are the fields on the dict returned by `run_csv` / `run_ohlcv` / `run_bars
     res = lrvx.BacktestResult(initial_capital=100_000.0, fee_rate=0.0002)
     res.ingest_executor(ex)
     res.write_equity_curve_csv("equity.csv")   # or res.equity_curve() -> structured array
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const curve = bt.equityCurve();   // { timestampNs, equity, drawdownPct }
-
-    // Node has no equity-curve CSV writer on either BacktestRunner or
-    // BacktestResult. Write the rows yourself from the arrays above.
     ```
 
 === "C++"

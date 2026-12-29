@@ -16,8 +16,8 @@ from __future__ import annotations
 _OVERVIEW = """# lrvx toolkit overview
 
 Call this tool first when you don't know which tool to use or
-what lrvx is capable of. lrvx is a polyglot trading framework
-with a backtest core, paper and live trading paths, a replay
+what lrvx is capable of. lrvx is a trading framework with a
+backtest core, paper and live trading paths, a replay
 visualizer, and an AI-native MCP control plane. This page
 covers the full surface — not just MCP tools, but the CLI and
 companion modules an agent should reach for when the user wants
@@ -25,12 +25,13 @@ to do anything beyond a quick lookup.
 
 ## What lrvx is (and isn't)
 
-lrvx is an event-driven trading framework: C++ core, first-class
-bindings for Python / Node.js / Codon / QuickJS, and a stable C
-ABI. Targets crypto perpetuals and spot. Backtest physics model
-venue-realistic fees, funding, liquidation cascade, ADL, rate
-limits, queue position, and venue downtime — surfaces that retail
-frameworks (vectorbt / backtrader / freqtrade) don't cover.
+lrvx is an event-driven trading framework: a C++ core and a Python
+binding over it. Prototype in Python, or write the strategy in C++
+when it has to be compiled. Targets crypto perpetuals and spot.
+Backtest physics model venue-realistic fees, funding, liquidation
+cascade, ADL, rate limits, queue position, and venue downtime —
+surfaces that retail frameworks (vectorbt / backtrader / freqtrade)
+don't cover.
 
 Out of scope: equity / options markets, vector-matrix retail
 backtest patterns (use vectorbt for those).
@@ -59,18 +60,17 @@ backtest patterns (use vectorbt for those).
 ## Discovery — MCP tools (offline, no engine needed)
 
 - `docs_search(query, k?)` — full-text search over docs.
-- `lookup_symbol(name, language?)` — cross-binding symbol resolver
-  (C ABI / Python / Node / Codon / QuickJS).
-- `list_bindings(language, filter?, limit?)` — browse a binding.
+- `lookup_symbol(name, language?)` — find a symbol in C++ and Python.
+- `list_bindings(language, filter?, limit?)` — browse the names of one
+  of the two.
 - `get_example(topic, language?)` — fetch a recipe to copy from
   `docs/examples/`.
-- `list_capi_functions(filter?, limit?)` — C ABI catalog.
 - `list_indicators(filter?)` — indicator catalog.
 - `lookup_error_code(code)` — resolve a LrvxError to its docs page.
 
 ## Building a backtest
 
-1. `scaffold_strategy(language, kind, name)` — starter Strategy class.
+1. `scaffold_strategy(kind, name)` — starter Strategy class in Python.
 2. `docs_search("realistic backtest")` — venue-realistic harness via
    `lrvx.VenueStack`.
 3. `get_example(topic="backtest")` — copy a runnable recipe.
@@ -232,11 +232,11 @@ Mutating tools:
 
 1. `list_indicators(filter)` to browse.
 2. `suggest_indicator(description)` if user describes intent.
-3. `lookup_symbol(name)` to confirm the binding-local spelling.
+3. `lookup_symbol(name)` to confirm the spelling.
 
 ## What lrvx deliberately does NOT do
 
-- Pick the user's binding — always ask "Python or TypeScript".
+- Pick the language for the user — ask "Python or C++".
 - Modify strategy code — use scaffold + validate, not autoedit.
 - Reach external services in MCP — every tool reads bundled data
   or talks to a control-plane endpoint the user already runs.

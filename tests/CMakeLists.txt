@@ -283,6 +283,7 @@ if(LRVX_ENABLE_BACKTEST)
   add_lrvx_test(test_backtest_queue)
   add_lrvx_test(test_resting_limit_fills)
   add_lrvx_test(test_executor_fill_reentrancy)
+  add_lrvx_test(test_executor_bar_ohlc)
   add_lrvx_test(test_order_timestamps)
   add_lrvx_test(test_maker_taker)
   add_lrvx_test(test_cancel_latency)
@@ -292,6 +293,7 @@ if(LRVX_ENABLE_BACKTEST)
   add_lrvx_test(test_queue_level)
   add_lrvx_test(test_submit_ack_latency)
   add_lrvx_test(test_latency_profiles)
+  add_lrvx_test(test_runner_fill_settings)
   add_lrvx_test(test_latency_distribution)
   add_lrvx_test(test_order_journey_tracer)
   add_lrvx_test(test_market_position)
@@ -355,6 +357,7 @@ endif()
 
 add_lrvx_test(test_indicators)
 add_lrvx_test(test_streaming_parity)
+add_lrvx_test(test_indicator_params)
 add_lrvx_test(test_indicator_streaming_cost)
 add_lrvx_test(test_indicator_graph_streaming)
 add_lrvx_test(test_targets)
@@ -375,16 +378,12 @@ add_lrvx_test(test_option_quote_record)
 add_lrvx_test(test_option_quote_io)
 
 if(LRVX_BUILD_CAPI)
-  add_lrvx_test(test_capi_event_layout)
-  target_link_libraries(test_capi_event_layout PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_registry)
   target_link_libraries(test_capi_registry PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_forwarded_orders)
   target_link_libraries(test_capi_forwarded_orders PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_signal_gates)
   target_link_libraries(test_capi_signal_gates PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_order_group_twap)
-  target_link_libraries(test_capi_order_group_twap PRIVATE lrvx_capi)
   add_lrvx_test(test_modify_gates)
   target_link_libraries(test_modify_gates PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_live_order_events)
@@ -393,16 +392,6 @@ if(LRVX_BUILD_CAPI)
   target_link_libraries(test_capi_live_engine_stop PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_run_trace)
   target_link_libraries(test_capi_run_trace PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_dex_amount)
-  target_link_libraries(test_capi_dex_amount PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_amm_curve)
-  target_link_libraries(test_capi_amm_curve PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_pool_tape)
-  target_link_libraries(test_capi_pool_tape PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_segment_merge)
-  target_link_libraries(test_capi_segment_merge PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_infra)
-  target_link_libraries(test_capi_infra PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_risk_manager)
   target_link_libraries(test_capi_risk_manager PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_kill_switch)
@@ -429,8 +418,8 @@ if(LRVX_BUILD_CAPI)
     LRVX_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
   add_lrvx_test(test_capi_abi_check)
   target_link_libraries(test_capi_abi_check PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_venue_stack)
-  target_link_libraries(test_capi_venue_stack PRIVATE lrvx_capi)
+  add_lrvx_test(test_capi_borrowed_handles)
+  target_link_libraries(test_capi_borrowed_handles PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_diagnostics)
   target_link_libraries(test_capi_diagnostics PRIVATE lrvx_capi)
   # Compares lrvx_version() with the version this tree declares.
@@ -440,18 +429,10 @@ if(LRVX_BUILD_CAPI)
     LRVX_EXPECTED_VERSION="${PROJECT_VERSION}")
   add_lrvx_test(test_capi_signal_codes)
   target_link_libraries(test_capi_signal_codes PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_streaming_indicator)
-  target_link_libraries(test_capi_streaming_indicator PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_indicator_params)
-  target_link_libraries(test_capi_indicator_params PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_decimal_locale)
   target_link_libraries(test_capi_decimal_locale PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_bar_aggregation)
-  target_link_libraries(test_capi_bar_aggregation PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_book_snapshot)
   target_link_libraries(test_capi_book_snapshot PRIVATE lrvx_capi)
-  add_lrvx_test(test_capi_reader_segments)
-  target_link_libraries(test_capi_reader_segments PRIVATE lrvx_capi)
   add_lrvx_test(test_capi_negative_book)
   target_link_libraries(test_capi_negative_book PRIVATE lrvx_capi)
   # The strategy-side case needs a strategy that already holds a book; the
@@ -483,43 +464,20 @@ if(LRVX_BUILD_CAPI)
     target_link_libraries(test_capi_backtest_timestamps PRIVATE lrvx_capi)
     add_lrvx_test(test_capi_backtest_open_position)
     target_link_libraries(test_capi_backtest_open_position PRIVATE lrvx_capi)
-    add_lrvx_test(test_capi_fold_valuation)
-    target_link_libraries(test_capi_fold_valuation PRIVATE lrvx_capi)
-    add_lrvx_test(test_capi_run_tape_bars)
-    target_link_libraries(test_capi_run_tape_bars PRIVATE lrvx_capi)
     add_lrvx_test(test_capi_runner_stats)
     target_link_libraries(test_capi_runner_stats PRIVATE lrvx_capi)
     add_lrvx_test(test_capi_order_id_spaces)
     target_link_libraries(test_capi_order_id_spaces PRIVATE lrvx_capi)
-    add_lrvx_test(test_capi_funding_tick)
-    target_link_libraries(test_capi_funding_tick PRIVATE lrvx_capi)
     add_lrvx_test(test_capi_path_errors)
     target_link_libraries(test_capi_path_errors PRIVATE lrvx_capi)
     add_lrvx_test(test_capi_fill_position)
     target_link_libraries(test_capi_fill_position PRIVATE lrvx_capi)
-    add_lrvx_test(test_capi_executor_bar_ohlc)
-    target_link_libraries(test_capi_executor_bar_ohlc PRIVATE lrvx_capi)
+    add_lrvx_test(test_capi_bar_close_reason)
+    target_link_libraries(test_capi_bar_close_reason PRIVATE lrvx_capi)
     add_lrvx_test(test_capi_strategy_helpers)
     target_link_libraries(test_capi_strategy_helpers PRIVATE lrvx_capi)
   endif()
   add_lrvx_test(test_order_type_names)
-endif()
-
-if(LRVX_BUILD_QUICKJS)
-  add_lrvx_test(test_quickjs)
-  target_link_libraries(test_quickjs PRIVATE lrvx_quickjs)
-  add_lrvx_test(test_quickjs_strategy_helpers)
-  target_link_libraries(test_quickjs_strategy_helpers PRIVATE lrvx_quickjs)
-  # One test runs quickjs/examples/backtest_sma.js and checks the numbers it
-  # computes. The example loads its CSV by a path relative to the repo root,
-  # so the test has to know where that is.
-  target_compile_definitions(test_quickjs PRIVATE
-    LRVX_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
-    LRVX_EXPECTED_VERSION="${PROJECT_VERSION}")
-  add_lrvx_test(test_js_runner)
-  add_dependencies(test_js_runner lrvx_js_runner)
-  target_compile_definitions(test_js_runner PRIVATE
-    LRVX_JS_RUNNER_BIN="$<TARGET_FILE:lrvx_js_runner>")
 endif()
 
 if(LRVX_ENABLE_CPU_AFFINITY)
@@ -530,8 +488,7 @@ endif()
 # took (an upper bound, or a ratio of two timings), so a neighbour on the same
 # cores can fail it: each runs with nothing beside it. COST -1 puts them after
 # everything else, which empties the machine once rather than once per test.
-# A new test that asserts elapsed time belongs here. test_js_runner asserts
-# none, but the engine stops a script callback after two seconds.
+# A new test that asserts elapsed time belongs here.
 foreach(name IN ITEMS
     test_event_bus
     test_event_bus_batch
@@ -540,8 +497,6 @@ foreach(name IN ITEMS
     test_event_bus_wake_set
     test_highest_lowest
     test_indicator_streaming_cost
-    test_js_runner
-    test_quickjs
     test_replay_connector
     test_socket_poll_and_family
     test_socket_portability

@@ -5,18 +5,15 @@
 price fields cannot, because a book may be quoted at exactly zero. The flags
 are written in two places, `BridgeStrategy::toBookSnapshot` (the book event
 and the context handed to callbacks) and `lrvx_get_symbol_context` (the query
-outside a callback), and the ABI number moved to 4 with the struct.
+outside a callback).
 
-Each mutation below breaks one of those writes, or the number, or the
-binding that reads the flags (Python None, Node null, QuickJS null, the Codon
-context on the _opt accessors), rebuilds what reads it, and requires the
-tests to go red. A test that passes proves nothing on its own; what it has
+Each mutation below breaks one of those writes, or the Python binding that
+turns the flags into None, rebuilds what reads it, and requires the tests to
+go red. A test that passes proves nothing on its own; what it has
 to do is fail when the code under it is wrong.
 
 Run from the repository root with a configured `build/` (LRVX_BUILD_CAPI=ON,
-LRVX_BUILD_TESTS=ON, LRVX_BUILD_QUICKJS=ON), a `build-py/` with
-LRVX_BUILD_PYTHON=ON, and the Node addon built with `npx cmake-js compile`
-under `node/`:
+LRVX_BUILD_TESTS=ON) and a `build-py/` with LRVX_BUILD_PYTHON=ON:
 
     python3 scripts/mutations/book_presence.py
 """
@@ -35,22 +32,14 @@ BUILD = REPO / "build"
 
 BRIDGE = "include/lrvx/capi/bridge_strategy.h"
 SHIM = "src/capi/lrvx_capi.cpp"
-HEADER = "include/lrvx/capi/lrvx_capi.h"
 
 PY_BINDING = "python/strategy_bindings.h"
-NODE_BINDING = "node/src/strategy.h"
-QJS_BINDING = "src/quickjs/js_strategy.cpp"
-CODON_CONTEXT = "codon/lrvx/context.codon"
 
-TARGETS = ["test_capi_book_snapshot", "test_capi_negative_book", "test_capi_infra"]
+TARGETS = ["test_capi_book_snapshot", "test_capi_negative_book"]
 
 # (kind, target): "gtest" is a target under build/tests, "py" a pytest file
-# run against build-py, "node" a script under node/test, "text" a pytest file
-# that reads sources and needs no build.
+# run against build-py.
 PY_TEST = ("py", "python/tests/test_symbol_context_quotes.py")
-NODE_TEST = ("node", "test/test_symbol_context_quotes.js")
-QJS_TEST = ("gtest", "test_quickjs")
-CODON_TEST = ("text", "python/tests/test_codon_context_quotes.py")
 
 MUTATIONS = [
     (
@@ -96,13 +85,6 @@ MUTATIONS = [
         ["test_capi_negative_book"],
     ),
     (
-        "header: the ABI number stays at 3 with the flags present",
-        HEADER,
-        "#define LRVX_CAPI_ABI_VERSION 4\n",
-        "#define LRVX_CAPI_ABI_VERSION 3\n",
-        ["test_capi_infra"],
-    ),
-    (
         "python: a bid at zero reads as no quote",
         PY_BINDING,
         "  if (book.has_bid)\n  {\n    pc.best_bid = lrvx_price_to_double(book.bid_price_raw);\n",
@@ -129,48 +111,6 @@ MUTATIONS = [
         "    return bid ? std::optional<double>(bid->toDouble()) : std::nullopt;\n",
         "    return (bid && bid->raw() != 0) ? std::optional<double>(bid->toDouble()) : std::nullopt;\n",
         [PY_TEST],
-    ),
-    (
-        "node: the ask flag is read from the bid side",
-        NODE_BINDING,
-        "    o.Set(\"bestAsk\", ctx->book.has_ask\n",
-        "    o.Set(\"bestAsk\", ctx->book.has_bid\n",
-        [NODE_TEST],
-    ),
-    (
-        "node: the mid needs only a bid",
-        NODE_BINDING,
-        "    const bool both = ctx->book.has_bid && ctx->book.has_ask;\n",
-        "    const bool both = ctx->book.has_bid;\n",
-        [NODE_TEST],
-    ),
-    (
-        "quickjs: the spread needs only an ask",
-        QJS_BINDING,
-        "  const bool both = snap->has_bid && snap->has_ask;\n",
-        "  const bool both = snap->has_ask;\n",
-        [QJS_TEST],
-    ),
-    (
-        "quickjs: a bid at zero reads as null",
-        QJS_BINDING,
-        "                    snap->has_bid ? JS_NewFloat64(c, lrvx_price_to_double(snap->bid_price_raw))\n",
-        "                    (snap->has_bid && snap->bid_price_raw != 0) ? JS_NewFloat64(c, lrvx_price_to_double(snap->bid_price_raw))\n",
-        [QJS_TEST],
-    ),
-    (
-        "codon: the context goes back to the raw bid accessor",
-        CODON_CONTEXT,
-        "        if lrvx_best_bid_raw_opt(self._handle, self.symbol_id, __ptr__(raw)) == u8(0):\n            return None\n",
-        "        if lrvx_best_bid_raw(self._handle, self.symbol_id) == i64(0):\n            return None\n",
-        [CODON_TEST],
-    ),
-    (
-        "codon: the spread guards on a positive price again",
-        CODON_CONTEXT,
-        "        if bid is None or ask is None:\n            return None\n        return ask - bid\n",
-        "        if bid is None or ask is None or bid <= 0.0 or ask <= 0.0:\n            return None\n        return ask - bid\n",
-        [CODON_TEST],
     ),
 ]
 
@@ -206,16 +146,6 @@ def rebuild(targets: list) -> tuple[bool, bool]:
         )
         ok &= r.returncode == 0
         built |= "Building CXX" in r.stdout
-    if "node" in kinds:
-        for o in glob.glob(str(REPO / "node" / "build" / "**" / "*strategy*.o"), recursive=True):
-            os.remove(o)
-        r = subprocess.run(
-            ["npx", "cmake-js", "compile"], cwd=REPO / "node", capture_output=True, text=True, timeout=3600,
-        )
-        ok &= r.returncode == 0
-        built |= "Building CXX" in r.stdout or "Linking" in r.stdout
-    if "text" in kinds:
-        built = True
     return ok, built
 
 
@@ -227,12 +157,8 @@ def run(target) -> str:
         if not exe.exists():
             return "NOBIN"
         cmd, cwd = [str(exe)], REPO
-    elif kind == "py":
-        env["PYTHONPATH"] = str(REPO / "build-py" / "python")
-        cmd, cwd = [sys.executable, "-m", "pytest", name, "-q", "-p", "no:cacheprovider"], REPO
-    elif kind == "node":
-        cmd, cwd = ["node", name], REPO / "node"
     else:
+        env["PYTHONPATH"] = str(REPO / "build-py" / "python")
         cmd, cwd = [sys.executable, "-m", "pytest", name, "-q", "-p", "no:cacheprovider"], REPO
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=900, env=env)
     return "GREEN" if r.returncode == 0 else "RED"
@@ -263,7 +189,7 @@ def main() -> int:
         rows.append((name, result))
         print(f"{name:<64} {result}", flush=True)
 
-    controls = [*TARGETS, PY_TEST, NODE_TEST, QJS_TEST, CODON_TEST]
+    controls = [*TARGETS, PY_TEST]
     ok, _ = rebuild(controls)
     control = " / ".join(f"{as_pair(t)[1]}:{run(t)}" for t in controls) if ok else "NOCOMPILE"
     rows.append(("control (restored)", control))

@@ -61,10 +61,9 @@ results are reproducible.
 
 ## Notes
 
-- The tracer is a research tool. It implements
-  `IOrderExecutionListener` and ships as a Python binding only;
-  Node / QuickJS / Codon parity is not enforced for this category of
-  read-only post-trade utility (same precedent as `Hurst` and `ADF`).
+- The tracer is a research tool. In C++ it is
+  `lrvx::OrderJourneyTracer` (`lrvx/execution/order_journey_tracer.h`),
+  an `IOrderExecutionListener`.
 - The tracer fires from the engine's order-event path, after the
   position tracker updates. Attached PnL trackers and other
   listeners see events in the same order.

@@ -1,23 +1,11 @@
-"""The bar path of the pybind11 binding against the bar path of the engine.
+"""`SimulatedExecutor` driven by hand against `BacktestRunner` on the same bars.
 
 `BacktestRunner.run_bars` walks every bar open -> low -> high -> close, holds
 whatever the bar callback submits, and releases it at the next bar's open. A
-caller driving `SimulatedExecutor` by hand has none of that: the binding
-exposes `on_bar(symbol, close)` and nothing else, so it moves the market
-straight to the close, never sees an intrabar extreme, and matches a callback
-order at a price that exists only because the bar has already happened.
+caller that drives the executor itself gets the same fills out of
+`on_bar_ohlc`, `begin_bar_callback_window` and `end_bar_callback_window`.
 
-Needed on `SimulatedExecutor`:
-
-    on_bar_ohlc(symbol: int, open: float, high: float, low: float, close: float) -> None
-    begin_bar_callback_window() -> None
-    end_bar_callback_window() -> None
-    reset() -> None
-
-and `close_reason` on the bars `aggregate_*_bars` returns.
-
-Sister cases live in tests/test_capi_executor_bar_ohlc.cpp and
-node/test/test_executor_bar_ohlc_parity.js against the same tape.
+tests/test_executor_bar_ohlc.cpp runs the same tape in C++.
 """
 from __future__ import annotations
 
@@ -239,7 +227,7 @@ def test_aggregated_bars_carry_a_close_reason() -> None:
 # its executor and exposes no way to reach it -- so the runner comparison here
 # covers the part it can express, the entry: a plain market buy from the same
 # bar-0 callback on the same tape. The bracket state carries the rest.
-# tests/test_capi_executor_bar_ohlc.cpp holds the full runner comparison.
+# tests/test_executor_bar_ohlc.cpp holds the full runner comparison.
 
 BRACKET_ID = 7
 TAKE_PROFIT_PRICE = 106.0

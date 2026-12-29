@@ -1,7 +1,7 @@
 # Tutorial: Multi-Timeframe Strategy
 
 !!! info "C++ tutorial"
-    This walkthrough uses `BarMatrix<...>` and `MultiTimeframeAggregator<...>` — C++ template infrastructure that isn't yet exposed as a high-level Python/Node API. You can replicate the logic from those bindings by aggregating each timeframe yourself with `lrvx.aggregate_time_bars(...)` and indexing the result. The pattern below is the canonical C++ flow.
+    This walkthrough uses `BarMatrix<...>` and `MultiTimeframeAggregator<...>` — C++ templates that have no Python counterpart. You can replicate the logic in Python by aggregating each timeframe yourself with `lrvx.aggregate_time_bars(...)` and indexing the result. The pattern below is the canonical C++ flow.
 
 This tutorial builds a multi-timeframe momentum strategy. You'll learn how to:
 
@@ -13,7 +13,7 @@ This tutorial builds a multi-timeframe momentum strategy. You'll learn how to:
 ## Prerequisites
 
 - Completed [First Strategy](first-strategy.md) tutorial
-- Basic C++ knowledge — for Python users, see [Multi-symbol indicators](../how-to/multi-symbol-indicators.md) for the binding-friendly approach
+- Basic C++ knowledge — for Python users, see [Multi-symbol indicators](../how-to/multi-symbol-indicators.md) for the Python approach
 
 ## What We're Building
 

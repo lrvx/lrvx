@@ -1,11 +1,10 @@
-"""Cross-binding parity test for bar-close dispatch ordering.
+"""Bar-close dispatch ordering in Python.
 
 The C++ engine guarantees that on tied closes,
 `MultiTimeframeAggregator` dispatches bars in the order their
 timeframes were registered (see docs/explanation/bar-close-ordering.md
 and tests/test_bar_close_ordering.cpp). This test pins the
-pybind11 binding to the same rule. Sister tests in node, QuickJS,
-and Codon assert the same outputs against the same C ABI.
+Python binding to the same rule.
 """
 from __future__ import annotations
 

@@ -40,33 +40,6 @@ the estimator on venues with active hidden flow.
     --8<-- "examples/python_hidden_order_attribution.py"
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-    const est = new lrvx.LiveQueuePositionEstimator();
-    est.setHiddenOrderPolicy('trust_trade_flag');
-    est.onTradeWithFlag(symbol, 50000.0, 1.0, tsNs, /*isHidden=*/true);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.live_queue_position import LiveQueuePositionEstimator
-
-    est = LiveQueuePositionEstimator()
-    est.set_hidden_order_policy("trust_trade_flag")
-    est.on_trade_with_flag(symbol=1, price=50000.0, qty=1.0,
-                            ts_ns=ts, is_hidden=True)
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    __lrvx_live_queue_position_set_hidden_order_policy(handle, 1);
-    __lrvx_live_queue_position_on_trade_with_flag(handle, sym, p, q, ts, 1);
-    ```
-
 === "C++"
 
     ```cpp

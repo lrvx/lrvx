@@ -5,11 +5,10 @@ page answers the other one: is anything *else*.
 
 A downstream consumer that runs the execution venue compiles against 37 of
 this tree's headers. Everything else here -- the backtest module, the
-exchange connectors and their DEX curves, the Python, Node, C-API, Codon and
-QuickJS bindings, the demo, the benchmarks -- is weight that consumer carries
-and never calls, and each one drags a dependency: OpenSSL, CURL, zlib,
-ixwebsocket, LZ4, pybind11. `LRVX_VENUE_LITE=ON` is the configuration that
-does not have them.
+exchange connectors and their DEX curves, the Python module, the demo, the
+benchmarks -- is weight that consumer carries and never calls, and each one
+drags a dependency: OpenSSL, CURL, zlib, ixwebsocket, LZ4, pybind11.
+`LRVX_VENUE_LITE=ON` is the configuration that does not have them.
 
 ## The profile
 
@@ -46,7 +45,7 @@ configure cannot leave half the tree switched on.
 |---|---|
 | the backtest module | `LRVX_ENABLE_BACKTEST=OFF`. The venue needed it until `FeeSchedule`, `Account` and `LeveragedPosition` moved from `lrvx/backtest/` to `lrvx/clearing/`; it does not any more. |
 | exchange connectors, DEX curves | `LRVX_BUILD_CONNECTORS=OFF`, and with them OpenSSL, CURL, zlib and ixwebsocket |
-| Python, Node, C API, Codon, QuickJS | nothing in the venue's surface crosses a binding |
+| the Python module | nothing in the venue's surface needs it |
 | the demo and the benchmarks | not a deliverable of this profile |
 | `src/replay`, `src/report`, `src/risk`, `src/run` | the venue links none of them, and `src/replay` is the only thing in the core that needs LZ4 -- so `LRVX_ENABLE_LZ4=OFF` here |
 | the core test suite (`tests/`) | it drives the backtest module, the replay pipeline and the indicator graph. `LRVX_BUILD_TESTS=ON` in this profile builds the venue's suite only. |
@@ -178,7 +177,7 @@ It fails the same way a broken profile would -- a non-zero `cmake --build`
 or `ctest` -- and additionally on a plain `CMake Warning` from the configure
 step, which is what an `add_subdirectory` or `file(GLOB)` running outside
 `LRVX_VENUE_LITE`'s forced-off options would look like: the standalone tree
-has no `python/`, `node/`, `connectors/`, `tests/`, `demo/`, `tools/`, or
+has no `python/`, `connectors/`, `tests/`, `demo/`, `tools/`, or
 `benchmarks/` outside `venue/`, so anything that reaches for one is a
 misconfigured guard, not a missing directory to warn about and move past.
 CI's `venue-lite-standalone` job (`.github/workflows/ci.yml`) runs this on

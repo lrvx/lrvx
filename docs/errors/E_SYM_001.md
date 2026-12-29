@@ -7,66 +7,71 @@ since: 0.1.0
 
 # E_SYM_001 — Symbol is not registered
 
-A request referenced a symbol name (e.g. `"BTCUSDT"`) that the engine's
-`SymbolRegistry` has never seen. lrvx requires every symbol to be
-registered up-front so that strategies, indicators, and replay sources
-can map names to compact `uint32_t` IDs at hot-path latency.
+A request referenced a symbol name (e.g. `"BTCUSDT"`) that the engine or
+the `SymbolRegistry` has never seen. lrvx maps every name to a compact
+`uint32_t` ID up front, so a name has to be known before anything refers
+to it.
 
 ## Where it fires
 
-- `Engine.run_csv()` and `Engine.run_ohlcv()` when a symbol referenced in
-  the input doesn't appear in `add_symbol()` calls.
-- `SignalBuilder.market_buy(symbol="…")` and similar emitters.
-- Any C-API path that accepts a `const char* symbol` (e.g.
-  `lrvx_registry_get_symbol_id`).
+- `Engine.run(signals)` when a signal names a symbol that has no data
+  loaded, and the `Engine` accessors (`close("…")`, `ts("…")`,
+  `resample("…", …)`) for a name that was never loaded.
+- `BacktestRunner.run_csv()`, `run_ohlcv()` and `WalkForwardRunner` when
+  the `symbol` argument is not in the `SymbolRegistry` they were built with.
+- `Strategy` methods that take a symbol name (`market_buy(symbol="…")`,
+  `position("…")`) when the strategy was not created for that symbol.
 
 ## How to fix
 
-Register the symbol **before** running the engine or constructing
-signals.
+With `Engine`, a symbol exists once its data is loaded. Load it under the
+same name that the signals use:
 
-=== "Python"
-    ```python
-    import lrvx
+```python
+import lrvx
 
-    eng = lrvx.Engine()
-    eng.add_symbol("BTCUSDT")           # ← register first
-    eng.run_csv("BTCUSDT", "btc.csv")   # ← then reference it
-    ```
+eng = lrvx.Engine()
+eng.load_csv("btc.csv", symbol="BTCUSDT")   # ← load under this name
 
-=== "Node"
-    ```js
-    const lrvx = require("@lrvx/lrvx");
-    const eng = new lrvx.Engine();
-    eng.addSymbol("BTCUSDT");
-    ```
+signals = lrvx.SignalBuilder()
+signals.buy(int(eng.ts()[0]), 1.0, symbol="BTCUSDT")   # ← then reference it
+eng.run(signals)
+```
 
-=== "C API"
-    ```c
-    LrvxRegistryHandle reg = lrvx_registry_create();
-    lrvx_registry_add_symbol(reg, "exchange", "BTCUSDT", /*tick_size=*/0.01);
-    ```
+With `BacktestRunner`, register the symbol first:
+
+```python
+class MyStrategy(lrvx.Strategy):
+    def on_trade(self, ctx, trade): ...
+
+reg = lrvx.SymbolRegistry()
+btc = reg.add_symbol("bybit", "BTCUSDT", 0.1)
+
+bt = lrvx.BacktestRunner(reg)
+bt.set_strategy(MyStrategy([btc]))
+bt.run_csv("btc.csv", symbol="BTCUSDT")
+```
 
 ## Common causes
 
-- **Typos** between `add_symbol()` and the symbol referenced later.
+- **Typos** between the registered name and the one referenced later.
   lrvx is case-sensitive; `"BTCUSDT"` and `"btcusdt"` are different
   symbols.
 - **Forgetting to register a symbol** that appears in the dataset but
   isn't part of the strategy's declared universe — register every symbol
   you intend to read from, even if you won't trade it.
-- **Loading data before registering** — for stream / replay paths that
-  need the symbol ID immediately.
+- **Loading without a name**: `load_csv(path)` infers the symbol from the
+  file name, and `load_ohlcv(data)` uses `"default"`.
 
 ## Diagnosing
 
 The `LrvxError` exception carries the offending symbol name in its
-`message` field. Print the registered set to compare:
+`message` field. Print the known set to compare:
 
 ```python
 try:
-    eng.run_csv("BTCUSDT", "btc.csv")
+    eng.run(signals)
 except lrvx.LrvxError as e:
     print(f"{e.code}: {e.message}")
-    print(f"registered: {sorted(eng.symbols())}")
+    print(f"registered: {sorted(eng.symbols)}")
 ```

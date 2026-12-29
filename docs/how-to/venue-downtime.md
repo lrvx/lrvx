@@ -58,83 +58,23 @@ A worked example (Python):
 --8<-- "examples/python_venue_downtime.py"
 ```
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
+va = lrvx.VenueAvailability()
+# 2-minute maintenance window, kill every resting order on disconnect
+va.schedule_outage(start_ns=t0 + 3600 * 10**9,
+                   duration_ns=120 * 10**9,
+                   on_open_orders="cancel_all")
+# plus 0.5 random outages per day, 30s mean duration, hold open orders
+va.auto_random_outages(per_day=0.5,
+                       mean_duration_ns=30 * 10**9,
+                       on_open_orders="hold",
+                       seed=42)
 
-    va = lrvx.VenueAvailability()
-    # 2-minute maintenance window, kill every resting order on disconnect
-    va.schedule_outage(start_ns=t0 + 3600 * 10**9,
-                       duration_ns=120 * 10**9,
-                       on_open_orders="cancel_all")
-    # plus 0.5 random outages per day, 30s mean duration, hold open orders
-    va.auto_random_outages(per_day=0.5,
-                           mean_duration_ns=30 * 10**9,
-                           on_open_orders="hold",
-                           seed=42)
-
-    exec = lrvx.SimulatedExecutor()
-    exec.set_venue_availability(va)
-    ```
-
-=== "TypeScript (Node)"
-
-    ```typescript
-    import { SimulatedExecutor, VenueAvailability } from "@lrvx/lrvx";
-
-    const va = new VenueAvailability();
-    va.scheduleOutage(t0 + 3600 * 1e9, 120 * 1e9, "cancel_all");
-    va.autoRandomOutages(0.5, 30 * 1e9, "hold", 42);
-
-    const exec = new SimulatedExecutor();
-    exec.setVenueAvailability(va);
-    ```
-
-=== "TypeScript (QuickJS)"
-
-    ```typescript
-    const va = new VenueAvailability();
-    va.scheduleOutage(t0 + 3600 * 1e9, 120 * 1e9, "cancel_all");
-    va.autoRandomOutages(0.5, 30 * 1e9, "hold", 42);
-
-    const exec = new SimulatedExecutor();
-    exec.setVenueAvailability(va);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.backtest import (SimulatedExecutor, VenueAvailability,
-                               OUTAGE_CANCEL_ALL, OUTAGE_HOLD)
-
-    va = VenueAvailability()
-    va.schedule_outage(t0 + 3600 * 10**9, 120 * 10**9, OUTAGE_CANCEL_ALL)
-    va.auto_random_outages(0.5, 30 * 10**9, OUTAGE_HOLD, 42)
-
-    exec = SimulatedExecutor()
-    exec.set_venue_availability(va)
-    ```
-
-=== "C"
-
-    ```c
-    LrvxVenueAvailabilityHandle va = lrvx_venue_availability_create();
-    lrvx_venue_availability_schedule_outage(va, t0 + 3600e9, 120e9,
-                                            /*policy=*/0, /*gtc_ttl_ns=*/0);
-    lrvx_venue_availability_auto_random_outages(va, 0.5, 30e9,
-                                                /*policy=*/1, /*seed=*/42);
-
-    LrvxSimulatedExecutorHandle exec = lrvx_simulated_executor_create();
-    lrvx_simulated_executor_set_venue_availability(exec, va);
-    /* later: */
-    lrvx_simulated_executor_set_venue_availability(exec, NULL);
-    lrvx_venue_availability_destroy(va);
-    ```
-
-In QuickJS the policy is `"cancel_all"` (also what leaving it out means), `"hold"` or
-`"expire_gtc_after"`. Any other string throws a `TypeError` listing the three; it used to be read
-as `"cancel_all"`.
+exec = lrvx.SimulatedExecutor()
+exec.set_venue_availability(va)
+```
 
 ## What this catches
 
@@ -182,26 +122,14 @@ Outages may overlap. An action or a feed is allowed when every active
 outage allows it, and the latency multiplier is the largest of the
 active ones.
 
-=== "Python"
-
-    ```python
-    va.schedule_outage_ex(
-        start_ns=t0, duration_ns=120 * 10**9,
-        outage_type="slow_degradation",
-        degradation_latency_multiplier=50.0,
-    )
-    print(va.latency_multiplier(t0 + 10**9))  # 50.0
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    va.scheduleOutageEx(
-      startNs, durationNs,
-      "stale_book",  // book updates dropped, trades flow
-      "hold",
-    );
-    ```
+```python
+va.schedule_outage_ex(
+    start_ns=t0, duration_ns=120 * 10**9,
+    outage_type="slow_degradation",
+    degradation_latency_multiplier=50.0,
+)
+print(va.latency_multiplier(t0 + 10**9))  # 50.0
+```
 
 ## Notes
 

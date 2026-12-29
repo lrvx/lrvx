@@ -2,21 +2,16 @@
 """scripts/sync_mcp_data.py
 
 Bundle canonical artifacts into the lrvx-mcp package data directory so
-the installable package works offline. Six artifacts:
+the installable package works offline. Four artifacts:
 
-* ``c-api.snapshot``        copy of ``.api/c-api.snapshot``
 * ``errors/E_*.md``         copy of ``docs/errors/E_*.md``
-* ``ir.snapshot.json``      minimal IR (functions / structs / enums /
-                            typedefs / function pointers) extracted
-                            from ``include/lrvx/capi/lrvx_capi_spec.hpp``
-                            via libclang and projected into the v1
-                            schema in ``lrvx_codegen.manifest``.
-* ``binding_manifest.json`` per-binding symbol map joined by IDL group
-                            (``binding_parity.yaml`` + scans of
-                            ``lrvx/_lrvx/__init__.pyi``,
-                            ``node/index.d.ts``, and the codon golden).
-* ``examples_index.json``   index of ``docs/examples/`` runnable corpus
-                            (path, language, topic, sha256).
+* ``symbols.json``          the C++ types and methods of ``include/lrvx``
+                            and the classes, functions, methods and
+                            properties of the Python stubs
+                            (``python/lrvx/_lrvx/__init__.pyi``).
+* ``examples_index.json``   index of the runnable files of
+                            ``docs/examples/`` (path, language, topic,
+                            sha256), and a copy of each of them.
 * ``docs.fts.sqlite``       SQLite FTS5 full-text index over an
                             allowlisted set of doc roots (NEVER
                             ``.notes/``, NEVER ``CLAUDE.md``).
@@ -31,60 +26,42 @@ CI gate: ``--check`` rebuilds every committed artifact in memory and
 exits 1 on any byte-level drift from the committed copies; for the FTS
 index it is a build step instead — it proves the index still builds
 from docs/. Total bundle size is clamped to 10 MB so the wheel stays
-light.
+light. Needs only the standard library.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
-import io
 import json
-import os
+import re
 import sqlite3
 import sys
 import tempfile
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, Dict, List, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "tools" / "codegen"))
-
-try:
-    import yaml
-except ImportError:
-    print("ERROR: PyYAML required. pip install pyyaml", file=sys.stderr)
-    sys.exit(2)
-
-from lrvx_codegen import extractor, manifest  # noqa: E402
 
 # ── Paths ─────────────────────────────────────────────────────────────
 
-SRC_SNAPSHOT = REPO_ROOT / ".api" / "c-api.snapshot"
 SRC_ERRORS_DIR = REPO_ROOT / "docs" / "errors"
-SRC_SPEC = REPO_ROOT / "include" / "lrvx" / "capi" / "lrvx_capi_spec.hpp"
 SRC_PYI = REPO_ROOT / "python" / "lrvx" / "_lrvx" / "__init__.pyi"
-SRC_DTS = REPO_ROOT / "node" / "index.d.ts"
-SRC_CODON = REPO_ROOT / "tools" / "codegen" / "golden" / "lrvx_capi.codon"
-# The surfaces the manifest used to omit or inventory at the wrong layer.
-SRC_CODON_API = REPO_ROOT / "codon" / "lrvx"
 SRC_CPP_HEADERS = REPO_ROOT / "include" / "lrvx"
-SRC_QUICKJS_BINDINGS = REPO_ROOT / "src" / "quickjs" / "js_bindings.cpp"
-SRC_QUICKJS_PRELUDE = REPO_ROOT / "src" / "quickjs" / "js_strategy.cpp"
-SRC_QUICKJS_STDLIB = REPO_ROOT / "quickjs" / "lrvx"
-SRC_PARITY = REPO_ROOT / "tools" / "codegen" / "binding_parity.yaml"
 SRC_EXAMPLES = REPO_ROOT / "docs" / "examples"
 SRC_DOCS = REPO_ROOT / "docs"
 
 DST_DATA = REPO_ROOT / "mcp" / "lrvx_mcp" / "data"
-DST_IR = DST_DATA / "ir.snapshot.json"
-DST_MANIFEST = DST_DATA / "binding_manifest.json"
+DST_SYMBOLS = DST_DATA / "symbols.json"
 DST_EXAMPLES = DST_DATA / "examples_index.json"
 DST_FTS = DST_DATA / "docs.fts.sqlite"
 DST_GOTCHAS = DST_DATA / "gotchas.json"
 
-# Total bundle budget. The IR snapshot + binding manifest + examples
-# index are tiny (kBs); the FTS index dominates. 10 MB is a soft cap
-# choice — re-evaluate if the docs corpus grows.
+SCHEMA_VERSION = 1
+
+# Total bundle budget. The symbols and the examples index are small; the
+# FTS index dominates. 10 MB is a soft cap choice — re-evaluate if the
+# docs corpus grows.
 BUNDLE_BUDGET_BYTES = 10 * 1024 * 1024
 
 
@@ -122,47 +99,135 @@ def _is_allowed_doc(rel_to_docs: Path) -> bool:
 # ── Builders ──────────────────────────────────────────────────────────
 
 
-def _build_ir_json() -> str:
-    module = extractor.parse_spec(SRC_SPEC)
-    payload = manifest.ir_to_snapshot(module)
-    return manifest.dumps_canonical(payload)
+def _dumps(payload: Dict[str, Any]) -> str:
+    """JSON with sorted keys, so ``--check`` can compare plain bytes."""
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
-def _build_binding_manifest_json() -> str:
-    module = extractor.parse_spec(SRC_SPEC)
-    parity = yaml.safe_load(SRC_PARITY.read_text()) or {}
-    pyi_text = SRC_PYI.read_text() if SRC_PYI.exists() else ""
-    dts_text = SRC_DTS.read_text() if SRC_DTS.exists() else ""
-    codon_text = SRC_CODON.read_text() if SRC_CODON.exists() else ""
-    codon_sources = {
-        str(f.relative_to(REPO_ROOT)): f.read_text()
-        for f in sorted(SRC_CODON_API.glob("*.codon"))
-    } if SRC_CODON_API.is_dir() else {}
-    cpp_headers = {
-        str(f.relative_to(REPO_ROOT)): f.read_text(errors="ignore")
+_CPP_TYPE = re.compile(r"^\s*(?:class|struct)\s+([A-Z][A-Za-z_0-9]*)\s*(?:final\s*)?(?::|\{|$)")
+_CPP_METHOD = re.compile(
+    r"^\s{2}(?:\[\[[^\]]*\]\]\s*)?(?:virtual\s+|static\s+|explicit\s+|constexpr\s+|inline\s+)*"
+    r"[A-Za-z_][\w:<>,&*\s]*?\b([a-z][A-Za-z_0-9]*)\s*\(")
+
+
+def _scan_cpp(headers: Dict[str, str]) -> List[Dict[str, str]]:
+    """The types of the C++ headers and their methods.
+
+    A class/struct declared at column 0 is a top-level type and owns the
+    methods that follow (`_CPP_METHOD` recognizes only members indented
+    exactly two spaces). One declared with any leading indentation is a
+    private nested helper living inside the type whose body is already
+    open: it must not become the new owner, or every method the enclosing
+    type declares after it would be attributed to the helper. It is not
+    part of the surface either, so it is not recorded.
+    """
+    types = set()
+    methods = set()
+    for path, text in headers.items():
+        current = None
+        for line in text.splitlines():
+            if line.startswith("};"):
+                current = None
+            m = _CPP_TYPE.match(line)
+            if m:
+                if not line[:1].isspace():
+                    current = m.group(1)
+                    types.add((current, path))
+                continue
+            if current:
+                m = _CPP_METHOD.match(line)
+                if m:
+                    methods.add((current, m.group(1)))
+    return ([{"name": n, "kind": "type", "header": h} for n, h in sorted(types)]
+            + [{"name": m, "kind": "method", "parent": c} for c, m in sorted(methods)])
+
+
+def _scan_pyi(text: str) -> List[Dict[str, str]]:
+    """The classes and functions of the Python stubs, with the methods and
+    the properties of each class."""
+    classes = []
+    functions = set()
+    members: Dict[Tuple[str, str], Dict[str, str]] = {}
+    for item in ast.parse(text).body:
+        if isinstance(item, ast.FunctionDef):
+            functions.add(item.name)
+        if not isinstance(item, ast.ClassDef):
+            continue
+        classes.append(item.name)
+        for member in item.body:
+            row = None
+            if isinstance(member, ast.FunctionDef):
+                decorators = {ast.unparse(d) for d in member.decorator_list}
+                if "property" in decorators:
+                    row = {"name": member.name, "kind": "property"}
+                    if member.returns is not None:
+                        row["type"] = ast.unparse(member.returns)
+                elif not any(d.endswith(".setter") for d in decorators):
+                    row = {"name": member.name, "kind": "method"}
+            elif isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name):
+                row = {"name": member.target.id, "kind": "property",
+                       "type": ast.unparse(member.annotation)}
+            if row is not None and not row["name"].startswith("__"):
+                members.setdefault((item.name, row["name"]), {**row, "parent": item.name})
+    return ([{"name": c, "kind": "class"} for c in sorted(set(classes))]
+            + [{"name": f, "kind": "function"} for f in sorted(functions)]
+            + [row for _, row in sorted(members.items())])
+
+
+def _build_symbols_json() -> str:
+    # include/lrvx/capi is the layer the Python module is built on, not a
+    # surface to program against.
+    headers = {
+        str(f.relative_to(REPO_ROOT)): f.read_text(encoding="utf-8", errors="ignore")
         for f in sorted(SRC_CPP_HEADERS.rglob("*.h"))
-    } if SRC_CPP_HEADERS.is_dir() else {}
-    payload = manifest.build_binding_manifest(
-        module=module,
-        parity_yaml=parity,
-        pyi_text=pyi_text,
-        dts_text=dts_text,
-        codon_text=codon_text,
-        codon_sources=codon_sources,
-        cpp_headers=cpp_headers,
-        quickjs_bindings_text=(SRC_QUICKJS_BINDINGS.read_text(errors="ignore")
-                               if SRC_QUICKJS_BINDINGS.exists() else ""),
-        quickjs_prelude_text=(SRC_QUICKJS_PRELUDE.read_text(errors="ignore")
-                              if SRC_QUICKJS_PRELUDE.exists() else ""),
-        quickjs_stdlib_texts=[p.read_text(errors="ignore")
-                              for p in sorted(SRC_QUICKJS_STDLIB.glob("*.js"))],
-    )
-    return manifest.dumps_canonical(payload)
+        if f.relative_to(SRC_CPP_HEADERS).parts[0] != "capi"
+    }
+    return _dumps({
+        "version": SCHEMA_VERSION,
+        "cpp": _scan_cpp(headers),
+        "python": _scan_pyi(SRC_PYI.read_text(encoding="utf-8")),
+    })
+
+
+_LANG_BY_EXT = {".py": "python", ".cpp": "cpp"}
+
+
+def _topic_for(name: str) -> str:
+    """Heuristic topic inference from filename. The taxonomy mirrors the
+    ``get_example`` tool's accepted topics. Order matters —
+    ``backtest`` wins over ``connector`` for files like
+    ``*_backtest_vs_live.*`` where both keywords appear.
+    """
+    n = name.lower()
+    if "indicator" in n:
+        return "indicator"
+    if "risk" in n:
+        return "risk"
+    if "event" in n:
+        return "event-handler"
+    if "backtest" in n:
+        return "backtest"
+    if "ccxt" in n:
+        return "connector"
+    return "strategy"
+
+
+def _example_sources() -> List[Path]:
+    return [p for p in sorted(SRC_EXAMPLES.glob("*")) if p.suffix in _LANG_BY_EXT]
 
 
 def _build_examples_json() -> str:
-    payload = manifest.build_examples_index(SRC_EXAMPLES)
-    return manifest.dumps_canonical(payload)
+    out = []
+    for path in _example_sources():
+        data = path.read_bytes()
+        out.append({
+            "path": str(path.relative_to(REPO_ROOT)),
+            "language": _LANG_BY_EXT[path.suffix],
+            "topic": _topic_for(path.name),
+            "size_bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        })
+    return _dumps({"version": SCHEMA_VERSION, "examples": out})
 
 
 def _build_docs_fts(out_path: Path) -> None:
@@ -222,8 +287,7 @@ def _build_docs_fts(out_path: Path) -> None:
 # ── Sync helpers ──────────────────────────────────────────────────────
 
 
-def _sync_text(name: str, dst: Path, builder, drifts: List[str], *, check_only: bool) -> None:
-    text = builder()
+def _sync_text(dst: Path, text: str, drifts: List[str], *, check_only: bool) -> None:
     new = text.encode("utf-8")
     if dst.exists() and dst.read_bytes() == new:
         return
@@ -240,8 +304,7 @@ def _sync_example_sources(drifts: List[str], *, check_only: bool) -> None:
     wheel -- previously only the index shipped and every source read
     'unavailable' off-checkout."""
     dst_dir = DST_DATA / "docs" / "examples"
-    exts = (".py", ".js", ".codon", ".cpp")
-    srcs = [p for p in sorted(SRC_EXAMPLES.glob("*")) if p.suffix in exts]
+    srcs = _example_sources()
     for src in srcs:
         dst = dst_dir / src.name
         new = src.read_bytes()
@@ -281,21 +344,9 @@ def _generate_docs_fts(dst: Path, *, check_only: bool) -> int:
     return dst.stat().st_size
 
 
-def _validate_gotchas(gotchas_path: Path, ir_json: str,
-                      manifest_json: str) -> List[str]:
-    """Return a list of error strings for any gotcha key that fails to
-    resolve against the IR or any binding manifest.
-
-    The check is intentionally permissive — same loose matching the
-    ``lookup_symbol`` tool does — so an entry keyed on a Python member
-    (``Strategy.market_buy``) does not need to exist verbatim in the
-    C-API IR. The key resolves if any of:
-
-    - exact key in IR functions / structs / enums / typedefs
-    - any key segment matches a binding-local symbol name
-    - last dot-segment matches an IR or binding name (snake-case
-      tolerant: ``market_buy`` matches ``lrvx_strategy_market_buy``)
-    """
+def _validate_gotchas(gotchas_path: Path, symbols_json: str) -> List[str]:
+    """Return a list of error strings for any gotcha key that is not a
+    symbol, or an ``Owner.member``, of ``symbols.json``."""
     if not gotchas_path.exists():
         return []
     try:
@@ -303,24 +354,11 @@ def _validate_gotchas(gotchas_path: Path, ir_json: str,
     except Exception as exc:
         return [f"{gotchas_path.relative_to(REPO_ROOT)}: invalid JSON: {exc}"]
 
-    ir = json.loads(ir_json)
-    mf = json.loads(manifest_json)
+    symbols = json.loads(symbols_json)
+    rows = symbols["cpp"] + symbols["python"]
+    universe = {row["name"] for row in rows if "parent" not in row}
+    universe |= {f"{row['parent']}.{row['name']}" for row in rows if "parent" in row}
 
-    ir_names = set()
-    for kind in ("functions", "structs", "enums", "typedefs"):
-        for item in ir.get(kind, []):
-            n = item.get("name")
-            if n:
-                ir_names.add(n)
-
-    binding_names = set()
-    for bind in mf.get("bindings", {}).values():
-        for s in bind.get("symbols", []):
-            n = s.get("name")
-            if n:
-                binding_names.add(n)
-
-    universe = ir_names | binding_names
     errors: List[str] = []
 
     for key, entries in data.items():
@@ -329,10 +367,10 @@ def _validate_gotchas(gotchas_path: Path, ir_json: str,
         if not isinstance(entries, list):
             errors.append(f"gotchas.json: {key!r} value must be a list")
             continue
-        if not _gotcha_key_resolves(key, universe):
+        if key not in universe:
             errors.append(
-                f"gotchas.json: {key!r} resolves to no symbol in IR / any "
-                f"binding manifest. Did the symbol get renamed?"
+                f"gotchas.json: {key!r} is no C++ or Python symbol. "
+                f"Did the symbol get renamed?"
             )
         for i, entry in enumerate(entries):
             for required in ("id", "summary", "context", "fix"):
@@ -342,18 +380,6 @@ def _validate_gotchas(gotchas_path: Path, ir_json: str,
                         f"{required!r}"
                     )
     return errors
-
-
-def _gotcha_key_resolves(key: str, universe: set) -> bool:
-    if key in universe:
-        return True
-    tail = key.rsplit(".", 1)[-1]
-    if tail in universe:
-        return True
-    for n in universe:
-        if n.endswith("_" + tail) or n.endswith(tail):
-            return True
-    return False
 
 
 def _copy_if_different(src: Path, dst: Path, *, check_only: bool) -> bool:
@@ -377,12 +403,7 @@ def main(argv=None) -> int:
 
     drifts: list[str] = []
 
-    # 1. ABI snapshot.
-    if not _copy_if_different(SRC_SNAPSHOT, DST_DATA / "c-api.snapshot",
-                              check_only=args.check):
-        drifts.append(str((DST_DATA / "c-api.snapshot").relative_to(REPO_ROOT)))
-
-    # 2. Error catalog. Sync set of E_*.md files exactly; report extras
+    # 1. Error catalog. Sync set of E_*.md files exactly; report extras
     # under mcp/lrvx_mcp/data/errors/ that aren't in the canonical list.
     dst_errors_dir = DST_DATA / "errors"
     src_pages = sorted(SRC_ERRORS_DIR.glob("E_*.md"))
@@ -401,28 +422,20 @@ def main(argv=None) -> int:
         if not _copy_if_different(src, dst, check_only=args.check):
             drifts.append(str(dst.relative_to(REPO_ROOT)))
 
-    # 3. IR snapshot, binding manifest, examples index — JSON.
-    _sync_text("ir.snapshot.json", DST_IR, _build_ir_json,
-               drifts, check_only=args.check)
-    _sync_text("binding_manifest.json", DST_MANIFEST,
-               _build_binding_manifest_json, drifts, check_only=args.check)
-    _sync_text("examples_index.json", DST_EXAMPLES, _build_examples_json,
-               drifts, check_only=args.check)
+    # 2. Symbols and examples index — JSON.
+    symbols_json = _build_symbols_json()
+    _sync_text(DST_SYMBOLS, symbols_json, drifts, check_only=args.check)
+    _sync_text(DST_EXAMPLES, _build_examples_json(), drifts, check_only=args.check)
     _sync_example_sources(drifts, check_only=args.check)
 
-    # 4. Docs FTS5 index — generated, not committed; --check only
+    # 3. Docs FTS5 index — generated, not committed; --check only
     # proves it builds.
     fts_bytes = _generate_docs_fts(DST_FTS, check_only=args.check)
 
-    # 4b. gotchas.json — hand-curated, not regenerated. Validate that
+    # 4. gotchas.json — hand-curated, not regenerated. Validate that
     # every key still resolves to a real symbol; otherwise a rename
     # silently orphans the entry.
-    gotcha_errors = _validate_gotchas(
-        DST_GOTCHAS,
-        _build_ir_json(),
-        _build_binding_manifest_json(),
-    )
-    drifts.extend(gotcha_errors)
+    drifts.extend(_validate_gotchas(DST_GOTCHAS, symbols_json))
 
     # 5. Bundle budget. Reported (not enforced) on --check; enforced on
     # write so an over-budget commit fails locally before it lands.
@@ -451,7 +464,7 @@ def main(argv=None) -> int:
         return 1
 
     if args.check:
-        print(f"OK: lrvx-mcp bundled data in sync.")
+        print("OK: lrvx-mcp bundled data in sync.")
     else:
         n_pages = len(src_pages)
         n_gotchas = sum(
@@ -460,8 +473,7 @@ def main(argv=None) -> int:
             if not k.startswith("$") and isinstance(v, list)
         )
         print(
-            f"synced: c-api.snapshot + {n_pages} error page(s) + "
-            f"ir.snapshot.json + binding_manifest.json + "
+            f"synced: {n_pages} error page(s) + symbols.json + "
             f"examples_index.json + docs.fts.sqlite + "
             f"{n_gotchas} gotcha(s) → "
             f"{DST_DATA.relative_to(REPO_ROOT)}"

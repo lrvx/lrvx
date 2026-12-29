@@ -18,7 +18,7 @@
 // error of the calling thread:
 //   "emit: <type> signal for order <id> on symbol <n> was dropped by the
 //    <gate>[ (<detail>)]; <outcome> [<token>]"
-// Defined in lrvx_capi.cpp. A binding that drives a lrvx::BacktestRunner
+// Defined in lrvx_capi.cpp. Code that drives a lrvx::BacktestRunner
 // itself, without the C API's runner handle, installs
 // lrvxCapiNoteBacktestDrop as that runner's drop handler so its drops read
 // the same.

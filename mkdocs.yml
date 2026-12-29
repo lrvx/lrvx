@@ -80,8 +80,6 @@ nav:
       - tutorials/README.md
       - Your first lrvx backtest: tutorials/first-backtest.md
       - Python quickstart: tutorials/python-quickstart.md
-      - Node.js quickstart: tutorials/node-quickstart.md
-      - Codon quickstart: tutorials/codon-strategy.md
       - C++ quickstart: tutorials/quickstart.md
       - First Strategy: tutorials/first-strategy.md
       - Multi-Timeframe Strategy: tutorials/multi-timeframe-strategy.md
@@ -93,26 +91,17 @@ nav:
           - Python - backtest & live: examples/python-backtest-vs-live.md
           - Python - multi-symbol: examples/python-multi-symbol.md
           - Python - live via ccxt: examples/python-ccxt-live.md
-          - Node.js - backtest & live: examples/node-backtest-vs-live.md
-          - Node.js - threaded Runner lifetime: examples/node-threaded-runner-lifetime.md
-          - Codon - backtest & live: examples/codon-backtest-vs-live.md
-          - Codon - full API: examples/codon-full-backtest.md
           - C++ - SMA backtest: examples/cpp-sma-backtest.md
 
-  - Bindings:
-      - bindings/README.md
-      - Python: bindings/python.md
-      - Node.js: bindings/node.md
-      - Codon: bindings/codon.md
-      - JavaScript (embedded): bindings/javascript.md
-      - C API: bindings/capi.md
+  - Python:
+      - Python guide: bindings/python.md
+      - Python and C++: bindings/README.md
 
   - How-To Guides:
       - how-to/README.md
       - Strategy & Backtest:
           - Scaffold a Project (lrvx new): how-to/lrvx-new.md
           - Strategy Classes: how-to/strategy-classes.md
-          - TypeScript strategy authoring: how-to/typescript-strategy-authoring.md
           - Strategy hot-reload: how-to/strategy-hot-reload.md
           - Delta book compression: how-to/delta-book-compression.md
           - Record a strategy run as .lrvxrun: how-to/lrvxrun.md
@@ -139,7 +128,6 @@ nav:
           - Price a DEX swap: how-to/price-a-dex-swap.md
           - Backtest an LP position: how-to/backtest-an-lp-position.md
           - Route, arb, and ingest DEX pools: how-to/route-and-arb-dex-pools.md
-          - Price and backtest DEX pools on Node: how-to/dex-on-node.md
           - Price options and implied volatility: how-to/options-pricing.md
           - Compute option greeks: how-to/options-greeks.md
           - Order TIF flags: how-to/order-tif-flags.md
@@ -257,21 +245,15 @@ nav:
       - Replay-equivalence gate: explanation/replay-equivalence-gate.md
       - The reference backtest: explanation/reference-backtest.md
       - Bar-close ordering on tied timestamps: explanation/bar-close-ordering.md
-      - Threaded Runner lifetime in Node: explanation/node-threaded-runner-lifetime.md
-      - The JavaScript value boundary: explanation/javascript-value-boundary.md
       - Venue-stack reproducibility: explanation/venue-stack-reproducibility.md
       - Build feature flags: build/feature-flags.md
       - Contributing:
           - contributors/index.md
-          - Binding architecture: contributors/architecture-overview.md
-          - Adding a C ABI export: contributors/adding-a-c-api-export.md
+          - Architecture for contributors: contributors/architecture-overview.md
           - Extension hook pattern: contributors/extension-hook-pattern.md
-          - Cross-binding parity gate: contributors/parity-gate.md
-          - Keeping node/index.d.ts class bodies in sync: contributors/dts-class-members.md
           - Test gating: contributors/test-gating.md
           - Documentation gates: contributors/doc-gates.md
           - CI pipeline: contributors/ci-pipeline.md
-          - Binding architecture RFC: contributors/binding-architecture-rfc.md
 
   - Specifications:
       - spec/README.md
@@ -295,31 +277,6 @@ nav:
           - Backtest Components: reference/python/backtest.md
           - Optimizer: reference/python/optimizer.md
           - Strategy Class: reference/python/strategy.md
-      - Node.js:
-          - reference/node/index.md
-          - Strategy & Runner: reference/node/strategy.md
-          - Backtest components: reference/node/backtest.md
-          - Indicators: reference/node/indicators.md
-          - Bar aggregation: reference/node/aggregators.md
-          - Order books: reference/node/books.md
-          - Position tracking: reference/node/positions.md
-          - Profiles & statistics: reference/node/profiles.md
-          - Data I/O: reference/node/data.md
-      - Codon:
-          - reference/codon/index.md
-          - Strategy: reference/codon/strategy.md
-          - Types: reference/codon/types.md
-          - Indicators: reference/codon/indicators.md
-          - Runner & BacktestRunner: reference/codon/runner.md
-          - Backtest Components: reference/codon/backtest.md
-          - Tools: reference/codon/tools.md
-      - JavaScript (embedded):
-          - reference/quickjs/index.md
-          - Strategy: reference/quickjs/strategy.md
-          - Indicators: reference/quickjs/indicators.md
-          - Tools: reference/quickjs/tools.md
-          - Backtest & runtime: reference/quickjs/backtest.md
-      - C API: reference/api/capi/lrvx_capi.md
       - Errors:
           - errors/index.md
           - "E_SYM_001 — Symbol is not registered": errors/E_SYM_001.md
@@ -348,7 +305,7 @@ nav:
           - "E_INPUT_002 — Cannot load tape metadata.json": errors/E_INPUT_002.md
           - "E_INPUT_003 — Precision mismatch across tapes": errors/E_INPUT_003.md
           - "E_INPUT_004 — Two recordings cannot share a metadata.json": errors/E_INPUT_004.md
-          - "E_VAL_002 — Invalid argument to a binding constructor or function": errors/E_VAL_002.md
+          - "E_VAL_002 — Invalid argument to a constructor or function": errors/E_VAL_002.md
       - Core (C++ internals):
           - reference/api/README.md
           - Common: reference/api/common.md

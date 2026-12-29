@@ -1,7 +1,7 @@
 # The Disruptor Pattern
 
 !!! info "Internals — for context only"
-    This page describes how the C++ engine delivers events between threads. If you write strategies in Python, Node.js, or Codon, you don't see any of this directly — you just receive events in your callbacks. Read this if you want to understand *why* lrvx scales the way it does, not because you need it to write code.
+    This page describes how the C++ engine delivers events between threads. If you write strategies in Python, you don't see any of this directly — you just receive events in your callbacks. Read this if you want to understand *why* lrvx scales the way it does, not because you need it to write code.
 
 Why lrvx uses ring buffers for event delivery.
 

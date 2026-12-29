@@ -8,19 +8,19 @@
  */
 
 // abi_check.hpp -- the startup handshake lrvx_capi.h asks every caller to
-// run, in one place instead of four.
+// run.
 //
 // The structs on the C boundary carry no reserved tail, so a header from
 // one version used against a library from another produces wrong numbers
 // rather than a failed load. The header's instruction is to "compare
 // LRVX_CAPI_ABI_VERSION against lrvx_capi_abi_version() once at startup
-// and refuse the mismatch"; every binding does that here, at load, and
+// and refuse the mismatch"; the Python module does that here, at load, and
 // refuses to come up when the two disagree.
 //
 // The refusal names both numbers because neither half can be read off a
 // crash report otherwise: the compiled-against version is a macro baked
-// into the binding, the runtime version comes from whichever liblrvx the
-// loader found.
+// into the module, the runtime version comes from the lrvx_capi.cpp it was
+// linked with.
 
 #pragma once
 
@@ -33,7 +33,7 @@ namespace lrvx::capi
 {
 
 // Pass LRVX_CAPI_ABI_VERSION as seen by the translation unit that builds
-// the binding. Returns true when it matches the loaded library. On a
+// the module. Returns true when it matches the loaded library. On a
 // mismatch *message, when given, carries the text for the load error.
 inline bool checkAbiVersion(uint32_t compiledVersion, std::string* message)
 {
@@ -59,8 +59,8 @@ inline bool checkAbiVersion(uint32_t compiledVersion, std::string* message)
   return false;
 }
 
-// The message a binding shows when it refuses to load, for the common
-// case of a binding compiled against the header it ships with.
+// The message shown when the module refuses to load, for the common case of
+// one compiled against the header it ships with.
 inline std::string abiVersionMismatchMessage(uint32_t compiledVersion)
 {
   std::string message;

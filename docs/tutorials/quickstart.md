@@ -79,17 +79,15 @@ library, `LRVX_BUILD_*` gates optional artefacts.
 | `LRVX_BUILD_DEMO` | OFF | Build the demo application |
 | `LRVX_BUILD_TESTS` | OFF | Build unit tests |
 | `LRVX_BUILD_BENCHMARKS` | OFF | Build performance benchmarks |
-| `LRVX_BUILD_PYTHON` | OFF | Build the `lrvx` pybind11 binding |
-| `LRVX_BUILD_CAPI` | OFF | Build `liblrvx_capi.so` (implies `LRVX_ENABLE_BACKTEST`) |
-| `LRVX_ENABLE_BACKTEST` | OFF | Build backtest module (simulated execution) |
+| `LRVX_BUILD_PYTHON` | OFF | Build the `lrvx` Python module |
+| `LRVX_ENABLE_BACKTEST` | OFF | Build backtest module (simulated execution). `LRVX_BUILD_VENUE`, which is ON by default, turns it on |
 | `LRVX_ENABLE_LZ4` | ON | Enable LZ4 compression for replay |
 | `LRVX_ENABLE_CPU_AFFINITY` | OFF | Enable CPU pinning (requires libnuma) |
 | `LRVX_ENABLE_TRACY` | OFF | Enable Tracy profiler integration |
 
-The full set — `LRVX_BUILD_TOOLS`, `LRVX_BUILD_NODE`, `LRVX_BUILD_CODON`,
-`LRVX_BUILD_QUICKJS`, `LRVX_BUILD_CONNECTORS`, `LRVX_CONNECTORS`,
-`LRVX_NATIVE`, `LRVX_ENABLE_DEV_SETUP` — plus the deprecated
-`LRVX_ENABLE_*` artefact aliases is in
+The full set, including `LRVX_BUILD_VENUE`, `LRVX_BUILD_TOOLS`,
+`LRVX_BUILD_CONNECTORS`, `LRVX_CONNECTORS`, `LRVX_NATIVE`, `LRVX_LTO`
+and `LRVX_ENABLE_DEV_SETUP`, is in
 [Build feature flags](../build/feature-flags.md).
 
 Example with multiple options:

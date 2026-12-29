@@ -16,7 +16,7 @@ class TrendFollower(Strategy):
         h4 = self.last_closed_bar(ctx.symbol_id, TIME_BARS, H4)
         if h4 is None:
             return  # warmup
-        if h4.close > h4.open:  # 4h trend up
+        if h4["close"] > h4["open"]:  # 4h trend up
             self.maybe_enter(ctx, bar)
 ```
 
@@ -48,68 +48,11 @@ no explicit register call.
 | 5 | Heikin-Ashi bar | Same as the underlying time interval. |
 | 6 | Bps-range bar | Range in basis points × 10. |
 
-## Cross-binding
+## C++
 
-The same surface is reachable from every binding the polyglot policy
-covers. The shape of the returned bar mirrors `LrvxBar`: `open`, `high`,
-`low`, `close`, `volume`, plus `startNs` / `endNs` (or `start_ns` /
-`end_ns` in Python).
-
-The Node binding exposes it on the emitter passed into `onTrade` /
-`onBar`:
-
-```javascript
-function onBar(ctx, bar, emit) {
-  const h4 = emit.lastClosedBar(ctx.symbolId, 0, 4 * 3600 * 1_000_000_000);
-  if (!h4) return;
-  // ... use h4.close, h4.open, ...
-}
-```
-
-`emit.setBarRingCapacity(n)` adjusts ring depth.
-
-`lastClosedBar`, `lastNClosedBars`, and `setBarRingCapacity` are
-declared on the `EmitMethods` interface in `node/index.d.ts`, so
-TypeScript callers reach them directly — no cast needed.
-
-The QuickJS strategy facade exposes the same methods on `this`:
-
-```javascript
-class TrendFollower extends Strategy {
-  onBar(ctx, bar) {
-    const M5 = 5 * 60 * 1000000000;
-    const H4 = 4 * 3600 * 1000000000;
-    if (bar.barTypeParam !== M5) return;
-    const h4 = this.lastClosedBar("BTCUSDT", 0, H4);
-    if (!h4) return;
-    if (h4.close > h4.open) {
-      this.marketBuy({ symbol: "BTCUSDT", qty: 0.01 });
-    }
-  }
-  get warmupReady() { return this.barRingCapacity > 0; }
-}
-```
-
-The Codon strategy mirrors the Python signature:
-
-```codon
-from lrvx.strategy import Strategy
-from lrvx.context import SymbolContext
-from lrvx.types import BarData
-
-H4 = 4 * 3600 * 1_000_000_000
-M5 = 5 * 60 * 1_000_000_000
-
-class TrendFollower(Strategy):
-    def on_bar(self, ctx: SymbolContext, bar: BarData):
-        if bar.bar_type_param != M5:
-            return
-        h4 = self.last_closed_bar(ctx.symbol_id, 0, H4)
-        if h4 is None:
-            return
-        if h4.close > h4.open:
-            self.market_buy(0.01)
-```
+`lrvx::Strategy` has the same accessors in camelCase:
+`lastClosedBar(sym, BarType::Time, param)` returns
+`std::optional<Bar>`.
 
 ## See also
 

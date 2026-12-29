@@ -1,6 +1,6 @@
 # Recording Data
 
-Capture live market data to disk for later replay and backtesting. The same `.lrvx` binary format is produced by every binding — record from Python or Node.js and replay from C++ later, or vice versa.
+Capture live market data to disk for later replay and backtesting. Python and C++ write the same `.lrvx` binary format: record from Python and replay from C++ later, or the other way round.
 
 ## Prerequisites
 
@@ -15,7 +15,7 @@ lrvx writes a custom binary format optimised for sequential writes and fast sequ
 
 Two ways to write a `.lrvx`:
 
-1. **Attach a `BinaryLogRecorderHook` to a `Runner`** (recommended). The runner feeds trades and book updates straight into the writer on the C++ side — no per-event managed-language callback.
+1. **Attach a `BinaryLogRecorderHook` to a `Runner`** (recommended). The runner feeds trades and book updates straight into the writer on the C++ side, with no Python call per event.
 2. **Use the low-level `DataWriter`** directly when you're synthesising data outside a runner (e.g. converting an arbitrary archive into `.lrvx`).
 
 === "Python — runner attach"
@@ -57,32 +57,6 @@ Two ways to write a `.lrvx`:
     w.write_book(exchange_ts_ns=ts_ns, recv_ts_ns=ts_ns, seq=0,
                  symbol_id=1, is_snapshot=True, bids=bids, asks=asks)
     w.close()
-    ```
-
-=== "Node.js — runner attach"
-
-    ```javascript
-    const hook = new lrvx.BinaryLogRecorderHook(
-      "/data/btcusdt", 256, 0, "none");
-    hook.addSymbol(1n, "BTCUSDT", "BTC", "USDT", 2, 3);
-
-    runner.setMarketDataRecorder(hook);
-    runner.start();
-    // ... events flow ...
-    runner.stop();
-    console.log(hook.stats());
-    ```
-
-=== "Node.js — direct DataWriter"
-
-    ```javascript
-    const w = new lrvx.DataWriter("/data/btcusdt", 256, 0);
-    w.writeTrade(tsNs, tsNs, 10050.0, 0.5, 0n, 1, 0);
-    // Book levels are flat BigInt64Array: [price_raw, qty_raw, ...]
-    const bids = new BigInt64Array([1005000000000n, 50000000n]);
-    const asks = new BigInt64Array([1005100000000n, 30000000n]);
-    w.writeBook(tsNs, tsNs, 0n, 1, true, bids, asks);
-    w.close();
     ```
 
 === "C++"
@@ -135,8 +109,8 @@ Two ways to write a `.lrvx`:
 ## Recording from live connectors
 
 The usual way to record a live feed is
-[`BinaryLogRecorderHook`](#using-binarylogrecorderhook), attached to your
-runner or live engine. Write your own subscriber, as below, only if the hook
+[`BinaryLogRecorderHook`](#using-binarylogrecorderhook), attached to a Python
+`Runner` or fed from your C++ code. Write your own subscriber, as below, only if the hook
 does not do what you need, for example when your connectors publish to market
 data buses that you run yourself.
 
@@ -311,9 +285,11 @@ Each recording includes a `metadata.json` file with source information:
 
 ### Using BinaryLogRecorderHook
 
-`lrvx::replay::BinaryLogRecorderHook` plugs into a Runner / LiveEngine
-via `lrvx_runner_set_market_data_recorder` and writes both trades and
-books on the engine thread:
+In Python, attach the hook with `Runner.set_market_data_recorder(hook)`, as in
+[Basic recording](#basic-recording). It starts and stops with the runner and
+writes trades and books on the engine thread.
+
+In C++, own the hook and call it from your market data handlers:
 
 ```cpp
 #include "lrvx/replay/binary_log_recorder_hook.h"
@@ -335,11 +311,14 @@ sym.price_precision = 2;
 sym.qty_precision = 3;
 hook.addSymbol(sym);
 
-// Attach via lrvx_runner_set_market_data_recorder (see the C-API
-// recorder-hook section); start/stop fire automatically with the
-// runner. metadata.json is there from the first event on, and complete
-// after stop().
+hook.start();  // nothing is written before this
+hook.onTrade(1, price_raw, qty_raw, is_buy, exchange_ts_ns, recv_ts_ns);
+// ... hook.onBookUpdate(...) for book events ...
+hook.stop();
 ```
+
+`metadata.json` is there from the first event on, and complete after the
+recorder stops.
 
 ### Manual Metadata with BinaryLogWriter
 

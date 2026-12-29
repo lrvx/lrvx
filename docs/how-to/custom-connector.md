@@ -1,7 +1,7 @@
 # Write a Custom Connector
 
 !!! info "C++ extension point"
-    Connectors are written against the C++ engine. Once a connector is built into lrvx, every binding (Python, Node.js, Codon, embedded JS) gets access to it automatically — no further work per language. If you just want to *use* an existing connector from Python or Node.js, see the [Python](../bindings/python.md) / [Node.js](../bindings/node.md) bindings docs instead.
+    Connectors are written against the C++ engine. The Python module does not include them: in Python you receive the data with any client and pass it to a `Runner`, see [Live](../bindings/python.md#live) and the [CCXT adapter](ccxt-adapter.md).
 
 Connect lrvx to a new exchange or data source.
 

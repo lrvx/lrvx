@@ -27,74 +27,25 @@ A worked example (Python):
 --8<-- "examples/python_liquidation_engine.py"
 ```
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
+eng = lrvx.LiquidationEngine()
+eng.add_tier(min_notional=0,         mm_fraction=0.005)
+eng.add_tier(min_notional=250_000,   mm_fraction=0.01)
+eng.add_tier(min_notional=1_000_000, mm_fraction=0.025)
+eng.set_insurance_fund_capital(10_000_000)
+eng.set_adl_enabled(True)
 
-    eng = lrvx.LiquidationEngine()
-    eng.add_tier(min_notional=0,         mm_fraction=0.005)
-    eng.add_tier(min_notional=250_000,   mm_fraction=0.01)
-    eng.add_tier(min_notional=1_000_000, mm_fraction=0.025)
-    eng.set_insurance_fund_capital(10_000_000)
-    eng.set_adl_enabled(True)
+# Open a 5 BTC long at 50k, equity 1000 USDT.
+eng.open_position(account_id=42, symbol=1, quantity=5.0,
+                   entry_price=50_000.0, equity=1000.0)
 
-    # Open a 5 BTC long at 50k, equity 1000 USDT.
-    eng.open_position(account_id=42, symbol=1, quantity=5.0,
-                       entry_price=50_000.0, equity=1000.0)
-
-    # On each tick, feed the new mark price.
-    outcome = eng.on_mark(symbol=1, mark_price=49_500.0)
-    if outcome["liquidated"]:
-        print("liquidated:", outcome["liquidated"])
-    ```
-
-=== "TypeScript (Node)"
-
-    ```typescript
-    import { LiquidationEngine } from "@lrvx/lrvx";
-
-    const eng = new LiquidationEngine();
-    eng.addTier(0, 0.005);
-    eng.addTier(250_000, 0.01);
-    eng.setInsuranceFundCapital(10_000_000);
-    eng.setAdlEnabled(true);
-
-    eng.openPosition(42, 1, 5.0, 50_000.0, 1000.0);
-    const liquidated = eng.onMark(1, 49_500.0);
-    ```
-
-=== "TypeScript (QuickJS)"
-
-    ```typescript
-    const eng = __lrvx_liquidation_engine_create();
-    __lrvx_liquidation_engine_add_tier(eng, 0, 0.005);
-    __lrvx_liquidation_engine_set_insurance_fund_capital(eng, 10_000_000);
-    __lrvx_liquidation_engine_open_position(eng, 42, 1, 5.0, 50000.0, 1000.0);
-    const n = __lrvx_liquidation_engine_on_mark(eng, 1, 49500.0);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.backtest import LiquidationEngine
-
-    eng = LiquidationEngine()
-    eng.add_tier(0.0, 0.005)
-    eng.set_insurance_fund_capital(10_000_000.0)
-    eng.open_position(42, 1, 5.0, 50000.0, 1000.0)
-    n = eng.on_mark(1, 49500.0)
-    ```
-
-=== "C"
-
-    ```c
-    LrvxLiquidationEngineHandle eng = lrvx_liquidation_engine_create();
-    lrvx_liquidation_engine_add_tier(eng, 0.0, 0.005);
-    lrvx_liquidation_engine_set_insurance_fund_capital(eng, 10000000.0);
-    lrvx_liquidation_engine_open_position(eng, 42, 1, 5.0, 50000.0, 1000.0);
-    uint32_t n = lrvx_liquidation_engine_on_mark(eng, 1, 49500.0);
-    ```
+# On each tick, feed the new mark price.
+outcome = eng.on_mark(symbol=1, mark_price=49_500.0)
+if outcome["liquidated"]:
+    print("liquidated:", outcome["liquidated"])
+```
 
 ## Multi-symbol marks in one step
 
@@ -106,11 +57,9 @@ pairs, updates every attached account's mark for all of them
 atomically, then walks liquidations once per symbol. The return
 shape is the same aggregated outcome dict.
 
-=== "Python"
-
-    ```python
-    outcome = eng.on_marks([(1, 49_500.0), (2, 2_900.0)], ts_ns=now_ns)
-    ```
+```python
+outcome = eng.on_marks([(1, 49_500.0), (2, 2_900.0)], ts_ns=now_ns)
+```
 
 ## Fill price of a liquidation
 
@@ -169,20 +118,11 @@ the strategy its venue actually uses.
 Higher score = closer to the front of the ADL queue. Set via
 `set_adl_ranking(...)` with a string name or the `AdlRanking` enum:
 
-=== "Python"
-
-    ```python
-    liq.set_adl_ranking("binance")
-    # or
-    liq.set_adl_ranking(lrvx.AdlRanking.PositionSize)
-    ```
-
-=== "TypeScript (Node)"
-
-    ```typescript
-    liq.setAdlRanking("position_size");
-    // or numeric: 0=pnl_ratio, 1=binance, 2=bybit, 3=position_size
-    ```
+```python
+liq.set_adl_ranking("binance")
+# or
+liq.set_adl_ranking(lrvx.AdlRanking.PositionSize)
+```
 
 Cumulative counters track liquidations / insurance payments / ADL
 closeouts across the engine's lifetime.
@@ -210,23 +150,12 @@ the matching engine. The liquidation becomes a real market order
 that consumes book liquidity, pays venue fees, and samples
 configured latency:
 
-=== "Python"
-
-    ```python
-    exec = lrvx.SimulatedExecutor()
-    # ... set up book updates, fees, latency on exec ...
-    liq = lrvx.LiquidationEngine.binance_um_futures()
-    liq.set_executor(exec)  # detach: pass None
-    ```
-
-=== "TypeScript (Node)"
-
-    ```typescript
-    const exec = new SimulatedExecutor();
-    const liq = new LiquidationEngine();
-    liq.loadProfile("binance_um_futures");
-    liq.setExecutor(exec);
-    ```
+```python
+exec = lrvx.SimulatedExecutor()
+# ... set up book updates, fees, latency on exec ...
+liq = lrvx.LiquidationEngine.binance_um_futures()
+liq.set_executor(exec)  # detach: pass None
+```
 
 With an executor attached, the close price is what the order traded
 at instead of a flat-bps haircut. A position has one liquidation order
@@ -259,21 +188,11 @@ back into the mark-price formula and can underwater positions that
 were healthy at the tape input. The engine models this via
 `set_mark_impact_model`:
 
-=== "Python"
-
-    ```python
-    liq.set_executor(exec)
-    liq.set_mark_impact_model("book_anchored", weight=0.3)
-    liq.set_max_cascade_depth(5)
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    liq.setExecutor(exec);
-    liq.setMarkImpactModel("book_anchored", 0.3);
-    liq.setMaxCascadeDepth(5);
-    ```
+```python
+liq.set_executor(exec)
+liq.set_mark_impact_model("book_anchored", weight=0.3)
+liq.set_max_cascade_depth(5)
+```
 
 | Model           | Formula                                          | Notes                                         |
 | --------------- | ------------------------------------------------ | --------------------------------------------- |
@@ -300,25 +219,14 @@ prop accounts), attach a [`lrvx.Account`](cross-margin.md) so the
 engine walks aggregate equity + uPnL across all symbols and closes
 the worst-PnL leg first when underwater.
 
-=== "Python"
+```python
+acct = lrvx.Account(account_id=42, equity=10_000.0)
+acct.open_position(1, 5.0, 50_000.0)
+acct.open_position(2, -30.0, 3_000.0)
 
-    ```python
-    acct = lrvx.Account(account_id=42, equity=10_000.0)
-    acct.open_position(1, 5.0, 50_000.0)
-    acct.open_position(2, -30.0, 3_000.0)
-
-    liq = lrvx.LiquidationEngine.binance_um_futures()
-    liq.attach_account(acct)
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    const acct = new lrvx.Account(42, 10_000);
-    acct.openPosition(1, 5.0, 50_000);
-    acct.openPosition(2, -30.0, 3_000);
-    liq.attachAccount(acct);
-    ```
+liq = lrvx.LiquidationEngine.binance_um_futures()
+liq.attach_account(acct)
+```
 
 A cross-margin account has a deficit when the engine closed its last
 leg and the balance is below zero. While the account holds another leg

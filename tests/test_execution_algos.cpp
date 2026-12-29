@@ -119,3 +119,24 @@ TEST(TWAPExecutor, StartTimeInThePastCatchesUp)
   auto negative = hourly(-kInterval);
   EXPECT_EQ(slices(negative, {0}), Counts{2});
 }
+
+TEST(ExecutionAlgo, ALimitOrderNeedsAPositivePrice)
+{
+  const auto twap = [](OrderType type, double price)
+  { return TWAPExecutor(10.0, Side::Buy, 1, type, price, kMinute, 2, kNow); };
+  EXPECT_THROW(twap(OrderType::Limit, 0.0), std::invalid_argument);
+  EXPECT_THROW(twap(OrderType::Limit, -1.0), std::invalid_argument);
+  EXPECT_NO_THROW(twap(OrderType::Limit, 1.0));
+  EXPECT_NO_THROW(twap(OrderType::Market, 0.0));
+}
+
+TEST(VWAPExecutor, ABarWithoutVolumeIsPassedOver)
+{
+  VWAPExecutor ex(10.0, Side::Buy, 1, OrderType::Market, 0.0,
+                  {{kNow, 1.0}, {kNow + kMinute, 0.0}, {kNow + 2 * kMinute, 3.0}});
+  ex.step(kNow + 2 * kMinute);
+  ASSERT_EQ(ex.pending().size(), 2u);
+  EXPECT_DOUBLE_EQ(ex.pending()[0].qty, 2.5);
+  EXPECT_DOUBLE_EQ(ex.pending()[1].qty, 7.5);
+  EXPECT_TRUE(ex.isDone());
+}

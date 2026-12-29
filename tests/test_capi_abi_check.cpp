@@ -7,17 +7,15 @@
  * license information.
  */
 
-// The ABI-version handshake every binding has to run at load.
+// The ABI-version handshake the Python module runs at load.
 //
 // lrvx_capi.h tells a caller to "compare LRVX_CAPI_ABI_VERSION against
 // lrvx_capi_abi_version() once at startup and refuse the mismatch" --
 // the structs on that boundary have no reserved tail, so a header from
 // one version used against a library from another produces wrong numbers
-// rather than a failed load. Every binding was doing the comparison
-// nowhere, and each of the four would otherwise write its own.
+// rather than a failed load.
 //
-// So the comparison lives in one place, lrvx/capi/abi_check.hpp, and this
-// is its test: it accepts the version it was compiled against, it refuses
+// The comparison lives in lrvx/capi/abi_check.hpp, and this is its test: it accepts the version it was compiled against, it refuses
 // any other one, and the refusal message names both numbers so the person
 // reading a crash report can tell which half is stale.
 
@@ -207,3 +205,51 @@ TEST(CapiAbiCheckTest, TheConvenienceMessageSeesTheSameSkew)
 }
 
 #endif  // LRVX_TEST_HAS_ABI_CHECK
+
+// Comparing the macro with the function the same header compiled is true
+// whatever the number says. Anchoring it to a shape the header itself declares
+// makes the number falsifiable: LrvxBar gained close_reason at 3, so a header
+// that has the field and calls itself 2 is describing a struct it does not
+// have. LrvxBookSnapshot gained has_bid and has_ask at 4, by the same rule.
+template <typename T>
+concept LrvxBarCarriesCloseReason = requires(T bar) { bar.close_reason; };
+
+template <typename T>
+concept LrvxBookSnapshotCarriesPresence = requires(T snap) {
+  snap.has_bid;
+  snap.has_ask;
+};
+
+TEST(CapiAbiVersion, TheNumberMovedWithTheStructShape)
+{
+  EXPECT_EQ(lrvx_capi_abi_version(), LRVX_CAPI_ABI_VERSION);
+  EXPECT_GT(lrvx_capi_abi_version(), 0u);
+
+  if constexpr (LrvxBarCarriesCloseReason<LrvxBar>)
+  {
+    EXPECT_GE(lrvx_capi_abi_version(), 3u)
+        << "LrvxBar carries close_reason, which is the change ABI 3 names; a "
+           "library reporting "
+        << lrvx_capi_abi_version()
+        << " tells a consumer to read the struct it had before the field existed";
+  }
+  else
+  {
+    EXPECT_LT(lrvx_capi_abi_version(), 3u)
+        << "the header claims ABI 3 or later but LrvxBar has no close_reason";
+  }
+
+  if constexpr (LrvxBookSnapshotCarriesPresence<LrvxBookSnapshot>)
+  {
+    EXPECT_GE(lrvx_capi_abi_version(), 4u)
+        << "LrvxBookSnapshot carries has_bid and has_ask, which is the change ABI 4 "
+           "names; a library reporting "
+        << lrvx_capi_abi_version()
+        << " tells a consumer to read the struct it had before the flags existed";
+  }
+  else
+  {
+    EXPECT_LT(lrvx_capi_abi_version(), 4u)
+        << "the header claims ABI 4 or later but LrvxBookSnapshot has no presence flags";
+  }
+}

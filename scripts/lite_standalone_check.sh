@@ -10,7 +10,7 @@
 # nothing more, nothing walked or globbed beyond it -- and runs the same
 # three commands docs/venue/build-profiles.md documents for the profile.
 #
-# A CMake configure warning about a missing subdirectory (python/, node/,
+# A CMake configure warning about a missing subdirectory (python/,
 # connectors/, tests/, demo/, tools/, benchmarks/ outside venue/) means an
 # `add_subdirectory` or `file(GLOB)` ran somewhere it should have been
 # behind LRVX_VENUE_LITE's forced-off options -- this script treats that as

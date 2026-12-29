@@ -6,40 +6,18 @@ engine, the fee schedule, the funding schedule, the rate-limit
 policy, and the venue-availability hook to venue-realistic
 defaults.
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
+stack = lrvx.VenueStack.binance_um_futures(
+    account_id=42, equity=10_000.0)
 
-    stack = lrvx.VenueStack.binance_um_futures(
-        account_id=42, equity=10_000.0)
-
-    acct = stack.account()
-    liq = stack.liquidation()
-    fees = stack.fees()
-    funding = stack.funding()
-    exec_ = stack.executor()
-    ```
-
-=== "TypeScript"
-
-    ```typescript
-    import { VenueStack } from "@lrvx/lrvx";
-
-    const stack = VenueStack.binanceUmFutures(42, 10_000);
-    stack.accountOpenPosition(1, 5.0, 50_000);
-    stack.accountSetMark(1, 49_000);
-    stack.accountTotalUnrealisedPnl();   // -5000
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.backtest import VenueStack
-
-    stack = VenueStack.binance_um_futures(account_id=42, equity=10_000.0)
-    acct = stack.account_handle()  # raw handle; wrap as Account if needed.
-    ```
+acct = stack.account()
+liq = stack.liquidation()
+fees = stack.fees()
+funding = stack.funding()
+exec_ = stack.executor()
+```
 
 ## Available venues
 
@@ -104,11 +82,6 @@ the mark has fallen. The other way out is `liq.set_executor(None)`,
 which makes the engine close at the mark plus the profile's slippage
 and ask no executor.
 
-The Node.js `VenueStack` offers neither. It has no call that feeds the
-executor a price and none that detaches it, so `liquidationOnMark`
-always returns 0. Use a [`LiquidationEngine`](liquidation-and-adl.md)
-of your own there; it closes at the mark plus slippage.
-
 ## Why this is the default
 
 There is no useful "unrealistic" backtest — omitting fees, funding,
@@ -125,19 +98,17 @@ calls `acct.open_position`, `liq.on_mark`, `fees.record_fill`, and so
 on directly. `BacktestRunner` supports a second mode where it drives
 the stack for you:
 
-=== "Python"
+```python
+stack = lrvx.VenueStack.binance_um_futures(
+    account_id=42, equity=10_000.0)
 
-    ```python
-    stack = lrvx.VenueStack.binance_um_futures(
-        account_id=42, equity=10_000.0)
+runner = lrvx.BacktestRunner(registry, fee_rate=0.0004,
+                             initial_capital=10_000.0)
+runner.set_strategy(my_strategy)
+runner.set_venue_stack(stack)
 
-    runner = lrvx.BacktestRunner(registry, fee_rate=0.0004,
-                                  initial_capital=10_000.0)
-    runner.set_strategy(my_strategy)
-    runner.set_venue_stack(stack)
-
-    stats = runner.run_csv("btcusdt.csv", "BTCUSDT")
-    ```
+stats = runner.run_csv("btcusdt.csv", "BTCUSDT")
+```
 
 Once `set_venue_stack` is called, `run_csv` / `run_bars` /
 `run_tape(s)` feed the stack's own executor instead of the
@@ -178,11 +149,8 @@ alone does not carry the clock the runner has to advance to make ack
 latency and queue timing progress, so `set_venue_stack(stack)` — which
 hands over the whole stack — is the only supported path.
 
-This attach path is currently Python-only: the C ABI exposes a
-single-argument `lrvx_backtest_runner_set_executor` without the
-clock the venue executor needs, so Codon and QuickJS strategies keep
-driving a `VenueStack` standalone, the same way as in every other
-section of this page.
+In C++ the same attach is
+`runner.setSimulatedExecutor(&stack.executor(), &stack.clock())`.
 
 ## Custom venues / overrides
 
@@ -214,28 +182,26 @@ subsystem (fees, funding cadence, MM ladder) needs full
 replacement rather than tuning — `assemble_custom_venue` wires
 user-built subsystems into a venue-stack-shaped bundle:
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
+acct = lrvx.Account(account_id=42, equity=10_000)
+fees = lrvx.FeeSchedule()
+fees.add_tier(0, 1.0, 3.0)
+fees.add_tier(50_000, 0.5, 2.5)
+# 4h cadence; interval is fixed at construction, there is no setter.
+funding = lrvx.FundingSchedule.constant(4 * 3600 * 1_000_000_000, 0.0)
+liq = lrvx.LiquidationEngine()
+liq.add_tier(0.0, 0.004)
+rate_limits = lrvx.RateLimitPolicy()
+rate_limits.add_bucket("trading", 1_000_000_000, 50)
 
-    acct = lrvx.Account(account_id=42, equity=10_000)
-    fees = lrvx.FeeSchedule()
-    fees.add_tier(0, 1.0, 3.0)
-    fees.add_tier(50_000, 0.5, 2.5)
-    # 4h cadence; interval is fixed at construction, there is no setter.
-    funding = lrvx.FundingSchedule.constant(4 * 3600 * 1_000_000_000, 0.0)
-    liq = lrvx.LiquidationEngine()
-    liq.add_tier(0.0, 0.004)
-    rate_limits = lrvx.RateLimitPolicy()
-    rate_limits.add_bucket("trading", 1_000_000_000, 50)
-
-    custom = lrvx.assemble_custom_venue(
-        account=acct, fees=fees, funding=funding, liquidation=liq,
-        rate_limits=rate_limits, venue_name="my_exchange",
-    )
-    # custom.executor(), custom.account(), custom.liquidation(), ...
-    ```
+custom = lrvx.assemble_custom_venue(
+    account=acct, fees=fees, funding=funding, liquidation=liq,
+    rate_limits=rate_limits, venue_name="my_exchange",
+)
+# custom.executor(), custom.account(), custom.liquidation(), ...
+```
 
 The helper:
 
@@ -258,8 +224,6 @@ resting order fills as soon as the price reaches it, ahead of everyone
 who was there before.
 
 The C++ escape hatch is `VenueStack::assemble(AssembleArgs&&)`.
-Codon and QuickJS users assemble manually via the existing setter
-API.
 
 ## See also
 

@@ -5,13 +5,11 @@
 # name in a new page still fails the gate. Everything after `#` is a comment
 # and every entry MUST carry one explaining why the symbol is not a defect.
 #
-# Two legitimate reasons to add an entry:
-#   1. The reference is a placeholder or user-supplied name that only looks
-#      like an API call (`MyStrategy()`, `lrvx.Xxx`).
-#   2. The reference is real but lives in a surface this gate does not model
-#      (the QuickJS global namespace).
+# The legitimate reason to add an entry:
+#   The reference is a placeholder or user-supplied name that only looks like
+#   an API call (`MyStrategy()`, `lrvx.Xxx`).
 #
-# A third, temporary reason is a real defect this gate found in a file the
+# A second, temporary reason is a real defect this gate found in a file the
 # current change cannot touch. Those carry a `TODO:` and must be deleted
 # together with the fix — do not let them accumulate.
 
@@ -20,11 +18,4 @@ docs/how-to/mcp-control-plane.md:MyKillSwitch  # "any object with .set(active, r
 docs/how-to/mlflow.md:MyStrategy            # reader-supplied strategy class, defined outside the snippet
 docs/how-to/add-an-indicator.md:lrvx.MyIndicator  # the walkthrough's example indicator, deliberately not in the registry
 docs/contributors/extension-hook-pattern.md:lrvx.Xxx  # `Xxx` is the placeholder hook name used throughout the RFC
-docs/contributors/parity-gate.md:lrvx.LinearSlope  # hypothetical top-level name, cited as the shape the gate does NOT require
-
-# --- surfaces this gate does not model ------------------------------------
-docs/how-to/strategy-hot-reload.md:lrvx.register  # QuickJS global (quickjs/lrvx/*.js), not the Python/Node surface
-docs/explanation/javascript-value-boundary.md:lrvx.timeBars  # QuickJS global (src/quickjs/js_strategy.cpp prelude), not the Python/Node surface
-docs/explanation/javascript-value-boundary.md:lrvx.loadCsv  # QuickJS global (src/quickjs/js_strategy.cpp prelude), not the Python/Node surface
-
-# --- TODO: node/index.d.ts is missing declarations that node/index.js ships -
+docs/how-to/lrvx-new.md:lrvx.indicators  # entry-point group name in the generated pyproject.toml

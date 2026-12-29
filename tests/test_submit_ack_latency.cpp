@@ -194,3 +194,28 @@ TEST(SubmitAckLatency, OrderDoesNotFillUntilAccepted)
   }
   EXPECT_FALSE(sawFilledEarly);
 }
+
+TEST(SubmitAckLatency, ADistributionSetsWhenTheOrderIsAccepted)
+{
+  constexpr int64_t kAck = 10'000'000;
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithSubmitLatency(0));
+  exec.setSubmitAckLatencyDistribution(LatencyDistribution::constant(kAck));
+
+  int accepted = 0;
+  exec.setOrderEventCallback([&accepted](const OrderEvent& ev)
+                             { accepted += ev.status == OrderEventStatus::ACCEPTED; });
+
+  pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+  const auto start = clock.nowNs();
+  exec.submitOrder(limitBuy(1, 1, 99.0, 1.0));
+
+  clock.advanceTo(start + DurationNs{kAck - 1});
+  pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+  EXPECT_EQ(accepted, 0);
+
+  clock.advanceTo(start + DurationNs{kAck});
+  pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+  EXPECT_EQ(accepted, 1);
+}

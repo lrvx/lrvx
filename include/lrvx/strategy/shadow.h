@@ -22,7 +22,7 @@
 //
 // Wiring: instead of strategy -> execution signal handler, wire
 // strategy -> ShadowSignalHandler (records, forwards nowhere by default).
-// Works for any strategy runtime -- C++, codon, python -- because the seam
+// Works for any strategy runtime -- C++ or Python -- because the seam
 // is ISignalHandler, below all of them.
 
 #include <cstdint>
@@ -113,12 +113,12 @@ class ShadowSignalHandler : public ISignalHandler
   uint64_t _evicted{0};
 };
 
-// Compares two shadow streams -- candidate (e.g. the codon build) against
+// Compares two shadow streams -- candidate (e.g. the Python version) against
 // reference (the C++ build) fed from the same event stream. Signals are
 // matched by emission order; a divergence is any difference in type, symbol,
 // side, price or quantity. Latency delta per matched pair (candidate minus
 // reference emission timestamp) lands in a histogram: the answer to "is the
-// codon path slower, and by how much, at p99".
+// Python path slower, and by how much, at p99".
 class ShadowComparator
 {
  public:

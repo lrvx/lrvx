@@ -40,8 +40,8 @@ comment cannot.
 
 1. A field is typed at its declaration. The compiler, not grep, enumerates
    everyone who must then say what they meant.
-2. Conversions happen only at named boundaries: wire, journal, C ABI and
-   bindings use `raw()` / `fromRaw()`; clock reads use the named helpers
+2. Conversions happen only at named boundaries: wire, journal and the Python
+   module use `raw()` / `fromRaw()`; clock reads use the named helpers
    (`nowUnixNanos()`, `nowMonoNanos()`, `msToUnixNs()`).
 3. A cross-domain comparison is a design question, not a cast site. Every
    `raw()` at a domain crossing states why the crossing is legitimate.
@@ -49,9 +49,8 @@ comment cannot.
    trivial copyability, and a test memcpy's a wrapper to prove the bytes are
    the integer. Journals and tapes written before the types read back
    unchanged.
-5. Bindings keep integer surfaces. Python, Node, Codon and QuickJS see plain
-   nanosecond integers; the domain typing is a C++ compile-time guarantee, not
-   an API for other languages.
+5. Python keeps an integer surface. It sees plain nanosecond integers; the
+   domain typing is a C++ compile-time guarantee, not a Python API.
 
 The negative half of the contract is enforced by
 `tests/test_time_domains.cpp`: cross-domain assignment, cross-domain

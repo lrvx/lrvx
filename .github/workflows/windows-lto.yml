@@ -1,7 +1,7 @@
 name: Windows LTO
 
 # The suite on MSVC with link-time optimisation (/GL + /LTCG), the way the
-# Python wheels and the Node package are built. Every executable redoes the
+# Python wheels are built. Every executable redoes the
 # whole-program step at link time: 15-18 min for about 280 of them, which no
 # cache shortens. ci.yml's windows-msvc runs the same suite without LTO on
 # every push, so a nightly run is enough here by default.

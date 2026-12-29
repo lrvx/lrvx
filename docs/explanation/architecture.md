@@ -1,6 +1,6 @@
 # Architecture Overview
 
-How lrvx components fit together. The diagrams below describe the runtime engine — the same architecture you get from every binding (Python, Node.js, Codon, C++). Bindings are thin wrappers; the engine layout is identical.
+How lrvx components fit together. The diagrams below describe the C++ runtime engine. The Python package is a thin layer over it, so the picture is the same for a Python and a C++ strategy.
 
 ## System Layers
 

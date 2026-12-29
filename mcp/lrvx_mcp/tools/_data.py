@@ -1,4 +1,4 @@
-"""Bundled-data loaders shared by the polyglot MCP tools.
+"""Bundled-data loaders shared by the MCP tools.
 
 Each helper returns parsed data straight from the wheel's
 ``lrvx_mcp/data/`` directory (or the repo-root sources when running
@@ -39,13 +39,8 @@ def _load_json(name: str) -> Optional[dict]:
 
 
 @functools.lru_cache(maxsize=1)
-def _ir_snapshot_cached(_mtime: float) -> Optional[dict]:
-    return _load_json("ir.snapshot.json")
-
-
-@functools.lru_cache(maxsize=1)
-def _binding_manifest_cached(_mtime: float) -> Optional[dict]:
-    return _load_json("binding_manifest.json")
+def _symbols_cached(_mtime: float) -> Optional[dict]:
+    return _load_json("symbols.json")
 
 
 @functools.lru_cache(maxsize=1)
@@ -63,12 +58,8 @@ def _mtime_of(name: str) -> float:
     return p.stat().st_mtime if p is not None else 0.0
 
 
-def load_ir_snapshot() -> Optional[dict]:
-    return _ir_snapshot_cached(_mtime_of("ir.snapshot.json"))
-
-
-def load_binding_manifest() -> Optional[dict]:
-    return _binding_manifest_cached(_mtime_of("binding_manifest.json"))
+def load_symbols() -> Optional[dict]:
+    return _symbols_cached(_mtime_of("symbols.json"))
 
 
 def load_examples_index() -> Optional[dict]:
@@ -89,7 +80,6 @@ def open_docs_db() -> Optional[sqlite3.Connection]:
     return sqlite3.connect(uri, uri=True)
 
 
-def template_path(language: str, kind: str) -> Optional[Path]:
+def template_path(kind: str) -> Optional[Path]:
     """Path to a strategy scaffold template, or None if absent."""
-    p = _data_path(f"templates/strategy/{language}/{kind}.tmpl")
-    return p
+    return _data_path(f"templates/strategy/{kind}.tmpl")

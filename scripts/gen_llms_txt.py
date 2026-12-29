@@ -10,7 +10,7 @@ lrvx docs.
 the concatenated body of the same curated set — small enough to fit a
 modern model's context window. Auto-generated C++ core API reference
 (`docs/reference/api/{aggregator,backtest,book,...}`) is intentionally
-excluded: it adds bulk without helping binding users write valid code,
+excluded: it adds bulk without helping Python users write valid code,
 and C++ extension authors will read the headers anyway.
 
 CI gate: run this before push; if `git diff docs/llms*.txt` is non-empty
@@ -35,11 +35,10 @@ LLMS_TXT_PATH = DOCS / "llms.txt"
 LLMS_FULL_PATH = DOCS / "llms-full.txt"
 
 PROJECT_SUMMARY = (
-    "lrvx is a C++23 high-performance trading framework with first-class "
-    "bindings for Python, Node.js, Codon, and embedded JavaScript. Use it "
-    "to build strategies, backtest on historical data, and run live trading "
-    "from any of these languages — the same C++ core powers all of them, "
-    "so behavior is identical across runtimes."
+    "lrvx is a C++23 high-performance trading framework with a Python "
+    "binding. Use it to build strategies, backtest on historical data, and "
+    "run live trading from either language: the same C++ core powers both, "
+    "so behavior is identical."
 )
 
 # (relative path, link title, short description)
@@ -52,20 +51,13 @@ Entry = tuple[str, str, str]
 SECTIONS: list[tuple[str, list[Entry]]] = [
     ("Overview", [
         ("docs/index.md", "Project overview", "What lrvx is and how the pieces fit"),
-        ("docs/bindings/README.md", "Bindings overview", "Pick a language: Python, Node, Codon, JavaScript, C"),
     ]),
-    ("Bindings (language entry points)", [
+    ("Python binding", [
         ("docs/bindings/python.md", "Python binding", "pybind11 module: install, import, lifecycle"),
-        ("docs/bindings/node.md", "Node.js binding", "NAPI addon: install, require, lifecycle"),
-        ("docs/bindings/codon.md", "Codon binding", "Codon strategy module and runner"),
-        ("docs/bindings/javascript.md", "Embedded JavaScript", "QuickJS runner for in-process JS strategies"),
-        ("docs/bindings/capi.md", "C API", "ABI-stable C surface for FFI from any language"),
     ]),
     ("Quickstart tutorials", [
         ("docs/tutorials/README.md", "Tutorials index", "Learning-oriented walkthroughs"),
         ("docs/tutorials/python-quickstart.md", "Python quickstart", "First Python strategy in ~10 minutes"),
-        ("docs/tutorials/node-quickstart.md", "Node.js quickstart", "First Node strategy"),
-        ("docs/tutorials/codon-strategy.md", "Codon quickstart", "First Codon strategy"),
         ("docs/tutorials/quickstart.md", "C++ quickstart", "First C++ strategy"),
         ("docs/tutorials/first-strategy.md", "First strategy walkthrough", "End-to-end strategy structure"),
         ("docs/tutorials/multi-timeframe-strategy.md", "Multi-timeframe strategy", "Aggregating multiple bar intervals"),
@@ -78,9 +70,6 @@ SECTIONS: list[tuple[str, list[Entry]]] = [
         ("docs/examples/python-backtest-vs-live.md", "Python: backtest and live", "Same strategy, two runners"),
         ("docs/examples/python-multi-symbol.md", "Python: multi-symbol", "Strategy across multiple symbols"),
         ("docs/examples/python-ccxt-live.md", "Python: live via CCXT", "CCXT-backed live execution"),
-        ("docs/examples/node-backtest-vs-live.md", "Node: backtest and live", "Same strategy in Node"),
-        ("docs/examples/codon-backtest-vs-live.md", "Codon: backtest and live", "Same strategy in Codon"),
-        ("docs/examples/codon-full-backtest.md", "Codon: full backtest API", "All Codon backtest pieces wired"),
         ("docs/examples/cpp-sma-backtest.md", "C++: SMA backtest", "Plain C++ backtest of an SMA crossover"),
     ]),
     ("How-to: strategy and backtest", [
@@ -122,7 +111,7 @@ SECTIONS: list[tuple[str, list[Entry]]] = [
         ("docs/errors/E_SYM_001.md", "E_SYM_001 — Symbol is not registered", "Fix: call Engine.add_symbol() before referencing the symbol"),
     ]),
     ("AI tooling (MCP)", [
-        ("mcp/README.md", "lrvx-mcp — Model Context Protocol server", "Local MCP server that gives AI agents grounded access to indicators, error codes, and the C API"),
+        ("mcp/README.md", "lrvx-mcp — Model Context Protocol server", "Local MCP server that gives AI agents grounded access to indicators, error codes, and the docs"),
     ]),
     ("Reference: Python", [
         ("docs/reference/python/index.md", "Python reference index", "All Python binding modules"),
@@ -138,36 +127,6 @@ SECTIONS: list[tuple[str, list[Entry]]] = [
         ("docs/reference/python/segment_ops.md", "Segment ops", "Segment manipulation"),
         ("docs/reference/python/backtest.md", "Backtest components", "Slippage, simulated executor, etc."),
         ("docs/reference/python/optimizer.md", "Optimizer", "Backtest optimizer"),
-    ]),
-    ("Reference: Node.js", [
-        ("docs/reference/node/index.md", "Node reference index", "All Node binding modules"),
-        ("docs/reference/node/strategy.md", "Strategy and Runner", "Base Strategy from Node"),
-        ("docs/reference/node/backtest.md", "Backtest components", "Backtest pieces"),
-        ("docs/reference/node/indicators.md", "Indicators", "Indicator wrappers"),
-        ("docs/reference/node/aggregators.md", "Bar aggregation", "Bar aggregators"),
-        ("docs/reference/node/books.md", "Order books", "Order book wrappers"),
-        ("docs/reference/node/positions.md", "Position tracking", "Position trackers"),
-        ("docs/reference/node/profiles.md", "Profiles and stats", "Volume profile, statistics"),
-        ("docs/reference/node/data.md", "Data I/O", "Loading and recording data"),
-    ]),
-    ("Reference: Codon", [
-        ("docs/reference/codon/index.md", "Codon reference index", "All Codon modules"),
-        ("docs/reference/codon/strategy.md", "Strategy", "Codon Strategy class"),
-        ("docs/reference/codon/types.md", "Types", "Core Codon types"),
-        ("docs/reference/codon/indicators.md", "Indicators", "Codon indicators"),
-        ("docs/reference/codon/runner.md", "Runner and BacktestRunner", "Codon runners"),
-        ("docs/reference/codon/backtest.md", "Backtest components", "Codon backtest pieces"),
-        ("docs/reference/codon/tools.md", "Tools", "Codon tooling"),
-    ]),
-    ("Reference: embedded JavaScript", [
-        ("docs/reference/quickjs/index.md", "QuickJS reference index", "All embedded-JS APIs"),
-        ("docs/reference/quickjs/strategy.md", "Strategy", "JS Strategy"),
-        ("docs/reference/quickjs/indicators.md", "Indicators", "JS indicators"),
-        ("docs/reference/quickjs/tools.md", "Tools", "JS tools"),
-        ("docs/reference/quickjs/backtest.md", "Backtest and runtime", "JS backtest entry points"),
-    ]),
-    ("Reference: C API", [
-        ("docs/reference/api/capi/lrvx_capi.md", "C API surface", "ABI-stable C symbols and lifecycle"),
     ]),
     ("Concepts (explanation)", [
         ("docs/explanation/README.md", "Explanation index", "Conceptual background"),

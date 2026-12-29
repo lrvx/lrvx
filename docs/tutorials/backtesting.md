@@ -5,7 +5,7 @@ Run your strategy against recorded market data.
 ## Prerequisites
 
 - Completed [Recording Data](recording-data.md) (or have a CSV / `.lrvx` file)
-- Build / install with backtest support — see [Bindings](../bindings/README.md) for per-language details
+- `pip install lrvx` for Python, or a C++ build with the backtest module (`LRVX_ENABLE_BACKTEST`, on in a default build)
 
 ## The pipeline
 
@@ -82,65 +82,6 @@ numbers.
           f"DD {stats['max_drawdown_pct']:.2f}%  trades {stats['total_trades']}")
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-
-    class CrossAboveSMA {
-      constructor(symbols, period = 20) {
-        this.symbols = symbols;
-        this.period = period;
-        this.window = [];
-      }
-      onTrade(ctx, trade, emit) {
-        this.window.push(trade.price);
-        if (this.window.length > this.period) this.window.shift();
-        if (this.window.length < this.period) return;
-        const sma = this.window.reduce((a,b)=>a+b, 0) / this.period;
-        if (trade.price > sma && ctx.position === 0) emit.marketBuy(1.0);
-        else if (trade.price < sma && ctx.position > 0) emit.closePosition();
-      }
-    }
-
-    const reg = new lrvx.SymbolRegistry();
-    const btc = reg.addSymbol("binance", "BTCUSDT", 0.01);
-    const bt  = new lrvx.BacktestRunner(reg, 0.0004, 10_000);
-    bt.setStrategy(new CrossAboveSMA([btc]));
-
-    const stats = bt.runCsv("/data/btcusdt_1m.csv", "BTCUSDT");
-    console.log(`Return ${stats.returnPct.toFixed(2)}%  Sharpe ${stats.sharpeRatio.toFixed(2)}`);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.runner import BacktestRunner
-    from lrvx.strategy import Strategy
-    from lrvx.context import SymbolContext
-    from lrvx.types import TradeData
-    from lrvx.indicators import SMA
-
-    class CrossAboveSMA(Strategy):
-        sma: SMA
-        def __init__(self, symbols: List[int], period: int = 20):
-            super().__init__(symbols)
-            self.sma = SMA(period)
-
-        def on_trade(self, ctx: SymbolContext, trade: TradeData):
-            v = self.sma.update(trade.price.to_double())
-            if not self.sma.ready:
-                return
-            if trade.price.to_double() > v and self.position() == 0.0:
-                self.market_buy(1.0)
-            elif trade.price.to_double() < v and self.position() > 0.0:
-                self.close_position()
-
-    bt = BacktestRunner(reg, fee_rate=0.0004, initial_capital=10_000.0)
-    bt.set_strategy(CrossAboveSMA([btc]))
-    stats = bt.run_csv("/data/btcusdt_1m.csv", "BTCUSDT")
-    ```
-
 === "C++"
 
     ```cpp
@@ -171,10 +112,10 @@ numbers.
 
 ## What's in `stats`
 
-Python and Codon use snake_case, Node.js camelCase. C++ reads the
-same fields off `BacktestStats`.
+Python `BacktestRunner.run_*` returns a plain dict. C++ reads the same
+values off `BacktestStats`.
 
-| Python / Codon | Node.js | Description |
+| Python key | C++ field | Description |
 |---|---|---|
 | `total_trades` | `totalTrades` | Number of closed trades |
 | `final_capital` | `finalCapital` | Ending capital |
@@ -185,12 +126,6 @@ same fields off `BacktestStats`.
 | `max_drawdown_pct` | `maxDrawdownPct` | Worst drawdown |
 | `win_rate` | `winRate` | Win rate (0-1) |
 | `profit_factor` | `profitFactor` | Gross profit / gross loss |
-
-Python `BacktestRunner.run_*` returns a plain dict; Codon returns a
-`BacktestStats` object with attribute access; Node.js returns an object
-literal. Every key follows the snake_case to camelCase rule with no
-exceptions, and every producer emits all three risk ratios -- the C++
-`BacktestStats` field name is the source both are derived from.
 
 ## Time-range filtering
 

@@ -14,7 +14,7 @@ maps to the Uniform kind for backward compatibility.
 
 | Kind         | Use when                                                 |
 |--------------|----------------------------------------------------------|
-| `Constant`   | Deterministic baselines, parity tests.                   |
+| `Constant`   | Deterministic baselines, tests.                          |
 | `Uniform`    | Legacy `base ± jitter` behaviour.                        |
 | `Lognormal`  | Real venue ack timings — heavy right tail.               |
 | `Empirical`  | You have a recorded histogram and want to resample it.   |
@@ -38,36 +38,6 @@ spikes.
 
     ```python
     --8<-- "examples/python_latency_distribution.py"
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-    const dist = new lrvx.LatencyDistribution();
-    dist.setLognormal(5_000_000, 0.7);
-    dist.setBurstCorrelation(0.4);
-    exec.setSubmitAckLatencyDistribution(dist);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.backtest import SimulatedExecutor, LatencyDistribution
-
-    dist = LatencyDistribution.lognormal(5_000_000, 0.7)
-    dist.set_burst_correlation(0.4)
-    exec = SimulatedExecutor()
-    exec.set_submit_ack_latency_distribution(dist)
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    const dist = __lrvx_latency_distribution_create();
-    __lrvx_latency_distribution_set_lognormal(dist, 5000000n, 0.7);
-    __lrvx_latency_distribution_set_burst_correlation(dist, 0.4);
-    __lrvx_simulated_executor_set_submit_ack_latency_distribution(exec, dist);
     ```
 
 === "C++"

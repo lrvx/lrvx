@@ -67,7 +67,7 @@ REPLACED still fires through the existing onOrderReplaced listener;
 the new in-flight statuses dispatch through three new virtuals
 onOrderReplaceSubmitted, onOrderReplaceAccepted, onOrderReplaceRejected.
 On the strategy callback surface, the in-flight events flow through
-the existing on_order_update / onOrderUpdate path.
+the existing on_order_update path (onSymbolOrderUpdate in C++).
 
 ## Configure
 
@@ -79,26 +79,22 @@ Two BacktestConfig knobs:
 
 RNG sampling shares cancelAckSeed.
 
-The bindings expose the pair as one SimulatedExecutor setter,
-set_replace_ack_latency(latency_ns, jitter_ns=0). BacktestRunner's
-constructor takes only (registry, fee_rate, initial_capital) and
-owns its executor internally, so a BacktestRunner's replace latency
-is configured through BacktestConfig in C++.
+In Python, BacktestRunner takes the pair as constructor arguments
+(replace_ack_latency_ns, replace_ack_jitter_ns) and applies them to its
+built-in executor. A SimulatedExecutor you drive yourself takes them
+through set_replace_ack_latency(latency_ns, jitter_ns=0).
 
 === "Python"
 
     ```python
     import lrvx
 
+    bt = lrvx.BacktestRunner(reg, fee_rate=0.0004, initial_capital=10_000.0,
+                             replace_ack_latency_ns=10_000_000,
+                             replace_ack_jitter_ns=2_000_000)
+
     ex = lrvx.SimulatedExecutor()
     ex.set_replace_ack_latency(10_000_000, 2_000_000)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const ex = new lrvx.SimulatedExecutor();
-    ex.setReplaceAckLatency(10_000_000, 2_000_000);
     ```
 
 === "C++"
@@ -112,42 +108,26 @@ is configured through BacktestConfig in C++.
 
 ## Detect the race from a strategy
 
-=== "Python"
+```python
+import lrvx
 
-    ```python
-    import lrvx
+class ReplaceWatcher(lrvx.Strategy):
+    def __init__(self, syms):
+        super().__init__(syms)
+        self.replaces_lost = 0
 
-    class ReplaceWatcher(lrvx.Strategy):
-        def __init__(self, syms):
-            super().__init__(syms)
-            self.replaces_lost = 0
-
-        def on_order_update(self, ctx, ev):
-            if (ev.status == "REPLACE_REJECTED" and
-                ev.reject_reason == "late_replace_after_fill"):
-                self.replaces_lost += 1
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    const strat = {
-      onOrderUpdate(ctx, ev) {
-        if (ev.status === "REPLACE_REJECTED" &&
-            ev.rejectReason === "late_replace_after_fill") {
-          replacesLost += 1;
-        }
-      },
-    };
-    ```
+    def on_order_update(self, ctx, ev):
+        if (ev.status == "REPLACE_REJECTED" and
+            ev.reject_reason == "late_replace_after_fill"):
+            self.replaces_lost += 1
+```
 
 ## Notes
 
-- A backtest replace is emitted from the strategy (modify_order /
-  emit.modify / emitModify); the runner turns that Modify signal into
+- A backtest replace is emitted from the strategy (modify_order in
+  Python, emitModify in C++); the runner turns that Modify signal into
   replaceOrder on its own executor. A Python script that drives a
-  SimulatedExecutor itself calls its modify_order; the Node
-  SimulatedExecutor has no such call.
+  SimulatedExecutor itself calls its modify_order.
 - A Modify names an order id, a new price and a new quantity. The
   replacement is that order with the two fields changed: it keeps its
   id, symbol, side, type and flags, so a later cancel or modify by the

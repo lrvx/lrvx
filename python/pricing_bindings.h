@@ -27,8 +27,7 @@
 namespace py = pybind11;
 
 // Option pricing primitives (lrvx::pricing). Pure functions, exposed as
-// top-level module functions like the batch indicators (adf, hurst_dfa) — not
-// C ABI exports, so no IDL group / cross-binding parity requirement.
+// top-level module functions like the batch indicators (adf, hurst_dfa).
 //
 // Cost-of-carry convention b: b=r (stock), b=r-q (dividend), b=0 (future/
 // Black-76), b=r-rf (FX). Crypto (Deribit) options are European priced off the

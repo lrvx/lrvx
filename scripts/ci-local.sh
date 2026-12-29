@@ -12,18 +12,9 @@ echo "=== Format check ==="
 
 PY="${PYTHON:-python3}"
 
-# Mirror the linux-gcc job's configure. Two things were missing here and both
-# mattered: the LRVX_ENABLE_* names are deprecated aliases, and
-# without CAPI / PYTHON / QUICKJS this script built 129 of the 144 test targets
-# and never compiled the Codon or QuickJS surface at all -- so "ci-local.sh is
-# green" did not mean CI would be.
-CODON_FLAG="-DLRVX_BUILD_CODON=OFF"
-if command -v codon >/dev/null 2>&1 || [ -x "$HOME/.codon/bin/codon" ]; then
-    CODON_FLAG="-DLRVX_BUILD_CODON=ON"
-else
-    echo "note: codon not found — skipping the Codon targets (CI builds them)"
-fi
-
+# Mirror the linux-gcc job's configure: without CAPI and PYTHON this script
+# builds fewer test targets than CI, so "ci-local.sh is green" would not mean CI
+# will be.
 echo "=== Clean build ==="
 rm -rf "$BUILD_DIR"
 cmake -B "$BUILD_DIR" \
@@ -35,8 +26,6 @@ cmake -B "$BUILD_DIR" \
     -DLRVX_ENABLE_BACKTEST=ON \
     -DLRVX_BUILD_CAPI=ON \
     -DLRVX_BUILD_PYTHON=ON \
-    -DLRVX_BUILD_QUICKJS=ON \
-    $CODON_FLAG \
     -Dpybind11_DIR="$("$PY" -c 'import pybind11; print(pybind11.get_cmake_dir())' 2>/dev/null)"
 
 echo "=== Build ==="
@@ -52,8 +41,8 @@ echo "=== C++ tests ==="
 echo "=== Python type stubs ==="
 "$PY" scripts/gen_pyi_stubs.py --check
 
-# Run the binding suites exactly the way CI does. This script used to run none
-# of them, which is how a test that spawns a subprocess with a *relative*
+# Run the Python suite exactly the way CI does. This script used not to run
+# it, which is how a test that spawns a subprocess with a *relative*
 # PYTHONPATH passed locally (lrvx was pip-installed at an absolute path) and
 # failed in CI. PYTHONPATH="$BUILD_DIR/python" reproduces the CI environment.
 echo "=== Python test suite ==="
@@ -64,20 +53,6 @@ PYTHONPATH="$BUILD_DIR/python" "$PY" -m pytest python/tests -q
 # failure instead of a summary line that reads the same as a healthy run.
 echo "=== lrvx-mcp test suite ==="
 LRVX_MCP_REQUIRE_DEPS=1 PYTHONPATH="$BUILD_DIR/python" "$PY" -m pytest mcp/tests -q
-
-echo "=== Node.js addon + test suite ==="
-if command -v npm >/dev/null 2>&1; then
-    (cd node && npm install --silent && npm run build --silent && npm run typecheck)
-    (cd node
-     fail=0
-     for f in test/test_*.js; do
-       echo "── $f"
-       node "$f" || fail=1
-     done
-     exit $fail)
-else
-    echo "note: npm not found — skipping the Node addon and its suite (CI runs them)"
-fi
 
 echo "=== Demo ==="
 ./scripts/run-with-sanitizer-scan.sh "$BUILD_DIR/demo/lrvx_demo"
@@ -96,25 +71,15 @@ git diff --exit-code -- docs/ >/dev/null || {
 }
 "$PY" scripts/gen_llms_txt.py --check
 "$PY" scripts/gen_api_index.py --check
-"$PY" scripts/check_dts_exports.py
-"$PY" scripts/check_dts_class_members.py
-"$PY" scripts/check_node_argument_names.py
-"$PY" scripts/check_binding_parity.py --require-quickjs
 "$PY" scripts/check_error_codes.py
 "$PY" scripts/check_test_gating.py
 "$PY" scripts/check_thread_bodies_contained.py
 "$PY" scripts/check_iteration_order.py
 "$PY" scripts/check_suite_discovery.py
-"$PY" scripts/check_codon_examples_coverage.py
-"$PY" scripts/check_quickjs_examples_coverage.py
-"$PY" scripts/check_binding_smoke.py
-"$PY" scripts/check_quickjs_registration.py
-"$PY" scripts/check_quickjs_lrvx_typings.py
-"$PY" scripts/check_quickjs_tocstring.py
 "$PY" -m pytest scripts/tests -q
 "$PY" scripts/scan_sanitizer_reports.py --self-test
 "$PY" scripts/check_sanitizer_scan.py
-"$PY" scripts/check_doc_snippets.py --min-includes 24
+"$PY" scripts/check_doc_snippets.py --min-includes 30
 "$PY" scripts/check_doc_symbols.py
 "$PY" scripts/check_doc_cpp_examples.py
 "$PY" scripts/check_doc_nav.py

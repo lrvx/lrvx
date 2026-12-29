@@ -109,6 +109,10 @@ class EmpiricalTests(unittest.TestCase):
         self.assertEqual(seen_order, {10})
         self.assertTrue(seen_fill.issubset({1, 2}))
 
+    def test_a_component_without_samples_is_instant(self) -> None:
+        m = lm.EmpiricalLatency(order_samples=[10])
+        self.assertEqual(m.sample().to_dict(), {"feed_ns": 0, "order_ns": 10, "fill_ns": 0})
+
     def test_empty_arrays_rejected(self) -> None:
         with self.assertRaises(ValueError):
             lm.EmpiricalLatency()

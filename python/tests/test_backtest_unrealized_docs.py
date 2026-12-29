@@ -5,8 +5,8 @@ it is valued.
 open at the end": "nothing values the open position, so its unrealized P&L
 is in none of the numbers") and docs/explanation/reference-backtest.md ("its
 unrealized P&L is not counted"). The stats now carry ``unrealized_pnl`` and
-``final_equity`` and the runner lists ``open_positions()``; the pages, and
-the typings every binding publishes, have to say so. ``net_pnl`` keeps its
+``final_equity`` and the runner lists ``open_positions()``; the pages have to
+say so. ``net_pnl`` keeps its
 meaning, so its row stays.
 """
 from __future__ import annotations
@@ -55,48 +55,3 @@ def test_reference_backtest_rule_no_longer_says_it_is_not_counted():
     text = REFERENCE_MD.read_text()
     assert "its unrealized P&L is not counted" not in text
     assert "unrealized_pnl" in text
-
-
-def test_node_typings_carry_the_new_stats_and_accessor():
-    dts = (REPO / "node" / "index.d.ts").read_text()
-    runner_stats = _interface(dts, "RunnerStats")
-    stats = _interface(dts, "BacktestStats")
-    for body in (runner_stats, stats):
-        assert re.search(r"\bunrealizedPnl\s*:\s*number", body)
-        assert re.search(r"\bfinalEquity\s*:\s*number", body)
-    assert re.search(r"\bopenPositions\(\)\s*:", _class(dts, "BacktestRunner"))
-    assert re.search(r"\bopenPositions\(\)\s*:", _class(dts, "BacktestResult"))
-    assert re.search(r"\bmarkPrice\(", _class(dts, "BacktestResult"))
-
-
-def test_quickjs_typings_carry_the_new_stats_and_accessor():
-    dts = (REPO / "quickjs" / "types" / "lrvx.d.ts").read_text()
-    stats = _interface(dts, "BacktestStats")
-    assert re.search(r"\bunrealizedPnl\s*:\s*number", stats)
-    assert re.search(r"\bfinalEquity\s*:\s*number", stats)
-    result = _class(dts, "BacktestResult")
-    assert re.search(r"\bmarkPrice\(", result)
-    assert re.search(r"\bopenPositions\(\)\s*:", result)
-
-
-def _block(text: str, pattern: str) -> str:
-    m = re.search(pattern, text)
-    assert m, pattern
-    depth, i = 0, text.index("{", m.end() - 1)
-    start = i
-    while True:
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start:i]
-        i += 1
-
-
-def _interface(text: str, name: str) -> str:
-    return _block(text, rf"(?:export |declare )?interface {name}\b[^{{]*\{{")
-
-
-def _class(text: str, name: str) -> str:
-    return _block(text, rf"(?:export |declare )?class {name}\b[^{{]*\{{")

@@ -1,8 +1,7 @@
 """Tests for the MultiFeedClock primitive.
 
 `lrvx.MultiFeedClock` is bound from
-`include/lrvx/feed/multi_feed_clock.h` and is the same primitive every
-binding (pybind11 / NAPI / QuickJS / Codon) reaches through the C ABI.
+`include/lrvx/feed/multi_feed_clock.h`.
 """
 from __future__ import annotations
 

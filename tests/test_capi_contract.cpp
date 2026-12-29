@@ -12,18 +12,13 @@
 //
 //   1. A null handle returns the function's documented zero value.
 //   2. No exception escapes the boundary.
-//   3. Scratch buffers belong to a handle, not to a thread, and die with it.
-//   4. Every handle-returning function says who owns what it returns.
-//
-// Each of these was reachable from a shipped binding before it was written
-// down, so each gets a test rather than a comment.
+//   3. Every handle-returning function says who owns what it returns.
 
 #include "lrvx/capi/lrvx_capi.h"
 
 #include <gtest/gtest.h>
 
 #include <cctype>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -31,7 +26,6 @@
 #include <regex>
 #include <set>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -49,10 +43,7 @@ std::filesystem::path scratchDir(const char* leaf)
 
 // ── 1. Null handles ───────────────────────────────────────────────────
 
-// One call per handle family. Before the entry guard landed, sixteen of the
-// twenty-one probes in the audit's sample died with SIGSEGV while their
-// neighbours in the same layer quietly returned zero; the split was not
-// documented anywhere, so a caller had no way to know which was which.
+// One call per handle family.
 TEST(CapiContractTest, NullHandleReturnsZeroInsteadOfCrashing)
 {
   EXPECT_EQ(lrvx_registry_symbol_count(nullptr), 0u);
@@ -68,18 +59,9 @@ TEST(CapiContractTest, NullHandleReturnsZeroInsteadOfCrashing)
 
   EXPECT_EQ(lrvx_simulated_executor_fill_count(nullptr), 0u);
   lrvx_simulated_executor_submit_order(nullptr, 1, 0, 1.0, 1.0, 0, 1);
-  lrvx_simulated_executor_cancel_all(nullptr, 1);
-  lrvx_simulated_executor_on_trade(nullptr, 1, 100.0, 1);
+  lrvx_simulated_executor_on_trade_qty(nullptr, 1, 100.0, 1.0, 1);
 
-  EXPECT_EQ(lrvx_account_id(nullptr), 0u);
-  EXPECT_DOUBLE_EQ(lrvx_account_equity(nullptr), 0.0);
-  lrvx_account_set_equity(nullptr, 1.0);
-
-  lrvx_liquidation_engine_add_tier(nullptr, 1.0, 0.5);
-
-  EXPECT_EQ(lrvx_venue_stack_account(nullptr), nullptr);
-  EXPECT_EQ(lrvx_venue_stack_executor(nullptr), nullptr);
-  EXPECT_EQ(lrvx_venue_stack_venue_name(nullptr), nullptr);
+  EXPECT_EQ(lrvx_binary_log_recorder_hook_as_recorder(nullptr), nullptr);
 
   EXPECT_EQ(lrvx_data_reader_count(nullptr), 0u);
 
@@ -92,10 +74,7 @@ TEST(CapiContractTest, NullHandleReturnsZeroInsteadOfCrashing)
 TEST(CapiContractTest, DestroyStillAcceptsNull)
 {
   lrvx_registry_destroy(nullptr);
-  lrvx_account_destroy(nullptr);
   lrvx_simulated_executor_destroy(nullptr);
-  lrvx_portfolio_risk_destroy(nullptr);
-  lrvx_venue_stack_destroy(nullptr);
   lrvx_data_reader_destroy(nullptr);
   SUCCEED();
 }
@@ -170,128 +149,11 @@ TEST(CapiContractTest, GetSymbolNameStillTruncatesIntoAShortBuffer)
   lrvx_registry_destroy(reg);
 }
 
-// ── 3. Scratch buffers belong to the handle ───────────────────────────
-
-namespace
-{
-
-LrvxPortfolioRiskRules dailyLossRules()
-{
-  LrvxPortfolioRiskRules rules{};
-  rules.has_max_daily_loss = 1;
-  rules.max_daily_loss = -100.0;
-  return rules;
-}
-
-void breachDailyLoss(LrvxPortfolioRiskHandle h)
-{
-  LrvxStrategyAccountFields f{};
-  f.realized_pnl = -5000.0;
-  lrvx_portfolio_risk_update(h, "alpha", &f, 0xFF);
-}
-
-}  // namespace
-
-// The breach scratch used to outlive the handle it belonged to, in a
-// thread-local map keyed by the raw pointer. malloc hands the same address
-// back, so a freshly created, clean risk handle answered breach_at with the
-// dead session's max_daily_loss breach and reported success.
-TEST(CapiContractTest, BreachScratchDoesNotOutliveItsHandle)
-{
-  LrvxPortfolioRiskRules rules = dailyLossRules();
-
-  void* firstAddress = nullptr;
-  for (int attempt = 0; attempt < 64; ++attempt)
-  {
-    LrvxPortfolioRiskHandle dead = lrvx_portfolio_risk_create(&rules, 10000.0);
-    ASSERT_NE(dead, nullptr);
-    breachDailyLoss(dead);
-    ASSERT_GT(lrvx_portfolio_risk_breach_count(dead), 0u);
-    firstAddress = dead;
-    lrvx_portfolio_risk_destroy(dead);
-
-    LrvxPortfolioRiskHandle fresh = lrvx_portfolio_risk_create(&rules, 10000.0);
-    ASSERT_NE(fresh, nullptr);
-
-    LrvxBreach breach{};
-    EXPECT_EQ(lrvx_portfolio_risk_breach_at(fresh, 0, &breach), 0)
-        << "a clean handle served a breach from a destroyed one";
-    EXPECT_EQ(lrvx_portfolio_risk_breach_count(fresh), 0u);
-
-    const bool reused = (fresh == firstAddress);
-    lrvx_portfolio_risk_destroy(fresh);
-    if (reused)
-    {
-      SUCCEED() << "allocator reused the dead handle's address on attempt " << attempt;
-      return;
-    }
-  }
-  GTEST_SKIP() << "allocator never reused the address; the invariant still held every attempt";
-}
-
-// The count and the copy talked through a thread-local map, so splitting the
-// pair across threads -- the one reason a C layer exists at all -- returned
-// zero levels, which reads exactly like an empty book.
-TEST(CapiContractTest, EncoderScratchCrossesThreads)
-{
-  LrvxDeltaBookEncoderHandle enc = lrvx_delta_book_encoder_create(0);
-  ASSERT_NE(enc, nullptr);
-
-  LrvxBookLevel bids[2] = {{100 * 100000000LL, 100000000LL}, {99 * 100000000LL, 200000000LL}};
-  LrvxBookLevel asks[2] = {{101 * 100000000LL, 100000000LL}, {102 * 100000000LL, 200000000LL}};
-
-  uint8_t isDelta = 0;
-  uint64_t bidCount = 0;
-  uint64_t askCount = 0;
-  lrvx_delta_book_encoder_encode(enc, 1, bids, 2, asks, 2, &isDelta, &bidCount, &askCount);
-  ASSERT_EQ(bidCount, 2u);
-  ASSERT_EQ(askCount, 2u);
-
-  uint64_t workerBids = 0;
-  uint64_t workerAsks = 0;
-  LrvxBookLevel outBids[4]{};
-  LrvxBookLevel outAsks[4]{};
-  std::thread worker(
-      [&]
-      {
-        workerBids = lrvx_delta_book_encoder_copy_bids(enc, outBids, 4);
-        workerAsks = lrvx_delta_book_encoder_copy_asks(enc, outAsks, 4);
-      });
-  worker.join();
-
-  EXPECT_EQ(workerBids, 2u) << "the encode result was invisible from another thread";
-  EXPECT_EQ(workerAsks, 2u);
-  EXPECT_EQ(outBids[0].price_raw, 100 * 100000000LL);
-
-  lrvx_delta_book_encoder_destroy(enc);
-}
-
-TEST(CapiContractTest, BreachCountAndBreachAtCrossThreads)
-{
-  LrvxPortfolioRiskRules rules = dailyLossRules();
-  LrvxPortfolioRiskHandle h = lrvx_portfolio_risk_create(&rules, 10000.0);
-  ASSERT_NE(h, nullptr);
-  breachDailyLoss(h);
-  ASSERT_GT(lrvx_portfolio_risk_breach_count(h), 0u);
-
-  uint8_t got = 0;
-  LrvxBreach breach{};
-  std::thread worker([&]
-                     { got = lrvx_portfolio_risk_breach_at(h, 0, &breach); });
-  worker.join();
-
-  EXPECT_EQ(got, 1) << "the breach list was invisible from another thread";
-  EXPECT_STREQ(breach.rule, "max_daily_loss");
-
-  lrvx_portfolio_risk_destroy(h);
-}
-
-// ── 4. Exceptions stop at the boundary ────────────────────────────────
+// ── 3. Exceptions stop at the boundary ────────────────────────────────
 
 // One unparsable timestamp in a user's CSV used to take down the whole host
 // process: std::stoll throws, the frame has C linkage, and the runtime calls
-// std::terminate. The shipped Node binding exposes this as
-// BacktestRunner.runCsv, where JS cannot catch it either.
+// std::terminate.
 TEST(CapiContractTest, RunCsvWithAMalformedRowFailsInsteadOfTerminating)
 {
   auto dir = scratchDir("run_csv");
@@ -422,13 +284,10 @@ TEST(CapiContractTest, DataWriterCreateOnAnImpossiblePathFailsInsteadOfTerminati
 // The header states one ownership rule and states it by name: "a function
 // whose name ends in _create returns a handle the caller owns and must
 // pass to the matching _destroy". Handle-returning functions that are not
-// named that way are outside the rule, and the header said nothing about
-// them -- lrvx_curve_constant_product, lrvx_curve_raydium_cp,
-// lrvx_curve_uniswap_v3, lrvx_curve_clone and lrvx_pool_tape_replay hand
-// back an owned handle, lrvx_run_reader_open hands back one whose partner
-// is lrvx_run_reader_close rather than a _destroy, and the venue-stack
-// accessors hand back a borrowed one. A binding author following the rule
-// as written leaks or double-frees, so each of them needs a note.
+// named that way are outside the rule: lrvx_run_reader_open hands back one
+// whose partner is lrvx_run_reader_close rather than a _destroy, and
+// lrvx_binary_log_recorder_hook_as_recorder hands back a borrowed one. So
+// each of them needs a note.
 //
 // The check is deliberately loose about layout: the note may sit in the
 // comment block directly above the declaration, on the declaration's own
@@ -678,11 +537,10 @@ TEST(CapiContractTest, EveryHandleReturningFunctionOutsideTheCreateRuleCarriesAn
     }
   }
 
-  // The six the audit named, so an enumeration that silently matched
-  // nothing cannot pass this test.
-  for (const char* expected : {"lrvx_curve_constant_product", "lrvx_curve_raydium_cp",
-                               "lrvx_curve_uniswap_v3", "lrvx_curve_clone",
-                               "lrvx_pool_tape_replay", "lrvx_run_reader_open"})
+  // Named here so an enumeration that silently matched nothing cannot pass
+  // this test.
+  for (const char* expected : {"lrvx_run_reader_open", "lrvx_backtest_runner_take_result",
+                               "lrvx_binary_log_recorder_hook_as_recorder"})
   {
     EXPECT_TRUE(checked.count(expected) == 1)
         << expected << " was not found as a handle-returning declaration";
@@ -712,28 +570,12 @@ TEST(CapiContractTest, OwnershipNotesUseTheWordThatIsTrue)
   const auto isComment = commentLines(lines);
 
   const std::vector<std::pair<std::string, std::string>> expected = {
-      // Each builds a curve and hands it over; lrvx_curve_destroy is the partner.
-      {"lrvx_curve_constant_product", "owned"},
-      {"lrvx_curve_raydium_cp", "owned"},
-      {"lrvx_curve_uniswap_v3", "owned"},
-      {"lrvx_curve_clone", "owned"},
-      // Builds a replay; lrvx_pool_replay_destroy is the partner.
-      {"lrvx_pool_tape_replay", "owned"},
       // Owned with an oddly named partner: lrvx_run_reader_close.
       {"lrvx_run_reader_open", "owned"},
       // Detaches the result from the runner; lrvx_backtest_result_destroy.
       {"lrvx_backtest_runner_take_result", "owned"},
-      // A member of the replay -- destroying it would free the replay's own curve.
-      {"lrvx_pool_replay_curve", "borrowed"},
       // A view of a member of the hook.
       {"lrvx_binary_log_recorder_hook_as_recorder", "borrowed"},
-      // Members of the stack, every one of them.
-      {"lrvx_venue_stack_executor", "borrowed"},
-      {"lrvx_venue_stack_account", "borrowed"},
-      {"lrvx_venue_stack_liquidation", "borrowed"},
-      {"lrvx_venue_stack_fees", "borrowed"},
-      {"lrvx_venue_stack_funding", "borrowed"},
-      {"lrvx_venue_stack_venue", "borrowed"},
   };
 
   const std::regex decl(R"(^\s*(Lrvx[A-Za-z0-9]*Handle)\s+(lrvx_[a-z0-9_]+)\s*\()");

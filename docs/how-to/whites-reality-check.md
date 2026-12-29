@@ -30,10 +30,10 @@ autocorrelation.
 
 A NaN or an infinite value in the returns or in `avg_block_size` is an error
 (`E_VAL_002`) that names its place, for example `returns at row 2, column 10`.
-Python raises `LrvxError`, Node a `RangeError`; the C ABI and Codon calls leave
-their outputs untouched and record the message for `lrvx_last_error_message`.
+Both `lrvx.whites_reality_check` in Python and
+`lrvx::stats::whitesRealityCheck` in C++ raise it as `LrvxError`.
 
-## Python
+## Run it
 
 ```python
 import lrvx
@@ -61,40 +61,6 @@ A small p-value (say <5%) means the best strategy's edge survives
 the multiple-comparison correction. A large one says the apparent
 edge is likely a lucky pick.
 
-## Node
-
-```javascript
-const lrvx = require('@lrvx/lrvx');
-
-// Flat row-major: strategy 0 first, then strategy 1, ...
-const K = 3;       // strategies
-const T = 1000;    // periods
-const returns = new Float64Array(K * T);
-// fill with excess returns ...
-
-const result = lrvx.whitesRealityCheck(returns, K, T, 10000, 0.0);
-console.log(result);  // { p_value, best_stat, best_index }
-```
-
-## Codon
-
-```codon
-from C import lrvx_stat_whites_reality_check(cobj, u64, u64, u32, f64,
-                                              cobj, cobj, cobj) -> None
-
-import numpy as np
-
-returns = np.array([...], dtype=np.float64).reshape((K, T))
-p = np.array([0.0])
-stat = np.array([0.0])
-idx = np.array([0], dtype=np.int32)
-lrvx_stat_whites_reality_check(
-    returns.ctypes.data, K, T, 10000, 0.0,
-    p.ctypes.data, stat.ctypes.data, idx.ctypes.data,
-)
-print(p[0], stat[0], idx[0])
-```
-
 ## Pairing with `GridSearch` and walk-forward
 
 This is what to run after a grid search before keeping the
@@ -106,10 +72,10 @@ import lrvx
 
 results = grid.run()
 
-# Build (K, T) returns from per-cell return series. The exact source
-# is up to your strategy: equity-curve log-returns, per-trade returns,
-# or per-bar PnL.
-returns = np.stack([cell["bar_returns"] for cell in results])
+# Build (K, T) returns from per-cell return series. The factory adds the
+# series to the dict it returns, here as "bar_returns": equity-curve
+# log-returns, per-trade returns, or per-bar PnL.
+returns = np.stack([cell["stats"]["bar_returns"] for cell in results])
 
 # Pass excess returns. Test against zero here; subtract a benchmark
 # series before this line if needed.
@@ -130,9 +96,8 @@ whether the best one is still significant after the sweep.
 - The stationary bootstrap preserves short-range autocorrelation
   via block resampling, but does not address survivorship bias in
   the strategy pool or look-ahead bias in the data.
-- The C ABI uses a fixed seed so the same inputs produce the same
-  p-value. pybind11 exposes `seed=` for control; the NAPI binding
-  inherits the C-side default (42).
+- The seed is fixed (`seed=42` by default), so the same inputs produce
+  the same p-value. Pass another `seed=` to draw other resamples.
 - The penalty grows quickly with K. A 10 000-sample bootstrap is
   fine up to a few hundred candidates; above that, push
   `num_bootstrap` higher.

@@ -1,7 +1,7 @@
 # Memory Model
 
 !!! info "Internals — for context only"
-    This page explains how the C++ engine avoids heap allocation on the hot path. Bindings (Python, Node.js, Codon) inherit this behaviour automatically — there's no per-language API to manage pools. Read this if you care about the latency story; skip if you just want to ship a strategy.
+    This page explains how the C++ engine avoids heap allocation on the hot path. Python inherits this behaviour automatically and has no API to manage pools. Read this if you care about the latency story; skip if you just want to ship a strategy.
 
 Zero-allocation event delivery in lrvx.
 

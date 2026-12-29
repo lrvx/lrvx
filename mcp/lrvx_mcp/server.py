@@ -18,7 +18,6 @@ from mcp.types import (
 
 from .tools import (
     analytics,
-    capi,
     control,
     docs_search as docs_search_tool,
     errors,
@@ -118,31 +117,6 @@ def build_server() -> Server:
                 },
             ),
             Tool(
-                name="list_capi_functions",
-                description=(
-                    "Search the lrvx C-API surface from the committed ABI "
-                    "snapshot. Returns name + return type + parameter types "
-                    "for every exported `lrvx_*` function. Use when the user "
-                    "is writing FFI code (Codon, QuickJS, Rust cgo, ctypes) "
-                    "or asks 'what C symbols can I call'."
-                ),
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "filter": {
-                            "type": "string",
-                            "description":
-                                "Optional substring filter on function name.",
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description":
-                                "Max entries to return. Default 50.",
-                        },
-                    },
-                },
-            ),
-            Tool(
                 name="validate_strategy",
                 description=(
                     "Static-analysis check on a Python lrvx strategy: AST "
@@ -166,13 +140,12 @@ def build_server() -> Server:
             Tool(
                 name="explain_event",
                 description=(
-                    "Describe the fields of a lrvx event struct. Accepts a "
-                    "type name ('LrvxTradeData', 'LrvxBookData', "
-                    "'LrvxBarData', 'LrvxSymbolContext', 'LrvxSignal', "
-                    "'LrvxOrderEventData') OR a raw event dict with C, Python "
-                    "or Node field names; returns each field's name, type, units, "
-                    "and human description. Use when the user asks 'what's "
-                    "in this event'."
+                    "Describe the fields of an object that a Python lrvx "
+                    "strategy receives. Accepts a class name ('TradeData', "
+                    "'BarData', 'SymbolContext', 'Signal', 'OrderEventData') "
+                    "OR a raw event dict; returns each field's name, type, "
+                    "units, and human description. Use when the user asks "
+                    "'what's in this event'."
                 ),
                 inputSchema={
                     "type": "object",
@@ -180,17 +153,16 @@ def build_server() -> Server:
                         "type_name": {
                             "type": "string",
                             "description":
-                                "Event struct name. One of: LrvxTradeData, "
-                                "LrvxBookData, LrvxBarData, LrvxSymbolContext, "
-                                "LrvxSignal, LrvxOrderEventData.",
+                                "Class name. One of: TradeData, BarData, "
+                                "SymbolContext, Signal, OrderEventData.",
                         },
                         "event": {
                             "type": "object",
                             "description":
                                 "Optional event dict to introspect. If "
                                 "type_name is omitted, the dict's shape is "
-                                "matched against known struct shapes, and the "
-                                "answer names the other structs that fit.",
+                                "matched against the known classes, and the "
+                                "answer names the other classes that fit.",
                         },
                     },
                 },
@@ -198,17 +170,13 @@ def build_server() -> Server:
             Tool(
                 name="lookup_symbol",
                 description=(
-                    "Resolve a lrvx symbol across every surface (C++, C-API, "
-                    "Python, Node, Codon, QuickJS). Methods resolve too, "
-                    "reported as Owner.method. Returns the local name, kind, "
-                    "and signature for each binding that exports it. Use "
-                    "this whenever the user names a struct, function, or "
-                    "indicator and you need to know what it's called in "
-                    "*their* language — never guess at the cross-language "
-                    "spelling. Accepts any spelling the user knows "
-                    "('LrvxBarData', 'BarData', 'lrvx_indicator_ema', 'ema', "
-                    "'Ema'). Filter to one language with the `language` arg "
-                    "if the user is writing in a specific binding. "
+                    "Find a lrvx symbol in C++ and in Python. Methods "
+                    "resolve too, reported as Owner.method. Returns the "
+                    "name and kind in each language that has it, and the "
+                    "header to include for a C++ type. Use this whenever "
+                    "you are about to write a class, function, or method "
+                    "name — never guess that it exists. Filter to one "
+                    "language with the `language` arg. "
                     "When the symbol has hand-curated semantic gotchas "
                     "(silent quantization, ordering preconditions, "
                     "subscribed-vs-registry distinctions), they appear "
@@ -221,16 +189,14 @@ def build_server() -> Server:
                         "name": {
                             "type": "string",
                             "description":
-                                "Symbol name in any binding's spelling. "
-                                "Case-sensitive; common transformations "
-                                "(Lrvx prefix, lrvx_indicator_ prefix) are "
-                                "tried automatically.",
+                                "Symbol name, e.g. 'BarData', 'EMA', "
+                                "'run_csv'. Case-sensitive.",
                         },
                         "language": {
                             "type": "string",
                             "description":
-                                "Optional binding filter. One of: capi, "
-                                "cpp, capi, python, node, codon, quickjs.",
+                                "Optional language filter. One of: cpp, "
+                                "python.",
                         },
                     },
                 },
@@ -238,12 +204,11 @@ def build_server() -> Server:
             Tool(
                 name="list_bindings",
                 description=(
-                    "Enumerate the public exports of one lrvx binding "
-                    "surface (C-API / Python / Node / Codon / QuickJS). "
-                    "Use this when the user asks 'what does the {Python|"
-                    "Node|Codon} binding expose?' or when they want to "
-                    "browse a binding before picking a symbol. Substring "
-                    "filter is case-insensitive."
+                    "Enumerate the public names of lrvx in one language "
+                    "(C++ or Python). Use this when the user asks 'what "
+                    "does the Python binding expose?' or wants to browse "
+                    "before picking a symbol. Substring filter is "
+                    "case-insensitive."
                 ),
                 inputSchema={
                     "type": "object",
@@ -252,8 +217,7 @@ def build_server() -> Server:
                         "language": {
                             "type": "string",
                             "description":
-                                "Binding surface. One of: capi, python, "
-                                "cpp, capi, python, node, codon, quickjs.",
+                                "One of: cpp, python.",
                         },
                         "filter": {
                             "type": "string",
@@ -278,7 +242,7 @@ def build_server() -> Server:
                     "from memory — the bundled examples are CI-validated, "
                     "your generated code is not. Topics: strategy, "
                     "connector, indicator, event-handler, risk, backtest. "
-                    "Languages: python, node, codon, cpp."
+                    "Languages: python, cpp."
                 ),
                 inputSchema={
                     "type": "object",
@@ -294,7 +258,7 @@ def build_server() -> Server:
                             "type": "string",
                             "description":
                                 "Optional language filter. One of: python, "
-                                "node, codon, cpp.",
+                                "cpp.",
                         },
                     },
                 },
@@ -302,17 +266,14 @@ def build_server() -> Server:
             Tool(
                 name="scaffold_strategy",
                 description=(
-                    "Return a starter lrvx strategy class that compiles "
+                    "Return a starter Python lrvx strategy class that runs "
                     "and passes `validate_strategy`. Use this as the "
                     "*first* thing you write when the user asks to "
                     "'build a new strategy' — start from this canonical "
                     "shell, then edit the indicator + signal logic, "
                     "instead of writing the lrvx bookkeeping "
                     "(constructor, hook names, signal builder) from "
-                    "memory. `language` is required — lrvx is polyglot "
-                    "and picking the binding for the user is wrong; "
-                    "ask which language they want first. Supported: "
-                    "python, node, codon, quickjs. Three kinds: "
+                    "memory. Three kinds: "
                     "bar-driven (TA on bar close), trade-driven "
                     "(tick-by-tick), hybrid (both). The result includes "
                     "a `Next steps` section with `docs_search` queries "
@@ -322,14 +283,6 @@ def build_server() -> Server:
                 inputSchema={
                     "type": "object",
                     "properties": {
-                        "language": {
-                            "type": "string",
-                            "enum": ["python", "node", "codon", "quickjs"],
-                            "description":
-                                "Target language. Required. lrvx is "
-                                "polyglot — ask the user which binding "
-                                "they want before calling this tool.",
-                        },
                         "kind": {
                             "type": "string",
                             "description":
@@ -344,7 +297,6 @@ def build_server() -> Server:
                                 "MyStrategy.",
                         },
                     },
-                    "required": ["language"],
                 },
             ),
             Tool(
@@ -768,7 +720,7 @@ def build_server() -> Server:
                 description=(
                     "Top-k full-text search over the lrvx documentation "
                     "(how-to guides, reference pages, tutorials, error "
-                    "codes, bindings overviews, explanations). Use this "
+                    "codes, explanations). Use this "
                     "to ground answers about lrvx behavior, configuration, "
                     "or APIs in the actual docs instead of relying on "
                     "training data — call it whenever the user asks 'how "
@@ -1288,11 +1240,6 @@ def build_server() -> Server:
                 text = indicators.list_indicators(filter=arguments.get("filter"))
             elif name == "lookup_error_code":
                 text = errors.lookup_error_code(arguments["code"])
-            elif name == "list_capi_functions":
-                text = capi.list_capi_functions(
-                    filter=arguments.get("filter"),
-                    limit=arguments.get("limit", 50),
-                )
             elif name == "validate_strategy":
                 text = strategy.validate_strategy(arguments["code"])
             elif name == "explain_event":
@@ -1318,7 +1265,6 @@ def build_server() -> Server:
                 )
             elif name == "scaffold_strategy":
                 text = scaffold.scaffold_strategy(
-                    language=arguments.get("language"),
                     kind=arguments.get("kind", "bar-driven"),
                     name=arguments.get("name", "MyStrategy"),
                 )

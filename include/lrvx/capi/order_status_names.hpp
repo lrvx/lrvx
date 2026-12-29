@@ -14,9 +14,8 @@
 #include <string>
 
 // The names of LrvxOrderEventData.status, indexed by the lrvx::OrderEventStatus
-// code. One table for every binding that hands the status to user code as a
-// string or takes it back as one: each binding used to keep its own switch,
-// and two of them named code 1 "ACCEPTED" and code 2 "PENDING_NEW".
+// code: the one table for handing the status to user code as a string and for
+// taking it back as one.
 
 namespace lrvx::capi
 {

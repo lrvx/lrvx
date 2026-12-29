@@ -9,7 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # LRVX_SCALE_CHECKS turns on (include/lrvx/util/base/scale_check.h) and adds a
 # member to Decimal, so sizeof(Price) goes 8 -> 16 and every struct holding a
 # price or quantity changes layout. Consumers that compile their own
-# translation units against a prebuilt archive (the Node addon does) then read
+# translation units against a prebuilt archive then read
 # fields at the wrong offsets, which corrupts memory instead of failing to
 # link. Every build recipe in docs/ omitted the build type, so this state was
 # the documented default. Pin it.
@@ -27,8 +27,8 @@ option(LRVX_ENABLE_DEV_SETUP "Install pre-commit hook" OFF)
 # this tree's headers (venue/lite_surface.txt): the sequencer and its
 # storage, the matching engine, the network perimeter, the FIX initiator, and
 # the utilities those need. Everything else here -- the backtest module, the
-# exchange connectors and their DEX curves, Python/Node/C-API/Codon/QuickJS,
-# the demo, the benchmarks -- is weight that consumer carries and never
+# exchange connectors and their DEX curves, the Python binding, the demo, the
+# benchmarks -- is weight that consumer carries and never
 # calls, and each of them drags a dependency: OpenSSL, CURL, zlib,
 # ixwebsocket, simdjson, LZ4, pybind11.
 #
@@ -63,8 +63,7 @@ if(LRVX_VENUE_LITE)
 
   foreach(_off
       LRVX_BUILD_BENCHMARKS LRVX_BUILD_DEMO LRVX_BUILD_TOOLS
-      LRVX_BUILD_PYTHON LRVX_BUILD_NODE LRVX_BUILD_CAPI
-      LRVX_BUILD_CODON LRVX_BUILD_QUICKJS LRVX_BUILD_CONNECTORS
+      LRVX_BUILD_PYTHON LRVX_BUILD_CAPI LRVX_BUILD_CONNECTORS
       LRVX_ENABLE_ONNX LRVX_ENABLE_AF_XDP LRVX_ENABLE_TRACY
       LRVX_ENABLE_LZ4)
     _lrvx_lite_force(${_off} OFF)
@@ -229,10 +228,9 @@ if(LRVX_ENABLE_BACKTEST)
   message(STATUS "Backtest module enabled")
 endif()
 
-# The release string the bindings report (lrvx_version(), lrvx.__version__,
-# version() in Node, Codon and QuickJS). It is compiled into the core archive
-# from project() above, so every binding that links the archive reports the
-# version this tree builds and none carries a copy of the number. The lite
+# The release string lrvx.__version__ reports. It is compiled into the core
+# archive from project() above, so the binding that links the archive reports
+# the version this tree builds and carries no copy of the number. The lite
 # profile has no binding, so it leaves the file out.
 if(NOT LRVX_VENUE_LITE)
   list(APPEND SRC_FILES src/version.cpp)
@@ -342,9 +340,8 @@ option(LRVX_NATIVE
 # the whole-program step at link time, so a build with the test suite on
 # pays it once per test binary (several hundred of them), and ccache
 # cannot help because it caches compiles, not links. The per-push CI jobs
-# turn this off; the artefacts people run (wheels, the Node package, the C
-# API library) and the nightly jobs (benchmarks, macos.yml,
-# windows-lto.yml) keep it on.
+# turn this off; the wheels people run and the nightly jobs (benchmarks,
+# macos.yml, windows-lto.yml) keep it on.
 option(LRVX_LTO
   "Link-time optimisation in Release builds (-flto, or /GL + /LTCG on MSVC)."
   ON)
@@ -634,20 +631,15 @@ if (LRVX_BUILD_PYTHON)
   add_subdirectory(python)
 endif()
 
-# LRVX_BUILD_NODE is an explicit flag for parity with the other
-# binding artefacts. The Node addon is built out-of-tree by
-# `npm run build` — this flag exists for documentation completeness
-# and so the CI matrix can reference it uniformly. CMake itself does
-# not invoke npm.
-option(LRVX_BUILD_NODE "Build Node.js bindings (out-of-tree via npm)" OFF)
-
-option(LRVX_BUILD_CAPI "Build C API shared library" OFF)
+# src/capi is internal: the Python module compiles it in, and the tests of the
+# runner and the live engine reach them through it. It has no stable ABI and
+# is not installed. This option builds it as the library those tests link.
+option(LRVX_BUILD_CAPI "Build the internal C layer the runner tests link" OFF)
 if (LRVX_BUILD_CAPI)
   # Static lib must be PIC to link into the shared CAPI lib
   set_target_properties(${LRVX} PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  # The C API exposes the full lrvx surface — including the
-  # backtest module — so the shared library has to link against
-  # backtest_*.cpp. Auto-enable BACKTEST when it isn't already on.
+  # It covers the backtest module too, so the shared library has to link
+  # against backtest_*.cpp. Auto-enable BACKTEST when it isn't already on.
   if(NOT LRVX_ENABLE_BACKTEST)
     message(STATUS "LRVX_BUILD_CAPI=ON implies LRVX_ENABLE_BACKTEST=ON; enabling.")
     set(LRVX_ENABLE_BACKTEST ON CACHE BOOL "Enable backtest module" FORCE)
@@ -655,22 +647,6 @@ if (LRVX_BUILD_CAPI)
     target_sources(${LRVX} PRIVATE ${BACKTEST_SRC_FILES})
   endif()
   add_subdirectory(src/capi)
-endif()
-
-option(LRVX_BUILD_CODON "Build Codon strategy support" OFF)
-if (LRVX_BUILD_CODON)
-  if (NOT LRVX_BUILD_CAPI)
-    message(FATAL_ERROR "LRVX_BUILD_CODON requires LRVX_BUILD_CAPI=ON")
-  endif()
-  add_subdirectory(codon)
-endif()
-
-option(LRVX_BUILD_QUICKJS "Build QuickJS JavaScript strategy support" OFF)
-if (LRVX_BUILD_QUICKJS)
-  if (NOT LRVX_BUILD_CAPI)
-    message(FATAL_ERROR "LRVX_BUILD_QUICKJS requires LRVX_BUILD_CAPI=ON")
-  endif()
-  add_subdirectory(src/quickjs)
 endif()
 
 # Native exchange connectors (Bybit, Bitget, Hyperliquid, Polymarket).
@@ -725,9 +701,11 @@ if(LRVX_VENUE_LITE)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_h}" DESTINATION "include/${_dir}")
   endforeach()
 elseif(LRVX_ENABLE_ONNX)
-  install(DIRECTORY include/ DESTINATION include)
+  install(DIRECTORY include/ DESTINATION include PATTERN "capi" EXCLUDE)
 else()
-  install(DIRECTORY include/ DESTINATION include PATTERN "onnx_inference.h" EXCLUDE)
+  install(DIRECTORY include/ DESTINATION include
+    PATTERN "capi" EXCLUDE
+    PATTERN "onnx_inference.h" EXCLUDE)
 endif()
 
 install(EXPORT lrvxTargets

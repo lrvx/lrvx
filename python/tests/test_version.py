@@ -72,7 +72,7 @@ def test_bundle_records_the_version() -> None:
 # The code that reports the version at run time. Every one of them reads it
 # from the compiled library (lrvx_version(), from CMake's PROJECT_VERSION),
 # never from a literal of its own: scripts/set-version.sh rewrites the
-# release in CMakeLists.txt, pyproject.toml, node/package.json and the mcp /
+# release in CMakeLists.txt, pyproject.toml and the mcp /
 # compat manifests only, so a literal here would survive the next bump and
 # report the old release while every check above still passed on the day it
 # was written.
@@ -82,9 +82,6 @@ _VERSION_REPORTERS = (
     "src/capi/lrvx_capi.cpp",
     "python/lrvx.cpp",
     "python/lrvx/__init__.py",
-    "node/src/abi.h",
-    "src/quickjs/js_bindings.cpp",
-    "codon/lrvx/abi.codon",
 )
 
 _QUOTED_RELEASE = re.compile(r"""["']v?\d+\.\d+\.\d+([.-][A-Za-z0-9.]+)?["']""")
@@ -93,7 +90,7 @@ _QUOTED_RELEASE = re.compile(r"""["']v?\d+\.\d+\.\d+([.-][A-Za-z0-9.]+)?["']""")
 def test_the_release_is_written_only_where_set_version_writes_it() -> None:
     release = _pyproject_version()
     set_version = (REPO_ROOT / "scripts" / "set-version.sh").read_text()
-    for target in ("CMakeLists.txt", "pyproject.toml", "node/package.json"):
+    for target in ("CMakeLists.txt", "pyproject.toml"):
         assert target in set_version, f"scripts/set-version.sh no longer writes {target}"
     assert re.search(rf"^project\(lrvx VERSION {re.escape(release)}[ )]",
                      (REPO_ROOT / "CMakeLists.txt").read_text(), re.M), \

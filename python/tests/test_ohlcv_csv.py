@@ -1,12 +1,7 @@
-"""Feed the same files to the CSV bindings built by CI and to the C API
-in tests/test_capi_contract.cpp. No live data or network access needed.
+"""Feed the same files to every CSV reader in Python; tests/test_capi_contract.cpp
+feeds them to the C API. No live data or network access needed.
 """
 
-import json
-import os
-import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -39,22 +34,12 @@ def files(tmp_path_factory):
         ]) + eol).encode())
         error = "columns" if expected == "five" else expected
         cases.append((str(path), error, expected in CLOSE_ERRORS))
-    # The readers that skip a header skip physical line 1 even if it is
-    # blank. Those that detect it must recognize the first decimal as data.
+    # The header is physical line 1 even if it is blank.
     source = Path(cases[0][0]).read_bytes().split(b"\n", 1)[1]
     path = directory / "blank-first-line.csv"
     path.write_bytes(b"\n" + source.replace(b"1700000000,", b"1700000000.0,", 1))
     cases.append((str(path), "ok", False))
     return cases
-
-
-@pytest.fixture(scope="module")
-def optional_header_files(files, tmp_path_factory):
-    directory = tmp_path_factory.mktemp("without_header")
-    source = Path(files[0][0]).read_bytes().split(b"\n", 1)[1]
-    path = directory / "headerless.csv"
-    path.write_bytes(b"\n" + source)
-    return [*files, (str(path), "ok", False)]
 
 
 class Prices(lrvx.Strategy):
@@ -91,6 +76,23 @@ def test_csv_zero_fraction_preserves_nanoseconds(tmp_path):
     engine = lrvx.Engine()
     engine.load_csv(str(path), "BTCUSDT")
     assert engine.ts("BTCUSDT").tolist() == [1_700_000_000_000_000_001]
+
+
+@pytest.mark.parametrize("raw, ns", [
+    ("1700000000", 1_700_000_000_000_000_000),
+    ("1000000000000", 10**18),
+    ("1700000000123", 1_700_000_000_123_000_000),
+    ("1000000000000000", 10**18),
+    ("1700000000123456", 1_700_000_000_123_456_000),
+    ("1000000000000000000", 10**18),
+    ("1700000000123456789", 1_700_000_000_123_456_789),
+])
+def test_csv_timestamp_unit_follows_the_magnitude(tmp_path, raw, ns):
+    path = tmp_path / "unit.csv"
+    path.write_text(f"timestamp,open,high,low,close,volume\n{raw},100,101,99,100,5\n")
+    engine = lrvx.Engine()
+    engine.load_csv(str(path), "BTCUSDT")
+    assert engine.ts("BTCUSDT").tolist() == [ns]
 
 
 @pytest.mark.parametrize("reader", ["engine", "runner", "walk_forward"])
@@ -133,7 +135,7 @@ def test_csv_input(files, reader):
                 assert seen[-2:] == CLOSES[-2:]
 
 
-def test_csv_bar_worker(optional_header_files, monkeypatch):
+def test_csv_bar_worker(files, tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "mcp"))
     from lrvx_mcp.tools._runtime_worker import _run_bars_from_csv
 
@@ -147,67 +149,14 @@ def test_csv_bar_worker(optional_header_files, monkeypatch):
             assert closes.tolist() == CLOSES
             assert volumes[2] in (0, 5)
 
-    for path, error, _ in optional_header_files:
+    # This reader also takes a file without a header.
+    headerless = tmp_path / "headerless.csv"
+    headerless.write_bytes(b"\n" + Path(files[0][0]).read_bytes().split(b"\n", 1)[1])
+
+    for path, error, _ in [*files, (str(headerless), "ok", False)]:
         if error == "ok":
             _run_bars_from_csv(Capture(), path, "BTCUSDT")
         else:
             with pytest.raises(ValueError) as exc:
                 _run_bars_from_csv(Capture(), path, "BTCUSDT")
             assert all(word in str(exc.value) for word in (path, "line 5", error))
-
-
-@pytest.mark.parametrize("reader", ["node", "quickjs"])
-def test_csv_javascript(files, optional_header_files, reader, tmp_path):
-    if reader == "node":
-        if not shutil.which("node") or not (ROOT / "node/build/Release/lrvx_node.node").exists():
-            pytest.skip("Node addon not built")
-        command = "node"
-        setup = """
-            const lrvx = require(process.cwd() + '/node');
-            function load(path) {
-                const engine = new lrvx.Engine(1000, 0);
-                engine.loadCsv(path, 'BTCUSDT');
-                return Array.from(engine.close('BTCUSDT'));
-            }
-        """
-    else:
-        command = ROOT / "build/src/quickjs/lrvx_js_runner"
-        if not command.exists():
-            pytest.skip("QuickJS runner not built")
-        files = optional_header_files
-        setup = """
-            function load(path) {
-                const bars = lrvx.loadCsv(path);
-                if (bars[2].ts !== 1700000120000000000n) throw Error('wrong timestamp');
-                return bars.map(b => b.close);
-            }
-        """
-    script = tmp_path / "check.js"
-    script.write_text(setup + "\nconst cases = " + json.dumps(files) + ";\n" + """
-        for (const [path, error] of cases) {
-            let message = '', closes;
-            try { closes = load(path); } catch (e) { message = String(e); }
-            if (error === 'ok') {
-                if (String(closes) !== '100,101,102,103') throw Error(path + ': ' + message);
-            } else if (![path, 'line 5', error].every(s => message.includes(s))) {
-                throw Error(path + ' expected ' + error + ', got ' + message);
-            }
-        }
-    """)
-    subprocess.run([command, script], cwd=ROOT, check=True, timeout=30)
-
-
-def test_csv_codon(optional_header_files, tmp_path):
-    capi = ROOT / "build/src/capi"
-    compiler = shutil.which("codon")
-    if not compiler or not any(capi.glob("liblrvx_capi.*")):
-        pytest.skip("needs Codon and the C API")
-    binary = tmp_path / "csv_test"
-    env = dict(os.environ, CODON_PATH=str(ROOT / "codon"), LIBRARY_PATH=str(capi))
-    subprocess.run([compiler, "build", "-o", binary, "-l", "lrvx_capi",
-                    ROOT / "codon/tests/ohlcv_csv.codon"], env=env, check=True, timeout=120)
-    libdir = Path(compiler).resolve().parents[1] / "lib/codon"
-    key = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
-    env[key] = os.pathsep.join(filter(None, [str(capi), str(libdir), env.get(key)]))
-    cases = [arg for path, error, _ in optional_header_files for arg in (path, error)]
-    subprocess.run([binary, *cases], env=env, check=True, timeout=30)

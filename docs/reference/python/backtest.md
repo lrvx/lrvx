@@ -43,7 +43,7 @@ executor.submit_order(id=1, side="buy", price=0.0, quantity=1.0,
 
 #### Strings that name a choice
 
-Every string argument of the Python bindings that names one of a fixed set of values is read strictly and raises `ValueError` naming what it was given and what it accepts. Each of these used to fall back to one of its values:
+Every string argument of the Python module that names one of a fixed set of values is read strictly and raises `ValueError` naming what it was given and what it accepts. Each of these used to fall back to one of its values:
 
 | Argument | Accepts | Used to fall back to |
 |----------|---------|----------------------|

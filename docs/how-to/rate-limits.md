@@ -39,33 +39,6 @@ Numbers approximate published rules; tune to your account tier.
     --8<-- "examples/python_rate_limit_policy.py"
     ```
 
-=== "Node.js"
-
-    ```javascript
-    const lrvx = require('@lrvx/lrvx');
-    const policy = new lrvx.RateLimitPolicy();
-    policy.loadProfile('binance_um_futures');
-    exec.setRateLimitPolicy(policy);
-    ```
-
-=== "Codon"
-
-    ```python
-    from lrvx.rate_limit import RateLimitPolicy
-
-    p = RateLimitPolicy()
-    p.load_profile("binance_um_futures")
-    exec.set_rate_limit_policy(p)
-    ```
-
-=== "QuickJS"
-
-    ```javascript
-    const p = __lrvx_rate_limit_policy_create();
-    __lrvx_rate_limit_policy_load_profile(p, "binance_um_futures");
-    __lrvx_simulated_executor_set_rate_limit_policy(exec, p);
-    ```
-
 === "C++"
 
     ```cpp
@@ -105,23 +78,15 @@ all three families with realistic numbers.
 | `query_account`         | Account       |
 | `query_market_data`     | MarketData    |
 
-=== "Python"
-
-    ```python
-    p.add_family_bucket(
-        family=lrvx.RateLimitEndpointFamily.MarketData,
-        name="md_60s",
-        window_ns=60_000_000_000,
-        capacity=6000,
-    )
-    p.try_consume("query_market_data", now_ns)
-    ```
-
-=== "Node.js"
-
-    ```javascript
-    p.addFamilyBucket("market_data", "md_60s", 60_000_000_000, 6000);
-    ```
+```python
+p.add_family_bucket(
+    family=lrvx.RateLimitEndpointFamily.MarketData,
+    name="md_60s",
+    window_ns=60_000_000_000,
+    capacity=6000,
+)
+p.try_consume("query_market_data", now_ns)
+```
 
 ## Notes
 

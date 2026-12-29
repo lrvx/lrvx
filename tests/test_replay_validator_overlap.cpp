@@ -311,3 +311,18 @@ TEST_F(ReplayValidatorOverlapTest, TheReferenceRangeWidensAsTheWalkGoesOn)
 
   EXPECT_EQ(result.total_errors, 2u);
 }
+
+// Which of two segments with the same first event is named first must not
+// depend on the file names.
+TEST_F(ReplayValidatorOverlapTest, SegmentsThatStartTogetherAreOrderedByTheirEnd)
+{
+  writeSegment("a_long.lrvx", 0, 20);
+  writeSegment("b_short.lrvx", 0, 5);
+
+  const auto overlaps = overlapMessages(DatasetValidator().validate(_dir));
+  ASSERT_EQ(overlaps.size(), 1u);
+  EXPECT_NE(overlaps[0].find("b_short.lrvx " + rangeText(0, 5) + " overlaps a_long.lrvx " +
+                             rangeText(0, 20)),
+            std::string::npos)
+      << overlaps[0];
+}

@@ -1,75 +1,67 @@
-"""explain_event — describe lrvx event struct fields.
+"""explain_event — describe the fields of the objects a Python strategy gets.
 
-The fields and their types come from the bundled C-API snapshot
-(`data/ir.snapshot.json`). This file adds the units, the descriptions and
-the names that Python and Node use for the same fields.
+The fields and their types come from the bundled ``symbols.json``. This file
+adds the units and the descriptions.
 
 An event dict is matched by its field names, so the answer is a guess. It
-names the other structs that fit and the fields that the struct does not have.
+names the other classes that fit and the fields that the class does not have.
 """
 from __future__ import annotations
 
-import re
 from typing import Optional
 
 from . import _data
 
 
+_STAGE = "; 0 if the order has not reached it."
+
 # Field: (name, units, description). test_tools.py checks the names against
-# the snapshot.
+# symbols.json.
 _DESCRIPTIONS: dict[str, list[tuple[str, str, str]]] = {
-    "LrvxTradeData": [
+    "TradeData": [
         ("symbol", "id", "Symbol ID assigned by the registry."),
-        ("price_raw", "price * 1e8", "Trade price as fixed-point int64."),
-        ("quantity_raw", "qty * 1e8", "Trade quantity as fixed-point int64."),
-        ("is_buy", "0=sell, 1=buy", "Aggressor side."),
+        ("symbol_name", "text", "Name the symbol was registered under."),
+        ("price", "price", "Trade price."),
+        ("quantity", "qty", "Trade quantity."),
+        ("is_buy", "bool", "True when the aggressor bought."),
+        ("side", '"buy", "sell"', "Aggressor side, the same as `is_buy`."),
         ("exchange_ts_ns", "ns since epoch", "Exchange-reported timestamp."),
+        ("timestamp_ns", "ns since epoch", "The same as `exchange_ts_ns`."),
     ],
-    "LrvxBookData": [
+    "BarData": [
         ("symbol", "id", "Symbol ID."),
-        ("exchange_ts_ns", "ns since epoch", "Snapshot timestamp."),
-        ("snapshot", "struct", "BBO snapshot — see LrvxBookSnapshot."),
-    ],
-    "LrvxBookSnapshot": [
-        ("bid_price_raw", "price * 1e8", "Best bid; 0 if no bids."),
-        ("bid_qty_raw", "qty * 1e8", "Best-bid size."),
-        ("ask_price_raw", "price * 1e8", "Best ask; 0 if no asks."),
-        ("ask_qty_raw", "qty * 1e8", "Best-ask size."),
-        ("mid_raw", "price * 1e8", "(bid+ask)/2; 0 if either side empty."),
-        ("spread_raw", "price * 1e8", "ask - bid; 0 if either side empty."),
-        ("has_bid", "0/1", "1 when the bid side has a best level."),
-        ("has_ask", "0/1", "1 when the ask side has a best level."),
-    ],
-    "LrvxBarData": [
-        ("symbol", "id", "Symbol ID."),
+        ("symbol_name", "text", "Name the symbol was registered under."),
         ("bar_type", "enum", "0=Time, 1=Tick, 2=Volume, 3=Renko, 4=Range, 5=HeikinAshi, 6=BpsRange."),
-        ("close_reason", "enum", "0=Threshold, 1=Gap, 2=Forced, 3=Warmup (Gap marks the bar absorbing the remainder of a Renko jump past kMaxGapBricks; Warmup is set by the caller before BarMatrix::warmup(), never by the engine)."),
-        ("bar_type_param", "—", "Interval ns for Time, tick count for Tick, the threshold as a raw value (threshold * 1e8) for Volume, Renko and Range."),
-        ("open_raw", "price * 1e8", "Open price."),
-        ("high_raw", "price * 1e8", "High."),
-        ("low_raw", "price * 1e8", "Low."),
-        ("close_raw", "price * 1e8", "Close."),
-        ("volume_raw", "vol * 1e8", "Total volume in the bar."),
-        ("buy_volume_raw", "vol * 1e8", "Buy-aggressor volume."),
-        ("trade_count_raw", "count * 1e8", "Trade count, scaled."),
+        ("bar_type_param", "—", "Interval in ns for Time, tick count for Tick, the threshold as a raw value (threshold * 1e8) for Volume, Renko and Range."),
+        ("open", "price", "Open price."),
+        ("high", "price", "High."),
+        ("low", "price", "Low."),
+        ("close", "price", "Close."),
+        ("volume", "volume", "Total volume in the bar."),
+        ("buy_volume", "volume", "Buy-aggressor volume."),
         ("start_time_ns", "ns since epoch", "Bar open time."),
         ("end_time_ns", "ns since epoch", "Bar close time."),
+        ("close_reason", "enum", "0=Threshold, 1=Gap (the bar took the remainder of a jump over many Renko bricks), 2=Forced, 3=Warmup."),
     ],
-    "LrvxSymbolContext": [
+    "SymbolContext": [
         ("symbol_id", "id", "Symbol ID."),
-        ("has_avg_entry_price", "0/1", "0 when there is no cost basis; avg_entry_price_raw then means nothing."),
-        ("position_raw", "qty * 1e8", "Net position; signed."),
-        ("avg_entry_price_raw", "price * 1e8", "VWAP of current position; 0 if flat."),
-        ("last_trade_price_raw", "price * 1e8", "Last trade price seen."),
+        ("symbol", "text", "Name the symbol was registered under."),
+        ("position", "qty", "Net position; negative when short."),
+        ("entry_price", "price", "Quantity-weighted average entry of the open position; None when flat."),
+        ("bars_in_position", "count", "Bar callbacks received while holding the position; 0 when flat."),
+        ("unrealized_pnl", "money", "P&L of the open position."),
+        ("last_trade_price", "price", "Last trade price seen."),
+        ("best_bid", "price", "Best bid; None if no bids."),
+        ("best_ask", "price", "Best ask; None if no asks."),
+        ("mid_price", "price", "(bid + ask) / 2; None if either side is empty."),
         ("last_update_ns", "ns since epoch", "Last trade, depth frame or bar."),
-        ("book", "struct", "Best bid and ask — see LrvxBookSnapshot."),
         ("last_touch_ns", "ns since epoch", "Last update of the best bid or ask."),
     ],
-    "LrvxSignal": [
-        ("order_id", "id", "Strategy-emitted order ID."),
+    "Signal": [
+        ("order_id", "id", "Order ID the strategy got when it sent the signal."),
         ("symbol", "id", "Symbol ID."),
-        ("side", "0=buy, 1=sell", "Order side."),
-        ("order_type", "enum", "0=market, 1=limit, 2=stop_market, 3=stop_limit, 4=tp_market, 5=tp_limit, 6=trailing_stop, 7=cancel, 8=cancel_all, 9=modify, 10=iceberg, 11=oco, 12=provide_liquidity, 13=withdraw_liquidity."),
+        ("side", '"buy", "sell"', "Order side."),
+        ("order_type", "text", "market, limit, stop_market, stop_limit, tp_market, tp_limit, trailing_stop, cancel, cancel_all, modify, iceberg, oco, provide_liquidity, withdraw_liquidity."),
         ("price", "price", "Limit price; 0 for market."),
         ("quantity", "qty", "Order size."),
         ("trigger_price", "price", "Stop / TP trigger; 0 for unconditional."),
@@ -81,163 +73,107 @@ _DESCRIPTIONS: dict[str, list[tuple[str, str, str]]] = {
         ("range_upper", "price", "Provide / withdraw liquidity: upper bound of the price range."),
         ("liquidity", "—", "Provide / withdraw liquidity: size of the position."),
     ],
-    "LrvxOrderEventData": [
+    "OrderEventData": [
         ("order_id", "id", "Order the event is about."),
         ("symbol_id", "id", "Symbol ID."),
-        ("side", "0=buy, 1=sell", "Order side."),
-        ("order_type", "enum", "0=limit, 1=market, 2=stop_market, 3=stop_limit, 4=tp_market, 5=tp_limit, 6=trailing_stop, 7=iceberg. Not the numbers of LrvxSignal."),
-        ("status", "enum", "0=new, 1=submitted, 2=accepted, 3=partially_filled, 4=filled, 5=pending_cancel, 6=canceled, 7=expired, 8=rejected, 9=replaced, 10=pending_trigger, 11=triggered, 12=trailing_updated, 13=queue_position_updated, 14=market_position_changed, 15=replace_submitted, 16=replace_accepted, 17=replace_rejected, 18=rejected_rate_limit, 19=pending_onchain, 20=reverted, 21=replaced_gas."),
-        ("fill_qty_raw", "qty * 1e8", "Quantity of this fill."),
-        ("fill_price_raw", "price * 1e8", "Price of this fill."),
+        ("side", '"buy", "sell"', "Order side."),
+        ("order_type", "text", "limit, market, stop_market, stop_limit, tp_market, tp_limit, trailing_stop, iceberg."),
+        ("status", "text", "NEW, SUBMITTED, ACCEPTED, PARTIALLY_FILLED, FILLED, PENDING_CANCEL, CANCELED, EXPIRED, REJECTED, REPLACED, PENDING_TRIGGER, TRIGGERED, TRAILING_UPDATED, QUEUE_POSITION_UPDATED, MARKET_POSITION_CHANGED, REPLACE_SUBMITTED, REPLACE_ACCEPTED, REPLACE_REJECTED, REJECTED_RATE_LIMIT, PENDING_ONCHAIN, REVERTED, REPLACED_GAS."),
+        ("fill_qty", "qty", "Quantity of this fill."),
+        ("fill_price", "price", "Price of this fill."),
         ("exchange_ts_ns", "ns since epoch", "Exchange-reported timestamp."),
-        ("reject_reason", "text", "Why the order was rejected."),
-        ("queue_ahead_raw", "qty * 1e8", "Quantity ahead of the order at its level."),
-        ("queue_total_raw", "qty * 1e8", "Total quantity at the order's level."),
-        ("submitted_at_ns", "ns since epoch", "When the order was submitted; 0 if not reached."),
-        ("accepted_at_ns", "ns since epoch", "When it was accepted; 0 if not reached."),
-        ("first_fill_at_ns", "ns since epoch", "First fill; 0 if not reached."),
-        ("last_fill_at_ns", "ns since epoch", "Last fill; 0 if not reached."),
-        ("canceled_at_ns", "ns since epoch", "When it was canceled; 0 if not reached."),
-        ("rejected_at_ns", "ns since epoch", "When it was rejected; 0 if not reached."),
-        ("triggered_at_ns", "ns since epoch", "When its trigger price was hit; 0 if not reached."),
-        ("expired_at_ns", "ns since epoch", "When it expired; 0 if not reached."),
-        ("is_maker", "0/1", "1 when the fill was a maker fill."),
-        ("market_position", "enum", "Place of a resting order: 0=unknown, 1=best, 2=behind_best, 3=mid_spread, 4=level_empty, 5=crossed. Backtest only."),
+        ("reject_reason", "text", "Why the order was rejected; empty otherwise."),
+        ("is_maker", "bool", "True when the fill was a maker fill."),
+        ("fill_role", '"maker", "taker", ""', "Role in this fill; empty when the event is not a fill."),
+        ("queue_ahead", "qty", "Quantity ahead of the order at its level. Backtest only."),
+        ("queue_total", "qty", "Total quantity at the order's level. Backtest only."),
+        ("market_position", "text", "Place of a resting order: best, behind_best, mid_spread, level_empty, crossed; empty when unknown. Backtest only."),
         ("distance_to_best_ticks", "raw price units", "Distance from the best price on the order's side; positive is behind it. Backtest only."),
+        ("submitted_at_ns", "ns since epoch", "When the order was submitted" + _STAGE),
+        ("accepted_at_ns", "ns since epoch", "When it was accepted" + _STAGE),
+        ("first_fill_at_ns", "ns since epoch", "First fill" + _STAGE),
+        ("last_fill_at_ns", "ns since epoch", "Last fill" + _STAGE),
+        ("canceled_at_ns", "ns since epoch", "When it was canceled" + _STAGE),
+        ("rejected_at_ns", "ns since epoch", "When it was rejected" + _STAGE),
+        ("triggered_at_ns", "ns since epoch", "When its trigger price was hit" + _STAGE),
+        ("expired_at_ns", "ns since epoch", "When it expired" + _STAGE),
     ],
 }
 
-# Names in the Python and Node events that the rules in `_field_of` do not
-# give. None: the binding computes the value, no C field holds it.
-_BINDING_NAMES: dict[str, dict[str, Optional[str]]] = {
-    "LrvxTradeData": {
-        "symbol_name": "symbol", "qty": "quantity_raw", "side": "is_buy",
-        "timestamp_ns": "exchange_ts_ns",
-    },
-    "LrvxBookData": {
-        "bid_price": "snapshot", "bid_qty": "snapshot", "ask_price": "snapshot",
-        "ask_qty": "snapshot", "best_bid": "snapshot", "best_ask": "snapshot",
-        "mid_price": "snapshot",
-    },
-    "LrvxBookSnapshot": {
-        "best_bid": "bid_price_raw", "best_ask": "ask_price_raw", "mid_price": "mid_raw",
-    },
-    "LrvxBarData": {
-        "symbol_name": "symbol", "start_ns": "start_time_ns", "end_ns": "end_time_ns",
-    },
-    "LrvxSymbolContext": {
-        "entry_price": "avg_entry_price_raw", "best_bid": "book", "best_ask": "book",
-        "mid_price": "book", "unrealized_pnl": None, "bars_in_position": None,
-    },
-    "LrvxOrderEventData": {"fill_role": "is_maker"},
-}
+
+def _class_fields() -> dict[str, dict[str, str]]:
+    """The fields of each described class: name -> type."""
+    fields: dict[str, dict[str, str]] = {}
+    for symbol in (_data.load_symbols() or {}).get("python", []):
+        if symbol["kind"] == "property" and symbol["parent"] in _DESCRIPTIONS:
+            fields.setdefault(symbol["parent"], {})[symbol["name"]] = symbol.get("type", "")
+    return fields
 
 
-def _struct_fields() -> dict[str, list[tuple[str, str]]]:
-    """(name, type) of the fields of each struct in the snapshot, without padding."""
-    ir = _data.load_ir_snapshot() or {}
-    return {
-        struct["name"]: [(f["name"], f["type"]) for f in struct["fields"]
-                         if not f["name"].startswith("_pad")]
-        for struct in ir.get("structs", [])
-    }
-
-
-def _field_of(struct: str, names: set[str], key: str) -> tuple[bool, Optional[str]]:
-    """Whether `key` belongs to the struct, and the C field it stands for."""
-    snake = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", key).lower()
-    # A symbol id is `symbol` in some structs and `symbol_id` in others.
-    other_id = {"symbol": "symbol_id", "symbol_id": "symbol"}.get(snake, snake)
-    for name in (snake, snake + "_raw", other_id):
-        if name in names:
-            return True, name
-    extra = _BINDING_NAMES.get(struct, {})
-    return snake in extra, extra.get(snake)
-
-
-def _match_event_shape(event: dict, structs: dict) -> list[tuple[str, list[str], int]]:
-    """The structs that share a field with the event: (name, keys it does not
+def _match_event_shape(event: dict, classes: dict) -> list[tuple[str, list[str], int]]:
+    """The classes that share a field with the event: (name, keys it does not
     have, number of its fields that the event does not have), best first."""
     found = []
-    for struct in _DESCRIPTIONS:
-        names = {name for name, _ in structs.get(struct, [])}
-        known = {key: _field_of(struct, names, key) for key in event}
-        unknown = [key for key, (belongs, _) in known.items() if not belongs]
+    for name, fields in classes.items():
+        unknown = [key for key in event if key not in fields]
         if len(unknown) < len(event):
-            used = {field for _, field in known.values() if field}
-            found.append((struct, unknown, len(names - used)))
+            found.append((name, unknown, len(fields) - (len(event) - len(unknown))))
     return sorted(found, key=lambda match: (len(match[1]), match[2]))
 
 
-def _describe(struct: str, structs: dict) -> list[str]:
-    texts = {name: (units, desc) for name, units, desc in _DESCRIPTIONS.get(struct, [])}
+def _describe(name: str, classes: dict) -> list[str]:
     lines = [
-        f"# {struct}",
+        f"# {name}",
         "",
         "| Field | Type | Units | Description |",
         "|---|---|---|---|",
     ]
-    for name, ty in structs[struct]:
-        units, desc = texts.get(name, ("—", "—"))
-        lines.append(f"| `{name}` | `{ty}` | {units} | {desc} |")
+    for field, units, text in _DESCRIPTIONS[name]:
+        lines.append(f"| `{field}` | `{classes[name].get(field, '')}` | {units} | {text} |")
     return lines
 
 
-def _explain_dict(event: dict, structs: dict) -> str:
-    matches = _match_event_shape(event, structs)
+def _explain_dict(event: dict, classes: dict) -> str:
+    matches = _match_event_shape(event, classes)
     if not matches:
-        return ("Could not match event shape against any known struct. "
-                f"Got keys: {sorted(map(str, event))}. Known structs: "
+        return ("Could not match event shape against any known class. "
+                f"Got keys: {sorted(map(str, event))}. Known classes: "
                 + ", ".join(sorted(_DESCRIPTIONS)))
 
-    struct, unknown, missing = matches[0]
+    name, unknown, missing = matches[0]
     # As close as the first one, so there is no reason to prefer either.
     equal = [m[0] for m in matches[1:] if (len(m[1]), m[2]) == (len(unknown), missing)]
     others = [m[0] for m in matches[1:] if len(m[1]) == len(unknown) and m[0] not in equal]
 
-    lines = _describe(struct, structs)
-    lines += ["", f"{struct} is a guess from the names of the fields."]
+    lines = _describe(name, classes)
+    lines += ["", f"{name} is a guess from the names of the fields."]
     if unknown:
         lines.append("It does not have these fields of the event: "
                      + ", ".join(f"`{key}`" for key in unknown) + ".")
     if equal:
-        lines.append("These structs fit equally well: " + ", ".join(equal) + ".")
+        lines.append("These classes fit equally well: " + ", ".join(equal) + ".")
     if others:
-        lines.append("These structs fit too, but have more fields that the event lacks: "
+        lines.append("These classes fit too, but have more fields that the event lacks: "
                      + ", ".join(others) + ".")
-
-    types = dict(structs[struct])
-    names = set(types)
-    renamed = []
-    for key in event:
-        belongs, field = _field_of(struct, names, key)
-        if belongs and field is None:
-            renamed.append(f"`{key}` is computed by the binding")
-        elif belongs and field != key:
-            verb = "is in" if types[field] in structs else "is"
-            renamed.append(f"`{key}` {verb} `{field}`")
-    if renamed:
-        lines.append("Python and Node use other names, and their prices and quantities "
-                     "are not scaled by 1e8: " + ", ".join(renamed) + ".")
     return "\n".join(lines)
 
 
 def explain_event(type_name: Optional[str] = None,
                   event: Optional[dict] = None) -> str:
     if type_name is None and event is None:
-        return ("Pass either `type_name` (e.g. 'LrvxTradeData') or an "
+        return ("Pass either `type_name` (e.g. 'TradeData') or an "
                 "`event` dict to introspect.")
 
-    structs = _struct_fields()
-    if not structs:
-        return ("explain_event: bundled IR data missing. "
-                "Reinstall lrvx-mcp; the wheel ships the snapshot.")
+    classes = _class_fields()
+    if not classes:
+        return ("explain_event: bundled symbols.json missing. "
+                "Reinstall lrvx-mcp.")
 
     if type_name is None:
-        return _explain_dict(event or {}, structs)
+        return _explain_dict(event or {}, classes)
 
-    if type_name not in structs:
-        return (f"Unknown struct {type_name!r}. Known: "
+    if type_name not in classes:
+        return (f"Unknown class {type_name!r}. Known: "
                 + ", ".join(sorted(_DESCRIPTIONS)))
 
-    return "\n".join(_describe(type_name, structs))
+    return "\n".join(_describe(type_name, classes))

@@ -7,8 +7,7 @@
  * license information.
  */
 
-// The C API's CSV reader (lrvx_backtest_runner_run_csv, and runCsv in Node on
-// top of it) under a comma locale: a program that called
+// The C API's CSV reader (lrvx_backtest_runner_run_csv) under a comma locale: a program that called
 // setlocale(LC_ALL, "") for a German or French user got "100.75" read as 100,
 // so orders filled at other prices. The closes now reach the strategy exactly.
 

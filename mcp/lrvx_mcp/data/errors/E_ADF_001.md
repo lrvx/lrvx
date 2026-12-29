@@ -18,10 +18,9 @@ isn't one of the three supported modes:
 
 ## How to fix
 
-=== "Python"
-    ```python
-    result = lrvx.adf(prices, max_lag=8, regression="c")
-    ```
+```python
+result = lrvx.adf(prices, max_lag=8, regression="c")
+```
 
 ## Common causes
 

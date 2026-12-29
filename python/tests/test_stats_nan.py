@@ -14,8 +14,7 @@ import pytest
 import lrvx
 
 # The same data and p-value are checked in the C++ test
-# (tests/test_optimization_stats.cpp) and the Node one
-# (node/test/test_stats_nan.js), so the three agree.
+# (tests/test_optimization_stats.cpp), so the two agree.
 GROUP1 = np.array([0.3, -0.1, 0.2, 0.5, -0.4, 0.1, 0.0, 0.25])
 GROUP2 = np.array([0.35, 0.2, -0.05, 0.6, 0.1, 0.15, 0.4, 0.05])
 SHARED_P_VALUE = 686 / 2001
@@ -58,7 +57,7 @@ def test_permutation_test_far_apart_groups_is_one_over_n_plus_one():
     assert lrvx.permutation_test(a, a + 100, 1000) == pytest.approx(1 / 1001)
 
 
-def test_permutation_test_matches_cpp_and_node():
+def test_permutation_test_matches_cpp():
     assert lrvx.permutation_test(GROUP1, GROUP2, 2000) == SHARED_P_VALUE
 
 
