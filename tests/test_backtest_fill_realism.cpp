@@ -35,13 +35,20 @@
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/rate_limit_policy.h"
 #include "lrvx/replay/abstract_event_reader.h"
+#include "lrvx/replay/writers/binary_log_writer.h"
 #include "lrvx/strategy/strategy.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <functional>
 #include <memory_resource>
+#include <optional>
+#include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -1431,4 +1438,722 @@ TEST(BacktestFillRealism, QueueEntriesDoNotSurviveAReset)
 
   EXPECT_DOUBLE_EQ(filledQty(exec.fills(), 2), 5.0)
       << "the previous run's order was still standing in the queue";
+}
+
+// --- a second run of the same strategy starts on a blank market -------------
+//
+// The strategy object outlives a run, and with it everything it has seen of
+// the market. What it reads in the next run must be what a new strategy reads.
+
+namespace
+{
+
+// A strategy stores ids below 256 and ids from 256 up differently. It is
+// subscribed to the first two and only names the other two through ctx().
+constexpr SymbolId kLow = 1;
+constexpr SymbolId kHigh = 300;
+constexpr SymbolId kLowNamed = 2;
+constexpr SymbolId kHighNamed = 299;
+constexpr SymbolId kSymbolCount = 300;
+
+constexpr int64_t kSecondNs = 1'000'000'000LL;
+
+using Lines = std::vector<std::string>;
+
+const SymbolRegistry& manySymbols()
+{
+  static const std::unique_ptr<SymbolRegistry> registry = []
+  {
+    auto reg = std::make_unique<SymbolRegistry>();
+    for (SymbolId id = 1; id <= kSymbolCount; ++id)
+    {
+      EXPECT_EQ(addSymbol(*reg, "SYM" + std::to_string(id)), id);
+    }
+    return reg;
+  }();
+  return *registry;
+}
+
+// Text that keeps every digit, so two equal lines are two equal values.
+std::ostringstream exactText()
+{
+  std::ostringstream out;
+  out.precision(17);
+  return out;
+}
+
+void expectSameLines(const Lines& actual, const Lines& expected)
+{
+  const auto [a, e] =
+      std::mismatch(actual.begin(), actual.end(), expected.begin(), expected.end());
+  if (a == actual.end() && e == expected.end())
+  {
+    return;
+  }
+  ADD_FAILURE() << "line " << (a - actual.begin()) << " differs\n  actual:   "
+                << (a == actual.end() ? "(no more lines)" : *a) << "\n  expected: "
+                << (e == expected.end() ? "(no more lines)" : *e);
+}
+
+const std::string kNothingSeen =
+    "book - - touch - - at 0 last 0 at 0 position 0 held 0 avg - entry - bars 0 closed";
+
+// Notes all it can read at the start of a run, in every hook and at the end,
+// and trades on what it remembers of the last price.
+class NotingStrategy : public Strategy
+{
+ public:
+  explicit NotingStrategy(const SymbolRegistry& reg = manySymbols())
+      : Strategy(1, std::vector<SymbolId>{kLow, kHigh}, reg)
+  {
+  }
+
+  using Strategy::ctx;
+
+  std::string look(SymbolId sym) const
+  {
+    const SymbolContext& c = ctx(sym);
+    std::ostringstream out = exactText();
+    const auto price = [&out](const std::optional<Price>& p)
+    {
+      p ? out << ' ' << p->toDouble() : out << " -";
+    };
+    const auto level = [&out](const std::optional<BookLevel>& l)
+    {
+      l ? out << ' ' << l->price.toDouble() << 'x' << l->quantity.toDouble() : out << " -";
+    };
+    out << "book";
+    price(c.book.bestBid());
+    price(c.book.bestAsk());
+    out << " touch";
+    level(c.touchBid);
+    level(c.touchAsk);
+    out << " at " << c.lastTouchNs << " last " << c.lastTradePrice.toDouble() << " at "
+        << c.lastUpdateNs << " position " << c.position.toDouble() << " held "
+        << position(sym).toDouble() << " avg";
+    price(c.avgEntryPrice);
+    out << " entry";
+    price(c.entryPrice);
+    out << " bars " << c.barsInPosition << " closed";
+    for (const Bar& bar : lastNClosedBars(sym, BarType::Time, kMinuteNs, 100))
+    {
+      out << ' ' << bar.close.toDouble();
+    }
+    const auto last = lastClosedBar(sym, BarType::Time, kMinuteNs);
+    if (last)
+    {
+      out << " (" << last->close.toDouble() << ')';
+    }
+    return out.str();
+  }
+
+  Lines lookAtAll() const
+  {
+    return {look(kLow), look(kHigh), look(kLowNamed), look(kHighNamed)};
+  }
+
+  void start() override
+  {
+    heard.clear();
+    atFirstEvent.clear();
+    atStart = lookAtAll();
+    note("start");
+    if (whenStarted)
+    {
+      whenStarted();
+    }
+  }
+  void stop() override
+  {
+    atStop = lookAtAll();
+    note("stop");
+  }
+
+  Lines heard;
+  Lines atStart;
+  Lines atFirstEvent;
+  Lines atStop;
+  std::vector<OrderId> orders;
+  // Called at the end of start().
+  std::function<void()> whenStarted;
+  // Called in every hook, once the hook has made its notes.
+  std::function<void()> then;
+
+ protected:
+  void onSymbolTrade(SymbolContext& c, const TradeEvent& ev) override
+  {
+    note("trade");
+    act(c, ev.trade.price);
+  }
+  void onSymbolBook(SymbolContext& c, const BookUpdateEvent& ev) override
+  {
+    note("book");
+    ctx(namedFor(c.symbolId)).book.applyBookUpdate(ev);
+    onward();
+  }
+  void onSymbolTouch(SymbolContext& c, const BookUpdateEvent& /*ev*/) override
+  {
+    note("touch");
+    SymbolContext& named = ctx(namedFor(c.symbolId));
+    named.touchBid = c.touchBid;
+    named.touchAsk = c.touchAsk;
+    named.lastTouchNs = c.lastTouchNs;
+    onward();
+  }
+  void onSymbolBar(SymbolContext& c, const BarEvent& ev) override
+  {
+    note("bar");
+    act(c, ev.bar.close);
+  }
+  void onSymbolFill(SymbolContext& c, const OrderEvent& ev) override
+  {
+    note("fill at " + std::to_string(ev.fillPrice.raw()));
+    SymbolContext& named = ctx(namedFor(c.symbolId));
+    named.position = c.position;
+    named.avgEntryPrice = c.avgEntryPrice;
+    named.entryPrice = c.entryPrice;
+    named.barsInPosition = 7;
+    onward();
+  }
+
+ private:
+  static SymbolId namedFor(SymbolId sym) { return sym == kLow ? kLowNamed : kHighNamed; }
+
+  // Buys below the price it remembers and closes above its entry.
+  void act(SymbolContext& c, Price price)
+  {
+    SymbolContext& named = ctx(namedFor(c.symbolId));
+    const Price before = std::exchange(named.lastTradePrice, price);
+    named.lastUpdateNs = c.lastUpdateNs;
+    if (c.isFlat() && price < before)
+    {
+      orders.push_back(emitMarketBuy(c.symbolId, Quantity::fromDouble(1.0)));
+    }
+    else if (c.isLong() && c.entryPrice && price > *c.entryPrice)
+    {
+      orders.push_back(emitClosePosition(c.symbolId));
+    }
+    onward();
+  }
+
+  void note(const std::string& what)
+  {
+    const Lines now = lookAtAll();
+    if (atFirstEvent.empty() && what != "start" && what != "stop")
+    {
+      atFirstEvent = now;
+    }
+    for (const std::string& line : now)
+    {
+      heard.push_back(what + ": " + line);
+    }
+  }
+
+  void onward()
+  {
+    if (then)
+    {
+      then();
+    }
+  }
+};
+
+// The same prices as tape records and as ready one-minute bars, for both
+// subscribed symbols: a trade and then a book in every minute.
+class Market
+{
+ public:
+  explicit Market(const std::vector<double>& prices)
+      : folder(std::filesystem::temp_directory_path() /
+               ("lrvx_second_run_" + std::to_string(std::random_device{}())))
+  {
+    int64_t minute = 0;
+    for (const double price : prices)
+    {
+      for (const SymbolId sym : {kLow, kHigh})
+      {
+        const int64_t at = minute + (sym == kLow ? 0 : kSecondNs);
+        records.push_back(trade(sym, at + 10 * kSecondNs, price));
+        bars.push_back(makeBar(sym, price, price + 1.0, price - 1.0, price, minute));
+      }
+      for (const SymbolId sym : {kLow, kHigh})
+      {
+        const int64_t at = minute + (sym == kLow ? 0 : kSecondNs);
+        records.push_back(book(sym, at + 20 * kSecondNs, price - 1.0, price + 1.0));
+      }
+      minute += kMinuteNs;
+    }
+    writeTape();
+  }
+  ~Market()
+  {
+    std::error_code ignored;
+    std::filesystem::remove_all(folder, ignored);
+  }
+  Market(const Market&) = delete;
+  Market& operator=(const Market&) = delete;
+
+  const std::filesystem::path folder;
+  std::vector<replay::ReplayEvent> records;
+  std::vector<BarEvent> bars;
+
+ private:
+  static replay::ReplayEvent trade(SymbolId sym, int64_t ns, double price)
+  {
+    replay::ReplayEvent ev{};
+    ev.type = replay::EventType::Trade;
+    ev.timestamp_ns = ns;
+    ev.trade.exchange_ts_ns = ns;
+    ev.trade.recv_ts_ns = ns;
+    ev.trade.symbol_id = sym;
+    ev.trade.price_raw = Price::fromDouble(price).raw();
+    ev.trade.qty_raw = Quantity::fromDouble(1.0).raw();
+    return ev;
+  }
+
+  static replay::ReplayEvent book(SymbolId sym, int64_t ns, double bid, double ask)
+  {
+    const auto level = [](double price)
+    {
+      return replay::BookLevel{Price::fromDouble(price).raw(), Quantity::fromDouble(5.0).raw()};
+    };
+    replay::ReplayEvent ev{};
+    ev.type = replay::EventType::BookSnapshot;
+    ev.timestamp_ns = ns;
+    ev.book_header.exchange_ts_ns = ns;
+    ev.book_header.recv_ts_ns = ns;
+    ev.book_header.symbol_id = sym;
+    ev.book_header.bid_count = 1;
+    ev.book_header.ask_count = 1;
+    ev.bids = {level(bid)};
+    ev.asks = {level(ask)};
+    return ev;
+  }
+
+  // Every symbol of the registry is declared, in order, so that a merged
+  // replay gives each one the id it has here.
+  void writeTape() const
+  {
+    std::filesystem::create_directories(folder);
+    replay::RecordingMetadata meta;
+    meta.exchange = "test";
+    for (SymbolId id = 1; id <= kSymbolCount; ++id)
+    {
+      replay::SymbolInfo info;
+      info.symbol_id = id;
+      info.name = "SYM" + std::to_string(id);
+      meta.symbols.push_back(info);
+    }
+    replay::WriterConfig cfg;
+    cfg.output_dir = folder;
+    cfg.create_index = false;
+    cfg.metadata = meta;
+    replay::BinaryLogWriter writer(cfg);
+    for (const auto& ev : records)
+    {
+      ev.type == replay::EventType::Trade ? writer.writeTrade(ev.trade)
+                                          : writer.writeBook(ev.book_header, ev.bids, ev.asks);
+    }
+    writer.close();
+  }
+};
+
+// Falls through the run, so it ends with positions open and quotes far above
+// the prices of the market below.
+const Market& firstMarket()
+{
+  static const Market market({500, 480, 520, 470, 460, 450});
+  return market;
+}
+
+// Makes the strategy win and lose in every kind of run, and end one holding.
+const Market& secondMarket()
+{
+  static const Market market({100, 98, 97, 99, 103, 101, 95, 104, 94, 96, 93});
+  return market;
+}
+
+struct EntryPoint
+{
+  const char* name;
+  BacktestResult (*play)(BacktestRunner&, const Market&);
+};
+
+template <SymbolId Sym>
+BacktestResult playTapeBars(BacktestRunner& runner, const Market& market)
+{
+  return runner.runTapeBars(market.folder, std::chrono::minutes(1), Sym);
+}
+
+template <SymbolId Sym>
+BacktestResult playTapeBarsOnTicks(BacktestRunner& runner, const Market& market)
+{
+  return runner.runTapeBarsOnTicks(market.folder, std::chrono::minutes(1), Sym);
+}
+
+// Everything that starts a run. The two that read one symbol per run are here
+// once for each subscribed symbol.
+const EntryPoint kEntryPoints[] = {
+    {"run",
+     [](BacktestRunner& runner, const Market& market)
+     {
+       VectorReader reader(market.records);
+       return runner.run(reader);
+     }},
+    {"runBars",
+     [](BacktestRunner& runner, const Market& market)
+     { return runner.runBars(market.bars); }},
+    {"runTape",
+     [](BacktestRunner& runner, const Market& market)
+     { return runner.runTape(market.folder); }},
+    {"runTapes",
+     [](BacktestRunner& runner, const Market& market)
+     { return runner.runTapes({market.folder}); }},
+    {"runTapeBars, id below 256", playTapeBars<kLow>},
+    {"runTapeBars, id from 256", playTapeBars<kHigh>},
+    {"runTapeBarsOnTicks, id below 256", playTapeBarsOnTicks<kLow>},
+    {"runTapeBarsOnTicks, id from 256", playTapeBarsOnTicks<kHigh>},
+    {"start",
+     [](BacktestRunner& runner, const Market& market)
+     {
+       // The run begins paused and is sent on from its own callback.
+       runner.setPauseCallback([&runner](const BacktestState&)
+                               { runner.resume(); });
+       VectorReader reader(market.records);
+       runner.start(reader);
+       return runner.result();
+     }},
+};
+
+// All a run reports, except order ids: a strategy goes on numbering its orders
+// where the run before stopped.
+Lines report(const BacktestResult& result)
+{
+  Lines lines;
+  const auto add = [&lines](const auto& write)
+  {
+    std::ostringstream out = exactText();
+    write(out);
+    lines.push_back(out.str());
+  };
+  for (const Fill& f : result.fills())
+  {
+    add([&f](std::ostream& out)
+        { out << "fill " << f.symbol << ' ' << (f.side == Side::BUY ? "buy" : "sell") << ' '
+              << f.quantity.toDouble() << " at " << f.price.toDouble() << ", time "
+              << f.timestampNs.raw() << (f.isMaker ? " maker" : " taker"); });
+  }
+  for (const TradeRecord& t : result.trades())
+  {
+    add([&t](std::ostream& out)
+        { out << "trade " << t.symbol << ' ' << (t.side == Side::BUY ? "buy" : "sell") << ' '
+              << t.quantity.toDouble() << " from " << t.entryPrice.toDouble() << " to "
+              << t.exitPrice.toDouble() << ", time " << t.entryTimeNs.raw() << " to "
+              << t.exitTimeNs.raw() << ", pnl " << t.pnl.toDouble() << " fee "
+              << t.fee.toDouble(); });
+  }
+  for (const EquityPoint& p : result.equityCurve())
+  {
+    add([&p](std::ostream& out)
+        { out << "equity " << p.equity << " drawdown " << p.drawdownPct << ", time "
+              << p.timestampNs.raw(); });
+  }
+  for (const OpenPosition& p : result.openPositions())
+  {
+    add([&p](std::ostream& out)
+        { out << "open " << p.symbol << ' ' << (p.side == Side::BUY ? "buy" : "sell") << ' '
+              << p.quantity.toDouble() << " from " << p.entryPrice.toDouble() << " marked "
+              << p.markPrice.toDouble() << ", pnl " << p.unrealizedPnl.toDouble(); });
+  }
+  const BacktestStats s = result.computeStats();
+  add([&s](std::ostream& out)
+      { out << "counts " << s.totalTrades << ' ' << s.winningTrades << ' ' << s.losingTrades << ' '
+            << s.maxConsecutiveWins << ' ' << s.maxConsecutiveLosses << ", time "
+            << s.startTimeNs.raw() << " to " << s.endTimeNs.raw(); });
+  add([&s](std::ostream& out)
+      { out << "money " << s.initialCapital << ' ' << s.finalCapital << ' ' << s.totalPnl << ' '
+            << s.totalFees << ' ' << s.netPnl << ' ' << s.grossProfit << ' ' << s.grossLoss << ' '
+            << s.unrealizedPnl << ' ' << s.finalEquity; });
+  add([&s](std::ostream& out)
+      { out << "ratios " << s.maxDrawdown << ' ' << s.maxDrawdownPct << ' ' << s.winRate << ' '
+            << s.profitFactor << ' ' << s.avgWin << ' ' << s.avgLoss << ' ' << s.avgWinLossRatio
+            << ' ' << s.avgTradeDurationNs << ' ' << s.medianTradeDurationNs << ' '
+            << s.maxTradeDurationNs << ' ' << s.sharpeRatio << ' ' << s.sortinoRatio << ' '
+            << s.calmarRatio << ' ' << s.timeWeightedReturn << ' ' << s.returnPct; });
+  return lines;
+}
+
+// A strategy and a runner of its own.
+struct Session
+{
+  Session() { runner.setStrategy(&strategy); }
+
+  Lines play(const EntryPoint& entry, const Market& market)
+  {
+    const BacktestResult result = entry.play(runner, market);
+    trades = result.trades().size();
+    return report(result);
+  }
+
+  NotingStrategy strategy;
+  BacktestRunner runner;
+  size_t trades{0};
+};
+
+void forEachEntryPoint(const std::function<void(const EntryPoint&)>& test)
+{
+  for (const EntryPoint& entry : kEntryPoints)
+  {
+    SCOPED_TRACE(entry.name);
+    test(entry);
+  }
+}
+
+// Plays the second market on a strategy that has a run behind it and on a new
+// one: nothing the strategy reads and nothing the runs report may differ.
+void expectPlaysLikeNew(const EntryPoint& entry, NotingStrategy& used, BacktestRunner& runner)
+{
+  Session fresh;
+  const Lines expected = fresh.play(entry, secondMarket());
+  ASSERT_GE(fresh.trades, 2u) << "the market has to make the strategy trade";
+
+  const Lines actual = report(entry.play(runner, secondMarket()));
+  expectSameLines(used.heard, fresh.strategy.heard);
+  expectSameLines(actual, expected);
+}
+
+}  // namespace
+
+TEST(BacktestFillRealism, AStrategyStartsItsSecondRunWithNothingSeen)
+{
+  forEachEntryPoint(
+      [](const EntryPoint& entry)
+      {
+        Session session;
+        session.play(entry, firstMarket());
+        ASSERT_NE(session.strategy.lookAtAll(), Lines(4, kNothingSeen));
+
+        session.play(entry, secondMarket());
+        expectSameLines(session.strategy.atStart, Lines(4, kNothingSeen));
+
+        // The first event is a trade at 100 or a bar that closed there, and it
+        // is all that is known in its own hook.
+        size_t blank = 0;
+        for (const std::string& line : session.strategy.atFirstEvent)
+        {
+          if (line == kNothingSeen)
+          {
+            ++blank;
+            continue;
+          }
+          const bool isBar = line.find("closed 100") != std::string::npos;
+          EXPECT_EQ(line, isBar ? "book - - touch - - at 0 last 100 at 60000000000 position 0 held 0 "
+                                  "avg - entry - bars 0 closed 100 (100)"
+                                : "book - - touch - - at 0 last 100 at 10000000000 position 0 held 0 "
+                                  "avg - entry - bars 0 closed");
+        }
+        EXPECT_EQ(blank, 3u);
+      });
+}
+
+TEST(BacktestFillRealism, ASecondRunCannotBeToldFromTheFirstRunOfANewStrategy)
+{
+  forEachEntryPoint(
+      [](const EntryPoint& entry)
+      {
+        Session session;
+        session.play(entry, firstMarket());
+        expectPlaysLikeNew(entry, session.strategy, session.runner);
+        expectPlaysLikeNew(entry, session.strategy, session.runner);
+      });
+}
+
+// The state belongs to the strategy, so another runner finds it too.
+TEST(BacktestFillRealism, AStrategyMovedToASecondRunnerPlaysLikeANewOne)
+{
+  forEachEntryPoint(
+      [](const EntryPoint& entry)
+      {
+        Session session;
+        session.play(kEntryPoints[0], firstMarket());
+        session.play(kEntryPoints[1], firstMarket());
+
+        BacktestRunner second;
+        second.setStrategy(&session.strategy);
+        expectPlaysLikeNew(entry, session.strategy, second);
+      });
+}
+
+// The market is forgotten before start(), so a strategy may prepare a context
+// there.
+TEST(BacktestFillRealism, WhatAStrategyWritesInStartIsThereInTheRun)
+{
+  forEachEntryPoint(
+      [](const EntryPoint& entry)
+      {
+        Session session;
+        NotingStrategy& strategy = session.strategy;
+        strategy.whenStarted = [&strategy]
+        {
+          strategy.ctx(kLowNamed).barsInPosition = 3;
+          strategy.ctx(kHighNamed).barsInPosition = 4;
+        };
+        for (const Market* market : {&firstMarket(), &secondMarket()})
+        {
+          session.play(entry, *market);
+          expectSameLines(strategy.atStart, Lines(4, kNothingSeen));
+          EXPECT_NE(strategy.atFirstEvent.at(2).find("bars 3"), std::string::npos);
+          EXPECT_NE(strategy.atFirstEvent.at(3).find("bars 4"), std::string::npos);
+        }
+      });
+}
+
+// The state goes when the next run begins, not when this one ends: after a run
+// the strategy can still be asked what it saw last.
+TEST(BacktestFillRealism, AStrategyKeepsWhatItSawUntilTheNextRun)
+{
+  forEachEntryPoint(
+      [](const EntryPoint& entry)
+      {
+        Session session;
+        session.play(entry, firstMarket());
+        expectSameLines(session.strategy.lookAtAll(), session.strategy.atStop);
+        session.play(entry, secondMarket());
+        expectSameLines(session.strategy.lookAtAll(), session.strategy.atStop);
+      });
+
+  Session ticks;
+  ticks.play(kEntryPoints[0], secondMarket());
+  for (const SymbolId sym : {kLow, kHigh})
+  {
+    const SymbolContext& c = ticks.strategy.ctx(sym);
+    EXPECT_EQ(c.lastTradePrice, Price::fromDouble(93.0));
+    EXPECT_EQ(c.book.bestBid(), Price::fromDouble(92.0));
+    EXPECT_EQ(c.book.bestAsk(), Price::fromDouble(94.0));
+  }
+
+  Session bars;
+  bars.play(kEntryPoints[1], secondMarket());
+  for (const SymbolId sym : {kLow, kHigh})
+  {
+    EXPECT_EQ(bars.strategy.lastNClosedBars(sym, BarType::Time, kMinuteNs, 100).size(), 11u);
+  }
+}
+
+// A run that is stopped or fails leaves its state in the middle of the tape.
+TEST(BacktestFillRealism, ARunThatFailedLeavesNothingToTheNextOne)
+{
+  forEachEntryPoint(
+      [](const EntryPoint& entry)
+      {
+        Session session;
+        session.strategy.then = [&session]
+        {
+          if (session.strategy.ctx(kLow).isLong() || session.strategy.ctx(kHigh).isLong())
+          {
+            throw std::runtime_error("the strategy failed while it held a position");
+          }
+        };
+        EXPECT_THROW(session.play(entry, firstMarket()), std::runtime_error);
+        session.strategy.then = nullptr;
+        expectPlaysLikeNew(entry, session.strategy, session.runner);
+      });
+}
+
+TEST(BacktestFillRealism, AnInteractiveRunThatWasStoppedLeavesNothingToTheNextOne)
+{
+  const EntryPoint& start = kEntryPoints[std::size(kEntryPoints) - 1];
+  Session session;
+  session.strategy.then = [&session]
+  {
+    if (session.strategy.ctx(kHigh).isLong())
+    {
+      session.runner.stop();
+    }
+  };
+  session.play(start, firstMarket());
+  ASSERT_TRUE(session.strategy.ctx(kHigh).isLong());
+  session.strategy.then = nullptr;
+  expectPlaysLikeNew(start, session.strategy, session.runner);
+}
+
+// What is set up once and belongs to no run in particular.
+TEST(BacktestFillRealism, ASecondRunKeepsTheOrderNumberingAndTheRingCapacity)
+{
+  Session session;
+  session.strategy.setBarRingCapacity(2);
+
+  session.play(kEntryPoints[1], firstMarket());
+  const std::vector<OrderId> first = std::exchange(session.strategy.orders, {});
+  session.play(kEntryPoints[1], secondMarket());
+  const std::vector<OrderId>& second = session.strategy.orders;
+
+  ASSERT_FALSE(first.empty());
+  ASSERT_FALSE(second.empty());
+  EXPECT_EQ(second.front(), first.back() + 1);
+  EXPECT_EQ(session.runner.executor().fills().front().orderId, second.front());
+
+  EXPECT_EQ(session.strategy.barRingCapacity(), 2u);
+  for (const SymbolId sym : {kLow, kHigh})
+  {
+    EXPECT_EQ(session.strategy.lastNClosedBars(sym, BarType::Time, kMinuteNs, 100).size(), 2u);
+  }
+}
+
+namespace
+{
+
+// A strategy with nothing of lrvx::Strategy in it: buys on every event.
+class PlainStrategy : public IStrategy
+{
+ public:
+  SubscriberId id() const override { return 1; }
+  void setSignalHandler(ISignalHandler* handler) override { _handler = handler; }
+  void start() override { events = 0; }
+
+  void onTrade(const TradeEvent& ev) override { buy(ev.trade.symbol); }
+  void onBookUpdate(const BookUpdateEvent& ev) override { buy(ev.update.symbol); }
+  void onBar(const BarEvent& ev) override { buy(ev.symbol); }
+
+  size_t events{0};
+
+ private:
+  void buy(SymbolId sym)
+  {
+    ++events;
+    _handler->onSignal(Signal::marketBuy(sym, Quantity::fromDouble(1.0), events));
+  }
+
+  ISignalHandler* _handler{nullptr};
+};
+
+}  // namespace
+
+TEST(BacktestFillRealism, AStrategyThatIsNotAnLrvxStrategyRunsTwice)
+{
+  forEachEntryPoint(
+      [](const EntryPoint& entry)
+      {
+        PlainStrategy strategy;
+        BacktestRunner runner;
+        runner.setStrategy(&strategy);
+        const Lines first = report(entry.play(runner, secondMarket()));
+        const size_t events = strategy.events;
+        EXPECT_GE(events, 10u);
+        EXPECT_FALSE(runner.executor().fills().empty());
+
+        expectSameLines(report(entry.play(runner, secondMarket())), first);
+        EXPECT_EQ(strategy.events, events);
+      });
+}
+
+TEST(BacktestFillRealism, ARunnerWithoutAStrategyRunsTwice)
+{
+  forEachEntryPoint(
+      [](const EntryPoint& entry)
+      {
+        BacktestRunner runner;
+        const Lines first = report(entry.play(runner, firstMarket()));
+        expectSameLines(report(entry.play(runner, firstMarket())), first);
+      });
 }

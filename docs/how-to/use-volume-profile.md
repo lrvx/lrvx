@@ -303,14 +303,13 @@ void onBar(const BarEvent& ev) override
 ## Performance Tips
 
 1. **Tick size**: Larger tick = fewer levels = faster lookups
-2. **MaxLevels**: Size appropriately (128-256 typical for crypto)
-3. **Clear regularly**: Reset at session boundaries to avoid stale data
+2. **ExpectedLevels**: The template parameter is how many levels get their memory in advance, not a limit. A profile with more levels keeps all of them and allocates as it grows. Count one level for each tick of the range you expect to trade
+3. **Clear regularly**: Reset at session boundaries to avoid stale data. The memory stays with the profile
 
 ```cpp
-// Appropriate sizing
-VolumeProfile<128> cryptoProfile;   // Volatile, fewer levels
-VolumeProfile<256> stockProfile;    // More granular
-VolumeProfile<512> futuresProfile;  // High precision needed
+// At a tick size of $0.50
+VolumeProfile<256> quietSession;   // A range of $128
+VolumeProfile<8192> wideSession;   // A range of $4,096
 ```
 
 ## See Also

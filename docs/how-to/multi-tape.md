@@ -37,21 +37,24 @@ hook = lrvx.BinaryLogRecorderHook(
     exchange_name="bybit",
     instrument_type="perpetual",
 )
+hook.add_symbol(btc, "BTCUSDT")       # btc: the id your registry gave it
 ```
 
 If `exchange_name` is empty the merge still runs; it just won't
 discriminate venues from each other.
 
-The events of a symbol that the tape's `metadata.json` does not name are
-left out, and the log says so once for each tape and symbol.
+The second half of the key is the name given to `add_symbol`. The events of
+a symbol that the tape's `metadata.json` does not name are left out, and the
+log says so once for each tape and symbol: a tape recorded without
+`add_symbol` merges to nothing.
 
 ## Tie-breaking
 
 For two events with identical `exchange_ts_ns` the merge breaks ties
-by tape order in the `paths` list, then by per-tape internal
-sequence. Reproducible, but only if you pass the paths in the same
-order across runs. Reorder the list and the tie-broken sub-sequence
-flips.
+by tape order in the `paths` list, then by the order the tape holds them
+in (`read_books` goes by `seq` there). Reproducible, but only if you pass
+the paths in the same order across runs. Reorder the list and the
+tie-broken sub-sequence flips.
 
 ## Trade vs book overlap
 
@@ -62,10 +65,10 @@ the same `(exchange, name)` and their time ranges intersect:
   preserved faithfully. If the same trade appeared in both tapes it
   shows up twice; upstream non-overlap or downstream dedup is on the
   caller.
-- Books raise [`OverlappingBookStreamError`](../errors/E_INPUT_003.md)
-  at `MergedTapeReader` construction. Overlapping book state has no
-  defined semantics (whose reset wins?). Either time-slice the
-  inputs or pick one.
+- Books are refused when the `MergedTapeReader` is constructed:
+  `RuntimeError` in Python, `OverlappingBookStreamError` in C++.
+  Overlapping book state has no defined semantics (whose reset wins?).
+  Either time-slice the inputs or pick one.
 
 ## <a name="python-replay"></a>Python: `replay_tapes` callback API
 
@@ -100,6 +103,18 @@ for entry in stats.tapes:
 empty side; leave it out and tops are skipped. `on_book` sees the same
 snapshots and deltas either way.
 
+The callbacks get one stream: a trade and the book around it arrive in the
+order they happened, across all tapes. `replay_tapes` reads the tapes as it
+goes, so the length of a recording does not show in memory. A tape filled by
+several imports, with segments that cover the same hours, is merged the same
+way.
+
+A segment without the `Sorted` flag, such as one still being written, can hold
+events out of order. For a tape with such a segment `replay_tapes` holds the
+last 10 seconds, to put late events back in place. An event that comes later
+than that raises [E_DATA_002](../errors/E_DATA_002.md); pass a larger
+`reorder_window_ns` to take it.
+
 `stats.tapes` gives a per-tape breakdown. Useful when one of the
 inputs is empty (typo in path, recording crashed before any events).
 
@@ -113,6 +128,7 @@ reader = lrvx.MergedTapeReader(
     from_ns=1_700_000_000_000_000_000,   # optional time filter
     to_ns=None,
     symbols=None,                         # optional global-id filter
+    reorder_window_ns=None,               # see stream_events, default 10 s
 )
 
 # Symbol table: rekeyed (global_id, exchange, name, precisions).
@@ -128,10 +144,9 @@ bybit_trades = trades[trades["symbol_id"] == 1]
 binance_trades = trades[trades["symbol_id"] == 2]
 ```
 
-`read_trades` and `read_books` materialise the merged arrays, and so
-does `tape.replay_tapes` — it calls both before invoking your
-callbacks. The memory-bounded path is `stream_events`, an N-way heap
-merge whose peak memory is O(number of tapes):
+`read_trades` and `read_books` materialise the merged arrays. The
+memory-bounded path is `stream_events`, an N-way heap merge that reads the
+tapes as it goes. `tape.replay_tapes` runs on it:
 
 ```python
 def on_trade(exchange_ts_ns, recv_ts_ns, price_raw, qty_raw,

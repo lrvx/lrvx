@@ -271,5 +271,4 @@ Returns a `lrvx.Stats` object. Fields are readable as attributes or via `stats["
 - [Paper trading](../how-to/paper-trading.md) — same strategy class against a live feed
 - [Connect lrvx to a CCXT exchange](../how-to/ccxt-adapter.md) — promote to live
 - [Inspect a tape and run in the replay viewer](../how-to/replay-viewer.md)
-- [Control a running engine over HTTP](../how-to/control-server.md) — place orders and read state from another process
 - [Grid Search](../how-to/grid-search.md) — parameter optimization

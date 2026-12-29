@@ -26,14 +26,14 @@
 namespace lrvx::test_segments
 {
 
-inline const SymbolInfo kBtc{1, "BTCUSDT", "BTC", "USDT", 2, 5};
-inline const SymbolInfo kEth{2, "ETHUSDT", "ETH", "USDT", 2, 4};
-inline const SymbolInfo kSol{3, "SOLUSDT", "SOL", "USDT", 3, 2};
+inline const replay::SymbolInfo kBtc{1, "BTCUSDT", "BTC", "USDT", 2, 5};
+inline const replay::SymbolInfo kEth{2, "ETHUSDT", "ETH", "USDT", 2, 4};
+inline const replay::SymbolInfo kSol{3, "SOLUSDT", "SOL", "USDT", 3, 2};
 
 // Another instrument under the id of BTCUSDT.
-inline const SymbolInfo kEthAsOne{1, "ETHUSDT", "ETH", "USDT", 2, 4};
+inline const replay::SymbolInfo kEthAsOne{1, "ETHUSDT", "ETH", "USDT", 2, 4};
 
-inline RecordingMetadata bybitPerpetual(std::vector<SymbolInfo> symbols)
+inline RecordingMetadata bybitPerpetual(std::vector<replay::SymbolInfo> symbols)
 {
   RecordingMetadata m;
   m.exchange = "bybit";

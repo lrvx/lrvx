@@ -17,6 +17,7 @@ Common cases:
 - `deflated_sharpe`, `pbo_cscv` or `whites_reality_check` got a NaN or an
   infinite value. The message names the array and the index, or the row and
   column.
+- `DataReader` or `MergedTapeReader` got a negative `reorder_window_ns`.
 - A tape diff or other I/O-bound function received a path that is not
   a directory.
 

@@ -682,6 +682,16 @@ std::optional<detail::IndexWindow> detail::indexWindow(std::span<const IndexEntr
   return w;
 }
 
+std::string detail::lateEventMessage(const ReplayEvent& event, int64_t delta_ns, int64_t window_ns,
+                                     const std::filesystem::path& file, uint64_t file_offset)
+{
+  return "Event arrived past reorder window: delta=" + std::to_string(delta_ns) +
+         "ns exceeds reorder_window_ns=" + std::to_string(window_ns) +
+         " (symbol_id=" + std::to_string(event.symbolId()) +
+         ", event_type=" + std::to_string(static_cast<int>(event.type)) +
+         ", file=" + file.string() + ", offset=" + std::to_string(file_offset) + ").";
+}
+
 detail::SegmentSpan detail::segmentSpan(const SegmentInfo& segment)
 {
   SegmentSpan span{segment.first_event_ns, segment.last_event_ns, false};
@@ -764,15 +774,17 @@ class IteratorTally
 
 // Proven lower bound on every event of a Sorted segment, or nullopt.
 //
-// Uncompressed: the frames are in non-decreasing order, so the first frame's
-// timestamp is the minimum. The header's first_event_ns is not: the writer
-// records the first non-zero timestamp, past any leading run of zeros.
+// Uncompressed: the frames are in non-decreasing order, so the first event a
+// read delivers is the earliest one. A frame it skips, for its CRC say, says
+// nothing. The header's first_event_ns is not the minimum: the writer records
+// the first non-zero timestamp, past any leading run of zeros.
 // Compressed: the index holds one entry per block with that block's minimum
 // after the block was sorted, so the smallest entry is the segment minimum.
 // The header records the first event in arrival order, which can sit above
 // the block minimum. An index that is missing, fails its CRC or does not
 // start at the first block bounds nothing.
-std::optional<int64_t> sortedSegmentLowerBound(std::FILE* f, const SegmentHeader& hdr)
+std::optional<int64_t> sortedSegmentLowerBound(const std::filesystem::path& path, std::FILE* f,
+                                               const SegmentHeader& hdr, bool verify_crc)
 {
   if (!hdr.isSorted())
   {
@@ -780,15 +792,10 @@ std::optional<int64_t> sortedSegmentLowerBound(std::FILE* f, const SegmentHeader
   }
   if (!hdr.isCompressed())
   {
-    FrameHeader frame{};
-    int64_t ts = 0;
-    if (std::fseek(f, sizeof(SegmentHeader), SEEK_SET) != 0 ||
-        std::fread(&frame, sizeof(frame), 1, f) != 1 || frame.size < sizeof(int64_t) ||
-        std::fread(&ts, sizeof(ts), 1, f) != 1)
-    {
-      return std::nullopt;
-    }
-    return ts;
+    BinaryLogIterator iter(path);
+    iter.setVerifyCrc(verify_crc);
+    ReplayEvent first;
+    return iter.isValid() && iter.next(first) ? std::optional(first.timestamp_ns) : std::nullopt;
   }
   if (!hdr.hasIndex() || hdr.index_offset == 0 ||
       std::fseek(f, static_cast<long>(hdr.index_offset), SEEK_SET) != 0)
@@ -876,8 +883,7 @@ class ReorderBuffer
       return true;
     }
 
-    if (_watermark != std::numeric_limits<int64_t>::min() &&
-        event.timestamp_ns < _watermark - _window_ns)
+    if (event.timestamp_ns < detail::windowStart(_watermark, _window_ns))
     {
       const int64_t delta = _watermark - event.timestamp_ns;
       if (_strict)
@@ -902,7 +908,7 @@ class ReorderBuffer
     _heap.push_back(PendingEvent{std::move(event), _arrivals++});
     std::push_heap(_heap.begin(), _heap.end(), _cmp);
 
-    return drainBelow(_watermark - _window_ns);
+    return drainBelow(detail::windowStart(_watermark, _window_ns));
   }
 
   bool drainAll() { return drainBelow(std::numeric_limits<int64_t>::max()); }
@@ -927,11 +933,7 @@ class ReorderBuffer
 
   std::string lateMessage(const ReplayEvent& event, int64_t delta, uint64_t file_offset) const
   {
-    return "Event arrived past reorder window: delta=" + std::to_string(delta) +
-           "ns exceeds reorder_window_ns=" + std::to_string(_window_ns) +
-           " (symbol_id=" + std::to_string(event.symbolId()) +
-           ", event_type=" + std::to_string(static_cast<int>(event.type)) +
-           ", file=" + _source.string() + ", offset=" + std::to_string(file_offset) + ").";
+    return detail::lateEventMessage(event, delta, _window_ns, _source, file_offset);
   }
 
   BinaryLogReader::EventCallback& _callback;
@@ -1055,6 +1057,11 @@ BinaryLogReader::BinaryLogReader(ReaderConfig config) : _config(std::move(config
   if (!std::filesystem::exists(_config.data_dir))
   {
     throw TapeDirectoryNotFoundError(_config.data_dir);
+  }
+  if (_config.reorder_window_ns < 0)
+  {
+    throw LrvxError("E_VAL_002", "BinaryLogReader: reorder_window_ns is negative: " +
+                                     std::to_string(_config.reorder_window_ns));
   }
 }
 
@@ -1183,7 +1190,7 @@ bool BinaryLogReader::scanSegments()
         }
       }
 
-      if (const auto lo = sortedSegmentLowerBound(f, header))
+      if (const auto lo = sortedSegmentLowerBound(path, f, header, _config.verify_crc))
       {
         info.time_bounded = true;
         info.min_event_ns = *lo;

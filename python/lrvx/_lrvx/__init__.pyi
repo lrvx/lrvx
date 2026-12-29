@@ -615,7 +615,7 @@ class CompositeBookMatrix:
         """
     def update_book(self, exchange: typing.SupportsInt | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex, bid_prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], bid_quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], ask_prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], ask_quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], recv_ns: typing.SupportsInt | typing.SupportsIndex = 0, is_delta: bool = False) -> None:
         """
-        Feed a book update from an exchange. is_delta=False (the default) replaces both sides of that exchange's top-of-book wholesale, as a real snapshot would. is_delta=True only updates the side(s) present in bid_prices/ask_prices; a side not present in a delta call is left exactly as it was, not cleared.
+        Feed a book update from an exchange. is_delta=False (the default) replaces both sides of that exchange's book wholesale, as a real snapshot would. is_delta=True changes only the levels present in bid_prices/ask_prices: a level with quantity 0 ends, and when it was the best one, the next level becomes the best. A side not present in a delta call is left exactly as it was, not cleared.
         """
 class ConstantLatency(LatencyModel):
     """
@@ -1787,9 +1787,9 @@ class MarketProfile:
     def value_area_low(self) -> float:
         ...
 class MergedTapeReader:
-    def __init__(self, paths: collections.abc.Sequence[str], from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None) -> None:
+    def __init__(self, paths: collections.abc.Sequence[str], from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None, reorder_window_ns: typing.Any = None) -> None:
         """
-        Open N `.lrvx` directories and expose a merged trade / book stream. Symbols are rekeyed into a global id space, keyed by (metadata.exchange, name). Ties on exchange_ts_ns are broken by tape order in `paths`. read_trades / read_books are eager — they materialise the merged arrays.
+        Open N `.lrvx` directories and expose a merged trade / book stream. Symbols are rekeyed into a global id space, keyed by (metadata.exchange, name). Ties on exchange_ts_ns are broken by tape order in `paths`. read_trades / read_books are eager — they materialise the merged arrays. `reorder_window_ns` (default 10s) is how late an event may stand, for stream_events and run, in a tape that has a segment without the Sorted flag; a later one raises LrvxError E_DATA_002.
         """
     def per_tape_stats(self) -> list:
         """
@@ -1809,11 +1809,11 @@ class MergedTapeReader:
         """
     def stream_events(self, on_trade: typing.Any = None, on_book: typing.Any = None, on_book_top: typing.Any = None) -> None:
         """
-        Walk the merged stream via N-way heap merge (O(N tapes) peak memory). Calls on_trade(exchange_ts_ns, recv_ts_ns, price_raw, qty_raw, symbol_id, tape_index, side) and on_book(exchange_ts_ns, recv_ts_ns, symbol_id, tape_index, is_snapshot, bids, asks) for snapshots and deltas. bids/asks are lists of (price_raw, qty_raw) tuples. A top-of-book frame goes to on_book_top(exchange_ts_ns, recv_ts_ns, symbol_id, tape_index, bid, ask) instead, bid/ask a (price_raw, qty_raw) tuple or None for an empty side, and is skipped when on_book_top is None. Returning False from any callback aborts the walk.
+        Walk the merged stream via N-way heap merge, reading the tapes as it goes. Calls on_trade(exchange_ts_ns, recv_ts_ns, price_raw, qty_raw, symbol_id, tape_index, side) and on_book(exchange_ts_ns, recv_ts_ns, symbol_id, tape_index, is_snapshot, bids, asks) for snapshots and deltas. bids/asks are lists of (price_raw, qty_raw) tuples. A top-of-book frame goes to on_book_top(exchange_ts_ns, recv_ts_ns, symbol_id, tape_index, bid, ask) instead, bid/ask a (price_raw, qty_raw) tuple or None for an empty side, and is skipped when on_book_top is None. Returning False from any callback aborts the walk.
         """
     def summary(self) -> dict:
         """
-        Aggregate stats: first_event_ns, last_event_ns, total_events (populated after readTrades/readBooks), tape_count, symbol_count.
+        Aggregate stats: first_event_ns, last_event_ns, total_events, tape_count, symbol_count.
         """
     def symbol_table(self) -> list:
         """
@@ -3875,7 +3875,7 @@ class VolSurface:
         ...
     def add_slice(self, t: typing.SupportsFloat | typing.SupportsIndex, a: typing.SupportsFloat | typing.SupportsIndex, b: typing.SupportsFloat | typing.SupportsIndex, rho: typing.SupportsFloat | typing.SupportsIndex, m: typing.SupportsFloat | typing.SupportsIndex, sigma: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
-        Add a calibrated SVI slice at expiry t (years).
+        Add a calibrated SVI slice at expiry t (years). ValueError unless t > 0, b >= 0, -1 < rho < 1, sigma > 0 and the total variance is non-negative at every strike.
         """
     def implied_vol(self, log_moneyness: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex) -> float:
         """
@@ -4187,9 +4187,9 @@ def bs_vega(spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.Su
     """
     Black-Scholes vega (call/put identical).
     """
-def build_surface_as_of(quotes: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], asof_ns: typing.SupportsInt | typing.SupportsIndex) -> VolSurface:
+def build_surface_as_of(quotes: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], asof_ns: typing.SupportsInt | typing.SupportsIndex, *, window_ns: typing.SupportsInt | typing.SupportsIndex) -> VolSurface:
     """
-    Build a point-in-time VolSurface from (ts_ns, t, log_moneyness, iv) quotes, using ONLY those stamped on or before asof_ns — the no-lookahead guarantee for honest backtests. Expiries with < 5 quotes are skipped.
+    Build the VolSurface as it was at asof_ns from (ts_ns, t, log_moneyness, iv) quotes: no quote stamped later is used, and none stamped more than window_ns before the newest one that is. window_ns is the time one pass over the option chain takes, 0 when a snapshot has a single timestamp. t is years of 365 days from ts_ns; the slices count from asof_ns. Expiries with < 5 strikes are skipped.
     """
 def calibrate_svi(log_moneyness: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], total_variance: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> dict:
     """

@@ -52,17 +52,17 @@ public:
 
 The CompositeBookMatrix uses atomic operations for thread-safe reads:
 
-- **Writer thread**: `onBookUpdate()` updates atomic top-of-book snapshot
-- **Reader threads**: `bestBid()`, `bestAsk()` use lock-free atomic loads
+- **Writer thread**: `onBookUpdate()` applies the frame to the book of the exchange and publishes its best quote. The updates of one exchange must come from one thread, as they do from a `BookBus`
+- **Reader threads**: `bestBid()`, `bestAsk()` use lock-free atomic loads. The price and the quantity are two loads, so a reader that runs into an update may get the price of one frame with the quantity of the next
 
 ```cpp
 // Writer thread (BookBus consumer)
 void onBookUpdate(const BookUpdateEvent& ev) {
-  // ... find best bid/ask from update ...
+  // ... apply the levels to the book of the exchange ...
 
   // Atomic publish with release semantics
-  exState.bidPrice.store(bestBidPrice, std::memory_order_release);
-  exState.bidQty.store(bestBidQty, std::memory_order_release);
+  exState.bidPrice.store(best.priceRaw, std::memory_order_release);
+  exState.bidQty.store(best.qtyRaw, std::memory_order_release);
   // ...
 }
 
@@ -74,18 +74,21 @@ BestQuote bestBid(SymbolId symbol) const noexcept {
 }
 ```
 
-## Snapshot vs. delta updates
+## Snapshots, deltas and top-of-book frames
 
-`onBookUpdate()` treats `BookUpdateEvent::update.type` (`BookUpdateType::SNAPSHOT` or `::DELTA`) differently per side:
+The matrix publishes the best quote of each exchange and keeps the depth of each book behind it. `onBookUpdate()` applies a frame by its `BookUpdateEvent::update.type`:
 
-- A **SNAPSHOT** replaces both sides of that exchange's top-of-book wholesale. A side with no levels in a snapshot is published as genuinely empty (`bestBid`/`bestAsk`/`bidForExchange`/`askForExchange` report it invalid).
-- A **DELTA** only updates the side(s) actually present in the update. A side absent from a delta (a typical incremental frame only carries the side that changed) is left exactly as it was published before -- it is not cleared. If a delta only carries deletions and leaves no live level on a side, that side keeps its last known top rather than reporting a `$0.00` "valid" quote; there is no full order book behind this matrix, so a delta that removes the current top without a replacement level cannot be resolved to a new top until the next snapshot or an update that improves it.
+- A **SNAPSHOT** is the whole book of that exchange. Both sides are replaced, and a side with no levels is empty: `bidForExchange` / `askForExchange` report it invalid. The levels may come in any order; from best to worst or from worst to best is the fast way.
+- A **DELTA** lists the levels that changed. A level with a quantity takes that quantity, a level with quantity 0 ends, every other level stays. A new level behind the best one does not move the quote. When the best level ends, the next one becomes the quote, and when the last one ends, the side is empty. A side the delta does not mention stays as it was.
+- A **TOP_OF_BOOK** frame is the exchange's complete word on the touch. Levels better than it are gone, an empty side means that side is empty, and the deeper levels stay for the deltas that follow. The touch itself stays only until the next `TOP_OF_BOOK`, unless a snapshot or a delta has that price too: a depth feed never reports the end of a level it did not show.
 
-This matters because a real exchange delta commonly touches only one side (e.g. a Bybit `bids`-only incremental frame): before this behaved correctly, any single-sided delta zeroed out the *other* side's price and quantity, making that exchange's whole side disappear from cross-venue comparison until the next snapshot.
+In a snapshot and in a delta the last mention of a price counts, and a quantity below zero ends a level like a zero does.
+
+A delta only makes sense on top of the frames before it, and the matrix does not look at `seq` / `prevSeq`. After a reconnect or a lost frame feed it a new snapshot: until then a level whose end was lost stays in the book and may be the quote. `markStale()` hides the quotes of an exchange until its next frame and does not clear its book.
 
 ## Symbol capacity
 
-Per-symbol state is stored in a fixed `SymbolStateMap<..., 256>` (256 symbols by default). A `SymbolId` at or beyond that capacity has nowhere to live -- the per-exchange state holds atomics, so it cannot use the growable overflow storage available to movable types. Such a write is routed to a shared internal scratch slot instead of the table (visible only in a debug build, which trips an assertion), rather than aliasing symbol 0. If you need more than 256 symbols, instantiate a wider `SymbolStateMap` capacity for your build or shard by exchange group.
+The matrix has a place for symbols with an id below 256. An update of any other symbol is dropped and its quotes stay invalid. A debug build stops on an assertion instead, and a release build writes an error to the log for every such update. `SymbolRegistry` numbers symbols from one in the order they are registered, so register the symbols you need quotes for first.
 
 ## Usage
 
@@ -141,9 +144,14 @@ matrix.checkStaleness(nowNs, staleThresholdNs);
 
 ## Performance
 
+Updates are measured on an Apple M4 Pro, queries on an Intel Core i7, both in a release build.
+
 | Operation | Complexity | Latency |
 |-----------|------------|---------|
-| onBookUpdate() | O(bids + asks) | ~5ns |
+| onBookUpdate(), a delta of one level near the touch | O(levels in the frame) | ~8ns |
+| onBookUpdate(), a delta of 4 levels in a book of 50 a side | O(levels in the frame × levels better than them) | ~30ns |
+| onBookUpdate(), a snapshot of 50 levels a side in price order | O(levels in the frame) | ~100ns |
+| onBookUpdate(), the same snapshot in no order | O(n log n) in the levels of the frame | ~770ns |
 | bestBid() | O(MaxExchanges) | ~3-6ns |
 | bestAsk() | O(MaxExchanges) | ~6-10ns |
 | hasArbitrageOpportunity() | O(MaxExchanges) | ~11-16ns |
@@ -161,6 +169,7 @@ struct alignas(64) ExchangeBookState {
   std::atomic<int64_t> askQty{0};
   std::atomic<int64_t> lastUpdateNs{0};
   std::atomic<bool> stale{true};
+  std::unique_ptr<Depth> depth;  // read and written by the writer thread only
 };
 ```
 

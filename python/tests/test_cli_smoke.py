@@ -1,18 +1,13 @@
 """Every `lrvx` CLI verb must at least run.
 
-Of the 18 leaf verbs, 4 were exercised by a test and 14 were not. `lrvx engine
-sim` is what that costs: it shipped in #234 and raised TypeError on the first
-call after argument parsing, so it had never started once, and its two test
-files (265 lines) covered only private helpers and `--help` text -- which pass
-whether or not the command works.
+A verb whose tests cover only its private helpers and its `--help` text can
+raise TypeError on the first call after argument parsing and stay green.
 
 So this file does not check `--help`. Each verb is either run for real against
-a fixture, or -- where it needs the network or blocks on a server -- run with
-inputs that must reach its own validation. The assertion in that second case is
-that the failure is a *domain* failure: an argparse error or a clean message,
-not a TypeError / AttributeError / NameError from mis-wired plumbing. That is
-precisely the class of bug that made `engine sim` dead on arrival, and it is
-detectable without a live exchange.
+a fixture, or -- where it needs the network -- run with inputs that must reach
+its own validation. The assertion in that second case is that the failure is a
+*domain* failure: an argparse error or a clean message, not a TypeError /
+AttributeError / NameError from mis-wired plumbing.
 """
 
 from __future__ import annotations
@@ -292,35 +287,3 @@ def test_archive_without_a_public_archive_is_not_offered() -> None:
     assert "invalid choice: 'deribit'" in r.stderr
     for name in ("binance", "bybit", "okx", "bitget"):
         assert name in r.stderr.split("invalid choice", 1)[1]
-
-
-def test_engine_sim_runs_a_tape_and_stops(tape: Path, strategy_file: Path) -> None:
-    """The one blocking verb, actually started.
-
-    `engine sim` serves a control server until SIGINT, which is why nothing
-    ever ran it. Start it, let it replay, interrupt it, and require a clean
-    exit -- this is the test that would have caught the original TypeError.
-    """
-    import signal
-    import time
-
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "lrvx.cli", "engine", "sim",
-         "--strategy", str(strategy_file), "--tape", str(tape),
-         "--port", "18921",
-         "--state-file", str(Path(tempfile.gettempdir()) / "lrvx-smoke-state.json")],
-        env=_subprocess_env(),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        time.sleep(8)
-        proc.send_signal(signal.SIGINT)
-        out, err = proc.communicate(timeout=60)
-    except subprocess.TimeoutExpired:  # pragma: no cover
-        proc.kill()
-        out, err = proc.communicate()
-        pytest.fail("engine sim did not stop on SIGINT")
-
-    _assert_no_wiring_error(["engine", "sim"], subprocess.CompletedProcess(
-        args=[], returncode=proc.returncode, stdout=out, stderr=err))
-    assert proc.returncode == 0, f"engine sim exited {proc.returncode}\n{err[-1500:]}"
-    assert "tape replay complete" in out, out[-1500:]

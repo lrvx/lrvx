@@ -18,9 +18,9 @@ A `TOP_OF_BOOK` frame is the venue's complete word on the touch and nothing else
 
 A depth book cannot apply such a frame. Merging it as a delta leaves a stale better level in place when the top moves away; replacing the book with it as a snapshot throws the depth away. So consumers split into two groups.
 
-Consumers that read it as a snapshot of the touch:
+Consumers that take the touch from it:
 
-- `CompositeBookMatrix`, the cross-venue matrix: a top replaces both sides of that venue's touch, like a snapshot would.
+- `CompositeBookMatrix`, the cross-venue matrix: a top becomes the quote of that venue. Levels better than it are dropped from the venue's book, the deeper ones stay for the deltas that follow.
 - `SymbolContext`, the per-symbol state every strategy callback receives: a top writes the touch fields and fires `onSymbolTouch` when they changed (next section).
 - `SimulatedExecutor`, the backtest venue: a top moves the touch, drops its own levels that are more aggressive than it, keeps the deeper levels from the last depth frame, then runs the same matching pass as a depth update. The backtest runner routes top frames there, and a hand-driven executor takes one through `on_top_of_book` in Python. The one-level `on_best_levels` feed goes the same way. A strategy that sees a fresher touch than the last depth frame therefore fills at that touch, not at the depth frame's best.
 

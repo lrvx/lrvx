@@ -137,7 +137,6 @@ nav:
           - Venue downtime: how-to/venue-downtime.md
           - Calibrate live queue: how-to/calibrate-live-queue.md
           - Record and replay market data: how-to/tape-record.md
-          - Run a paper engine (lrvx engine sim): how-to/engine-sim.md
           - Merge multiple tapes on read: how-to/multi-tape.md
           - Import Binance public archives: how-to/import-binance-archive.md
           - Import Binance book archives: how-to/import-binance-book-archive.md
@@ -176,7 +175,6 @@ nav:
           - Trade on Hyperliquid (C++): how-to/hyperliquid.md
           - Paper trading: how-to/paper-trading.md
           - Reproducibility bundles: how-to/reproducibility-bundles.md
-          - Control a running engine: how-to/control-server.md
           - Lookahead-bias detector: how-to/lookahead-detector.md
           - Portfolio risk aggregator: how-to/portfolio-risk.md
           - Backtest with latency: how-to/backtest-with-latency.md

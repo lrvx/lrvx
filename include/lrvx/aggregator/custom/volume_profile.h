@@ -9,24 +9,25 @@
 
 #pragma once
 
+#include "lrvx/aggregator/custom/price_levels.h"
 #include "lrvx/book/events/trade_event.h"
 #include "lrvx/common.h"
 
-#include <algorithm>
-#include <array>
 #include <cstddef>
-#include <numeric>
+#include <cstdint>
+#include <utility>
 
 namespace lrvx
 {
 
 // Volume Profile aggregator for market analysis.
 // Tracks volume distribution across price levels. Provides POC, Value Area, delta.
-template <size_t MaxLevels = 256>
+// There is no limit on the levels: ExpectedLevels is how many get their memory in
+// advance.
+template <size_t ExpectedLevels = 256>
 class VolumeProfile
 {
  public:
-  static constexpr size_t kMaxLevels = MaxLevels;
   static constexpr double kValueAreaPercent = 0.70;
 
   struct Level
@@ -50,21 +51,16 @@ class VolumeProfile
 
   void setTickSize(Price tickSize) noexcept { _tickSize = tickSize; }
 
-  void addTrade(const TradeEvent& trade) noexcept
+  void addTrade(const TradeEvent& trade)
   {
     const auto notional = trade.trade.quantity * trade.trade.price;
 
     const auto quantizedPrice = quantize(trade.trade.price);
-    auto* level = findOrCreateLevel(quantizedPrice);
-    if (!level)
-    {
-      return;  // Profile full
-    }
-
-    level->volume += notional;
+    Level& level = _levels.at(quantizedPrice);
+    level.volume += notional;
     if (trade.trade.isBuy)
     {
-      level->buyVolume += notional;
+      level.buyVolume += notional;
     }
 
     _totalVolume += notional;
@@ -72,20 +68,8 @@ class VolumeProfile
 
   [[nodiscard]] Price poc() const noexcept
   {
-    if (_numLevels == 0)
-    {
-      return Price{};
-    }
-
-    const Level* maxLevel = &_levels[0];
-    for (size_t i = 1; i < _numLevels; ++i)
-    {
-      if (_levels[i].volume.raw() > maxLevel->volume.raw())
-      {
-        maxLevel = &_levels[i];
-      }
-    }
-    return maxLevel->price;
+    const Level* level = _levels.heaviest(volumeOf);
+    return level ? level->price : Price{};
   }
 
   [[nodiscard]] Price valueAreaHigh() const
@@ -105,36 +89,27 @@ class VolumeProfile
   Volume totalDelta() const noexcept
   {
     int64_t delta = 0;
-    for (size_t i = 0; i < _numLevels; ++i)
+    for (const Level& level : _levels)
     {
-      delta += _levels[i].delta().raw();
+      delta += level.delta().raw();
     }
     return Volume::fromRaw(delta);
   }
 
-  size_t numLevels() const noexcept { return _numLevels; }
+  size_t numLevels() const noexcept { return _levels.size(); }
 
-  const Level* level(size_t idx) const noexcept
-  {
-    return idx < _numLevels ? &_levels[idx] : nullptr;
-  }
+  // In the order of the first trade at each price.
+  const Level* level(size_t idx) const noexcept { return _levels.get(idx); }
 
   Volume volumeAt(Price price) const noexcept
   {
-    const auto quantizedPrice = quantize(price);
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      if (_levels[i].price == quantizedPrice)
-      {
-        return _levels[i].volume;
-      }
-    }
-    return Volume{};
+    const Level* level = _levels.find(quantize(price));
+    return level ? level->volume : Volume{};
   }
 
   void clear() noexcept
   {
-    _numLevels = 0;
+    _levels.clear();
     _totalVolume = Volume{};
   }
 
@@ -149,92 +124,14 @@ class VolumeProfile
     return Price::fromRaw(ticks * _tickSize.raw());
   }
 
-  Level* findOrCreateLevel(Price price) noexcept
-  {
-    // Linear search (could optimize with binary search for large profiles)
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      if (_levels[i].price == price)
-      {
-        return &_levels[i];
-      }
-    }
-
-    if (_numLevels >= MaxLevels)
-    {
-      return nullptr;
-    }
-
-    auto& newLevel = _levels[_numLevels++];
-    newLevel.price = price;
-    newLevel.volume = Volume{};
-    newLevel.buyVolume = Volume{};
-    return &newLevel;
-  }
-
   std::pair<Price, Price> calculateValueArea() const
   {
-    if (_numLevels == 0)
-    {
-      return {Price{}, Price{}};
-    }
-
-    // Sort indices by price for iteration
-    std::array<size_t, MaxLevels> indices;
-    std::iota(indices.begin(), indices.begin() + _numLevels, 0);
-    std::sort(indices.begin(), indices.begin() + _numLevels,
-              [this](size_t a, size_t b)
-              { return _levels[a].price.raw() < _levels[b].price.raw(); });
-
-    // Find POC index in sorted array
-    size_t pocIdx = 0;
-    int64_t maxVol = 0;
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      if (_levels[indices[i]].volume.raw() > maxVol)
-      {
-        maxVol = _levels[indices[i]].volume.raw();
-        pocIdx = i;
-      }
-    }
-
-    // Expand from POC until we have 70% of volume
-    const int64_t targetVolume = static_cast<int64_t>(_totalVolume.raw() * kValueAreaPercent);
-    int64_t currentVolume = _levels[indices[pocIdx]].volume.raw();
-    size_t lowIdx = pocIdx;
-    size_t highIdx = pocIdx;
-
-    while (currentVolume < targetVolume && (lowIdx > 0 || highIdx < _numLevels - 1))
-    {
-      const int64_t lowVol = (lowIdx > 0) ? _levels[indices[lowIdx - 1]].volume.raw() : 0;
-      const int64_t highVol = (highIdx < _numLevels - 1) ? _levels[indices[highIdx + 1]].volume.raw() : 0;
-
-      if (lowVol >= highVol && lowIdx > 0)
-      {
-        --lowIdx;
-        currentVolume += lowVol;
-      }
-      else if (highIdx < _numLevels - 1)
-      {
-        ++highIdx;
-        currentVolume += highVol;
-      }
-      else if (lowIdx > 0)
-      {
-        --lowIdx;
-        currentVolume += lowVol;
-      }
-      else
-      {
-        break;
-      }
-    }
-
-    return {_levels[indices[lowIdx]].price, _levels[indices[highIdx]].price};
+    return _levels.valueArea(volumeOf, _totalVolume.raw(), kValueAreaPercent);
   }
 
-  std::array<Level, MaxLevels> _levels{};
-  size_t _numLevels = 0;
+  static int64_t volumeOf(const Level& level) noexcept { return level.volume.raw(); }
+
+  PriceLevels<Level> _levels{ExpectedLevels};
   Volume _totalVolume{};
   Price _tickSize{Price::fromRaw(1)};
 };

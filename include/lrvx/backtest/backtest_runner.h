@@ -239,9 +239,10 @@ class BacktestRunner : public ISignalHandler
   BacktestResult run(replay::IMultiSegmentReader& reader);
 
   /// Every run entry point starts from a clean state: the executor's fills,
-  /// live orders and market state, the built-in position tracker, the clock
-  /// and the event counters are cleared before the first event. A second run
-  /// therefore reports that run. What is NOT cleared is configuration --
+  /// live orders and market state, the built-in position tracker, the clock,
+  /// the event counters and what an lrvx::Strategy has seen of the market
+  /// (Strategy::resetMarketState) are cleared before the first event. A second
+  /// run therefore reports that run. What is NOT cleared is configuration --
   /// slippage, queue model, latencies, rate limits, gates, listeners -- and
   /// anything owned outside the runner: a VenueStack's account, fee schedule
   /// and funding state, and any book the caller pushed by hand before the run.

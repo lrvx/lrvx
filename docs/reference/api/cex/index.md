@@ -102,7 +102,6 @@ Benchmark results (Intel Core i7, Release build):
 | Operation | Latency | Throughput |
 |-----------|---------|------------|
 | CompositeBookMatrix.bestBid() (4 exchanges) | ~6ns | 160M/s |
-| CompositeBookMatrix.update() | ~5ns | 218M/s |
 | PositionTracker.position() (single exchange) | ~3ns | 390M/s |
 | PositionTracker.totalPosition() (8 exchanges) | ~7ns | 144M/s |
 | ClockSync.toLocalTimeNs() | <1ns | 10G/s |

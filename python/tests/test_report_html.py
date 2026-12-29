@@ -7,6 +7,7 @@ and that the key metrics show up where expected.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from pathlib import Path
 build_dir = os.path.join(os.path.dirname(__file__), "..", "..", "build", "python")
 sys.path.insert(0, os.path.abspath(build_dir))
 
+import lrvx  # noqa: E402
 from lrvx.report import render_html, write_html  # noqa: E402
 
 
@@ -77,6 +79,8 @@ class ReportHtmlTests(unittest.TestCase):
         self.assertIn("-4.5746", html)  # sharpe
         self.assertIn("187", html)      # total_trades
         self.assertIn("66.30%", html)   # win_rate formatted
+        # max_drawdown_pct is in percent already, unlike win_rate.
+        self.assertRegex(html, r">Max DD</div><div class=\"[^\"]*\">1\.503")
 
     def test_equity_curve_drawn_as_svg(self):
         html = render_html(_STATS, equity_curve=_EQUITY, trades=_TRADES)
@@ -91,6 +95,33 @@ class ReportHtmlTests(unittest.TestCase):
         self.assertEqual(html.count("<tr"), 6)
         self.assertIn("long", html)
         self.assertIn("short", html)
+
+    def test_trades_of_a_run_are_labelled_by_their_position(self):
+        class LongThenShort(lrvx.Strategy):
+            count = 0
+
+            def on_trade(self, ctx, trade):
+                self.count += 1
+                if self.count in (1, 7):
+                    self.market_buy(1.0)
+                elif self.count in (3, 5):
+                    self.market_sell(1.0)
+
+        registry = lrvx.SymbolRegistry()
+        btc = registry.add_symbol("exchange", "BTCUSDT", tick_size=0.01)
+        bt = lrvx.BacktestRunner(registry, fee_rate=0.0004, initial_capital=10_000)
+        bt.set_strategy(LongThenShort([btc]))
+        # Bought at 100 and sold at 110, then sold at 120 and bought at 130.
+        prices = [100.0, 100.0, 110.0, 110.0, 120.0, 120.0, 130.0, 130.0]
+        stats = bt.run_ohlcv([1_700_000_000_000 + i * 60_000 for i in range(8)],
+                             prices, "BTCUSDT")
+        html = render_html(stats, equity_curve=bt.equity_curve(), trades=bt.trades())
+        rows = [re.findall(r"<td>(.*?)</td>", row)
+                for row in re.findall(r'<tr class="\w*">(.*?)</tr>', html, re.S)]
+        self.assertEqual([row[:6] for row in rows], [
+            ["1", "long", "100.0000", "110.0000", "1.0000", "+10.0000"],
+            ["2", "short", "120.0000", "130.0000", "1.0000", "-10.0000"],
+        ])
 
     def test_render_without_equity_or_trades_still_produces_summary(self):
         html = render_html(_STATS)

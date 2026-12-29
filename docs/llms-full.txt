@@ -424,7 +424,6 @@ Returns a `lrvx.Stats` object. Fields are readable as attributes or via `stats["
 - [Paper trading](../how-to/paper-trading.md) — same strategy class against a live feed
 - [Connect lrvx to a CCXT exchange](../how-to/ccxt-adapter.md) — promote to live
 - [Inspect a tape and run in the replay viewer](../how-to/replay-viewer.md)
-- [Control a running engine over HTTP](../how-to/control-server.md) — place orders and read state from another process
 - [Grid Search](../how-to/grid-search.md) — parameter optimization
 
 ==============================================================================
@@ -662,8 +661,6 @@ Python module.
   promote to live.
 - [Inspect a tape and run in the replay viewer](../how-to/replay-viewer.md) —
   visualize what your strategy did.
-- [Control a running engine over HTTP](../how-to/control-server.md) —
-  place orders and read state from a script or an AI agent.
 - [Indicators reference](../reference/python/indicators.md) — full indicator API.
 - [Python package guide](../bindings/python.md) — vectorised engine, live runner, paper and live brokers.
 - [Backtesting how-to](../how-to/backtest.md).
@@ -2159,7 +2156,6 @@ Solve specific problems. Assumes you know the basics.
 | [Sweep a signal over a tape](strategy-pump.md) | Monomorphic replay for indicator studies and parameter sweeps |
 | [Realistic fills](backtest-realistic-fills.md) | Slippage, queue position, partial fills |
 | [Record and replay tapes](tape-record.md) | Capture live market data to `.lrvx`, replay deterministically |
-| [Run a paper engine (`lrvx engine sim`)](engine-sim.md) | Replay a tape through a strategy behind a control server an agent can drive |
 | [Merge multiple tapes on read](multi-tape.md) | Cross-exchange research over N tapes with symbols rekeyed into one global id space |
 | [Aggregate tape events in a single pass](aggregate-tape-events.md) | Run a panel of streaming aggregators over a tape without materialising it |
 | [Import Binance public archives](import-binance-archive.md) | Convert `data.binance.vision` aggTrades zips into a `.lrvx` tape |
@@ -2223,7 +2219,6 @@ Solve specific problems. Assumes you know the basics.
 | [Route, arb, and ingest DEX pools](route-and-arb-dex-pools.md) | Multi-hop routing, arb detection, and pool-tape replay |
 | [Paper trading](paper-trading.md) | Drive a strategy off live data but route orders to a simulator |
 | [Reproducibility bundles](reproducibility-bundles.md) | Pack strategy + tape + expected output into a single tarball; replay and compare the fills field by field |
-| [Control a running engine over HTTP](control-server.md) | Place, cancel and flatten, flip the kill switch and read strategy state from a script or an AI agent, with a token for each |
 | [Lookahead-bias detector](lookahead-detector.md) | Static-analysis lint that flags `.shift(-N)`, forward-index arithmetic, future-named attributes |
 | [Portfolio-level risk aggregator](portfolio-risk.md) | Combine PnL and exposure across N strategies; portfolio-level kill switch on drawdown / loss / gross / concentration |
 | [Backtest with latency](backtest-with-latency.md) | Add feed / order / fill latency samples to a backtest for HFT-grade fill realism |
@@ -6081,14 +6076,13 @@ void onBar(const BarEvent& ev) override
 ## Performance Tips
 
 1. **Tick size**: Larger tick = fewer levels = faster lookups
-2. **MaxLevels**: Size appropriately (128-256 typical for crypto)
-3. **Clear regularly**: Reset at session boundaries to avoid stale data
+2. **ExpectedLevels**: The template parameter is how many levels get their memory in advance, not a limit. A profile with more levels keeps all of them and allocates as it grows. Count one level for each tick of the range you expect to trade
+3. **Clear regularly**: Reset at session boundaries to avoid stale data. The memory stays with the profile
 
 ```cpp
-// Appropriate sizing
-VolumeProfile<128> cryptoProfile;   // Volatile, fewer levels
-VolumeProfile<256> stockProfile;    // More granular
-VolumeProfile<512> futuresProfile;  // High precision needed
+// At a tick size of $0.50
+VolumeProfile<256> quietSession;   // A range of $128
+VolumeProfile<8192> wideSession;   // A range of $4,096
 ```
 
 ## See Also
@@ -6316,7 +6310,7 @@ The other two options are unchanged: raise `reorder_window_ns`, or pre-sort the 
 
 Aggregators don't do I/O and don't call into Python. The only hot-path allocation is the bounded sliding deque used by Peak and Quantile.
 
-For multi-tape captures use `MergedTapeReader.run()`. The C++ N-way heap merge keeps peak memory at `O(N_tapes)` regardless of total event count.
+For multi-tape captures use `MergedTapeReader.run()`. Memory does not grow with the length of the tapes: the merge holds a block of every segment it has open and, for a tape with a segment that is not `Sorted`, the events of one `reorder_window_ns`.
 
 The Quantile histogram is keyed by `count_value` in an `unordered_map`. There are at most a few dozen distinct count values (bounded by the peak burst size), so the histogram stays small even when the tape contains billions of observations.
 
@@ -8300,7 +8294,7 @@ Surface: 122 classes, 88 functions, 63 constants.
 - `bs_price(option_type: OptionType, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, vol: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> float` — Generalized Black-Scholes-Merton price. t in years; rate=discount r; carry=cost-of-carry b (0 for crypto/Black-76). Returns discounted intrinsic for expired or zero-vol inputs.
 - `bs_price_discrete_dividends(option_type: OptionType, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, vol: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex, dividends: collections.abc.Sequence[tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]]) -> float` — European price on a stock paying discrete cash dividends (escrowed model). dividends is a list of (t_years, amount) paid before expiry; their present value is subtracted from spot. A dividend lowers a call and lifts a put.
 - `bs_vega(spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, vol: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> float` — Black-Scholes vega (call/put identical).
-- `build_surface_as_of(quotes: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], asof_ns: typing.SupportsInt | typing.SupportsIndex) -> VolSurface` — Build a point-in-time VolSurface from (ts_ns, t, log_moneyness, iv) quotes, using ONLY those stamped on or before asof_ns — the no-lookahead guarantee for honest backtests. Expiries with < 5 quotes are skipped.
+- `build_surface_as_of(quotes: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], asof_ns: typing.SupportsInt | typing.SupportsIndex, *, window_ns: typing.SupportsInt | typing.SupportsIndex) -> VolSurface` — Build the VolSurface as it was at asof_ns from (ts_ns, t, log_moneyness, iv) quotes: no quote stamped later is used, and none stamped more than window_ns before the newest one that is. window_ns is the time one pass over the option chain takes, 0 when a snapshot has a single timestamp. t is years of 365 days from ts_ns; the slices count from asof_ns. Expiries with < 5 strikes are skipped.
 - `calibrate_svi(log_moneyness: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], total_variance: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> dict` — Calibrate a raw-SVI slice to observed (log-moneyness, total-variance) points by least squares. Needs >= 5 points. Returns dict(a, b, rho, m, sigma). Total variance is iv**2 * t.
 - `capi_abi_version() -> int` — C ABI version the loaded lrvx library reports. Equal to
 - `cci(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 20) -> numpy.typing.NDArray[numpy.float64]`
@@ -9449,7 +9443,7 @@ Market Profile (TPO) aggregator. Tracks price activity across time periods.
 
 **Constructor**
 
-- `MergedTapeReader(paths: collections.abc.Sequence[str], from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None) -> None`
+- `MergedTapeReader(paths: collections.abc.Sequence[str], from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None, reorder_window_ns: typing.Any = None) -> None`
 
 **Members**
 
@@ -11274,7 +11268,7 @@ runner.stop()
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
 | `drain()` | Wait until a threaded runner's strategies have been handed everything published so far |
-| `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. Returns a dict of counts. `lrvx engine sim` is built on it: see [What the simulator sees and does](../../how-to/engine-sim.md#what-the-simulator-sees-and-does) |
+| `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
 While an executor or a pre-trade gate is attached the runner keeps every order that can rest and passed the gates, by id: a strategy's `modify_order` is judged against that order, and reaches `Executor.replace` as it with its price and quantity changed. Call `order_closed(order_id)` from wherever the host learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A fill reported with `on_order_event` is counted on the entry and does not drop it, not even the last one, so a host that never calls `order_closed` lets the record grow. That goes for a host that has gates and routes its orders from `on_signal`, without an executor, as well. A `cancel_order` from the strategy drops the entry by itself, and market, IOC and FOK orders are never kept. Attaching, detaching or swapping an executor empties the record; so do, without an executor, attaching the first gate and detaching the last one.
@@ -12431,7 +12425,7 @@ matrix.update_book(
 `is_delta` controls how the two sides are combined with what this exchange already published:
 
 - `is_delta=False` (the default) is a **snapshot**: both sides are replaced wholesale, so an empty `bid_prices`/`ask_prices` means that side is genuinely empty.
-- `is_delta=True` is a **delta**: only the side(s) you pass a non-empty array for are updated. A side you leave empty is left exactly as it was -- it is not cleared. This matters because a real exchange delta commonly touches only one side per message:
+- `is_delta=True` is a **delta**: the levels you pass take their new quantity, a level with quantity 0 ends, and every other level stays. When the best level ends, the next one becomes the best. A side you leave empty is left exactly as it was -- it is not cleared. This matters because a real exchange delta commonly touches only one side per message:
 
 ```python
 # Bybit-style incremental frame that only touches the bid side; the ask
@@ -12442,6 +12436,16 @@ matrix.update_book(
     ask_prices=np.array([]), ask_quantities=np.array([]),
     is_delta=True,
 )
+matrix.best_bid(symbol=1)["price"]  # 50000.0: 49999.9 is behind it
+
+# The best bid is gone, the level behind it is the best one now.
+matrix.update_book(
+    exchange=0, symbol=1,
+    bid_prices=np.array([50000.0]), bid_quantities=np.array([0.0]),
+    ask_prices=np.array([]), ask_quantities=np.array([]),
+    is_delta=True,
+)
+matrix.best_bid(symbol=1)["price"]  # 49999.9
 ```
 
 #### `best_bid(symbol) -> dict | None`
@@ -12663,7 +12667,9 @@ mp = lrvx.MarketProfile(tick_size=0.01, period_minutes=30, session_start_ns=star
 |-----------|------|-------------|
 | `tick_size` | `float` | Price level granularity |
 | `period_minutes` | `int` | TPO period duration |
-| `session_start_ns` | `int64` | Session start timestamp (unix ns) |
+| `session_start_ns` | `int64` | Session start timestamp (unix ns). Trades before it are left out. `0` starts the session with its first trade |
+
+A session may have any number of periods. With `session_start_ns=0` periods are counted from the epoch in steps of `period_minutes`, and period 0 is the one the first trade is in.
 
 ### Methods
 
@@ -12689,11 +12695,11 @@ Value area low.
 
 #### `initial_balance_high() -> float`
 
-Initial balance high (first period's high).
+Initial balance high (the high of the first two periods).
 
 #### `initial_balance_low() -> float`
 
-Initial balance low (first period's low).
+Initial balance low (the low of the first two periods).
 
 #### `single_prints() -> list[float]`
 
@@ -12727,7 +12733,7 @@ All levels with TPO data.
 
 #### `clear()`
 
-Reset all data.
+Reset all data. The session start stays, so for a session with another start create a new `MarketProfile`.
 
 ------------------------------------------------------------------------------
 # Source: docs/reference/python/positions.md
@@ -13000,7 +13006,7 @@ Segments are read in time order of their first event, not in file-name order, so
 
 With `from_ns` or `to_ns` set, segments whose proven time bounds lie outside the range are not decoded (`stats()["segments_skipped"]`); `skip_segments_by_time=False` decodes every segment. The events returned are the same either way. See [Time-ranged reads](../api/replay/binary_log_reader.md#time-ranged-reads).
 
-`reorder_window_ns` controls the bounded reorder buffer used by `run()` and `streamForEach` on segments without the `Sorted` flag. Events arriving more than `reorder_window_ns` past the watermark raise `LrvxError(code="E_DATA_002")`. See [Aggregate tape events](../../how-to/aggregate-tape-events.md#out-of-order-tapes-and-the-reorder-buffer) for details.
+`reorder_window_ns` controls the bounded reorder buffer used by `run()` and `streamForEach` on segments without the `Sorted` flag. Events arriving more than `reorder_window_ns` behind the watermark are dropped and counted in `stats()["late_dropped"]`; with `strict_ordering=True` the first one raises `LrvxError(code="E_DATA_002")`. A negative window raises `E_VAL_002`. See [Aggregate tape events](../../how-to/aggregate-tape-events.md#out-of-order-tapes-and-the-reorder-buffer) for details.
 
 A `data_dir` that does not exist raises `FileNotFoundError` with its path. A directory without segments is an empty tape.
 
@@ -14200,7 +14206,7 @@ the run replayed (see
 | Field | Type | Description |
 |-------|------|-------------|
 | `symbol` | `uint32` | Symbol ID |
-| `side` | `uint8` | 0 = buy, 1 = sell |
+| `side` | `uint8` | Side of the position: 0 = long, 1 = short |
 | `entry_price_raw` | `int64` | Entry price * 10^8 |
 | `exit_price_raw` | `int64` | Exit price * 10^8 |
 | `quantity_raw` | `int64` | Trade quantity * 10^8 |
@@ -14805,26 +14811,10 @@ flowchart LR
 
 `PaperBroker` runs the same `SimulatedExecutor` used in the realistic backtest, but on a live feed. `CcxtBroker` routes the same signals through a real exchange. Switching execution paths is a constructor change, not a code rewrite. See [Paper trading](../how-to/paper-trading.md) and [Connect lrvx to a CCXT exchange](../how-to/ccxt-adapter.md).
 
-## Control server
-
-An app can start an HTTP server next to its engine, so a script or an AI agent can read strategy state and place, cancel or flatten orders while the engine runs. A `read` token sees state, decisions and events. A `paper` token can also place orders for paper accounts. A `live` token can place orders for any account, each with a separate approval from the operator.
-
-```mermaid
-flowchart LR
-    CL[Script or AI agent] -->|HTTP, scoped token| SRV[ControlServer]
-    SRV -->|read| STATE[Strategy state<br/>decisions, events]
-    SRV -->|paper / live| EX[Executor]
-    OP[Operator] -->|approval for a live order| SRV
-    SRV --> AUDIT[Audit log]
-```
-
-See [Control a running engine over HTTP](../how-to/control-server.md).
-
 ## Next Steps
 
 - [The Disruptor Pattern](disruptor.md) — How event delivery works
 - [Memory Model](memory-model.md) — Zero-allocation design
-- [Control a running engine over HTTP](../how-to/control-server.md) — the control server
 - [First Strategy](../tutorials/first-strategy.md) — Write your first strategy
 
 ------------------------------------------------------------------------------
@@ -16974,9 +16964,9 @@ A `TOP_OF_BOOK` frame is the venue's complete word on the touch and nothing else
 
 A depth book cannot apply such a frame. Merging it as a delta leaves a stale better level in place when the top moves away; replacing the book with it as a snapshot throws the depth away. So consumers split into two groups.
 
-Consumers that read it as a snapshot of the touch:
+Consumers that take the touch from it:
 
-- `CompositeBookMatrix`, the cross-venue matrix: a top replaces both sides of that venue's touch, like a snapshot would.
+- `CompositeBookMatrix`, the cross-venue matrix: a top becomes the quote of that venue. Levels better than it are dropped from the venue's book, the deeper ones stay for the deltas that follow.
 - `SymbolContext`, the per-symbol state every strategy callback receives: a top writes the touch fields and fires `onSymbolTouch` when they changed (next section).
 - `SimulatedExecutor`, the backtest venue: a top moves the touch, drops its own levels that are more aggressive than it, keeps the deeper levels from the last depth frame, then runs the same matching pass as a depth update. The backtest runner routes top frames there, and a hand-driven executor takes one through `on_top_of_book` in Python. The one-level `on_best_levels` feed goes the same way. A strategy that sees a fresher touch than the last depth frame therefore fills at that touch, not at the depth frame's best.
 

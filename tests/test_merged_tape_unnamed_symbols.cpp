@@ -107,6 +107,25 @@ TEST_F(UnnamedSymbols, OneWarningForEachTapeAndSymbol)
   }
 }
 
+TEST_F(UnnamedSymbols, NoWarningAboutEventsOutsideTheRange)
+{
+  // The first two events are of the symbol 1.
+  const fs::path dir = tapeOf("tape", "BTCUSDT", {kUnnamed});
+  const CapturedLog log;
+  MergedTapeReader reader(MergedTapeReaderConfig{.tape_dirs = {dir}, .to_ns = kBase + kStep});
+  EXPECT_EQ(reader.readTrades().size(), 1u);
+  EXPECT_EQ(reader.readBooks().first.size(), 1u);
+  size_t events = 0;
+  EXPECT_TRUE(reader.streamEvents(
+      [&](uint32_t, const ReplayEvent&)
+      {
+        ++events;
+        return true;
+      }));
+  EXPECT_EQ(events, 2u);
+  EXPECT_TRUE(log.warnings().empty()) << joined(log.warnings());
+}
+
 TEST_F(UnnamedSymbols, NoWarningWhenAllAreNamed)
 {
   const fs::path first = tapeOf("first", "BTCUSDT", {});

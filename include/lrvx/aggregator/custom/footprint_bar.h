@@ -9,24 +9,24 @@
 
 #pragma once
 
+#include "lrvx/aggregator/custom/price_levels.h"
 #include "lrvx/book/events/trade_event.h"
 #include "lrvx/common.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
+#include <cstdint>
 
 namespace lrvx
 {
 
 // Footprint bar for order flow analysis.
-// Tracks bid/ask volume at each price level within a bar.
-template <size_t MaxLevels = 64>
+// Tracks bid/ask volume at each price level within a bar. There is no limit on
+// the levels: ExpectedLevels is how many get their memory in advance.
+template <size_t ExpectedLevels = 64>
 class FootprintBar
 {
  public:
-  static constexpr size_t kMaxLevels = MaxLevels;
-
   struct Level
   {
     Price price{};
@@ -58,33 +58,28 @@ class FootprintBar
 
   void setTickSize(Price tickSize) noexcept { _tickSize = tickSize; }
 
-  void addTrade(const TradeEvent& trade) noexcept
+  void addTrade(const TradeEvent& trade)
   {
     const auto quantizedPrice = quantize(trade.trade.price);
-    auto* level = findOrCreateLevel(quantizedPrice);
-    if (!level)
-    {
-      return;  // Footprint full
-    }
-
+    Level& level = _levels.at(quantizedPrice);
     if (trade.trade.isBuy)
     {
       // Buy = aggressive buyer lifting ask
-      level->askVolume += trade.trade.quantity;
+      level.askVolume += trade.trade.quantity;
     }
     else
     {
       // Sell = aggressive seller hitting bid
-      level->bidVolume += trade.trade.quantity;
+      level.bidVolume += trade.trade.quantity;
     }
   }
 
   Quantity totalDelta() const noexcept
   {
     int64_t delta = 0;
-    for (size_t i = 0; i < _numLevels; ++i)
+    for (const Level& level : _levels)
     {
-      delta += _levels[i].delta().raw();
+      delta += level.delta().raw();
     }
     return Quantity::fromRaw(delta);
   }
@@ -92,96 +87,61 @@ class FootprintBar
   Quantity totalVolume() const noexcept
   {
     int64_t vol = 0;
-    for (size_t i = 0; i < _numLevels; ++i)
+    for (const Level& level : _levels)
     {
-      vol += _levels[i].totalVolume().raw();
+      vol += level.totalVolume().raw();
     }
     return Quantity::fromRaw(vol);
   }
 
-  size_t numLevels() const noexcept { return _numLevels; }
+  size_t numLevels() const noexcept { return _levels.size(); }
 
-  const Level* level(size_t idx) const noexcept
-  {
-    return idx < _numLevels ? &_levels[idx] : nullptr;
-  }
+  // In the order of the first trade at each price.
+  const Level* level(size_t idx) const noexcept { return _levels.get(idx); }
 
-  const Level* levelAt(Price price) const noexcept
-  {
-    const auto quantizedPrice = quantize(price);
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      if (_levels[i].price == quantizedPrice)
-      {
-        return &_levels[i];
-      }
-    }
-    return nullptr;
-  }
+  const Level* levelAt(Price price) const noexcept { return _levels.find(quantize(price)); }
 
   Price highestBuyingPressure() const noexcept
   {
-    if (_numLevels == 0)
-    {
-      return Price{};
-    }
-
-    const Level* best = &_levels[0];
-    for (size_t i = 1; i < _numLevels; ++i)
-    {
-      if (_levels[i].askVolume.raw() > best->askVolume.raw())
-      {
-        best = &_levels[i];
-      }
-    }
-    return best->price;
+    const Level* best = _levels.heaviest([](const Level& level)
+                                         { return level.askVolume.raw(); });
+    return best ? best->price : Price{};
   }
 
   Price highestSellingPressure() const noexcept
   {
-    if (_numLevels == 0)
-    {
-      return Price{};
-    }
-
-    const Level* best = &_levels[0];
-    for (size_t i = 1; i < _numLevels; ++i)
-    {
-      if (_levels[i].bidVolume.raw() > best->bidVolume.raw())
-      {
-        best = &_levels[i];
-      }
-    }
-    return best->price;
+    const Level* best = _levels.heaviest([](const Level& level)
+                                         { return level.bidVolume.raw(); });
+    return best ? best->price : Price{};
   }
 
-  // Returns price of strongest imbalance (ratio >= threshold), or empty Price if none
+  // The price where the heavier side has the largest share of the volume, if that
+  // share is at least the threshold, or an empty Price. Equal sides never count.
   Price strongestImbalance(double threshold = 0.7) const noexcept
   {
     Price result{};
-    double maxImbalance = 0.0;
+    double maxShare = 0.5;
 
-    for (size_t i = 0; i < _numLevels; ++i)
+    for (const Level& lvl : _levels)
     {
-      const auto& lvl = _levels[i];
-      if (lvl.totalVolume().raw() == 0)
+      const auto total = lvl.totalVolume().raw();
+      if (total == 0)
       {
         continue;
       }
 
-      const double ratio = lvl.imbalanceRatio();
-      const double imbalance = std::abs(ratio - 0.5) * 2.0;  // Normalize to 0-1
-
-      if (imbalance > maxImbalance && imbalance >= (threshold - 0.5) * 2.0)
+      const auto heavier = std::max(lvl.askVolume.raw(), lvl.bidVolume.raw());
+      const double share = static_cast<double>(heavier) / static_cast<double>(total);
+      if (share > maxShare && share >= threshold)
       {
-        maxImbalance = imbalance;
+        maxShare = share;
         result = lvl.price;
       }
     }
     return result;
   }
 
-  void clear() noexcept { _numLevels = 0; }
+  void clear() noexcept { _levels.clear(); }
 
  private:
   Price quantize(Price price) const noexcept
@@ -194,30 +154,7 @@ class FootprintBar
     return Price::fromRaw(ticks * _tickSize.raw());
   }
 
-  Level* findOrCreateLevel(Price price) noexcept
-  {
-    for (size_t i = 0; i < _numLevels; ++i)
-    {
-      if (_levels[i].price == price)
-      {
-        return &_levels[i];
-      }
-    }
-
-    if (_numLevels >= MaxLevels)
-    {
-      return nullptr;
-    }
-
-    auto& newLevel = _levels[_numLevels++];
-    newLevel.price = price;
-    newLevel.bidVolume = Quantity{};
-    newLevel.askVolume = Quantity{};
-    return &newLevel;
-  }
-
-  std::array<Level, MaxLevels> _levels{};
-  size_t _numLevels = 0;
+  PriceLevels<Level> _levels{ExpectedLevels};
   Price _tickSize{Price::fromRaw(1)};
 };
 

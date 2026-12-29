@@ -212,7 +212,7 @@ The other two options are unchanged: raise `reorder_window_ns`, or pre-sort the 
 
 Aggregators don't do I/O and don't call into Python. The only hot-path allocation is the bounded sliding deque used by Peak and Quantile.
 
-For multi-tape captures use `MergedTapeReader.run()`. The C++ N-way heap merge keeps peak memory at `O(N_tapes)` regardless of total event count.
+For multi-tape captures use `MergedTapeReader.run()`. Memory does not grow with the length of the tapes: the merge holds a block of every segment it has open and, for a tape with a segment that is not `Sorted`, the events of one `reorder_window_ns`.
 
 The Quantile histogram is keyed by `count_value` in an `unordered_map`. There are at most a few dozen distinct count values (bounded by the peak burst size), so the histogram stays small even when the tape contains billions of observations.
 

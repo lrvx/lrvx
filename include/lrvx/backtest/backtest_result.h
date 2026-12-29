@@ -26,7 +26,7 @@ namespace lrvx
 struct TradeRecord
 {
   SymbolId symbol{};
-  Side side{};
+  Side side{};  // BUY for a long, SELL for a short
   Price entryPrice{};
   Price exitPrice{};
   Quantity quantity{};

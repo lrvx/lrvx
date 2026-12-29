@@ -109,4 +109,16 @@ inline std::string formatDoubleG(double v, int precision)
   return std::string(buf, r.ptr);
 }
 
+// The shortest plain decimal that reads back as `v`: 100000, 0.1, never 1e+05.
+inline std::string formatDouble(double v)
+{
+  char buf[400];  // the longest double takes 327: a sign, "0." and 324 decimals
+  const auto r = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed);
+  if (r.ec != std::errc{})
+  {
+    throw std::length_error("formatDouble: no room for the number");
+  }
+  return std::string(buf, r.ptr);
+}
+
 }  // namespace lrvx::util
