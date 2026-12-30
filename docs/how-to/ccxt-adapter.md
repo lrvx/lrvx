@@ -58,7 +58,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Other constructor keywords: `password` (for venues that need a passphrase), `on_error` (a `Callable[[str, BaseException], None]` invoked per stream failure with a tag like `"balance"` / `"orders"`; the default logs at WARN), and `exchange` (dependency injection for tests — production callers leave it `None` and the broker constructs the ccxt.pro exchange itself).
+Other constructor keywords: `password` (for venues that need a passphrase), `on_error` (a `Callable[[str, BaseException], None]` invoked per stream failure with a tag like `"balance"` / `"orders"`; the default logs at WARN), and `exchange` (a ccxt.pro exchange you have configured yourself, or a stand-in for tests; left at `None`, the broker constructs one from the other arguments).
 
 `add_symbol` calls `exchange.load_markets()` once and reads tick size from `markets[sym]["precision"]["price"]`, resolved against `exchange.precisionMode` when the exchange exposes it, since ccxt's three precision conventions (`DECIMAL_PLACES`, `SIGNIFICANT_DIGITS`, `TICK_SIZE`) are not interchangeable. `add_strategy` attaches to the broker's internal `Runner`. The runner's signal callback is wired to `_handle_signal`, which dispatches to a per-order-type method (`_place_market`, `_place_limit`, `_place_stop_market`, ...). Calling `self.market_buy(...)` inside the strategy ends up calling `exchange.create_market_buy_order(...)`.
 
@@ -77,13 +77,32 @@ Pass any subset of `("trades", "book", "bbo", "orders")` to `run(streams=...)`:
 | `trades`  | `watch_trades(sym)`       | `runner.on_trade(sym_id, price, qty, is_buy, ts_ns)`           |
 | `book`    | `watch_order_book(sym)`   | `runner.on_book_snapshot(sym_id, bids/asks)`                   |
 | `bbo`     | `watch_bids_asks(sym)`    | `runner.on_book_top(sym_id, bid, ask)`                         |
-| `orders`  | `watch_orders()`          | `runner.on_order_event(...)`: the strategy's `on_fill` / `on_order_update` |
+| `orders`  | `watch_orders(...)`       | `runner.on_order_event(...)`: the strategy's `on_fill` / `on_order_update` |
 
-`orders` need not be named. The broker opens it by itself before it places its first order (and
-before a modify), whatever `streams` says: a broker that places orders needs their updates, and
-with the default `("trades", "book")` a resting order used to be never reported filled and never
-left the broker's maps. A broker that only watches market data never opens it, so it runs without
-credentials.
+`orders` need not be named. Before the broker places or modifies an order it opens the stream that
+hears of that order, unless it is running, whatever `streams` says: without it a resting order is
+never reported filled and never leaves the broker's maps. Naming `orders` opens the streams of all
+registered symbols at the start. A broker that only watches market data opens none, so it runs
+without credentials.
+
+How many streams that takes depends on the exchange:
+
+| Exchange | Streams of orders | ccxt call |
+|----------|-------------------|-----------|
+| `aster`, `binance`, `binancecoinm`, `binanceus`, `binanceusdm`, `bingx`, `bitget`, `bitstamp`, `bitvavo`, `cex`, `coinbaseexchange`, `kucoin`, `kucoinfutures`, `mexc`, `weex`, `whitebit` | one per symbol | `watch_orders(sym)` |
+| `gate`, `gateeu`, `htx` | one per market type: spot, linear swaps, inverse swaps, ... | `watch_orders(None, None, None, {"type": ..., "subType": ...})` |
+| `xt` | one for spot, one for all contracts | `watch_orders(None, None, None, {"type": ...})` |
+| `bitget` with a unified account (`options["uta"]`) | one for the account | `watch_orders(None, None, None, {"type": "spot"})` |
+| any other | one for the account | `watch_orders()` |
+
+Each stream is retried on its own: when one fails the others keep running. `on_error` hears of any of
+them as `"orders"`.
+
+Gate's private streams of contracts need the account's user id, ccxt's `uid`, and `CcxtBroker` has no
+argument for it. Without it ccxt raises `ArgumentsRequired` at every attempt to subscribe. Pass an
+exchange that has it:
+`CcxtBroker("gate", exchange=ccxt.pro.gate({"apiKey": key, "secret": secret, "uid": uid}))`. The
+broker's own `api_key`, `secret`, `password` and `sandbox` are not applied to such an exchange.
 
 ## Order updates and fills
 
@@ -116,10 +135,10 @@ signature `lrvx.Strategy` declares, so a strategy that did not override the meth
 
 **Compatibility.** A strategy whose `on_order_update` takes four arguments, the old form, still
 receives exactly that call (`ccxt_sym`, ccxt's `status`, cumulative `filled`, `average`) for every
-update on the orders stream, and `add_strategy` warns with a `DeprecationWarning`. Its
-`on_order_update` is not called with `(ctx, event)`; its `on_fill` is called like any other
-strategy's. Move to the two-argument form to receive `ACCEPTED` / `CANCELED` / `EXPIRED` /
-`REJECTED` as events.
+update on the orders stream and every answer to a question about an order (see below), and
+`add_strategy` warns with a `DeprecationWarning`. Its `on_order_update` is not called with
+`(ctx, event)`; its `on_fill` is called like any other strategy's. Move to the two-argument form to
+receive `ACCEPTED` / `CANCELED` / `EXPIRED` / `REJECTED` as events.
 
 The broker keeps, for every order it placed that is still open, the exchange's
 order id and what was placed, so that a later `cancel_order` or `modify_order`
@@ -133,15 +152,25 @@ does. `Runner.order_closed` is called for it at the same moment. A
 `cancel_order` or `modify_order` for an order that has left is not sent; it is
 reported through `on_error`.
 
-When the orders stream has failed and is subscribed again, the broker calls `fetch_order(id, symbol)`
-once for each of those orders and treats the answer like an update of the stream, so a fill or a
-cancel that happened in between still reaches the strategy. It also asks about replaced and
-cancelled orders whose end the stream has not reported (the latest 100), and, when a placement or a
-modify was still waiting for its answer, about the order that the answer names. It does so
-`orders_check_delay` seconds (5 by default) after it subscribes, to give the new connection time to open and sign in; raise it if
-yours takes longer, because a fill between the check and that moment is missed. An order that cannot be fetched is
-reported through `on_error`. On an exchange without `fetch_order` nothing is checked, and the broker
-logs one warning.
+When a stream of orders has opened, for the first time or again after a failure, the broker calls
+`fetch_order(id, symbol)` once for each of those orders that belongs to the stream and treats the
+answer like an update of the stream, so a fill or a cancel that happened before it was open still
+reaches the strategy. It also asks about replaced and cancelled orders whose end the stream has not
+reported (the latest 100 of the stream), and, when a placement or a modify was still waiting for its answer, about
+the order that the answer names. It does so `orders_check_delay` seconds (5 by default) after it
+subscribes, to give the connection time to open and sign in, or with the first update if that comes
+sooner. Raise the delay if your connection takes longer, because a fill between the check and that
+moment is missed.
+
+Until a stream has been checked, the broker also asks about an order as soon as the exchange has
+answered its placement, modify or cancel, unless the answer says that the order has ended. So a
+market order filled at once is reported without waiting for the check, even when the answer carries
+only an id. The exchange may not show a new order that soon, so `OrderNotFound` is not reported then; the
+check asks again.
+
+The stream does not wait for these answers, and at most 5 questions are under way at a time. An order
+that cannot be fetched is reported through `on_error` and does not hold up the others. On an exchange
+without `fetch_order` nothing is asked, and the broker logs one warning.
 
 When a placement is refused by the exchange (`ccxt.ExchangeError` and its
 subclasses, such as `InsufficientFunds` or `InvalidOrder`) or by the broker
@@ -230,7 +259,7 @@ broker = CcxtBroker(
     retry_initial_delay=1.0,    # first sleep after a failure
     retry_max_delay=60.0,       # cap
     retry_multiplier=2.0,       # delay *= multiplier on each consecutive fail
-    orders_check_delay=5.0,     # from subscribing to orders again to checking them
+    orders_check_delay=5.0,     # from subscribing to orders to checking them
 )
 ```
 
