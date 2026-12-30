@@ -35,12 +35,29 @@
 #include "lrvx/stats/normal.h"
 #include "lrvx/stats/require_finite.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 
 namespace lrvx::stats
 {
+
+namespace detail
+{
+
+// Whether the values differ by rounding at most: their range is below 1e-10 of
+// the largest absolute value. Equal returns read off prices, p1 / p0 - 1, carry
+// the rounding of the ratio, about 1e-16 whatever the size of the return. The
+// variance cannot tell: the mean of equal numbers is rounded too, so it comes
+// out as a tiny number and not as 0.
+inline bool differByRoundingOnly(const double* values, std::size_t n) noexcept
+{
+  const auto [lo, hi] = std::minmax_element(values, values + n);
+  return *hi - *lo <= 1e-10 * std::max(std::fabs(*lo), std::fabs(*hi));
+}
+
+}  // namespace detail
 
 struct DeflatedSharpeResult
 {
@@ -54,8 +71,10 @@ struct DeflatedSharpeResult
 // returns: the selected strategy's per-period returns, numPeriods of them.
 // trialSharpes: the per-period Sharpe ratio of every trial the selection
 // ran over, numTrials of them (the selected one included). Every field is
-// NaN with fewer than 2 periods or a zero return variance. A NaN or an
-// infinite value in either array throws LrvxError E_VAL_002.
+// NaN with fewer than 2 periods or with returns that are all equal, also when
+// they differ by rounding. Trials that are equal in the same sense have no
+// dispersion, so V is 0. A NaN or an infinite value in either array throws
+// LrvxError E_VAL_002.
 inline DeflatedSharpeResult deflatedSharpeRatio(const double* returns, std::size_t numPeriods,
                                                 const double* trialSharpes,
                                                 std::size_t numTrials)
@@ -64,7 +83,7 @@ inline DeflatedSharpeResult deflatedSharpeRatio(const double* returns, std::size
   requireFinite("deflated_sharpe", "trial_sharpes", trialSharpes, numTrials);
   const double nan = std::numeric_limits<double>::quiet_NaN();
   DeflatedSharpeResult out{nan, nan, nan, nan, nan};
-  if (returns == nullptr || numPeriods < 2)
+  if (returns == nullptr || numPeriods < 2 || detail::differByRoundingOnly(returns, numPeriods))
   {
     return out;
   }
@@ -100,7 +119,8 @@ inline DeflatedSharpeResult deflatedSharpeRatio(const double* returns, std::size
   out.kurtosis = m4 / (m2 * m2);
 
   double sr0 = 0.0;
-  if (trialSharpes != nullptr && numTrials >= 2)
+  if (trialSharpes != nullptr && numTrials >= 2 &&
+      !detail::differByRoundingOnly(trialSharpes, numTrials))
   {
     const double N = static_cast<double>(numTrials);
     double tm = 0.0;

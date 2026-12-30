@@ -31,7 +31,8 @@ q.avg_price       # Decimal('1974.31...')
 q.exact_wei       # 19743160687   -- the raw curve output, lossless
 ```
 
-`quote` does not move the pool. `swap` does, and returns the same `Quote`; `clone`
+`quote` does not move the pool. `swap` does, and returns the same `Quote`, with the
+price impact against the price before the swap; `clone`
 copies the pool so you can size a trade without disturbing the live one.
 
 ```python
@@ -86,4 +87,7 @@ pool.quote("0.000000000001 WETH") # ValueError: swap of 0.000000000001 WETH -> U
 `UniswapV2` (and forks via `fee` / `fee_den`), `RaydiumCp` (Solana, `trade_fee` over a
 1e6 denominator), and `UniswapV3` share the same `quote` / `spot_price` / `reserves` /
 `clone` surface. The fee string is per venue: `"0.30%"` is a Uniswap v2 0.30% pool,
-`"0.25%"` a Raydium 0.25% pool.
+`"0.25%"` a Raydium 0.25% pool. A fee is at least 0% and below 100%; Raydium's
+`trade_fee` and `creator_fee` stay below 100% together when both are taken from the
+input. Raydium and Uniswap v3 keep the fee in steps of 0.0001%. Any other fee raises
+`ValueError`.

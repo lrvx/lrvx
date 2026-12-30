@@ -8,8 +8,12 @@
  */
 
 #include "lrvx/backtest/concentrated_liquidity_curve.h"
+#include "lrvx/backtest/orca_whirlpool_curve.h"
+#include "lrvx/backtest/raydium_clmm_curve.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <numeric>
 #include <vector>
 
 using namespace lrvx;
@@ -279,6 +283,91 @@ TEST(ConcentratedLiquidityCurveTest, EmptyRangesCostNothingInEitherDirection)
     EXPECT_EQ(pool.sqrtPrice().toDec(),
               i == 0 ? "4295128740" : "1461446703485210103287273052203988822378723970341");
   }
+}
+
+// Prices and liquidities of a pool with four ticks around price 1, in the fixed
+// point of the curve: q is 2^96 or 2^64. The larger swap crosses a tick.
+template <typename Curve>
+void expectAnyTickOrderGivesTheSamePool(const u256& q)
+{
+  const u256 a = u256::pow10(20) * u256(10);
+  const u256 b = u256::pow10(20) * u256(50);
+  const std::vector<ClTick> sorted{{q * u256(90) / u256(100), i256(a, false)},
+                                   {q * u256(98) / u256(100), i256(b, false)},
+                                   {q * u256(102) / u256(100), i256(b, true)},
+                                   {q * u256(110) / u256(100), i256(a, true)}};
+  const u256 amounts[] = {u256::pow10(18), u256::pow10(20) * u256(2)};
+
+  const auto expectSame = [&](const std::vector<ClTick>& ticks)
+  {
+    for (const u256& price : {q, sorted[1].sqrtRatio, sorted[2].sqrtRatio})
+    {
+      // On the tick at 1.02 the liquidity is the one above it.
+      const u256 liquidity = price == sorted[2].sqrtRatio ? a : a + b;
+      for (const std::size_t i : {0u, 1u})
+      {
+        const std::size_t j = 1 - i;
+        for (const u256& amount : amounts)
+        {
+          Curve want(price, liquidity, 3000, sorted);
+          Curve pool(price, liquidity, 3000, ticks);
+          EXPECT_EQ(pool.amountOut(i, j, amount).toDec(), want.amountOut(i, j, amount).toDec());
+          EXPECT_EQ(pool.applySwap(i, j, amount).toDec(), want.applySwap(i, j, amount).toDec());
+          expectSameState(pool, want);
+
+          Curve wantOut(price, liquidity, 3000, sorted);
+          Curve poolOut(price, liquidity, 3000, ticks);
+          EXPECT_EQ(poolOut.amountInForOutput(i, j, amount).toDec(),
+                    wantOut.amountInForOutput(i, j, amount).toDec());
+          EXPECT_EQ(poolOut.applySwapForOutput(i, j, amount).toDec(),
+                    wantOut.applySwapForOutput(i, j, amount).toDec());
+          expectSameState(poolOut, wantOut);
+        }
+      }
+    }
+  };
+
+  std::vector<std::size_t> order(sorted.size());
+  std::iota(order.begin(), order.end(), std::size_t{0});
+  do
+  {
+    std::vector<ClTick> ticks;
+    for (const std::size_t k : order)
+    {
+      ticks.push_back(sorted[k]);
+    }
+    expectSame(ticks);
+  } while (std::next_permutation(order.begin(), order.end()));
+
+  // One tick as two entries, next to each other and apart.
+  for (std::size_t split = 0; split < sorted.size(); ++split)
+  {
+    const i256 whole = sorted[split].liquidityNet;
+    const i256 part(whole.mag / u256(3), whole.neg);
+    std::vector<ClTick> ticks = sorted;
+    ticks[split].liquidityNet = part;
+    std::vector<ClTick> apart = ticks;
+    const ClTick rest{sorted[split].sqrtRatio, whole - part};
+    ticks.insert(ticks.begin() + static_cast<std::ptrdiff_t>(split), rest);
+    apart.insert(split < 2 ? apart.end() : apart.begin(), rest);
+    expectSame(ticks);
+    expectSame(apart);
+  }
+}
+
+TEST(ConcentratedLiquidityCurveTest, TheOrderOfTheTicksDoesNotMatter)
+{
+  expectAnyTickOrderGivesTheSamePool<ConcentratedLiquidityCurve>(kQ96);
+}
+
+TEST(ConcentratedLiquidityCurveTest, TheOrderOfTheTicksDoesNotMatterForOrca)
+{
+  expectAnyTickOrderGivesTheSamePool<OrcaWhirlpoolCurve>(d("18446744073709551616"));
+}
+
+TEST(ConcentratedLiquidityCurveTest, TheOrderOfTheTicksDoesNotMatterForRaydium)
+{
+  expectAnyTickOrderGivesTheSamePool<RaydiumClmmCurve>(d("18446744073709551616"));
 }
 
 }  // namespace

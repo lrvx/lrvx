@@ -10,6 +10,8 @@ C++ replay with zero drift. Run from repo root:
 import os
 import sys
 
+import pytest
+
 build_dir = os.path.join(os.path.dirname(__file__), "..", "..", "build", "python")
 sys.path.insert(0, os.path.abspath(build_dir))
 
@@ -48,6 +50,53 @@ def main():
     assert bad.replay().drift_count() == 1, "mismatched checkpoint is drift"
 
     print("test_pool_tape: OK (replay reconstructs to the wei, drift detection)")
+
+
+def test_checkpoint_shape():
+    tape = lrvx.PoolTape()
+    tape.descriptor_constant_product(997, 1000, 18, 6)
+    with pytest.raises(ValueError, match="Use checkpoint "):
+        tape.checkpoint_clmm(1, 2**96, 10**22, [])
+    tape.checkpoint(2, 10**21, 2 * 10**12)
+    replay = tape.replay(0, 1, 18, 6)
+    assert replay.curve().balances() == [10**21, 2 * 10**12]
+    assert replay.drift_count() == 0
+
+
+def test_swap_before_checkpoint():
+    tape = lrvx.PoolTape()
+    tape.descriptor_constant_product(997, 1000, 18, 6)
+    tape.swap(1, True, 10**18)
+    tape.checkpoint(2, 10**21, 2 * 10**12)
+    replay = tape.replay(0, 1, 18, 6)
+    assert replay.trade_count() == replay.drift_count() == 0
+    assert replay.skipped_count() == 1
+
+
+def test_descriptor_and_replay_validation():
+    tape = lrvx.PoolTape()
+    with pytest.raises(ValueError, match="descriptor_constant_product"):
+        tape.checkpoint(1, 100, 200)
+    with pytest.raises(ValueError, match="descriptor_clmm"):
+        tape.checkpoint_clmm(1, 2**96, 10**22, [])
+    tape.descriptor_raydium_cp(2500, 0, True, 18, 18)
+    with pytest.raises(ValueError, match="2, 3 or 4"):
+        tape.descriptor_clmm(6, 3000, 18, 6)
+    tape.checkpoint(2, 10**21, 2 * 10**21)
+    for pair in [(5, 1), (0, 2), (1, 1), (-1, 1)]:
+        with pytest.raises(ValueError, match=f"{pair[0]}, {pair[1]}"):
+            tape.replay(*pair)
+    assert tape.replay().curve().balances() == [10**21, 2 * 10**21]
+
+
+@pytest.mark.parametrize("venue", [2, 3, 4])
+def test_clmm_checkpoint(venue):
+    tape = lrvx.PoolTape()
+    tape.descriptor_clmm(venue, 3000, 18, 18)
+    with pytest.raises(ValueError, match="Use checkpoint_clmm"):
+        tape.checkpoint(1, 100, 200)
+    tape.checkpoint_clmm(2, 2**96 if venue == 2 else 2**64, 10**22, [])
+    assert tape.replay().drift_count() == 0
 
 
 def test_main() -> None:
