@@ -92,6 +92,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
+from doc_markdown import split_page
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS_DIR = REPO_ROOT / "docs"
 
@@ -112,9 +114,6 @@ _COMMON_INCLUDES = (
     "lrvx/execution/order.h",
 )
 
-_FENCE_OPEN_RE = re.compile(r"^```cpp\s*$")
-_FENCE_CLOSE_RE = re.compile(r"^```\s*$")
-
 # A block only qualifies for compilation when it defines a full class
 # derived from Strategy (directly or via SignalStrategy) -- the "worked
 # example" shape, not a bare signature or field-list fragment.
@@ -132,24 +131,9 @@ class CppBlock:
 
 
 def _extract_cpp_blocks(md_path: Path) -> List[CppBlock]:
-    lines = md_path.read_text(errors="replace").splitlines()
-    blocks: List[CppBlock] = []
-    in_block = False
-    start = 0
-    buf: List[str] = []
-    for i, line in enumerate(lines, start=1):
-        if not in_block and _FENCE_OPEN_RE.match(line):
-            in_block = True
-            start = i
-            buf = []
-            continue
-        if in_block and _FENCE_CLOSE_RE.match(line):
-            blocks.append(CppBlock(md_path, start, "\n".join(buf)))
-            in_block = False
-            continue
-        if in_block:
-            buf.append(line)
-    return blocks
+    fences, _ = split_page(md_path.read_text(errors="replace"))
+    return [CppBlock(md_path, fence.start_line - 1, fence.text)
+            for fence in fences if fence.lang == "cpp"]
 
 
 def _is_compilable_example(block: CppBlock) -> bool:

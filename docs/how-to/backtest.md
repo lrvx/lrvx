@@ -36,8 +36,15 @@ A 10/20 SMA crossover. Buy when fast crosses above slow, sell on the reverse.
             self.prices = deque(maxlen=slow)
             self.prev_above = False
 
+        # run_csv and run_tape call on_trade; the bar runs below call on_bar.
         def on_trade(self, ctx, trade):
-            self.prices.append(trade.price)
+            self.on_price(ctx, trade.price)
+
+        def on_bar(self, ctx, bar):
+            self.on_price(ctx, bar.close)
+
+        def on_price(self, ctx, price):
+            self.prices.append(price)
             if len(self.prices) < self.slow:
                 return
             fast_sma = sum(list(self.prices)[-self.fast:]) / self.fast
@@ -68,10 +75,21 @@ A 10/20 SMA crossover. Buy when fast crosses above slow, sell on the reverse.
       void stop() override  { _running = false; }
 
     protected:
+      // A tick run calls onSymbolTrade; the bar runs below call onSymbolBar.
       void onSymbolTrade(SymbolContext& /*ctx*/, const TradeEvent& ev) override
       {
+        onPrice(ev.trade.price.toDouble());
+      }
+      void onSymbolBar(SymbolContext& /*ctx*/, const BarEvent& ev) override
+      {
+        onPrice(ev.bar.close.toDouble());
+      }
+
+    private:
+      void onPrice(double price)
+      {
         if (!_running) return;
-        _prices.push_back(ev.trade.price.toDouble());
+        _prices.push_back(price);
         if (_prices.size() > _slow) _prices.pop_front();
         if (_prices.size() < _slow) return;
 
@@ -82,7 +100,6 @@ A 10/20 SMA crossover. Buy when fast crosses above slow, sell on the reverse.
         _prev_above = above;
       }
 
-    private:
       double sma(size_t n) const {
         double sum = 0; auto it = _prices.end();
         for (size_t i = 0; i < n; ++i) sum += *--it;
@@ -154,7 +171,7 @@ runs in the memory its bars need.
     ```python
     bt = lrvx.BacktestRunner(reg, fee_rate=0.0004, initial_capital=10_000,
                              slippage_model="fixed_bps", slippage_bps=1.0)
-    bt.set_strategy(strat)
+    bt.set_strategy(SmaCrossover([btc]))   # a new object: the old one still holds the last run's prices
     stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
     ```
 
@@ -162,7 +179,8 @@ runs in the memory its bars need.
 
     ```cpp
     BacktestRunner runner(config);
-    runner.setStrategy(&strat);
+    SmaCrossover barStrat(btcId, 10, 20, Quantity::fromDouble(1.0), registry);
+    runner.setStrategy(&barStrat);
     auto result = runner.runTapeBars("data/tape", std::chrono::minutes(5), btcId);
     ```
 
@@ -244,12 +262,15 @@ is fed the tape's own trades and book records, as `run_tape` feeds it.
 === "Python"
 
     ```python
+    bt.set_strategy(SmaCrossover([btc]))
     stats = bt.run_tape_bars_on_ticks("data/tape", interval_seconds=300, symbol="BTCUSDT")
     ```
 
 === "C++"
 
     ```cpp
+    SmaCrossover tickStrat(btcId, 10, 20, Quantity::fromDouble(1.0), registry);
+    runner.setStrategy(&tickStrat);
     auto result = runner.runTapeBarsOnTicks("data/tape", std::chrono::minutes(5), btcId);
     ```
 
@@ -301,9 +322,13 @@ fills of a bar strategy that the tape can actually support.
 
 ## Output
 
+The Python run on the sample file of the repository, `docs/examples/data/btcusdt_1m.csv`, prints:
+
 ```
-Final $10245.30  return 2.45%  trades 47  Sharpe 1.23  DD 3.21%
+Final $4911.48  return -50.89%  trades 81  Sharpe -6.60  DD 50.58%
 ```
+
+The strategy trades one whole BTC on a 10,000 account, and 4,913 of the 5,089 lost are fees.
 
 ### Two stats shapes, one set of key names
 
@@ -393,7 +418,8 @@ For repeated parameter sweeps over the same data, pre-aggregate bars once and re
 
     ```python
     import numpy as np
-    bt.run_bars(
+    bt.set_strategy(SmaCrossover([btc]))
+    stats = bt.run_bars(
         start_time_ns = ts_start_arr.astype(np.int64),
         end_time_ns   = ts_end_arr.astype(np.int64),
         open  = opens,  high = highs, low = lows, close = closes, volume = vols,
@@ -406,9 +432,17 @@ For repeated parameter sweeps over the same data, pre-aggregate bars once and re
     Pre-aggregate offline with the `preagg_bars` tool, then replay via `MmapBarReplaySource`:
 
     ```cpp
-    MmapBarStorage storage("/data/BTCUSDT/bars");
-    MmapBarReplaySource source(storage, symbol_id);
-    source.replay([&](const BarEvent& ev) { strat.onBar(ev); });
+    auto tf = TimeframeId::time(std::chrono::seconds(60));
+    MmapBarReplaySource source(
+        std::make_unique<MmapBarStorage>("/data/BTCUSDT/bars"), btcId);
+    std::vector<BarEvent> bars;
+    source.replay([&](const BarEvent& ev) {   // the bars of every timeframe in the folder
+      if (ev.barType == tf.type && ev.barTypeParam == tf.param) bars.push_back(ev);
+    });
+
+    SmaCrossover barStrat(btcId, 10, 20, Quantity::fromDouble(1.0), registry);
+    runner.setStrategy(&barStrat);
+    auto result = runner.runBars(bars);
     ```
 
 ## See Also

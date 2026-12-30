@@ -110,8 +110,8 @@ These are the fields on the dict returned by `run_csv` / `run_ohlcv` / `run_bars
 | `total_trades` | Number of closed trades |
 | `net_pnl` | Realized P&L of the closed trades minus the fees of every fill, including the entry fee of a position still open at the end ([details](../reference/python/strategy.md#a-position-open-at-the-end)) |
 | `return_pct` | Total return % |
-| `sharpe_ratio` | Annualised Sharpe |
-| `sortino_ratio` | Annualised Sortino |
+| `sharpe_ratio` | Sharpe ratio over the returns between closed trades, times sqrt(252). One period is one closed trade, not one day |
+| `sortino_ratio` | Sortino ratio over the same returns, with the same factor |
 | `calmar_ratio` | Calmar ratio |
 | `max_drawdown_pct` | Worst drawdown |
 | `win_rate` | Win rate |

@@ -15,6 +15,8 @@
 
 #include <algorithm>
 #include <functional>
+#include <random>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -54,6 +56,54 @@ BacktestConfig configWithCancelLatency(int64_t latencyNs, int64_t jitterNs = 0)
   cfg.cancelAckJitterNs = jitterNs;
   cfg.cancelAckSeed = 42;
   return cfg;
+}
+
+constexpr int64_t kMs = 1'000'000;
+
+// Recordings of 1 to 20 ms, each as likely, in long runs of slow and fast.
+LatencyDistribution burstyRecording()
+{
+  std::vector<int64_t> samples;
+  for (int64_t ms = 1; ms <= 20; ++ms)
+  {
+    samples.push_back(ms * kMs);
+  }
+  auto dist = LatencyDistribution::empirical(samples);
+  dist.setBurstCorrelation(0.9);
+  return dist;
+}
+
+// Three acks of five came at once, so the median is zero.
+LatencyDistribution mostlyZeros()
+{
+  return LatencyDistribution::empirical({0, 30 * kMs, 0, 30 * kMs, 0});
+}
+
+// Submits `count` orders and cancels each, one after another. Returns how many
+// milliseconds each cancel took; 0 is done inside cancelOrder().
+std::vector<int> cancelWaits(SimulatedExecutor& exec, SimulatedClock& clock, int count)
+{
+  bool done = false;
+  exec.setOrderEventCallback([&done](const OrderEvent& ev)
+                             { done = done || ev.status == OrderEventStatus::CANCELED; });
+  std::vector<int> waits;
+  for (OrderId id = 1; id <= static_cast<OrderId>(count); ++id)
+  {
+    pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+    exec.submitOrder(limitBuy(id, 1, 99.0, 1.0));
+    done = false;
+    exec.cancelOrder(id);
+    int ms = 0;
+    while (!done && ms < 100)
+    {
+      ++ms;
+      clock.advanceTo(clock.nowNs() + DurationNs{kMs});
+      pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+    }
+    waits.push_back(ms);
+  }
+  exec.setOrderEventCallback({});
+  return waits;
 }
 }  // namespace
 
@@ -391,4 +441,99 @@ TEST(CancelLatency, AsyncCancelOfATrailingStopForgetsItsTrailingReference)
   exec.onTrade(1, Price::fromDouble(94.0), Quantity::fromDouble(1.0), true);
   ASSERT_EQ(exec.fills().size(), 1u);
   EXPECT_DOUBLE_EQ(exec.fills()[0].price.toDouble(), 94.0);
+}
+
+TEST(CancelLatency, ARunAfterResetRepeatsTheDelaysOfABurst)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithCancelLatency(0));
+  exec.setCancelAckLatencyDistribution(burstyRecording());
+
+  const auto first = cancelWaits(exec, clock, 30);
+  EXPECT_GT(std::set<int>(first.begin(), first.end()).size(), 1u);
+  exec.reset();
+  clock.reset();
+  EXPECT_EQ(cancelWaits(exec, clock, 30), first);
+}
+
+TEST(CancelLatency, ADistributionDrawnFromBeforeStartsANewSeries)
+{
+  const auto waitsWith = [](const LatencyDistribution& dist)
+  {
+    SimulatedClock clock;
+    SimulatedExecutor exec(clock);
+    exec.applyConfig(configWithCancelLatency(0));
+    exec.setCancelAckLatencyDistribution(dist);
+    return cancelWaits(exec, clock, 30);
+  };
+  auto drawnFrom = burstyRecording();
+  std::mt19937_64 rng(7);
+  for (int i = 0; i < 50; ++i)
+  {
+    drawnFrom.sample(rng);
+  }
+  EXPECT_EQ(waitsWith(drawnFrom), waitsWith(burstyRecording()));
+}
+
+TEST(CancelLatency, ARecordingOfMostlyZerosStillDelays)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithCancelLatency(0));
+  exec.setCancelAckLatencyDistribution(mostlyZeros());
+
+  const auto waits = cancelWaits(exec, clock, 200);
+  EXPECT_EQ(std::set<int>(waits.begin(), waits.end()), (std::set<int>{0, 30}))
+      << "a draw of zero cancels the order inside cancelOrder()";
+  EXPECT_NEAR(static_cast<double>(std::count(waits.begin(), waits.end(), 30)), 80.0, 40.0);
+}
+
+TEST(CancelLatency, CancelOfAnOrderOnItsWayIsNotAckedBeforeTheOrder)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithCancelLatency(0));
+  exec.setSubmitAckLatency(10 * kMs, 0);
+  exec.setCancelAckLatencyDistribution(mostlyZeros());
+
+  const auto waits = cancelWaits(exec, clock, 50);
+  EXPECT_EQ(std::set<int>(waits.begin(), waits.end()), (std::set<int>{10, 30}));
+}
+
+TEST(CancelLatency, CancelAllDrawsADelayForEachOrder)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithCancelLatency(0));
+  exec.setCancelAckLatencyDistribution(mostlyZeros());
+
+  std::set<OrderId> cancelled;
+  std::set<OrderId> pending;
+  exec.setOrderEventCallback([&](const OrderEvent& ev)
+                             {
+                               if (ev.status == OrderEventStatus::CANCELED)
+                               {
+                                 cancelled.insert(ev.order.id);
+                               }
+                               if (ev.status == OrderEventStatus::PENDING_CANCEL)
+                               {
+                                 pending.insert(ev.order.id);
+                               } });
+  pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+  for (OrderId id = 1; id <= 200; ++id)
+  {
+    exec.submitOrder(limitBuy(id, 1, 99.0, 1.0));
+  }
+  exec.cancelAllOrders(1);
+  EXPECT_EQ(cancelled.size() + pending.size(), 200u);
+  EXPECT_NEAR(static_cast<double>(pending.size()), 80.0, 40.0);
+
+  const size_t atOnce = cancelled.size();
+  clock.advanceTo(clock.nowNs() + DurationNs{29 * kMs});
+  pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+  EXPECT_EQ(cancelled.size(), atOnce);
+  clock.advanceTo(clock.nowNs() + DurationNs{1 * kMs});
+  pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+  EXPECT_EQ(cancelled.size(), 200u);
 }

@@ -11,11 +11,11 @@
 #include "lrvx/execution/order_price_rule.h"
 #include "lrvx/strategy/strategy.h"
 #include "lrvx/testing/comma_locale.h"
+#include "support/file_size_cap.h"
 
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
-#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -24,15 +24,12 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
-
-#ifndef _WIN32
-#include <sys/resource.h>
-#endif
 
 using namespace lrvx;
 
@@ -1753,36 +1750,7 @@ TEST(SymbolRegistryTest, AnExplicitIdHeldByAnotherSymbolIsRefused)
 }
 
 #ifndef _WIN32
-namespace
-{
-
-// Caps the size of any file this process writes while it lives, so a write
-// past the cap fails the way a full disk fails it.
-class FileSizeCap
-{
- public:
-  explicit FileSizeCap(rlim_t bytes)
-  {
-    _oldHandler = std::signal(SIGXFSZ, SIG_IGN);
-    getrlimit(RLIMIT_FSIZE, &_old);
-    rlimit capped = _old;
-    capped.rlim_cur = bytes;
-    _set = setrlimit(RLIMIT_FSIZE, &capped) == 0;
-  }
-  ~FileSizeCap()
-  {
-    setrlimit(RLIMIT_FSIZE, &_old);
-    std::signal(SIGXFSZ, _oldHandler);
-  }
-  bool set() const { return _set; }
-
- private:
-  rlimit _old{};
-  void (*_oldHandler)(int){SIG_DFL};
-  bool _set{false};
-};
-
-}  // namespace
+using lrvx::test_support::FileSizeCap;
 
 // A save that cannot finish says so and leaves the file that was there. It
 // used to open the target for writing first, so a failed save had already
@@ -2045,3 +2013,128 @@ TEST(SymbolRegistryTest, ASaveUnderALongFileName)
   std::filesystem::remove_all(dir);
 }
 #endif
+
+namespace
+{
+
+// Two linked symbols, with the ids 1 and 2.
+void registerLinkedPair(SymbolRegistry& reg)
+{
+  const std::vector<SymbolId> btc{reg.registerSymbol("binance", "BTCUSDT"),
+                                  reg.registerSymbol("bybit", "BTCUSDT")};
+  reg.mapEquivalentSymbols(btc);
+  ASSERT_EQ(reg.getEquivalentSymbols(1).size(), 2u);
+  ASSERT_EQ(reg.getEquivalentSymbols(2).size(), 2u);
+}
+
+// Two symbols under the same ids that nothing links.
+void registerUnrelatedPair(SymbolRegistry& reg)
+{
+  reg.registerSymbol("binance", "SOLUSDT");
+  reg.registerSymbol("binance", "DOGEUSDT");
+}
+
+std::vector<SymbolId> registerOnExchanges(SymbolRegistry& reg, int count)
+{
+  std::vector<SymbolId> group;
+  for (int i = 0; i < count; ++i)
+  {
+    group.push_back(reg.registerSymbol("exchange" + std::to_string(i), "BTCUSDT"));
+  }
+  return group;
+}
+
+}  // namespace
+
+TEST(SymbolRegistryTest, LoadFromFileRemovesEquivalentLinks)
+{
+  const auto path = std::filesystem::temp_directory_path() / "test_registry_links.json";
+  SymbolRegistry saved;
+  registerUnrelatedPair(saved);
+  ASSERT_TRUE(saved.saveToFile(path));
+
+  SymbolRegistry reg;
+  registerLinkedPair(reg);
+  ASSERT_TRUE(reg.loadFromFile(path));
+  std::filesystem::remove(path);
+
+  ASSERT_EQ(reg.getSymbolInfo(1)->symbol, "SOLUSDT");
+  EXPECT_TRUE(reg.getEquivalentSymbols(1).empty());
+  EXPECT_TRUE(reg.getEquivalentSymbols(2).empty());
+}
+
+TEST(SymbolRegistryTest, DeserializeRemovesEquivalentLinks)
+{
+  SymbolRegistry saved;
+  registerUnrelatedPair(saved);
+
+  SymbolRegistry reg;
+  registerLinkedPair(reg);
+  ASSERT_TRUE(reg.deserialize(saved.serialize()));
+
+  ASSERT_EQ(reg.getSymbolInfo(1)->symbol, "SOLUSDT");
+  EXPECT_TRUE(reg.getEquivalentSymbols(1).empty());
+  EXPECT_TRUE(reg.getEquivalentSymbols(2).empty());
+}
+
+// A failed load empties the registry, so the ids are handed out again and must
+// not come with the old links.
+TEST(SymbolRegistryTest, FailedLoadRemovesEquivalentLinks)
+{
+  const auto path = std::filesystem::temp_directory_path() / "test_registry_links_bad.json";
+  std::ofstream(path) << "not a registry";
+  {
+    SymbolRegistry reg;
+    registerLinkedPair(reg);
+    ASSERT_FALSE(reg.loadFromFile(path));
+    registerUnrelatedPair(reg);
+    EXPECT_TRUE(reg.getEquivalentSymbols(1).empty());
+    EXPECT_TRUE(reg.getEquivalentSymbols(2).empty());
+  }
+  std::filesystem::remove(path);
+  {
+    SymbolRegistry reg;
+    registerLinkedPair(reg);
+    ASSERT_FALSE(reg.deserialize(std::vector<std::byte>(16)));
+    registerUnrelatedPair(reg);
+    EXPECT_TRUE(reg.getEquivalentSymbols(1).empty());
+    EXPECT_TRUE(reg.getEquivalentSymbols(2).empty());
+  }
+}
+
+TEST(SymbolRegistryTest, EquivalentGroupHoldsUpToTheLimit)
+{
+  SymbolRegistry reg;
+  const auto group = registerOnExchanges(reg, SymbolRegistry::kMaxEquivalentsPerSymbol);
+  reg.mapEquivalentSymbols(group);
+  for (const SymbolId id : group)
+  {
+    const auto linked = reg.getEquivalentSymbols(id);
+    EXPECT_TRUE(std::equal(linked.begin(), linked.end(), group.begin(), group.end()));
+  }
+}
+
+TEST(SymbolRegistryTest, EquivalentGroupOverTheLimitIsRefusedWhole)
+{
+  SymbolRegistry reg;
+  const auto group = registerOnExchanges(reg, SymbolRegistry::kMaxEquivalentsPerSymbol + 1);
+  const std::vector<SymbolId> pair{group[0], group[1]};
+  reg.mapEquivalentSymbols(pair);
+
+  std::string message;
+  try
+  {
+    reg.mapEquivalentSymbols(group);
+  }
+  catch (const std::length_error& e)
+  {
+    message = e.what();
+  }
+  EXPECT_NE(message.find("at most 8 symbols, got 9"), std::string::npos) << message;
+
+  EXPECT_EQ(reg.getEquivalentSymbols(group[0]).size(), 2u);
+  for (size_t i = 2; i < group.size(); ++i)
+  {
+    EXPECT_TRUE(reg.getEquivalentSymbols(group[i]).empty());
+  }
+}

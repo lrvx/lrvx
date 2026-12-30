@@ -51,7 +51,7 @@ public:
 | Field             | Type                 | Description                           |
 |-------------------|----------------------|---------------------------------------|
 | data_dir          | `filesystem::path`   | Directory containing segments         |
-| num_threads       | `uint32_t`           | Thread count (0 = hardware threads)   |
+| num_threads       | `uint32_t`           | Most threads that read segments at once (0 = hardware threads); see [Threads and exceptions](#threads-and-exceptions) |
 | prefetch_segments | `size_t`             | Segments to prefetch ahead            |
 | event_buffer_size | `size_t`             | Events per segment buffer             |
 | from_ns           | `optional<int64_t>`  | Start timestamp filter                |
@@ -184,6 +184,18 @@ flowchart TB
 * **`sort_output = false`.** Each segment's events in its stored order, segments in whatever order the workers finish; no ordering promise.
 
 `forEachBatch` and `mapSegments` hand each segment's events over in stored order. With `from_ns` set, a `Sorted` segment is entered at its last index entry strictly below `from_ns`.
+
+## Threads and exceptions
+
+`forEach`, `forEachBatch` and `mapSegments` read segments on at most `numThreads()` threads. A thread that is done with a segment takes the next one, so with `sort_output = false` no more than `numThreads()` segments are in memory at a time.
+
+`forEach` never runs two calls of its callback at once. `forEachBatch` and `mapSegments` call theirs from every thread, up to `numThreads()` calls at the same time.
+
+An exception from the callback, or from reading a segment, reaches the caller of `forEach`, `forEachBatch` or `mapSegments`:
+
+* No new segment is started and the callback is not called again. Calls of `forEachBatch` and `mapSegments` that are already running on other threads finish first.
+* All threads have finished when the exception arrives.
+* When several threads throw, the first exception is the one that arrives.
 
 ## Notes
 

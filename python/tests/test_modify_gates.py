@@ -27,7 +27,8 @@ GATES = [("kill", "kill switch", "kill_switch"),
 EACH_GATE = pytest.mark.parametrize("gate,name,token", GATES, ids=[g[0] for g in GATES])
 
 SEEN_FIELDS = ("order_id", "symbol", "side", "order_type", "price", "quantity", "trigger_price",
-               "trailing_offset", "trailing_bps", "new_price", "new_quantity")
+               "trailing_offset", "trailing_bps", "new_price", "new_quantity",
+               "time_in_force", "reduce_only", "post_only")
 
 
 class Gates:
@@ -271,6 +272,10 @@ PLACED = [
                  dict(side="sell", order_type="trailing_stop", price=0.0, trigger_price=0.0,
                       trailing_bps=500),
                  dict(trigger_price=91.0), id="trailing-stop-percent"),
+    pytest.param(lambda s: s.limit_buy(90.0, 3.0, tif="post_only"), 91.0,
+                 dict(side="buy", order_type="limit", price=90.0, trigger_price=0.0,
+                      time_in_force="post_only", post_only=True),
+                 dict(price=91.0), id="post-only-limit"),
 ]
 
 
@@ -288,7 +293,8 @@ def test_the_gates_see_a_new_order_and_then_the_order_it_would_become(host, plac
     ], gates)
 
     want = dict(dict(order_id=run.strategy.results[0], symbol=run.symbol, quantity=3.0,
-                     trailing_offset=0.0, trailing_bps=0, new_price=0.0, new_quantity=0.0),
+                     trailing_offset=0.0, trailing_bps=0, new_price=0.0, new_quantity=0.0,
+                     time_in_force="gtc", reduce_only=False, post_only=False),
                 **placed)
     assert shown[0] == [(g, want) for g in ("kill", "validator", "risk")]
     want = dict(want, quantity=4.0, **moved)

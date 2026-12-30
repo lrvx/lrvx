@@ -489,6 +489,10 @@ extern "C"
     double range_lower;
     double range_upper;
     double liquidity;
+    /* What LrvxOrder.time_in_force and LrvxOrder.flags hold for the order the
+     * signal places. 0 on a signal that places none. */
+    uint8_t time_in_force;
+    uint8_t flags;
   } LrvxSignal;
 
 /* LRVX_SIGNAL_TYPE_* is the code space used ONLY by LrvxSignal.order_type
@@ -1059,8 +1063,7 @@ extern "C"
   //
   // The strategy that issued the order (its id is order_id >> 32) receives
   // the event, and the second leg of an OCO goes to the strategy of its
-  // first leg while the pair is on record (report a leg's events before
-  // lrvx_runner_order_closed). An id no attached strategy issued goes to
+  // first leg. An id no attached strategy issued goes to
   // every strategy subscribed to the symbol and counts in no position. Runs
   // the callbacks on the calling thread. A status, side or order type
   // outside its range is refused: nothing is delivered and the reason is in

@@ -13,6 +13,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <random>
+#include <set>
+#include <vector>
+
 using namespace lrvx;
 
 namespace
@@ -49,6 +54,54 @@ BacktestConfig configWithReplaceLatency(int64_t latencyNs, int64_t jitterNs = 0)
   cfg.replaceAckJitterNs = jitterNs;
   cfg.cancelAckSeed = 42;
   return cfg;
+}
+
+constexpr int64_t kMs = 1'000'000;
+
+// Recordings of 1 to 20 ms, each as likely, in long runs of slow and fast.
+LatencyDistribution burstyRecording()
+{
+  std::vector<int64_t> samples;
+  for (int64_t ms = 1; ms <= 20; ++ms)
+  {
+    samples.push_back(ms * kMs);
+  }
+  auto dist = LatencyDistribution::empirical(samples);
+  dist.setBurstCorrelation(0.9);
+  return dist;
+}
+
+// Three acks of five came at once, so the median is zero.
+LatencyDistribution mostlyZeros()
+{
+  return LatencyDistribution::empirical({0, 30 * kMs, 0, 30 * kMs, 0});
+}
+
+// Submits `count` orders and replaces each, one after another. Returns how many
+// milliseconds each replacement took; 0 is done inside replaceOrder().
+std::vector<int> replaceWaits(SimulatedExecutor& exec, SimulatedClock& clock, int count)
+{
+  bool done = false;
+  exec.setOrderEventCallback([&done](const OrderEvent& ev)
+                             { done = done || ev.status == OrderEventStatus::REPLACED; });
+  std::vector<int> waits;
+  for (OrderId id = 1; id <= static_cast<OrderId>(count); ++id)
+  {
+    pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+    exec.submitOrder(limitBuy(id, 1, 99.0, 1.0));
+    done = false;
+    exec.replaceOrder(id, limitBuy(id, 1, 99.5, 1.0));
+    int ms = 0;
+    while (!done && ms < 100)
+    {
+      ++ms;
+      clock.advanceTo(clock.nowNs() + DurationNs{kMs});
+      pushBook(exec, 1, 100.0, 5.0, 101.0, 5.0);
+    }
+    waits.push_back(ms);
+  }
+  exec.setOrderEventCallback({});
+  return waits;
 }
 }  // namespace
 
@@ -251,4 +304,62 @@ TEST(ReplaceInFlight, LateReplaceAfterFillIsDroppedWithNoListener)
   ASSERT_NE(now, nullptr);
   EXPECT_DOUBLE_EQ(now->price.toDouble(), 98.0);
   EXPECT_DOUBLE_EQ(now->quantity.toDouble(), 1.0);
+}
+
+TEST(ReplaceInFlight, ARunAfterResetRepeatsTheDelaysOfABurst)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithReplaceLatency(0));
+  exec.setReplaceAckLatencyDistribution(burstyRecording());
+
+  const auto first = replaceWaits(exec, clock, 30);
+  EXPECT_GT(std::set<int>(first.begin(), first.end()).size(), 1u);
+  exec.reset();
+  clock.reset();
+  EXPECT_EQ(replaceWaits(exec, clock, 30), first);
+}
+
+TEST(ReplaceInFlight, ADistributionDrawnFromBeforeStartsANewSeries)
+{
+  const auto waitsWith = [](const LatencyDistribution& dist)
+  {
+    SimulatedClock clock;
+    SimulatedExecutor exec(clock);
+    exec.applyConfig(configWithReplaceLatency(0));
+    exec.setReplaceAckLatencyDistribution(dist);
+    return replaceWaits(exec, clock, 30);
+  };
+  auto drawnFrom = burstyRecording();
+  std::mt19937_64 rng(7);
+  for (int i = 0; i < 50; ++i)
+  {
+    drawnFrom.sample(rng);
+  }
+  EXPECT_EQ(waitsWith(drawnFrom), waitsWith(burstyRecording()));
+}
+
+TEST(ReplaceInFlight, ARecordingOfMostlyZerosStillDelays)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithReplaceLatency(0));
+  exec.setReplaceAckLatencyDistribution(mostlyZeros());
+
+  const auto waits = replaceWaits(exec, clock, 200);
+  EXPECT_EQ(std::set<int>(waits.begin(), waits.end()), (std::set<int>{0, 30}))
+      << "a draw of zero replaces the order inside replaceOrder()";
+  EXPECT_NEAR(static_cast<double>(std::count(waits.begin(), waits.end(), 30)), 80.0, 40.0);
+}
+
+TEST(ReplaceInFlight, ReplacementOfAnOrderOnItsWayIsNotAckedBeforeTheOrder)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  exec.applyConfig(configWithReplaceLatency(0));
+  exec.setSubmitAckLatency(10 * kMs, 0);
+  exec.setReplaceAckLatencyDistribution(mostlyZeros());
+
+  const auto waits = replaceWaits(exec, clock, 50);
+  EXPECT_EQ(std::set<int>(waits.begin(), waits.end()), (std::set<int>{10, 30}));
 }

@@ -35,11 +35,20 @@ A worked example (Python):
 import lrvx
 
 exec = lrvx.SimulatedExecutor()
+# Queue position needs a queue model and a book to count the queue in.
+exec.set_queue_model("full", 8)
 # 1ms refresh delay (most venues are instant; leave at 0 for those).
 exec.set_iceberg_refresh_latency(1_000_000)
+exec.on_book_snapshot(1, [(50000.0, 3.0), (49999.0, 5.0)],   # bids
+                      [(50001.0, 5.0)])                      # asks
 exec.submit_iceberg(order_id=1, side="buy", price=50000.0,
                      total_quantity=20.0, visible_quantity=2.0)
 ```
+
+The default queue model is `"none"`: nobody waits in a queue, and without a
+refresh latency the first print at the price fills the whole iceberg, however
+small the print is. The slice-by-slice fills and the priority modes below need
+`set_queue_model` and book snapshots.
 
 ## Behaviour the simulator guarantees
 

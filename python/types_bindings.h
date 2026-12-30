@@ -11,6 +11,7 @@
 #include "lrvx/strategy/signal.h"
 
 #include <cstdint>
+#include <iterator>
 #include <string>
 
 namespace
@@ -28,6 +29,13 @@ struct PyTradeData
   int64_t exchange_ts_ns{0};
 };
 
+// The name the Python side knows a TimeInForce code by.
+inline const char* timeInForceName(uint8_t code)
+{
+  static constexpr const char* kNames[] = {"gtc", "ioc", "fok", "gtd", "post_only"};
+  return code < std::size(kNames) ? kNames[code] : "unknown";
+}
+
 struct PySignal
 {
   uint64_t order_id{0};
@@ -44,6 +52,11 @@ struct PySignal
   double range_lower{0.0};
   double range_upper{0.0};
   double liquidity{0.0};
+  std::string time_in_force{"gtc"};
+  bool reduce_only{false};
+  // True for either way of asking for a maker-only order: the flag, or the
+  // time in force "post_only".
+  bool post_only{false};
 };
 
 // The engine spells the take-profit types out; Python has always read tp_*.
@@ -75,6 +88,14 @@ inline PyTradeData toPyTrade(const lrvx::TradeEvent& event, const std::string& s
   return pt;
 }
 
+inline void setOrderFlags(PySignal& ps, uint8_t timeInForce, bool reduceOnly, bool postOnly)
+{
+  ps.time_in_force = timeInForceName(timeInForce);
+  ps.reduce_only = reduceOnly;
+  ps.post_only =
+      postOnly || timeInForce == static_cast<uint8_t>(lrvx::TimeInForce::POST_ONLY);
+}
+
 inline PySignal pySignalFromCxx(const lrvx::Signal& s)
 {
   PySignal ps{};
@@ -92,6 +113,7 @@ inline PySignal pySignalFromCxx(const lrvx::Signal& s)
   ps.range_lower = s.priceLower.toDouble();
   ps.range_upper = s.priceUpper.toDouble();
   ps.liquidity = s.liquidity.toDouble();
+  setOrderFlags(ps, static_cast<uint8_t>(s.timeInForce), s.reduceOnly, s.postOnly);
   return ps;
 }
 

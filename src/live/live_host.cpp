@@ -113,9 +113,7 @@ void LiveHost::stopSubsystems()
 
 std::optional<SubscriberId> LiveHost::ownerOf(OrderId id) const
 {
-  // An order id is (subscriber id << 32) + n.
-  const OrderId issued = _signals.orders().firstLegOf(id).value_or(id);
-  const auto owner = static_cast<SubscriberId>(issued >> 32);
+  const SubscriberId owner = _signals.orders().issuerOf(id);
   return _positions.contains(owner) ? std::optional<SubscriberId>{owner} : std::nullopt;
 }
 

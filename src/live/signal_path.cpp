@@ -102,10 +102,14 @@ void SignalPath::setStorageSink(Observer observer)
 
 void SignalPath::setExecutor(const std::shared_ptr<IOrderExecutor>& executor)
 {
-  std::shared_ptr<IOrderExecutor> previous;
-  _orders.changeExecutor(executor != nullptr,
-                         [&]
-                         { previous = _executor.exchange(executor); });
+  std::shared_ptr<IOrderExecutor> previous = _executor.get();
+  // Attached once more, an executor still knows the orders on record.
+  if (previous != executor)
+  {
+    _orders.changeExecutor(executor != nullptr,
+                           [&]
+                           { previous = _executor.exchange(executor); });
+  }
   _executor.settle();
 }
 
@@ -341,7 +345,7 @@ void SignalPath::sendToExecutor(const Signal& signal, const std::optional<Order>
       // signal's id and price, the second takes an id from the runner's own
       // block and the signal's second price.
       OCOParams oco{.order1 = firstOcoLeg(signal), .order2 = firstOcoLeg(signal)};
-      oco.order2.id = _orders.nextLegId();
+      oco.order2.id = _orders.nextLegId(signal.orderId);
       oco.order2.price = signal.triggerPrice;
       if (restsOnTheVenue(signal))
       {

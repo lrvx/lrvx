@@ -123,6 +123,13 @@ static std::vector<OhlcvBar> arraysToOhlcv(contiguous_i64 timestamps, contiguous
                                            contiguous_f64 close, contiguous_f64 volume)
 {
   auto n = timestamps.size();
+  // The bar count comes from the timestamps, so a shorter column would be
+  // read past its end.
+  for (const auto& column : {open, high, low, close, volume})
+  {
+    checkSameSize(static_cast<size_t>(column.size()), static_cast<size_t>(n),
+                  "ts/open/high/low/close/volume must have the same length");
+  }
   std::vector<OhlcvBar> bars(n);
   auto ts = timestamps.unchecked<1>();
   auto o = open.unchecked<1>();
@@ -376,10 +383,10 @@ class Engine
           "Provide one of them as an int64 array of nanosecond timestamps.");
     }
 
-    std::string sym = symbol.empty() ? "default" : symbol;
-    auto& sd = getOrCreate(sym);
-    sd.bars = arraysToOhlcv(timestamps, get("open"), get("high"), get("low"), get("close"),
-                            get("volume"));
+    // Read before getOrCreate: a refused call adds no symbol.
+    auto bars = arraysToOhlcv(timestamps, get("open"), get("high"), get("low"), get("close"),
+                              get("volume"));
+    getOrCreate(symbol.empty() ? "default" : symbol).bars = std::move(bars);
   }
 
   void loadDf(py::object df, const std::string& symbol = "")
@@ -404,10 +411,9 @@ class Engine
     auto col = [&](const char* key) -> contiguous_f64
     { return df.attr("__getitem__")(key).attr("values").cast<contiguous_f64>(); };
 
-    std::string sym = symbol.empty() ? "default" : symbol;
-    auto& sd = getOrCreate(sym);
-    sd.bars = arraysToOhlcv(timestamps, col("open"), col("high"), col("low"), col("close"),
-                            col("volume"));
+    auto bars = arraysToOhlcv(timestamps, col("open"), col("high"), col("low"), col("close"),
+                              col("volume"));
+    getOrCreate(symbol.empty() ? "default" : symbol).bars = std::move(bars);
   }
 
   // -- Accessors --
@@ -503,12 +509,26 @@ class Engine
       }
     }
 
-    // Sort signals by time
-    std::vector<size_t> sigOrder(sigs.size());
-    std::iota(sigOrder.begin(), sigOrder.end(), 0);
-    std::sort(sigOrder.begin(), sigOrder.end(),
-              [&](size_t a, size_t b)
-              { return sigs[a].timestamp_ns < sigs[b].timestamp_ns; });
+    // Signals in time order, those of one moment in the order they were added
+    const auto earlier = [](const auto& a, const auto& b)
+    { return a.timestamp_ns < b.timestamp_ns; };
+    if (!std::is_sorted(sigs.begin(), sigs.end(), earlier))
+    {
+      std::stable_sort(sigs.begin(), sigs.end(), earlier);
+    }
+
+    // A signal is sent on the first bar of its own symbol that is not earlier
+    // than the signal, so a symbol trades the same alone and next to others.
+    struct SignalQueue
+    {
+      std::vector<size_t> signals;
+      size_t next{0};
+    };
+    std::map<uint32_t, SignalQueue> queues;
+    for (size_t i = 0; i < sigs.size(); ++i)
+    {
+      queues[sigs[i].symbol_id].signals.push_back(i);
+    }
 
     // Merge all bars across symbols by timestamp
     std::vector<MergedBar> merged;
@@ -519,15 +539,15 @@ class Engine
         merged.push_back({bar.timestamp_ns, bar.close_raw, sd.id});
       }
     }
-    std::sort(merged.begin(), merged.end(),
-              [](const MergedBar& a, const MergedBar& b)
-              { return a.timestamp_ns < b.timestamp_ns; });
+    if (!std::is_sorted(merged.begin(), merged.end(), earlier))
+    {
+      std::stable_sort(merged.begin(), merged.end(), earlier);
+    }
 
     // Execute
     SimulatedClock clock;
     SimulatedExecutor executor(clock);
     OrderId nextOrderId = 1;
-    size_t sigIdx = 0;
     std::map<uint32_t, int64_t> lastClose;
 
     for (const auto& mb : merged)
@@ -536,10 +556,11 @@ class Engine
       executor.onBar(mb.symbol_id, Price::fromRaw(mb.close_raw));
       lastClose[mb.symbol_id] = mb.close_raw;
 
-      while (sigIdx < sigs.size() &&
-             sigs[sigOrder[sigIdx]].timestamp_ns <= mb.timestamp_ns)
+      auto& queue = queues[mb.symbol_id];
+      while (queue.next < queue.signals.size() &&
+             sigs[queue.signals[queue.next]].timestamp_ns <= mb.timestamp_ns)
       {
-        const auto& sig = sigs[sigOrder[sigIdx]];
+        const auto& sig = sigs[queue.signals[queue.next]];
         Order order{.id = nextOrderId++,
                     .side = sig.side == 0 ? Side::BUY : Side::SELL,
                     .price = Price::fromRaw(sig.price_raw),
@@ -547,7 +568,7 @@ class Engine
                     .type = sig.order_type == 0 ? OrderType::MARKET : OrderType::LIMIT,
                     .symbol = sig.symbol_id};
         executor.submitOrder(order);
-        ++sigIdx;
+        ++queue.next;
       }
     }
 

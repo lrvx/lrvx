@@ -59,22 +59,47 @@ same shape.
 pool = dex.from_evm_pool("0x88e6...5640", usdc, weth, rpc, kind="v3", fee="0.05%")
 pool.spot_price       # read from slot0() + liquidity()
 
-# v2 reads getReserves(); pass the tokens in on-chain order (they carry the decimals).
-v2 = dex.from_evm_pool("0xB4e1...c0Dc", weth, usdc, rpc, kind="v2", fee="0.30%")
+# v2 reads getReserves(). In this pool token0 is USDC too.
+v2 = dex.from_evm_pool("0xB4e1...c0Dc", usdc, weth, rpc, kind="v2", fee="0.30%")
 ```
 
-Turn a block range of swaps into a backtest in one call:
+Pass the tokens in the pool's on-chain order: `token0()`, then `token1()`. They carry the
+decimals, and a wrong order gives an absurd price, not an error. `spot_price` is token1 per
+token0, so both pools above are priced in WETH per USDC.
+
+`tape_from_evm_logs` turns the v2 swap logs of a block range into a tape. The replay starts
+from the reserves of the pool you pass, and `from_evm_pool` reads the latest block. For a
+past range, read the pool one block before the range:
 
 ```python
-tape = dex.tape_from_evm_logs(pool, rpc, from_block=19_000_000, to_block=19_000_500,
+def rpc_at(block):
+    """The same rpc, with every eth_call read at `block`."""
+    def call(method, params):
+        if method == "eth_call":
+            params = [params[0], hex(block)]
+        return rpc(method, params)
+    return call
+
+start = dex.from_evm_pool("0xB4e1...c0Dc", usdc, weth, rpc_at(18_999_999),
+                          kind="v2", fee="0.30%")
+tape = dex.tape_from_evm_logs(start, rpc, from_block=19_000_000, to_block=19_000_500,
                               address="0xB4e1...c0Dc")
 bt = tape.replay()    # the price / reserves / IL table from "Backtest an LP position"
 ```
+
+An old block needs an endpoint that serves historical state (an archive node).
 
 On Solana, `tape_from_solana` reads each transaction's vault balance deltas — the amount
 in and out and the direction come straight from the pre/post token balances, so it is
 venue-agnostic and exact.
 
 ```python
-tape = dex.tape_from_solana(pool, signatures, rpc, vault0=base_vault, vault1=quote_vault)
+found = rpc("getSignaturesForAddress", [pool_address, {"limit": 1000}])
+signatures = [s["signature"] for s in found]    # from new to old
+tape = dex.tape_from_solana(ray, signatures, rpc, vault0=base_vault, vault1=quote_vault)
 ```
+
+Pass the signatures as the node lists them, from new to old. The tape has the swaps from
+old to new. Don't sort them by time: a block time is in whole seconds, so several swaps
+can share one. A transaction with several swaps in the pool gives one swap with the total
+amounts.

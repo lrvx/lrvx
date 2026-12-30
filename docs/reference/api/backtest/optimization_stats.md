@@ -104,12 +104,22 @@ an independent resample.
 
 **Example:**
 ```cpp
-// Compare two parameter configurations
-std::vector<double> configA = {1.2, 1.5, 1.3};
-std::vector<double> configB = {0.8, 0.9, 0.7};
-double pValue = Stats::permutationTest(configA, configB);
-// pValue < 0.05 suggests significant difference
+// Returns of the bars in the position against the returns of the other bars.
+// Take both from a period the parameters were not chosen on.
+std::vector<double> inPosition, flat;
+for (size_t i = 0; i < returns.size(); ++i) {
+  (signal[i] ? inPosition : flat).push_back(returns[i]);
+}
+double pValue = Stats::permutationTest(inPosition, flat);
+// A small pValue: the bars in the position differ from the other bars by
+// more than a random split of the same returns would.
 ```
+
+The groups must be independent samples. Scores from one sweep are not: every
+configuration trades the same prices, and groups picked by score differ by
+construction. Comparing the best configurations with the worst ones gives a
+small p-value on pure noise. For a choice made out of many configurations use
+the [robustness statistics](#robustness-statistics-lrvxstats) below.
 
 ### correlation
 
@@ -154,7 +164,8 @@ also gives the same numbers with every C++ standard library.
 ```cpp
 auto sharpes = extractMetric(results, RankMetric::SharpeRatio);
 auto ci = Stats::bootstrapCI(sharpes, 0.95);
-// ci.lower, ci.median, ci.upper
+// ci.lower, ci.median, ci.upper: the mean Sharpe over the grid, not the
+// Sharpe ratio of one configuration
 ```
 
 ### printSummary
@@ -192,21 +203,19 @@ Stats::printSummary(results);
 // Full report
 Stats::generateReport(results, "optimization_report.md");
 
-// Statistical analysis
+// How the scores are spread over the grid. This describes the sweep; it is
+// not a confidence interval for the best configuration.
 auto sharpes = extractMetric(results, RankMetric::SharpeRatio);
-auto ci = Stats::bootstrapCI(sharpes);
-std::cout << "95% CI: [" << ci.lower << ", " << ci.upper << "]\n";
+std::cout << "mean Sharpe " << detail::mean(sharpes)
+          << ", stddev " << detail::stddev(sharpes) << "\n";
 
-// Compare top vs bottom half
-auto ranked = optimizer.rankResults(results, RankMetric::SharpeRatio);
-size_t mid = ranked.size() / 2;
-std::vector<double> topHalf, bottomHalf;
-for (size_t i = 0; i < mid; ++i) {
-  topHalf.push_back(ranked[i].sharpeRatio());
-  bottomHalf.push_back(ranked[mid + i].sharpeRatio());
-}
-double pValue = Stats::permutationTest(topHalf, bottomHalf);
+// Whether two metrics rank the grid alike
+auto returns = extractMetric(results, RankMetric::TotalReturn);
+std::cout << "Sharpe vs return: " << Stats::correlation(sharpes, returns) << "\n";
 ```
+
+Whether the best configuration is more than the luckiest of the sweep is a
+question for the statistics below.
 
 ## Robustness statistics (`lrvx/stats/`)
 

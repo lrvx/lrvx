@@ -2945,6 +2945,14 @@ class Signal:
     def order_id(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
+    def post_only(self) -> bool:
+        """
+        The order may only rest, never take. True as well when time_in_force is "post_only".
+        """
+    @post_only.setter
+    def post_only(self, arg0: bool) -> None:
+        ...
+    @property
     def price(self) -> float:
         ...
     @price.setter
@@ -2969,10 +2977,26 @@ class Signal:
     def range_upper(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def reduce_only(self) -> bool:
+        """
+        The order may only make the position smaller. close_position() sets it.
+        """
+    @reduce_only.setter
+    def reduce_only(self, arg0: bool) -> None:
+        ...
+    @property
     def symbol(self) -> int:
         ...
     @symbol.setter
     def symbol(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def time_in_force(self) -> str:
+        """
+        "gtc", "ioc", "fok", "gtd" or "post_only". "gtc" on a signal that places no order.
+        """
+    @time_in_force.setter
+    def time_in_force(self, arg0: str) -> None:
         ...
     @property
     def trailing_bps(self) -> int:

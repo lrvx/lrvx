@@ -44,11 +44,11 @@ was never marked is valued at entry and realises nothing, which is how
 it was already valued in every aggregate.
 
 ```python
-acct = lrvx.Account(account_id=42, equity=1_000_000.0)
-acct.open_position(symbol=1, quantity=2.5, entry_price=30_000.0)
-acct.set_mark(1, 31_234.5678)
-acct.close_position(1)
-acct.equity()  # 1_003_086.4195
+other = lrvx.Account(account_id=43, equity=1_000_000.0)
+other.open_position(symbol=1, quantity=2.5, entry_price=30_000.0)
+other.set_mark(1, 31_234.5678)
+other.close_position(1)
+other.equity()  # 1_003_086.4195
 ```
 
 ## Cross-margin liquidation
@@ -73,7 +73,7 @@ liq.attach_account(acct)
 # Atomic multi-symbol update; engine walks every attached
 # account once it has fresh marks for every position.
 out = liq.on_marks([(1, 47_000.0), (2, 2_800.0)], ts_ns=now)
-print(out["liquidations_count"])
+print(out["liquidations_count"])  # 1: symbol 1 is closed, the rest passes the check
 ```
 
 ### Stale-mark guard

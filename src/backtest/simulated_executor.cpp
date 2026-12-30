@@ -317,6 +317,9 @@ void SimulatedExecutor::reset()
   _compositeLogic = CompositeOrderLogic{0};
   _compositeLogic.setExecutor(this);
   _cancelAckRng.seed(_cancelAckSeed);
+  _submitAckDist.restart();
+  _cancelAckDist.restart();
+  _replaceAckDist.restart();
   _icebergJitterRng.seed(_icebergJitterSeed);
   if (_hasRateLimit)
   {
@@ -412,16 +415,19 @@ void SimulatedExecutor::setReplaceAckLatency(int64_t latencyNs, int64_t jitterNs
 void SimulatedExecutor::setSubmitAckLatencyDistribution(const LatencyDistribution& dist)
 {
   _submitAckDist = dist;
+  _submitAckDist.restart();
 }
 
 void SimulatedExecutor::setCancelAckLatencyDistribution(const LatencyDistribution& dist)
 {
   _cancelAckDist = dist;
+  _cancelAckDist.restart();
 }
 
 void SimulatedExecutor::setReplaceAckLatencyDistribution(const LatencyDistribution& dist)
 {
   _replaceAckDist = dist;
+  _replaceAckDist.restart();
 }
 
 bool SimulatedExecutor::applyLatencyProfile(const char* name)
@@ -1212,7 +1218,8 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
   }
 
   const PendingSubmission* inFlight = findInFlight(orderId);
-  if (_cancelAckDist.medianNs() <= 0 && inFlight == nullptr)
+  const int64_t ackNs = sampleAck(_cancelAckDist);
+  if (ackNs <= 0 && inFlight == nullptr)
   {
     finishOrder(*live, OrderEventStatus::CANCELED);
     return;
@@ -1220,7 +1227,7 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
   // The order stays where it is until the ack, so it can still fill in the
   // race window. The cancel of an order on its way to the venue reaches it
   // after the order does.
-  int64_t ackAtNs = _clock.nowNs().raw() + sampleAck(_cancelAckDist);
+  int64_t ackAtNs = _clock.nowNs().raw() + ackNs;
   if (inFlight != nullptr)
   {
     ackAtNs = std::max(ackAtNs, inFlight->ackAtNs);
@@ -1281,7 +1288,7 @@ void SimulatedExecutor::sendCancelAll(const std::vector<OrderId>& orderIds,
                                       std::vector<Order> cancelled)
 {
   std::vector<OrderId> acknowledged;
-  if (_cancelAckDist.medianNs() > 0)
+  if (!_cancelAckDist.isInstant())
   {
     acknowledged = orderIds;
   }
@@ -1417,14 +1424,15 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
                          .untriggered = untriggered,
                          .filledSince = filledSince};
   const PendingSubmission* inFlight = findInFlight(oldOrderId);
-  if (_replaceAckDist.medianNs() <= 0 && inFlight == nullptr)
+  const int64_t ackNs = sampleAck(_replaceAckDist);
+  if (ackNs <= 0 && inFlight == nullptr)
   {
     applyReplace(replace, /*acknowledged=*/false);
     return;
   }
   // The original stays in force until the ack, and can still fill or trigger
   // in the race window.
-  replace.ackAtNs = _clock.nowNs().raw() + sampleAck(_replaceAckDist);
+  replace.ackAtNs = _clock.nowNs().raw() + ackNs;
   if (inFlight != nullptr)
   {
     replace.ackAtNs = std::max(replace.ackAtNs, inFlight->ackAtNs);
@@ -1801,7 +1809,7 @@ bool SimulatedExecutor::expireOrders(int64_t untilNs)
 
 int64_t SimulatedExecutor::sampleAck(LatencyDistribution& distribution)
 {
-  if (distribution.medianNs() <= 0)
+  if (distribution.isInstant())
   {
     return 0;
   }

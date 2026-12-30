@@ -24,6 +24,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -37,6 +40,8 @@ struct Seen
   std::vector<double> rangeLowers;
   std::vector<double> rangeUppers;
   std::vector<double> liquidities;
+  std::vector<int> timesInForce;
+  std::vector<int> flags;
 };
 
 void onSignal(void* ud, const LrvxSignal* s)
@@ -48,6 +53,8 @@ void onSignal(void* ud, const LrvxSignal* s)
   seen->rangeLowers.push_back(s->range_lower);
   seen->rangeUppers.push_back(s->range_upper);
   seen->liquidities.push_back(s->liquidity);
+  seen->timesInForce.push_back(s->time_in_force);
+  seen->flags.push_back(s->flags);
 }
 
 struct RunnerCtx
@@ -184,6 +191,109 @@ TEST(CapiSignalCodesTest, WithdrawLiquidityCarriesAmountAcrossTheBoundary)
   // Withdraw has no upper bound; both C++ Signal and the wire struct leave
   // it at zero.
   EXPECT_NEAR(seen.rangeUppers[0], 0.0, 1e-9);
+}
+
+// The codes and bits are those of LrvxOrder.
+TEST(CapiSignalCodesTest, TimeInForceAndFlagsCrossTheBoundary)
+{
+  using lrvx::Price;
+  using lrvx::Quantity;
+  using lrvx::Side;
+  using lrvx::Signal;
+  using lrvx::TimeInForce;
+  constexpr int kReduceOnly = 0x01;
+  constexpr int kPostOnly = 0x04;
+
+  Seen seen;
+  RunnerCtx ctx;
+  makeRunner(ctx, seen);
+  const LrvxStrategyHandle s = ctx.strategy;
+  const uint32_t symbol = ctx.symbol;
+  const int64_t price = lrvx_price_from_double(1900.0);
+  const int64_t qty = lrvx_quantity_from_double(2.0);
+  const Price limitPrice = Price::fromDouble(1900.0);
+  const Quantity two = Quantity::fromDouble(2.0);
+
+  const auto expectLast = [&](uint8_t type, int tif, int flags, const std::string& what)
+  {
+    ASSERT_FALSE(seen.types.empty()) << what;
+    EXPECT_EQ(int{seen.types.back()}, int{type}) << what;
+    EXPECT_EQ(seen.timesInForce.back(), tif) << what;
+    EXPECT_EQ(seen.flags.back(), flags) << what;
+  };
+
+  size_t sent = 0;
+  for (const TimeInForce tif : {TimeInForce::GTC, TimeInForce::IOC, TimeInForce::FOK,
+                                TimeInForce::GTD, TimeInForce::POST_ONLY})
+  {
+    const int code = static_cast<int>(tif);
+    lrvx_emit_limit_buy_tif(s, symbol, price, qty, static_cast<uint8_t>(tif));
+    expectLast(LRVX_SIGNAL_TYPE_LIMIT, code, 0, "buy, time in force " + std::to_string(code));
+    lrvx_emit_limit_sell_tif(s, symbol, price, qty, static_cast<uint8_t>(tif));
+    expectLast(LRVX_SIGNAL_TYPE_LIMIT, code, 0, "sell, time in force " + std::to_string(code));
+    sent += 2;
+    ASSERT_EQ(seen.types.size(), sent);
+
+    for (const int flags : {0, kReduceOnly, kPostOnly, kReduceOnly | kPostOnly})
+    {
+      uint64_t id = 1'000'000;
+      const std::pair<Signal, uint8_t> signals[] = {
+          {Signal::limitSell(symbol, limitPrice, two, id), LRVX_SIGNAL_TYPE_LIMIT},
+          {Signal::marketSell(symbol, two, id), LRVX_SIGNAL_TYPE_MARKET},
+          {Signal::stopMarket(symbol, Side::SELL, limitPrice, two, id),
+           LRVX_SIGNAL_TYPE_STOP_MARKET},
+          {Signal::oco(symbol, Side::SELL, limitPrice, Price::fromDouble(2000.0), two, id),
+           LRVX_SIGNAL_TYPE_OCO},
+      };
+      for (const auto& [plain, type] : signals)
+      {
+        Signal signal = plain;
+        signal.withTimeInForce(tif)
+            .withReduceOnly((flags & kReduceOnly) != 0)
+            .withPostOnly((flags & kPostOnly) != 0);
+        bridge(s)->emit(signal);
+        expectLast(type, code, flags,
+                   "type " + std::to_string(type) + ", time in force " + std::to_string(code) +
+                       ", flags " + std::to_string(flags));
+        ++sent;
+      }
+      ASSERT_EQ(seen.types.size(), sent);
+    }
+  }
+
+  const uint64_t id = lrvx_emit_limit_buy(s, symbol, price, qty);
+  expectLast(LRVX_SIGNAL_TYPE_LIMIT, 0, 0, "a plain limit order");
+  lrvx_emit_cancel(s, id);
+  expectLast(LRVX_SIGNAL_TYPE_CANCEL, 0, 0, "a cancel");
+}
+
+TEST(CapiSignalCodesTest, ClosingAPositionCrossesTheBoundaryAsReduceOnly)
+{
+  for (const double held : {0.0, 2.0, -3.0})
+  {
+    SCOPED_TRACE(held);
+    Seen seen;
+    RunnerCtx ctx;
+    makeRunner(ctx, seen);
+    ASSERT_EQ(lrvx_runner_seed_position(ctx.runner, ctx.strategy, ctx.symbol,
+                                        lrvx_quantity_from_double(held),
+                                        lrvx_price_from_double(1900.0)),
+              1);
+
+    const uint64_t id = lrvx_emit_close_position(ctx.strategy, ctx.symbol);
+    if (held == 0.0)
+    {
+      EXPECT_EQ(id, 0u);
+      EXPECT_TRUE(seen.types.empty());
+      continue;
+    }
+    EXPECT_NE(id, 0u);
+    ASSERT_EQ(seen.types.size(), 1u);
+    EXPECT_EQ(seen.types[0], LRVX_SIGNAL_TYPE_MARKET);
+    EXPECT_NEAR(seen.quantities[0], std::abs(held), 1e-9);
+    EXPECT_EQ(seen.flags[0], 0x01);
+    EXPECT_EQ(seen.timesInForce[0], 0);
+  }
 }
 
 TEST(CapiBarCodes, GapCloseReasonCrossesTheAbiAsByteOne)

@@ -6,9 +6,12 @@ Find good strategy parameters by sweeping a grid and ranking results. The patter
 
 === "Python"
 
+    `my_strategies.py` holds the `SmaCrossover` from [Strategy classes](strategy-classes.md).
+
     ```python
     import lrvx
     import pandas as pd
+    from my_strategies import SmaCrossover
 
     def run_one(fast: int, slow: int) -> dict:
         reg = lrvx.SymbolRegistry()
@@ -96,17 +99,29 @@ The C++ `BacktestOptimizer` ships ranking, filtering, bootstrap CIs, and permuta
     print("mean Sharpe:", sharpes.mean(), " std:", sharpes.std())
     print("corr(Sharpe, return):", np.corrcoef(sharpes, returns)[0, 1])
 
-    # Bootstrap 95% CI for mean Sharpe -> (lower, median, upper)
-    print("CI:", lrvx.bootstrap_ci(sharpes, confidence=0.95, num_samples=10_000))
+    # Is the best cell better than luck? Ask on bars that the sweep has not seen.
+    # held_out: close prices of the bars after the sweep, shape (T,)
+    best = df.iloc[0]
+    fast = lrvx.sma(held_out, int(best["fast"]))
+    slow = lrvx.sma(held_out, int(best["slow"]))
+    long = (fast > slow)[:-1]  # the position held over each return
+    log_returns = np.diff(np.log(held_out))
 
-    # Two-sample permutation test: top-10 vs bottom-10 -> p-value
-    top, bot = np.sort(sharpes)[-10:], np.sort(sharpes)[:10]
-    print("p =", lrvx.permutation_test(top, bot, num_permutations=10_000))
+    # Bootstrap 95% CI for the mean return per bar -> (lower, median, upper)
+    print("CI:", lrvx.bootstrap_ci(log_returns * long, confidence=0.95, num_samples=10_000))
+
+    # Two-sample permutation test: bars in the position vs. the other bars -> p-value
+    print("p =", lrvx.permutation_test(log_returns[long], log_returns[~long], num_permutations=10_000))
 
     # Multiple-comparison correction across K candidate strategies.
     # excess: shape (K, T) of EXCESS returns -> {p_value, best_stat, best_index}
     print(lrvx.whites_reality_check(excess, num_bootstrap=10_000))
     ```
+
+    Do not run these two tests on the scores of the cells. The cells trade the
+    same prices, so their scores move together, and the best cells differ from
+    the worst ones by construction. A comparison of the top cells with the bottom
+    cells gives a small p-value on pure noise too.
 
     `lrvx` also ships `profit_factor(returns)`, `win_rate(trade_pnls)` and
     `trade_pnl(signal_long, signal_short, log_returns)`.
@@ -139,7 +154,7 @@ The C++ `BacktestOptimizer` ships ranking, filtering, bootstrap CIs, and permuta
 2. **Walk-forward** — optimise on train, validate on a held-out test slice
 3. **Parameter stability** — the best point should have good neighbours, not be an isolated peak; `grid_neighborhood` measures that
 4. **Realistic costs** — include slippage and exchange fees
-5. **Statistical significance** — bootstrap CI / permutation tests separate luck from edge; `pbo_cscv` and `deflated_sharpe` ask whether the selection itself overfit (see [Overfitting checks](robustness-statistics.md))
+5. **Statistical significance** — bootstrap CI / permutation tests on data the sweep has not seen separate luck from edge; `pbo_cscv` and `deflated_sharpe` ask whether the selection itself overfit (see [Overfitting checks](robustness-statistics.md))
 
 ## Type-erased `GridSearch` class
 

@@ -1,0 +1,1 @@
+prices = given_closes()

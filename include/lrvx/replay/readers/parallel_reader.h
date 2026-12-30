@@ -14,9 +14,9 @@
 #include <atomic>
 #include <condition_variable>
 #include <functional>
-#include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <thread>
 #include <vector>
@@ -119,6 +119,14 @@ class ParallelReader
   uint32_t numThreads() const { return _num_threads; }
 
  private:
+  using SegmentTask = std::function<void(size_t index, std::atomic<bool>& stop)>;
+
+  // Calls task for the index of every segment on at most _num_threads threads;
+  // a thread that is done takes the next segment. Once stop is set, by the task
+  // or because a task threw, no further segment is started. Returns when all
+  // threads have finished, and then throws the first exception a task threw.
+  void runOnSegments(const SegmentTask& task);
+
   void workerThread(size_t thread_id);
   std::unique_ptr<SegmentBuffer> readSegment(const SegmentInfo& segment);
   void mergeBuffers(std::vector<std::unique_ptr<SegmentBuffer>>& buffers, const EventCallback& callback);
@@ -148,30 +156,24 @@ class ParallelReader
 template <typename Result>
 std::vector<Result> ParallelReader::mapSegments(SegmentProcessor<Result> processor)
 {
-  std::vector<std::future<Result>> futures;
-  futures.reserve(_segments.size());
-
-  for (const auto& segment : _segments)
-  {
-    futures.push_back(std::async(
-        std::launch::async,
-        [this, &processor, &segment]()
+  // Optional, so that threads write separate objects for Result = bool too.
+  std::vector<std::optional<Result>> slots(_segments.size());
+  runOnSegments(
+      [this, &processor, &slots](size_t index, std::atomic<bool>& stop)
+      {
+        auto buffer = readSegment(_segments[index]);
+        if (stop.load())
         {
-          auto buffer = readSegment(segment);
-          if (buffer)
-          {
-            return processor(buffer->events, buffer->info);
-          }
-          return Result{};
-        }));
-  }
+          return;
+        }
+        slots[index].emplace(buffer ? processor(buffer->events, buffer->info) : Result{});
+      });
 
   std::vector<Result> results;
-  results.reserve(futures.size());
-
-  for (auto& future : futures)
+  results.reserve(slots.size());
+  for (auto& slot : slots)
   {
-    results.push_back(future.get());
+    results.push_back(std::move(*slot));
   }
 
   return results;

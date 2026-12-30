@@ -22,7 +22,7 @@ to the API:
 import numpy as np
 
 # Make sure every array has the same length before passing.
-n = min(len(opens), len(highs), len(lows), len(closes))
+n = min(len(ts), len(opens), len(highs), len(lows), len(closes), len(volumes))
 eng.load_ohlcv({
     "ts": ts[:n],
     "open": opens[:n],

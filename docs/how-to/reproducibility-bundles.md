@@ -14,12 +14,12 @@ Backtest divergence is the most common bug in algorithmic trading. A strategy pa
 bundle.tar
 ├── manifest.json          # versions + integrity hashes + config
 ├── strategy/
-│   └── strategy.py        # the user's strategy module
+│   └── my_strategy.py     # your strategy module, under its own file name
 ├── config/
 │   └── params.json        # runtime params (slippage, queue model, ...)
 ├── tape/                  # the tape this run drove against
-│   ├── manifest.json
-│   └── trades-*.bin
+│   ├── metadata.json
+│   └── *.lrvx
 ├── expected_output.json   # fill sequence, totals, trade count (legacy JSON summary)
 └── expected.lrvxrun/      # per-run trace: signals, orders, fills
     ├── manifest.json
@@ -81,7 +81,7 @@ Replay plus a strict comparison against the recorded `expected_output.json`. Exi
 
 The validator checks `trade_count`, `fill_count`, the per-fill `(symbol, side, price, quantity)` tuples in order, and `total_filled_quantity`, plus `cancel_count` and `modify_count` for a bundle that replays cancels and modifies (see [Cancels and modifies](#cancels-and-modifies)). The JSON summary carries no order ids; for a bundle packed now they are compared in the trace (below).
 
-It also recomputes `strategy_sha256` and `tape_sha256` from what was actually extracted and re-hashes the running engine's version, then compares all three against the values the manifest recorded at pack time. This catches a bundle whose `strategy.py` or tape changed after packing, even if `expected_output.json` was re-recorded to match the new content. It is not a substitute for signing: the manifest lives unsigned in the same archive it describes, so a party who edits the strategy can recompute these hashes too. What it does catch is accidental drift and an engine-version mismatch, which is the common case this format exists for.
+It also recomputes `strategy_sha256` and `tape_sha256` from what was actually extracted and re-hashes the running engine's version, then compares all three against the values the manifest recorded at pack time. This catches a bundle whose strategy file or tape changed after packing, even if `expected_output.json` was re-recorded to match the new content. It is not a substitute for signing: the manifest lives unsigned in the same archive it describes, so a party who edits the strategy can recompute these hashes too. What it does catch is accidental drift and an engine-version mismatch, which is the common case this format exists for.
 
 When the bundle ships an `expected.lrvxrun/` trace, the validator also compares it with a trace captured from the replay. What is compared depends on what the expected trace holds, and the result says which in `lrvxrun_compared` (the same value in `actual` and `expected`):
 

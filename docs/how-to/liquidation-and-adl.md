@@ -119,9 +119,9 @@ Higher score = closer to the front of the ADL queue. Set via
 `set_adl_ranking(...)` with a string name or the `AdlRanking` enum:
 
 ```python
-liq.set_adl_ranking("binance")
+eng.set_adl_ranking("binance")
 # or
-liq.set_adl_ranking(lrvx.AdlRanking.PositionSize)
+eng.set_adl_ranking(lrvx.AdlRanking.PositionSize)
 ```
 
 Cumulative counters track liquidations / insurance payments / ADL
@@ -151,10 +151,10 @@ that consumes book liquidity, pays venue fees, and samples
 configured latency:
 
 ```python
-exec = lrvx.SimulatedExecutor()
-# ... set up book updates, fees, latency on exec ...
+executor = lrvx.SimulatedExecutor()
+# ... set up book updates, fees, latency on it ...
 liq = lrvx.LiquidationEngine.binance_um_futures()
-liq.set_executor(exec)  # detach: pass None
+liq.set_executor(executor)  # detach: pass None
 ```
 
 With an executor attached, the close price is what the order traded
@@ -189,7 +189,7 @@ were healthy at the tape input. The engine models this via
 `set_mark_impact_model`:
 
 ```python
-liq.set_executor(exec)
+liq.set_executor(executor)
 liq.set_mark_impact_model("book_anchored", weight=0.3)
 liq.set_max_cascade_depth(5)
 ```

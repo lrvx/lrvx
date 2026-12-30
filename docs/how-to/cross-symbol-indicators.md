@@ -1,8 +1,8 @@
 # Cross-symbol indicators
 
 Compute an indicator that consumes **two** synchronised symbol
-streams — `Correlation(BTC, ETH)`, lag-sweep `AutoCorrelation`
-across pairs, hedge ratios, regime filters keyed off a benchmark.
+streams — `Correlation(BTC, ETH)`, the same at a lag, hedge
+ratios, regime filters keyed off a benchmark.
 
 > **Different page**: `multi-symbol-indicators.md` covers running
 > the *same* single-input indicator (SMA, EMA, RSI) independently
@@ -79,7 +79,7 @@ import lrvx
 
 class CorrelatedPair(lrvx.Strategy):
     def __init__(self, symbols):
-        super().__init__(symbols)  # [btc_id, eth_id]
+        super().__init__(symbols)  # the ids: [btc.id, eth.id]
         self._btc_id, self._eth_id = symbols
         self._last_btc: float | None = None
         self._last_eth: float | None = None
@@ -92,10 +92,10 @@ class CorrelatedPair(lrvx.Strategy):
             self._last_eth = trade.price
         if self._last_btc is None or self._last_eth is None:
             return
-        # Tick the indicator at most once per trade event. The
-        # contract: the most-recent observation on each symbol
-        # represents the value at this instant.
+        # Both symbols have traded since the last tick. Drop both
+        # prices after the tick, so that no price is used twice.
         c = self._corr.update(self._last_btc, self._last_eth)
+        self._last_btc = self._last_eth = None
         if c is not None and abs(c) < 0.2:
             # Pair has decorrelated — example signal.
             # market_buy is (qty, symbol_name); emit_market_buy takes a symbol id.
@@ -110,11 +110,24 @@ per strategy. Keeping it caller-side keeps the engine honest.
 ## What about `AutoCorrelation`?
 
 `AutoCorrelation(window, lag)` is single-input — it correlates a
-series with a *lagged version of itself*. To use it across
-symbols (cross-correlation at a lag), still align both streams as
-above, then subtract / pass the differential through
-`AutoCorrelation`. A first-class cross-correlation indicator is
-not in the surface today; track on the indicator wishlist.
+series with a *lagged version of itself*. It does not give a
+cross-correlation, and neither does the autocorrelation of the
+difference of two series. For a cross-correlation at a lag, align
+both streams as above, delay the leading one by the lag and feed the
+pair to `Correlation`:
+
+```python
+from collections import deque
+
+lag = 5
+corr = lrvx.Correlation(period=30)
+delayed = deque(maxlen=lag + 1)
+for b, e in zip(btc_close, eth_close):
+    delayed.append(b)
+    if len(delayed) > lag:
+        corr.update(delayed[0], e)   # BTC `lag` bars ago against ETH now
+print(corr.value)
+```
 
 ## See also
 

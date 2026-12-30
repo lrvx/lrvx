@@ -90,6 +90,11 @@ contract's integer arithmetic, so the evolved scale, oracle, and profit match th
 chain. The pricing within a single swap is the exact `CryptoswapCurve`; this adds
 the state evolution across swaps.
 
+The oracle follows the price of the last swap. As in the contract, a swap counts
+for that only when both its input and its output are above 10^5 native units.
+After a smaller one the last prices are taken from the state of the pool, because
+a price made from a few rounded units says nothing about the market.
+
 Each swap advances an internal clock by `dtPerSwap`, since the curve interface
 carries no wall-clock time; a backtest sets it to the spacing it wants between
 trades.
@@ -109,6 +114,11 @@ integer exponents (1, 2, 4) take Balancer's fast paths without the transcendenta
 amounts into the 1e18 space the math works in, the normalized weights, and the
 swap fee.
 
+Balancer refuses a swap whose input, after the fee, is more than 30% of the
+pool's balance of that token (`MAX_IN_RATIO`, error `BAL#304`). Over that limit
+`amountOut` returns 0, and `applySwap` returns 0 and leaves the balances as they
+were. An input exactly at the limit is priced.
+
 ## Concentrated liquidity
 
 `ConcentratedLiquidityCurve` is a Uniswap v3 style pool, exact in integer. The
@@ -119,6 +129,15 @@ active liquidity, and crossing an initialized tick changes the liquidity by that
 tick's liquidityNet. The state is the current sqrt price, the active liquidity,
 the fee, and the tick table; a large swap can cross several ticks, each on a
 different liquidity. It reproduces a v3 pool's QuoterV2 quote to the wei.
+
+A price exactly on an initialized tick can be on either side of it. The contract
+knows which one from its current tick: after a swap down has crossed the tick, the
+current tick is one less. The curve gets no tick, so it takes the side from the
+liquidity it is given. If the active liquidity is the sum of liquidityNet over the
+ticks at or below the price, the tick is not crossed; if it is the sum over the
+ticks strictly below the price, it is. When neither sum fits, because the list of
+ticks is not complete, the tick counts as not crossed. After that the curve keeps
+the side itself, from swap to swap.
 
 A swap can be exact-input (spend a fixed input) or exact-output (take a fixed
 output), and the contract rounds the price the opposite way for each.
@@ -364,6 +383,12 @@ folds the now-irreversible swaps into the finalised curve. With no reorg the wor
 curve is exactly what the tape replay produces from the same deltas, so a strategy
 sees an identical book live and from a tape -- the live transport (a poll, an
 `eth_subscribe`, a Geyser stream) only changes where the deltas come from.
+
+After a reorg a strategy gets one book, built from the state without the dropped swaps,
+also when no swap remains. It gets no trades, because it has already seen those of the
+swaps that remain, and nothing tells it which of the earlier trades are gone. The book
+has the time given to `reorg`, or without one the time of the last swap the feed has
+seen. A reorg that drops no swap publishes nothing.
 
 ## What it does not touch
 

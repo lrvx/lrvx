@@ -129,9 +129,10 @@ needs `300 * 100_000_000`.
 ```python
 def on_bar(self, ctx, bar):
     # detect breakout on bar close
-    if bar.close > self.prev_high and ctx.is_flat():
+    prev_high = getattr(self, "prev_high", bar.high)
+    if bar.close > prev_high and ctx.is_flat():
         self.market_buy(0.01)
-    self.prev_high = max(getattr(self, "prev_high", 0.0), bar.high)
+    self.prev_high = max(prev_high, bar.high)
 ```
 
 #### `on_fill(ctx: SymbolContext, event: OrderEventData)`
@@ -203,9 +204,9 @@ Quantities are checked the same way when the symbol was registered with a quanti
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `emit_market_buy(symbol, qty)` | `int` | Market buy, returns order ID |
-| `emit_market_sell(symbol, qty)` | `int` | Market sell |
-| `emit_limit_buy(symbol, price, qty)` | `int` | Limit buy |
+| `emit_market_buy(symbol, quantity)` | `int` | Market buy, returns order ID |
+| `emit_market_sell(symbol, quantity)` | `int` | Market sell |
+| `emit_limit_buy(symbol, price, quantity)` | `int` | Limit buy |
 | `emit_limit_sell(symbol, price, quantity)` | `int` | Limit sell |
 | `emit_limit_buy_tif(symbol, price, quantity, tif='gtc')` | `int` | Limit buy with an explicit time in force |
 | `emit_limit_sell_tif(symbol, price, quantity, tif='gtc')` | `int` | Limit sell with an explicit time in force |
@@ -351,7 +352,7 @@ class Breakout(lrvx.Strategy):
 | Property | Type | Description |
 |----------|------|-------------|
 | `symbol` | `int` | Symbol ID |
-| `symbol_name` | `str` | Symbol name |
+| `symbol_name` | `str` | Not filled: always an empty string. Tell symbols apart by `symbol` |
 | `price` | `float` | Trade price |
 | `quantity` | `float` | Trade quantity |
 | `is_buy` | `bool` | Buy-side aggressor |
@@ -406,6 +407,8 @@ runner.stop()
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
+An executor or a recorder attached while the runner is started gets its `on_start` at once, and the one it replaces its `on_stop`. Attaching the one that is there already changes nothing.
+
 While an executor or a pre-trade gate is attached the runner keeps every order that can rest and passed the gates, by id: a strategy's `modify_order` is judged against that order, and reaches `Executor.replace` as it with its price and quantity changed. Call `order_closed(order_id)` from wherever the host learns an order has reached a terminal state (filled, cancelled by the venue, rejected, expired); the entry is dropped, and an id the runner does not hold is ignored. A fill reported with `on_order_event` is counted on the entry and does not drop it, not even the last one, so a host that never calls `order_closed` lets the record grow. That goes for a host that has gates and routes its orders from `on_signal`, without an executor, as well. A `cancel_order` from the strategy drops the entry by itself, and market, IOC and FOK orders are never kept. Attaching, detaching or swapping an executor empties the record; so do, without an executor, attaching the first gate and detaching the last one.
 
 The two legs of an OCO leave the record together: a cancel of either leg, or `order_closed` with either leg's id, drops both, because the venue cancels the other leg when one fills or is cancelled. Without an executor only the first leg is on record, under the id the emit returned: the host gives the second one its id.
@@ -425,8 +428,7 @@ strategy's on the same runner. `side` is `'buy'` or `'sell'`, `status` and `orde
 the names `OrderEventData` carries, and `fill_qty` / `fill_price` are this fill's own, not the
 order's running totals. The strategy that issued the order receives the event (an order id is the
 strategy's id shifted left 32 bits, plus a counter), and the second leg of an OCO goes to the
-strategy of its first leg while the pair is on record, so report a leg's events before
-`order_closed`. An id no attached strategy issued goes to every strategy subscribed to the symbol
+strategy of its first leg. An id no attached strategy issued goes to every strategy subscribed to the symbol
 and counts in no position.
 
 `seed_position(strategy, symbol, position, avg_entry_price=0.0)` sets what a strategy holds before
@@ -562,6 +564,9 @@ Passed to the `on_signal` callback.
 | `trailing_bps` | `int` | Bps trailing callback |
 | `new_price` | `float` | Replacement price on a modify |
 | `new_quantity` | `float` | Replacement quantity on a modify |
+| `time_in_force` | `str` | `"gtc"`, `"ioc"`, `"fok"` or `"post_only"`: the `tif` the order was sent with |
+| `reduce_only` | `bool` | `True` for `close_position()`: the order must not open a position the other way |
+| `post_only` | `bool` | `True` when the order must not take liquidity, also when `time_in_force` is `"post_only"` |
 
 ## Class: `lrvx.BacktestRunner`
 
@@ -575,7 +580,7 @@ compared with a result scored by hand.
 bt = lrvx.BacktestRunner(registry, fee_rate=0.0004, initial_capital=10_000)
 bt.set_strategy(strategy)
 
-stats = bt.run_csv("data.csv")             # auto-detects symbol from registry
+stats = bt.run_csv("btcusdt.csv")          # the symbol comes from the file name
 stats = bt.run_csv("data.csv", "BTCUSDT")  # explicit symbol name
 stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
 ```
@@ -737,7 +742,13 @@ class SMAcross(lrvx.Strategy):
 
 # Live
 def on_signal(sig):
-    print(sig.side, sig.order_type, sig.quantity)
+    print(sig.side, sig.order_type, sig.quantity)  # send it to the exchange
+
+def on_exchange_fill(sig, qty, price, ts_ns):
+    # Call this for every fill: without it the position stays 0, and the
+    # strategy buys again and never sells.
+    runner.on_order_event(sig.order_id, sig.symbol, sig.side, "FILLED",
+                          sig.order_type, qty, price, ts_ns)
 
 runner = lrvx.Runner(registry, on_signal)
 runner.add_strategy(SMAcross([btc]))

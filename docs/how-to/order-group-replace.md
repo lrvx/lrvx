@@ -48,16 +48,21 @@ would point at a phantom id.
 The recommended pattern in the strategy:
 
 ```python
-def on_replace_event(self, ev):
-    leg = self.group.find_leg_by_order_id(ev.original_order_id)
+def on_order_update(self, ctx, ev):
+    if ev.status not in ("REPLACED", "REPLACE_REJECTED"):
+        return
+    leg = self.group.find_leg_by_order_id(ev.order_id)
     if leg is None:
         return  # not a grouped order
 
-    if ev.kind == "accepted":
-        self.group.record_replace_accepted(leg, ev.new_order_id)
+    if ev.status == "REPLACED":
+        self.group.record_replace_accepted(leg, ev.order_id)
     else:
         self.group.record_replace_rejected(leg)
 ```
+
+`Strategy.modify_order` keeps the order id, so `ev.order_id` is both the old
+and the new id here.
 
 ## Policy interaction
 

@@ -73,13 +73,15 @@ git diff --exit-code -- docs/ >/dev/null || {
 "$PY" -m pytest scripts/tests -q
 "$PY" scripts/scan_sanitizer_reports.py --self-test
 "$PY" scripts/check_sanitizer_scan.py
-"$PY" scripts/check_doc_snippets.py --min-includes 30
+"$PY" scripts/check_doc_snippets.py --min-includes 41
 "$PY" scripts/check_doc_symbols.py
+"$PY" scripts/check_doc_params.py
 "$PY" scripts/check_doc_cpp_examples.py
 "$PY" scripts/check_doc_nav.py
 "$PY" scripts/check_doc_links.py
 "$PY" scripts/check_doc_conventions.py
 "$PY" scripts/check_doc_examples.py
+"$PY" scripts/check_doc_blocks.py
 "$PY" scripts/check_wheel_matrix.py
 
 echo "=== All CI checks passed ==="

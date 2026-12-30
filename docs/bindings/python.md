@@ -66,6 +66,11 @@ def on_signal(sig):
     # sig.side, sig.order_type, sig.quantity, sig.price, sig.order_id
     send_to_exchange(sig)
 
+def on_exchange_fill(sig, qty, price, ts_ns):
+    # Call this for every fill the exchange reports.
+    runner.on_order_event(sig.order_id, sig.symbol, sig.side, "FILLED",
+                          sig.order_type, qty, price, ts_ns)
+
 runner = lrvx.Runner(registry, on_signal)                  # synchronous
 runner = lrvx.Runner(registry, on_signal, threaded=True)   # Disruptor background thread
 
@@ -79,6 +84,8 @@ runner.on_book_snapshot(btc, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns)
 runner.drain()   # threaded: wait for what is still queued, stop() may drop it
 runner.stop()
 ```
+
+The runner learns about fills only from `on_order_event`. Without that call the position stays 0: `ctx.is_flat()` is always true, and this strategy buys on every trade while the fast average is above the slow one, and never sells. For a fill that leaves part of the order open, pass `"PARTIALLY_FILLED"`.
 
 ### Backtest
 
@@ -96,7 +103,7 @@ With these arguments fills are instant and carry no slippage. The keyword-only a
 
 `run_csv` stops at the first bad row and raises `lrvx.LrvxError` with the file path, line number and reason. Rows need at least six columns. A five-column header lets you omit volume. The timestamp must be a whole number that fits after conversion to nanoseconds. A trailing decimal fraction of zeros is allowed (`1700000000.0`). Fractional timestamps such as `1700000000.5` are rejected. The close must be finite and fit as a positive price at eight decimal places. The first physical line is skipped even if it is empty. Blank lines between rows, extra columns, surrounding spaces and CRLF line endings are accepted. `Engine.load_csv` reads all six columns and also checks that each other price is positive and volume is finite, in range and nonnegative.
 
-Returns a plain dict. Keys: `total_trades`, `winning_trades`, `losing_trades`, `initial_capital`, `final_capital`, `total_pnl`, `total_fees`, `net_pnl`, `gross_profit`, `gross_loss`, `max_drawdown`, `max_drawdown_pct`, `win_rate`, `profit_factor`, `sharpe_ratio`, `sortino_ratio`, `calmar_ratio`, `return_pct`, `unrealized_pnl`, `final_equity`. A position still open when the data ends is valued at the last price the run replayed for its symbol (a bar's close on bar replay, the last trade on tick replay; book records do not move it): `unrealized_pnl` is that valuation, with no exit fee, and `final_equity` is `initial_capital + net_pnl + unrealized_pnl`. `net_pnl`, `final_capital` and `return_pct` count closed trades only, and `open_positions()` lists what was left open. `Engine.run` returns a `Stats` object carrying the same two fields.
+Returns a plain dict. Keys: `total_trades`, `winning_trades`, `losing_trades`, `initial_capital`, `final_capital`, `total_pnl`, `total_fees`, `net_pnl`, `gross_profit`, `gross_loss`, `max_drawdown`, `max_drawdown_pct`, `win_rate`, `profit_factor`, `sharpe_ratio`, `sortino_ratio`, `calmar_ratio`, `return_pct`, `unrealized_pnl`, `final_equity`. A position still open when the data ends is valued at the last price the run replayed for its symbol (a bar's close on bar replay, the last trade on tick replay; book records do not move it): `unrealized_pnl` is that valuation, with no exit fee, and `final_equity` is `initial_capital + net_pnl + unrealized_pnl`. `net_pnl`, `final_capital` and `return_pct` hold the P&L of closed trades minus the fees of every fill, including the entry fee of a position still open, and `open_positions()` lists what was left open. `Engine.run` returns a `Stats` object carrying the same two fields.
 
 Hooks attach after construction: `set_executor(executor)` (a subclass of `lrvx.Executor` that defines at least `submit`), `set_risk_manager`, `set_kill_switch`, `set_order_validator`, `set_pnl_tracker`, `add_execution_listener`.
 
@@ -252,8 +259,8 @@ Returns a `lrvx.Stats` object. Fields are readable as attributes or via `stats["
 | `total_trades` | Round-trip trade count |
 | `net_pnl` | Gross PnL minus all fees |
 | `total_fees` | Total execution fees |
-| `sharpe_ratio` | Annualized Sharpe ratio |
-| `sortino_ratio` | Annualized Sortino ratio |
+| `sharpe_ratio` | Sharpe ratio over the returns between closed trades, times sqrt(252). One period is one closed trade, not one day |
+| `sortino_ratio` | Sortino ratio over the same returns, with the same factor |
 | `calmar_ratio` | Calmar ratio |
 | `max_drawdown` | Peak-to-trough drawdown |
 | `max_drawdown_pct` | Drawdown as percentage |

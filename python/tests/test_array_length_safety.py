@@ -179,6 +179,131 @@ class BuildDatasetFieldView(unittest.TestCase):
         self.assertTrue(np.all(np.diff(starts) > 0))
 
 
+class _Values:
+    def __init__(self, values):
+        self.values = values
+
+
+class _Frame:
+    """What Engine.load_df reads of a DataFrame. Its columns may differ in
+    length, and a missing one raises KeyError, as pandas does."""
+
+    def __init__(self, columns, index=()):
+        self._columns = columns
+        self.columns = np.array(list(columns))
+        self.index = _Values(np.asarray(index, dtype=np.int64))
+
+    def __getitem__(self, key):
+        return _Values(self._columns[key])
+
+
+class EngineLoadLengthChecks(unittest.TestCase):
+    """Engine.load_ohlcv and Engine.load_df take the bar count from the
+    timestamps, so every other column must have that length. A refused call
+    adds no symbol and leaves the bars of a loaded one as they were."""
+
+    N = 20
+    PRICES = ("open", "high", "low", "close", "volume")
+
+    def _bars(self, n, price=100.0, ts="ts"):
+        bars = {name: np.full(n, price) for name in self.PRICES}
+        bars[ts] = 1_767_225_600 + 60 * np.arange(n, dtype=np.int64)
+        return bars
+
+    def _loaders(self, engine):
+        return (("load_ohlcv", engine.load_ohlcv),
+                ("load_df", lambda columns, symbol: engine.load_df(_Frame(columns), symbol)))
+
+    def _assert_refused(self, load, columns, code):
+        with self.assertRaises(lrvx.LrvxError) as caught:
+            load(columns, "BTC")
+        self.assertEqual(caught.exception.code, code)
+
+    def test_a_column_of_another_length_is_refused(self):
+        for column in self.PRICES:
+            for length in (0, 1, self.N - 1, self.N + 1):
+                engine = lrvx.Engine()
+                for name, load in self._loaders(engine):
+                    with self.subTest(name, column=column, length=length):
+                        columns = self._bars(self.N)
+                        columns[column] = np.full(length, 100.0)
+                        self._assert_refused(load, columns, "E_LEN_001")
+                        self.assertEqual(engine.symbols, [])
+
+    def test_timestamps_of_another_length_are_refused(self):
+        for key in ("ts", "timestamp"):
+            for length in (1, self.N - 1, self.N + 1):
+                engine = lrvx.Engine()
+                for name, load in self._loaders(engine):
+                    with self.subTest(name, key=key, length=length):
+                        columns = self._bars(self.N, ts=key)
+                        columns[key] = self._bars(length)["ts"]
+                        self._assert_refused(load, columns, "E_LEN_001")
+                        self.assertEqual(engine.symbols, [])
+
+    def test_a_frame_index_of_another_length_is_refused(self):
+        engine = lrvx.Engine()
+        columns = self._bars(self.N)
+        index = columns.pop("ts")
+        with self.assertRaises(lrvx.LrvxError) as caught:
+            engine.load_df(_Frame(columns, index[:-1]), "BTC")
+        self.assertEqual(caught.exception.code, "E_LEN_001")
+        self.assertEqual(engine.symbols, [])
+        engine.load_df(_Frame(columns, index), "BTC")
+        self.assertEqual(engine.bar_count("BTC"), self.N)
+
+    def test_a_missing_column_adds_no_symbol(self):
+        for column in self.PRICES:
+            with self.subTest(column=column):
+                engine = lrvx.Engine()
+                columns = self._bars(self.N)
+                del columns[column]
+                self._assert_refused(engine.load_ohlcv, columns, "E_KEY_001")
+                with self.assertRaises(KeyError):
+                    engine.load_df(_Frame(columns), "BTC")
+                self.assertEqual(engine.symbols, [])
+
+    def test_a_refused_call_keeps_the_loaded_bars(self):
+        engine = lrvx.Engine()
+        engine.load_ohlcv(self._bars(self.N, 100.0), "BTC")
+        short = self._bars(2 * self.N, 200.0)
+        short["close"] = short["close"][:self.N]
+        missing = self._bars(2 * self.N, 200.0)
+        del missing["volume"]
+        for name, load in self._loaders(engine):
+            for columns, error in ((short, lrvx.LrvxError), (missing, (lrvx.LrvxError, KeyError))):
+                with self.subTest(name, columns=sorted(columns)):
+                    with self.assertRaises(error):
+                        load(columns, "BTC")
+                    self.assertEqual(engine.symbols, ["BTC"])
+                    self.assertEqual(engine.bar_count("BTC"), self.N)
+                    self.assertTrue(np.all(engine.close("BTC") == 100.0))
+
+    def test_columns_of_one_length_load(self):
+        for n in (1, self.N):
+            engine = lrvx.Engine()
+            for name, load in self._loaders(engine):
+                with self.subTest(name, n=n):
+                    load(self._bars(n, 100.0 + n), name)
+                    self.assertEqual(engine.bar_count(name), n)
+                    self.assertTrue(np.all(engine.close(name) == 100.0 + n))
+
+    def test_loading_a_symbol_again_replaces_its_bars(self):
+        engine = lrvx.Engine()
+        for name, load in self._loaders(engine):
+            with self.subTest(name):
+                load(self._bars(self.N, 100.0), "BTC")
+                load(self._bars(3, 200.0), "BTC")
+                self.assertEqual(engine.symbols, ["BTC"])
+                self.assertEqual(engine.close("BTC").tolist(), [200.0] * 3)
+
+    def test_bars_loaded_without_a_name_are_the_symbol_default(self):
+        ohlcv, frame = lrvx.Engine(), lrvx.Engine()
+        ohlcv.load_ohlcv(self._bars(3))
+        frame.load_df(_Frame(self._bars(3)))
+        self.assertEqual((ohlcv.symbols, frame.symbols), (["default"], ["default"]))
+
+
 class BarReturnsAndTradePnlLengthChecks(unittest.TestCase):
     """bar_returns/trade_pnl took `n` from signal_long only."""
 

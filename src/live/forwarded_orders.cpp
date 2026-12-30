@@ -36,15 +36,26 @@ void ForwardedOrders::putOco(const Order& first, const Order& second)
   _ocoSibling[second.id] = first.id;
 }
 
-std::optional<OrderId> ForwardedOrders::firstLegOf(OrderId id) const
+OrderId ForwardedOrders::nextLegId(OrderId first)
 {
-  if (id < kRunnerOrderIdBase)
-  {
-    return std::nullopt;
-  }
+  const SubscriberId issuer = issuerOf(first);
   std::lock_guard lock(_mutex);
-  const auto it = _ocoSibling.find(id);
-  return it == _ocoSibling.end() ? std::nullopt : std::optional<OrderId>{it->second};
+  _legIssuers.push_back(issuer);
+  return kRunnerOrderIdBase + _legIssuers.size();
+}
+
+SubscriberId ForwardedOrders::issuerOf(OrderId id) const
+{
+  if (id > kRunnerOrderIdBase)
+  {
+    std::lock_guard lock(_mutex);
+    if (const OrderId leg = id - kRunnerOrderIdBase; leg <= _legIssuers.size())
+    {
+      return _legIssuers[leg - 1];
+    }
+  }
+  // An order id is (subscriber id << 32) + n.
+  return static_cast<SubscriberId>(id >> 32);
 }
 
 void ForwardedOrders::erase(OrderId id)

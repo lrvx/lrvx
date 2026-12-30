@@ -171,7 +171,7 @@ runner.setStrategyFactory(
     [&](std::size_t foldIndex, const std::vector<double>& params) -> IStrategy*
     {
       // params[0] from the first axis, params[1] from the second.
-      return makeStrategy(params[0], static_cast<int>(params[1]));
+      return makeStrategy(static_cast<int>(params[0]), params[1]);
     });
 
 const auto folds = runner.run(bars);

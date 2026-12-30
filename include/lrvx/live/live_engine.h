@@ -40,6 +40,8 @@ class LiveEngine final : public LiveHost
   /// room for another.
   void addStrategy(IStrategy& strategy, SignalPath::Observer onSignal = {});
 
+  /// An exception from a strategy's start() leaves the engine running, with
+  /// that strategy and those after it not started: call stop().
   void start();
   /// Order events already reported are delivered; market data still queued is
   /// not.
@@ -57,6 +59,10 @@ class LiveEngine final : public LiveHost
   /// What the venue reported about an order. The strategy hears of it after
   /// the market data published before this call. On the calling thread when
   /// the engine is not running.
+  ///
+  /// Waits while the bus is full, and the bus empties only once the market
+  /// data callback in progress returns: a callback that reports more events
+  /// than the bus holds (config::DEFAULT_EVENTBUS_CAPACITY) never does.
   void reportOrderEvent(const OrderEvent& event);
 
   /// Returns once every strategy has handled everything published so far,

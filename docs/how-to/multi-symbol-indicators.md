@@ -66,12 +66,16 @@ Indicator compute releases the GIL in Python, so threads/processes give real spe
     ```python
     from concurrent.futures import ProcessPoolExecutor
 
-    def compute_one(sym_id_and_bars):
-        sym_id, bars = sym_id_and_bars
-        return sym_id, lrvx.EMA(50).compute(np.array([b.close for b in bars]))
+    def compute_one(sym_id_and_closes):
+        sym_id, closes = sym_id_and_closes
+        return sym_id, lrvx.EMA(50).compute(closes)
 
-    with ProcessPoolExecutor() as pool:
-        results = dict(pool.map(compute_one, by_sym.items()))
+    # The workers import this file again, so the pool needs the guard.
+    if __name__ == "__main__":
+        # Bar objects cannot be sent to another process, arrays can.
+        closes = {sym: np.array([b.close for b in bars]) for sym, bars in by_sym.items()}
+        with ProcessPoolExecutor() as pool:
+            results = dict(pool.map(compute_one, closes.items()))
     ```
 
 === "C++"

@@ -1,0 +1,3 @@
+# Pages whose Python blocks cannot run: `page  # reason`, one per line.
+contributors/extension-hook-pattern.md  # a template for a new hook: `lrvx.Xxx` and `set_xxx` stand for the names of the hook to be written
+how-to/rl-environment.md  # the page says more than the environment does: max_position does not count resting orders, and PPO refuses the environment

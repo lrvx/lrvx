@@ -126,9 +126,9 @@ struct MergeConfig
   bool create_index{true};
   uint16_t index_interval{kDefaultIndexInterval};  // 1000
   CompressionType compression{CompressionType::None};
-  bool preserve_timestamps{true};
+  bool preserve_timestamps{true};  // Not read: timestamps are always kept
   bool sort_by_timestamp{true};
-  uint64_t max_output_size{0};  // 0 = no limit
+  uint64_t max_output_size{0};     // Not read: the output has no limit
 };
 
 struct MergeResult
@@ -273,6 +273,11 @@ ExportConfig config{
 
 auto result = SegmentOps::exportData("/data/market.lrvx", config);
 ```
+
+In the text formats prices and quantities are the raw integers of the tape: divide them by `1e8`
+to get the decimal value. The CSV columns are `type`, `timestamp_ns`, `symbol_id`, `price`, `qty`,
+`side` (0 is buy, 1 is sell), `trade_id`, `bid_count` and `ask_count`. For a book the export has the
+number of its levels and not the levels.
 
 `exportDirectory` with `ExportFormat::Binary` writes one segment with the events of all the segments
 that pass the filters, in the order of time. When none does, `success` is `true`, the counts are 0
