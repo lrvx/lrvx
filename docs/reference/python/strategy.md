@@ -40,11 +40,11 @@ btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
 | `tick_size_declared(symbol)` | `bool` | Whether order prices on the symbol are checked against it |
 | `lot_size(symbol)` | `float \| None` | The quantity step the entry holds now, `None` when it declares none |
 
-`tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01.
+`tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01. A `tick_size` that is not a finite number above zero, or that rounds to zero as a `Price` (below 0.000000005), raises `ValueError`, and the symbol is not registered.
 
 The three getters take a `Symbol` or its id and read the current registry entry. They reflect a tick or lot a connector applies later. `tick_size(symbol)` is 0.01 with `tick_size_declared(symbol)` `False` for a symbol registered without a tick. An unregistered id raises `ValueError`.
 
-`lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. A `lot_size` that is not positive raises `ValueError`.
+`lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. The same values are refused for a `lot_size`.
 
 Options require `strike`, `expiry_ns`, and `option_type`. Supplying `strike`
 or `option_type` for another instrument raises `ValueError`. A future, such

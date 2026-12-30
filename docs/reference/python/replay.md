@@ -326,7 +326,9 @@ one. Use `BinaryLogRecorderHook` for those.
 
 #### `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side) -> bool`
 
-Write a single trade. Returns `True` on success.
+Write a single trade. Returns `True` on success. `side` is `0` (buy) or `1` (sell). Another
+side, and a price or a quantity that is NaN, infinite or too large for `Price` or `Quantity`,
+raises `ValueError`. A negative price is allowed.
 
 ```python
 writer.write_trade(
@@ -342,7 +344,9 @@ writer.write_trade(
 
 #### `write_trades(exchange_ts_ns, recv_ts_ns, prices, quantities, trade_ids, symbol_ids, sides) -> int`
 
-Vectorized write from numpy arrays. Returns number of trades written.
+Vectorized write from numpy arrays. Returns number of trades written. A value that
+`write_trade` refuses raises `ValueError` with the number of its row, counted from 0, and
+nothing is written.
 
 ```python
 count = writer.write_trades(
