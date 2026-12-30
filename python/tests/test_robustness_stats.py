@@ -27,6 +27,28 @@ def test_pbo_consistent_winner_is_zero_and_flipping_winner_is_one() -> None:
     assert lrvx.pbo_cscv(flipping, num_blocks=2)["pbo"] == 1.0
 
 
+def test_pbo_of_one_strategy_with_many_sizes_is_the_one_of_copies() -> None:
+    one = np.random.default_rng(1).normal(0, 1, 320)
+    sized = np.array([one * (1 + k / 10) for k in range(20)])
+    assert lrvx.pbo_cscv(sized, 16) == lrvx.pbo_cscv(np.tile(one, (20, 1)), 16)
+    assert lrvx.pbo_cscv(sized, 16)["pbo"] == 0.5
+
+
+def test_whites_reality_check_does_not_depend_on_the_unit() -> None:
+    x = np.random.default_rng(1).choice([1.0, -1.0, 2.0], size=(1, 12), p=[0.4, 0.4, 0.2])
+    want = lrvx.whites_reality_check(x, 20_000)["p_value"]
+    for unit in (0.1, 1e-6):
+        assert lrvx.whites_reality_check(x * unit, 20_000)["p_value"] == want
+
+
+@pytest.mark.parametrize("unit", [1.0, 10.0, 0.1, 1e-6])
+def test_permutation_test_counts_equal_results(unit: float) -> None:
+    # Take profit 1.7, stop -1.1. The exact value is 2 * C(20, 4) / C(40, 4).
+    a = np.array([1.7] * 20) * unit
+    b = np.array([1.7] * 16 + [-1.1] * 4) * unit
+    assert lrvx.permutation_test(a, b) == pytest.approx(0.1060, abs=0.01)
+
+
 def test_pbo_identical_trials_are_not_reported_as_free_of_overfitting() -> None:
     # 20 copies of one strategy tie on every score: the in-sample best ranks
     # at the median out of sample, which counts as half a split below it.
