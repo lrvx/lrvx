@@ -41,6 +41,8 @@
 //   - When several trials share the best in-sample score, r is the average
 //     of their out-of-sample ranks, so the answer does not depend on the
 //     order of the rows.
+//   - Two Sharpe ratios that differ only by rounding are equal. One strategy
+//     traded with several sizes has the same ratio for each of them on paper.
 //   - A split whose r lands exactly on the median (logit 0) counts as half a
 //     split below it. Without equal scores that happens only for an odd N.
 //
@@ -50,6 +52,7 @@
 
 #include "lrvx/stats/require_finite.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -72,6 +75,16 @@ struct PboResult
   // Mean logit over the splits.
   double meanLogit;
 };
+
+namespace detail
+{
+// True when two Sharpe ratios differ only by rounding. The ratio has no unit, so
+// the second limit, for ratios that are 0 on paper, can be a plain number.
+inline bool sameSharpe(double a, double b)
+{
+  return std::abs(a - b) <= std::max(1e-9 * std::max(std::abs(a), std::abs(b)), 1e-14);
+}
+}  // namespace detail
 
 inline PboResult pboCscv(const double* returns, std::size_t numTrials, std::size_t numPeriods,
                          std::uint32_t numBlocks = 16)
@@ -169,7 +182,7 @@ inline PboResult pboCscv(const double* returns, std::size_t numTrials, std::size
     std::uint64_t bestCount = 0;
     for (std::size_t k = 0; k < N; ++k)
     {
-      if (isScore[k] != bestIs)
+      if (!detail::sameSharpe(isScore[k], bestIs))
       {
         continue;
       }
@@ -177,8 +190,9 @@ inline PboResult pboCscv(const double* returns, std::size_t numTrials, std::size
       std::uint64_t equal = 0;
       for (std::size_t j = 0; j < N; ++j)
       {
-        less += oosScore[j] < oosScore[k] ? 1 : 0;
-        equal += oosScore[j] == oosScore[k] ? 1 : 0;
+        const bool same = detail::sameSharpe(oosScore[j], oosScore[k]);
+        equal += same ? 1 : 0;
+        less += !same && oosScore[j] < oosScore[k] ? 1 : 0;
       }
       twiceRankSum += 2 * less + equal + 1;
       ++bestCount;

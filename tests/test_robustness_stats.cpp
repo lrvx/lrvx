@@ -169,6 +169,46 @@ TEST(PboCscv, CopiesOfTheWinnerShareTheirRanks)
   EXPECT_NEAR(r.meanLogit, std::log(11.5 / 9.5), 1e-12);
 }
 
+// One strategy traded with 20 sizes has one Sharpe ratio on paper. The numbers
+// differ in the last digits, and the answer is still the one of 20 exact copies.
+TEST(PboCscv, SizesOfOneStrategyRankAtTheMedian)
+{
+  const std::size_t T = 320;
+  const auto one = noiseMatrix(1, T, 1);
+  std::vector<double> m;
+  for (int k = 0; k < 20; ++k)
+  {
+    for (const double r : one)
+    {
+      m.push_back(r * (1.0 + k / 10.0));
+    }
+  }
+  const PboResult r = pboCscv(m.data(), 20, T, 16);
+  EXPECT_DOUBLE_EQ(r.pbo, 0.5);
+  EXPECT_DOUBLE_EQ(r.meanOosRank, 0.5);
+  EXPECT_DOUBLE_EQ(r.meanLogit, 0.0);
+}
+
+// Returns of -1, 1 and 2 give many resamples with exactly the observed mean.
+// Their sums are exact in this unit and rounded in the others.
+TEST(WhitesRealityCheck, UnitOfTheReturnsDoesNotChangeTheAnswer)
+{
+  const std::vector<double> x = {-1, 2, 1, 2, 1, -1, 2, -1, -1, 1, -1, -1};
+  const double pValue = whitesRealityCheck(x.data(), 1, x.size(), 20000).pValue;
+  // The resamples come from a distribution of the standard library, so the last
+  // digits depend on the library.
+  EXPECT_NEAR(pValue, 0.275, 0.015);
+  for (const double unit : {0.1, 0.7, 1e-6, 1e9})
+  {
+    std::vector<double> scaled = x;
+    for (double& r : scaled)
+    {
+      r *= unit;
+    }
+    EXPECT_EQ(whitesRealityCheck(scaled.data(), 1, scaled.size(), 20000).pValue, pValue) << unit;
+  }
+}
+
 // Two trials that make nothing except in one block each tie at an in-sample
 // Sharpe ratio of 0 whenever neither block is in sample, and are the best
 // there; out of sample one gains and the other loses. Taking the first of
