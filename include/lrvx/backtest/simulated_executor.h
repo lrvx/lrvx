@@ -202,9 +202,11 @@ class SimulatedExecutor : public IOrderExecutor
   // (onTrade / onBookUpdate / onBar) are silently dropped during an outage so
   // the strategy sees a feed gap. An outage that takes the venue down applies
   // its OnOutage policy to the resting orders, whether or not an event fell
-  // inside it. Passing nullptr disables outages.
+  // inside it. Passing nullptr disables outages. The executor reads the model
+  // for as long as it runs: a plain pointer has to outlive it.
+  void setVenueAvailability(std::shared_ptr<VenueAvailability> availability);
   void setVenueAvailability(VenueAvailability* availability);
-  VenueAvailability* venueAvailability() noexcept { return _venue; }
+  VenueAvailability* venueAvailability() noexcept { return _venue.get(); }
 
   // Attach the venue's fee ladder. The executor does not charge fees itself
   // -- it is the fill stream's owner, so this is where a result built from
@@ -855,7 +857,7 @@ class SimulatedExecutor : public IOrderExecutor
   std::unordered_map<uint64_t, uint64_t> _stpGroupMembership;
   FokMode _fokMode{FokMode::AnyPrice};
 
-  VenueAvailability* _venue{nullptr};
+  std::shared_ptr<VenueAvailability> _venue;
   // Non-owning; the VenueStack (or the caller) outlives the executor.
   FeeSchedule* _fees{nullptr};
   std::shared_ptr<LatencyModel> _latency{};

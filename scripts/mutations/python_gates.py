@@ -113,6 +113,18 @@ class Mutation:
         return seen
 
 
+# The one place that calls the four market data handlers.
+MARKET_DATA_CALL = """callHandler(handler, [&]
+                        { std::apply("""
+
+
+def unguarded(handler: str) -> str:
+    """MARKET_DATA_CALL without the guard for `handler` alone."""
+    return MARKET_DATA_CALL.replace(
+        "callHandler(handler, ",
+        f"[&](auto h, auto&& f) {{ if (h == {handler}) f(); else callHandler(h, f); }}(handler, ")
+
+
 MUTATIONS: list[Mutation] = [
     # ── the pre-trade gates of a live runner, starting from allow ──
     Mutation(
@@ -219,35 +231,35 @@ MUTATIONS: list[Mutation] = [
     # ── strategy callbacks bypassing the dispatch helper, individually ──
     Mutation(
         name="strategy-host-on-trade-bypasses-dispatch",
-        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+        why="dispatchMarketData calls the handler directly instead of through callHandler, "
             "so a raise in Strategy.on_trade is unguarded",
         file=STRATEGY,
-        old="dispatch(OnTrade, [&]",
-        new="std::invoke([&]",
+        old=MARKET_DATA_CALL,
+        new=unguarded("OnTrade"),
     ),
     Mutation(
         name="strategy-host-on-book-update-bypasses-dispatch",
-        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+        why="dispatchMarketData calls the handler directly instead of through callHandler, "
             "so a raise in Strategy.on_book_update is unguarded",
         file=STRATEGY,
-        old="dispatch(OnBookUpdate, [&]",
-        new="std::invoke([&]",
+        old=MARKET_DATA_CALL,
+        new=unguarded("OnBookUpdate"),
     ),
     Mutation(
         name="strategy-host-on-touch-bypasses-dispatch",
-        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+        why="dispatchMarketData calls the handler directly instead of through callHandler, "
             "so a raise in Strategy.on_touch is unguarded",
         file=STRATEGY,
-        old="dispatch(OnTouch, [&]",
-        new="std::invoke([&]",
+        old=MARKET_DATA_CALL,
+        new=unguarded("OnTouch"),
     ),
     Mutation(
         name="strategy-host-on-bar-bypasses-dispatch",
-        why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
+        why="dispatchMarketData calls the handler directly instead of through callHandler, "
             "so a raise in Strategy.on_bar is unguarded",
         file=STRATEGY,
-        old="dispatch(OnBar, [&]",
-        new="std::invoke([&]",
+        old=MARKET_DATA_CALL,
+        new=unguarded("OnBar"),
     ),
     Mutation(
         name="strategy-host-on-start-bypasses-dispatch",

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -112,6 +113,33 @@ TEST(VenueAvailability, HoldKeepsOpenOrdersIntact)
     }
   }
   EXPECT_EQ(canceled, 0u);
+}
+
+// Whoever made the schedule may be gone by the time the outage comes.
+TEST(VenueAvailability, AnExecutorOwnsAScheduleItSharesAndNotOneItIsPointedAt)
+{
+  SimulatedClock clock;
+  SimulatedExecutor ex(clock);
+  Capture cap;
+  wire(ex, cap);
+  auto schedule = std::make_shared<VenueAvailability>();
+  schedule->scheduleOutage(1000, 500, OnOutage::CANCEL_ALL);
+  const std::weak_ptr<VenueAvailability> alive = schedule;
+
+  ex.setVenueAvailability(std::move(schedule));
+  ASSERT_FALSE(alive.expired());
+  EXPECT_EQ(ex.venueAvailability(), alive.lock().get());
+  ex.submitOrder(makeLimit(1, Side::BUY, 100.0, 1.0));
+  clock.advanceTo(UnixNanos::fromRaw(1000));
+  ex.onBar(BTC, Price::fromDouble(100.0));
+  EXPECT_EQ(cap.statuses.back(), OrderEventStatus::CANCELED);
+
+  VenueAvailability own;
+  ex.setVenueAvailability(&own);
+  EXPECT_TRUE(alive.expired()) << "a schedule that was replaced is let go of";
+  EXPECT_EQ(ex.venueAvailability(), &own);
+  ex.setVenueAvailability(nullptr);
+  EXPECT_EQ(ex.venueAvailability(), nullptr);
 }
 
 TEST(VenueAvailability, MarketDataGappedDuringOutage)

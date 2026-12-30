@@ -751,7 +751,7 @@ class DataWriter:
         """
     def write_books(self, headers: typing.Annotated[numpy.typing.ArrayLike, ...], levels: typing.Annotated[numpy.typing.ArrayLike, ...]) -> int:
         """
-        Batched book writer. Round-trip with DataReader.read_book_updates: event_type is its record byte (0 snapshot, 1 delta, 2 top). MergedTapeReader.read_books rows carry frame types (2, 3, 6) and need mapping first.
+        Batched book writer. Round-trip with DataReader.read_book_updates: event_type is its record byte (0 snapshot, 1 delta, 2 top). MergedTapeReader.read_books rows carry frame types (2, 3, 6) and need mapping first. ValueError, with nothing written, for any other event_type and for a row whose levels reach past the end of levels.
         """
     def write_option_quotes(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], mark_prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], index_prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], ivs: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], open_interest: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], bid_prices: typing.Any = None, ask_prices: typing.Any = None, underlying_prices: typing.Any = None, bid_sizes: typing.Any = None, ask_sizes: typing.Any = None, bid_ivs: typing.Any = None, ask_ivs: typing.Any = None) -> int:
         """
@@ -2808,12 +2808,14 @@ class Runner:
     def __init__(self, registry: SymbolRegistry, on_signal: typing.Any, threaded: bool = False) -> None:
         ...
     def add_strategy(self, strategy: Strategy) -> None:
-        ...
+        """
+        Attach a strategy. Before start() or after stop(): LrvxError E_VAL_002 in between.
+        """
     def attach_trace_recorder(self, recorder: typing.Any) -> None:
         ...
     def drain(self) -> None:
         """
-        Return once every strategy has been handed everything published so far (trades, books, bars, order events) and whatever those callbacks published in turn. A threaded runner's barrier; a synchronous runner has nothing queued and returns at once, as does a runner that is not started. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback.
+        Return once every strategy has been handed everything published so far (trades, books, bars, order events, the market data kept during a replace_strategy) and whatever those callbacks published in turn. A synchronous runner has nothing queued but what a replace_strategy kept, and returns at once otherwise, as does a runner that is not started. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback.
         """
     def on_bar(self, symbol: typing.Any, open: typing.SupportsFloat | typing.SupportsIndex, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex, volume: typing.SupportsFloat | typing.SupportsIndex = 0.0, buy_volume: typing.SupportsFloat | typing.SupportsIndex = 0.0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, end_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0, close_reason: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
@@ -2835,7 +2837,7 @@ class Runner:
         """
     def replace_strategy(self, index: typing.SupportsInt | typing.SupportsIndex, strategy: Strategy) -> None:
         """
-        Atomically swap the strategy instance at `index` for a new one. The old strategy's on_stop fires, the engine's internal state survives, the new strategy's on_start fires afterwards. WebSocket / gRPC connections are unaffected.
+        Swap the strategy at `index` while the runner goes on: on_stop of the old one, then on_start of the new one. Subscriptions, orders and positions stay. Market data that other threads bring in between is kept, and a thread of the runner hands it to the new strategy after its on_start; order events are delivered at once. Before start() and after stop() only the object changes and neither is called. LrvxError E_VAL_002 while another thread is replacing the same strategy.
         """
     def replay_tape(self, path: str, simulator: SimulatedExecutor, *, tape_symbol_id: typing.Any = None, symbol: typing.Any = None, lock: typing.Any = None, after_event: typing.Any = None, on_start: typing.Any = None) -> dict:
         """
@@ -2846,7 +2848,9 @@ class Runner:
         Set what `strategy` holds in `symbol` before any fill is reported: the position an account already has when a host starts or restarts, which no on_order_event will tell of. `position` is signed (negative for a short) and `avg_entry_price` its average entry (0.0 when unknown). The strategy then reads it from self.position() and ctx.position, and the fills reported afterwards add to it. Positions are per strategy, so name the one the position belongs to. ValueError for a strategy that is not attached to this runner and for one that already holds a position in the symbol: a position is seeded once. 0 is accepted and changes nothing.
         """
     def set_executor(self, executor: Executor) -> None:
-        ...
+        """
+        Attach an Executor, or detach it with None. TypeError when it does not define submit(order). A signal that needs a method it does not define is not sent, and lrvx.last_error() then ends in [unsupported_by_executor].
+        """
     def set_kill_switch(self, ks: KillSwitch) -> None:
         ...
     @typing.overload

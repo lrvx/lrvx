@@ -19,11 +19,13 @@ What other threads bring in the meantime:
 | Trades, books, tops, bars | Kept, and handed to the new strategy after its `on_start`, in the order they came. Neither strategy sees them earlier |
 | Order events and fills (`on_order_event`) | Delivered at once, to the strategy that holds the slot at that moment. An `on_stop` that closes the position can wait for the fill |
 
-The kept events are delivered on a thread of the runner, not on the thread that called `replace_strategy`. The orders the strategy places from those handlers reach `on_signal` and the executor on that thread too. The thread that feeds the runner waits until they are delivered before it brings the next event.
+The kept events are delivered on a thread of the runner, not on the thread that called `replace_strategy`. The orders the strategy places from those handlers reach `on_signal` and the executor on that thread too. New events line up behind them, so the order holds; the thread that brings the next one waits for the delivery, a second at most.
 
 The `ctx` a kept event comes with is the one of the moment the event arrived. `self.ctx()`, `self.position()` and `self.last_price()` answer with the current state.
 
-`drain()` also waits for the kept events. `stop()` drops the ones that are still waiting.
+`drain()` also waits for the kept events. `stop()` from another thread waits until the swap is over, drops the events that are still waiting, and then calls `on_stop` of the new strategy, which is the last callback. So an `on_stop` or `on_start` that waits for the thread that called `stop()` never ends.
+
+While the runner is stopped, before `start()` or after `stop()`, `replace_strategy` only changes the object. Neither `on_stop` nor `on_start` is called then, and the next `start()` calls `on_start` of the strategy that is in the slot.
 
 A market-data handler of the old strategy that was already running when the swap began runs to its end, possibly at the same time as `on_stop`. A second `replace_strategy` of the same slot from another thread, while the first is not over, raises [`E_VAL_002`](../errors/E_VAL_002.md).
 

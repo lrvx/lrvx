@@ -251,9 +251,9 @@ inline void bindBareExecutor(py::module_& m)
           { self.clearRateLimitPolicy(); })
       .def(
           "set_venue_availability",
-          [](lrvx::SimulatedExecutor& self, lrvx::VenueAvailability* va)
-          { self.setVenueAvailability(va); },
-          py::arg("venue_availability"), py::keep_alive<1, 2>());
+          py::overload_cast<std::shared_ptr<lrvx::VenueAvailability>>(
+              &lrvx::SimulatedExecutor::setVenueAvailability),
+          py::arg("venue_availability"));
 }
 
 }  // namespace lrvx

@@ -51,7 +51,7 @@ class SwapQueue
   SwapQueue& operator=(const SwapQueue&) = delete;
   ~SwapQueue()
   {
-    discard();
+    finish();
     if (_thread.joinable())
     {
       _thread.join();
@@ -150,19 +150,10 @@ class SwapQueue
   // to wait for, or it is this thread that swaps or delivers.
   bool awaitSwap() { return wait(std::nullopt, true); }
 
-  // Drops what is kept and waits for the call in delivery.
-  void discard()
-  {
-    if (!_busy.load(std::memory_order_acquire))
-    {
-      return;
-    }
-    const Nogil nogil;
-    std::unique_lock lock(_mutex);
-    _calls.clear();
-    _changed.wait(lock, [this]
-                  { return !delivering() || _deliverer == std::this_thread::get_id(); });
-  }
+  // awaitSwap() that drops what is kept instead of having it delivered. When
+  // it returns false the GIL was not let go of, so no other thread can have
+  // begun a swap since.
+  bool finish() { return wait(std::nullopt, true, true); }
 
  private:
   // The GIL released, if this thread has it.
@@ -180,7 +171,7 @@ class SwapQueue
 
   bool delivering() const { return _deliverer != std::thread::id{}; }
 
-  bool wait(std::optional<std::chrono::seconds> limit, bool forSwap)
+  bool wait(std::optional<std::chrono::seconds> limit, bool forSwap, bool drop = false)
   {
     if (!_busy.load(std::memory_order_acquire))
     {
@@ -189,14 +180,21 @@ class SwapQueue
     const auto me = std::this_thread::get_id();
     const auto done = [&]
     {
+      if (drop)
+      {
+        _calls.clear();
+      }
       return _depth > 0 ? !forSwap || _swapper == me : !delivering() || _deliverer == me;
     };
+    {
+      const std::lock_guard lock(_mutex);
+      if (done())
+      {
+        return false;
+      }
+    }
     const Nogil nogil;
     std::unique_lock lock(_mutex);
-    if (done())
-    {
-      return false;
-    }
     limit ? void(_changed.wait_for(lock, *limit, done)) : _changed.wait(lock, done);
     return true;
   }

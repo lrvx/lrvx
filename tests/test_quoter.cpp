@@ -97,6 +97,29 @@ TEST(QuoterTest, ShouldRequoteRespectsTolerance)
   EXPECT_TRUE(Quoter::shouldRequote(resting, Price::fromDouble(100.01), tick, 0));
 }
 
+// The tolerance counts ticks of the instrument: a move of just that many is
+// kept, one raw unit more is not, whichever way the price went.
+TEST(QuoterTest, TheToleranceIsCountedInTicksOfTheInstrument)
+{
+  for (const double tickSize : {0.0001, 0.5, 25.0})
+  {
+    const Price tick = Price::fromDouble(tickSize);
+    const Price resting = Price::fromDouble(30'000.0);
+    for (const int64_t tolerance : {0, 1, 3})
+    {
+      for (const int64_t direction : {-1, 1})
+      {
+        SCOPED_TRACE(testing::Message() << "tick " << tickSize << ", tolerance " << tolerance
+                                        << ", direction " << direction);
+        const Price atTheEdge = Price::fromRaw(resting.raw() + direction * tolerance * tick.raw());
+        const Price beyondIt = Price::fromRaw(atTheEdge.raw() + direction);
+        EXPECT_FALSE(Quoter::shouldRequote(resting, atTheEdge, tick, tolerance));
+        EXPECT_TRUE(Quoter::shouldRequote(resting, beyondIt, tick, tolerance));
+      }
+    }
+  }
+}
+
 TEST(QuoterTest, LeavesOutBidsAtZeroAndBelow)
 {
   // Offsets of 50%, 100% and 150%: only the first bid is above zero.
@@ -109,6 +132,22 @@ TEST(QuoterTest, LeavesOutBidsAtZeroAndBelow)
   }
   EXPECT_EQ(bids, std::vector<double>({50.0}));
   EXPECT_EQ(asks, std::vector<double>({150.0, 200.0, 250.0}));
+}
+
+TEST(QuoterTest, QuotesNothingAroundAFairPriceOfZeroOrLess)
+{
+  const auto quoter = q(10, 2, 5, 0.0);
+  EXPECT_TRUE(quoter.quotes(Price{}, Quantity{}).empty());
+  EXPECT_TRUE(quoter.quotes(Price::fromDouble(-100.0), Quantity{}).empty());
+}
+
+// The bid is above zero as a number and zero as a Price.
+TEST(QuoterTest, LeavesOutABidThatRoundsToZero)
+{
+  const auto levels = q(9'000, 1, 0, 0.0).quotes(Price::fromRaw(4), Quantity{});
+  ASSERT_EQ(levels.size(), 1u);
+  EXPECT_EQ(levels[0].side, Side::SELL);
+  EXPECT_GT(levels[0].price, Price{});
 }
 
 }  // namespace

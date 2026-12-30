@@ -64,8 +64,17 @@ inline std::string droppedSignalReason(const Signal& signal, std::string_view ga
 {
   std::string why = "emit: ";
   why += signalTypeName(signal.type);
-  why += " signal for order " + std::to_string(signal.orderId) + " on symbol " +
-         std::to_string(signal.symbol) + " was dropped by the ";
+  why += " signal";
+  // A cancel-all names no order, and a cancel no symbol.
+  if (signal.orderId != 0)
+  {
+    why += " for order " + std::to_string(signal.orderId);
+  }
+  if (signal.symbol != 0)
+  {
+    why += " on symbol " + std::to_string(signal.symbol);
+  }
+  why += " was dropped by the ";
   why += gate;
   if (!detail.empty())
   {

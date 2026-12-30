@@ -9,6 +9,7 @@
 
 #include "lrvx/run/trace_recorder.h"
 
+#include "lrvx/log/log.h"
 #include "lrvx/replay/binary_format_v1.h"
 
 #include <chrono>
@@ -122,9 +123,9 @@ TraceRecorder::~TraceRecorder()
   {
     close();
   }
-  catch (...)
+  catch (const std::exception& error)
   {
-    // Destructor must not throw.
+    LRVX_LOG_ERROR(error.what());
   }
 }
 
@@ -170,6 +171,18 @@ TraceRecorder::SegmentWriter& TraceRecorder::openSegment(RecordKind kind)
   return **slot;
 }
 
+// A full disk shows up here when the buffer of the stream runs over, or in
+// finalizeSegment.
+void TraceRecorder::requireWritten(const SegmentWriter& seg) const
+{
+  if (!seg.stream)
+  {
+    throw std::runtime_error("trace recorder: cannot write " +
+                             (std::filesystem::path(_root) / seg.filename).string() +
+                             "; the trace is incomplete");
+  }
+}
+
 void TraceRecorder::writeFrameBlob(SegmentWriter& seg, FrameType type,
                                    const void* payload, uint32_t size, int64_t ts)
 {
@@ -181,6 +194,7 @@ void TraceRecorder::writeFrameBlob(SegmentWriter& seg, FrameType type,
   fh.flags = 0;
   seg.stream.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
   seg.stream.write(reinterpret_cast<const char*>(payload), size);
+  requireWritten(seg);
   seg.size_bytes += sizeof(fh) + size;
   seg.sorted = seg.sorted && (seg.event_count == 0 || ts >= seg.last_ts_ns);
   seg.last_ts_ns = ts;
@@ -373,6 +387,11 @@ void TraceRecorder::writeManifest()
     out << "\n  ";
   }
   out << "]\n}\n";
+  out.close();
+  if (!out)
+  {
+    throw std::runtime_error("trace recorder: cannot write manifest " + manifest_path.string());
+  }
 }
 
 void TraceRecorder::close()
@@ -383,19 +402,22 @@ void TraceRecorder::close()
     return;
   }
   _closed = true;
-  if (_signals)
+  for (SegmentWriter* seg : {_signals.get(), _orders.get(), _fills.get()})
   {
-    finalizeSegment(*_signals);
-  }
-  if (_orders)
-  {
-    finalizeSegment(*_orders);
-  }
-  if (_fills)
-  {
-    finalizeSegment(*_fills);
+    if (seg != nullptr)
+    {
+      finalizeSegment(*seg);
+    }
   }
   writeManifest();
+  // Last, so that one file that failed does not cost the others.
+  for (const SegmentWriter* seg : {_signals.get(), _orders.get(), _fills.get()})
+  {
+    if (seg != nullptr)
+    {
+      requireWritten(*seg);
+    }
+  }
 }
 
 }  // namespace lrvx::run

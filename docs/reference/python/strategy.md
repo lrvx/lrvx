@@ -378,7 +378,7 @@ runner.stop()
 | Method | Description |
 |--------|-------------|
 | `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy, and between `start()` and `stop()`: add strategies before the runner starts |
-| `replace_strategy(index, strategy)` | Swap the strategy at `index` while the runner goes on: `on_stop` of the old one, then `on_start` of the new one. Subscriptions, orders and positions stay. Market data that comes in between is kept and handed to the new strategy after its `on_start`; see [Hot-reload a strategy](../../how-to/strategy-hot-reload.md) |
+| `replace_strategy(index, strategy)` | Swap the strategy at `index` while the runner goes on: `on_stop` of the old one, then `on_start` of the new one. Subscriptions, orders and positions stay. Market data that comes in between is kept and handed to the new strategy after its `on_start`. Before `start()` and after `stop()` only the object changes and no callback is called: the next `start()` calls `on_start`. See [Hot-reload a strategy](../../how-to/strategy-hot-reload.md) |
 | `start()` | Start the runner |
 | `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
@@ -386,7 +386,7 @@ runner.stop()
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
 | `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar (`volume` and `buy_volume` are notional: price times quantity, in the quote currency) |
 
-`symbol` accepts a `Symbol` object or a raw `int`.
+`symbol` is a `Symbol`, its id, a name (`"BTCUSDT"`) or an exchange and a name (`"bybit:BTCUSDT"`). A name is looked up in the registry on every call, so a feed that brings many events is faster with the `Symbol` or the id. A name two symbols of the registry share raises [`E_SYM_002`](../../errors/E_SYM_002.md), an unknown one [`E_SYM_001`](../../errors/E_SYM_001.md).
 
 ### Hook setters
 
@@ -451,6 +451,9 @@ strategy to have finished with one event before it sends the next, and what to c
 `stop()` when the last events matter. Stop the feed first: while it publishes faster than the
 callbacks run, there is always something left to wait for. Never call it from a strategy callback.
 
+More than one thread may feed a runner. The events of one symbol are handled one at a time, in
+the order they get to the runner; the order between two feeding threads is theirs to keep.
+
 An unknown side, status or order type raises `ValueError`. `CcxtBroker` calls it for
 every order the exchange reports: see [Order updates and fills](../../how-to/ccxt-adapter.md#order-updates-and-fills).
 
@@ -502,7 +505,7 @@ Every emit method (`market_buy`, `limit_sell`, `stop_market`, `cancel_order`, `m
 | `[unknown_order]` | a `modify_order` named an order the runner has no record of |
 | `[unsupported_by_executor]` | the executor does not define the method the signal needs: `cancel` for a cancel, `replace` for a modify, `submit_oco` for an OCO. Nothing was sent and the order stays as it was. A cancel-all without `cancel_all` is sent as a `cancel` for every order at work on the symbol. The log carries the reason as a warning too |
 
-A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
+A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`, without the order for a cancel-all and without the symbol for a cancel or modify the executor cannot do. The gates are asked in the order kill switch, order validator, risk manager, then the executor, and the first that says no is the one named. The emit still returns the order id it assigned.
 
 What is put to the gates depends on what runs the strategy:
 

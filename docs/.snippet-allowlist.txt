@@ -35,6 +35,7 @@ docs/errors/E_RUN_001.md
 docs/errors/E_RUN_002.md
 docs/errors/E_RUN_003.md
 docs/errors/E_SYM_001.md
+docs/errors/E_SYM_002.md
 docs/errors/E_TIME_001.md
 docs/errors/E_VAL_002.md
 

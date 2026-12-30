@@ -1593,7 +1593,8 @@ inline void bindReplay(py::module_& m)
            "Batched book writer. Round-trip with DataReader.read_book_updates: "
            "event_type is its record byte (0 snapshot, 1 delta, 2 top). "
            "MergedTapeReader.read_books rows carry frame types (2, 3, 6) and "
-           "need mapping first.",
+           "need mapping first. ValueError, with nothing written, for any other "
+           "event_type and for a row whose levels reach past the end of levels.",
            py::arg("headers"), py::arg("levels"))
       .def("write_trades", &PyDataWriter::writeTrades,
            "Write trades from numpy arrays (vectorized). Returns number of trades written.",

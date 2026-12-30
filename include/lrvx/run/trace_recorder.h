@@ -82,6 +82,8 @@ struct FillView
 };
 
 // Any thread may write: the strategies of a live engine do, each from its own.
+// A write that fails throws std::runtime_error; what a full disk lost from the
+// buffer of a file is reported by the write after it, or by close().
 class TraceRecorder
 {
  public:
@@ -101,7 +103,9 @@ class TraceRecorder
   // Optional: caller-provided run-end timestamp. Defaults to last seen ts.
   void setRunEndedNs(int64_t ns);
 
-  // Flush and finalize segment files + manifest.json. Idempotent.
+  // Flush and finalize segment files + manifest.json. Idempotent. Throws
+  // std::runtime_error when a record did not get to the disk; the destructor
+  // logs it instead.
   void close();
 
  private:
@@ -121,6 +125,7 @@ class TraceRecorder
 
   SegmentWriter& openSegment(RecordKind kind);
   void writeFrameBlob(SegmentWriter& seg, FrameType type, const void* payload, uint32_t size, int64_t ts);
+  void requireWritten(const SegmentWriter& seg) const;
   void finalizeSegment(SegmentWriter& seg);
   void writeManifest();
 

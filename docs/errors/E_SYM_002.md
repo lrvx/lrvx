@@ -21,6 +21,9 @@ Symbol 'BTCUSDT' names more than one symbol: binance:BTCUSDT (id 1), bybit:BTCUS
   `position("…")`, `ctx("…")`), when the strategy is subscribed to both.
 - `BacktestRunner` and `WalkForwardRunner` methods with a `symbol` argument,
   when both are in the `SymbolRegistry` they were built with.
+- `Runner` methods that report something about a symbol (`on_trade`,
+  `on_book_snapshot`, `on_bar`, `on_order_event`, `seed_position`, ...), in the
+  same way.
 
 ## How to fix
 

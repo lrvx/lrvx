@@ -418,5 +418,60 @@ class LiquidationEngineContractMultiplier(unittest.TestCase):
         self.assertEqual(engine.position_count(), 1)
 
 
+class RunnerInputLengthChecks(unittest.TestCase):
+    """What a runner is fed: a series for a backtest, a book for a live runner."""
+
+    def setUp(self):
+        self.registry = lrvx.SymbolRegistry()
+        self.registry.add_symbol("test", "BTC", 0.01)
+        self.heard = heard = []
+
+        class Hears(lrvx.Strategy):
+            def on_trade(self, ctx, trade):
+                heard.append(trade.price)
+
+            def on_book_update(self, ctx):
+                heard.append((ctx.best_bid, ctx.best_ask))
+
+        self.strategy = Hears([1])
+
+    def test_run_ohlcv_mismatched_lengths_rejected(self):
+        for n, m in ((5, 3), (3, 5), (0, 1), (1, 0)):
+            with self.subTest(ts=n, close=m):
+                runner = lrvx.BacktestRunner(self.registry, 0.0, 1_000.0)
+                runner.set_strategy(self.strategy)
+                with self.assertRaisesRegex(lrvx.LrvxError, f"got {n} and {m}") as refused:
+                    runner.run_ohlcv(np.arange(1, n + 1, dtype=np.int64), np.full(m, 100.0))
+                self.assertEqual(refused.exception.code, "E_LEN_001")
+        self.assertEqual(self.heard, [])
+
+    def test_run_ohlcv_strided_matches_contiguous(self):
+        runner = lrvx.BacktestRunner(self.registry, 0.0, 1_000.0)
+        runner.set_strategy(self.strategy)
+        runner.run_ohlcv(_strided_int64([1, 2, 3]), _strided_double([100.0, 101.0, 102.0]))
+        self.assertEqual(self.heard, [100.0, 101.0, 102.0])
+
+    def test_on_book_snapshot_mismatched_sides_rejected(self):
+        for threaded in (False, True):
+            runner = lrvx.Runner(self.registry, lambda signal: None, threaded=threaded)
+            runner.add_strategy(self.strategy)
+            runner.start()
+            for side, bids, bid_qtys, asks, ask_qtys in (
+                    ("bid", [100.0, 99.0], [1.0], [101.0], [1.0]),
+                    ("bid", [100.0], [1.0, 1.0], [101.0], [1.0]),
+                    ("ask", [100.0], [1.0], [101.0, 102.0], [1.0]),
+                    ("ask", [100.0], [1.0], [], [1.0])):
+                with self.subTest(threaded=threaded, side=side, asks=asks, bids=bids):
+                    with self.assertRaisesRegex(ValueError, side):
+                        runner.on_book_snapshot(1, bids, bid_qtys, asks, ask_qtys, 1)
+            runner.drain()
+            self.assertEqual(self.heard, [])
+            runner.on_book_snapshot(1, [100.0], [1.0], [101.0], [1.0], 2)
+            runner.drain()
+            runner.stop()
+            self.assertEqual(self.heard, [(100.0, 101.0)])
+            self.heard.clear()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

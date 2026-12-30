@@ -70,6 +70,9 @@ bool implements(ExecutorCall call) const override
 | `ExecutorCall::Replace` | refuses a modify; the order stays as it is |
 | `ExecutorCall::SubmitOco` | refuses an OCO signal |
 
+A backtest is not told what a custom executor filled, so its orders at work are all it has sent and not
+cancelled: `cancelOrder` may name an order that is already closed.
+
 A refused signal is reported to the refusal handler of `Runner` and `LiveEngine`
 (`signals().setRefusalHandler`, a warning in the log without one) or to
 `BacktestRunner::setSignalDropHandler`, with the token `unsupported_by_executor`.

@@ -167,7 +167,7 @@ One strategy class runs backtest, paper, and live. See [Connect lrvx to a CCXT e
 
 ### When a callback raises
 
-Every Python callable the engine calls back into — the ten `Strategy` callbacks, the extension hooks (`PnLTracker`, `StorageSink`, `Executor`, `ExecutionListener`, `MarketDataRecorderHook`), and the three pre-trade gates — runs in the middle of an engine call. An exception is never allowed to unwind through the engine: with `threaded=True` it would kill the bus consumer delivering the event, so the strategy would stop receiving events for the rest of the run. One rule applies to all of them:
+Every Python callable the engine calls back into — the ten `Strategy` callbacks, the `on_signal` of a `Runner`, the extension hooks (`PnLTracker`, `StorageSink`, `Executor`, `ExecutionListener`, `MarketDataRecorderHook`), and the three pre-trade gates — runs in the middle of an engine call. An exception is never allowed to unwind through the engine: with `threaded=True` it would kill the bus consumer delivering the event, so the strategy would stop receiving events for the rest of the run. One rule applies to all of them:
 
 1. **The exception stops at the bridge.** The engine carries on with the next event, and the call that drove it — `Runner.on_trade`, `BacktestRunner.run_bars`, `runner.start()` — returns normally.
 2. **A pre-trade gate that did not answer denies.** `RiskManager.allow`, `KillSwitch.check` and `OrderValidator.validate` drop the signal when the callable raises, or returns something that is not a bool. A broken gate is a closed gate, never an open one.

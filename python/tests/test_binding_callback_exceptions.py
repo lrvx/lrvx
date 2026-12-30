@@ -1241,3 +1241,86 @@ def test_publish_below_the_ring_completes(feed, call):
     assert not outcome.timed_out, outcome.describe()
     assert outcome.returncode == 0, outcome.describe()
     assert outcome.payload.get("alive", 0) >= n, outcome.describe()
+
+
+# ── on_signal watches the orders and does not decide about them ──────
+
+_ORDERS_SETUP = """
+        reg = lrvx.SymbolRegistry()
+        sym = reg.add_symbol("test", "BTC", 0.01)
+
+        class S(lrvx.Strategy):
+            def on_trade(self, ctx, trade):
+                self.emit_market_buy(1, 1.0)
+                alive[0] += 1
+
+        def watch(signal):
+            fired[0] += 1
+            raise RuntimeError(MARKER)
+"""
+
+
+@pytest.mark.parametrize("on_signal", ["watch", "None"])
+@pytest.mark.parametrize("threaded", [False, True])
+def test_the_order_goes_on_whatever_on_signal_does(threaded, on_signal):
+    """Two orders of a handler and one emitted by the thread that feeds the runner."""
+    outcome = drive(_ORDERS_SETUP + f"""
+        extra["submitted"] = []
+
+        class Takes(lrvx.Executor):
+            def submit(self, order):
+                extra["submitted"].append(order.id)
+
+        runner = lrvx.Runner(reg, {on_signal}, threaded={threaded})
+        runner.set_executor(Takes())
+        strategy = S([sym])
+        runner.add_strategy(strategy)
+        runner.start()
+        try:
+            runner.on_trade(sym, 100.0, 1.0, True, 1_000)
+            runner.on_trade(sym, 100.0, 1.0, True, 2_000)
+            runner.drain()
+            extra["emitted"] = strategy.emit_market_buy(1, 1.0)
+        except BaseException as exc:
+            raised[0] = repr(exc)
+        runner.stop()
+        report()
+    """)
+
+    assert not outcome.timed_out, outcome.describe()
+    assert outcome.returncode == 0, outcome.describe()
+    assert outcome.payload["raised"] == "", outcome.describe()
+    assert outcome.payload["alive"] == 2, outcome.describe()
+    assert len(outcome.extra["submitted"]) == 3, outcome.describe()
+    assert outcome.extra["submitted"][-1] == outcome.extra["emitted"]
+    expected = 3 if on_signal == "watch" else 0
+    assert outcome.payload["fired"] == expected, outcome.describe()
+    assert [level for level, _ in outcome.reports(MARKER_TEXT)] == [LOG_LEVEL_ERROR] * expected
+    assert len(outcome.log) == expected, outcome.describe()
+
+
+@pytest.mark.parametrize("on_signal", ["watch", "None"])
+def test_the_order_of_a_session_goes_on_whatever_on_signal_does(on_signal):
+    outcome = drive(_ORDERS_SETUP + f"""
+        bt = lrvx.BacktestRunner(reg, 0.0, 10_000.0)
+        strategy = S([sym])
+        bt.set_strategy(strategy)
+        bt.begin_session({on_signal})
+        try:
+            for i in range(3):
+                bt.session_trade(1, 100.0, 1.0, True, 1_000 + i)
+            extra["position"] = strategy.position()
+        except BaseException as exc:
+            raised[0] = repr(exc)
+        bt.end_session()
+        report()
+    """)
+
+    assert not outcome.timed_out, outcome.describe()
+    assert outcome.returncode == 0, outcome.describe()
+    assert outcome.payload["raised"] == "", outcome.describe()
+    assert outcome.payload["alive"] == 3, outcome.describe()
+    assert outcome.extra["position"] == 3.0, outcome.describe()
+    expected = 3 if on_signal == "watch" else 0
+    assert outcome.payload["fired"] == expected, outcome.describe()
+    assert [level for level, _ in outcome.reports(MARKER_TEXT)] == [LOG_LEVEL_ERROR] * expected

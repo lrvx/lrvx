@@ -66,7 +66,8 @@ inline void bindVenueStack(py::module_& m)
                   "venue_name().")
       // Sub-accessors. py::return_value_policy::reference_internal so
       // each returned subsystem stays tied to the parent VenueStack's
-      // lifetime (the stack owns them).
+      // lifetime (the stack owns them). The schedule of venue() is shared
+      // instead: given to an executor, it lives as long as that executor.
       .def("executor", &lrvx::VenueStack::executor,
            py::return_value_policy::reference_internal)
       .def("account", &lrvx::VenueStack::account,
@@ -77,8 +78,7 @@ inline void bindVenueStack(py::module_& m)
            py::return_value_policy::reference_internal)
       .def("funding", &lrvx::VenueStack::funding,
            py::return_value_policy::reference_internal)
-      .def("venue", &lrvx::VenueStack::venue,
-           py::return_value_policy::reference_internal)
+      .def("venue", &lrvx::VenueStack::sharedVenue)
       .def("clock", &lrvx::VenueStack::clock,
            py::return_value_policy::reference_internal)
       .def("venue_name", &lrvx::VenueStack::venueName);

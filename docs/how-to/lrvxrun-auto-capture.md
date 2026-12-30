@@ -73,7 +73,7 @@ runner.attach_trace_recorder(rec)
 runner.set_trace_feed_ts_ns(trade.exchange_ts_ns)  # call once per tape event
 ```
 
-Pass `None` to detach.
+Pass `None` to detach. A threaded runner (`threaded=True`) records the same way: its strategies write from their own threads, and the recorder takes one record at a time. A record that cannot be written, on a full disk for example, is reported in the engine log at error level, and the order goes on. `rec.close()` raises `RuntimeError` when the trace is not complete.
 
 ## Mirroring order events and fills
 

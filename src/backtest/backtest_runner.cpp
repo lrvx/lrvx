@@ -1263,10 +1263,6 @@ void BacktestRunner::onSignal(const Signal& signal)
     }
     case SignalType::Modify:
     {
-      if (!canTake(exec, ExecutorCall::Replace, signal))
-      {
-        return;
-      }
       const std::optional<Order> onRecord = orderOnRecord(signal.orderId);
       Order newOrder = modifiedOrder(signal, onRecord);
       if (onRecord && !modifyPassesPreTradeGatesUnasked(signal, atWork(*onRecord, signal)))
@@ -1284,6 +1280,10 @@ void BacktestRunner::onSignal(const Signal& signal)
           newOrder = modifiedOrder(signal, std::nullopt);
         }
       }
+      if (!canTake(exec, ExecutorCall::Replace, signal))
+      {
+        return;
+      }
       if (const auto it = _customOrders.find(signal.orderId); it != _customOrders.end())
       {
         it->second = newOrder;
@@ -1293,10 +1293,6 @@ void BacktestRunner::onSignal(const Signal& signal)
     }
     case SignalType::OCO:
     {
-      if (!canTake(exec, ExecutorCall::SubmitOco, signal))
-      {
-        return;
-      }
       // OCO creates two linked limit orders. The signal carries the second
       // one's price in triggerPrice; neither leg has a trigger.
       Order order1 = signalToOrder(signal);
@@ -1314,7 +1310,8 @@ void BacktestRunner::onSignal(const Signal& signal)
                    .flags = {.reduceOnly = signal.reduceOnly, .postOnly = signal.postOnly}};
 
       // Both legs of an OCO need to pass; rejecting either drops the pair.
-      if (!passesPreTradeGate(order1, signal) || !passesPreTradeGate(order2, signal))
+      if (!passesPreTradeGate(order1, signal) || !passesPreTradeGate(order2, signal) ||
+          !canTake(exec, ExecutorCall::SubmitOco, signal))
       {
         return;
       }

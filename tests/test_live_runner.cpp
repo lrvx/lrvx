@@ -611,3 +611,51 @@ TEST(Runner, AStrategyThatSharesAnIdWithTheAttachedOneHasNoPositionsHere)
   EXPECT_THROW(runner.seedPosition(namesake, kSymbol, kOne, price(100.0)), std::invalid_argument);
   EXPECT_EQ(runner.positionsOf(attached)->getPosition(kSymbol), quantity(0.0));
 }
+
+// A running host does not take a strategy: it would hear of the events that
+// follow without having been started. A run is over once stop() has returned.
+TEST(Runner, AStrategyIsNotTakenDuringARunAndIsStartedByTheNextOne)
+{
+  Journal heard;
+  std::vector<std::string> threw;
+  HookedStrategy late(2);
+  late.whenStarted = [&]
+  { heard.add("start"); };
+  late.whenTrade = [&](const TradeEvent&)
+  { heard.add("trade"); };
+  late.whenStopped = [&]
+  { heard.add("stop"); };
+
+  Runner runner;
+  const auto tryToAdd = [&](const std::string& from)
+  {
+    EXPECT_THROW(runner.addStrategy(late), std::logic_error) << from;
+    EXPECT_EQ(runner.positionsOf(late), nullptr) << from;
+    threw.push_back(from);
+  };
+  HookedStrategy first(1);
+  first.whenStarted = [&]
+  { tryToAdd("start"); };
+  first.whenTrade = [&](const TradeEvent&)
+  { tryToAdd("handler"); };
+  first.whenStopped = [&]
+  { tryToAdd("stop"); };
+
+  ASSERT_NO_THROW(runner.addStrategy(first));
+  runner.start();
+  tryToAdd("host");
+  runner.onTrade(tradeAt(kSymbol, 100.0));
+  runner.stop();
+  EXPECT_EQ(threw, (Lines{"start", "host", "handler", "stop"}));
+  EXPECT_TRUE(heard.lines().empty());
+
+  first.whenStarted = {};
+  first.whenTrade = {};
+  first.whenStopped = {};
+  ASSERT_NO_THROW(runner.addStrategy(late));
+  EXPECT_TRUE(heard.lines().empty()) << "added, not started yet";
+  runner.start();
+  runner.onTrade(tradeAt(kSymbol, 100.0));
+  runner.stop();
+  EXPECT_EQ(heard.lines(), (Lines{"start", "trade", "stop"}));
+}

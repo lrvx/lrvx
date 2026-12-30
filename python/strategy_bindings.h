@@ -473,6 +473,8 @@ class PyStrategyBase
     }
     const SymbolId id = _resolve(symbol);
     PySymbolCtx pc = toPySymbolCtx(_bridge->ctx(id));
+    // The context of a symbol the strategy is not subscribed to is a blank one.
+    pc.symbol_id = id;
     if (pc.symbol.empty())
     {
       if (const auto info = _bridge->registry().getSymbolInfo(id))
@@ -959,6 +961,8 @@ struct PyStrategyHost final : public BridgeStrategy
   // The Python object of `strategy`. Written and read holding the GIL.
   py::handle strategy_object;
   bool with_gil;
+  // Between start() and stop(). Written and read holding the GIL.
+  bool running{false};
   // One bit per Handler: looked up already, and found missing. An event whose
   // handler is missing never crosses into Python and never takes the GIL. The
   // lookup waits for the first event of its kind, so a handler that on_start
@@ -1155,7 +1159,8 @@ struct PyStrategyHost final : public BridgeStrategy
   // on_stop of the old strategy, on_start of the new one, and from the one to
   // the other no market data for either (swap_queue.h). Subscriptions, orders
   // and the state the engine keeps for the strategy stay as they are, and the
-  // events of orders are delivered throughout.
+  // events of orders are delivered throughout. Outside a run neither is called:
+  // the old strategy is not running, and start() is what starts the new one.
   void replace_strategy(PyStrategyBase* new_strat)
   {
     if (!swap.begin())
@@ -1172,7 +1177,7 @@ struct PyStrategyHost final : public BridgeStrategy
     PyStrategyBase* old = strategy.load(std::memory_order_acquire);
     auto fire_lifecycle = [this](PyStrategyBase* s, bool start)
     {
-      if (!s)
+      if (!s || !running)
       {
         return;
       }
@@ -1209,15 +1214,30 @@ struct PyStrategyHost final : public BridgeStrategy
 
   void start() override
   {
-    dispatch(OnStart, [this]
-             { strategy.load(std::memory_order_acquire)->on_start(); });
+    withGil(
+        [this]
+        {
+          running = true;
+          dispatch(OnStart, [this]
+                   { strategy.load(std::memory_order_acquire)->on_start(); });
+        });
   }
 
+  // on_stop is the last callback of a run, so a swap that another thread is in
+  // the middle of comes first, and one that comes later finds nothing running.
   void stop() override
   {
-    swap.discard();
-    dispatch(OnStop, [this]
-             { strategy.load(std::memory_order_acquire)->on_stop(); });
+    withGil(
+        [this]
+        {
+          while (swap.finish())
+          {
+          }
+          running = false;
+          PyStrategyBase* const last = strategy.load(std::memory_order_acquire);
+          dispatch(OnStop, [last]
+                   { last->on_stop(); });
+        });
   }
 
   void onTrade(const TradeEvent& event) override
@@ -1335,6 +1355,8 @@ class PyRunner
     const py::gil_scoped_release nogil;
     _live.reset();
   }
+
+  const SymbolRegistry& registry() const { return *_reg; }
 
   void add_strategy(PyStrategyBase* strat)
   {
@@ -2736,6 +2758,8 @@ class PyBacktestRunner
     _host->start();
   }
 
+  const SymbolRegistry& registry() const { return *_reg; }
+
   void session_trade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)
   {
     requireSession("session_trade");
@@ -3040,6 +3064,13 @@ inline uint32_t symId(const py::object& o)
     return o.attr("id").cast<uint32_t>();
   }
   return o.cast<uint32_t>();
+}
+
+// The same for a call that names a symbol of `registry`: its name works too.
+// It is looked up on every call, so a feed passes the Symbol or the id.
+inline uint32_t symId(const py::object& o, const SymbolRegistry& registry)
+{
+  return py::isinstance<py::str>(o) ? registeredSymbol(registry, o.cast<std::string>()) : symId(o);
 }
 
 // Convert a list of Python values (Symbol or int) to symbol ids.
@@ -3689,13 +3720,16 @@ inline void bindStrategy(py::module_& m)
            py::arg("registry"), py::arg("on_signal"), py::arg("threaded") = false,
            py::keep_alive<1, 2>())
       .def("add_strategy", &PyRunner::add_strategy, py::arg("strategy"),
-           py::keep_alive<1, 2>())
+           py::keep_alive<1, 2>(),
+           "Attach a strategy. Before start() or after stop(): LrvxError E_VAL_002 in between.")
       .def("replace_strategy", &PyRunner::replace_strategy,
            py::arg("index"), py::arg("strategy"), py::keep_alive<1, 3>(),
-           "Atomically swap the strategy instance at `index` for a new "
-           "one. The old strategy's on_stop fires, the engine's "
-           "internal state survives, the new strategy's on_start fires "
-           "afterwards. WebSocket / gRPC connections are unaffected.")
+           "Swap the strategy at `index` while the runner goes on: on_stop of the old one, then "
+           "on_start of the new one. Subscriptions, orders and positions stay. Market data that "
+           "other threads bring in between is kept, and a thread of the runner hands it to the "
+           "new strategy after its on_start; order events are delivered at once. Before start() "
+           "and after stop() only the object changes and neither is called. LrvxError E_VAL_002 "
+           "while another thread is replacing the same strategy.")
       .def("start", &PyRunner::start)
       .def("stop", &PyRunner::stop,
            "Stop the runner: wait for the callbacks in progress, then call on_stop, each "
@@ -3721,7 +3755,10 @@ inline void bindStrategy(py::module_& m)
                &PyRunner::set_market_data_recorder),
            py::arg("recorder"), py::keep_alive<1, 2>())
       .def("set_executor", &PyRunner::set_executor, py::arg("executor"),
-           py::keep_alive<1, 2>())
+           py::keep_alive<1, 2>(),
+           "Attach an Executor, or detach it with None. TypeError when it does not define "
+           "submit(order). A signal that needs a method it does not define is not sent, and "
+           "lrvx.last_error() then ends in [unsupported_by_executor].")
       .def("order_closed", &PyRunner::order_closed, py::arg("order_id"),
            "Tell the runner an order has reached a terminal state (filled, cancelled by the "
            "venue, rejected, expired). While an executor or a pre-trade gate is attached the "
@@ -3738,7 +3775,7 @@ inline void bindStrategy(py::module_& m)
                  path, simulator,
                  tape_symbol_id.is_none() ? std::nullopt
                                           : std::optional<uint32_t>(tape_symbol_id.cast<uint32_t>()),
-                 symbol.is_none() ? std::nullopt : std::optional<uint32_t>(symId(symbol)),
+                 symbol.is_none() ? std::nullopt : std::optional<uint32_t>(symId(symbol, r.registry())),
                  std::move(lock), std::move(after_event), std::move(on_start)); }, py::arg("path"), py::arg("simulator"), py::kw_only(), py::arg("tape_symbol_id") = py::none(), py::arg("symbol") = py::none(), py::arg("lock") = py::none(), py::arg("after_event") = py::none(), py::arg("on_start") = py::none(),
            "Replay a `.lrvx` tape into this runner's strategies with `simulator` (a "
            "SimulatedExecutor) standing in for the venue, through the loop BacktestRunner.run_tape "
@@ -3759,7 +3796,7 @@ inline void bindStrategy(py::module_& m)
            "only. Returns a dict: events, trades, books, book_deltas_not_delivered, "
            "skipped_option_quotes, skipped_pool_states.")
       .def("on_order_event", [](PyRunner& r, uint64_t order_id, py::object sym, const std::string& side, const std::string& status, const std::string& order_type, double fill_qty, double fill_price, int64_t ts_ns, const std::string& reject_reason, bool is_maker)
-           { r.on_order_event(order_id, symId(sym), side, status, order_type, fill_qty,
+           { r.on_order_event(order_id, symId(sym, r.registry()), side, status, order_type, fill_qty,
                               fill_price, ts_ns, reject_reason, is_maker); }, py::arg("order_id"), py::arg("symbol"), py::arg("side"), py::arg("status"), py::arg("order_type") = "limit", py::arg("fill_qty") = 0.0, py::arg("fill_price") = 0.0, py::arg("ts_ns") = 0, py::arg("reject_reason") = "", py::arg("is_maker") = false,
            "Report one order event a venue sent (a broker's order update or fill) to the "
            "strategy that issued the order, through the callbacks a backtest uses: "
@@ -3777,7 +3814,7 @@ inline void bindStrategy(py::module_& m)
            "report has been handed to that strategy; before start() and after stop() they run "
            "on the calling thread. ValueError for an unknown side, status or order type.")
       .def("seed_position", [](PyRunner& r, PyStrategyBase* strategy, py::object sym, double position, double avg_entry_price)
-           { r.seed_position(strategy, symId(sym), position, avg_entry_price); }, py::arg("strategy"), py::arg("symbol"), py::arg("position"), py::arg("avg_entry_price") = 0.0,
+           { r.seed_position(strategy, symId(sym, r.registry()), position, avg_entry_price); }, py::arg("strategy"), py::arg("symbol"), py::arg("position"), py::arg("avg_entry_price") = 0.0,
            "Set what `strategy` holds in `symbol` before any fill is reported: the position an "
            "account already has when a host starts or restarts, which no on_order_event will "
            "tell of. `position` is signed (negative for a short) and `avg_entry_price` its "
@@ -3788,9 +3825,10 @@ inline void bindStrategy(py::module_& m)
            "symbol: a position is seeded once. 0 is accepted and changes nothing.")
       .def("drain", &PyRunner::drain,
            "Return once every strategy has been handed everything published so far (trades, "
-           "books, bars, order events) and whatever those callbacks published in turn. A "
-           "threaded runner's barrier; a synchronous runner has nothing queued and returns at "
-           "once, as does a runner that is not started. Stop the feed first: while it publishes "
+           "books, bars, order events, the market data kept during a replace_strategy) and "
+           "whatever those callbacks published in turn. A synchronous runner has nothing queued "
+           "but what a replace_strategy kept, and returns at once otherwise, as does a runner "
+           "that is not started. Stop the feed first: while it publishes "
            "faster than the callbacks run, there is always something left to wait for. Never "
            "call it from a strategy callback.")
       .def("attach_trace_recorder", [](PyRunner& r, py::object recorder)
@@ -3824,13 +3862,13 @@ inline void bindStrategy(py::module_& m)
              fill.liquidity = static_cast<run::FillLiquidity>(liquidity);
              r.trace_fill(fill); }, py::arg("order_id"), py::arg("fill_id"), py::arg("price"), py::arg("qty"), py::arg("fee"), py::arg("symbol_id"), py::arg("side"), py::arg("liquidity") = 0u)
       .def("on_trade", [](PyRunner& r, py::object sym, double price, double qty, bool is_buy, int64_t ts_ns)
-           { r.on_trade(symId(sym), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
+           { r.on_trade(symId(sym, r.registry()), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
       .def("on_book_snapshot", [](PyRunner& r, py::object sym, const std::vector<double>& bp, const std::vector<double>& bq, const std::vector<double>& ap, const std::vector<double>& aq, int64_t ts_ns)
-           { r.on_book_snapshot(symId(sym), bp, bq, ap, aq, ts_ns); }, py::arg("symbol"), py::arg("bid_prices"), py::arg("bid_qtys"), py::arg("ask_prices"), py::arg("ask_qtys"), py::arg("ts_ns") = 0)
+           { r.on_book_snapshot(symId(sym, r.registry()), bp, bq, ap, aq, ts_ns); }, py::arg("symbol"), py::arg("bid_prices"), py::arg("bid_qtys"), py::arg("ask_prices"), py::arg("ask_qtys"), py::arg("ts_ns") = 0)
       .def("on_book_top", [](PyRunner& r, py::object sym, const std::optional<std::pair<double, double>>& bid, const std::optional<std::pair<double, double>>& ask, int64_t ts_ns)
-           { r.on_book_top(symId(sym), bid, ask, ts_ns); }, py::arg("symbol"), py::arg("bid"), py::arg("ask"), py::arg("ts_ns") = 0, "Inject a touch-only frame. bid / ask are (price, qty) tuples; None means that side of the book is empty")
+           { r.on_book_top(symId(sym, r.registry()), bid, ask, ts_ns); }, py::arg("symbol"), py::arg("bid"), py::arg("ask"), py::arg("ts_ns") = 0, "Inject a touch-only frame. bid / ask are (price, qty) tuples; None means that side of the book is empty")
       .def("on_bar", [](PyRunner& r, py::object sym, double o, double h, double l, double c, double v, double bv, int64_t start_ns, int64_t end_ns, uint8_t bar_type, uint64_t bar_type_param, uint8_t close_reason)
-           { r.on_bar(symId(sym), o, h, l, c, v, bv, start_ns, end_ns,
+           { r.on_bar(symId(sym, r.registry()), o, h, l, c, v, bv, start_ns, end_ns,
                       bar_type, bar_type_param, close_reason); }, py::arg("symbol"), py::arg("open"), py::arg("high"), py::arg("low"), py::arg("close"), py::arg("volume") = 0.0, py::arg("buy_volume") = 0.0, py::arg("start_time_ns") = 0, py::arg("end_time_ns") = 0, py::arg("bar_type") = 0, py::arg("bar_type_param") = 0, py::arg("close_reason") = 0);
 
   py::class_<PyBacktestRunner>(m, "BacktestRunner")
@@ -4003,15 +4041,15 @@ inline void bindStrategy(py::module_& m)
            "on_order_update) as in run_tape. on_signal, when given, receives each Signal after "
            "the runner has routed it. Needs set_strategy and a runner that has not run.")
       .def("session_trade", [](PyBacktestRunner& r, py::object sym, double price, double qty, bool is_buy, int64_t ts_ns)
-           { r.session_trade(symId(sym), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
+           { r.session_trade(symId(sym, r.registry()), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
       .def("session_book_snapshot", [](PyBacktestRunner& r, py::object sym, const std::vector<std::pair<double, double>>& bids, const std::vector<std::pair<double, double>>& asks, int64_t ts_ns)
-           { r.session_book_snapshot(symId(sym), bids, asks, ts_ns); }, py::arg("symbol"), py::arg("bid_levels"), py::arg("ask_levels"), py::arg("ts_ns") = 0, "bid_levels / ask_levels: sequences of (price, qty), best first.")
+           { r.session_book_snapshot(symId(sym, r.registry()), bids, asks, ts_ns); }, py::arg("symbol"), py::arg("bid_levels"), py::arg("ask_levels"), py::arg("ts_ns") = 0, "bid_levels / ask_levels: sequences of (price, qty), best first.")
       .def("end_session", &PyBacktestRunner::end_session, "Close the session (strategy on_stop) and return its stats dict.")
       .def_property_readonly("session_open", &PyBacktestRunner::session_open)
       .def("session_fills", &PyBacktestRunner::session_fills, "The built-in simulator's fills, as a numpy structured array.")
       .def("session_fills_list", &PyBacktestRunner::session_fills_list, "The built-in simulator's fills, as a list of dicts.")
       .def("set_symbol_slippage", [](PyBacktestRunner& r, py::object sym, const std::string& model, int32_t ticks, double tick_size, double bps, double impact)
-           { r.set_symbol_slippage(symId(sym), model, ticks, tick_size, bps, impact); }, py::arg("symbol"), py::arg("model"), py::arg("ticks") = 0, py::arg("tick_size") = 0.0, py::arg("bps") = 0.0, py::arg("impact") = 0.0,
+           { r.set_symbol_slippage(symId(sym, r.registry()), model, ticks, tick_size, bps, impact); }, py::arg("symbol"), py::arg("model"), py::arg("ticks") = 0, py::arg("tick_size") = 0.0, py::arg("bps") = 0.0, py::arg("impact") = 0.0,
            "Per-symbol slippage on the built-in simulator; the constructor's slippage_model "
            "is the default for every other symbol.")
       .def("equity_curve", &PyBacktestRunner::equity_curve,
