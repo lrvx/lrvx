@@ -17,10 +17,15 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -47,7 +52,8 @@ struct OptimizationResult
   double sharpeRatio() const { return stats.sharpeRatio; }
   double sortinoRatio() const { return stats.sortinoRatio; }
   double calmarRatio() const { return stats.calmarRatio; }
-  double totalReturn() const { return stats.totalPnl; }
+  // After fees, with the open position at its last mark.
+  double totalReturn() const { return stats.netPnl + stats.unrealizedPnl; }
   double maxDrawdown() const { return stats.maxDrawdown; }
   // Already a percent: BacktestResult scales the drawdown fraction by 100
   // when it builds the equity curve. Print it straight into a "%" -- the
@@ -189,49 +195,27 @@ class BacktestOptimizer
     return res;
   }
 
+  // The best result first for every metric: the largest value, for MaxDrawdown
+  // the smallest one. ascending = true puts the worst first. Results with a NaN
+  // value go to the end in both orders, and equal values keep their order.
   static std::vector<OptimizationResult<ParamsT>> rankResults(
       std::vector<OptimizationResult<ParamsT>> results,
       RankMetric metric,
       bool ascending = false)
   {
-    auto comparator = [metric, ascending](const OptimizationResult<ParamsT>& a, const OptimizationResult<ParamsT>& b)
-    {
-      double valA = 0.0, valB = 0.0;
-      switch (metric)
-      {
-        case RankMetric::SharpeRatio:
-          valA = a.sharpeRatio();
-          valB = b.sharpeRatio();
-          break;
-        case RankMetric::SortinoRatio:
-          valA = a.sortinoRatio();
-          valB = b.sortinoRatio();
-          break;
-        case RankMetric::CalmarRatio:
-          valA = a.calmarRatio();
-          valB = b.calmarRatio();
-          break;
-        case RankMetric::TotalReturn:
-          valA = a.totalReturn();
-          valB = b.totalReturn();
-          break;
-        case RankMetric::MaxDrawdown:
-          valA = a.maxDrawdown();
-          valB = b.maxDrawdown();
-          break;
-        case RankMetric::WinRate:
-          valA = a.winRate();
-          valB = b.winRate();
-          break;
-        case RankMetric::ProfitFactor:
-          valA = a.profitFactor();
-          valB = b.profitFactor();
-          break;
-      }
-      return ascending ? (valA < valB) : (valA > valB);
-    };
-
-    std::sort(results.begin(), results.end(), comparator);
+    const bool smallestFirst = (metric == RankMetric::MaxDrawdown) != ascending;
+    std::stable_sort(results.begin(), results.end(),
+                     [metric, smallestFirst](const OptimizationResult<ParamsT>& a,
+                                             const OptimizationResult<ParamsT>& b)
+                     {
+                       const double valA = metricValue(a, metric);
+                       const double valB = metricValue(b, metric);
+                       if (std::isnan(valA) || std::isnan(valB))
+                       {
+                         return !std::isnan(valA) && std::isnan(valB);
+                       }
+                       return smallestFirst ? (valA < valB) : (valA > valB);
+                     });
     return results;
   }
 
@@ -246,6 +230,8 @@ class BacktestOptimizer
     return filtered;
   }
 
+  // One row per result. Numbers read back as the same double; a parameter text
+  // with a comma, a quote or a line break is quoted (RFC 4180).
   static bool exportToCSV(const std::vector<OptimizationResult<ParamsT>>& results,
                           const std::filesystem::path& path)
   {
@@ -256,6 +242,8 @@ class BacktestOptimizer
       return false;
     }
 
+    file.imbue(std::locale::classic());
+    file << std::setprecision(std::numeric_limits<double>::max_digits10);
     file << "sharpe_ratio,sortino_ratio,calmar_ratio,total_return,max_drawdown,win_rate,total_trades,parameters\n";
     for (const auto& res : results)
     {
@@ -266,12 +254,52 @@ class BacktestOptimizer
            << res.maxDrawdown() << ","
            << res.winRate() << ","
            << res.totalTrades() << ","
-           << res.parameters.toString() << "\n";
+           << csvField(res.parameters.toString()) << "\n";
     }
     return true;
   }
 
  private:
+  static double metricValue(const OptimizationResult<ParamsT>& result, RankMetric metric)
+  {
+    switch (metric)
+    {
+      case RankMetric::SharpeRatio:
+        return result.sharpeRatio();
+      case RankMetric::SortinoRatio:
+        return result.sortinoRatio();
+      case RankMetric::CalmarRatio:
+        return result.calmarRatio();
+      case RankMetric::TotalReturn:
+        return result.totalReturn();
+      case RankMetric::MaxDrawdown:
+        return result.maxDrawdown();
+      case RankMetric::WinRate:
+        return result.winRate();
+      case RankMetric::ProfitFactor:
+        return result.profitFactor();
+    }
+    return 0.0;
+  }
+
+  static std::string csvField(const std::string& text)
+  {
+    if (text.find_first_of(",\"\r\n") == std::string::npos)
+    {
+      return text;
+    }
+    std::string quoted = "\"";
+    for (const char c : text)
+    {
+      if (c == '"')
+      {
+        quoted += '"';
+      }
+      quoted += c;
+    }
+    return quoted + '"';
+  }
+
   static size_t resolveThreads(size_t requested, size_t total)
   {
     size_t n = requested == 0 ? static_cast<size_t>(std::thread::hardware_concurrency()) : requested;

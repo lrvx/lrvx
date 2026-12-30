@@ -157,7 +157,7 @@ TEST_F(OptimizationStatsTest, ExtractMetricAllTypes)
   r.stats.sharpeRatio = 1.0;
   r.stats.sortinoRatio = 1.5;
   r.stats.calmarRatio = 2.0;
-  r.stats.totalPnl = 1000.0;
+  r.stats.netPnl = 1000.0;
   r.stats.maxDrawdown = 100.0;
   r.stats.winRate = 0.6;
   r.stats.profitFactor = 2.5;
@@ -576,7 +576,7 @@ TEST_F(OptimizationStatsTest, PrintSummaryWithResults)
     r.stats.sharpeRatio = 1.0 + i * 0.1;
     r.stats.sortinoRatio = 1.5 + i * 0.1;
     r.stats.calmarRatio = 2.0 + i * 0.1;
-    r.stats.totalPnl = 1000.0 + i * 100;
+    r.stats.netPnl = 1000.0 + i * 100;
     r.stats.maxDrawdown = 50.0 + i * 5;
     r.stats.winRate = 0.5 + i * 0.02;
     r.stats.totalTrades = 100 + i * 10;
@@ -619,7 +619,7 @@ TEST_F(OptimizationStatsTest, GenerateReportWithResults)
     r.stats.sharpeRatio = 1.0 + i * 0.1;
     r.stats.sortinoRatio = 1.5 + i * 0.1;
     r.stats.calmarRatio = 2.0 + i * 0.1;
-    r.stats.totalPnl = 1000.0 + i * 100;
+    r.stats.netPnl = 1000.0 + i * 100;
     r.stats.maxDrawdown = 50.0 + i * 5;
     r.stats.winRate = 0.5 + i * 0.02;
     r.stats.totalTrades = 100 + i * 10;
