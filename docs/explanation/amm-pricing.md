@@ -130,6 +130,12 @@ tick's liquidityNet. The state is the current sqrt price, the active liquidity,
 the fee, and the tick table; a large swap can cross several ticks, each on a
 different liquidity. It reproduces a v3 pool's QuoterV2 quote to the wei.
 
+When the active liquidity reaches zero, the price moves to the next initialized
+tick without spending input, charging a fee or giving any output. The swap
+crosses that tick as usual and continues with the remaining input or requested
+output. If there is no further tick before the price limit, the price moves to
+the limit and the swap ends with the amounts from the active ranges.
+
 A price exactly on an initialized tick can be on either side of it. The contract
 knows which one from its current tick: after a swap down has crossed the tick, the
 current tick is one less. The curve gets no tick, so it takes the side from the
@@ -209,8 +215,9 @@ the price has moved across tick groups since a time-decayed reference, so the sw
 is priced per step. Each step is bounded to the next tick-group boundary so the fee
 is constant within it; a volatility accumulator updates as groups are crossed, and
 the step fee is the static fee plus an adaptive term quadratic in that accumulator.
-This is a transcription of the program's FeeRateManager and Oracle, minus the skip
-optimization (which bounds compute, not output, so omitting it is exact). The
+An empty range is crossed in one step, however many tick groups it spans.
+The fee resumes in the group containing the new current tick. At a downward
+crossing that tick is one less than the tick just crossed. The
 current tick and the swap timestamp come from the pool; the fee state -- the
 volatility accumulator and its reference, plus the constants -- comes from the
 pool's Oracle account.
