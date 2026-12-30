@@ -118,6 +118,8 @@ class VenueStack
   ~VenueStack() = default;
 
  private:
+  friend class BacktestRunner;
+
   VenueStack() = default;
 
   std::unique_ptr<SimulatedClock> _clock;
