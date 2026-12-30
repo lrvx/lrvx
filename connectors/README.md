@@ -9,7 +9,7 @@ Adapters in this directory:
 - **Hyperliquid** — the full info and exchange API, typed websocket feeds, an executor and a private user stream; signs in process, or through `utils/hl_signerd.py` for the executor's older constructors.
 - **Polymarket** — WebSocket market data. The Rust FFI executor signs an order version the venue no longer accepts.
 
-Bybit and Bitget order handling has gaps that matter for real money (reduce-only on Bitget, fills on Bybit's private stream, lost answers on both). Read [Known gaps in order handling](../docs/explanation/connectors.md#known-gaps-in-order-handling) before trading through them.
+Bybit and Bitget order handling has gaps that matter for real money (stop cancels on Bitget, fills on Bybit's private stream, lost answers on both). Read [Known gaps in order handling](../docs/explanation/connectors.md#known-gaps-in-order-handling) before trading through them.
 
 ## The live fill contract
 

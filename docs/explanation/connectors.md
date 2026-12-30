@@ -25,7 +25,8 @@ Each adapter sits under `connectors/src/<venue>/` with public headers under `con
 
 The "Orders" column above means "submit/cancel/replace exists," not "every `OrderType` and flag is supported." Coverage differs per venue. An order type or flag the connector does not support is rejected at submit time rather than sent as an approximation, except where [Known gaps](#known-gaps-in-order-handling) says otherwise:
 
-- `TimeInForce` is serialized on Bybit, Bitget and Hyperliquid, and so is reduce-only, except on Bitget in one-way mode. Post-only maps to the venue's maker-only token (Bybit `PostOnly`, Bitget `post_only`, Hyperliquid `Alo`); `GTD` has no native equivalent on any of the three and is rejected rather than silently downgraded to `GTC`. Hyperliquid has no `FOK` either and rejects it the same way.
+- `TimeInForce` and reduce-only are serialized on Bybit, Bitget and Hyperliquid. Post-only maps to the venue's maker-only token (Bybit `PostOnly`, Bitget `post_only`, Hyperliquid `Alo`); `GTD` has no native equivalent on any of the three and is rejected rather than silently downgraded to `GTC`. Hyperliquid has no `FOK` either and rejects it the same way.
+- On Bitget the position mode (`Bitget::Params::positionMode`, which has to match the account) decides how a direction is written. In one-way mode, the default, `side` is the side of the trade and `reduceOnly` goes out as `"reduceOnly":"YES"`. In hedge mode the venue's `side` names the position and `tradeSide` opens or closes it, so a `SELL` with `reduceOnly` goes out as `buy` + `close`, which closes a long. An order whose `holdSide` names the other position (a `BUY` without `reduceOnly` and `HoldSide::Short`) is refused. The private stream is read by the same rule: an event's `Order::side` is always the side of the trade, and in hedge mode its `reduceOnly` and `holdSide` flags say what the fill did to which position.
 - Stop-market, stop-limit, take-profit-market and take-profit-limit route through Bitget's plan-order endpoint, Bybit's conditional-order fields on the regular order endpoint, and Hyperliquid's `trigger` order object (see [Hyperliquid executor](#hyperliquid-executor) below).
 - A conditional order carries its execution price. Bitget's plan-order endpoint takes an order type of its own, so `STOP_LIMIT` and `TAKE_PROFIT_LIMIT` are sent as plan orders of type `limit` with the `price` field the strategy asked for; the market variants are sent as `market` with no price at all. A limit-typed conditional order with no limit price is rejected rather than downgraded to a stop-market, which would silently remove the bound on what it may fill at.
 - Prices follow the simulator's tick rule ([order prices and the tick](#order-prices-and-the-tick) below): with the instrument's tick known, an off-tick limit price, trigger or trailing distance is refused before anything is sent, with the simulator's reason; an on-tick price is sent exactly. No executor rounds a price the strategy chose.
@@ -37,8 +38,6 @@ A rejected order publishes `OrderEventStatus::REJECTED` on the venue's `OrderExe
 
 **Bitget**
 
-- In one-way position mode, which is the default, `reduceOnly` is left out of the request and the order is not refused, so `close_position()` goes out as a plain market order. One larger than the position opens the opposite side.
-- In hedge mode a closing order carries the side of the trade, where the V2 API expects the side of the position: closing a long goes out as `sell` + `close`, which names the short. The private stream does not read `tradeSide` either, so a close can be counted as an opening trade.
 - A stop cancel the venue lists under `failureList` is taken as done. The tracker drops the stop while the venue still holds it.
 
 **Bybit**
