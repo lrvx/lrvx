@@ -1890,10 +1890,7 @@ class FakeSignerDaemon
  public:
   FakeSignerDaemon()
   {
-    _dir = std::filesystem::temp_directory_path() /
-           ("lrvx_hl_signing_test_" + std::to_string(::getpid()));
-    std::filesystem::create_directories(_dir);
-    _path = (_dir / "sign.sock").string();
+    _path = (std::filesystem::temp_directory_path() / "hl_signing.sock").string();
     ::unlink(_path.c_str());
     _fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     sockaddr_un addr{};
@@ -1922,8 +1919,7 @@ class FakeSignerDaemon
     {
       ::close(_fd);
     }
-    std::error_code ec;
-    std::filesystem::remove_all(_dir, ec);
+    ::unlink(_path.c_str());
   }
 
   bool ok() const { return _ok; }
@@ -1988,7 +1984,6 @@ class FakeSignerDaemon
     return true;
   }
 
-  std::filesystem::path _dir;
   std::string _path;
   int _fd{-1};
   bool _ok{false};

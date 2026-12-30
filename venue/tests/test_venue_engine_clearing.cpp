@@ -20,17 +20,18 @@
 #include "lrvx-venue/engine/clearing.h"
 #include "lrvx-venue/journal.h"
 #include "lrvx-venue/ledger.h"
+#include "support/tmp_path.h"
 
 #include <gtest/gtest.h>
 
 #include <cstdio>
-#include <filesystem>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 using namespace lrvx;
 using namespace lrvx::venue;
+using lrvx::venue::test::tmpPath;
 
 namespace
 {
@@ -169,11 +170,7 @@ SymbolConfig perpCfg()
 std::vector<std::pair<int64_t, InboundCommand>> roundTrip(
     const std::function<void(Journal&)>& write)
 {
-  const std::string path =
-      (std::filesystem::temp_directory_path() /
-       ("lrvx_clearing_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + "_" +
-        std::to_string(reinterpret_cast<uintptr_t>(&write)) + ".jrn"))
-          .string();
+  const std::string path = tmpPath("venue_engine_clearing", ".jrn");
   {
     Journal j(path, Journal::Sync::Off, Journal::OpenMode::Truncate);
     write(j);

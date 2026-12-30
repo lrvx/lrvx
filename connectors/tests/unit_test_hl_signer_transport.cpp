@@ -245,20 +245,7 @@ HlSignParams params()
 
 std::string tempSocketPath(const char* name)
 {
-  // Per process, so parallel runs never share or delete each other's sockets.
-  struct Dir
-  {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-                                 ("lrvx_hl_signer_test_" + std::to_string(::getpid()));
-    Dir() { std::filesystem::create_directories(path); }
-    ~Dir()
-    {
-      std::error_code ec;
-      std::filesystem::remove_all(path, ec);
-    }
-  };
-  static const Dir dir;
-  return (dir.path / name).string();
+  return (std::filesystem::temp_directory_path() / name).string();
 }
 
 // Peak resident set of this process, in bytes.
