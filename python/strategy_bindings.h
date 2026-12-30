@@ -61,6 +61,7 @@
 #include <memory_resource>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1164,6 +1165,7 @@ struct PyStrategyHost final : public BridgeStrategy,
   // the old strategy is not running, and start() is what starts the new one.
   void replace_strategy(PyStrategyBase* new_strat)
   {
+    refuseOtherSymbols(new_strat->symbols());
     if (!swap.begin())
     {
       throw LrvxError("E_VAL_002",
@@ -1195,6 +1197,31 @@ struct PyStrategyHost final : public BridgeStrategy,
     {
       startOrStop(*new_strat, OnStart);
     }
+  }
+
+  // The slot hears the symbols it was made with, whatever strategy sits in it.
+  void refuseOtherSymbols(const std::vector<SymbolId>& asked) const
+  {
+    const std::set<SymbolId> heard(symbols().begin(), symbols().end());
+    const std::set<SymbolId> wanted(asked.begin(), asked.end());
+    if (wanted == heard)
+    {
+      return;
+    }
+    const auto names = [this](const std::set<SymbolId>& ids)
+    {
+      std::string out;
+      for (const SymbolId id : ids)
+      {
+        const auto info = registry().getSymbolInfo(id);
+        out += (out.empty() ? "" : ", ") +
+               (info ? info->exchange + ":" + info->symbol : std::to_string(id));
+      }
+      return "[" + out + "]";
+    };
+    throw LrvxError("E_VAL_002", "replace_strategy: the new strategy has the symbols " +
+                                     names(wanted) + ", and the one it replaces " + names(heard) +
+                                     ". They have to be the same");
   }
 
   PyStrategyHost(PyStrategyBase* strat, SymbolRegistry* reg,
@@ -3797,7 +3824,8 @@ inline void bindStrategy(py::module_& m)
            "other threads bring in between is kept, and a thread of the runner hands it to the "
            "new strategy after its on_start; order events are delivered at once. Before start() "
            "and after stop() only the object changes and neither is called. LrvxError E_VAL_002 "
-           "while another thread is replacing the same strategy.")
+           "when the new strategy has other symbols than the old one, or while another thread is "
+           "replacing the same strategy.")
       .def("start", &PyRunner::start)
       .def("stop", &PyRunner::stop,
            "Stop the runner: wait for the callbacks in progress, then call on_stop, each "

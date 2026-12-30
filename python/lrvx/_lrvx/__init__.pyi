@@ -2785,7 +2785,7 @@ class Runner:
         """
     def replace_strategy(self, index: typing.SupportsInt | typing.SupportsIndex, strategy: Strategy) -> None:
         """
-        Swap the strategy at `index` while the runner goes on: on_stop of the old one, then on_start of the new one. Subscriptions, orders and positions stay. Market data that other threads bring in between is kept, and a thread of the runner hands it to the new strategy after its on_start; order events are delivered at once. Before start() and after stop() only the object changes and neither is called. LrvxError E_VAL_002 while another thread is replacing the same strategy.
+        Swap the strategy at `index` while the runner goes on: on_stop of the old one, then on_start of the new one. Subscriptions, orders and positions stay. Market data that other threads bring in between is kept, and a thread of the runner hands it to the new strategy after its on_start; order events are delivered at once. Before start() and after stop() only the object changes and neither is called. LrvxError E_VAL_002 when the new strategy has other symbols than the old one, or while another thread is replacing the same strategy.
         """
     def replay_tape(self, path: str, simulator: SimulatedExecutor, *, tape_symbol_id: typing.Any = None, symbol: typing.Any = None, lock: typing.Any = None, after_event: typing.Any = None, on_start: typing.Any = None) -> dict:
         """

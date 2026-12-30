@@ -94,6 +94,68 @@ class HotReloadTests(unittest.TestCase):
             runner.replace_strategy(99, b)
 
 
+class OtherSymbolsTests(unittest.TestCase):
+    """A slot hears the symbols of its first strategy, so a strategy with others is refused."""
+
+    def setUp(self) -> None:
+        self.registry = lrvx.SymbolRegistry()
+        for name in ("BTCUSDT", "ETHUSDT", "SOLUSDT"):
+            self.registry.add_symbol("test", name, tick_size=0.01)
+
+    def refused(self, runner: lrvx.Runner, symbols: list) -> str:
+        new = _RecordingStrategy(symbols, "B")
+        with self.assertRaises(lrvx.LrvxError) as caught:
+            runner.replace_strategy(0, new)
+        self.assertEqual(caught.exception.code, "E_VAL_002")
+        self.assertEqual((new.starts, new.stops), (0, 0))
+        self.assertEqual(new.market_buy(1.0, symbol=BTC), 0, "it took the slot")
+        return str(caught.exception)
+
+    def test_other_symbols_are_refused_and_the_old_strategy_goes_on(self) -> None:
+        for threaded in (False, True):
+            for symbols in ([BTC, ETH, 3], [BTC], [BTC, 3], [3], [], [BTC, ETH, 77]):
+                with self.subTest(threaded=threaded, symbols=symbols):
+                    runner = lrvx.Runner(self.registry, lambda _: None, threaded=threaded)
+                    old = _RecordingStrategy([BTC, ETH], "A")
+                    runner.add_strategy(old)
+                    self.refused(runner, symbols)
+                    runner.start()
+                    self.addCleanup(runner.stop)
+                    self.refused(runner, symbols)
+                    self.assertEqual((old.starts, old.stops), (1, 0))
+
+                    runner.on_trade(BTC, 100.0, 1.0, True, 1)
+                    runner.on_trade(ETH, 10.0, 1.0, True, 2)
+                    runner.drain()
+                    self.assertEqual(old.trades, [("A", 100.0), ("A", 10.0)])
+
+                    # The refusal leaves nothing behind that stands in the way of the next one.
+                    new = _RecordingStrategy([BTC, ETH], "C")
+                    runner.replace_strategy(0, new)
+                    runner.on_trade(ETH, 11.0, 1.0, True, 3)
+                    runner.drain()
+                    self.assertEqual((old.stops, new.starts, new.trades), (1, 1, [("C", 11.0)]))
+
+    def test_the_message_names_both_lists(self) -> None:
+        other = int(self.registry.add_symbol("other", "BTCUSDT", tick_size=0.01))
+        runner = lrvx.Runner(self.registry, lambda _: None)
+        runner.add_strategy(_RecordingStrategy([ETH, BTC], "A"))
+        self.assertIn("the new strategy has the symbols [test:BTCUSDT, other:BTCUSDT, 77], and "
+                      "the one it replaces [test:BTCUSDT, test:ETHUSDT].",
+                      self.refused(runner, [77, other, BTC]))
+
+    def test_the_order_and_repeats_do_not_matter(self) -> None:
+        runner = lrvx.Runner(self.registry, lambda _: None)
+        runner.add_strategy(_RecordingStrategy([BTC, ETH], "A"))
+        runner.start()
+        self.addCleanup(runner.stop)
+        new = _RecordingStrategy([ETH, BTC, ETH], "B")
+        runner.replace_strategy(0, new)
+        runner.on_trade(BTC, 100.0, 1.0, True, 1)
+        runner.on_trade(ETH, 10.0, 1.0, True, 2)
+        self.assertEqual(new.trades, [("B", 100.0), ("B", 10.0)])
+
+
 def nothing(strategy: lrvx.Strategy) -> None:
     pass
 
