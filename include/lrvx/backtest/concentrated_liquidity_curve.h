@@ -155,6 +155,8 @@ class ConcentratedLiquidityCurve : public INTokenCurve
 
   // The v3 swap loop. Walks ticks, mutating sqrt, L and the side of the
   // tick the price is on (by reference); returns the total output.
+  // With no liquidity both step functions reach the target with zero
+  // deltas and zero fee. Still cross the tick, as liquidity can resume there.
   u256 runSwap(bool zeroForOne, const u256& dx, u256& sqrt, u256& L, bool& crossedDown) const
   {
     if (dx.isZero())
@@ -166,7 +168,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
     const u256 limit = zeroForOne ? _minSqrt + u256(1) : _maxSqrt - u256(1);
     for (int guard = 0; guard < 4096; ++guard)
     {
-      if (rem.isZero() || sqrt == limit || L.isZero())
+      if (rem.isZero() || sqrt == limit)
       {
         break;
       }
@@ -419,7 +421,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
     const u256 limit = zeroForOne ? _minSqrt + u256(1) : _maxSqrt - u256(1);
     for (int guard = 0; guard < 4096; ++guard)
     {
-      if (remOut.isZero() || sqrt == limit || L.isZero())
+      if (remOut.isZero() || sqrt == limit)
       {
         break;
       }

@@ -98,4 +98,50 @@ TEST(AdaptiveFeeWhirlpoolTest, ApplyAndClone)
   EXPECT_EQ(clone->amountOut(1, 0, amt).toDec(), out.toDec());  // clone untouched
 }
 
+TEST(AdaptiveFeeWhirlpoolTest, EmptyRangeResumesAtTheFarTickGroup)
+{
+  for (const std::size_t i : {0u, 1u})
+  {
+    SCOPED_TRACE(i);
+    const auto j = 1 - i;
+    const int sign = i == 0 ? -1 : 1;
+    const u256 liquidity = D(L);
+    const u256 start = whirlpool_tick::sqrtPriceFromTick(sign * 32);
+    const u256 near = whirlpool_tick::sqrtPriceFromTick(sign * 64);
+    const u256 far = whirlpool_tick::sqrtPriceFromTick(sign * 320);
+    const ClTick exit{near, i256(liquidity, i == 1)};
+    const ClTick enter{far, i256(liquidity, i == 0)};
+    const std::vector<ClTick> ticks = i == 0 ? std::vector<ClTick>{enter, exit}
+                                             : std::vector<ClTick>{exit, enter};
+    // The first step stays in one group and pays only the static fee.
+    OrcaWhirlpoolCurve first(start, liquidity, STATIC, {exit});
+    const u256 firstOut = first.amountOut(i, j, liquidity);
+    const u256 firstIn = first.amountInForOutput(i, j, firstOut);
+    const u256 rest(1000000000);
+    AdaptiveFeeVariables v;
+    v.lastReferenceUpdateTimestamp = TS;
+    v.tickGroupIndexReference = i == 0 ? -1 : 0;
+    AdaptiveFeeWhirlpoolCurve second(far, liquidity, STATIC, {}, i == 0 ? -321 : 320, TS,
+                                     constants(1500), v);
+    const u256 secondOut = second.applySwap(i, j, rest);
+    AdaptiveFeeWhirlpoolCurve pool(start, liquidity, STATIC, ticks, sign * 32, TS, constants(1500), v);
+    EXPECT_EQ(pool.amountOut(i, j, firstIn + rest).toDec(), (firstOut + secondOut).toDec());
+    EXPECT_EQ(pool.applySwap(i, j, firstIn).toDec(), firstOut.toDec());
+    ASSERT_TRUE(pool.liquidity().isZero());
+    EXPECT_EQ(pool.applySwap(i, j, rest).toDec(), secondOut.toDec());
+    EXPECT_EQ(pool.sqrtPrice().toDec(), second.sqrtPrice().toDec());
+    EXPECT_EQ(pool.amountOut(i, j, rest).toDec(), second.amountOut(i, j, rest).toDec());
+  }
+}
+
+TEST(AdaptiveFeeWhirlpoolTest, EmptyRangeCanSpanMoreGroupsThanTheStepGuard)
+{
+  auto c = constants(1500);
+  c.tickGroupSize = 1;
+  const u256 far = whirlpool_tick::sqrtPriceFromTick(10000);
+  AdaptiveFeeWhirlpoolCurve pool(D(SP), u256(0), STATIC, {{far, i256(D(L), false)}}, 0, TS, c, {});
+  EXPECT_FALSE(pool.applySwap(1, 0, u256(1000000)).isZero());
+  EXPECT_TRUE(pool.sqrtPrice() > far);
+}
+
 }  // namespace
