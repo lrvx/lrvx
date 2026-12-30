@@ -279,9 +279,8 @@ registry written before the flag was persisted loads with it clear; see
 
 Prices the simulator computes itself are snapped onto the tick on the side that is worse for the
 order's owner: a buy is moved up, a sell down. This covers a market-style fill moved by a slippage
-model (see [Slippage](./slippage.md#slippage-and-the-tick)) and the trigger of a percentage trailing
-stop (`trailingCallbackRate`). A volume-weighted fill over several book levels is an average, not a
-traded price, and is left as it is.
+model (see [Slippage](./slippage.md#slippage-and-the-tick)) and the trigger of a trailing stop. A
+volume-weighted fill over several book levels is an average, not a traded price, and is left as it is.
 
 ### Order quantities and the lot
 
@@ -456,11 +455,15 @@ struct TrailingState
 {
   Price activationPrice{};  // price when trailing stop was activated
   Price currentTrigger{};   // current trigger price (moves with price)
+  bool isStarted{false};    // false until there is a price to trail
 };
 ```
 
 SELL trailing: trigger follows price up (never down). BUY trailing: trigger follows price down (never up).
-A percentage trailing trigger is snapped onto the symbol's tick, down for a sell and up for a buy.
+The first trigger is counted from the last trade. Before the first trade it is counted from the book:
+from the best bid for a sell, from the best ask for a buy. If there is no such price either, the order
+waits, and the first trade sets the trigger.
+The trigger is snapped onto the symbol's tick, down for a sell and up for a buy.
 
 ## Feeding market data
 
