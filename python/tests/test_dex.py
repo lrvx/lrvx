@@ -8,6 +8,7 @@ silent-wrong-answer footgun now raises, and that CLMM state reads back.
 Run from repo root:
     PYTHONPATH=build/python python3 python/tests/test_dex.py
 """
+import math
 import os
 import subprocess
 import sys
@@ -96,6 +97,23 @@ def test_uniswap_v3_readback_and_from_price():
     built = dex.UniswapV3.from_price(USDC, WETH, price=v3.spot_price, liquidity=2580696918646962643,
                                      fee="0.05%")
     assert abs(built.sqrt_price - v3.sqrt_price) / v3.sqrt_price < Decimal("1e-15")
+
+
+def test_uniswap_v3_takes_ticks_in_any_order():
+    def tick(price):
+        return int(math.sqrt(price * 1e6 / 1e18) * 2**96)
+
+    def out(ticks):
+        pool = dex.UniswapV3(WETH, USDC, tick(2000), 6 * 10**16, fee="0.05%", ticks=ticks)
+        return pool.quote("10 WETH").exact_wei
+
+    a, b = (tick(1800), 10**16), (tick(1990), 5 * 10**16)
+    c, d = (tick(2010), -5 * 10**16), (tick(2200), -(10**16))
+    assert out([a, b, c, d]) == 19528_049892
+    assert out([b, a, c, d]) == 19528_049892
+    # The tick at 1990 is the edge of two positions, one entry for each.
+    b1, b2 = (tick(1990), 2 * 10**16), (tick(1990), 3 * 10**16)
+    assert out([a, b1, b2, c, d]) == 19528_049892
 
 
 def test_raydium_cp_fee():
@@ -192,7 +210,8 @@ if __name__ == "__main__":
                test_uniswap_v3_readback_and_from_price, test_raydium_cp_fee,
                test_guardrail_kills_the_footgun, test_clone_and_depth,
                test_cross_venue_and_arb_one_liners, test_import_preserves_decimal_context,
-               test_to_wei_exact_in_new_thread, test_repr_ignores_caller_decimal_context):
+               test_to_wei_exact_in_new_thread, test_repr_ignores_caller_decimal_context,
+               test_uniswap_v3_takes_ticks_in_any_order):
         fn()
         print("ok:", fn.__name__)
     print("test_dex: OK")

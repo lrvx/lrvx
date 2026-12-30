@@ -130,6 +130,11 @@ tick's liquidityNet. The state is the current sqrt price, the active liquidity,
 the fee, and the tick table; a large swap can cross several ticks, each on a
 different liquidity. It reproduces a v3 pool's QuoterV2 quote to the wei.
 
+The ticks can be given in any order. A tick that is in the list more than once,
+for example as the edge of two positions, counts as one tick with the sum of its
+liquidityNet values. `OrcaWhirlpoolCurve`, `AdaptiveFeeWhirlpoolCurve` and
+`RaydiumClmmCurve` take their ticks the same way.
+
 When the active liquidity reaches zero, the price moves to the next initialized
 tick without spending input, charging a fee or giving any output. The swap
 crosses that tick as usual and continues with the remaining input or requested
