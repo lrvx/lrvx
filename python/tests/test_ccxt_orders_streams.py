@@ -58,7 +58,7 @@ STREAM_LOST = ("orders", "ConnectionError: orders stream lost")
 A_STREAM_PER_SYMBOL = [
     "aster", "binance", "binancecoinm", "binanceus", "binanceusdm", "bingx", "bitget",
     "bitstamp", "bitvavo", "cex", "coinbaseexchange", "kucoin", "kucoinfutures", "mexc",
-    "weex", "whitebit"]
+    "phemex", "weex", "whitebit"]
 A_STREAM_PER_TYPE = ["gate", "gateeu", "htx"]
 ONE_STREAM = ["okx", "bybit", "kraken", "hyperliquid", "an exchange of my own"]
 
@@ -350,10 +350,11 @@ def test_these_exchanges_are_listened_to_by_the_type_of_market(exchange_id):
     ], key=str)
 
 
-def test_xt_has_one_stream_for_spot_and_one_for_every_contract():
+@pytest.mark.parametrize("exchange_id", ["hitbtc", "xt"])
+def test_these_have_one_stream_for_spot_and_one_for_every_contract(exchange_id):
     """ccxt puts any other parameter, `subType` too, into the request."""
     x = Exchange(*LISTED)
-    play(nothing_more, "xt", x, streams=("orders",))
+    play(nothing_more, exchange_id, x, streams=("orders",))
     assert sorted(x.watches, key=str) == [of_type(type="spot"), of_type(type="swap")]
 
 
@@ -402,6 +403,7 @@ def test_the_other_exchanges_are_called_without_an_argument(exchange_id):
     ("gate", {}, of_type(type="swap", subType="linear")),
     ("gate", {"type": "swap"}, of_type(type="swap", subType="linear")),
     ("gate", {"type": "swap", "inverse": True}, of_type(type="swap", subType="inverse")),
+    ("hitbtc", {}, of_type(type="swap")),
     ("xt", {}, of_type(type="swap"))], ids=str)
 def test_a_market_that_does_not_say_its_type_is_known_by_its_symbol(exchange_id, market, expected):
     x = Exchange(BTC, BTC_SWAP)
@@ -424,7 +426,9 @@ def test_a_market_that_says_only_whether_it_is_spot_is_believed():
     ("bitstamp", nothing, {}),
     ("gate", one_market_type, {}),
     ("htx", one_market_type, {}),
+    ("hitbtc", spot_or_contracts, {}),
     ("xt", spot_or_contracts, {}),
+    ("phemex", one_market_type, {}),
     ("bitget", one_market_type, {}),
     ("bitget", unified_account, {"uta": True}),
     ("okx", every_order, {})], ids=lambda v: getattr(v, "__name__", str(v)))

@@ -89,14 +89,17 @@ How many streams that takes depends on the exchange:
 
 | Exchange | Streams of orders | ccxt call |
 |----------|-------------------|-----------|
-| `aster`, `binance`, `binancecoinm`, `binanceus`, `binanceusdm`, `bingx`, `bitget`, `bitstamp`, `bitvavo`, `cex`, `coinbaseexchange`, `kucoin`, `kucoinfutures`, `mexc`, `weex`, `whitebit` | one per symbol | `watch_orders(sym)` |
+| `aster`, `binance`, `binancecoinm`, `binanceus`, `binanceusdm`, `bingx`, `bitget`, `bitstamp`, `bitvavo`, `cex`, `coinbaseexchange`, `kucoin`, `kucoinfutures`, `mexc`, `phemex`, `weex`, `whitebit` | one per symbol | `watch_orders(sym)` |
 | `gate`, `gateeu`, `htx` | one per market type: spot, linear swaps, inverse swaps, ... | `watch_orders(None, None, None, {"type": ..., "subType": ...})` |
-| `xt` | one for spot, one for all contracts | `watch_orders(None, None, None, {"type": ...})` |
+| `hitbtc`, `xt` | one for spot, one for all contracts | `watch_orders(None, None, None, {"type": ...})` |
 | `bitget` with a unified account (`options["uta"]`) | one for the account | `watch_orders(None, None, None, {"type": "spot"})` |
 | any other | one for the account | `watch_orders()` |
 
 Each stream is retried on its own: when one fails the others keep running. `on_error` hears of any of
 them as `"orders"`.
+
+On `bitrue` and `poloniex` ccxt places orders on contracts, but its private stream has spot orders
+only, so the fills of a resting contract order do not reach the strategy there.
 
 Gate's private streams of contracts need the account's user id, ccxt's `uid`, and `CcxtBroker` has no
 argument for it. Without it ccxt raises `ArgumentsRequired` at every attempt to subscribe. Pass an

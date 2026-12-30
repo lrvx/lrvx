@@ -646,13 +646,14 @@ _FETCH_ORDER_PARAMS = {
 _ORDERS_STREAM_BY_SYMBOL = frozenset({
     "aster", "binance", "binancecoinm", "binanceus", "binanceusdm", "bingx", "bitget",
     "bitstamp", "bitvavo", "cex", "coinbaseexchange", "kucoin", "kucoinfutures", "mexc",
-    "weex", "whitebit",
+    "phemex", "weex", "whitebit",
 })
 
 # The same, but watched by symbol they lose updates: gate and xt answer with the
-# last few whatever their symbol, htx subscribes to the first symbol only. They
-# are watched by the market type, which ccxt takes from ``params``.
-_ORDERS_STREAM_BY_MARKET_TYPE = frozenset({"gate", "gateeu", "htx", "xt"})
+# last few whatever their symbol, htx subscribes to the first symbol only, and
+# on hitbtc ccxt hands over nothing. They are watched by the market type, which
+# ccxt takes from ``params``.
+_ORDERS_STREAM_BY_MARKET_TYPE = frozenset({"gate", "gateeu", "hitbtc", "htx", "xt"})
 
 # How many orders the exchange is asked about at the same time.
 _ORDERS_ASKED_AT_ONCE = 5
@@ -1284,8 +1285,8 @@ class CcxtBroker:
             kind = "spot" if spot else "swap"
         if kind == "spot":
             return (None, None, None, {"type": "spot"})
-        if name == "xt":
-            # All its contracts are on one stream, and ccxt would send the
+        if name in ("hitbtc", "xt"):
+            # All the contracts are on one stream, and ccxt would send the
             # exchange a subType as it is.
             return (None, None, None, {"type": "swap"})
         sub_type = "inverse" if market.get("inverse") else "linear"
