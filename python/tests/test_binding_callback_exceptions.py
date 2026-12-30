@@ -464,6 +464,26 @@ def test_gate_denies_when_the_callable_returns_a_non_bool(gate, base, method,
         f"{outcome.describe()}")
 
 
+@pytest.mark.parametrize("value", ["None", "''", "object()"])
+@pytest.mark.parametrize("gate,base,method,_attach,bt_attach", GATES,
+                         ids=[g[0] for g in GATES])
+def test_backtest_gate_denies_when_the_callable_returns_a_non_bool(gate, base, method, _attach,
+                                                                   bt_attach, value):
+    outcome = drive(_BACKTEST_GATE_SETUP + f"""
+        class Gate(lrvx.{base}):
+            def {method}(self, sig):
+                fired[0] += 1
+                return {value}
+
+        bt.{bt_attach}(Gate())
+    """ + _BACKTEST_GATE_RUN)
+
+    assert not outcome.timed_out, outcome.describe()
+    assert outcome.returncode == 0, outcome.describe()
+    assert outcome.payload.get("fired", 0) >= 1, outcome.describe()
+    assert outcome.payload.get("alive") == 0, outcome.describe()
+
+
 @pytest.mark.parametrize("gate,base,method,attach,_bt_attach", GATES,
                          ids=[g[0] for g in GATES])
 def test_gate_answers_again_after_it_has_raised(gate, base, method, attach,
@@ -969,12 +989,9 @@ def test_strategy_callback_that_raises_does_not_reach_the_engine(callback, body)
       * the process survives (returncode 0, no abort, no wedge);
       * the engine survives -- the bridge contains the exception at the
         callback, so the run is not torn down and the strategy keeps
-        getting events. This is the observable proof that nothing
-        unwound through C linkage: an engine that stops mid-run is
-        indistinguishable from one whose C++ frames were unwound past;
-      * the exception is carried out, not dropped: it reaches Python
-        either as a re-raise out of the driving call or through
-        set_log_callback.
+        getting events;
+      * the exception is reported through set_log_callback and does not
+        come out of the driving call.
 
     `fired` is asserted first so a case that never reached the callback
     fails loudly instead of passing vacuously.
@@ -992,10 +1009,10 @@ def test_strategy_callback_that_raises_does_not_reach_the_engine(callback, body)
         f"the engine stopped reaching the strategy after {callback} raised: "
         f"the exception tore the run down instead of being contained at the "
         f"bridge and reported out of band\n{outcome.describe()}")
-    assert outcome.surfaced(MARKER_TEXT), (
-        f"the exception from {callback} was swallowed: not re-raised out of "
-        f"the driving call and not reported through set_log_callback\n"
-        f"{outcome.describe()}")
+    assert outcome.payload["raised"] == "", (
+        f"the exception from {callback} came out of the driving call\n{outcome.describe()}")
+    assert outcome.reports(MARKER_TEXT), (
+        f"the exception from {callback} was not reported\n{outcome.describe()}")
     if "depth_at_raise" in outcome.extra:
         # Only the drivers that can arrange it report this. A non-zero
         # depth means another guarded callback was on the stack and would
@@ -1054,16 +1071,6 @@ def test_threaded_callback_runs_holding_the_gil():
     Python threads churn objects, and 8k trades go through. A thread
     touching CPython without the GIL corrupts refcounts here; the
     process aborts, or wedges and the timeout reports it.
-
-    What this does *not* prove on its own is that
-    PyStrategyHost::dispatch is the frame doing the acquiring. Every one
-    of the ten callbacks reaches Python through PYBIND11_OVERRIDE,
-    which opens with `pybind11::gil_scoped_acquire gil;`
-    (pybind11/pybind11.h:3847), and error_already_set acquires in its
-    own destructor, so removing dispatch's acquire leaves no observable
-    trace from Python. The assertion here is the outcome -- every event
-    delivered, interpreter intact -- which is what a reader of this file
-    can actually check.
     """
     outcome = drive("""
         import threading
