@@ -26,6 +26,7 @@
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1172,5 +1173,17 @@ TEST(SignalPath, ATraceThatCannotBeWrittenIsReportedOnce)
   path.setTraceRecorder(first);
   sendThree();
   EXPECT_EQ(log.errors().size(), 3u) << "attached again";
+
+  std::optional<run::TraceRecorder> sameAddress;
+  for (const size_t reported : {4u, 5u})
+  {
+    path.setTraceRecorder(nullptr);
+    sameAddress.emplace((directory / "third").string(), run::TraceRecorderOptions{});
+    sameAddress->close();
+    path.setTraceRecorder(std::shared_ptr<run::TraceRecorder>(std::shared_ptr<void>{}, &*sameAddress));
+    sendThree();
+    EXPECT_EQ(log.errors().size(), reported);
+  }
+  path.setTraceRecorder(nullptr);
   std::filesystem::remove_all(directory);
 }

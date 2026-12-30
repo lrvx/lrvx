@@ -689,7 +689,7 @@ TEST(RunTrace, RecordsLostFromTheBufferAreReportedByClose)
   TraceRecorder rec(tmp.string(), {});
   for (uint64_t id = 1; id <= 20; ++id)
   {
-    rec.writeFill({.run_ts_ns = 1, .fill_id = id});
+    rec.writeFill({.run_ts_ns = id == 20 ? 0 : 1, .fill_id = id});
   }
 
   std::string error;
@@ -705,6 +705,41 @@ TEST(RunTrace, RecordsLostFromTheBufferAreReportedByClose)
   EXPECT_EQ(TraceReader(tmp.string()).readAllFills().size(),
             (1000 - sizeof(RunSegmentHeader)) /
                 (sizeof(lrvx::replay::FrameHeader) + sizeof(FillRecord)));
+  EXPECT_EQ(sortedSegmentsOf(tmp), (std::map<RecordKind, bool>{{RecordKind::Fill, true}}))
+      << "the record that was out of order is lost";
+  std::filesystem::remove_all(tmp);
+}
+
+// Everything that was accepted is whole in the file. The file cannot be opened
+// at first, so the next close() finishes it.
+TEST(RunTrace, ARecordLostAloneIsReportedByCloseUntilTheFileIsFinished)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("full_disk_one_record");
+  TraceRecorder rec(tmp.string(), {});
+  rec.writeOrderEvent({.order_id = 1});
+  const std::string reason(100'000, 'x');
+  std::string error;
+  {
+    const lrvx::test_support::FileSizeCap full(1000);
+    ASSERT_TRUE(full.set());
+    error = errorOf([&]
+                    { rec.writeOrderEvent({.order_id = 2, .reason = reason}); });
+  }
+  ASSERT_FALSE(error.empty());
+  const auto close = [&rec]
+  { rec.close(); };
+
+  const auto file = tmp / "orders-000000.bin";
+  std::filesystem::rename(file, tmp / "away");
+  EXPECT_EQ(errorOf(close), error);
+  std::filesystem::rename(tmp / "away", file);
+  EXPECT_EQ(errorOf(close), error);
+  EXPECT_EQ(errorOf(close), "");
+
+  const auto orders = TraceReader(tmp.string()).readAllOrderEvents();
+  ASSERT_EQ(orders.size(), 1u);
+  EXPECT_EQ(orders[0].order_id, 1u);
   std::filesystem::remove_all(tmp);
 }
 
