@@ -2818,10 +2818,12 @@ class Runner:
     def set_trace_feed_ts_ns(self, feed_ts_ns: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def start(self) -> None:
-        ...
+        """
+        Start the runner. Does nothing while it runs. LrvxError E_VAL_002 from the moment stop() is called until it has returned, also in on_stop.
+        """
     def stop(self) -> None:
         """
-        Stop the runner: wait for the callbacks in progress, then call on_stop, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for on_stop. A threaded runner may drop the market data still queued; stop the feed and call drain() first to have it delivered.
+        Stop the runner: wait for the callbacks in progress, then call on_stop, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for on_stop. A threaded runner may drop the market data still queued; stop the feed and call drain() first to have it delivered. Returns at once while start() or another stop() is in progress; that start() stops the runner before it returns.
         """
     def trace_fill(self, order_id: typing.SupportsInt | typing.SupportsIndex, fill_id: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, fee: typing.SupportsFloat | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, side: typing.SupportsInt | typing.SupportsIndex, liquidity: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...

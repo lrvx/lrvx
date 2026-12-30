@@ -142,10 +142,6 @@ LiveEngine::~LiveEngine()
 
 void LiveEngine::addStrategy(IStrategy& strategy, SignalPath::Observer onSignal)
 {
-  if (_buses->orders.running())
-  {
-    throw std::logic_error("a strategy is added to a live engine before it starts");
-  }
   const auto index = static_cast<uint32_t>(strategies().size());
   if (index == config::DEFAULT_EVENTBUS_MAX_CONSUMERS)
   {
@@ -165,32 +161,18 @@ void LiveEngine::addStrategy(IStrategy& strategy, SignalPath::Observer onSignal)
                                  Buses::OrderEventBus::WaitMode::PARKED);
 }
 
-void LiveEngine::start()
+void LiveEngine::startFeed()
 {
-  if (!beginRun())
-  {
-    return;
-  }
   ++_buses->run;
   _buses->trades.start();
   _buses->books.start();
   _buses->bars.start();
   _buses->orders.start();
-  startParts();
 }
 
-void LiveEngine::stop()
-{
-  if (!endRun())
-  {
-    return;
-  }
-  _buses->stop();
-  // The consumer threads are gone, so on_stop is the last callback of this run
-  // and the only one in progress, unless order events are still being
-  // reported: those now run on the threads that report them.
-  stopParts();
-}
+// Once the consumer threads are gone, order events run on the threads that
+// report them.
+void LiveEngine::stopFeed() { _buses->stop(); }
 
 void LiveEngine::publishTrade(const TradeEvent& event)
 {

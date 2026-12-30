@@ -722,6 +722,42 @@ TEST(LiveEngine, AStopDuringAnotherOneDropsNoTradeAheadOfAnOrderEvent)
   EXPECT_EQ(tradesBeforeOrderEvent, std::vector<size_t>{kQueued});
 }
 
+// The stop waits for the callback in progress, so the consumer threads of its
+// run are still there: a start then would share the buses with them.
+TEST(LiveEngine, AStartWhileAStopWaitsForACallbackIsRefusedAndTheNextRunDeliversAll)
+{
+  constexpr size_t kTrades = 10;
+  HeldCall firstTrade;
+  std::atomic<size_t> trades{0};
+  HookedStrategy strategy(1);
+  strategy.whenTrade = [&](const TradeEvent&)
+  {
+    if (++trades == 1)
+    {
+      firstTrade.hold();
+    }
+  };
+  LiveEngine engine;
+  engine.addStrategy(strategy);
+  engine.start();
+  engine.publishTrade(tradeAt(kSymbol, 100.0));
+  firstTrade.waitUntilEntered();
+
+  auto stop = beginStop(engine);
+  EXPECT_THROW(engine.start(), std::logic_error);
+  firstTrade.release();
+  expectReturns(stop);
+
+  engine.start();
+  for (size_t i = 0; i < kTrades; ++i)
+  {
+    engine.publishTrade(tradeAt(kSymbol, 100.0));
+  }
+  engine.drain();
+  EXPECT_EQ(trades.load(), 1 + kTrades);
+  engine.stop();
+}
+
 TEST(LiveEngine, AnOrderEventIsHandledOnTheReportingThreadWhileTheEngineDoesNotRun)
 {
   std::vector<std::thread::id> threads;

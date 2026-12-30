@@ -18,6 +18,7 @@
 #include "lrvx/strategy/abstract_strategy.h"
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -41,6 +42,21 @@ class LiveHost
  public:
   LiveHost(const LiveHost&) = delete;
   LiveHost& operator=(const LiveHost&) = delete;
+
+  /// Begins a run: the executor, then the recorder, then the strategies. Does
+  /// nothing while the host runs. An exception from a strategy's start() leaves
+  /// it running, with that strategy and those after it not started: call
+  /// stop().
+  ///
+  /// Throws std::logic_error from the moment stop() is called until it has
+  /// returned, also on another thread or in a strategy's stop(). It does not
+  /// wait: the stop() may be waiting for the callback it was called from.
+  void start();
+  /// Ends the run in reverse order. Does nothing when the host does not run,
+  /// and returns at once while another call of it is in progress. Called while
+  /// start() is in progress it returns at once too, and that start() ends the
+  /// run before it returns.
+  void stop();
 
   /// Where the gates, the executor, the observers and the trace recorder are
   /// attached.
@@ -72,22 +88,13 @@ class LiveHost
   LiveHost() = default;
   ~LiveHost() = default;
 
-  /// Throws std::invalid_argument when the strategy would issue order ids that
-  /// another attached strategy or the host itself issues.
+  /// Throws std::logic_error unless the host is stopped, and
+  /// std::invalid_argument when the strategy would issue order ids that another
+  /// attached strategy or the host itself issues.
   void attach(IStrategy& strategy, SignalPath::Observer onSignal);
 
   const std::vector<IStrategy*>& strategies() const noexcept { return _strategies; }
 
-  /// True for the call that begins, or ends, a run: a second start() or stop()
-  /// in a row changes nothing.
-  bool beginRun() noexcept { return !_inRun.exchange(true); }
-  bool endRun() noexcept { return _inRun.exchange(false); }
-
-  /// The executor, then the recorder, then the strategies; stop() in reverse.
-  /// An order a strategy emits from its start() or stop() finds the executor
-  /// running.
-  void startParts();
-  void stopParts();
   /// The recorder and the executor only: for a host that is destroyed while it
   /// runs.
   void stopSubsystems();
@@ -107,6 +114,25 @@ class LiveHost
   AttachedSubsystem<IMarketDataRecorder> _recorder;
 
  private:
+  enum class RunState : uint8_t
+  {
+    STOPPED,
+    STARTING,
+    // stop() was called while start() was in progress.
+    STARTING_TO_STOP,
+    RUNNING,
+    STOPPING
+  };
+
+  /// The threads that feed the strategies, for a host that has them: started
+  /// before everything else and stopped before everything else.
+  virtual void startFeed() {}
+  virtual void stopFeed() {}
+
+  void startParts();
+  void started();
+  void endRun();
+
   SignalPath _signals;
   std::vector<IStrategy*> _strategies;
   std::vector<std::unique_ptr<ISignalHandler>> _handlers;
@@ -117,7 +143,7 @@ class LiveHost
   };
   // Written while strategies are attached, before any event is reported.
   std::unordered_map<SubscriberId, Positions> _positions;
-  std::atomic<bool> _inRun{false};
+  std::atomic<RunState> _state{RunState::STOPPED};
 };
 
 }  // namespace lrvx
