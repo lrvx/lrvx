@@ -575,8 +575,8 @@ class SimulatedExecutor : public IOrderExecutor
   DepthLadder* findLadder(SymbolId symbol);
   // One price for both sides, with no size: what a bar or a trade tells.
   static void setTouch(MarketState& state, Price price, TouchSource source);
-  // The levels are the caller's own, which a callback may write over, or a copy
-  // once keep() has been called.
+  // The levels are the caller's own. A callback may write over them, unless the
+  // caller holds them out of its reach, so keep() makes a copy.
   struct ArrivingBook
   {
     SymbolId symbol;
@@ -584,11 +584,12 @@ class SimulatedExecutor : public IOrderExecutor
     std::span<const BookLevel> asks;
     // The update lists the book, not the touch alone.
     bool wholeDepth;
-    std::vector<BookLevel> kept;
+    bool outOfReach{false};
+    std::vector<BookLevel> kept{};
 
     void keep()
     {
-      if (kept.empty())
+      if (!outOfReach && kept.empty())
       {
         const size_t bidCount = bids.size();
         kept.reserve(bidCount + asks.size());
@@ -831,7 +832,7 @@ class SimulatedExecutor : public IOrderExecutor
   // Acks in the order the venue sent them, and what is due at the same event.
   void settle(int64_t atNs)
   {
-    if (requestsOnTheirWay() || atNs >= _firstExpiryNs || !_outageBuffer.empty() ||
+    if (atNs >= _firstDueNs || atNs >= _firstExpiryNs || !_outageBuffer.empty() ||
         !_iceberg.empty())
     {
       settleWaiting(atNs);
@@ -844,14 +845,14 @@ class SimulatedExecutor : public IOrderExecutor
   // is `forNextEvent` is passed over, and so are the requests about an order
   // that is.
   void deliverAcks(int64_t untilNs, bool beforeEvent = false);
-  // Due time and `seq` of what deliverAcks would carry out, in that order.
+  // Calls `look` with the due time and `seq` of each request, and whether
+  // deliverAcks would carry it out, until it returns false.
   // An order or a new price that is due after its symbol lost the book waits for
   // the next one, and so do the later requests about that order.
-  std::vector<std::pair<int64_t, uint64_t>> dueRequests(int64_t untilNs, bool beforeEvent);
-  bool requestsOnTheirWay() const
-  {
-    return !_pendingSubmissions.empty() || !_pendingCancels.empty() || !_pendingReplaces.empty();
-  }
+  template <typename Look>
+  void lookAtRequests(int64_t untilNs, bool beforeEvent, Look look);
+  // Whether a request on its way still meets the book before `book`.
+  bool anyDueBefore(const ArrivingBook& book, int64_t atNs);
   // When an outage took the book `symbol` has, max() if none did.
   int64_t bookLostAt(SymbolId symbol);
   // It is due after that, and no other book has come since.
@@ -986,6 +987,8 @@ class SimulatedExecutor : public IOrderExecutor
     MoveOnlyFunction<void(int64_t)> apply;
   };
   std::deque<WaitingRecord> _waitingRecords;
+  // The levels of the one taken last, kept for their memory.
+  std::vector<BookLevel> _spareLevels;
   void takeWaitingRecords();
   // The record taken last is a bar, and those behind it wait for its close.
   // Means nothing while none waits.
@@ -1130,6 +1133,12 @@ class SimulatedExecutor : public IOrderExecutor
 
   std::deque<PendingSubmission> _pendingSubmissions;
   LatencyDistribution _submitAckDist;
+
+  // No request on its way is due before this. It can be behind: deliverAcks()
+  // moves it on.
+  int64_t _firstDueNs{std::numeric_limits<int64_t>::max()};
+  // What deliverAcks() lists the due requests in, kept for its memory.
+  std::vector<std::pair<int64_t, uint64_t>> _spareDue;
 
   RateLimitPolicy _rateLimit;
   // The policy exactly as setRateLimitPolicy() installed it. reset() restores

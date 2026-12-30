@@ -354,6 +354,7 @@ void SimulatedExecutor::reset()
   _pendingCancels.clear();
   _pendingReplaces.clear();
   _pendingSubmissions.clear();
+  _firstDueNs = std::numeric_limits<int64_t>::max();
   _outageBuffer.clear();
   _cancelTargets.clear();
   _venueSeenNs.reset();
@@ -975,6 +976,7 @@ void SimulatedExecutor::sendSubmit(Order order, bool holdsId)
                                    .seq = ++_requestSeq,
                                    .order = order,
                                    .forNextEvent = deferNs <= 0});
+    _firstDueNs = std::min(_firstDueNs, _pendingSubmissions.back().ackAtNs);
   }
   else
   {
@@ -1482,6 +1484,7 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
                              .ackAtNs = ackAtNs,
                              .seq = ++_requestSeq,
                              .forNextEvent = ackNs <= 0 && inFlight->forNextEvent});
+  _firstDueNs = std::min(_firstDueNs, ackAtNs);
   emitEvent(OrderEventStatus::PENDING_CANCEL, *live);
 }
 
@@ -1724,6 +1727,7 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
   }
   replace.seq = ++_requestSeq;
   _pendingReplaces.push_back(replace);
+  _firstDueNs = std::min(_firstDueNs, replace.ackAtNs);
   emitReplacement(OrderEventStatus::REPLACE_SUBMITTED, *live, newOrder);
 }
 
@@ -2153,6 +2157,7 @@ void SimulatedExecutor::takeWaitingRecords()
       if (!_waitingRecords.empty())
       {
         layBook(*first.book, atNs);
+        _spareLevels = std::move(first.book->kept);
         _waitingRecords.pop_front();
       }
       meetBook(symbol, atNs);
@@ -2183,62 +2188,96 @@ bool SimulatedExecutor::catchUp()
   return _resets == resetsBefore;
 }
 
-std::vector<std::pair<int64_t, uint64_t>> SimulatedExecutor::dueRequests(int64_t untilNs,
-                                                                         bool beforeEvent)
+template <typename Look>
+void SimulatedExecutor::lookAtRequests(int64_t untilNs, bool beforeEvent, Look look)
 {
-  std::vector<std::pair<int64_t, uint64_t>> due;
   const auto place = [](const auto& ack)
   { return std::pair{ack.ackAtNs, ack.seq}; };
   const auto isDue = [&](const auto& ack)
   { return ack.ackAtNs <= untilNs && !(beforeEvent && ack.forNextEvent); };
   const auto submissionWaits = [&](const PendingSubmission& submission)
   { return (beforeEvent && submission.forNextEvent) || waitsForBook(submission); };
+  bool anySubmissionWaits = false;
+  for (const PendingSubmission& submission : _pendingSubmissions)
+  {
+    const bool reached = submission.ackAtNs <= untilNs;
+    const bool waits = reached && submissionWaits(submission);
+    anySubmissionWaits = anySubmissionWaits || waits;
+    if (!look(place(submission), reached && !waits))
+    {
+      return;
+    }
+  }
   // A request does not overtake an earlier one about the same order.
   const auto waitsBehind = [&](const auto& ack)
   {
-    const PendingSubmission* inFlight =
-        beforeEvent || !_bookLosses.empty() ? findInFlight(ack.orderId) : nullptr;
+    const PendingSubmission* inFlight = anySubmissionWaits ? findInFlight(ack.orderId) : nullptr;
     return (inFlight != nullptr && submissionWaits(*inFlight)) ||
            (!_bookLosses.empty() &&
             std::ranges::any_of(_pendingReplaces, [&](const PendingReplace& earlier)
                                 { return earlier.orderId == ack.orderId &&
                                          place(earlier) < place(ack) && waitsForBook(earlier); }));
   };
-  for (const PendingSubmission& submission : _pendingSubmissions)
-  {
-    if (isDue(submission) && !submissionWaits(submission))
-    {
-      due.push_back(place(submission));
-    }
-  }
   for (const PendingCancel& cancel : _pendingCancels)
   {
-    if (isDue(cancel) && !waitsBehind(cancel))
+    if (!look(place(cancel), isDue(cancel) && !waitsBehind(cancel)))
     {
-      due.push_back(place(cancel));
+      return;
     }
   }
   for (const PendingReplace& replace : _pendingReplaces)
   {
-    if (isDue(replace) && !waitsForBook(replace) && !waitsBehind(replace))
+    if (!look(place(replace), isDue(replace) && !waitsForBook(replace) && !waitsBehind(replace)))
     {
-      due.push_back(place(replace));
+      return;
     }
   }
-  std::ranges::sort(due);
-  return due;
+}
+
+bool SimulatedExecutor::anyDueBefore(const ArrivingBook& book, int64_t atNs)
+{
+  bool found = false;
+  if (atNs > _firstDueNs)
+  {
+    lookAtRequests(standsUntil(book.symbol, atNs), /*beforeEvent=*/true,
+                   [&](const auto&, bool due)
+                   {
+                     found = due;
+                     return !due;
+                   });
+  }
+  return found;
 }
 
 void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
 {
-  if (!requestsOnTheirWay())
+  if (untilNs < _firstDueNs)
   {
     return;
   }
   const InTurn turn{_inTurn};
   const uint64_t resetsBefore = _resets;
+  const uint64_t seqBefore = _requestSeq;
+  // A callback may get here again, and needs a list of its own.
+  std::vector<std::pair<int64_t, uint64_t>> due = std::exchange(_spareDue, {});
+  due.clear();
+  int64_t restDueNs = std::numeric_limits<int64_t>::max();
+  lookAtRequests(untilNs, beforeEvent,
+                 [&](const auto& place, bool isDue)
+                 {
+                   if (isDue)
+                   {
+                     due.push_back(place);
+                   }
+                   else
+                   {
+                     restDueNs = std::min(restDueNs, place.first);
+                   }
+                   return true;
+                 });
+  std::ranges::sort(due);
   // A request made by a callback on the way meets the next event.
-  for (const auto& [ackAtNs, seq] : dueRequests(untilNs, beforeEvent))
+  for (const auto& [ackAtNs, seq] : due)
   {
     if (_resets != resetsBefore)
     {
@@ -2280,6 +2319,11 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
       applyReplace(*replace, /*acknowledged=*/true);
     }
   }
+  if (_requestSeq == seqBefore)
+  {
+    _firstDueNs = restDueNs;
+  }
+  _spareDue = std::move(due);
 }
 
 void SimulatedExecutor::noteExpiry(const Order& order)
@@ -2869,13 +2913,13 @@ bool SimulatedExecutor::feedAllowed(bool (VenueAvailability::*gate)(int64_t), in
 void SimulatedExecutor::onBookUpdate(SymbolId symbol, const std::pmr::vector<BookLevel>& bids,
                                      const std::pmr::vector<BookLevel>& asks)
 {
-  applyBook({.symbol = symbol, .bids = bids, .asks = asks, .wholeDepth = true, .kept = {}});
+  applyBook({.symbol = symbol, .bids = bids, .asks = asks, .wholeDepth = true});
 }
 
 void SimulatedExecutor::onTopOfBook(SymbolId symbol, const std::pmr::vector<BookLevel>& bids,
                                     const std::pmr::vector<BookLevel>& asks)
 {
-  applyBook({.symbol = symbol, .bids = bids, .asks = asks, .wholeDepth = false, .kept = {}});
+  applyBook({.symbol = symbol, .bids = bids, .asks = asks, .wholeDepth = false});
 }
 
 void SimulatedExecutor::applyBook(ArrivingBook book)
@@ -2888,8 +2932,7 @@ void SimulatedExecutor::applyBook(ArrivingBook book)
     {
       return;
     }
-    if (!requestsOnTheirWay() ||
-        dueRequests(standsUntil(book.symbol, now), /*beforeEvent=*/true).empty())
+    if (!anyDueBefore(book, now))
     {
       layBook(book, now);
       meetBook(book.symbol, now);
@@ -2897,7 +2940,12 @@ void SimulatedExecutor::applyBook(ArrivingBook book)
     }
     gate = nullptr;
   }
-  book.keep();
+  if (book.kept.empty())
+  {
+    book.kept = std::exchange(_spareLevels, {});
+    book.kept.clear();
+    book.keep();
+  }
   _waitingRecords.push_back({now, gate, std::move(book), {}});
   takeWaitingRecords();
 }

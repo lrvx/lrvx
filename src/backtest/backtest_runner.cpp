@@ -1026,16 +1026,23 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
         setAccountMark(symbol, middleOf(bids, asks));
       }
     };
+    const auto feedBook = [&](const auto& bids, const auto& asks, bool wholeDepth)
+    {
+      markMiddle(bids, asks);
+      sim().applyBook({.symbol = symbol,
+                       .bids = bids,
+                       .asks = asks,
+                       .wholeDepth = wholeDepth,
+                       .outOfReach = true});
+    };
     switch (book_ev.update.type)
     {
       case BookUpdateType::TOP_OF_BOOK:
-        markMiddle(book_ev.update.bids, book_ev.update.asks);
-        sim().onTopOfBook(symbol, book_ev.update.bids, book_ev.update.asks);
+        feedBook(book_ev.update.bids, book_ev.update.asks, /*wholeDepth=*/false);
         break;
       case BookUpdateType::SNAPSHOT:
         _books.update(/*type=*/0, symbol, event.bids, event.asks);
-        markMiddle(book_ev.update.bids, book_ev.update.asks);
-        sim().onBookUpdate(symbol, book_ev.update.bids, book_ev.update.asks);
+        feedBook(book_ev.update.bids, book_ev.update.asks, /*wholeDepth=*/true);
         break;
       case BookUpdateType::DELTA:
         if (const auto& book = _books.update(/*type=*/1, symbol, event.bids, event.asks);
@@ -1045,8 +1052,7 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
           std::pmr::vector<BookLevel> asks(&_bookMemory);
           copyLevels(book.bids, bids);
           copyLevels(book.asks, asks);
-          markMiddle(bids, asks);
-          sim().onBookUpdate(symbol, bids, asks);
+          feedBook(bids, asks, /*wholeDepth=*/true);
         }
         break;
     }

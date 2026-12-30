@@ -2251,32 +2251,43 @@ TEST(DelayedRequestStandingBook, TheRecordIsWhatItWasWhenItCame)
 
 TEST(DelayedRequestStandingBook, ABookThatACallbackFeedsIsWhatItWasWhenItCame)
 {
-  DelayedSimulator sim;
-  std::pmr::vector<BookLevel> bids;
-  std::pmr::vector<BookLevel> asks;
-  const auto feed = [&](SymbolId symbol, double bid, double ask)
-  {
-    bids.assign(1, BookLevel{Price::fromDouble(bid), Quantity::fromDouble(5.0)});
-    asks.assign(1, BookLevel{Price::fromDouble(ask), Quantity::fromDouble(5.0)});
-    sim.exec.onBookUpdate(symbol, bids, asks);
-  };
-  sim.strategy = [&](const OrderEvent& ev)
-  {
-    if (ev.status == OrderEventStatus::FILLED)
-    {
-      ev.order.id == 1 ? feed(SYM, 104.0, 105.0) : feed(OTHER, 199.0, 201.0);
-    }
-  };
-  sim.at(1);
-  feed(SYM, 99.0, 101.0);
-  sim.send(market(1, Side::BUY, 1.0));
-  sim.exec.submitOrder(market(2, Side::BUY, 1.0));
-  sim.at(kRecord);
-  feed(SYM, 102.0, 103.0);
-  EXPECT_DOUBLE_EQ(sim.exec.bestBidPrice(SYM).toDouble(), 104.0);
-  EXPECT_DOUBLE_EQ(sim.exec.bestAskPrice(SYM).toDouble(), 105.0);
-  EXPECT_DOUBLE_EQ(sim.exec.bestBidPrice(OTHER).toDouble(), 199.0);
-  EXPECT_DOUBLE_EQ(sim.exec.bestAskPrice(OTHER).toDouble(), 201.0);
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed kind)
+      {
+        std::pmr::vector<BookLevel> bids;
+        std::pmr::vector<BookLevel> asks;
+        const auto feed = [&](SymbolId symbol, double bid, double ask)
+        {
+          bids.assign(1, BookLevel{Price::fromDouble(bid), Quantity::fromDouble(5.0)});
+          asks.assign(1, BookLevel{Price::fromDouble(ask), Quantity::fromDouble(5.0)});
+          kind == Feed::Book ? sim.exec.onBookUpdate(symbol, bids, asks)
+                             : sim.exec.onTopOfBook(symbol, bids, asks);
+        };
+        sim.strategy = [&](const OrderEvent& ev)
+        {
+          if (ev.status == OrderEventStatus::FILLED)
+          {
+            ev.order.id == 1 ? feed(SYM, 104.0, 105.0) : feed(OTHER, 199.0, 201.0);
+          }
+        };
+        const auto play = [&](int64_t start, const std::vector<OrderId>& ids)
+        {
+          sim.at(start + 1);
+          feed(SYM, 99.0, 101.0);
+          sim.at(start + kSent);
+          for (const OrderId id : ids)
+          {
+            sim.exec.submitOrder(market(id, Side::BUY, 1.0));
+          }
+          sim.at(start + kRecord);
+          feed(SYM, 102.0, 103.0);
+        };
+        play(0, {1, 2});
+        EXPECT_EQ(sim.touch(SYM), "104/105");
+        EXPECT_EQ(sim.touch(OTHER), "199/201");
+        play(20, {4});
+        EXPECT_EQ(sim.touch(SYM), "102/103");
+      });
 }
 
 TEST(DelayedRequestStandingBook, ARecordDoesNotComeBackAfterAResetInACallback)
@@ -4542,6 +4553,23 @@ TEST(DelayedRequestStandingBook, ADelayedRequestAboutAnOrderThatWaitsForTheNextE
   }
 }
 
+TEST(DelayedRequestStandingBook, ACancelOfAnOrderThatWaitsForTheNextEventIsNotCarriedByAnotherOrder)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.stand();
+        sim.at(kSent).sendForTheNextEvent(limit(1, Side::BUY, 1.0, 97.0));
+        sim.latency(kLatency);
+        sim.exec.cancelOrder(1);
+        sim.exec.submitOrder(market(2, Side::BUY, 1.0));
+        sim.take();
+        sim.fall(feed);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 2", "9 FILLED 2 1@101 taker",
+                                          "9 ACCEPTED 1", "9 CANCELED 1"}));
+      });
+}
+
 TEST(DelayedRequestStandingBook, ADelayedRequestAboutAnOrderThatCameWithAnEventMeetsTheStandingBook)
 {
   onEveryBookFeed(
@@ -4760,15 +4788,29 @@ class BuysOnce : public Strategy
   bool _bought{false};
 };
 
+// Buys two whenever the touch moves.
+class BuysOnATouch : public Strategy
+{
+ public:
+  BuysOnATouch() : Strategy(1, std::vector<SymbolId>{SYM}, registry()) {}
+
+ protected:
+  void onSymbolTouch(SymbolContext&, const BookUpdateEvent&) override
+  {
+    emitMarketBuy(SYM, Quantity::fromDouble(2.0));
+  }
+};
+
 using Replay = std::function<void(BacktestRunner&)>;
 
 // The fills of a run with a submit latency, as "price@ms".
+template <typename Buyer = BuysOnce>
 Trail fillsOf(int64_t latencyMs, const Replay& replay)
 {
   BacktestConfig config;
   config.submitAckLatencyNs = latencyMs * kMs;
   BacktestRunner runner(config);
-  BuysOnce strategy;
+  Buyer strategy;
   runner.setStrategy(&strategy);
   replay(runner);
   Trail lines;
@@ -4809,6 +4851,94 @@ TEST(DelayedRequestStandingBook, AStrategyOnATapeOfBooksPaysTheBookThatStoodWhen
     EXPECT_EQ(fillsOf(5, replay), Trail{"101@9"});
     EXPECT_EQ(fillsOf(8, replay), Trail{"103@9"});
     EXPECT_EQ(fillsOf(12, replay), Trail{"103@20"});
+  }
+}
+
+TEST(DelayedRequestStandingBook, ATopOfBookRecordOfATapeLeavesTheLevelsBehindIt)
+{
+  using enum replay::EventType;
+  const Tape tape{bookAt(1, BookSnapshot, {{99.0, 5.0}}, {{101.0, 5.0}, {102.0, 5.0}}),
+                  bookAt(9, BookTop, {{99.0, 5.0}}, {{101.0, 1.0}}),
+                  bookAt(20, BookSnapshot, {{109.0, 5.0}}, {{110.0, 5.0}})};
+  // The second order gets one at 101 and one at 102.
+  EXPECT_EQ(fillsOf<BuysOnATouch>(5,
+                                  [&tape](BacktestRunner& runner)
+                                  {
+                                    TapeReader reader(tape);
+                                    runner.run(reader);
+                                  }),
+            (Trail{"101@9", "101.5@20"}));
+}
+
+// Buys twice on the first book, and feeds a book of its own from the first fill.
+class FeedsOnAFill : public Strategy
+{
+ public:
+  FeedsOnAFill(SimulatedExecutor& exec, SymbolId fed)
+      : Strategy(1, std::vector<SymbolId>{SYM}, registry()), _exec(exec), _fed(fed)
+  {
+  }
+
+ protected:
+  void onSymbolBook(SymbolContext&, const BookUpdateEvent&) override
+  {
+    if (!std::exchange(_bought, true))
+    {
+      emitMarketBuy(SYM, Quantity::fromDouble(1.0));
+      emitMarketBuy(SYM, Quantity::fromDouble(1.0));
+    }
+  }
+  void onOrderEvent(const OrderEvent& ev) override
+  {
+    if (ev.status == OrderEventStatus::FILLED && !std::exchange(_hasFed, true))
+    {
+      const std::pmr::vector<BookLevel> bids(8, level(204.0));
+      const std::pmr::vector<BookLevel> asks(8, level(205.0));
+      _exec.onBookUpdate(_fed, bids, asks);
+    }
+  }
+
+ private:
+  static BookLevel level(double price)
+  {
+    return {Price::fromDouble(price), Quantity::fromDouble(5.0)};
+  }
+
+  SimulatedExecutor& _exec;
+  SymbolId _fed;
+  bool _bought{false};
+  bool _hasFed{false};
+};
+
+TEST(DelayedRequestStandingBook, ABookOfTheTapeIsWholeAlthoughACallbackFeedsWhileItWaits)
+{
+  using enum replay::EventType;
+  const replay::ReplayEvent records[] = {
+      bookAt(9, BookSnapshot, {{102.0, 5.0}, {98.0, 5.0}}, {{103.0, 5.0}, {107.0, 5.0}}),
+      bookAt(9, BookDelta, {{102.0, 5.0}}, {{101.0, 0.0}, {103.0, 5.0}}),
+      bookAt(9, BookTop, {{102.0, 5.0}}, {{103.0, 5.0}}),
+  };
+  for (const replay::ReplayEvent& record : records)
+  {
+    for (const auto& [fed, touch] : {std::pair{SYM, "204/205"}, std::pair{OTHER, "102/103"}})
+    {
+      SCOPED_TRACE(static_cast<int>(record.type));
+      SCOPED_TRACE(touch);
+      const Tape tape{bookAt(1, BookSnapshot, {{99.0, 5.0}}, {{101.0, 5.0}}), record};
+      BacktestConfig config;
+      config.submitAckLatencyNs = 5 * kMs;
+      BacktestRunner runner(config);
+      SimulatedExecutor& exec = runner.executor();
+      FeedsOnAFill strategy(exec, fed);
+      runner.setStrategy(&strategy);
+      TapeReader reader(tape);
+      runner.run(reader);
+      ASSERT_EQ(exec.fills().size(), 2u);
+      EXPECT_EQ(exec.fills()[1].price, Price::fromDouble(101.0));
+      std::ostringstream seen;
+      seen << exec.bestBidPrice(SYM).toDouble() << '/' << exec.bestAskPrice(SYM).toDouble();
+      EXPECT_EQ(seen.str(), touch);
+    }
   }
 }
 
