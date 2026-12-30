@@ -2539,6 +2539,21 @@ TEST(DelayedRequestStandingBook, WhatCallbacksFeedEqualsTheSameRecordsInARow)
   EXPECT_GT(fed, 1000);
 }
 
+// It is triggered with the record, like any order sent past its trigger.
+TEST(DelayedRequestStandingBook, AStopThatItsAcceptanceSendsPastItsTriggerFires)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.on("ACCEPTED 1", [&sim]
+               { sim.trade(106.0, 1.0, Side::BUY); });
+        sim.stand();
+        sim.send(conditional(1, OrderType::STOP_MARKET, Side::BUY, 1.0, 105.0));
+        sim.rise(feed);
+        EXPECT_EQ(sim.take(), (Trail{"ACCEPTED 1", "PENDING_TRIGGER 1", "TRIGGERED 1", "FILLED 1 1@105 taker"}));
+      });
+}
+
 // Half way through its request a delayed order meets what its callback feeds as
 // one without latency does that was sent on the standing book, when the
 // callback feeds the record first.
@@ -2553,7 +2568,7 @@ TEST(DelayedRequestStandingBook, AnOrderGoesOnAfterWhatItsEventFeedsLikeAnInstan
     const Side side = pick(2) == 1 ? Side::BUY : Side::SELL;
     const double price = 97.0 + pick(8);
     const double qty = 1.0 + pick(9);
-    const int kind = pick(9);
+    const int kind = pick(8);
     const auto order = [&](OrderId id)
     {
       Order o = limit(id, side, qty, price);
@@ -2573,14 +2588,12 @@ TEST(DelayedRequestStandingBook, AnOrderGoesOnAfterWhatItsEventFeedsLikeAnInstan
         case 4:
           return iceberg(id, side, qty, 1.0, price);
         case 5:
-          return conditional(id, OrderType::STOP_MARKET, side, qty, price);
-        case 6:
           return trailing(id, side, qty, 1.0 + pick(3));
         default:
           return o;
       }
     }(1);
-    const bool replaces = kind == 8;
+    const bool replaces = kind == 7;
     const bool topOfBook = pick(2) == 1;
     const double recordAt = 96.0 + pick(9);
     const int feedsOn = pick(4);
