@@ -4,7 +4,7 @@ endif()
 find_package(Threads)
 
 function(add_lrvx_test name)
-  add_executable(${name} ${name}.cpp)
+  add_executable(${name} ${name}.cpp $<TARGET_OBJECTS:lrvx_own_temp_dir>)
   target_compile_definitions(${name} PRIVATE LRVX_UNIT_TEST)
   target_include_directories(${name}
     PRIVATE
@@ -28,7 +28,7 @@ endfunction()
 # so the software arithmetic every MSVC build runs is compiled and run on
 # macOS and Linux too, instead of waiting for a Windows CI job to find out.
 function(add_lrvx_test_variant name source)
-  add_executable(${name} ${source}.cpp)
+  add_executable(${name} ${source}.cpp $<TARGET_OBJECTS:lrvx_own_temp_dir>)
   target_compile_definitions(${name} PRIVATE LRVX_UNIT_TEST ${ARGN})
   target_link_libraries(${name}
     PRIVATE ${LRVX}
