@@ -2786,6 +2786,15 @@ class CapiReplaySourceReader : public lrvx::replay::IMultiSegmentReader
   std::vector<lrvx::replay::SegmentInfo> _empty_segments;
 };
 
+// The LrvxOrder.flags bits of the order a signal places.
+inline uint8_t signalOrderFlags(const Signal& sig) noexcept
+{
+  uint8_t flags = 0;
+  flags |= (sig.reduceOnly ? 0x01 : 0);
+  flags |= (sig.postOnly ? 0x04 : 0);
+  return flags;
+}
+
 // Build a LrvxOrder from a Signal for the binding-side executor hook.
 // Maps SignalType → OrderType for the order types that turn into orders;
 // flow-control signals (Cancel/CancelAll/Modify/OCO) don't go through
@@ -2797,10 +2806,7 @@ inline LrvxOrder signalToLrvxOrder(const Signal& sig) noexcept
   fo.symbol = sig.symbol;
   fo.side = (sig.side == Side::BUY) ? 0 : 1;
   fo.time_in_force = static_cast<uint8_t>(sig.timeInForce);
-  uint8_t flags = 0;
-  flags |= (sig.reduceOnly ? 0x01 : 0);
-  flags |= (sig.postOnly ? 0x04 : 0);
-  fo.flags = flags;
+  fo.flags = signalOrderFlags(sig);
   fo.price_raw = sig.price.raw();
   fo.quantity_raw = sig.quantity.raw();
   fo.trigger_price_raw = sig.triggerPrice.raw();
@@ -2879,6 +2885,8 @@ inline LrvxSignal orderToLrvxSignal(const LrvxOrder& order, int32_t trailingBps)
   fs.trigger_price = Price::fromRaw(order.trigger_price_raw).toDouble();
   fs.trailing_offset = Price::fromRaw(order.trailing_offset_raw).toDouble();
   fs.trailing_bps = trailingBps;
+  fs.time_in_force = order.time_in_force;
+  fs.flags = order.flags;
   return fs;
 }
 
@@ -3298,6 +3306,8 @@ class RunnerSignalHandler : public ISignalHandler
     fs.range_lower = sig.priceLower.toDouble();
     fs.range_upper = sig.priceUpper.toDouble();
     fs.liquidity = sig.liquidity.toDouble();
+    fs.time_in_force = static_cast<uint8_t>(sig.timeInForce);
+    fs.flags = signalOrderFlags(sig);
 
     switch (sig.type)
     {

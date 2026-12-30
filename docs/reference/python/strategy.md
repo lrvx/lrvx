@@ -554,6 +554,9 @@ Passed to the `on_signal` callback.
 | `trailing_bps` | `int` | Bps trailing callback |
 | `new_price` | `float` | Replacement price on a modify |
 | `new_quantity` | `float` | Replacement quantity on a modify |
+| `time_in_force` | `str` | `"gtc"`, `"ioc"`, `"fok"` or `"post_only"`: the `tif` the order was sent with |
+| `reduce_only` | `bool` | `True` for `close_position()`: the order must not open a position the other way |
+| `post_only` | `bool` | `True` when the order must not take liquidity, also when `time_in_force` is `"post_only"` |
 
 ## Class: `lrvx.BacktestRunner`
 

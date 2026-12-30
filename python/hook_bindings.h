@@ -82,7 +82,6 @@ struct PyOrder
 
 inline PyOrder pyOrderFromC(const LrvxOrder* o)
 {
-  static constexpr const char* kTif[] = {"gtc", "ioc", "fok", "gtd", "post_only"};
   PyOrder po{};
   po.id = o->id;
   po.client_order_id = o->client_order_id;
@@ -91,7 +90,7 @@ inline PyOrder pyOrderFromC(const LrvxOrder* o)
   po.order_tag = o->order_tag;
   po.side = o->side == 0 ? "buy" : "sell";
   po.order_type = lrvx::capi::orderTypeNameLower(o->type);
-  po.time_in_force = o->time_in_force < 5 ? kTif[o->time_in_force] : "unknown";
+  po.time_in_force = timeInForceName(o->time_in_force);
   po.reduce_only = (o->flags & 0x01) != 0;
   po.close_position = (o->flags & 0x02) != 0;
   po.post_only = (o->flags & 0x04) != 0;
@@ -1246,24 +1245,7 @@ inline PyOrder lrvxOrderToPy(const lrvx::Order& o)
       po.order_type = "iceberg";
       break;
   }
-  switch (o.timeInForce)
-  {
-    case lrvx::TimeInForce::GTC:
-      po.time_in_force = "gtc";
-      break;
-    case lrvx::TimeInForce::IOC:
-      po.time_in_force = "ioc";
-      break;
-    case lrvx::TimeInForce::FOK:
-      po.time_in_force = "fok";
-      break;
-    case lrvx::TimeInForce::GTD:
-      po.time_in_force = "gtd";
-      break;
-    case lrvx::TimeInForce::POST_ONLY:
-      po.time_in_force = "post_only";
-      break;
-  }
+  po.time_in_force = timeInForceName(static_cast<uint8_t>(o.timeInForce));
   po.reduce_only = o.flags.reduceOnly != 0;
   po.close_position = o.flags.closePosition != 0;
   po.post_only = o.flags.postOnly != 0;
@@ -1474,6 +1456,8 @@ inline PySignal pySignalFromOrder(const lrvx::Order& o)
   ps.trigger_price = o.triggerPrice.toDouble();
   ps.trailing_offset = o.trailingOffset.toDouble();
   ps.trailing_bps = o.trailingCallbackRate;
+  setOrderFlags(ps, static_cast<uint8_t>(o.timeInForce), o.flags.reduceOnly != 0,
+                o.flags.postOnly != 0);
   return ps;
 }
 

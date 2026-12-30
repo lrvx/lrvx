@@ -116,6 +116,8 @@ struct Terms
   double offset{0};
   int32_t bps{0};
   bool worksAtTrigger{false};
+  lrvx::TimeInForce tif{lrvx::TimeInForce::GTC};
+  uint8_t flags{0};  // the bits of LrvxOrder.flags
 
   double workingPrice() const { return worksAtTrigger ? trigger : price; }
   Terms movedTo(double newPrice) const
@@ -191,7 +193,8 @@ std::string text(const LrvxSignal& s)
       << " trigger=" << s.trigger_price << " offset=" << s.trailing_offset
       << " bps=" << s.trailing_bps << " new_price=" << s.new_price
       << " new_qty=" << s.new_quantity << " range=" << s.range_lower << ".." << s.range_upper
-      << " liquidity=" << s.liquidity;
+      << " liquidity=" << s.liquidity << " tif=" << int{s.time_in_force}
+      << " flags=" << int{s.flags};
   return out.str();
 }
 
@@ -201,7 +204,8 @@ std::string text(const LrvxOrder& o)
   out << "id=" << o.id << " symbol=" << o.symbol << " side=" << int{o.side}
       << " type=" << int{o.type} << " price=" << o.price_raw << " qty=" << o.quantity_raw
       << " filled=" << o.filled_quantity_raw << " trigger=" << o.trigger_price_raw
-      << " offset=" << o.trailing_offset_raw;
+      << " offset=" << o.trailing_offset_raw << " tif=" << int{o.time_in_force}
+      << " flags=" << int{o.flags};
   return out.str();
 }
 
@@ -219,6 +223,8 @@ std::string gateView(const Terms& t, uint64_t id, uint32_t symbol, uint8_t side,
   s.trigger_price = t.trigger;
   s.trailing_offset = t.offset;
   s.trailing_bps = t.bps;
+  s.time_in_force = static_cast<uint8_t>(t.tif);
+  s.flags = t.flags;
   return text(s);
 }
 
@@ -233,6 +239,8 @@ std::string replacement(const Terms& t, uint64_t id, uint32_t symbol, uint8_t si
   o.quantity_raw = raw(qty);
   o.trigger_price_raw = raw(t.trigger);
   o.trailing_offset_raw = raw(t.offset);
+  o.time_in_force = static_cast<uint8_t>(t.tif);
+  o.flags = t.flags;
   return text(o);
 }
 
@@ -1116,21 +1124,40 @@ TEST_P(ModifyOnEveryHost, APriceOfZeroIsAPriceMove)
 TEST_P(ModifyOnEveryHost, APostOnlyOrderIsAskedAboutLikeAnyOther)
 {
   constexpr uint64_t kId = (uint64_t{1} << 32) + 900;
-  Bench bench(GetParam());
-  bench.withGates().withExecutor();
-  bench.session(
-      [&]
-      {
-        bench.emit(lrvx::Signal::limitSell(bench.symbols[0], lrvx::Price::fromDouble(110.0),
-                                           lrvx::Quantity::fromDouble(3.0), kId)
-                       .withPostOnly());
-        ASSERT_EQ(bench.placed().size(), 1u);
-        ASSERT_NE(bench.placed()[0].flags, 0) << "it is post-only";
-        const Resting order{bench, kId, termsOf(Kind::Limit, kSell), kSell, 3.0};
-        bench.gates.refusing = 'k';
-        EXPECT_OUTCOME(bench.modify(kId, 110, 3), order.sent(110, 3, false));
-        EXPECT_OUTCOME(bench.modify(kId, 110, 4), order.dropped(110, 4, 'k'));
-      });
+  const lrvx::Signal limit =
+      lrvx::Signal::limitSell(1, lrvx::Price::fromDouble(110.0),
+                              lrvx::Quantity::fromDouble(3.0), kId);
+  Terms byFlag = termsOf(Kind::Limit, kSell);
+  byFlag.flags = 0x04;
+  Terms byTimeInForce = termsOf(Kind::Limit, kSell);
+  byTimeInForce.tif = lrvx::TimeInForce::POST_ONLY;
+  const std::pair<lrvx::Signal, Terms> ways[] = {
+      {lrvx::Signal(limit).withPostOnly(), byFlag},
+      {lrvx::Signal(limit).withTimeInForce(lrvx::TimeInForce::POST_ONLY), byTimeInForce},
+  };
+  for (const auto& [placed, terms] : ways)
+  {
+    SCOPED_TRACE(placed.postOnly ? "by the flag" : "by the time in force");
+    Bench bench(GetParam());
+    bench.withGates().withExecutor();
+    lrvx::Signal signal = placed;
+    signal.symbol = bench.symbols[0];
+    bench.session(
+        [&]
+        {
+          bench.emit(signal);
+          EXPECT_EQ(bench.gates.saw, std::vector<std::string>(
+                                         3, gateView(terms, kId, bench.symbols[0], kSell, 3.0)));
+          ASSERT_EQ(bench.placed().size(), 1u);
+          EXPECT_EQ(bench.placed()[0].flags, terms.flags);
+          EXPECT_EQ(bench.placed()[0].time_in_force, static_cast<uint8_t>(terms.tif));
+          const Resting order{bench, kId, terms, kSell, 3.0};
+          EXPECT_OUTCOME(bench.modify(kId, 111, 4), order.sent(111, 4, true));
+          bench.gates.refusing = 'k';
+          EXPECT_OUTCOME(bench.modify(kId, 111, 4), order.sent(111, 4, false));
+          EXPECT_OUTCOME(bench.modify(kId, 111, 5), order.dropped(111, 5, 'k'));
+        });
+  }
 }
 
 TEST_P(ModifyOnEveryHost, AReduceOnlyOrderIsModifiedUnasked)
@@ -1150,7 +1177,9 @@ TEST_P(ModifyOnEveryHost, AReduceOnlyOrderIsModifiedUnasked)
     ASSERT_EQ(bench.placed().back().id, kId);
     ASSERT_NE(bench.placed().back().flags & 0x01, 0) << "it is reduce-only";
 
-    Resting order{bench, kId, termsOf(Kind::Limit, kSell), kSell, 3.0};
+    Terms terms = termsOf(Kind::Limit, kSell);
+    terms.flags = 0x01;
+    const Resting order{bench, kId, terms, kSell, 3.0};
     bench.gates.refusing = 'k';
     EXPECT_OUTCOME(bench.modify(kId, 109, 3), order.sent(109, 3, false));
     EXPECT_OUTCOME(bench.modify(kId, 109, 5), order.sent(109, 5, false));
@@ -5081,6 +5110,7 @@ class LiveSequence
     else if (what == 8)
     {
       line.reduceOnly = true;
+      line.terms.flags = 0x01;
       asked.clear();
       passes = true;
       _bench.emit(lrvx::Signal::limitSell(_bench.symbols[symbol], lrvx::Price::fromDouble(line.terms.price),

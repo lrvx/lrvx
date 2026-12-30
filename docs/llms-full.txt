@@ -10181,6 +10181,8 @@ Members:
 - *property* `new_quantity: None`
 - *property* `order_id: int`
 - *property* `order_id: None`
+- *property* `post_only: bool`
+- *property* `post_only: None`
 - *property* `price: float`
 - *property* `price: None`
 - *property* `quantity: float`
@@ -10189,8 +10191,12 @@ Members:
 - *property* `range_lower: None`
 - *property* `range_upper: float`
 - *property* `range_upper: None`
+- *property* `reduce_only: bool`
+- *property* `reduce_only: None`
 - *property* `symbol: int`
 - *property* `symbol: None`
+- *property* `time_in_force: str`
+- *property* `time_in_force: None`
 - *property* `trailing_bps: int`
 - *property* `trailing_bps: None`
 - *property* `trailing_offset: float`
@@ -11508,6 +11514,9 @@ Passed to the `on_signal` callback.
 | `trailing_bps` | `int` | Bps trailing callback |
 | `new_price` | `float` | Replacement price on a modify |
 | `new_quantity` | `float` | Replacement quantity on a modify |
+| `time_in_force` | `str` | `"gtc"`, `"ioc"`, `"fok"` or `"post_only"`: the `tif` the order was sent with |
+| `reduce_only` | `bool` | `True` for `close_position()`: the order must not open a position the other way |
+| `post_only` | `bool` | `True` when the order must not take liquidity, also when `time_in_force` is `"post_only"` |
 
 ## Class: `lrvx.BacktestRunner`
 
