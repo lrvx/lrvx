@@ -507,8 +507,8 @@ TEST(RenkoGapBoundTest, TheBoundIsTheDocumentedNumberAndIsSpentExactly)
 
 // The reason byte is an on-disk format: MmapBarWriter writes Bar as a raw
 // struct. Every other test in this file compares the symbolic enumerator, which
-// stays true under any renumbering -- so the numbers themselves are pinned here. Gap sits on 1, the value left
-// free for it, and cannot slide onto Forced.
+// stays true under any renumbering -- so the numbers themselves are pinned here.
+// Gap sits on 1, the value left free for it, and cannot slide onto Forced.
 TEST(BarCloseReasonAbiTest, EnumeratorsKeepTheirDocumentedByteValues)
 {
   EXPECT_EQ(static_cast<std::uint8_t>(BarCloseReason::Threshold), 0);
