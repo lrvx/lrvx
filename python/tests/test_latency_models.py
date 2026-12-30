@@ -6,6 +6,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 for cand in ("build/python", "build-py312/python"):
     p = REPO_ROOT / cand
@@ -13,6 +15,7 @@ for cand in ("build/python", "build-py312/python"):
         sys.path.insert(0, str(p))
         break
 
+import lrvx  # noqa: E402
 from lrvx import latency_models as lm  # noqa: E402
 
 
@@ -137,6 +140,97 @@ class ResetTests(unittest.TestCase):
         m.reset(seed=5)
         second_run = [m.feed_delay() for _ in range(5)]
         self.assertEqual(first_run, second_run)
+
+
+class PythonSubclassTests(unittest.TestCase):
+    def test_sample_calls_documented_methods_and_clamps_negative_values(self) -> None:
+        class Custom(lm.LatencyModel):
+            def feed_delay(self) -> int:
+                return 1
+
+            def order_delay(self) -> int:
+                return -2
+
+            def fill_delay(self) -> int:
+                return 3
+
+        self.assertEqual(Custom().sample().to_dict(),
+                         {"feed_ns": 1, "order_ns": 0, "fill_ns": 3})
+
+    def test_runner_rejects_missing_or_legacy_method_names(self) -> None:
+        class Missing(lm.LatencyModel):
+            def feed_delay(self) -> int:
+                return 0
+
+            def order_delay(self) -> int:
+                return 0
+
+        class Legacy(lm.LatencyModel):
+            def feedDelay(self) -> int:
+                return 0
+
+            def orderDelay(self) -> int:
+                return 0
+
+            def fillDelay(self) -> int:
+                return 0
+
+        class NonCallable(lm.LatencyModel):
+            feed_delay = None
+
+            def order_delay(self) -> int:
+                return 0
+
+        registry = lrvx.SymbolRegistry()
+        with self.assertRaisesRegex(TypeError, "fill_delay"):
+            lrvx.BacktestRunner(registry, latency=Missing())
+        with self.assertRaisesRegex(TypeError, "feed_delay.*order_delay.*fill_delay"):
+            lrvx.BacktestRunner(registry, latency=Legacy())
+        with self.assertRaisesRegex(TypeError, "feed_delay.*fill_delay"):
+            lrvx.BacktestRunner(registry, latency=NonCallable())
+
+    def test_python_subclass_matches_constant_latency_backtest(self) -> None:
+        sec = 1_000_000_000
+        start = 10**18
+        timestamps = np.arange(20, dtype=np.int64) * sec + start
+        prices = 100.0 + np.arange(20, dtype=np.float64)
+
+        class FiveSeconds(lm.LatencyModel):
+            def feed_delay(self) -> int:
+                return 0
+
+            def order_delay(self) -> int:
+                return 5 * sec
+
+            def fill_delay(self) -> int:
+                return 0
+
+        class BuyOnce(lrvx.Strategy):
+            def __init__(self, symbols):
+                super().__init__(symbols)
+                self.fills = []
+
+            def on_trade(self, ctx, trade) -> None:
+                if trade.price == 100.0:
+                    self.market_buy(1.0)
+
+            def on_fill(self, ctx, event) -> None:
+                self.fills.append((event.exchange_ts_ns, event.fill_price))
+
+        def run(latency):
+            registry = lrvx.SymbolRegistry()
+            symbol = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
+            strategy = BuyOnce([symbol])
+            runner = lrvx.BacktestRunner(registry, latency=latency)
+            runner.set_strategy(strategy)
+            runner.run_ohlcv(timestamps, prices, "BTCUSDT")
+            return strategy.fills
+
+        constant = run(lrvx.ConstantLatency(0, 5 * sec, 0))
+        custom = run(FiveSeconds())
+        self.assertEqual(len(constant), 1)
+        self.assertEqual(custom, constant)
+        self.assertEqual(constant[0], (start + 5 * sec, 105.0))
 
 
 if __name__ == "__main__":
