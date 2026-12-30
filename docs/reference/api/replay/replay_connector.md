@@ -155,3 +155,7 @@ A replay that waits for its next event wakes up at once for `stop()`, `seekTo()`
 * Seeking creates a new reader instance positioned at the target timestamp.
 * `isFinished()` returns true only after all matching events are emitted, or when the recording cannot be read. The reason is in the log then. `start()` also throws `TapeDirectoryNotFoundError` when the directory does not exist.
 * Deterministic: same input data always produces same event sequence.
+
+## See Also
+
+- [How replay works](../../../explanation/replay.md) — This connector next to `BacktestRunner`, and when to use which
