@@ -19,8 +19,11 @@
 #include "lrvx/backtest/ntoken_curve.h"
 #include "lrvx/backtest/raydium_cp_curve.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -37,6 +40,8 @@ namespace py = pybind11;
 //   out  = pool.amount_out(0, 1, 10**18)   # token0 in -> token1 out, to the wei
 //
 // amount_out does not move the pool; apply_swap moves it and returns the output.
+// Both raise IndexError for a token number the pool does not have and ValueError for
+// a token into itself. A fee no pool can charge is refused with a ValueError.
 class PyAmmCurve
 {
  public:
@@ -45,6 +50,12 @@ class PyAmmCurve
   static PyAmmCurve constantProduct(const py::int_& reserve0, const py::int_& reserve1,
                                     uint64_t feeNum, uint64_t feeDen)
   {
+    if (feeNum == 0 || feeNum > feeDen)
+    {
+      throw py::value_error("constant_product: fee_num is " + std::to_string(feeNum) +
+                            " and fee_den is " + std::to_string(feeDen) +
+                            "; the part of the input the pool prices needs 0 < fee_num <= fee_den");
+    }
     return PyAmmCurve(std::make_unique<lrvx::ConstantProductCurve>(
         toU256(reserve0), toU256(reserve1), feeNum, feeDen));
   }
@@ -52,6 +63,13 @@ class PyAmmCurve
   static PyAmmCurve raydiumCp(const py::int_& reserve0, const py::int_& reserve1,
                               uint64_t tradeFeeRate, uint64_t creatorFeeRate, bool creatorFeeOnInput)
   {
+    requireBelowOne("raydium_cp", "trade_fee_rate", tradeFeeRate);
+    requireBelowOne("raydium_cp", "creator_fee_rate", creatorFeeRate);
+    if (creatorFeeOnInput)
+    {
+      requireBelowOne("raydium_cp", "trade_fee_rate + creator_fee_rate",
+                      tradeFeeRate + creatorFeeRate);
+    }
     return PyAmmCurve(std::make_unique<lrvx::RaydiumCpCurve>(
         toU256(reserve0), toU256(reserve1), tradeFeeRate, creatorFeeRate, creatorFeeOnInput));
   }
@@ -61,6 +79,12 @@ class PyAmmCurve
   static PyAmmCurve uniswapV3(const py::int_& sqrtPriceX96, const py::int_& liquidity,
                               uint32_t feePips, const py::list& ticks)
   {
+    requireBelowOne("uniswap_v3", "fee_pips", feePips);
+    const lrvx::u256 sqrtPrice = toU256(sqrtPriceX96);
+    if (sqrtPrice.isZero())
+    {
+      throw py::value_error("uniswap_v3: sqrt_price_x96 is 0; a pool with a price has it above 0");
+    }
     std::vector<lrvx::ClTick> ts;
     ts.reserve(ticks.size());
     for (const py::handle& t : ticks)
@@ -69,18 +93,20 @@ class PyAmmCurve
       ts.push_back({toU256(pair.first), toI256(pair.second)});
     }
     return PyAmmCurve(std::make_unique<lrvx::ConcentratedLiquidityCurve>(
-        toU256(sqrtPriceX96), toU256(liquidity), feePips, std::move(ts)));
+        sqrtPrice, toU256(liquidity), feePips, std::move(ts)));
   }
 
   std::size_t tokenCount() const { return _c->tokenCount(); }
 
   py::int_ amountOut(std::size_t i, std::size_t j, const py::int_& amountIn) const
   {
+    requirePair("amount_out", i, j);
     return fromU256(_c->amountOut(i, j, toU256(amountIn)));
   }
 
   py::int_ applySwap(std::size_t i, std::size_t j, const py::int_& amountIn)
   {
+    requirePair("apply_swap", i, j);
     return fromU256(_c->applySwap(i, j, toU256(amountIn)));
   }
 
@@ -118,6 +144,37 @@ class PyAmmCurve
   }
 
  private:
+  // The curves index their balances with these and check nothing, since they run in
+  // hot loops: INTokenCurve leaves it to the caller.
+  void requirePair(const char* function, std::size_t i, std::size_t j) const
+  {
+    const std::size_t n = _c->tokenCount();
+    for (const std::size_t token : {i, j})
+    {
+      if (token >= n)
+      {
+        throw py::index_error(std::string(function) + ": token number " + std::to_string(token) +
+                              " is out of range; the pool has " + std::to_string(n) + " tokens");
+      }
+    }
+    if (i == j)
+    {
+      throw py::value_error(std::string(function) + ": i and j are both " + std::to_string(i) +
+                            "; a swap needs two different tokens of the " + std::to_string(n) +
+                            " in the pool");
+    }
+  }
+
+  // A fee rate over a denominator of 1e6, below 100%.
+  static void requireBelowOne(const char* function, const char* name, uint64_t rate)
+  {
+    if (rate >= 1000000)
+    {
+      throw py::value_error(std::string(function) + ": " + name + " is " + std::to_string(rate) +
+                            "; it takes millionths of the amount and has to be below 1000000");
+    }
+  }
+
   static lrvx::u256 toU256(const py::int_& v) { return lrvx::u256::fromDec(decimalFromInt(v)); }
   static lrvx::i256 toI256(const py::int_& v) { return lrvx::i256::fromDec(decimalFromInt(v)); }
   static py::int_ fromU256(const lrvx::u256& v) { return intFromDecimal(v.toDec()); }
