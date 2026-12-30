@@ -229,12 +229,17 @@ An update that names the order this way reaches the strategy with the right
 streams of Kraken and Kraken Futures leave the id out, so there only the lists
 tell the broker about its order.
 
-Elsewhere the broker takes the order that has the symbol, side, quantity and,
-for a limit order, price of the placement, was created no earlier than 10 seconds
-before it was sent, and is not one the broker knows. An equal order that you
-place by hand at that moment can be taken for the lost one. While the search
-runs, updates for orders that may be the lost one wait for it. To use an id of
-your own, return `clientOrderId` from [`order_params`](#subclassing-per-exchange).
+Elsewhere the broker takes the order that has the symbol, side and quantity of the
+placement, the price of a limit order and the trigger price of a stop or a
+take-profit, was created no earlier than 10 seconds before it was sent, and is not
+one the broker knows. An equal order that you place by hand at that moment can be
+taken for the lost one. An order that differs only in its kind, say a limit order
+where a market order or a stop was lost, is not taken, but it may still be the lost
+one under another name, so the search ends the third way. The search for a trailing
+order that the exchange has ends so too: ccxt does not say how far an order trails.
+While the search runs, updates for orders that may be the lost one wait for it. To
+use an id of your own, return `clientOrderId` from
+[`order_params`](#subclassing-per-exchange).
 
 A modify that fails can still end the order where the edit is a cancel and a new
 order. If the cancel worked and the new order was refused, nothing is left on the

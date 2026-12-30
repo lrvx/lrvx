@@ -436,12 +436,19 @@ class ListingExchange(FakeOrderExchange):
         price = None if price is None else float(self.price_to_precision(sym, price))
         oid = super()._create(params, sym, type_, side, qty, price)["id"]
         self.orders[oid].update(timestamp=int(time.time() * 1000),
-                                clientOrderId=self.name_of(params[0] if params else {}))
+                                clientOrderId=self.name_of(params[0] if params else {}),
+                                **self.triggers_of(params[0] if params else {}))
         return dict(self.orders[oid])
 
     def name_of(self, params):
         """The client order id of an order placed with these params."""
         return next((str(params[key]) for key in _NAMES if params.get(key)), None)
+
+    def triggers_of(self, params):
+        """What ccxt says of the trigger prices of an order placed with these params."""
+        price = params.get("triggerPrice", params.get("stopPrice"))
+        return {"triggerPrice": price, "stopPrice": price,
+                **{key: params.get(key) for key in ("stopLossPrice", "takeProfitPrice")}}
 
     async def _answer(self, placed):
         loses, error = self.loses, self.error

@@ -984,11 +984,16 @@ each_conditional = pytest.mark.parametrize("emit", CONDITIONAL.values(), ids=CON
                          ids=["in the same list", "in a list apart", "trailing among the stops"])
 @each_conditional
 def test_a_conditional_order_is_found_in_the_list_that_has_it(exchange_id, trigger, trailing, emit):
+    """But a trailing one without a name: ccxt does not say how far it trails."""
     x = ListingExchange(BTC)
     x.apart = {"trigger": trigger, "trailing": trailing}
 
     async def script(s):
         order = await s.lose("the answer", emit)
+        if exchange_id != "binance" and x.orders["100"]["type"] == "trailing_stop_market":
+            await s.at(30)
+            s.hears_that_it_is_unknown(order, alike=["100"])
+            return
         await s.at(1)
         assert s.news() == [(order, "ACCEPTED")]
         x.fill("100", 1.0, 95.0)
@@ -1097,6 +1102,144 @@ def test_an_order_with_a_trigger_of_the_users_is_found_on_okx(exchange_id, emit,
         assert s.news() == [(order, "ACCEPTED")]
 
     play(script, exchange_id, x, broker_class=sending(**own))
+
+
+# Exchanges that give a conditional order no name, and whether they list them apart.
+nameless_stops = pytest.mark.parametrize("exchange_id, apart", [
+    ("okx", True), ("gate", True), ("mexc", False)], ids=["okx", "gate", "mexc"])
+
+
+@nameless_stops
+@pytest.mark.parametrize("gap", [0, 0.5])
+@pytest.mark.parametrize("lost_first", [True, False], ids=["lost first", "lost second"])
+@pytest.mark.parametrize("lost, placed", [
+    ("stop_market", "take_profit_market"), ("take_profit_market", "stop_market"),
+    ("stop_market", "a lower stop"), ("a lower stop", "stop_market")])
+def test_a_stop_that_got_lost_does_not_take_the_order_of_another_trigger(
+        exchange_id, apart, gap, lost_first, lost, placed):
+    emits = {**CONDITIONAL, "a lower stop": lambda s: s.stop_market("sell", 90.0, 1.0)}
+    x = ListingExchange(BTC)
+    x.apart = {"trigger": apart, "trailing": False}
+    requests = [("the order", emits[lost]), ("the answer", emits[placed])]
+
+    async def script(s):
+        ids = {}
+        for what, emit in requests if lost_first else requests[::-1]:
+            ids[what] = await s.lose(what, emit)
+            await s.later(gap)
+        await s.at(2)
+        assert s.news() == [(ids["the answer"], "ACCEPTED")]
+        await s.at(31)
+        assert s.news() == [(ids["the order"], "REJECTED")]
+        await s.act(lambda s: s.cancel_order(ids["the answer"]))
+        assert s.news() == [(ids["the answer"], "CANCELED")]
+
+    play(script, exchange_id, x)
+
+
+@nameless_stops
+@each_conditional
+def test_a_stop_that_got_lost_does_not_take_an_ordinary_order(exchange_id, apart, emit):
+    x = ListingExchange(BTC)
+    x.apart = {"trigger": apart, "trailing": False}
+
+    async def script(s):
+        order = await s.lose("the order", emit)
+        [(_, (*_, limit))] = x.lost
+        x.book(BTC, side="sell", price=limit or 120.0)
+        await s.act(lambda s: s.cancel_order(order))
+        await s.at(30)
+        s.hears_that_it_is_unknown(order, alike=["100"], besides=[cancel_not_sent(order)])
+        assert x.sent("cancel") == []
+
+    play(script, exchange_id, x)
+
+
+@pytest.mark.parametrize("emit, other", [
+    (lambda s: s.market_buy(1.0), {}),
+    (lambda s: s.market_buy(1.0), {"type_": None}),
+    (lambda s: s.market_buy(1.0), {"type_": "market", "triggerPrice": 95.0}),
+    (lambda s: s.limit_buy(99.0, 1.0), {"type_": "market"}),
+    (lambda s: s.limit_buy(99.0, 1.0), {"triggerPrice": 95.0}),
+    (lambda s: s.limit_buy(99.0, 1.0), {"stopLossPrice": 95.0}),
+    (lambda s: s.stop_market("buy", 105.0, 1.0), {"triggerPrice": 105.0}),
+    (lambda s: s.stop_market("buy", 105.0, 1.0), {"type_": "market"}),
+    (lambda s: s.stop_market("buy", 105.0, 1.0), {"type_": "stop_limit", "triggerPrice": 105.0}),
+], ids=["market, limit", "market, no word", "market, stop", "limit, market", "limit, stop",
+        "limit, stop loss", "stop, limit", "stop, market", "stop, stop limit"])
+def test_a_lost_order_does_not_take_one_of_another_kind(emit, other):
+    """An exchange may name a kind its own way, so it is not ruled out either."""
+    x = ListingExchange(BTC)
+
+    async def script(s):
+        order = await s.lose("the order", emit)
+        x.book(BTC, **other)
+        await s.at(30)
+        s.hears_that_it_is_unknown(order, alike=["100"])
+
+    play(script, "mexc", x)
+
+
+@pytest.mark.parametrize("emit, says", [
+    (lambda s: s.limit_buy(99.0, 1.0), {"type": None}),
+    (lambda s: s.limit_buy(99.0, 1.0), {"type": "LIMIT_MAKER"}),
+    (lambda s: s.limit_buy(99.0, 1.0), {"triggerPrice": 0.0, "stopPrice": "0"}),
+    (lambda s: s.market_buy(1.0), {"type": "MARKET", "triggerPrice": 0.0}),
+    (STOP, {"type": None}),
+    (STOP, {"type": "trigger", "price": -1.0}),
+    (STOP, {"triggerPrice": None, "stopPrice": None, "stopLossPrice": 95.0}),
+    (CONDITIONAL["stop_limit"], {"type": "limit"}),
+], ids=["limit, no word", "limit, post-only", "limit, no trigger", "market", "stop, no word",
+        "stop, okx", "stop, as a stop loss", "stop limit"])
+def test_an_order_is_known_whatever_the_exchange_calls_it(emit, says):
+    x = ListingExchange(BTC)
+
+    async def script(s):
+        order = await s.lose("the answer", emit)
+        x.orders["100"].update(says)
+        await s.at(1)
+        assert s.news() == [(order, "ACCEPTED")]
+
+    play(script, "mexc", x)
+
+
+def test_a_trigger_is_known_as_ccxt_rounds_it():
+    x = ListingExchange(BTC)
+    x.steps[BTC] = (0.01, 0.5)
+
+    async def script(s):
+        order = await s.lose("the answer", lambda s: s.stop_market("sell", 95.04, 1.0))
+        x.orders["100"].update(triggerPrice=95.0, stopPrice=95.0)
+        await s.at(1)
+        assert s.news() == [(order, "ACCEPTED")]
+
+    play(script, "mexc", x)
+
+
+@pytest.mark.parametrize("shown, news", [(95.0, "ACCEPTED"), (96.0, "REJECTED")])
+def test_a_trigger_that_is_sent_under_a_name_of_the_exchange_is_compared(shown, news):
+    x = ListingExchange(BTC)
+
+    async def script(s):
+        order = await s.lose("the answer", STOP)
+        x.orders["100"].update(triggerPrice=shown)
+        await s.at(30)
+        assert s.news() == [(order, news)]
+
+    play(script, "mexc", x, broker_class=sending(triggerPx=95.0))
+
+
+def test_an_order_that_shows_one_of_its_two_triggers_may_be_ours():
+    x = ListingExchange(BTC)
+    x.apart = {"trigger": True, "trailing": True}
+
+    async def script(s):
+        order = await s.lose("the answer", STOP)
+        x.orders["100"].update(stopLossPrice=None)
+        await s.at(30)
+        s.hears_that_it_is_unknown(order, alike=["100"])
+
+    play(script, "okx", x, broker_class=sending(**STOP_LOSS, **TAKE_PROFIT))
 
 
 def test_an_order_with_no_value_for_the_trigger_is_not_a_stop():
@@ -1891,12 +2034,12 @@ def test_the_age_of_an_order_is_counted_from_its_sending(seconds):
 @pytest.mark.parametrize("kind", ["stop_limit", "take_profit_limit"])
 @pytest.mark.parametrize("off, is_ours", [(0.0, True), (0.5, False)], ids=["equal", "another"])
 def test_a_conditional_order_with_a_limit_is_known_by_its_price(kind, off, is_ours):
-    price = {"stop_limit": 94.0, "take_profit_limit": 104.0}[kind]
+    price, trigger = {"stop_limit": (94.0, 95.0), "take_profit_limit": (104.0, 105.0)}[kind]
     x = ListingExchange(BTC)
 
     async def script(s):
         order = await s.lose("the order", CONDITIONAL[kind])
-        x.book(BTC, type_=kind, side="sell", price=price + off)
+        x.book(BTC, type_=kind, side="sell", price=price + off, triggerPrice=trigger)
         await s.at(30)
         assert s.news() == [(order, "ACCEPTED" if is_ours else "REJECTED")]
 

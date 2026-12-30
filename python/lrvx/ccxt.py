@@ -1842,13 +1842,39 @@ class CcxtBroker:
         same = [True if o.get("timestamp") else None,
                 str(o["side"]).lower() == (sig.side or "").lower() if o.get("side") else None,
                 self._is_rounded(placement.symbol, o.get("amount"), sig.quantity,
-                                 "amount_to_precision")]
+                                 "amount_to_precision"),
+                self._is_of_the_kind(placement, o)]
         if (sig.order_type or "").upper() in ("LIMIT", "STOP_LIMIT", "TP_LIMIT"):
             same.append(self._is_rounded(placement.symbol, o.get("price"), sig.price,
                                          "price_to_precision"))
         if False in same:
             return False
         return True if all(same) else None
+
+    def _is_of_the_kind(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> Optional[bool]:
+        """Whether ``o`` is a market or a limit order as ``placement`` is, or
+        waits for the same trigger price. An exchange may name a kind its own
+        way or leave the trigger out, so only another trigger price says no."""
+        sig, params = placement.signal, placement.params
+        order_type, kind = (sig.order_type or "").upper(), str(o.get("type") or "").lower()
+        if order_type == "TRAILING_STOP":
+            return None  # nothing tells how far it trails
+        asked = [float(params[key]) for key in _TRIGGER_PARAMS if params.get(key) is not None]
+        if not asked and order_type in _TRIGGER_TYPES:
+            asked = [float(sig.trigger_price)]  # sent under a name of the exchange
+        shown = [float(o[key]) for key in _TRIGGER_PARAMS if float(o.get(key) or 0.0)]
+        if asked and shown:
+            same = [any(self._is_rounded(placement.symbol, value, trigger, "price_to_precision")
+                        for value in shown) for trigger in asked]
+            if not any(same):
+                return False
+            return True if all(same) and ("LIMIT" in order_type or "limit" not in kind) else None
+        if asked or shown:
+            return None
+        if order_type == "LIMIT":
+            # MEXC names no kind on its contracts; the price tells there.
+            return True if not kind or kind.startswith("limit") else None
+        return True if kind == "market" else None
 
     def _is_rounded(self, ccxt_sym: Optional[str], value: Any, asked: float,
                     rounding: str) -> Optional[bool]:
