@@ -710,37 +710,44 @@ TEST(RunTrace, RecordsLostFromTheBufferAreReportedByClose)
   std::filesystem::remove_all(tmp);
 }
 
-// Everything that was accepted is whole in the file. The file cannot be opened
-// at first, so the next close() finishes it.
+// Everything that was accepted is whole in the file. When the file cannot be
+// opened at first, the next close() finishes it.
 TEST(RunTrace, ARecordLostAloneIsReportedByCloseUntilTheFileIsFinished)
 {
   using namespace lrvx::run;
-  const auto tmp = makeTmp("full_disk_one_record");
-  TraceRecorder rec(tmp.string(), {});
-  rec.writeOrderEvent({.order_id = 1});
   const std::string reason(100'000, 'x');
-  std::string error;
+  for (const bool away : {false, true})
   {
-    const lrvx::test_support::FileSizeCap full(1000);
-    ASSERT_TRUE(full.set());
-    error = errorOf([&]
-                    { rec.writeOrderEvent({.order_id = 2, .reason = reason}); });
+    SCOPED_TRACE(away);
+    const auto tmp = makeTmp("full_disk_one_record");
+    TraceRecorder rec(tmp.string(), {});
+    rec.writeOrderEvent({.order_id = 1});
+    std::string error;
+    {
+      const lrvx::test_support::FileSizeCap full(1000);
+      ASSERT_TRUE(full.set());
+      error = errorOf([&]
+                      { rec.writeOrderEvent({.order_id = 2, .reason = reason}); });
+    }
+    ASSERT_FALSE(error.empty());
+    const auto close = [&rec]
+    { rec.close(); };
+
+    if (away)
+    {
+      const auto file = tmp / "orders-000000.bin";
+      std::filesystem::rename(file, tmp / "away");
+      EXPECT_EQ(errorOf(close), error);
+      std::filesystem::rename(tmp / "away", file);
+    }
+    EXPECT_EQ(errorOf(close), error);
+    EXPECT_EQ(errorOf(close), "");
+
+    const auto orders = TraceReader(tmp.string()).readAllOrderEvents();
+    ASSERT_EQ(orders.size(), 1u);
+    EXPECT_EQ(orders[0].order_id, 1u);
+    std::filesystem::remove_all(tmp);
   }
-  ASSERT_FALSE(error.empty());
-  const auto close = [&rec]
-  { rec.close(); };
-
-  const auto file = tmp / "orders-000000.bin";
-  std::filesystem::rename(file, tmp / "away");
-  EXPECT_EQ(errorOf(close), error);
-  std::filesystem::rename(tmp / "away", file);
-  EXPECT_EQ(errorOf(close), error);
-  EXPECT_EQ(errorOf(close), "");
-
-  const auto orders = TraceReader(tmp.string()).readAllOrderEvents();
-  ASSERT_EQ(orders.size(), 1u);
-  EXPECT_EQ(orders[0].order_id, 1u);
-  std::filesystem::remove_all(tmp);
 }
 
 TEST(RunTrace, AManifestThatIsNotWrittenIsAnErrorAndTheDestructorLogsIt)
