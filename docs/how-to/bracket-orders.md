@@ -97,7 +97,8 @@ OrderIds. The simulator does not currently enforce this.
   and `BracketArmMode::OnPartialFill`:
     - `'on_full_fill'` (**default**) — TP + stop are armed once, on
       the *full* entry fill, each sized to the entry quantity. A
-      partially filled entry arms nothing.
+      partially filled entry arms nothing. When the take-profit trades
+      a part at once, the stop is sent for what is left.
     - `'on_partial_fill'` — children are armed on the first fill of
       the entry, and every further fill adds its quantity to both. A
       child that grows goes to the back of the queue at its price.

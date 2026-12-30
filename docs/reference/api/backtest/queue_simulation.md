@@ -46,6 +46,8 @@ A venue cannot trade at 99.9 while a buy at 100 still waits, so a trade through 
 
 An iceberg order the price went through fills in full, slice by slice.
 
+The table is for an order the market comes to. A limit order that arrived marketable and was larger than the size shown has met that book already. What is left of it trades new size only, with every model, until the other side of the book leaves its price. See [The rest of a marketable limit order](./simulated_executor.md#the-rest-of-a-marketable-limit-order).
+
 ## The queue at a level
 
 **On arrival** an order stands behind everything the last book showed at its price, at any level the book showed. A price between two shown levels, or better than the best one, has nothing ahead.
@@ -113,8 +115,8 @@ Until the first book, top of book or bar arrives for a symbol, the price of the 
 
 - When neither trades, books nor bars flow in, queued orders never fill. That is faithful to the
   market: without executions no one consumes the queue.
-- The size of a trade through the price is not a limit on the fill. An order much larger than what
-  the tape trades fills in full once the price has gone through it; size the orders to the market you
-  replayed.
+- The size of a trade through the price of a resting order is not a limit on the fill. An order much
+  larger than what the tape trades fills in full once the price has gone through it; size the orders
+  to the market you replayed.
 - How the cancels of others are spread along the queue is an assumption. The data does not say
   whether they were in front of the order or behind it.
