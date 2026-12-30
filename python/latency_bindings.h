@@ -12,7 +12,9 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "lrvx/backtest/latency_model.h"
@@ -21,6 +23,70 @@ namespace py = pybind11;
 
 namespace lrvx
 {
+
+// Trampoline so Python subclasses can override the documented snake-case API.
+class PyLatencyModel : public lrvx::LatencyModel
+{
+ public:
+  using lrvx::LatencyModel::LatencyModel;
+
+  int64_t feedDelay() override { return delay("feed_delay"); }
+  int64_t orderDelay() override { return delay("order_delay"); }
+  int64_t fillDelay() override { return delay("fill_delay"); }
+
+  void reset(uint64_t seed) override
+  {
+    PYBIND11_OVERRIDE(void, lrvx::LatencyModel, reset, seed);
+  }
+
+ private:
+  int64_t delay(const char* name)
+  {
+    py::gil_scoped_acquire gil;
+    py::function override = py::get_override(static_cast<const lrvx::LatencyModel*>(this), name);
+    if (!override)
+    {
+      throw py::type_error(std::string("LatencyModel subclass must implement ") + name + "()");
+    }
+
+    return std::max<int64_t>(0, override().cast<int64_t>());
+  }
+};
+
+inline void requirePythonLatencyOverrides(const std::shared_ptr<lrvx::LatencyModel>& model)
+{
+  if (dynamic_cast<PyLatencyModel*>(model.get()) == nullptr)
+  {
+    return;
+  }
+
+  std::string missing;
+  for (const char* name : {"feed_delay", "order_delay", "fill_delay"})
+  {
+    try
+    {
+      if (py::get_override(model.get(), name))
+      {
+        continue;
+      }
+    }
+    catch (const py::type_error&)
+    {
+      // pybind11 rejects non-callable overrides such as feed_delay = None.
+    }
+
+    if (!missing.empty())
+    {
+      missing += ", ";
+    }
+    missing += name;
+  }
+
+  if (!missing.empty())
+  {
+    throw py::type_error("BacktestRunner: Python LatencyModel subclass must implement " + missing);
+  }
+}
 
 inline void bindLatencyModels(py::module_& m)
 {
@@ -48,29 +114,6 @@ inline void bindLatencyModels(py::module_& m)
              d["order_ns"] = s.order_ns;
              d["fill_ns"] = s.fill_ns;
              return d; });
-
-  // Trampoline so Python subclasses can override delays.
-  class PyLatencyModel : public lrvx::LatencyModel
-  {
-   public:
-    using lrvx::LatencyModel::LatencyModel;
-    int64_t feedDelay() override
-    {
-      PYBIND11_OVERRIDE_PURE(int64_t, lrvx::LatencyModel, feedDelay);
-    }
-    int64_t orderDelay() override
-    {
-      PYBIND11_OVERRIDE_PURE(int64_t, lrvx::LatencyModel, orderDelay);
-    }
-    int64_t fillDelay() override
-    {
-      PYBIND11_OVERRIDE_PURE(int64_t, lrvx::LatencyModel, fillDelay);
-    }
-    void reset(uint64_t seed) override
-    {
-      PYBIND11_OVERRIDE(void, lrvx::LatencyModel, reset, seed);
-    }
-  };
 
   py::class_<lrvx::LatencyModel, PyLatencyModel,
              std::shared_ptr<lrvx::LatencyModel>>(m, "LatencyModel",

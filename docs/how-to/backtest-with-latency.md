@@ -34,6 +34,29 @@ print(s.feed_ns, s.order_ns, s.fill_ns)
 
 Pass `seed` for reproducible runs. `reset(seed)` replays the same sequence.
 
+## Define your own model
+
+Subclass `LatencyModel` and implement all three snake-case methods. The runner
+checks these methods when it is constructed. Negative values are treated as
+zero, just like the built-in stochastic models.
+
+```python
+import lrvx
+
+class FixedOrderDelay(lrvx.LatencyModel):
+    def feed_delay(self) -> int:
+        return 0
+
+    def order_delay(self) -> int:
+        return 5_000_000  # 5 ms
+
+    def fill_delay(self) -> int:
+        return 0
+
+registry = lrvx.SymbolRegistry()
+bt = lrvx.BacktestRunner(registry, latency=FixedOrderDelay())
+```
+
 ## Order latency the engine applies for you
 
 Attach a model to the runner and the executor holds each order out of matching
