@@ -229,6 +229,51 @@ TEST_F(OptimizationStatsTest, CorrelationEmpty)
   EXPECT_DOUBLE_EQ(corr, 0.0);
 }
 
+TEST_F(OptimizationStatsTest, CorrelationNaNTimestampsInNanoseconds)
+{
+  std::vector<double> x(100);
+  std::vector<double> y(100);
+  for (std::size_t i = 0; i < x.size(); ++i)
+  {
+    x[i] = 1'700'000'000'000'000'000.0 + static_cast<double>(i) * 1'000'000'000.0;
+    y[i] = static_cast<double>(i);
+  }
+
+  EXPECT_NEAR(MockStats::correlation(x, y), 1.0, 1e-12);
+
+  for (std::size_t i = 0; i < y.size(); ++i)
+  {
+    y[i] = 100.0 - static_cast<double>(i);
+  }
+  EXPECT_NEAR(MockStats::correlation(x, y), -1.0, 1e-12);
+}
+
+TEST_F(OptimizationStatsTest, CorrelationLargeMagnitudeNoOverflow)
+{
+  std::vector<double> x(100);
+  std::vector<double> y(100);
+  for (std::size_t i = 0; i < x.size(); ++i)
+  {
+    const double step = static_cast<double>(i) * 1e90;
+    x[i] = 1e100 + step;
+    y[i] = 2e100 + 2.0 * step;
+  }
+
+  double corr = MockStats::correlation(x, y);
+  EXPECT_LE(corr, 1.0);
+  EXPECT_GE(corr, -1.0);
+  EXPECT_NEAR(corr, 1.0, 1e-10);
+}
+
+TEST_F(OptimizationStatsTest, CorrelationNaNIsNaN)
+{
+  std::vector<double> x = {1.0, 2.0, std::numeric_limits<double>::quiet_NaN(), 4.0};
+  std::vector<double> y = {1.0, 2.0, 3.0, 4.0};
+
+  double corr = MockStats::correlation(x, y);
+  EXPECT_TRUE(std::isnan(corr));
+}
+
 // Permutation test
 TEST_F(OptimizationStatsTest, PermutationTestIdenticalGroups)
 {
