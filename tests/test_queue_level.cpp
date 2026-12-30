@@ -2244,3 +2244,17 @@ TEST(QueueLevel, AnEventThatFillsNobodyAllocatesNothing)
   }
 #endif
 }
+
+// The deepest price of a book can be listed without a quantity. The book has
+// said that nothing rests there, so an order that joins later is the first.
+TEST(QueueLevel, NobodyIsAheadAtTheDeepestPriceListedWithoutAQuantity)
+{
+  atALevel(kInTurn,
+           [](SidedSimulator& sim)
+           {
+             sim.levels({{100.0, 10.0}, {99.0, 4.0}, {98.0, 0.0}}, {{101.0, 5.0}});
+             sim.rest(sim.order(1, 1.0, 98.0));
+             sim.print(98.0, 1.0);
+             EXPECT_EQ(sim.take(), (Trail{"FILLED 1 1@98 maker"}));
+           });
+}

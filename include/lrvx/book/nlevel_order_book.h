@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -51,7 +52,7 @@ class NLevelOrderBook : public IOrderBook
     {
       throw std::invalid_argument("NLevelOrderBook: tick size must be positive");
     }
-    _tickSizeDiv = math::make_fastdiv64((uint64_t)_tickSize.raw(), 1);
+    _tickSizeDiv = math::make_fastdiv64((uint64_t)_tickSize.raw());
     clear();
   }
 
@@ -314,18 +315,14 @@ class NLevelOrderBook : public IOrderBook
 
       auto acc = [&](const auto& vec, Side side)
       {
-        for (const auto& [p, _] : vec)
+        if (vec.empty())
         {
-          const int64_t t = ticks(p, side);
-          if (t < minIdx)
-          {
-            minIdx = t;
-          }
-          if (t > maxIdx)
-          {
-            maxIdx = t;
-          }
+          return;
         }
+        // A higher price never has a lower tick, so the ends are enough.
+        const auto [lo, hi] = std::ranges::minmax(vec, {}, &BookLevel::price);
+        minIdx = std::min(minIdx, ticks(lo.price, side));
+        maxIdx = std::max(maxIdx, ticks(hi.price, side));
       };
 
       acc(up.bids, Side::BUY);
@@ -340,111 +337,14 @@ class NLevelOrderBook : public IOrderBook
         reanchor(minIdx, maxIdx);
       }
 
-      _bids.fill({});
-      _asks.fill({});
-      _minBid = _minAsk = MAX_LEVELS;
-      _maxBid = _maxAsk = 0;
-      _bestBidIdx = _bestAskIdx = MAX_LEVELS;
-    }
-    else
-    {
-      reanchorForDelta(up);
+      clearLevels();
     }
 
-    for (const auto& [p, q] : up.bids)
+    const Bounds before{_minBid, _maxBid, _minAsk, _maxAsk};
+    const Outside outside = applyLevels(up);
+    if (up.type == BookUpdateType::DELTA && outside.any() && moveWindowFor(up, outside, before))
     {
-      const size_t i = localIndex(p, Side::BUY);
-      if (i >= MAX_LEVELS)
-      {
-        continue;
-      }
-
-      const bool had = !_bids[i].isZero();
-      if (_bids[i].raw() == q.raw())
-      {
-        continue;
-      }
-
-      _bids[i] = q;
-
-      if (!q.isZero())
-      {
-        if (i < _minBid)
-        {
-          _minBid = i;
-        }
-        if (i > _maxBid)
-        {
-          _maxBid = i;
-        }
-        if (_bestBidIdx >= MAX_LEVELS || i > _bestBidIdx)
-        {
-          _bestBidIdx = i;
-        }
-      }
-      else if (had)
-      {
-        if (i == _bestBidIdx)
-        {
-          _bestBidIdx = prevNonZeroBid(i);
-        }
-        if (i == _minBid)
-        {
-          _minBid = nextNonZeroBid(_minBid);
-        }
-        if (i == _maxBid)
-        {
-          _maxBid = normalizeUpperBound(prevNonZeroBid(_maxBid));
-        }
-      }
-    }
-
-    for (const auto& [p, q] : up.asks)
-    {
-      const size_t i = localIndex(p, Side::SELL);
-      if (i >= MAX_LEVELS)
-      {
-        continue;
-      }
-
-      const bool had = !_asks[i].isZero();
-      if (_asks[i].raw() == q.raw())
-      {
-        continue;
-      }
-
-      _asks[i] = q;
-
-      if (!q.isZero())
-      {
-        if (i < _minAsk)
-        {
-          _minAsk = i;
-        }
-        if (i > _maxAsk)
-        {
-          _maxAsk = i;
-        }
-        if (_bestAskIdx >= MAX_LEVELS || i < _bestAskIdx)
-        {
-          _bestAskIdx = i;
-        }
-      }
-      else if (had)
-      {
-        if (i == _bestAskIdx)
-        {
-          _bestAskIdx = nextNonZeroAsk(i);
-        }
-        if (i == _minAsk)
-        {
-          _minAsk = nextNonZeroAsk(_minAsk);
-        }
-        if (i == _maxAsk)
-        {
-          _maxAsk = normalizeUpperBound(prevNonZeroAsk(_maxAsk));
-        }
-      }
+      applyLevels(up);
     }
   }
 
@@ -720,15 +620,27 @@ class NLevelOrderBook : public IOrderBook
 
   void clear()
   {
-    _bids.fill({});
-    _asks.fill({});
-    _minBid = _minAsk = MAX_LEVELS;
-    _maxBid = _maxAsk = 0;
+    clearLevels();
     _baseIndex = 0;
-    _bestBidIdx = _bestAskIdx = MAX_LEVELS;
   }
 
  private:
+  // Every level a side holds is between its two bounds.
+  void clearLevels()
+  {
+    if (_minBid < MAX_LEVELS)
+    {
+      std::fill(_bids.begin() + _minBid, _bids.begin() + _maxBid + 1, Quantity{});
+    }
+    if (_minAsk < MAX_LEVELS)
+    {
+      std::fill(_asks.begin() + _minAsk, _asks.begin() + _maxAsk + 1, Quantity{});
+    }
+    _minBid = _minAsk = MAX_LEVELS;
+    _maxBid = _maxAsk = 0;
+    _bestBidIdx = _bestAskIdx = MAX_LEVELS;
+  }
+
   // prevNonZeroBid / prevNonZeroAsk report "nothing found" as MAX_LEVELS, which
   // is the empty marker for the *lower* bounds but a one-past-the-end index for
   // the upper ones. Storing it unchanged in _maxAsk let the next consume walk to
@@ -799,16 +711,27 @@ class NLevelOrderBook : public IOrderBook
   // snap the way the write did.
   size_t localIndex(Price p, Side side) const
   {
-    const int64_t t = ticks(p, side) - _baseIndex;
-    return (static_cast<uint64_t>(t) < static_cast<uint64_t>(MAX_LEVELS))
-               ? static_cast<size_t>(t)
-               : MAX_LEVELS;
+    return slotOf(ticks(p, side));
+  }
+
+  size_t slotOf(int64_t tick) const
+  {
+    const uint64_t slot = static_cast<uint64_t>(tick) - static_cast<uint64_t>(_baseIndex);
+    return slot < MAX_LEVELS ? static_cast<size_t>(slot) : MAX_LEVELS;
+  }
+
+  // Where a window starts that has the ticks [lo, hi] in the middle, or `lo` when
+  // they do not fit one.
+  static int64_t windowStart(int64_t lo, int64_t hi)
+  {
+    const uint64_t apart = static_cast<uint64_t>(hi) - static_cast<uint64_t>(lo);
+    return apart >= MAX_LEVELS - 1 ? lo
+                                   : std::midpoint(lo, hi) - static_cast<int64_t>(MAX_LEVELS / 2);
   }
 
   void reanchor(int64_t minIdx, int64_t maxIdx)
   {
     constexpr int64_t HYST = 8;
-    const int64_t span = maxIdx - minIdx + 1;
     const int64_t curLo = _baseIndex;
     const int64_t curHi = _baseIndex + static_cast<int64_t>(MAX_LEVELS) - 1;
 
@@ -816,16 +739,185 @@ class NLevelOrderBook : public IOrderBook
     {
       return;
     }
+    _baseIndex = windowStart(minIdx, maxIdx);
+  }
 
-    if (span >= static_cast<int64_t>(MAX_LEVELS))
+  // Close up the bounds of a side after its level at `i` has become empty.
+  void bidRemoved(size_t i)
+  {
+    if (i == _bestBidIdx)
     {
-      _baseIndex = minIdx;
+      _bestBidIdx = prevNonZeroBid(i);
     }
-    else
+    if (i == _minBid)
     {
-      const int64_t mid = (minIdx + maxIdx) / 2;
-      _baseIndex = mid - static_cast<int64_t>(MAX_LEVELS / 2);
+      _minBid = nextNonZeroBid(_minBid);
     }
+    if (i == _maxBid)
+    {
+      _maxBid = normalizeUpperBound(prevNonZeroBid(_maxBid));
+    }
+  }
+
+  void askRemoved(size_t i)
+  {
+    if (i == _bestAskIdx)
+    {
+      _bestAskIdx = nextNonZeroAsk(i);
+    }
+    if (i == _minAsk)
+    {
+      _minAsk = nextNonZeroAsk(_minAsk);
+    }
+    if (i == _maxAsk)
+    {
+      _maxAsk = normalizeUpperBound(prevNonZeroAsk(_maxAsk));
+    }
+  }
+
+  // The slots that the levels of each side are between.
+  struct Bounds
+  {
+    size_t minBid, maxBid, minAsk, maxAsk;
+
+    bool anyBids() const { return minBid < MAX_LEVELS; }
+    bool anyAsks() const { return minAsk < MAX_LEVELS; }
+  };
+
+  static bool fits(int64_t lo, int64_t hi)
+  {
+    return static_cast<uint64_t>(hi) - static_cast<uint64_t>(lo) < MAX_LEVELS;
+  }
+
+  // The ends of the new levels of a delta that have no slot in the window.
+  struct OutsideLevels
+  {
+    int64_t lo = std::numeric_limits<int64_t>::max();
+    int64_t hi = std::numeric_limits<int64_t>::min();
+    bool endRemoved = false;
+
+    void add(int64_t tick, Quantity q)
+    {
+      // Masks instead of a branch: a delta mixes new levels and removals in an
+      // order that no processor can predict.
+      const int64_t removed = q.isZero() ? -1 : 0;
+      endRemoved |= (removed != 0) & ((tick == lo) | (tick == hi));
+      lo = std::min(lo, (lo & removed) | (tick & ~removed));
+      hi = std::max(hi, (hi & removed) | (tick & ~removed));
+    }
+  };
+
+  struct Outside
+  {
+    OutsideLevels bids;
+    OutsideLevels asks;
+
+    bool any() const { return bids.lo <= bids.hi || asks.lo <= asks.hi; }
+  };
+
+  // Write the levels of an update that have a slot; report the rest.
+  Outside applyLevels(const BookUpdate& up)
+  {
+    Outside out;
+
+    for (const auto& [p, q] : up.bids)
+    {
+      const int64_t t = ticks(p, Side::BUY);
+      const size_t i = slotOf(t);
+      if (i >= MAX_LEVELS)
+      {
+        out.bids.add(t, q);
+        continue;
+      }
+
+      const bool had = !_bids[i].isZero();
+      if (_bids[i].raw() == q.raw())
+      {
+        continue;
+      }
+
+      _bids[i] = q;
+
+      if (!q.isZero())
+      {
+        if (i < _minBid)
+        {
+          _minBid = i;
+        }
+        if (i > _maxBid)
+        {
+          _maxBid = i;
+        }
+        if (_bestBidIdx >= MAX_LEVELS || i > _bestBidIdx)
+        {
+          _bestBidIdx = i;
+        }
+      }
+      else if (had)
+      {
+        bidRemoved(i);
+      }
+    }
+
+    for (const auto& [p, q] : up.asks)
+    {
+      const int64_t t = ticks(p, Side::SELL);
+      const size_t i = slotOf(t);
+      if (i >= MAX_LEVELS)
+      {
+        out.asks.add(t, q);
+        continue;
+      }
+
+      const bool had = !_asks[i].isZero();
+      if (_asks[i].raw() == q.raw())
+      {
+        continue;
+      }
+
+      _asks[i] = q;
+
+      if (!q.isZero())
+      {
+        if (i < _minAsk)
+        {
+          _minAsk = i;
+        }
+        if (i > _maxAsk)
+        {
+          _maxAsk = i;
+        }
+        if (_bestAskIdx >= MAX_LEVELS || i < _bestAskIdx)
+        {
+          _bestAskIdx = i;
+        }
+      }
+      else if (had)
+      {
+        askRemoved(i);
+      }
+    }
+
+    return out;
+  }
+
+  // The same ends when the delta names a price twice and removes it the second
+  // time: such a level is not in the book afterwards and does not count.
+  OutsideLevels withoutRemoved(const auto& levels, Side side) const
+  {
+    OutsideLevels r;
+    for (auto it = levels.begin(); it != levels.end(); ++it)
+    {
+      const int64_t t = ticks(it->price, side);
+      const auto removes = [&](const auto& later)
+      { return later.quantity.isZero() && ticks(later.price, side) == t; };
+      if (!it->quantity.isZero() && (t < r.lo || t > r.hi) && slotOf(t) >= MAX_LEVELS &&
+          std::none_of(it + 1, levels.end(), removes))
+      {
+        r.add(t, it->quantity);
+      }
+    }
+    return r;
   }
 
   // A delta feed re-sends a snapshot only on connect and on a sequence gap, so
@@ -835,41 +927,41 @@ class NLevelOrderBook : public IOrderBook
   // with no recovery short of a reconnect. The usable range is half the level
   // count, not all of it, because re-anchoring centres the window on the market.
   //
-  // The window moves only when everything already in the book still fits
-  // alongside the new level. That keeps one far-off quote -- a stale price, a
+  // The window moves only when everything that stays in the book still fits
+  // alongside the new levels. That keeps one far-off quote -- a stale price, a
   // fat finger, a venue placeholder -- from evicting live depth, which is the
   // one thing the old silent drop did get right.
-  void reanchorForDelta(const BookUpdate& up)
+  //
+  // A delta that empties the book holds the window as well, unless it quotes every
+  // side that it has emptied or its levels fit beside the ones it has removed: a
+  // lone far-off quote is otherwise all there is, and with the window around it the
+  // next levels of the market would not fit.
+  //
+  // Called with the rest of the delta in the book already. True when the window
+  // has moved and the levels outside it are to be written.
+  bool moveWindowFor(const BookUpdate& up, const Outside& outside, const Bounds& before)
   {
-    int64_t lo = std::numeric_limits<int64_t>::max();
-    int64_t hi = std::numeric_limits<int64_t>::min();
-
-    auto scan = [&](const auto& vec, Side side)
-    {
-      for (const auto& [p, q] : vec)
-      {
-        if (q.isZero())
-        {
-          // A removal names a price the book cannot be holding out here.
-          continue;
-        }
-        const int64_t t = ticks(p, side);
-        const int64_t local = t - _baseIndex;
-        if (local >= 0 && local < static_cast<int64_t>(MAX_LEVELS))
-        {
-          continue;
-        }
-        lo = std::min(lo, t);
-        hi = std::max(hi, t);
-      }
-    };
-
-    scan(up.bids, Side::BUY);
-    scan(up.asks, Side::SELL);
-
+    const OutsideLevels bids =
+        outside.bids.endRemoved ? withoutRemoved(up.bids, Side::BUY) : outside.bids;
+    const OutsideLevels asks =
+        outside.asks.endRemoved ? withoutRemoved(up.asks, Side::SELL) : outside.asks;
+    int64_t lo = std::min(bids.lo, asks.lo);
+    int64_t hi = std::max(bids.hi, asks.hi);
     if (lo > hi)
     {
-      return;
+      return false;
+    }
+
+    const bool empty = _minBid >= MAX_LEVELS && _minAsk >= MAX_LEVELS;
+    if (empty &&
+        ((before.anyBids() && bids.lo > bids.hi) || (before.anyAsks() && asks.lo > asks.hi)))
+    {
+      const int64_t first = static_cast<int64_t>(std::min(before.minBid, before.minAsk));
+      const int64_t last = static_cast<int64_t>(std::max(before.maxBid, before.maxAsk));
+      if (!fits(std::min(lo, _baseIndex + first), std::max(hi, _baseIndex + last)))
+      {
+        return false;
+      }
     }
 
     if (_minBid < MAX_LEVELS)
@@ -883,30 +975,19 @@ class NLevelOrderBook : public IOrderBook
       hi = std::max(hi, _baseIndex + static_cast<int64_t>(_maxAsk));
     }
 
-    if (hi - lo + 1 > static_cast<int64_t>(MAX_LEVELS))
+    if (!fits(lo, hi))
     {
-      return;
+      return false;
     }
 
     reanchorWithData(lo, hi);
+    return true;
   }
 
   void reanchorWithData(int64_t minIdx, int64_t maxIdx)
   {
     const int64_t oldBase = _baseIndex;
-
-    // Calculate new base index
-    const int64_t span = maxIdx - minIdx + 1;
-    int64_t newBase;
-    if (span >= static_cast<int64_t>(MAX_LEVELS))
-    {
-      newBase = minIdx;
-    }
-    else
-    {
-      const int64_t mid = (minIdx + maxIdx) / 2;
-      newBase = mid - static_cast<int64_t>(MAX_LEVELS / 2);
-    }
+    const int64_t newBase = windowStart(minIdx, maxIdx);
 
     if (newBase == oldBase)
     {

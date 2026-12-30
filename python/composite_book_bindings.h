@@ -132,12 +132,13 @@ class PyCompositeBookMatrix
 
   py::object spread(uint32_t symbol) const
   {
-    int64_t raw = _matrix.spreadRaw(symbol);
-    if (raw == 0)
+    const auto bid = _matrix.bestBid(symbol);
+    const auto ask = _matrix.bestAsk(symbol);
+    if (!bid.valid || !ask.valid)
     {
       return py::none();
     }
-    return py::cast(Price::fromRaw(raw).toDouble());
+    return py::cast(Price::fromRaw(ask.priceRaw - bid.priceRaw).toDouble());
   }
 
   void markStale(uint16_t exchange, uint32_t symbol)

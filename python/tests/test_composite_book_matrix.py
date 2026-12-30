@@ -108,3 +108,23 @@ def test_snapshot_after_deltas_leaves_none_of_their_levels() -> None:
     m.update_book(EXCHANGE, SYMBOL, [99.5], [0.0], [100.5], [0.0], 0, is_delta=True)
     assert m.best_bid(SYMBOL) is None
     assert m.best_ask(SYMBOL) is None
+
+
+def test_spread_of_a_locked_market_is_zero() -> None:
+    m = lrvx.CompositeBookMatrix()
+    assert m.spread(SYMBOL) is None
+
+    m.update_book(EXCHANGE, SYMBOL, [100.0], [10.0], [], [], 0)
+    assert m.spread(SYMBOL) is None, "no ask"
+
+    m.update_book(EXCHANGE + 1, SYMBOL, [], [], [100.0], [5.0], 0)
+    assert m.spread(SYMBOL) == 0.0, "bid and ask at one price"
+
+    m.update_book(EXCHANGE + 1, SYMBOL, [], [], [100.5], [5.0], 0)
+    assert m.spread(SYMBOL) == 0.5
+
+    m.update_book(EXCHANGE + 1, SYMBOL, [], [], [99.5], [5.0], 0)
+    assert m.spread(SYMBOL) == -0.5, "crossed between two exchanges"
+
+    m.update_book(EXCHANGE, SYMBOL, [], [], [], [], 0)
+    assert m.spread(SYMBOL) is None, "no bid"
