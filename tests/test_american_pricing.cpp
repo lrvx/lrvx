@@ -419,6 +419,8 @@ TEST(AmericanPricingTest, UsualTreeIsUnchanged)
 
 TEST(AmericanPricingTest, NeverCheaperThanEuropeanOrExercisingNow)
 {
+  // The compiler may round the same formula differently in two places.
+  constexpr double kRounding = 1e-12;
   for (const auto& c : smallVolGrid())
   {
     SCOPED_TRACE(describe(c));
@@ -427,7 +429,7 @@ TEST(AmericanPricingTest, NeverCheaperThanEuropeanOrExercisingNow)
     const double tree = binomialPrice(c.type, 100, c.strike, c.t, c.rate, c.rate, c.vol, 200, true);
     EXPECT_TRUE(std::isfinite(tree));
     EXPECT_GE(tree, now);
-    EXPECT_GE(tree, binomialPrice(c.type, 100, c.strike, c.t, c.rate, c.rate, c.vol, 200, false));
+    EXPECT_GE(tree, binomialPrice(c.type, 100, c.strike, c.t, c.rate, c.rate, c.vol, 200, false) - kRounding);
     if (c.rate > 0.0)
     {
       for (double carry : {c.rate, c.rate - 0.03, 0.0})
@@ -435,7 +437,7 @@ TEST(AmericanPricingTest, NeverCheaperThanEuropeanOrExercisingNow)
         const double baw = bawPrice(c.type, 100, c.strike, c.t, c.rate, carry, c.vol);
         EXPECT_TRUE(std::isfinite(baw));
         EXPECT_GE(baw, now);
-        EXPECT_GE(baw, bsPrice(c.type, 100, c.strike, c.t, c.rate, carry, c.vol));
+        EXPECT_GE(baw, bsPrice(c.type, 100, c.strike, c.t, c.rate, carry, c.vol) - kRounding);
       }
     }
   }
