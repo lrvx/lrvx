@@ -4460,7 +4460,7 @@ A NaN or an infinite return raises `LrvxError` (`E_VAL_002`) that names its row 
 
 `deflated_sharpe(returns, trial_sharpes=None)` takes the selected combination's per-period returns and the per-period Sharpe ratio of every trial the selection ran over. The expected maximum Sharpe ratio of that many unskilled trials, `expected_max_sharpe`, follows from the number of trials and the variance of their Sharpe ratios; `dsr` is the probability that the selected strategy's true Sharpe ratio is above it, with the sample length, the skewness and the kurtosis of the returns taken into account. Without `trial_sharpes` there is no selection, the expected maximum is 0, and `dsr` is the probabilistic Sharpe ratio against zero.
 
-The function returns `sharpe` (per period, mean over sample standard deviation), `skewness`, `kurtosis` (3 for normal returns), `expected_max_sharpe` and `dsr`. Annualise nothing before calling it: every quantity is per period. Fewer than two periods, or a zero return variance, answer NaN throughout. A NaN or an infinite value in `returns` or `trial_sharpes` raises `LrvxError` (`E_VAL_002`) that names the array and the index. A combination whose returns never vary has a NaN `sharpe`, so leave it out of `trial_sharpes` or give it the value your sweep scores it with.
+The function returns `sharpe` (per period, mean over sample standard deviation), `skewness`, `kurtosis` (3 for normal returns), `expected_max_sharpe` and `dsr`. Annualise nothing before calling it: every quantity is per period. Fewer than two periods, or returns that are all equal, answer NaN throughout; returns that differ only by rounding count as equal, and so do trial Sharpe ratios. A NaN or an infinite value in `returns` or `trial_sharpes` raises `LrvxError` (`E_VAL_002`) that names the array and the index. A combination whose returns never vary has a NaN `sharpe`, so leave it out of `trial_sharpes` or give it the value your sweep scores it with.
 
 References: Bailey, López de Prado (2014), "The Deflated Sharpe Ratio", Journal of Portfolio Management 40(5); Bailey, López de Prado (2012), "The Sharpe Ratio Efficient Frontier", Journal of Risk 15(2).
 
@@ -11996,7 +11996,7 @@ if result['p_value'] < 0.05:
 
 ### `hurst_dfa(returns, scales=None) -> float`
 
-Hurst exponent via Detrended Fluctuation Analysis. Input is a series of **returns**, not prices. `H ~ 0.5` random, `H > 0.5` persistent/trending, `H < 0.5` mean-reverting. `scales=None` uses a log-spaced grid from 4 to `N/4`. Returns NaN for inputs shorter than 32 or degenerate ones.
+Hurst exponent via Detrended Fluctuation Analysis. Input is a series of **returns**, not prices. `H ~ 0.5` random, `H > 0.5` persistent/trending, `H < 0.5` mean-reverting. `scales=None` uses a log-spaced grid from 4 to `N/4`. With your own `scales`, a repeated one counts once, and at least three different ones between 4 and `N/2` are needed. Returns NaN for inputs shorter than 32 or degenerate ones.
 
 ```python
 h = lrvx.hurst_dfa(np.diff(np.log(closes)))
