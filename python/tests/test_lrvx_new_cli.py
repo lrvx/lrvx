@@ -81,6 +81,40 @@ class LrvxNewCliTests(unittest.TestCase):
         self.assertNotIn("__PROJECT_SLUG__", joined)
         self.assertNotIn("__PROJECT_ENV__", joined)
 
+    def _refused(self, name: str, suggestion: str, reason: str) -> None:
+        for template in cli._list_templates():
+            err = io.StringIO()
+            with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                rc = cli.main(["new", name, f"--template={template}"])
+            self.assertEqual(rc, 1)
+            self.assertEqual(len(err.getvalue().splitlines()), 1)
+            self.assertIn(f"'{name}'", err.getvalue())
+            self.assertIn(reason, err.getvalue())
+            self.assertIn(f"'{suggestion}'", err.getvalue())
+            self.assertEqual(list(self.tmp.iterdir()), [])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["new", suggestion]), 0)
+        shutil.rmtree(self.tmp / suggestion)
+
+    def test_new_refuses_a_name_python_cannot_import(self) -> None:
+        self._refused("class", "my-class", "Python keyword")
+        self._refused("Class", "my-class", "Python keyword")
+        self._refused("9lives", "my-9lives", "not a valid Python name")
+        self._refused("lrvx", "my-lrvx", "hide the lrvx library")
+        self._refused("LRVX", "my-lrvx", "hide the lrvx library")
+
+    def test_new_refuses_a_bad_name_with_here(self) -> None:
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["new", "class", "--here"]), 1)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_new_still_takes_names_with_spaces_and_dashes(self) -> None:
+        for name, package in (("my bot", "my_bot"), ("My-Bot2", "my_bot2")):
+            with redirect_stdout(io.StringIO()):
+                rc = cli.main(["new", name, "--template=indicator-library"])
+            self.assertEqual(rc, 0)
+            self.assertTrue((self.tmp / name / package).is_dir())
+
     def test_placeholder_substitution(self) -> None:
         rc = cli.main(["new", "Hedge-Bot"])
         self.assertEqual(rc, 0)
