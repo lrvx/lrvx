@@ -1134,25 +1134,32 @@ void SimulatedExecutor::enterBook(Order& order, Arrival arrival, int64_t trigger
 
 TrailingState SimulatedExecutor::startTrailing(const Order& order)
 {
+  // Without a trade the stop starts from the price it would fill at. Without
+  // that price either, the first trade starts it. So it does when the order has
+  // no distance yet: a leg of a bracket gets one by a replace.
   const MarketState& state = getMarketState(order.symbol);
-  const Price current =
-      state.hasTrade ? Price::fromRaw(state.lastTradeRaw) : Price::fromRaw(state.bestBidRaw);
-  const int64_t away = order.side == Side::SELL ? -1 : 1;
-
+  const bool sells = order.side == Side::SELL;
+  const bool hasDistance = order.trailingOffset.raw() > 0 || order.trailingCallbackRate > 0;
   TrailingState trailing;
-  trailing.activationPrice = current;
-  if (order.trailingOffset.raw() > 0)
+  if (hasDistance && (state.hasTrade || (sells ? state.hasBid : state.hasAsk)))
   {
-    trailing.currentTrigger =
-        Price::fromRaw(current.raw() + away * order.trailingOffset.raw());
-  }
-  else if (order.trailingCallbackRate > 0)
-  {
-    const int64_t offsetRaw = (current.raw() * order.trailingCallbackRate) / 10000;
-    trailing.currentTrigger = Price::fromRaw(snapAgainstOwner(
-        current.raw() + away * offsetRaw, orderTickRaw(order.symbol), order.side));
+    const int64_t touchRaw = sells ? state.bestBidRaw : state.bestAskRaw;
+    trailing.activationPrice = Price::fromRaw(state.hasTrade ? state.lastTradeRaw : touchRaw);
+    trailing.currentTrigger = trailingTrigger(order, trailing.activationPrice);
+    trailing.isStarted = true;
   }
   return trailing;
+}
+
+Price SimulatedExecutor::trailingTrigger(const Order& order, Price market) const
+{
+  const int64_t distanceRaw =
+      order.trailingOffset.raw() > 0
+          ? order.trailingOffset.raw()
+          : mulDivI64(market.raw(), order.trailingCallbackRate, 10000);
+  return Price::fromRaw(snapAgainstOwner(
+      order.side == Side::SELL ? market.raw() - distanceRaw : market.raw() + distanceRaw,
+      orderTickRaw(order.symbol), order.side));
 }
 
 void SimulatedExecutor::restOrder(const Order& order)
@@ -1768,6 +1775,7 @@ void SimulatedExecutor::applyReplace(const PendingReplace& replace, bool acknowl
         if (trailingId == next.id)
         {
           trailing.currentTrigger = next.triggerPrice;
+          trailing.isStarted = true;
         }
       }
     }
@@ -4186,7 +4194,7 @@ bool SimulatedExecutor::checkTakeProfitTrigger(const Order& order, const MarketS
 bool SimulatedExecutor::checkTrailingStopTrigger(const Order& order, const TrailingState& trailing,
                                                  const MarketState& state) const
 {
-  if (!state.hasTrade)
+  if (!state.hasTrade || !trailing.isStarted)
   {
     return false;
   }
@@ -4206,7 +4214,6 @@ bool SimulatedExecutor::checkTrailingStopTrigger(const Order& order, const Trail
 
 void SimulatedExecutor::updateTrailingStops(SymbolId symbol, Price currentPrice)
 {
-  const int64_t priceRaw = currentPrice.raw();
   const uint64_t seen = _idSerial;
   std::vector<std::pair<OrderId, Price>> moved;
   for (auto& [orderId, trailing] : _trailing_states)
@@ -4216,19 +4223,14 @@ void SimulatedExecutor::updateTrailingStops(SymbolId symbol, Price currentPrice)
     {
       continue;
     }
-    int64_t offsetRaw = 0;
-    if (order->trailingOffset.raw() > 0)
+    const Price candidate = trailingTrigger(*order, currentPrice);
+    if (!trailing.isStarted)
     {
-      offsetRaw = order->trailingOffset.raw();
+      trailing = {.activationPrice = currentPrice, .currentTrigger = candidate, .isStarted = true};
+      moved.emplace_back(orderId, candidate);
     }
-    else if (order->trailingCallbackRate > 0)
-    {
-      offsetRaw = (priceRaw * order->trailingCallbackRate) / 10000;
-    }
-    const bool sells = order->side == Side::SELL;
-    const Price candidate = Price::fromRaw(snapAgainstOwner(
-        sells ? priceRaw - offsetRaw : priceRaw + offsetRaw, orderTickRaw(symbol), order->side));
-    if (sells ? candidate > trailing.currentTrigger : candidate < trailing.currentTrigger)
+    else if (order->side == Side::SELL ? candidate > trailing.currentTrigger
+                                       : candidate < trailing.currentTrigger)
     {
       trailing.currentTrigger = candidate;
       moved.emplace_back(orderId, candidate);
@@ -4318,15 +4320,12 @@ void SimulatedExecutor::processConditionalOrders(SymbolId symbol)
       continue;
     }
     Order fired = *order;
-    if (const TrailingState* trailing = findTrailing(id);
-        trailing != nullptr && !trailing->currentTrigger.isZero())
+    if (const TrailingState* trailing = findTrailing(id); trailing != nullptr)
     {
       // The trailing trigger lives in the trailing state, not on the
       // order. Copy it across so the TRIGGERED event reports the price
       // that armed the order and the fill is bounded by it like any
-      // other stop's. A trailing stop configured with neither an offset
-      // nor a callback rate has no trigger to copy, and whatever the
-      // caller put on the order is left alone.
+      // other stop's.
       fired.triggerPrice = trailing->currentTrigger;
     }
     detach(id);
