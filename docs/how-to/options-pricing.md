@@ -115,6 +115,10 @@ both boundaries.
 amer = lrvx.baw_price(lrvx.OptionType.PUT, spot=100, strike=100, t=1.0, vol=0.30, rate=0.08)
 ```
 
+Both prices are never below the value of exercising now, and `baw_price` is never below
+`bs_price`, also at `vol=0`. When the volatility is too small against `carry` for the usual
+tree, `binomial_price` builds the tree along the forward price.
+
 A finer tree is more accurate but slower; BAW trades a small approximation error for
 speed. Pick the lattice when you need a reference value, BAW when you need many prices.
 
