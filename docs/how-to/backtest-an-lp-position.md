@@ -79,3 +79,15 @@ tape.checkpoint(2, "999 WETH", "2_000_000 USDC")
 bt = tape.replay()
 bt.attrs["drift_count"]          # 1 if the checkpoint did not match
 ```
+
+After the checkpoint the pool has the recorded reserves and the fee it had before. The
+row of the checkpoint shows them, the later swaps start from them, and so do
+`final_reserve0` and `final_reserve1`. One difference is counted once: the next checkpoint
+is compared with the state that follows from this one.
+
+The recorded reserves can differ because liquidity was added or removed, and that is not a
+gain or a loss. So the starting mix that `il` compares with is scaled at the checkpoint, by
+`sqrt(reserve0 * reserve1)` after it divided by the same before it.
+
+A `UniswapV3` pool cannot be rebuilt from two reserves. There a checkpoint only sets
+`drift`, and the replay goes on from the replayed state.

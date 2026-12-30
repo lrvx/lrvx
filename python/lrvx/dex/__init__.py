@@ -207,9 +207,19 @@ class Pool:
             return rows
 
     def clone(self) -> "Pool":
+        return self._with_curve(self._c.clone())
+
+    def _with_reserves(self, r0_wei: int, r1_wei: int) -> Optional["Pool"]:
+        """This pool with other reserves and the same fee.
+
+        None for a venue that two reserves do not describe.
+        """
+        return None
+
+    def _with_curve(self, curve: AmmCurve) -> "Pool":
         p = object.__new__(type(self))
         p.__dict__.update(self.__dict__)  # keep venue-specific fee fields
-        p._c = self._c.clone()
+        p._c = curve
         return p
 
     # -- mid price (token j per token i), exact-ish via the curve --
@@ -291,6 +301,10 @@ class UniswapV2(Pool):
         super().__init__(token0, token1,
                          AmmCurve.constant_product(r0.wei, r1.wei, self._fee_num, self._fee_den))
 
+    def _with_reserves(self, r0_wei: int, r1_wei: int) -> "UniswapV2":
+        return self._with_curve(
+            AmmCurve.constant_product(r0_wei, r1_wei, self._fee_num, self._fee_den))
+
     def _fee_wei(self, amount_in_wei: int) -> int:
         return amount_in_wei - amount_in_wei * self._fee_num // self._fee_den
 
@@ -305,9 +319,14 @@ class RaydiumCp(Pool):
         with localcontext(_DEX_CTX):
             self._trade = int(_pct(trade_fee) * 1_000_000)
             self._creator = int(_pct(creator_fee) * 1_000_000)
+        self._creator_on_input = creator_fee_on_input
         super().__init__(token0, token1,
                          AmmCurve.raydium_cp(r0.wei, r1.wei, self._trade, self._creator,
                                              creator_fee_on_input))
+
+    def _with_reserves(self, r0_wei: int, r1_wei: int) -> "RaydiumCp":
+        return self._with_curve(AmmCurve.raydium_cp(r0_wei, r1_wei, self._trade, self._creator,
+                                                    self._creator_on_input))
 
     def _fee_wei(self, amount_in_wei: int) -> int:
         return -(-amount_in_wei * self._trade // 1_000_000)  # ceil-div, trade fee
