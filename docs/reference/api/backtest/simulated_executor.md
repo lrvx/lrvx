@@ -193,11 +193,12 @@ due time, the request meets the book that stood until then, not the one the call
 standing book (none yet, or an outage that took the venue down since) it meets the new one. See
 [When an order arrives](../../../explanation/replay.md#when-an-order-arrives).
 
-An order event callback may feed the executor its next market event. If the callback comes from a
-request that met the standing book, the events take effect in the order of the calls: the other
-requests due before the book update meet the standing book too, then the update takes its place, and
-then the event the callback has fed. The levels are read during the call, so the caller can reuse its
-buffers.
+An order event callback may feed the executor its next market event, which is in force when the call
+returns. If the callback comes from a request that met the standing book, the other requests due
+before the book update meet that book too, then the update takes its place, and then the event the
+callback feeds. An order that is half way goes on against the market it finds after its callback. If
+a callback throws, the update stands, but nothing is matched against it until the next event. The
+levels are read during the call, so the caller can reuse its buffers.
 
 ### Venue availability and rate limits
 
