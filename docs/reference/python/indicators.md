@@ -269,7 +269,7 @@ if result['p_value'] < 0.05:
 
 ### `hurst_dfa(returns, scales=None) -> float`
 
-Hurst exponent via Detrended Fluctuation Analysis. Input is a series of **returns**, not prices. `H ~ 0.5` random, `H > 0.5` persistent/trending, `H < 0.5` mean-reverting. `scales=None` uses a log-spaced grid from 4 to `N/4`. Returns NaN for inputs shorter than 32 or degenerate ones.
+Hurst exponent via Detrended Fluctuation Analysis. Input is a series of **returns**, not prices. `H ~ 0.5` random, `H > 0.5` persistent/trending, `H < 0.5` mean-reverting. `scales=None` uses a log-spaced grid from 4 to `N/4`. With your own `scales`, a repeated one counts once, and at least three different ones between 4 and `N/2` are needed. Returns NaN for inputs shorter than 32 or degenerate ones.
 
 ```python
 h = lrvx.hurst_dfa(np.diff(np.log(closes)))

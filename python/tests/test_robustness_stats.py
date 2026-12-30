@@ -84,6 +84,41 @@ def test_deflated_sharpe_more_trials_means_a_higher_bar() -> None:
     assert math.isnan(lrvx.deflated_sharpe(np.array([0.01]))["sharpe"])
 
 
+_SHARPE_FIELDS = ("sharpe", "skewness", "kurtosis", "expected_max_sharpe", "dsr")
+
+
+@pytest.mark.parametrize("size", [1e-8, 1e-4, 3e-4, 1e-3, 0.1, 0.3, 1.0, 7.7, 1e3])
+def test_deflated_sharpe_of_equal_returns_is_nan(size: float) -> None:
+    for value in (size, -size):
+        for periods in (2, 3, 7, 10, 100, 252, 1000):
+            out = lrvx.deflated_sharpe(np.full(periods, value))
+            assert all(math.isnan(out[f]) for f in _SHARPE_FIELDS), (value, periods, out)
+
+
+def test_deflated_sharpe_of_returns_that_differ_by_rounding_is_nan() -> None:
+    # A price that grows by the same factor on every bar.
+    for growth in (1.0001, 1.01, 0.997):
+        prices = 100.0 * growth ** np.arange(200)
+        returns = prices[1:] / prices[:-1] - 1.0
+        assert np.ptp(returns) > 0.0
+        out = lrvx.deflated_sharpe(returns)
+        assert all(math.isnan(out[f]) for f in _SHARPE_FIELDS), (growth, out)
+
+
+def test_deflated_sharpe_answers_for_a_very_small_dispersion() -> None:
+    r = 1e-4 + 1e-10 * np.random.default_rng(3).standard_normal(500)
+    out = lrvx.deflated_sharpe(r)
+    assert out["sharpe"] == pytest.approx(r.mean() / r.std(ddof=1), rel=1e-6)
+    assert math.isfinite(out["skewness"]) and math.isfinite(out["kurtosis"])
+
+
+def test_deflated_sharpe_of_equal_trials_expects_no_maximum_above_zero() -> None:
+    r = np.random.default_rng(5).standard_normal(300) * 0.01 + 0.001
+    alone = lrvx.deflated_sharpe(r)
+    for trials in (np.full(10, 0.1), np.full(7, -0.07), 0.1 * (1.0 + 1e-15 * np.arange(20))):
+        assert lrvx.deflated_sharpe(r, trial_sharpes=trials) == alone
+
+
 def test_grid_neighborhood_keeps_the_shape() -> None:
     values = np.arange(1.0, 10.0).reshape(3, 3)
     out = lrvx.grid_neighborhood(values)
