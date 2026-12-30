@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Mutation harness for the C API contract fix: the canonical order-type
-table (python/order_type_bindings.h + include/lrvx/capi/order_type_names.hpp),
-the C ABI version handshake run when Python loads the extension
-(include/lrvx/capi/abi_check.hpp and python/lrvx.cpp), the VenueExecutor
+table (python/order_type_bindings.h + include/lrvx/execution/order_type_names.h),
+the C ABI version check (include/lrvx/capi/abi_check.hpp), the VenueExecutor
 trigger fix (python/bare_executor_bindings.h), the simulated executor no
 longer rewriting a conditional order's type (src/backtest/simulated_executor.cpp),
 and the ownership notes in include/lrvx/capi/lrvx_capi.h.
@@ -76,16 +75,15 @@ PYTHONPATH = str(BUILD_PY / "python")
 PY_TARGET = "_lrvx"
 
 # ── files touched, by name used in the Mutation table below ────────────────
-ORDER_TYPE_NAMES_HPP = "include/lrvx/capi/order_type_names.hpp"
+ORDER_TYPE_NAMES_HPP = "include/lrvx/execution/order_type_names.h"
 ABI_CHECK_HPP = "include/lrvx/capi/abi_check.hpp"
 LRVX_CAPI_H = "include/lrvx/capi/lrvx_capi.h"
 ORDER_TYPE_BINDINGS_H = "python/order_type_bindings.h"
 BACKTEST_BINDINGS_H = "python/backtest_bindings.h"
 BARE_EXECUTOR_BINDINGS_H = "python/bare_executor_bindings.h"
-LRVX_PY_CPP = "python/lrvx.cpp"
 BUNDLE_PY = "python/lrvx/bundle.py"
 SIMULATED_EXECUTOR_CPP = "src/backtest/simulated_executor.cpp"
-TRACE_HANDLERS_H = "include/lrvx/run/trace_handlers.h"
+SIGNAL_H = "include/lrvx/strategy/signal.h"
 
 
 @dataclass
@@ -194,16 +192,16 @@ MUTATIONS: list[Mutation] = [
             old="""inline lrvx::OrderType parseOrderTypeStrict(const std::string& name)
 {
   uint8_t code = 0;
-  if (!lrvx::capi::orderTypeCodeFromName(name, &code))
+  if (!lrvx::orderTypeCodeFromName(name, &code))
   {
-    throw std::invalid_argument(lrvx::capi::unknownOrderTypeMessage(name));
+    throw std::invalid_argument(lrvx::unknownOrderTypeMessage(name));
   }
   return static_cast<lrvx::OrderType>(code);
 }""",
             new="""inline lrvx::OrderType parseOrderTypeStrict(const std::string& name)
 {
   uint8_t code = 0;
-  if (!lrvx::capi::orderTypeCodeFromName(name, &code))
+  if (!lrvx::orderTypeCodeFromName(name, &code))
   {
     return lrvx::OrderType::MARKET;
   }
@@ -214,7 +212,7 @@ MUTATIONS: list[Mutation] = [
         sweep_rebuild_py=True,
     ),
 
-    # ── the canonical table itself (order_type_names.hpp): compiled into both
+    # ── the canonical table itself (order_type_names.h): compiled into both
     # build trees, so these sweep both ─────────────────────────────────────
     Mutation(
         name="ordertype-legacy-long-names-accepted",
@@ -248,7 +246,7 @@ MUTATIONS: list[Mutation] = [
         py_tests=["python/tests/test_order_type_names.py"],
         extra_py_objects=[],
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_capi_signal_codes"],
+        sweep_rebuild_gtest_targets=["test_order_type_names"],
     ),
     Mutation(
         name="ordertype-iceberg-missing-from-table",
@@ -279,7 +277,7 @@ MUTATIONS: list[Mutation] = [
         )],
         py_tests=["python/tests/test_order_type_names.py"],
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_capi_signal_codes"],
+        sweep_rebuild_gtest_targets=["test_order_type_names"],
     ),
     Mutation(
         name="ordertype-code-from-name-off-by-one",
@@ -301,7 +299,7 @@ MUTATIONS: list[Mutation] = [
         )],
         py_tests=["python/tests/test_order_type_names.py"],
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_capi_signal_codes"],
+        sweep_rebuild_gtest_targets=["test_order_type_names"],
     ),
     Mutation(
         name="ordertype-valueerror-message-no-accepted-set",
@@ -321,7 +319,7 @@ MUTATIONS: list[Mutation] = [
         )],
         py_tests=["python/tests/test_order_type_names.py"],
         sweep_rebuild_py=True,
-        sweep_rebuild_gtest_targets=["test_capi_signal_codes"],
+        sweep_rebuild_gtest_targets=["test_order_type_names"],
     ),
 
     # ── order_type_bindings.h: the Python-only surface of the table ────────
@@ -333,9 +331,9 @@ MUTATIONS: list[Mutation] = [
         kind="py",
         edits=[Edit(
             file=ORDER_TYPE_BINDINGS_H,
-            old="        return std::string(lrvx::capi::kOrderTypeNamesLower[code]);",
+            old="        return std::string(lrvx::kOrderTypeNamesLower[code]);",
             new="        return std::string(\n"
-                "            lrvx::capi::kOrderTypeNamesLower[(code + 1) % lrvx::capi::kOrderTypeNameCount]);",
+                "            lrvx::kOrderTypeNamesLower[(code + 1) % lrvx::kOrderTypeNameCount]);",
         )],
         py_tests=["python/tests/test_order_type_names.py"],
         sweep_rebuild_py=True,
@@ -348,15 +346,15 @@ MUTATIONS: list[Mutation] = [
         kind="py",
         edits=[Edit(
             file=ORDER_TYPE_BINDINGS_H,
-            old="""  py::tuple names(lrvx::capi::kOrderTypeNameCount);
-  for (std::size_t i = 0; i < lrvx::capi::kOrderTypeNameCount; ++i)
+            old="""  py::tuple names(lrvx::kOrderTypeNameCount);
+  for (std::size_t i = 0; i < lrvx::kOrderTypeNameCount; ++i)
   {
-    names[i] = lrvx::capi::kOrderTypeNamesLower[i];
+    names[i] = lrvx::kOrderTypeNamesLower[i];
   }""",
-            new="""  py::tuple names(lrvx::capi::kOrderTypeNameCount - 1);
-  for (std::size_t i = 0; i < lrvx::capi::kOrderTypeNameCount - 1; ++i)
+            new="""  py::tuple names(lrvx::kOrderTypeNameCount - 1);
+  for (std::size_t i = 0; i < lrvx::kOrderTypeNameCount - 1; ++i)
   {
-    names[i] = lrvx::capi::kOrderTypeNamesLower[i];
+    names[i] = lrvx::kOrderTypeNamesLower[i];
   }""",
         )],
         py_tests=["python/tests/test_order_type_names.py"],
@@ -436,28 +434,6 @@ MUTATIONS: list[Mutation] = [
         gtest_target="test_capi_abi_check",
         sweep_rebuild_py=True,
     ),
-    Mutation(
-        name="abi-python-import-skips-check",
-        why="the throw-on-mismatch block is removed from the _lrvx module init entirely; "
-            "CAPI_ABI_VERSION and capi_abi_version() are still bound from the same macro/"
-            "function as before, so their equality (all test_abi_version.py checks) holds "
-            "regardless of whether the check ever ran",
-        kind="py",
-        edits=[Edit(
-            file=LRVX_PY_CPP,
-            old="""  {
-    std::string abiMessage;
-    if (!lrvx::capi::checkAbiVersion(LRVX_CAPI_ABI_VERSION, &abiMessage))
-    {
-      throw py::import_error(abiMessage);
-    }
-  }
-  m.attr("CAPI_ABI_VERSION") = static_cast<uint32_t>(LRVX_CAPI_ABI_VERSION);""",
-            new="""  m.attr("CAPI_ABI_VERSION") = static_cast<uint32_t>(LRVX_CAPI_ABI_VERSION);""",
-        )],
-        py_tests=["python/tests/test_abi_version.py"],
-        sweep_rebuild_py=True,
-    ),
 
     # ═══════════════════════════════════════════════════════════════════
     # 3. VenueExecutor trigger (bare_executor_bindings.h)
@@ -523,13 +499,8 @@ MUTATIONS: list[Mutation] = [
         kind="py",
         edits=[Edit(
             file=SIMULATED_EXECUTOR_CPP,
-            old="""  const int64_t triggerBoundRaw = order.triggerPrice.raw();
-
-  // A triggered conditional order enters the book now, so it is the aggressor
-  // if it crosses.""",
-            new="""  const int64_t triggerBoundRaw = order.triggerPrice.raw();
-
-  if (order.type == OrderType::STOP_MARKET || order.type == OrderType::TAKE_PROFIT_MARKET ||
+            old="  enterBook(order, Arrival::TRIGGERED, order.triggerPrice.raw());",
+            new="""  if (order.type == OrderType::STOP_MARKET || order.type == OrderType::TAKE_PROFIT_MARKET ||
       order.type == OrderType::TRAILING_STOP)
   {
     order.type = OrderType::MARKET;
@@ -538,9 +509,7 @@ MUTATIONS: list[Mutation] = [
   {
     order.type = OrderType::LIMIT;
   }
-
-  // A triggered conditional order enters the book now, so it is the aggressor
-  // if it crosses.""",
+  enterBook(order, Arrival::TRIGGERED, order.triggerPrice.raw());""",
         )],
         py_tests=["python/tests/test_order_type_names.py", "python/tests/test_conditional_orders.py"],
         extra_py_objects=["CMakeFiles/lrvx.dir/src/backtest/simulated_executor.cpp.o"],
@@ -723,42 +692,27 @@ MUTATIONS: list[Mutation] = [
     ),
 
     # ═══════════════════════════════════════════════════════════════════
-    # 7. Not covered by any binding test: trace_handlers.h's fourth,
-    # deliberately-untouched order-type table (.lrvxrun trace format).
+    # 7. The names of signals.
     # ═══════════════════════════════════════════════════════════════════
 
     Mutation(
-        name="trace-handlers-tp-market-tp-limit-swapped",
-        why="TraceHandlers::signalTypeName (include/lrvx/run/trace_handlers.h, the .lrvxrun "
-            "trace writer's own copy of the order-type table -- explicitly out of scope for "
-            "this task per the task note) has TakeProfitMarket and TakeProfitLimit's strings "
-            "swapped. tests/test_trace_handlers.cpp is the only file that even includes this "
-            "header, and it never asserts on signalTypeName's order-type strings at all -- so "
-            "this is expected to survive against every one of the four required surfaces AND "
-            "against its own dedicated test file",
+        name="signal-type-name-tp-market-tp-limit-swapped",
+        why="lrvx::signalTypeName, which names a signal in a captured .lrvxrun trace and in the "
+            "reason for a refusal, has TakeProfitMarket and TakeProfitLimit's strings swapped",
         kind="gtest",
         edits=[Edit(
-            file=TRACE_HANDLERS_H,
-            old="""      case SignalType::TakeProfitMarket:
-        return "take_profit_market";
-      case SignalType::TakeProfitLimit:
-        return "take_profit_limit";""",
-            new="""      case SignalType::TakeProfitMarket:
-        return "take_profit_limit";
-      case SignalType::TakeProfitLimit:
-        return "take_profit_market";""",
+            file=SIGNAL_H,
+            old="""    case SignalType::TakeProfitMarket:
+      return "take_profit_market";
+    case SignalType::TakeProfitLimit:
+      return "take_profit_limit";""",
+            new="""    case SignalType::TakeProfitMarket:
+      return "take_profit_limit";
+    case SignalType::TakeProfitLimit:
+      return "take_profit_market";""",
         )],
-        gtest_target="test_trace_handlers",
+        gtest_target="test_order_type_names",
         sweep_rebuild_py=True,
-        equivalent_reason=(
-            "out of scope, recorded as a follow-up: trace_handlers.h is the .lrvxrun "
-            "trace writer's own table, not a language binding. Its strings are a "
-            "recorded file format, so changing them is a reader-compatibility "
-            "question this task did not open -- the task note says so explicitly. "
-            "Pinning the writer's names here would freeze the legacy spelling in a "
-            "test and make the follow-up harder, so this mutation is left alive "
-            "deliberately rather than covered"
-        ),
     ),
 ]
 
@@ -1066,13 +1020,12 @@ def control() -> bool:
         return False
     code, output = run_pytest(["python/tests/test_order_type_names.py",
                                "python/tests/test_conditional_orders.py",
-                               "python/tests/test_abi_version.py",
                                "python/tests/test_venue_executor_trigger.py"], TEST_TIMEOUT)
     print(f"  control python (4 relevant files) -> exit {code}   {summary_line(output)}")
     ok = ok and code == 0
 
     for target, gfilter in [("test_capi_abi_check", None), ("test_capi_contract", None),
-                            ("test_trace_handlers", None)]:
+                            ("test_order_type_names", None)]:
         rebuild_gtest([target], [])
         code, output = run_gtest_binary(target, gfilter, TEST_TIMEOUT)
         print(f"  control {target:<24} -> exit {code}   "

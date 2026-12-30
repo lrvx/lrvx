@@ -133,6 +133,10 @@ class BitgetOrderExecutorT : public IOrderExecutor
   void submitOrder(const Order& order) override;
   void cancelOrder(OrderId orderId) override;
   void replaceOrder(OrderId oldOrderId, const Order& newOrder) override;
+  bool implements(ExecutorCall call) const override
+  {
+    return call == ExecutorCall::Cancel || call == ExecutorCall::Replace;
+  }
 
   void setOrderBus(OrderExecutionBus* bus) { _orderBus = bus; }
   void setLeverage(const std::string& symbol, int leverage);

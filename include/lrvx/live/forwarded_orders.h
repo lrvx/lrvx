@@ -112,6 +112,9 @@ class ForwardedOrders
   void erase(OrderId id);
   void eraseSymbol(SymbolId symbol);
 
+  /// The orders on record for `symbol`, in the order of their ids.
+  std::vector<OrderId> idsOf(SymbolId symbol) const;
+
   /// A copy of what is on record under `id`.
   std::optional<Order> find(OrderId id) const;
 

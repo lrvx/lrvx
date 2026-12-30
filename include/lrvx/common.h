@@ -47,12 +47,7 @@ enum class ExerciseStyle
   American
 };
 
-// This is the only order-type code space the C++ engine uses. It is NOT
-// the same space as the C-ABI's LRVX_SIGNAL_TYPE_* codes
-// (include/lrvx/capi/lrvx_capi.h), which govern LrvxSignal.order_type
-// only and swap LIMIT/MARKET relative to this enum. See
-// include/lrvx/capi/order_type_names.hpp for the canonical string tables
-// of both spaces.
+// Named by the table in lrvx/execution/order_type_names.h.
 enum class OrderType : uint8_t
 {
   LIMIT = 0,

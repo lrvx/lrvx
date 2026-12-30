@@ -2,8 +2,7 @@
 position-manager wire (mirror of tests/test_backtest_ctx_position.cpp).
 
 The C++ gtest pins the engine-level behavior. This test pins that
-the pybind11 binding inherits it through the C ABI — strategies in
-Python see `ctx.position` / `ctx.is_long()` / `ctx.is_flat()` track
+the pybind11 binding inherits it — strategies in Python see `ctx.position` / `ctx.is_long()` / `ctx.is_flat()` track
 fills the simulator dispatches.
 """
 from __future__ import annotations

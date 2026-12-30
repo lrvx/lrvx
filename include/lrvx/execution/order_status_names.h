@@ -13,13 +13,11 @@
 #include <cstdint>
 #include <string>
 
-// The names of LrvxOrderEventData.status, indexed by the lrvx::OrderEventStatus
-// code: the one table for handing the status to user code as a string and for
-// taking it back as one.
-
-namespace lrvx::capi
+namespace lrvx
 {
 
+/// The names of lrvx::OrderEventStatus, indexed by its value: the one table
+/// for handing the status to user code as a string and for taking it back.
 inline constexpr const char* kOrderEventStatusNames[] = {
     "NEW",
     "SUBMITTED",
@@ -52,7 +50,7 @@ inline const char* orderEventStatusName(uint8_t code)
   return code < kOrderEventStatusNameCount ? kOrderEventStatusNames[code] : "UNKNOWN";
 }
 
-// Returns false and leaves *out untouched for an unrecognized name.
+/// Returns false and leaves *out untouched for an unrecognized name.
 inline bool orderEventStatusCodeFromName(const std::string& name, uint8_t* out)
 {
   for (std::size_t i = 0; i < kOrderEventStatusNameCount; ++i)
@@ -77,4 +75,4 @@ inline std::string unknownOrderEventStatusMessage(const std::string& name)
   return out;
 }
 
-}  // namespace lrvx::capi
+}  // namespace lrvx

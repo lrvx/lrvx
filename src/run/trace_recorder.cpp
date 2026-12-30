@@ -9,11 +9,13 @@
 
 #include "lrvx/run/trace_recorder.h"
 
+#include "lrvx/log/log.h"
 #include "lrvx/replay/binary_format_v1.h"
 
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -106,7 +108,14 @@ TraceRecorder::TraceRecorder(const std::string& path, TraceRecorderOptions optio
 
 void TraceRecorder::addTapeRef(TapeRef ref)
 {
+  const std::scoped_lock lock(_mutex);
   _options.tape_refs.push_back(std::move(ref));
+}
+
+void TraceRecorder::setRunEndedNs(int64_t ns)
+{
+  const std::scoped_lock lock(_mutex);
+  _run_ended_ns = ns;
 }
 
 TraceRecorder::~TraceRecorder()
@@ -115,9 +124,9 @@ TraceRecorder::~TraceRecorder()
   {
     close();
   }
-  catch (...)
+  catch (const std::exception& error)
   {
-    // Destructor must not throw.
+    LRVX_LOG_ERROR(error.what());
   }
 }
 
@@ -163,6 +172,34 @@ TraceRecorder::SegmentWriter& TraceRecorder::openSegment(RecordKind kind)
   return **slot;
 }
 
+// A full disk shows up here when the buffer of the stream runs over, or in
+// finalizeSegment.
+void TraceRecorder::requireWritten(const SegmentWriter& seg) const
+{
+  if (seg.lost_records || !seg.stream)
+  {
+    throw std::runtime_error("trace recorder: cannot write " +
+                             (std::filesystem::path(_root) / seg.filename).string() +
+                             "; the trace is incomplete");
+  }
+}
+
+void TraceRecorder::SegmentWriter::addRecord(uint64_t bytes, int64_t ts)
+{
+  size_bytes += bytes;
+  sorted = sorted && (event_count == 0 || ts >= last_ts_ns);
+  last_ts_ns = ts;
+  if (event_count == 0 || ts < first_event_ns)
+  {
+    first_event_ns = ts;
+  }
+  if (ts > last_event_ns)
+  {
+    last_event_ns = ts;
+  }
+  ++event_count;
+}
+
 void TraceRecorder::writeFrameBlob(SegmentWriter& seg, FrameType type,
                                    const void* payload, uint32_t size, int64_t ts)
 {
@@ -174,16 +211,9 @@ void TraceRecorder::writeFrameBlob(SegmentWriter& seg, FrameType type,
   fh.flags = 0;
   seg.stream.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
   seg.stream.write(reinterpret_cast<const char*>(payload), size);
-  seg.size_bytes += sizeof(fh) + size;
-  if (seg.event_count == 0 || ts < seg.first_event_ns)
-  {
-    seg.first_event_ns = ts;
-  }
-  if (ts > seg.last_event_ns)
-  {
-    seg.last_event_ns = ts;
-  }
-  ++seg.event_count;
+  seg.lost_records = seg.lost_records || !seg.stream;
+  requireWritten(seg);
+  seg.addRecord(sizeof(fh) + size, ts);
   if (ts > _run_ended_ns)
   {
     _run_ended_ns = ts;
@@ -192,6 +222,7 @@ void TraceRecorder::writeFrameBlob(SegmentWriter& seg, FrameType type,
 
 void TraceRecorder::writeSignal(const SignalView& s)
 {
+  const std::scoped_lock lock(_mutex);
   if (_closed)
   {
     throw std::runtime_error("trace recorder: writeSignal after close");
@@ -229,6 +260,7 @@ void TraceRecorder::writeSignal(const SignalView& s)
 
 void TraceRecorder::writeOrderEvent(const OrderEventView& e)
 {
+  const std::scoped_lock lock(_mutex);
   if (_closed)
   {
     throw std::runtime_error("trace recorder: writeOrderEvent after close");
@@ -263,6 +295,7 @@ void TraceRecorder::writeOrderEvent(const OrderEventView& e)
 
 void TraceRecorder::writeFill(const FillView& f)
 {
+  const std::scoped_lock lock(_mutex);
   if (_closed)
   {
     throw std::runtime_error("trace recorder: writeFill after close");
@@ -282,27 +315,73 @@ void TraceRecorder::writeFill(const FillView& f)
   writeFrameBlob(seg, FrameType::Fill, &rec, sizeof(rec), f.run_ts_ns);
 }
 
+// After a failed write the file ends somewhere inside a record, and the counts
+// include the records that never left the buffer. Cuts the file after its last
+// whole record and counts again, so that a reader gets what was written.
+void TraceRecorder::keepWholeRecords(SegmentWriter& seg) const
+{
+  const auto path = std::filesystem::path(_root) / seg.filename;
+  std::error_code error;
+  const uint64_t written = std::filesystem::file_size(path, error);
+  // Closing a stream that failed can write its buffer once more, after the
+  // part that is in the file already.
+  seg.stream.close();
+
+  SegmentWriter kept;
+  kept.size_bytes = sizeof(RunSegmentHeader);
+  std::ifstream in(path, std::ios::binary);
+  in.seekg(sizeof(RunSegmentHeader));
+  lrvx::replay::FrameHeader fh;
+  int64_t ts = 0;  // the first field of every record
+  while (in.read(reinterpret_cast<char*>(&fh), sizeof(fh)) &&
+         in.read(reinterpret_cast<char*>(&ts), sizeof(ts)) &&
+         kept.size_bytes + sizeof(fh) + fh.size <= written)
+  {
+    kept.addRecord(sizeof(fh) + fh.size, ts);
+    in.ignore(fh.size - sizeof(ts));
+  }
+  in.close();
+  std::filesystem::resize_file(path, kept.size_bytes, error);
+
+  seg.lost_records = seg.lost_records || kept.event_count != seg.event_count;
+  seg.size_bytes = kept.size_bytes;
+  seg.event_count = kept.event_count;
+  seg.first_event_ns = kept.first_event_ns;
+  seg.last_event_ns = kept.last_event_ns;
+  seg.sorted = kept.sorted;
+}
+
 void TraceRecorder::finalizeSegment(SegmentWriter& seg)
 {
-  if (!seg.stream.is_open())
+  if (seg.finalized)
   {
     return;
+  }
+  if (seg.stream)
+  {
+    seg.stream.flush();
+  }
+  if (!seg.stream)
+  {
+    keepWholeRecords(seg);
+    seg.stream.clear();
+    seg.stream.open(std::filesystem::path(_root) / seg.filename,
+                    std::ios::binary | std::ios::in | std::ios::out);
   }
   RunSegmentHeader patched{};
   patched.magic = kRunSegmentMagic;
   patched.version = kRunFormatVersion;
-  patched.flags = RunSegmentFlags::Sorted;
+  patched.flags = seg.sorted ? RunSegmentFlags::Sorted : 0;
   patched.record_kind = seg.header.record_kind;
   patched.created_ns = seg.header.created_ns;
   patched.first_event_ns = seg.first_event_ns;
   patched.last_event_ns = seg.last_event_ns;
   patched.event_count = seg.event_count;
   patched.compression = 0;
-  seg.stream.flush();
   seg.stream.seekp(0);
   seg.stream.write(reinterpret_cast<const char*>(&patched), sizeof(patched));
-  seg.stream.flush();
   seg.stream.close();
+  seg.finalized = static_cast<bool>(seg.stream);
 }
 
 void TraceRecorder::writeManifest()
@@ -361,28 +440,40 @@ void TraceRecorder::writeManifest()
     out << "\n  ";
   }
   out << "]\n}\n";
+  out.close();
+  if (!out)
+  {
+    throw std::runtime_error("trace recorder: cannot write manifest " + manifest_path.string());
+  }
 }
 
 void TraceRecorder::close()
 {
-  if (_closed)
+  const std::scoped_lock lock(_mutex);
+  if (_complete)
   {
     return;
   }
   _closed = true;
-  if (_signals)
+  bool finalized = true;
+  for (SegmentWriter* seg : {_signals.get(), _orders.get(), _fills.get()})
   {
-    finalizeSegment(*_signals);
-  }
-  if (_orders)
-  {
-    finalizeSegment(*_orders);
-  }
-  if (_fills)
-  {
-    finalizeSegment(*_fills);
+    if (seg != nullptr)
+    {
+      finalizeSegment(*seg);
+      finalized = finalized && seg->finalized;
+    }
   }
   writeManifest();
+  _complete = finalized;
+  // Last, so that one file that failed does not cost the others.
+  for (const SegmentWriter* seg : {_signals.get(), _orders.get(), _fills.get()})
+  {
+    if (seg != nullptr)
+    {
+      requireWritten(*seg);
+    }
+  }
 }
 
 }  // namespace lrvx::run

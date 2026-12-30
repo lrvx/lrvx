@@ -16,6 +16,7 @@
 // +110 instead of +10. A rule of the form "close when the loss passes X"
 // therefore never fired on a long and fired on the first tick of a short.
 
+#include "lrvx/book/events/book_update_event.h"
 #include "lrvx/book/events/trade_event.h"
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/position/multi_mode_position_tracker.h"
@@ -24,6 +25,8 @@
 
 #include <gtest/gtest.h>
 
+#include <memory_resource>
+#include <optional>
 #include <vector>
 
 using namespace lrvx;
@@ -194,4 +197,106 @@ TEST(StrategyUnrealizedPnl, MultiModeTrackerReportsItsEntryPrice)
   auto entry = net.getAverageEntryPrice(100);
   ASSERT_TRUE(entry.has_value());
   EXPECT_NEAR(entry->toDouble(), 150.0, 0.01);
+}
+
+namespace
+{
+
+// What a strategy reads without naming a mark, at every callback.
+class SelfMarkingStrategy : public Strategy
+{
+ public:
+  using Strategy::Strategy;
+
+  void start() override {}
+  void stop() override {}
+
+  std::vector<std::optional<double>> seen;
+
+ protected:
+  void onSymbolTrade(SymbolContext& c, const TradeEvent&) override
+  {
+    seen.push_back(c.unrealizedPnl());
+  }
+  void onSymbolBook(SymbolContext& c, const BookUpdateEvent&) override
+  {
+    seen.push_back(c.unrealizedPnl());
+  }
+  void onSymbolTouch(SymbolContext& c, const BookUpdateEvent&) override
+  {
+    seen.push_back(c.unrealizedPnl());
+  }
+};
+
+// Long 2 bought at 100.
+class SelfMarkedPnl : public ::testing::Test
+{
+ protected:
+  SelfMarkedPnl()
+  {
+    strategy.setPositionManager(&positions);
+    positions.onOrderFilled(makeOrder(1, sym, Side::BUY, 100.0, 2.0));
+  }
+
+  std::optional<double> afterTrade(double price)
+  {
+    strategy.onTrade(tradeAt(sym, price));
+    return strategy.seen.back();
+  }
+
+  std::optional<double> afterBook(BookUpdateType type, std::optional<double> bid,
+                                  std::optional<double> ask)
+  {
+    BookUpdateEvent ev(std::pmr::get_default_resource());
+    ev.update.symbol = sym;
+    ev.update.type = type;
+    if (bid)
+    {
+      ev.update.bids.push_back({Price::fromDouble(*bid), Quantity::fromDouble(1.0)});
+    }
+    if (ask)
+    {
+      ev.update.asks.push_back({Price::fromDouble(*ask), Quantity::fromDouble(1.0)});
+    }
+    strategy.onBookUpdate(ev);
+    return strategy.seen.back();
+  }
+
+  SymbolRegistry registry;
+  SymbolId sym = registerSymbol(registry, "SYM1");
+  PositionTracker positions{2};
+  SelfMarkingStrategy strategy{1, std::vector<SymbolId>{sym}, registry};
+};
+
+}  // namespace
+
+TEST_F(SelfMarkedPnl, MarksAtTheMidOfTheTouch)
+{
+  EXPECT_EQ(afterTrade(300.0), 400.0);  // no quotes yet: the trade
+  EXPECT_EQ(afterBook(BookUpdateType::SNAPSHOT, 109.0, 111.0), 20.0);
+  EXPECT_EQ(afterTrade(300.0), 20.0);  // the quotes, not the trade
+}
+
+TEST_F(SelfMarkedPnl, FollowsATopOfBookFrame)
+{
+  EXPECT_EQ(afterBook(BookUpdateType::SNAPSHOT, 109.0, 111.0), 20.0);
+  EXPECT_EQ(afterBook(BookUpdateType::TOP_OF_BOOK, 119.0, 121.0), 40.0);
+}
+
+TEST_F(SelfMarkedPnl, MarksAtTheLastTradeWhileASideHasNoQuote)
+{
+  EXPECT_EQ(afterTrade(105.0), 10.0);
+  EXPECT_EQ(afterBook(BookUpdateType::SNAPSHOT, std::nullopt, 111.0), 10.0);
+  EXPECT_EQ(afterBook(BookUpdateType::SNAPSHOT, 109.0, std::nullopt), 10.0);
+}
+
+TEST_F(SelfMarkedPnl, IsUnknownBeforeAnyPrice)
+{
+  EXPECT_EQ(afterBook(BookUpdateType::SNAPSHOT, 109.0, std::nullopt), std::nullopt);
+}
+
+TEST_F(SelfMarkedPnl, IsZeroWhenFlatEvenBeforeAnyPrice)
+{
+  positions.onOrderFilled(makeOrder(2, sym, Side::SELL, 100.0, 2.0));
+  EXPECT_EQ(afterBook(BookUpdateType::SNAPSHOT, 109.0, std::nullopt), 0.0);
 }

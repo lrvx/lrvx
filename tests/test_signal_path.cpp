@@ -14,15 +14,19 @@
 
 #include "lrvx/run/trace_reader.h"
 #include "lrvx/strategy/signal_order.h"
+#include "lrvx/strategy/signal_refusal.h"
 #include "support/captured_log.h"
 #include "support/live_host_parts.h"
+#include "support/partial_executor.h"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -102,6 +106,33 @@ SignalRefusalHandler keepIn(std::vector<Refused>& refusals)
 void expectEndsInToken(const std::string& reason, const std::string& token)
 {
   EXPECT_TRUE(reason.ends_with("[" + token + "]")) << reason;
+}
+
+std::string line(const std::string& what, uint64_t which)
+{
+  return what + " " + std::to_string(which);
+}
+
+// A signal that needs one call of the executor besides submitOrder.
+struct CallNeeded
+{
+  ExecutorCall call;
+  Signal signal;
+  std::string request;
+  std::string missing;
+};
+
+// The Cancel and the Modify are of the order `id`, the OCO is a new one.
+std::vector<CallNeeded> callsNeededBy(OrderId id)
+{
+  const OrderId ocoId = id + 1;
+  const Signal oco = Signal::oco(kSymbol, Side::SELL, price(110.0), price(90.0), kOne, ocoId);
+  return {
+      {ExecutorCall::Cancel, Signal::cancel(id), line("cancel", id), "does not implement cancel"},
+      {ExecutorCall::Replace, Signal::modify(id, price(95.0), Quantity::fromDouble(5.0)),
+       line("replace", id), "does not implement replace"},
+      {ExecutorCall::SubmitOco, oco, line("submit oco", ocoId), "does not implement submit OCO"},
+  };
 }
 
 // A path that keeps its orders on record for the executor that works them, or
@@ -292,13 +323,17 @@ TEST(SignalPath, WithoutARefusalHandlerEveryReasonIsLoggedAsAWarning)
     (path.*gate.set)({});
   }
 
+  path.setExecutor(std::make_shared<PartialExecutor>(std::initializer_list<ExecutorCall>{}));
+  path.send(Signal::cancel(orderIdOf(1, 1)), {});
+
   const auto warnings = log.warnings();
-  ASSERT_EQ(warnings.size(), 4u);
+  ASSERT_EQ(warnings.size(), 5u);
   expectEndsInToken(warnings[0], "unknown_order");
   for (size_t i = 0; i < kGates.size(); ++i)
   {
     expectEndsInToken(warnings[i + 1], kGates[i].token);
   }
+  expectEndsInToken(warnings[4], "unsupported_by_executor");
   EXPECT_TRUE(log.errors().empty());
 }
 
@@ -870,4 +905,285 @@ TEST(SignalPath, AReplacedGateOutlivesTheCallThatIsInsideItAndItsAnswerCounts)
     ASSERT_EQ(refusals.size(), 1u);
     EXPECT_EQ(refusals[0].signal.orderId, orderIdOf(1, 1));
   }
+}
+
+TEST(SignalPath, AnExecutorThatSaysNothingIsTakenToImplementEveryCall)
+{
+  const KeepingExecutor executor;
+  for (const ExecutorCall call : {ExecutorCall::Cancel, ExecutorCall::CancelAll,
+                                  ExecutorCall::Replace, ExecutorCall::SubmitOco})
+  {
+    EXPECT_TRUE(executor.implements(call)) << static_cast<int>(call);
+  }
+}
+
+// The record is what a later Modify is made from and what a cancel-all goes
+// by: it must not say that an order was cancelled, changed or placed when the
+// venue was not told. Everyone but the executor sees the signal all the same.
+TEST(SignalPath, ACallTheExecutorLeavesOutIsRefusedAndTheRecordStays)
+{
+  const OrderId id = orderIdOf(1, 1);
+  for (const CallNeeded& needed : callsNeededBy(id))
+  {
+    SCOPED_TRACE(needed.missing);
+    const auto executor = std::make_shared<PartialExecutor>(
+        std::initializer_list<ExecutorCall>{ExecutorCall::Cancel, ExecutorCall::CancelAll,
+                                            ExecutorCall::Replace, ExecutorCall::SubmitOco});
+    executor->implemented.erase(needed.call);
+    SignalPath path;
+    path.setExecutor(executor);
+    path.send(limitBuy(1), {});
+    ASSERT_EQ(executor->takeAsked(), Lines{line("submit", id)});
+
+    Journal seen;
+    std::vector<Refused> refusals;
+    path.setRefusalHandler(
+        [&, keep = keepIn(refusals)](const SignalRefusal& refusal)
+        {
+          seen.add("refusal");
+          keep(refusal);
+        });
+    path.setPnLTracker([&](const Signal&)
+                       { seen.add("pnl tracker"); });
+    path.setStorageSink([&](const Signal&)
+                        { seen.add("storage sink"); });
+    const auto onSignal = [&](const Signal&)
+    { seen.add("on_signal"); };
+
+    path.send(needed.signal, onSignal);
+
+    EXPECT_TRUE(executor->takeAsked().empty());
+    EXPECT_EQ(seen.lines(), (Lines{"on_signal", "refusal", "pnl tracker", "storage sink"}));
+    ASSERT_EQ(refusals.size(), 1u);
+    EXPECT_EQ(refusals[0].token, "unsupported_by_executor");
+    EXPECT_EQ(refusals[0].signal.type, needed.signal.type);
+    EXPECT_EQ(refusals[0].signal.orderId, needed.signal.orderId);
+    EXPECT_NE(refusals[0].reason.find(needed.missing), std::string::npos) << refusals[0].reason;
+    expectEndsInToken(refusals[0].reason, "unsupported_by_executor");
+    EXPECT_EQ(path.orders().idsOf(kSymbol), std::vector<OrderId>{id});
+    const auto onRecord = path.orders().find(id);
+    ASSERT_TRUE(onRecord.has_value());
+    EXPECT_EQ(onRecord->price, price(100.0));
+    EXPECT_EQ(onRecord->quantity, kOne);
+
+    executor->implemented.insert(needed.call);
+    path.send(needed.signal, onSignal);
+
+    EXPECT_EQ(executor->takeAsked(), Lines{needed.request});
+    EXPECT_EQ(refusals.size(), 1u);
+  }
+}
+
+TEST(SignalPath, AGateIsAskedBeforeTheExecutorIsFoundToLeaveTheCallOut)
+{
+  const OrderId id = orderIdOf(1, 1);
+  for (const CallNeeded& needed : callsNeededBy(id))
+  {
+    if (needed.call == ExecutorCall::Cancel)
+    {
+      continue;  // no gate is asked about a Cancel
+    }
+    SCOPED_TRACE(needed.missing);
+    std::vector<Refused> refusals;
+    SignalPath path;
+    path.setRefusalHandler(keepIn(refusals));
+    path.setExecutor(std::make_shared<PartialExecutor>(std::initializer_list<ExecutorCall>{}));
+    path.send(limitBuy(1), {});
+    path.setRiskManager([](const Signal&)
+                        { return false; });
+
+    path.send(needed.signal, {});
+
+    ASSERT_EQ(refusals.size(), 1u);
+    EXPECT_EQ(refusals[0].token, "risk_manager");
+  }
+}
+
+TEST(SignalPath, ACancelAllTheExecutorLeavesOutIsSentAsACancelOfEachOrderOfTheSymbol)
+{
+  constexpr SymbolId other = kSymbol + 1;
+  std::vector<Refused> refusals;
+  const auto executor = std::make_shared<PartialExecutor>(
+      std::initializer_list<ExecutorCall>{ExecutorCall::Cancel, ExecutorCall::SubmitOco});
+  SignalPath path;
+  path.setRefusalHandler(keepIn(refusals));
+  path.setExecutor(executor);
+  for (const uint64_t n : {12, 3, 40})
+  {
+    path.send(limitBuy(n), {});
+  }
+  path.send(Signal::limitBuy(other, price(50.0), kOne, orderIdOf(1, 7)), {});
+  path.send(Signal::oco(kSymbol, Side::SELL, price(110.0), price(90.0), kOne, orderIdOf(1, 5)), {});
+  path.send(Signal::marketBuy(kSymbol, kOne, orderIdOf(1, 6)), {});
+  ASSERT_EQ(executor->ocos.size(), 1u);
+  const OrderId secondLeg = executor->ocos[0].order2.id;
+  executor->takeAsked();
+
+  path.send(Signal::cancelAll(kSymbol), {});
+
+  EXPECT_EQ(executor->takeAsked(),
+            (Lines{line("cancel", orderIdOf(1, 3)), line("cancel", orderIdOf(1, 5)),
+                   line("cancel", orderIdOf(1, 12)), line("cancel", orderIdOf(1, 40)),
+                   line("cancel", secondLeg)}));
+  EXPECT_TRUE(path.orders().idsOf(kSymbol).empty());
+  EXPECT_EQ(path.orders().idsOf(other), std::vector<OrderId>{orderIdOf(1, 7)});
+
+  path.send(Signal::cancelAll(kSymbol), {});
+  EXPECT_TRUE(executor->takeAsked().empty());
+  EXPECT_TRUE(refusals.empty());
+}
+
+TEST(SignalPath, ACancelAllTheExecutorImplementsIsSentAsOne)
+{
+  std::vector<Refused> refusals;
+  const auto executor = std::make_shared<PartialExecutor>(
+      std::initializer_list<ExecutorCall>{ExecutorCall::CancelAll});
+  SignalPath path;
+  path.setRefusalHandler(keepIn(refusals));
+  path.setExecutor(executor);
+  path.send(limitBuy(1), {});
+  executor->takeAsked();
+
+  path.send(Signal::cancelAll(kSymbol), {});
+
+  EXPECT_EQ(executor->takeAsked(), Lines{line("cancel all of", kSymbol)});
+  EXPECT_TRUE(path.orders().idsOf(kSymbol).empty());
+  EXPECT_TRUE(refusals.empty());
+}
+
+TEST(SignalPath, ACancelAllIsRefusedWhenTheExecutorCannotCancelAtAll)
+{
+  std::vector<Refused> refusals;
+  const auto executor = std::make_shared<PartialExecutor>(
+      std::initializer_list<ExecutorCall>{ExecutorCall::Replace, ExecutorCall::SubmitOco});
+  SignalPath path;
+  path.setRefusalHandler(keepIn(refusals));
+  path.setExecutor(executor);
+  path.send(limitBuy(1), {});
+  executor->takeAsked();
+
+  path.send(Signal::cancelAll(kSymbol), {});
+
+  EXPECT_TRUE(executor->takeAsked().empty());
+  ASSERT_EQ(refusals.size(), 1u);
+  EXPECT_EQ(refusals[0].token, "unsupported_by_executor");
+  EXPECT_EQ(refusals[0].signal.type, SignalType::CancelAll);
+  EXPECT_EQ(refusals[0].reason,
+            "emit: cancel_all signal on symbol " + std::to_string(kSymbol) +
+                " was dropped by the executor (it does not implement cancel); nothing was sent to "
+                "the venue [unsupported_by_executor]");
+  EXPECT_EQ(path.orders().idsOf(kSymbol), std::vector<OrderId>{orderIdOf(1, 1)});
+}
+
+// A Cancel names an order and no symbol, a CancelAll the other way round.
+TEST(SignalPath, ARefusalNamesOnlyWhatTheSignalNames)
+{
+  const auto reasonFor = [](const Signal& signal)
+  { return droppedSignalReason(signal, "gate", "token", {}, "outcome"); };
+
+  EXPECT_EQ(reasonFor(Signal::cancel(7)),
+            "emit: cancel signal for order 7 was dropped by the gate; outcome [token]");
+  EXPECT_EQ(reasonFor(Signal::cancelAll(kSymbol)),
+            "emit: cancel_all signal on symbol " + std::to_string(kSymbol) +
+                " was dropped by the gate; outcome [token]");
+  EXPECT_EQ(reasonFor(Signal::marketBuy(kSymbol, kOne, 7)),
+            "emit: market signal for order 7 on symbol " + std::to_string(kSymbol) +
+                " was dropped by the gate; outcome [token]");
+}
+
+TEST(ForwardedOrders, IdsOfNamesTheOrdersOfOneSymbolInTheOrderOfTheirIds)
+{
+  const auto orderOf = [](OrderId id, SymbolId symbol)
+  { return orderFromSignal(Signal::limitBuy(symbol, price(100.0), kOne, id)); };
+  constexpr SymbolId other = kSymbol + 1;
+  ForwardedOrders orders;
+  orders.changeExecutor(true, [] {});
+  EXPECT_TRUE(orders.idsOf(kSymbol).empty());
+
+  for (const OrderId id : {90, 10, 50, 70, 30})
+  {
+    orders.put(ForwardedOrders::Route::Executor, orderOf(id, kSymbol));
+  }
+  orders.put(ForwardedOrders::Route::Executor, orderOf(20, other));
+  orders.putOco(orderOf(60, kSymbol), orderOf(5, kSymbol));
+
+  EXPECT_EQ(orders.idsOf(kSymbol), (std::vector<OrderId>{5, 10, 30, 50, 60, 70, 90}));
+  EXPECT_EQ(orders.idsOf(other), std::vector<OrderId>{20});
+  EXPECT_TRUE(orders.idsOf(other + 1).empty());
+
+  orders.erase(60);
+  orders.erase(50);
+  EXPECT_EQ(orders.idsOf(kSymbol), (std::vector<OrderId>{10, 30, 70, 90}));
+}
+
+TEST(SignalPath, ATraceThatCannotBeWrittenCostsTheRecordAndNotTheOrder)
+{
+  const auto directory = std::filesystem::temp_directory_path() / "lrvx_signal_path_broken_trace";
+  const auto closed = traceInto(directory / "closed");
+  closed->close();
+  const auto unwritable = traceInto(directory / "removed");
+  std::filesystem::remove_all(directory / "removed");
+
+  for (const auto& [trace, error] :
+       {std::pair{closed, "after close"}, std::pair{unwritable, "cannot open"}})
+  {
+    SCOPED_TRACE(error);
+    CapturedLog log;
+    Journal journal;
+    SignalPath path;
+    path.setTraceRecorder(trace);
+    path.setExecutor(std::make_shared<JournalExecutor>(journal));
+    path.startExecutor();
+
+    EXPECT_NO_THROW(path.send(limitBuy(1), [&](const Signal&)
+                              { journal.add("on_signal"); }));
+
+    EXPECT_EQ(journal.lines(), (Lines{"executor start", "on_signal",
+                                      "order " + std::to_string(orderIdOf(1, 1))}));
+    const auto errors = log.errors();
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_EQ(CapturedLog::mentioning(errors, error), 1u) << errors[0];
+  }
+  std::filesystem::remove_all(directory);
+}
+
+TEST(SignalPath, ATraceThatCannotBeWrittenIsReportedOnce)
+{
+  const auto directory = std::filesystem::temp_directory_path() / "lrvx_signal_path_failed_trace";
+  const auto first = traceInto(directory / "first");
+  const auto second = traceInto(directory / "second");
+  first->close();
+  second->close();
+  CapturedLog log;
+  SignalPath path;
+  const auto sendThree = [&path]
+  {
+    for (const OrderId id : {1, 2, 3})
+    {
+      path.send(limitBuy(id), [](const Signal&) {});
+    }
+  };
+
+  path.setTraceRecorder(first);
+  sendThree();
+  EXPECT_EQ(log.errors().size(), 1u);
+  path.setTraceRecorder(second);
+  sendThree();
+  EXPECT_EQ(log.errors().size(), 2u) << "another recorder is another trace";
+  path.setTraceRecorder(first);
+  sendThree();
+  EXPECT_EQ(log.errors().size(), 3u) << "attached again";
+
+  std::optional<run::TraceRecorder> sameAddress;
+  for (const size_t reported : {4u, 5u})
+  {
+    path.setTraceRecorder(nullptr);
+    sameAddress.emplace((directory / "third").string(), run::TraceRecorderOptions{});
+    sameAddress->close();
+    path.setTraceRecorder(std::shared_ptr<run::TraceRecorder>(std::shared_ptr<void>{}, &*sameAddress));
+    sendThree();
+    EXPECT_EQ(log.errors().size(), reported);
+  }
+  path.setTraceRecorder(nullptr);
+  std::filesystem::remove_all(directory);
 }

@@ -14,7 +14,7 @@ Internal architecture and workflow documentation for people *changing* lrvx (not
 
 ## Mental model in one paragraph
 
-lrvx is a C++ engine with a Python module on top. The engine is in `include/lrvx/` and `src/`. The Python module is hand-written pybind11 code in `python/*.h`, compiled into one extension, `lrvx._lrvx`, and wrapped by the pure-Python package in `python/lrvx/`. Most of it wraps the C++ classes directly. The live `Runner` and its hooks go through a small internal C layer in `src/capi/`, which is compiled into the module and is not a public interface. The type stubs in `python/lrvx/_lrvx/` are generated from the built module by `scripts/gen_pyi_stubs.py`, and CI fails when they are out of date. CI is structured fast-fail: the format check runs first, and the builds only start if it passes.
+lrvx is a C++ engine with a Python module on top. The engine is in `include/lrvx/` and `src/`. The Python module is hand-written pybind11 code in `python/*.h`, compiled into one extension, `lrvx._lrvx`, and wrapped by the pure-Python package in `python/lrvx/`. It wraps the C++ classes directly. The type stubs in `python/lrvx/_lrvx/` are generated from the built module by `scripts/gen_pyi_stubs.py`, and CI fails when they are out of date. CI is structured fast-fail: the format check runs first, and the builds only start if it passes.
 
 ## When to update these docs
 

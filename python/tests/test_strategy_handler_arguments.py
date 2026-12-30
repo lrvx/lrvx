@@ -11,7 +11,6 @@ values written down here.
 
 from __future__ import annotations
 
-import _thread
 import functools
 import gc
 import sys
@@ -51,8 +50,15 @@ KINDS = (*FED, "on_queue_position_change", "on_market_position_change")
 Copy = tuple[dict, ...]
 
 
+def read(arg, name: str):
+    """The value of a field. The profit of a position no price was seen for yet
+    is NaN, which is not equal to itself, so it reads as text here."""
+    value = getattr(arg, name)
+    return value if value == value else "NaN"
+
+
 def copies(args: Iterable) -> Copy:
-    return tuple({n: getattr(a, n) for n in FIELDS[type(a)]} for a in args)
+    return tuple({n: read(a, n) for n in FIELDS[type(a)]} for a in args)
 
 
 def nothing(args: Iterable) -> None:
@@ -247,28 +253,32 @@ class HandlerTest(unittest.TestCase):
 
 # The fields of every event of feed() that are not empty. An order_id is
 # the place in s.ids, counted from 1.
-_BOOK = {"symbol_id": 1, "best_bid": 100.0, "best_ask": 102.0, "mid_price": 101.0,
+_BOOK = {"symbol_id": 1, "symbol": "AAA", "best_bid": 100.0, "best_ask": 102.0, "mid_price": 101.0,
          "last_update_ns": T0 + 1, "last_touch_ns": T0 + 1}
 _TRADED = {**_BOOK, "last_trade_price": 101.5, "last_update_ns": T0 + 2}
-_LONG = {**_TRADED, "position": 2.0, "entry_price": 100.0}
+_LONG = {**_TRADED, "position": 2.0, "entry_price": 100.0, "unrealized_pnl": 2.0}
 _BAR = {**_LONG, "last_trade_price": 12.0, "last_update_ns": T0 + 4, "bars_in_position": 1}
-_NO_BID = {"symbol_id": 1, "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
+_NO_BID = {"symbol_id": 1, "symbol": "AAA",
+           "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
            "last_trade_price": 12.0, "position": 2.0, "entry_price": 100.0,
-           "bars_in_position": 1}
-_FLAT = {"symbol_id": 1, "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
+           "unrealized_pnl": -176.0, "bars_in_position": 1}
+_FLAT = {"symbol_id": 1, "symbol": "AAA",
+         "best_ask": 103.0, "last_update_ns": T0 + 6, "last_touch_ns": T0 + 6,
          "last_trade_price": 12.0}
-_EMPTY = {"symbol_id": 1, "last_update_ns": T0 + 8, "last_touch_ns": T0 + 8,
+_EMPTY = {"symbol_id": 1, "symbol": "AAA", "last_update_ns": T0 + 8, "last_touch_ns": T0 + 8,
           "last_trade_price": 12.0}
 LIVE_VALUES = [
     ("on_book_update", _BOOK),
     ("on_touch", _BOOK),
-    ("on_trade", _TRADED, {"symbol": 1, "price": 101.5, "quantity": 3.0, "is_buy": True,
+    ("on_trade", _TRADED, {"symbol": 1, "symbol_name": "AAA",
+                           "price": 101.5, "quantity": 3.0, "is_buy": True,
                            "side": "buy", "timestamp_ns": T0 + 2, "exchange_ts_ns": T0 + 2}),
     ("on_fill", _LONG, {"order_id": 1, "symbol_id": 1, "side": "buy", "order_type": "limit",
                         "status": "PARTIALLY_FILLED", "fill_qty": 2.0, "fill_price": 100.0,
                         "exchange_ts_ns": T0 + 3, "last_fill_at_ns": T0 + 3, "is_maker": True,
                         "fill_role": "maker"}),
-    ("on_bar", _BAR, {"symbol": 1, "bar_type": 1, "bar_type_param": 60, "open": 10.0,
+    ("on_bar", _BAR, {"symbol": 1, "symbol_name": "AAA",
+                      "bar_type": 1, "bar_type_param": 60, "open": 10.0,
                       "high": 14.0, "low": 9.0, "close": 12.0, "volume": 6.0, "buy_volume": 5.0,
                       "start_time_ns": T0, "end_time_ns": T0 + 4, "close_reason": 2}),
     ("on_order_update", _BAR, {"order_id": 2, "symbol_id": 1, "side": "buy",
@@ -286,9 +296,10 @@ LIVE_VALUES = [
                                  "order_type": "limit", "status": "ACCEPTED",
                                  "exchange_ts_ns": T0 + 9}),
     ("on_bar", {**_EMPTY, "last_trade_price": 20.0, "last_update_ns": 0},
-     {"symbol": 1, "open": 20.0, "high": 20.0, "low": 20.0, "close": 20.0}),
+     {"symbol": 1, "symbol_name": "AAA", "open": 20.0, "high": 20.0, "low": 20.0, "close": 20.0}),
     ("on_trade", {**_EMPTY, "last_trade_price": 99.5, "last_update_ns": T0 + 10},
-     {"symbol": 1, "price": 99.5, "quantity": 4.0, "side": "sell", "timestamp_ns": T0 + 10,
+     {"symbol": 1, "symbol_name": "AAA",
+      "price": 99.5, "quantity": 4.0, "side": "sell", "timestamp_ns": T0 + 10,
       "exchange_ts_ns": T0 + 10}),
 ]
 
@@ -320,7 +331,8 @@ class LiveValuesTests(HandlerTest):
     def test_position_kinds(self) -> None:
         """What the second order hears when the bid goes from 100 to its price."""
         now = T0 + 3 * SEC
-        ctx = {"symbol_id": 1, "best_bid": 100.0, "best_ask": 101.0, "mid_price": 100.5,
+        ctx = {"symbol_id": 1, "symbol": "AAA",
+               "best_bid": 100.0, "best_ask": 101.0, "mid_price": 100.5,
                "last_trade_price": 100.0, "last_update_ns": now - SEC // 2,
                "last_touch_ns": now - SEC}
         event = {"symbol_id": 1, "side": "buy", "order_type": "limit", "exchange_ts_ns": now}
@@ -786,7 +798,7 @@ class NestedTests(HandlerTest):
                         self.assertEqual(self.nested_events(outer, inner, treat), expected)
 
     def test_handler_named_like_the_event_it_causes(self) -> None:
-        """The event reaches another strategy. The handler itself is not entered again."""
+        """The event reaches another strategy, or the handler itself once more."""
         for kind in FED:
             for own_runner in (False, True):
                 with self.subTest(kind, own_runner=own_runner):
@@ -796,7 +808,7 @@ class NestedTests(HandlerTest):
                         before = copies(args)
                         number = PRICE[kind](before)
                         seen.append(("a" if self_ is a else "b", number))
-                        if self_ is a:
+                        if self_ is a and number % 1 == 0:
                             name, *event = EVENT[kind](number + 0.5)
                             getattr(target, name)(*event)
                         self.assertEqual(copies(args), before)
@@ -812,8 +824,7 @@ class NestedTests(HandlerTest):
                     second.stop()
                     self.assertEqual(seen, [
                         entry for number in (1.0, 2.0, 3.0)
-                        for entry in (("a", number), ("b", number + 0.5))
-                        if entry[0] == "a" or not own_runner])
+                        for entry in (("a", number), ("a" if own_runner else "b", number + 0.5))])
 
     def test_a_run_started_by_a_handler_of_the_same_name(self) -> None:
         expected = values_of(run_tape)
@@ -857,21 +868,6 @@ class NestedTests(HandlerTest):
         for runner in runners.values():
             runner.stop()
         self.assertEqual(seen, [("first", 1.0), ("second", 2.0)])
-
-    def test_handler_name_that_is_not_interned(self) -> None:
-        """A code object that was unpickled has a string of its own as its name."""
-        numbers: list[float] = []
-
-        def handler(self_, ctx, trade) -> None:
-            numbers.append(trade.price)
-            if trade.price < 3.0:
-                runner.on_trade(1, trade.price + 1, 1.0, True, T0)
-
-        handler.__code__ = handler.__code__.replace(co_name="".join(("on_", "trade")))
-        runner = new_live(type("S", (lrvx.Strategy,), {"on_trade": handler})([1]))
-        send(runner, "on_trade", 1.0)
-        runner.stop()
-        self.assertEqual(numbers, [1.0])
 
     def test_a_run_inside_a_handler(self) -> None:
         for run, kinds in SOURCES.items():
@@ -1154,27 +1150,24 @@ class CallableTests(HandlerTest):
                     run(s)
                     self.assertEqual(seen, expected)
 
-    def test_built_in_function_is_not_called(self) -> None:
+    def test_built_in_function(self) -> None:
         for run in SOURCES:
-            expected = values_of(run)
-            for events_before in (0, 1):
-                with self.subTest(run.__name__, events_before=events_before):
-                    seen: list[tuple[str, Copy]] = []
-                    kept = {kind: deque() for kind in KINDS}
-
-                    def handle(s, kind, *args) -> None:
-                        seen.append((kind, copies(args)))
+            with self.subTest(run.__name__):
+                expected = values_of(run)
+                s = make_strategy(None, ())
+                kept: dict[str, list | dict] = {}
+                for kind in KINDS:
+                    if kind in ("on_book_update", "on_touch"):  # they get one argument
+                        kept[kind] = []
                         setattr(s, kind, kept[kind].append)
-
-                    s = make_strategy(handle)
-                    if not events_before:
-                        for kind in KINDS:
-                            setattr(s, kind, kept[kind].append)
-                    run(s)
-                    first = [next(e for e in expected if e[0] == kind)
-                             for kind in dict.fromkeys(kind for kind, _ in expected)]
-                    self.assertEqual(seen, first if events_before else [])
-                    self.assertEqual([k for k in KINDS if kept[k]], [])
+                    else:
+                        kept[kind] = {}
+                        setattr(s, kind, kept[kind].setdefault)
+                run(s)
+                for kind, args in kept.items():
+                    seen = [(ctx,) for ctx in args] if isinstance(args, list) else args.items()
+                    self.assertEqual([copies(a) for a in seen],
+                                     [e for k, e in expected if k == kind])
 
     def test_not_callable(self) -> None:
         for bad in ("on_start", *FED, "on_stop"):
@@ -1187,20 +1180,6 @@ class CallableTests(HandlerTest):
                     self.assertEqual({m.split(" raised: ")[0] for m in self.log},
                                      {f"lrvx: Strategy.{bad}"})
                     self.log.clear()
-
-    def test_called_on_a_thread_without_python_code(self) -> None:
-        frames: list = []
-        called = threading.Event()
-
-        def on_trade(self_, ctx, trade) -> None:
-            frames.append(sys._getframe().f_back)
-            called.set()
-
-        s = type("S", (lrvx.Strategy,), {"on_trade": on_trade})([1])
-        _thread.start_new_thread(lrvx.Strategy.on_trade,
-                                 (s, lrvx.SymbolContext(), lrvx.TradeData()))
-        self.assertTrue(called.wait(TIMEOUT))
-        self.assertEqual(frames, [None])
 
     def test_strategy_class_with_slots(self) -> None:
         for run in SOURCES:

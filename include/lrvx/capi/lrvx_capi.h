@@ -501,8 +501,7 @@ extern "C"
  * space every other order_type / type field on this page uses (LrvxOrder,
  * LrvxOrderEventData, and the order_type parameter of
  * lrvx_simulated_executor_submit_order[_ex]). Do not reuse these codes to
- * decode any of those. include/lrvx/capi/order_type_names.hpp carries the
- * canonical string tables for both spaces. */
+ * decode any of those. */
 #define LRVX_SIGNAL_TYPE_MARKET 0
 #define LRVX_SIGNAL_TYPE_LIMIT 1
 #define LRVX_SIGNAL_TYPE_STOP_MARKET 2

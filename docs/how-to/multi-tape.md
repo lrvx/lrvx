@@ -202,7 +202,9 @@ tape.replay_tapes(
 
 For a real backtest, hand the merged stream to a `BacktestRunner`
 via `bt.run_tapes([t1, t2])`. Mirrors `bt.run_tape(t)`: single-tape
-input round-trips identically.
+input round-trips identically. When both exchanges list the symbol under
+one name, the strategy orders with `symbol="bybit:BTCUSDT"`, the `Symbol`
+or its id.
 
 ## <a name="cli-view"></a>CLI: `lrvx tape view`
 

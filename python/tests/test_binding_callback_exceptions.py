@@ -1,55 +1,22 @@
 """What the Python binding owes a callback that raises.
 
-Three separate contracts live in this file, all of them about a Python
-exception meeting the C ABI.
+python/callback_guard.h states the policy and docs/bindings/python.md ("When a
+callback raises") says it to the user. Three parts of it are pinned here.
 
-1. A pre-trade gate (RiskManager / KillSwitch / OrderValidator) whose
-   Python callable raises must fail *closed*.
+1. A pre-trade gate (RiskManager / KillSwitch / OrderValidator) whose Python
+   callable raises fails *closed*: a gate that raised did not answer, so the
+   signal is dropped. The description survives too: it is either re-raised out
+   of the call that drove the gate or reported through the binding's error
+   path, `lrvx.set_log_callback`. This file accepts either, and requires one of
+   them.
 
-   Returning 0 (deny) drops the signal entirely; returning 1 (allow) lets
-   it propagate. `include/lrvx/capi/lrvx_capi.h:47` fixes what a call that could
-   not complete has to do:
+2. A strategy callback that raises takes neither the process nor the engine
+   with it: the exception stops at the callback.
 
-       "Exceptions. None escape. The engine underneath is C++ and throws;
-        unwinding out of a frame with C linkage is undefined behaviour, so
-        every function on this page catches. A call that was stopped this
-        way returns its failure value and leaves a description behind:
-        lrvx_last_error_code() and lrvx_last_error_message() report it for
-        the calling thread."
-
-   A gate that raised did not complete, so the two halves of that
-   sentence apply to it: it returns *its failure value*, which for a gate
-   is 0 = deny, and it leaves a description behind. The Python binding
-   exposes no `lrvx_last_error_*` accessor (`grep -n last_error
-   python/*.h python/*.cpp` is empty), so "leaves a description behind"
-   can only reach a Python caller two ways: the exception is re-raised
-   out of the call that drove the gate, or it is reported through the
-   binding's own error path, `lrvx.set_log_callback` (the C API's
-   "Logger -- process-wide log redirection callback"). This file accepts
-   either, and requires one of them.
-
-   Today neither half holds: `python/hook_bindings.h:364` (also `:420`,
-   `:475`) pre-initialises `uint8_t result = 1` and `invokeUnderGil`
-   (`:220`) swallows the exception, so a raising gate returns ALLOW and
-   says nothing.
-
-2. A strategy callback that raises must not take the process or the
-   engine with it. `python/hook_bindings.h:216` states the rule the
-   sibling header does not follow:
-
-       "Exceptions from Python are caught and printed -- propagating them
-        across the C ABI boundary is undefined behaviour."
-
-   `python/strategy_bindings.h` has no `catch` at all, so the nine
-   callbacks registered at `:774-:782` let a Python exception unwind
-   through a C function pointer.
-
-3. `Runner.on_trade` / `on_book_snapshot` / `on_bar`
-   (`python/strategy_bindings.h:2991-:2995`) publish into an EventBus
-   that busy-waits on consumer gating once the ring is full
-   (`include/lrvx/util/eventing/event_bus.h:747`), and they do it holding
-   the GIL. The consumer thread needs the GIL to finish the Python
-   callback that would drain the ring, so the two threads wedge.
+3. `Runner.on_trade` / `on_book_snapshot` / `on_bar` publish into an EventBus
+   that waits for its consumers once the ring is full. The consumer needs the
+   GIL to finish the Python callback that drains the ring, so the publisher
+   must not wait while it holds the GIL.
 
 Every subprocess case runs under a wall-clock timeout so a wedge is
 reported as a failure instead of hanging the suite; a timeout is also the
@@ -124,7 +91,7 @@ class Outcome:
 def drive(body, timeout=DEFAULT_TIMEOUT, marker=MARKER_TEXT):
     """Run `body` against this build in a fresh interpreter.
 
-    Out of process on purpose: an exception crossing the C ABI can abort
+    Out of process on purpose: an exception that unwinds into the engine can abort
     the process or kill a bus consumer, and neither is observable -- nor
     survivable -- from inside the pytest process.
 
@@ -214,12 +181,8 @@ def test_gate_denies_when_the_python_callable_raises(gate, base, method, attach,
                                                      _bt_attach):
     """A gate that raised did not answer, so the signal must be dropped.
 
-    lrvx_capi.h:47 -- "A call that was stopped this way returns its
-    failure value". The failure value of a gate is deny (0), which drops
-    the signal entirely.
-
-    Red today: hook_bindings.h:364/:420/:475 start from `uint8_t result =
-    1` and invokeUnderGil swallows the raise, so the order goes through.
+    A binding that starts from "allowed" and swallows the raise lets the
+    order through.
     """
     outcome = drive(_SYNC_RUNNER_SETUP + f"""
         class Gate(lrvx.{base}):
@@ -255,16 +218,10 @@ def test_gate_denies_when_the_python_callable_raises(gate, base, method, attach,
 def test_gate_exception_is_surfaced(gate, base, method, attach, _bt_attach):
     """Denying silently is half the contract; the description must survive.
 
-    lrvx_capi.h:47 -- the stopped call "leaves a description behind:
-    lrvx_last_error_code() and lrvx_last_error_message() report it for
-    the calling thread." The Python binding exposes neither accessor, so
-    the description has to reach Python either as a re-raise out of the
-    driving call or through set_log_callback, the binding's error path.
-
-    Red today: invokeUnderGil (hook_bindings.h:220) catches
-    py::error_already_set and calls PyErr_Print(), which finds no error
-    set on the thread state -- pybind11 has already stashed it in the
-    exception object -- so nothing is printed, logged or raised.
+    It has to reach Python either as a re-raise out of the driving call or
+    through set_log_callback, the binding's error path. PyErr_Print() is not
+    enough: pybind11 has stashed the error in the exception object, so it finds
+    none on the thread state and prints nothing.
     """
     outcome = drive(_SYNC_RUNNER_SETUP + f"""
         class Gate(lrvx.{base}):
@@ -333,9 +290,9 @@ def test_backtest_gate_denies_when_the_python_callable_raises(gate, base, method
                                                               _attach, bt_attach):
     """The same gate contract on the BacktestRunner attach points.
 
-    BacktestRunner does not go through the C ABI: it wraps
-    lrvx::BacktestRunner directly, so each gate arrives through its own
-    C++ adapter -- PyRiskManagerCxxAdapter, PyKillSwitchCxxAdapter,
+    A live runner takes the gates as functions, BacktestRunner as the
+    engine's interfaces, so here each gate arrives through its own C++
+    adapter -- PyRiskManagerCxxAdapter, PyKillSwitchCxxAdapter,
     PyOrderValidatorCxxAdapter (hook_bindings.h). Three adapters, three
     `= false` defaults, so all three are pinned here and not just the
     risk manager: the kill switch and the validator have their own
@@ -480,9 +437,8 @@ def test_gate_denies_when_the_callable_returns_a_non_bool(gate, base, method,
                                                           value_id, value):
     """An answer that is not a bool is not an answer.
 
-    The trampolines declare a `bool` return, so pybind11 casts strictly
-    and a value it cannot convert raises -- which lands on rule 2 and
-    denies. A bridge that instead treated "anything that is not literally
+    The answer is cast to `bool` strictly, and a value that is not one
+    raises -- which lands on rule 2 and denies. A bridge that instead treated "anything that is not literally
     False" as allow would let None, "" and a bare object through.
     """
     outcome = drive(_SYNC_RUNNER_SETUP + f"""
@@ -506,6 +462,26 @@ def test_gate_denies_when_the_callable_returns_a_non_bool(gate, base, method,
         f"a {gate} answering {value} is not answering a bool and must deny; "
         f"{outcome.payload.get('alive')} signal(s) got through\n"
         f"{outcome.describe()}")
+
+
+@pytest.mark.parametrize("value", ["None", "''", "object()"])
+@pytest.mark.parametrize("gate,base,method,_attach,bt_attach", GATES,
+                         ids=[g[0] for g in GATES])
+def test_backtest_gate_denies_when_the_callable_returns_a_non_bool(gate, base, method, _attach,
+                                                                   bt_attach, value):
+    outcome = drive(_BACKTEST_GATE_SETUP + f"""
+        class Gate(lrvx.{base}):
+            def {method}(self, sig):
+                fired[0] += 1
+                return {value}
+
+        bt.{bt_attach}(Gate())
+    """ + _BACKTEST_GATE_RUN)
+
+    assert not outcome.timed_out, outcome.describe()
+    assert outcome.returncode == 0, outcome.describe()
+    assert outcome.payload.get("fired", 0) >= 1, outcome.describe()
+    assert outcome.payload.get("alive") == 0, outcome.describe()
 
 
 @pytest.mark.parametrize("gate,base,method,attach,_bt_attach", GATES,
@@ -1006,24 +982,16 @@ assert len(STRATEGY_CALLBACKS) == 10, "one case per callback slot"
 
 @pytest.mark.parametrize("callback,body", STRATEGY_CALLBACKS,
                          ids=[c[0] for c in STRATEGY_CALLBACKS])
-def test_strategy_callback_that_raises_does_not_cross_the_c_boundary(callback, body):
+def test_strategy_callback_that_raises_does_not_reach_the_engine(callback, body):
     """Each of the ten bridge callbacks must contain its own exception.
-
-    hook_bindings.h:216 states the rule for the sibling header:
-    "Exceptions from Python are caught and printed -- propagating them
-    across the C ABI boundary is undefined behaviour."
-    strategy_bindings.h has no catch (`grep -c catch` is 0).
 
     Three things are pinned per callback:
       * the process survives (returncode 0, no abort, no wedge);
       * the engine survives -- the bridge contains the exception at the
         callback, so the run is not torn down and the strategy keeps
-        getting events. This is the observable proof that nothing
-        unwound through C linkage: an engine that stops mid-run is
-        indistinguishable from one whose C++ frames were unwound past;
-      * the exception is carried out, not dropped: it reaches Python
-        either as a re-raise out of the driving call or through
-        set_log_callback.
+        getting events;
+      * the exception is reported through set_log_callback and does not
+        come out of the driving call.
 
     `fired` is asserted first so a case that never reached the callback
     fails loudly instead of passing vacuously.
@@ -1041,10 +1009,10 @@ def test_strategy_callback_that_raises_does_not_cross_the_c_boundary(callback, b
         f"the engine stopped reaching the strategy after {callback} raised: "
         f"the exception tore the run down instead of being contained at the "
         f"bridge and reported out of band\n{outcome.describe()}")
-    assert outcome.surfaced(MARKER_TEXT), (
-        f"the exception from {callback} was swallowed: not re-raised out of "
-        f"the driving call and not reported through set_log_callback\n"
-        f"{outcome.describe()}")
+    assert outcome.payload["raised"] == "", (
+        f"the exception from {callback} came out of the driving call\n{outcome.describe()}")
+    assert outcome.reports(MARKER_TEXT), (
+        f"the exception from {callback} was not reported\n{outcome.describe()}")
     if "depth_at_raise" in outcome.extra:
         # Only the drivers that can arrange it report this. A non-zero
         # depth means another guarded callback was on the stack and would
@@ -1103,16 +1071,6 @@ def test_threaded_callback_runs_holding_the_gil():
     Python threads churn objects, and 8k trades go through. A thread
     touching CPython without the GIL corrupts refcounts here; the
     process aborts, or wedges and the timeout reports it.
-
-    What this does *not* prove on its own is that
-    PyStrategyHost::dispatch is the frame doing the acquiring. Every one
-    of the ten callbacks reaches Python through PYBIND11_OVERRIDE,
-    which opens with `pybind11::gil_scoped_acquire gil;`
-    (pybind11/pybind11.h:3847), and error_already_set acquires in its
-    own destructor, so removing dispatch's acquire leaves no observable
-    trace from Python. The assertion here is the outcome -- every event
-    delivered, interpreter intact -- which is what a reader of this file
-    can actually check.
     """
     outcome = drive("""
         import threading
@@ -1289,3 +1247,86 @@ def test_publish_below_the_ring_completes(feed, call):
     assert not outcome.timed_out, outcome.describe()
     assert outcome.returncode == 0, outcome.describe()
     assert outcome.payload.get("alive", 0) >= n, outcome.describe()
+
+
+# ── on_signal watches the orders and does not decide about them ──────
+
+_ORDERS_SETUP = """
+        reg = lrvx.SymbolRegistry()
+        sym = reg.add_symbol("test", "BTC", 0.01)
+
+        class S(lrvx.Strategy):
+            def on_trade(self, ctx, trade):
+                self.emit_market_buy(1, 1.0)
+                alive[0] += 1
+
+        def watch(signal):
+            fired[0] += 1
+            raise RuntimeError(MARKER)
+"""
+
+
+@pytest.mark.parametrize("on_signal", ["watch", "None"])
+@pytest.mark.parametrize("threaded", [False, True])
+def test_the_order_goes_on_whatever_on_signal_does(threaded, on_signal):
+    """Two orders of a handler and one emitted by the thread that feeds the runner."""
+    outcome = drive(_ORDERS_SETUP + f"""
+        extra["submitted"] = []
+
+        class Takes(lrvx.Executor):
+            def submit(self, order):
+                extra["submitted"].append(order.id)
+
+        runner = lrvx.Runner(reg, {on_signal}, threaded={threaded})
+        runner.set_executor(Takes())
+        strategy = S([sym])
+        runner.add_strategy(strategy)
+        runner.start()
+        try:
+            runner.on_trade(sym, 100.0, 1.0, True, 1_000)
+            runner.on_trade(sym, 100.0, 1.0, True, 2_000)
+            runner.drain()
+            extra["emitted"] = strategy.emit_market_buy(1, 1.0)
+        except BaseException as exc:
+            raised[0] = repr(exc)
+        runner.stop()
+        report()
+    """)
+
+    assert not outcome.timed_out, outcome.describe()
+    assert outcome.returncode == 0, outcome.describe()
+    assert outcome.payload["raised"] == "", outcome.describe()
+    assert outcome.payload["alive"] == 2, outcome.describe()
+    assert len(outcome.extra["submitted"]) == 3, outcome.describe()
+    assert outcome.extra["submitted"][-1] == outcome.extra["emitted"]
+    expected = 3 if on_signal == "watch" else 0
+    assert outcome.payload["fired"] == expected, outcome.describe()
+    assert [level for level, _ in outcome.reports(MARKER_TEXT)] == [LOG_LEVEL_ERROR] * expected
+    assert len(outcome.log) == expected, outcome.describe()
+
+
+@pytest.mark.parametrize("on_signal", ["watch", "None"])
+def test_the_order_of_a_session_goes_on_whatever_on_signal_does(on_signal):
+    outcome = drive(_ORDERS_SETUP + f"""
+        bt = lrvx.BacktestRunner(reg, 0.0, 10_000.0)
+        strategy = S([sym])
+        bt.set_strategy(strategy)
+        bt.begin_session({on_signal})
+        try:
+            for i in range(3):
+                bt.session_trade(1, 100.0, 1.0, True, 1_000 + i)
+            extra["position"] = strategy.position()
+        except BaseException as exc:
+            raised[0] = repr(exc)
+        bt.end_session()
+        report()
+    """)
+
+    assert not outcome.timed_out, outcome.describe()
+    assert outcome.returncode == 0, outcome.describe()
+    assert outcome.payload["raised"] == "", outcome.describe()
+    assert outcome.payload["alive"] == 3, outcome.describe()
+    assert outcome.extra["position"] == 3.0, outcome.describe()
+    expected = 3 if on_signal == "watch" else 0
+    assert outcome.payload["fired"] == expected, outcome.describe()
+    assert [level for level, _ in outcome.reports(MARKER_TEXT)] == [LOG_LEVEL_ERROR] * expected

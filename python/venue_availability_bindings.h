@@ -44,7 +44,7 @@ inline lrvx::OutageType parseOutageType(const std::string& s)
 
 inline void bindVenueAvailability(py::module_& m)
 {
-  py::class_<lrvx::VenueAvailability>(m, "VenueAvailability")
+  py::class_<lrvx::VenueAvailability, std::shared_ptr<lrvx::VenueAvailability>>(m, "VenueAvailability")
       .def(py::init<>())
       .def(
           "schedule_outage",

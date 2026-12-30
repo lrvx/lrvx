@@ -12,15 +12,24 @@
 
 #include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/run/run_format_v1.h"
+#include "support/captured_log.h"
+#include "support/file_size_cap.h"
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace
 {
@@ -30,6 +39,22 @@ std::filesystem::path makeTmp(const std::string& tag)
   auto p = std::filesystem::temp_directory_path() / ("lrvx_run_test_" + tag);
   std::filesystem::remove_all(p);
   return p;
+}
+
+// Whether each segment of the trace says that its records are in time order.
+std::map<lrvx::run::RecordKind, bool> sortedSegmentsOf(const std::filesystem::path& root)
+{
+  std::map<lrvx::run::RecordKind, bool> sorted;
+  const lrvx::run::TraceReader reader(root.string());
+  for (const auto& segment : reader.manifest().segments)
+  {
+    lrvx::run::RunSegmentHeader header;
+    std::ifstream in(root / segment.name, std::ios::binary);
+    in.read(reinterpret_cast<char*>(&header), sizeof(header));
+    EXPECT_TRUE(in.good()) << segment.name;
+    sorted[segment.record_kind] = header.isSorted();
+  }
+  return sorted;
 }
 
 }  // namespace
@@ -380,3 +405,376 @@ TEST(RunTrace, ARecordFromBeforeTheHighHalfReadsItsLowHalf)
   EXPECT_EQ(offsetof(lrvx::run::SignalRecord, signal_id), 16u);
   EXPECT_EQ(offsetof(lrvx::run::SignalRecord, signal_id_hi), 40u);
 }
+
+// The records have parts of different lengths, so one written into another
+// would not read back, and the reader checks the sum of each.
+TEST(RunTrace, RecordsWrittenFromSeveralThreadsAreAllThereOnce)
+{
+  using namespace lrvx::run;
+  constexpr uint64_t kThreads = 4;
+  constexpr uint64_t kEach = 500;
+  const auto tmp = makeTmp("threads");
+  const auto nameOf = [](uint64_t id)
+  { return "signal-" + std::string(id % 7, 'x') + std::to_string(id); };
+  {
+    TraceRecorder rec(tmp.string(), {});
+    std::atomic<uint64_t> ready{0};
+    std::vector<std::thread> threads;
+    for (uint64_t t = 0; t < kThreads; ++t)
+    {
+      threads.emplace_back(
+          [&, t]
+          {
+            ready.fetch_add(1);
+            while (ready.load() < kThreads)
+            {
+            }
+            for (uint64_t id = t * kEach + 1; id <= (t + 1) * kEach; ++id)
+            {
+              const std::string name = nameOf(id);
+              SignalView signal;
+              signal.run_ts_ns = static_cast<int64_t>(id);
+              signal.signal_id = id;
+              signal.name = name;
+              signal.symbol_ids.assign(id % 3, static_cast<uint32_t>(id));
+              rec.writeSignal(signal);
+              OrderEventView order;
+              order.run_ts_ns = static_cast<int64_t>(id);
+              order.order_id = id;
+              order.reason = name;
+              rec.writeOrderEvent(order);
+              FillView fill;
+              fill.run_ts_ns = static_cast<int64_t>(id);
+              fill.fill_id = id;
+              rec.writeFill(fill);
+            }
+            rec.addTapeRef({.path = "tape-" + std::to_string(t)});
+          });
+    }
+    for (auto& thread : threads)
+    {
+      thread.join();
+    }
+    rec.close();
+  }
+
+  std::set<uint64_t> everyId;
+  for (uint64_t id = 1; id <= kThreads * kEach; ++id)
+  {
+    everyId.insert(id);
+  }
+  TraceReader reader(tmp.string());
+  EXPECT_EQ(reader.manifest().tape_refs.size(), kThreads);
+  EXPECT_EQ(reader.manifest().segments.size(), 3u);
+  for (const auto& segment : reader.manifest().segments)
+  {
+    EXPECT_EQ(segment.event_count, everyId.size()) << segment.name;
+  }
+
+  std::set<uint64_t> ids;
+  const auto signals = reader.readAllSignals();
+  for (const auto& signal : signals)
+  {
+    ids.insert(signal.signal_id);
+    EXPECT_EQ(signal.name, nameOf(signal.signal_id));
+    EXPECT_EQ(signal.symbol_ids,
+              std::vector<uint32_t>(signal.signal_id % 3, signal.signal_id));
+  }
+  EXPECT_EQ(signals.size(), everyId.size());
+  EXPECT_EQ(ids, everyId);
+
+  ids.clear();
+  const auto orders = reader.readAllOrderEvents();
+  for (const auto& order : orders)
+  {
+    ids.insert(order.order_id);
+    EXPECT_EQ(order.reason, nameOf(order.order_id));
+  }
+  EXPECT_EQ(orders.size(), everyId.size());
+  EXPECT_EQ(ids, everyId);
+
+  ids.clear();
+  const auto fills = reader.readAllFills();
+  for (const auto& fill : fills)
+  {
+    ids.insert(fill.fill_id);
+  }
+  EXPECT_EQ(fills.size(), everyId.size());
+  EXPECT_EQ(ids, everyId);
+  std::filesystem::remove_all(tmp);
+}
+
+TEST(RunTrace, ASegmentIsMarkedSortedOnlyWhenItsTimesNeverWentBack)
+{
+  using namespace lrvx::run;
+  struct Case
+  {
+    std::vector<int64_t> times;
+    bool sorted;
+  };
+  for (const auto& [times, sorted] : {Case{{10}, true}, Case{{-5, 10}, true},
+                                      Case{{10, 10, 11}, true}, Case{{10, 9}, false},
+                                      Case{{10, 30, 20, 40, 50}, false}})
+  {
+    SCOPED_TRACE(testing::PrintToString(times));
+    const auto tmp = makeTmp("sorted");
+    {
+      TraceRecorder rec(tmp.string(), {});
+      for (const int64_t time : times)
+      {
+        SignalView signal;
+        signal.run_ts_ns = time;
+        rec.writeSignal(signal);
+      }
+    }
+    EXPECT_EQ(sortedSegmentsOf(tmp), (std::map<RecordKind, bool>{{RecordKind::Signal, sorted}}));
+    std::filesystem::remove_all(tmp);
+  }
+}
+
+// Each kind of record has a segment of its own, and its times are compared
+// with each other only.
+TEST(RunTrace, EachSegmentIsMarkedByItsOwnTimes)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("sorted_each");
+  {
+    TraceRecorder rec(tmp.string(), {});
+    for (const int64_t time : {30, 20})
+    {
+      SignalView signal;
+      signal.run_ts_ns = time;
+      rec.writeSignal(signal);
+    }
+    for (const int64_t time : {1, 2})
+    {
+      OrderEventView order;
+      order.run_ts_ns = time;
+      rec.writeOrderEvent(order);
+    }
+    FillView fill;
+    fill.run_ts_ns = 1;
+    rec.writeFill(fill);
+  }
+  EXPECT_EQ(sortedSegmentsOf(tmp),
+            (std::map<RecordKind, bool>{{RecordKind::Signal, false},
+                                        {RecordKind::OrderEvent, true},
+                                        {RecordKind::Fill, true}}));
+  std::filesystem::remove_all(tmp);
+}
+
+#ifndef _WIN32
+
+namespace
+{
+
+std::string errorOf(const std::function<void()>& call)
+{
+  try
+  {
+    call();
+  }
+  catch (const std::runtime_error& error)
+  {
+    return error.what();
+  }
+  return {};
+}
+
+}  // namespace
+
+TEST(RunTrace, AFullDiskIsReportedByTheWritesAndByClose)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("full_disk");
+  TraceRecorder rec(tmp.string(), {});
+  OrderEventView order;
+  order.order_id = 7;
+  rec.writeOrderEvent(order);
+  const auto write = [&rec]
+  { rec.writeSignal({.run_ts_ns = 1, .name = "limit"}); };
+  std::string error;
+  size_t accepted = 0;
+  {
+    const lrvx::test_support::FileSizeCap full(4096);
+    ASSERT_TRUE(full.set());
+    for (; accepted < 10'000 && error.empty(); ++accepted)
+    {
+      error = errorOf(write);
+    }
+    EXPECT_NE(error.find("signals-000000.bin"), std::string::npos) << error;
+    EXPECT_EQ(errorOf(write), error) << "the next record is lost as well";
+  }
+
+  EXPECT_EQ(errorOf([&rec]
+                    { rec.close(); }),
+            error);
+
+  TraceReader reader(tmp.string());
+  const auto orders = reader.readAllOrderEvents();
+  ASSERT_EQ(orders.size(), 1u) << "the other files are complete";
+  EXPECT_EQ(orders[0].order_id, 7u);
+  const size_t frame = sizeof(lrvx::replay::FrameHeader) + signalFrameSize(5, 0, 0);
+  const size_t fits = (4096 - sizeof(RunSegmentHeader)) / frame;
+  ASSERT_LT(fits, accepted);
+  EXPECT_EQ(reader.readAllSignals().size(), fits);
+  std::filesystem::remove_all(tmp);
+}
+
+// Every record that is whole in the file is read back, wherever the disk ran
+// out, and nothing of the record that was cut.
+TEST(RunTrace, WhatWasWrittenBeforeTheDiskWasFullCanBeRead)
+{
+  using namespace lrvx::run;
+  constexpr uint64_t kFrame = sizeof(lrvx::replay::FrameHeader) + sizeof(FillRecord);
+  constexpr uint64_t kHeader = sizeof(RunSegmentHeader);
+  constexpr uint64_t kRecords = 3'000;
+  // With a full buffer behind the first records, and without one.
+  for (const uint64_t whole : {uint64_t{0}, uint64_t{1}, uint64_t{5}, uint64_t{1'500}})
+  {
+    for (const uint64_t rest : {uint64_t{0}, uint64_t{1}, uint64_t{12}, uint64_t{20}, kFrame - 1})
+    {
+      const uint64_t room = kHeader + whole * kFrame + rest;
+      SCOPED_TRACE(room);
+      const auto tmp = makeTmp("full_disk_room");
+      TraceRecorder rec(tmp.string(), {});
+      std::string error;
+      {
+        const lrvx::test_support::FileSizeCap full(room);
+        ASSERT_TRUE(full.set());
+        for (uint64_t id = 1; id <= kRecords; ++id)
+        {
+          errorOf([&]
+                  { rec.writeFill({.run_ts_ns = static_cast<int64_t>(1000 + id), .fill_id = id}); });
+        }
+        error = errorOf([&rec]
+                        { rec.close(); });
+      }
+      EXPECT_FALSE(error.empty());
+      // The second call has the manifest to write, if it did not fit before.
+      const bool noManifest = error.find("cannot write manifest") != std::string::npos;
+      EXPECT_EQ(errorOf([&rec]
+                        { rec.close(); })
+                        .find("fills-000000.bin") != std::string::npos,
+                noManifest);
+      EXPECT_EQ(std::filesystem::file_size(tmp / "manifest.json") > room, noManifest);
+      EXPECT_EQ(errorOf([&rec]
+                        { rec.close(); }),
+                "");
+
+      TraceReader reader(tmp.string());
+      const auto fills = reader.readAllFills();
+      ASSERT_EQ(fills.size(), whole);
+      for (uint64_t i = 0; i < whole; ++i)
+      {
+        ASSERT_EQ(fills[i].fill_id, i + 1);
+      }
+      ASSERT_EQ(reader.manifest().segments.size(), 1u);
+      const auto& segment = reader.manifest().segments[0];
+      EXPECT_EQ(segment.event_count, whole);
+      EXPECT_EQ(segment.first_event_ns, whole == 0 ? 0 : 1001);
+      EXPECT_EQ(segment.last_event_ns, whole == 0 ? 0 : static_cast<int64_t>(1000 + whole));
+      EXPECT_EQ(segment.size_bytes, kHeader + whole * kFrame);
+      EXPECT_EQ(std::filesystem::file_size(tmp / segment.name), segment.size_bytes);
+      std::filesystem::remove_all(tmp);
+    }
+  }
+}
+
+// The records are still in the buffer of the file when the writes return.
+TEST(RunTrace, RecordsLostFromTheBufferAreReportedByClose)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("full_disk_at_close");
+  TraceRecorder rec(tmp.string(), {});
+  for (uint64_t id = 1; id <= 20; ++id)
+  {
+    rec.writeFill({.run_ts_ns = id == 20 ? 0 : 1, .fill_id = id});
+  }
+
+  std::string error;
+  {
+    const lrvx::test_support::FileSizeCap full(1000);
+    ASSERT_TRUE(full.set());
+    error = errorOf([&rec]
+                    { rec.close(); });
+  }
+
+  EXPECT_NE(error.find("fills-000000.bin"), std::string::npos) << error;
+  EXPECT_LT(std::filesystem::file_size(tmp / "manifest.json"), 1000u);
+  EXPECT_EQ(TraceReader(tmp.string()).readAllFills().size(),
+            (1000 - sizeof(RunSegmentHeader)) /
+                (sizeof(lrvx::replay::FrameHeader) + sizeof(FillRecord)));
+  EXPECT_EQ(sortedSegmentsOf(tmp), (std::map<RecordKind, bool>{{RecordKind::Fill, true}}))
+      << "the record that was out of order is lost";
+  std::filesystem::remove_all(tmp);
+}
+
+// Everything that was accepted is whole in the file. When the file cannot be
+// opened at first, the next close() finishes it.
+TEST(RunTrace, ARecordLostAloneIsReportedByCloseUntilTheFileIsFinished)
+{
+  using namespace lrvx::run;
+  const std::string reason(100'000, 'x');
+  for (const bool away : {false, true})
+  {
+    SCOPED_TRACE(away);
+    const auto tmp = makeTmp("full_disk_one_record");
+    TraceRecorder rec(tmp.string(), {});
+    rec.writeOrderEvent({.order_id = 1});
+    std::string error;
+    {
+      const lrvx::test_support::FileSizeCap full(1000);
+      ASSERT_TRUE(full.set());
+      error = errorOf([&]
+                      { rec.writeOrderEvent({.order_id = 2, .reason = reason}); });
+    }
+    ASSERT_FALSE(error.empty());
+    const auto close = [&rec]
+    { rec.close(); };
+
+    if (away)
+    {
+      const auto file = tmp / "orders-000000.bin";
+      std::filesystem::rename(file, tmp / "away");
+      EXPECT_EQ(errorOf(close), error);
+      std::filesystem::rename(tmp / "away", file);
+    }
+    EXPECT_EQ(errorOf(close), error);
+    EXPECT_EQ(errorOf(close), "");
+
+    const auto orders = TraceReader(tmp.string()).readAllOrderEvents();
+    ASSERT_EQ(orders.size(), 1u);
+    EXPECT_EQ(orders[0].order_id, 1u);
+    std::filesystem::remove_all(tmp);
+  }
+}
+
+TEST(RunTrace, AManifestThatIsNotWrittenIsAnErrorAndTheDestructorLogsIt)
+{
+  using lrvx::test_support::CapturedLog;
+  using lrvx::test_support::FileSizeCap;
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("full_disk_manifest");
+  const CapturedLog log;
+  {
+    TraceRecorder closed((tmp / "closed").string(), {});
+    auto dropped = std::make_unique<TraceRecorder>((tmp / "dropped").string(),
+                                                   TraceRecorderOptions{});
+    const FileSizeCap full(10);
+    ASSERT_TRUE(full.set());
+    EXPECT_NE(errorOf([&closed]
+                      { closed.close(); })
+                  .find("cannot write manifest"),
+              std::string::npos);
+    dropped.reset();
+  }
+
+  EXPECT_NO_THROW(TraceReader((tmp / "closed").string())) << "the destructor tried again";
+  const auto errors = log.errors();
+  EXPECT_EQ(CapturedLog::mentioning(errors, "cannot write manifest"), 1u);
+  EXPECT_EQ(CapturedLog::mentioning(errors, "dropped"), 1u);
+  std::filesystem::remove_all(tmp);
+}
+
+#endif

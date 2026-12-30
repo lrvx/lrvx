@@ -1,8 +1,7 @@
 """Regression test: BacktestRunner.run_ohlcv must not re-guess the unit of
 its `ts` array.
 
-`ts` is nanoseconds by contract -- the same contract
-lrvx_backtest_runner_run_ohlcv's timestamps_ns C ABI parameter documents.
+`ts` is nanoseconds by contract.
 The Python binding used to run every value through normalizeTs(), the same
 magnitude-based seconds/ms/us/ns guess run_csv legitimately uses for a
 raw, genuinely-unit-less CSV column. Any ts under 1e12 -- an ordinary

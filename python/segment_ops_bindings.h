@@ -5,12 +5,14 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include "bindings_common.h"
+#include "last_error.h"
 
-#include "lrvx/capi/lrvx_capi.h"
 #include "lrvx/replay/ops/partitioner.h"
 #include "lrvx/replay/ops/segment_ops.h"
 #include "lrvx/replay/ops/validator.h"
 
+#include <exception>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
@@ -28,6 +30,40 @@ inline CompressionType parseCompression(const std::string& s)
   return parseChoice<CompressionType>("compression", s.empty() ? std::string("none") : s,
                                       {{"none", CompressionType::None},
                                        {"lz4", CompressionType::LZ4}});
+}
+
+inline WriterConfig writerFor(const std::string& outputPath)
+{
+  const std::filesystem::path out(outputPath);
+  WriterConfig config;
+  config.output_dir = out.parent_path();
+  config.output_filename = out.filename().string();
+  return config;
+}
+
+// Runs an operation that answers False or 0 when it fails and leaves the reason
+// where lrvx.last_error() reads it. The record is per thread, and releasing
+// the GIL does not change threads.
+template <typename Operation>
+auto withLastError(const char* name, Operation&& operation)
+{
+  lrvx::clearLastError();
+  py::gil_scoped_release release;
+  std::string error;
+  decltype(operation(error)) result{};
+  try
+  {
+    result = operation(error);
+  }
+  catch (const std::exception& e)
+  {
+    error = e.what();
+  }
+  if (!error.empty())
+  {
+    lrvx::noteLastError(std::string(name) + ": " + error);
+  }
+  return result;
 }
 
 inline SplitMode parseSplitMode(const std::string& s)
@@ -356,17 +392,18 @@ inline void bindSegmentOps(py::module_& m)
       [](const std::string& inputPath, const std::string& outputPath,
          const std::string& compression)
       {
-        // The three below go through the C API, which leaves the reason for
-        // a False or a 0 where lrvx.last_error() reads it. The record is per
-        // thread and releasing the GIL does not change threads.
-        const uint8_t codec = parseCompression(compression) == CompressionType::LZ4 ? 1 : 0;
-        bool ok;
-        lrvx_clear_last_error();
-        {
-          py::gil_scoped_release release;
-          ok = lrvx_segment_recompress(inputPath.c_str(), outputPath.c_str(), codec) != 0;
-        }
-        return ok;
+        const CompressionType codec = parseCompression(compression);
+        return withLastError("recompress",
+                             [&](std::string& error)
+                             {
+                               const bool ok =
+                                   SegmentOps::recompress(inputPath, outputPath, codec, &error);
+                               if (!ok && error.empty())
+                               {
+                                 error = "failed";
+                               }
+                               return ok;
+                             });
       },
       py::arg("input_path"), py::arg("output_path"), py::arg("compression") = "lz4");
 
@@ -375,15 +412,13 @@ inline void bindSegmentOps(py::module_& m)
       [](const std::string& inputPath, const std::string& outputPath,
          std::vector<uint32_t> symbols)
       {
-        uint64_t count;
-        lrvx_clear_last_error();
-        {
-          py::gil_scoped_release release;
-          count = lrvx_segment_extract_symbols(inputPath.c_str(), outputPath.c_str(),
-                                               symbols.data(),
-                                               static_cast<uint32_t>(symbols.size()));
-        }
-        return count;
+        const std::set<uint32_t> wanted(symbols.begin(), symbols.end());
+        return withLastError("extract_symbols",
+                             [&](std::string& error)
+                             {
+                               return SegmentOps::extractSymbols(inputPath, outputPath, wanted,
+                                                                 writerFor(outputPath), &error);
+                             });
       },
       py::arg("input_path"), py::arg("output_path"), py::arg("symbols"));
 
@@ -392,14 +427,13 @@ inline void bindSegmentOps(py::module_& m)
       [](const std::string& inputPath, const std::string& outputPath,
          int64_t fromNs, int64_t toNs)
       {
-        uint64_t count;
-        lrvx_clear_last_error();
-        {
-          py::gil_scoped_release release;
-          count = lrvx_segment_extract_time_range(inputPath.c_str(), outputPath.c_str(), fromNs,
-                                                  toNs);
-        }
-        return count;
+        return withLastError("extract_time_range",
+                             [&](std::string& error)
+                             {
+                               return SegmentOps::extractTimeRange(inputPath, outputPath, fromNs,
+                                                                   toNs, writerFor(outputPath),
+                                                                   nullptr, &error);
+                             });
       },
       py::arg("input_path"), py::arg("output_path"),
       py::arg("from_ns"), py::arg("to_ns"));

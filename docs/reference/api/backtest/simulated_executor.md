@@ -190,6 +190,7 @@ becomes `Uniform` over `[base - jitter, base + jitter]`.
 ### Venue availability and rate limits
 
 ```cpp
+void setVenueAvailability(std::shared_ptr<VenueAvailability> availability);
 void setVenueAvailability(VenueAvailability* availability);  // nullptr disables
 VenueAvailability* venueAvailability() noexcept;
 
@@ -198,6 +199,10 @@ void clearRateLimitPolicy();
 bool hasRateLimitPolicy() const noexcept;
 RateLimitPolicy& rateLimitPolicy();
 ```
+
+The executor reads the schedule for as long as it runs. A `shared_ptr` keeps the schedule alive; a
+plain pointer has to outlive the executor. `VenueStack::sharedVenue()` is the schedule of a stack,
+ready to be shared.
 
 Submit, cancel and replace issued while the venue does not take them wait, and are sent on in the
 order they were made at the first event of the market after the outage. Market-data callbacks

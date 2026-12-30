@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <optional>
+#include <string>
 
 namespace lrvx
 {
@@ -50,6 +51,8 @@ struct SymbolContext
   Price lastTradePrice{};
   int64_t lastUpdateNs{0};
   SymbolId symbolId{0};
+  // As registered, for the symbols the strategy is subscribed to.
+  std::string symbolName;
 
   SymbolContext() : book(Price::fromDouble(0.01)) {}
   SymbolContext(Price tickSize) : book(tickSize) {}
@@ -106,14 +109,23 @@ struct SymbolContext
     return posQty * (markPx - entryPx);
   }
 
+  // Marked at the mid of the touch, or at the last trade while a side has no
+  // quote. Empty with neither.
   [[nodiscard]] std::optional<double> unrealizedPnl() const noexcept
   {
-    auto midOpt = mid();
-    if (!midOpt)
+    if (position.isZero())
+    {
+      return 0.0;
+    }
+    if (const auto mid = touchMid())
+    {
+      return unrealizedPnl(*mid);
+    }
+    if (lastTradePrice.isZero())
     {
       return std::nullopt;
     }
-    return unrealizedPnl(*midOpt);
+    return unrealizedPnl(lastTradePrice);
   }
 
   bool isLong() const noexcept { return position.raw() > 0; }

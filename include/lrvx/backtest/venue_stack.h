@@ -79,6 +79,8 @@ class VenueStack
   FeeSchedule& fees() noexcept { return *_fees; }
   FundingSchedule& funding() noexcept { return *_funding; }
   VenueAvailability& venue() noexcept { return *_venue; }
+  // The same schedule, for an owner that may outlive the stack.
+  const std::shared_ptr<VenueAvailability>& sharedVenue() const noexcept { return _venue; }
   // RateLimitPolicy is owned here but already attached to the
   // executor; expose it for inspection / tuning.
   const RateLimitPolicy& rateLimits() const noexcept { return _rateLimits; }
@@ -103,7 +105,7 @@ class VenueStack
     std::unique_ptr<LiquidationEngine> liquidation;
     std::unique_ptr<FeeSchedule> fees;
     std::unique_ptr<FundingSchedule> funding;
-    std::unique_ptr<VenueAvailability> venue;
+    std::shared_ptr<VenueAvailability> venue;
     RateLimitPolicy rateLimits;
     std::string venueName;
   };
@@ -124,7 +126,7 @@ class VenueStack
   std::unique_ptr<LiquidationEngine> _liquidation;
   std::unique_ptr<FeeSchedule> _fees;
   std::unique_ptr<FundingSchedule> _funding;
-  std::unique_ptr<VenueAvailability> _venue;
+  std::shared_ptr<VenueAvailability> _venue;
   RateLimitPolicy _rateLimits;
   std::string _venueName;
 };
