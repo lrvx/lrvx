@@ -115,26 +115,9 @@ class PyWalkForwardRunner
 
     lrvx::WalkForwardRunner wfr(_bcfg, _wcfg);
 
-    // Keep strategies and their hosts alive across the whole walk-forward
-    // run. Each call holds a Python ref so on_trade etc. on the wrapped
-    // object stay valid until run() returns. A host is the
-    // strategy that the engine uses.
-    std::vector<py::object> aliveStrategies;
-    std::vector<std::unique_ptr<PyStrategyHost>> aliveHosts;
-    uint32_t hostId = 1;
-    wfr.setStrategyFactory(
-        [this, &aliveStrategies, &aliveHosts, &hostId](std::size_t foldIdx)
-            -> lrvx::IStrategy*
-        {
-          py::gil_scoped_acquire gil;
-          py::object pyStrat = _factory(foldIdx);
-          auto* strat = pyStrat.cast<PyStrategyBase*>();
-          auto host = std::make_unique<PyStrategyHost>(strat, _reg, hostId++, false);
-          lrvx::IStrategy* iface = host.get();
-          aliveStrategies.push_back(std::move(pyStrat));
-          aliveHosts.push_back(std::move(host));
-          return iface;
-        });
+    CurrentStrategy current;
+    wfr.setStrategyFactory([&](std::size_t foldIdx)
+                           { return nextStrategy(current, foldIdx); });
 
     auto folds = wfr.run(bars);
     return foldsToList(folds);
@@ -198,28 +181,41 @@ class PyWalkForwardRunner
 
     lrvx::WalkForwardRunner wfr(_bcfg, _wcfg);
 
-    std::vector<py::object> aliveStrategies;
-    std::vector<std::unique_ptr<PyStrategyHost>> aliveHosts;
-    uint32_t hostId = 1;
-    wfr.setStrategyFactory(
-        [this, &aliveStrategies, &aliveHosts, &hostId](std::size_t foldIdx)
-            -> lrvx::IStrategy*
-        {
-          py::gil_scoped_acquire gil;
-          py::object pyStrat = _factory(foldIdx);
-          auto* strat = pyStrat.cast<PyStrategyBase*>();
-          auto host = std::make_unique<PyStrategyHost>(strat, _reg, hostId++, false);
-          lrvx::IStrategy* iface = host.get();
-          aliveStrategies.push_back(std::move(pyStrat));
-          aliveHosts.push_back(std::move(host));
-          return iface;
-        });
+    CurrentStrategy current;
+    wfr.setStrategyFactory([&](std::size_t foldIdx)
+                           { return nextStrategy(current, foldIdx); });
 
     auto folds = wfr.run(events);
     return foldsToList(folds);
   }
 
  private:
+  // The strategy of the run in progress.
+  struct CurrentStrategy
+  {
+    py::object object;
+    // Let go of first: it calls `object`.
+    HostPtr host;
+    uint32_t id{0};
+  };
+
+  // Every strategy the factory makes is for one run, and the run before is over
+  // when the factory is asked again. Its runner is gone too, so the strategy is
+  // let go of before the factory's code can reach it.
+  lrvx::IStrategy* nextStrategy(CurrentStrategy& current, std::size_t foldIdx)
+  {
+    const py::gil_scoped_acquire gil;
+    current.host.reset();
+    current.object = _factory(foldIdx);
+    if (!py::isinstance<PyStrategyBase>(current.object))
+    {
+      throw py::type_error("WalkForwardRunner: the strategy factory must return an lrvx.Strategy; got " +
+                           py::repr(current.object).cast<std::string>());
+    }
+    current.host = attach(current.object.cast<PyStrategyBase*>(), _reg, ++current.id, false);
+    return current.host.get();
+  }
+
   static std::size_t windowSize(const char* name, const py::object& value, long long least)
   {
     // PyIndex_Check: int and NumPy integers, not float.
@@ -292,7 +288,7 @@ inline void bindWalkForward(py::module_& m)
            py::arg("factory"),
            "Callable[[int], Strategy] — receives fold_index, returns "
            "a fresh Strategy instance per fold (called twice per fold: "
-           "train + test).")
+           "train + test). Anything else raises TypeError.")
       .def("run_csv", &PyWalkForwardRunner::run_csv,
            py::arg("path"), py::arg("symbol"),
            "Walk-forward over an OHLCV CSV. Bars are dispatched to the "

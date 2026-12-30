@@ -561,6 +561,8 @@ class SwapEvents:
             self.bring(lambda: self.trade(102.0))
             self.runner.replace_strategy(0, Trades("C", self.log, at_start=third))
             self.bring(lambda: self.trade(104.0))
+            self.runner.replace_strategy(0, Trades("D", self.log))
+            self.bring(lambda: self.trade(105.0))
 
         def third(strategy: Orders) -> None:
             self.bring(lambda: self.trade(103.0))
@@ -572,8 +574,29 @@ class SwapEvents:
         self.assertEqual(self.heard("start", "started", "stop", "stopped", "trade"),
                          [("A", "start"), ("A", "started"), ("A", "stop"), ("A", "stopped"),
                           ("B", "start"), ("B", "stop"), ("B", "stopped"),
-                          ("C", "start"), ("C", "started"), ("B", "started"),
-                          *(("C", "trade", 100.0 + i) for i in range(1, 5))])
+                          ("C", "start"), ("C", "started"), ("C", "stop"), ("C", "stopped"),
+                          ("D", "start"), ("D", "started"), ("B", "started"),
+                          *(("D", "trade", 100.0 + i) for i in range(1, 6))])
+
+    def test_a_swap_inside_the_on_stop_of_a_swap_is_refused(self) -> None:
+        errors = []
+
+        def at_stop(strategy: Orders) -> None:
+            try:
+                self.runner.replace_strategy(0, Trades("C", self.log))
+            except lrvx.LrvxError as error:
+                errors.append((error.code, "on_stop" in str(error)))
+
+        self.begin(Trades("A", self.log, at_stop=at_stop))
+        self.swap(Trades("B", self.log))
+        self.bring(*self.trades(101.0))
+        self.swap(Trades("D", self.log))
+
+        self.assertEqual(errors, [("E_VAL_002", True)])
+        self.assertEqual(self.heard("start", "started", "stop", "stopped", "trade"),
+                         [("A", "start"), ("A", "started"), ("A", "stop"), ("A", "stopped"),
+                          ("B", "start"), ("B", "started"), ("B", "trade", 101.0),
+                          ("B", "stop"), ("B", "stopped"), ("D", "start"), ("D", "started")])
 
     def test_a_swap_inside_the_on_start_of_the_run(self) -> None:
         def swap(strategy: Orders) -> None:
@@ -798,6 +821,7 @@ class SynchronousSwapTests(SwapEvents, unittest.TestCase):
         self.swap(Trades("B", self.log, at_trade=at_trade))
         self.until(lambda: self.count("trade") == 2)
         self.assertGreater(took[0], 0.9)
+        self.assertLess(took[0], LIMIT / 2, "the delivery waits for this thread")
 
 
 class ThreadedSwapTests(SwapEvents, unittest.TestCase):

@@ -113,6 +113,8 @@ class SignalPath
   Attached<Observer> _storageSink;
   AttachedSubsystem<IOrderExecutor> _executor;
   Attached<run::TraceRecorder> _trace;
+  // The recorder whose failure is in the log already.
+  std::atomic<const run::TraceRecorder*> _failedTrace{nullptr};
   std::atomic<int64_t> _traceFeedTsNs{0};
   SignalRefusalHandler _onRefusal;
 };

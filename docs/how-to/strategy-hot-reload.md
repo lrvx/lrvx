@@ -27,7 +27,7 @@ The `ctx` a kept event comes with is the one of the moment the event arrived. `s
 
 While the runner is stopped, before `start()` or after `stop()`, `replace_strategy` only changes the object. Neither `on_stop` nor `on_start` is called then, and the next `start()` calls `on_start` of the strategy that is in the slot.
 
-A market-data handler of the old strategy that was already running when the swap began runs to its end, possibly at the same time as `on_stop`. A second `replace_strategy` of the same slot from another thread, while the first is not over, raises [`E_VAL_002`](../errors/E_VAL_002.md).
+A market-data handler of the old strategy that was already running when the swap began runs to its end, possibly at the same time as `on_stop`. A second `replace_strategy` of the same slot from another thread, while the first is not over, raises [`E_VAL_002`](../errors/E_VAL_002.md). So does one from the `on_stop` of the strategy that is being replaced: the slot goes to the strategy of the first call.
 
 ## State carry-over
 

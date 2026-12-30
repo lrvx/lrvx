@@ -118,6 +118,11 @@ MARKET_DATA_CALL = """callHandler(handler, [&]
                         { std::apply("""
 
 
+# The one place that calls on_start and on_stop.
+START_OR_STOP_CALL = """    dispatch(handler,
+             [&]"""
+
+
 def unguarded(handler: str) -> str:
     """MARKET_DATA_CALL without the guard for `handler` alone."""
     return MARKET_DATA_CALL.replace(
@@ -168,28 +173,12 @@ MUTATIONS: list[Mutation] = [
     # ── a non-bool return from the callable is treated as allow ──
     Mutation(
         name="risk-manager-non-bool-return-is-allow",
-        why="the trampoline stops using pybind11's strict bool cast and instead denies only "
+        why="the gate stops using pybind11's strict bool cast and instead denies only "
             "on a literal Python `False`; a non-bool answer (None, 0, \"\", an object) is "
             "treated as allow instead of whatever the real coercion/error path would do",
         file=HOOKS,
-        old="""  bool allow(const PySignal& sig) override
-  {
-    PYBIND11_OVERRIDE(bool, PyRiskManager, allow, sig);
-  }""",
-        new="""  bool allow(const PySignal& sig) override
-  {
-    py::gil_scoped_acquire gil;
-    py::function override_fn =
-        pybind11::get_override(static_cast<const PyRiskManager*>(this), "allow");
-    if (override_fn)
-    {
-      py::object o = override_fn(sig);
-      // BUG: only a literal Python `False` denies; every other answer --
-      // including falsy non-bool values like 0, "", None -- is allow.
-      return !(py::isinstance<py::bool_>(o) && !o.cast<bool>());
-    }
-    return PyRiskManager::allow(sig);
-  }""",
+        old='result = callHook<bool>(_delegate, "allow", pySignalFromOrder(order));',
+        new='result = !callHook<py::object>(_delegate, "allow", pySignalFromOrder(order)).is(py::bool_(false));',
     ),
     # ── invokeUnderGil returns true after an exception ──
     Mutation(
@@ -266,16 +255,20 @@ MUTATIONS: list[Mutation] = [
         why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
             "so a raise in Strategy.on_start is unguarded",
         file=STRATEGY,
-        old="dispatch(OnStart, [this]",
-        new="std::invoke([this]",
+        old=START_OR_STOP_CALL,
+        new=START_OR_STOP_CALL.replace(
+            "dispatch(handler,",
+            "[&](auto&& f) { if (handler == OnStart) f(); else dispatch(handler, f); }("),
     ),
     Mutation(
         name="strategy-host-on-stop-bypasses-dispatch",
         why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
             "so a raise in Strategy.on_stop is unguarded",
         file=STRATEGY,
-        old="dispatch(OnStop, [last]",
-        new="std::invoke([last]",
+        old=START_OR_STOP_CALL,
+        new=START_OR_STOP_CALL.replace(
+            "dispatch(handler,",
+            "[&](auto&& f) { if (handler == OnStop) f(); else dispatch(handler, f); }("),
     ),
     Mutation(
         name="strategy-host-order-callbacks-bypass-dispatch",
@@ -433,7 +426,7 @@ MUTATIONS: list[Mutation] = [
         file=HOOKS,
         old="""    bool allowed = false;
     invokeUnderGil([&]
-                   { allowed = (hook.get()->*answer)(pySignalFromCxx(signal)); },
+                   { allowed = callHook<bool>(hook, method, pySignalFromCxx(signal)); },
                    source);
     return allowed;""",
         new="""    static bool everRaised = false;
@@ -442,7 +435,7 @@ MUTATIONS: list[Mutation] = [
     {
       everRaised = !invokeUnderGil(
           [&]
-          { allowed = (hook.get()->*answer)(pySignalFromCxx(signal)); },
+          { allowed = callHook<bool>(hook, method, pySignalFromCxx(signal)); },
           source);
     }
     return allowed;""",

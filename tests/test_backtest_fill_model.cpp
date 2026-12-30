@@ -23,8 +23,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <memory_resource>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -118,6 +121,31 @@ double filledQty(const std::vector<Fill>& fills, OrderId id)
     }
   }
   return qty;
+}
+
+Order iocOrder(OrderId id, SymbolId sym, Side side, double price, double qty)
+{
+  Order o = limitOrder(id, sym, side, price, qty);
+  o.timeInForce = TimeInForce::IOC;
+  return o;
+}
+
+using Ladder = std::vector<std::pair<double, double>>;
+
+// Takes the levels of one side one by one, each with a market order of its own
+// size, so every level answers with its price. Nothing may be left behind.
+void expectShown(SimulatedExecutor& exec, Side taker, const Ladder& want)
+{
+  for (const auto& [px, qty] : want)
+  {
+    const size_t before = exec.fills().size();
+    exec.submitOrder(marketOrder(1000 + before, kSym, taker, qty));
+    ASSERT_EQ(exec.fills().size(), before + 1);
+    ASSERT_DOUBLE_EQ(exec.fills().back().price.toDouble(), px);
+    ASSERT_DOUBLE_EQ(exec.fills().back().quantity.toDouble(), qty);
+  }
+  const Price left = taker == Side::BUY ? exec.bestAskPrice(kSym) : exec.bestBidPrice(kSym);
+  ASSERT_DOUBLE_EQ(left.toDouble(), 0.0);
 }
 
 // Buys `qty` of `target` from the bar callback of bar `fireOn`, and cancels it
@@ -246,6 +274,229 @@ TEST(BacktestFillModel, ExhaustedSideReportsNoTouch)
 
   pushLadder(exec, kSym, {{99.0, 10.0}}, {{101.0, 2.0}});
   EXPECT_DOUBLE_EQ(exec.bestAskPrice(kSym).toDouble(), 101.0);
+}
+
+// A level without a quantity, wherever it stands, is no depth, and a book that
+// replaces a longer or a shorter one leaves nothing of it.
+TEST(BacktestFillModel, ABookShowsExactlyTheLevelsWithAQuantity)
+{
+  const std::vector<std::vector<double>> books = {
+      {0.0, 2.0, 3.0, 4.0},            // first
+      {1.0, 0.0, 3.0, 4.0},            // in the middle
+      {1.0, 2.0, 3.0, 0.0},            // last
+      {0.0, 0.0, 3.0, 4.0},            // several in a row
+      {1.0, 0.0, 0.0, 4.0},            //
+      {1.0, 2.0, 0.0, 0.0},            //
+      {-1.0, 2.0, -3.0, 4.0, -5.0},    // below zero
+      {0.0, -1.0, 3.0, 0.0, -1.0},     // one level left
+      {1.0, 2.0, 3.0, 4.0, 5.0, 6.0},  // all of them good
+      {0.0, 2.0, 0.0, 4.0, 0.0, 6.0},  // every other one
+  };
+  for (const size_t before : {0u, 1u, 4u, 9u})
+  {
+    for (const auto& quantities : books)
+    {
+      SCOPED_TRACE(::testing::Message() << before << " levels before, "
+                                        << ::testing::PrintToString(quantities));
+      Ladder oldBids;
+      Ladder oldAsks;
+      for (size_t i = 0; i < before; ++i)
+      {
+        oldBids.emplace_back(99.5 - static_cast<double>(i), 7.0);
+        oldAsks.emplace_back(100.5 + static_cast<double>(i), 7.0);
+      }
+      Ladder bids;
+      Ladder asks;
+      Ladder shownBids;
+      Ladder shownAsks;
+      for (size_t i = 0; i < quantities.size(); ++i)
+      {
+        bids.emplace_back(99.0 - static_cast<double>(i), quantities[i]);
+        asks.emplace_back(101.0 + static_cast<double>(i), quantities[i]);
+        if (quantities[i] > 0.0)
+        {
+          shownBids.push_back(bids.back());
+          shownAsks.push_back(asks.back());
+        }
+      }
+
+      SimulatedClock clock;
+      SimulatedExecutor exec(clock);
+      pushLadder(exec, kSym, oldBids, oldAsks);
+      pushLadder(exec, kSym, bids, asks);
+      ASSERT_NO_FATAL_FAILURE(expectShown(exec, Side::BUY, shownAsks));
+      ASSERT_NO_FATAL_FAILURE(expectShown(exec, Side::SELL, shownBids));
+
+      // What the orders took is back with the next book.
+      pushLadder(exec, kSym, bids, asks);
+      ASSERT_NO_FATAL_FAILURE(expectShown(exec, Side::SELL, shownBids));
+      ASSERT_NO_FATAL_FAILURE(expectShown(exec, Side::BUY, shownAsks));
+    }
+  }
+}
+
+// The walk steps over levels without a quantity: asks 101 x 0, 102 x 2,
+// 103 x 0, 104 x 6, 105 x 0 and the bids mirrored around 100.
+TEST(BacktestFillModel, OrdersWalkOverLevelsWithoutAQuantity)
+{
+  const Ladder asks = {{101.0, 0.0}, {102.0, 2.0}, {103.0, 0.0}, {104.0, 6.0}, {105.0, 0.0}};
+  const Ladder bids = {{99.0, 0.0}, {98.0, 2.0}, {97.0, -1.0}, {96.0, 6.0}, {95.0, 0.0}};
+
+  struct Case
+  {
+    Order order;
+    double price;
+    double qty;
+  };
+  const std::vector<Case> cases = {
+      {marketOrder(1, kSym, Side::BUY, 1.0), 102.0, 1.0},
+      {marketOrder(1, kSym, Side::BUY, 4.0), 103.0, 4.0},    // (2 * 102 + 2 * 104) / 4
+      {marketOrder(1, kSym, Side::BUY, 20.0), 104.0, 20.0},  // past the depth
+      {limitOrder(1, kSym, Side::BUY, 104.0, 8.0), 103.5, 8.0},
+      {iocOrder(1, kSym, Side::BUY, 103.0, 8.0), 102.0, 2.0},
+      {iocOrder(1, kSym, Side::BUY, 105.0, 20.0), 103.5, 8.0},
+      {marketOrder(1, kSym, Side::SELL, 1.0), 98.0, 1.0},
+      {marketOrder(1, kSym, Side::SELL, 4.0), 97.0, 4.0},
+      {marketOrder(1, kSym, Side::SELL, 20.0), 96.0, 20.0},
+      {limitOrder(1, kSym, Side::SELL, 96.0, 8.0), 96.5, 8.0},
+      {iocOrder(1, kSym, Side::SELL, 97.0, 8.0), 98.0, 2.0},
+      {iocOrder(1, kSym, Side::SELL, 95.0, 20.0), 96.5, 8.0},
+  };
+  for (size_t i = 0; i < cases.size(); ++i)
+  {
+    SCOPED_TRACE(::testing::Message() << "case " << i);
+    SimulatedClock clock;
+    SimulatedExecutor exec(clock);
+    pushLadder(exec, kSym, {{99.9, 50.0}, {99.8, 50.0}}, {{100.1, 50.0}, {100.2, 50.0}});
+    pushLadder(exec, kSym, bids, asks);
+    exec.submitOrder(cases[i].order);
+    ASSERT_EQ(exec.fills().size(), 1u);
+    EXPECT_DOUBLE_EQ(exec.fills()[0].price.toDouble(), cases[i].price);
+    EXPECT_DOUBLE_EQ(exec.fills()[0].quantity.toDouble(), cases[i].qty);
+  }
+}
+
+// A side that lists prices and no quantity shows no depth, so an order pays the
+// reported touch, and never a level of the book before.
+TEST(BacktestFillModel, ABookWithoutAnyQuantityKeepsNothingOfTheOneBefore)
+{
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+
+  pushLadder(exec, kSym, {{99.0, 5.0}, {98.0, 5.0}}, {{101.0, 5.0}, {102.0, 5.0}, {103.0, 5.0}});
+  pushLadder(exec, kSym, {{97.0, 0.0}, {96.0, -1.0}}, {{104.0, 0.0}, {105.0, 0.0}});
+  exec.submitOrder(marketOrder(1, kSym, Side::BUY, 7.0));
+  exec.submitOrder(marketOrder(2, kSym, Side::SELL, 7.0));
+  ASSERT_EQ(exec.fills().size(), 2u);
+  EXPECT_DOUBLE_EQ(exec.fills()[0].price.toDouble(), 104.0);
+  EXPECT_DOUBLE_EQ(exec.fills()[1].price.toDouble(), 97.0);
+
+  pushLadder(exec, kSym, {{99.0, 5.0}}, {{101.0, 5.0}, {102.0, 5.0}});
+  pushLadder(exec, kSym, {}, {});
+  EXPECT_DOUBLE_EQ(exec.bestAskPrice(kSym).toDouble(), 0.0);
+  EXPECT_DOUBLE_EQ(exec.bestBidPrice(kSym).toDouble(), 0.0);
+  exec.submitOrder(iocOrder(3, kSym, Side::BUY, 110.0, 1.0));
+  exec.submitOrder(iocOrder(4, kSym, Side::SELL, 90.0, 1.0));
+  EXPECT_EQ(exec.fills().size(), 2u);
+}
+
+// Books of any size, in and out of order, against a list of the levels that
+// have a quantity: market and immediate-or-cancel orders take from both.
+TEST(BacktestFillModel, RandomBooksFillLikeTheListOfTheirLevels)
+{
+  using Shown = std::vector<std::pair<Price, Quantity>>;  // best first
+  std::mt19937_64 rng(0xF111B00Cull);
+  const auto below = [&rng](int64_t n)
+  { return static_cast<int64_t>(rng() % static_cast<uint64_t>(n)); };
+
+  SimulatedClock clock;
+  SimulatedExecutor exec(clock);
+  OrderId nextId = 1;
+  for (int step = 0; step < 3000; ++step)
+  {
+    const int64_t noQuantity = below(4) * 25;  // percent of the levels
+    const bool shuffled = below(4) == 0;
+    std::pmr::vector<BookLevel> bids;
+    std::pmr::vector<BookLevel> asks;
+    Shown shownBids;
+    Shown shownAsks;
+    for (const Side side : {Side::BUY, Side::SELL})
+    {
+      auto& levels = side == Side::BUY ? bids : asks;
+      auto& shown = side == Side::BUY ? shownBids : shownAsks;
+      const int64_t count = below(12);
+      for (int64_t i = 0; i < count; ++i)
+      {
+        const int64_t cents = side == Side::BUY ? 9999 - 3 * i : 10001 + 3 * i;
+        const Price price = Price::fromRaw(cents * (Price::Scale / 100));
+        const Quantity qty = below(100) < noQuantity
+                                 ? Quantity::fromRaw(-below(2) * Quantity::Scale)
+                                 : Quantity::fromRaw((below(40) + 1) * (Quantity::Scale / 4));
+        levels.emplace_back(price, qty);
+        if (qty.raw() > 0)
+        {
+          shown.emplace_back(price, qty);
+        }
+      }
+      if (shuffled)
+      {
+        std::shuffle(levels.begin(), levels.end(), rng);
+      }
+    }
+    exec.onBookUpdate(kSym, bids, asks);
+
+    for (int64_t orders = below(5); orders > 0; --orders)
+    {
+      const Side side = below(2) == 0 ? Side::BUY : Side::SELL;
+      Shown& shown = side == Side::BUY ? shownAsks : shownBids;
+      if (shown.empty())
+      {
+        continue;
+      }
+      // An immediate-or-cancel order takes what is shown up to its price, a
+      // market order pays the deepest level for all of what is not covered.
+      const bool market = below(2) == 0;
+      const Price limit = market ? Price{} : shown[static_cast<size_t>(below(static_cast<int64_t>(shown.size())))].first;
+      const Quantity want = Quantity::fromRaw((below(120) + 1) * (Quantity::Scale / 4));
+      Quantity taken;
+      Volume notional;
+      Price deepest;
+      while (!shown.empty() && taken < want &&
+             (market || (side == Side::BUY ? shown.front().first <= limit
+                                           : shown.front().first >= limit)))
+      {
+        auto& [price, left] = shown.front();
+        const Quantity take = std::min(left, want - taken);
+        notional += take * price;
+        taken += take;
+        deepest = price;
+        left -= take;
+        if (left.isZero())
+        {
+          shown.erase(shown.begin());
+        }
+      }
+
+      Order order = marketOrder(nextId++, kSym, side, 0.0);
+      order.quantity = want;
+      if (!market)
+      {
+        order.type = OrderType::LIMIT;
+        order.price = limit;
+        order.timeInForce = TimeInForce::IOC;
+      }
+      const size_t before = exec.fills().size();
+      exec.submitOrder(order);
+      ASSERT_EQ(exec.fills().size(), before + 1) << "step " << step;
+      const Fill& fill = exec.fills().back();
+      const bool averaged = !market || taken == want;
+      ASSERT_EQ(fill.quantity.raw(), (market ? want : taken).raw()) << "step " << step;
+      ASSERT_EQ(fill.price.raw(), (averaged ? notional / taken : deepest).raw())
+          << "step " << step;
+      const Price touch = side == Side::BUY ? exec.bestAskPrice(kSym) : exec.bestBidPrice(kSym);
+      ASSERT_EQ(touch.raw(), shown.empty() ? 0 : shown.front().first.raw()) << "step " << step;
+    }
+  }
 }
 
 // A resting limit provides the liquidity, so it consumes no depth: the book it

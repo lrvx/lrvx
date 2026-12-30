@@ -27,7 +27,7 @@ An empty function or a null pointer detaches. The parts can be swapped from any 
 
 ## The order of a signal
 
-1. The trace recorder captures it.
+1. The trace recorder captures it. A record that cannot be written costs the record and not the order; the log says so once for a recorder.
 2. The gates are asked: kill switch, order validator, risk manager. The first one that answers `false` drops the signal.
 3. `onSignal` of the host sees it.
 4. The executor gets the order, cancel or replace it stands for.

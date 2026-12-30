@@ -116,6 +116,7 @@ void SignalPath::setExecutor(const std::shared_ptr<IOrderExecutor>& executor)
 void SignalPath::setTraceRecorder(std::shared_ptr<run::TraceRecorder> recorder)
 {
   _trace.exchange(std::move(recorder));
+  _failedTrace.store(nullptr);
 }
 
 std::unique_ptr<ISignalHandler> SignalPath::handler(Observer onSignal)
@@ -135,7 +136,11 @@ void SignalPath::send(const Signal& signal, const Observer& onSignal)
     }
     catch (const std::exception& error)
     {
-      LRVX_LOG_ERROR(error.what());
+      // Every record after it is lost as well, and close() says so again.
+      if (_failedTrace.exchange(recorder.get()) != recorder.get())
+      {
+        LRVX_LOG_ERROR(error.what());
+      }
     }
   }
 

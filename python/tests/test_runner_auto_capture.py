@@ -40,7 +40,7 @@ class LimitThenCancel(lrvx.Strategy):
         self.step += 1
         if self.step == 1:
             self.order_id = self.limit_buy(99.0, 1.0)
-        elif self.step == 2:
+        else:
             self.cancel_order(self.order_id)
 
 
@@ -147,14 +147,15 @@ def test_the_orders_go_on_when_the_record_cannot_be_written(tmp_path, threaded):
         runner.on_trade(sym, 100.0, 1.0, True, T0)
         runner.drain()
         rec.close()
-        runner.on_trade(sym, 100.0, 1.0, True, T0 + 1)
+        for i in range(1, 4):
+            runner.on_trade(sym, 100.0, 1.0, True, T0 + i)
         runner.drain()
     finally:
         lrvx.set_log_callback(None)
     runner.stop()
-    assert delivered == ["limit", "cancel"]
+    assert delivered == ["limit", "cancel", "cancel", "cancel"]
     assert [order.id for order in executor.submitted] == [strat.order_id]
-    assert executor.canceled == [strat.order_id]
+    assert executor.canceled == [strat.order_id] * 3
     assert [s["name"] for s in lrvx.TraceReader(path).read_all_signals()] == ["limit"]
     assert [(level, "after close" in message) for level, message in log] == [(LEVEL_ERROR, True)]
 

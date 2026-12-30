@@ -456,9 +456,8 @@ def test_gate_denies_when_the_callable_returns_a_non_bool(gate, base, method,
                                                           value_id, value):
     """An answer that is not a bool is not an answer.
 
-    The trampolines declare a `bool` return, so pybind11 casts strictly
-    and a value it cannot convert raises -- which lands on rule 2 and
-    denies. A bridge that instead treated "anything that is not literally
+    The answer is cast to `bool` strictly, and a value that is not one
+    raises -- which lands on rule 2 and denies. A bridge that instead treated "anything that is not literally
     False" as allow would let None, "" and a bare object through.
     """
     outcome = drive(_SYNC_RUNNER_SETUP + f"""

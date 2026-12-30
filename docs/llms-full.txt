@@ -11275,6 +11275,10 @@ Quantities are checked the same way when the symbol was registered with a quanti
 | `symbol_names` | `list[str]` | Subscribed symbol names (property) |
 | `primary_symbol_name` | `str` | Name of the first subscribed symbol (property) |
 
+A strategy can be read after its runner is gone, or after the runner took
+another strategy: the position, the contexts and the closed bars stay as the
+run left them. An order it sends then goes nowhere, and the emit returns 0.
+
 ### Closed-bar history
 
 | Method | Returns | Description |
@@ -11573,7 +11577,7 @@ snapshot and delta. A hook that does not define it is not called for tops.
 
 | Method | Description |
 |--------|-------------|
-| `attach_trace_recorder(recorder)` | Auto-capture every signal into a `.lrvxrun` recorder, on a synchronous and on a threaded runner. A record that cannot be written is reported in the log and does not hold the order back |
+| `attach_trace_recorder(recorder)` | Auto-capture every signal into a `.lrvxrun` recorder, on a synchronous and on a threaded runner. A record that cannot be written is reported in the log, once for a recorder, and does not hold the order back |
 | `set_trace_feed_ts_ns(feed_ts_ns)` | Stamp every recorded signal with this `feed_ts_ns` until the next call |
 | `trace_order_event(order_id, parent_signal_id, symbol_id, event_kind, side, order_type, price, qty, flags=0)` | Mirror an order event into the attached recorder |
 | `trace_fill(order_id, fill_id, price, qty, fee, symbol_id, side, liquidity=0)` | Mirror a fill into the attached recorder |

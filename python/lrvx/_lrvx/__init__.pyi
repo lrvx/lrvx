@@ -3970,7 +3970,7 @@ class WalkForwardRunner:
         """
     def set_strategy_factory(self, factory: typing.Any) -> None:
         """
-        Callable[[int], Strategy] — receives fold_index, returns a fresh Strategy instance per fold (called twice per fold: train + test).
+        Callable[[int], Strategy] — receives fold_index, returns a fresh Strategy instance per fold (called twice per fold: train + test). Anything else raises TypeError.
         """
 class _AggregatorHandle:
     pass

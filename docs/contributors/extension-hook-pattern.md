@@ -89,20 +89,11 @@ In [`python/hook_bindings.h`](../../python/hook_bindings.h):
 class PyXxx
 {
  public:
-  virtual ~PyXxx() = default;
-  virtual void on_event(const PySignal& /*signal*/) {}
-};
-
-class PyXxxTrampoline : public PyXxx
-{
- public:
-  using PyXxx::PyXxx;
-  void on_event(const PySignal& signal) override
-  {
-    PYBIND11_OVERRIDE(void, PyXxx, on_event, signal);
-  }
+  void on_event(const PySignal& /*signal*/) {}
 };
 ```
+
+Its methods are what `super()` gets to: they do nothing, or give the default answer of a gate. The engine never calls them. It calls the method of the Python object by name, with `callHook` from [`python/handler_call.h`](../../python/handler_call.h). There is no trampoline class: `PYBIND11_OVERRIDE` takes a call that arrives while the same method runs for one through `super()`, and an event caused inside the hook would be lost.
 
 `observerOf()` and `gateOf()` in the same header turn a hook into the function `SignalPath` takes. They take the GIL, contain what Python raises and hold the hook, so an observer or a gate of a live runner needs nothing more.
 
@@ -124,7 +115,7 @@ class PyXxxCxxAdapter : public lrvx::IXxx
   explicit PyXxxCxxAdapter(std::shared_ptr<PyXxx> delegate) : _delegate(std::move(delegate)) {}
   void onEvent(const lrvx::Order& order) override
   {
-    invokeUnderGil([&] { _delegate->on_event(pySignalFromOrder(order)); });
+    invokeUnderGil([&] { callHook(_delegate, "on_event", pySignalFromOrder(order)); });
   }
 
  private:
@@ -141,7 +132,7 @@ In [`python/strategy_bindings.h`](../../python/strategy_bindings.h):
 ```cpp
 void set_xxx(std::shared_ptr<PyXxx> hook)
 {
-  signals().setXxx(cxx_adapters::observerOf(std::move(hook), &PyXxx::on_event, "Xxx.on_event"));
+  signals().setXxx(cxx_adapters::observerOf(std::move(hook), "on_event", "Xxx.on_event"));
 }
 ```
 
@@ -150,7 +141,7 @@ void set_xxx(std::shared_ptr<PyXxx> hook)
 - The class itself, in the registration block:
 
 ```cpp
-py::class_<lrvx::PyXxx, lrvx::PyXxxTrampoline, std::shared_ptr<lrvx::PyXxx>>(m, "Xxx")
+py::class_<lrvx::PyXxx, std::shared_ptr<lrvx::PyXxx>>(m, "Xxx")
     .def(py::init<>())
     .def("on_event", &lrvx::PyXxx::on_event, py::arg("signal"));
 ```
@@ -173,7 +164,7 @@ Follow the existing cases in [`python/tests/test_hooks.py`](../../python/tests/t
 
 - [ ] Slot, setter and call in the core, held by `Attached` / `AttachedSubsystem`
 - [ ] A C++ test next to the ones of `SignalPath`
-- [ ] Python class and trampoline in `hook_bindings.h`
+- [ ] Python class in `hook_bindings.h`
 - [ ] Adapter, if `BacktestRunner` takes the hook
 - [ ] Setters with `py::keep_alive<1, 2>()` and class registration in `strategy_bindings.h`
 - [ ] Tests in `python/tests/`
