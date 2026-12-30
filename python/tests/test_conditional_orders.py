@@ -14,6 +14,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 for cand in ("build/python", "build-py312/python"):
     p = REPO_ROOT / cand
@@ -174,6 +176,33 @@ class TrailingStopTests(unittest.TestCase):
         self.assertEqual(d.fills(), [])
         d.trade(100.9)   # below the trailed trigger
         self.assertEqual(len(d.fills()), 1)
+
+    def test_sent_before_the_first_bar_it_waits_for_the_pullback(self) -> None:
+        class SendsOnStart(lrvx.Strategy):
+            def __init__(self, symbols, side):
+                super().__init__(symbols)
+                self.side = side
+                self.fills = []
+
+            def on_start(self):
+                self.emit_trailing_stop(1, self.side, 5.0, 1.0)
+
+            def on_fill(self, ctx, event):
+                self.fills.append(event.fill_price)
+
+        for side, away in (("sell", -1.0), ("buy", 1.0)):
+            for moves, fills in (([0, 4, 0], []), ([0, 4, 6], [100 + 6 * away])):
+                with self.subTest(side=side, moves=moves):
+                    registry = lrvx.SymbolRegistry()
+                    registry.add_symbol("x", "A", 0.01)
+                    runner = lrvx.BacktestRunner(registry, 0.0, 1e5)
+                    strategy = SendsOnStart([1], side)
+                    runner.set_strategy(strategy)
+                    close = np.array([100 + away * m for m in moves])
+                    start = np.arange(1, 4) * 60_000_000_000
+                    runner.run_bars(start, start + 60_000_000_000, close, close,
+                                    close, close, np.ones(3), symbol="A")
+                    self.assertEqual(strategy.fills, fills)
 
 
 if __name__ == "__main__":

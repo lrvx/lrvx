@@ -58,6 +58,7 @@ struct TrailingState
 {
   Price activationPrice{};  // price when trailing stop was activated
   Price currentTrigger{};   // current trigger price (moves with price)
+  bool isStarted{false};    // false until there is a price to trail
 };
 
 class BacktestRunner;
@@ -632,6 +633,7 @@ class SimulatedExecutor : public IOrderExecutor
   bool isTriggered(const Order& order);
   const TrailingState* findTrailing(OrderId orderId) const;
   TrailingState startTrailing(const Order& order);
+  Price trailingTrigger(const Order& order, Price market) const;
   void triggerConditionalOrder(Order order);
   bool isConditionalOrder(OrderType type) const;
   // Once `order` is filled in full it leaves its book before the event goes

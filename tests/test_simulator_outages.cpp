@@ -1453,15 +1453,17 @@ TEST(SimulatorOutages, DetachingTheVenueSendsWhatWasHeldAtTheNextEventOrRequest)
 // === A trailing stop the outage held ===
 
 // It starts from the last trade or bar the simulator knows when it is sent,
-// from the best bid when there was none; the trigger is five away from it.
+// from the touch it would fill at when there was none; the trigger is five away
+// from it.
 TEST(SimulatorOutages, AHeldTrailingStopStartsFromTheLastTradeWhenItIsSent)
 {
   struct Case
   {
     const char* before;  // the market at 100
     std::optional<Feed> lastBefore;
-    Feed firstAfter;  // the market at 80
+    Feed firstAfter;  // the market at 80, a book with an ask of 81
     double startsFrom;
+    double buyStartsFrom = startsFrom;
   };
   constexpr Case cases[] = {
       {"trade", Feed::Trade, Feed::Trade, 80.0},
@@ -1474,8 +1476,8 @@ TEST(SimulatorOutages, AHeldTrailingStopStartsFromTheLastTradeWhenItIsSent)
       {"bar", Feed::Bar, Feed::TopOfBook, 100.0},
       {"no trade", std::nullopt, Feed::Trade, 80.0},
       {"no trade", std::nullopt, Feed::Bar, 80.0},
-      {"no trade", std::nullopt, Feed::Book, 80.0},
-      {"no trade", std::nullopt, Feed::TopOfBook, 80.0},
+      {"no trade", std::nullopt, Feed::Book, 80.0, 81.0},
+      {"no trade", std::nullopt, Feed::TopOfBook, 80.0, 81.0},
   };
   for (const auto& c : cases)
   {
@@ -1498,7 +1500,8 @@ TEST(SimulatorOutages, AHeldTrailingStopStartsFromTheLastTradeWhenItIsSent)
       const std::optional<Order> working = sim.exec.orderAsRequested(1);
       ASSERT_TRUE(working.has_value());
       const double towards = side == Side::SELL ? -1.0 : 1.0;
-      const double trigger = c.startsFrom + 5.0 * towards;
+      const double startsFrom = side == Side::SELL ? c.startsFrom : c.buyStartsFrom;
+      const double trigger = startsFrom + 5.0 * towards;
       EXPECT_DOUBLE_EQ(working->triggerPrice.toDouble(), trigger);
 
       sim.at(1700).trade(trigger - towards, 1.0, Side::SELL);
