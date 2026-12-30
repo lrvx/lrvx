@@ -26,7 +26,9 @@ if(LRVX_ENABLE_BACKTEST)
   if(LRVX_BUILD_TESTS)
     add_test(NAME cpp_sma_backtest
       COMMAND cpp_sma_backtest ${PROJECT_SOURCE_DIR}/docs/examples/data/btcusdt_1m.csv)
-    set_tests_properties(cpp_sma_backtest PROPERTIES PASS_REGULAR_EXPRESSION "Trades : [1-9]")
+    # The numbers Python's BacktestRunner.run_bars gives for the same strategy and file.
+    set_tests_properties(cpp_sma_backtest PROPERTIES
+      PASS_REGULAR_EXPRESSION "Trades : 58,.*Net PnL: -48\\.865[^0-9]")
   endif()
 endif()
 
