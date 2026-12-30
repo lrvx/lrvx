@@ -584,13 +584,13 @@ def test_a_symbol_added_to_a_running_broker_is_listened_to_from_its_first_order(
     async def script(s):
         before = len(x.watches)
         await s.add(BTC_SWAP)
-        s.strategy = Listener([s.symbols[BTC_SWAP]])
-        s.broker.runner.add_strategy(s.strategy)
-        oid = await s.buy(BTC_SWAP)
+        s.strategy.emit_limit_buy(int(s.symbols[BTC_SWAP]), 99.0, 1.0)
+        await s.quiet()
         assert x.watches[before:] == opened
+        [oid] = x.orders
         x.fill(oid, 1.0, 99.0)
         await s.quiet()
-        assert s.fills() == [(BTC_SWAP, 1.0, 99.0)]
+        assert s.position(BTC_SWAP) == 1.0
 
     play(script, exchange_id, x, streams=("orders",), symbols=[BTC])
 
