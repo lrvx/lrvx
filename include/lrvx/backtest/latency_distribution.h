@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
+#include <optional>
 #include <random>
 #include <vector>
 
@@ -33,7 +35,8 @@ namespace lrvx
 // Burst correlation models the real-venue observation that when the
 // exchange is slow EVERY ack is slow, not just each one independently.
 // Implemented as an AR(1) shock on the standard-normal residual (for
-// Lognormal) or on the rank index (for Empirical). rho=0 is the
+// Lognormal); for Empirical the shock picks the rank among the sorted
+// recordings, so every recording stays equally likely. rho=0 is the
 // independent-draw default; rho near 1 produces long runs of slow or
 // fast acks.
 class LatencyDistribution
@@ -53,7 +56,7 @@ class LatencyDistribution
   {
     LatencyDistribution d;
     d._kind = Kind::Constant;
-    d._base = ns;
+    d._base = std::max<int64_t>(0, ns);
     return d;
   }
 
@@ -65,8 +68,8 @@ class LatencyDistribution
     {
       std::swap(loNs, hiNs);
     }
-    d._base = loNs;
-    d._extent = hiNs;
+    d._base = std::max<int64_t>(0, loNs);
+    d._extent = std::max<int64_t>(0, hiNs);
     return d;
   }
 
@@ -88,6 +91,8 @@ class LatencyDistribution
     {
       d._samples.push_back(std::max<int64_t>(0, s));
     }
+    d._ranked = d._samples;
+    std::sort(d._ranked.begin(), d._ranked.end());
     return d;
   }
 
@@ -103,7 +108,7 @@ class LatencyDistribution
 
   // Median latency for introspection. Constant: the value. Uniform:
   // midpoint. Lognormal: the configured median. Empirical: sorted
-  // middle element (sampled, not cached).
+  // middle element.
   int64_t medianNs() const
   {
     switch (_kind)
@@ -116,17 +121,32 @@ class LatencyDistribution
         return _base;
       case Kind::Empirical:
       {
-        if (_samples.empty())
-        {
-          return 0;
-        }
-        auto copy = _samples;
-        std::nth_element(copy.begin(), copy.begin() + copy.size() / 2, copy.end());
-        return copy[copy.size() / 2];
+        return _ranked.empty() ? 0 : _ranked[_ranked.size() / 2];
       }
     }
     return 0;
   }
+
+  // True when every draw is zero. The median does not tell: more than half of a
+  // recording can be zero.
+  bool isInstant() const noexcept
+  {
+    switch (_kind)
+    {
+      case Kind::Constant:
+        return _base == 0;
+      case Kind::Uniform:
+        return _extent == 0;
+      case Kind::Lognormal:
+        return false;
+      case Kind::Empirical:
+        return _ranked.empty() || _ranked.back() == 0;
+    }
+    return true;
+  }
+
+  // The next draw starts a new series, correlated with nothing before it.
+  void restart() noexcept { _lastShock.reset(); }
 
   // Returns the count of samples held when empirical, 0 otherwise.
   size_t empiricalSampleCount() const noexcept { return _samples.size(); }
@@ -154,9 +174,7 @@ class LatencyDistribution
           double zNew = 2.0 * (static_cast<double>(draw - _base) /
                                static_cast<double>(_extent - _base)) -
                         1.0;
-          double zMix = _rho * _lastShock + std::sqrt(1.0 - _rho * _rho) * zNew;
-          _lastShock = zMix;
-          double pos = (zMix + 1.0) * 0.5;
+          double pos = (correlated(zNew) + 1.0) * 0.5;
           pos = std::clamp(pos, 0.0, 1.0);
           return static_cast<int64_t>(_base + pos * (_extent - _base));
         }
@@ -169,8 +187,7 @@ class LatencyDistribution
         double z = dist(rng);
         if (_rho > 0.0)
         {
-          z = _rho * _lastShock + std::sqrt(1.0 - _rho * _rho) * z;
-          _lastShock = z;
+          z = correlated(z);
         }
         const double mu = std::log(static_cast<double>(_base));
         const double value = std::exp(mu + _sigma * z);
@@ -183,35 +200,40 @@ class LatencyDistribution
         {
           return 0;
         }
-        std::uniform_int_distribution<size_t> dist(0, _samples.size() - 1);
-        size_t idx = dist(rng);
         if (_rho > 0.0)
         {
-          // Bias the index toward the last picked one for burst.
-          const double lastNorm =
-              static_cast<double>(_lastIdx) /
-              static_cast<double>(std::max<size_t>(1, _samples.size() - 1));
-          const double newNorm = static_cast<double>(idx) /
-                                 static_cast<double>(std::max<size_t>(1, _samples.size() - 1));
-          const double mixed = _rho * lastNorm + (1.0 - _rho) * newNorm;
-          idx = static_cast<size_t>(mixed * (_samples.size() - 1));
+          // AR(1) on a standard normal; its CDF gives the rank.
+          std::normal_distribution<double> dist(0.0, 1.0);
+          const double u = 0.5 * std::erfc(-correlated(dist(rng)) / std::numbers::sqrt2);
+          const auto n = _ranked.size();
+          return _ranked[std::min(n - 1, static_cast<size_t>(u * static_cast<double>(n)))];
         }
-        _lastIdx = idx;
-        return _samples[idx];
+        std::uniform_int_distribution<size_t> dist(0, _samples.size() - 1);
+        return _samples[dist(rng)];
       }
     }
     return 0;
   }
 
  private:
+  // The AR(1) step from the last shock to a fresh one. The first shock is taken
+  // as drawn: from zero, a long burst would begin near the median every time.
+  double correlated(double fresh)
+  {
+    const double shock =
+        _lastShock ? _rho * *_lastShock + std::sqrt(1.0 - _rho * _rho) * fresh : fresh;
+    _lastShock = shock;
+    return shock;
+  }
+
   Kind _kind{Kind::Constant};
-  int64_t _base{0};    // Constant ns / Uniform lo / Lognormal median
-  int64_t _extent{0};  // Uniform hi
-  double _sigma{0.0};  // Lognormal sigma
-  std::vector<int64_t> _samples;
+  int64_t _base{0};               // Constant ns / Uniform lo / Lognormal median
+  int64_t _extent{0};             // Uniform hi
+  double _sigma{0.0};             // Lognormal sigma
+  std::vector<int64_t> _samples;  // as recorded
+  std::vector<int64_t> _ranked;   // the same, sorted
   double _rho{0.0};
-  double _lastShock{0.0};
-  size_t _lastIdx{0};
+  std::optional<double> _lastShock;
 };
 
 }  // namespace lrvx

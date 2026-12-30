@@ -23,8 +23,14 @@ maps to the Uniform kind for backward compatibility.
 
 Set with `set_burst_correlation(rho)` where `rho` is in `[0, 1)`.
 Implementation is AR(1) on the standard-normal residual for
-Lognormal (or on the rank index for Empirical). The independent-
-draw default is `rho = 0`.
+Lognormal. For Empirical the same residual picks the rank among the
+sorted samples, so every sample stays equally likely: `rho` changes
+which acks follow each other, not how often a slow one comes. The
+independent-draw default is `rho = 0`.
+
+The first ack of a run follows nothing: it is drawn from the whole
+distribution, so a run can begin inside a slow burst. The next run
+starts over and repeats the same latencies.
 
 Why care: a strategy that places, races, and cancels every 50ms
 under a uniform model behaves very differently from the same

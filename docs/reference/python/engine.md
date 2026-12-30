@@ -54,7 +54,8 @@ engine.load_ohlcv({
 | `close` | `float64[]` | Close prices |
 | `volume` | `float64[]` | Volume |
 
-A missing key raises `LrvxError(code="E_KEY_001")`.
+A missing key raises `LrvxError(code="E_KEY_001")`; a column whose length differs from the
+timestamps raises `LrvxError(code="E_LEN_001")`. A refused call adds no symbol.
 
 #### `load_df(df, symbol='')`
 
@@ -117,7 +118,7 @@ An empty `symbol` selects the first symbol loaded. Calling any accessor before l
 
 ## SignalBuilder
 
-Accumulates the orders a backtest should submit. Timestamps are normalized the same way as bar timestamps; each signal fires on the first bar whose timestamp is at or past it.
+Accumulates the orders a backtest should submit. Timestamps are normalized the same way as bar timestamps; each signal is sent on the first bar of its own symbol whose timestamp is at or past it, and a market signal fills at that bar's close. Signals of one moment are sent in the order they were added. A signal later than the last bar of its symbol is not sent.
 
 ```python
 signals = lrvx.SignalBuilder()
