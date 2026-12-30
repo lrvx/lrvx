@@ -162,11 +162,11 @@ def _find_strategy_class(mod) -> type:
     ]
     if not candidates:
         raise ValueError(
-            f"no lrvx.Strategy subclass found in {mod.__name__}"
+            f"no lrvx.Strategy subclass found in {mod.__file__}"
         )
     if len(candidates) > 1:
         raise ValueError(
-            f"multiple lrvx.Strategy subclasses in {mod.__name__}: "
+            f"multiple lrvx.Strategy subclasses in {mod.__file__}: "
             f"{[c.__name__ for c in candidates]}; pack only supports one"
         )
     return candidates[0]
@@ -224,7 +224,7 @@ def _tape_symbol(tape_path: Path, sym: int, symbol_name: str) -> int:
         raise ValueError(
             f"bundle replay: the tape holds {len(tape_ids)} symbols "
             f"({tape_ids}) but the bundle registers one ({symbol_name}). "
-            f"Re-pack the bundle from a single-symbol tape.")
+            f"Re-pack the bundle from a single-symbol tape: {tape_path}")
     return tape_ids[0] if tape_ids else sym
 
 
@@ -1084,6 +1084,20 @@ def _diff_dicts(actual: Dict[str, Any], expected: Dict[str, Any]) -> List[str]:
     return diffs
 
 
+def _read_member(work: Path, name: str, bundle_path: Path) -> Dict[str, Any]:
+    """A JSON object of an extracted bundle. The errors name the bundle, not
+    the temporary directory it was extracted into."""
+    try:
+        data = json.loads((work / name).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise FileNotFoundError(f"not a bundle, it has no {name}: {bundle_path}") from None
+    except ValueError as exc:
+        raise ValueError(f"{name} of the bundle is not valid JSON ({exc}): {bundle_path}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{name} of the bundle is not a JSON object: {bundle_path}")
+    return data
+
+
 def replay_bundle(bundle_path: Path) -> BundleResult:
     """Extract a bundle, replay the strategy against the bundled tape
     with the bundled config, and return the actual output alongside
@@ -1105,29 +1119,33 @@ def replay_bundle(bundle_path: Path) -> BundleResult:
     if not bundle_path.is_file():
         raise FileNotFoundError(f"bundle not found: {bundle_path}")
 
-    msg = (
-        f"replay_bundle({bundle_path}) is about to execute "
-        "strategy/strategy.py from inside this bundle. A bundle is "
-        "designed to be shared, so treat this exactly like running "
-        "code you downloaded from someone else -- only replay or "
-        "validate bundles from a source you trust."
-    )
-    log.warning(msg)
-    warnings.warn(msg, BundleTrustWarning, stacklevel=2)
-
     work = _extract(bundle_path)
     try:
-        manifest = json.loads((work / _MANIFEST_NAME).read_text(encoding="utf-8"))
+        manifest = _read_member(work, _MANIFEST_NAME, bundle_path)
         if manifest.get("bundle_format_version") != BUNDLE_FORMAT_VERSION:
             raise ValueError(
                 f"bundle format {manifest.get('bundle_format_version')!r} "
                 f"is not supported by this build (expected "
                 f"{BUNDLE_FORMAT_VERSION})"
             )
-        expected = json.loads((work / _EXPECTED_OUTPUT_NAME).read_text(encoding="utf-8"))
-        strat_name = manifest["strategy_filename"]
+        expected = _read_member(work, _EXPECTED_OUTPUT_NAME, bundle_path)
+        strat_name = str(manifest.get("strategy_filename", ""))
         strat_path = work / _STRATEGY_DIR / strat_name
         tape_path = work / _TAPE_DIR
+        if not strat_path.is_file():
+            raise FileNotFoundError(f"the bundle has no strategy file: {bundle_path}")
+        if not tape_path.is_dir():
+            raise FileNotFoundError(f"the bundle has no tape: {bundle_path}")
+
+        msg = (
+            f"replay_bundle({bundle_path}) is about to execute "
+            "strategy/strategy.py from inside this bundle. A bundle is "
+            "designed to be shared, so treat this exactly like running "
+            "code you downloaded from someone else -- only replay or "
+            "validate bundles from a source you trust."
+        )
+        log.warning(msg)
+        warnings.warn(msg, BundleTrustWarning, stacklevel=2)
 
         # Capture a fresh `.lrvxrun` from the replay so we can diff
         # signal / order / fill counts against the bundled expected
