@@ -334,7 +334,8 @@ def unfinished_tasks(s):
 def test_these_exchanges_are_listened_to_symbol_by_symbol(exchange_id):
     x = Exchange(BTC, ETH, BTC_SWAP)
     play(nothing_more, exchange_id, x, streams=("orders",))
-    assert sorted(x.watches, key=str) == [of_symbol(BTC), of_symbol(BTC_SWAP), of_symbol(ETH)]
+    usual = [args for args in x.watches if "trigger" not in args[3]]
+    assert sorted(usual, key=str) == [of_symbol(BTC), of_symbol(BTC_SWAP), of_symbol(ETH)]
 
 
 @pytest.mark.parametrize("exchange_id", A_STREAM_PER_TYPE)
@@ -454,13 +455,14 @@ def test_a_broker_of_phemex_signs_in_again_in_another_event_loop():
     ({"uta": False, "watchOrders": {"uta": False}}, False), ({"watchOrders": {}}, False),
     ({"uta": True, "watchOrders": {"uta": False}}, False),
     ({"uta": False, "watchOrders": {"uta": True}}, True), ({}, False)], ids=str)
-def test_the_unified_account_of_bitget_has_one_stream(options, unified):
+def test_the_unified_account_of_bitget_has_one_stream_for_everything(options, unified):
     """ccxt reads the option of the method before the one of the exchange."""
     x = Exchange(BTC, BTC_SWAP)
     x.options = {"defaultType": "swap", **options}
     play(nothing_more, "bitget", x, streams=("orders",))
-    assert sorted(x.watches, key=str) == (
-        [of_type(type="spot")] if unified else [of_symbol(BTC), of_symbol(BTC_SWAP)])
+    conditional = (BTC_SWAP, None, None, {"trigger": True})
+    assert sorted(x.watches, key=str) == ([of_type(type="spot")] if unified else [
+        of_symbol(BTC), conditional, of_symbol(BTC_SWAP)])
 
 
 def test_the_unified_account_of_another_exchange_changes_nothing():

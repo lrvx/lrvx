@@ -84,7 +84,7 @@ class HeldExchange(FakeOrderExchange):
         self.edits.append(edit)
         return await edit.answer
 
-    async def cancel_order(self, oid, sym=None):
+    async def cancel_order(self, oid, sym=None, params=None):
         self.calls.append(("cancel", oid, sym))
         await self._hold("cancel")
         if oid in self.fail_cancel or self.orders[oid]["status"] != "open":
@@ -769,7 +769,7 @@ def test_a_cancelled_order_whose_end_is_known_is_not_asked_about(told_by, filled
 def test_a_replaced_order_is_asked_about_though_a_cancel_of_it_is_answered():
     """The answer does not say what the old order filled."""
     class CancelsWhatHasLeft(HeldExchange):
-        async def cancel_order(self, oid, sym=None):
+        async def cancel_order(self, oid, sym=None, params=None):
             self.calls.append(("cancel", oid, sym))
             await self._hold("cancel")
             self.orders[oid]["status"] = "canceled"
@@ -2984,7 +2984,7 @@ def test_a_closed_order_that_does_not_say_what_was_filled_is_filled_when_it_does
 def test_an_order_that_ended_with_nothing_remaining_is_not_filled(ending, status, told_by):
     """Some exchanges count what was cancelled out of the remaining size."""
     class Ends(HeldExchange):
-        async def cancel_order(self, oid, sym=None):
+        async def cancel_order(self, oid, sym=None, params=None):
             return dict(await super().cancel_order(oid, sym), status=ending)
 
     async def script(desk):

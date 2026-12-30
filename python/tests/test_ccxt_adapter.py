@@ -146,7 +146,7 @@ class FakeCcxtExchange:
     async def create_order(self, sym, type_, side, qty, price=None, *params):
         return self._record("create_order", (sym, type_, side, qty, price), self._params(params))
 
-    async def cancel_order(self, oid, sym=None):
+    async def cancel_order(self, oid, sym=None, params=None):
         self.calls.append(("cancel_order", (oid, sym), {}))
         return {"id": oid, "status": "canceled"}
 
@@ -826,7 +826,7 @@ class CcxtBrokerTests(unittest.TestCase):
                 super().__init__()
                 self._failed_once = False
 
-            async def cancel_order(self, oid, sym=None):
+            async def cancel_order(self, oid, sym=None, params=None):
                 self.calls.append(("cancel_order", (oid, sym), {}))
                 if not self._failed_once:
                     self._failed_once = True
@@ -880,7 +880,7 @@ class CcxtBrokerTests(unittest.TestCase):
 
     def test_modify_after_failed_cancel_preserves_side_and_type(self):
         class FailCancel(FakeCcxtExchange):
-            async def cancel_order(self, oid, sym=None):
+            async def cancel_order(self, oid, sym=None, params=None):
                 self.calls.append(("cancel_order", (oid, sym), {}))
                 raise TimeoutError("cancel timed out")
 
