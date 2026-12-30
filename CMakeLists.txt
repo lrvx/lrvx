@@ -63,7 +63,7 @@ if(LRVX_VENUE_LITE)
 
   foreach(_off
       LRVX_BUILD_BENCHMARKS LRVX_BUILD_DEMO LRVX_BUILD_TOOLS
-      LRVX_BUILD_PYTHON LRVX_BUILD_CAPI LRVX_BUILD_CONNECTORS
+      LRVX_BUILD_PYTHON LRVX_BUILD_CONNECTORS
       LRVX_ENABLE_ONNX LRVX_ENABLE_AF_XDP LRVX_ENABLE_TRACY
       LRVX_ENABLE_LZ4)
     _lrvx_lite_force(${_off} OFF)
@@ -626,30 +626,11 @@ endif()
 option(LRVX_BUILD_PYTHON "Build Python bindings" OFF)
 if (LRVX_BUILD_PYTHON)
   # The extension module is a shared object that links the static library,
-  # so the library has to be PIC, the same requirement LRVX_BUILD_CAPI
-  # states below. LTO used to hide a missing -fPIC here: with -flto the
-  # objects carry bytecode and the code is generated at link time under
-  # the module's own -fPIC, so the link only fails once LRVX_LTO is off.
+  # so the library has to be PIC. LTO used to hide a missing -fPIC here: with
+  # -flto the objects carry bytecode and the code is generated at link time
+  # under the module's own -fPIC, so the link only fails once LRVX_LTO is off.
   set_target_properties(${LRVX} PROPERTIES POSITION_INDEPENDENT_CODE ON)
   add_subdirectory(python)
-endif()
-
-# src/capi is internal: the Python module compiles it in, and the tests of the
-# runner and the live engine reach them through it. It has no stable ABI and
-# is not installed. This option builds it as the library those tests link.
-option(LRVX_BUILD_CAPI "Build the internal C layer the runner tests link" OFF)
-if (LRVX_BUILD_CAPI)
-  # Static lib must be PIC to link into the shared CAPI lib
-  set_target_properties(${LRVX} PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  # It covers the backtest module too, so the shared library has to link
-  # against backtest_*.cpp. Auto-enable BACKTEST when it isn't already on.
-  if(NOT LRVX_ENABLE_BACKTEST)
-    message(STATUS "LRVX_BUILD_CAPI=ON implies LRVX_ENABLE_BACKTEST=ON; enabling.")
-    set(LRVX_ENABLE_BACKTEST ON CACHE BOOL "Enable backtest module" FORCE)
-    file(GLOB BACKTEST_SRC_FILES src/backtest/*.cpp)
-    target_sources(${LRVX} PRIVATE ${BACKTEST_SRC_FILES})
-  endif()
-  add_subdirectory(src/capi)
 endif()
 
 # Native exchange connectors (Bybit, Bitget, Hyperliquid, Polymarket).
@@ -704,10 +685,9 @@ if(LRVX_VENUE_LITE)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_h}" DESTINATION "include/${_dir}")
   endforeach()
 elseif(LRVX_ENABLE_ONNX)
-  install(DIRECTORY include/ DESTINATION include PATTERN "capi" EXCLUDE)
+  install(DIRECTORY include/ DESTINATION include)
 else()
   install(DIRECTORY include/ DESTINATION include
-    PATTERN "capi" EXCLUDE
     PATTERN "onnx_inference.h" EXCLUDE)
 endif()
 

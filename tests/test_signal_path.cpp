@@ -21,6 +21,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -86,6 +87,17 @@ const std::vector<GateSlot> kGates = {
     {&SignalPath::setKillSwitch, "kill_switch"},
     {&SignalPath::setOrderValidator, "order_validator"},
     {&SignalPath::setRiskManager, "risk_manager"},
+};
+
+// The parts that are shown a signal and give no answer.
+struct ObserverSlot
+{
+  void (SignalPath::*set)(SignalPath::Observer);
+  std::string name;
+};
+const std::vector<ObserverSlot> kObservers = {
+    {&SignalPath::setPnLTracker, "pnl tracker"},
+    {&SignalPath::setStorageSink, "storage sink"},
 };
 
 struct Refused
@@ -659,20 +671,52 @@ TEST(SignalPath, TheTwoLegsOfAnOcoLeaveTheRecordTogether)
       { path.orders().erase(legs.order1.id); },
       [&](const OCOParams& legs)
       { path.orders().erase(legs.order2.id); },
-      [&](const OCOParams&)
-      { path.send(Signal::cancelAll(kSymbol), {}); },
+      [&](const OCOParams& legs)
+      { path.send(Signal::cancel(legs.order1.id), {}); },
+      [&](const OCOParams& legs)
+      { path.send(Signal::cancel(legs.order2.id), {}); },
   };
-  for (size_t i = 0; i < endings.size(); ++i)
+  // A leg with new terms is still tied to the other one.
+  const std::vector<std::function<void(const OCOParams&)>> changes = {
+      [](const OCOParams&) {},
+      [&](const OCOParams& legs)
+      { path.send(Signal::modify(legs.order1.id, price(111.0), kOne), {}); },
+      [&](const OCOParams& legs)
+      { path.send(Signal::modify(legs.order2.id, price(91.0), kOne), {}); },
+  };
+  const auto onRecord = [&](OrderId id)
+  { return path.orders().find(id).has_value(); };
+  const Signal plain = limitBuy(1);
+  path.send(plain, {});
+  uint64_t n = plain.orderId;
+  const auto sendOco = [&]
   {
-    SCOPED_TRACE(i);
-    path.send(Signal::oco(kSymbol, Side::SELL, price(110.0), price(90.0), kOne, orderIdOf(1, i)),
-              {});
-    const OCOParams legs = executor->ocos.back();
-    EXPECT_TRUE(path.orders().find(legs.order1.id).has_value());
-    EXPECT_TRUE(path.orders().find(legs.order2.id).has_value());
-    endings[i](legs);
-    EXPECT_FALSE(path.orders().find(legs.order1.id).has_value());
-    EXPECT_FALSE(path.orders().find(legs.order2.id).has_value());
+    path.send(Signal::oco(kSymbol, Side::SELL, price(110.0), price(90.0), kOne, ++n), {});
+    return executor->ocos.back();
+  };
+  for (size_t change = 0; change < changes.size(); ++change)
+  {
+    for (size_t ending = 0; ending < endings.size(); ++ending)
+    {
+      SCOPED_TRACE(testing::Message() << "change " << change << ", ending " << ending);
+      const OCOParams legs = sendOco();
+      changes[change](legs);
+      EXPECT_TRUE(onRecord(legs.order1.id));
+      EXPECT_TRUE(onRecord(legs.order2.id));
+      endings[ending](legs);
+      EXPECT_FALSE(onRecord(legs.order1.id));
+      EXPECT_FALSE(onRecord(legs.order2.id));
+      EXPECT_TRUE(onRecord(plain.orderId));
+    }
+  }
+  EXPECT_EQ(executor->replacements.size(), 2 * endings.size());
+  EXPECT_EQ(executor->cancelled.size(), 2 * changes.size()) << "the venue is told of one leg only";
+
+  const OCOParams legs = sendOco();
+  path.send(Signal::cancelAll(kSymbol), {});
+  for (const OrderId id : {legs.order1.id, legs.order2.id, plain.orderId})
+  {
+    EXPECT_FALSE(onRecord(id)) << id;
   }
 }
 
@@ -905,6 +949,111 @@ TEST(SignalPath, AReplacedGateOutlivesTheCallThatIsInsideItAndItsAnswerCounts)
     ASSERT_EQ(refusals.size(), 1u);
     EXPECT_EQ(refusals[0].signal.orderId, orderIdOf(1, 1));
   }
+}
+
+TEST(SignalPath, ADetachedObserverOutlivesTheCallThatIsInsideIt)
+{
+  for (const ObserverSlot& observer : kObservers)
+  {
+    SCOPED_TRACE(observer.name);
+    HeldCall call;
+    int seen = 0;
+    SignalPath path;
+    auto step = std::make_shared<int>(1);
+    const std::weak_ptr<int> watched = step;
+    (path.*observer.set)([&, step = std::move(step)](const Signal&)
+                         { call.hold(); seen += *step; });
+    std::thread emitter([&]
+                        { path.send(limitBuy(1), {}); });
+    call.waitUntilEntered();
+
+    (path.*observer.set)({});
+    EXPECT_FALSE(watched.expired());
+    path.send(limitBuy(2), {});
+
+    call.release();
+    emitter.join();
+    EXPECT_TRUE(watched.expired());
+    EXPECT_EQ(seen, 1);
+  }
+}
+
+// Every observer counts the calls inside it, and tells when it is destroyed
+// before the last of them is out.
+TEST(SignalPath, ObserversComeAndGoWhileSignalsAreSent)
+{
+  constexpr int kSenders = 4;
+  constexpr int kSwappers = 4;
+  constexpr int kSwaps = 20000;
+
+  struct Watched
+  {
+    Watched(std::shared_ptr<std::atomic<int>> calls, std::atomic<int>& destroyed)
+        : inside(std::move(calls)), cutShort(destroyed)
+    {
+    }
+    Watched(const Watched&) = delete;
+    Watched& operator=(const Watched&) = delete;
+    ~Watched() { cutShort += inside->load() != 0; }
+
+    std::shared_ptr<std::atomic<int>> inside;
+    std::atomic<int>& cutShort;
+  };
+
+  std::atomic<int> cutShort{0};
+  std::atomic<int> calls{0};
+  std::atomic<bool> swapped{false};
+  const auto observer = [&]() -> SignalPath::Observer
+  {
+    auto watched = std::make_shared<Watched>(std::make_shared<std::atomic<int>>(0), cutShort);
+    return [&calls, watched = std::move(watched)](const Signal&)
+    {
+      const auto inside = watched->inside;
+      ++*inside;
+      ++calls;
+      std::this_thread::yield();
+      --*inside;
+    };
+  };
+
+  SignalPath path;
+  std::vector<std::thread> senders;
+  for (int i = 0; i < kSenders; ++i)
+  {
+    senders.emplace_back(
+        [&]
+        {
+          while (!swapped)
+          {
+            path.send(limitBuy(1), {});
+          }
+        });
+  }
+  std::vector<std::thread> swappers;
+  for (int i = 0; i < kSwappers; ++i)
+  {
+    swappers.emplace_back(
+        [&, set = kObservers[i % kObservers.size()].set]
+        {
+          for (int swap = 0; swap < kSwaps; ++swap)
+          {
+            (path.*set)(observer());
+            (path.*set)({});
+          }
+        });
+  }
+  for (std::thread& swapper : swappers)
+  {
+    swapper.join();
+  }
+  swapped = true;
+  for (std::thread& sender : senders)
+  {
+    sender.join();
+  }
+
+  EXPECT_GT(calls.load(), 0);
+  EXPECT_EQ(cutShort.load(), 0);
 }
 
 TEST(SignalPath, AnExecutorThatSaysNothingIsTakenToImplementEveryCall)

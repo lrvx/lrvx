@@ -2,10 +2,9 @@
 
 The build matrix has a `tests-only` configuration that builds with
 `LRVX_BUILD_TESTS=ON` but no other flags. If a test exec depends on
-backtest-only sources (`lrvx/backtest/...`) or on the internal C layer
-(`lrvx/capi/...`) without sitting under the matching CMake gating
-block, the linker fails on that config — the test cpp compiles fine
-but cannot find the symbols it needs.
+backtest-only sources (`lrvx/backtest/...`) without sitting under the
+matching CMake gating block, the linker fails on that config — the test
+cpp compiles fine but cannot find the symbols it needs.
 
 `scripts/check_test_gating.py` runs in CI (verify-docs-current) and
 fails any PR whose test additions slip through this gate.
@@ -15,12 +14,7 @@ fails any PR whose test additions slip through this gate.
 | Header prefix       | Required CMake flag      |
 |---------------------|--------------------------|
 | `lrvx/backtest/...` | `LRVX_ENABLE_BACKTEST`   |
-| `lrvx/capi/...`     | `LRVX_BUILD_CAPI`        |
 | `lrvx/ml/...`       | `LRVX_ENABLE_ONNX`       |
-
-`LRVX_BUILD_CAPI` implies `LRVX_ENABLE_BACKTEST`. The checker knows this,
-so a test under `if(LRVX_BUILD_CAPI)` is treated as having
-`LRVX_ENABLE_BACKTEST` active.
 
 ## What to do when the gate fails
 
@@ -58,9 +52,6 @@ ends with `OK — N test targets, gating consistent.`
   bubble up the same way.
 - No auto-fix. The check surfaces the gap; the PR author moves the
   test into the right block.
-- The `FLAG_IMPLIES` map at the top of the script mirrors the
-  hard-prereq guards in the root `CMakeLists.txt`. Keep them in
-  sync when adding a new flag dependency.
 
 ## Sibling gate: suite discovery
 

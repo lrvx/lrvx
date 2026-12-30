@@ -505,7 +505,8 @@ TEST_F(MultiSymbolStrategyTest, TouchFollowsEveryFrameKind)
   snap.update.symbol = 1;
   snap.update.type = BookUpdateType::SNAPSHOT;
   snap.update.exchangeTsNs = UnixNanos::fromRaw(1'000);
-  snap.update.bids.emplace_back(Price::fromDouble(100.0), Quantity::fromDouble(2.0));
+  snap.update.bids.emplace_back(Price::fromDouble(100.0), Quantity::fromDouble(2.5));
+  snap.update.bids.emplace_back(Price::fromDouble(99.99), Quantity::fromDouble(7.0));
   snap.update.asks.emplace_back(Price::fromDouble(101.0), Quantity::fromDouble(1.0));
   strategy.onBookUpdate(snap);
 
@@ -513,6 +514,7 @@ TEST_F(MultiSymbolStrategyTest, TouchFollowsEveryFrameKind)
   ASSERT_TRUE(c.touchBid.has_value());
   ASSERT_TRUE(c.touchAsk.has_value());
   EXPECT_EQ(c.touchBid->price, Price::fromDouble(100.0));
+  EXPECT_EQ(c.touchBid->quantity, Quantity::fromDouble(2.5));
   EXPECT_EQ(c.touchAsk->price, Price::fromDouble(101.0));
   EXPECT_EQ(c.lastTouchNs, 1'000);
 
@@ -552,6 +554,26 @@ TEST_F(MultiSymbolStrategyTest, TouchFollowsEveryFrameKind)
   ASSERT_TRUE(c.touchAsk.has_value());
   EXPECT_EQ(c.touchAsk->price, Price::fromDouble(100.7));
   EXPECT_FALSE(c.touchMid().has_value());
+
+  // Depth again, and then its best bid is pulled: the touch is the level behind
+  // it, with the size of that level.
+  strategy.onBookUpdate(snap);
+  ASSERT_TRUE(c.touchBid.has_value());
+  EXPECT_EQ(c.touchBid->quantity, Quantity::fromDouble(2.5));
+
+  BookUpdateEvent pull(&_resource);
+  pull.update.symbol = 1;
+  pull.update.type = BookUpdateType::DELTA;
+  pull.update.exchangeTsNs = UnixNanos::fromRaw(4'000);
+  pull.update.bids.emplace_back(Price::fromDouble(100.0), Quantity::fromDouble(0.0));
+  strategy.onBookUpdate(pull);
+
+  ASSERT_TRUE(c.touchBid.has_value());
+  EXPECT_EQ(c.touchBid->price, Price::fromDouble(99.99));
+  EXPECT_EQ(c.touchBid->quantity, Quantity::fromDouble(7.0));
+  ASSERT_TRUE(c.touchAsk.has_value());
+  EXPECT_EQ(c.touchAsk->price, Price::fromDouble(101.0));
+  EXPECT_EQ(c.touchAsk->quantity, Quantity::fromDouble(1.0));
 }
 
 class TouchRecorder : public Strategy

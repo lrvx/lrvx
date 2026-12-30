@@ -7,10 +7,9 @@
 that forwarding one piece at a time and checks that the test written for it
 goes red.
 
-  c       src/capi/lrvx_capi.cpp
-          -> rebuild `lrvx_capi` in build/, run tests/test_capi_bar_close_reason.
-  python  python/backtest_bindings.h, python/aggregator_bindings.h
-          -> rebuild `_lrvx` in build-py/, run pytest under it.
+The files broken are python/backtest_bindings.h and
+python/aggregator_bindings.h; `_lrvx` is rebuilt in build-py/ and pytest runs
+against it.
 
 Every rebuild is honest: the mutated file's hash is printed before and after,
 the target's own object files are deleted first so nothing is served from a
@@ -25,12 +24,10 @@ Usage (run from anywhere; paths below are resolved from this file):
     python3 scripts/mutations/executor_bar_path.py --only py-reset-noop
     python3 scripts/mutations/executor_bar_path.py --skip-control
 
-Build directories are expected to be configured already:
+The build directory is expected to be configured already:
 
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLRVX_BUILD_TESTS=ON \\
-          -DLRVX_BUILD_CAPI=ON -DLRVX_NATIVE=OFF
     cmake -S . -B build-py -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLRVX_BUILD_PYTHON=ON \\
-          -DLRVX_BUILD_TESTS=OFF -DLRVX_BUILD_CAPI=OFF \\
+          -DLRVX_BUILD_TESTS=OFF \\
           -DLRVX_NATIVE=OFF -Dpybind11_DIR=<pybind11.get_cmake_dir() of .venv-tests>
 
 and a venv at .venv-tests/ with "pybind11<3.1.0" numpy pytest installed.
@@ -48,7 +45,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-BUILD_C = REPO / "build"
 BUILD_PY = REPO / "build-py"
 CMAKE = os.environ.get("CMAKE", shutil.which("cmake") or "/opt/homebrew/bin/cmake")
 BUILD_JOBS = os.environ.get("MUTATION_JOBS", "4")
@@ -59,11 +55,9 @@ VENV_PYTHON = REPO / ".venv-tests" / "bin" / "python"
 PYTHON = str(VENV_PYTHON) if VENV_PYTHON.is_file() else sys.executable
 PY_PYTHONPATH = str(BUILD_PY / "python")
 
-CAPI_CPP = "src/capi/lrvx_capi.cpp"
 PY_BACKTEST = "python/backtest_bindings.h"
 PY_AGGREGATOR = "python/aggregator_bindings.h"
 
-CAPI_CLOSE_REASON_BIN = BUILD_C / "tests" / "test_capi_bar_close_reason"
 PY_TEST_FILE = "python/tests/test_executor_bar_ohlc_parity.py"
 
 
@@ -71,7 +65,6 @@ PY_TEST_FILE = "python/tests/test_executor_bar_ohlc_parity.py"
 class Mutation:
     name: str
     why: str
-    system: str  # c | python
     file: str
     old: str
     new: str
@@ -80,46 +73,14 @@ class Mutation:
     # substrings of object-file directories to purge before rebuilding
     # (".dir" is appended), so nothing is served from cache.
     purge: list[str] = field(default_factory=list)
-    gtest_binary: Path | None = None
-    gtest_filter: str | None = None
-    pytest_nodeids: list[str] | None = None
-
-    @property
-    def build_dir(self) -> Path:
-        return BUILD_C if self.system == "c" else BUILD_PY
+    pytest_nodeids: list[str] = field(default_factory=list)
 
 
 MUTATIONS: list[Mutation] = [
     Mutation(
-        name="c-close-reason-not-written-by-writeLrvxBar",
-        why="toLrvxBar, the one helper both the batch aggregation and the callback bar ring "
-            "(lrvx_strategy_last_closed_bar / _last_n_closed_bars) go through since the "
-            "aggregator refactor, drops close_reason, so every LrvxBar carries its zero-init value",
-        system="c", file=CAPI_CPP,
-        old="""          static_cast<uint32_t>(bar.tradeCount.raw()),
-          static_cast<uint8_t>(bar.reason)};""",
-        new="""          static_cast<uint32_t>(bar.tradeCount.raw())};""",
-        build_targets=["lrvx_capi"], purge=["lrvx_capi"],
-        gtest_binary=CAPI_CLOSE_REASON_BIN,
-        gtest_filter="CapiBarCloseReason.AClosedBarReadBackCarriesIt",
-    ),
-    Mutation(
-        name="c-close-reason-wrong-field-doAggregateC",
-        why="toLrvxBar writes trade_count's value into close_reason instead of the bar's own reason",
-        system="c", file=CAPI_CPP,
-        old="""          static_cast<uint32_t>(bar.tradeCount.raw()),
-          static_cast<uint8_t>(bar.reason)};""",
-        new="""          static_cast<uint32_t>(bar.tradeCount.raw()),
-          static_cast<uint8_t>(bar.tradeCount.raw())};""",
-        build_targets=["lrvx_capi"], purge=["lrvx_capi"],
-        gtest_binary=CAPI_CLOSE_REASON_BIN,
-        gtest_filter="CapiBarCloseReason.AggregatedBarsCarryIt",
-    ),
-
-    Mutation(
         name="py-on-bar-ohlc-close-as-open",
         why="PySimulatedExecutor::onBarOhlc forwards closePrice where openPrice belongs",
-        system="python", file=PY_BACKTEST,
+        file=PY_BACKTEST,
         old="""    _executor.onBar(symbol, Price::fromDouble(openPrice), Price::fromDouble(highPrice),
                     Price::fromDouble(lowPrice), Price::fromDouble(closePrice));""",
         new="""    _executor.onBar(symbol, Price::fromDouble(closePrice), Price::fromDouble(highPrice),
@@ -130,7 +91,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="py-on-bar-ohlc-high-low-swapped",
         why="PySimulatedExecutor::onBarOhlc forwards highPrice and lowPrice swapped",
-        system="python", file=PY_BACKTEST,
+        file=PY_BACKTEST,
         old="""    _executor.onBar(symbol, Price::fromDouble(openPrice), Price::fromDouble(highPrice),
                     Price::fromDouble(lowPrice), Price::fromDouble(closePrice));""",
         new="""    _executor.onBar(symbol, Price::fromDouble(openPrice), Price::fromDouble(lowPrice),
@@ -144,7 +105,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="py-window-begin-noop",
         why="PySimulatedExecutor::beginBarCallbackWindow is a no-op",
-        system="python", file=PY_BACKTEST,
+        file=PY_BACKTEST,
         old="void beginBarCallbackWindow() { _executor.beginBarCallbackWindow(); }",
         new="void beginBarCallbackWindow() { /* mutated: no-op */ }",
         build_targets=["_lrvx"], purge=["_lrvx"],
@@ -153,7 +114,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="py-window-end-noop",
         why="PySimulatedExecutor::endBarCallbackWindow is a no-op",
-        system="python", file=PY_BACKTEST,
+        file=PY_BACKTEST,
         old="void endBarCallbackWindow() { _executor.endBarCallbackWindow(); }",
         new="void endBarCallbackWindow() { /* mutated: no-op */ }",
         build_targets=["_lrvx"], purge=["_lrvx"],
@@ -162,7 +123,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="py-reset-noop",
         why="PySimulatedExecutor::reset is a no-op",
-        system="python", file=PY_BACKTEST,
+        file=PY_BACKTEST,
         old="void reset() { _executor.reset(); }",
         new="void reset() { /* mutated: no-op */ }",
         build_targets=["_lrvx"], purge=["_lrvx"],
@@ -173,7 +134,7 @@ MUTATIONS: list[Mutation] = [
         why="PyExtBar keeps the close_reason field but the PYBIND11_NUMPY_DTYPE "
             "registration drops it, so the numpy dtype aggregate_*_bars returns has no "
             "close_reason column even though the underlying struct carries the byte",
-        system="python", file=PY_AGGREGATOR,
+        file=PY_AGGREGATOR,
         old="""  PYBIND11_NUMPY_DTYPE(PyExtBar, start_time_ns, end_time_ns, open_raw, high_raw, low_raw,
                        close_raw, volume_raw, buy_volume_raw, trade_count, close_reason);""",
         new="""  PYBIND11_NUMPY_DTYPE(PyExtBar, start_time_ns, end_time_ns, open_raw, high_raw, low_raw,
@@ -199,9 +160,9 @@ def replace_once(text: str, old: str, new: str) -> str:
     return text.replace(old, new)
 
 
-def object_files(build_dir: Path, target_substr: str) -> list[Path]:
+def object_files(target_substr: str) -> list[Path]:
     out = subprocess.run(
-        ["find", str(build_dir), "-type", "f", "-name", "*.o",
+        ["find", str(BUILD_PY), "-type", "f", "-name", "*.o",
          "-path", f"*{target_substr}.dir*"],
         capture_output=True, text=True, check=True,
     ).stdout.split()
@@ -214,9 +175,9 @@ class BuildFailed(Exception):
         self.output = output
 
 
-def cmake_build(build_dir: Path, targets: list[str]) -> str:
+def cmake_build(targets: list[str]) -> str:
     result = subprocess.run(
-        [CMAKE, "--build", str(build_dir), "--target", *targets, "-j", BUILD_JOBS],
+        [CMAKE, "--build", str(BUILD_PY), "--target", *targets, "-j", BUILD_JOBS],
         capture_output=True, text=True, timeout=BUILD_TIMEOUT, cwd=REPO,
     )
     output = result.stdout + result.stderr
@@ -233,17 +194,6 @@ def require_compiled(output: str, where: str) -> int:
             f"the run is refused:\n{output[-2000:]}"
         )
     return compiled
-
-
-def run_gtest(binary: Path, gtest_filter: str | None) -> tuple[int, str]:
-    cmd = [str(binary)]
-    if gtest_filter:
-        cmd.append(f"--gtest_filter={gtest_filter}")
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=TEST_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return 124, f"timed out after {TEST_TIMEOUT}s"
-    return result.returncode, result.stdout + result.stderr
 
 
 def run_pytest(nodeids: list[str], cwd: Path = REPO, pythonpath: str | None = None) -> tuple[int, str]:
@@ -264,38 +214,24 @@ def summary_line(output: str) -> str:
     return tail[-1].strip() if tail else ""
 
 
-def gtest_summary(output: str) -> str:
-    for line in output.splitlines():
-        if line.startswith("[==========] ") and " ran." in line:
-            return line.strip()
-        if line.startswith("[  FAILED  ]"):
-            return line.strip()
-    return summary_line(output)
-
-
 def check(m: Mutation) -> tuple[int, str, str]:
-    if m.system == "c":
-        code, out = run_gtest(m.gtest_binary, m.gtest_filter)
-        return code, f"{m.gtest_binary.name} --gtest_filter={m.gtest_filter}", gtest_summary(out)
     code, out = run_pytest(m.pytest_nodeids, pythonpath=PY_PYTHONPATH)
     return code, " ".join(m.pytest_nodeids), summary_line(out)
 
 
 def rebuild(m: Mutation) -> str:
     for target in m.purge:
-        for obj in object_files(m.build_dir, target):
+        for obj in object_files(target):
             obj.unlink()
-    out = cmake_build(m.build_dir, m.build_targets)
-    require_compiled(out, f"{m.build_dir.name}/ ({', '.join(m.build_targets)})")
+    out = cmake_build(m.build_targets)
+    require_compiled(out, f"{BUILD_PY.name}/ ({', '.join(m.build_targets)})")
     return out
 
 
 def control_all() -> bool:
-    code_c, out = run_gtest(CAPI_CLOSE_REASON_BIN, None)
-    print(f"  control  c        exit {code_c}  {gtest_summary(out)}")
     code_py, out = run_pytest([PY_TEST_FILE], pythonpath=PY_PYTHONPATH)
-    print(f"  control  python   exit {code_py}  {summary_line(out)}")
-    return code_c == 0 and code_py == 0
+    print(f"  control  exit {code_py}  {summary_line(out)}")
+    return code_py == 0
 
 
 def run_mutation(m: Mutation) -> str:
@@ -303,7 +239,7 @@ def run_mutation(m: Mutation) -> str:
     path = REPO / m.file
     original = path.read_text()
     before = sha256(path)
-    print(f"\n[{m.name}]  system={m.system}")
+    print(f"\n[{m.name}]")
     print(f"  {m.why}")
     print(f"  file    {m.file}")
     print(f"  sha256  before  {before}")
@@ -342,15 +278,14 @@ def main() -> int:
 
     if args.list:
         for m in MUTATIONS:
-            print(f"{m.name:<42} {m.system:<8} {m.file}")
+            print(f"{m.name:<42} {m.file}")
         return 0
 
     selected = [m for m in MUTATIONS if not args.only or m.name in args.only]
     if not selected:
         raise SystemExit(f"no mutation matches {args.only}")
-    for build_dir in {m.build_dir for m in selected}:
-        if not (build_dir / "CMakeCache.txt").is_file():
-            raise SystemExit(f"{build_dir} is not configured; see the module docstring")
+    if not (BUILD_PY / "CMakeCache.txt").is_file():
+        raise SystemExit(f"{BUILD_PY} is not configured; see the module docstring")
 
     if not args.skip_control and not control_all():
         raise SystemExit("the unmutated tree is not green; nothing below would mean anything")
@@ -361,7 +296,7 @@ def main() -> int:
     print("\nsummary")
     label = {"killed": "RED", "hole": "HOLE", "no-compile": "NOBUILD"}
     for m, verdict in results:
-        print(f"  {label[verdict]:<8} {m.name:<42} {m.system}")
+        print(f"  {label[verdict]:<8} {m.name:<42}")
     if not restored:
         print("\nthe tree did not come back green after the run")
     return 0 if restored and all(v == "killed" for _, v in results) else 1
