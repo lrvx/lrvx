@@ -232,6 +232,101 @@ def test_a_uniswap_v3_checkpoint_is_only_compared():
     assert rows[2]["price"] == plain[1]["price"]
 
 
+def _raises(message, call, *args, **kwargs):
+    try:
+        call(*args, **kwargs)
+    except ValueError as error:
+        assert all(word in str(error) for word in message), error
+    else:
+        raise AssertionError(f"no ValueError naming {message}")
+
+
+def _close(got, want, tolerance="1e-30"):
+    return abs(got - Decimal(want)) < Decimal(tolerance)
+
+
+def _v3(sqrt_price_x96, t0=WETH, t1=USDC, liquidity=2**20 * 10**6):
+    return dex.UniswapV3(t0, t1, sqrt_price_x96, liquidity)
+
+
+def test_v3_position_below_inside_and_above_its_range():
+    # The square roots of these prices are exact in Q96. For 18 and 6 decimals and for 18
+    # and 18, P is the price at 2**76; the range is [P, 16P] and the entry is at 4P.
+    for t0, t1, price, liquidity in (
+            (WETH, USDC, Decimal(10**12) / 2**40, 2**20 * 10**6),
+            (dex.Token("AAA", 18), dex.Token("BBB", 18), Decimal(1) / 2**40, 2**20 * 10**18)):
+        pos = dex.LpPosition(_v3(2**77, t0, t1, liquidity), lower=price, upper=16 * price)
+        for sqrt_price, value, hodl, loss in (
+                (2**75, Decimal(3) / 16, Decimal(17) / 16, Decimal(-14) / 17),  # P/4
+                (2**76, Decimal(3) / 4, Decimal(5) / 4, Decimal(-2) / 5),       # P
+                (2**77, 2, 2, 0),                                               # 4P
+                (2**78, 3, 5, Decimal(-2) / 5),                                 # 16P
+                (2**79, 3, 17, Decimal(-14) / 17)):                             # 64P
+            now = _v3(sqrt_price, t0, t1, liquidity)
+            assert _close(pos.value(now), value, "1e-26"), (sqrt_price, pos.value(now))
+            assert _close(pos.hodl_value(now), hodl, "1e-26"), (sqrt_price, pos.hodl_value(now))
+            assert _close(pos.impermanent_loss(now), loss, "1e-26"), sqrt_price
+
+
+def test_v3_position_entered_on_an_edge_of_its_range():
+    price = Decimal(10**12) / 2**40
+    # On the lower edge the stake is all token0, worth four times as much at 4P.
+    pos = dex.LpPosition(_v3(2**76), value="7.5 USDC", lower=price, upper=16 * price)
+    assert pos.impermanent_loss() == 0 and _close(pos.value(), "7.5")
+    assert _close(pos.value(_v3(2**77)), 20)
+    assert _close(pos.hodl_value(_v3(2**77)), 30)
+    assert _close(pos.impermanent_loss(_v3(2**77)), Decimal(-1) / 3, "1e-26")
+    # On the upper edge it is all token1, which keeps its value when held.
+    pos = dex.LpPosition(_v3(2**78), value="7.5 USDC", lower=price, upper=16 * price)
+    assert pos.impermanent_loss() == 0 and _close(pos.value(), "7.5")
+    assert _close(pos.hodl_value(_v3(2**77)), "7.5")
+    assert _close(pos.value(_v3(2**77)), 5)
+    assert _close(pos.value(_v3(2**79)), "7.5")
+
+
+def test_v3_position_follows_the_pool_it_was_made_with():
+    eth, usd = dex.Token("ETHX", 18), dex.Token("USDX", 18)
+    q96 = 2**96
+    low, high = int(q96 / 1.0001**300), int(q96 * 1.0001**300)
+    pool = dex.UniswapV3(eth, usd, q96, 10**22, fee="0.0001%",
+                         ticks=[(low, 10**22), (high, -10**22)])
+    pos = dex.LpPosition(pool, lower=1.0001**-600, upper=1.0001**600)
+    assert round(pos.value(), 2) == Decimal("591.06")
+    assert pos.impermanent_loss() == 0
+    pool.swap("290 USDX")
+    assert round(pos.impermanent_loss(), 4) == Decimal("-0.0138")
+
+
+def test_v3_position_with_a_very_wide_range_is_a_v2_position():
+    v2 = dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"), fee="0%", fee_den=1)
+    wide = dex.LpPosition(dex.UniswapV3.from_price(WETH, USDC, v2.spot_price, 10**18),
+                          lower="1e-12", upper="1e18")
+    pos = dex.LpPosition(v2)
+    for swap in ("200 WETH", "1_500_000 USDC"):
+        v2.swap(swap)
+        now = dex.UniswapV3.from_price(WETH, USDC, v2.spot_price, 10**18)
+        assert pos.impermanent_loss() < Decimal("-0.001")
+        assert _close(wide.impermanent_loss(now), pos.impermanent_loss(), "1e-4")
+
+
+def test_v3_position_needs_a_range_and_the_others_refuse_one():
+    v3 = _v3(2**77)
+    for prices in ({}, {"lower": 1}, {"upper": 1}, {"lower": 2, "upper": 1},
+                   {"lower": 1, "upper": 1}, {"lower": 0, "upper": 1},
+                   {"lower": 1, "upper": float("inf")}, {"lower": float("nan"), "upper": 1}):
+        _raises(("lower", "upper"), dex.LpPosition, v3, **prices)
+    for make in VENUES:
+        for prices in ({"lower": 1800, "upper": 2200}, {"lower": 1800}, {"upper": 2200}):
+            _raises(("lower", "upper"), dex.LpPosition, make(1000, 2_000_000), **prices)
+
+
+def test_v3_replay_has_no_value_or_loss():
+    pool = dex.UniswapV3.from_price(WETH, USDC, 2000, 10**18, fee="0.05%")
+    rows = _rows(dex.Tape(pool).from_swaps([(1, "0.1 WETH"), (2, "50 USDC")]).replay())
+    assert [(r["lp_value"], r["il"]) for r in rows] == [(None, None)] * 2
+    assert all(r["price"] > 0 for r in rows)
+
+
 if __name__ == "__main__":
     for fn in (test_replay_matches_raw_curve_to_the_wei,
                test_il_is_zero_at_entry_and_negative_after_a_move,
@@ -243,7 +338,13 @@ if __name__ == "__main__":
                test_two_checkpoints_in_a_row,
                test_a_checkpoint_before_the_first_swap,
                test_added_and_removed_liquidity_is_no_gain_or_loss,
-               test_a_uniswap_v3_checkpoint_is_only_compared):
+               test_a_uniswap_v3_checkpoint_is_only_compared,
+               test_v3_position_below_inside_and_above_its_range,
+               test_v3_position_entered_on_an_edge_of_its_range,
+               test_v3_position_follows_the_pool_it_was_made_with,
+               test_v3_position_with_a_very_wide_range_is_a_v2_position,
+               test_v3_position_needs_a_range_and_the_others_refuse_one,
+               test_v3_replay_has_no_value_or_loss):
         fn()
         print("ok:", fn.__name__)
     print("test_dex_tape: OK")
