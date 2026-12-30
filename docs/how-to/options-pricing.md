@@ -101,7 +101,8 @@ amer > euro  # True: the right to exercise early is worth more
 `baw_price` is the Barone-Adesi-Whaley closed-form approximation. It is far cheaper
 than a fine tree, so it is the engine to reach for when computing greeks by finite
 differences. An American call whose carry covers the rate (`carry >= rate`) is never
-exercised early, so it returns the European price exactly.
+exercised early, so it returns the European price exactly. So does an American put
+with `rate <= 0` and `carry <= 0`: the strike received earlier earns nothing.
 
 ```python
 amer = lrvx.baw_price(lrvx.OptionType.PUT, spot=100, strike=100, t=1.0, vol=0.30, rate=0.08)
