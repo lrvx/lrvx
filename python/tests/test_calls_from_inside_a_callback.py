@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from collections.abc import Callable
@@ -456,6 +457,21 @@ class AssignedToAHookTests(CallbackTest):
         self.backtest(s, lambda: s.market_buy(2.0), listener)
         self.assertEqual([order.quantity for order in orders], [2.0])
         self.assertEqual(stopped, [])
+
+    def test_method_of_another_lrvx_object(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            traces = [lrvx.TraceRecorder(f"{directory}/{i}") for i in range(2)]
+            s = type("Sub", (lrvx.Strategy,), {})([1])
+            s.on_stop = traces[0].close
+            recorder = type("Sub", (lrvx.MarketDataRecorderHook,), {})()
+            recorder.on_stop = traces[1].close
+            runner = lrvx.Runner(registry(), None)
+            runner.add_strategy(s)
+            runner.set_market_data_recorder(recorder)
+            runner.start()
+            runner.stop()
+            self.assertEqual([Path(directory, str(i), "manifest.json").exists() for i in range(2)],
+                             [True, True])
 
     def test_only_what_the_base_class_answers(self) -> None:
         for setter, base, _ in GATES:
