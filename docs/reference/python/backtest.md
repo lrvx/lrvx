@@ -62,7 +62,6 @@ Every string argument of the Python module that names one of a fixed set of valu
 | `lrvx.split` `mode` | `"time"`, `"event_count"`, `"size"`, `"symbol"` | time |
 | `lrvx.export_data` `format` | `"csv"`, `"json"`, `"jsonlines"`, `"binary"` | CSV |
 | calendar partition `unit` | `"hour"`, `"day"`, `"week"`, `"month"` | hour |
-| a `ReplaySource` event's `type` | `"trade"`, `"book_snapshot"`, `"book_delta"` | a book delta |
 
 #### `cancel_order(order_id)`
 

@@ -1,9 +1,9 @@
 """
 python/tests/test_hooks.py — the pybind11 wrappers for the extension
 hooks (PnLTracker, StorageSink, RiskManager, KillSwitch, OrderValidator,
-MarketDataRecorderHook, ReplaySource, Executor, ExecutionListener,
-set_log_callback), plus the fail-closed rule the three pre-trade gates
-owe a Python callable that raises.
+MarketDataRecorderHook, Executor, ExecutionListener, set_log_callback),
+plus the fail-closed rule the three pre-trade gates owe a Python callable
+that raises.
 
 Every case in this file used to be unfailable under pytest: check() only
 counted and printed, and the exit code was read behind

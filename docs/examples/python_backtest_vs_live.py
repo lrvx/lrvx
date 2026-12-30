@@ -1,14 +1,14 @@
 """
-Один класс стратегии — бэктест и лайв.
+One strategy class, in a backtest and live.
 
-Один и тот же SMAStrategy работает в трёх режимах:
-  - BacktestRunner:    replay CSV через стратегию, SimulatedExecutor заполняет ордера
-  - Runner:            синхронный лайв, данные пушатся из коннектора
-  - Runner(threaded=True): Disruptor-based, publish lock-free из отдельного потока
+The same SMAStrategy runs in three modes:
+  - BacktestRunner:        replays a CSV through the strategy, SimulatedExecutor fills the orders
+  - Runner:                live and synchronous, your connector pushes the data
+  - Runner(threaded=True): live over a ring buffer, publishing from another thread takes no lock
 
 Usage:
     cd /path/to/lrvx
-    PYTHONPATH=build/python python3 examples/python_backtest_vs_live.py
+    PYTHONPATH=build/python python3 docs/examples/python_backtest_vs_live.py
 """
 
 import os
@@ -17,14 +17,14 @@ import lrvx
 
 DATA = os.path.join(os.path.dirname(__file__), "data", "btcusdt_1m.csv")
 
-# ── Символы ───────────────────────────────────────────────────────────
+# ── Symbols ──────────────────────────────────────────────────────────
 
 registry = lrvx.SymbolRegistry()
 btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
-# btc — объект Symbol: print(btc) → Symbol(binance:BTCUSDT, id=1)
-# Прозрачно конвертируется в int везде где нужен id.
+# btc is a Symbol: print(btc) -> Symbol(binance:BTCUSDT, id=1)
+# It converts to an int wherever an id is needed.
 
-# ── Одна стратегия — три режима ────────────────────────────────────────
+# ── One strategy, three modes ────────────────────────────────────────
 
 class SMAStrategy(lrvx.Strategy):
     """SMA(10/30) crossover."""
@@ -54,7 +54,7 @@ class SMAStrategy(lrvx.Strategy):
             self.trade_count += 1
 
 
-# ── 1. BacktestRunner — replay исторических данных ─────────────────────
+# ── 1. BacktestRunner: replay of historical data ─────────────────────
 
 print("── Backtest ──────────────────────────────────────────────────────")
 
@@ -71,7 +71,7 @@ print(f"  Max DD   : {stats['max_drawdown_pct']:.4f}%")
 print(f"  Net PnL  : {stats['net_pnl']:.4f}")
 
 
-# ── 2. Runner — синхронный лайв ───────────────────────────────────────
+# ── 2. Runner: live, synchronous ─────────────────────────────────────
 
 print("\n── Runner (live, sync) ───────────────────────────────────────────")
 

@@ -4,7 +4,7 @@ endif()
 find_package(Threads)
 
 function(add_lrvx_test name)
-  add_executable(${name} ${name}.cpp)
+  add_executable(${name} ${name}.cpp $<TARGET_OBJECTS:lrvx_own_temp_dir>)
   target_compile_definitions(${name} PRIVATE LRVX_UNIT_TEST)
   target_include_directories(${name}
     PRIVATE
@@ -28,7 +28,7 @@ endfunction()
 # so the software arithmetic every MSVC build runs is compiled and run on
 # macOS and Linux too, instead of waiting for a Windows CI job to find out.
 function(add_lrvx_test_variant name source)
-  add_executable(${name} ${source}.cpp)
+  add_executable(${name} ${source}.cpp $<TARGET_OBJECTS:lrvx_own_temp_dir>)
   target_compile_definitions(${name} PRIVATE LRVX_UNIT_TEST ${ARGN})
   target_link_libraries(${name}
     PRIVATE ${LRVX}
@@ -173,6 +173,7 @@ add_lrvx_test(test_replay_side_channel_frames)
 add_lrvx_test(test_replay_merge_stability)
 add_lrvx_test(test_replay_validator_overlap)
 add_lrvx_test(test_replay_validator_messages)
+add_lrvx_test(test_replay_validator_options)
 add_lrvx_test(test_replay_reader_accessors)
 add_lrvx_test(test_replay_reader_frame_counters)
 add_lrvx_test(test_replay_verify_crc)
@@ -332,6 +333,7 @@ if(LRVX_ENABLE_BACKTEST)
   add_lrvx_test(test_backtest_runner_executor_calls)
   add_lrvx_test(test_modify_conditional_order)
   add_lrvx_test(test_backtest_runner_venue_stack)
+  add_lrvx_test(test_backtest_run_account)
   add_lrvx_test(test_runner_bars_across_symbols)
   add_lrvx_test(test_runner_book_deltas)
   add_lrvx_test(test_book_event_memory)

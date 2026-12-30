@@ -309,7 +309,8 @@ def test_the_four_argument_on_order_update_still_gets_its_call():
         strategy, _, errors = _drive(fake, Old, script)
 
     assert errors == []
-    assert seen == [("BTC/USDT", "closed", 1.0, 99.0)]
+    # The first is the answer to the question the broker asks after a placement.
+    assert seen == [("BTC/USDT", "open", 0.0, 99.0), ("BTC/USDT", "closed", 1.0, 99.0)]
     assert strategy.fills == ["FILLED"]
     assert any(issubclass(w.category, DeprecationWarning) and "on_order_update" in str(w.message)
                for w in caught)
@@ -341,10 +342,19 @@ def _limit_buys(count):
     return lambda syms: Recording(syms, act)
 
 
+async def _opened(fake, broker):
+    """Wait until the orders stream has been checked for the first time, and
+    forget what was asked by then."""
+    while any(s.check is None or s.questions for s in broker._orders_streams):
+        await asyncio.sleep(0.001)
+    fake.calls = [c for c in fake.calls if c[0] != "fetch"]
+
+
 def _reconnect(fake, during_gap, *, orders=1, after=None, **options):
     """Place `orders` limit orders, lose the orders stream, run
     `during_gap(fake)` before it is back, and `after(fake)` once it is."""
     async def script(fake, strategy, broker):
+        await _opened(fake, broker)
         fake.drop_orders_stream()
         await asyncio.sleep(0)
         during_gap(fake)
@@ -421,6 +431,7 @@ def test_orders_are_not_checked_again_once_the_stream_delivers():
     fake = FakeOrderExchange()
 
     async def script(fake, strategy, broker):
+        await _opened(fake, broker)
         fake.drop_orders_stream()
         await asyncio.sleep(0.1)
         for _ in range(2):
@@ -482,6 +493,7 @@ def test_an_answer_for_an_order_replaced_meanwhile_is_dropped():
     fake.on_edit = {"replace": True}
 
     async def script(fake, strategy, broker):
+        await _opened(fake, broker)
         fake.drop_orders_stream()
         while not _fetched(fake):
             await asyncio.sleep(0.005)
@@ -505,9 +517,9 @@ def test_a_negative_orders_check_delay_is_refused():
 
 def test_an_order_that_cannot_be_fetched_does_not_stop_the_others():
     fake = FakeOrderExchange()
-    fake.fail_fetch = {"101"}
 
     def during_gap(fake):
+        fake.fail_fetch = {"101"}
         for oid in ("100", "101", "102"):
             fake.fill_unseen(oid, 1.0, 98.0)
 

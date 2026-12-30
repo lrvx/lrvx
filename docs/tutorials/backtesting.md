@@ -19,8 +19,8 @@ checks. Numbers it produces ignore funding, liquidation, queue
 position, rate limits, and venue outages — the forces that decide
 whether a perp strategy survives in production.
 
-To run the same strategy against a venue's fill mechanics, hand the
-runner a `VenueStack`:
+To run the same strategy with a venue's fill mechanics, fees, funding and
+liquidation, hand the runner a `VenueStack`:
 
 ```python
 --8<-- "examples/python_venue_stack_backtest.py"
@@ -33,11 +33,11 @@ latency, venue availability and rate limits. Fees come from the stack's
 notional resolves to, maker or taker by the fill's `is_maker`, not at the
 flat `fee_rate`.
 
-Funding and liquidation are not applied: both are driven by explicit calls
-(`FundingSchedule` settlement, `LiquidationEngine.on_marks`), not by the
-replay loop. Read the result as "this venue's fill mechanics and fees",
-not "this venue's full economics". To liquidate inside a replay the
-strategy has to mirror its fills into the stack's account first; see
+The run keeps the stack's account too. It starts with the account's equity,
+pays funding from the stack's `FundingSchedule` and liquidates the account
+when it goes under water. The stats hold `total_funding`, `liquidations` and
+`covered_loss`. A canned venue comes with a funding rate of 0, so set a rate or
+load a tape of rates first; see
 [Liquidation in a replay](../how-to/realistic-backtest.md#liquidation-in-a-replay).
 
 See [Realistic backtest in one call](../how-to/realistic-backtest.md)

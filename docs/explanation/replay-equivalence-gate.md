@@ -7,8 +7,8 @@ lrvx claims that a backtest is deterministic: the same tape gives the same fills
 Every push runs `scripts/replay_equivalence_gate.py`:
 
 1. Generate a small deterministic tape from a frozen sequence of synthetic trades (`tests/replay-equivalence/build_tape.py`).
-2. Run every frozen scenario under `tests/replay-equivalence/scenarios/` through that tape against `lrvx.SimulatedExecutor`. Each scenario is a directory holding a `strategy.py` and its frozen `expected_output.json`.
-3. Compare each captured output (`trade_count`, `fill_count`, the fill sequence, `total_filled_quantity`) field-by-field with the scenario's frozen expectation.
+2. Run every frozen scenario under `tests/replay-equivalence/scenarios/` through that tape in a backtest session, as `lrvx bundle pack` does. Each scenario is a directory holding a `strategy.py` and its frozen `expected_output.json`.
+3. Compare each captured output (`trade_count`, `fill_count`, the fill sequence, `total_filled_quantity`, `cancel_count`, `modify_count`, `reject_count`) field-by-field with the scenario's frozen expectation.
 
 All scenarios match → exit 0. Any divergence → exit 1, with a per-field diff per scenario printed to stderr (nested structures produce paths like `fills[0].price: actual=100.0 expected=999.0`). The gate runs as a step of the `linux-gcc` CI job; divergence fails that job.
 
