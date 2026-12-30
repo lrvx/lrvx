@@ -18,6 +18,7 @@
 #include <limits>
 #include <ranges>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 namespace lrvx
@@ -310,6 +311,7 @@ void SimulatedExecutor::reset()
   _pendingReplaces.clear();
   _pendingSubmissions.clear();
   _outageBuffer.clear();
+  _cancelTargets.clear();
   _venueSeenNs.reset();
   _venueFollowed = false;
   _marketSeen = false;
@@ -811,6 +813,11 @@ void SimulatedExecutor::releaseHeldRequests()
           together.push_back(_outageBuffer[i].oldOrderId);
           _outageBuffer.erase(_outageBuffer.begin() + static_cast<std::ptrdiff_t>(i));
         }
+        // Two submits can have waited under one id, and an order can have
+        // taken the id of another.
+        std::unordered_set<OrderId> seen;
+        std::erase_if(together, [&](OrderId id)
+                      { return !seen.insert(id).second; });
         sendCancelAll(together);
         break;
       }
@@ -1402,11 +1409,26 @@ void SimulatedExecutor::cancelAllOrders(SymbolId symbol)
 void SimulatedExecutor::sendCancelAll(const std::vector<OrderId>& orderIds,
                                       std::vector<Order> cancelled)
 {
-  const uint64_t asked = _idSerial;
-  std::vector<OrderId> acknowledged;
+  struct Targets
+  {
+    explicit Targets(std::vector<CancelTarget>& list) : all(list), begin(list.size()) {}
+    ~Targets() { all.resize(std::min(begin, all.size())); }
+    Targets(const Targets&) = delete;
+    Targets& operator=(const Targets&) = delete;
+    std::vector<CancelTarget>& all;
+    size_t begin;
+  };
+  const Targets targets{_cancelTargets};
+  const auto askLater = [&](OrderId id)
+  {
+    if (const auto held = _heldIds.find(id); held != _heldIds.end())
+    {
+      _cancelTargets.push_back({.id = id, .order = held->second.order});
+    }
+  };
   if (!_cancelAckDist.isInstant())
   {
-    acknowledged = orderIds;
+    std::ranges::for_each(orderIds, askLater);
   }
   else
   {
@@ -1428,17 +1450,18 @@ void SimulatedExecutor::sendCancelAll(const std::vector<OrderId>& orderIds,
       }
       else
       {
-        acknowledged.push_back(id);
+        askLater(id);
       }
     }
   }
   finishOrders(cancelled, OrderEventStatus::CANCELED);
-  for (const OrderId id : acknowledged)
+  for (size_t i = targets.begin; i < _cancelTargets.size(); ++i)
   {
-    // An event before this one may have ended the order and reused its id.
-    if (isSameOrder(id, asked))
+    const CancelTarget target = _cancelTargets[i];
+    if (const auto held = _heldIds.find(target.id);
+        held != _heldIds.end() && held->second.order == target.order)
     {
-      sendCancel(id, /*counted=*/false);
+      sendCancel(target.id, /*counted=*/false);
     }
   }
 }
@@ -1759,6 +1782,10 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to)
   for (BufferedRequest& held : _outageBuffer)
   {
     rename(held.oldOrderId);
+  }
+  for (CancelTarget& target : _cancelTargets)
+  {
+    rename(target.id);
   }
   for (auto& [id, trailing] : _trailing_states)
   {

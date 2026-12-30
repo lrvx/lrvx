@@ -18,11 +18,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1045,6 +1048,82 @@ TEST(DuplicateOrderIdEvents, CancelAllDoesNotAskForTheNextOrderWithAnId)
   EXPECT_DOUBLE_EQ(sim.left(2), 7.0);
 }
 
+// A replacement is the same order, also when it goes to the back of the queue or
+// gets another id on the way.
+TEST(DuplicateOrderIdEvents, CancelAllTakesTheOrdersThatItsOwnEventsReplace)
+{
+  for (const OrderId next : {6, 7})
+  {
+    SCOPED_TRACE("replaced by " + std::to_string(next));
+    Simulator sim;
+    sim.exec.setCancelAckLatency(10, 0);
+    sim.at(1).book(100.0, 101.0);
+    sim.exec.submitOrder(limit(6, Side::BUY, 1.0, 95.0));
+    sim.on("CANCELED 18", [&]
+           { sim.exec.replaceOrder(6, limit(next, Side::BUY, 4.0, 96.0)); });
+    sim.take();
+    sim.inBarCallback(
+        [&]
+        {
+          sim.exec.submitOrder(limit(18, Side::BUY, 1.0, 94.0));
+          sim.exec.cancelAllOrders(SYM);
+        });
+    const std::string id = std::to_string(next);
+    EXPECT_EQ(sim.take(), (Trail{"CANCELED 18", "REPLACED 6->" + id, "PENDING_CANCEL " + id}));
+    sim.at(50).book(100.0, 101.0);
+    sim.trade(90.0, 50.0, Side::SELL);
+    EXPECT_EQ(sim.take(), (Trail{"CANCELED " + id}));
+  }
+}
+
+// Order 1 is asked for first; its event moves 2 to 4 and 4 to 5, and gives the
+// id 2 to an order that was sent after the cancel.
+TEST(DuplicateOrderIdEvents, CancelAllFollowsAnOrderAndNotTheIdItHad)
+{
+  Simulator sim;
+  sim.at(1).book(100.0, 101.0);
+  for (const OrderId id : {1, 2, 3})
+  {
+    sim.exec.submitOrder(limit(id, Side::BUY, 1.0, 95.0));
+  }
+  sim.exec.setCancelAckLatency(10, 0);
+  sim.take();
+  sim.on("PENDING_CANCEL 1", [&]
+         {
+           sim.exec.replaceOrder(2, limit(4, Side::BUY, 1.0, 94.0));
+           sim.exec.replaceOrder(4, limit(5, Side::BUY, 1.0, 93.0));
+           sim.exec.submitOrder(limit(2, Side::BUY, 7.0, 92.0)); });
+  sim.exec.cancelAllOrders(SYM);
+  // The id 2 was free only if the replacement had taken effect.
+  EXPECT_TRUE(sim.listed(5));
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_FALSE(sim.listed(1));
+  EXPECT_FALSE(sim.listed(3));
+  EXPECT_FALSE(sim.listed(5));
+  EXPECT_DOUBLE_EQ(sim.left(2), 7.0);
+}
+
+// A cancel-all from an event of another one leaves the first one its orders.
+TEST(DuplicateOrderIdEvents, ACancelAllInsideACancelAllAsksForTheOrdersOfItsSymbol)
+{
+  Simulator sim;
+  sim.at(1).book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.submitOrder(limit(2, Side::BUY, 1.0, 95.0));
+  Order other = limit(3, Side::BUY, 1.0, 95.0);
+  other.symbol = SYM + 1;
+  sim.exec.submitOrder(other);
+  sim.exec.setCancelAckLatency(10, 0);
+  sim.take();
+  sim.on("PENDING_CANCEL 1", [&]
+         { sim.exec.cancelAllOrders(SYM + 1); });
+  sim.on("PENDING_CANCEL 3", [&]
+         { sim.exec.replaceOrder(2, limit(4, Side::BUY, 1.0, 94.0)); });
+  sim.exec.cancelAllOrders(SYM);
+  EXPECT_EQ(sim.take(), (Trail{"PENDING_CANCEL 1", "PENDING_CANCEL 3", "REPLACED 2->4",
+                               "PENDING_CANCEL 4"}));
+}
+
 TEST(DuplicateOrderIdEvents, ARefusedOrderWasCreatedWhenItWasRefused)
 {
   Simulator sim;
@@ -1093,6 +1172,85 @@ TEST(DuplicateOrderIdEvents, OfTwoWaitingSubmitsTheFirstGetsTheIdThatBecameFree)
   EXPECT_EQ(sim.take(),
             (Trail{"SUBMITTED 3", "ACCEPTED 3", "REJECTED 3 duplicate_order_id"}));
   EXPECT_DOUBLE_EQ(sim.left(3), 2.0);
+}
+
+TEST_P(DuplicateOrderId, CancelAllEndsAnOrderOnceThoughTwoSubmitsAskedForItsId)
+{
+  refuseSubmits(sim);
+  sim.at(11).exec.submitOrder(limit(3, Side::BUY, 1.0, 95.0));
+  sim.exec.submitOrder(limit(3, Side::BUY, 2.0, 95.0));
+  sim.exec.cancelAllOrders(SYM);
+  sim.at(30).book(100.0, 101.0);
+  expectEvents({"SUBMITTED 3", "ACCEPTED 3", "REJECTED 3 duplicate_order_id", "CANCELED 3"});
+  EXPECT_FALSE(sim.listed(3));
+}
+
+TEST_P(DuplicateOrderId, CancelAllAsksOnceForAnOrderThoughTwoSubmitsAskedForItsId)
+{
+  sim.exec.setCancelAckLatency(10, 0);
+  refuseSubmits(sim);
+  sim.at(11).exec.submitOrder(limit(3, Side::BUY, 1.0, 95.0));
+  sim.exec.submitOrder(limit(3, Side::BUY, 2.0, 95.0));
+  sim.exec.cancelAllOrders(SYM);
+  sim.at(30).book(100.0, 101.0);
+  expectEvents({"SUBMITTED 3", "ACCEPTED 3", "REJECTED 3 duplicate_order_id",
+                "PENDING_CANCEL 3"});
+  sim.at(60).book(100.0, 101.0);
+  expectEvents({"CANCELED 3"});
+  EXPECT_FALSE(sim.listed(3));
+}
+
+// The first of the two fills on arrival, so its id is free for the second.
+TEST_P(DuplicateOrderId, CancelAllTakesTheSecondOfTwoSubmitsWhereTheFirstIsFilled)
+{
+  refuseSubmits(sim);
+  sim.at(11).exec.submitOrder(limit(3, Side::BUY, 1.0, 101.0));
+  sim.exec.submitOrder(limit(3, Side::BUY, 2.0, 95.0));
+  sim.exec.cancelAllOrders(SYM);
+  sim.at(30).book(100.0, 101.0);
+  expectFills({{3, 1.0, 101.0}});
+  EXPECT_FALSE(sim.listed(3));
+}
+
+// Both cancels wait for the venue. Order 7 fills, and the replacement of 6 that
+// was on its way takes its id: two cancels for one order.
+TEST(DuplicateOrderIdEvents, CancelAllEndsAnOrderOnceThatTakesTheIdOfAnother)
+{
+  Simulator sim;
+  sim.at(1).book(100.0, 101.0);
+  sim.exec.submitOrder(limit(6, Side::BUY, 1.0, 94.0));
+  sim.exec.submitOrder(limit(7, Side::BUY, 1.0, 99.0));
+  sim.exec.setVenueAvailability(&sim.venue);
+  sim.venue.scheduleOutageEx(10, 10, OutageType::CancelOnlyDown);
+  sim.exec.setReplaceAckLatency(8, 0);
+  sim.at(5).exec.replaceOrder(6, limit(7, Side::BUY, 1.0, 93.0));
+  sim.at(11).exec.cancelAllOrders(SYM);
+  sim.at(12).trade(98.5, 50.0, Side::SELL);
+  sim.take();
+  sim.at(30).book(100.0, 101.0);
+  const Trail trail = sim.take();
+  EXPECT_EQ(std::ranges::count(trail, "CANCELED 7"), 1);
+  EXPECT_FALSE(sim.listed(7));
+}
+
+// The handler throws while the cancels of the others are still to be sent.
+TEST(DuplicateOrderIdEvents, ACancelAllAfterOneThatThrewAsksForItsOwnOrders)
+{
+  Simulator sim;
+  sim.at(1).book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.submitOrder(limit(2, Side::BUY, 1.0, 95.0));
+  Order other = limit(3, Side::BUY, 1.0, 95.0);
+  other.symbol = SYM + 1;
+  sim.exec.submitOrder(other);
+  sim.exec.setCancelAckLatency(10, 0);
+  sim.take();
+  sim.on("PENDING_CANCEL 1", []
+         { throw std::runtime_error("handler"); });
+  EXPECT_THROW(sim.exec.cancelAllOrders(SYM), std::runtime_error);
+  sim.take();
+  sim.exec.cancelAllOrders(SYM + 1);
+  EXPECT_EQ(sim.take(), (Trail{"PENDING_CANCEL 3"}));
 }
 
 TEST(DuplicateOrderIdEvents, AnIdAWaitingSubmitAsksForIsRefusedToAPairAndABracket)
@@ -1624,4 +1782,192 @@ TEST(DuplicateOrderIdRandom, ARefusedDuplicateLeavesNoTrace)
   EXPECT_GT(refusedSubmits, 1000u);
   EXPECT_GT(refusedReplacements, 100u);
   EXPECT_GT(fills, 1000u);
+}
+
+// The strategy acts from inside its events too, and the venue is down for a
+// while. A cancel-all ends every order that was live when it was called, under
+// whatever id the order is by then, and no other one.
+TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
+{
+  constexpr OrderId kIds = 12;
+  constexpr int64_t kSettled = 80;  // more than all the latencies and a step
+  size_t askedInEvents = 0;
+  size_t movedWhileAsked = 0;
+  for (uint32_t seed = 0; seed < 600; ++seed)
+  {
+    SCOPED_TRACE("seed " + std::to_string(seed));
+    std::mt19937 rng(seed);
+    const auto pick = [&](int n)
+    { return static_cast<int>(rng() % static_cast<uint32_t>(n)); };
+    Simulator sim;
+    configure(sim, {pick(2) * 15, pick(2) * 15, pick(2) * 15,
+                    kEveryModel[pick(static_cast<int>(std::size(kEveryModel)))]});
+    constexpr OutageType kOutages[] = {OutageType::Total, OutageType::SubmitOnlyDown,
+                                       OutageType::CancelOnlyDown};
+    const int outage = pick(6);
+    const bool goesDown = outage < 3;
+    const int64_t upAgain = goesDown ? 90 : 0;
+    if (goesDown)
+    {
+      sim.exec.setVenueAvailability(&sim.venue);
+      sim.venue.scheduleOutageEx(50, 40, kOutages[outage]);
+    }
+    sim.at(1).book(100.0, 101.0);
+
+    // Every order by a number of its own, which its replacements keep.
+    std::map<OrderId, int> live;
+    std::map<int, int64_t> endsBy;
+    std::set<int> asked;
+    // The submits that still wait, by the number of the request, and the last
+    // request to cancel their id or everything.
+    std::map<OrderId, std::deque<int>> waiting;
+    std::map<OrderId, int> cancelled;
+    int allCancelled = 0;
+    int requests = 0;
+    int orders = 0;
+    int budget = 0;
+    int cancelAlls = 0;
+
+    const auto act = [&]
+    {
+      const OrderId id = 1 + pick(static_cast<int>(kIds));
+      const OrderId other = 1 + pick(static_cast<int>(kIds));
+      const Side side = kBothSides[pick(2)];
+      const double price = side == Side::BUY ? 96.0 + pick(5) : 101.0 + pick(5);
+      const int action = pick(10);
+      if (action < 5)
+      {
+        waiting[id].push_back(++requests);
+        sim.exec.submitOrder(limit(id, side, 1.0 + pick(4), price));
+      }
+      else if (action < 8)
+      {
+        if (const std::optional<Order> old = sim.exec.orderAsRequested(id))
+        {
+          sim.exec.replaceOrder(id, limit(pick(2) == 0 ? id : other, old->side, 1.0 + pick(4),
+                                          old->side == Side::BUY ? 96.0 + pick(5) : 101.0 + pick(5)));
+        }
+      }
+      else if (action < 9)
+      {
+        if (const auto it = live.find(id); it != live.end())
+        {
+          asked.insert(it->second);
+        }
+        cancelled[id] = ++requests;
+        sim.exec.cancelOrder(id);
+      }
+      else
+      {
+        for (const auto& [liveId, order] : live)
+        {
+          asked.insert(order);
+          endsBy.try_emplace(order, std::max(sim.clock.nowNs().raw(), upAgain) + kSettled);
+        }
+        allCancelled = ++requests;
+        ++cancelAlls;
+        sim.exec.cancelAllOrders(SYM);
+        --cancelAlls;
+      }
+    };
+
+    sim.strategy = [&](const OrderEvent& ev)
+    {
+      const OrderId id = ev.order.id;
+      switch (ev.status)
+      {
+        case OrderEventStatus::SUBMITTED:
+        {
+          EXPECT_TRUE(live.emplace(id, ++orders).second) << describe(ev);
+          ASSERT_FALSE(waiting[id].empty()) << describe(ev);
+          const int request = waiting[id].front();
+          waiting[id].pop_front();
+          if (request < std::max(allCancelled, cancelled[id]))
+          {
+            asked.insert(orders);
+            endsBy[orders] = std::max(sim.clock.nowNs().raw(), upAgain) + kSettled;
+          }
+          break;
+        }
+        case OrderEventStatus::REJECTED:
+          if (isRefusedDuplicate(ev))
+          {
+            ASSERT_FALSE(waiting[id].empty()) << describe(ev);
+            waiting[id].pop_front();
+          }
+          break;
+        case OrderEventStatus::CANCELED:
+          // A held cancel names an id, and the venue takes the order that has
+          // it by then.
+          EXPECT_TRUE(goesDown || !live.contains(id) || asked.contains(live[id])) << describe(ev);
+          EXPECT_EQ(live.erase(id), 1u) << describe(ev);
+          break;
+        case OrderEventStatus::FILLED:
+        case OrderEventStatus::EXPIRED:
+          EXPECT_EQ(live.erase(id), 1u) << describe(ev);
+          break;
+        case OrderEventStatus::REPLACED:
+        {
+          ASSERT_TRUE(live.contains(id)) << describe(ev);
+          const int order = live[id];
+          live.erase(id);
+          EXPECT_TRUE(live.emplace(ev.newOrder.id, order).second) << describe(ev);
+          movedWhileAsked += cancelAlls > 0 && endsBy.contains(order);
+          if (ev.newOrder.quantity <= ev.newOrder.filledQuantity)
+          {
+            asked.insert(order);  // nothing is left of it, so it ends here
+          }
+          break;
+        }
+        default:
+          break;
+      }
+      if (budget > 0 && pick(2) == 0)
+      {
+        --budget;
+        askedInEvents += cancelAlls > 0;
+        act();
+      }
+    };
+
+    int64_t now = 1;
+    const auto check = [&]
+    {
+      for (const auto& [id, order] : live)
+      {
+        const auto end = endsBy.find(order);
+        ASSERT_TRUE(end == endsBy.end() || end->second > now) << "order " << id << " at " << now;
+      }
+    };
+    for (int step = 0; step < 120 && !testing::Test::HasFailure(); ++step)
+    {
+      SCOPED_TRACE("step " + std::to_string(step));
+      now += pick(8);
+      sim.at(now);
+      budget = 4;
+      // The acks arrive with the market data.
+      if (pick(4) == 0)
+      {
+        sim.trade(97.0 + pick(8), 1.0 + pick(5), kBothSides[pick(2)]);
+      }
+      else
+      {
+        sim.book(100.0, 101.0);
+      }
+      check();
+      act();
+    }
+    budget = 0;
+    now = std::max(now, upAgain) + kSettled;
+    sim.at(now).book(100.0, 101.0);
+    now += kSettled;
+    sim.at(now).book(100.0, 101.0);
+    check();
+    for (OrderId id = 1; id <= kIds; ++id)
+    {
+      EXPECT_EQ(sim.listed(id), live.contains(id)) << "order " << id;
+    }
+  }
+  EXPECT_GT(askedInEvents, 1000u);
+  EXPECT_GT(movedWhileAsked, 100u);
 }

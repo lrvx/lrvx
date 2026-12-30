@@ -870,18 +870,26 @@ class SimulatedExecutor : public IOrderExecutor
   struct HeldId
   {
     OrderTimestamps timestamps;
-    uint64_t since{0};  // tells the order from an earlier one with the same id
+    // Tells the order from an earlier one with the same id, and stays with it
+    // through its replacements.
+    uint64_t order{0};
+    // Same, and is a new one after a replacement that starts over at the venue.
+    uint64_t since{0};
   };
   std::unordered_map<OrderId, HeldId> _heldIds;
   uint64_t _idSerial{0};
 
   OrderTimestamps& timestampsFor(OrderId id);
   bool isTaken(OrderId id) const { return _heldIds.contains(id); }
-  // Whether the order that had `id` at `serial` still has it.
+  // Whether the order that had `id` at `serial` still has it, not replaced.
   bool isSameOrder(OrderId id, uint64_t serial) const;
   // Not taken, and no held submit is going to ask for it.
   bool isFree(OrderId id) const;
-  bool takeId(OrderId id) { return _heldIds.try_emplace(id, HeldId{.since = ++_idSerial}).second; }
+  bool takeId(OrderId id)
+  {
+    ++_idSerial;
+    return _heldIds.try_emplace(id, HeldId{.order = _idSerial, .since = _idSerial}).second;
+  }
   // What was noted about the order with this id is not about it any more.
   void renewId(OrderId id) { _heldIds[id].since = ++_idSerial; }
   void freeId(OrderId id);
@@ -955,6 +963,17 @@ class SimulatedExecutor : public IOrderExecutor
   FeeSchedule* _fees{nullptr};
   std::shared_ptr<LatencyModel> _latency{};
   std::deque<BufferedRequest> _outageBuffer;
+
+  // The orders a cancel-all has yet to ask for. Its events can end them, give
+  // their ids to other orders, and rename them. One that runs inside another
+  // keeps its own behind those of the outer one.
+  struct CancelTarget
+  {
+    OrderId id{};
+    uint64_t order{};  // HeldId::order
+  };
+  std::vector<CancelTarget> _cancelTargets;
+
   // Held requests are being worked through, or will be in a moment: a new
   // one joins behind them.
   bool _inTurn{false};
