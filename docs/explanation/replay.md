@@ -38,7 +38,7 @@ Both read tapes with the same reader, so both get the same events in the same or
 
 A tape is a directory of segment files. Trades, book records and side-channel records share one stream of frames inside a segment, so the order between a trade and the book update next to it is on the disk and does not have to be guessed later. The bytes are described in the [tape format specification](../spec/lrvx.md), which is enough to read a tape without lrvx.
 
-A reader decodes each frame into a `ReplayEvent`: a type, a timestamp in Unix nanoseconds, and the record. Prices and quantities stay the fixed-point integers they were recorded as. A frame that fails its CRC is skipped and counted, and a frame of an unknown type is stepped over, so a damaged frame does not end the run.
+A reader decodes each frame into a `ReplayEvent`: a type, a timestamp in Unix nanoseconds, and the record. Prices and quantities stay the fixed-point integers they were recorded as. A frame that fails its CRC is skipped and counted, and a frame of an unknown type is stepped over; the read goes on with the next frame. Damage that hides where the next frame begins, such as a broken length, costs the rest of that segment. The reader counts the segment in `segments_truncated` and goes on with the next one.
 
 Everything behind the reader sees one interface, `IMultiSegmentReader`. Its `forEach` calls you back once per event, and a callback that returns `false` stops the walk. `BacktestRunner::run` takes any implementation of it. To replay data that is not on a tape, implement `forEach` and hand over events in time order.
 
@@ -97,7 +97,7 @@ sequenceDiagram
 
 **A new order trades against the state the strategy sees.** With no latency configured, a market order sent from `onTrade` or `onBookUpdate` fills at once against the current book, or at the price of the last trade when the tape has no book. That is optimistic. With a [latency model](../how-to/backtest-with-latency.md) the order waits, and meets the market as it is when the order arrives.
 
-**The executor gets whole books, the strategy gets records.** A delta holds only the levels that changed. The runner keeps the book of each symbol and gives the executor all of it after a delta. The strategy gets the delta as it was recorded, as it would live.
+**The executor gets whole books, the strategy gets records.** A delta holds only the levels that changed. The runner keeps the book of each symbol and gives the executor all of it after a delta. That needs a snapshot to start from: deltas before the first snapshot do not reach the executor. The strategy gets every delta as it was recorded, as it would live.
 
 **It all happens on one thread, without the event buses.** The buses exist to pass events between threads. A backtest has nothing to pass: with one thread the order of calls is the order of events, and there is no scheduler that could change it. To use more cores, run several backtests side by side, each with its own runner.
 
@@ -105,7 +105,7 @@ sequenceDiagram
 
 A bar is over when the strategy sees it: its open, high, low and close are all in the past. If an order from `onBar` could fill inside that bar, the strategy would trade on prices it could not have had. The runner therefore holds the order until the next bar of that symbol opens.
 
-`runTapeBarsOnTicks` takes a middle way. The strategy gets bars, and the executor gets the trades and books of the tape, so an order from `onBar` meets the first record after the bar instead of the next bar's open. See [Decide on bars, fill on ticks](../how-to/backtest.md#decide-on-bars-fill-on-ticks).
+`runTapeBarsOnTicks` takes a middle way. The strategy gets bars, and the executor gets the trades and books of the tape. A bar reaches the strategy when the first trade at or after its end arrives. With no latency configured, an order from `onBar` is first matched on that trade, against the book of that moment; book records between the end of the bar and that trade do not fill it. See [Decide on bars, fill on ticks](../how-to/backtest.md#decide-on-bars-fill-on-ticks).
 
 ### Pausing
 
