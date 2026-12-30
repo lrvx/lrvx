@@ -264,7 +264,8 @@ class SwapEvents:
         def at_trade(strategy: Trades, price: float) -> None:
             if price == 101.0:
                 self.later = self.spawn(self.trade, 103.0, ETH)
-                overtaken.wait(GRACE)
+                # Longer than the second a feeding thread waits for the delivery.
+                overtaken.wait(1.0 + GRACE)
             elif price == 103.0:
                 overtaken.set()
 
@@ -777,7 +778,26 @@ class SwapEvents:
 
 
 class SynchronousSwapTests(SwapEvents, unittest.TestCase):
-    pass
+    def test_a_feeding_thread_waits_for_the_delivery(self) -> None:
+        """For a second, so that a fast feed does not outrun a slow handler for good."""
+        took = []
+        brought = threading.Event()
+
+        def feed() -> None:
+            begun = time.monotonic()
+            self.trade(102.0, ETH)
+            took.append(time.monotonic() - begun)
+            brought.set()
+
+        def at_trade(strategy: Trades, price: float) -> None:
+            if price == 101.0:
+                self.spawn(feed)
+                self.wait(brought)
+
+        self.begin(Trades("A", self.log, at_stop=lambda s: self.bring(*self.trades(101.0))))
+        self.swap(Trades("B", self.log, at_trade=at_trade))
+        self.until(lambda: self.count("trade") == 2)
+        self.assertGreater(took[0], 0.9)
 
 
 class ThreadedSwapTests(SwapEvents, unittest.TestCase):

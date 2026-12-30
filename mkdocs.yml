@@ -237,6 +237,7 @@ nav:
       - AMM pricing in backtests: explanation/amm-pricing.md
       - Market-making quoter: explanation/market-making-quoter.md
       - AMM DEX connector: explanation/amm-dex-connector.md
+      - How replay works: explanation/replay.md
       - Replay-equivalence gate: explanation/replay-equivalence-gate.md
       - The reference backtest: explanation/reference-backtest.md
       - Bar-close ordering on tied timestamps: explanation/bar-close-ordering.md

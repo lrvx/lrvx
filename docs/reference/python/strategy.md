@@ -682,8 +682,8 @@ net_pnl = sum(trades()["pnl"] - trades()["fee"]) - fee of the open entry
 
 For 0.01 BTC entered at 78,000 with a 4 bp fee that is 0.312 below the closed
 trades' net, and below the last `equity_curve()` point minus `initial_capital`.
-When no trade has closed at all, the trade statistics are all zero, `total_fees`
-and `net_pnl` included, even though an entry was filled and charged.
+It is the same when no trade has closed at all: `total_fees` is the entry fee
+and `net_pnl` is minus that fee, while the trade statistics are zero.
 
 The open position itself is valued in two more keys:
 

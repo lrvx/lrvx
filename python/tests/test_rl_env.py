@@ -1,10 +1,15 @@
 """Tests for ``lrvx.rl_env.LrvxTradingEnv``."""
 from __future__ import annotations
 
+import importlib.util
 import sys
 import unittest
+import warnings
 from pathlib import Path
 from typing import List, Tuple
+from unittest import mock
+
+import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 for cand in ("build/python", "build-py312/python"):
@@ -13,6 +18,7 @@ for cand in ("build/python", "build-py312/python"):
         sys.path.insert(0, str(p))
         break
 
+import lrvx  # noqa: E402
 from lrvx import rl_env  # noqa: E402
 
 
@@ -72,6 +78,51 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(info["position"], 0.0)
         self.assertEqual(obs[-2], 0.0)
         self.assertEqual(obs[-1], 0.0)
+
+
+    def test_the_seed_repeats_sampled_actions(self) -> None:
+        def sampled(env):
+            return repr([env.action_space.sample() for _ in range(20)])
+
+        for mode in ("discrete", "continuous"):
+            with self.subTest(mode):
+                env = rl_env.LrvxTradingEnv(trades=_RAMP_TRADES, action_mode=mode)
+                env.reset(seed=3)
+                first = sampled(env)
+                self.assertNotEqual(sampled(env), first)
+                env.reset(seed=3)
+                self.assertEqual(sampled(env), first)
+                env.reset(seed=4)
+                self.assertNotEqual(sampled(env), first)
+
+                same = rl_env.LrvxTradingEnv(trades=_RAMP_TRADES, action_mode=mode, seed=3)
+                self.assertEqual(sampled(same), first)
+
+    def test_a_reset_without_a_seed_goes_on_with_the_same_numbers(self) -> None:
+        env = rl_env.LrvxTradingEnv(trades=_RAMP_TRADES, action_mode="continuous", seed=3)
+        whole = [repr(env.action_space.sample()) for _ in range(20)]
+        env.reset(seed=3)
+        parts = []
+        for _ in range(4):
+            env.reset()
+            parts += [repr(env.action_space.sample()) for _ in range(5)]
+        self.assertEqual(parts, whole)
+
+    def test_the_seed_covers_every_symbol(self) -> None:
+        tapes = {1: _RAMP_TRADES, 2: _RAMP_TRADES}
+        for by_reset in (False, True):
+            drawn = []
+            for _ in range(2):
+                stack = lrvx.VenueStack.binance_um_futures(1, 10_000.0)
+                env = rl_env.LrvxTradingEnv.from_venue_stack(
+                    stack, tapes=tapes, **({} if by_reset else {"seed": 5}))
+                if by_reset:
+                    env.reset(seed=5)
+                drawn.append([env.action_space.sample() for _ in range(5)])
+            with self.subTest(by_reset=by_reset):
+                self.assertEqual(repr(drawn[0]), repr(drawn[1]))
+                one, two = drawn[0][0].values()
+                self.assertNotEqual(repr(one), repr(two))
 
 
 class StepTests(unittest.TestCase):
@@ -186,6 +237,12 @@ class FromTapeTests(unittest.TestCase):
         self.assertEqual(len(env.trades), len(_RAMP_TRADES))
         obs, _ = env.reset()
         self.assertEqual(len(obs), 5)
+
+    def test_from_tape_takes_the_seed(self) -> None:
+        first, second = (
+            rl_env.LrvxTradingEnv.from_tape(self.work, window_size=3, seed=3) for _ in range(2)
+        )
+        self.assertEqual(sampled(first), sampled(second))
 
 
 class FromVenueStackTests(unittest.TestCase):
@@ -708,6 +765,30 @@ class WalkForwardRLTests(unittest.TestCase):
         self.assertIn("sign_match", agg)
         self.assertIn("worst_return_pct", agg)
 
+    def test_the_first_step_counts_towards_the_return(self) -> None:
+        # The price never moves and the position is opened by the first step:
+        # the fee of that step is all there is to lose.
+        wf = rl_env.WalkForwardRL(
+            venue_stack_factory=self._stack_factory(),
+            tape=[(ts, 50_000.0, 1.0, side) for ts, _, _, side in self._synthetic_tape()],
+            train_window_days=10,
+            test_window_days=3,
+            n_folds=2,
+            env_kwargs={"max_position": 0.02, "window_size": 4, "tick_size": 0.5},
+        )
+
+        class LongModel:
+            def predict(self, obs, deterministic=True):
+                return [1.0, 0.0, 0.0], None
+
+        for _, test_env in wf:
+            metrics = wf.evaluate(LongModel(), test_env)
+            self.assertLess(metrics["total_reward"], 0.0)
+            percent = metrics["total_reward"] / 10_000.0 * 100.0
+            self.assertAlmostEqual(metrics["return_pct"], percent, places=12)
+            self.assertAlmostEqual(metrics["max_drawdown_pct"], -percent, places=12)
+        self.assertEqual(wf.aggregate()["sign_match"], 0.0)
+
     def test_fresh_stack_per_fold(self) -> None:
         # Each fold should construct a brand-new VenueStack; we count
         # factory invocations.
@@ -753,8 +834,9 @@ class MultiSymbolTests(unittest.TestCase):
             stack, tapes=self._two_tapes(), qty=0.01, max_position=0.02,
             window_size=4, tick_size=0.5,
         )
-        self.assertEqual(type(env.action_space).__name__, "_DictSpace")
-        self.assertEqual(type(env.observation_space).__name__, "_DictSpace")
+        # gymnasium.spaces.Dict, or the stand-in without gymnasium.
+        self.assertIn(type(env.action_space).__name__, ("Dict", "_DictSpace"))
+        self.assertIs(type(env.observation_space), type(env.action_space))
         self.assertEqual(set(env.action_space.spaces.keys()), {"1", "2"})
         self.assertEqual(
             set(env.observation_space.spaces.keys()), {"1", "2", "account"}
@@ -855,6 +937,194 @@ class MultiSymbolTests(unittest.TestCase):
             if truncated:
                 break
         self.assertTrue(truncated)
+
+
+class SimpleEnvTests(unittest.TestCase):
+    """Without a venue the env takes the wanted position at the price of the
+    trade."""
+
+    def test_any_part_of_the_position_is_reached(self) -> None:
+        targets = [1 / 3, 0.1, -0.7, 1.0, 1e-7, 0.0, -1.0]
+        trades = [(i + 1, 100.0 + i, 1.0, 0) for i in range(len(targets))]
+        for size in (1.0, 0.3, 2500.0):
+            env = rl_env.LrvxTradingEnv(
+                trades=trades, action_mode="continuous", max_position=size, window_size=2
+            )
+            env.reset()
+            for target in targets:
+                with self.subTest(size=size, target=target):
+                    observation, _, _, _, info = env.step([target, 0.0, 0.0])
+                    self.assertEqual(info["position"], target * size)
+                    self.assertEqual(observation[2], target * size)
+
+    def test_pnl_against_the_average_entry(self) -> None:
+        prices = [100.0, 110.0, 120.0, 90.0, 80.0, 85.0]
+        env = rl_env.LrvxTradingEnv(
+            trades=[(i + 1, price, 1.0, 0) for i, price in enumerate(prices)],
+            action_mode="continuous", max_position=2.0, window_size=2,
+        )
+        env.reset()
+        before = 0.0
+        # The 1.8 are one bought at 100 and 0.8 at 120, 196 in all. Sold at
+        # 90 they lose 34.
+        for target, realized, unrealized in (
+            (1.0, 0.0, 0.0), (0.5, 10.0, 10.0), (0.9, 10.0, 20.0),
+            (-0.5, -24.0, 0.0), (-0.5, -24.0, 10.0), (0.0, -19.0, 0.0),
+        ):
+            with self.subTest(target=target):
+                observation, reward, _, _, info = env.step([target, 0.0, 0.0])
+                self.assertAlmostEqual(info["realized_pnl"], realized, places=9)
+                self.assertAlmostEqual(info["unrealized_pnl"], unrealized, places=9)
+                self.assertAlmostEqual(info["total_pnl"], realized + unrealized, places=9)
+                self.assertAlmostEqual(observation[3], unrealized, places=9)
+                self.assertAlmostEqual(reward, realized + unrealized - before, places=9)
+                before = realized + unrealized
+
+    def test_the_offset_and_the_tif_change_nothing(self) -> None:
+        runs = []
+        for offset, tif in ((0.0, 0.0), (-5.0, 2.0), (5.0, 1.0)):
+            env = rl_env.LrvxTradingEnv(trades=_RAMP_TRADES, action_mode="continuous")
+            env.reset()
+            runs.append([env.step([t, offset, tif])[1:] for t in (0.5, -0.5, 1.0)])
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(runs[0], runs[2])
+
+    def test_out_of_bounds_is_clipped(self) -> None:
+        env = rl_env.LrvxTradingEnv(
+            trades=_RAMP_TRADES, action_mode="continuous", max_position=2.0
+        )
+        env.reset()
+        for action, position in (([1.0, 0.0, 0.0], 2.0), ([-3.0, 0.0, 0.0], -2.0)):
+            with self.subTest(action=action), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                info = env.step(action)[4]
+                self.assertEqual(info["position"], position)
+                self.assertEqual(info["action_clipped"], action[0] == -3.0)
+
+
+class SpaceTests(unittest.TestCase):
+    def envs(self):
+        stack = lrvx.VenueStack.binance_um_futures
+        two = {1: _RAMP_TRADES, 2: _RAMP_TRADES}
+        options = dict(qty=2.0, max_position=2.0, window_size=2, max_price_offset_ticks=7)
+        return {
+            "discrete": rl_env.LrvxTradingEnv(trades=_RAMP_TRADES, **options),
+            "continuous": rl_env.LrvxTradingEnv(
+                trades=_RAMP_TRADES, action_mode="continuous", **options
+            ),
+            "stack": rl_env.LrvxTradingEnv.from_venue_stack(
+                stack(1, 1e6), tape=_RAMP_TRADES, **options
+            ),
+            "symbols": rl_env.LrvxTradingEnv.from_venue_stack(
+                stack(1, 1e6), tapes=two, **options
+            ),
+        }
+
+    def test_the_continuous_action_box(self) -> None:
+        envs = self.envs()
+        boxes = [envs["continuous"].action_space, envs["stack"].action_space]
+        boxes += [envs["symbols"].action_space.spaces[s] for s in ("1", "2")]
+        for box in boxes:
+            self.assertEqual(box.shape, (3,))
+            self.assertEqual([float(x) for x in box.low], [-1.0, -7.0, 0.0])
+            self.assertEqual([float(x) for x in box.high], [1.0, 7.0, 2.0])
+            for inside in ([1.0, 7.0, 2.0], [-1.0, -7.0, 0.0]):
+                self.assertTrue(box.contains(np.array(inside, dtype=np.float32)))
+            for outside in ([1.1, 0.0, 0.0], [0.0, -7.1, 0.0], [0.0, 0.0, 2.1], [0.0, 0.0]):
+                self.assertFalse(box.contains(np.array(outside, dtype=np.float32)))
+
+    def test_samples(self) -> None:
+        for name, env in self.envs().items():
+            with self.subTest(name):
+                space = env.action_space
+
+                def draw(seed):
+                    space.seed(seed)
+                    return repr([space.sample() for _ in range(8)])
+
+                self.assertEqual(draw(5), draw(5))
+                self.assertNotEqual(draw(5), draw(6))
+                env.reset(seed=1)
+                for _ in range(4):
+                    action = space.sample()
+                    self.assertTrue(space.contains(action))
+                    observation = env.step(action)[0]
+                    self.assertTrue(env.observation_space.contains(observation))
+
+
+def sampled(env):
+    return repr([env.action_space.sample() for _ in range(20)])
+
+
+class SeedTests(unittest.TestCase):
+    def test_zero_is_a_seed(self) -> None:
+        for mode in ("discrete", "continuous"):
+            with self.subTest(mode):
+                first, second = (
+                    rl_env.LrvxTradingEnv(trades=_RAMP_TRADES, action_mode=mode, seed=0)
+                    for _ in range(2)
+                )
+                drawn = sampled(first)
+                self.assertEqual(sampled(second), drawn)
+                self.assertNotEqual(sampled(first), drawn)
+                first.reset(seed=0)
+                self.assertEqual(sampled(first), drawn)
+
+    def test_reset_keeps_the_seed(self) -> None:
+        env = rl_env.LrvxTradingEnv(trades=_RAMP_TRADES, seed=3)
+        env.reset(seed=4)
+        self.assertEqual(env.seed, 4)
+        env.reset()
+        self.assertEqual(env.seed, 4)
+
+    def test_from_venue_stack_takes_the_seed(self) -> None:
+        def build():
+            return rl_env.LrvxTradingEnv.from_venue_stack(
+                lrvx.VenueStack.binance_um_futures(1, 10_000.0),
+                tape=_RAMP_TRADES, seed=3)
+
+        self.assertEqual(sampled(build()), sampled(build()))
+
+
+@unittest.skipIf(importlib.util.find_spec("gymnasium") is None, "gymnasium is not installed")
+class GymnasiumTests(unittest.TestCase):
+    envs = SpaceTests.envs
+
+    def test_the_env_and_its_spaces(self) -> None:
+        import gymnasium
+
+        kinds = {"discrete": gymnasium.spaces.Discrete, "symbols": gymnasium.spaces.Dict}
+        for name, env in self.envs().items():
+            with self.subTest(name):
+                self.assertIsInstance(env, gymnasium.Env)
+                self.assertIsInstance(env.action_space, kinds.get(name, gymnasium.spaces.Box))
+                self.assertIsInstance(
+                    env.observation_space, gymnasium.spaces.Dict if name == "symbols"
+                    else gymnasium.spaces.Box,
+                )
+
+    def test_the_checker_of_gymnasium(self) -> None:
+        from gymnasium.utils.env_checker import check_env
+
+        for name, env in self.envs().items():
+            with self.subTest(name), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                check_env(env, skip_render_check=True)
+
+    def test_the_own_spaces_are_the_same(self) -> None:
+        theirs = self.envs()
+        with mock.patch.object(rl_env, "_gymnasium", None):
+            own = self.envs()
+        for name in ("continuous", "stack"):
+            for kind in ("action_space", "observation_space"):
+                with self.subTest(name, kind=kind):
+                    a, b = getattr(own[name], kind), getattr(theirs[name], kind)
+                    self.assertNotEqual(type(a), type(b))
+                    self.assertEqual(tuple(a.shape), b.shape)
+                    np.testing.assert_allclose(a.low, b.low)
+                    np.testing.assert_allclose(a.high, b.high)
+                    self.assertTrue(b.contains(np.array(a.sample(), dtype=b.dtype)))
+                    self.assertTrue(a.contains(b.sample()))
 
 
 if __name__ == "__main__":

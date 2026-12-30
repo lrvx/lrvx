@@ -369,7 +369,8 @@ net_pnl = sum(trades()["pnl"] - trades()["fee"]) - fee of the open entry
 
 For 0.01 BTC entered at 78,000 with a 4 bp fee, `net_pnl` is 0.312 below the
 closed trades' net and below the last equity point minus `initial_capital`.
-When no trade has closed, every trade statistic is zero, `total_fees` included.
+It is the same when no trade has closed: `total_fees` is the entry fee and
+`net_pnl` is minus that fee.
 
 The open position is valued in `unrealized_pnl`: `(mark - entry) * quantity`
 for a long and `(entry - mark) * quantity` for a short, summed over symbols,

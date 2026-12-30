@@ -32,51 +32,71 @@ BacktestRunner::BacktestRunner(const BacktestConfig& config)
     : _config(config), _executor(_clock)
 {
   _executor.applyConfig(_config);
-  installOrderEventCallback(_executor);
+  _executor.setOrderEventCallback([this](const OrderEvent& ev)
+                                  { onExecutorEvent(ev); });
 }
 
-void BacktestRunner::installOrderEventCallback(SimulatedExecutor& exec)
+BacktestRunner::~BacktestRunner() { cutVenueLink(); }
+
+void BacktestRunner::onExecutorEvent(const OrderEvent& ev)
 {
-  exec.setOrderEventCallback(
-      [this](const OrderEvent& ev)
-      {
-        // The built-in position tracker has to receive fills before
-        // any user listener — strategies that read `ctx.position`
-        // inside an order-event handler need the tracker already
-        // updated when their listener fires. User listeners are
-        // appended after via addExecutionListener().
-        ev.dispatchTo(_positionTracker);
-        // PnL tracker parity with live Runner: an attached tracker
-        // sees every fill (PARTIALLY_FILLED + FILLED) regardless of
-        // whether user listeners are wired. Mirrors the live path,
-        // so a strategy validated in backtest produces the same
-        // tracker timeline in production.
-        if (_pnlTracker != nullptr &&
-            (ev.status == OrderEventStatus::FILLED ||
-             ev.status == OrderEventStatus::PARTIALLY_FILLED))
-        {
-          _pnlTracker->onOrderFilled(ev.order);
-        }
-        for (auto* listener : _executionListeners)
-        {
-          // dispatchTo() ends with listener->onOrderEvent(ev) itself now, so
-          // the call that used to sit here would deliver every event twice.
-          ev.dispatchTo(*listener);
-        }
-        // Forward to the attached strategy so user-side `on_fill` /
-        // `on_order_update` hooks fire. Without this the strategy
-        // never learns its emitted orders filled — native stops are
-        // unusable, and exit logic that wants to confirm a close
-        // has no callback to hang on.
-        if (_strategy)
-        {
-          _strategy->onOrderEvent(ev);
-        }
-      });
+  // The built-in position tracker has to receive fills before
+  // any user listener — strategies that read `ctx.position`
+  // inside an order-event handler need the tracker already
+  // updated when their listener fires. User listeners are
+  // appended after via addExecutionListener().
+  ev.dispatchTo(_positionTracker);
+  // PnL tracker parity with live Runner: an attached tracker
+  // sees every fill (PARTIALLY_FILLED + FILLED) regardless of
+  // whether user listeners are wired. Mirrors the live path,
+  // so a strategy validated in backtest produces the same
+  // tracker timeline in production.
+  if (_pnlTracker != nullptr &&
+      (ev.status == OrderEventStatus::FILLED ||
+       ev.status == OrderEventStatus::PARTIALLY_FILLED))
+  {
+    _pnlTracker->onOrderFilled(ev.order);
+  }
+  for (auto* listener : _executionListeners)
+  {
+    // dispatchTo() ends with listener->onOrderEvent(ev) itself now, so
+    // the call that used to sit here would deliver every event twice.
+    ev.dispatchTo(*listener);
+  }
+  // Forward to the attached strategy so user-side `on_fill` /
+  // `on_order_update` hooks fire. Without this the strategy
+  // never learns its emitted orders filled — native stops are
+  // unusable, and exit logic that wants to confirm a close
+  // has no callback to hang on.
+  if (_strategy)
+  {
+    _strategy->onOrderEvent(ev);
+  }
+}
+
+void BacktestRunner::cutVenueLink() noexcept
+{
+  if (_venueLink)
+  {
+    *_venueLink = nullptr;
+    _venueLink.reset();
+  }
+}
+
+void BacktestRunner::releaseSimulatedExecutor()
+{
+  if (_venueExecutor != nullptr && _venueExecutor->runner() == this)
+  {
+    _venueExecutor->setRunner(nullptr);
+    _venueExecutor->setOrderEventCallback({});
+    _venueExecutor->setSymbolRegistry(nullptr);
+  }
+  setSimulatedExecutor(nullptr, nullptr);
 }
 
 void BacktestRunner::setSimulatedExecutor(SimulatedExecutor* executor, SimulatedClock* clock)
 {
+  cutVenueLink();
   _venueExecutor = executor;
   _venueClock = clock;
   if (executor != nullptr)
@@ -87,7 +107,16 @@ void BacktestRunner::setSimulatedExecutor(SimulatedExecutor* executor, Simulated
     // FeeSchedule, which the venue wiring hands to the executor and which
     // result() forwards to BacktestResult, so each fill is billed at the
     // tier the account's 30-day notional resolves to.
-    installOrderEventCallback(*executor);
+    _venueLink = std::make_shared<BacktestRunner*>(this);
+    executor->setOrderEventCallback(
+        [link = _venueLink](const OrderEvent& ev)
+        {
+          if (*link != nullptr)
+          {
+            (*link)->onExecutorEvent(ev);
+          }
+        });
+    executor->setRunner(this);
     attachSymbolRegistry();
     if (clock != nullptr)
     {
@@ -124,7 +153,7 @@ void BacktestRunner::attachSymbolRegistry()
     }
   };
   attach(_executor);
-  if (_venueExecutor != nullptr)
+  if (_venueExecutor != nullptr && _venueExecutor->runner() == this)
   {
     attach(*_venueExecutor);
   }
@@ -230,6 +259,12 @@ std::unique_ptr<replay::IMultiSegmentReader> openTapeDir(const std::filesystem::
 // closed bars of the first run.
 void BacktestRunner::resetRunState()
 {
+  if (_venueExecutor != nullptr && _venueExecutor->runner() != this)
+  {
+    // Another runner was given the executor since: its events go to the
+    // runner that runs.
+    setSimulatedExecutor(_venueExecutor, _venueClock);
+  }
   sim().reset();
   _positionTracker.reset();
   _clock.reset();

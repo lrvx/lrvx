@@ -26,6 +26,8 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <vector>
 
 using namespace lrvx;
@@ -33,12 +35,12 @@ using namespace lrvx;
 namespace
 {
 
-SymbolId addSymbol(SymbolRegistry& reg, const std::string& name)
+SymbolId addSymbol(SymbolRegistry& reg, const std::string& name, double tick = 0.01)
 {
   SymbolInfo info;
   info.exchange = "binance";
   info.symbol = name;
-  info.tickSize = Price::fromDouble(0.01);
+  info.tickSize = Price::fromDouble(tick);
   return reg.registerSymbol(info);
 }
 
@@ -174,4 +176,225 @@ TEST(BacktestRunnerVenueStack, RevertingToTheBuiltInExecutorStillWorks)
       << "the built-in executor must still produce the run's fills";
 
   std::filesystem::remove_all(tape);
+}
+
+namespace
+{
+
+// Counts the order events it hears of and keeps the last one.
+class EventCounter : public IOrderExecutionListener
+{
+ public:
+  EventCounter() : IOrderExecutionListener(77) {}
+  void onOrderEvent(const OrderEvent& ev) override
+  {
+    ++events;
+    last = ev.status;
+  }
+  size_t events{0};
+  std::optional<OrderEventStatus> last;
+};
+
+// An order the executor refuses only when it knows the tick of the symbol, 0.5.
+Order offTickOrder(OrderId id, SymbolId sym)
+{
+  Order order{};
+  order.id = id;
+  order.symbol = sym;
+  order.side = Side::BUY;
+  order.type = OrderType::LIMIT;
+  order.price = Price::fromDouble(90.25);
+  order.quantity = Quantity::fromDouble(0.1);
+  return order;
+}
+
+class SharedVenueStack : public ::testing::Test
+{
+ protected:
+  void SetUp() override
+  {
+    sym = addSymbol(reg, "BTCUSDT", 0.5);
+    const std::string dir =
+        std::string("lrvx_bt_shared_") + ::testing::UnitTest::GetInstance()->current_test_info()->name();
+    tape = writeTape(sym, 10, dir.c_str());
+    first = std::make_unique<RoundTripStrategy>(1, std::vector<SymbolId>{sym}, reg);
+    second = std::make_unique<RoundTripStrategy>(2, std::vector<SymbolId>{sym}, reg);
+    first->set_symbol(sym);
+    second->set_symbol(sym);
+  }
+
+  void TearDown() override { std::filesystem::remove_all(tape); }
+
+  void attach(BacktestRunner& runner, RoundTripStrategy& strategy, EventCounter& counter)
+  {
+    runner.setStrategy(&strategy);
+    runner.addExecutionListener(&counter);
+    runner.setSimulatedExecutor(&stack.executor(), &stack.clock());
+  }
+
+  SymbolRegistry reg;
+  SymbolId sym{0};
+  std::filesystem::path tape;
+  VenueStack stack = VenueStack::binance_um_futures(42, 10'000.0);
+  std::unique_ptr<RoundTripStrategy> first;
+  std::unique_ptr<RoundTripStrategy> second;
+  EventCounter firstEvents;
+  EventCounter secondEvents;
+};
+
+}  // namespace
+
+TEST_F(SharedVenueStack, TheExecutorCanBeUsedAfterItsRunnerIsGone)
+{
+  {
+    BacktestRunner runner;
+    attach(runner, *first, firstEvents);
+    EXPECT_EQ(stack.executor().runner(), &runner);
+    runner.runTape(tape);
+    runner.releaseSimulatedExecutor();
+    EXPECT_EQ(runner.simulatedExecutorOverride(), nullptr);
+  }
+  const size_t heard = firstEvents.events;
+  EXPECT_GT(heard, 0u);
+  EXPECT_EQ(stack.executor().runner(), nullptr);
+  EXPECT_FALSE(stack.executor().orderEventCallback());
+
+  // Without the registry of the runner the executor knows no tick.
+  EventCounter own;
+  stack.executor().setOrderEventCallback([&own](const OrderEvent& ev)
+                                         { own.onOrderEvent(ev); });
+  stack.executor().submitOrder(offTickOrder(900, sym));
+  EXPECT_EQ(own.last, OrderEventStatus::ACCEPTED);
+  EXPECT_EQ(firstEvents.events, heard);
+}
+
+TEST_F(SharedVenueStack, EventsOfAnExecutorNobodyReleasedGoNowhereOnceItsRunnerIsGone)
+{
+  {
+    BacktestRunner runner;
+    attach(runner, *first, firstEvents);
+    runner.runTape(tape);
+  }
+  const size_t heard = firstEvents.events;
+  stack.executor().cancelAllOrders(sym);
+  Order order = offTickOrder(901, sym);
+  order.price = Price::fromDouble(90.0);
+  stack.executor().submitOrder(order);
+  EXPECT_EQ(firstEvents.events, heard);
+}
+
+TEST_F(SharedVenueStack, ARunnerThatGoesLeavesTheExecutorToTheNextOne)
+{
+  auto old = std::make_optional<BacktestRunner>();
+  BacktestRunner runner;
+  attach(*old, *first, firstEvents);
+  attach(runner, *second, secondEvents);
+  EXPECT_EQ(stack.executor().runner(), &runner);
+
+  old->releaseSimulatedExecutor();
+  EXPECT_EQ(stack.executor().runner(), &runner);
+  EXPECT_TRUE(stack.executor().orderEventCallback());
+  old.reset();
+
+  runner.runTape(tape);
+  EXPECT_GT(secondEvents.events, 0u);
+  EXPECT_EQ(firstEvents.events, 0u);
+  EXPECT_EQ(runner.result().computeStats().totalTrades, 1u);
+
+  // The registry of the second runner is still there.
+  stack.executor().submitOrder(offTickOrder(902, sym));
+  EXPECT_EQ(secondEvents.last, OrderEventStatus::REJECTED);
+}
+
+TEST_F(SharedVenueStack, TheRunnerThatRunsHearsTheEvents)
+{
+  BacktestRunner one;
+  BacktestRunner two;
+  attach(one, *first, firstEvents);
+  attach(two, *second, secondEvents);
+
+  one.runTape(tape);
+  EXPECT_EQ(stack.executor().runner(), &one);
+  EXPECT_GT(firstEvents.events, 0u);
+  EXPECT_EQ(secondEvents.events, 0u);
+  EXPECT_EQ(one.result().computeStats().totalTrades, 1u);
+
+  const size_t heard = firstEvents.events;
+  two.runTape(tape);
+  EXPECT_EQ(stack.executor().runner(), &two);
+  EXPECT_EQ(firstEvents.events, heard);
+  EXPECT_EQ(secondEvents.events, heard);
+  EXPECT_EQ(two.result().computeStats().totalTrades, 1u);
+}
+
+// A strategy of its own registry must not put it into an executor that now
+// belongs to another runner.
+TEST_F(SharedVenueStack, ANewStrategyLeavesTheExecutorOfTheOtherRunnerAlone)
+{
+  BacktestRunner one;
+  BacktestRunner two;
+  attach(one, *first, firstEvents);
+  attach(two, *second, secondEvents);
+
+  SymbolRegistry coarse;
+  const SymbolId same = addSymbol(coarse, "BTCUSDT", 1.0);
+  ASSERT_EQ(same, sym);
+  RoundTripStrategy other(3, std::vector<SymbolId>{same}, coarse);
+  one.setSymbolRegistry(&coarse);
+  one.setStrategy(&other);
+
+  Order order = offTickOrder(903, sym);
+  order.price = Price::fromDouble(90.5);
+  stack.executor().submitOrder(order);
+  EXPECT_EQ(secondEvents.last, OrderEventStatus::ACCEPTED)
+      << "90.5 is on the tick of the second runner";
+}
+
+TEST_F(SharedVenueStack, ARunnerHearsNothingOfAnExecutorItNoLongerUses)
+{
+  auto other = VenueStack::binance_um_futures(43, 10'000.0);
+  BacktestRunner runner;
+  for (const bool replaced : {true, false})
+  {
+    attach(runner, *first, firstEvents);
+    runner.setSimulatedExecutor(replaced ? &other.executor() : nullptr,
+                                replaced ? &other.clock() : nullptr);
+    const size_t heard = firstEvents.events;
+    Order order = offTickOrder(replaced ? 910 : 911, sym);
+    order.price = Price::fromDouble(90.0);
+    stack.executor().submitOrder(order);
+    EXPECT_EQ(firstEvents.events, heard) << "replaced by another stack: " << replaced;
+  }
+}
+
+TEST_F(SharedVenueStack, ARunLeavesTheClockOfADetachedStackAlone)
+{
+  for (const bool release : {true, false})
+  {
+    auto detached = VenueStack::binance_um_futures(43, 10'000.0);
+    BacktestRunner runner;
+    runner.setStrategy(first.get());
+    runner.setSimulatedExecutor(&detached.executor(), &detached.clock());
+    if (release)
+    {
+      runner.releaseSimulatedExecutor();
+    }
+    else
+    {
+      runner.setSimulatedExecutor(nullptr, nullptr);
+    }
+    runner.runTape(tape);
+    EXPECT_EQ(detached.clock().nowNs().raw(), 0) << "released: " << release;
+  }
+}
+
+TEST_F(SharedVenueStack, TheRunnerThatTakesTheExecutorBackAdvancesItsClock)
+{
+  BacktestRunner one;
+  BacktestRunner two;
+  attach(one, *first, firstEvents);
+  attach(two, *second, secondEvents);
+  one.runTape(tape);
+  // writeTape(): ten trades, one second apart.
+  EXPECT_EQ(stack.clock().nowNs().raw(), 1'700'000'009'000'000'000);
 }

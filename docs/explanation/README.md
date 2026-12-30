@@ -20,6 +20,7 @@ Understand concepts and design decisions behind lrvx. They apply to Python and C
 | [AMM pricing in backtests](amm-pricing.md) | Constant-product pool pricing, slippage, and price impact for DEX swaps |
 | [Market-making quoter](market-making-quoter.md) | Two-sided quote ladder with inventory skew and requote tolerance |
 | [AMM DEX connector](amm-dex-connector.md) | Presenting a constant-product pool through the connector interface |
+| [How replay works](replay.md) | How a tape becomes events again: order, clock, fills, and when two runs are the same |
 | [Replay-equivalence gate](replay-equivalence-gate.md) | The CI check that defends deterministic backtest replay |
 | [The reference backtest](reference-backtest.md) | One strategy, one file, pinned numbers, and the execution rules they follow |
 | [Bar-close ordering](bar-close-ordering.md) | Which aggregator fires first when several bars close on the same instant |

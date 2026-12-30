@@ -249,6 +249,34 @@ TEST(BacktestRunnerHooks, PnLTrackerSeesEveryFill)
   std::filesystem::remove_all(tape);
 }
 
+TEST(BacktestRunnerHooks, TheStrategyHearsOfItsFills)
+{
+  class Listening : public TwoStepStrategy
+  {
+   public:
+    using TwoStepStrategy::TwoStepStrategy;
+    std::vector<double> held;
+
+   protected:
+    void onSymbolFill(SymbolContext& ctx, const OrderEvent& /*ev*/) override
+    {
+      held.push_back(ctx.position.toDouble());
+    }
+  };
+  SymbolRegistry reg;
+  SymbolId sym = addSymbol(reg, "BTCUSDT");
+  auto tape = writeTinyTape(sym, 10);
+
+  Listening strat(1, std::vector<SymbolId>{sym}, reg);
+  strat.set_symbol(sym);
+  BacktestRunner runner;
+  runner.setStrategy(&strat);
+  runner.runTape(tape);
+
+  EXPECT_EQ(strat.held, (std::vector<double>{0.1, 0.0}));
+  std::filesystem::remove_all(tape);
+}
+
 TEST(BacktestRunnerHooks, NullHooksAreNoops)
 {
   SymbolRegistry reg;

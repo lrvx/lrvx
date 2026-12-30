@@ -45,7 +45,8 @@ std::filesystem::path makeTmp(const std::string& tag)
 std::map<lrvx::run::RecordKind, bool> sortedSegmentsOf(const std::filesystem::path& root)
 {
   std::map<lrvx::run::RecordKind, bool> sorted;
-  for (const auto& segment : lrvx::run::TraceReader(root.string()).manifest().segments)
+  const lrvx::run::TraceReader reader(root.string());
+  for (const auto& segment : reader.manifest().segments)
   {
     lrvx::run::RunSegmentHeader header;
     std::ifstream in(root / segment.name, std::ios::binary);
