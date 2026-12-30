@@ -15780,13 +15780,13 @@ The same tape with a single event 5 ms late, so that its one segment has no `Sor
 |---|---|
 | trades only | 21 ns |
 | a book of 10 levels a side | 120 ns |
-| a book of 50 levels a side | 220 ns |
-| a book of 200 levels a side | 580 ns |
-| a book of 1000 levels a side | 2400 ns |
+| a book of 50 levels a side | 210 ns |
+| a book of 200 levels a side | 540 ns |
+| a book of 1000 levels a side | 1900 ns |
 
 The tapes with a book hold book records only: a snapshot every 1000 records, and deltas of at most five levels a side in between.
 
-A trade costs about 10 ns on top of reading it. The cost of a book record grows with the depth of the book, however small the delta is, because the executor gets the whole book each time. If the strategy and its orders stay near the touch, a tape with fewer levels makes the run faster. Resting orders add up as well, since a trade is checked against each of them: 10 orders bring a trade to 63 ns, 100 orders to 390 ns.
+A trade costs about 10 ns on top of reading it. The cost of a book record grows with the depth of the book, however small the delta is, because the executor gets the whole book each time. If the strategy and its orders stay near the touch, a tape with fewer levels makes the run faster. Resting orders add up as well, since a trade is checked against each of them: 10 orders bring a trade to 70 ns, 100 orders to 420 ns.
 
 ## The choices behind it
 
