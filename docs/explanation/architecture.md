@@ -29,7 +29,7 @@ flowchart TB
 
 | Layer | Components | Purpose |
 |-------|------------|---------|
-| **Infrastructure** | Connectors, Replay, Symbol Registry, Order Books | Low-level I/O and data management |
+| **Infrastructure** | Connectors, [Replay](replay.md), Symbol Registry, Order Books | Low-level I/O and data management |
 | **Core** | EventBus, Order Execution, Risk Management | Event routing and order flow |
 | **Application** | Your Strategy | Trading logic |
 
@@ -292,7 +292,7 @@ See [Configure CPU Affinity](../how-to/cpu-affinity.md).
 
 ## Backtest realism stack
 
-Backtesting reuses the same `Engine`, the same buses, and the same strategy class as live. What changes is the executor and the surrounding sim objects.
+A backtest runs the same strategy class as live. `BacktestRunner` takes the place of the `Engine` and the buses: it hands each event of the tape to the simulated executor and then to the strategy, on one thread. [How replay works](replay.md) follows an event through it. Around the executor sit the objects that simulate the venue.
 
 ```mermaid
 flowchart LR
@@ -337,4 +337,5 @@ flowchart LR
 
 - [The Disruptor Pattern](disruptor.md) — How event delivery works
 - [Memory Model](memory-model.md) — Zero-allocation design
+- [How replay works](replay.md) — From a tape to the strategy, in a backtest and through the live path
 - [First Strategy](../tutorials/first-strategy.md) — Write your first strategy
