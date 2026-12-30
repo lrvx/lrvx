@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -406,6 +407,34 @@ class SwapEvents:
     def test_stop_waits_for_the_on_start_of_a_swap(self) -> None:
         self.stop_during_a_swap(B="at_start")
 
+    def test_stop_waits_for_the_swap_that_follows_at_once(self) -> None:
+        stopping: list[threading.Thread] = []
+
+        def stop_meanwhile(strategy: Orders) -> None:
+            stopping.append(self.spawn(self.stop))
+            stopping[0].join(GRACE)
+
+        b = Trades("B", self.log, at_start=stop_meanwhile, at_stop=lambda s: self.over.wait(GRACE))
+        c = Trades("C", self.log)
+
+        def swap_twice() -> None:
+            self.runner.replace_strategy(0, b)
+            # stop() finds the first swap over, and this thread still has the GIL.
+            begun = time.perf_counter()
+            while time.perf_counter() < begun + 0.01:
+                pass
+            self.runner.replace_strategy(0, c)
+
+        self.addCleanup(sys.setswitchinterval, sys.getswitchinterval())
+        sys.setswitchinterval(LIMIT)
+        self.runner.add_strategy(Trades("A", self.log))
+        self.runner.start()
+        self.finish(self.spawn(swap_twice))
+        self.finish(stopping[0])
+        self.assertEqual(self.log, [
+            *((name, what) for name in "ABC" for what in ("start", "started", "stop", "stopped")),
+            ("", "returned")])
+
     def test_a_swap_during_the_last_on_stop(self) -> None:
         self.runner.add_strategy(Trades("A", self.log,
                                         at_stop=lambda s: self.swap(Trades("B", self.log))))
@@ -544,6 +573,14 @@ class SwapEvents:
                           ("B", "start"), ("B", "stop"), ("B", "stopped"),
                           ("C", "start"), ("C", "started"), ("B", "started"),
                           *(("C", "trade", 100.0 + i) for i in range(1, 5))])
+
+    def test_a_swap_inside_the_on_start_of_the_run(self) -> None:
+        def swap(strategy: Orders) -> None:
+            self.runner.replace_strategy(0, Trades("B", self.log))
+
+        self.begin(Trades("A", self.log, at_start=swap))
+        self.assertEqual(self.log, [("A", "start"), ("A", "stop"), ("A", "stopped"),
+                                    ("B", "start"), ("B", "started"), ("A", "started")])
 
     def test_a_swap_inside_a_handler(self) -> None:
         def swap(strategy: Trades, price: float) -> None:
