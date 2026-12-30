@@ -11089,6 +11089,8 @@ btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
 
 The three getters take a `Symbol` or its id and read the current registry entry. They reflect a tick or lot a connector applies later. `tick_size(symbol)` is 0.01 with `tick_size_declared(symbol)` `False` for a symbol registered without a tick. An unregistered id raises `ValueError`.
 
+A `Symbol` equals another `Symbol` with the same id and an integer with the value of its id, so `trade.symbol == btc` works, and a dictionary with ids as keys can be read with a `Symbol` and the other way round. It does not equal a name: two exchanges can have the same one. Compared with a numpy array of ids it gives an array of booleans.
+
 `lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. The same values are refused for a `lot_size`.
 
 Options require `strike`, `expiry_ns`, and `option_type`. Supplying `strike`
