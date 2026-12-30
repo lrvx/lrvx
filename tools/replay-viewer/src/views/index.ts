@@ -475,8 +475,13 @@ export function renderEquity(state: ViewerState) {
     for (const s of states.values()) total += s.cash + s.pos * f.price; // mark with last seen price
     points.push({ ts: f.run_ts_ns, equity: total });
   }
-  const minEq = Math.min(...points.map((p) => p.equity), 0);
-  const maxEq = Math.max(...points.map((p) => p.equity), 0);
+  // Loop, not Math.min(...): spreading one value per fill overflows the stack.
+  let minEq = 0;
+  let maxEq = 0;
+  for (const p of points) {
+    if (p.equity < minEq) minEq = p.equity;
+    if (p.equity > maxEq) maxEq = p.equity;
+  }
   const span = Math.max(1e-9, maxEq - minEq);
   const t0 = points[0].ts;
   const tN = points[points.length - 1].ts;
