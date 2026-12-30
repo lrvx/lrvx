@@ -11,11 +11,11 @@
 #include "lrvx/execution/order_price_rule.h"
 #include "lrvx/strategy/strategy.h"
 #include "lrvx/testing/comma_locale.h"
+#include "support/file_size_cap.h"
 
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
-#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -30,10 +30,6 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-
-#ifndef _WIN32
-#include <sys/resource.h>
-#endif
 
 using namespace lrvx;
 
@@ -1754,36 +1750,7 @@ TEST(SymbolRegistryTest, AnExplicitIdHeldByAnotherSymbolIsRefused)
 }
 
 #ifndef _WIN32
-namespace
-{
-
-// Caps the size of any file this process writes while it lives, so a write
-// past the cap fails the way a full disk fails it.
-class FileSizeCap
-{
- public:
-  explicit FileSizeCap(rlim_t bytes)
-  {
-    _oldHandler = std::signal(SIGXFSZ, SIG_IGN);
-    getrlimit(RLIMIT_FSIZE, &_old);
-    rlimit capped = _old;
-    capped.rlim_cur = bytes;
-    _set = setrlimit(RLIMIT_FSIZE, &capped) == 0;
-  }
-  ~FileSizeCap()
-  {
-    setrlimit(RLIMIT_FSIZE, &_old);
-    std::signal(SIGXFSZ, _oldHandler);
-  }
-  bool set() const { return _set; }
-
- private:
-  rlimit _old{};
-  void (*_oldHandler)(int){SIG_DFL};
-  bool _set{false};
-};
-
-}  // namespace
+using lrvx::test_support::FileSizeCap;
 
 // A save that cannot finish says so and leaves the file that was there. It
 // used to open the target for writing first, so a failed save had already

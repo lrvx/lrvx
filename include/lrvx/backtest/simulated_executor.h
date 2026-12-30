@@ -210,9 +210,11 @@ class SimulatedExecutor : public IOrderExecutor
   // (onTrade / onBookUpdate / onBar) are silently dropped during an outage so
   // the strategy sees a feed gap. An outage that takes the venue down applies
   // its OnOutage policy to the resting orders, whether or not an event fell
-  // inside it. Passing nullptr disables outages.
+  // inside it. Passing nullptr disables outages. The executor reads the model
+  // for as long as it runs: a plain pointer has to outlive it.
+  void setVenueAvailability(std::shared_ptr<VenueAvailability> availability);
   void setVenueAvailability(VenueAvailability* availability);
-  VenueAvailability* venueAvailability() noexcept { return _venue; }
+  VenueAvailability* venueAvailability() noexcept { return _venue.get(); }
 
   // Attach the venue's fee ladder. The executor does not charge fees itself
   // -- it is the fill stream's owner, so this is where a result built from
@@ -255,9 +257,10 @@ class SimulatedExecutor : public IOrderExecutor
   // off the other (REPLACED with what is left), and the child that
   // closes the position cancels the other; cancelling the bracket
   // cancels every still-live leg, and does nothing once it has ended.
-  // The bracket assumes order_ids for the entry / TP / stop are
-  // chosen by the caller: entry_id = bracketId * 3 + 0,
-  // tp_id = bracketId * 3 + 1, stop_id = bracketId * 3 + 2.
+  // The leg ids follow from the bracket id: entry_id = bracketId * 3 + 0,
+  // tp_id = bracketId * 3 + 1, stop_id = bracketId * 3 + 2. All three are
+  // taken from the submit on, and a bracket one of whose ids belongs to a
+  // live order is refused as a whole (duplicate_order_id).
   void submitBracket(const BracketOrder& bracket);
   void cancelBracket(uint64_t bracketId);
   BracketStatus bracketStatus(uint64_t bracketId) const;
@@ -408,7 +411,8 @@ class SimulatedExecutor : public IOrderExecutor
   std::vector<Fill> extractFills() { return std::move(_fills); }
   const std::vector<Order>& conditionalOrders() const { return _conditional_orders; }
   // The order as the executor holds it right now -- held for the next bar's
-  // open, resting, or waiting on its trigger. nullptr when no such order is
+  // open or until the leg before it is out, resting, or waiting on its trigger.
+  // nullptr when no such order is
   // live. The pointer is good until the next call that changes the order set.
   const Order* findOrder(OrderId orderId) const;
   // The order as the requests already given to the executor leave it. Differs
@@ -465,6 +469,10 @@ class SimulatedExecutor : public IOrderExecutor
     std::vector<std::pair<int64_t, int64_t>> levels;  // (priceRaw, qtyRaw)
     // The data has said what rests at this price and at every better one.
     int64_t knownToRaw{0};
+    // What our own orders took since the book showed it, best price first.
+    std::vector<std::pair<int64_t, int64_t>> taken{};
+    // The best price as the book showed it.
+    std::optional<int64_t> shownBestRaw{};
   };
   struct DepthLadder
   {
@@ -476,8 +484,12 @@ class SimulatedExecutor : public IOrderExecutor
     {
       bids.levels.clear();
       bids.knownToRaw = kNoBidKnown;
+      bids.taken.clear();
+      bids.shownBestRaw.reset();
       asks.levels.clear();
       asks.knownToRaw = kNoAskKnown;
+      asks.taken.clear();
+      asks.shownBestRaw.reset();
     }
 
    private:
@@ -492,6 +504,20 @@ class SimulatedExecutor : public IOrderExecutor
     Volume notional{};         // sum(price * qty) over the levels consumed
     bool walked{false};        // false when the symbol has no visible ladder
     size_t levels{0};          // price levels the walk took size from
+  };
+
+  // What a limit order left when it took all the book showed within its price.
+  // It waits there while the other side of the book reaches it, and trades
+  // only with size that was not there before.
+  struct Leftover
+  {
+    OrderId orderId;
+    SymbolId symbol;
+    Side side;
+    int64_t priceRaw;
+    int64_t seenRaw;          // the size within its price it has already met
+    int64_t fromBookRaw{0};   // due to it out of the book at hand
+    int64_t fromTradeRaw{0};  // due to it out of the trade at hand
   };
 
   struct PendingReplace
@@ -526,6 +552,8 @@ class SimulatedExecutor : public IOrderExecutor
     Quantity filledSince{};
     // For a CANCEL: the cancel-all it is a part of, 0 for one on its own.
     uint64_t cancelAll{0};
+    // For a SUBMIT: the order has its id already.
+    bool holdsId{false};
   };
 
   MarketState& getMarketState(SymbolId symbol);
@@ -549,6 +577,10 @@ class SimulatedExecutor : public IOrderExecutor
   // is left. Returns what the walk found.
   LadderWalk consumeLadder(SymbolId symbol, Side side, int64_t qtyRaw,
                            int64_t limitPriceRaw);
+  // The size the last book showed to a taker of `side` at `limitRaw` or
+  // better, with what our own orders took of it. Empty when the book does not
+  // reach that price.
+  std::optional<int64_t> shownWithin(SymbolId symbol, Side side, int64_t limitRaw);
   const SlippageProfile& slippageFor(SymbolId symbol) const;
   // `shownRaw`: what the book showed on the side the order takes.
   int64_t applySlippage(int64_t priceRaw, Side side, SymbolId symbol,
@@ -560,8 +592,9 @@ class SimulatedExecutor : public IOrderExecutor
   // `triggerBoundRaw` (0 = none) is the price that armed a conditional order:
   // its fill may be worse than that price but never better, whatever the
   // market state the trigger happened to be evaluated against says.
-  // Returns whether nothing is left of the order. `order` may name one of the
-  // books; after a fill the caller finds it again by id.
+  // Returns whether nothing is left to do: the order is filled, or its rest is
+  // in the book. `order` may name one of the books; after a fill the caller
+  // finds it again by id.
   bool tryFillOrder(Order& order, int64_t triggerBoundRaw = 0);
   // Whether the price has gone through a resting limit order, which then has
   // traded whatever stood in front of it. `printed`: the trade at hand, if
@@ -575,6 +608,21 @@ class SimulatedExecutor : public IOrderExecutor
   void collectCrossed(SymbolId symbol, std::optional<Price> printed, std::vector<OrderId>& ids);
   void fillCrossed(const std::vector<OrderId>& ids, std::optional<Price> printed);
   void fillCrossed(SymbolId symbol);
+
+  // The order has just come to rest: it is a leftover if the last book reaches
+  // its price.
+  void noteLeftover(const Order& order);
+  bool isLeftover(OrderId orderId) const;
+  // A new book: what it adds within the price of each leftover is due to it.
+  // One it does not reach any more is an ordinary resting order.
+  void measureLeftovers(SymbolId symbol);
+  // A trade is due to the leftovers of `side` it reaches. Returns the size
+  // they leave to the queue.
+  int64_t offerTrade(SymbolId symbol, Side side, Price price, int64_t qtyRaw);
+  // Fills them with what is due, the best price first, then the earliest.
+  // `dueRaw` is fromBookRaw or fromTradeRaw. What they trade out of a book
+  // leaves the ladder.
+  void fillLeftovers(SymbolId symbol, Side side, int64_t Leftover::*dueRaw);
   void processConditionalOrders(SymbolId symbol);
   void updateTrailingStops(SymbolId symbol, Price currentPrice);
   bool checkStopTrigger(const Order& order, const MarketState& state) const;
@@ -590,7 +638,11 @@ class SimulatedExecutor : public IOrderExecutor
   // out, so `order` must not be used afterwards when it named a resting one.
   void executeFill(Order& order, Price price, Quantity qty, bool isMaker = false);
   void emitEvent(OrderEventStatus status, const Order& order);
+  // The end of an order that had its id. It is no leg of a pair or a bracket
+  // any more when the event goes out.
   void emitRejected(const Order& order, const char* reason);
+  // An order that never got an id: whatever has that id is left alone.
+  void emitRefused(OrderEventStatus status, const Order& order, const char* reason);
   // A refused replace: `order` is the order it named, left as it was.
   void emitReplaceRejected(const Order& order, const Order& newOrder, const char* reason);
   void emitReplacement(OrderEventStatus status, const Order& old, const Order& newOrder);
@@ -634,15 +686,49 @@ class SimulatedExecutor : public IOrderExecutor
 
   // The venue has the request from here on. `counted`: it spends a token of
   // the rate limit; the cancels of a cancel-all do not.
-  void sendSubmit(Order order);
+  // `holdsId`: the order has its id already.
+  void submit(Order order, bool holdsId);
+  void sendSubmit(Order order, bool holdsId);
+  // Whether an event of the order with this id is being delivered and nothing
+  // asked for so far ends the order.
+  bool goesOn(OrderId id) const;
   void sendCancel(OrderId orderId, bool counted);
   void sendCancelAll(const std::vector<OrderId>& orderIds, std::vector<Order> cancelled = {});
-  // Ends the other leg of an OCO or a bracket. The venue does it by itself, so
-  // it waits for no ack and no end of an outage, and spends no token.
-  void cancelLinked(OrderId orderId);
+  // Ends the other legs of an OCO or a bracket. The venue does it by itself,
+  // so it waits for no ack and no end of an outage, and spends no token.
+  void cancelLinked(std::span<const OrderId> orderIds);
+  void cancelOtherLeg(std::optional<uint64_t> pair);
   bool takeEndedLeg(OrderId orderId);
-  // Drops an order that still waits for the next bar's open.
+  // An order the strategy has given and the venue has not seen: it waits for
+  // the next bar's open, for older requests, or for the leg before it.
+  Order* findUnsent(OrderId orderId);
+  void dropUnsent(OrderId orderId);
   bool cancelUnsent(OrderId orderId);
+  // Sends the first of two legs while `next` waits for its turn. Returns `next`
+  // as it is after that, or nothing when it has ended meanwhile.
+  std::optional<Order> sendAhead(const Order& first, const Order& next);
+  // Does `work` while `order`, whose id is taken, waits for its turn.
+  template <typename Work>
+  std::optional<Order> whileUnsent(const Order& order, Work&& work)
+  {
+    std::optional<Order> waiting = order;
+    _unsent.push_back(&waiting);
+    try
+    {
+      work();
+    }
+    catch (...)
+    {
+      _unsent.pop_back();
+      if (waiting)
+      {
+        giveUp(waiting->id);
+      }
+      throw;
+    }
+    _unsent.pop_back();
+    return waiting;
+  }
   // Off the tick or off the lot: the original stays as it was.
   bool refusesReplacement(OrderId oldOrderId, const Order& newOrder);
   void sendReplace(OrderId oldOrderId, const Order& newOrder, Quantity filledSince);
@@ -670,13 +756,16 @@ class SimulatedExecutor : public IOrderExecutor
   // What the order has left to trade: for a reduce-only one no more than the
   // position it reduces.
   int64_t tradableRaw(const Order& order) const;
+  // The part of it that trades before an iceberg with a refresh delay shows its
+  // next slice.
+  int64_t tradableAtOnceRaw(const Order& order) const;
   // Cuts a reduce-only order that is about to get into the book to what it can
   // reduce. Returns false when that is nothing.
   bool cutToPosition(Order& order);
   void shrink(Order& order, int64_t byRaw);
   // Settles `order` against our own resting orders it would trade with.
-  // Returns false when that refused it.
-  bool preventSelfTrade(Order& order);
+  // Returns the reason when that refused it, and null when it goes on.
+  const char* preventSelfTrade(Order& order);
 
   // Takes the order out of every book and queue. Requests about it stay.
   void detach(OrderId orderId);
@@ -757,6 +846,21 @@ class SimulatedExecutor : public IOrderExecutor
   // What each of them traded and the engine has not booked yet.
   std::unordered_map<OrderId, LiquidationFills> _liquidationFills;
 
+  // A BacktestRunner that keeps the account of a venue stack.
+  friend class BacktestRunner;
+  // The closing order of that account, 0 when there is none. The venue sends
+  // it: no rate limit applies, no delay, and no outage that stops submits.
+  OrderId _runClosing{0};
+  bool closesTheRun(OrderId id) const { return _runClosing != 0 && id == _runClosing; }
+  // Takes the place of stepBarPrice for the four prices of a bar when it is
+  // set: a liquidation is due on the way between them.
+  std::function<void(SymbolId, Price)> _walkBar;
+  // The limit orders that trade before the price is at `target`, nearest first.
+  std::vector<Order> limitsBefore(SymbolId symbol, Price from, Price target) const;
+  // What the venue does with the orders of an account it liquidates: all of
+  // them, wherever they are, but not the closing orders. No ack, no token.
+  void cancelEveryOrder();
+
   // Trailing stop state tracking (indexed by order id)
   std::vector<std::pair<OrderId, TrailingState>> _trailing_states;
 
@@ -767,6 +871,8 @@ class SimulatedExecutor : public IOrderExecutor
   std::vector<std::pair<SymbolId, MarketState>> _marketStatesOverflow;
 
   std::unordered_map<SymbolId, DepthLadder> _ladders;
+  // On one side of a symbol in the order they trade.
+  std::vector<Leftover> _leftovers;
 
   // Orders submitted while a bar-callback window was open, in arrival order,
   // waiting for a bar of their symbol. `createdAt` is when they were sent.
@@ -821,10 +927,62 @@ class SimulatedExecutor : public IOrderExecutor
   // Per-order lifecycle-stage timestamps. Populated as statuses fire
   // (SUBMITTED, ACCEPTED, fills, CANCELED, REJECTED, TRIGGERED,
   // EXPIRED). Each emitted OrderEvent receives the current snapshot.
-  std::unordered_map<OrderId, OrderTimestamps> _orderTimestamps;
+  //
+  // An id with an entry is taken. An order gets its id when the simulator has
+  // the order, one that waits for the next bar included, and gives it up right
+  // before its last event: the callback of that event may use it again.
+  struct HeldId
+  {
+    OrderTimestamps timestamps;
+    // Tells the order from an earlier one with the same id, and stays with it
+    // through its replacements.
+    uint64_t order{0};
+    // Same, and is a new one after a replacement that starts over at the venue.
+    uint64_t since{0};
+  };
+  std::unordered_map<OrderId, HeldId> _heldIds;
+  uint64_t _idSerial{0};
 
   OrderTimestamps& timestampsFor(OrderId id);
-  void forgetTimestamps(OrderId id);
+  bool isTaken(OrderId id) const { return _heldIds.contains(id); }
+  // Whether the order that had `id` at `serial` still has it, not replaced.
+  bool isSameOrder(OrderId id, uint64_t serial) const;
+  // Not taken, and no held submit is going to ask for it.
+  bool isFree(OrderId id) const;
+  bool takeId(OrderId id)
+  {
+    ++_idSerial;
+    return _heldIds.try_emplace(id, HeldId{.order = _idSerial, .since = _idSerial}).second;
+  }
+  // What was noted about the order with this id is not about it any more.
+  void renewId(OrderId id) { _heldIds[id].since = ++_idSerial; }
+  void freeId(OrderId id);
+  // Same, for an order the venue refused: what it was a leg of goes on
+  // without it.
+  void dropId(OrderId id);
+  void giveUp(OrderId id);
+  // Runs `work` for an order that is in no book. An exception out of it leaves
+  // the order behind, so its id is free again.
+  template <typename Work>
+  decltype(auto) orGiveUp(OrderId id, Work&& work)
+  {
+    try
+    {
+      return work();
+    }
+    catch (...)
+    {
+      giveUp(id);
+      throw;
+    }
+  }
+  // Same, and the order counts as known meanwhile.
+  template <typename Work>
+  decltype(auto) inHand(const Order& order, Work&& work)
+  {
+    const BetweenBooks between{_betweenBooks, order};
+    return orGiveUp(order.id, work);
+  }
 
   struct PendingCancel
   {
@@ -864,11 +1022,22 @@ class SimulatedExecutor : public IOrderExecutor
   std::unordered_map<uint64_t, uint64_t> _stpGroupMembership;
   FokMode _fokMode{FokMode::AnyPrice};
 
-  VenueAvailability* _venue{nullptr};
+  std::shared_ptr<VenueAvailability> _venue;
   // Non-owning; the VenueStack (or the caller) outlives the executor.
   FeeSchedule* _fees{nullptr};
   std::shared_ptr<LatencyModel> _latency{};
   std::deque<BufferedRequest> _outageBuffer;
+
+  // The orders a cancel-all has yet to ask for. Its events can end them, give
+  // their ids to other orders, and rename them. One that runs inside another
+  // keeps its own behind those of the outer one.
+  struct CancelTarget
+  {
+    OrderId id{};
+    uint64_t order{};  // HeldId::order
+  };
+  std::vector<CancelTarget> _cancelTargets;
+
   // Held requests are being worked through, or will be in a moment: a new
   // one joins behind them.
   bool _inTurn{false};
@@ -885,12 +1054,12 @@ class SimulatedExecutor : public IOrderExecutor
   };
   // Orders in requests, so acks due at the same instant keep it.
   uint64_t _requestSeq{0};
-  // The next cancel is the venue's own, of the other leg of a pair.
-  bool _linkedCancel{false};
-  // Legs that ended with their pair before they got to a book. Each is
+  // Legs that ended with their pair while they were in no book. Each is
   // reported cancelled when its turn comes.
   std::vector<OrderId> _endedLegs;
   void countFillForRequests(OrderId orderId, Quantity fill);
+  // Orders whose turn has not come, see whileUnsent(). Empty: the order has ended.
+  std::vector<std::optional<Order>*> _unsent;
   // Orders in no book while their own event is delivered: SUBMITTED and
   // ACCEPTED come before an order rests, TRIGGERED between trigger and fill.
   std::vector<const Order*> _betweenBooks;
@@ -915,22 +1084,47 @@ class SimulatedExecutor : public IOrderExecutor
 
   // Native bracket state. Keyed by user-provided bracketId.
   std::unordered_map<uint64_t, BracketStatus> _brackets;
-  std::unordered_map<OrderId, uint64_t> _legToBracket;
+  // What an order is to its bracket. `serial` tells the bracket from another
+  // one submitted later under the same bracketId.
+  struct BracketRole
+  {
+    uint64_t bracketId{0};
+    uint64_t serial{0};
+    OrderId BracketStatus::*leg{&BracketStatus::entryOrderId};
+  };
+  // Each leg for as long as it has its id, also after the bracket is over.
+  std::unordered_map<OrderId, BracketRole> _legToBracket;
   // A bracket whose legs can still trade. `openRaw`: what the entry has bought
-  // and the exits have not sold yet.
+  // and the exits have not sold yet. `entryFills`: fills of the entry that are
+  // being reported and have no exits yet.
   struct ActiveBracket
   {
     BracketOrder order;
+    uint64_t serial{0};
     int64_t enteredRaw{0};
     int64_t openRaw{0};
+    int entryFills{0};
   };
   std::unordered_map<uint64_t, ActiveBracket> _activeBrackets;
-  void onBracketFillEvent(const Order& filled, Quantity fill);
-  void armBracket(uint64_t bracketId);
+  ActiveBracket* activeBracket(const BracketRole& role);
+  // Whether the order `orderId` is what `role` says.
+  bool isLeg(OrderId orderId, const BracketRole& role) const;
+  // A fill of a leg is counted before it is reported, since the callback may
+  // end or rename the leg, and acted on after that.
+  std::optional<BracketRole> noteBracketFill(OrderId orderId, Quantity fill);
+  void followBracketFill(const BracketRole& role, const Order& filled);
+  // Instead of followBracketFill(), after an exception out of the callback.
+  void abandonBracketFill(const BracketRole& role);
+  // Ends a bracket whose entry is over and left nothing for the exits to do.
+  void endIfNeverArmed(const BracketRole& role);
+  void armBracket(const BracketRole& role);
   BracketStatus endBracket(uint64_t bracketId, BracketState state);
+  // The leg ends without being filled. An entry takes its bracket with it when
+  // there are no exits to place.
+  void leaveBracket(OrderId orderId);
   // Grows an exit by what the entry has just bought and cuts it to what is
   // still open. The venue does it by itself: no request, no ack, no token.
-  void fitExit(uint64_t bracketId, OrderId BracketStatus::*leg, int64_t boughtRaw);
+  void fitExit(const BracketRole& exit, int64_t boughtRaw);
 
   // Native iceberg state. Keyed by parent OrderId. `hiddenRaw` is
   // the remaining hidden quantity that has not yet been exposed to

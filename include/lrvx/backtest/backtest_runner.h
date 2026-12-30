@@ -12,8 +12,11 @@
 #include "lrvx/aggregator/bar.h"
 #include "lrvx/aggregator/events/bar_event.h"
 #include "lrvx/backtest/backtest_result.h"
+#include "lrvx/backtest/funding_schedule.h"
+#include "lrvx/backtest/liquidation_engine.h"
 #include "lrvx/backtest/simulated_clock.h"
 #include "lrvx/backtest/simulated_executor.h"
+#include "lrvx/backtest/venue_stack.h"
 #include "lrvx/execution/abstract_execution_listener.h"
 #include "lrvx/execution/abstract_executor.h"
 #include "lrvx/killswitch/abstract_killswitch.h"
@@ -30,6 +33,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -127,6 +131,36 @@ class BacktestRunner : public ISignalHandler
   void setExecutor(IOrderExecutor* executor) noexcept { _customExecutor = executor; }
   IOrderExecutor* customExecutor() const noexcept { return _customExecutor; }
 
+  /// Run on a venue stack: its executor and fees as setSimulatedExecutor()
+  /// takes them and, with `trackAccount`, its account, funding schedule and
+  /// liquidation engine.
+  ///
+  /// The run then keeps the account by itself. The balance follows every fill
+  /// with its fee and PnL, funding is paid at each settlement, and a position
+  /// under its maintenance margin is closed inside the run: all open orders
+  /// are canceled and a market order goes out at the mark, which is the last
+  /// trade price or a price on the path of a bar. The strategy hears of both,
+  /// and its result carries totalFunding, liquidations and coveredLoss. A
+  /// stack without an engine or a schedule runs without liquidation or
+  /// without funding.
+  ///
+  /// The run starts with the equity of the account, BacktestConfig's
+  /// initialCapital is not used. A second run starts from the same equity and
+  /// insurance fund again, unless the caller set them in between.
+  ///
+  /// The account must be on cross margin and hold no position of the caller
+  /// when a run starts (std::invalid_argument), and nobody else may write to
+  /// it during the run (std::runtime_error). With `trackAccount` false the run
+  /// uses the executor and the fees alone, and the caller drives the rest.
+  ///
+  /// Caller retains ownership of the stack. nullptr reverts to the built-in
+  /// executor.
+  void setVenueStack(VenueStack* stack, bool trackAccount = true);
+  /// The equity the next run starts with, empty unless a stack's account is
+  /// tracked. Throws std::invalid_argument for an account no run can keep: on
+  /// isolated margin, or with a position opened by hand.
+  std::optional<Volume> trackedEquity() const;
+
   /// Drive the run against an externally owned SimulatedExecutor —
   /// typically VenueStack::executor().
   ///
@@ -153,11 +187,8 @@ class BacktestRunner : public ISignalHandler
   ///     flat rates, and BacktestConfig::usePercentageFee = false replaces
   ///     both with fixedFeePerTrade.
   ///
-  /// What it does NOT bring in: funding and liquidation. Both are driven
-  /// by explicit calls (FundingSchedule settlement,
-  /// LiquidationEngine::onMarks), not by the replay loop. Read the result
-  /// as "this venue's fill mechanics and fees", not "this venue's full
-  /// economics".
+  /// What it does NOT bring in: the account, funding and liquidation. Give the
+  /// whole stack to setVenueStack() for those; a call here takes them off again.
   ///
   /// Caller retains ownership. Pass (nullptr, nullptr) to revert to the
   /// built-in executor.
@@ -225,10 +256,13 @@ class BacktestRunner : public ISignalHandler
   void setKillSwitch(IKillSwitch* ks) noexcept { _killSwitch = ks; }
   void setPnLTracker(IPnLTracker* tracker) noexcept { _pnlTracker = tracker; }
 
-  /// A signal a pre-trade gate dropped. `gate` reads "kill switch", "order
-  /// validator" or "risk manager"; `token` is the same with an underscore;
-  /// `detail` is the reason the order validator gave, empty otherwise. A
-  /// dropped Modify carries the symbol and side of the order it names.
+  /// A signal a pre-trade gate dropped, or the custom executor has no call
+  /// for (IOrderExecutor::implements). `gate` reads "kill switch", "order
+  /// validator", "risk manager" or "executor"; `token` is the same with an
+  /// underscore, "unsupported_by_executor" for the last; `detail` is the
+  /// reason the order validator gave or the call that is missing, empty
+  /// otherwise. A Modify a gate dropped carries the symbol and side of the
+  /// order it names.
   struct SignalDrop
   {
     const Signal& signal;
@@ -238,7 +272,7 @@ class BacktestRunner : public ISignalHandler
   };
   using SignalDropHandler = std::function<void(const SignalDrop&)>;
 
-  /// Called once for every signal a gate drops, on the thread that emitted
+  /// Called once for every signal that is dropped, on the thread that emitted
   /// it, before onSignal returns. An OCO whose either leg is refused is one
   /// drop. Unset: a drop is silent.
   void setSignalDropHandler(SignalDropHandler handler) { _onSignalDrop = std::move(handler); }
@@ -254,8 +288,9 @@ class BacktestRunner : public ISignalHandler
   /// (Strategy::resetMarketState) are cleared before the first event. A second
   /// run therefore reports that run. What is NOT cleared is configuration --
   /// slippage, queue model, latencies, rate limits, gates, listeners -- and
-  /// anything owned outside the runner: a VenueStack's account, fee schedule
-  /// and funding state, and any book the caller pushed by hand before the run.
+  /// anything owned outside the runner: a VenueStack's fee schedule, and any
+  /// book the caller pushed by hand before the run. The account of a stack
+  /// given to setVenueStack() goes back to where the last run started.
   ///
   /// Replay a sequence of pre-built BarEvents through the strategy.
   /// Each bar updates the SimulatedExecutor (so resting orders / SL/TP get
@@ -425,11 +460,62 @@ class BacktestRunner : public ISignalHandler
   // `order` as the gates' rule for the Modify `sig` reads it.
   OrderAtWork atWork(const Order& order, const Signal& sig) const;
   bool passesPreTradeGate(const Order& order, const Signal& signal);
+  bool canTake(const IOrderExecutor& executor, ExecutorCall call, const Signal& signal);
   SignalDropHandler _onSignalDrop;
   // Routes an executor's order events into the position tracker, PnL
   // tracker and listener chain. Called by the built-in executor and by a
   // venue executor.
   void onExecutorEvent(const OrderEvent& ev);
+  void attachVenue(SimulatedExecutor* executor, SimulatedClock* clock);
+  // The account of the venue stack, kept by the run. _live holds the books; the
+  // account gets the position and the balance after every fill and payment.
+  struct AccountGuard
+  {
+    BacktestRunner& runner;
+    int exceptions{std::uncaught_exceptions()};
+    ~AccountGuard() { runner.leaveAccount(std::uncaught_exceptions() > exceptions); }
+  };
+  void enterAccount();
+  void leaveAccount(bool failed) noexcept;
+  // Before and after a record is matched.
+  void openRecord();
+  void closeRecord(SymbolId symbol);
+  // The same for a record without a price.
+  void closeRecord();
+  void finishAccount();
+  void refuseHandWrites() const;
+  // False for an event of a closing order that is not the run's.
+  bool bookEvent(const OrderEvent& ev);
+  void bookFill(const Fill& fill);
+  Price accountMark(SymbolId symbol) const;
+  void setAccountMark(SymbolId symbol, Price price);
+  void payFunding(int64_t untilNs);
+  void payFunding(SymbolId symbol, int64_t atNs);
+  bool underWater(const Account& account) const;
+  // A quick look that spares the exact one: true when the only leg of the
+  // account is far from liquidation at every price from `a` to `b`.
+  bool farFromWater(const Account& account, Price a, Price b) const;
+  bool engineHoldsOthers() const;
+  void checkAccount(SymbolId symbol);
+  // The bars of one moment: before the first is walked, one bar, and after all.
+  void openMoment(std::span<const BarEvent> bars);
+  void openBar(const BarEvent& ev);
+  void closeBar(const BarEvent& ev);
+  void closeMoment(std::span<const BarEvent> bars);
+  // Takes the price of a bar to the next of its four, with a stop where the
+  // account goes under water.
+  void walkTo(SymbolId symbol, Price target);
+  void settleInsideBar(SymbolId symbol);
+  // Where on the way the account goes under water: the last price before it and
+  // the price itself, or the limit order that has to trade first.
+  struct Sink
+  {
+    Price before{};
+    Price price{};
+    const Order* limit{nullptr};
+  };
+  std::optional<Sink> nextSink(SymbolId symbol, Price from, Price target,
+                               std::vector<Order>& limits);
   // Stops the venue executor's events, whether it still exists or not.
   void cutVenueLink() noexcept;
   // Points the built-in and venue executors at symbolRegistry().
@@ -452,6 +538,7 @@ class BacktestRunner : public ISignalHandler
   // The last price this run replayed for `symbol`: a trade's price, or a
   // bar's close on bar replay. Book records do not move it.
   void noteLastPrice(SymbolId symbol, Price price);
+  bool hasLastPrice(SymbolId symbol) const;
   // Marks every open position in `res` at the last price the run saw for
   // its symbol.
   void applyMarks(BacktestResult& res) const;
@@ -476,6 +563,26 @@ class BacktestRunner : public ISignalHandler
   // When non-null it receives market data and owns the run's fills.
   SimulatedExecutor* _venueExecutor{nullptr};
   SimulatedClock* _venueClock{nullptr};
+  // The parts of the stack given to setVenueStack(), null when the run does not
+  // keep its account.
+  Account* _account{nullptr};
+  LiquidationEngine* _liquidation{nullptr};
+  FundingSchedule* _funding{nullptr};
+  std::unique_ptr<BacktestResult> _live;
+  bool _accountRunning{false};
+  // What the run started from, and the executor its engine had.
+  Volume _startEquity{};
+  double _startFund{0.0};
+  SimulatedExecutor* _engineExecutor{nullptr};
+  size_t _legs{0};
+  // The account changed since the engine last looked at it.
+  bool _checkDue{false};
+  int64_t _nextSettlementNs{0};
+  // The bar being walked: its start, 0 when it has none, and the last price.
+  int64_t _barStartNs{0};
+  std::optional<Price> _walkedTo;
+  // The account as it would be at a price on the way.
+  Account _planned;
   // What the callback in the venue executor reaches this runner through. The
   // executor can outlive the runner; the link then holds nullptr.
   std::shared_ptr<BacktestRunner*> _venueLink;

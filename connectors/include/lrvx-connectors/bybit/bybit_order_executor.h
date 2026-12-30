@@ -96,6 +96,10 @@ class BybitOrderExecutorT : public IOrderExecutor
   void submitOrder(const Order& order) override;
   void cancelOrder(OrderId orderId) override;
   void replaceOrder(OrderId oldOrderId, const Order& newOrder) override;
+  bool implements(ExecutorCall call) const override
+  {
+    return call == ExecutorCall::Cancel || call == ExecutorCall::Replace;
+  }
 
   // Without this, a venue rejection was logged and dropped: no event on any
   // bus, no tracker record, and (since clearPending() ran before the

@@ -585,6 +585,8 @@ if (LRVX_BUILD_TESTS)
   # The venue's own suite registers from venue/CMakeLists.txt further down,
   # and that is what the lite profile runs.
   if(NOT LRVX_VENUE_LITE)
+    # Linked into every test of the core and the connectors.
+    add_library(lrvx_own_temp_dir OBJECT tests/support/own_temp_dir.cpp)
     add_subdirectory(tests)
   endif()
 endif()

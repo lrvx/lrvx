@@ -35,6 +35,7 @@ _NUMERIC_STAT_KEYS = (
     "initial_capital", "final_capital", "final_equity", "max_drawdown",
     "total_pnl", "total_fees", "gross_profit", "gross_loss", "unrealized_pnl",
     "net_pnl", "gross_pnl", "fees_paid",
+    "total_funding", "covered_loss", "liquidations",
     "avg_win", "avg_loss", "avg_trade_duration_seconds",
     "longest_win_streak", "longest_loss_streak",
 )

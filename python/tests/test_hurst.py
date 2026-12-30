@@ -68,6 +68,17 @@ class HurstDfaTests(unittest.TestCase):
         self.assertGreater(h, 0.30)
         self.assertLess(h, 0.70)
 
+    def test_a_repeated_scale_counts_once(self):
+        r = np.random.default_rng(1).standard_normal(300)
+        for scales in ([8, 8, 8], [8, 16, 8, 16], [8, 8, 16], [8, 16, 2, 2, 400]):
+            with self.subTest(scales=scales):
+                self.assertTrue(math.isnan(lrvx.hurst_dfa(r, scales)))
+        want = lrvx.hurst_dfa(r, [8, 16, 32])
+        self.assertTrue(math.isfinite(want))
+        for scales in ([8, 8, 16, 32], [8, 16, 32, 8, 32, 32]):
+            with self.subTest(scales=scales):
+                self.assertEqual(lrvx.hurst_dfa(r, scales), want)
+
 
 class RollingHurstTests(unittest.TestCase):
 

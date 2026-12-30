@@ -75,7 +75,8 @@ inline void bindPricing(py::module_& m)
       py::arg("rate") = 0.0, py::arg("carry") = 0.0,
       "Implied volatility from an option price via Newton-Raphson with bracketed "
       "bisection fallback. Returns dict(vol, converged, iterations); vol is NaN "
-      "and converged False when the price violates no-arbitrage bounds.");
+      "and converged False when the price violates no-arbitrage bounds, or when it "
+      "does not depend on the volatility and many volatilities fit it.");
 
   m.def(
       "forward_price",
@@ -108,8 +109,12 @@ inline void bindPricing(py::module_& m)
       py::arg("rate") = 0.0, py::arg("carry") = 0.0,
       "Barone-Adesi-Whaley American price: European value plus a closed-form "
       "early-exercise premium. Cheaper than a fine tree, so preferred for greeks "
-      "via finite differences. An American call with carry>=rate collapses to the "
-      "European price, and so does a put with rate<=0 and carry<=0.");
+      "via finite differences. Returns the European price for calls with carry >= rate "
+      "and carry >= 0 and for puts with rate <= 0 and carry <= 0. Calls with carry == "
+      "rate < 0 use the usual formula. Calls with rate < carry < 0 and puts with "
+      "rate < 0 < carry can have two exercise boundaries. Here the result is only "
+      "a lower bound, the larger of the European price and intrinsic value. Use "
+      "binomial_price to model both boundaries.");
 
   m.def(
       "greeks",

@@ -120,6 +120,12 @@ run.lrvxrun/
 
 `manifest.json` is JSON; the segment files are little-endian binary with the same `FrameHeader` and CRC layout as `.lrvx`. Segment files only exist for kinds the recorder actually wrote; an empty run produces only `manifest.json`.
 
+### When the disk is full
+
+A `write_*` call raises `RuntimeError` when its record does not get to the file, and so does every later one for the same file. Some records are still in memory when the call returns, so their loss shows up in `close()`, which raises the same error.
+
+What was written before that is not lost. `close()` cuts each file after its last whole record, and `TraceReader` reads the bundle as usual. It cannot tell that the trace is incomplete, only the error of `close()` does. If there is no room for `manifest.json` either, `close()` says so; free some space and call it again.
+
 ### Reading a bundle you did not write
 
 A `.lrvxrun` is meant to travel, so the reader treats one as untrusted input.

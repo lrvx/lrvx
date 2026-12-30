@@ -17,6 +17,7 @@
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
 #include "order_type_bindings.h"
+#include "rate_limit_bindings.h"
 
 #include <cstring>
 #include <memory>
@@ -558,6 +559,10 @@ class PySimulatedExecutor
     _executor.setRateLimitPolicy(p);
   }
   void clearRateLimitPolicy() { _executor.clearRateLimitPolicy(); }
+  std::optional<lrvx::RateLimitPolicy*> rateLimitPolicy()
+  {
+    return lrvx::rateLimitPolicyOf(_executor);
+  }
 
   void setVenueAvailability(lrvx::VenueAvailability* va)
   {
@@ -979,7 +984,12 @@ inline void bindBacktest(py::module_& m)
            "oldest: pass how many were read before to get only the new ones.",
            py::arg("first") = 0)
       .def("set_rate_limit_policy", &PySimulatedExecutor::setRateLimitPolicy,
+           "Attach a rate limit. The executor works with a copy of the policy: "
+           "what is left of the limit is in `rate_limit_policy`.",
            py::arg("policy"))
+      .def_property_readonly("rate_limit_policy", &PySimulatedExecutor::rateLimitPolicy,
+                             "The policy the executor charges its orders to, `None` without "
+                             "a rate limit.")
       .def("set_stp_mode", &PySimulatedExecutor::setSTPMode,
            "Self-trade prevention mode: none | cancel_newest | cancel_oldest | "
            "cancel_both | decrement.",

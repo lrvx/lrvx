@@ -129,6 +129,26 @@ void BacktestResult::recordFill(const Fill& fill)
   }
 }
 
+void BacktestResult::recordFunding(const FundingPayment& payment)
+{
+  _fundingPayments.push_back(payment);
+  const Volume amount = Volume::fromDouble(payment.amount);
+  _totalFunding += amount;
+  _currentEquity += amount;
+}
+
+void BacktestResult::recordCoveredLoss(Volume amount)
+{
+  _coveredLoss += amount;
+  _currentEquity += amount;
+}
+
+Volume BacktestResult::balance() const
+{
+  return Volume::fromDouble(_config.initialCapital) + _totalPnl - _totalFees + _totalFunding +
+         _coveredLoss;
+}
+
 BacktestStats BacktestResult::computeStats() const
 {
   BacktestStats stats;
@@ -140,6 +160,18 @@ BacktestStats BacktestResult::computeStats() const
   stats.netPnl = stats.totalPnl - stats.totalFees;
   stats.finalCapital = _config.initialCapital + stats.netPnl;
   stats.finalEquity = stats.finalCapital + stats.unrealizedPnl;
+  stats.totalFunding = _totalFunding.toDouble();
+  stats.coveredLoss = _coveredLoss.toDouble();
+  stats.liquidations = _liquidations;
+  if (_totalFunding.raw() != 0 || _coveredLoss.raw() != 0)
+  {
+    // Summed as the account holds it, so an account emptied to the last unit
+    // reads zero.
+    const Volume left = balance();
+    stats.netPnl = (left - Volume::fromDouble(_config.initialCapital)).toDouble();
+    stats.finalCapital = left.toDouble();
+    stats.finalEquity = (left + unrealizedPnl()).toDouble();
+  }
   if (_config.initialCapital > 0.0)
   {
     stats.returnPct = (stats.netPnl / _config.initialCapital) * 100.0;
@@ -501,6 +533,28 @@ void BacktestResult::setFeeSchedule(const FeeSchedule& schedule)
 
 Volume BacktestResult::computeFee(Price price, Quantity qty, bool isMaker, UnixNanos tsNs)
 {
+  const bool ladder = _config.usePercentageFee && _fees.has_value() && _fees->tierCount() > 0;
+  if (ladder && !_feeBaseApplied)
+  {
+    // First fill of the replay: now there is a timestamp to stamp the
+    // pre-run volume with, so it sits inside the 30-day window rather than
+    // at the epoch, where the first eviction would drop it.
+    _feeBaseApplied = true;
+    if (_feeBaseNotional30d > 0.0)
+    {
+      _fees->recordFill(tsNs.raw(), _feeBaseNotional30d);
+    }
+  }
+  const Volume fee = feeOf(price, qty, isMaker, tsNs);
+  if (ladder)
+  {
+    _fees->recordFill(tsNs.raw(), (price * qty).toDouble());
+  }
+  return fee;
+}
+
+Volume BacktestResult::feeOf(Price price, Quantity qty, bool isMaker, UnixNanos tsNs)
+{
   if (!_config.usePercentageFee)
   {
     return Volume::fromDouble(_config.fixedFeePerTrade);
@@ -510,20 +564,7 @@ Volume BacktestResult::computeFee(Price price, Quantity qty, bool isMaker, UnixN
 
   if (_fees.has_value() && _fees->tierCount() > 0)
   {
-    if (!_feeBaseApplied)
-    {
-      // First fill of the replay: now there is a timestamp to stamp the
-      // pre-run volume with, so it sits inside the 30-day window rather than
-      // at the epoch, where the first eviction would drop it.
-      _feeBaseApplied = true;
-      if (_feeBaseNotional30d > 0.0)
-      {
-        _fees->recordFill(tsNs.raw(), _feeBaseNotional30d);
-      }
-    }
-    const double fee = _fees->feeFor(tsNs.raw(), notional.toDouble(), isMaker);
-    _fees->recordFill(tsNs.raw(), notional.toDouble());
-    return Volume::fromDouble(fee);
+    return Volume::fromDouble(_fees->feeFor(tsNs.raw(), notional.toDouble(), isMaker));
   }
 
   const std::optional<double>& sideRate =

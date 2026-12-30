@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 
 using namespace lrvx;
 
@@ -162,6 +163,8 @@ TEST_F(MmapBarStorageTest, FindBarExact)
   // No exact match
   auto time1500 = TimePoint(std::chrono::milliseconds(1500));
   EXPECT_EQ(storage.findBar(tf, time1500, 'e'), nullptr);
+  EXPECT_EQ(storage.findBar(tf, TimePoint(std::chrono::milliseconds(500)), 'e'), nullptr);
+  EXPECT_EQ(storage.findBar(tf, TimePoint(std::chrono::milliseconds(4000)), 'e'), nullptr);
 }
 
 TEST_F(MmapBarStorageTest, FindBarBefore)
@@ -186,6 +189,15 @@ TEST_F(MmapBarStorageTest, FindBarBefore)
   // No bar before first
   auto time500 = TimePoint(std::chrono::milliseconds(500));
   EXPECT_EQ(storage.findBar(tf, time500, 'b'), nullptr);
+
+  EXPECT_EQ(storage.findBar(tf, TimePoint(std::chrono::milliseconds(1000)), 'b'),
+            storage.getBar(tf, 0));
+  EXPECT_EQ(storage.findBar(tf, TimePoint(std::chrono::milliseconds(2000)), 'b'),
+            storage.getBar(tf, 1));
+  EXPECT_EQ(storage.findBar(tf, TimePoint(std::chrono::milliseconds(3000)), 'b'),
+            storage.getBar(tf, 2));
+  EXPECT_EQ(storage.findBar(tf, TimePoint(std::chrono::milliseconds(4000)), 'b'),
+            storage.getBar(tf, 2));
 }
 
 TEST_F(MmapBarStorageTest, FindBarAfterOrAt)
@@ -210,6 +222,39 @@ TEST_F(MmapBarStorageTest, FindBarAfterOrAt)
   // No bar after last
   auto time4000 = TimePoint(std::chrono::milliseconds(4000));
   EXPECT_EQ(storage.findBar(tf, time4000, 'a'), nullptr);
+  EXPECT_EQ(storage.findBar(tf, TimePoint(std::chrono::milliseconds(500)), 'a'),
+            storage.getBar(tf, 0));
+  EXPECT_EQ(storage.findBar(tf, TimePoint(std::chrono::milliseconds(2000)), 'a'),
+            storage.getBar(tf, 1));
+}
+
+TEST_F(MmapBarStorageTest, FindBarWithDuplicateEndTimes)
+{
+  writeBarsFile("bars_60s.bin",
+                {makeBar(100.0, 1000), makeBar(101.0, 2000), makeBar(102.0, 2000)});
+
+  MmapBarStorage storage(_test_dir);
+  auto tf = TimeframeId::time(std::chrono::seconds(60));
+  auto time = TimePoint(std::chrono::milliseconds(2000));
+
+  EXPECT_EQ(storage.findBar(tf, time, 'e'), storage.getBar(tf, 1));
+  EXPECT_EQ(storage.findBar(tf, time, 'b'), storage.getBar(tf, 2));
+  EXPECT_EQ(storage.findBar(tf, time, 'a'), storage.getBar(tf, 1));
+}
+
+TEST_F(MmapBarStorageTest, FindBarInvalidMode)
+{
+  writeBarsFile("bars_60s.bin", {makeBar(100.0, 1000)});
+
+  MmapBarStorage storage(_test_dir);
+  auto tf = TimeframeId::time(std::chrono::seconds(60));
+  auto missingTf = TimeframeId::time(std::chrono::seconds(3600));
+  auto time = TimePoint(std::chrono::milliseconds(1000));
+
+  EXPECT_THROW(storage.findBar(tf, time, 'x'), std::invalid_argument);
+  EXPECT_THROW(storage.findBar(tf, time, 'B'), std::invalid_argument);
+  EXPECT_THROW(storage.findBar(missingTf, time, 'x'), std::invalid_argument);
+  EXPECT_EQ(storage.findBar(missingTf, time, 'b'), nullptr);
 }
 
 TEST_F(MmapBarStorageTest, TimeRange)

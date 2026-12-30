@@ -102,15 +102,13 @@ backtests always go through a venue factory.
 
 The examples above drive a `VenueStack` standalone: your own loop
 calls `acct.open_position`, `liq.on_mark`, `fees.record_fill`, and so
-on directly. `BacktestRunner` supports a second mode where it drives
-the stack for you:
+on directly. `BacktestRunner` can do that for you, inside a replay:
 
 ```python
 stack = lrvx.VenueStack.binance_um_futures(
     account_id=42, equity=10_000.0)
 
-runner = lrvx.BacktestRunner(registry, fee_rate=0.0004,
-                             initial_capital=10_000.0)
+runner = lrvx.BacktestRunner(registry)
 runner.set_strategy(my_strategy)
 runner.set_venue_stack(stack)
 
@@ -129,26 +127,65 @@ Pass `None` to revert to the built-in executor.
 
 ### Liquidation in a replay
 
-The runner does not touch the stack's account. It starts with the
-equity you gave it and no position, and it stays that way until the
-strategy writes its fills there. Calling `liq.on_mark` from the
-strategy is therefore not enough: an account with no position is never
-liquidated, and a losing run carries on below zero.
-
-This strategy keeps the account in step and stops when it is
-liquidated. It works on trades and on bars:
+The run keeps the stack's account. It starts flat with the account's
+equity, books every fill and fee there, pays funding, and liquidates
+the account when it goes under water. The strategy only trades:
 
 ```python
 --8<-- "examples/python_venue_stack_liquidation.py"
 ```
 
-After a liquidation read the result from `stack.account().equity()`.
-The runner's own statistics book the closing trade at the market
-price and know nothing about margin or the insurance fund, so their
-`final_equity` differs and can be negative.
+The stats and the account show the same numbers. On top of the usual
+keys the stats hold `total_funding`, `liquidations` and `covered_loss`:
 
-Funding works the same way: call `funding.tick(...)` from the strategy
-and add the payments to the account.
+```
+net_pnl = total_pnl - total_fees + total_funding + covered_loss
+```
+
+**Capital.** The run starts with the account's equity. Leave
+`initial_capital` out of the runner: a number that differs from the
+equity raises `ValueError`.
+
+**Funding.** The rates come from `stack.funding()`. The canned venues
+come with a rate of 0, so funding is 0 until you set one with
+`set_constant_rate` or load a tape of rates. A payment uses the position
+held before the record of that moment and the last price of the symbol.
+`runner.funding_payments()` lists every payment.
+
+**Liquidation.** The account is checked after each record, before the
+strategy sees it. Under water, all open orders of the run are canceled
+and the engine closes the position with a market order. With several
+positions it closes the one with the biggest loss first, and goes on
+only while the account is still under water. Orders sent since the last
+closing order are canceled before the next one. The cancels and the
+closings reach the strategy as ordinary order events. On bars the closing order trades at
+the first price of the way (open, low, high, close) at which the account
+is under water, not at the low. When several symbols are held, bars do
+not say which low came first, so the account is checked at the closes.
+The closing order is the venue's own: order latency does not delay it, an
+outage that only stops submits does not hold it, and it never closes more
+than is held. While the venue is down nothing is liquidated.
+
+**Loss beyond the balance.** The insurance fund and auto-deleveraging
+pay it, and the account stays at 0. The stats show the sum as
+`covered_loss`.
+
+**Reruns.** Each run starts from what the stack was before the last one:
+the balance and the insurance fund go back, positions are cleared. A
+balance or fund that you set between two runs is the new start.
+
+### Keep the account yourself
+
+`runner.set_venue_stack(stack, track_account=False)` uses the stack's
+fills and fees alone. The account stays as you left it, and funding and
+liquidation run only when your strategy calls `funding.tick(...)` and
+`liq.on_mark(...)` and writes its fills to the account. The runner's
+stats know nothing of either then.
+
+With `track_account=True` the account belongs to the run. A strategy
+that writes to it stops the run with a `RuntimeError`. A run also
+refuses an account on isolated margin and one that holds a position you
+opened.
 
 `BacktestRunner.set_executor(...)` refuses a bare venue executor
 (`lrvx.VenueExecutor`) with a pointer back to this page: the executor
@@ -156,8 +193,8 @@ alone does not carry the clock the runner has to advance to make ack
 latency and queue timing progress, so `set_venue_stack(stack)` — which
 hands over the whole stack — is the only supported path.
 
-In C++ the same attach is
-`runner.setSimulatedExecutor(&stack.executor(), &stack.clock())`.
+In C++ the same attach is `runner.setVenueStack(&stack)`, or
+`runner.setVenueStack(&stack, /*trackAccount=*/false)`.
 
 ## Custom venues / overrides
 

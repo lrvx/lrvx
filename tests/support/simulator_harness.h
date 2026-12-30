@@ -2,13 +2,15 @@
 //
 // Shared by the tests of what SimulatedExecutor does with requests, their
 // acknowledgements and venue outages (test_simulator_request_order,
-// test_simulator_outages, test_iceberg_orders) and of how it fills resting
-// orders (test_limit_order_fills, test_queue_level): one executor with its
-// clock and venue, a readable trail of the order events, and builders for
-// orders and market events.
+// test_simulator_outages, test_iceberg_orders), of how it fills resting
+// orders (test_limit_order_fills, test_queue_level) and of whose order an id
+// names (test_duplicate_order_id, test_order_id_links, test_order_id_exceptions):
+// one executor with its clock and venue, a readable trail of the order events,
+// and builders for orders and market events.
 
 #pragma once
 
+#include "lrvx/backtest/bracket_order.h"
 #include "lrvx/backtest/simulated_clock.h"
 #include "lrvx/backtest/simulated_executor.h"
 #include "lrvx/backtest/venue_availability.h"
@@ -23,6 +25,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -125,6 +128,11 @@ inline bool isTerminal(const OrderEvent& ev)
   }
 }
 
+inline bool isRefusedDuplicate(const OrderEvent& ev)
+{
+  return ev.status == OrderEventStatus::REJECTED && ev.rejectReason == "duplicate_order_id";
+}
+
 inline Order makeOrder(OrderId id, OrderType type, Side side, double qty)
 {
   Order o;
@@ -181,6 +189,26 @@ inline Order goodTill(Order o, int64_t deadlineNs)
   o.timeInForce = TimeInForce::GTD;
   o.expiresAfter = TimePoint(std::chrono::nanoseconds(deadlineNs));
   return o;
+}
+
+// Two orders that rest on either side of a market of 100 to 101.
+inline OCOParams restingPair()
+{
+  return {.order1 = limit(1, Side::BUY, 1.0, 95.0), .order2 = limit(2, Side::SELL, 1.0, 105.0)};
+}
+
+// Buys at `entry`. The orders of bracket 1 have the ids 3, 4 and 5.
+inline BracketOrder bracket(uint64_t id, double entry, double takeProfit, double stop,
+                            double qty = 1.0)
+{
+  BracketOrder b;
+  b.bracketId = id;
+  b.symbol = SYM;
+  const Quantity size = Quantity::fromDouble(qty);
+  b.entry = {Side::BUY, OrderType::LIMIT, Price::fromDouble(entry), Price{}, size};
+  b.takeProfit = {Side::SELL, OrderType::LIMIT, Price::fromDouble(takeProfit), Price{}, size};
+  b.stop = {Side::SELL, OrderType::STOP_MARKET, Price{}, Price::fromDouble(stop), size};
+  return b;
 }
 
 // One order of every kind a venue holds, none of which trades or triggers
@@ -284,6 +312,25 @@ struct Simulator
   {
     clock.advanceTo(UnixNanos::fromRaw(ns));
     return *this;
+  }
+
+  // Runs `action` once, inside the callback of the first event that reads as
+  // `line`. Not to be called from a callback.
+  void on(std::string line, std::function<void()> action)
+  {
+    strategy = [line = std::move(line), action = std::move(action), before = std::move(strategy),
+                done = false](const OrderEvent& ev) mutable
+    {
+      if (before)
+      {
+        before(ev);
+      }
+      if (!done && describe(ev) == line)
+      {
+        done = true;
+        action();
+      }
+    };
   }
 
   using Levels = std::vector<std::pair<double, double>>;
@@ -414,6 +461,67 @@ struct Simulator
     }
     return side;
   }
+};
+
+// The venue takes cancels and sends its market data from 10 to 20, and no
+// submits.
+inline void refuseSubmits(Simulator& sim)
+{
+  sim.exec.setVenueAvailability(&sim.venue);
+  sim.venue.scheduleOutageEx(10, 10, OutageType::SubmitOnlyDown);
+}
+
+// Runs every test with an order event callback and without one, on a market of
+// 100 to 101.
+class WithAndWithoutCallback : public testing::TestWithParam<bool>
+{
+ protected:
+  WithAndWithoutCallback()
+  {
+    if (!GetParam())
+    {
+      sim.exec.setOrderEventCallback({});
+    }
+    sim.at(1).book(100.0, 101.0);
+  }
+
+  // The events since the last call, where there is a callback to hear them.
+  void expectEvents(const Trail& expected)
+  {
+    EXPECT_EQ(sim.take(), GetParam() ? expected : Trail{});
+  }
+
+  void expectFills(const std::vector<std::tuple<OrderId, double, double>>& expected) const
+  {
+    std::vector<std::tuple<OrderId, double, double>> fills;
+    for (const auto& f : sim.exec.fills())
+    {
+      fills.emplace_back(f.orderId, f.quantity.toDouble(), f.price.toDouble());
+    }
+    EXPECT_EQ(fills, expected);
+  }
+
+  // The id is free: an order under it is taken and works.
+  void expectFree(OrderId id)
+  {
+    sim.take();
+    sim.exec.submitOrder(limit(id, Side::BUY, 0.25, 90.0));
+    const std::string name = std::to_string(id);
+    expectEvents({"SUBMITTED " + name, "ACCEPTED " + name});
+    EXPECT_DOUBLE_EQ(sim.left(id), 0.25);
+  }
+
+  // The id is taken: an order that would trade at once does not.
+  void expectTaken(OrderId id)
+  {
+    sim.take();
+    const size_t fills = sim.exec.fills().size();
+    sim.exec.submitOrder(market(id, Side::BUY, 0.25));
+    expectEvents({"REJECTED " + std::to_string(id) + " duplicate_order_id"});
+    EXPECT_EQ(sim.exec.fills().size(), fills);
+  }
+
+  Simulator sim;
 };
 
 constexpr Side kBothSides[] = {Side::BUY, Side::SELL};

@@ -13,6 +13,7 @@
 #include "lrvx/execution/exchange_capabilities.h"
 #include "lrvx/execution/order.h"
 
+#include <cstdint>
 #include <span>
 
 namespace lrvx
@@ -22,6 +23,15 @@ struct OCOParams
 {
   Order order1;
   Order order2;
+};
+
+/// What an executor may be asked for besides taking an order.
+enum class ExecutorCall : uint8_t
+{
+  Cancel,
+  CancelAll,
+  Replace,
+  SubmitOco,
 };
 
 class IOrderExecutor : public ISubsystem
@@ -58,6 +68,11 @@ class IOrderExecutor : public ISubsystem
   virtual void cancelAllOrders(SymbolId symbol) {}
   virtual void replaceOrder(OrderId oldOrderId, const Order& newOrder) {}
   virtual void submitOCO(const OCOParams& params) {}
+
+  // False for each of the four above that this executor leaves empty. Runners
+  // ask before they call: a request that would go nowhere is refused with a
+  // reason, and a cancel-all is sent as a cancel of every order at work.
+  virtual bool implements(ExecutorCall call) const { return true; }
 
   // Capability discovery. The base advertises NOTHING: a real venue adapter must
   // declare what it supports, so a forgotten override cannot masquerade as full

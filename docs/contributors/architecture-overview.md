@@ -15,13 +15,8 @@ One C++ engine, one Python module on top of it. This page says what lives where,
 │  python/lrvx.cpp       the compiled extension lrvx._lrvx     │
 │  python/*.h            one pybind11 header per area          │
 └──────────────────────────────────────────────────────────────┘
-        │ most classes                 │ live Runner and hooks
-        │                              ▼
-        │              ┌───────────────────────────────────────┐
-        │              │  src/capi/   internal C layer,        │
-        │              │              compiled into _lrvx      │
-        │              └───────────────────────────────────────┘
-        ▼                              ▼
+                              │ includes and links
+                              ▼
 ┌──────────────────────────────────────────────────────────────┐
 │  include/lrvx/, src/, venue/        the C++ engine           │
 └──────────────────────────────────────────────────────────────┘
@@ -49,20 +44,6 @@ Two helpers are shared. `python/series_arg.h` reads numpy arguments. `python/cal
 ### Type stubs
 
 The files under `python/lrvx/_lrvx/` are type stubs. `scripts/gen_pyi_stubs.py` writes them from the built module, so they are never edited by hand. The docstrings in `python/*.h` end up in the stubs and in the [API index](../reference/python/_api_index.md). Write them for the user of the function.
-
-## The internal C layer
-
-`src/capi/lrvx_capi.cpp` and `include/lrvx/capi/lrvx_capi.h` are what `lrvx.Runner` goes through to reach the C++ classes [`Runner`](../reference/api/live/runner.md) and [`LiveEngine`](../reference/api/live/live_engine.md). They hold the callback tables of the [hooks](extension-hook-pattern.md) and turn them into what those classes take. `python/CMakeLists.txt` compiles `lrvx_capi.cpp` straight into `_lrvx`.
-
-It is an implementation detail:
-
-- the headers under `lrvx/capi/` are not installed;
-- the functions and structs may change in any commit, together with their callers in `python/`;
-- `LRVX_BUILD_CAPI` builds the same file as a separate library, only for the C++ tests that link it.
-
-No exception leaves a function of this layer. It returns its failure value, and `lrvx_last_error_message()` has the text, which the Python side turns into an exception.
-
-`strategy_bindings.h` and `hook_bindings.h` use this layer the most. `history_bindings.h`, `segment_ops_bindings.h` and `funding_schedule_bindings.h` go through it too. Everything else, `lrvx.BacktestRunner` included, holds the C++ object directly. For a new class, wrap the C++ class directly.
 
 ## Where a change goes
 

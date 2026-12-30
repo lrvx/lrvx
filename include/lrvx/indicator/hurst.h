@@ -37,10 +37,11 @@ namespace lrvx::indicator
 //
 // If `scales` is empty, defaults to a log-spaced grid from 4 to N/4
 // with ~12 points. The caller may supply custom scales (e.g. shorter
-// for very short series). Scales must satisfy s ≥ 4 and s ≤ N/2.
+// for very short series). Scales must satisfy s ≥ 4 and s ≤ N/2; a
+// repeated scale counts once.
 //
 // Returns NaN if the series is too short (< 32) or degenerate (all
-// zeros / fewer than 3 usable scales). Inherently batch — no
+// zeros / fewer than 3 different usable scales). Inherently batch — no
 // streaming variant.
 inline double hurst_dfa(std::span<const double> returns,
                         std::span<const int> scales = {})
@@ -103,11 +104,17 @@ inline double hurst_dfa(std::span<const double> returns,
   logS.reserve(scales.size());
   logF.reserve(scales.size());
 
-  for (int s : scales)
+  for (std::size_t k = 0; k < scales.size(); ++k)
   {
+    const int s = scales[k];
     if (s < 4 || static_cast<std::ptrdiff_t>(s) > n / 2)
     {
       continue;
+    }
+    const auto before = scales.first(k);
+    if (std::find(before.begin(), before.end(), s) != before.end())
+    {
+      continue;  // a second point at the same place adds nothing to the line
     }
     const std::ptrdiff_t nWindows = n / s;
     if (nWindows < 2)

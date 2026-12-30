@@ -4,17 +4,18 @@ A bundle is a single self-contained tarball that encodes everything
 needed to reproduce a backtest result on another machine: strategy
 code, the captured tape it ran against, the engine version it was
 built with, and the expected output it should reproduce. Packing
+runs the strategy in a backtest session over the tape's trades and
 captures the run; validating replays it and compares the result with
 the expected output field by field (trade count, every fill's symbol,
 side, price and quantity, total filled quantity, and the number of
-orders cancelled and modified for a bundle packed since cancels and
-modifies are replayed), along with the strategy and tape hashes, the
-engine version and, when the bundle ships an expected `.lrvxrun`, the
-trace: every signal, order-event and fill record field by field for a
-bundle whose manifest says its records are comparable (all but
-`run_ts_ns`, the wall clock), the record counts
-for one packed before that, and the fill count alone for one packed
-before its trace recorded signals (see `_trace_holds_signals`).
+orders cancelled, modified and refused where the bundle has them),
+along with the strategy and tape hashes, the engine version and, when
+the bundle ships an expected `.lrvxrun`, the trace: every signal,
+order-event and fill record field by field for a bundle whose manifest
+says its records are comparable (all but `run_ts_ns`, the wall clock),
+the record counts for one packed before that, and the fill count alone
+for one packed before its trace recorded signals (see
+`_trace_holds_signals`).
 
 Bundle layout:
 
@@ -36,6 +37,7 @@ network/exchange-stub bundles land in follow-up work.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -45,11 +47,12 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 
 log = logging.getLogger("lrvx.bundle")
@@ -83,6 +86,10 @@ _CANCEL_MODIFY_SIGNALS = frozenset({"cancel", "cancel_all", "modify"})
 _TRIGGERS_RECORDED_KEY = "conditional_triggers_recorded"
 _CONDITIONAL_ORDER_TYPES = frozenset(
     {"stop_market", "stop_limit", "tp_market", "tp_limit", "trailing_stop"})
+# Pack ran the strategy in a BacktestRunner session. A bundle without the key
+# was packed by _run_strategy_against_tape, where the strategy heard of none
+# of its fills, and its replay goes there again.
+_BACKTEST_SESSION_KEY = "backtest_session"
 _COMPARED_RECORDS = "signal, order event and fill records"
 _COMPARED_ALL = "signals, order events, fills"
 # The trace record fields two replays of one bundle need not agree on.
@@ -188,6 +195,290 @@ def _trigger_payload(order_type: str, price: float, trigger: float,
     return json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
+# The trace's code of each order type. Codes are in recorded traces: append,
+# never reorder.
+_ORDER_TYPE_CODES = {
+    name: code for code, name in enumerate((
+        "market", "limit", "stop_market", "stop_limit", "tp_market",
+        "tp_limit", "trailing_stop",
+    ))
+}
+# Order types whose modify moves the trigger; any other order's moves its limit.
+_MODIFY_MOVES_TRIGGER = frozenset({"stop_market", "tp_market", "trailing_stop"})
+
+
+def _make_strategy(strat_cls: type, sym: int) -> Any:
+    try:
+        return strat_cls([sym])
+    except TypeError:
+        return strat_cls()
+
+
+def _tape_symbol(tape_path: Path, sym: int, symbol_name: str) -> int:
+    """The one symbol id of the tape. It was assigned by whoever recorded the
+    tape and bears no relation to ``sym``, the id registered for the run."""
+    from lrvx.tape import inspect_tape
+
+    tape_ids = list(getattr(inspect_tape(tape_path), "symbol_ids", []) or [])
+    if len(tape_ids) > 1:
+        raise ValueError(
+            f"bundle replay: the tape holds {len(tape_ids)} symbols "
+            f"({tape_ids}) but the bundle registers one ({symbol_name}). "
+            f"Re-pack the bundle from a single-symbol tape.")
+    return tape_ids[0] if tape_ids else sym
+
+
+# Held while a strategy class has other methods: two runs in two threads may
+# share a class that their strategy files import.
+_CLASS_CHANGE = threading.RLock()
+
+
+class _SessionTrace:
+    """Writes the trace of a backtest session: the strategy's signals, what
+    became of its orders, and the fills.
+
+    An error here must not be raised where it happens: the runner logs what a
+    callback raises and carries on. The first one is kept in ``error`` and
+    nothing is written after it."""
+
+    def __init__(self, recorder: Any, runner: Any, symbol: int) -> None:
+        self._rec = recorder
+        self._runner = runner
+        self._symbol = symbol
+        self._fills_written = 0
+        # (event kind, order id) -> wall clock of the event, until the signal
+        # that caused it is written. The runner hands a signal over after the
+        # simulator has acted on it, so the signal takes the time of its event.
+        self._unclaimed: Dict[tuple, int] = {}
+        # Wall clock of each cancel-all being carried out, the innermost last.
+        self._cancel_alls: List[int] = []
+        self.feed_ts = 0
+        self.fill_events = 0
+        self.error: Optional[Exception] = None
+
+    def _write(self, method: str, run_ts: int, **fields: Any) -> None:
+        if self._rec is None or self.error is not None:
+            return
+        try:
+            getattr(self._rec, method)(run_ts_ns=run_ts, **fields)
+        except Exception as e:
+            self.error = e
+
+    @contextlib.contextmanager
+    def noting_cancel_alls(self, strat_cls: type) -> Iterator[None]:
+        """Note when a strategy of this class sends a cancel-all. The events do
+        not tell: a strategy that answers the end of one order with a
+        cancel-all gets the same ones as if the cancel-all had ended both.
+
+        The class gets its own methods back at the end. A subclass or an
+        attribute of the strategy would show in what it reads about itself."""
+        def noting(send: Any) -> Any:
+            def call(strategy: Any, *args: Any, **kwargs: Any) -> Any:
+                self.fills()
+                self._cancel_alls.append(time.time_ns())
+                try:
+                    return send(strategy, *args, **kwargs)
+                finally:
+                    self._cancel_alls.pop()
+            return call
+
+        names = ("cancel_all_orders", "emit_cancel_all")
+        with _CLASS_CHANGE:
+            own = {name: vars(strat_cls)[name] for name in names if name in vars(strat_cls)}
+            for name in names:
+                setattr(strat_cls, name, noting(getattr(strat_cls, name)))
+            try:
+                yield
+            finally:
+                for name in names:
+                    if name in own:
+                        setattr(strat_cls, name, own[name])
+                    else:
+                        delattr(strat_cls, name)
+
+    def next_trade(self, ts_ns: int) -> None:
+        self.feed_ts = ts_ns
+        self._unclaimed.clear()
+
+    def signal(self, sig: Any) -> None:
+        self.fills()
+        name = sig.order_type
+        oid = int(sig.order_id)
+        if name == "cancel_all" and self._cancel_alls:
+            run_ts = self._cancel_alls[-1]
+        else:
+            if name in ("cancel", "modify"):
+                caused = [(name.upper(), oid)]
+            else:
+                # The order's own signal is the last to be handed over: the
+                # strategy may have answered its events while it was being sent.
+                caused = [k for k in self._unclaimed if k[1] == oid]
+            run_ts = min((self._unclaimed.pop(k) for k in caused
+                          if k in self._unclaimed), default=time.time_ns())
+        payload = b""
+        if name in _CONDITIONAL_ORDER_TYPES:
+            payload = _trigger_payload(name, sig.price, sig.trigger_price,
+                                       sig.trailing_offset, sig.trailing_bps)
+        # A cancel or a modify names its order and no symbol.
+        self._write("write_signal", run_ts, feed_ts_ns=self.feed_ts,
+                    signal_id=oid, name=name,
+                    symbol_ids=[int(sig.symbol) or self._symbol],
+                    payload=payload)
+
+    def order_event(self, kind: Any, order: Any, price: Optional[float] = None,
+                    reason: str = "") -> None:
+        self.fills()
+        run_ts = time.time_ns()
+        # The simulator itself takes off what is left of an ioc or fok order.
+        if not (kind.name == "CANCEL" and order.time_in_force in ("ioc", "fok")):
+            self._unclaimed.setdefault((kind.name, int(order.id)), run_ts)
+        self._write("write_order_event", run_ts, feed_ts_ns=self.feed_ts,
+                    order_id=order.id, parent_signal_id=order.id,
+                    symbol_id=order.symbol, event_kind=kind,
+                    side=0 if order.side == "buy" else 1,
+                    order_type=_ORDER_TYPE_CODES[order.order_type],
+                    price_raw=round((order.price if price is None else price) * 1e8),
+                    qty_raw=round(order.quantity * 1e8), reason=reason)
+
+    def fills(self, final: bool = False) -> None:
+        """Write the fills made since the last call. ``session_fills`` copies
+        every fill of the run, so it is read only when there is a new one."""
+        from lrvx._lrvx import FillLiquidity
+
+        if self._rec is None or not (final or self.fill_events > self._fills_written):
+            return
+        for f in self._runner.session_fills()[self._fills_written:]:
+            self._fills_written += 1
+            self._write("write_fill", time.time_ns(),
+                        feed_ts_ns=int(f["timestamp_ns"]),
+                        order_id=int(f["order_id"]), fill_id=self._fills_written,
+                        price_raw=int(f["price_raw"]), qty_raw=int(f["quantity_raw"]),
+                        symbol_id=int(f["symbol"]), side=int(f["side"]),
+                        liquidity=(FillLiquidity.MAKER if f["is_maker"]
+                                   else FillLiquidity.TAKER))
+
+
+def _run_in_backtest_session(
+    strategy_path: Path,
+    tape_path: Path,
+    *,
+    symbol_name: str = "BTCUSDT",
+    exchange: str = "bundle",
+    tick_size: Optional[float] = 0.01,
+    slippage_model: str = "none",
+    slippage_params: Optional[Dict[str, float]] = None,
+    lrvxrun_out: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Run the strategy at ``strategy_path`` over the trades in ``tape_path``
+    in a ``BacktestRunner`` session and return the summary ``pack`` records and
+    ``validate`` compares: its fills are the fills of a backtest over the same
+    trades. ``lrvxrun_out`` is where the run's trace goes.
+
+    ``tick_size`` is declared on the symbol, so order prices off it are
+    refused; ``None`` declares no tick and leaves prices unchecked."""
+    import lrvx
+    from lrvx._lrvx import OrderEventKind, TraceRecorder
+    from lrvx.tape import replay_tape
+
+    strat_cls = _find_strategy_class(_load_strategy_module(strategy_path))
+    registry = lrvx.SymbolRegistry()
+    sym = int(registry.add_symbol(exchange, symbol_name, tick_size=tick_size))
+    params = slippage_params or {}
+    # The bundle has no fee setting, and nothing it records depends on one.
+    runner = lrvx.BacktestRunner(
+        registry, 0.0,
+        slippage_model=slippage_model,
+        slippage_ticks=int(params.get("ticks", 0)),
+        slippage_tick_size=float(params.get("tick_size", 0.0)),
+        slippage_bps=float(params.get("bps", 0.0)),
+        slippage_impact_coeff=float(params.get("impact_coeff", 0.0)),
+    )
+    tape_sym = _tape_symbol(tape_path, sym, symbol_name)
+
+    rec = None
+    if lrvxrun_out is not None:
+        rec = TraceRecorder(
+            path=str(lrvxrun_out),
+            strategy_id=strategy_path.stem,
+            strategy_hash=_sha256_file(strategy_path)[:16],
+            run_started_ns=time.time_ns(),
+        )
+    trace = _SessionTrace(rec, runner, sym)
+    counts = {"cancel_count": 0, "modify_count": 0, "reject_count": 0}
+
+    class Listener(lrvx.ExecutionListener):
+        def on_submitted(self, order: Any) -> None:
+            trace.order_event(OrderEventKind.SUBMIT, order)
+
+        def on_partially_filled(self, order: Any, fill_qty: float) -> None:
+            trace.fill_events += 1
+
+        def on_filled(self, order: Any) -> None:
+            trace.fill_events += 1
+
+        def on_canceled(self, order: Any) -> None:
+            counts["cancel_count"] += 1
+            trace.order_event(OrderEventKind.CANCEL, order)
+
+        def on_expired(self, order: Any) -> None:
+            trace.order_event(OrderEventKind.EXPIRE, order)
+
+        def on_rejected(self, order: Any, reason: str) -> None:
+            counts["reject_count"] += 1
+            trace.order_event(OrderEventKind.REJECT, order, reason=reason)
+
+        def on_replaced(self, old: Any, new: Any) -> None:
+            counts["modify_count"] += 1
+            trace.order_event(
+                OrderEventKind.MODIFY, new,
+                price=(new.trigger_price if new.order_type in _MODIFY_MOVES_TRIGGER
+                       else new.price))
+
+    trade_count = 0
+
+    def on_trade(ts_ns: int, sym_id: int, price: float, qty: float, side: int) -> None:
+        nonlocal trade_count
+        if int(sym_id) != tape_sym:
+            return
+        trace.next_trade(int(ts_ns))
+        runner.session_trade(sym, float(price), float(qty), side == 0, int(ts_ns))
+        trace.fills()
+        trade_count += 1
+
+    listener = Listener()
+    with trace.noting_cancel_alls(strat_cls):
+        runner.set_strategy(_make_strategy(strat_cls, sym))
+        runner.add_execution_listener(listener)
+        runner.begin_session(trace.signal)
+        replay_tape(tape_path, on_trade=on_trade)
+        runner.end_session()
+    trace.fills(final=True)
+    if trace.error is not None:
+        raise RuntimeError(
+            f"bundle trace {lrvxrun_out}: a record could not be written: "
+            f"{type(trace.error).__name__}: {trace.error}") from trace.error
+    if rec is not None:
+        rec.set_run_ended_ns(time.time_ns())
+        rec.close()
+
+    fills = [
+        {
+            "symbol": int(f["symbol"]),
+            "side": str(f["side"]),
+            "price": float(f["price"]),
+            "quantity": float(f["quantity"]),
+        }
+        for f in runner.session_fills_list()
+    ]
+    return {
+        **counts,
+        "trade_count": trade_count,
+        "fill_count": len(fills),
+        "fills": fills,
+        "total_filled_quantity": sum(f["quantity"] for f in fills),
+    }
+
+
 def _run_strategy_against_tape(
     strategy_path: Path,
     tape_path: Path,
@@ -201,11 +492,13 @@ def _run_strategy_against_tape(
     route_cancels_and_modifies: bool = True,
     record_triggers: bool = True,
 ) -> Dict[str, Any]:
-    """Replay the trades in ``tape_path`` through the strategy at
-    ``strategy_path`` using a SimulatedExecutor with the given
-    config. Returns a dict capturing fill sequence and totals; this
-    is what `pack` records as expected output and `validate`
-    compares against.
+    """Replay a bundle packed before its manifest had ``backtest_session``.
+
+    The strategy at ``strategy_path`` runs on a ``Runner`` beside a separate
+    SimulatedExecutor, and hears nothing back from it: its position is always
+    0, ``on_fill`` and ``on_order_update`` never come, and an order's
+    time-in-force and reduce-only flag are lost. That is not a backtest, but
+    it is what such a bundle recorded, so it has to stay as it is.
 
     ``tick_size`` is declared on the symbol, so order prices off it are
     refused; ``None`` declares no tick and leaves prices unchecked, as a
@@ -383,29 +676,12 @@ def _run_strategy_against_tape(
                 trace_errors.append(e)
 
     runner = lrvx.Runner(registry, on_signal=on_signal)
-    try:
-        strat = StratCls([int(sym)])
-    except TypeError:
-        strat = StratCls()
-    runner.add_strategy(strat)
+    runner.add_strategy(_make_strategy(StratCls, int(sym)))
     runner.start()
 
     from lrvx.tape import replay_tape
 
-    # The tape's symbol ids are assigned by whoever recorded it and bear no
-    # relation to the single symbol registered above. Forwarding them
-    # unchanged fed another instrument's trades to the strategy under this
-    # symbol's name, and `bundle validate` still reported OK. Feed only the
-    # tape symbol this bundle is about, remapped onto the registered id.
-    from lrvx.tape import inspect_tape
-
-    tape_ids = list(getattr(inspect_tape(tape_path), "symbol_ids", []) or [])
-    if len(tape_ids) > 1:
-        raise ValueError(
-            f"bundle replay: the tape holds {len(tape_ids)} symbols "
-            f"({tape_ids}) but the bundle registers one ({symbol_name}). "
-            f"Re-pack the bundle from a single-symbol tape.")
-    tape_sym = tape_ids[0] if tape_ids else int(sym)
+    tape_sym = _tape_symbol(tape_path, int(sym), symbol_name)
     delivered = [0]
     fills_traced = [0]
 
@@ -559,7 +835,7 @@ def _write_bundle(
     slippage_model = str(cfg.get("slippage_model", "none"))
     slippage_params = dict(cfg.get("slippage_params", {}))
 
-    expected = _run_strategy_against_tape(
+    expected = _run_in_backtest_session(
         strategy, tape,
         symbol_name=symbol_name,
         exchange=exchange,
@@ -592,6 +868,7 @@ def _write_bundle(
         _RECORDS_COMPARABLE_KEY: True,
         _CANCELS_MODIFIES_KEY: True,
         _TRIGGERS_RECORDED_KEY: True,
+        _BACKTEST_SESSION_KEY: True,
         "slippage_model": slippage_model,
         "slippage_params": slippage_params,
     }
@@ -859,17 +1136,22 @@ def replay_bundle(bundle_path: Path) -> BundleResult:
         # actual side and the comparison degrades to "expected has
         # no .lrvxrun, skipping that diff dimension".
         actual_lrvxrun = work / "actual.lrvxrun"
-        actual = _run_strategy_against_tape(
-            strat_path, tape_path,
+        run: Dict[str, Any] = dict(
             symbol_name=manifest.get("symbol_name", "BTCUSDT"),
             exchange=manifest.get("exchange", "bundle"),
             tick_size=_manifest_tick(manifest),
             slippage_model=manifest.get("slippage_model", "none"),
             slippage_params=manifest.get("slippage_params") or {},
             lrvxrun_out=actual_lrvxrun,
-            route_cancels_and_modifies=bool(manifest.get(_CANCELS_MODIFIES_KEY)),
-            record_triggers=bool(manifest.get(_TRIGGERS_RECORDED_KEY)),
         )
+        if manifest.get(_BACKTEST_SESSION_KEY):
+            actual = _run_in_backtest_session(strat_path, tape_path, **run)
+        else:
+            actual = _run_strategy_against_tape(
+                strat_path, tape_path, **run,
+                route_cancels_and_modifies=bool(manifest.get(_CANCELS_MODIFIES_KEY)),
+                record_triggers=bool(manifest.get(_TRIGGERS_RECORDED_KEY)),
+            )
 
         # Integrity check: the manifest carries a hash of the strategy
         # file and of the tape directory plus the engine version the

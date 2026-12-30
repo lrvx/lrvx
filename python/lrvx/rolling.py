@@ -48,10 +48,10 @@ def top_k_threshold(
     Parameters
     ----------
     values
-        1D array (or anything ``np.asarray`` can coerce). NaN entries
-        propagate through ``np.partition`` and will appear in the
-        threshold if the window contains one — caller is responsible
-        for masking them upstream if that is not what they want.
+        1D array (or anything ``np.asarray`` can coerce). A window with
+        a NaN in it has no ranking, so its threshold is NaN for every
+        ``k``. Mask missing values upstream if that is not what you
+        want. Infinite values are ranked like any other number.
     window
         Trailing-window length in bars. Must be >= 1.
     k
@@ -113,6 +113,12 @@ def top_k_threshold(
     for start in range(0, n - window, step):
         block = windows[start : start + step]
         out[window + start : window + start + step] = np.partition(block, kth_index, axis=1)[:, kth_index]
+
+    # np.partition sorts NaN to the end, where it takes the place of the
+    # largest value and moves the others by one rank.
+    if v.dtype.kind == "f":
+        nans = np.concatenate(([0], np.cumsum(np.isnan(v))))
+        out[window:][nans[window:n] > nans[: n - window]] = np.nan
     return out
 
 

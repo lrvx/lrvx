@@ -41,11 +41,11 @@ def test_segment_ops_name_the_input_they_could_not_open(tmp_path):
 
     assert lrvx.recompress(missing, out) is False
     assert missing in lrvx.last_error()
-    assert "lrvx_segment_recompress" in lrvx.last_error()
+    assert "recompress: " in lrvx.last_error()
 
     assert lrvx.extract_symbols(missing, out, [1]) == 0
     assert missing in lrvx.last_error()
-    assert "lrvx_segment_extract_symbols" in lrvx.last_error()
+    assert "extract_symbols: " in lrvx.last_error()
 
     assert lrvx.extract_time_range(missing, out, 0, SEC) == 0
     assert missing in lrvx.last_error()

@@ -5,11 +5,14 @@
 """
 from __future__ import annotations
 
+import pytest
+
 import lrvx
 
 
 BTC, ETH = 1, 2
 SECOND_NS = 1_000_000_000
+NEVER_TICKED = 2**63 - 1
 
 
 def test_wait_for_all_fires_after_both_feeds() -> None:
@@ -104,3 +107,52 @@ def test_out_of_band_symbol_does_not_fire_or_affect_registered_state() -> None:
 
     after = c.tick(SECOND_NS + 2, BTC)
     assert after["last_ts_ns"][BTC] == SECOND_NS + 2
+
+
+@pytest.mark.parametrize("policy", [lrvx.FeedClockPolicy.WAIT_FOR_ALL,
+                                    lrvx.FeedClockPolicy.FIRE_ON_ANY,
+                                    lrvx.FeedClockPolicy.LEADER_FOLLOWER])
+def test_a_feed_that_never_ticked_is_staler_than_any_budget(policy) -> None:
+    c = lrvx.MultiFeedClock(symbols=[BTC, ETH], policy=policy, timeout_ms=200,
+                            leader_symbol=BTC, staleness_budget_ms=200)
+    first = c.tick(SECOND_NS, BTC)
+    assert first["fired"] is (policy == lrvx.FeedClockPolicy.FIRE_ON_ANY)
+    assert first["staleness_ns"] == {BTC: 0, ETH: NEVER_TICKED}
+    assert first["last_ts_ns"] == {BTC: SECOND_NS, ETH: 0}
+
+    second = c.tick(SECOND_NS + 5, ETH)
+    assert second["staleness_ns"] == {BTC: 5, ETH: 0}
+
+
+@pytest.mark.parametrize("ts_ns", [0, -1, -5 * SECOND_NS])
+def test_a_tick_at_or_before_the_epoch_counts(ts_ns: int) -> None:
+    c = lrvx.MultiFeedClock(symbols=[BTC, ETH],
+                            policy=lrvx.FeedClockPolicy.LEADER_FOLLOWER,
+                            leader_symbol=BTC, staleness_budget_ms=200)
+    follower = c.tick(ts_ns, ETH)
+    assert follower["staleness_ns"] == {BTC: NEVER_TICKED, ETH: 0}
+    assert follower["last_ts_ns"] == {BTC: 0, ETH: ts_ns}
+
+    leader = c.tick(ts_ns + 200_000_000, BTC)
+    assert leader["fired"] is True
+    assert leader["staleness_ns"] == {BTC: 0, ETH: 200_000_000}
+    assert c.tick(ts_ns + 200_000_001, BTC)["fired"] is False
+
+
+def test_reset_forgets_that_a_feed_ticked() -> None:
+    c = lrvx.MultiFeedClock(symbols=[BTC, ETH],
+                            policy=lrvx.FeedClockPolicy.LEADER_FOLLOWER,
+                            leader_symbol=BTC, staleness_budget_ms=200)
+    c.tick(SECOND_NS, ETH)
+    c.reset()
+    after = c.tick(SECOND_NS, BTC)
+    assert after["fired"] is False
+    assert after["staleness_ns"] == {BTC: 0, ETH: NEVER_TICKED}
+
+
+def test_a_tick_older_than_another_feed_shows_no_negative_lag() -> None:
+    c = lrvx.MultiFeedClock(symbols=[BTC, ETH], policy=lrvx.FeedClockPolicy.FIRE_ON_ANY)
+    c.tick(5 * SECOND_NS, BTC)
+    late = c.tick(3 * SECOND_NS, ETH)
+    assert late["last_ts_ns"] == {BTC: 5 * SECOND_NS, ETH: 3 * SECOND_NS}
+    assert late["staleness_ns"] == {BTC: 0, ETH: 0}

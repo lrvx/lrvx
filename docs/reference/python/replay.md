@@ -326,7 +326,9 @@ one. Use `BinaryLogRecorderHook` for those.
 
 #### `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side) -> bool`
 
-Write a single trade. Returns `True` on success.
+Write a single trade. Returns `True` on success. `side` is `0` (buy) or `1` (sell). Another
+side, and a price or a quantity that is NaN, infinite or too large for `Price` or `Quantity`,
+raises `ValueError`. A negative price is allowed.
 
 ```python
 writer.write_trade(
@@ -342,7 +344,9 @@ writer.write_trade(
 
 #### `write_trades(exchange_ts_ns, recv_ts_ns, prices, quantities, trade_ids, symbol_ids, sides) -> int`
 
-Vectorized write from numpy arrays. Returns number of trades written.
+Vectorized write from numpy arrays. Returns number of trades written. A value that
+`write_trade` refuses raises `ValueError` with the number of its row, counted from 0, and
+nothing is written.
 
 ```python
 count = writer.write_trades(
@@ -407,9 +411,10 @@ Batched book writer. Takes the same `(headers, levels)` pair that
 `DataReader.read_book_updates()` returns, so a read/write round-trip is
 lossless: `event_type` is the record byte, `0` snapshot, `1` delta, `2` top.
 Rows from `MergedTapeReader.read_books()` carry frame types (`2`, `3`, `6`) in
-the same field and need mapping first. A row with `event_type` above `2`
-raises `ValueError` before anything is written, and `headers` or `levels` without
-the fields of `PyBookUpdateHeader` and `PyLevel` raise `TypeError`.
+the same field and need mapping first. A row with `event_type` above `2`,
+or one whose levels reach past the end of `levels`, raises `ValueError` before
+anything is written, and `headers` or `levels` without the fields of
+`PyBookUpdateHeader` and `PyLevel` raise `TypeError`.
 
 #### `write_option_quotes(exchange_ts_ns, recv_ts_ns, mark_prices, index_prices, ivs, open_interest, symbol_ids, bid_prices=None, ask_prices=None, underlying_prices=None, bid_sizes=None, ask_sizes=None, bid_ivs=None, ask_ivs=None) -> int`
 

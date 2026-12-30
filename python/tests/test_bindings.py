@@ -378,12 +378,12 @@ check(approx(pt2.position(1), -3.0), "symbol 1 position == -3.0")
 print("=== OrderTracker ===")
 
 ot = lrvx.OrderTracker()
-check(ot.on_submitted(1001, "EX-001") == True, "on_submitted returns True")
+check(ot.on_submitted(1001, "EX-001", quantity=1.0) == True, "on_submitted returns True")
 check(ot.is_active(1001), "order 1001 is active")
 check(ot.active_count() == 1, "active_count == 1")
 check(ot.total_count() == 1, "total_count == 1")
 
-ot.on_submitted(1002, "EX-002")
+ot.on_submitted(1002, "EX-002", quantity=1.0)
 check(ot.active_count() == 2, "active_count == 2 after second order")
 
 check(ot.on_filled(1001, 1.0) == True, "on_filled returns True")

@@ -1,19 +1,9 @@
 """The Python binding's order-type names must be the canonical ones.
 
-``include/lrvx/capi/order_type_names.hpp`` is the one string <-> code table
-for the lrvx::OrderType space, and its header says every binding "must go
-through this header instead of keeping its own private copy". The Python
-binding kept three private copies instead
-(``python/strategy_bindings.h:orderTypeName``,
-``python/backtest_bindings.h:parseOrderType``,
-``python/bare_executor_bindings.h:parseOrderType``), and they drifted:
-
-  * they spell code 4/5 ``take_profit_market`` / ``take_profit_limit``
-    where the canonical table says ``tp_market`` / ``tp_limit``;
-  * ``orderTypeName`` has no case 7, so ICEBERG reads back ``unknown``;
-  * both ``parseOrderType`` copies fall through to ``OrderType::MARKET``
-    for any name they do not recognise -- so handing them the canonical
-    ``tp_market`` silently submits a *market* order, and so does a typo.
+``include/lrvx/execution/order_type_names.h`` is the one string <-> code table
+of lrvx::OrderType. The binding once kept private copies that had drifted from
+it: ``tp_market`` was refused under its own name and read as a *market* order,
+and so was a typo.
 
 These pin the contract: names come from the canonical table, every code
 round-trips through its name, and an unrecognised name raises instead of
@@ -27,7 +17,7 @@ import lrvx
 
 NS = 1_000_000_000
 
-# Space A (lrvx::OrderType) as order_type_names.hpp spells it, in code order.
+# lrvx::OrderType as order_type_names.h spells it, in code order.
 CANONICAL_NAMES = (
     "limit",
     "market",

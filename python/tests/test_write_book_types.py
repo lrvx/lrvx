@@ -115,6 +115,37 @@ class WriteBookUpdateType(unittest.TestCase):
             w.close()
         self.assertEqual(_types(self.root / "dst"), [])
 
+    def _refused(self, name: str, headers, levels, message: str) -> None:
+        w = _writer(self.root / name)
+        try:
+            with self.assertRaisesRegex(ValueError, message):
+                w.write_books(headers, levels)
+        finally:
+            w.close()
+        self.assertEqual(list((self.root / name).glob("*.lrvx")), [])
+
+    def test_write_books_refuses_levels_out_of_range_and_writes_nothing(self):
+        """The bad row is the last one, after three that could be written.
+
+        No subtests: without the check the first cases are read from beyond the
+        array, and the large offsets end the process.
+        """
+        self._write_mixed(self.root / "src")
+        headers, levels = lrvx.DataReader(str(self.root / "src")).read_book_updates()
+        self.assertEqual(len(levels), 8)
+        self.assertEqual(int(headers["level_offset"][-1]), 6)
+        for field, value, end in (("level_offset", 7, 9), ("bid_count", 2, 9),
+                                  ("ask_count", 65535, 6 + 1 + 65535),
+                                  ("level_offset", 2**31 - 1, 2**31 + 1),
+                                  ("level_offset", 2**31, 2**31 + 2),
+                                  ("level_offset", 2**32 - 1, 2**32 + 1)):
+            bad = headers.copy()
+            bad[field][-1] = value
+            self._refused(f"{field}-{value}", bad, levels,
+                          rf"headers\[3\] takes its levels up to {end}, and levels has 8")
+        self._refused("short", headers, levels[:-1], r"up to 8, and levels has 7")
+        self._refused("none", headers, levels[:0], r"headers\[0\] .* levels has 0")
+
 
 class LevelArraysAreChecked(unittest.TestCase):
     """numpy fills every field of a record from one plain value, so (n, 2) prices and

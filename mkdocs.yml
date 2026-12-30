@@ -276,6 +276,7 @@ nav:
       - Errors:
           - errors/index.md
           - "E_SYM_001 — Symbol is not registered": errors/E_SYM_001.md
+          - "E_SYM_002 — Symbol name is ambiguous": errors/E_SYM_002.md
           - "E_RUN_001 — Backtest run before set_strategy()": errors/E_RUN_001.md
           - "E_RUN_002 — No data loaded": errors/E_RUN_002.md
           - "E_RUN_003 — Invalid factory return value": errors/E_RUN_003.md

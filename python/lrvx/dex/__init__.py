@@ -16,7 +16,7 @@ instead of returning a quiet zero.
 """
 from __future__ import annotations
 
-from decimal import Context, Decimal, localcontext
+from decimal import Context, Decimal, InvalidOperation, localcontext
 from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from .. import AmmCurve  # the compiled, exact curve
@@ -160,23 +160,21 @@ class Pool:
             raise ValueError(
                 f"swap of {amt!r} -> {out_tok.symbol} returned 0 -- check token order / "
                 f"decimals (amount is {amt.token.symbol}, {amt.token.decimals} decimals)")
-        out = Amount(out_tok, out_wei)
-        with localcontext(_DEX_CTX):
-            avg = (out.human / amt.human) if amt.human > 0 else Decimal(0)
-            mid = self._mid(i, j)
-            impact = (1 - avg / mid) if mid > 0 else Decimal(0)
-        fee = Amount(amt.token, self._fee_wei(amt.wei))
-        return Quote(amt, out, fee, impact, avg)
+        return self._priced(amt, Amount(out_tok, out_wei), self._mid(i, j))
 
     def swap(self, amount, into=None) -> Quote:
         """Like quote(), but moves the pool."""
         amt, out_tok = self._resolve(amount, into)
         i, j = self._index(amt.token), self._index(out_tok)
+        mid = self._mid(i, j)  # the price before the swap, which quote() measures against
         out_wei = self._c.apply_swap(i, j, amt.wei)
-        out = Amount(out_tok, out_wei)
+        return self._priced(amt, Amount(out_tok, out_wei), mid)
+
+    def _priced(self, amt: Amount, out: Amount, mid: Decimal) -> Quote:
         with localcontext(_DEX_CTX):
-            avg = (out.human / amt.human) if amt.human else Decimal(0)
-        return Quote(amt, out, Amount(amt.token, self._fee_wei(amt.wei)), Decimal(0), avg)
+            avg = (out.human / amt.human) if amt.human > 0 else Decimal(0)
+            impact = (1 - avg / mid) if mid > 0 else Decimal(0)
+        return Quote(amt, out, Amount(amt.token, self._fee_wei(amt.wei)), impact, avg)
 
     # -- state --
     @property
@@ -269,6 +267,29 @@ def _pct(spec: Union[str, float, Decimal]) -> Decimal:
         return Decimal(str(spec))
 
 
+def _checked_fee(name: str, fee: Union[str, float, Decimal]) -> Decimal:
+    """The fee as a fraction, refused outside ``0% <= fee < 100%``."""
+    try:
+        value = _pct(fee)
+    except InvalidOperation:
+        value = Decimal("NaN")
+    if not value.is_finite():
+        raise ValueError(f"{name} {fee!r} is not a number or a percentage such as '0.30%'")
+    if not 0 <= value < 1:
+        raise ValueError(f"{name} {fee!r} is outside the allowed range: at least 0% and below 100%")
+    return value
+
+
+def _fee_pips(name: str, fee: Union[str, float, Decimal]) -> int:
+    """The fee in millionths, the unit of Uniswap v3 and Raydium. Exact or refused."""
+    with localcontext(_DEX_CTX):
+        pips = _checked_fee(name, fee) * 1_000_000
+        if pips != pips.to_integral_value():
+            raise ValueError(f"{name} {fee!r} cannot be written exactly: the pool keeps it in "
+                             "steps of 0.0001%")
+        return int(pips)
+
+
 def _fee_fraction(fee: Union[str, float], fee_den: Optional[int]) -> Tuple[int, int]:
     """The part of the input a V2 pool keeps, as ``(fee_num, fee_den)``.
 
@@ -278,7 +299,7 @@ def _fee_fraction(fee: Union[str, float], fee_den: Optional[int]) -> Tuple[int, 
     10000 when it is in hundredths (``0.25%`` is 9975/10000).
     """
     with localcontext(_DEX_CTX):
-        keep = 1 - _pct(fee)                         # 0.30% -> keep 99.70%
+        keep = 1 - _checked_fee("fee", fee)          # 0.30% -> keep 99.70%
         for den in (fee_den,) if fee_den is not None else (1000, 10000):
             num = keep * den
             if num == num.to_integral_value():
@@ -316,9 +337,11 @@ class RaydiumCp(Pool):
                  creator_fee: Union[str, float] = "0%", creator_fee_on_input: bool = True):
         r0, r1 = (Amount.parse(r, {token0.symbol: token0, token1.symbol: token1})
                   for r in reserves)
-        with localcontext(_DEX_CTX):
-            self._trade = int(_pct(trade_fee) * 1_000_000)
-            self._creator = int(_pct(creator_fee) * 1_000_000)
+        self._trade = _fee_pips("trade_fee", trade_fee)
+        self._creator = _fee_pips("creator_fee", creator_fee)
+        if creator_fee_on_input and self._trade + self._creator >= 1_000_000:
+            raise ValueError(f"trade_fee {trade_fee!r} and creator_fee {creator_fee!r} are both "
+                             "taken from the input, so their sum has to be below 100%")
         self._creator_on_input = creator_fee_on_input
         super().__init__(token0, token1,
                          AmmCurve.raydium_cp(r0.wei, r1.wei, self._trade, self._creator,
@@ -337,8 +360,7 @@ class UniswapV3(Pool):
 
     def __init__(self, token0: Token, token1: Token, sqrt_price_x96: int, liquidity: int,
                  fee: Union[str, float] = "0.05%", ticks: Iterable[Tuple[int, int]] = ()):
-        with localcontext(_DEX_CTX):
-            self._fee_pips = int(_pct(fee) * 1_000_000)
+        self._fee_pips = _fee_pips("fee", fee)
         super().__init__(token0, token1,
                          AmmCurve.uniswap_v3(int(sqrt_price_x96), int(liquidity), self._fee_pips,
                                              [(int(s), int(n)) for s, n in ticks]))

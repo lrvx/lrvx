@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
@@ -216,6 +217,42 @@ class FundingSchedule
 
   void setConstantRate(double rate) noexcept { _constantRate = rate; }
 
+  // The first settlement later than `ns`, or INT64_MAX when there is none.
+  // Neither this nor rateFor() reads or moves the cursor of tick().
+  int64_t nextSettlementAfter(int64_t ns) const noexcept
+  {
+    constexpr int64_t kNever = std::numeric_limits<int64_t>::max();
+    if (_intervalNs > 0)
+    {
+      const int64_t since = ns % _intervalNs;
+      const int64_t wait = since < 0 ? -since : _intervalNs - since;
+      return ns > kNever - wait ? kNever : ns + wait;
+    }
+    const auto it = std::ranges::upper_bound(_settlementTimestamps, ns);
+    return it == _settlementTimestamps.end() ? kNever : *it;
+  }
+
+  // The rate of `symbol` at the settlement `ts`: its own entry of the
+  // per-symbol tape, else an entry for every symbol, else the constant rate.
+  double rateFor(SymbolId symbol, int64_t ts) const noexcept
+  {
+    double wildcard = _constantRate;
+    const auto rows = std::ranges::equal_range(_perSymbolTape, UnixNanos::fromRaw(ts), {},
+                                               &FundingTapeEntry::timestampNs);
+    for (const auto& e : rows)
+    {
+      if (e.symbol == symbol)
+      {
+        return e.rate;
+      }
+      if (e.symbol == FundingTapeEntry::kAnySymbol)
+      {
+        wildcard = e.rate;
+      }
+    }
+    return wildcard;
+  }
+
   // Walk every funding event in (lastTickNs, nowNs] and emit a
   // FundingPayment for each (symbol, position, mark) triple. The
   // caller supplies the current per-symbol position and mark price;
@@ -347,33 +384,6 @@ class FundingSchedule
   // in one call; the epoch walk the first tick used to make is now handled by
   // seeding, not by this clamp.
   static constexpr int64_t kMaxBoundariesPerTick = 100'000;
-
-  // Resolve rate for a (symbol, ts) pair. Search per-symbol tape for
-  // an exact match; fall back to a wildcard (symbol == kAnySymbol)
-  // entry at that ts; fall back to the constant rate.
-  double rateFor(SymbolId symbol, int64_t ts) const noexcept
-  {
-    double wildcard = _constantRate;
-    bool wildcardSet = false;
-    for (const auto& e : _perSymbolTape)
-    {
-      if (e.timestampNs.raw() != ts)
-      {
-        continue;
-      }
-      if (e.symbol == symbol)
-      {
-        return e.rate;
-      }
-      if (e.symbol == FundingTapeEntry::kAnySymbol)
-      {
-        wildcard = e.rate;
-        wildcardSet = true;
-      }
-    }
-    (void)wildcardSet;
-    return wildcard;
-  }
 
   void rebuildSettlementsFromPerSymbolTape()
   {

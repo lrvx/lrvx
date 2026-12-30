@@ -29,6 +29,8 @@ lrvx.rolling.top_k_threshold(
 
 `thr[i]` is the `k`-th largest value in `values[i - window : i]`. The bar at index `i` itself is excluded, so the helper does not leak future information into the threshold. The first `window` slots are filled with `NaN` so callers can mask out the warmup with `~np.isnan(thr)`.
 
+A window with a `NaN` in it gives `NaN` for every `k`, because a missing value has no rank. Infinite values are ranked like any other number.
+
 ## Example
 
 The script below is the same one CI runs on every push. It computes a top-3 threshold over a 100-bar trailing window on a synthetic per-bar metric and confirms the result matches an explicit `np.partition` call:
@@ -48,7 +50,7 @@ Comparison on Apple M4 Pro, Python 3.12, numpy 2.5.5, best of 3, using the loop 
 | 70,000 | 100 | 40 ms | 78 ms |
 | 70,000 | 20 | 10 ms | 50 ms |
 
-The helper gives the same values as the loop, with bar `i` excluded, `NaN` in the warm-up, and more speed for short windows.
+Without `NaN` in the input, the helper gives the same values as the loop, with bar `i` excluded, `NaN` in the warm-up, and more speed for short windows.
 
 ## When to use a C++ aggregator instead
 

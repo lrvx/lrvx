@@ -18,6 +18,7 @@ struct SymbolContext
   Price lastTradePrice{};
   int64_t lastUpdateNs{0};
   SymbolId symbolId{0};
+  std::string symbolName;
 };
 ```
 
@@ -41,6 +42,7 @@ struct SymbolContext
 | `lastTradePrice` | `Price` | Most recent trade price |
 | `lastUpdateNs` | `int64_t` | Last update timestamp (nanoseconds) |
 | `symbolId` | `SymbolId` | Symbol identifier |
+| `symbolName` | `std::string` | Name as registered, for the symbols the strategy is subscribed to; empty for any other |
 
 ## Position facts
 
@@ -86,16 +88,16 @@ Returns bid-ask spread. Returns `nullopt` if book is one-sided.
 
 ```cpp
 std::optional<double> unrealizedPnl(Price markPrice) const noexcept;
-std::optional<double> unrealizedPnl() const noexcept;  // Uses mid() as mark
+std::optional<double> unrealizedPnl() const noexcept;  // touchMid() as mark, else the last trade
 ```
 
-The no-argument form marks at the depth-book `mid()`, not `touchMid()`: marking
-at a one-level touch is a separate decision. Pass a mark price to choose.
+The no-argument form marks at `touchMid()`, or at the last trade while a side has
+no quote. Pass a mark price to choose another.
 
 Unrealized PnL against the average entry price, which the engine reads from the
 attached `IPositionManager` once per market-data event, before its handlers run. Empty when there is no
-entry price to measure against, either because the manager keeps no cost basis
-or because the no-argument form has no mid to mark at. A flat position returns
+entry price to measure against, because the manager keeps no cost basis, or when
+the no-argument form has neither a mid nor a trade to mark at. A flat position returns
 `0.0`, not an empty optional.
 
 Substituting zero for a missing entry price would report `position * mark`, the
@@ -118,7 +120,7 @@ bool isFlat() const noexcept;   // position == 0
 void reset() noexcept;
 ```
 
-Clears all state: book, position, prices, timestamps.
+Clears all state: book, position, prices, timestamps. `symbolId` and `symbolName` stay.
 
 ## Cross-Symbol Helpers
 

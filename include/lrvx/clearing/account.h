@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -71,11 +72,15 @@ class Account
   uint64_t accountId() const noexcept { return _accountId; }
 
   Volume equity() const noexcept { return _equity; }
-  void setEquity(Volume e) noexcept { _equity = e; }
-  void setEquity(double e) noexcept { _equity = Volume::fromDouble(e); }
+  void setEquity(Volume e) noexcept
+  {
+    _equity = e;
+    _beforeRun.reset();
+  }
+  void setEquity(double e) noexcept { setEquity(Volume::fromDouble(e)); }
   void addEquity(Volume delta) noexcept
   {
-    _equity = Volume::fromRaw(checkedAddI64(_equity.raw(), delta.raw()));
+    setEquity(Volume::fromRaw(checkedAddI64(_equity.raw(), delta.raw())));
   }
   void addEquity(double delta) noexcept { addEquity(Volume::fromDouble(delta)); }
 
@@ -185,7 +190,7 @@ class Account
   {
     _positions.clear();
     _marks.clear();
-    _equity = equity;
+    setEquity(equity);
     resetRolling();
   }
   void reset(double equity) noexcept { reset(Volume::fromDouble(equity)); }
@@ -210,6 +215,9 @@ class Account
   Volume crossHeadroom(double tierFraction) const;
 
  private:
+  friend class BacktestRunner;
+  friend class LiquidationEngine;
+
   void evictExpired(int64_t nowNs);
 
   // One leg's marked PnL and one leg's notional, in the fixed point both the
@@ -220,6 +228,10 @@ class Account
 
   uint64_t _accountId{0};
   Volume _equity{};
+  // The equity the last backtest run that keeps its books here started from:
+  // the next run starts from it again. Gone once the caller writes equity or
+  // closes a position.
+  std::optional<Volume> _beforeRun;
   MarginMode _mode{MarginMode::Cross};
   std::vector<LeveragedPosition> _positions;
   // Marks are stored as (symbol, price, last-update ts). ts is

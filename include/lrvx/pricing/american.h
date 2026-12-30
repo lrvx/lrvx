@@ -3,6 +3,7 @@
 #include "lrvx/common.h"
 #include "lrvx/pricing/black_scholes.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -25,6 +26,12 @@ namespace lrvx::pricing
 // converges to bsPrice as steps grows (used to validate the tree); with
 // american=true it takes max(continuation, intrinsic) at every node, capturing
 // the early-exercise premium. steps must be >= 1.
+//
+// When one step of the usual tree moves the price less than the carry does, its
+// up-probability falls outside [0, 1]. The tree then goes along the forward price
+// instead: u and d are both multiplied by exp(carry*dt), and the probability is
+// always inside (0, 1). With vol = 0 only the forward path is left, and early
+// exercise is checked at every step of it.
 inline double binomialPrice(OptionType type, double spot, double strike, double t, double rate,
                             double carry, double vol, int steps, bool american) noexcept
 {
@@ -36,45 +43,58 @@ inline double binomialPrice(OptionType type, double spot, double strike, double 
   {
     steps = 1;
   }
+
+  const double dt = t / steps;
   if (t <= 0.0 || vol <= 0.0)
   {
     const double fwd = spot * std::exp(carry * t);
-    return std::exp(-rate * t) * intrinsic(type, fwd, strike);
+    double value = std::exp(-rate * t) * intrinsic(type, fwd, strike);
+    if (american && t > 0.0)
+    {
+      for (int i = 0; i < steps; ++i)
+      {
+        const double s = i * dt;
+        value = std::max(value, std::exp(-rate * s) *
+                                    intrinsic(type, spot * std::exp(carry * s), strike));
+      }
+    }
+    return value;
   }
 
-  const double dt = t / steps;
   const double u = std::exp(vol * std::sqrt(dt));
   const double d = 1.0 / u;
   const double disc = std::exp(-rate * dt);
-  // Risk-neutral up-probability under cost-of-carry b. Clamp to [0,1] to stay
-  // well-defined if a coarse step makes the raw value drift slightly outside.
+  // Risk-neutral up-probability under cost-of-carry b.
   double p = (std::exp(carry * dt) - d) / (u - d);
-  if (p < 0.0)
+  // Also true for the NaN of a volatility so small that u == d.
+  const bool alongForward = !(p >= 0.0 && p <= 1.0);
+  if (alongForward)
   {
-    p = 0.0;
+    p = 1.0 / (1.0 + u);
   }
-  else if (p > 1.0)
-  {
-    p = 1.0;
-  }
+  // Price of the middle of the tree at step i.
+  const auto center = [&](int i)
+  { return alongForward ? spot * std::exp(carry * dt * i) : spot; };
 
-  // Terminal payoffs at expiry: spot * u^(2j-steps).
+  // Terminal payoffs at expiry: center * u^(2j-steps).
+  const double centerT = center(steps);
   std::vector<double> v(static_cast<size_t>(steps) + 1);
   for (int j = 0; j <= steps; ++j)
   {
-    const double sT = spot * std::pow(u, 2 * j - steps);
+    const double sT = centerT * std::pow(u, 2 * j - steps);
     v[static_cast<size_t>(j)] = intrinsic(type, sT, strike);
   }
 
-  // Backward induction. At step i the node j has spot * u^(2j-i).
+  // Backward induction. At step i the node j has center * u^(2j-i).
   for (int i = steps - 1; i >= 0; --i)
   {
+    const double centerI = center(i);
     for (int j = 0; j <= i; ++j)
     {
       double cont = disc * (p * v[static_cast<size_t>(j) + 1] + (1.0 - p) * v[static_cast<size_t>(j)]);
       if (american)
       {
-        const double sNode = spot * std::pow(u, 2 * j - i);
+        const double sNode = centerI * std::pow(u, 2 * j - i);
         cont = std::max(cont, intrinsic(type, sNode, strike));
       }
       v[static_cast<size_t>(j)] = cont;
@@ -111,6 +131,17 @@ inline double fourMOverK(double rate, double t, double v2) noexcept
   return (8.0 / (v2 * t)) * ratio;
 }
 
+// Pricing and the simulator must agree on when a single exercise boundary exists.
+inline bool bawNeverExerciseEarly(OptionType type, double rate, double carry) noexcept
+{
+  return type == OptionType::CALL ? carry >= rate && carry >= 0.0 : rate <= 0.0 && carry <= 0.0;
+}
+
+inline bool bawMayHaveTwoBoundaries(OptionType type, double rate, double carry) noexcept
+{
+  return type == OptionType::CALL ? rate < carry && carry < 0.0 : rate < 0.0 && carry > 0.0;
+}
+
 // Newton solve for the critical spot price S* above which an American call (or
 // below which an American put) is exercised immediately. Follows Barone-Adesi &
 // Whaley (1987) via Haug's formulation.
@@ -126,12 +157,18 @@ inline double bawCriticalPrice(OptionType type, double strike, double t, double 
   const double q_u = type == OptionType::CALL
                          ? (-(nn - 1.0) + std::sqrt((nn - 1.0) * (nn - 1.0) + 4.0 * m)) / 2.0
                          : (-(nn - 1.0) - std::sqrt((nn - 1.0) * (nn - 1.0) + 4.0 * m)) / 2.0;
-  const double s_u = strike / (1.0 - 1.0 / q_u);
-  const double h = type == OptionType::CALL
-                       ? -(carry * t + 2.0 * vol * sqrtT) * strike / (s_u - strike)
-                       : (carry * t - 2.0 * vol * sqrtT) * strike / (strike - s_u);
-  double si = type == OptionType::CALL ? strike + (s_u - strike) * (1.0 - std::exp(h))
-                                       : s_u + (strike - s_u) * std::exp(h);
+  // With equal negative rate and carry, q_u can be one. The perpetual
+  // boundary is then infinite, so start Newton at the strike instead.
+  double si = strike;
+  if (q_u != 1.0)
+  {
+    const double s_u = strike / (1.0 - 1.0 / q_u);
+    const double h = type == OptionType::CALL
+                         ? -(carry * t + 2.0 * vol * sqrtT) * strike / (s_u - strike)
+                         : (carry * t - 2.0 * vol * sqrtT) * strike / (strike - s_u);
+    si = type == OptionType::CALL ? strike + (s_u - strike) * (1.0 - std::exp(h))
+                                  : s_u + (strike - s_u) * std::exp(h);
+  }
   if (!(si > 0.0))
   {
     si = strike;
@@ -186,10 +223,11 @@ inline double bawCriticalPrice(OptionType type, double strike, double t, double 
 }  // namespace detail
 
 // Barone-Adesi-Whaley American price: the European value plus a closed-form
-// early-exercise premium. An American call on an asset with carry b >= rate is
-// never exercised early, so it collapses to the European price exactly. The same
-// holds for a put with rate <= 0 and b <= 0: the strike received earlier earns
-// nothing.
+// early-exercise premium. Calls with non-negative carry >= rate and puts with
+// rate <= 0 and carry <= 0 have the European value. Calls with carry == rate < 0
+// still use the single-boundary formula. Calls with rate < carry < 0 and puts
+// with rate < 0 < carry can have two exercise boundaries. BAW returns only a
+// lower bound then. Use binomialPrice (binomial_price in Python) to model both.
 inline double bawPrice(OptionType type, double spot, double strike, double t, double rate,
                        double carry, double vol) noexcept
 {
@@ -197,21 +235,31 @@ inline double bawPrice(OptionType type, double spot, double strike, double t, do
   {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  if (t <= 0.0 || vol <= 0.0)
+  if (t <= 0.0)
   {
     return intrinsic(type, spot, strike);
   }
 
   const double euro = bsPrice(type, spot, strike, t, rate, carry, vol);
+  // An American option is worth at least the European one and an exercise now.
+  const double floor = std::max(euro, intrinsic(type, spot, strike));
+  if (vol <= 0.0)
+  {
+    return floor;
+  }
 
-  if (type == OptionType::CALL && carry >= rate)
+  if (detail::bawNeverExerciseEarly(type, rate, carry))
   {
-    return euro;  // early exercise never optimal
+    return euro;
   }
-  if (type == OptionType::PUT && rate <= 0.0 && carry <= 0.0)
+  if (detail::bawMayHaveTwoBoundaries(type, rate, carry))
   {
-    return euro;  // early exercise never optimal
+    return floor;
   }
+
+  // The formula overflows when vol^2 is close to 0.
+  const auto aboveFloor = [floor](double price)
+  { return std::isfinite(price) ? std::max(floor, price) : floor; };
 
   const double v2 = vol * vol;
   const double nn = 2.0 * carry / v2;
@@ -225,25 +273,26 @@ inline double bawPrice(OptionType type, double spot, double strike, double t, do
   {
     if (spot >= sk)
     {
-      return spot - strike;  // immediate exercise region
+      // The solver tolerance can put the boundary slightly below where
+      // exercise beats the European value.
+      return floor;
     }
     const double q2 = (-(nn - 1.0) + std::sqrt((nn - 1.0) * (nn - 1.0) + fmk)) / 2.0;
     const double a2 = (sk / q2) * (1.0 - carryDisc * normCdf(d1k));
-    return euro + a2 * std::pow(spot / sk, q2);
+    return aboveFloor(euro + a2 * std::pow(spot / sk, q2));
   }
 
   if (spot <= sk)
   {
-    return strike - spot;  // immediate exercise region
+    return floor;  // immediate exercise region
   }
   const double q1 = (-(nn - 1.0) - std::sqrt((nn - 1.0) * (nn - 1.0) + fmk)) / 2.0;
   const double a1 = -(sk / q1) * (1.0 - carryDisc * normCdf(-d1k));
-  return euro + a1 * std::pow(spot / sk, q1);
+  return aboveFloor(euro + a1 * std::pow(spot / sk, q1));
 }
 
-// The critical underlying price at which early exercise of an American option
-// becomes optimal: a call is exercised at or above it, a put at or below it.
-// Drives an auto-exercise rule in a backtest's settlement loop.
+// The simulator exercises a call at or above this price, a put at or below it.
+// When no single threshold applies, return infinity for calls and zero for puts.
 inline double bawCriticalPrice(OptionType type, double strike, double t, double rate, double carry,
                                double vol) noexcept
 {
@@ -251,24 +300,12 @@ inline double bawCriticalPrice(OptionType type, double strike, double t, double 
   {
     return strike;
   }
-  if (type == OptionType::CALL && carry >= rate)
+  if (detail::bawNeverExerciseEarly(type, rate, carry) ||
+      detail::bawMayHaveTwoBoundaries(type, rate, carry))
   {
-    // Mirrors the guard in bawPrice: a call on an asset whose carry covers
-    // the rate is never exercised early (holding costs nothing extra versus
-    // exercising), so the critical price is unreachable. Without this, the
-    // quadratic-approximation root is numerically unstable here -- it can
-    // land on the strike itself (rate=carry=0, the crypto default) or on
-    // some other finite spot a real underlying can reach, both of which
-    // would make a caller like OptionExerciseEngine trigger exercise that
-    // is never actually optimal.
-    return std::numeric_limits<double>::infinity();
-  }
-  if (type == OptionType::PUT && rate <= 0.0 && carry <= 0.0)
-  {
-    // The put side of the same guard: the strike received earlier earns nothing,
-    // so no spot is low enough to exercise. The quadratic approximation has no
-    // real root here, and the solver returns whatever number it stopped at.
-    return 0.0;
+    // Disable automatic exercise when it is never optimal or when a single
+    // threshold would also trigger outside the exercise interval.
+    return type == OptionType::CALL ? std::numeric_limits<double>::infinity() : 0.0;
   }
   return detail::bawCriticalPrice(type, strike, t, rate, carry, vol);
 }

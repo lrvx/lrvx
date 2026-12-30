@@ -1,6 +1,6 @@
 """A log callback left installed must not crash the interpreter on exit.
 
-`lrvx.set_log_callback` hands a Python callable to the C API, which
+`lrvx.set_log_callback` hands a Python callable to the engine, which
 keeps it for the whole process. Nothing obliges the user to detach it,
 so the binding has to: released (or called by a C++ thread) after
 interpreter finalisation, the callable takes the process down with

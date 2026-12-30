@@ -14,11 +14,17 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <vector>
 
 using namespace lrvx;
 
@@ -270,9 +276,9 @@ TEST_F(GridSearchTest, RankResultsAscending)
   auto ranked = BacktestOptimizer<TestParams, TestGrid>::rankResults(
       results, RankMetric::MaxDrawdown, true);  // ascending = true
 
-  // Ascending order
-  EXPECT_DOUBLE_EQ(ranked[0].stats.maxDrawdown, 0.0);
-  EXPECT_DOUBLE_EQ(ranked[4].stats.maxDrawdown, 40.0);
+  // The worst first, which for a drawdown is the largest one
+  EXPECT_DOUBLE_EQ(ranked[0].stats.maxDrawdown, 40.0);
+  EXPECT_DOUBLE_EQ(ranked[4].stats.maxDrawdown, 0.0);
 }
 
 TEST_F(GridSearchTest, FilterResults)
@@ -313,7 +319,7 @@ TEST_F(GridSearchTest, ExportToCSV)
     r.stats.sharpeRatio = 1.0 + i * 0.1;
     r.stats.sortinoRatio = 1.5 + i * 0.1;
     r.stats.calmarRatio = 2.0;
-    r.stats.totalPnl = 1000.0 + i * 100;
+    r.stats.netPnl = 1000.0 + i * 100;
     r.stats.maxDrawdown = 50.0;
     r.stats.winRate = 0.6;
     r.stats.totalTrades = 100;
@@ -365,7 +371,9 @@ TEST_F(GridSearchTest, OptimizationResultAccessors)
   r.stats.sharpeRatio = 1.5;
   r.stats.sortinoRatio = 2.0;
   r.stats.calmarRatio = 2.5;
-  r.stats.totalPnl = 1000.0;
+  r.stats.totalPnl = 1500.0;
+  r.stats.netPnl = 1200.0;         // after fees of 300
+  r.stats.unrealizedPnl = -200.0;  // still open
   r.stats.maxDrawdown = 100.0;
   r.stats.maxDrawdownPct = 10.0;
   r.stats.winRate = 0.6;
@@ -444,7 +452,7 @@ TEST_F(GridSearchTest, RankByAllMetrics)
     r.stats.sharpeRatio = static_cast<double>(i);
     r.stats.sortinoRatio = static_cast<double>(i);
     r.stats.calmarRatio = static_cast<double>(i);
-    r.stats.totalPnl = static_cast<double>(i) * 100;
+    r.stats.netPnl = static_cast<double>(i) * 100;
     r.stats.maxDrawdown = static_cast<double>(i) * 10;
     r.stats.winRate = static_cast<double>(i) * 0.1;
     r.stats.profitFactor = static_cast<double>(i) * 0.5;
@@ -464,13 +472,187 @@ TEST_F(GridSearchTest, RankByAllMetrics)
   EXPECT_DOUBLE_EQ(r4[0].totalReturn(), 400.0);
 
   auto r5 = BacktestOptimizer<TestParams, TestGrid>::rankResults(results, RankMetric::MaxDrawdown);
-  EXPECT_DOUBLE_EQ(r5[0].maxDrawdown(), 40.0);
+  EXPECT_DOUBLE_EQ(r5[0].maxDrawdown(), 0.0);
 
   auto r6 = BacktestOptimizer<TestParams, TestGrid>::rankResults(results, RankMetric::WinRate);
   EXPECT_DOUBLE_EQ(r6[0].winRate(), 0.4);
 
   auto r7 = BacktestOptimizer<TestParams, TestGrid>::rankResults(results, RankMetric::ProfitFactor);
   EXPECT_DOUBLE_EQ(r7[0].profitFactor(), 2.0);
+}
+
+namespace
+{
+
+constexpr RankMetric kAllMetrics[] = {
+    RankMetric::SharpeRatio, RankMetric::SortinoRatio, RankMetric::CalmarRatio,
+    RankMetric::TotalReturn, RankMetric::MaxDrawdown, RankMetric::WinRate,
+    RankMetric::ProfitFactor};
+
+// A result with this value in every metric.
+OptimizationResult<TestParams> resultWith(int id, double value)
+{
+  OptimizationResult<TestParams> r;
+  r.parameters.param1 = id;
+  r.stats.sharpeRatio = value;
+  r.stats.sortinoRatio = value;
+  r.stats.calmarRatio = value;
+  r.stats.netPnl = value;
+  r.stats.maxDrawdown = value;
+  r.stats.winRate = value;
+  r.stats.profitFactor = value;
+  return r;
+}
+
+std::vector<int> rankedIds(const std::vector<OptimizationResult<TestParams>>& results,
+                           RankMetric metric, bool ascending)
+{
+  std::vector<int> ids;
+  for (const auto& r :
+       BacktestOptimizer<TestParams, TestGrid>::rankResults(results, metric, ascending))
+  {
+    ids.push_back(r.parameters.param1);
+  }
+  return ids;
+}
+
+// The records of a CSV file as RFC 4180 reads them.
+std::vector<std::vector<std::string>> readCsv(const std::filesystem::path& path)
+{
+  std::ifstream file(path, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  std::vector<std::vector<std::string>> rows(1, std::vector<std::string>(1));
+  bool quoted = false;
+  for (size_t i = 0; i < text.size(); ++i)
+  {
+    const char c = text[i];
+    if (quoted)
+    {
+      if (c != '"')
+      {
+        rows.back().back() += c;
+      }
+      else if (i + 1 < text.size() && text[i + 1] == '"')
+      {
+        rows.back().back() += '"';
+        ++i;
+      }
+      else
+      {
+        quoted = false;
+      }
+    }
+    else if (c == '"')
+    {
+      quoted = true;
+    }
+    else if (c == ',')
+    {
+      rows.back().emplace_back();
+    }
+    else if (c == '\n')
+    {
+      rows.emplace_back(1);
+    }
+    else
+    {
+      rows.back().back() += c;
+    }
+  }
+  rows.pop_back();  // after the last line break
+  return rows;
+}
+
+struct TextParams
+{
+  std::string text;
+  std::string toString() const { return text; }
+};
+
+struct TextGrid
+{
+  size_t totalCombinations() const { return 0; }
+  TextParams operator[](size_t) const { return {}; }
+};
+
+}  // namespace
+
+TEST_F(GridSearchTest, RankPutsNaNLastAndKeepsTheOrderOfEqualValues)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  std::vector<OptimizationResult<TestParams>> results;
+  const double values[] = {nan, 2.0, 1.0, 2.0, nan, 3.0, 1.0};
+  for (int i = 0; i < 7; ++i)
+  {
+    results.push_back(resultWith(i, values[i]));
+  }
+  const std::vector<int> largestFirst{5, 1, 3, 2, 6, 0, 4};
+  const std::vector<int> smallestFirst{2, 6, 1, 3, 5, 0, 4};
+  for (const RankMetric metric : kAllMetrics)
+  {
+    SCOPED_TRACE(static_cast<int>(metric));
+    const bool smallIsGood = metric == RankMetric::MaxDrawdown;
+    EXPECT_EQ(rankedIds(results, metric, false), smallIsGood ? smallestFirst : largestFirst);
+    EXPECT_EQ(rankedIds(results, metric, true), smallIsGood ? largestFirst : smallestFirst);
+  }
+}
+
+// A run that wins before fees and loses after them is not the best one.
+TEST_F(GridSearchTest, TotalReturnRanksAfterFeesAndWithTheOpenPosition)
+{
+  std::vector<OptimizationResult<TestParams>> results(3);
+  const double total[] = {900.0, 100.0, 50.0};
+  const double net[] = {-300.0, 90.0, 40.0};
+  const double open[] = {0.0, 0.0, 70.0};
+  for (int i = 0; i < 3; ++i)
+  {
+    results[i].parameters.param1 = i;
+    results[i].stats.totalPnl = total[i];
+    results[i].stats.netPnl = net[i];
+    results[i].stats.unrealizedPnl = open[i];
+  }
+  EXPECT_EQ(rankedIds(results, RankMetric::TotalReturn, false), (std::vector<int>{2, 1, 0}));
+}
+
+TEST_F(GridSearchTest, ExportToCSVReadsBackTheSame)
+{
+  const std::string texts[] = {"fast=10,slow=50", "plain", "say \"hi\"", "two\nlines", "cr\rhere",
+                               ""};
+  const double numbers[] = {1234567.891, 0.1, -1.0 / 3.0, 5e-324, 1.7976931348623157e308,
+                            1234999.125};
+  std::vector<OptimizationResult<TextParams>> results(6);
+  for (size_t i = 0; i < results.size(); ++i)
+  {
+    auto& r = results[i];
+    r.parameters.text = texts[i];
+    r.stats.sharpeRatio = numbers[i];
+    r.stats.sortinoRatio = numbers[(i + 1) % 6];
+    r.stats.calmarRatio = numbers[(i + 2) % 6];
+    r.stats.netPnl = numbers[(i + 3) % 6];
+    r.stats.maxDrawdown = numbers[(i + 4) % 6];
+    r.stats.winRate = numbers[(i + 5) % 6];
+    r.stats.totalTrades = 1000000 + i;
+  }
+  const auto path = _test_dir / "round_trip.csv";
+  ASSERT_TRUE((BacktestOptimizer<TextParams, TextGrid>::exportToCSV(results, path)));
+
+  const auto rows = readCsv(path);
+  ASSERT_EQ(rows.size(), results.size() + 1);
+  for (size_t i = 0; i < results.size(); ++i)
+  {
+    SCOPED_TRACE(i);
+    const auto& row = rows[i + 1];
+    const auto& r = results[i];
+    ASSERT_EQ(row.size(), rows[0].size());
+    const double want[] = {r.sharpeRatio(), r.sortinoRatio(), r.calmarRatio(),
+                           r.totalReturn(), r.maxDrawdown(), r.winRate()};
+    for (size_t k = 0; k < 6; ++k)
+    {
+      EXPECT_EQ(std::strtod(row[k].c_str(), nullptr), want[k]) << rows[0][k];
+    }
+    EXPECT_EQ(row[6], std::to_string(r.totalTrades()));
+    EXPECT_EQ(row[7], texts[i]);
+  }
 }
 
 // ---------------------------------------------------------------- threads

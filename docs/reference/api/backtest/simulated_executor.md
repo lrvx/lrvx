@@ -94,7 +94,10 @@ A single call submits the entry leg and arms a take-profit plus stop pair on ent
 runs the state machine: what one child trades comes off the other, which reports it with `REPLACED`; the
 child that closes the position cancels the other and what is left of the entry; and cancelling the bracket
 cancels every still-live leg. See [Submit a native bracket order](../../../how-to/bracket-orders.md). Order ids are derived from the bracket id — `entry = bracketId * 3 + 0`,
-`tp = bracketId * 3 + 1`, `stop = bracketId * 3 + 2`.
+`tp = bracketId * 3 + 1`, `stop = bracketId * 3 + 2`. All three are taken from the submit on. When one
+of them belongs to a live order the bracket is refused as a whole: the entry is `REJECTED` with
+`duplicate_order_id` and nothing is placed. An entry that ends before the exits were armed ends the
+bracket as `CANCELED`.
 
 ```cpp
 void submitBracket(const BracketOrder& bracket);
@@ -187,6 +190,7 @@ becomes `Uniform` over `[base - jitter, base + jitter]`.
 ### Venue availability and rate limits
 
 ```cpp
+void setVenueAvailability(std::shared_ptr<VenueAvailability> availability);
 void setVenueAvailability(VenueAvailability* availability);  // nullptr disables
 VenueAvailability* venueAvailability() noexcept;
 
@@ -195,6 +199,10 @@ void clearRateLimitPolicy();
 bool hasRateLimitPolicy() const noexcept;
 RateLimitPolicy& rateLimitPolicy();
 ```
+
+The executor reads the schedule for as long as it runs. A `shared_ptr` keeps the schedule alive; a
+plain pointer has to outlive the executor. `VenueStack::sharedVenue()` is the schedule of a stack,
+ready to be shared.
 
 Submit, cancel and replace issued while the venue does not take them wait, and are sent on in the
 order they were made at the first event of the market after the outage. Market-data callbacks
@@ -324,7 +332,7 @@ and a crossing order consumes them in order until its size is covered:
 | Case | Fill price |
 |------|-----------|
 | Size covered by the visible ladder | Volume-weighted price of the levels consumed |
-| Size past the visible ladder | The deepest level the walk reached, for the **whole** order. An `IOC` limit order takes the visible size only |
+| Size past the visible ladder | The deepest level the walk reached, for the **whole** order. A limit order takes the visible size only, see [Limit orders](#limit-orders) |
 | No ladder for the symbol (bar or trade-only feed) | Best ask / best bid, or the last trade when neither side is known |
 
 Three consequences worth knowing:
@@ -334,10 +342,12 @@ Three consequences worth knowing:
   a side eaten to the last lot reports no touch at all. The next book snapshot restores the ladder —
   consumption is within a step, not permanent.
 - **Size past the ladder is not free.** The feed says nothing past the deepest visible level, so the
-  simulator refuses to invent liquidity there and prices the whole order at that level. The order
+  simulator refuses to invent liquidity there and prices the whole order at that level. A market order
   still fills in full; it just stops being cheap. Sweeping a book you could not really sweep is a
   modelling error either way — size the orders to the book you replayed.
-- **A maker takes nothing.** A resting limit provides the liquidity, so it consumes no depth.
+- **An order that was resting takes no depth.** It provides the liquidity. The exception is
+  [the rest of a marketable limit order](#the-rest-of-a-marketable-limit-order): what it trades out
+  of a book is gone for the next order too.
 
 The walk is one fill per order, reported at the volume-weighted price, not one fill per level.
 
@@ -353,7 +363,9 @@ levels, keep the book with `replay::DeltaBookReplayer` and pass on what `update(
 
 ### Limit orders
 
-A limit order that arrives at or beyond the opposite best price is marketable: it fills at once as a taker, walking the ladder up to its own limit price, without slippage. Any other rests, and fills at the price it posted as a maker:
+A limit order that arrives at or beyond the opposite best price is marketable: it takes at once, as a taker and without slippage, what the ladder shows at its limit or better. If that is less than its size, the order is `PARTIALLY_FILLED` and [the rest](#the-rest-of-a-marketable-limit-order) stays in the book at the order's own price. When the size on offer is unknown (bars, trades only, a quote without sizes) the order fills in full.
+
+Any other limit order rests, and fills at the price it posted as a maker:
 
 | Event | Without a queue model (`QueueModel::NONE`, the default) | With one |
 |-------|---------|----------|
@@ -363,7 +375,26 @@ A limit order that arrives at or beyond the opposite best price is marketable: i
 
 On data without a book, top of book or bar for the symbol the price of the last trade stands for both best prices. On bars the price of the step does; a bar that only touches the price of an order fills it without a queue model and leaves it with one. See [Queue simulation](./queue_simulation.md).
 
-An `IOC` limit order trades what the ladder shows at or better than its limit, and the rest is `CANCELED`. Without a ladder (bars, trades only) the size on offer is unknown and it fills in full.
+An `IOC` limit order takes the same size on arrival, and the rest is `CANCELED`.
+
+### The rest of a marketable limit order
+
+The order has taken what the book showed, so the same book does not fill the rest. While the opposite best price is at the order's price or beyond it, the rest trades at its own price, as a maker, with new size only:
+
+| Event | The rest trades |
+|-------|-----------------|
+| A book | What the size shown at the order's price or better has grown by since the last book |
+| A trade against the order, at its price or beyond | Up to the quantity of the trade |
+| A trade without a quantity | Nothing |
+
+For example, the bids are 2 at 100 and 5 at 98, and a SELL of 4 arrives at 99. It takes 2 at 100, and 2 wait at 99. The same book again trades nothing. A book with 3 at 100 trades 1 more, at 99.
+
+- The rule is the same with every queue model.
+- The sizes compared are those the feed shows. What your own orders took is not a change of the book.
+- What the rest trades out of a book leaves the ladder, from the best level on, and the next order does not find it. A fill from a trade leaves the ladder as it is.
+- Several such orders on one side share the new size: the best price first, then the order that came first.
+- A replacement of the rest arrives as a new order, also at the same price.
+- When a book comes whose opposite best price does not reach the order, or a bar, the rest becomes an ordinary resting order.
 
 ### Conditional orders
 
@@ -390,7 +421,8 @@ the replacement's trigger, limit and quantity. The replacement must keep the ord
 (`replace_changes_order_type` otherwise). For a trailing stop a non-zero `triggerPrice` on the
 replacement becomes the current trigger, and trailing continues from there. `replaceOrder` on an id
 that is neither resting nor waiting emits `REPLACE_REJECTED` with `unknown_order`: `order.id` is the
-id that was asked for, `newOrder` the replacement.
+id that was asked for, `newOrder` the replacement. A replacement under a new id that belongs to
+another live order is refused with `duplicate_order_id`.
 
 A trailing stop is bounded by its moving trigger, which is written onto the order as it fires, so
 the `TRIGGERED` event reports the arming price. A stop-limit is additionally capped by its own limit;
@@ -413,7 +445,9 @@ executor.submitOCO(params);
 ```
 
 When one order ends, by a fill, a cancel or its GTD time, the other is canceled right after it, also
-when it is still on its way to the venue. A rejected one leaves the other in place.
+when it is still on its way to the venue. A rejected one leaves the other in place. The two need ids of
+their own: if they share one, or if one belongs to a live order, both are `REJECTED` with
+`duplicate_order_id`.
 
 ### Trailing stop
 
@@ -512,10 +546,20 @@ seeds, so a repeated run repeats. `BacktestRunner` calls it at the start of ever
 | `PARTIALLY_FILLED` | Partial execution (common with queue simulation) |
 | `CANCELED` | Order canceled |
 | `REPLACED` | Order modified |
-| `REJECTED` | Order refused; `rejectReason` says why (for example `price_off_tick`, `quantity_off_lot`, `reduce_only`) |
-| `REPLACE_REJECTED` | Replace refused; the original order is unchanged. `rejectReason` says why (`price_off_tick`, `trigger_off_tick`, `quantity_off_lot`, `unknown_order`, `replace_changes_order_type`, `late_replace_after_fill`, `late_replace_after_trigger`) |
+| `REJECTED` | Order refused; `rejectReason` says why (for example `price_off_tick`, `quantity_off_lot`, `reduce_only`, `duplicate_order_id`) |
+| `REPLACE_REJECTED` | Replace refused; the original order is unchanged. `rejectReason` says why (`price_off_tick`, `trigger_off_tick`, `quantity_off_lot`, `unknown_order`, `duplicate_order_id`, `replace_changes_order_type`, `late_replace_after_fill`, `late_replace_after_trigger`) |
 
 Trailing stop updates emit `TRAILING_UPDATED` events with the new trigger price.
+
+An order id names one live order. A submit under the id of an order that is still live, waiting for
+its trigger or for its ack is `REJECTED` with `duplicate_order_id`, and the first order works on as it
+was: the event carries the id of both, so read `rejectReason` before you take it for the end of that
+order. An order sent from a bar handler takes its id at once, so a second one under the same id is
+refused before the bar is over.
+
+The id is free again with the last event of the order: a handler of `FILLED`, `CANCELED`, `REJECTED` or
+`EXPIRED` can already submit a new order under it. If a handler throws while its order is not in the
+book, before `ACCEPTED` for example, the order is dropped and its id is free.
 
 ## Market state
 

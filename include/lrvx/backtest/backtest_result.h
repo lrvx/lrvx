@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lrvx/backtest/backtest_config.h"
+#include "lrvx/backtest/funding_schedule.h"
 #include "lrvx/backtest/simulated_executor.h"
 #include "lrvx/clearing/fee_schedule.h"
 #include "lrvx/common.h"
@@ -53,6 +54,14 @@ struct BacktestStats
   double finalCapital{0.0};
   double totalPnl{0.0};
   double totalFees{0.0};
+  // Funding settled during the run: received is positive, paid is negative.
+  double totalFunding{0.0};
+  // What a liquidation left owing, paid by the insurance fund, by other
+  // accounts through ADL, or by the venue. It is not a gain of the strategy.
+  double coveredLoss{0.0};
+  // The closing orders the liquidation engine sent for the run's account.
+  size_t liquidations{0};
+  // totalPnl - totalFees + totalFunding + coveredLoss.
   double netPnl{0.0};
   double grossProfit{0.0};
   double grossLoss{0.0};
@@ -85,8 +94,8 @@ struct BacktestStats
   // The positions still open when the run ended, each valued at its mark
   // (see BacktestResult::markPrice): (mark - entry) * qty for a long,
   // (entry - mark) * qty for a short, no exit fee. Nothing above includes
-  // it: netPnl, finalCapital and returnPct count the PnL of closed trades and
-  // every fee paid, also the ones that opened these positions.
+  // it: netPnl, finalCapital and returnPct count the PnL of closed trades,
+  // every fee paid, also the ones that opened these positions, and funding.
   double unrealizedPnl{0.0};
   // initialCapital + netPnl + unrealizedPnl.
   double finalEquity{0.0};
@@ -111,6 +120,11 @@ class BacktestResult
   explicit BacktestResult(const BacktestConfig& config = {}, size_t expectedFills = 0);
 
   void recordFill(const Fill& fill);
+  // Both move the running equity and add no point to the curve. A payment
+  // counts once whatever its size, and the curve shows it with the next closed
+  // trade.
+  void recordFunding(const FundingPayment& payment);
+  void recordCoveredLoss(Volume amount);
   BacktestStats computeStats() const;
 
   // Price every fill through a venue's volume ladder instead of the flat
@@ -131,6 +145,8 @@ class BacktestResult
   const std::vector<Fill>& fills() const { return _fills; }
   const std::vector<TradeRecord>& trades() const { return _trades; }
   const std::vector<EquityPoint>& equityCurve() const { return _equityCurve; }
+  // In the order they were settled.
+  const std::vector<FundingPayment>& fundingPayments() const { return _fundingPayments; }
   double totalPnl() const;
 
   // The price an open position in `symbol` is valued at; the last call wins.
@@ -163,8 +179,13 @@ class BacktestResult
 
   static Volume computePnl(Price entryPrice, Price exitPrice, Quantity qty, bool isLong);
 
-  void updatePositionLong(Position& pos, Quantity qty, Price price, UnixNanos timestampNs);
-  void updatePositionShort(Position& pos, Quantity qty, Price price, UnixNanos timestampNs);
+  // Keeps the books of a run on a venue account in this object, and copies the
+  // position and the balance to the account after every fill.
+  friend class BacktestRunner;
+  Volume balance() const;
+
+  static void updatePositionLong(Position& pos, Quantity qty, Price price, UnixNanos timestampNs);
+  static void updatePositionShort(Position& pos, Quantity qty, Price price, UnixNanos timestampNs);
   void recordTrade(SymbolId symbol, Side side, Price entryPrice, Price exitPrice,
                    Quantity quantity, UnixNanos entryTimeNs, UnixNanos exitTimeNs,
                    Volume pnl, Volume fee);
@@ -172,6 +193,8 @@ class BacktestResult
   // 30-day window, so the next fill resolves against the tier this one
   // helped reach.
   Volume computeFee(Price price, Quantity qty, bool isMaker, UnixNanos tsNs);
+  // The fee at the present tier, without counting the fill towards the next.
+  Volume feeOf(Price price, Quantity qty, bool isMaker, UnixNanos tsNs);
 
   // Ratios are computed from per-period returns derived from the equity curve.
   // Each return is (equity[i] - equity[i-1]) / equity[i-1] with the configured
@@ -190,12 +213,16 @@ class BacktestResult
   std::vector<Fill> _fills;
   std::vector<TradeRecord> _trades;
   std::vector<EquityPoint> _equityCurve;
+  std::vector<FundingPayment> _fundingPayments;
 
   std::array<Position, kMaxSymbols> _positionsFlat{};
   std::vector<std::pair<SymbolId, Position>> _positionsOverflow;
 
   Volume _totalPnl{};
   Volume _totalFees{};
+  Volume _totalFunding{};
+  Volume _coveredLoss{};
+  size_t _liquidations{0};
   Volume _currentEquity{};
   Volume _peakEquity{};
   Volume _maxDrawdown{};
