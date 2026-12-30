@@ -9,9 +9,8 @@
 
 #pragma once
 
-#include "lrvx/log/log.h"
+#include "lrvx/log/abstract_logger.h"
 
-#include <iterator>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -31,34 +30,28 @@ class LogAfterUnlock
   using Lines = std::vector<std::pair<LogLevel, std::string>>;
 
   LogAfterUnlock(std::mutex& mutex, Lines& lines, Lines* owner = nullptr)
-      : _lock(mutex), _lines(lines), _owner(owner)
+      : _mutex(mutex), _lines(lines), _owner(owner)
   {
+    _mutex.lock();
   }
   ~LogAfterUnlock()
   {
-    auto lines = std::exchange(_lines, {});
-    try
+    if (_lines.empty()) [[likely]]
     {
-      if (_owner != nullptr)
-      {
-        std::move(lines.begin(), lines.end(), std::back_inserter(*_owner));
-        return;
-      }
-      _lock.unlock();
-      for ([[maybe_unused]] const auto& [level, text] : lines)
-      {
-        LRVX_LOG_LEVEL(level, text);
-      }
+      _mutex.unlock();
+      return;
     }
-    catch (...)
-    {
-    }
+    unlockAndLog();
   }
   LogAfterUnlock(const LogAfterUnlock&) = delete;
   LogAfterUnlock& operator=(const LogAfterUnlock&) = delete;
 
  private:
-  std::unique_lock<std::mutex> _lock;
+  // Out of line: every recorded event passes the destructor, and next to none
+  // has anything to log.
+  void unlockAndLog() noexcept;
+
+  std::mutex& _mutex;
   Lines& _lines;
   Lines* _owner;
 };
