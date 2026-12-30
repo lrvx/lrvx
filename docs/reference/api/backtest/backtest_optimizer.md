@@ -126,7 +126,7 @@ static std::vector<OptimizationResult<ParamsT>> rankResults(
     bool ascending = false);
 ```
 
-Sort results by metric. Descending by default (best first).
+Sort results by metric, the best result first. For `MaxDrawdown` the best is the smallest value, for every other metric the largest. `ascending = true` gives the opposite order for every metric, that is the worst first. Results with a NaN value go to the end in both orders, and results with an equal value keep the order they came in, which for `runLocal` is the order of the grid.
 
 ### filterResults (static)
 
@@ -147,7 +147,7 @@ static bool exportToCSV(
     const std::filesystem::path& path);
 ```
 
-Export results to CSV file. Returns false on error.
+Export results to a CSV file, a header and one row per result. Returns false on error. Every number reads back as the same `double`. The text of `toString()` is the last column; with a comma, a quote or a line break in it, it is written in quotes, with quotes inside doubled (RFC 4180).
 
 ## RankMetric
 
@@ -184,6 +184,8 @@ struct OptimizationResult {
   void setFromStats(const BacktestStats& s);
 };
 ```
+
+`totalReturn()` is `netPnl + unrealizedPnl`: the profit after fees, with a position that is still open at its last mark.
 
 ## Example
 
