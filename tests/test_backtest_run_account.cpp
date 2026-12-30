@@ -2724,6 +2724,31 @@ TEST(BacktestRunAccount, TheOrdersOfTheStrategyKeepTheirLatency)
   EXPECT_EQ(rig.fills, (Trail{"2: 1 buy 2@50000", "3: close sell 2@45200", "4: 2 buy 0.1@45100"}));
 }
 
+TEST(BacktestRunAccount, AnOrderThatIsDueBeforeTheBookOfACrashTradesBeforeIt)
+{
+  // Sent at second 3 and due at 3.5. The crash is at 4, and until then the bid
+  // is 49990 and the ask is 50000.
+  const auto quote = [](double second, double bid, double ask)
+  { return book(second, {{bid, 10}}, {{ask, 10}}); };
+  const Tape crash{quote(1, 49990, 50000), quote(2, 49990, 50000), quote(3, 49990, 50000),
+                   quote(4, 45190, 45210), quote(5, 45180, 45200)};
+
+  Rig getsOut;
+  getsOut.stack.executor().setLatencyModel(std::make_shared<ConstantLatency>(0, kSec / 2, 0));
+  getsOut.at(1, buys(2));
+  getsOut.at(3, sells(2));
+  getsOut.run(crash);
+  EXPECT_EQ(getsOut.fills, (Trail{"2: 1 buy 2@50000", "4: 2 sell 2@49990"}));
+  EXPECT_EQ(getsOut.stats.liquidations, 0u);
+
+  Rig getsIn;
+  getsIn.stack.executor().setLatencyModel(std::make_shared<ConstantLatency>(0, kSec / 2, 0));
+  getsIn.at(3, buys(2));
+  getsIn.run(crash);
+  EXPECT_EQ(getsIn.fills, (Trail{"4: 1 buy 2@50000", "4: close sell 2@45190"}));
+  EXPECT_EQ(getsIn.stats.liquidations, 1u);
+}
+
 TEST(BacktestRunAccount, AnOutageOfSubmitsDoesNotHoldAClosingOrder)
 {
   Rig onTrades;
