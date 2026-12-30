@@ -20,6 +20,14 @@ if(LRVX_ENABLE_BACKTEST)
   target_include_directories(grid_search_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include
                                                       ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(grid_search_demo PRIVATE ${LRVX})
+
+  add_executable(cpp_sma_backtest ${PROJECT_SOURCE_DIR}/docs/examples/cpp_sma_backtest.cpp)
+  target_link_libraries(cpp_sma_backtest PRIVATE ${LRVX})
+  if(LRVX_BUILD_TESTS)
+    add_test(NAME cpp_sma_backtest
+      COMMAND cpp_sma_backtest ${PROJECT_SOURCE_DIR}/docs/examples/data/btcusdt_1m.csv)
+    set_tests_properties(cpp_sma_backtest PROPERTIES PASS_REGULAR_EXPRESSION "Trades : [1-9]")
+  endif()
 endif()
 
 # Bar aggregator demos

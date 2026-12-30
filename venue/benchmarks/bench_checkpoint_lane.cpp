@@ -202,13 +202,13 @@ int main(int argc, char** argv)
     ks = {1, 10, 70};
   }
 
-  std::printf("шардов  полоса  остановка-водителя-мс  худшая-пауза-мкс  снимков  пропущено\n");
+  std::printf("shards    lane     driver-stopped-ms    worst-pause-us    taken    skipped\n");
   for (int k : ks)
   {
     for (bool lane : {false, true})
     {
       const Run r = measure(k, perShard, lane, ordersPerSegment);
-      std::printf("%6d  %6s  %20.1f  %16.1f  %7llu  %9llu\n", k, lane ? "есть" : "нет",
+      std::printf("%6d  %6s  %20.1f  %16.1f  %7llu  %9llu\n", k, lane ? "yes" : "no",
                   double(r.driverStoppedNs) / 1e6, double(r.worstPauseNs) / 1e3,
                   (unsigned long long)r.taken, (unsigned long long)r.skipped);
     }
