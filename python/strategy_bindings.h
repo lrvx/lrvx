@@ -54,6 +54,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -2110,13 +2111,13 @@ inline lrvx::SlippageModel pySlippageModel(const std::string& name)
 class PyBacktestRunner
 {
  public:
-  PyBacktestRunner(SymbolRegistry* reg, double fee_rate, double initial_capital,
+  PyBacktestRunner(SymbolRegistry* reg, double fee_rate, std::optional<double> initial_capital,
                    lrvx::RunnerFillSettings fill = {}, py::object latencyOwner = py::none())
-      : _reg(reg), _fill(std::move(fill)), _latencyOwner(std::move(latencyOwner))
+      : _reg(reg), _initialCapital(initial_capital), _fill(std::move(fill)), _latencyOwner(std::move(latencyOwner))
   {
     BacktestConfig cfg{};
     cfg.feeRate = fee_rate;
-    cfg.initialCapital = initial_capital;
+    cfg.initialCapital = initial_capital.value_or(cfg.initialCapital);
     cfg.usePercentageFee = true;
     try
     {
@@ -2183,13 +2184,13 @@ class PyBacktestRunner
   // FILL MECHANICS -- queue model and depth, iceberg refresh latency,
   // venue availability and rate limits -- and that venue's FEE LADDER:
   // the stack's FeeSchedule prices every fill at the tier its 30-day
-  // notional resolves to, with Fill::isMaker picking the side. Funding
-  // and liquidation are still driven by explicit calls, not the replay
-  // loop.
+  // notional resolves to, with Fill::isMaker picking the side. With
+  // track_account the run also keeps the stack's account: it starts with the
+  // account's equity, books fills, fees and funding into it and liquidates it.
   // Takes the whole stack because the executor alone does not expose the
   // clock, and without advancing it ack latency and queue timing would
   // never progress. Pass None to revert to the built-in executor.
-  void set_venue_stack(lrvx::VenueStack* stack)
+  void set_venue_stack(lrvx::VenueStack* stack, bool track_account)
   {
     if (stack == nullptr)
     {
@@ -2198,7 +2199,7 @@ class PyBacktestRunner
     }
     refuseExternalExecutor("set_venue_stack");
     _runner->releaseSimulatedExecutor();
-    _runner->setSimulatedExecutor(&stack->executor(), &stack->clock());
+    _runner->setVenueStack(stack, track_account);
     _lease->holdGil();
   }
 
@@ -2316,6 +2317,7 @@ class PyBacktestRunner
           "BacktestRunner.run_tape() called before set_strategy(). "
           "Attach a strategy with set_strategy(MyStrategy()) first.");
     }
+    refuseAccount();
     BacktestResult result = runWithoutGil([&](BacktestRunner& r)
                                           { return r.runTape(path); });
     return withSkippedRecords(statsToDict(std::move(result)));
@@ -2353,6 +2355,7 @@ class PyBacktestRunner
     {
       sid = registeredSymbol(*_reg, symbol);
     }
+    refuseAccount();
     BacktestResult result;
     try
     {
@@ -2402,6 +2405,7 @@ class PyBacktestRunner
     {
       sid = registeredSymbol(*_reg, symbol);
     }
+    refuseAccount();
     BacktestResult result;
     try
     {
@@ -2438,12 +2442,31 @@ class PyBacktestRunner
     {
       ps.emplace_back(p);
     }
+    refuseAccount();
     BacktestResult result = runWithoutGil([&](BacktestRunner& r)
                                           { return r.runTapes(ps); });
     return withSkippedRecords(statsToDict(std::move(result)));
   }
 
  private:
+  // Before a run on an account it keeps: what the run itself would refuse, and
+  // a capital that is not the account's.
+  void refuseAccount()
+  {
+    const std::optional<lrvx::Volume> equity = _runner->trackedEquity();
+    if (!equity || !_initialCapital || lrvx::Volume::fromDouble(*_initialCapital) == *equity)
+    {
+      return;
+    }
+    char text[320];
+    std::snprintf(text, sizeof text,
+                  "BacktestRunner: initial_capital is %.15g, but the account of the venue stack "
+                  "holds %.15g and a run that keeps the account starts with that. Leave "
+                  "initial_capital out, or pass track_account=False to set_venue_stack().",
+                  *_initialCapital, equity->toDouble());
+    throw std::invalid_argument(text);
+  }
+
   // Runs the engine without the GIL. RunLease decides how long: a run that
   // calls Python too often takes the GIL back and keeps it.
   template <typename Fn>
@@ -2493,6 +2516,9 @@ class PyBacktestRunner
     d["return_pct"] = stats.returnPct;
     d["unrealized_pnl"] = stats.unrealizedPnl;
     d["final_equity"] = stats.finalEquity;
+    d["total_funding"] = stats.totalFunding;
+    d["covered_loss"] = stats.coveredLoss;
+    d["liquidations"] = stats.liquidations;
     _lastResult = std::move(result);
     return d;
   }
@@ -2590,32 +2616,10 @@ class PyBacktestRunner
       ev.bar.reason = BarCloseReason::Threshold;
       events.push_back(ev);
     }
+    refuseAccount();
     BacktestResult result = runWithoutGil([&](BacktestRunner& r)
                                           { return r.runBars(events); });
-    BacktestStats stats = result.computeStats();
-    py::dict d;
-    d["total_trades"] = stats.totalTrades;
-    d["winning_trades"] = stats.winningTrades;
-    d["losing_trades"] = stats.losingTrades;
-    d["initial_capital"] = stats.initialCapital;
-    d["final_capital"] = stats.finalCapital;
-    d["total_pnl"] = stats.totalPnl;
-    d["total_fees"] = stats.totalFees;
-    d["net_pnl"] = stats.netPnl;
-    d["gross_profit"] = stats.grossProfit;
-    d["gross_loss"] = stats.grossLoss;
-    d["max_drawdown"] = stats.maxDrawdown;
-    d["max_drawdown_pct"] = stats.maxDrawdownPct;
-    d["win_rate"] = stats.winRate;
-    d["profit_factor"] = stats.profitFactor;
-    d["sharpe_ratio"] = stats.sharpeRatio;
-    d["sortino_ratio"] = stats.sortinoRatio;
-    d["calmar_ratio"] = stats.calmarRatio;
-    d["return_pct"] = stats.returnPct;
-    d["unrealized_pnl"] = stats.unrealizedPnl;
-    d["final_equity"] = stats.finalEquity;
-    _lastResult = std::move(result);
-    return d;
+    return statsToDict(std::move(result));
   }
 
  public:
@@ -2695,6 +2699,44 @@ class PyBacktestRunner
     d["fee"] = fee;
     d["entry_time_ns"] = ets;
     d["exit_time_ns"] = xts;
+    return d;
+  }
+
+  py::object funding_payments()
+  {
+    if (!_lastResult.has_value())
+    {
+      throw lrvx::LrvxError(
+          "E_RUN_002",
+          "BacktestRunner.funding_payments() called before any run_* completed.");
+    }
+    const auto& payments = _lastResult->fundingPayments();
+    const size_t n = payments.size();
+    py::array_t<int64_t> ts(n);
+    py::array_t<uint32_t> sym(n);
+    py::array_t<double> rate(n), mark(n), position(n), amount(n);
+    auto a_ts = ts.mutable_unchecked<1>();
+    auto a_sym = sym.mutable_unchecked<1>();
+    auto a_rate = rate.mutable_unchecked<1>();
+    auto a_mark = mark.mutable_unchecked<1>();
+    auto a_position = position.mutable_unchecked<1>();
+    auto a_amount = amount.mutable_unchecked<1>();
+    for (size_t i = 0; i < n; ++i)
+    {
+      a_ts(i) = payments[i].timestampNs.raw();
+      a_sym(i) = static_cast<uint32_t>(payments[i].symbol);
+      a_rate(i) = payments[i].rate;
+      a_mark(i) = payments[i].markPrice;
+      a_position(i) = payments[i].positionSigned;
+      a_amount(i) = payments[i].amount;
+    }
+    py::dict d;
+    d["timestamp_ns"] = ts;
+    d["symbol"] = sym;
+    d["rate"] = rate;
+    d["mark_price"] = mark;
+    d["position_signed"] = position;
+    d["amount"] = amount;
     return d;
   }
 
@@ -2961,6 +3003,7 @@ class PyBacktestRunner
   std::unique_ptr<lrvx::cxx_adapters::PyOrderValidatorCxxAdapter> _validator_adapter;
   std::unique_ptr<lrvx::cxx_adapters::PyPnLTrackerCxxAdapter> _pnl_adapter;
 
+  std::optional<double> _initialCapital;
   lrvx::RunnerFillSettings _fill;
   // Keeps a Python-defined LatencyModel subclass alive for as long as the
   // runner's config holds the C++ side of it.
@@ -3027,33 +3070,10 @@ class PyBacktestRunner
           "Attach a strategy with set_strategy(MyStrategy()) first.");
     }
     OhlcvBacktestReader reader(std::move(bars));
+    refuseAccount();
     BacktestResult result = runWithoutGil([&](BacktestRunner& r)
                                           { return r.run(reader); });
-    BacktestStats stats = result.computeStats();
-    // Return a dict — same keys as PyStats.to_dict()
-    py::dict d;
-    d["total_trades"] = stats.totalTrades;
-    d["winning_trades"] = stats.winningTrades;
-    d["losing_trades"] = stats.losingTrades;
-    d["initial_capital"] = stats.initialCapital;
-    d["final_capital"] = stats.finalCapital;
-    d["total_pnl"] = stats.totalPnl;
-    d["total_fees"] = stats.totalFees;
-    d["net_pnl"] = stats.netPnl;
-    d["gross_profit"] = stats.grossProfit;
-    d["gross_loss"] = stats.grossLoss;
-    d["max_drawdown"] = stats.maxDrawdown;
-    d["max_drawdown_pct"] = stats.maxDrawdownPct;
-    d["win_rate"] = stats.winRate;
-    d["profit_factor"] = stats.profitFactor;
-    d["sharpe_ratio"] = stats.sharpeRatio;
-    d["sortino_ratio"] = stats.sortinoRatio;
-    d["calmar_ratio"] = stats.calmarRatio;
-    d["return_pct"] = stats.returnPct;
-    d["unrealized_pnl"] = stats.unrealizedPnl;
-    d["final_equity"] = stats.finalEquity;
-    _lastResult = std::move(result);
-    return d;
+    return statsToDict(std::move(result));
   }
 
   static std::vector<OhlcvBacktestReader::Bar> loadCsv(const std::string& path, uint32_t id)
@@ -3897,7 +3917,7 @@ inline void bindStrategy(py::module_& m)
 
   py::class_<PyBacktestRunner>(m, "BacktestRunner")
       .def(py::init(
-               [](SymbolRegistry* reg, double fee_rate, double initial_capital,
+               [](SymbolRegistry* reg, double fee_rate, std::optional<double> initial_capital,
                   const std::string& slippage_model, int32_t slippage_ticks,
                   double slippage_tick_size, double slippage_bps, double slippage_impact_coeff,
                   int64_t submit_ack_latency_ns, int64_t submit_ack_jitter_ns,
@@ -3934,7 +3954,7 @@ inline void bindStrategy(py::module_& m)
                }),
            py::arg("registry"),
            py::arg("fee_rate") = 0.0004,
-           py::arg("initial_capital") = 100000.0,
+           py::arg("initial_capital") = py::none(),
            py::kw_only(),
            py::arg("slippage_model") = "none",
            py::arg("slippage_ticks") = 0,
@@ -3950,7 +3970,9 @@ inline void bindStrategy(py::module_& m)
            py::arg("replace_ack_jitter_ns") = 0,
            py::arg("latency") = py::none(),
            py::keep_alive<1, 2>(),
-           "Backtest runner over the built-in SimulatedExecutor. The keyword-only "
+           "Backtest runner over the built-in SimulatedExecutor. initial_capital: 100000 "
+           "when it is left out; a run that keeps the account of a venue stack starts "
+           "with the account's equity and refuses another number. The keyword-only "
            "arguments are BacktestConfig's executor fields under their snake_case "
            "names. slippage_model: none | fixed_ticks (slippage_ticks x "
            "slippage_tick_size) | fixed_bps (slippage_bps) | volume_impact "
@@ -3974,14 +3996,20 @@ inline void bindStrategy(py::module_& m)
            "Refused: pass the stack via set_venue_stack(stack) instead. The "
            "executor alone does not carry the clock the runner must advance.")
       .def("set_venue_stack", &PyBacktestRunner::set_venue_stack,
-           py::arg("stack").none(true), py::keep_alive<1, 2>(),
+           py::arg("stack").none(true), py::arg("track_account") = true,
+           py::keep_alive<1, 2>(),
            "Run against a VenueStack: the runner feeds the stack executor "
            "market data and harvests its fills, so the run uses the venue's "
            "fill mechanics (queue model, iceberg latency, venue "
            "availability, rate limits) and its fee ladder -- each fill is "
            "billed at the tier the stack's 30-day notional resolves to "
-           "instead of the flat fee_rate. Funding and liquidation are still "
-           "driven by explicit calls rather than the replay loop. Pass None "
+           "instead of the flat fee_rate. The run also keeps the stack's "
+           "account: it starts flat with the account's equity, books every fill "
+           "and fee, pays funding from the stack's schedule and liquidates the "
+           "account when it goes under water, all of it in the stats, the equity "
+           "curve and trades(). Each run starts from what the stack was before "
+           "the last one. track_account=False uses the fills and fees alone and "
+           "leaves account, funding and liquidation to explicit calls. Pass None "
            "to revert to the built-in executor.")
       .def("add_execution_listener", &PyBacktestRunner::add_execution_listener,
            py::arg("listener"), py::keep_alive<1, 2>())
@@ -4084,6 +4112,12 @@ inline void bindStrategy(py::module_& m)
            "Return closed trades from the most recent run as a dict of numpy "
            "arrays (symbol, side, entry_price, exit_price, quantity, pnl, "
            "fee, entry_time_ns, exit_time_ns).")
+      .def("funding_payments", &PyBacktestRunner::funding_payments,
+           "Funding the most recent run paid or received on the account of its venue "
+           "stack, as a dict of numpy arrays aligned by row (timestamp_ns of the "
+           "settlement, symbol, rate, mark_price, position_signed, amount: negative "
+           "is paid). Their sum is the stats' total_funding. Empty without such an "
+           "account.")
       .def("open_positions", &PyBacktestRunner::open_positions,
            "Positions the most recent run had not closed when it ended, as a\n"
            "dict of numpy arrays aligned by row (symbol, side 0 long / 1 short,\n"

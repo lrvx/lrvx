@@ -120,9 +120,8 @@ and the venue-availability hook. Other factories: `bybit_linear`,
 subsystems directly, as above, or call
 `runner.set_venue_stack(stack)` to have `BacktestRunner` send your
 orders to its executor and take the venue's fill mechanics and fees
-during `run_csv` / `run_bars`. The runner does not drive the account:
-the stack's account holds no position until your strategy writes its
-fills there, and funding and liquidation run only when you call them.
+during `run_csv` / `run_bars`. The run then keeps the stack's account
+too: it starts with the account's equity, pays funding and liquidates it.
 `VenueStack` itself is never a constructor argument —
 `BacktestRunner` takes it through `set_venue_stack` after
 construction.

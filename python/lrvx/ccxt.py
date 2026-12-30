@@ -53,8 +53,9 @@ What the broker does
   pair. ``"trades"`` and ``"book"`` forward into ``runner.on_trade`` /
   ``runner.on_book_snapshot``; ``"bbo"`` forwards ``watch_bids_asks``
   into ``runner.on_book_top``. ``"orders"`` watches the account's order
-  updates; the broker starts it by itself before it places its first
-  order, so it need not be named.
+  updates, on as many streams as the exchange needs for the symbols; the
+  broker starts them by itself before it places an order, so it need not
+  be named.
 - Order updates and fills reach the strategy through the callbacks a
   backtest and paper mode use: ``on_fill(ctx, event)`` for every fill
   (``event.status`` ``"PARTIALLY_FILLED"`` or ``"FILLED"``, and only
@@ -78,10 +79,11 @@ What the broker does
   exponential backoff (configurable via ``retry_initial_delay``,
   ``retry_max_delay``, ``retry_multiplier``). Delay resets to
   ``retry_initial_delay`` after each successful yield.
-- When the orders stream has failed and is subscribed again, the broker
-  calls ``fetch_order`` once for every order it tracks, and for every
-  replaced one whose end it has not heard of, so a fill or a cancel the
-  exchange does not replay still reaches the strategy.
+- When an orders stream has opened, for the first time or after a failure,
+  the broker calls ``fetch_order`` once for every order of the stream it
+  tracks, and for every replaced one whose end it has not heard of, so a
+  fill or a cancel the exchange does not replay still reaches the
+  strategy. The stream does not wait for the answers.
 
 Order types
 -----------
@@ -180,8 +182,12 @@ fill that leaves the order open does not.
 
 The orders stream starts before the first order is placed, whatever
 ``run(streams=...)`` named: without it a resting order was never
-reported filled or closed. A broker that only watches market data never
-opens it, so it needs no credentials.
+reported filled or closed. Where an exchange has a private stream for each
+market type, the first order on a symbol starts the one that hears of it. A
+broker that only watches market data opens none, so it needs no credentials.
+Until a stream has been checked, the broker also asks about each of its
+orders as soon as the exchange has answered the request that placed or
+changed it.
 
 Compatibility: a strategy whose ``on_order_update`` takes four arguments,
 ``(ccxt_sym, status, filled, avg_price)``, the form this broker used to
@@ -563,6 +569,26 @@ class _OrderProgress:
     end_unknown: bool = False
 
 
+@dataclass
+class _OrdersStream:
+    """One subscription to the account's orders."""
+
+    # What watch_orders is called with (see _orders_stream_args).
+    args: tuple
+    task: Any = None
+    # The number of the last check of its orders, as _orders_checks counts them.
+    # None while it is being opened, for the first time or after a failure: what
+    # happens to an order then may not arrive on it.
+    check: Optional[int] = None
+    # The tasks that ask the exchange about its orders, in the order they take
+    # their turn, and the (ccxt symbol, ccxt id) each asks about.
+    questions: dict = field(default_factory=dict)
+
+    def cancel_questions(self) -> None:
+        for question in self.questions:
+            question.cancel()
+
+
 def _id_after_edit(ccxt_id: str, res: Any) -> str:
     """The exchange's id of the order ``ccxt_id`` after an edit answered with
     ``res``. Kraken answers with the id of the amendment, which ccxt puts in
@@ -615,6 +641,23 @@ _FETCH_ORDER_PARAMS = {
     "bybitid": {"acknowledged": True},
 }
 
+# Exchanges with a private stream for each market type, which ccxt chooses by
+# the symbol: without one it refuses, or listens to ``defaultType`` alone.
+_ORDERS_STREAM_BY_SYMBOL = frozenset({
+    "aster", "binance", "binancecoinm", "binanceus", "binanceusdm", "bingx", "bitget",
+    "bitstamp", "bitvavo", "cex", "coinbaseexchange", "kucoin", "kucoinfutures", "mexc",
+    "phemex", "weex", "whitebit",
+})
+
+# The same, but watched by symbol they lose updates: gate and xt answer with the
+# last few whatever their symbol, htx subscribes to the first symbol only, and
+# on hitbtc ccxt hands over nothing. They are watched by the market type, which
+# ccxt takes from ``params``.
+_ORDERS_STREAM_BY_MARKET_TYPE = frozenset({"gate", "gateeu", "hitbtc", "htx", "xt"})
+
+# How many orders the exchange is asked about at the same time.
+_ORDERS_ASKED_AT_ONCE = 5
+
 
 # ── Broker ─────────────────────────────────────────────────────────────
 
@@ -644,18 +687,18 @@ class CcxtBroker:
         ``retry_max_delay``, and resets to the initial value after a
         successful yield.
     orders_check_delay
-        Seconds between subscribing to the orders stream again and asking
-        the exchange for the tracked orders. The new connection has to be
-        open and authenticated by then: a fill between the check and that
-        moment is on neither.
+        Seconds between subscribing to an orders stream, for the first time
+        or again, and asking the exchange for its tracked orders. The new
+        connection has to be open and authenticated by then: a fill between
+        the check and that moment is on neither.
     on_error
         Callable ``(context_str, exception) -> None`` for stream and
         order errors. ``context_str`` is the ccxt symbol or a short
         tag like ``"balance"`` / ``"orders"``. Default logs at WARN.
     exchange
-        Dependency injection for tests. Production callers leave this
-        ``None`` and the broker constructs the ccxt.pro exchange in
-        ``_ensure_exchange``.
+        A ccxt.pro exchange configured by the caller, for what the arguments
+        above do not cover (gate's ``uid``), or a stand-in for tests. When
+        ``None`` the broker constructs it in ``_ensure_exchange``.
     """
 
     exchange_id: str
@@ -708,9 +751,15 @@ class CcxtBroker:
     # ccxt order id -> _OrderProgress of the finished orders, oldest first, at
     # most _FINISHED_ORDERS_KEPT: a fill may be heard of after the end.
     _finished_orders: Any = field(default_factory=OrderedDict, init=False, repr=False)
-    _orders_task: Any = field(default=None, init=False, repr=False)
-    # How many checks of the orders after a reconnect have started.
+    _orders_streams: list = field(default_factory=list, init=False, repr=False)
+    # ccxt symbol -> the one of them that hears of its orders.
+    _orders_stream_by_sym: dict = field(default_factory=dict, init=False, repr=False)
+    # How many checks of the orders of a stream that has opened have started.
     _orders_checks: int = field(default=0, init=False, repr=False)
+    _asking: Any = field(default_factory=lambda: asyncio.Semaphore(_ORDERS_ASKED_AT_ONCE),
+                         init=False, repr=False)
+    # Held by the stream that waits for the answer to its sign-in, on Phemex.
+    _signing_in: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _warned_no_fetch_order: bool = field(default=False, init=False, repr=False)
     # Order types whose placement did not call _track_order, already warned of.
     _warned_untracked: set = field(default_factory=set, init=False, repr=False)
@@ -810,7 +859,7 @@ class CcxtBroker:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
-        self._orders_task = None
+        await self._close_orders_streams()
 
     # ── Symbol registration ──────────────────────────────────────────
 
@@ -940,11 +989,12 @@ class CcxtBroker:
         and ``"orders"``. ``"bbo"`` runs ``watch_bids_asks`` next to
         the book stream and forwards into ``runner.on_book_top``: the
         touch stays fresh between (often throttled) depth updates
-        without the one-level frame replacing the depth book. The
-        orders stream is a single ``watch_orders()`` task — ccxt
-        aggregates updates across symbols. Returns when every task is
-        cancelled (typically via ``Ctrl+C`` or an outer ``async
-        with`` exit).
+        without the one-level frame replacing the depth book.
+        ``"orders"`` starts the ``watch_orders`` tasks that hear of every
+        registered symbol: a single one where ccxt aggregates updates
+        across symbols, else one per symbol or per market type.
+        Returns when every task is cancelled (typically via ``Ctrl+C``
+        or an outer ``async with`` exit).
         """
         await self._ensure_exchange()
         valid = {"trades", "book", "bbo", "orders"}
@@ -970,6 +1020,9 @@ class CcxtBroker:
         self._runner.start()
 
         self._loop = asyncio.get_running_loop()
+        # Both belong to the event loop they were used in.
+        self._asking = asyncio.Semaphore(_ORDERS_ASKED_AT_ONCE)
+        self._signing_in = asyncio.Lock()
 
         if reconcile:
             await self._reconcile_positions()
@@ -993,7 +1046,8 @@ class CcxtBroker:
                     name=f"ccxt-bbo-{ccxt_sym}",
                 ))
         if "orders" in streams:
-            self._ensure_orders_stream()
+            for ccxt_sym in self._ccxt_to_sym:
+                self._ensure_orders_stream(ccxt_sym)
 
         try:
             await asyncio.gather(*self._tasks)
@@ -1009,7 +1063,6 @@ class CcxtBroker:
         fn: Callable[..., Any],
         context: str,
         *args: Any,
-        on_reconnect: Optional[Callable[[], Any]] = None,
         **kwargs: Any,
     ):
         """Async generator: yield results from ``fn`` with backoff retry.
@@ -1018,49 +1071,21 @@ class CcxtBroker:
         ``delay`` by ``retry_multiplier`` (capped at
         ``retry_max_delay``), retry. Reset to ``retry_initial_delay``
         after each successful yield.
-
-        ``on_reconnect`` is awaited once for each subscription that follows
-        a failure (see ``_resubscribe``).
         """
         delay = self.retry_initial_delay
-        failed = False
         while True:
             try:
-                if failed and on_reconnect is not None:
-                    result = await self._resubscribe(fn(*args, **kwargs), on_reconnect)
-                else:
-                    result = await fn(*args, **kwargs)
+                result = await fn(*args, **kwargs)
             except asyncio.CancelledError:
                 raise
             except BaseException as e:
-                failed = True
                 if self.on_error:
                     self.on_error(context, e)
                 await asyncio.sleep(delay)
                 delay = min(delay * self.retry_multiplier, self.retry_max_delay)
                 continue
             delay = self.retry_initial_delay
-            failed = False
             yield result
-
-    async def _resubscribe(self, subscription: Any, on_reconnect: Callable[[], Any]) -> Any:
-        """Await ``subscription``, and ``on_reconnect`` while it is open.
-
-        The subscription goes first: what happens after it is open arrives
-        on it, and what happened before is there for ``on_reconnect`` to
-        find. ccxt does not say when a subscription is open, so it is given
-        ``orders_check_delay`` seconds. One that fails within that time is
-        a failed attempt, not a reconnect, and ``on_reconnect`` is not
-        called for it.
-        """
-        task = asyncio.ensure_future(subscription)
-        try:
-            await asyncio.wait({task}, timeout=self.orders_check_delay)
-            if not task.done() or task.exception() is None:
-                await on_reconnect()
-            return await task
-        finally:
-            task.cancel()
 
     async def _trades_loop(self, ccxt_sym: str, lrvx_sym: Any) -> None:
         sym_id = int(lrvx_sym)
@@ -1124,36 +1149,72 @@ class CcxtBroker:
                 _ccxt_ts_ns(t),
             )
 
-    async def _orders_loop(self) -> None:
-        async for orders in self._stream(
-            self.exchange.watch_orders, "orders", on_reconnect=self._check_tracked_orders
-        ):
+    async def _orders_loop(self, stream: _OrdersStream) -> None:
+        async for orders in self._stream(self._watch_orders, "orders", stream):
             for o in orders:
                 self._dispatch_order_update(o)
+            if stream.check is None:
+                self._check_orders(stream)
 
-    async def _check_tracked_orders(self) -> None:
-        """Ask the exchange about every order whose end is not known, for the
-        updates sent while the orders stream was down."""
+    async def _watch_orders(self, stream: _OrdersStream) -> Any:
+        """The next updates of the stream. When it has just been subscribed to,
+        its orders are checked once it is open.
+
+        The subscription goes first: what happens after it is open arrives
+        on it, and what happened before is there for the check to find. ccxt
+        does not say when a subscription is open, so it is given
+        ``orders_check_delay`` seconds; an update tells it sooner (see
+        ``_orders_loop``). One that fails within that time has not opened,
+        and nothing is asked for it.
+        """
+        timer = None
+        if stream.check is None:
+            timer = asyncio.get_running_loop().call_later(
+                self.orders_check_delay, self._check_orders, stream)
+        try:
+            if self.exchange_id == "phemex":
+                # There only the first of the calls that sign in waits for the
+                # answer, and ccxt does not tell of a subscription refused
+                # because it came before it.
+                async with self._signing_in:
+                    await self.exchange.authenticate()
+            return await self.exchange.watch_orders(*stream.args)
+        except Exception:
+            stream.check = None
+            raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+
+    def _check_orders(self, stream: _OrdersStream) -> None:
+        """Ask the exchange about every order of the stream whose end is not
+        known, for the updates sent while the stream was not open."""
         self._orders_checks += 1
-        await self._ask_about(self._orders_not_ended())
+        stream.check = self._orders_checks
+        orders = dict.fromkeys(self._orders_not_ended(
+            lambda sym, _: self._orders_stream(sym) is stream))
+        # An answer to what was asked earlier may be older than the opening.
+        # The orders still waiting for one go first: on a stream that keeps
+        # breaking, the last ones would never have their turn.
+        waiting = dict.fromkeys(o for o in stream.questions.values() if o in orders)
+        stream.cancel_questions()
+        self._ask_about(stream, list(waiting | orders))
 
-    def _orders_not_ended(self) -> list:
-        """(ccxt symbol, ccxt id) of the tracked orders, and of the replaced
-        and cancelled ones whose end the exchange has not told of."""
+    def _orders_not_ended(self, wanted: Callable[[str, str], bool]) -> list:
+        """(ccxt symbol, ccxt id) of the ``wanted`` orders: the tracked ones,
+        and the replaced and cancelled ones whose end the exchange has not told
+        of."""
         tracked = [(sym, ccxt_id) for sym, ids in self._ccxt_orders_by_sym.items()
-                   for ccxt_id in ids]
+                   for ccxt_id in ids if wanted(sym, ccxt_id)]
         ended = [(progress.symbol, ccxt_id)
-                 for ccxt_id, progress in self._finished_orders.items() if progress.end_unknown]
+                 for ccxt_id, progress in self._finished_orders.items()
+                 if progress.end_unknown and wanted(progress.symbol, ccxt_id)]
         return tracked + ended[-_ENDED_ORDERS_ASKED:]
 
-    async def _ask_about(self, orders: list) -> None:
-        """Ask the exchange where each order stands, and handle the answer
-        like an update of the orders stream.
-
-        What was reported before is not reported again, so an update that
-        arrives here and on the stream counts once.
-        """
-        if not orders:
+    def _ask_about(self, stream: _OrdersStream, orders: list, early: bool = False) -> None:
+        """Ask the exchange where each order stands, without waiting for the
+        answers. ``early``: a check of the stream will ask again."""
+        if not orders or stream.task.done():
             return
         fetch = getattr(self.exchange, "fetch_order", None)
         # Every ccxt exchange has the method; `has` says whether it works.
@@ -1165,39 +1226,128 @@ class CcxtBroker:
                 self._warned_no_fetch_order = True
                 logger.warning(
                     "%s does not support fetch_order: order updates sent while the "
-                    "orders stream was down may be missed", self.exchange_id)
+                    "orders stream was not open may be missed", self.exchange_id)
             return
-        params = _FETCH_ORDER_PARAMS.get(self.exchange_id, {})
+
         for sym, ccxt_id in orders:
-            try:
-                o = await fetch(ccxt_id, sym, dict(params))
-                o = {**o, "id": ccxt_id}
-                if ccxt_id in self._ccxt_orders_by_sym.get(sym, ()):
-                    self._dispatch_order_update(o)
-                else:
-                    # Cancelled or replaced: only a fill in this answer can
-                    # still be news.
-                    self._take_order_update(o)
-            except asyncio.CancelledError:
-                raise
-            except BaseException as e:
-                progress = self._progress_of(ccxt_id)
-                if progress is not None and progress.end_unknown and _is_order_not_found(e):
-                    progress.end_unknown = False
-                elif self.on_error:
-                    self.on_error(sym, e)
+            question = asyncio.create_task(
+                self._ask(fetch, sym, ccxt_id, early), name=f"ccxt-order-{ccxt_id}")
+            stream.questions[question] = (sym, ccxt_id)
+            question.add_done_callback(stream.questions.pop)
 
-    def _ensure_orders_stream(self) -> None:
-        """Start the orders stream unless it is running.
+    async def _ask(self, fetch: Callable[..., Any], sym: str, ccxt_id: str,
+                   early: bool) -> None:
+        """One question, when its turn comes."""
+        try:
+            async with self._asking:
+                await self._ask_exchange(fetch, sym, ccxt_id, early)
+        except Exception:
+            logger.exception("ccxt broker: on_error failed for order %s", ccxt_id)
 
-        Called for ``streams=(..., "orders")`` and before the first order
-        is placed: a broker that places orders needs their updates, or a
-        resting order is never reported filled and never leaves its maps.
+    async def _ask_exchange(self, fetch: Callable[..., Any], sym: str, ccxt_id: str,
+                            early: bool) -> None:
+        """Ask where the order stands, and handle the answer like an update of
+        the orders stream.
+
+        What was reported before is not reported again, so an update that
+        arrives here and on the stream counts once.
         """
-        if self._orders_task is not None and not self._orders_task.done():
+        try:
+            o = await fetch(ccxt_id, sym, dict(_FETCH_ORDER_PARAMS.get(self.exchange_id, {})))
+            o = {**o, "id": ccxt_id}
+            if ccxt_id in self._ccxt_orders_by_sym.get(sym, ()):
+                self._dispatch_order_update(o)
+            else:
+                # Cancelled or replaced: only a fill in this answer can
+                # still be news.
+                self._take_order_update(o)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as e:
+            not_found = _is_order_not_found(e)
+            if early and not_found:
+                return  # the exchange may not show a new order at once
+            progress = self._progress_of(ccxt_id)
+            if progress is not None and progress.end_unknown and not_found:
+                progress.end_unknown = False
+            elif self.on_error:
+                self.on_error(sym, e)
+
+    def _orders_stream_args(self, ccxt_sym: Optional[str]) -> tuple:
+        """What ``watch_orders`` is called with to hear of the orders on
+        ``ccxt_sym``."""
+        name = self.exchange_id
+        if name == "bitget" and self._bitget_unified_account():
+            # One stream has the orders of all markets. ccxt sends no type to
+            # it, and with a type of "swap" hands over the USDT futures alone.
+            return (None, None, None, {"type": "spot"})
+        if name in _ORDERS_STREAM_BY_SYMBOL:
+            return (ccxt_sym,)
+        if name not in _ORDERS_STREAM_BY_MARKET_TYPE:
+            return ()
+        market = (getattr(self.exchange, "markets", None) or {}).get(ccxt_sym) or {}
+        kind = market.get("type")
+        if not kind:
+            spot = market.get("spot")
+            if spot is None:
+                spot = ":" not in (ccxt_sym or "")
+            kind = "spot" if spot else "swap"
+        if kind == "spot":
+            return (None, None, None, {"type": "spot"})
+        if name in ("hitbtc", "xt"):
+            # All the contracts are on one stream, and ccxt would send the
+            # exchange a subType as it is.
+            return (None, None, None, {"type": "swap"})
+        sub_type = "inverse" if market.get("inverse") else "linear"
+        return (None, None, None, {"type": kind, "subType": sub_type})
+
+    def _bitget_unified_account(self) -> bool:
+        # ccxt reads the option of the method before the one of the exchange.
+        options = getattr(self.exchange, "options", None) or {}
+        uta = (options.get("watchOrders") or {}).get("uta")
+        return bool(options.get("uta") if uta is None else uta)
+
+    def _orders_stream(self, ccxt_sym: Optional[str]) -> Optional[_OrdersStream]:
+        """The stream that hears of the orders on ``ccxt_sym``, if it has been
+        started."""
+        stream = self._orders_stream_by_sym.get(ccxt_sym)
+        if stream is None:
+            args = self._orders_stream_args(ccxt_sym)
+            stream = next((s for s in self._orders_streams if s.args == args), None)
+            if stream is not None:
+                self._orders_stream_by_sym[ccxt_sym] = stream
+        return stream
+
+    def _ensure_orders_stream(self, ccxt_sym: Optional[str]) -> None:
+        """Start the orders stream of ``ccxt_sym`` unless it is running.
+
+        Called for ``streams=(..., "orders")`` and before an order is
+        placed or modified: a broker that places orders needs their updates,
+        or a resting order is never reported filled and never leaves its
+        maps.
+        """
+        if not ccxt_sym:
             return
-        self._orders_task = asyncio.create_task(self._orders_loop(), name="ccxt-orders")
-        self._tasks.append(self._orders_task)
+        stream = self._orders_stream(ccxt_sym)
+        if stream is None:
+            stream = _OrdersStream(self._orders_stream_args(ccxt_sym))
+            self._orders_streams.append(stream)
+        elif not stream.task.done():
+            return
+        stream.check = None
+        stream.task = asyncio.create_task(self._orders_loop(stream), name="ccxt-orders")
+        stream.task.add_done_callback(lambda _: stream.cancel_questions())
+        self._tasks.append(stream.task)
+
+    async def _close_orders_streams(self) -> None:
+        """Forget the orders streams, and cancel what a signal has started on
+        them while ``stop()`` was waiting for the other tasks."""
+        tasks = [t for stream in self._orders_streams for t in (stream.task, *stream.questions)]
+        self._orders_streams.clear()
+        self._orders_stream_by_sym.clear()
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     # ── Outbound: signal → exchange order ─────────────────────────────
 
@@ -1247,13 +1397,21 @@ class CcxtBroker:
     async def _handle_signal(self, ccxt_sym: Optional[str], sig: Any) -> None:
         checks = self._orders_checks
         await self._send_signal(ccxt_sym, sig)
-        if checks != self._orders_checks:
-            # The orders stream was down while the request was under way, and the
-            # check that followed did not know the order the answer has named.
-            lrvx_id = int(getattr(sig, "order_id", 0) or 0)
-            await self._ask_about([
-                (sym, ccxt_id) for sym, ccxt_id in self._orders_not_ended()
-                if getattr(self._progress_of(ccxt_id), "lrvx_id", None) == lrvx_id])
+
+        def missed(stream: Optional[_OrdersStream]) -> bool:
+            # What happened to the order before its stream was open is not on
+            # it, and a check that ran while the request was under way did not
+            # know the order the answer has named.
+            return stream is not None and (stream.check is None or stream.check > checks)
+
+        if not any(missed(stream) for stream in self._orders_streams):
+            return
+        lrvx_id = int(getattr(sig, "order_id", 0) or 0)
+        for sym, ccxt_id in self._orders_not_ended(
+                lambda _, i: getattr(self._progress_of(i), "lrvx_id", None) == lrvx_id):
+            stream = self._orders_stream(sym)
+            if missed(stream):
+                self._ask_about(stream, [(sym, ccxt_id)], early=stream.check is None)
 
     async def _send_signal(self, ccxt_sym: Optional[str], sig: Any) -> None:
         order_type = (getattr(sig, "order_type", "") or "").upper()
@@ -1265,8 +1423,11 @@ class CcxtBroker:
         if pending_id and order_type in _CCXT_ORDER_TYPE:
             pending = self._pending_placements[pending_id] = _PendingPlacement(symbol=ccxt_sym)
         try:
-            if order_type in _CCXT_ORDER_TYPE or order_type == "MODIFY":
-                self._ensure_orders_stream()
+            if order_type in _CCXT_ORDER_TYPE:
+                self._ensure_orders_stream(ccxt_sym)
+            elif order_type == "MODIFY":
+                placed = self._placed_orders.get(pending_id)
+                self._ensure_orders_stream(placed.symbol if placed is not None else ccxt_sym)
             if order_type == "MARKET":
                 await self._place_market(ccxt_sym, side, sig)
             elif order_type == "LIMIT":

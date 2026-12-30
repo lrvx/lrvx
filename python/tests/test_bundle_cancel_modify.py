@@ -60,6 +60,7 @@ class PlaceModifyCancel(lrvx.Strategy):
 # one at 96 and the one at 95 on the trade at 95, the third on the trade at 80.
 _PRICES = (100.0, 100.0, 100.0, 95.0, 91.0, 91.0, 91.0, 80.0)
 _ROUTED = "cancels_and_modifies_routed"
+_SESSION = "backtest_session"
 
 
 _OFF_TICK_MODIFY = '''
@@ -129,6 +130,26 @@ def _backtest_fills(strat: Path, tape_dir: Path, tick_size: float = 0.01):
 def _pack(work: Path) -> Path:
     strat, tape_dir = _inputs(work)
     return bundle.pack_bundle(strategy=strat, tape=tape_dir, output=work / "b.tar")
+
+
+def _pack_before_sessions(work: Path, *, routed: bool) -> Path:
+    """The bundle pack wrote before it ran a backtest session: no session
+    key, and the summary and trace of the run it made then. ``routed`` is
+    whether that pack already sent cancels and modifies to the simulator."""
+    strat, tape_dir = _inputs(work)
+    path = bundle.pack_bundle(strategy=strat, tape=tape_dir, output=work / "b.tar")
+    trace = work / "before.lrvxrun"
+    output = bundle._run_strategy_against_tape(
+        strat, tape_dir, tick_size=None, lrvxrun_out=trace,
+        route_cancels_and_modifies=routed)
+
+    def edit(manifest):
+        del manifest[_SESSION]
+        if not routed:
+            del manifest[_ROUTED]
+
+    return repack(path, work / "before.tar", trace=trace, expected_output=output,
+                  manifest=edit)
 
 
 def _member(path: Path, name: str):
@@ -232,28 +253,31 @@ def test_a_tampered_cancel_count_fails(tmp_path):
 
 
 def test_a_bundle_without_the_marker_fails_on_what_routing_changed(tmp_path):
-    """Dropping the key from a new bundle's manifest replays with the
-    actions dropped, which the recorded fills and trace do not match."""
-    path = _pack(tmp_path)
+    """A bundle packed with the actions routed, before sessions, validates.
+    Dropping the key from its manifest replays with the actions dropped,
+    which the recorded fills and trace do not match."""
+    path = _pack_before_sessions(tmp_path, routed=True)
+    res = _validate(path)
+    assert res.matches, res.diff
+    assert (res.actual["cancel_count"], res.actual["modify_count"]) == (2, 1)
+
     res = _validate(repack(path, tmp_path / "edited.tar",
                            manifest=lambda m: m.pop(_ROUTED)))
     assert not res.matches
+    assert "fill_count: actual=3 expected=1" in res.diff, res.diff
+    assert "lrvxrun_signal_count: actual=3 expected=6" in res.diff, res.diff
 
 
 def test_a_bundle_packed_before_still_validates(tmp_path):
-    """A bundle packed when cancels and modifies were dropped: no marker, a
-    JSON summary and a trace without them. Its replay drops them again and
-    it validates on its records as before."""
-    strat, tape_dir = _inputs(tmp_path)
-    path = bundle.pack_bundle(strategy=strat, tape=tape_dir, output=tmp_path / "b.tar")
-    old_trace = tmp_path / "old.lrvxrun"
-    old_output = bundle._run_strategy_against_tape(
-        strat, tape_dir, tick_size=None, lrvxrun_out=old_trace,
-        route_cancels_and_modifies=False)
-    assert "cancel_count" not in old_output
-    assert old_output["fill_count"] == 3, "every stop fired: nothing was cancelled"
-    old = repack(path, tmp_path / "old.tar", trace=old_trace, expected_output=old_output,
-                 manifest=lambda m: m.pop(_ROUTED))
+    """A bundle packed when cancels and modifies were dropped: neither
+    marker, a JSON summary and a trace without them. Its replay drops them
+    again and it validates on its records as before."""
+    old = _pack_before_sessions(tmp_path, routed=False)
+    recorded = _member(old, "expected_output.json")
+    assert "cancel_count" not in recorded
+    assert recorded["fill_count"] == 3, "every stop fired: nothing was cancelled"
+    manifest = _member(old, "manifest.json")
+    assert _ROUTED not in manifest and _SESSION not in manifest
 
     res = _validate(old)
     assert res.matches, res.diff

@@ -21,10 +21,12 @@ from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 
 # Allow `python -m unittest python.tests.test_lrvx_new_cli` from repo root
-# whether or not the build artefact is on PYTHONPATH.
+# whether or not the build artefact is on PYTHONPATH. The source package goes
+# last: it has no compiled extension, and ahead of a built one it would hide it
+# from every other test in the same run.
 HERE = Path(__file__).resolve().parent
 PY_PKG = HERE.parent
-sys.path.insert(0, str(PY_PKG))
+sys.path.append(str(PY_PKG))
 
 from lrvx import cli  # noqa: E402
 

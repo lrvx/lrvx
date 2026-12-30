@@ -157,7 +157,7 @@ def test_a_fill_in_the_answer_to_an_edit_reaches_the_strategy():
         reconcile=False)
 
     assert errors == []
-    assert [c[0] for c in fake.calls] == ["create", "edit"]
+    assert [c[0] for c in fake.calls if c[0] != "fetch"] == ["create", "edit"]
     oid = strategy.order_id
     assert strategy.fills == [(oid, "PARTIALLY_FILLED", pytest.approx(0.4),
                                pytest.approx(98.5), pytest.approx(0.4))]
