@@ -1,14 +1,14 @@
 ---
 code: E_TIME_001
-title: Unknown interval unit
+title: Invalid interval
 severity: error
 since: 0.5.7
 ---
 
-# E_TIME_001 — Unknown interval unit
+# E_TIME_001 — Invalid interval
 
-An interval string like `"5x"` was passed where the unit suffix is not
-recognised. lrvx accepts:
+An interval string like `"5x"`, `"m"` or `"-1h"` was passed. An interval is a
+whole number above zero and a unit. lrvx accepts:
 
 | Unit | Meaning |
 |------|---------|
@@ -34,3 +34,5 @@ eng.resample("BTCUSDT", "BTCUSDT_1d", "1d")     # 1 day — OK
   units to avoid the `M` (month) / `m` (minute) ambiguity.
 - Whitespace in the string.
 - Empty unit (`"5"`) — always provide a unit.
+- No number (`"m"`), zero or a negative number.
+- An interval longer than 64-bit nanoseconds can hold, about 292 years.

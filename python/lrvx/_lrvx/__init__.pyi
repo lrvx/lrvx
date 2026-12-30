@@ -749,13 +749,13 @@ class DataWriter:
         """
         Return writer statistics as a dict
         """
-    def write_book(self, exchange_ts_ns: typing.SupportsInt | typing.SupportsIndex, recv_ts_ns: typing.SupportsInt | typing.SupportsIndex, seq: typing.SupportsInt | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, is_snapshot: bool = False, bids: typing.Annotated[numpy.typing.ArrayLike, ...] | None = None, asks: typing.Annotated[numpy.typing.ArrayLike, ...] | None = None, update_type: typing.SupportsInt | typing.SupportsIndex | None = None) -> bool:
+    def write_book(self, exchange_ts_ns: typing.SupportsInt | typing.SupportsIndex, recv_ts_ns: typing.SupportsInt | typing.SupportsIndex, seq: typing.SupportsInt | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, is_snapshot: bool = False, bids: typing.Any = None, asks: typing.Any = None, update_type: typing.SupportsInt | typing.SupportsIndex | None = None) -> bool:
         """
-        Write a single book update. bids/asks are PyLevel structured arrays. update_type is the record byte read_book_updates returns (0 snapshot, 1 delta, 2 top) and decides when given; is_snapshot is the older two-way form.
+        Write a single book update. bids/asks are PyLevel structured arrays: price_raw and qty_raw are int64 at 1e8, side is ignored. An array with other fields raises TypeError and writes nothing. update_type is the record byte read_book_updates returns (0 snapshot, 1 delta, 2 top) and decides when given; is_snapshot is the older two-way form.
         """
-    def write_books(self, headers: typing.Annotated[numpy.typing.ArrayLike, ...], levels: typing.Annotated[numpy.typing.ArrayLike, ...]) -> int:
+    def write_books(self, headers: typing.Any, levels: typing.Any) -> int:
         """
-        Batched book writer. Round-trip with DataReader.read_book_updates: event_type is its record byte (0 snapshot, 1 delta, 2 top). MergedTapeReader.read_books rows carry frame types (2, 3, 6) and need mapping first. ValueError, with nothing written, for any other event_type and for a row whose levels reach past the end of levels.
+        Batched book writer. Round-trip with DataReader.read_book_updates: event_type is its record byte (0 snapshot, 1 delta, 2 top). MergedTapeReader.read_books rows carry frame types (2, 3, 6) and need mapping first. ValueError, with nothing written, for any other event_type and for a row whose levels reach past the end of levels. An array with other fields raises TypeError and writes nothing.
         """
     def write_option_quotes(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], mark_prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], index_prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], ivs: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], open_interest: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], bid_prices: typing.Any = None, ask_prices: typing.Any = None, underlying_prices: typing.Any = None, bid_sizes: typing.Any = None, ask_sizes: typing.Any = None, bid_ivs: typing.Any = None, ask_ivs: typing.Any = None) -> int:
         """
@@ -765,7 +765,7 @@ class DataWriter:
         """
         Write a single trade record
         """
-    def write_trades(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], trade_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], sides: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8]) -> int:
+    def write_trades(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], trade_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], sides: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> int:
         """
         Write trades from numpy arrays (vectorized). Returns number of trades written.
         """
@@ -3471,6 +3471,10 @@ class Strategy:
     def symbols(self) -> list[int]:
         ...
 class Symbol:
+    @typing.overload
+    def __eq__(self, arg0: object) -> bool:
+        ...
+    @typing.overload
     def __eq__(self, arg0: object) -> bool:
         ...
     def __hash__(self) -> int:
@@ -4249,7 +4253,7 @@ def implied_percentile_in_cone(realized_samples: collections.abc.Sequence[typing
     """
 def implied_vol(option_type: OptionType, price: typing.SupportsFloat | typing.SupportsIndex, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> dict:
     """
-    Implied volatility from an option price via Newton-Raphson with bracketed bisection fallback. Returns dict(vol, converged, iterations); vol is NaN and converged False when the price violates no-arbitrage bounds.
+    Implied volatility from an option price via Newton-Raphson with bracketed bisection fallback. Returns dict(vol, converged, iterations); vol is NaN and converged False when the price violates no-arbitrage bounds, or when it does not depend on the volatility and many volatilities fit it.
     """
 def inspect(data_dir: str) -> dict:
     """

@@ -26,6 +26,12 @@ namespace lrvx::pricing
 // converges to bsPrice as steps grows (used to validate the tree); with
 // american=true it takes max(continuation, intrinsic) at every node, capturing
 // the early-exercise premium. steps must be >= 1.
+//
+// When one step of the usual tree moves the price less than the carry does, its
+// up-probability falls outside [0, 1]. The tree then goes along the forward price
+// instead: u and d are both multiplied by exp(carry*dt), and the probability is
+// always inside (0, 1). With vol = 0 only the forward path is left, and early
+// exercise is checked at every step of it.
 inline double binomialPrice(OptionType type, double spot, double strike, double t, double rate,
                             double carry, double vol, int steps, bool american) noexcept
 {
@@ -37,45 +43,58 @@ inline double binomialPrice(OptionType type, double spot, double strike, double 
   {
     steps = 1;
   }
+
+  const double dt = t / steps;
   if (t <= 0.0 || vol <= 0.0)
   {
     const double fwd = spot * std::exp(carry * t);
-    return std::exp(-rate * t) * intrinsic(type, fwd, strike);
+    double value = std::exp(-rate * t) * intrinsic(type, fwd, strike);
+    if (american && t > 0.0)
+    {
+      for (int i = 0; i < steps; ++i)
+      {
+        const double s = i * dt;
+        value = std::max(value, std::exp(-rate * s) *
+                                    intrinsic(type, spot * std::exp(carry * s), strike));
+      }
+    }
+    return value;
   }
 
-  const double dt = t / steps;
   const double u = std::exp(vol * std::sqrt(dt));
   const double d = 1.0 / u;
   const double disc = std::exp(-rate * dt);
-  // Risk-neutral up-probability under cost-of-carry b. Clamp to [0,1] to stay
-  // well-defined if a coarse step makes the raw value drift slightly outside.
+  // Risk-neutral up-probability under cost-of-carry b.
   double p = (std::exp(carry * dt) - d) / (u - d);
-  if (p < 0.0)
+  // Also true for the NaN of a volatility so small that u == d.
+  const bool alongForward = !(p >= 0.0 && p <= 1.0);
+  if (alongForward)
   {
-    p = 0.0;
+    p = 1.0 / (1.0 + u);
   }
-  else if (p > 1.0)
-  {
-    p = 1.0;
-  }
+  // Price of the middle of the tree at step i.
+  const auto center = [&](int i)
+  { return alongForward ? spot * std::exp(carry * dt * i) : spot; };
 
-  // Terminal payoffs at expiry: spot * u^(2j-steps).
+  // Terminal payoffs at expiry: center * u^(2j-steps).
+  const double centerT = center(steps);
   std::vector<double> v(static_cast<size_t>(steps) + 1);
   for (int j = 0; j <= steps; ++j)
   {
-    const double sT = spot * std::pow(u, 2 * j - steps);
+    const double sT = centerT * std::pow(u, 2 * j - steps);
     v[static_cast<size_t>(j)] = intrinsic(type, sT, strike);
   }
 
-  // Backward induction. At step i the node j has spot * u^(2j-i).
+  // Backward induction. At step i the node j has center * u^(2j-i).
   for (int i = steps - 1; i >= 0; --i)
   {
+    const double centerI = center(i);
     for (int j = 0; j <= i; ++j)
     {
       double cont = disc * (p * v[static_cast<size_t>(j) + 1] + (1.0 - p) * v[static_cast<size_t>(j)]);
       if (american)
       {
-        const double sNode = spot * std::pow(u, 2 * j - i);
+        const double sNode = centerI * std::pow(u, 2 * j - i);
         cont = std::max(cont, intrinsic(type, sNode, strike));
       }
       v[static_cast<size_t>(j)] = cont;
@@ -216,12 +235,18 @@ inline double bawPrice(OptionType type, double spot, double strike, double t, do
   {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  if (t <= 0.0 || vol <= 0.0)
+  if (t <= 0.0)
   {
     return intrinsic(type, spot, strike);
   }
 
   const double euro = bsPrice(type, spot, strike, t, rate, carry, vol);
+  // An American option is worth at least the European one and an exercise now.
+  const double floor = std::max(euro, intrinsic(type, spot, strike));
+  if (vol <= 0.0)
+  {
+    return floor;
+  }
 
   if (detail::bawNeverExerciseEarly(type, rate, carry))
   {
@@ -229,8 +254,12 @@ inline double bawPrice(OptionType type, double spot, double strike, double t, do
   }
   if (detail::bawMayHaveTwoBoundaries(type, rate, carry))
   {
-    return std::max(euro, intrinsic(type, spot, strike));
+    return floor;
   }
+
+  // The formula overflows when vol^2 is close to 0.
+  const auto aboveFloor = [floor](double price)
+  { return std::isfinite(price) ? std::max(floor, price) : floor; };
 
   const double v2 = vol * vol;
   const double nn = 2.0 * carry / v2;
@@ -244,23 +273,22 @@ inline double bawPrice(OptionType type, double spot, double strike, double t, do
   {
     if (spot >= sk)
     {
-      // For equal negative rates near zero the solver tolerance can put
-      // the boundary slightly below where exercise beats the European value.
-      const double exercise = spot - strike;
-      return carry == rate ? std::max(euro, exercise) : exercise;
+      // The solver tolerance can put the boundary slightly below where
+      // exercise beats the European value.
+      return floor;
     }
     const double q2 = (-(nn - 1.0) + std::sqrt((nn - 1.0) * (nn - 1.0) + fmk)) / 2.0;
     const double a2 = (sk / q2) * (1.0 - carryDisc * normCdf(d1k));
-    return euro + a2 * std::pow(spot / sk, q2);
+    return aboveFloor(euro + a2 * std::pow(spot / sk, q2));
   }
 
   if (spot <= sk)
   {
-    return strike - spot;  // immediate exercise region
+    return floor;  // immediate exercise region
   }
   const double q1 = (-(nn - 1.0) - std::sqrt((nn - 1.0) * (nn - 1.0) + fmk)) / 2.0;
   const double a1 = -(sk / q1) * (1.0 - carryDisc * normCdf(-d1k));
-  return euro + a1 * std::pow(spot / sk, q1);
+  return aboveFloor(euro + a1 * std::pow(spot / sk, q1));
 }
 
 // The simulator exercises a call at or above this price, a put at or below it.

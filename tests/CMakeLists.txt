@@ -277,6 +277,7 @@ if(LRVX_ENABLE_BACKTEST)
   add_lrvx_test(test_solana_cp_ingest)
   add_lrvx_test(test_interactive_runner)
   add_lrvx_test(test_advanced_orders)
+  add_lrvx_test(test_trailing_stop_start)
   add_lrvx_test(test_mmap_bar_storage)
   add_lrvx_test(test_mmap_bar_writer)
   # Runs the built tool, through a POSIX shell.

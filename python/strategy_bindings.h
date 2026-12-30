@@ -61,6 +61,7 @@
 #include <memory_resource>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -3249,6 +3250,26 @@ struct PySymbol
   }
 };
 
+// The tick or the lot of a symbol: finite, inside the range of T, and still above
+// zero after it is stored as one.
+template <typename T>
+T symbolStep(double value, const char* argument, const char* kind)
+{
+  constexpr double kLimit =
+      -static_cast<double>(std::numeric_limits<int64_t>::min()) / T::Scale;
+  if (std::isfinite(value) && value < kLimit)
+  {
+    const T step = T::fromDouble(value);
+    if (step.raw() > 0)
+    {
+      return step;
+    }
+  }
+  std::ostringstream message;
+  message << "add_symbol: " << argument << " must be a positive " << kind << ", got " << value;
+  throw py::value_error(message.str());
+}
+
 PySymbol addPySymbol(SymbolRegistry& reg, const std::string& exchange, const std::string& symbol,
                      std::optional<double> tickSize, std::optional<double> lotSize,
                      const std::string& instrumentType, const std::optional<std::string>& underlying,
@@ -3260,17 +3281,12 @@ PySymbol addPySymbol(SymbolRegistry& reg, const std::string& exchange, const std
   info.symbol = symbol;
   if (tickSize)
   {
-    info.tickSize = Price::fromDouble(*tickSize);
+    info.tickSize = symbolStep<Price>(*tickSize, "tick_size", "price");
     info.tickSizeKnown = true;
   }
   if (lotSize)
   {
-    info.lotSize = Quantity::fromDouble(*lotSize);
-    if (info.lotSize.raw() <= 0)
-    {
-      throw py::value_error("add_symbol: lot_size must be a positive quantity, got " +
-                            std::to_string(*lotSize));
-    }
+    info.lotSize = symbolStep<Quantity>(*lotSize, "lot_size", "quantity");
   }
   info.type = parseInstrumentType(instrumentType);
   info.underlying = underlying;
@@ -3346,10 +3362,18 @@ inline void bindStrategy(py::module_& m)
            { return static_cast<int>(s.id); })
       .def("__index__", [](const PySymbol& s)
            { return static_cast<int>(s.id); })
+      // A symbol equals another one with the same id and an integer with the value
+      // of its id. is_operator gives NotImplemented for anything else, so Python
+      // asks the other object (a numpy array compares its elements) and then
+      // answers False.
       .def("__eq__", [](const PySymbol& a, const PySymbol& b)
-           { return a.id == b.id; })
+           { return a.id == b.id; }, py::is_operator())
+      .def("__eq__", [](const PySymbol& a, std::int64_t id)
+           { return static_cast<std::int64_t>(a.id) == id; }, py::arg().noconvert(), py::is_operator())
+      // The hash of the id as a Python int: a symbol and its id are equal, so
+      // they have to find the same entry of a dictionary.
       .def("__hash__", [](const PySymbol& s)
-           { return std::hash<uint32_t>{}(s.id); });
+           { return py::hash(py::int_(s.id)); });
 
   py::class_<SymbolRegistry>(m, "SymbolRegistry")
       .def(py::init<>())

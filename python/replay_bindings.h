@@ -18,11 +18,13 @@
 #include "row_blocks.h"
 #include "tape_aggregator_bindings.h"
 
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -774,6 +776,38 @@ class PyDataWriter
 {
   BinaryLogWriter _writer;
 
+  // ValueError unless the price and the quantity fit their fixed-point types and
+  // the side is 0 or 1. fromDouble() would turn a NaN into 0 and clamp the rest.
+  static void checkTrade(const char* function, double price, double qty, double side,
+                         std::optional<size_t> row = std::nullopt)
+  {
+    const auto refuse = [&](const char* what, double value)
+    {
+      std::ostringstream message;
+      message << function << ": " << what << ", got " << value;
+      if (row)
+      {
+        message << " in row " << *row;
+      }
+      throw py::value_error(message.str());
+    };
+    // Also false for a NaN.
+    const auto fits = [](double value, int64_t scale)
+    { return std::abs(value) < -static_cast<double>(std::numeric_limits<int64_t>::min()) / static_cast<double>(scale); };
+    if (!fits(price, lrvx::Price::Scale))
+    {
+      refuse("the price must be finite and fit Price", price);
+    }
+    if (!fits(qty, lrvx::Quantity::Scale))
+    {
+      refuse("the quantity must be finite and fit Quantity", qty);
+    }
+    if (side != 0.0 && side != 1.0)
+    {
+      refuse("the side must be 0 (buy) or 1 (sell)", side);
+    }
+  }
+
  public:
   PyDataWriter(const std::string& outputDir, uint64_t maxSegmentMb, uint8_t exchangeId,
                const std::string& compression)
@@ -782,8 +816,9 @@ class PyDataWriter
   }
 
   bool writeTrade(int64_t exchangeTsNs, int64_t recvTsNs, double price, double qty,
-                  uint64_t tradeId, uint32_t symbolId, uint8_t side)
+                  uint64_t tradeId, uint32_t symbolId, int64_t side)
   {
+    checkTrade("write_trade", price, qty, static_cast<double>(side));
     lrvx::replay::TradeRecord tr{};
     tr.exchange_ts_ns = exchangeTsNs;
     tr.recv_ts_ns = recvTsNs;
@@ -791,7 +826,7 @@ class PyDataWriter
     tr.qty_raw = lrvx::Quantity::fromDouble(qty).raw();
     tr.trade_id = tradeId;
     tr.symbol_id = symbolId;
-    tr.side = side;
+    tr.side = static_cast<uint8_t>(side);
     return _writer.writeTrade(tr);
   }
 
@@ -808,7 +843,8 @@ class PyDataWriter
                        py::array_t<double, py::array::c_style | py::array::forcecast> quantities,
                        py::array_t<uint64_t, py::array::c_style | py::array::forcecast> tradeIds,
                        py::array_t<uint32_t, py::array::c_style | py::array::forcecast> symbolIds,
-                       py::array_t<uint8_t, py::array::c_style | py::array::forcecast> sides)
+                       // Not uint8_t: numpy would turn 256 into 0 before the check.
+                       py::array_t<double, py::array::c_style | py::array::forcecast> sides)
   {
     size_t n = exchangeTsNs.size();
     if (recvTsNs.size() != static_cast<py::ssize_t>(n) ||
@@ -834,6 +870,11 @@ class PyDataWriter
     uint64_t written = 0;
     {
       py::gil_scoped_release release;
+      // All rows first, so that nothing is written when one of them is wrong.
+      for (size_t i = 0; i < n; ++i)
+      {
+        checkTrade("write_trades", px[i], qt[i], sd[i], i);
+      }
       for (size_t i = 0; i < n; ++i)
       {
         lrvx::replay::TradeRecord tr{};
@@ -843,7 +884,7 @@ class PyDataWriter
         tr.qty_raw = lrvx::Quantity::fromDouble(qt[i]).raw();
         tr.trade_id = tid[i];
         tr.symbol_id = sid[i];
-        tr.side = sd[i];
+        tr.side = static_cast<uint8_t>(sd[i]);
         if (_writer.writeTrade(tr))
         {
           ++written;
@@ -944,16 +985,94 @@ class PyDataWriter
     return written;
   }
 
+  // An argument of write_book / write_books as an array of T. numpy converts a plain
+  // array or a list to a record by putting each value into every field, so the names
+  // have to match before it does. An empty array has no value to misplace and is taken
+  // with any dtype.
+  template <typename T>
+  using RecordArray = py::array_t<T, py::array::c_style | py::array::forcecast>;
+
+  template <typename T>
+  static RecordArray<T> recordsArg(const char* function, const char* argument,
+                                   const py::object& value)
+  {
+    const py::object needed = py::dtype::of<T>().attr("names");
+    const auto hasFields = [&](const py::handle& dtype)
+    {
+      return py::object(dtype.attr("names")).equal(needed);
+    };
+    const auto refuse = [&](const std::string& got)
+    {
+      return py::type_error(std::string(function) + ": " + argument + " is " + got +
+                            "; it takes a structured array with the fields " +
+                            std::string(py::str(needed)) + ", in this order");
+    };
+
+    if (py::isinstance<py::tuple>(value))
+    {
+      // numpy reads a tuple as one record.
+      if (py::len(value) == 0)
+      {
+        return RecordArray<T>(0);
+      }
+      if (py::len(value) != py::len(needed))
+      {
+        throw refuse("a tuple of " + std::to_string(py::len(value)));
+      }
+    }
+    else if (py::isinstance<py::list>(value))
+    {
+      // A list of records or of whole tuples keeps its values apart.
+      std::size_t index = 0;
+      for (const py::handle item : value)
+      {
+        const bool record =
+            py::isinstance<py::tuple>(item)
+                ? py::len(item) == py::len(needed)
+                : py::hasattr(item, "dtype") && hasFields(py::object(item.attr("dtype")));
+        if (!record)
+        {
+          throw refuse("a list whose item " + std::to_string(index) + " is " +
+                       std::string(py::str(py::repr(item))));
+        }
+        ++index;
+      }
+    }
+    else
+    {
+      const py::array array = py::array::ensure(value);
+      if (!array)
+      {
+        throw refuse("of type " + std::string(py::str(py::type::of(value).attr("__name__"))));
+      }
+      if (array.size() == 0)
+      {
+        return RecordArray<T>(0);
+      }
+      if (!hasFields(array.dtype()))
+      {
+        throw refuse("an array of dtype " + std::string(py::str(array.dtype())));
+      }
+    }
+
+    // ensure() clears numpy's own error; the reason that matters is the dtype.
+    auto records = RecordArray<T>::ensure(value);
+    if (!records)
+    {
+      throw refuse("not convertible: a value does not fit its field");
+    }
+    return records;
+  }
+
   // Single book write. `bids`/`asks` are structured arrays with PyLevel
   // dtype (price_raw, qty_raw, side); None is no levels. `side` is
   // ignored on write — bid/ask is determined by which array a level is
   // in. `updateType` is the record byte (0 snapshot, 1 delta, 2 top) and
   // decides when given; `isSnapshot` is the older two-way form. Returns
   // True iff the write succeeded.
-  using LevelArray = py::array_t<PyLevel, py::array::c_style | py::array::forcecast>;
   bool writeBook(int64_t exchangeTsNs, int64_t recvTsNs, int64_t seq,
                  uint32_t symbolId, bool isSnapshot,
-                 std::optional<LevelArray> bidsArg, std::optional<LevelArray> asksArg,
+                 const py::object& bidsArg, const py::object& asksArg,
                  std::optional<int> updateType)
   {
     uint8_t type = isSnapshot ? 0 : 1;
@@ -971,8 +1090,13 @@ class PyDataWriter
       }
       type = static_cast<uint8_t>(*updateType);
     }
-    const LevelArray bids = bidsArg ? *bidsArg : LevelArray(0);
-    const LevelArray asks = asksArg ? *asksArg : LevelArray(0);
+    const auto levelsArg = [](const char* argument, const py::object& value)
+    {
+      return value.is_none() ? RecordArray<PyLevel>(0)
+                             : recordsArg<PyLevel>("write_book", argument, value);
+    };
+    const RecordArray<PyLevel> bids = levelsArg("bids", bidsArg);
+    const RecordArray<PyLevel> asks = levelsArg("asks", asksArg);
     auto n_bids = static_cast<uint32_t>(bids.size());
     auto n_asks = static_cast<uint32_t>(asks.size());
 
@@ -1008,9 +1132,10 @@ class PyDataWriter
   // per event by header.level_offset / bid_count / ask_count. Round-trip
   // with DataReader.read_book_updates(): event_type is its record byte
   // (0 snapshot, 1 delta, 2 top). Returns count successfully written.
-  uint64_t writeBooks(py::array_t<PyBookUpdateHeader, py::array::c_style | py::array::forcecast> headers,
-                      py::array_t<PyLevel, py::array::c_style | py::array::forcecast> levels)
+  uint64_t writeBooks(const py::object& headersArg, const py::object& levelsArg)
   {
+    const auto headers = recordsArg<PyBookUpdateHeader>("write_books", "headers", headersArg);
+    const auto levels = recordsArg<PyLevel>("write_books", "levels", levelsArg);
     const auto n_events = static_cast<uint64_t>(headers.size());
     const auto* h = headers.data();
     const auto* lv = levels.data();
@@ -1581,7 +1706,9 @@ inline void bindReplay(py::module_& m)
            py::arg("price"), py::arg("qty"),
            py::arg("trade_id"), py::arg("symbol_id"), py::arg("side"))
       .def("write_book", &PyDataWriter::writeBook,
-           "Write a single book update. bids/asks are PyLevel structured arrays. "
+           "Write a single book update. bids/asks are PyLevel structured arrays: "
+           "price_raw and qty_raw are int64 at 1e8, side is ignored. An array "
+           "with other fields raises TypeError and writes nothing. "
            "update_type is the record byte read_book_updates returns (0 snapshot, "
            "1 delta, 2 top) and decides when given; is_snapshot is the older "
            "two-way form.",
@@ -1594,7 +1721,8 @@ inline void bindReplay(py::module_& m)
            "event_type is its record byte (0 snapshot, 1 delta, 2 top). "
            "MergedTapeReader.read_books rows carry frame types (2, 3, 6) and "
            "need mapping first. ValueError, with nothing written, for any other "
-           "event_type and for a row whose levels reach past the end of levels.",
+           "event_type and for a row whose levels reach past the end of levels. "
+           "An array with other fields raises TypeError and writes nothing.",
            py::arg("headers"), py::arg("levels"))
       .def("write_trades", &PyDataWriter::writeTrades,
            "Write trades from numpy arrays (vectorized). Returns number of trades written.",

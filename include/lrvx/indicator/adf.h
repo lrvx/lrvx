@@ -1,9 +1,11 @@
 #pragma once
 
 #include <algorithm>
-#include <cassert>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -30,9 +32,11 @@ namespace lrvx::indicator
 //   test_stat = β / SE(β) for the coefficient on y[t-1] in the regression
 //      Δy[t] = α + δ*t + β*y[t-1] + Σ γ_i * Δy[t-i] + ε
 //   used_lag = lag chosen via AIC over [0 .. max_lag]
-//   p_value  = approximate, via MacKinnon (1996) asymptotic critical values.
-//              For more precision, compare test_stat to the published critical
-//              values directly.
+//   p_value  = asymptotic, from the response surface of MacKinnon (1994), the
+//              one statsmodels uses.
+//
+// The answer does not depend on the unit of the series, and with a constant in
+// the regression not on its level either.
 //
 // Inherently batch over a window — no streaming variant.
 
@@ -72,10 +76,19 @@ struct AdfResult
 namespace detail
 {
 
+[[noreturn]] inline void throwSingular()
+{
+  throw lrvx::LrvxError("E_ADF_004",
+                        "adf: singular regression matrix; input may be constant or degenerate.");
+}
+
 // OLS via normal equations: solve (X^T X) β = X^T y, return β plus the
 // residual sum-of-squares and the diagonal of (X^T X)^{-1} for SE estimates.
 //
 // Uses Gauss-Jordan elimination on the augmented (X^T X | I | X^T y) matrix.
+// Every column of X is divided by its length first, so that one relative limit
+// tells a singular matrix whatever the size of the data; beta and covDiag are
+// given back for the columns as they came.
 struct OlsFit
 {
   std::vector<double> beta;     // size k
@@ -85,9 +98,27 @@ struct OlsFit
   size_t k;                     // number of regressors
 };
 
-inline OlsFit olsFit(const std::vector<double>& X, size_t n, size_t k,
-                     const std::vector<double>& y)
+inline OlsFit olsFit(std::vector<double> X, size_t n, size_t k, const std::vector<double>& y)
 {
+  std::vector<double> length(k, 0.0);
+  for (size_t a = 0; a < k; ++a)
+  {
+    double sumSq = 0.0;
+    for (size_t i = 0; i < n; ++i)
+    {
+      sumSq += X[i * k + a] * X[i * k + a];
+    }
+    length[a] = std::sqrt(sumSq);
+    if (length[a] == 0.0)
+    {
+      throwSingular();
+    }
+    for (size_t i = 0; i < n; ++i)
+    {
+      X[i * k + a] /= length[a];
+    }
+  }
+
   // X is row-major n x k. y is size n.
   std::vector<double> XtX(k * k, 0.0);
   std::vector<double> Xty(k, 0.0);
@@ -104,6 +135,10 @@ inline OlsFit olsFit(const std::vector<double>& X, size_t n, size_t k,
       }
     }
   }
+
+  // The columns have length 1, so a pivot is the part of a column, squared, that
+  // the columns before it do not explain.
+  constexpr double kSingular = 1e-13;
 
   // Augment [XtX | I] and run Gauss-Jordan to invert.
   std::vector<double> aug(k * (2 * k), 0.0);
@@ -130,11 +165,9 @@ inline OlsFit olsFit(const std::vector<double>& X, size_t n, size_t k,
         pivot = r;
       }
     }
-    if (best < 1e-14)
+    if (best < kSingular)
     {
-      throw lrvx::LrvxError(
-          "E_ADF_004",
-          "adf: singular regression matrix; input may be constant or degenerate.");
+      throwSingular();
     }
     if (pivot != col)
     {
@@ -196,6 +229,12 @@ inline OlsFit olsFit(const std::vector<double>& X, size_t n, size_t k,
     }
     double r = y[i] - pred;
     rss += r * r;
+  }
+
+  for (size_t i = 0; i < k; ++i)
+  {
+    beta[i] /= length[i];
+    covDiag[i] /= length[i] * length[i];
   }
 
   return OlsFit{std::move(beta), std::move(covDiag), rss, n, k};
@@ -273,67 +312,111 @@ inline bool buildAdfRegression(std::span<const double> x, size_t lag, size_t max
     }
   }
 
-  outFit = olsFit(X, n, k, y);
+  outFit = olsFit(std::move(X), n, k, y);
   return true;
 }
 
-// MacKinnon (1996) asymptotic critical values for ADF test.
-// Rows: regression type. Columns: probability levels in `adfPLevels`.
-inline const std::vector<double>& adfPLevels()
-{
-  static const std::vector<double> v = {0.01, 0.025, 0.05, 0.10, 0.50, 0.90, 0.95, 0.975, 0.99};
-  return v;
-}
-
-inline const std::vector<double>& adfCritValues(AdfRegression reg)
-{
-  // Asymptotic critical values from MacKinnon (1996).
-  // Index aligned with adfPLevels().
-  static const std::vector<double> none = {-2.566, -2.260, -1.941, -1.617, -0.443,
-                                           0.911, 1.282, 1.645, 2.054};
-  static const std::vector<double> constant = {-3.430, -3.119, -2.861, -2.567, -1.617,
-                                               -0.260, 0.058, 0.330, 0.601};
-  static const std::vector<double> ct = {-3.958, -3.658, -3.410, -3.121, -2.181,
-                                         -0.861, -0.571, -0.314, -0.040};
-
-  switch (reg)
-  {
-    case AdfRegression::None:
-      return none;
-    case AdfRegression::Constant:
-      return constant;
-    case AdfRegression::ConstantTrend:
-      return ct;
-  }
-  return constant;
-}
-
-// Map test statistic to p-value via piecewise-linear interpolation against
-// MacKinnon's asymptotic critical-value table. Monotonic in the statistic.
+// Asymptotic p-value of the statistic for one series (N = 1): the normal CDF of a
+// polynomial in the statistic, one for the left tail and one for the rest.
+// J. G. MacKinnon, "Approximate Asymptotic Distribution Functions for Unit-Root
+// and Cointegration Tests", Journal of Business & Economic Statistics 12 (1994),
+// tables 3 and 4.
 inline double adfPValue(double tau, AdfRegression reg)
 {
-  const auto& probs = adfPLevels();
-  const auto& crits = adfCritValues(reg);
-  assert(probs.size() == crits.size());
+  struct Surface
+  {
+    double min;       // below it p is 0
+    double leftTail;  // up to it the polynomial for small p is used
+    double max;       // above it p is 1
+    std::array<double, 3> small;
+    std::array<double, 4> large;
+  };
+  static constexpr Surface kNone{-19.04,
+                                 -1.04,
+                                 std::numeric_limits<double>::infinity(),
+                                 {0.6344, 1.2378, 0.032496},
+                                 {0.4797, 0.93557, -0.06999, 0.033066}};
+  static constexpr Surface kConstant{-18.83,
+                                     -1.61,
+                                     2.74,
+                                     {2.1659, 1.4412, 0.038269},
+                                     {1.7339, 0.93202, -0.12745, -0.010368}};
+  static constexpr Surface kTrend{-16.18,
+                                  -2.89,
+                                  0.7,
+                                  {3.2512, 1.6047, 0.049588},
+                                  {2.5261, 0.61654, -0.37956, -0.060285}};
 
-  if (tau <= crits.front())
+  const Surface& f = reg == AdfRegression::None            ? kNone
+                     : reg == AdfRegression::ConstantTrend ? kTrend
+                                                           : kConstant;
+  if (tau > f.max)
   {
-    return probs.front();
+    return 1.0;
   }
-  if (tau >= crits.back())
+  if (tau < f.min)
   {
-    return probs.back();
+    return 0.0;
   }
+  const double z =
+      tau <= f.leftTail
+          ? f.small[0] + tau * (f.small[1] + tau * f.small[2])
+          : f.large[0] + tau * (f.large[1] + tau * (f.large[2] + tau * f.large[3]));
+  return 0.5 * std::erfc(-z / std::numbers::sqrt2);
+}
 
-  for (size_t i = 1; i < crits.size(); ++i)
+// The series the regression is run on. With a constant in the regression the
+// level does not matter, so the first value is taken off before anything is
+// squared: a price that is large against its own moves would lose its digits
+// there. The result is then scaled by a power of two, which is exact, to around
+// 1. The statistic is the same for every scale, but the squares of very small or
+// very large numbers do not fit a double.
+//
+// `rounding` is what the rounding of the input can put into one step of it. A
+// regression that leaves no more than that has nothing to test: the series is a
+// straight line, or follows its own past exactly.
+struct AdfSeries
+{
+  std::vector<double> values;
+  double rounding;
+};
+
+inline AdfSeries adfNormalize(std::span<const double> x, AdfRegression reg)
+{
+  std::vector<double> z(x.begin(), x.end());
+  if (std::all_of(z.begin(), z.end(), [&](double v)
+                  { return v == z.front(); }))
   {
-    if (tau <= crits[i])
+    throwSingular();
+  }
+  double largestInput = 0.0;
+  for (double v : z)
+  {
+    largestInput = std::max(largestInput, std::abs(v));
+  }
+  double rounding = 8.0 * std::numeric_limits<double>::epsilon() * largestInput;
+  if (reg != AdfRegression::None)
+  {
+    for (double& v : z)
     {
-      double w = (tau - crits[i - 1]) / (crits[i] - crits[i - 1]);
-      return probs[i - 1] + w * (probs[i] - probs[i - 1]);
+      v -= x.front();
     }
   }
-  return probs.back();
+  double largest = 0.0;
+  for (double v : z)
+  {
+    largest = std::max(largest, std::abs(v));
+  }
+  if (std::isfinite(largest))
+  {
+    const int exponent = std::ilogb(largest);
+    for (double& v : z)
+    {
+      v = std::scalbn(v, -exponent);
+    }
+    rounding = std::scalbn(rounding, -exponent);
+  }
+  return {std::move(z), rounding};
 }
 
 }  // namespace detail
@@ -357,6 +440,8 @@ inline AdfResult adf(std::span<const double> x, size_t max_lag,
     }
   }
 
+  const detail::AdfSeries series = detail::adfNormalize(x, reg);
+
   // AIC-based lag selection over [0 .. max_lag]. Pick the lag minimising AIC.
   size_t bestLag = 0;
   double bestAic = std::numeric_limits<double>::infinity();
@@ -368,15 +453,15 @@ inline AdfResult adf(std::span<const double> x, size_t max_lag,
   {
     detail::OlsFit fit;
     size_t betaIdx = 0;
-    if (!detail::buildAdfRegression(x, lag, max_lag, reg, fit, betaIdx))
+    if (!detail::buildAdfRegression(series.values, lag, max_lag, reg, fit, betaIdx))
     {
       break;
     }
-    // AIC = n * ln(rss/n) + 2*k.
-    if (fit.rss <= 0.0)
+    if (fit.rss <= static_cast<double>(fit.n) * series.rounding * series.rounding)
     {
-      continue;
+      detail::throwSingular();
     }
+    // AIC = n * ln(rss/n) + 2*k.
     double aic = static_cast<double>(fit.n) * std::log(fit.rss / static_cast<double>(fit.n)) +
                  2.0 * static_cast<double>(fit.k);
     if (aic < bestAic)

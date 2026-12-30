@@ -3738,8 +3738,8 @@ A strategy that prices an exit from its fill, such as a take-profit at `entry * 
 result to the tick before sending it: `round(entry * 1.005 / tick) * tick`, with `tick` read from
 `Symbol.tick_size` in Python.
 
-Prices the simulator computes itself -- a fill moved by a slippage model, a percentage trailing
-trigger -- are snapped onto the tick against the strategy instead.
+Prices the simulator computes itself -- a fill moved by a slippage model, the trigger of a trailing
+stop -- are snapped onto the tick against the strategy instead.
 
 Details and the exact bounds: [SimulatedExecutor](../reference/api/backtest/simulated_executor.md#execution-logic),
 [Queue simulation](../reference/api/backtest/queue_simulation.md#bar-data),
@@ -4669,7 +4669,9 @@ SELL TP fires when `price >= trigger` (lock profit on a long); BUY TP fires when
 
 ## Trailing stops
 
-SELL trailing trigger follows price up; when price drops to trigger, the order executes.
+SELL trailing trigger follows price up; when price drops to trigger, the order executes. A BUY is the mirror image: its trigger follows price down, and the order executes when price rises to it.
+
+In a backtest a trailing stop sent before the first price, from `on_start` for example, starts from the first trade or bar.
 
 === "Python"
 
@@ -8478,7 +8480,7 @@ Surface: 120 classes, 87 functions, 62 constants.
 - `hurst_dfa(returns: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], scales: typing.Any = None) -> float` — Hurst exponent via Detrended Fluctuation Analysis on a series of returns (NOT prices). H ≈ 0.5 random, H > 0.5 persistent / trending, H < 0.5 anti-persistent / mean-reverting. If `scales` is None, uses a log-spaced default grid from 4 to N/4. Returns NaN if input is too short (< 32) or degenerate.
 - `i256_roundtrip(value: int) -> int`
 - `implied_percentile_in_cone(realized_samples: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], implied_vol: typing.SupportsFloat | typing.SupportsIndex) -> float` — Fraction of realized-vol samples at or below implied_vol (0..1). High = options rich vs realized history; low = cheap. NaN on empty samples.
-- `implied_vol(option_type: OptionType, price: typing.SupportsFloat | typing.SupportsIndex, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> dict` — Implied volatility from an option price via Newton-Raphson with bracketed bisection fallback. Returns dict(vol, converged, iterations); vol is NaN and converged False when the price violates no-arbitrage bounds.
+- `implied_vol(option_type: OptionType, price: typing.SupportsFloat | typing.SupportsIndex, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> dict` — Implied volatility from an option price via Newton-Raphson with bracketed bisection fallback. Returns dict(vol, converged, iterations); vol is NaN and converged False when the price violates no-arbitrage bounds, or when it does not depend on the volatility and many volatilities fit it.
 - `inspect(data_dir: str) -> dict` — Inspect a data directory and return summary statistics
 - `kama(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 10) -> numpy.typing.NDArray[numpy.float64]`
 - `kurtosis(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
@@ -8924,11 +8926,11 @@ Returns the same nanoseconds every call. Useful as a baseline.
 - `current_segment_path(self) -> str`
 - `flush(self) -> None`
 - `stats(self) -> dict`
-- `write_book(self, exchange_ts_ns: typing.SupportsInt | typing.SupportsIndex, recv_ts_ns: typing.SupportsInt | typing.SupportsIndex, seq: typing.SupportsInt | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, is_snapshot: bool = False, bids: typing.Annotated[numpy.typing.ArrayLike, ...] | None = None, asks: typing.Annotated[numpy.typing.ArrayLike, ...] | None = None, update_type: typing.SupportsInt | typing.SupportsIndex | None = None) -> bool`
-- `write_books(self, headers: typing.Annotated[numpy.typing.ArrayLike, ...], levels: typing.Annotated[numpy.typing.ArrayLike, ...]) -> int`
+- `write_book(self, exchange_ts_ns: typing.SupportsInt | typing.SupportsIndex, recv_ts_ns: typing.SupportsInt | typing.SupportsIndex, seq: typing.SupportsInt | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, is_snapshot: bool = False, bids: typing.Any = None, asks: typing.Any = None, update_type: typing.SupportsInt | typing.SupportsIndex | None = None) -> bool`
+- `write_books(self, headers: typing.Any, levels: typing.Any) -> int`
 - `write_option_quotes(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], mark_prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], index_prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], ivs: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], open_interest: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], bid_prices: typing.Any = None, ask_prices: typing.Any = None, underlying_prices: typing.Any = None, bid_sizes: typing.Any = None, ask_sizes: typing.Any = None, bid_ivs: typing.Any = None, ask_ivs: typing.Any = None) -> int`
 - `write_trade(self, exchange_ts_ns: typing.SupportsInt | typing.SupportsIndex, recv_ts_ns: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, trade_id: typing.SupportsInt | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, side: typing.SupportsInt | typing.SupportsIndex) -> bool`
-- `write_trades(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], trade_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], sides: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8]) -> int`
+- `write_trades(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], trade_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], sides: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> int`
 
 ### `class DeltaBookEncoder`
 
@@ -10856,7 +10858,9 @@ engine.resample("BTC_1M", "BTC_1H", "1h")
 | `target` | `str` | Name of the resampled symbol |
 | `interval` | `str` | Bucket size — number plus `s`, `m`, `h` or `d` |
 
-An unknown unit raises `LrvxError(code="E_TIME_001")`.
+An unknown unit, a missing number, zero, a negative number and an interval longer than
+64-bit nanoseconds can hold raise `LrvxError(code="E_TIME_001")`. No symbol is added then,
+and one that is already named `target` keeps its bars.
 
 ### Running
 
@@ -11042,11 +11046,13 @@ btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
 | `tick_size_declared(symbol)` | `bool` | Whether order prices on the symbol are checked against it |
 | `lot_size(symbol)` | `float \| None` | The quantity step the entry holds now, `None` when it declares none |
 
-`tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01.
+`tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01. A `tick_size` that is not a finite number above zero, or that rounds to zero as a `Price` (below 0.000000005), raises `ValueError`, and the symbol is not registered.
 
 The three getters take a `Symbol` or its id and read the current registry entry. They reflect a tick or lot a connector applies later. `tick_size(symbol)` is 0.01 with `tick_size_declared(symbol)` `False` for a symbol registered without a tick. An unregistered id raises `ValueError`.
 
-`lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. A `lot_size` that is not positive raises `ValueError`.
+A `Symbol` equals another `Symbol` with the same id and an integer with the value of its id, so `trade.symbol == btc` works, and a dictionary with ids as keys can be read with a `Symbol` and the other way round. It does not equal a name: two exchanges can have the same one. Compared with a numpy array of ids it gives an array of booleans.
+
+`lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. The same values are refused for a `lot_size`.
 
 Options require `strike`, `expiry_ns`, and `option_type`. Supplying `strike`
 or `option_type` for another instrument raises `ValueError`. A future, such
@@ -12041,7 +12047,7 @@ result = lrvx.autocorrelation(closes, window=100, lag=1)
 
 ### `adf(input, max_lag=4, regression='c') -> dict`
 
-Augmented Dickey-Fuller unit-root test. `regression` selects the deterministic terms. Returns `test_stat`, `p_value`, `used_lag`.
+Augmented Dickey-Fuller unit-root test. `regression` selects the deterministic terms. Returns `test_stat`, `p_value`, `used_lag`. The p-value is the asymptotic one of MacKinnon (1994), as in `statsmodels`. Multiplying the series by a number does not change the answer, and with `'c'` or `'ct'` adding one does not either.
 
 ```python
 result = lrvx.adf(spread, max_lag=4)
@@ -13447,7 +13453,9 @@ one. Use `BinaryLogRecorderHook` for those.
 
 #### `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side) -> bool`
 
-Write a single trade. Returns `True` on success.
+Write a single trade. Returns `True` on success. `side` is `0` (buy) or `1` (sell). Another
+side, and a price or a quantity that is NaN, infinite or too large for `Price` or `Quantity`,
+raises `ValueError`. A negative price is allowed.
 
 ```python
 writer.write_trade(
@@ -13463,7 +13471,9 @@ writer.write_trade(
 
 #### `write_trades(exchange_ts_ns, recv_ts_ns, prices, quantities, trade_ids, symbol_ids, sides) -> int`
 
-Vectorized write from numpy arrays. Returns number of trades written.
+Vectorized write from numpy arrays. Returns number of trades written. A value that
+`write_trade` refuses raises `ValueError` with the number of its row, counted from 0, and
+nothing is written.
 
 ```python
 count = writer.write_trades(
@@ -13479,14 +13489,28 @@ count = writer.write_trades(
 
 #### `write_book(exchange_ts_ns, recv_ts_ns, seq, symbol_id, is_snapshot=False, bids=None, asks=None, update_type=None) -> bool`
 
-Write a single book update. `bids` and `asks` are `PyLevel` structured arrays;
-`None` writes no levels on that side. `update_type` is the record byte that
+Write a single book update. `bids` and `asks` are [`PyLevel`](#pylevel-dtype)
+structured arrays; `None` writes no levels on that side. Prices and quantities
+are integers at 10^8, and `side` is ignored, since the argument says it. An array
+without exactly these fields, such as an `(n, 2)` array of prices and quantities,
+raises `TypeError` and writes nothing. `update_type` is the record byte that
 `read_book_updates()` returns in `event_type`: `0` snapshot, `1` delta, `2`
 top-of-book. When given it decides the type; `is_snapshot` is the older
 two-way form, and `is_snapshot=True` with an `update_type` other than `0`
 raises `ValueError`.
 
 ```python
+LEVEL = np.dtype([('price_raw', 'i8'), ('qty_raw', 'i8'), ('side', 'u1')])
+
+def as_levels(prices, quantities):
+    levels = np.zeros(len(prices), dtype=LEVEL)
+    levels['price_raw'] = np.rint(np.asarray(prices) * 1e8)
+    levels['qty_raw'] = np.rint(np.asarray(quantities) * 1e8)
+    return levels
+
+bid_levels = as_levels([99.99, 99.98], [1.5, 4.0])
+ask_levels = as_levels([100.01, 100.02], [2.0, 3.5])
+
 writer.write_book(
     exchange_ts_ns=1704067200_000_000_000,
     recv_ts_ns=1704067200_001_000_000,
@@ -13502,8 +13526,8 @@ writer.write_book(
     recv_ts_ns=1704067200_002_000_000,
     seq=43,
     symbol_id=1,
-    bids=best_bid,
-    asks=best_ask,
+    bids=bid_levels[:1],
+    asks=ask_levels[:1],
     update_type=2,  # a top: one level per side
 )
 ```
@@ -13516,7 +13540,8 @@ lossless: `event_type` is the record byte, `0` snapshot, `1` delta, `2` top.
 Rows from `MergedTapeReader.read_books()` carry frame types (`2`, `3`, `6`) in
 the same field and need mapping first. A row with `event_type` above `2`,
 or one whose levels reach past the end of `levels`, raises `ValueError` before
-anything is written.
+anything is written, and `headers` or `levels` without the fields of
+`PyBookUpdateHeader` and `PyLevel` raise `TypeError`.
 
 #### `write_option_quotes(exchange_ts_ns, recv_ts_ns, mark_prices, index_prices, ivs, open_interest, symbol_ids, bid_prices=None, ask_prices=None, underlying_prices=None, bid_sizes=None, ask_sizes=None, bid_ivs=None, ask_ivs=None) -> int`
 

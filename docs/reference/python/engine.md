@@ -80,7 +80,9 @@ engine.resample("BTC_1M", "BTC_1H", "1h")
 | `target` | `str` | Name of the resampled symbol |
 | `interval` | `str` | Bucket size — number plus `s`, `m`, `h` or `d` |
 
-An unknown unit raises `LrvxError(code="E_TIME_001")`.
+An unknown unit, a missing number, zero, a negative number and an interval longer than
+64-bit nanoseconds can hold raise `LrvxError(code="E_TIME_001")`. No symbol is added then,
+and one that is already named `target` keeps its bars.
 
 ### Running
 

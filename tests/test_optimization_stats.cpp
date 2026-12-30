@@ -544,7 +544,33 @@ TEST_F(OptimizationStatsTest, PermutationTestMatchesSharedImplementation)
   const double pValue = MockStats::permutationTest(group1, group2, 2000);
   EXPECT_DOUBLE_EQ(pValue, stats::permutationTest(group1.data(), group1.size(), group2.data(),
                                                   group2.size(), 2000));
-  EXPECT_DOUBLE_EQ(pValue, 686.0 / 2001.0);
+  EXPECT_DOUBLE_EQ(pValue, 743.0 / 2001.0);
+}
+
+// Trades that end at a fixed take profit or stop loss: many splits have the same
+// difference on paper, and their sums differ in the last digit.
+TEST_F(OptimizationStatsTest, PermutationTestCountsResultsThatAreEqualButForRounding)
+{
+  for (double unit : {1.0, 10.0, 0.1, 1e-6, 1e9})
+  {
+    std::vector<double> group1(20, 1.7 * unit);
+    std::vector<double> group2(20, 1.7 * unit);
+    std::fill(group2.begin() + 16, group2.end(), -1.1 * unit);
+    // The exact value is 2 * C(20,4) / C(40,4) = 0.1060.
+    EXPECT_NEAR(stats::permutationTest(group1.data(), 20, group2.data(), 20, 10000), 0.1060, 0.01)
+        << unit;
+  }
+}
+
+// The observed difference is 0, so every split is at least as large.
+TEST_F(OptimizationStatsTest, PermutationTestOfEqualGroupsIsOne)
+{
+  for (double unit : {1.0, 0.1, 1e-6})
+  {
+    const std::vector<double> group1 = {0.1 * unit, 0.2 * unit, 0.3 * unit};
+    const std::vector<double> group2 = {0.3 * unit, 0.2 * unit, 0.1 * unit};
+    EXPECT_DOUBLE_EQ(stats::permutationTest(group1.data(), 3, group2.data(), 3, 1000), 1.0) << unit;
+  }
 }
 
 TEST_F(OptimizationStatsTest, BootstrapCIIsTheSameWithEveryLibrary)

@@ -58,7 +58,9 @@ SELL TP fires when `price >= trigger` (lock profit on a long); BUY TP fires when
 
 ## Trailing stops
 
-SELL trailing trigger follows price up; when price drops to trigger, the order executes.
+SELL trailing trigger follows price up; when price drops to trigger, the order executes. A BUY is the mirror image: its trigger follows price down, and the order executes when price rises to it.
+
+In a backtest a trailing stop sent before the first price, from `on_start` for example, starts from the first trade or bar.
 
 === "Python"
 

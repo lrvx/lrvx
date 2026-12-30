@@ -76,9 +76,15 @@ result["converged"]  # True
 result["iterations"] # iterations used
 ```
 
-When the quoted price breaks no-arbitrage bounds (below intrinsic or above the asset
-value), `converged` is `False` and `vol` is `NaN`. Check `converged` before using the
-result.
+`converged` is `False` and `vol` is `NaN` for two reasons:
+
+- The quoted price breaks the no-arbitrage bounds: it is below the discounted intrinsic
+  value of the forward, or not below the discounted asset value (call) or strike (put).
+- The price does not depend on the volatility. Deep in the money, a call with spot 200 and
+  strike 100 costs 100 at any volatility up to about 28%, so no single one is implied.
+
+Check `converged` before using the result. The volatility has no upper limit: shortly
+before expiry a real quote can need more than 1000%.
 
 ## American options (early exercise)
 
@@ -114,6 +120,10 @@ both boundaries.
 ```python
 amer = lrvx.baw_price(lrvx.OptionType.PUT, spot=100, strike=100, t=1.0, vol=0.30, rate=0.08)
 ```
+
+Both prices are never below the value of exercising now, and `baw_price` is never below
+`bs_price`, also at `vol=0`. When the volatility is too small against `carry` for the usual
+tree, `binomial_price` builds the tree along the forward price.
 
 A finer tree is more accurate but slower; BAW trades a small approximation error for
 speed. Pick the lattice when you need a reference value, BAW when you need many prices.

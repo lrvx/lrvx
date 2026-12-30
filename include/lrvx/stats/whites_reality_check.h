@@ -29,13 +29,15 @@
 //   4. For sample b, compute V_n^b = sqrt(T) * max_k (f_k_b - f_k).
 //      Subtracting f_k recentres the bootstrap distribution under the
 //      null hypothesis of zero mean.
-//   5. p-value = #{V_n^b >= V_n} / B.
+//   5. p-value = #{V_n^b >= V_n} / B. A V_n^b that is below V_n only by
+//      rounding counts too.
 //
 // avg_block_size <= 0 → auto: sqrt(T) heuristic.
 //
 // A NaN or an infinite return or avg_block_size throws LrvxError E_VAL_002.
 
 #include "lrvx/stats/require_finite.h"
+#include "lrvx/stats/resampling.h"
 
 #include <cmath>
 #include <cstddef>
@@ -96,6 +98,7 @@ inline WhitesRealityCheckResult whitesRealityCheck(
     }
   }
   const double V_n = sqrtT * observedBest;
+  const double atLeast = observedBest - detail::meanTolerance(returns, K * T);
 
   // Stationary bootstrap. Mean block length L; per-step probability
   // of starting a new block is q = 1/L.
@@ -147,8 +150,8 @@ inline WhitesRealityCheckResult whitesRealityCheck(
         V_b = recentred;
       }
     }
-    const double V_n_b = sqrtT * V_b;
-    if (V_n_b >= V_n)
+    // V_n^b and V_n without their common factor sqrt(T).
+    if (V_b >= atLeast)
     {
       ++extreme;
     }

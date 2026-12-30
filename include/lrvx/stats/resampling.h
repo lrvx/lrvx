@@ -64,11 +64,25 @@ inline double meanOf(const double* data, std::size_t n)
   }
   return sum / static_cast<double>(n);
 }
+
+// Two means that are equal on paper can differ in the last digits, because their
+// sums were added up in another order. Differences up to this size are rounding.
+// It follows the size of the data, so the unit of the data changes nothing.
+inline double meanTolerance(const double* data, std::size_t n)
+{
+  double largest = 0.0;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    largest = std::max(largest, std::abs(data[i]));
+  }
+  return largest * 1e-12;
+}
 }  // namespace detail
 
 // Two-sided permutation test of the difference in means of two groups.
 // Returns the p-value (count + 1) / (numPermutations + 1), where count is the
-// number of shuffles whose absolute difference is at least the observed one:
+// number of shuffles whose absolute difference is at least the observed one, or
+// below it only by rounding:
 // the observed arrangement is one of the numPermutations + 1 possible
 // arrangements under the null, so the p-value is never exactly 0.
 inline double permutationTest(const double* group1, std::size_t n1, const double* group2,
@@ -87,6 +101,8 @@ inline double permutationTest(const double* group1, std::size_t n1, const double
   std::copy(group1, group1 + n1, combined.begin());
   std::copy(group2, group2 + n2, combined.begin() + static_cast<std::ptrdiff_t>(n1));
 
+  const double atLeast = observed - detail::meanTolerance(combined.data(), combined.size());
+
   std::mt19937 gen(static_cast<std::mt19937::result_type>(seed));
   std::size_t count = 0;
   for (std::size_t p = 0; p < numPermutations; ++p)
@@ -98,7 +114,7 @@ inline double permutationTest(const double* group1, std::size_t n1, const double
     }
     const double diff =
         std::abs(detail::meanOf(combined.data(), n1) - detail::meanOf(combined.data() + n1, n2));
-    if (diff >= observed)
+    if (diff >= atLeast)
     {
       ++count;
     }

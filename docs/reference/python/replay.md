@@ -326,7 +326,9 @@ one. Use `BinaryLogRecorderHook` for those.
 
 #### `write_trade(exchange_ts_ns, recv_ts_ns, price, qty, trade_id, symbol_id, side) -> bool`
 
-Write a single trade. Returns `True` on success.
+Write a single trade. Returns `True` on success. `side` is `0` (buy) or `1` (sell). Another
+side, and a price or a quantity that is NaN, infinite or too large for `Price` or `Quantity`,
+raises `ValueError`. A negative price is allowed.
 
 ```python
 writer.write_trade(
@@ -342,7 +344,9 @@ writer.write_trade(
 
 #### `write_trades(exchange_ts_ns, recv_ts_ns, prices, quantities, trade_ids, symbol_ids, sides) -> int`
 
-Vectorized write from numpy arrays. Returns number of trades written.
+Vectorized write from numpy arrays. Returns number of trades written. A value that
+`write_trade` refuses raises `ValueError` with the number of its row, counted from 0, and
+nothing is written.
 
 ```python
 count = writer.write_trades(
@@ -358,14 +362,28 @@ count = writer.write_trades(
 
 #### `write_book(exchange_ts_ns, recv_ts_ns, seq, symbol_id, is_snapshot=False, bids=None, asks=None, update_type=None) -> bool`
 
-Write a single book update. `bids` and `asks` are `PyLevel` structured arrays;
-`None` writes no levels on that side. `update_type` is the record byte that
+Write a single book update. `bids` and `asks` are [`PyLevel`](#pylevel-dtype)
+structured arrays; `None` writes no levels on that side. Prices and quantities
+are integers at 10^8, and `side` is ignored, since the argument says it. An array
+without exactly these fields, such as an `(n, 2)` array of prices and quantities,
+raises `TypeError` and writes nothing. `update_type` is the record byte that
 `read_book_updates()` returns in `event_type`: `0` snapshot, `1` delta, `2`
 top-of-book. When given it decides the type; `is_snapshot` is the older
 two-way form, and `is_snapshot=True` with an `update_type` other than `0`
 raises `ValueError`.
 
 ```python
+LEVEL = np.dtype([('price_raw', 'i8'), ('qty_raw', 'i8'), ('side', 'u1')])
+
+def as_levels(prices, quantities):
+    levels = np.zeros(len(prices), dtype=LEVEL)
+    levels['price_raw'] = np.rint(np.asarray(prices) * 1e8)
+    levels['qty_raw'] = np.rint(np.asarray(quantities) * 1e8)
+    return levels
+
+bid_levels = as_levels([99.99, 99.98], [1.5, 4.0])
+ask_levels = as_levels([100.01, 100.02], [2.0, 3.5])
+
 writer.write_book(
     exchange_ts_ns=1704067200_000_000_000,
     recv_ts_ns=1704067200_001_000_000,
@@ -381,8 +399,8 @@ writer.write_book(
     recv_ts_ns=1704067200_002_000_000,
     seq=43,
     symbol_id=1,
-    bids=best_bid,
-    asks=best_ask,
+    bids=bid_levels[:1],
+    asks=ask_levels[:1],
     update_type=2,  # a top: one level per side
 )
 ```
@@ -395,7 +413,8 @@ lossless: `event_type` is the record byte, `0` snapshot, `1` delta, `2` top.
 Rows from `MergedTapeReader.read_books()` carry frame types (`2`, `3`, `6`) in
 the same field and need mapping first. A row with `event_type` above `2`,
 or one whose levels reach past the end of `levels`, raises `ValueError` before
-anything is written.
+anything is written, and `headers` or `levels` without the fields of
+`PyBookUpdateHeader` and `PyLevel` raise `TypeError`.
 
 #### `write_option_quotes(exchange_ts_ns, recv_ts_ns, mark_prices, index_prices, ivs, open_interest, symbol_ids, bid_prices=None, ask_prices=None, underlying_prices=None, bid_sizes=None, ask_sizes=None, bid_ivs=None, ask_ivs=None) -> int`
 
