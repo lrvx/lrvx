@@ -6,7 +6,7 @@ If you're consuming a hook (writing a `RiskManager` in Python, say), see [Python
 
 ## What a hook is
 
-A hook is a Python class that the user subclasses and the engine calls at a specific point. The Python module has nine:
+A hook is a Python class that the user subclasses and the engine calls at a specific point. The Python module has eight:
 
 | Hook                      | What it does                                                  |
 |---------------------------|---------------------------------------------------------------|
@@ -18,7 +18,6 @@ A hook is a Python class that the user subclasses and the engine calls at a spec
 | `MarketDataRecorderHook`  | Receives every trade/book update fed in                       |
 | `Executor`                | Replaces SimulatedExecutor with a real broker / paper-trading |
 | `ExecutionListener`       | Observes order lifecycle (fills / rejects / etc.)             |
-| `ReplaySource`            | Custom event source. No runner in the Python module takes one |
 
 Plus `set_log_callback` (single function, not a class).
 

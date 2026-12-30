@@ -3647,26 +3647,6 @@ inline void bindStrategy(py::module_& m)
       .def("on_start", &lrvx::PyMarketDataRecorderHook::on_start)
       .def("on_stop", &lrvx::PyMarketDataRecorderHook::on_stop);
 
-  py::class_<lrvx::PyReplayEvent>(m, "ReplayEvent")
-      .def(py::init<>())
-      .def_readwrite("type", &lrvx::PyReplayEvent::type)
-      .def_readwrite("timestamp_ns", &lrvx::PyReplayEvent::timestamp_ns)
-      .def_readwrite("trade_symbol", &lrvx::PyReplayEvent::trade_symbol)
-      .def_readwrite("trade_is_buy", &lrvx::PyReplayEvent::trade_is_buy)
-      .def_readwrite("trade_price", &lrvx::PyReplayEvent::trade_price)
-      .def_readwrite("trade_quantity", &lrvx::PyReplayEvent::trade_quantity)
-      .def_readwrite("book_symbol", &lrvx::PyReplayEvent::book_symbol)
-      .def_readwrite("bids", &lrvx::PyReplayEvent::bids)
-      .def_readwrite("asks", &lrvx::PyReplayEvent::asks);
-
-  py::class_<lrvx::PyReplaySource,
-             std::shared_ptr<lrvx::PyReplaySource>>(m, "ReplaySource")
-      .def(py::init<>())
-      .def("on_start", &lrvx::PyReplaySource::on_start)
-      .def("on_stop", &lrvx::PyReplaySource::on_stop)
-      .def("seek_to", &lrvx::PyReplaySource::seek_to, py::arg("ts_ns"))
-      .def("next", &lrvx::PyReplaySource::next);
-
   py::class_<lrvx::PyOrder>(m, "Order")
       .def(py::init<>())
       .def_readwrite("id", &lrvx::PyOrder::id)
