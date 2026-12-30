@@ -15,7 +15,7 @@
 // Decimal tags exist to prevent, and the order path is the one place where a
 // swapped pair is unrecoverable. The order path must carry Price and Quantity.
 //
-// needs: virtual void IRoutableExecutor::submit(SymbolId, Side, Price, Quantity, OrderId) = 0;
+// needs: virtual bool IRoutableExecutor::submit(SymbolId, Side, Price, Quantity, OrderId) = 0;
 // needs: RoutingError OrderRouter::route(SymbolId, Side, Price, Quantity, OrderId, ExchangeId* = nullptr);
 // needs: RoutingError OrderRouter::routeTo(ExchangeId, SymbolId, Side, Price, Quantity, OrderId);
 
@@ -24,6 +24,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 using namespace lrvx;
 
@@ -40,7 +42,7 @@ class TypedExecutor : public IRoutableExecutor
  public:
   // `override` on purpose: the typed signature has to be the virtual on
   // IRoutableExecutor, not a convenience wrapper bolted onto OrderRouter.
-  void submit(SymbolId symbol, Side side, Price price, Quantity quantity, OrderId orderId) override
+  bool submit(SymbolId symbol, Side side, Price price, Quantity quantity, OrderId orderId) override
   {
     lastSymbol = symbol;
     lastSide = side;
@@ -48,6 +50,7 @@ class TypedExecutor : public IRoutableExecutor
     lastQuantity = quantity;
     lastOrderId = orderId;
     ++submitCount;
+    return true;
   }
 
   // Not marked `override`: it implements the legacy raw signature while that
@@ -57,10 +60,11 @@ class TypedExecutor : public IRoutableExecutor
     submit(symbol, side, Price::fromRaw(priceRaw), Quantity::fromRaw(quantityRaw), orderId);
   }
 
-  void cancel(OrderId orderId) override
+  bool cancel(OrderId orderId) override
   {
     lastCancelId = orderId;
     ++cancelCount;
+    return true;
   }
 
   SymbolId lastSymbol{0};
@@ -94,6 +98,18 @@ static_assert(!RoutesSwappedPair<OrderRouter<4>>,
               "OrderRouter::route must reject a (Quantity, Price) pair");
 static_assert(!RoutesToSwappedPair<OrderRouter<4>>,
               "OrderRouter::routeTo must reject a (Quantity, Price) pair");
+
+// The answer of an executor is part of the interface: false means the action did
+// not leave, and the router reports it as NotSent.
+static_assert(std::is_same_v<bool, decltype(std::declval<IRoutableExecutor&>().submit(
+                                       SymbolId{1}, Side::BUY, Price{}, Quantity{}, OrderId{1}))>);
+static_assert(std::is_same_v<bool, decltype(std::declval<IRoutableExecutor&>().cancel(OrderId{1}))>);
+
+// NotSent is appended: the values callers already store keep their numbers.
+static_assert(static_cast<int>(RoutingError::Success) == 0);
+static_assert(static_cast<int>(RoutingError::NoExecutor) == 1);
+static_assert(static_cast<int>(RoutingError::ExchangeDisabled) == 2);
+static_assert(static_cast<int>(RoutingError::NotSent) == 3);
 
 }  // namespace
 

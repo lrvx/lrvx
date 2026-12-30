@@ -30,6 +30,7 @@
  *    34 was already seen is silently dropped. Buffering out-of-order
  *    application traffic would let a gapped session run orders out of
  *    admission order; dropping is valid because the peer must resend anyway.
+ *    Their 35=2 is served even from above the hole.
  *  - Unknown MsgType: an in-sequence message whose 35 is outside the known
  *    set (admin 0/1/2/4/5/A, application D/F/G/i/Z) is answered with a
  *    session Reject (35=3: 45=RefSeqNum, 372=RefMsgType, 58=text) instead of
@@ -404,11 +405,16 @@ class FixConnection
       // Inbound gap: no reorder buffer -- request a resend and drop everything
       // above the hole (the peer replays it with PossDup); the request repeats
       // at most once per HeartBtInt. TestRequest is still answered so liveness
-      // survives an open gap.
+      // survives an open gap, and a ResendRequest is still served: the peer that
+      // lost a message too would otherwise wait for us while we wait for it.
       requestResend(nowNs);
       if (type == "1")
       {
         heartbeatReply(f, nowNs);
+      }
+      else if (type == "2")
+      {
+        serveResend(f, nowNs);
       }
       return Verdict::Handled;
     }

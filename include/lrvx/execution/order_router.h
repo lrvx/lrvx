@@ -43,7 +43,8 @@ enum class RoutingError : uint8_t
 {
   Success = 0,
   NoExecutor,
-  ExchangeDisabled
+  ExchangeDisabled,
+  NotSent  // the executor answered false: the action never left
 };
 
 // The router's own narrow order sink. Deliberately NOT
@@ -60,13 +61,17 @@ class IRoutableExecutor
   // Price and Quantity, not two int64_t raws: this is the one call where a
   // swapped pair cannot be recovered afterwards, and the Decimal tags exist
   // precisely to make that swap a compile error.
-  virtual void submit(SymbolId symbol,
+  //
+  // False = the order did not leave and never will, so the router may give it to
+  // another exchange. An executor that cannot tell returns true.
+  virtual bool submit(SymbolId symbol,
                       Side side,
                       Price price,
                       Quantity quantity,
                       OrderId orderId) = 0;
 
-  virtual void cancel(OrderId orderId) = 0;
+  // False = no cancel left, and the order may still be working.
+  virtual bool cancel(OrderId orderId) = 0;
 };
 
 template <size_t MaxExchanges = 4>
@@ -144,12 +149,29 @@ class OrderRouter : public ISubsystem
       return RoutingError::NoExecutor;
     }
 
+    bool sent = targetExecutor->submit(symbol, side, price, quantity, orderId);
+    if (!sent && _failoverPolicy.load(std::memory_order_relaxed) == FailoverPolicy::FailoverToBest)
+    {
+      const ExchangeId refused = target;
+      for (size_t ex = 0; ex < MaxExchanges && !sent; ++ex)
+      {
+        auto* next = executor(static_cast<ExchangeId>(ex));
+        if (ex != refused && next && _enabled[ex].load(std::memory_order_acquire))
+        {
+          target = static_cast<ExchangeId>(ex);
+          sent = next->submit(symbol, side, price, quantity, orderId);
+        }
+      }
+    }
+    if (!sent)
+    {
+      return RoutingError::NotSent;
+    }
+
     if (outExchange)
     {
       *outExchange = target;
     }
-
-    targetExecutor->submit(symbol, side, price, quantity, orderId);
     return RoutingError::Success;
   }
 
@@ -174,8 +196,8 @@ class OrderRouter : public ISubsystem
       return RoutingError::ExchangeDisabled;
     }
 
-    targetExecutor->submit(symbol, side, price, quantity, orderId);
-    return RoutingError::Success;
+    return targetExecutor->submit(symbol, side, price, quantity, orderId) ? RoutingError::Success
+                                                                          : RoutingError::NotSent;
   }
 
   RoutingError cancelOn(ExchangeId exchange, OrderId orderId)
@@ -190,8 +212,7 @@ class OrderRouter : public ISubsystem
       return RoutingError::NoExecutor;
     }
 
-    targetExecutor->cancel(orderId);
-    return RoutingError::Success;
+    return targetExecutor->cancel(orderId) ? RoutingError::Success : RoutingError::NotSent;
   }
 
   ExchangeId selectExchange(SymbolId symbol, Side side) const

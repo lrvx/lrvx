@@ -171,7 +171,6 @@ bool done = state->allDone();
 | `LowestLatency` | Route to exchange with lowest RTT | Time-sensitive orders |
 | `LargestSize` | Route to exchange with most liquidity | Large orders |
 | `RoundRobin` | Distribute evenly | Load balancing |
-| `Explicit` | Use order's target exchange | Manual control |
 
 ## Error Handling
 
@@ -187,8 +186,8 @@ switch (err) {
   case RoutingError::ExchangeDisabled:
     // Target exchange temporarily disabled
     break;
-  case RoutingError::InvalidSymbol:
-    // Symbol not found
+  case RoutingError::NotSent:
+    // The executor could not send it: the order is not at any exchange
     break;
 }
 ```

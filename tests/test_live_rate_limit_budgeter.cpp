@@ -118,12 +118,18 @@ namespace
 class RecordingExecutor : public lrvx::IRoutableExecutor
 {
  public:
-  void submit(lrvx::SymbolId, lrvx::Side, lrvx::Price, lrvx::Quantity, lrvx::OrderId id) override
+  bool submit(lrvx::SymbolId, lrvx::Side, lrvx::Price, lrvx::Quantity, lrvx::OrderId id) override
   {
     submitted.push_back(id);
+    return answer;
   }
-  void cancel(lrvx::OrderId id) override { canceled.push_back(id); }
+  bool cancel(lrvx::OrderId id) override
+  {
+    canceled.push_back(id);
+    return answer;
+  }
 
+  bool answer{true};
   std::vector<lrvx::OrderId> submitted;
   std::vector<lrvx::OrderId> canceled;
 };
@@ -158,4 +164,104 @@ TEST(RateLimitedExecutor, DecoratorDropsLocallyAndReports)
   ASSERT_EQ(log.entries.size(), 1u);
   EXPECT_EQ(log.entries[0].first, 13u);
   EXPECT_EQ(log.entries[0].second, Decision::REJECT_BUDGET);
+}
+
+TEST(RateLimitedExecutor, AnswersFalseForItsOwnRefusalAndTheInnerAnswerOtherwise)
+{
+  LiveRateLimitBudgeter budgeter(tinyPolicy(4), {.cancelHeadroom = 0.0});
+  RecordingExecutor inner;
+  RejectLog log;
+  lrvx::RateLimitedExecutor exec(&inner, &budgeter, /*strategyId=*/1, &fakeClock, &onReject, &log);
+  auto submit = [&exec](lrvx::OrderId id)
+  { return exec.submit(1, lrvx::Side::BUY, lrvx::Price::fromRaw(100), lrvx::Quantity::fromRaw(1), id); };
+
+  EXPECT_TRUE(submit(1));
+  EXPECT_TRUE(exec.cancel(2));
+  inner.answer = false;
+  EXPECT_FALSE(submit(3));
+  EXPECT_FALSE(exec.cancel(4));
+  EXPECT_EQ(inner.submitted, (std::vector<lrvx::OrderId>{1, 3}));
+  EXPECT_EQ(inner.canceled, (std::vector<lrvx::OrderId>{2, 4}));
+  EXPECT_TRUE(log.entries.empty());
+
+  // The budget is spent: false, and the inner executor is not asked.
+  inner.answer = true;
+  EXPECT_FALSE(submit(5));
+  EXPECT_FALSE(exec.cancel(6));
+  EXPECT_EQ(inner.submitted.size(), 2u);
+  EXPECT_EQ(inner.canceled.size(), 2u);
+  ASSERT_EQ(log.entries.size(), 2u);
+  EXPECT_EQ(log.entries[0].first, 5u);
+  EXPECT_EQ(log.entries[1].first, 6u);
+}
+
+// An order the budget refused is an order that was not sent, so the router may
+// take it to the next exchange.
+TEST(RateLimitedExecutor, RouterFailsOverWhenTheBudgetIsSpent)
+{
+  LiveRateLimitBudgeter budgeter(tinyPolicy(1), {.cancelHeadroom = 0.0});
+  RecordingExecutor limitedInner;
+  RecordingExecutor other;
+  lrvx::RateLimitedExecutor limited(&limitedInner, &budgeter, /*strategyId=*/1, &fakeClock);
+
+  lrvx::OrderRouter<4> router;
+  router.registerExecutor(0, &limited);
+  auto route = [&router](lrvx::OrderId id, lrvx::ExchangeId* out)
+  {
+    return router.route(1, lrvx::Side::BUY, lrvx::Price::fromRaw(100), lrvx::Quantity::fromRaw(1), id,
+                        out);
+  };
+
+  lrvx::ExchangeId out = lrvx::InvalidExchangeId;
+  EXPECT_EQ(route(1, &out), lrvx::RoutingError::Success);
+  EXPECT_EQ(route(2, &out), lrvx::RoutingError::NotSent);
+  EXPECT_EQ(router.cancelOn(0, 1), lrvx::RoutingError::NotSent);
+
+  router.registerExecutor(1, &other);
+  router.setFailoverPolicy(lrvx::FailoverPolicy::FailoverToBest);
+  EXPECT_EQ(route(3, &out), lrvx::RoutingError::Success);
+  EXPECT_EQ(out, 1u);
+  EXPECT_EQ(limitedInner.submitted, (std::vector<lrvx::OrderId>{1}));
+  EXPECT_EQ(other.submitted, (std::vector<lrvx::OrderId>{3}));
+}
+
+// The callback tells of a refusal, not of the end of the order: the router's
+// answer does.
+TEST(RateLimitedExecutor, AnOrderReportedAsRefusedCanStillGoToAnotherExchange)
+{
+  LiveRateLimitBudgeter budgeter(tinyPolicy(1), {.cancelHeadroom = 0.0});
+  RecordingExecutor limitedInner;
+  RecordingExecutor other;
+  RejectLog log;
+  lrvx::RateLimitedExecutor limited(&limitedInner, &budgeter, /*strategyId=*/1, &fakeClock,
+                                    &onReject, &log);
+
+  lrvx::OrderRouter<4> router;
+  router.registerExecutor(0, &limited);
+  router.registerExecutor(1, &other);
+  router.setFailoverPolicy(lrvx::FailoverPolicy::FailoverToBest);
+  auto route = [&router](lrvx::OrderId id, lrvx::ExchangeId* out)
+  {
+    return router.route(1, lrvx::Side::BUY, lrvx::Price::fromRaw(100), lrvx::Quantity::fromRaw(1), id,
+                        out);
+  };
+
+  lrvx::ExchangeId out = lrvx::InvalidExchangeId;
+  ASSERT_EQ(route(1, &out), lrvx::RoutingError::Success);
+  ASSERT_EQ(out, 0u);
+  EXPECT_TRUE(log.entries.empty());
+
+  EXPECT_EQ(route(2, &out), lrvx::RoutingError::Success);
+  EXPECT_EQ(out, 1u);
+  EXPECT_EQ(other.submitted, (std::vector<lrvx::OrderId>{2}));
+  ASSERT_EQ(log.entries.size(), 1u);
+  EXPECT_EQ(log.entries[0].first, 2u);
+  EXPECT_EQ(log.entries[0].second, Decision::REJECT_BUDGET);
+
+  // Nobody took this one, and the callback says the same as before.
+  other.answer = false;
+  EXPECT_EQ(route(3, &out), lrvx::RoutingError::NotSent);
+  ASSERT_EQ(log.entries.size(), 2u);
+  EXPECT_EQ(log.entries[1].first, 3u);
+  EXPECT_EQ(log.entries[1].second, Decision::REJECT_BUDGET);
 }
