@@ -147,14 +147,17 @@ MUTATIONS: list[Mutation] = [
     # ======================================================================
     Mutation(
         name="tick-snap-sides-swapped",
-        why="ticks() hands sdiv_floor to asks and sdiv_ceil to bids -- the exact reverse of "
-            "the fix -- so an off-tick ask snaps a tick BELOW the quote and a bid snaps a "
-            "tick ABOVE it, inventing liquidity on both sides",
-        file=BOOK,
-        old="""    return (side == Side::SELL) ? math::sdiv_ceil(pr, _tickSizeDiv)
-                                : math::sdiv_floor(pr, _tickSizeDiv);""",
-        new="""    return (side == Side::SELL) ? math::sdiv_floor(pr, _tickSizeDiv)
-                                : math::sdiv_ceil(pr, _tickSizeDiv);""",
+        why="the key of a bid rounds up and that of an ask down, by both ways to a key -- the "
+            "exact reverse of the rule -- so an off-tick ask snaps a tick BELOW the quote and a bid snaps a tick ABOVE it, "
+            "inventing liquidity on both sides",
+        edits=[
+            Edit(BOOK, """    return Bid ? math::sdiv_floor(price.raw(), _divider) + _zero
+               : _zero - 1 - math::sdiv_ceil(price.raw(), _divider);""",
+                 """    return Bid ? math::sdiv_ceil(price.raw(), _divider) + _zero
+               : _zero - 1 - math::sdiv_floor(price.raw(), _divider);"""),
+            Edit(BOOK, "offset = Bid ? _offset : _offset - static_cast<uint64_t>(_tick);",
+                 "offset = Bid ? _offset + static_cast<uint64_t>(_tick) - 1 : _offset - 1;"),
+        ],
         targets=NLEVEL_TARGETS,
         gtest_filter="TickRoundingTest.AskBetweenTicksIsNeverStoredBelowTheQuote:"
                      "TickRoundingTest.BidBetweenTicksIsNeverStoredAboveTheQuote:"
@@ -163,80 +166,34 @@ MUTATIONS: list[Mutation] = [
         filter_target=NLEVEL,
     ),
     Mutation(
-        name="snapshot-acc-snaps-the-other-way",
-        why="the snapshot's acc() scan -- which only sizes the reanchor window -- is fed the "
-            "opposite side from the write loop right below it: bids scanned as asks and back. "
-            "Every acceptance quote sits nowhere near the edge of a 512-level window, so the "
-            "wrong-side range never actually excludes the tick the write loop places",
-        file=BOOK,
-        old="""      acc(up.bids, Side::BUY);
-      acc(up.asks, Side::SELL);""",
-        new="""      acc(up.bids, Side::SELL);
-      acc(up.asks, Side::BUY);""",
-        targets=NLEVEL_TARGETS,
-    ),
-    Mutation(
         name="bid-ask-at-price-snap-nearest-again",
         why="bidAtPrice/askAtPrice go back to unconditional nearest-tick rounding instead of "
-            "the side-aware snap applyBookUpdate uses to place the same price -- no acceptance "
-            "test, and no regression suite in this area, ever calls either query",
-        file=BOOK,
-        old="""  inline Quantity bidAtPrice(Price p) const override
-  {
-    const size_t i = localIndex(p, Side::BUY);
-    return i < MAX_LEVELS ? _bids[i] : Quantity{};
-  }
-
-  inline Quantity askAtPrice(Price p) const override
-  {
-    const size_t i = localIndex(p, Side::SELL);
-    return i < MAX_LEVELS ? _asks[i] : Quantity{};
-  }""",
-        new="""  inline Quantity bidAtPrice(Price p) const override
-  {
-    const int64_t t = math::sdiv_round_nearest(p.raw(), _tickSizeDiv) - _baseIndex;
-    const size_t i = (static_cast<uint64_t>(t) < static_cast<uint64_t>(MAX_LEVELS))
-                          ? static_cast<size_t>(t)
-                          : MAX_LEVELS;
-    return i < MAX_LEVELS ? _bids[i] : Quantity{};
-  }
-
-  inline Quantity askAtPrice(Price p) const override
-  {
-    const int64_t t = math::sdiv_round_nearest(p.raw(), _tickSizeDiv) - _baseIndex;
-    const size_t i = (static_cast<uint64_t>(t) < static_cast<uint64_t>(MAX_LEVELS))
-                          ? static_cast<size_t>(t)
-                          : MAX_LEVELS;
-    return i < MAX_LEVELS ? _asks[i] : Quantity{};
-  }""",
+            "the side-aware snap applyBookUpdate uses to place the same price",
+        edits=[
+            Edit(BOOK, "return _bids.at(_keys.key<true>(p));",
+                 "return _bids.at(_keys.key<true>(_tickSize * math::sdiv_round_nearest("
+                 "p.raw(), math::make_fastdiv64(_tickSize.raw()))));"),
+            Edit(BOOK, "return _asks.at(_keys.key<false>(p));",
+                 "return _asks.at(_keys.key<false>(_tickSize * math::sdiv_round_nearest("
+                 "p.raw(), math::make_fastdiv64(_tickSize.raw()))));"),
+        ],
         targets=NLEVEL_TARGETS,
+        gtest_filter="TickRoundingTest.PriceQueriesSnapTheSameWayTheWriteDid",
+        filter_target=NLEVEL,
     ),
     Mutation(
         name="sdiv-floor-truncates-toward-zero",
         why="own mutation: sdiv_floor's negative branch drops the correction that turns a "
             "truncating division into a floor, so a quote below zero snaps toward zero "
             "instead of away from it -- a bid stored above what was quoted. Only a negative "
-            "price reaches that branch (ticks() is handed the price, not an offset from the "
-            "window anchor), and no test quoted one",
+            "price reaches that branch",
         file=MATH,
-        old="  return exact ? -(int64_t)q : -(int64_t)q - 1;",
-        new="  return -(int64_t)q;",
+        old="  return exact ? (int64_t)(0 - q) : (int64_t)(0 - q) - 1;",
+        new="  return (int64_t)(0 - q);",
         targets=NLEVEL_TARGETS,
         gtest_filter="TickRoundingTest.NegativeQuotesSnapAwayFromTheQuote:"
                      "TickRoundingTest.EveryOffsetInsideATickSnapsAwayFromTheQuoteBelowZero",
         filter_target=NLEVEL,
-    ),
-    Mutation(
-        name="delta-reanchor-scan-sides-swapped",
-        why="own mutation: reanchorForDelta's scan() -- the delta-feed counterpart of acc() -- "
-            "is fed the opposite side too. No acceptance test or listed regression suite ever "
-            "sends a DELTA update through this book, so the whole delta path is unreached",
-        file=BOOK,
-        old="""    scan(up.bids, Side::BUY);
-    scan(up.asks, Side::SELL);""",
-        new="""    scan(up.bids, Side::SELL);
-    scan(up.asks, Side::BUY);""",
-        targets=NLEVEL_TARGETS,
     ),
 
     # ======================================================================

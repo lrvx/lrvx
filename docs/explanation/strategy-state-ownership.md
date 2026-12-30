@@ -53,11 +53,11 @@ The per-(symbol, timeframe) bar rings behind `lastClosedBar` and `lastNClosedBar
 
 ## Where the state lives
 
-A strategy owns a table of 256 slots, one per symbol id. A slot is a single cache line: the symbol's lock, a pointer to its context and two numbers the dispatch keeps for itself. The context is a heap block of its own, because it carries a full 512-level order book: 8,448 bytes in a release build and 16,704 with `LRVX_SCALE_CHECKS` on, since the scale checks widen `Price` and `Quantity` from 8 bytes to 16.
+A strategy owns a table of 256 slots, one per symbol id. A slot is a single cache line: the symbol's lock, a pointer to its context and two numbers the dispatch keeps for itself. The context is a heap block of its own, because it carries a full 512-level order book: 8,832 bytes in a release build and 17,088 with `LRVX_SCALE_CHECKS` on, since the scale checks widen `Price` and `Quantity` from 8 bytes to 16.
 
 The subscribed symbols get their context in the constructor. Any other symbol gets one the first time `ctx(symbol)` names it. A context never moves while the strategy lives, so a reference to it stays good.
 
-So a strategy on one symbol takes about 25 KB, and each further symbol adds about 8 KB. The object itself is a few hundred bytes, so you can put it wherever you like:
+So a strategy on one symbol takes about 25 KB, and each further symbol adds about 9 KB. A feed that is much deeper than 512 ticks takes more, see [the order book's tick window](order-book-tick-window.md#far-levels). The object itself is a few hundred bytes, so you can put it wherever you like:
 
 ```cpp
 // All fine now.
