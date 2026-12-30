@@ -224,5 +224,58 @@ class ReportOpenPositionCardsTests(unittest.TestCase):
         self.assertIn(_card("Final equity", "10014.0000"), html)
 
 
+class ReportFormattingTests(unittest.TestCase):
+    def _cells(self, html: str) -> list[str]:
+        return re.findall(r"<td>(.*?)</td>", html)
+
+    def test_small_prices_and_large_quantity(self):
+        trades = dict(
+            symbol=[1], side=[0], entry_price=[0.00000815], exit_price=[0.00000824],
+            quantity=[1_000_000.0], pnl=[0.09], fee=[0.0066],
+        )
+        html = render_html({"net_pnl": 0.09}, trades=trades)
+        self.assertEqual(
+            self._cells(html),
+            ["1", "long", "0.00000815", "0.00000824", "1000000.0000", "+0.0900", "0.0066"],
+        )
+
+    def test_small_quantity_and_pnl_below_fourth_decimal(self):
+        trades = dict(
+            symbol=[1], side=[0], entry_price=[27123.45], exit_price=[100.0],
+            quantity=[0.00002], pnl=[0.000012], fee=[0.000012],
+        )
+        html = render_html({"net_pnl": 0.000012}, trades=trades)
+        self.assertEqual(
+            self._cells(html),
+            ["1", "long", "27123.4500", "100.0000", "0.00002", "+0.000012", "0.000012"],
+        )
+        self.assertIn('<div class="val">+0.000012</div>', html)
+
+    def test_zero_pnl_stays_four_decimals_without_a_plus(self):
+        trades = dict(
+            symbol=[1], side=[0], entry_price=[100.0], exit_price=[100.0],
+            quantity=[1.0], pnl=[0.0], fee=[0.0],
+        )
+        html = render_html({}, trades=trades)
+        self.assertEqual(self._cells(html), ["1", "long", "100.0000", "100.0000", "1.0000", "0.0000", "0.0000"])
+
+    def test_narrow_equity_curve_has_distinct_axis_labels(self):
+        equity = {
+            "timestamp_ns": [1_700_000_000_000_000_000 + i * 60_000_000_000 for i in range(5)],
+            "equity": [1.0001, 1.00015, 1.0002, 1.00025, 1.0003],
+        }
+        html = render_html({}, equity_curve=equity)
+        labels = re.findall(r'class="ax">([^<]+)<', html)
+        self.assertEqual(len(labels), 5)
+        self.assertEqual(len(set(labels)), len(labels), labels)
+        self.assertIn("1.00010", labels)
+
+    def test_wide_equity_curve_keeps_two_axis_decimals(self):
+        html = render_html(_STATS, equity_curve=_EQUITY)
+        labels = re.findall(r'class="ax">([^<]+)<', html)
+        self.assertTrue(labels)
+        self.assertTrue(all(re.fullmatch(r"-?\d+\.\d{2}", label) for label in labels), labels)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

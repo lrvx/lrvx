@@ -38,6 +38,29 @@ from typing import Any, Mapping, Optional, Sequence
 _PCT_KEYS = {"return_pct", "max_drawdown_pct", "win_rate"}
 
 
+def _fixed_trimmed(val: float, max_decimals: int, min_decimals: int = 4) -> str:
+    """Format with at most ``max_decimals`` places, cutting trailing zeros
+    after ``min_decimals`` and never printing fewer than ``min_decimals``."""
+    if val == 0:
+        return "0." + "0" * min_decimals
+    negative = val < 0
+    text = f"{abs(val):.{max_decimals}f}"
+    whole, _, frac = text.partition(".")
+    frac = frac.rstrip("0")
+    if len(frac) < min_decimals:
+        frac = frac.ljust(min_decimals, "0")
+    rendered = f"{whole}.{frac}"
+    if negative:
+        rendered = "-" + rendered
+    if rendered in ("-0." + "0" * min_decimals, "0." + "0" * min_decimals):
+        return "0." + "0" * min_decimals
+    return rendered
+
+
+def _fmt_price(val: float) -> str:
+    return _fixed_trimmed(val, 8)
+
+
 def _fmt_value(key: str, val: Any) -> str:
     if val is None:
         return "—"
@@ -45,9 +68,22 @@ def _fmt_value(key: str, val: Any) -> str:
         if key == "win_rate":
             return f"{val * 100:.2f}%"
         if key in _PCT_KEYS:
-            return f"{val:+.4f}%" if "return" in key else f"{val:.4f}%"
-        return f"{val:.4f}"
+            body = _fmt_number(val, signed="return" in key)
+            return f"{body}%"
+        return _fmt_number(val, signed="pnl" in key and 0 < abs(val) < 1)
     return str(val)
+
+
+def _fmt_number(val: float, *, signed: bool = False) -> str:
+    if val == 0:
+        return "0.0000"
+    if abs(val) < 1:
+        body = _fixed_trimmed(val, 8)
+    else:
+        body = f"{val:.4f}"
+    if signed and val > 0 and not body.startswith(("+", "-")):
+        return "+" + body
+    return body
 
 
 _SUMMARY_LAYOUT = [
@@ -127,17 +163,27 @@ def _svg_line_chart(
     pts = " ".join(f"{sx(x_values[i]):.2f},{sy(y_values[i]):.2f}"
                    for i in range(n))
 
-    # Y-axis ticks: 4 evenly spaced.
+    # Y-axis ticks: 4 evenly spaced. Use 2 decimals, or more (up to 8) when
+    # neighbouring labels would otherwise be identical.
+    tick_values = [ymin + (ymax - ymin) * i / 4 for i in range(5)]
+    tick_decimals = 2
+    for decimals in range(2, 9):
+        labels = [f"{yv:.{decimals}f}" for yv in tick_values]
+        if len(set(labels)) == len(labels):
+            tick_decimals = decimals
+            break
+    else:
+        tick_decimals = 8
     y_ticks = []
-    for i in range(5):
-        yv = ymin + (ymax - ymin) * i / 4
+    for yv in tick_values:
         yp = sy(yv)
+        label = f"{yv:.{tick_decimals}f}"
         y_ticks.append(
             f'<line x1="{padding_left}" y1="{yp:.1f}" '
             f'x2="{width - padding_right}" y2="{yp:.1f}" '
             f'stroke="#30363d" stroke-dasharray="2,3"/>'
             f'<text x="{padding_left - 6}" y="{yp + 3:.1f}" '
-            f'class="ax">{yv:.2f}</text>'
+            f'class="ax">{label}</text>'
         )
     baseline_svg = ""
     if y_baseline is not None and ymin <= y_baseline <= ymax:
@@ -182,11 +228,11 @@ def _trades_table(trades: Mapping[str, Sequence[Any]],
             f'<tr class="{klass}">'
             f'<td>{i + 1}</td>'
             f'<td>{html.escape(side_str)}</td>'
-            f'<td>{ep[i]:.4f}</td>'
-            f'<td>{xp[i]:.4f}</td>'
-            f'<td>{qty[i]:.4f}</td>'
-            f'<td>{pnl[i]:+.4f}</td>'
-            f'<td>{fee[i]:.4f}</td>'
+            f'<td>{_fmt_price(float(ep[i]))}</td>'
+            f'<td>{_fmt_price(float(xp[i]))}</td>'
+            f'<td>{_fmt_price(float(qty[i]))}</td>'
+            f'<td>{_fmt_number(float(pnl[i]), signed=True)}</td>'
+            f'<td>{_fmt_number(float(fee[i]))}</td>'
             f'</tr>'
         )
     rows_html = "\n        ".join(rows)
