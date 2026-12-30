@@ -37,7 +37,7 @@ from . import _lrvx as _core
 # window+lag), cvd (needs OHLCV), obv (needs close+volume), adx / stochastic
 # (return dicts, not a column) -- listing them made the DSL raise on use.
 _CLOSE_BASED = {
-    "sma", "ema", "rma", "dema", "tema", "kama", "rsi", "slope",
+    "sma", "ema", "rma", "dema", "tema", "wma", "hma", "kama", "rsi", "slope",
     "skewness", "kurtosis", "rolling_zscore", "shannon_entropy",
 }
 _HL_BASED = {"parkinson_vol"}

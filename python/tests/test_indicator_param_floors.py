@@ -36,6 +36,8 @@ ROWS = {
     "kama": (lrvx.KAMA, [1, 1, 1], None),
     "dema": (lrvx.DEMA, [1], lambda a: lrvx.dema(C, a[0])),
     "tema": (lrvx.TEMA, [1], lambda a: lrvx.tema(C, a[0])),
+    "wma": (lrvx.WMA, [1], lambda a: lrvx.wma(C, a[0])),
+    "hma": (lrvx.HMA, [2], lambda a: lrvx.hma(C, a[0])),
     "slope": (lrvx.Slope, [1], lambda a: lrvx.slope(C, a[0])),
     "skewness": (lrvx.Skewness, [3], lambda a: lrvx.skewness(C, a[0])),
     "kurtosis": (lrvx.Kurtosis, [4], lambda a: lrvx.kurtosis(C, a[0])),
