@@ -834,7 +834,7 @@ void LiquidationEngine::dropStrayOrders()
   for (const OrderId id : strays)
   {
     _executor->_liquidationFills.erase(id);
-    _executor->cancelLinked(id);
+    _executor->cancelLinked({&id, 1});
   }
 }
 

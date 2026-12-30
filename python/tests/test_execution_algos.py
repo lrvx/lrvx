@@ -278,6 +278,101 @@ class FillReportingTests(unittest.TestCase):
             algo.report_fill(-1.0)
 
 
+_FIVE_CHILDREN = {
+    "twap": (ea.TWAPExecutor, {"duration_ns": 5, "slice_count": 5, "start_time_ns": 1}),
+    "vwap": (ea.VWAPExecutor, {"volume_curve": [(t, 1.0) for t in range(1, 6)]}),
+    "iceberg": (ea.IcebergExecutor, {"visible_qty": 2.0}),
+    "pov": (ea.POVExecutor, {"participation_rate": 0.5}),
+}
+
+
+class FirstOrderIdTests(unittest.TestCase):
+    """Each algo cuts 10 units into five children, one a step."""
+
+    def _run(self, name: str, ex: Any, **kwargs: Any) -> List[int]:
+        cls, shape = _FIVE_CHILDREN[name]
+        algo = cls(target_qty=10.0, side="buy", symbol=1, **shape, **kwargs)
+        ids: List[int] = []
+        for now in range(1, 9):
+            if name == "pov":
+                algo.observe_volume(4.0)
+            for child in algo.step(now, ex):
+                ids.append(child.order_id)
+                algo.report_fill(child.qty)
+        self.assertTrue(algo.is_done())
+        self.assertEqual(algo.first_order_id, kwargs.get("first_order_id", 1))
+        return ids
+
+    def test_children_are_numbered_from_one_by_default(self) -> None:
+        for name in _FIVE_CHILDREN:
+            with self.subTest(name):
+                ex = _RecordingExecutor()
+                self.assertEqual(self._run(name, ex), [1, 2, 3, 4, 5])
+                self.assertEqual([c["id"] for c in ex.calls], [1, 2, 3, 4, 5])
+
+    def test_children_are_numbered_from_the_first_order_id(self) -> None:
+        for name in _FIVE_CHILDREN:
+            for first in (1, 2, 1_000_001, 2**40):
+                with self.subTest(name, first=first):
+                    ex = _RecordingExecutor()
+                    expected = list(range(first, first + 5))
+                    self.assertEqual(self._run(name, ex, first_order_id=first), expected)
+                    self.assertEqual([c["id"] for c in ex.calls], expected)
+
+    def test_a_first_order_id_that_is_not_positive_is_refused(self) -> None:
+        for name, (cls, shape) in _FIVE_CHILDREN.items():
+            for first in (0, -1, -(2**40)):
+                with self.subTest(name, first=first):
+                    with self.assertRaisesRegex(ValueError, "first_order_id"):
+                        cls(target_qty=10.0, side="buy", symbol=1,
+                            first_order_id=first, **shape)
+
+    def test_a_first_order_id_that_is_not_a_whole_number_is_refused(self) -> None:
+        for name, (cls, shape) in _FIVE_CHILDREN.items():
+            for first in (1.7, 2.0, "3", None):
+                with self.subTest(name, first=first):
+                    with self.assertRaises(TypeError):
+                        cls(target_qty=10.0, side="buy", symbol=1,
+                            first_order_id=first, **shape)
+
+    def test_algos_with_ranges_of_their_own_share_an_executor(self) -> None:
+        ex = _RecordingExecutor()
+        for i, name in enumerate(_FIVE_CHILDREN):
+            self._run(name, ex, first_order_id=100 * (i + 1))
+        ids = [c["id"] for c in ex.calls]
+        self.assertEqual(len(ids), 20)
+        self.assertEqual(len(set(ids)), 20)
+
+
+class FirstOrderIdIsTheLastParameterTests(unittest.TestCase):
+    """What was positional before `first_order_id` came keeps its place."""
+
+    def test_the_parameters_before_it_keep_their_places(self) -> None:
+        now = 1_000
+        cases = {
+            # The second slice is due at 1_005.
+            "twap": (ea.TWAPExecutor, (10, 2, now), 0.0, [5.0]),
+            "vwap": (ea.VWAPExecutor, ([(now, 1.0), (now + 1, 3.0)],), 0.0, [2.5]),
+            "iceberg": (ea.IcebergExecutor, (4.0,), 0.0, [4.0]),
+            # 3 of 6 is below the smallest slice, 5 of 10 is not.
+            "pov": (ea.POVExecutor, (0.5, 5.0), 10.0, [5.0]),
+        }
+        for name, (cls, own, volume, sizes) in cases.items():
+            for first, tail in ((1, ()), (70, (70,))):
+                with self.subTest(name, first=first):
+                    algo = cls(10.0, "buy", 1, "limit", 99.0, *own, *tail)
+                    if name == "pov":
+                        algo.observe_volume(6.0)
+                        self.assertEqual(algo.step(now, _RecordingExecutor()), [])
+                        algo.observe_volume(volume - 6.0)
+                    ex = _RecordingExecutor()
+                    self.assertEqual(algo.step(now - 1, ex) if name in ("twap", "vwap") else [], [])
+                    algo.step(now, ex)
+                    self.assertEqual([(c["id"], c["qty"]) for c in ex.calls],
+                                     [(first + i, q) for i, q in enumerate(sizes)])
+                    self.assertEqual(algo.first_order_id, first)
+
+
 class _FailOnceExecutor(_RecordingExecutor):
     """Fails once on a specific order id, then succeeds on retry."""
 

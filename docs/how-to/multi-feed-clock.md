@@ -32,7 +32,7 @@ class PairTrade(lrvx.Strategy):
 
 - `fired`: whether the strategy should evaluate now.
 - `last_ts_ns[symbol]`: most recent observed timestamp per feed.
-- `staleness_ns[symbol]`: `tick_ts - last_ts` per feed at the moment of fire.
+- `staleness_ns[symbol]`: `tick_ts - last_ts` per feed at the moment of fire. A feed that has not ticked yet has the largest `int64` (`FeedClockSnapshot::kNeverTicked` in C++) and a `last_ts_ns` of 0, so it is over any budget you compare it with.
 - `triggered_by`: which feed's tick caused the fire (or `0` for out-of-band).
 
 ## Out-of-band symbols
