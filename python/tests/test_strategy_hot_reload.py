@@ -99,7 +99,10 @@ def nothing(strategy: lrvx.Strategy) -> None:
 
 
 class Orders(lrvx.Strategy):
-    """Writes into `log` what it is handed. Has no handler for market data."""
+    """Writes into `log` what it is handed. Has no handler for market data.
+
+    `at_start` and `at_stop` run once each: a swap out of on_stop that is not refused calls on_stop
+    again, and a hook that swaps on a new thread would start threads without end."""
 
     def __init__(self, name: str, log: list, at_start: Callable = nothing,
                  at_stop: Callable = nothing) -> None:
@@ -111,13 +114,18 @@ class Orders(lrvx.Strategy):
 
     def on_start(self) -> None:
         self.log.append((self.name, "start"))
-        self.at_start(self)
+        self.once("at_start")
         self.log.append((self.name, "started"))
 
     def on_stop(self) -> None:
         self.log.append((self.name, "stop"))
-        self.at_stop(self)
+        self.once("at_stop")
         self.log.append((self.name, "stopped"))
+
+    def once(self, hook: str) -> None:
+        body = getattr(self, hook)
+        setattr(self, hook, nothing)
+        body(self)
 
     def on_order_update(self, ctx, event) -> None:
         self.log.append((self.name, "order", event.order_id))
