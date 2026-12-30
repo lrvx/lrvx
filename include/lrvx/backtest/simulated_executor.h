@@ -756,6 +756,9 @@ class SimulatedExecutor : public IOrderExecutor
   // What the order has left to trade: for a reduce-only one no more than the
   // position it reduces.
   int64_t tradableRaw(const Order& order) const;
+  // The part of it that trades before an iceberg with a refresh delay shows its
+  // next slice.
+  int64_t tradableAtOnceRaw(const Order& order) const;
   // Cuts a reduce-only order that is about to get into the book to what it can
   // reduce. Returns false when that is nothing.
   bool cutToPosition(Order& order);
@@ -842,6 +845,21 @@ class SimulatedExecutor : public IOrderExecutor
   };
   // What each of them traded and the engine has not booked yet.
   std::unordered_map<OrderId, LiquidationFills> _liquidationFills;
+
+  // A BacktestRunner that keeps the account of a venue stack.
+  friend class BacktestRunner;
+  // The closing order of that account, 0 when there is none. The venue sends
+  // it: no rate limit applies, no delay, and no outage that stops submits.
+  OrderId _runClosing{0};
+  bool closesTheRun(OrderId id) const { return _runClosing != 0 && id == _runClosing; }
+  // Takes the place of stepBarPrice for the four prices of a bar when it is
+  // set: a liquidation is due on the way between them.
+  std::function<void(SymbolId, Price)> _walkBar;
+  // The limit orders that trade before the price is at `target`, nearest first.
+  std::vector<Order> limitsBefore(SymbolId symbol, Price from, Price target) const;
+  // What the venue does with the orders of an account it liquidates: all of
+  // them, wherever they are, but not the closing orders. No ack, no token.
+  void cancelEveryOrder();
 
   // Trailing stop state tracking (indexed by order id)
   std::vector<std::pair<OrderId, TrailingState>> _trailing_states;

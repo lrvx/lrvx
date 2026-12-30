@@ -19,6 +19,8 @@ public:
   // Custom executor / pre-trade gates
   void setExecutor(IOrderExecutor* executor) noexcept;
   IOrderExecutor* customExecutor() const noexcept;
+  void setVenueStack(VenueStack* stack, bool trackAccount = true);
+  void setSimulatedExecutor(SimulatedExecutor* executor, SimulatedClock* clock);
   void setRiskManager(IRiskManager* rm) noexcept;
   void setOrderValidator(IOrderValidator* ov) noexcept;
   void setKillSwitch(IKillSwitch* ks) noexcept;
@@ -154,7 +156,9 @@ strategy goes on numbering its orders.
 What is **not** cleared: configuration of any kind (slippage, queue model, latencies, rate limits,
 gates, listeners, subscribers, breakpoints) and anything owned outside the runner — a `VenueStack`'s
 account, fee schedule, funding state and liquidation engine, and any book pushed by hand into the
-executor before the run. Push it again if the run depends on it. A latency model with random delays
+executor before the run. A run that [keeps the account of a stack](#venue-stack) does put its balance,
+positions and insurance fund back to what they were before the last run. Push the book again if the run
+depends on it. A latency model with random delays
 goes on with its random sequence: call `reset(seed)` on it to repeat a run. Fields and indicators of
 your own strategy class are yours to reset, in `start()` for example.
 
@@ -187,6 +191,21 @@ caller retains ownership.
 A signal that needs a call the executor leaves out (its `implements()` says so) is not sent. It reaches
 the handler of `setSignalDropHandler` with the token `unsupported_by_executor`; see
 [Calls an executor leaves out](../execution/abstract_executor.md#calls-an-executor-leaves-out).
+
+## Venue stack
+
+`setVenueStack(&stack)` runs the backtest on the executor, clock and fees of a `VenueStack` and keeps the
+stack's account: the run starts with the account's equity, books every fill and fee there, pays funding
+from the stack's `FundingSchedule` and liquidates the account when it goes under water. `BacktestStats`
+holds `totalFunding`, `coveredLoss` and `liquidations`, `BacktestResult::fundingPayments()` the payments.
+See [Liquidation in a replay](../../../how-to/realistic-backtest.md#liquidation-in-a-replay) for the rules.
+
+- `trackAccount = false` uses the fills and fees alone. `setSimulatedExecutor(executor, clock)` does the
+  same for an executor without a stack.
+- `nullptr` goes back to the built-in executor. The stack must outlive the runner, or be taken off first.
+- At the start of a run `std::invalid_argument` is thrown for an account on isolated margin or with a
+  position opened by hand. During a run `std::runtime_error` is thrown when somebody else changes the
+  balance or the positions, or when auto-deleveraging closes a position of the run.
 
 ## Two Modes
 

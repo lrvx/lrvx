@@ -102,6 +102,11 @@ struct BacktestStats
 
   double unrealizedPnl;  // open positions at their mark, no exit fee
   double finalEquity;    // initialCapital + netPnl + unrealizedPnl
+
+  // On the account of a VenueStack, otherwise 0
+  double totalFunding;   // received minus paid
+  double coveredLoss;    // loss beyond the balance, paid by the venue
+  size_t liquidations;   // closing orders of the liquidation engine
 };
 ```
 
@@ -138,7 +143,8 @@ The per-trade fee split is carried at full width. The per-side fee in quote curr
 `trades()` and `equityCurve()` hold closed trades only; `totalPnl` is their
 realized PnL. `totalFees` is the fee of every recorded fill, including the
 entry fill (or the part of it not yet closed) of a position still open after
-the last fill. `netPnl = totalPnl - totalFees`, `finalCapital = initialCapital
+the last fill. `netPnl = totalPnl - totalFees` (plus `totalFunding` and
+`coveredLoss`, both 0 without a tracked account), `finalCapital = initialCapital
 + netPnl` and `returnPct` therefore include that entry fee and leave out the
 open position's unrealized PnL:
 
@@ -205,12 +211,18 @@ public:
   const std::vector<EquityPoint>& equityCurve() const;
   double totalPnl() const;
 
+  void recordFunding(const FundingPayment& payment);
+  const std::vector<FundingPayment>& fundingPayments() const;
+  void recordCoveredLoss(Volume loss);
+
   void markPrice(SymbolId symbol, Price price);
   std::vector<OpenPosition> openPositions() const;
 
   bool writeEquityCurveCsv(const std::string& path) const;
 };
 ```
+
+`recordFunding` and `recordCoveredLoss` add to the balance. They add no point to the equity curve; the next one carries them.
 
 Each `TradeRecord` carries the side of the position (`BUY` for a long, `SELL` for a short), the entry and exit price, the closed quantity, and the entry/exit timestamps. These fields drive the duration statistics and enable equity-curve analysis per trade.
 

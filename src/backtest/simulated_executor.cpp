@@ -341,6 +341,7 @@ void SimulatedExecutor::reset()
   _nextEventDepth = 0;
   _fills.clear();
   _liquidationFills.clear();
+  _runClosing = 0;
   _trailing_states.clear();
   _netPositionRaw.clear();
   _ladders.clear();
@@ -712,7 +713,7 @@ void SimulatedExecutor::submit(Order order, bool holdsId)
     }
   }
   order.createdAt = fromUnixNs(_clock.nowNs());
-  if (heldBack(BufferedAction::SUBMIT, order.id))
+  if (!closesTheRun(order.id) && heldBack(BufferedAction::SUBMIT, order.id))
   {
     // An id that is taken now may be free by the time the order goes out: the
     // cancel of the order that has it can be waiting in front of this one.
@@ -877,7 +878,7 @@ void SimulatedExecutor::sendSubmit(Order order, bool holdsId)
   }
   order.createdAt = fromUnixNs(_clock.nowNs());
 
-  if (_hasRateLimit &&
+  if (_hasRateLimit && !closesTheRun(order.id) &&
       !_rateLimit.tryConsume(RateLimitPolicy::ActionKind::Submit,
                              _clock.nowNs().raw()))
   {
@@ -953,7 +954,8 @@ void SimulatedExecutor::sendSubmit(Order order, bool holdsId)
   // a model that draws zero must reproduce the instant baseline to the
   // nanosecond, and the synchronous path is the only thing that fills inside
   // this call.
-  const int64_t deferNs = sampleOrderLatency() + sampleAck(_submitAckDist);
+  const int64_t deferNs =
+      closesTheRun(order.id) ? 0 : sampleOrderLatency() + sampleAck(_submitAckDist);
   if (deferNs > 0 || _nextEventDepth > 0)
   {
     // Async path: ACCEPTED defers until the deadline. The order is held
@@ -1033,6 +1035,13 @@ int64_t SimulatedExecutor::tradableRaw(const Order& order) const
   }
   const int64_t netRaw = netPositionRaw(order.symbol);
   return std::min(leftRaw, std::max<int64_t>(0, order.side == Side::SELL ? netRaw : -netRaw));
+}
+
+int64_t SimulatedExecutor::tradableAtOnceRaw(const Order& order) const
+{
+  const auto iceberg = _iceberg.find(order.id);
+  const bool showsOneSlice = iceberg != _iceberg.end() && iceberg->second.refreshLatencyNs > 0;
+  return showsOneSlice ? std::min(tradableRaw(order), exposedRaw(order)) : tradableRaw(order);
 }
 
 bool SimulatedExecutor::cutToPosition(Order& order)
@@ -1346,6 +1355,74 @@ void SimulatedExecutor::cancelOtherLeg(std::optional<uint64_t> pair)
   {
     cancelLinked({&*other, 1});
   }
+}
+
+void SimulatedExecutor::cancelEveryOrder()
+{
+  std::vector<Order> ended;
+  const auto take = [&](const Order& order)
+  {
+    if (_liquidationFills.contains(order.id))
+    {
+      return false;
+    }
+    ended.push_back(order);
+    return true;
+  };
+  std::erase_if(_pending_orders, take);
+  std::erase_if(_conditional_orders, take);
+  std::erase_if(_heldBarOrders, take);
+  std::erase_if(_pendingSubmissions, [&](const PendingSubmission& submission)
+                { return take(submission.order); });
+  // Held under the id of an order that was going to end first.
+  std::vector<Order> withoutId;
+  std::erase_if(_outageBuffer, [&](const BufferedRequest& held)
+                {
+                  if (held.action != BufferedAction::SUBMIT)
+                  {
+                    return !_liquidationFills.contains(held.oldOrderId);
+                  }
+                  if (held.holdsId)
+                  {
+                    return take(held.order);
+                  }
+                  withoutId.push_back(held.order);
+                  return true; });
+  finishOrders(ended, OrderEventStatus::CANCELED);
+  for (const Order& order : withoutId)
+  {
+    if (takeId(order.id))
+    {
+      finishOrder(order, OrderEventStatus::CANCELED);
+    }
+    else
+    {
+      emitRefused(OrderEventStatus::REJECTED, order, kRejectDuplicateOrderId);
+    }
+  }
+}
+
+std::vector<Order> SimulatedExecutor::limitsBefore(SymbolId symbol, Price from,
+                                                   Price target) const
+{
+  std::vector<Order> found;
+  const bool down = target < from;
+  for (const Order& order : _pending_orders)
+  {
+    if (order.symbol != symbol || !fillsAsLimit(order.type) ||
+        (order.side == Side::BUY) != down || tradableAtOnceRaw(order) <= 0)
+    {
+      continue;
+    }
+    if (down ? order.price > target && order.price <= from
+             : order.price < target && order.price >= from)
+    {
+      found.push_back(order);
+    }
+  }
+  std::ranges::stable_sort(found, [&](const Order& a, const Order& b)
+                           { return down ? a.price > b.price : a.price < b.price; });
+  return found;
 }
 
 bool SimulatedExecutor::takeEndedLeg(OrderId orderId)
@@ -2835,10 +2912,15 @@ void SimulatedExecutor::onBar(SymbolId symbol, Price open, Price high, Price low
   releaseHeldOrdersIf(symbol, [&](int64_t sentNs)
                       { return openedAt ? sentNs <= openedAt->raw()
                                         : noTime || sentNs < endNs || previousBarNs >= sentNs; });
-  stepBarPrice(symbol, open);
-  stepBarPrice(symbol, low);
-  stepBarPrice(symbol, high);
-  stepBarPrice(symbol, close);
+  for (const Price price : {open, low, high, close})
+  {
+    if (_walkBar)
+    {
+      _walkBar(symbol, price);
+      continue;
+    }
+    stepBarPrice(symbol, price);
+  }
   if (openedAt)
   {
     releaseHeldOrdersIf(symbol, sentBeforeTheEnd);
@@ -3537,12 +3619,7 @@ int64_t SimulatedExecutor::offerTrade(SymbolId symbol, Side side, Price price, i
     if (reached(rest))
     {
       rest.fromTradeRaw = addSaturating(rest.fromTradeRaw, qtyRaw);
-      const Order& order = *findPendingOrder(rest.orderId);
-      const auto iceberg = _iceberg.find(rest.orderId);
-      const bool showsOneSlice = iceberg != _iceberg.end() && iceberg->second.refreshLatencyNs > 0;
-      const int64_t takesRaw =
-          showsOneSlice ? std::min(tradableRaw(order), exposedRaw(order)) : tradableRaw(order);
-      leftRaw -= std::min(leftRaw, takesRaw);
+      leftRaw -= std::min(leftRaw, tradableAtOnceRaw(*findPendingOrder(rest.orderId)));
     }
   }
   if (leftRaw > 0)
