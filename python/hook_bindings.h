@@ -11,10 +11,11 @@
 //
 // Pattern (used for every hook):
 //
-//   PyXxx           — Pythonic base class users subclass; virtual methods.
-//   PyXxxTrampoline — pybind11 trampoline for PYBIND11_OVERRIDE dispatch.
-//   PyXxxCxxAdapter — the engine interface over a shared_ptr to a PyXxx; takes
-//                     the GIL and contains what Python raises.
+//   PyXxx           — the base class users subclass, with methods that do
+//                     nothing or give the default answer.
+//   PyXxxCxxAdapter — the engine interface over a shared_ptr to a PyXxx; calls
+//                     the methods of the Python object (callHook), takes the GIL
+//                     and contains what Python raises.
 //
 // A live runner puts its gates and observers to functions of a Signal, not to
 // interfaces: gateOf() and observerOf() make those from a hook.
@@ -27,6 +28,7 @@
 
 #include "bindings_common.h"
 #include "callback_guard.h"
+#include "handler_call.h"
 #include "lrvx/common.h"
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/abstract_execution_listener.h"
@@ -111,8 +113,7 @@ struct PyExchangeCapabilities
 // ── Helper: invoke Python callback under GIL, contain exceptions ────────
 //
 // Hooks fire from the consumer threads of a live engine or the publisher
-// thread (sync runner). Either way we must hold the GIL while invoking
-// virtual dispatch. An exception from Python is contained here and its text
+// thread (sync runner). Either way we must hold the GIL for the call. An exception from Python is contained here and its text
 // is reported through the engine log. callback_guard.h states the whole
 // policy. Returns true when the callback completed; `source` names it in the
 // report and defaults to the enclosing function.
@@ -130,18 +131,7 @@ inline bool invokeUnderGil(Fn fn, const char* source = nullptr,
 class PyPnLTracker
 {
  public:
-  virtual ~PyPnLTracker() = default;
-  virtual void on_signal(const PySignal& /*signal*/) {}
-};
-
-class PyPnLTrackerTrampoline : public PyPnLTracker
-{
- public:
-  using PyPnLTracker::PyPnLTracker;
-  void on_signal(const PySignal& sig) override
-  {
-    PYBIND11_OVERRIDE(void, PyPnLTracker, on_signal, sig);
-  }
+  void on_signal(const PySignal& /*signal*/) {}
 };
 
 // ── StorageSink hook ────────────────────────────────────────────────────
@@ -149,18 +139,7 @@ class PyPnLTrackerTrampoline : public PyPnLTracker
 class PyStorageSink
 {
  public:
-  virtual ~PyStorageSink() = default;
-  virtual void store(const PySignal& /*signal*/) {}
-};
-
-class PyStorageSinkTrampoline : public PyStorageSink
-{
- public:
-  using PyStorageSink::PyStorageSink;
-  void store(const PySignal& sig) override
-  {
-    PYBIND11_OVERRIDE(void, PyStorageSink, store, sig);
-  }
+  void store(const PySignal& /*signal*/) {}
 };
 
 // ── RiskManager hook ────────────────────────────────────────────────────
@@ -168,19 +147,8 @@ class PyStorageSinkTrampoline : public PyStorageSink
 class PyRiskManager
 {
  public:
-  virtual ~PyRiskManager() = default;
   // Return True to allow the signal, False to drop it.
-  virtual bool allow(const PySignal& /*signal*/) { return true; }
-};
-
-class PyRiskManagerTrampoline : public PyRiskManager
-{
- public:
-  using PyRiskManager::PyRiskManager;
-  bool allow(const PySignal& sig) override
-  {
-    PYBIND11_OVERRIDE(bool, PyRiskManager, allow, sig);
-  }
+  bool allow(const PySignal& /*signal*/) { return true; }
 };
 
 // ── KillSwitch hook ─────────────────────────────────────────────────────
@@ -188,19 +156,8 @@ class PyRiskManagerTrampoline : public PyRiskManager
 class PyKillSwitch
 {
  public:
-  virtual ~PyKillSwitch() = default;
   // Return True to let the signal through, False to halt trading.
-  virtual bool check(const PySignal& /*signal*/) { return true; }
-};
-
-class PyKillSwitchTrampoline : public PyKillSwitch
-{
- public:
-  using PyKillSwitch::PyKillSwitch;
-  bool check(const PySignal& sig) override
-  {
-    PYBIND11_OVERRIDE(bool, PyKillSwitch, check, sig);
-  }
+  bool check(const PySignal& /*signal*/) { return true; }
 };
 
 // ── OrderValidator hook ─────────────────────────────────────────────────
@@ -208,18 +165,7 @@ class PyKillSwitchTrampoline : public PyKillSwitch
 class PyOrderValidator
 {
  public:
-  virtual ~PyOrderValidator() = default;
-  virtual bool validate(const PySignal& /*signal*/) { return true; }
-};
-
-class PyOrderValidatorTrampoline : public PyOrderValidator
-{
- public:
-  using PyOrderValidator::PyOrderValidator;
-  bool validate(const PySignal& sig) override
-  {
-    PYBIND11_OVERRIDE(bool, PyOrderValidator, validate, sig);
-  }
+  bool validate(const PySignal& /*signal*/) { return true; }
 };
 
 // ── MarketDataRecorder hook ─────────────────────────────────────────────
@@ -227,51 +173,19 @@ class PyOrderValidatorTrampoline : public PyOrderValidator
 class PyMarketDataRecorderHook
 {
  public:
-  virtual ~PyMarketDataRecorderHook() = default;
-  virtual void on_trade(const PyTradeData& /*trade*/) {}
-  virtual void on_book_update(uint32_t /*symbol*/, bool /*is_snapshot*/,
-                              const std::vector<std::pair<double, double>>& /*bids*/,
-                              const std::vector<std::pair<double, double>>& /*asks*/,
-                              int64_t /*ts_ns*/) {}
+  void on_trade(const PyTradeData& /*trade*/) {}
+  void on_book_update(uint32_t /*symbol*/, bool /*is_snapshot*/,
+                      const std::vector<std::pair<double, double>>& /*bids*/,
+                      const std::vector<std::pair<double, double>>& /*asks*/,
+                      int64_t /*ts_ns*/) {}
   // A top-of-book frame: one (price, qty) or None per side, None meaning
   // that side is empty. Snapshots and deltas keep going to on_book_update.
-  virtual void on_book_top(uint32_t /*symbol*/,
-                           const std::optional<std::pair<double, double>>& /*bid*/,
-                           const std::optional<std::pair<double, double>>& /*ask*/,
-                           int64_t /*ts_ns*/) {}
-  virtual void on_start() {}
-  virtual void on_stop() {}
-};
-
-class PyMarketDataRecorderHookTrampoline : public PyMarketDataRecorderHook
-{
- public:
-  using PyMarketDataRecorderHook::PyMarketDataRecorderHook;
-  void on_trade(const PyTradeData& t) override
-  {
-    PYBIND11_OVERRIDE(void, PyMarketDataRecorderHook, on_trade, t);
-  }
-  void on_book_update(uint32_t symbol, bool is_snapshot,
-                      const std::vector<std::pair<double, double>>& bids,
-                      const std::vector<std::pair<double, double>>& asks,
-                      int64_t ts) override
-  {
-    PYBIND11_OVERRIDE(void, PyMarketDataRecorderHook, on_book_update,
-                      symbol, is_snapshot, bids, asks, ts);
-  }
-  void on_book_top(uint32_t symbol, const std::optional<std::pair<double, double>>& bid,
-                   const std::optional<std::pair<double, double>>& ask, int64_t ts) override
-  {
-    PYBIND11_OVERRIDE(void, PyMarketDataRecorderHook, on_book_top, symbol, bid, ask, ts);
-  }
-  void on_start() override
-  {
-    PYBIND11_OVERRIDE(void, PyMarketDataRecorderHook, on_start);
-  }
-  void on_stop() override
-  {
-    PYBIND11_OVERRIDE(void, PyMarketDataRecorderHook, on_stop);
-  }
+  void on_book_top(uint32_t /*symbol*/,
+                   const std::optional<std::pair<double, double>>& /*bid*/,
+                   const std::optional<std::pair<double, double>>& /*ask*/,
+                   int64_t /*ts_ns*/) {}
+  void on_start() {}
+  void on_stop() {}
 };
 
 // ── ReplaySource hook ───────────────────────────────────────────────────
@@ -294,28 +208,11 @@ struct PyReplayEvent
 class PyReplaySource
 {
  public:
-  virtual ~PyReplaySource() = default;
-  virtual void on_start() {}
-  virtual void on_stop() {}
-  virtual bool seek_to(int64_t /*ts_ns*/) { return false; }
+  void on_start() {}
+  void on_stop() {}
+  bool seek_to(int64_t /*ts_ns*/) { return false; }
   // Return None to signal end of stream.
-  virtual std::optional<PyReplayEvent> next() { return std::nullopt; }
-};
-
-class PyReplaySourceTrampoline : public PyReplaySource
-{
- public:
-  using PyReplaySource::PyReplaySource;
-  void on_start() override { PYBIND11_OVERRIDE(void, PyReplaySource, on_start); }
-  void on_stop() override { PYBIND11_OVERRIDE(void, PyReplaySource, on_stop); }
-  bool seek_to(int64_t ts) override
-  {
-    PYBIND11_OVERRIDE(bool, PyReplaySource, seek_to, ts);
-  }
-  std::optional<PyReplayEvent> next() override
-  {
-    PYBIND11_OVERRIDE(std::optional<PyReplayEvent>, PyReplaySource, next);
-  }
+  std::optional<PyReplayEvent> next() { return std::nullopt; }
 };
 
 // ── ExecutionListener hook ──────────────────────────────────────────────
@@ -323,74 +220,18 @@ class PyReplaySourceTrampoline : public PyReplaySource
 class PyExecutionListener
 {
  public:
-  virtual ~PyExecutionListener() = default;
-  virtual void on_submitted(const PyOrder&) {}
-  virtual void on_accepted(const PyOrder&) {}
-  virtual void on_partially_filled(const PyOrder&, double /*fill_qty*/) {}
-  virtual void on_filled(const PyOrder&) {}
-  virtual void on_pending_cancel(const PyOrder&) {}
-  virtual void on_canceled(const PyOrder&) {}
-  virtual void on_expired(const PyOrder&) {}
-  virtual void on_rejected(const PyOrder&, const std::string& /*reason*/) {}
-  virtual void on_replaced(const PyOrder&, const PyOrder&) {}
-  virtual void on_pending_trigger(const PyOrder&) {}
-  virtual void on_triggered(const PyOrder&) {}
-  virtual void on_trailing_stop_updated(const PyOrder&, double /*new_trigger*/) {}
-};
-
-class PyExecutionListenerTrampoline : public PyExecutionListener
-{
- public:
-  using PyExecutionListener::PyExecutionListener;
-
-  void on_submitted(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_submitted, order);
-  }
-  void on_accepted(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_accepted, order);
-  }
-  void on_partially_filled(const PyOrder& order, double fill_qty) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_partially_filled, order, fill_qty);
-  }
-  void on_filled(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_filled, order);
-  }
-  void on_pending_cancel(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_pending_cancel, order);
-  }
-  void on_canceled(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_canceled, order);
-  }
-  void on_expired(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_expired, order);
-  }
-  void on_rejected(const PyOrder& order, const std::string& reason) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_rejected, order, reason);
-  }
-  void on_replaced(const PyOrder& old_order, const PyOrder& new_order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_replaced, old_order, new_order);
-  }
-  void on_pending_trigger(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_pending_trigger, order);
-  }
-  void on_triggered(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_triggered, order);
-  }
-  void on_trailing_stop_updated(const PyOrder& order, double new_trigger) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutionListener, on_trailing_stop_updated, order, new_trigger);
-  }
+  void on_submitted(const PyOrder&) {}
+  void on_accepted(const PyOrder&) {}
+  void on_partially_filled(const PyOrder&, double /*fill_qty*/) {}
+  void on_filled(const PyOrder&) {}
+  void on_pending_cancel(const PyOrder&) {}
+  void on_canceled(const PyOrder&) {}
+  void on_expired(const PyOrder&) {}
+  void on_rejected(const PyOrder&, const std::string& /*reason*/) {}
+  void on_replaced(const PyOrder&, const PyOrder&) {}
+  void on_pending_trigger(const PyOrder&) {}
+  void on_triggered(const PyOrder&) {}
+  void on_trailing_stop_updated(const PyOrder&, double /*new_trigger*/) {}
 };
 
 // ── Executor hook ───────────────────────────────────────────────────────
@@ -398,47 +239,14 @@ class PyExecutionListenerTrampoline : public PyExecutionListener
 class PyExecutor
 {
  public:
-  virtual ~PyExecutor() = default;
-  virtual void submit(const PyOrder&) {}
-  virtual void cancel(uint64_t /*order_id*/) {}
-  virtual void cancel_all(uint32_t /*symbol*/) {}
-  virtual void replace(uint64_t /*old_id*/, const PyOrder&) {}
-  virtual void submit_oco(const PyOrder&, const PyOrder&) {}
-  virtual PyExchangeCapabilities capabilities() { return {}; }
-  virtual void on_start() {}
-  virtual void on_stop() {}
-};
-
-class PyExecutorTrampoline : public PyExecutor
-{
- public:
-  using PyExecutor::PyExecutor;
-  void submit(const PyOrder& order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutor, submit, order);
-  }
-  void cancel(uint64_t order_id) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutor, cancel, order_id);
-  }
-  void cancel_all(uint32_t symbol) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutor, cancel_all, symbol);
-  }
-  void replace(uint64_t old_id, const PyOrder& new_order) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutor, replace, old_id, new_order);
-  }
-  void submit_oco(const PyOrder& order1, const PyOrder& order2) override
-  {
-    PYBIND11_OVERRIDE(void, PyExecutor, submit_oco, order1, order2);
-  }
-  PyExchangeCapabilities capabilities() override
-  {
-    PYBIND11_OVERRIDE(PyExchangeCapabilities, PyExecutor, capabilities);
-  }
-  void on_start() override { PYBIND11_OVERRIDE(void, PyExecutor, on_start); }
-  void on_stop() override { PYBIND11_OVERRIDE(void, PyExecutor, on_stop); }
+  void submit(const PyOrder&) {}
+  void cancel(uint64_t /*order_id*/) {}
+  void cancel_all(uint32_t /*symbol*/) {}
+  void replace(uint64_t /*old_id*/, const PyOrder&) {}
+  void submit_oco(const PyOrder&, const PyOrder&) {}
+  PyExchangeCapabilities capabilities() { return {}; }
+  void on_start() {}
+  void on_stop() {}
 };
 
 // ── Logger callback ─────────────────────────────────────────────────────
@@ -617,12 +425,12 @@ class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
   // no orders is refused there: every order would be lost.
   explicit PyExecutorCxxAdapter(std::shared_ptr<PyExecutor> delegate)
       : _delegate(std::move(delegate)),
-        _cancel(defines("cancel")),
-        _cancelAll(defines("cancel_all")),
-        _replace(defines("replace")),
-        _submitOco(defines("submit_oco"))
+        _cancel(definesHook(_delegate, "cancel")),
+        _cancelAll(definesHook(_delegate, "cancel_all")),
+        _replace(definesHook(_delegate, "replace")),
+        _submitOco(definesHook(_delegate, "submit_oco"))
   {
-    if (!defines("submit"))
+    if (!definesHook(_delegate, "submit"))
     {
       throw py::type_error("set_executor: the executor has to define submit(order)");
     }
@@ -645,37 +453,37 @@ class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
   void start() override
   {
     invokeUnderGil([&]
-                   { _delegate->on_start(); });
+                   { callHook(_delegate, "on_start"); });
   }
   void stop() override
   {
     invokeUnderGil([&]
-                   { _delegate->on_stop(); });
+                   { callHook(_delegate, "on_stop"); });
   }
   void submitOrder(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->submit(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "submit", lrvxOrderToPy(o)); });
   }
   void cancelOrder(lrvx::OrderId id) override
   {
     invokeUnderGil([&]
-                   { _delegate->cancel(static_cast<uint64_t>(id)); });
+                   { callHook(_delegate, "cancel", static_cast<uint64_t>(id)); });
   }
   void cancelAllOrders(lrvx::SymbolId sym) override
   {
     invokeUnderGil([&]
-                   { _delegate->cancel_all(static_cast<uint32_t>(sym)); });
+                   { callHook(_delegate, "cancel_all", static_cast<uint32_t>(sym)); });
   }
   void replaceOrder(lrvx::OrderId old_id, const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->replace(static_cast<uint64_t>(old_id), lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "replace", static_cast<uint64_t>(old_id), lrvxOrderToPy(o)); });
   }
   void submitOCO(const lrvx::OCOParams& p) override
   {
     invokeUnderGil([&]
-                   { _delegate->submit_oco(lrvxOrderToPy(p.order1), lrvxOrderToPy(p.order2)); });
+                   { callHook(_delegate, "submit_oco", lrvxOrderToPy(p.order1), lrvxOrderToPy(p.order2)); });
   }
   lrvx::ExchangeCapabilities capabilities() const override
   {
@@ -683,7 +491,7 @@ class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
     auto out = lrvx::ExchangeCapabilities::none();
     invokeUnderGil([&]
                    {
-      auto pc = _delegate->capabilities();
+      const auto pc = callHook<PyExchangeCapabilities>(_delegate, "capabilities");
       out.supportsStopMarket = pc.stop_market;
       out.supportsStopLimit = pc.stop_limit;
       out.supportsTakeProfitMarket = pc.take_profit_market;
@@ -703,11 +511,6 @@ class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
   }
 
  private:
-  bool defines(const char* method) const
-  {
-    return static_cast<bool>(py::get_override(_delegate.get(), method));
-  }
-
   std::shared_ptr<PyExecutor> _delegate;
   const bool _cancel;
   const bool _cancelAll;
@@ -726,63 +529,63 @@ class PyExecutionListenerCxxAdapter : public lrvx::IOrderExecutionListener
   void onOrderSubmitted(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_submitted(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_submitted", lrvxOrderToPy(o)); });
   }
   void onOrderAccepted(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_accepted(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_accepted", lrvxOrderToPy(o)); });
   }
   void onOrderFilled(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_filled(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_filled", lrvxOrderToPy(o)); });
   }
   void onOrderPendingCancel(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_pending_cancel(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_pending_cancel", lrvxOrderToPy(o)); });
   }
   void onOrderCanceled(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_canceled(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_canceled", lrvxOrderToPy(o)); });
   }
   void onOrderExpired(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_expired(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_expired", lrvxOrderToPy(o)); });
   }
   void onOrderPendingTrigger(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_pending_trigger(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_pending_trigger", lrvxOrderToPy(o)); });
   }
   void onOrderTriggered(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_triggered(lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_triggered", lrvxOrderToPy(o)); });
   }
 
   void onOrderPartiallyFilled(const lrvx::Order& o, lrvx::Quantity q) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_partially_filled(lrvxOrderToPy(o), q.toDouble()); });
+                   { callHook(_delegate, "on_partially_filled", lrvxOrderToPy(o), q.toDouble()); });
   }
   void onOrderRejected(const lrvx::Order& o, const std::string& reason) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_rejected(lrvxOrderToPy(o), reason); });
+                   { callHook(_delegate, "on_rejected", lrvxOrderToPy(o), reason); });
   }
   void onOrderReplaced(const lrvx::Order& a, const lrvx::Order& b) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_replaced(lrvxOrderToPy(a), lrvxOrderToPy(b)); });
+                   { callHook(_delegate, "on_replaced", lrvxOrderToPy(a), lrvxOrderToPy(b)); });
   }
   void onTrailingStopUpdated(const lrvx::Order& o, lrvx::Price t) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_trailing_stop_updated(lrvxOrderToPy(o), t.toDouble()); });
+                   { callHook(_delegate, "on_trailing_stop_updated", lrvxOrderToPy(o), t.toDouble()); });
   }
 
  private:
@@ -828,7 +631,7 @@ class PyRiskManagerCxxAdapter : public lrvx::IRiskManager
     // No answer means deny. See callback_guard.h.
     bool result = false;
     invokeUnderGil([&]
-                   { result = _delegate->allow(pySignalFromOrder(order)); },
+                   { result = callHook<bool>(_delegate, "allow", pySignalFromOrder(order)); },
                    "RiskManager.allow");
     return result;
   }
@@ -854,7 +657,7 @@ class PyKillSwitchCxxAdapter : public lrvx::IKillSwitch
     // than being asked again on the next order.
     bool allowed = false;
     invokeUnderGil([&]
-                   { allowed = _delegate->check(pySignalFromOrder(order)); },
+                   { allowed = callHook<bool>(_delegate, "check", pySignalFromOrder(order)); },
                    "KillSwitch.check");
     if (!allowed)
     {
@@ -890,7 +693,7 @@ class PyOrderValidatorCxxAdapter : public lrvx::IOrderValidator
     // No answer means reject. See callback_guard.h.
     bool valid = false;
     invokeUnderGil([&]
-                   { valid = _delegate->validate(pySignalFromOrder(order)); },
+                   { valid = callHook<bool>(_delegate, "validate", pySignalFromOrder(order)); },
                    "OrderValidator.validate");
     return valid;
   }
@@ -909,7 +712,7 @@ class PyPnLTrackerCxxAdapter : public lrvx::IPnLTracker
   void onOrderFilled(const lrvx::Order& order) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_signal(pySignalFromOrder(order)); });
+                   { callHook(_delegate, "on_signal", pySignalFromOrder(order)); });
   }
 
  private:
@@ -920,36 +723,35 @@ class PyPnLTrackerCxxAdapter : public lrvx::IPnLTracker
 
 // An empty function, which detaches, for no hook.
 template <typename Hook>
-SignalPath::Gate gateOf(std::shared_ptr<Hook> hook, bool (Hook::*answer)(const PySignal&),
-                        const char* source)
+SignalPath::Gate gateOf(std::shared_ptr<Hook> hook, const char* method, const char* source)
 {
   if (!hook)
   {
     return {};
   }
-  return [hook = std::move(hook), answer, source](const Signal& signal)
+  return [hook = std::move(hook), method, source](const Signal& signal)
   {
     // Deny unless the callable says otherwise. See callback_guard.h.
     bool allowed = false;
     invokeUnderGil([&]
-                   { allowed = (hook.get()->*answer)(pySignalFromCxx(signal)); },
+                   { allowed = callHook<bool>(hook, method, pySignalFromCxx(signal)); },
                    source);
     return allowed;
   };
 }
 
 template <typename Hook>
-SignalPath::Observer observerOf(std::shared_ptr<Hook> hook, void (Hook::*seen)(const PySignal&),
+SignalPath::Observer observerOf(std::shared_ptr<Hook> hook, const char* method,
                                 const char* source)
 {
   if (!hook)
   {
     return {};
   }
-  return [hook = std::move(hook), seen, source](const Signal& signal)
+  return [hook = std::move(hook), method, source](const Signal& signal)
   {
     invokeUnderGil([&]
-                   { (hook.get()->*seen)(pySignalFromCxx(signal)); },
+                   { callHook(hook, method, pySignalFromCxx(signal)); },
                    source);
   };
 }
@@ -962,23 +764,23 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
                                  const SymbolRegistry& registry)
       : _delegate(std::move(delegate)),
         _registry(registry),
-        _wantsBookTop(static_cast<bool>(py::get_override(_delegate.get(), "on_book_top")))
+        _wantsBookTop(definesHook(_delegate, "on_book_top"))
   {
   }
   void start() override
   {
     invokeUnderGil([&]
-                   { _delegate->on_start(); });
+                   { callHook(_delegate, "on_start"); });
   }
   void stop() override
   {
     invokeUnderGil([&]
-                   { _delegate->on_stop(); });
+                   { callHook(_delegate, "on_stop"); });
   }
   void onTrade(const TradeEvent& event) override
   {
     invokeUnderGil([&]
-                   { _delegate->on_trade(toPyTrade(event, nameOf(event.trade.symbol))); });
+                   { callHook(_delegate, "on_trade", toPyTrade(event, nameOf(event.trade.symbol))); });
   }
   // on_book_update tells a snapshot from a delta and has no room for a third
   // kind, so a top goes to on_book_top, and only when the hook defines it.
@@ -992,15 +794,15 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
         return;
       }
       invokeUnderGil([&]
-                     { _delegate->on_book_top(book.symbol, top(book.bids), top(book.asks),
-                                              book.exchangeTsNs.raw()); },
+                     { callHook(_delegate, "on_book_top", book.symbol, top(book.bids), top(book.asks),
+                                book.exchangeTsNs.raw()); },
                      "MarketDataRecorderHook.on_book_top");
       return;
     }
     invokeUnderGil([&]
-                   { _delegate->on_book_update(book.symbol, book.type == BookUpdateType::SNAPSHOT,
-                                               levels(book.bids), levels(book.asks),
-                                               book.exchangeTsNs.raw()); });
+                   { callHook(_delegate, "on_book_update", book.symbol, book.type == BookUpdateType::SNAPSHOT,
+                              levels(book.bids), levels(book.asks),
+                              book.exchangeTsNs.raw()); });
   }
 
  private:

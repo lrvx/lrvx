@@ -594,10 +594,11 @@ TEST(RunTrace, AFullDiskIsReportedByTheWritesAndByClose)
   const auto write = [&rec]
   { rec.writeSignal({.run_ts_ns = 1, .name = "limit"}); };
   std::string error;
+  size_t accepted = 0;
   {
     const lrvx::test_support::FileSizeCap full(4096);
     ASSERT_TRUE(full.set());
-    for (int i = 0; i < 10'000 && error.empty(); ++i)
+    for (; accepted < 10'000 && error.empty(); ++accepted)
     {
       error = errorOf(write);
     }
@@ -609,10 +610,75 @@ TEST(RunTrace, AFullDiskIsReportedByTheWritesAndByClose)
                     { rec.close(); }),
             error);
 
-  const auto orders = TraceReader(tmp.string()).readAllOrderEvents();
+  TraceReader reader(tmp.string());
+  const auto orders = reader.readAllOrderEvents();
   ASSERT_EQ(orders.size(), 1u) << "the other files are complete";
   EXPECT_EQ(orders[0].order_id, 7u);
+  const size_t frame = sizeof(lrvx::replay::FrameHeader) + signalFrameSize(5, 0, 0);
+  const size_t fits = (4096 - sizeof(RunSegmentHeader)) / frame;
+  ASSERT_LT(fits, accepted);
+  EXPECT_EQ(reader.readAllSignals().size(), fits);
   std::filesystem::remove_all(tmp);
+}
+
+// Every record that is whole in the file is read back, wherever the disk ran
+// out, and nothing of the record that was cut.
+TEST(RunTrace, WhatWasWrittenBeforeTheDiskWasFullCanBeRead)
+{
+  using namespace lrvx::run;
+  constexpr uint64_t kFrame = sizeof(lrvx::replay::FrameHeader) + sizeof(FillRecord);
+  constexpr uint64_t kHeader = sizeof(RunSegmentHeader);
+  constexpr uint64_t kRecords = 3'000;
+  // With a full buffer behind the first records, and without one.
+  for (const uint64_t whole : {uint64_t{0}, uint64_t{1}, uint64_t{5}, uint64_t{1'500}})
+  {
+    for (const uint64_t rest : {uint64_t{0}, uint64_t{1}, uint64_t{12}, uint64_t{20}, kFrame - 1})
+    {
+      const uint64_t room = kHeader + whole * kFrame + rest;
+      SCOPED_TRACE(room);
+      const auto tmp = makeTmp("full_disk_room");
+      TraceRecorder rec(tmp.string(), {});
+      std::string error;
+      {
+        const lrvx::test_support::FileSizeCap full(room);
+        ASSERT_TRUE(full.set());
+        for (uint64_t id = 1; id <= kRecords; ++id)
+        {
+          errorOf([&]
+                  { rec.writeFill({.run_ts_ns = static_cast<int64_t>(1000 + id), .fill_id = id}); });
+        }
+        error = errorOf([&rec]
+                        { rec.close(); });
+      }
+      EXPECT_FALSE(error.empty());
+      // The second call has the manifest to write, if it did not fit before.
+      const bool noManifest = error.find("cannot write manifest") != std::string::npos;
+      EXPECT_EQ(errorOf([&rec]
+                        { rec.close(); })
+                        .find("fills-000000.bin") != std::string::npos,
+                noManifest);
+      EXPECT_EQ(std::filesystem::file_size(tmp / "manifest.json") > room, noManifest);
+      EXPECT_EQ(errorOf([&rec]
+                        { rec.close(); }),
+                "");
+
+      TraceReader reader(tmp.string());
+      const auto fills = reader.readAllFills();
+      ASSERT_EQ(fills.size(), whole);
+      for (uint64_t i = 0; i < whole; ++i)
+      {
+        ASSERT_EQ(fills[i].fill_id, i + 1);
+      }
+      ASSERT_EQ(reader.manifest().segments.size(), 1u);
+      const auto& segment = reader.manifest().segments[0];
+      EXPECT_EQ(segment.event_count, whole);
+      EXPECT_EQ(segment.first_event_ns, whole == 0 ? 0 : 1001);
+      EXPECT_EQ(segment.last_event_ns, whole == 0 ? 0 : static_cast<int64_t>(1000 + whole));
+      EXPECT_EQ(segment.size_bytes, kHeader + whole * kFrame);
+      EXPECT_EQ(std::filesystem::file_size(tmp / segment.name), segment.size_bytes);
+      std::filesystem::remove_all(tmp);
+    }
+  }
 }
 
 // The records are still in the buffer of the file when the writes return.
@@ -636,6 +702,9 @@ TEST(RunTrace, RecordsLostFromTheBufferAreReportedByClose)
 
   EXPECT_NE(error.find("fills-000000.bin"), std::string::npos) << error;
   EXPECT_LT(std::filesystem::file_size(tmp / "manifest.json"), 1000u);
+  EXPECT_EQ(TraceReader(tmp.string()).readAllFills().size(),
+            (1000 - sizeof(RunSegmentHeader)) /
+                (sizeof(lrvx::replay::FrameHeader) + sizeof(FillRecord)));
   std::filesystem::remove_all(tmp);
 }
 
@@ -659,6 +728,7 @@ TEST(RunTrace, AManifestThatIsNotWrittenIsAnErrorAndTheDestructorLogsIt)
     dropped.reset();
   }
 
+  EXPECT_NO_THROW(TraceReader((tmp / "closed").string())) << "the destructor tried again";
   const auto errors = log.errors();
   EXPECT_EQ(CapturedLog::mentioning(errors, "cannot write manifest"), 1u);
   EXPECT_EQ(CapturedLog::mentioning(errors, "dropped"), 1u);

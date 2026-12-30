@@ -2,7 +2,7 @@
 //
 // Pythonic mirrors of small engine structs. Used by both strategy_bindings.h
 // and hook_bindings.h; broken out to avoid the circular include that would
-// otherwise arise when hook trampolines receive PySignal / PyTradeData
+// otherwise arise when the hooks receive PySignal / PyTradeData
 // arguments.
 
 #pragma once

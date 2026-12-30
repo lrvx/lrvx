@@ -105,7 +105,8 @@ class TraceRecorder
 
   // Flush and finalize segment files + manifest.json. Idempotent. Throws
   // std::runtime_error when a record did not get to the disk; the destructor
-  // logs it instead.
+  // logs it instead. The records that did get there can be read, unless the
+  // disk had no room for the manifest either: call close() again once it has.
   void close();
 
  private:
@@ -114,18 +115,23 @@ class TraceRecorder
     std::string filename;
     std::ofstream stream;
     RunSegmentHeader header{};
-    bool header_written{false};
     int64_t first_event_ns{0};
     int64_t last_event_ns{0};
     uint32_t event_count{0};
     uint64_t size_bytes{0};
     int64_t last_ts_ns{0};
     bool sorted{true};
+    bool lost_records{false};
+    // The header at the start of the file is the final one.
+    bool finalized{false};
+
+    void addRecord(uint64_t bytes, int64_t ts);
   };
 
   SegmentWriter& openSegment(RecordKind kind);
   void writeFrameBlob(SegmentWriter& seg, FrameType type, const void* payload, uint32_t size, int64_t ts);
   void requireWritten(const SegmentWriter& seg) const;
+  void keepWholeRecords(SegmentWriter& seg) const;
   void finalizeSegment(SegmentWriter& seg);
   void writeManifest();
 
@@ -137,6 +143,8 @@ class TraceRecorder
   std::unique_ptr<SegmentWriter> _orders;
   std::unique_ptr<SegmentWriter> _fills;
   bool _closed{false};
+  // Every file has its final contents: close() has nothing left to do.
+  bool _complete{false};
 };
 
 }  // namespace lrvx::run

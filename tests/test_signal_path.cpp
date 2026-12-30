@@ -1145,3 +1145,32 @@ TEST(SignalPath, ATraceThatCannotBeWrittenCostsTheRecordAndNotTheOrder)
   }
   std::filesystem::remove_all(directory);
 }
+
+TEST(SignalPath, ATraceThatCannotBeWrittenIsReportedOnce)
+{
+  const auto directory = std::filesystem::temp_directory_path() / "lrvx_signal_path_failed_trace";
+  const auto first = traceInto(directory / "first");
+  const auto second = traceInto(directory / "second");
+  first->close();
+  second->close();
+  CapturedLog log;
+  SignalPath path;
+  const auto sendThree = [&path]
+  {
+    for (const OrderId id : {1, 2, 3})
+    {
+      path.send(limitBuy(id), [](const Signal&) {});
+    }
+  };
+
+  path.setTraceRecorder(first);
+  sendThree();
+  EXPECT_EQ(log.errors().size(), 1u);
+  path.setTraceRecorder(second);
+  sendThree();
+  EXPECT_EQ(log.errors().size(), 2u) << "another recorder is another trace";
+  path.setTraceRecorder(first);
+  sendThree();
+  EXPECT_EQ(log.errors().size(), 3u) << "attached again";
+  std::filesystem::remove_all(directory);
+}
