@@ -25,6 +25,7 @@ from lrvx._lrvx import OrderEventKind  # noqa: E402
 from support.bundle_traces import expected_trace, read_trace, repack, write_trace  # noqa: E402
 
 _KEY = "conditional_triggers_recorded"
+_SESSION = "backtest_session"
 
 _STRATEGY = '''
 import lrvx
@@ -78,6 +79,28 @@ def _pack(work: Path, source: str = _STRATEGY) -> Path:
     work.mkdir(parents=True, exist_ok=True)
     strat, tape_dir = _inputs(work, source)
     return bundle.pack_bundle(strategy=strat, tape=tape_dir, output=work / "b.tar")
+
+
+def _pack_before_sessions(work: Path, *, triggers: bool) -> Path:
+    """The bundle pack wrote before it ran a backtest session: no session
+    key, and the summary and trace of the run it made then. ``triggers`` is
+    whether that pack already recorded the triggers."""
+    strat, tape_dir = _inputs(work)
+    path = bundle.pack_bundle(strategy=strat, tape=tape_dir, output=work / "b.tar")
+    trace = work / "before.lrvxrun"
+    output = bundle._run_strategy_against_tape(
+        strat, tape_dir, tick_size=None, lrvxrun_out=trace, record_triggers=triggers)
+    payloads = [s["payload"] for s in read_trace(trace)["signals"]]
+    assert len(payloads) == 5
+    assert all(payloads) if triggers else not any(payloads)
+
+    def edit(manifest):
+        del manifest[_SESSION]
+        if not triggers:
+            del manifest[_KEY]
+
+    return repack(path, work / "before.tar", trace=trace, expected_output=output,
+                  manifest=edit)
 
 
 def _payloads(recs):
@@ -134,24 +157,23 @@ def test_a_tampered_trigger_fails(tmp_path):
 
 
 def test_a_bundle_without_the_marker_fails_on_the_missing_triggers(tmp_path):
-    """Dropping the key from a new bundle's manifest replays with no
-    triggers, which the recorded trace has."""
-    path = _pack(tmp_path)
+    """A bundle packed with triggers, before sessions, validates. Dropping
+    the key from its manifest replays with no triggers, which the recorded
+    trace has, and that is all that differs."""
+    path = _pack_before_sessions(tmp_path, triggers=True)
+    res = _validate(path)
+    assert res.matches, res.diff
+
     res = _validate(repack(path, tmp_path / "edited.tar", manifest=lambda m: m.pop(_KEY)))
     assert not res.matches
+    assert all(d.startswith("lrvxrun_signals[") and "payload" in d for d in res.diff), res.diff
 
 
 def test_a_bundle_packed_before_still_validates(tmp_path):
-    """A bundle packed when the trace held no trigger: no marker and a trace
-    whose submit signals have no payload. Its replay records none either."""
-    strat, tape_dir = _inputs(tmp_path)
-    path = bundle.pack_bundle(strategy=strat, tape=tape_dir, output=tmp_path / "b.tar")
-    old_trace = tmp_path / "old.lrvxrun"
-    bundle._run_strategy_against_tape(strat, tape_dir, tick_size=None, lrvxrun_out=old_trace,
-                                      record_triggers=False)
-    assert all(s["payload"] == b"" for s in read_trace(old_trace)["signals"])
-    old = repack(path, tmp_path / "old.tar", trace=old_trace, manifest=lambda m: m.pop(_KEY))
-    res = _validate(old)
+    """A bundle packed when the trace held no trigger: neither marker, and a
+    trace whose submit signals have no payload. Its replay records none
+    either."""
+    res = _validate(_pack_before_sessions(tmp_path, triggers=False))
     assert res.matches, res.diff
     assert res.expected["lrvxrun_compared"] == "signal, order event and fill records"
 
