@@ -2291,3 +2291,22 @@ TEST(DelayedRequestStandingBook, OnATapeOfTradesADelayedOrderTakesTheFirstPrintO
                     { runner.runTapeBars(tape.path, std::chrono::seconds(1)); }),
             Trail{"105@3000"});
 }
+
+TEST(DelayedRequestStandingBook, ARestLeftByTheStandingBookTakesOnlyWhatTheNewOneAdds)
+{
+  for (const auto& [shown, filled] : {std::pair{2.0, 0.0}, std::pair{3.0, 1.0}, std::pair{9.0, 3.0}})
+  {
+    SCOPED_TRACE(shown);
+    DelayedSimulator sim;
+    sim.at(1).book(99.0, 100.0, 5.0, 2.0);
+    sim.send(limit(1, Side::BUY, 5.0, 100.0));
+    sim.at(kRecord).book(99.0, 100.0, 5.0, shown);
+    double total = 0.0;
+    for (const Fill& fill : sim.exec.fills())
+    {
+      EXPECT_EQ(fill.price, Price::fromDouble(100.0));
+      total += fill.quantity.toDouble();
+    }
+    EXPECT_DOUBLE_EQ(total, 2.0 + filled);
+  }
+}
