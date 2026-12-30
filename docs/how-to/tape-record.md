@@ -126,7 +126,7 @@ Call `runner.start()` before the first event. A runner that is not started drops
 
 ## Historical backfill
 
-`lrvx tape record` is the live capture path. For historical data — anything you need before the recorder was running — there is no built-in backfill CLI. Two reasons: each exchange exposes a different historical surface (some return trades back N days, some only klines, some neither), and the redistribution rules vary. The framework leaves the choice to the strategy author.
+`lrvx tape record` is the live capture path. For historical data — anything you need before the recorder was running — use `scripts/backfill_to_tape.py` with `ccxt` installed. It paginates `fetch_ohlcv` or `fetch_trades` into a `.lrvx` tape, deduplicates trades that share a millisecond, skips empty windows, and reports any millisecond where a page limit may have left a gap (`possible_gaps`). Use it when you need a quick tape for an exchange whose `ccxt` API supports starting from `since`; exchanges that require paginating trades by id or custom endpoints still need your own loop.
 
 The canonical pattern when you want a tape covering past data:
 
