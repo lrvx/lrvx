@@ -28,21 +28,35 @@ namespace lrvx
 // termination, and the fee is taken on the output after the defensive `-1`.
 //
 // Ann is A * N (the original StableSwap convention, confirmed 0-wei against the
-// live 3pool), not A * N^N. Parameterized by balances, rates, A, and fee, so one
-// class covers 3pool and other plain stableswap pools; n is balances.size().
+// live 3pool), not A * N^N. Parameterized by balances, rates, A, fee, and
+// adminRate, so one class covers 3pool and other plain stableswap pools; n is
+// balances.size().
+//
+// amountOut follows get_dy (convert to coin units first, then take the fee),
+// while applySwap follows exchange (take the fee in normalized units first,
+// then convert, and deduct the admin share from the output balance). Because of
+// that rounding order, a quote and a swap can differ by 1 unit.
 class StableSwapCurve : public INTokenCurve
 {
  public:
   // balances and rates are per coin (native wei). A is the amplification the
   // contract's A() returns. fee is the raw contract fee over FEE_DENOMINATOR
-  // (1e10): 3pool's 1500000 is 0.015%.
-  StableSwapCurve(std::vector<u256> balances, std::vector<u256> rates, uint64_t A, u256 fee)
-      : _b(std::move(balances)), _rates(std::move(rates)), _A(A), _fee(fee)
+  // (1e10): 3pool's 1500000 is 0.015%. adminRate is the admin's share of the fee
+  // over FEE_DENOMINATOR (1e10): 1e10 is 100%, 5e9 is 50%, 0 keeps all fees in
+  // the pool.
+  StableSwapCurve(std::vector<u256> balances, std::vector<u256> rates, uint64_t A, u256 fee,
+                  u256 adminRate)
+      : _b(std::move(balances)),
+        _rates(std::move(rates)),
+        _A(A),
+        _fee(fee),
+        _adminRate(adminRate)
   {
   }
 
   uint64_t amp() const { return _A; }
   const std::vector<u256>& rates() const { return _rates; }
+  const u256& adminRate() const { return _adminRate; }
 
   std::size_t tokenCount() const override { return _b.size(); }
   const std::vector<u256>& balances() const override { return _b; }
@@ -68,9 +82,24 @@ class StableSwapCurve : public INTokenCurve
 
   u256 applySwap(std::size_t i, std::size_t j, const u256& dx) override
   {
-    const u256 out = amountOut(i, j, dx);
+    if (dx.isZero())
+    {
+      return u256(0);
+    }
+    const std::vector<u256> xp = xpMem();
+    const u256 x = xp[i] + mulDiv(dx, _rates[i], prec());
+    const u256 D = getD(xp);
+    const u256 y = getY(i, j, x, xp, D);
+    if (xp[j] <= y + u256(1))
+    {
+      return u256(0);
+    }
+    const u256 dy = xp[j] - y - u256(1);
+    const u256 dyFee = mulDiv(dy, _fee, feeDenom());
+    const u256 out = mulDiv(dy - dyFee, prec(), _rates[j]);
+    const u256 adminFee = mulDiv(mulDiv(dyFee, _adminRate, feeDenom()), prec(), _rates[j]);
     _b[i] = _b[i] + dx;
-    _b[j] = _b[j] - out;
+    _b[j] = _b[j] - (out + adminFee);
     return out;
   }
 
@@ -170,6 +199,7 @@ class StableSwapCurve : public INTokenCurve
   std::vector<u256> _rates;
   uint64_t _A;
   u256 _fee;
+  u256 _adminRate;
 };
 
 }  // namespace lrvx
