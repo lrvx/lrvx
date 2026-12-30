@@ -348,8 +348,8 @@ void SimulatedExecutor::reset()
   _leftovers.clear();
   _marketStatesFlat.fill(MarketState{});
   _marketStatesOverflow.clear();
-  _booksApplied = 0;
-  _lastLostBook = 0;
+  _waitingRecords.clear();
+  _wentDownNs = std::numeric_limits<int64_t>::min();
   _pendingCancels.clear();
   _pendingReplaces.clear();
   _pendingSubmissions.clear();
@@ -358,11 +358,13 @@ void SimulatedExecutor::reset()
   _venueSeenNs.reset();
   _venueFollowed = false;
   _marketSeen = false;
+  ++_resets;
   if (_venue)
   {
     _venue->resetObservation();
   }
-  _requestSeq = 0;
+  // _requestSeq and _booksApplied go on: a loop whose callback this is may still
+  // hold numbers from before.
   _endedLegs.clear();
   for (std::optional<Order>* leg : _unsent)
   {
@@ -1753,7 +1755,10 @@ void SimulatedExecutor::applyReplace(const PendingReplace& replace, bool acknowl
   }
   if (acknowledged)
   {
-    emitReplacement(OrderEventStatus::REPLACE_ACCEPTED, *live, replace.newOrder);
+    {
+      const InTurn replacing{_replacing};
+      emitReplacement(OrderEventStatus::REPLACE_ACCEPTED, *live, replace.newOrder);
+    }
     // The callback may have re-entered and moved the books: look again.
     live = working();
     if (live == nullptr || idTaken())
@@ -2066,32 +2071,70 @@ void SimulatedExecutor::settle()
   }
 }
 
-bool SimulatedExecutor::settleOnStandingBook(SymbolId symbol)
+int64_t SimulatedExecutor::standsUntil(SymbolId symbol, int64_t nextNs)
 {
   const MarketState& state = getMarketState(symbol);
-  const uint64_t standing = state.bookNo;
-  if (state.touch != TouchSource::BOOK || standing <= _lastLostBook)
+  if (state.touch != TouchSource::BOOK)
   {
-    return true;
+    return std::numeric_limits<int64_t>::min();
   }
-  const size_t heldBefore = _outageBuffer.size();
-  deliverAcks(_clock.nowNs().raw() - 1, /*beforeEvent=*/true);
-  // Requests an outage has held wait for the new prices, but they go out ahead
-  // of one a callback has just made.
-  if (_outageBuffer.size() > heldBefore)
-  {
-    releaseHeldRequests();
-  }
-  return getMarketState(symbol).bookNo == standing;
+  return state.bookNo > _lastLostBook ? nextNs - 1 : _wentDownNs;
 }
 
-void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
+void SimulatedExecutor::letWait(std::optional<SymbolId> book, MoveOnlyFunction<void()> apply)
 {
-  if (!requestsOnTheirWay())
+  // A request that is half way through goes on to the standing book first; the
+  // records are then taken by whoever brought the one in front.
+  const bool halfWay = !_betweenBooks.empty() || _replacing;
+  const bool leave = halfWay && !_waitingRecords.empty();
+  _waitingRecords.push_back({_clock.nowNs().raw(), book, std::move(apply)});
+  if (!leave)
   {
+    takeWaitingRecords();
+  }
+}
+
+void SimulatedExecutor::takeWaitingRecords()
+{
+  while (!_waitingRecords.empty())
+  {
+    if (const std::optional<SymbolId> book = _waitingRecords.front().book)
+    {
+      const size_t heldBefore = _outageBuffer.size();
+      deliverAcks(standsUntil(*book, _waitingRecords.front().atNs), /*beforeEvent=*/true);
+      // Requests an outage has held wait for the new prices, but they go out ahead
+      // of one a callback has just made.
+      if (_outageBuffer.size() > heldBefore)
+      {
+        releaseHeldRequests();
+      }
+      // A callback that feeds the market or resets the executor leaves nothing
+      // here.
+      if (_waitingRecords.empty())
+      {
+        return;
+      }
+    }
+    MoveOnlyFunction<void()> apply = std::move(_waitingRecords.front().apply);
+    _waitingRecords.pop_front();
+    apply();
+  }
+}
+
+template <typename Apply>
+void SimulatedExecutor::afterWaiting(Apply apply)
+{
+  if (_waitingRecords.empty())
+  {
+    apply();
     return;
   }
-  // A request made by a callback on the way meets the next event.
+  letWait(std::nullopt, std::move(apply));
+}
+
+std::vector<std::pair<int64_t, uint64_t>> SimulatedExecutor::dueRequests(int64_t untilNs,
+                                                                         bool beforeEvent) const
+{
   std::vector<std::pair<int64_t, uint64_t>> due;
   const auto collect = [&](const auto& ack)
   {
@@ -2113,9 +2156,18 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
   std::ranges::for_each(_pendingCancels, collectAbout);
   std::ranges::for_each(_pendingReplaces, collectAbout);
   std::ranges::sort(due);
+  return due;
+}
 
+void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
+{
+  if (!requestsOnTheirWay())
+  {
+    return;
+  }
   const InTurn turn{_inTurn};
-  for (const auto& [ackAtNs, seq] : due)
+  // A request made by a callback on the way meets the next event.
+  for (const auto& [ackAtNs, seq] : dueRequests(untilNs, beforeEvent))
   {
     // An order that ran out before the venue saw the request is gone by then,
     // and so is the request.
@@ -2570,7 +2622,7 @@ void SimulatedExecutor::setVenueAvailability(std::shared_ptr<VenueAvailability> 
   }
 }
 
-void SimulatedExecutor::followVenue(bool marketEvent)
+void SimulatedExecutor::followVenue(bool marketEvent, BookLevels* arriving)
 {
   if (!_venue)
   {
@@ -2593,17 +2645,30 @@ void SimulatedExecutor::followVenue(bool marketEvent)
   }
   // Requests that wait go out after all of this.
   const InTurn turn{_inTurn};
+  // A book that a callback feeds from here on comes after these outages.
+  const uint64_t booksBefore = _booksApplied;
+  const auto loseBooks = [&]
+  { _lastLostBook = std::max(_lastLostBook, booksBefore); };
+  const auto keepLevels = [&]
+  {
+    if (arriving != nullptr)
+    {
+      arriving->keep();
+    }
+  };
   const auto applyActive = [&](int64_t atNs, bool begins)
   {
     if (const VenueAvailability::Outage* outage = _venue->activeOutage(atNs);
         outage != nullptr && outage->takesVenueDown())
     {
       const VenueAvailability::Outage active = *outage;
+      loseBooks();
       applyOutagePolicy(active, std::min(now, active.endNs), begins);
     }
   };
   if (!std::exchange(_venueFollowed, true))
   {
+    keepLevels();
     applyActive(*_venueSeenNs, /*begins=*/true);
   }
   if (now > *_venueSeenNs)
@@ -2616,8 +2681,11 @@ void SimulatedExecutor::followVenue(bool marketEvent)
       {
         continue;
       }
+      keepLevels();
+      loseBooks();
       if (change.starts && _venue->isUp(change.atNs - 1))
       {
+        _wentDownNs = change.atNs;
         deliverAcks(change.atNs);
         expireOrders(change.atNs);
       }
@@ -2630,7 +2698,6 @@ void SimulatedExecutor::followVenue(bool marketEvent)
 void SimulatedExecutor::applyOutagePolicy(const VenueAvailability::Outage& outage,
                                           int64_t untilNs, bool begins)
 {
-  _lastLostBook = _booksApplied;
   const bool cancelsAll = outage.policy == OnOutage::CANCEL_ALL && begins;
   const bool expires = outage.policy == OnOutage::EXPIRE_GTC_AFTER && outage.gtcTtlNs > 0;
   if (!cancelsAll && !expires)
@@ -2651,14 +2718,21 @@ void SimulatedExecutor::applyOutagePolicy(const VenueAvailability::Outage& outag
   finishOrders(dropped, OrderEventStatus::CANCELED);
 }
 
-bool SimulatedExecutor::feedAllowed(bool (VenueAvailability::*gate)(int64_t))
+bool SimulatedExecutor::feedAllowed(bool (VenueAvailability::*gate)(int64_t),
+                                    BookLevels* arriving)
 {
   _marketSeen = true;
   if (!_venue)
   {
     return true;
   }
-  followVenue(/*marketEvent=*/true);
+  const uint64_t resetsBefore = _resets;
+  followVenue(/*marketEvent=*/true, arriving);
+  if (_resets != resetsBefore)
+  {
+    // A callback has started a new run, the event belongs to the old one.
+    return false;
+  }
   const int64_t now = _clock.nowNs().raw();
   if (((*_venue).*gate)(now))
   {
@@ -2667,7 +2741,8 @@ bool SimulatedExecutor::feedAllowed(bool (VenueAvailability::*gate)(int64_t))
   // The feed is out but the venue is not: it goes on answering requests.
   if (_venue->isUp(now))
   {
-    settle();
+    afterWaiting([this]
+                 { settle(); });
   }
   return false;
 }
@@ -2687,15 +2762,39 @@ void SimulatedExecutor::onTopOfBook(SymbolId symbol, const std::pmr::vector<Book
 void SimulatedExecutor::applyBook(SymbolId symbol, std::span<const BookLevel> bids,
                                   std::span<const BookLevel> asks, bool wholeDepth)
 {
-  if (!feedAllowed(&VenueAvailability::bookUpdatesAllowed))
+  BookLevels levels{.bids = bids, .asks = asks, .kept = {}};
+  if (!feedAllowed(&VenueAvailability::bookUpdatesAllowed, &levels))
   {
     return;
   }
-  // Before anything below: its callbacks can reach the state and the scratch.
-  if (requestsOnTheirWay() && !settleOnStandingBook(symbol))
+  const bool behind = !_waitingRecords.empty();
+  if (behind ||
+      (requestsOnTheirWay() &&
+       !dueRequests(standsUntil(symbol, _clock.nowNs().raw()), /*beforeEvent=*/true).empty()))
   {
-    return;
+    levels.keep();
+    letWait(symbol, [=, this, levels = std::move(levels)]
+            {
+              layBook(symbol, levels.bids, levels.asks, wholeDepth);
+              if (behind)
+              {
+                meetBook(symbol);
+              } });
+    if (behind)
+    {
+      return;
+    }
   }
+  else
+  {
+    layBook(symbol, levels.bids, levels.asks, wholeDepth);
+  }
+  meetBook(symbol);
+}
+
+void SimulatedExecutor::layBook(SymbolId symbol, std::span<const BookLevel> bids,
+                                std::span<const BookLevel> asks, bool wholeDepth)
+{
   bids = bestFirst(bids, Side::BUY, _sortedBids);
   asks = bestFirst(asks, Side::SELL, _sortedAsks);
 
@@ -2735,7 +2834,10 @@ void SimulatedExecutor::applyBook(SymbolId symbol, std::span<const BookLevel> bi
   _queueTracker.onBook(symbol, Side::SELL, asks);
   maybeEmitQueuePositionChanges();
   maybeEmitMarketPositionChanges(symbol);
+}
 
+void SimulatedExecutor::meetBook(SymbolId symbol)
+{
   settle();
   // The leftovers come last: they take from the ladder, and an order the book
   // has reached fills by the touch it showed.
@@ -2836,6 +2938,12 @@ void SimulatedExecutor::onTrade(SymbolId symbol, Price price, Quantity qty, bool
   {
     return;
   }
+  afterWaiting([=, this]
+               { applyTrade(symbol, price, qty, isBuy); });
+}
+
+void SimulatedExecutor::applyTrade(SymbolId symbol, Price price, Quantity qty, bool isBuy)
+{
   MarketState& state = getMarketState(symbol);
   state.lastTradeRaw = price.raw();
   state.hasTrade = true;
@@ -2905,8 +3013,10 @@ void SimulatedExecutor::onBar(SymbolId symbol, Price price)
   {
     return;
   }
-  noteBar(symbol);
-  stepBarPrice(symbol, price);
+  afterWaiting([=, this]
+               {
+                 noteBar(symbol);
+                 stepBarPrice(symbol, price); });
 }
 
 void SimulatedExecutor::onBar(SymbolId symbol, Price high, Price low, Price close)
@@ -2915,13 +3025,15 @@ void SimulatedExecutor::onBar(SymbolId symbol, Price high, Price low, Price clos
   {
     return;
   }
-  noteBar(symbol);
   // low first (a long's protective stop is tested before its target), then the
   // opposite extreme, then settle at close. Each step runs the full matching
   // pass so wick-triggered stops/TPs fill.
-  stepBarPrice(symbol, low);
-  stepBarPrice(symbol, high);
-  stepBarPrice(symbol, close);
+  afterWaiting([=, this]
+               {
+                 noteBar(symbol);
+                 stepBarPrice(symbol, low);
+                 stepBarPrice(symbol, high);
+                 stepBarPrice(symbol, close); });
 }
 
 void SimulatedExecutor::onBar(SymbolId symbol, Price open, Price high, Price low,
@@ -2931,6 +3043,13 @@ void SimulatedExecutor::onBar(SymbolId symbol, Price open, Price high, Price low
   {
     return;
   }
+  afterWaiting([=, this]
+               { walkBar(symbol, open, high, low, close, openedAt); });
+}
+
+void SimulatedExecutor::walkBar(SymbolId symbol, Price open, Price high, Price low, Price close,
+                                std::optional<UnixNanos> openedAt)
+{
   const int64_t endNs = _clock.nowNs().raw();
   if (openedAt && (openedAt->raw() <= 0 || openedAt->raw() >= endNs))
   {

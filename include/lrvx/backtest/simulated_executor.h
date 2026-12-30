@@ -23,6 +23,7 @@
 #include "lrvx/execution/abstract_executor.h"
 #include "lrvx/execution/composite_order_logic.h"
 #include "lrvx/execution/events/order_event.h"
+#include "lrvx/util/base/move_only_function.h"
 
 #include <array>
 #include <deque>
@@ -574,9 +575,36 @@ class SimulatedExecutor : public IOrderExecutor
   DepthLadder* findLadder(SymbolId symbol);
   // One price for both sides, with no size: what a bar or a trade tells.
   static void setTouch(MarketState& state, Price price, TouchSource source);
+  // The levels a book update brings: the caller's own, which a callback may
+  // write over, or a copy once keep() has been called.
+  struct BookLevels
+  {
+    std::span<const BookLevel> bids;
+    std::span<const BookLevel> asks;
+    std::vector<BookLevel> kept;
+
+    void keep()
+    {
+      if (kept.empty())
+      {
+        const size_t bidCount = bids.size();
+        kept.reserve(bidCount + asks.size());
+        kept.insert(kept.end(), bids.begin(), bids.end());
+        kept.insert(kept.end(), asks.begin(), asks.end());
+        bids = std::span<const BookLevel>(kept).first(bidCount);
+        asks = std::span<const BookLevel>(kept).subspan(bidCount);
+      }
+    }
+  };
   // `wholeDepth`: the update lists the book, not the touch alone.
   void applyBook(SymbolId symbol, std::span<const BookLevel> bids,
                  std::span<const BookLevel> asks, bool wholeDepth);
+  // The two halves of it: the book takes the place of the one before, and the
+  // orders meet it.
+  void layBook(SymbolId symbol, std::span<const BookLevel> bids,
+               std::span<const BookLevel> asks, bool wholeDepth);
+  void meetBook(SymbolId symbol);
+  void applyTrade(SymbolId symbol, Price price, Quantity qty, bool isBuy);
   // The levels from the best to the deepest, sorted into `scratch` if they
   // come in another order.
   static std::span<const BookLevel> bestFirst(std::span<const BookLevel> levels, Side side,
@@ -799,14 +827,22 @@ class SimulatedExecutor : public IOrderExecutor
   // is `forNextEvent` is passed over, and so are the requests about an order
   // that is.
   void deliverAcks(int64_t untilNs, bool beforeEvent = false);
+  // Due time and `seq` of what deliverAcks would carry out, in that order.
+  std::vector<std::pair<int64_t, uint64_t>> dueRequests(int64_t untilNs, bool beforeEvent) const;
   bool requestsOnTheirWay() const
   {
     return !_pendingSubmissions.empty() || !_pendingCancels.empty() || !_pendingReplaces.empty();
   }
-  // Carries out what was due before the book update at hand, if `symbol` has
-  // a standing book. Returns false when a callback has brought a newer book
-  // meanwhile, which the update must not replace.
-  bool settleOnStandingBook(SymbolId symbol);
+  // A request due by then meets the book `symbol` has now, and not the one
+  // that comes at `nextNs`.
+  int64_t standsUntil(SymbolId symbol, int64_t nextNs);
+  // Puts a record behind the ones that wait and takes them all, unless the one
+  // in front has to wait longer. `book`: the symbol, if it is a book.
+  void letWait(std::optional<SymbolId> book, MoveOnlyFunction<void()> apply);
+  void takeWaitingRecords();
+  // Applies a record that is not a book, behind the ones that wait.
+  template <typename Apply>
+  void afterWaiting(Apply apply);
   bool expireOrders(int64_t untilNs);
   void noteExpiry(const Order& order);
   int64_t sampleAck(LatencyDistribution& distribution);
@@ -826,6 +862,8 @@ class SimulatedExecutor : public IOrderExecutor
   // they are matched at the open and not at the previous bar's close.
   void setBarMarketState(SymbolId symbol, Price price);
   void stepBarPrice(SymbolId symbol, Price price);
+  void walkBar(SymbolId symbol, Price open, Price high, Price low, Price close,
+               std::optional<UnixNanos> openedAt);
   // A bar that ends now is about to be walked.
   void noteBar(SymbolId symbol);
   // Submits the held orders of `symbol` whose sending time `due` accepts.
@@ -833,11 +871,12 @@ class SimulatedExecutor : public IOrderExecutor
   void releaseHeldOrdersIf(SymbolId symbol, const Due& due);
   // Applies what the venue did since the last look: the policy of every outage
   // that took it down in between. `marketEvent`: a feed event is being
-  // delivered, as opposed to a request being made.
-  void followVenue(bool marketEvent);
+  // delivered, as opposed to a request being made. `arriving`: the levels of
+  // that event, kept before a callback can run.
+  void followVenue(bool marketEvent, BookLevels* arriving = nullptr);
   void applyOutagePolicy(const VenueAvailability::Outage& outage, int64_t untilNs, bool begins);
   // Whether the venue lets this feed through now.
-  bool feedAllowed(bool (VenueAvailability::*gate)(int64_t));
+  bool feedAllowed(bool (VenueAvailability::*gate)(int64_t), BookLevels* arriving = nullptr);
 
   // reduce_only enforcement: simulator-side net position per symbol,
   // updated in executeFill. A reduce-only submit that would open or
@@ -903,6 +942,18 @@ class SimulatedExecutor : public IOrderExecutor
   // The books up to this one are from before an outage that took the venue
   // down.
   uint64_t _lastLostBook{0};
+  // When the last of those outages began. What was due by then still meets
+  // the lost books.
+  int64_t _wentDownNs{std::numeric_limits<int64_t>::min()};
+  // A book update that found requests due before it, and behind it what their
+  // callbacks have fed, in the order it came.
+  struct WaitingRecord
+  {
+    int64_t atNs;
+    std::optional<SymbolId> book;
+    MoveOnlyFunction<void()> apply;
+  };
+  std::deque<WaitingRecord> _waitingRecords;
 
   // Orders submitted while a bar-callback window was open, in arrival order,
   // waiting for a bar of their symbol. `createdAt` is when they were sent.
@@ -1095,6 +1146,8 @@ class SimulatedExecutor : public IOrderExecutor
   // Orders in no book while their own event is delivered: SUBMITTED and
   // ACCEPTED come before an order rests, TRIGGERED between trigger and fill.
   std::vector<const Order*> _betweenBooks;
+  // REPLACE_ACCEPTED is being delivered: the order is still where it was.
+  bool _replacing{false};
   struct BetweenBooks
   {
     BetweenBooks(std::vector<const Order*>& orders, const Order& order) : _orders(orders)
@@ -1109,6 +1162,7 @@ class SimulatedExecutor : public IOrderExecutor
     std::vector<const Order*>& _orders;
   };
   bool _marketSeen{false};
+  uint64_t _resets{0};
   // Up to when followVenue has looked. Starts at the first market event, or
   // where the venue was attached if that came later.
   std::optional<int64_t> _venueSeenNs;
