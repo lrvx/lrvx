@@ -12,6 +12,11 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 using namespace lrvx::execution;
@@ -81,6 +86,75 @@ void expectLateStepsKeepTheScheduleFrom(int64_t first)
             (Counts{1, 1, 1, 3, 0, 6}));
   EXPECT_TRUE(ex.isDone());
 }
+
+// Each algo cuts 10 units into five equal children, one a step.
+struct AlgoKind
+{
+  const char* name;
+  std::function<std::unique_ptr<ExecutionAlgo>()> byDefault;
+  std::function<std::unique_ptr<ExecutionAlgo>(uint64_t)> from;
+};
+
+const std::vector<AlgoKind>& algoKinds()
+{
+  static const std::vector<std::pair<int64_t, double>> curve{
+      {1, 1.0}, {2, 1.0}, {3, 1.0}, {4, 1.0}, {5, 1.0}};
+  static const std::vector<AlgoKind> kinds{
+      {"twap",
+       []
+       { return std::make_unique<TWAPExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 5, 5, 1); },
+       [](uint64_t first)
+       { return std::make_unique<TWAPExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 5, 5, 1,
+                                               first); }},
+      {"vwap",
+       []
+       { return std::make_unique<VWAPExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, curve); },
+       [](uint64_t first)
+       { return std::make_unique<VWAPExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, curve,
+                                               first); }},
+      {"iceberg",
+       []
+       { return std::make_unique<IcebergExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 2.0); },
+       [](uint64_t first)
+       { return std::make_unique<IcebergExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 2.0,
+                                                  first); }},
+      {"pov",
+       []
+       { return std::make_unique<POVExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 0.5, 0.0); },
+       [](uint64_t first)
+       { return std::make_unique<POVExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 0.5, 0.0,
+                                              first); }},
+  };
+  return kinds;
+}
+
+// The ids of the children of a whole run.
+std::vector<uint64_t> childIds(ExecutionAlgo& algo)
+{
+  std::vector<uint64_t> ids;
+  for (int64_t now = 1; now <= 8; ++now)
+  {
+    algo.observeVolume(4.0);
+    algo.step(now);
+    for (const auto& child : algo.pending())
+    {
+      EXPECT_NEAR(child.qty, 2.0, 1e-9);
+      ids.push_back(child.order_id);
+      algo.reportFill(child.qty);
+    }
+    algo.clearPending();
+  }
+  EXPECT_TRUE(algo.isDone());
+  return ids;
+}
+
+// An algo of the caller's own: one unit a step.
+class OneByOne final : public ExecutionAlgo
+{
+ public:
+  using ExecutionAlgo::ExecutionAlgo;
+  void step(int64_t now_ns) override { submit(1.0, now_ns, _type, _limit_price); }
+};
 }  // namespace
 
 TEST(TWAPExecutor, WithoutAStartTimeBeginsAtTheFirstStep)
@@ -139,4 +213,63 @@ TEST(VWAPExecutor, ABarWithoutVolumeIsPassedOver)
   EXPECT_DOUBLE_EQ(ex.pending()[0].qty, 2.5);
   EXPECT_DOUBLE_EQ(ex.pending()[1].qty, 7.5);
   EXPECT_TRUE(ex.isDone());
+}
+
+TEST(ExecutionAlgos, ChildrenAreNumberedFromOneByDefault)
+{
+  for (const auto& kind : algoKinds())
+  {
+    SCOPED_TRACE(kind.name);
+    EXPECT_EQ(childIds(*kind.byDefault()), (std::vector<uint64_t>{1, 2, 3, 4, 5}));
+  }
+}
+
+TEST(ExecutionAlgos, ChildrenAreNumberedFromTheFirstOrderId)
+{
+  for (const auto& kind : algoKinds())
+  {
+    for (const uint64_t first : {uint64_t{1}, uint64_t{2}, uint64_t{1'000'001}, uint64_t{1} << 63})
+    {
+      SCOPED_TRACE(std::string(kind.name) + " from " + std::to_string(first));
+      EXPECT_EQ(childIds(*kind.from(first)),
+                (std::vector<uint64_t>{first, first + 1, first + 2, first + 3, first + 4}));
+    }
+  }
+}
+
+TEST(ExecutionAlgos, ChildrenOfOneStepAreNumberedInOrder)
+{
+  TWAPExecutor ex(10.0, Side::Buy, 1, OrderType::Market, 0.0, 5, 5, 1, /*first_order_id=*/100);
+  ex.step(3);
+  ex.step(50);
+  ASSERT_EQ(ex.pending().size(), 5u);
+  for (size_t i = 0; i < 5; ++i)
+  {
+    EXPECT_EQ(ex.pending()[i].order_id, 100 + i);
+  }
+}
+
+TEST(ExecutionAlgos, AFirstOrderIdOfZeroIsRefused)
+{
+  for (const auto& kind : algoKinds())
+  {
+    SCOPED_TRACE(kind.name);
+    EXPECT_THROW(kind.from(0), std::invalid_argument);
+  }
+}
+
+TEST(ExecutionAlgos, AnAlgoOfYourOwnIsNumberedLikeTheOthers)
+{
+  OneByOne byDefault(3.0, Side::Buy, 1, OrderType::Market, 0.0);
+  OneByOne fromSeven(3.0, Side::Buy, 1, OrderType::Market, 0.0, 7);
+  for (int64_t now = 1; now <= 2; ++now)
+  {
+    byDefault.step(now);
+    fromSeven.step(now);
+  }
+  ASSERT_EQ(byDefault.pending().size(), 2u);
+  EXPECT_EQ(byDefault.pending()[0].order_id, 1u);
+  EXPECT_EQ(byDefault.pending()[1].order_id, 2u);
+  EXPECT_EQ(fromSeven.pending()[0].order_id, 7u);
+  EXPECT_EQ(fromSeven.pending()[1].order_id, 8u);
 }

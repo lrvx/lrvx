@@ -187,7 +187,9 @@ inline double bawCriticalPrice(OptionType type, double strike, double t, double 
 
 // Barone-Adesi-Whaley American price: the European value plus a closed-form
 // early-exercise premium. An American call on an asset with carry b >= rate is
-// never exercised early, so it collapses to the European price exactly.
+// never exercised early, so it collapses to the European price exactly. The same
+// holds for a put with rate <= 0 and b <= 0: the strike received earlier earns
+// nothing.
 inline double bawPrice(OptionType type, double spot, double strike, double t, double rate,
                        double carry, double vol) noexcept
 {
@@ -203,6 +205,10 @@ inline double bawPrice(OptionType type, double spot, double strike, double t, do
   const double euro = bsPrice(type, spot, strike, t, rate, carry, vol);
 
   if (type == OptionType::CALL && carry >= rate)
+  {
+    return euro;  // early exercise never optimal
+  }
+  if (type == OptionType::PUT && rate <= 0.0 && carry <= 0.0)
   {
     return euro;  // early exercise never optimal
   }
@@ -256,6 +262,13 @@ inline double bawCriticalPrice(OptionType type, double strike, double t, double 
     // would make a caller like OptionExerciseEngine trigger exercise that
     // is never actually optimal.
     return std::numeric_limits<double>::infinity();
+  }
+  if (type == OptionType::PUT && rate <= 0.0 && carry <= 0.0)
+  {
+    // The put side of the same guard: the strike received earlier earns nothing,
+    // so no spot is low enough to exercise. The quadratic approximation has no
+    // real root here, and the solver returns whatever number it stopped at.
+    return 0.0;
   }
   return detail::bawCriticalPrice(type, strike, t, rate, carry, vol);
 }

@@ -40,6 +40,25 @@ The same pattern works for the other three algos. The only differences are the c
 
 In C++ (`lrvx/execution/algos.h`) you submit the children yourself: `step(now_ns)` puts them into `pending()`, you send them and call `clearPending()`. Pass on the `type` of each child: an iceberg slice is meant to rest at its limit price.
 
+## Order ids
+
+An algo numbers its children one after another, from 1 unless you say otherwise. Two algos on one executor need ranges of their own, away from the ids of the orders you send yourself: `first_order_id` in Python, the last constructor argument in C++.
+
+```python
+buy = TWAPExecutor(
+    target_qty=10.0, side="buy", symbol=1,
+    duration_ns=3_600_000_000_000, slice_count=12,
+    first_order_id=1_000_000,
+)
+sell = TWAPExecutor(
+    target_qty=10.0, side="sell", symbol=2,
+    duration_ns=3_600_000_000_000, slice_count=12,
+    first_order_id=2_000_000,
+)
+```
+
+The simulator refuses an order whose id belongs to one that is still working: it is `REJECTED` with the reason `duplicate_order_id`.
+
 ## TWAP start time
 
 `TWAPExecutor` submits equal slices, one every `duration_ns // slice_count`. The first is due at `start_time_ns`.

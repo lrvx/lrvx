@@ -357,7 +357,7 @@ class BacktestRunner:
         ...
     def set_symbol_slippage(self, symbol: typing.Any, model: str, ticks: typing.SupportsInt | typing.SupportsIndex = 0, tick_size: typing.SupportsFloat | typing.SupportsIndex = 0.0, bps: typing.SupportsFloat | typing.SupportsIndex = 0.0, impact: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
-        Per-symbol slippage on the built-in simulator; the constructor's slippage_model is the default for every other symbol.
+        Per-symbol slippage on the built-in simulator; the constructor's slippage_model is the default for every other symbol. A model without its own parameter, or with one it does not read, raises LrvxError E_VAL_002, as in the constructor.
         """
     def set_venue_stack(self, stack: VenueStack) -> None:
         """
@@ -2405,9 +2405,9 @@ class OrderTracker:
         """
         Record order rejection
         """
-    def on_submitted(self, order_id: typing.SupportsInt | typing.SupportsIndex, exchange_order_id: str, client_order_id: str = '') -> bool:
+    def on_submitted(self, order_id: typing.SupportsInt | typing.SupportsIndex, exchange_order_id: str, client_order_id: str = '', *, quantity: typing.SupportsFloat | typing.SupportsIndex) -> bool:
         """
-        Record order submission
+        Record order submission. The order is filled when its fills reach `quantity`.
         """
     def prune_terminal(self) -> None:
         """
@@ -3186,8 +3186,10 @@ class SimulatedExecutor:
         """
         Minimum fractional change in queue-ahead required to emit a queue-position event. 0.0 = every change, 1.0 = disable.
         """
-    def set_rate_limit_policy(self, policy: typing.Any) -> None:
-        ...
+    def set_rate_limit_policy(self, policy: RateLimitPolicy) -> None:
+        """
+        Attach a rate limit. The executor works with a copy of the policy: what is left of the limit is in `rate_limit_policy`.
+        """
     def set_replace_ack_latency(self, latency_ns: typing.SupportsInt | typing.SupportsIndex, jitter_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
     def set_replace_ack_latency_distribution(self, dist: LatencyDistribution) -> None:
@@ -3237,6 +3239,11 @@ class SimulatedExecutor:
     @property
     def fill_count(self) -> int:
         ...
+    @property
+    def rate_limit_policy(self) -> RateLimitPolicy | None:
+        """
+        The policy the executor charges its orders to, `None` without a rate limit.
+        """
 class Skewness:
     def __init__(self, period: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -3842,7 +3849,9 @@ class VenueExecutor:
         Drop orders, fills, the market state and everything else a run leaves behind. The configuration stays, and the rate limit starts again as it was installed. The clock is not touched: set it with VenueStack.clock().reset().
         """
     def set_rate_limit_policy(self, policy: RateLimitPolicy) -> None:
-        ...
+        """
+        Attach a rate limit. The executor works with a copy of the policy: what is left of the limit is in `rate_limit_policy`.
+        """
     def set_venue_availability(self, venue_availability: VenueAvailability) -> None:
         ...
     def submit_order(self, id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, type: str = 'market', symbol: typing.SupportsInt | typing.SupportsIndex = 1, tif: str = 'gtc', reduce_only: bool = False, expires_at_ns: typing.SupportsInt | typing.SupportsIndex = 0, account_id: typing.SupportsInt | typing.SupportsIndex = 0, trigger: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
@@ -3852,6 +3861,11 @@ class VenueExecutor:
     @property
     def fill_count(self) -> int:
         ...
+    @property
+    def rate_limit_policy(self) -> RateLimitPolicy | None:
+        """
+        The policy the executor charges its orders to, `None` without a rate limit.
+        """
 class VenueStack:
     """
     Single-call venue-realistic backtest stack.
@@ -4088,10 +4102,10 @@ class _ExecutionAlgoBase:
     def target_qty(self) -> float:
         ...
 class _IcebergExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, visible_qty: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, visible_qty: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
         ...
 class _POVExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, participation_rate: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, min_slice_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, participation_rate: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, min_slice_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
         ...
 class _PortfolioRiskAggregator:
     """
@@ -4140,10 +4154,10 @@ class _PortfolioRiskRules:
     def max_gross_exposure(self, arg0: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
         ...
 class _TWAPExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, duration_ns: typing.SupportsInt | typing.SupportsIndex = 0, slice_count: typing.SupportsInt | typing.SupportsIndex = 0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, duration_ns: typing.SupportsInt | typing.SupportsIndex = 0, slice_count: typing.SupportsInt | typing.SupportsIndex = 0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
         ...
 class _VWAPExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, volume_curve: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, volume_curve: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
         ...
 def _inspect_tape_native(path: str) -> dict:
     ...
@@ -4187,7 +4201,7 @@ def bar_returns(signal_long: typing.Annotated[numpy.typing.ArrayLike, numpy.int8
     ...
 def baw_price(option_type: OptionType, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, vol: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> float:
     """
-    Barone-Adesi-Whaley American price: European value plus a closed-form early-exercise premium. Cheaper than a fine tree, so preferred for greeks via finite differences. An American call with carry>=rate collapses to the European price.
+    Barone-Adesi-Whaley American price: European value plus a closed-form early-exercise premium. Cheaper than a fine tree, so preferred for greeks via finite differences. An American call with carry>=rate collapses to the European price, and so does a put with rate<=0 and carry<=0.
     """
 def binomial_price(option_type: OptionType, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, vol: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0, steps: typing.SupportsInt | typing.SupportsIndex = 200, american: bool = True) -> float:
     """

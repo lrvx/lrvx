@@ -179,71 +179,75 @@ bool positiveFinite(double v) { return std::isfinite(v) && v > 0.0; }
 
 }  // namespace
 
-void RunnerFillSettings::applyTo(BacktestConfig& cfg) const
+SlippageProfile checkedSlippageProfile(SlippageModel m, int32_t ticks, double tickSize,
+                                       double bps, double impactCoeff,
+                                       const std::string& prefix)
 {
-  const SlippageModel m = slippageModel;
   if (m != SlippageModel::NONE && m != SlippageModel::FIXED_TICKS &&
       m != SlippageModel::FIXED_BPS && m != SlippageModel::VOLUME_IMPACT)
   {
-    invalid("slippage_model must be one of none, fixed_ticks, fixed_bps, volume_impact; got " +
+    invalid(prefix + "model must be one of none, fixed_ticks, fixed_bps, volume_impact; got " +
             std::to_string(static_cast<int>(m)));
   }
-  const std::string modelName = slippageModelName(m);
+  const std::string model = prefix + "model='" + slippageModelName(m) + "'";
   const auto unused = [&](bool reads, const char* name, double value)
   {
     if (!reads && value != 0.0)
     {
-      invalid(std::string(name) + " has no effect with slippage_model='" + modelName +
-              "'; leave it at 0 or pick the model that reads it");
+      invalid(prefix + name + " has no effect with " + model +
+              "; leave it at 0 or pick the model that reads it");
     }
   };
-  const bool ticks = m == SlippageModel::FIXED_TICKS;
-  const bool bps = m == SlippageModel::FIXED_BPS;
-  const bool impact = m == SlippageModel::VOLUME_IMPACT;
-  unused(ticks, "slippage_ticks", static_cast<double>(slippageTicks));
-  unused(ticks, "slippage_tick_size", slippageTickSize);
-  unused(bps, "slippage_bps", slippageBps);
-  unused(impact, "slippage_impact_coeff", slippageImpactCoeff);
+  const bool byTicks = m == SlippageModel::FIXED_TICKS;
+  const bool byBps = m == SlippageModel::FIXED_BPS;
+  const bool byImpact = m == SlippageModel::VOLUME_IMPACT;
+  unused(byTicks, "ticks", static_cast<double>(ticks));
+  unused(byTicks, "tick_size", tickSize);
+  unused(byBps, "bps", bps);
+  unused(byImpact, "impact_coeff", impactCoeff);
 
   SlippageProfile profile{};
   profile.model = m;
-  if (ticks)
+  if (byTicks)
   {
-    if (slippageTicks <= 0)
+    if (ticks <= 0)
     {
-      invalid("slippage_ticks must be positive with slippage_model='fixed_ticks', got " +
-              std::to_string(slippageTicks));
+      invalid(prefix + "ticks must be positive with " + model + ", got " + std::to_string(ticks));
     }
-    if (!positiveFinite(slippageTickSize))
+    if (!positiveFinite(tickSize))
     {
-      invalid("slippage_tick_size must be a positive price with slippage_model='fixed_ticks', got " +
-              std::to_string(slippageTickSize));
+      invalid(prefix + "tick_size must be a positive price with " + model + ", got " +
+              std::to_string(tickSize));
     }
-    profile.ticks = slippageTicks;
-    profile.tickSize = Price::fromDouble(slippageTickSize);
+    profile.ticks = ticks;
+    profile.tickSize = Price::fromDouble(tickSize);
   }
-  else if (bps)
+  else if (byBps)
   {
-    if (!positiveFinite(slippageBps))
+    if (!positiveFinite(bps))
     {
-      invalid(
-          "slippage_bps must be a positive, finite number of basis points with "
-          "slippage_model='fixed_bps', got " +
-          std::to_string(slippageBps));
+      invalid(prefix + "bps must be a positive, finite number of basis points with " + model +
+              ", got " + std::to_string(bps));
     }
-    profile.bps = slippageBps;
+    profile.bps = bps;
   }
-  else if (impact)
+  else if (byImpact)
   {
-    if (!positiveFinite(slippageImpactCoeff))
+    if (!positiveFinite(impactCoeff))
     {
-      invalid(
-          "slippage_impact_coeff must be positive and finite with "
-          "slippage_model='volume_impact', got " +
-          std::to_string(slippageImpactCoeff));
+      invalid(prefix + "impact_coeff must be positive and finite with " + model + ", got " +
+              std::to_string(impactCoeff));
     }
-    profile.impactCoeff = slippageImpactCoeff;
+    profile.impactCoeff = impactCoeff;
   }
+  return profile;
+}
+
+void RunnerFillSettings::applyTo(BacktestConfig& cfg) const
+{
+  const SlippageProfile profile =
+      checkedSlippageProfile(slippageModel, slippageTicks, slippageTickSize, slippageBps,
+                             slippageImpactCoeff, "slippage_");
 
   nonNegative("submit_ack_latency_ns", submitAckLatencyNs);
   nonNegative("submit_ack_jitter_ns", submitAckJitterNs);
