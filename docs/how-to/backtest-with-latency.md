@@ -84,11 +84,14 @@ override each other. The branch is on the sampled value, not on whether a
 model is attached: a `ConstantLatency(0, 0, 0)` reproduces the instant
 baseline to the nanosecond.
 
-The market is free to move inside the window, which is the point -- the order
-fills against whatever book is standing when it arrives, not the one the
-strategy saw. A stochastic model keeps drawing from where it left off across
-a re-run; call `model.reset(seed)` before the second run to replay the same
-sequence.
+The market is free to move inside the window, which is the point: the order
+does not fill against the book the strategy saw. It comes in with the first
+record stamped at or after its arrival, and if that record is a book, it meets
+the new one: see
+[When an order arrives](../explanation/replay.md#when-an-order-arrives).
+
+A stochastic model keeps drawing from where it left off across a re-run; call
+`model.reset(seed)` before the second run to replay the same sequence.
 
 ## Latency on bar replay
 
