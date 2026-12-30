@@ -15,6 +15,7 @@
 #include "lrvx/strategy/signal.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -54,6 +55,45 @@ inline std::string conditionalTriggerPayload(const Signal& s)
     default:
       return {};
   }
+}
+
+/// Capture an emitted signal. An order, an OCO included, is flagged Enter and a
+/// cancel Exit. A modify keeps the position it already has and the liquidity
+/// pair acts on a pool, so those carry neither flag.
+inline void writeSignal(TraceRecorder& recorder, const Signal& signal, int64_t feedTsNs)
+{
+  SignalView view;
+  view.run_ts_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count();
+  view.feed_ts_ns = feedTsNs;
+  view.signal_id = static_cast<uint64_t>(signal.orderId);
+  switch (signal.type)
+  {
+    case SignalType::Market:
+    case SignalType::Limit:
+    case SignalType::StopMarket:
+    case SignalType::StopLimit:
+    case SignalType::TakeProfitMarket:
+    case SignalType::TakeProfitLimit:
+    case SignalType::TrailingStop:
+    case SignalType::OCO:
+      view.flags = SignalFlags::Enter;
+      break;
+    case SignalType::Cancel:
+    case SignalType::CancelAll:
+      view.flags = SignalFlags::Exit;
+      break;
+    case SignalType::Modify:
+    case SignalType::ProvideLiquidity:
+    case SignalType::WithdrawLiquidity:
+      break;
+  }
+  view.symbol_ids = {static_cast<uint32_t>(signal.symbol)};
+  view.name = signalTypeName(signal.type);
+  const std::string payload = conditionalTriggerPayload(signal);
+  view.payload = payload;
+  recorder.writeSignal(view);
 }
 
 /**
@@ -111,80 +151,9 @@ class TraceSignalHandler : public ISignalHandler
 
   void record(const Signal& signal)
   {
-    if (!_recorder)
+    if (_recorder)
     {
-      return;
-    }
-    SignalView view;
-    view.run_ts_ns = nowNs();
-    view.feed_ts_ns = _feed_ts_ns.load(std::memory_order_relaxed);
-    view.signal_id = static_cast<uint64_t>(signal.orderId);
-    view.flags = encodeFlags(signal);
-    view.strength_raw = 0;
-    view.symbol_ids = {static_cast<uint32_t>(signal.symbol)};
-    view.name = signalTypeName(signal.type);
-    const std::string payload = conditionalTriggerPayload(signal);
-    view.payload = payload;
-    _recorder->writeSignal(view);
-  }
-
-  static int64_t nowNs() noexcept
-  {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-  }
-
-  static uint32_t encodeFlags(const Signal& s) noexcept
-  {
-    uint32_t f = 0;
-    switch (s.type)
-    {
-      case SignalType::Market:
-      case SignalType::Limit:
-      case SignalType::StopMarket:
-      case SignalType::StopLimit:
-      case SignalType::TakeProfitMarket:
-      case SignalType::TakeProfitLimit:
-      case SignalType::TrailingStop:
-        f |= SignalFlags::Enter;
-        break;
-      case SignalType::Cancel:
-      case SignalType::CancelAll:
-        f |= SignalFlags::Exit;
-        break;
-      default:
-        break;
-    }
-    return f;
-  }
-
-  static const char* signalTypeName(SignalType t) noexcept
-  {
-    switch (t)
-    {
-      case SignalType::Market:
-        return "market";
-      case SignalType::Limit:
-        return "limit";
-      case SignalType::Cancel:
-        return "cancel";
-      case SignalType::CancelAll:
-        return "cancel_all";
-      case SignalType::Modify:
-        return "modify";
-      case SignalType::StopMarket:
-        return "stop_market";
-      case SignalType::StopLimit:
-        return "stop_limit";
-      case SignalType::TakeProfitMarket:
-        return "take_profit_market";
-      case SignalType::TakeProfitLimit:
-        return "take_profit_limit";
-      case SignalType::TrailingStop:
-        return "trailing_stop";
-      default:
-        return "unknown";
+      writeSignal(*_recorder, signal, _feed_ts_ns.load(std::memory_order_relaxed));
     }
   }
 };

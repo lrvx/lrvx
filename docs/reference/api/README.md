@@ -7,6 +7,7 @@ Complete technical documentation for all lrvx components.
 | Category | Description |
 |----------|-------------|
 | [Engine](engine/engine.md) | Core orchestration and lifecycle management |
+| [Live](live/runner.md) | Running strategies live: Runner, LiveEngine, signal path |
 | [Book](book/nlevel_order_book.md) | Order book structures and market data |
 | [Execution](execution/order.md) | Order management and execution |
 | [Replay](replay/binary_log_reader.md) | Data recording and playback |
@@ -33,6 +34,8 @@ Complete technical documentation for all lrvx components.
 - [Engine](engine/engine.md) — System orchestration
 - [EngineConfig](engine/engine_config.md) — Configuration structure
 - [SymbolRegistry](engine/symbol_registry.md) — Symbol management
+- [Runner](live/runner.md) — Live strategies on the calling thread
+- [LiveEngine](live/live_engine.md) — Live strategies on threads of their own
 
 ### Market Data
 

@@ -313,6 +313,10 @@ nav:
               - ISubscriber: reference/api/engine/abstract_subscriber.md
               - IMarketDataSubscriber: reference/api/engine/abstract_market_data_subscriber.md
               - EventDispatcher: reference/api/engine/event_dispatcher.md
+          - Live:
+              - Runner: reference/api/live/runner.md
+              - LiveEngine: reference/api/live/live_engine.md
+              - SignalPath: reference/api/live/signal_path.md
           - Book:
               - Trade: reference/api/book/trade.md
               - BookUpdate: reference/api/book/book_update.md

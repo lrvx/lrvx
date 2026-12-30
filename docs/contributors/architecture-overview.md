@@ -52,7 +52,7 @@ The files under `python/lrvx/_lrvx/` are type stubs. `scripts/gen_pyi_stubs.py` 
 
 ## The internal C layer
 
-`src/capi/lrvx_capi.cpp` and `include/lrvx/capi/lrvx_capi.h` hold the synchronous runner and the live engine that `lrvx.Runner` drives, together with the callback tables of the [hooks](extension-hook-pattern.md). `python/CMakeLists.txt` compiles `lrvx_capi.cpp` straight into `_lrvx`.
+`src/capi/lrvx_capi.cpp` and `include/lrvx/capi/lrvx_capi.h` are what `lrvx.Runner` goes through to reach the C++ classes [`Runner`](../reference/api/live/runner.md) and [`LiveEngine`](../reference/api/live/live_engine.md). They hold the callback tables of the [hooks](extension-hook-pattern.md) and turn them into what those classes take. `python/CMakeLists.txt` compiles `lrvx_capi.cpp` straight into `_lrvx`.
 
 It is an implementation detail:
 

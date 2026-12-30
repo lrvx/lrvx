@@ -89,43 +89,34 @@ void lrvx_xxx_destroy(LrvxXxxHandle xxx) {
 
 The `LRVX_CAPI_ENTER_*` / `LRVX_CAPI_LEAVE*` macros catch every exception and reject a null handle. Every function of this layer uses them.
 
-Then **wire the hook into the place that fires it.** For a post-emission observer like PnLTracker, that means storing a slot on the signal handler and calling its `on_event` after the user callback. For a pre-trade gate like RiskManager, that means evaluating it inside `RunnerSignalHandler::onSignal` *before* the user callback. For an executor, that means routing emitted signals to it instead of `SimulatedExecutor`.
+Then **wire the hook into the place that fires it**, a class of the core. For everything that looks at a signal that is `lrvx::SignalPath` (`include/lrvx/live/signal_path.h`), which `Runner` and `LiveEngine` share: a pre-trade gate like RiskManager is asked in `passesGates()`, a post-emission observer like PnLTracker is called at the end of `send()`, and emitted orders go to the executor in between. The setter of the C layer wraps the callbacks in the function or interface that class takes; see `toGate`, `toObserver` and `CapiMarketDataRecorder` in `lrvx_capi.cpp`.
 
 ### Ownership: why a bare atomic pointer is not enough
 
-A hook fired from `RunnerSignalHandler::onSignal` is reachable from the live engine's bus consumer
-threads. `lrvx_xxx_destroy()` can run on a completely different thread, at any moment, including
-the moment a consumer thread has already loaded the hook's pointer and is in the middle of calling
-into it. Detaching first (`lrvx_runner_set_xxx(runner, NULL)`) only stops *future* dispatches from
-picking the pointer up; it does nothing for one already in flight. `new`/`delete` on a bare
-`std::atomic<LrvxXxxImpl*>` frees the object out from under that in-flight call — see
-`tracker_ownership.h` for the full writeup.
+A hook fired from `SignalPath::send()` is reachable from the live engine's consumer threads.
+`lrvx_xxx_destroy()` can run on a completely different thread, at any moment, including the moment a
+consumer thread is in the middle of calling into the hook. Detaching first
+(`lrvx_runner_set_xxx(runner, NULL)`) only stops *future* dispatches from picking the hook up; it does
+nothing for one already in flight.
 
-The fix is shared ownership instead of a bare pointer, via `TrackerRegistry<T>` (create/destroy,
-keyed by the handle address) and `TrackerSlot<T>` (what the consumer actually holds):
+So both sides hold a strong reference. `TrackerRegistry<T>` (`tracker_ownership.h`) keeps the one that
+`create()` made and `destroy()` drops, and `lrvx::Attached<T>` (`include/lrvx/live/attached.h`) keeps
+the one that fires:
 
 ```cpp
-// On the consumer (RunnerSignalHandler / LiveEngineImpl):
-TrackerSlot<LrvxXxxImpl> _xxx;
+Attached<Observer> _xxx;
 
-void setXxx(LrvxXxxImpl* x) {
-  _xxx.set(TrackerRegistry<LrvxXxxImpl>::lookup(x));
-}
-
-void onSomething(...) {
+void SignalPath::send(...) {
   // get() returns a strong reference that keeps the object alive for the
   // rest of this scope, no matter what destroy() does concurrently.
-  if (auto x = _xxx.get(); x && x->cb.on_event != nullptr) {
-    x->cb.on_event(x->cb.user_data, &payload);
+  if (const auto xxx = _xxx.get()) {
+    (*xxx)(signal);
   }
 }
 ```
 
-Lifecycle (`on_start` / `on_stop`) follows the same pattern, balanced against engine `start()` /
-`stop()` so attaching mid-run fires `on_start` immediately. Anything that calls straight into
-`prev->cb.on_stop(...)` synchronously inside a setter (rather than from a background dispatch
-thread) does not need this treatment — the caller's own thread already serializes that access
-against a later `destroy()` it makes itself.
+A hook with a lifecycle (`start` / `stop`) goes into an `AttachedSubsystem<T>`: attached to a running
+host it is started at once, and replacing it stops the previous one.
 
 ## Step 3: Python class and bridge
 
@@ -224,8 +215,7 @@ Follow the existing cases in [`python/tests/test_hooks.py`](../../python/tests/t
 ## Checklist
 
 - [ ] Callback struct, create, destroy and setters in `lrvx_capi.h`
-- [ ] C++ implementation wired into the right firing point, through `TrackerRegistry` / `TrackerSlot` if the
-      firing point is a live-engine dispatch thread
+- [ ] C++ implementation wired into the right firing point, held by `Attached` / `AttachedSubsystem`
 - [ ] Python class, trampoline, bridge and owner in `hook_bindings.h`
 - [ ] C++ adapter, if `BacktestRunner` takes the hook
 - [ ] Setters and class registration in `strategy_bindings.h`

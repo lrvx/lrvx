@@ -16,6 +16,7 @@
 #include "lrvx/book/events/trade_event.h"
 #include "lrvx/log/log.h"
 #include "lrvx/replay/merged_tape_reader.h"
+#include "lrvx/strategy/signal_order.h"
 #include "lrvx/strategy/strategy.h"
 
 #include <memory_resource>
@@ -1329,48 +1330,12 @@ Order BacktestRunner::modifiedOrder(const Signal& sig, const std::optional<Order
 
 Order BacktestRunner::signalToOrder(const Signal& sig)
 {
-  OrderId id = (sig.orderId != 0) ? sig.orderId : _nextOrderId++;
-
-  OrderType orderType{};
-  switch (sig.type)
+  Order order = orderFromSignal(sig);
+  if (order.id == 0)
   {
-    case SignalType::Market:
-      orderType = OrderType::MARKET;
-      break;
-    case SignalType::Limit:
-      orderType = OrderType::LIMIT;
-      break;
-    case SignalType::StopMarket:
-      orderType = OrderType::STOP_MARKET;
-      break;
-    case SignalType::StopLimit:
-      orderType = OrderType::STOP_LIMIT;
-      break;
-    case SignalType::TakeProfitMarket:
-      orderType = OrderType::TAKE_PROFIT_MARKET;
-      break;
-    case SignalType::TakeProfitLimit:
-      orderType = OrderType::TAKE_PROFIT_LIMIT;
-      break;
-    case SignalType::TrailingStop:
-      orderType = OrderType::TRAILING_STOP;
-      break;
-    default:
-      orderType = OrderType::MARKET;
-      break;
+    order.id = _nextOrderId++;
   }
-
-  return Order{.id = id,
-               .side = sig.side,
-               .price = sig.price,
-               .quantity = sig.quantity,
-               .type = orderType,
-               .symbol = sig.symbol,
-               .timeInForce = sig.timeInForce,
-               .flags = {.reduceOnly = sig.reduceOnly, .postOnly = sig.postOnly},
-               .triggerPrice = sig.triggerPrice,
-               .trailingOffset = sig.trailingOffset,
-               .trailingCallbackRate = sig.trailingCallbackRate};
+  return order;
 }
 
 }  // namespace lrvx

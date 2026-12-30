@@ -9,7 +9,7 @@
 
 // Regression tests for the tracker/hook ownership race: the live engine's
 // bus consumer threads dereference the last-installed PnL tracker (and the
-// other optional signal hooks) inside RunnerSignalHandler::onSignal, while
+// other optional signal hooks) inside SignalPath::send, while
 // lrvx_*_destroy() may run concurrently on a different thread the instant
 // the hook has been detached with set(NULL). Setting the pointer to NULL
 // only stops *future* dispatches from picking it up -- a dispatch already

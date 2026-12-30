@@ -311,3 +311,61 @@ TEST(TraceHandlers, ConditionalSignalsCarryTheirTrigger)
   EXPECT_EQ(text(3), "");
   std::filesystem::remove_all(tmp);
 }
+
+// A reader tells entries from exits by the flag and one kind of signal from
+// another by the name. Every type goes out with a symbol and a feed time of its
+// own, so a record cannot pass with its neighbour's.
+TEST(TraceHandlers, EverySignalTypeIsCapturedUnderItsNameWithItsFlagSymbolAndFeedTime)
+{
+  using lrvx::SignalType;
+  namespace flags = lrvx::run::SignalFlags;
+  struct Expected
+  {
+    SignalType type;
+    std::string name;
+    uint32_t flags;
+  };
+  const std::vector<Expected> all = {
+      {SignalType::Market, "market", flags::Enter},
+      {SignalType::Limit, "limit", flags::Enter},
+      {SignalType::Cancel, "cancel", flags::Exit},
+      {SignalType::CancelAll, "cancel_all", flags::Exit},
+      {SignalType::Modify, "modify", 0},
+      {SignalType::StopMarket, "stop_market", flags::Enter},
+      {SignalType::StopLimit, "stop_limit", flags::Enter},
+      {SignalType::TakeProfitMarket, "take_profit_market", flags::Enter},
+      {SignalType::TakeProfitLimit, "take_profit_limit", flags::Enter},
+      {SignalType::TrailingStop, "trailing_stop", flags::Enter},
+      {SignalType::OCO, "oco", flags::Enter},
+      {SignalType::ProvideLiquidity, "provide_liquidity", 0},
+      {SignalType::WithdrawLiquidity, "withdraw_liquidity", 0},
+  };
+  constexpr int64_t kFirstFeedTs = 1'700'000'000'300'000'000LL;
+
+  auto tmp = std::filesystem::temp_directory_path() / "lrvx_trace_handler_all_types";
+  auto rec = makeRec(tmp);
+  for (size_t i = 0; i < all.size(); ++i)
+  {
+    lrvx::Signal signal;
+    signal.type = all[i].type;
+    signal.symbol = static_cast<lrvx::SymbolId>(100 + i);
+    signal.orderId = 200 + i;
+    lrvx::run::writeSignal(rec, signal, kFirstFeedTs + static_cast<int64_t>(i));
+  }
+  rec.close();
+
+  lrvx::run::TraceReader reader(tmp.string());
+  const auto sigs = reader.readAllSignals();
+  ASSERT_EQ(sigs.size(), all.size());
+  for (size_t i = 0; i < all.size(); ++i)
+  {
+    SCOPED_TRACE(all[i].name);
+    EXPECT_EQ(sigs[i].name, all[i].name);
+    EXPECT_EQ(sigs[i].flags, all[i].flags);
+    EXPECT_EQ(sigs[i].symbol_ids, std::vector<uint32_t>{static_cast<uint32_t>(100 + i)});
+    EXPECT_EQ(sigs[i].signal_id, 200u + i);
+    EXPECT_EQ(sigs[i].feed_ts_ns, kFirstFeedTs + static_cast<int64_t>(i));
+    EXPECT_EQ(lrvx::signalTypeName(all[i].type), all[i].name);
+  }
+  std::filesystem::remove_all(tmp);
+}

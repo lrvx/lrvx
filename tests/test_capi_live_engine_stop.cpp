@@ -402,7 +402,7 @@ TEST_F(LiveEngineStop, NoStrategyIsStoppedWhileAnotherIsStillInACallback)
                                      {SECOND, Call::STOP, false}}));
 }
 
-TEST_F(LiveEngineStop, StopsTheExecutorThenTheRecorderThenTheStrategiesAfterTheLastCallback)
+TEST_F(LiveEngineStop, StopsTheStrategiesThenTheRecorderThenTheExecutorAfterTheLastCallback)
 {
   LrvxExecutorCallbacks ecb{};
   ecb.submit = &Listener::onSubmit;
@@ -427,14 +427,14 @@ TEST_F(LiveEngineStop, StopsTheExecutorThenTheRecorderThenTheStrategiesAfterTheL
   EXPECT_GE(journal.entries(EXECUTOR, Call::SUBMIT), 1u) << "sent after the stop began";
   const auto marks = journal.marks();
   const std::vector<Mark> tail(marks.end() - 8, marks.end());
-  EXPECT_EQ(tail, (std::vector<Mark>{{EXECUTOR, Call::STOP, true},
-                                     {EXECUTOR, Call::STOP, false},
-                                     {RECORDER, Call::STOP, true},
-                                     {RECORDER, Call::STOP, false},
-                                     {FIRST, Call::STOP, true},
+  EXPECT_EQ(tail, (std::vector<Mark>{{FIRST, Call::STOP, true},
                                      {FIRST, Call::STOP, false},
                                      {SECOND, Call::STOP, true},
-                                     {SECOND, Call::STOP, false}}));
+                                     {SECOND, Call::STOP, false},
+                                     {RECORDER, Call::STOP, true},
+                                     {RECORDER, Call::STOP, false},
+                                     {EXECUTOR, Call::STOP, true},
+                                     {EXECUTOR, Call::STOP, false}}));
 
   // Detached from an engine that no longer runs: they have been stopped.
   lrvx_live_engine_set_executor(engine, nullptr);

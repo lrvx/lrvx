@@ -171,6 +171,32 @@ ORDERS = [pytest.param(lambda s, sym, tif=tif: s.limit_buy(90.0, 1.0, tif=tif),
                        tif, id=tif) for tif in ("gtc", "ioc", "fok", "post_only")]
 
 
+def test_the_executor_of_a_live_runner_reads_reduce_only():
+    registry, sym = _registry()
+    seen = []
+
+    class Executor(lrvx.Executor):
+        def submit(self, order):
+            seen.append((order.order_type, order.side, order.quantity, order.reduce_only))
+
+    class Closes(lrvx.Strategy):
+        def on_trade(self, ctx, trade):
+            self.market_sell(1.0)
+            self.close_position()
+
+    runner = lrvx.Runner(registry, lambda signal: None, threaded=False)
+    executor, strategy = Executor(), Closes([sym])
+    runner.set_executor(executor)
+    runner.add_strategy(strategy)
+    runner.seed_position(strategy, sym, 2.0, 100.0)
+    runner.start()
+    try:
+        runner.on_trade(sym, 100.0, 1.0, True, T0)
+    finally:
+        runner.stop()
+    assert seen == [("market", "sell", 1.0, False), ("market", "sell", 2.0, True)]
+
+
 @pytest.mark.parametrize("emit, tif", ORDERS)
 def test_the_executor_of_a_live_runner_reads_the_time_in_force(emit, tif):
     registry, sym = _registry()

@@ -1439,6 +1439,10 @@ class PyStrategyRunner
 
   void set_market_data_recorder(std::shared_ptr<lrvx::PyMarketDataRecorderHook> rec)
   {
+    if (rec && _recorder_owner && _recorder_owner->isFor(rec))
+    {
+      return;
+    }
     _recorder_owner.reset();
     _binlog_recorder.reset();
     if (rec)
@@ -1456,6 +1460,10 @@ class PyStrategyRunner
   // user-callback flavour — setting one clears the other.
   void set_market_data_recorder(std::shared_ptr<lrvx::PyBinaryLogRecorderHook> rec)
   {
+    if (rec && _binlog_recorder == rec)
+    {
+      return;
+    }
     _recorder_owner.reset();
     _binlog_recorder.reset();
     if (rec)
@@ -1516,6 +1524,10 @@ class PyStrategyRunner
 
   void set_executor(std::shared_ptr<lrvx::PyExecutor> exec)
   {
+    if (exec && _executor_owner && _executor_owner->isFor(exec))
+    {
+      return;
+    }
     _executor_owner.reset();
     if (exec)
     {
@@ -1792,6 +1804,10 @@ class PyLiveEngine
 
   void set_market_data_recorder(std::shared_ptr<lrvx::PyMarketDataRecorderHook> rec)
   {
+    if (rec && _recorder_owner && _recorder_owner->isFor(rec))
+    {
+      return;
+    }
     _recorder_owner.reset();
     _binlog_recorder.reset();
     if (rec)
@@ -1807,6 +1823,10 @@ class PyLiveEngine
 
   void set_market_data_recorder(std::shared_ptr<lrvx::PyBinaryLogRecorderHook> rec)
   {
+    if (rec && _binlog_recorder == rec)
+    {
+      return;
+    }
     _recorder_owner.reset();
     _binlog_recorder.reset();
     if (_binlog_recorder_handle)
@@ -1887,6 +1907,10 @@ class PyLiveEngine
 
   void set_executor(std::shared_ptr<lrvx::PyExecutor> exec)
   {
+    if (exec && _executor_owner && _executor_owner->isFor(exec))
+    {
+      return;
+    }
     _executor_owner.reset();
     if (exec)
     {
