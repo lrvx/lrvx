@@ -2785,7 +2785,7 @@ class Runner:
         """
     def replace_strategy(self, index: typing.SupportsInt | typing.SupportsIndex, strategy: Strategy) -> None:
         """
-        Swap the strategy at `index` while the runner goes on: on_stop of the old one, then on_start of the new one. Subscriptions, orders and positions stay. Market data that other threads bring in between is kept, and a thread of the runner hands it to the new strategy after its on_start; order events are delivered at once. Before start() and after stop() only the object changes and neither is called. LrvxError E_VAL_002 while another thread is replacing the same strategy.
+        Swap the strategy at `index` while the runner goes on: on_stop of the old one, then on_start of the new one. Subscriptions, orders and positions stay. Market data that other threads bring in between is kept, and a thread of the runner hands it to the new strategy after its on_start; order events are delivered at once. Before start() and after stop() only the object changes and neither is called. LrvxError E_VAL_002 when the new strategy has other symbols than the old one, or while another thread is replacing the same strategy.
         """
     def replay_tape(self, path: str, simulator: SimulatedExecutor, *, tape_symbol_id: typing.Any = None, symbol: typing.Any = None, lock: typing.Any = None, after_event: typing.Any = None, on_start: typing.Any = None) -> dict:
         """
@@ -4045,6 +4045,10 @@ class _ExecutionAlgoBase:
         """
     def report_fill(self, qty: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+    def report_late_fill(self, qty: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    def report_unfilled(self, qty: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
     def step(self, now_ns: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
@@ -4060,10 +4064,10 @@ class _ExecutionAlgoBase:
     def target_qty(self) -> float:
         ...
 class _IcebergExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, visible_qty: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, visible_qty: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1, lot_size: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
 class _POVExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, participation_rate: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, min_slice_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, participation_rate: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, min_slice_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1, lot_size: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
 class _PortfolioRiskAggregator:
     """
@@ -4112,10 +4116,10 @@ class _PortfolioRiskRules:
     def max_gross_exposure(self, arg0: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
         ...
 class _TWAPExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, duration_ns: typing.SupportsInt | typing.SupportsIndex = 0, slice_count: typing.SupportsInt | typing.SupportsIndex = 0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, duration_ns: typing.SupportsInt | typing.SupportsIndex = 0, slice_count: typing.SupportsInt | typing.SupportsIndex = 0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1, lot_size: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
 class _VWAPExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, volume_curve: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, volume_curve: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1, lot_size: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
 def _inspect_tape_native(path: str) -> dict:
     ...

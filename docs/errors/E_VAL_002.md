@@ -21,7 +21,7 @@ Common cases:
   or a symbol the tape has no trades for.
 - `Runner.replace_strategy` was called for a slot that is being replaced
   already: from another thread, or from the `on_stop` of the strategy that
-  leaves it.
+  leaves it. Or the new strategy has other symbols than the old one.
 - `BacktestRunner` was built with slippage or latency settings and then given
   an executor of your own, which would not use them.
 
