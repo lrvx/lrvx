@@ -60,6 +60,8 @@ struct TrailingState
   Price currentTrigger{};   // current trigger price (moves with price)
 };
 
+class BacktestRunner;
+
 class SimulatedExecutor : public IOrderExecutor
 {
  public:
@@ -73,6 +75,12 @@ class SimulatedExecutor : public IOrderExecutor
 
   void setOrderEventCallback(OrderEventCallback cb);
   const OrderEventCallback& orderEventCallback() const noexcept { return _callback; }
+
+  // The BacktestRunner that set the callback and the symbol registry last
+  // (BacktestRunner::setSimulatedExecutor). A runner that lets go of the
+  // executor takes them back only while they are its own.
+  void setRunner(const BacktestRunner* runner) noexcept { _runner = runner; }
+  const BacktestRunner* runner() const noexcept { return _runner; }
 
   // Where the executor reads each symbol's tick. An order whose limit price,
   // trigger price or trailing distance is off a known tick is rejected at
@@ -789,6 +797,7 @@ class SimulatedExecutor : public IOrderExecutor
 
   // Per-symbol order tick, read from the registry on first use. -1 = not read.
   const SymbolRegistry* _registry{nullptr};
+  const BacktestRunner* _runner{nullptr};
   mutable std::array<int64_t, kMaxSymbols> _orderTickFlat{};
   // Per-symbol order lot, read the same way.
   mutable std::array<int64_t, kMaxSymbols> _orderLotFlat{};

@@ -3080,9 +3080,9 @@ class SimulatedExecutor:
         """
         Get all fills as numpy structured array
         """
-    def fills_list(self) -> list:
+    def fills_list(self, first: typing.SupportsInt | typing.SupportsIndex = 0) -> list:
         """
-        Get all fills as list of dicts
+        The fills as a list of dicts. `first` skips that many of the oldest: pass how many were read before to get only the new ones.
         """
     def fok_mode(self) -> str:
         ...
@@ -3817,9 +3817,9 @@ class VenueExecutor:
         """
     def clear_rate_limit_policy(self) -> None:
         ...
-    def fills_list(self) -> list:
+    def fills_list(self, first: typing.SupportsInt | typing.SupportsIndex = 0) -> list:
         """
-        Every fill recorded on this executor as a list of dicts.
+        The fills recorded on this executor as a list of dicts. `first` skips that many of the oldest: pass how many were read before to get only the new ones.
         """
     def on_bar(self, symbol: typing.SupportsInt | typing.SupportsIndex, close_price: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """

@@ -1,6 +1,6 @@
 # Train a reinforcement-learning agent on a lrvx tape
 
-`lrvx.rl_env.LrvxTradingEnv` is a Gymnasium-compatible environment that drives an agent through the trades in a captured `.lrvx` tape. It speaks the standard `Env` protocol (`reset`, `step`, `render`, `close`, `action_space`, `observation_space`, `metadata`) without importing `gymnasium` itself, so plugging it into `stable_baselines3`, `RLlib`, or `CleanRL` does not pull gymnasium into lrvx's dependency surface. The user installs gymnasium and the learner of choice; the env works out of the box.
+`lrvx.rl_env.LrvxTradingEnv` is an environment that drives an agent through the trades in a captured `.lrvx` tape. When `gymnasium` is installed, it is a `gymnasium.Env` with `gymnasium.spaces`, so `stable_baselines3`, `RLlib` and `CleanRL` take it as it is. lrvx does not depend on gymnasium: without it the env has the same methods and small spaces of its own, enough to step it by hand.
 
 Two construction paths are available. `LrvxTradingEnv.from_tape(...)` is the lightweight path — trade-by-trade replay with ideal fills, no fees, no funding, no liquidation. `LrvxTradingEnv.from_venue_stack(stack, tape=...)` plugs the env on top of a `VenueStack` so every action routes through the same simulated executor used in backtest and paper trading; fees and funding feed back into the reward via the cross-margin Account, and liquidation terminates the episode. The venue-stack path also carries the continuous action space, limit-order semantics, and multi-symbol portfolios documented below.
 
@@ -43,26 +43,29 @@ Switching position closes the existing one at the current price (realizes PnL) a
 
 The default observation is a `Box` of shape `(window_size + 2,)`:
 
-- The first `window_size` entries are the most recent prices, normalized by the first observed price (so the values stay around 1.0).
+- The first `window_size` entries are the most recent prices, divided by the price of the first trade of the episode (so the values stay around 1.0).
 - One entry for current position quantity (signed).
-- One entry for unrealized PnL since the last position change.
+- One entry for the unrealized PnL of the position against its average entry price.
+
+Observations are numpy arrays of `float64`.
 
 Override `window_size` at construction. If you want a different observation, subclass `LrvxTradingEnv` and override `_observation`.
 
 ## Reward
 
-The default reward is the change in total PnL (realized plus unrealized) since the previous step. Pass `reward_fn=lambda env, ctx: ...` to compute your own; the callback receives the env and a context dict (`ts_ns`, `price`, `position`, `realized_pnl`, `unrealized_pnl`, `step`) and returns a float.
+The default reward is the change in total PnL (realized plus unrealized) since the previous step. Pass `reward_fn=lambda env, ctx: ...` to compute your own; the callback receives the env and a context dict (`ts_ns`, `price`, `position`, `realized_pnl`, `unrealized_pnl`, `step`, and in `reward` the default reward of this step) and returns a float.
 
 ```python
 def risk_adjusted_reward(env, ctx):
-    pnl_delta = env._last_total_pnl  # if you read internals
     drawdown_penalty = max(0.0, -ctx["unrealized_pnl"]) * 0.1
-    return float(pnl_delta - drawdown_penalty)
+    return ctx["reward"] - drawdown_penalty
 
 env = LrvxTradingEnv.from_tape(path, reward_fn=risk_adjusted_reward)
 ```
 
-The default in the `from_tape` path ignores transaction costs entirely. For honest training, switch to `from_venue_stack` — the venue-stack path computes reward as the change in account equity at mark, with taker (or maker, if `is_maker=True`) fees deducted on each fill via the stack's fee schedule. Funding accrued by the schedule and realized PnL on close are folded into equity automatically.
+The default in the `from_tape` path ignores transaction costs entirely. For honest training, switch to `from_venue_stack` — the venue-stack path computes reward as the change in account equity at mark, with the fee of each fill deducted via the stack's fee schedule. An order that was resting on the book pays the maker fee, any other the taker fee; `is_maker=True` or `is_maker=False` charges every fill the same way. Funding accrued by the schedule and realized PnL on close are folded into equity automatically.
+
+An episode is over at the last trade of the tape (`truncated`) or at a liquidation (`terminated`). A `step()` past the last trade, or before the first `reset()`, raises `RuntimeError`.
 
 ## Venue-stack backed env
 
@@ -83,12 +86,12 @@ env = LrvxTradingEnv.from_venue_stack(
 
 What changes versus `from_tape`:
 
-- `step()` moves `stack.clock()` to the time of the current trade, submits market orders through `stack.executor()` (the same `VenueExecutor` returned to any other Python caller of the stack), feeds the current trade tick to the matching engine, and drains the resulting fills. Rate limits and outages are therefore counted in the time of the tape.
+- `step()` moves `stack.clock()` to the time of the current trade, submits orders through `stack.executor()` (the same `VenueExecutor` returned to any other Python caller of the stack), feeds the current trade tick to the matching engine, and drains the resulting fills. Rate limits and outages are therefore counted in the time of the tape. The order of an action goes out at the time of the trade after the observation it answers, before that trade is matched; the live policy sends it at the time of the observation.
 - Funding is charged at the times of `stack.funding()`, to the position held before the order of the step and at the price of the current trade. The venue profiles have a rate of zero: set one with `stack.funding().set_constant_rate(rate)`.
-- Fees come from `stack.fees().fee_for(...)` and are deducted from account equity on every fill. The fee schedule's 30d rolling notional advances on each fill, so the tier moves with realized volume — same behavior as a backtest.
+- Fees come from `stack.fees().fee_for(...)` and are deducted from account equity on every fill. The fee schedule's 30d rolling notional advances on each fill, so the tier moves with the traded volume. The volume of a fill counts towards the fees of the later ones, as in a backtest.
 - The cross-margin Account's `set_mark` is called every step, and `stack.liquidation().on_mark(...)` runs the liquidation walk. Episodes terminate on the first liquidation event.
 - Reward is the change in `account.equity() + account.total_unrealised_pnl()` since the previous step. Fees, funding accruals, realized PnL on close, and unrealized PnL on mark all fold in naturally.
-- `info` gains `equity`, `unrealized_pnl`, `equity_at_mark`, `fee_tier`, `funding` (what this step added to the equity, negative when the account paid), and `liquidation_outcome` fields so the agent's training loop can log the venue-side state.
+- `info` gains `equity`, `unrealized_pnl`, `equity_at_mark`, `fee_tier`, `funding` (what this step added to the equity, negative when the account paid), and `liquidation_outcome` fields so the agent's training loop can log the venue-side state. `reset()` puts the starting `equity_at_mark` into its `info` too.
 - `reset()` brings the whole stack back to the start: the account and the insurance fund as they were when the env was constructed, no orders, fills or last prices in the executor, the rate limit as it was installed, and the clock at the first trade. The same actions give the same observations, rewards and fills in every episode.
 
 Same strategy class, same data, the only thing that differs from `from_tape` is the realism around the fills. Pick this path for any training that will hand the trained policy to `PaperBroker` or `CcxtBroker` — the physics will match.
@@ -99,8 +102,8 @@ Same strategy class, same data, the only thing that differs from `from_tape` is 
 
 | Axis | Range | Meaning |
 |---|---|---|
-| 0 | `[-1.0, +1.0]` | Signed qty as a fraction of `max_position`. `+1.0` = full long, `-1.0` = full short, `0.0` = flat |
-| 1 | `[-N, +N]` ticks (`N = max_price_offset_ticks`, default 50) | Limit price offset from mid. `0` means market |
+| 0 | `[-1.0, +1.0]` | The wanted position as a fraction of `max_position`. `+1.0` = full long, `-1.0` = full short, `0.0` = flat |
+| 1 | `[-N, +N]` ticks (`N = max_price_offset_ticks`, default 50) | Limit price offset from the last trade. Positive is towards the other side of the book, negative away from it. `0` means market |
 | 2 | `[0.0, 2.0]` | TIF, rounded to int: `0=GTC`, `1=IOC`, `2=Post-only` |
 
 ```python
@@ -112,18 +115,32 @@ env = LrvxTradingEnv.from_venue_stack(
     # action_mode="continuous" is the default
 )
 # action: [signed_qty_fraction, price_offset_ticks, tif_flag]
-obs, reward, term, trunc, info = env.step([0.5, 0.0, 0.0])    # market buy 50% of max_position
-obs, reward, term, trunc, info = env.step([-1.0, 2.0, 2.0])   # post-only limit sell at mid + 2 ticks
+obs, info = env.reset()
+obs, reward, term, trunc, info = env.step([0.5, 0.0, 0.0])    # to 50% of max_position at the market
+obs, reward, term, trunc, info = env.step([-1.0, -2.0, 2.0])  # to full short: post-only sell 2 ticks above the last trade
 ```
 
 Decode rules:
 
 - `price_offset_ticks == 0` (after rounding) means **market order** — TIF axis is ignored, the order routes through the executor at the most recent trade price.
-- `price_offset_ticks != 0` means **limit order**. The price is `mid + offset * tick_size * side_sign`, where mid is the latest trade price (an approximation — the env does not read best bid / best ask) and `side_sign` is `+1` for buys, `-1` for sells.
+- `price_offset_ticks != 0` means **limit order**. The price is `last + offset * tick_size * side_sign`, where `last` is the price of the last trade the agent has seen (the env does not read the best bid and ask) and `side_sign` is `+1` for buys, `-1` for sells. A buy at `-2` waits two ticks below the last trade, a sell at `-2` two ticks above it.
 - The TIF axis rounds to the nearest int. Out-of-range values are clipped to the box bounds.
-- Out-of-bounds actions are **clipped** (not raised). A `RuntimeWarning` is emitted and `info["action_clipped"] = True` so a learner that occasionally samples outside the box does not crash the env.
+- Out-of-bounds actions are **clipped** (not raised). A `RuntimeWarning` is emitted and `info["action_clipped"] = True` so a learner that occasionally samples outside the box does not crash the env. An action with NaN or infinity in it raises `ValueError`: the model has diverged.
 
 Pass `action_mode="discrete"` to keep the `Discrete(3)` interface instead. Multi-symbol mode requires `action_mode="continuous"`.
+
+### Orders on the way
+
+The first axis is a position, not an order size, and an order can take many steps to fill. Each step therefore works with the orders that are already out:
+
+- Orders towards the wanted position stay and count. Only what is still missing is sent, so repeating an action does not repeat the order.
+- Orders in the other direction, and orders that go further than the wanted position, are canceled.
+- A market action cancels the resting limit orders and sends the whole difference at once.
+- An order counts until the venue confirms that it has ended. If a cancel gets no answer, it is asked for again after a second.
+- A resting order keeps its price for as long as the wanted position stays the same. To move it, ask for a different position first.
+- In the discrete action space `0` does nothing: it sends no order and cancels none.
+
+However the orders fill, the position never goes beyond the wanted ones.
 
 ## Open-order observation slots
 
@@ -169,6 +186,7 @@ The venue-stack-backed env exists to produce a policy you can then run unchanged
 - `make_rl_policy` — produces a `lrvx.Strategy` subclass that on every `on_trade` updates the builder, runs `model.predict(obs)`, decodes, and emits the corresponding order through the runner's signal callback.
 
 ```python
+import asyncio
 import lrvx
 from lrvx.rl_env import (
     LrvxTradingEnv, ObservationBuilder, ActionDecoder, make_rl_policy,
@@ -214,10 +232,13 @@ broker.start()
 # 3b. Live — swap PaperBroker for CcxtBroker, the policy is unchanged
 from lrvx.ccxt import CcxtBroker
 
-broker = CcxtBroker("binanceusdm", api_key="...", secret="...")
-sym = await broker.add_symbol("BTC/USDT:USDT")   # async; tick size from the market
-broker.add_strategy(policy)
-await broker.run()
+async def live():
+    async with CcxtBroker("binanceusdm", api_key="...", secret="...") as broker:
+        await broker.add_symbol("BTC/USDT:USDT")   # tick size from the market
+        broker.add_strategy(policy)
+        await broker.run()
+
+asyncio.run(live())
 ```
 
 `PaperBroker` and `CcxtBroker` are in `lrvx.paper` and
@@ -227,7 +248,13 @@ there is no separate `Runner` to construct. `CcxtBroker`'s first
 argument is a ccxt.pro exchange *id* string, not an exchange object;
 pass a constructed exchange through `exchange=` only for tests.
 
-The model, builder, and decoder are byte-for-byte identical across all three modes; only the broker behind the signal callback differs. Anything the model learned about queue position, ack latency, fees, or funding in training will continue to apply in paper and live, because the underlying simulated executor is the same one the paper broker uses and the live broker mirrors.
+The env and the live policy share the code that builds the observation, reads the action and follows the orders. Over the same trades and the same venue settings they send the same orders; the [alpha-decay gate](#alpha-decay-gate) checks that. What differs live is the venue: a real exchange has its own latency, queue and fills, and a trade can arrive before the answer to an order.
+
+Things to know when the policy runs live:
+
+- Every start of the strategy begins a new episode: the position is taken from the runner, the open orders and the price window start empty. Cancel what an earlier run left on the book first: the policy does not know those orders.
+- An order that a risk manager or another check dropped before it reached the venue is not counted, and the next trade decides again.
+- When the outcome of an order is unknown, for example after a network error, it counts as open until an order event says otherwise. The policy does not send it a second time.
 
 ## Walk-forward training
 
@@ -315,63 +342,89 @@ What the multi-symbol path does:
 - The `"account"` observation key carries `[equity, total_notional, total_unrealized_pnl]`. The agent learns portfolio-level risk through this slot.
 - Multi-symbol mode requires `action_mode="continuous"`. The Discrete(3) shorthand does not generalise meaningfully to a dict-of-actions.
 
-Plugging this into Stable-Baselines3 needs `MultiInputPolicy` (Dict obs / Dict action support is built in). For RLlib see their `Multi-Agent` and `Dict` observation guides; for CleanRL roll a small wrapper that flattens to one big Box if your trainer needs it.
+Stable-Baselines3 takes a Dict observation with `MultiInputPolicy`, but no Dict action. Give it one flat `Box` instead:
+
+```python
+import gymnasium as gym
+import numpy as np
+from stable_baselines3 import PPO
+
+class FlatActions(gym.ActionWrapper):
+    def __init__(self, env):
+        super().__init__(env)
+        boxes = env.action_space.spaces
+        self.symbols = list(boxes)
+        self.action_space = gym.spaces.Box(
+            np.concatenate([box.low for box in boxes.values()]),
+            np.concatenate([box.high for box in boxes.values()]),
+            dtype=np.float32,
+        )
+
+    def action(self, action):
+        return dict(zip(self.symbols, np.split(action, len(self.symbols))))
+
+env = gym.wrappers.RescaleAction(FlatActions(env), -1.0, 1.0)
+model = PPO("MultiInputPolicy", env, verbose=1).learn(total_timesteps=100_000)
+```
+
+For RLlib see their `Multi-Agent` and `Dict` guides.
 
 ## Alpha-decay gate
 
-`scripts/rl_alpha_decay_gate.py` is the CI-enforceable counterpart to the "one policy, three deployment modes" claim. It generates a deterministic synthetic tape from a seed, runs a fixed stub policy through `LrvxTradingEnv` and through `PaperBroker` (mirroring what `make_rl_policy` would do behind a runner), and asserts that the absolute equity change between the two paths stays within a configurable cap.
+`scripts/rl_alpha_decay_gate.py` checks that the env and the live policy trade the same. It runs two fixed policies, one with market orders and one with resting orders, through `LrvxTradingEnv` and, as a strategy made by `make_rl_policy`, through `BacktestRunner`, over the same tape and two equal venue stacks. Then it compares the changes of equity.
 
 ```bash
-python scripts/rl_alpha_decay_gate.py --max-decay 0.30
+python scripts/rl_alpha_decay_gate.py
 ```
 
-Sample output:
+Output:
 
 ```
 # generated 4000 synthetic trades (seed=42)
-running env path...
-running paper path...
-
-env   start=10000.0000 end=9999.9306 return=-0.0007% sharpe=-0.0286
-paper start=10000.0000 end=9999.8890 return=-0.0011% sharpe=-0.0255
-Δequity_env=-0.0694 Δequity_paper=-0.1110
-decay=4.15% (cap=30.00%)
+market orders: fills env=619 live=619, change of equity env=-1208.6832 live=-1208.6832, decay=0.0000% (cap=0.0001%)
+resting orders: fills env=296 live=296, change of equity env=-270.4762 live=-270.4762, decay=0.0000% (cap=0.0001%)
 PASS: decay within cap
 ```
 
-The gate is wired into the Linux CI job alongside the Python example runs. A failure means some change inside the venue-stack or the RL adapter pipeline shifted the env's physics away from PaperBroker's, even though both nominally share the same simulated executor configuration.
+The decay is the difference as a fraction of the larger of the two changes. The gate exits with 1 when it exceeds `--max-decay` or when only one of the two traded, and with 2 when neither did, since then nothing was compared.
 
-All inputs are synthetic to keep the repo free of redistributable market data. The optional `--tape /path/to/real.lrvx` flag exists for local sanity checks against private data; when set, the gate refuses to write CI artifacts so private market data can not leak into public logs.
+The gate runs in CI. A failure means that a change moved the env and the live policy apart, so what a model learned in one no longer holds in the other. It does not measure whether a policy makes money: the two fixed ones lose.
 
-The gate measures the gap between training-time physics and broker-time physics, not absolute profitability. A deliberately mediocre stub policy is used as the fixture so the decay number stays stable across seeds and the gate catches drift rather than alpha.
+The tape is synthetic and follows from `--seed`, so no market data is in the repo. `--tape /path/to/real.lrvx` runs the gate over a tape of your own.
 
-## stable_baselines3 with continuous actions
-
-```python
-from stable_baselines3 import PPO
-
-env = LrvxTradingEnv.from_venue_stack(stack, tape=tape, qty=0.01)
-model = PPO("MlpPolicy", env, verbose=1)
-model.learn(total_timesteps=100_000)
-```
-
-`MlpPolicy` handles the Box action space natively. For discrete-only runners (e.g. DQN), construct with `action_mode="discrete"`.
-
-## Plugging into stable_baselines3
+## stable_baselines3
 
 ```python
 import gymnasium as gym
 from stable_baselines3 import PPO
 from lrvx.rl_env import LrvxTradingEnv
 
-env = LrvxTradingEnv.from_tape("./tapes/btc-2026-05-07", qty=0.01)
-# stable_baselines3 wraps any Gymnasium env; LrvxTradingEnv passes
-# the duck-typed Env protocol it expects.
+env = LrvxTradingEnv.from_venue_stack(stack, tape=tape, qty=0.01)
+env = gym.wrappers.RescaleAction(env, -1.0, 1.0)
 model = PPO("MlpPolicy", env, verbose=1)
 model.learn(total_timesteps=100_000)
 ```
 
-`stable_baselines3` does not introspect the env class identity; it calls the documented Env methods. The duck-typed `_DiscreteSpace` and `_BoxSpace` mirror the gymnasium API closely enough for both observation and action sampling to work. If your library is stricter, wrap the env in `gym.make` with a custom registration or substitute the spaces with real `gymnasium.spaces.Discrete` / `gymnasium.spaces.Box` objects post-construction.
+`MlpPolicy` handles the `Box` action space. PPO and other algorithms for continuous actions expect every axis to be between -1 and 1, which `RescaleAction` does; without it the price offset would hardly leave zero.
+
+A model trained behind a wrapper returns the actions of the wrapper. To run it with `make_rl_policy`, scale them back:
+
+```python
+class Rescaled:
+    def __init__(self, model, env):
+        self.model, self.env = model, env
+
+    def predict(self, observation, deterministic=True):
+        action, state = self.model.predict(observation, deterministic=deterministic)
+        return self.env.action(action), state
+
+policy = make_rl_policy(
+    Rescaled(model, env), symbol_id=1,
+    observation_builder=builder, action_decoder=decoder,
+)
+```
+
+For algorithms with discrete actions only, such as DQN, use `action_mode="discrete"` or `from_tape`, whose action space is `Discrete(3)`.
 
 ## What this is not
 

@@ -1970,7 +1970,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 - `clear_rate_limit_policy(self) -> None`
 - `end_bar_callback_window(self) -> None`
 - `fills(self) -> numpy.ndarray[typing.Any, numpy.dtype[numpy.void]]`
-- `fills_list(self) -> list`
+- `fills_list(self, first: typing.SupportsInt | typing.SupportsIndex = 0) -> list`
 - `fok_mode(self) -> str`
 - `iceberg_hidden_remaining_raw(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> int`
 - `modify_order(self, order_id: typing.SupportsInt | typing.SupportsIndex, new_price: typing.SupportsFloat | typing.SupportsIndex, new_quantity: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex) -> str`
@@ -2347,7 +2347,7 @@ Executor handed out by VenueStack.executor(). Same simulated
 - `cancel_order(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> None`
 - `clear_fills(self) -> None`
 - `clear_rate_limit_policy(self) -> None`
-- `fills_list(self) -> list`
+- `fills_list(self, first: typing.SupportsInt | typing.SupportsIndex = 0) -> list`
 - `on_bar(self, symbol: typing.SupportsInt | typing.SupportsIndex, close_price: typing.SupportsFloat | typing.SupportsIndex) -> None`
 - `on_trade(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None`
 - `on_trade_qty(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None`

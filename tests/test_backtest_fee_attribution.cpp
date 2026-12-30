@@ -185,9 +185,8 @@ TEST(BacktestFeeAttribution, OpenPositionAtTheEndChargesItsEntryFeeToNetPnlOnly)
   EXPECT_NEAR(net, 0.01, 1e-12);
 }
 
-// With no closed trade the statistics are all zero, the open entry's fee
-// included.
-TEST(BacktestFeeAttribution, NoClosedTradeReportsNoFees)
+// The fee of the open entry is paid whether or not a trade has closed.
+TEST(BacktestFeeAttribution, NoClosedTradeReportsTheFeeOfTheOpenEntry)
 {
   BacktestConfig config;
   config.initialCapital = 10'000.0;
@@ -198,9 +197,11 @@ TEST(BacktestFeeAttribution, NoClosedTradeReportsNoFees)
 
   const auto stats = result.computeStats();
   EXPECT_EQ(stats.totalTrades, 0u);
-  EXPECT_EQ(stats.totalFees, 0.0);
-  EXPECT_EQ(stats.netPnl, 0.0);
-  EXPECT_EQ(stats.finalCapital, 10'000.0);
+  EXPECT_EQ(stats.totalPnl, 0.0);
+  EXPECT_NEAR(stats.totalFees, 0.312, 1e-9);
+  EXPECT_NEAR(stats.netPnl, -0.312, 1e-9);
+  EXPECT_NEAR(stats.finalCapital, 9'999.688, 1e-9);
+  EXPECT_NEAR(stats.returnPct, -0.00312, 1e-12);
   EXPECT_TRUE(result.trades().empty());
   EXPECT_TRUE(result.equityCurve().empty());
 }

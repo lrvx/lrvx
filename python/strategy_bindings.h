@@ -2588,6 +2588,10 @@ class PyBacktestRunner
     _runner->setSignalDropHandler(&lrvxCapiNoteBacktestDrop);
   }
 
+  // The venue stack can live on, and is still alive here: set_venue_stack()
+  // ties it to this object.
+  ~PyBacktestRunner() { _runner->releaseSimulatedExecutor(); }
+
   void set_strategy(PyStrategyBase* strat)
   {
     const lrvx::RunVisit visit = _runner.visit();
@@ -2639,10 +2643,11 @@ class PyBacktestRunner
   {
     if (stack == nullptr)
     {
-      _runner->setSimulatedExecutor(nullptr, nullptr);
+      _runner->releaseSimulatedExecutor();
       return;
     }
     refuseExternalExecutor("set_venue_stack");
+    _runner->releaseSimulatedExecutor();
     _runner->setSimulatedExecutor(&stack->executor(), &stack->clock());
     _lease->holdGil();
   }
