@@ -394,18 +394,18 @@ MUTATIONS: list[Mutation] = [
         edits=[
             Edit(
                 file=GUARD,
-                old="#include <exception>\n#include <source_location>\n#include <string>",
+                old="#include <exception>\n#include <string>",
                 new="#include <exception>\n#include <set>\n"
-                    "#include <source_location>\n#include <string>",
+                    "#include <string>",
             ),
             Edit(
                 file=GUARD,
                 old="""  const std::string text =
-      std::string("lrvx: ") + (source ? source : "a Python callback") + " raised: " + what;
+      std::string("lrvx: ") + source + " raised: " + what;
 
   if (g_reportingCallbackError)""",
                 new="""  const std::string text =
-      std::string("lrvx: ") + (source ? source : "a Python callback") + " raised: " + what;
+      std::string("lrvx: ") + source + " raised: " + what;
 
   // BUG: a source that has already reported once never reports again,
   // even on a later, distinct raise.

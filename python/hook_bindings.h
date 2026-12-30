@@ -116,14 +116,13 @@ struct PyExchangeCapabilities
 // thread (sync runner). Either way we must hold the GIL for the call. An exception from Python is contained here and its text
 // is reported through the engine log. callback_guard.h states the whole
 // policy. Returns true when the callback completed; `source` names it in the
-// report and defaults to the enclosing function.
+// report, as it is written in Python.
 
 template <typename Fn>
-inline bool invokeUnderGil(Fn fn, const char* source = nullptr,
-                           const std::source_location loc = std::source_location::current())
+inline bool invokeUnderGil(Fn fn, const char* source)
 {
   const PythonCall call;
-  return guardCallback(fn, source, loc);
+  return guardCallback(fn, source);
 }
 
 // ── PnLTracker hook ──────────────────────────────────────────────────────
@@ -453,37 +452,44 @@ class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
   void start() override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_start"); });
+                   { callHook(_delegate, "on_start"); },
+                   "Executor.on_start");
   }
   void stop() override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_stop"); });
+                   { callHook(_delegate, "on_stop"); },
+                   "Executor.on_stop");
   }
   void submitOrder(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "submit", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "submit", lrvxOrderToPy(o)); },
+                   "Executor.submit");
   }
   void cancelOrder(lrvx::OrderId id) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "cancel", static_cast<uint64_t>(id)); });
+                   { callHook(_delegate, "cancel", static_cast<uint64_t>(id)); },
+                   "Executor.cancel");
   }
   void cancelAllOrders(lrvx::SymbolId sym) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "cancel_all", static_cast<uint32_t>(sym)); });
+                   { callHook(_delegate, "cancel_all", static_cast<uint32_t>(sym)); },
+                   "Executor.cancel_all");
   }
   void replaceOrder(lrvx::OrderId old_id, const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "replace", static_cast<uint64_t>(old_id), lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "replace", static_cast<uint64_t>(old_id), lrvxOrderToPy(o)); },
+                   "Executor.replace");
   }
   void submitOCO(const lrvx::OCOParams& p) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "submit_oco", lrvxOrderToPy(p.order1), lrvxOrderToPy(p.order2)); });
+                   { callHook(_delegate, "submit_oco", lrvxOrderToPy(p.order1), lrvxOrderToPy(p.order2)); },
+                   "Executor.submit_oco");
   }
   lrvx::ExchangeCapabilities capabilities() const override
   {
@@ -506,7 +512,8 @@ class PyExecutorCxxAdapter : public lrvx::IOrderExecutor
       out.supportsPostOnly = pc.post_only;
       out.supportsReduceOnly = pc.reduce_only;
       out.supportsClosePosition = pc.close_position;
-      out.supportsBatchSubmit = pc.batch_submit; });
+      out.supportsBatchSubmit = pc.batch_submit; },
+                   "Executor.capabilities");
     return out;
   }
 
@@ -529,63 +536,75 @@ class PyExecutionListenerCxxAdapter : public lrvx::IOrderExecutionListener
   void onOrderSubmitted(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_submitted", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_submitted", lrvxOrderToPy(o)); },
+                   "ExecutionListener.on_submitted");
   }
   void onOrderAccepted(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_accepted", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_accepted", lrvxOrderToPy(o)); },
+                   "ExecutionListener.on_accepted");
   }
   void onOrderFilled(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_filled", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_filled", lrvxOrderToPy(o)); },
+                   "ExecutionListener.on_filled");
   }
   void onOrderPendingCancel(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_pending_cancel", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_pending_cancel", lrvxOrderToPy(o)); },
+                   "ExecutionListener.on_pending_cancel");
   }
   void onOrderCanceled(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_canceled", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_canceled", lrvxOrderToPy(o)); },
+                   "ExecutionListener.on_canceled");
   }
   void onOrderExpired(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_expired", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_expired", lrvxOrderToPy(o)); },
+                   "ExecutionListener.on_expired");
   }
   void onOrderPendingTrigger(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_pending_trigger", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_pending_trigger", lrvxOrderToPy(o)); },
+                   "ExecutionListener.on_pending_trigger");
   }
   void onOrderTriggered(const lrvx::Order& o) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_triggered", lrvxOrderToPy(o)); });
+                   { callHook(_delegate, "on_triggered", lrvxOrderToPy(o)); },
+                   "ExecutionListener.on_triggered");
   }
 
   void onOrderPartiallyFilled(const lrvx::Order& o, lrvx::Quantity q) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_partially_filled", lrvxOrderToPy(o), q.toDouble()); });
+                   { callHook(_delegate, "on_partially_filled", lrvxOrderToPy(o), q.toDouble()); },
+                   "ExecutionListener.on_partially_filled");
   }
   void onOrderRejected(const lrvx::Order& o, const std::string& reason) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_rejected", lrvxOrderToPy(o), reason); });
+                   { callHook(_delegate, "on_rejected", lrvxOrderToPy(o), reason); },
+                   "ExecutionListener.on_rejected");
   }
   void onOrderReplaced(const lrvx::Order& a, const lrvx::Order& b) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_replaced", lrvxOrderToPy(a), lrvxOrderToPy(b)); });
+                   { callHook(_delegate, "on_replaced", lrvxOrderToPy(a), lrvxOrderToPy(b)); },
+                   "ExecutionListener.on_replaced");
   }
   void onTrailingStopUpdated(const lrvx::Order& o, lrvx::Price t) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_trailing_stop_updated", lrvxOrderToPy(o), t.toDouble()); });
+                   { callHook(_delegate, "on_trailing_stop_updated", lrvxOrderToPy(o), t.toDouble()); },
+                   "ExecutionListener.on_trailing_stop_updated");
   }
 
  private:
@@ -712,7 +731,8 @@ class PyPnLTrackerCxxAdapter : public lrvx::IPnLTracker
   void onOrderFilled(const lrvx::Order& order) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_signal", pySignalFromOrder(order)); });
+                   { callHook(_delegate, "on_signal", pySignalFromOrder(order)); },
+                   "PnLTracker.on_signal");
   }
 
  private:
@@ -770,17 +790,20 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
   void start() override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_start"); });
+                   { callHook(_delegate, "on_start"); },
+                   "MarketDataRecorderHook.on_start");
   }
   void stop() override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_stop"); });
+                   { callHook(_delegate, "on_stop"); },
+                   "MarketDataRecorderHook.on_stop");
   }
   void onTrade(const TradeEvent& event) override
   {
     invokeUnderGil([&]
-                   { callHook(_delegate, "on_trade", toPyTrade(event, nameOf(event.trade.symbol))); });
+                   { callHook(_delegate, "on_trade", toPyTrade(event, nameOf(event.trade.symbol))); },
+                   "MarketDataRecorderHook.on_trade");
   }
   // on_book_update tells a snapshot from a delta and has no room for a third
   // kind, so a top goes to on_book_top, and only when the hook defines it.
@@ -802,7 +825,8 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
     invokeUnderGil([&]
                    { callHook(_delegate, "on_book_update", book.symbol, book.type == BookUpdateType::SNAPSHOT,
                               levels(book.bids), levels(book.asks),
-                              book.exchangeTsNs.raw()); });
+                              book.exchangeTsNs.raw()); },
+                   "MarketDataRecorderHook.on_book_update");
   }
 
  private:

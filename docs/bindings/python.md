@@ -178,7 +178,7 @@ Every Python callable the engine calls back into — the ten `Strategy` callback
 
 1. **The exception stops at the bridge.** The engine carries on with the next event, and the call that drove it — `Runner.on_trade`, `BacktestRunner.run_bars`, `runner.start()` — returns normally.
 2. **A pre-trade gate that did not answer denies.** `RiskManager.allow`, `KillSwitch.check` and `OrderValidator.validate` drop the signal when the callable raises, or returns something that is not a bool. A broken gate is a closed gate, never an open one.
-3. **The description survives.** The exception text, with type and traceback, goes to the engine log at error level. `lrvx.set_log_callback(fn)` is how it reaches Python; with no callback installed the bundled console logger writes it to stderr.
+3. **The description survives.** The Python name of the callable and the exception text, with type and traceback, go to the engine log at error level. `lrvx.set_log_callback(fn)` is how it reaches Python; with no callback installed the bundled console logger writes it to stderr.
 
 ```python
 def sink(level, msg):      # level: 0=info, 1=warn, 2=error
