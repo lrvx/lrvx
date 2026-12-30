@@ -505,7 +505,7 @@ class BacktestRunner : public ISignalHandler
   void closeMoment(std::span<const BarEvent> bars);
   // Takes the price of a bar to the next of its four, with a stop where the
   // account goes under water.
-  void walkTo(SymbolId symbol, Price target);
+  void walkTo(SymbolId symbol, Price target, int64_t atNs);
   void settleInsideBar(SymbolId symbol);
   // Where on the way the account goes under water: the last price before it and
   // the price itself, or the limit order that has to trade first.

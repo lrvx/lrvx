@@ -1399,8 +1399,8 @@ void BacktestRunner::enterAccount()
     _engineExecutor = _liquidation->executor();
     _liquidation->setExecutor(&sim());
   }
-  sim()._walkBar = [this](SymbolId symbol, Price price)
-  { walkTo(symbol, price); };
+  sim()._walkBar = [this](SymbolId symbol, Price price, int64_t atNs)
+  { walkTo(symbol, price, atNs); };
   _accountRunning = true;
 }
 
@@ -1793,7 +1793,7 @@ void BacktestRunner::settleInsideBar(SymbolId symbol)
   }
 }
 
-void BacktestRunner::walkTo(SymbolId symbol, Price target)
+void BacktestRunner::walkTo(SymbolId symbol, Price target, int64_t atNs)
 {
   // On the way the marks of the other symbols are not known, so an account that
   // holds one of them is looked at when all bars of the moment are walked.
@@ -1812,7 +1812,7 @@ void BacktestRunner::walkTo(SymbolId symbol, Price target)
   const auto step = [&](Price price)
   {
     setAccountMark(symbol, price);
-    sim().stepBarPrice(symbol, price);
+    sim().stepBarPrice(symbol, price, atNs);
     _walkedTo = price;
     check();
   };
