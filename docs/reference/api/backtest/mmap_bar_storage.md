@@ -77,10 +77,13 @@ Get bar by index. Returns `nullptr` if timeframe not found or index out of bound
 const Bar* findBar(TimeframeId tf, TimePoint time, char mode = 'e') const;
 ```
 
-Find bar by time with search mode:
-- `'e'` - Exact match only
-- `'b'` - Bar before (or at) time
-- `'a'` - Bar at or after time
+Search modes compare `time` with the bar's end time (`Bar::endTime`).
+
+- `'e'` - First bar whose end time equals `time`
+- `'b'` - Last bar whose end time is at or before `time`
+- `'a'` - First bar whose end time is at or after `time`
+
+Returns `nullptr` if no bar matches. Throws `std::invalid_argument` for any other mode.
 
 **Performance:** O(log n) binary search.
 
