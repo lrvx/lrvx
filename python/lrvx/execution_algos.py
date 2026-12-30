@@ -95,20 +95,30 @@ class _AlgoBase:
     object in __init__ and route step / fills / observed volume.
 
     Child orders are numbered from ``first_order_id`` up. Algos that share an
-    executor need ranges that do not overlap."""
+    executor need ranges that do not overlap.
+
+    ``lot_size`` is the quantity step of the symbol, for example
+    ``registry.lot_size(symbol)``. Every child is a whole number of lots, and
+    so is their sum: what a child loses to rounding goes into the next one. A
+    target that is not a whole number of lots is rounded down to one. With
+    None or 0 the step is not known, and children are whole numbers of 1e-8,
+    the unit of the engine."""
 
     side: str
     symbol: int
     first_order_id: int
+    lot_size: Optional[float]
     _native: Any
 
-    def __init__(self, first_order_id: int) -> None:
+    def __init__(self, first_order_id: int, lot_size: Optional[float]) -> None:
         self._queued: Deque[ChildOrder] = deque()
         self.first_order_id = index(first_order_id)
         _validate_positive("first_order_id", self.first_order_id)
+        self.lot_size = None if lot_size is None else float(lot_size)
 
     @property
     def submitted_qty(self) -> float:
+        """What has been submitted, without what was reported unfilled."""
         return float(self._native.submitted_qty)
 
     @property
@@ -117,13 +127,38 @@ class _AlgoBase:
 
     @property
     def remaining_qty(self) -> float:
+        """What is left to submit, with the part of the target that is less
+        than a lot."""
         return float(self._native.remaining_qty)
 
     def is_done(self) -> bool:
+        """Whether nothing is left to submit. The children may still be
+        filling: ``filled_qty`` tells how much has."""
         return bool(self._native.is_done()) and not self._queued
 
     def report_fill(self, qty: float) -> None:
+        """Report a fill of a child. What is more than the open children have
+        left counts as a late fill."""
         self._native.report_fill(float(qty))
+
+    def report_unfilled(self, qty: float) -> None:
+        """Report what a child will not fill: it was rejected or cancelled,
+        or it expired. The algo sends that quantity again on a later ``step``,
+        a TWAP or a VWAP with its next slice.
+
+        Raises ``ValueError`` when ``qty`` is more than what has been submitted
+        and not filled."""
+        self._native.report_unfilled(float(qty))
+
+    def report_late_fill(self, qty: float) -> None:
+        """Report a fill of a child whose quantity was already reported
+        unfilled. The algo sends that much less. In ``report_fill`` it would
+        count for a child that is still open, and the algo would send more than
+        the target.
+
+        Raises ``ValueError`` when ``qty`` is more than what was reported
+        unfilled."""
+        self._native.report_late_fill(float(qty))
 
     def step(self, now_ns: int, executor: Any) -> List[ChildOrder]:
         self._native.step(int(now_ns))
@@ -151,9 +186,10 @@ class TWAPExecutor(_AlgoBase):
         slice_count: int = 0,
         start_time_ns: int = 0,
         first_order_id: int = 1,
+        lot_size: Optional[float] = None,
     ) -> None:
         from lrvx._lrvx import _TWAPExecutorNative  # type: ignore[attr-defined]
-        super().__init__(first_order_id)
+        super().__init__(first_order_id, lot_size)
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -172,6 +208,7 @@ class TWAPExecutor(_AlgoBase):
             slice_count=self.slice_count,
             start_time_ns=self.start_time_ns,
             first_order_id=self.first_order_id,
+            lot_size=self.lot_size or 0.0,
         )
 
     @property
@@ -180,10 +217,15 @@ class TWAPExecutor(_AlgoBase):
 
     @property
     def slice_size(self) -> float:
+        """The average slice: slices differ by up to a lot."""
         return self.target_qty / self.slice_count if self.slice_count else 0.0
 
 
 class VWAPExecutor(_AlgoBase):
+    """Slices in proportion to the volume of ``volume_curve``, pairs of a time
+    and a volume. Each goes out at the time of its pair. The times must not
+    decrease."""
+
     def __init__(
         self,
         target_qty: float,
@@ -193,9 +235,10 @@ class VWAPExecutor(_AlgoBase):
         price: float = 0.0,
         volume_curve: Optional[Sequence[tuple]] = None,
         first_order_id: int = 1,
+        lot_size: Optional[float] = None,
     ) -> None:
         from lrvx._lrvx import _VWAPExecutorNative  # type: ignore[attr-defined]
-        super().__init__(first_order_id)
+        super().__init__(first_order_id, lot_size)
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -210,6 +253,7 @@ class VWAPExecutor(_AlgoBase):
             limit_price=self.price,
             volume_curve=[(int(ts), float(v)) for ts, v in self.volume_curve],
             first_order_id=self.first_order_id,
+            lot_size=self.lot_size or 0.0,
         )
 
 
@@ -223,9 +267,10 @@ class IcebergExecutor(_AlgoBase):
         price: float = 0.0,
         visible_qty: float = 0.0,
         first_order_id: int = 1,
+        lot_size: Optional[float] = None,
     ) -> None:
         from lrvx._lrvx import _IcebergExecutorNative  # type: ignore[attr-defined]
-        super().__init__(first_order_id)
+        super().__init__(first_order_id, lot_size)
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -240,6 +285,7 @@ class IcebergExecutor(_AlgoBase):
             limit_price=self.price,
             visible_qty=self.visible_qty,
             first_order_id=self.first_order_id,
+            lot_size=self.lot_size or 0.0,
         )
 
 
@@ -254,9 +300,10 @@ class POVExecutor(_AlgoBase):
         participation_rate: float = 0.0,
         min_slice_qty: float = 0.0,
         first_order_id: int = 1,
+        lot_size: Optional[float] = None,
     ) -> None:
         from lrvx._lrvx import _POVExecutorNative  # type: ignore[attr-defined]
-        super().__init__(first_order_id)
+        super().__init__(first_order_id, lot_size)
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -273,6 +320,7 @@ class POVExecutor(_AlgoBase):
             participation_rate=self.participation_rate,
             min_slice_qty=self.min_slice_qty,
             first_order_id=self.first_order_id,
+            lot_size=self.lot_size or 0.0,
         )
 
     def observe_volume(self, qty: float) -> None:
