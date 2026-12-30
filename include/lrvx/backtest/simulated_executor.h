@@ -720,11 +720,13 @@ class SimulatedExecutor : public IOrderExecutor
   int32_t computeDistanceToBestTicks(const Order& order,
                                      const MarketState& state) const;
 
+  // Brings the simulator up to a request that is being made. False when a
+  // callback has started a new run, which the request is not a part of.
+  bool prepareRequest();
   // A request is held while the venue does not take it, while an order it names
   // is between books (its own event is being delivered), and while an earlier
   // held request names the same order. Requests about different orders do not
   // wait for each other.
-  void prepareRequest();
   bool heldBack(BufferedAction action, OrderId orderId);
   // Whether a request about `orderId` has to wait, given the first `before`
   // held requests.
@@ -827,7 +829,7 @@ class SimulatedExecutor : public IOrderExecutor
   const PendingSubmission* findInFlight(OrderId orderId) const;
 
   // Acks in the order the venue sent them, and what is due at the same event.
-  void settle(int64_t now);
+  void settle(int64_t atNs);
   // Requests and expiries. False when a callback has started a new run.
   bool carryOutDue(int64_t untilNs);
   // `beforeEvent`: the event at hand is not in the market state yet, so what
@@ -960,6 +962,9 @@ class SimulatedExecutor : public IOrderExecutor
   };
   std::deque<WaitingRecord> _waitingRecords;
   void takeWaitingRecords();
+  // The record taken last is a bar, and those behind it wait for its close.
+  // Means nothing while none waits.
+  bool _walksBar{false};
   // They come ahead of a request made after the first of them came. False when
   // a callback has started a new run meanwhile.
   bool catchUp();

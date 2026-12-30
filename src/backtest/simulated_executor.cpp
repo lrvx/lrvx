@@ -712,9 +712,9 @@ void SimulatedExecutor::submit(Order order, bool holdsId)
       }
       order = *after;
     }
-    else
+    else if (!prepareRequest())
     {
-      prepareRequest();
+      return;
     }
   }
   order.createdAt = fromUnixNs(_clock.nowNs());
@@ -744,11 +744,14 @@ bool SimulatedExecutor::goesOn(OrderId id) const
          std::ranges::none_of(_outageBuffer, endsIt);
 }
 
-void SimulatedExecutor::prepareRequest()
+bool SimulatedExecutor::prepareRequest()
 {
-  catchUp();
-  followVenue(/*marketEvent=*/false, _clock.nowNs().raw());
-  releaseHeldRequests();
+  const uint64_t resetsBefore = _resets;
+  if (catchUp() && followVenue(/*marketEvent=*/false, _clock.nowNs().raw()))
+  {
+    releaseHeldRequests();
+  }
+  return _resets == resetsBefore;
 }
 
 bool SimulatedExecutor::heldBack(BufferedAction action, OrderId orderId)
@@ -1269,13 +1272,10 @@ const char* SimulatedExecutor::preventSelfTrade(Order& order)
 
 void SimulatedExecutor::cancelOrder(OrderId orderId)
 {
-  catchUp();
-  if (cancelUnsent(orderId))
+  if (!catchUp() || cancelUnsent(orderId) || !prepareRequest())
   {
     return;
   }
-
-  prepareRequest();
   if (heldBack(BufferedAction::CANCEL, orderId))
   {
     _outageBuffer.push_back({.action = BufferedAction::CANCEL, .oldOrderId = orderId});
@@ -1487,7 +1487,10 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
 
 void SimulatedExecutor::cancelAllOrders(SymbolId symbol)
 {
-  prepareRequest();
+  if (!prepareRequest())
+  {
+    return;
+  }
 
   // Orders the venue has not seen yet are part of "all orders" as far
   // as the strategy is concerned -- it submitted them and never got them back.
@@ -1603,8 +1606,7 @@ void SimulatedExecutor::sendCancelAll(const std::vector<OrderId>& orderIds,
 
 void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
 {
-  prepareRequest();
-  if (refusesReplacement(oldOrderId, newOrder))
+  if (!prepareRequest() || refusesReplacement(oldOrderId, newOrder))
   {
     return;
   }
@@ -2065,21 +2067,24 @@ bool SimulatedExecutor::carryOutDue(int64_t untilNs)
   return _resets == resetsBefore;
 }
 
-void SimulatedExecutor::settle(int64_t now)
+void SimulatedExecutor::settle(int64_t atNs)
 {
-  if (!carryOutDue(now))
+  // The clock is behind `atNs` once a callback has started a new run.
+  const auto now = [&]
+  { return std::min(atNs, _clock.nowNs().raw()); };
+  if (!carryOutDue(now()))
   {
     return;
   }
   if (!_outageBuffer.empty())
   {
     releaseHeldRequests();
-    expireOrders(now);
+    expireOrders(now());
   }
   if (!_iceberg.empty())
   {
-    std::ranges::for_each(_pending_orders, [&](const Order& order)
-                          { maybeRefreshIceberg(order, now); });
+    std::ranges::for_each(_pending_orders, [&, nowNs = now()](const Order& order)
+                          { maybeRefreshIceberg(order, nowNs); });
   }
 }
 
@@ -2100,6 +2105,7 @@ void SimulatedExecutor::takeWaitingRecords()
   {
     while (!_waitingRecords.empty())
     {
+      _walksBar = false;
       WaitingRecord& first = _waitingRecords.front();
       const int64_t atNs = first.atNs;
       const bool allowed = first.gate == nullptr || feedAllowed(first.gate, atNs);
@@ -2158,7 +2164,8 @@ void SimulatedExecutor::takeWaitingRecords()
 bool SimulatedExecutor::catchUp()
 {
   const uint64_t resetsBefore = _resets;
-  if (!_waitingRecords.empty() && _waitingRecords.front().atNs < _clock.nowNs().raw())
+  if (!_waitingRecords.empty() && !_walksBar &&
+      _waitingRecords.front().atNs < _clock.nowNs().raw())
   {
     takeWaitingRecords();
   }
@@ -2387,7 +2394,10 @@ void SimulatedExecutor::submitBracket(const BracketOrder& bracket)
 
 void SimulatedExecutor::cancelBracket(uint64_t bracketId)
 {
-  catchUp();
+  if (!catchUp())
+  {
+    return;
+  }
   const auto active = _activeBrackets.find(bracketId);
   if (active == _activeBrackets.end())
   {
@@ -3096,6 +3106,7 @@ void SimulatedExecutor::walkBar(SymbolId symbol, Price open, Price high, Price l
   {
     openedAt.reset();
   }
+  _walksBar = true;
   const BarWalk walk{_walkedSymbol, symbol};
   MarketState& state = getMarketState(symbol);
   const std::optional<int64_t> previousBarNs = std::exchange(state.lastBarNs, endNs);
@@ -3139,6 +3150,7 @@ void SimulatedExecutor::walkBar(SymbolId symbol, Price open, Price high, Price l
 
 void SimulatedExecutor::noteBar(SymbolId symbol, int64_t endNs)
 {
+  _walksBar = true;
   MarketState& state = getMarketState(symbol);
   state.lastBarNs = endNs;
   state.walkedToNs = endNs;
