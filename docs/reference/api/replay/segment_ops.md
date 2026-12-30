@@ -111,6 +111,10 @@ end of the file, is a normal end, and a damaged index does not matter when the d
 | `splitDirectory` | As `split` for that segment; the parts of the other segments are written. If one of those parts has the name of the segment that was not split, nothing is written. |
 | `merge`, `mergeDirectory`, `exportDirectory` | Listed in `errors`, `success` is `false`. One that cannot be opened is skipped (`Cannot open: <path>`), a damaged one gives the events that could be read. The partial result is written only when no file is at the output; otherwise that file stays, `errors` says so, and the event and byte counts are 0. |
 
+`mergeDirectory`, `splitDirectory` and `exportDirectory` need at least one segment in the directory.
+Without one, or when the directory is not there, `success` is `false`, `errors` says so and nothing is
+written.
+
 A write that fails, also one that shows only when the file is closed, is a failure of the operation:
 an error that names the output and counts of 0.
 
