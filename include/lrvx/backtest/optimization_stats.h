@@ -12,6 +12,7 @@
 #include "lrvx/backtest/backtest_optimizer.h"
 
 #include "lrvx/log/log.h"
+#include "lrvx/stats/correlation.h"
 #include "lrvx/stats/resampling.h"
 
 #include <algorithm>
@@ -132,29 +133,7 @@ class OptimizationStatistics
 
   static double correlation(const std::vector<double>& x, const std::vector<double>& y)
   {
-    if (x.size() != y.size() || x.size() < 2)
-    {
-      return 0.0;
-    }
-
-    double meanX = detail::mean(x);
-    double meanY = detail::mean(y);
-
-    double num = 0.0, denX = 0.0, denY = 0.0;
-    for (size_t i = 0; i < x.size(); ++i)
-    {
-      double dx = x[i] - meanX;
-      double dy = y[i] - meanY;
-      num += dx * dy;
-      denX += dx * dx;
-      denY += dy * dy;
-    }
-
-    if (denX == 0.0 || denY == 0.0)
-    {
-      return 0.0;
-    }
-    return num / std::sqrt(denX * denY);
+    return stats::correlation(x, y);
   }
 
   // `seed` defaults to a fixed value for the same reason as `permutationTest`
