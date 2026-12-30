@@ -40,6 +40,8 @@ def _naive_top_k(values: np.ndarray, window: int, k: int) -> np.ndarray:
     out = np.full(n, np.nan, dtype=np.float64)
     for i in range(window, n):
         win = values[i - window : i]
+        if np.isnan(win).any():
+            continue
         # np.partition(..., -k)[-k] is the (k-th largest) in ascending order.
         out[i] = float(np.partition(win, -k)[-k])
     return out
@@ -107,6 +109,29 @@ class TopKThresholdTests(unittest.TestCase):
                             rolling.top_k_threshold(values, window=window, k=k),
                             _naive_top_k(values, window=window, k=k),
                         )
+
+    def test_a_window_with_a_nan_gives_nan_for_every_k(self) -> None:
+        rng = np.random.default_rng(5)
+        window, n = 6, 60
+        for dtype in (np.float32, np.float64):
+            clean = rng.standard_normal(n).astype(dtype)
+            clean[[20, 41]] = np.inf, -np.inf
+            for name, at in (("none", []), ("start", [0]), ("middle", [29, 31]), ("end", [n - 2]),
+                             ("last bar", [n - 1])):
+                values = clean.copy()
+                values[at] = np.nan
+                for k in range(1, window + 1):
+                    with self.subTest(dtype=dtype.__name__, nan=name, k=k):
+                        got = rolling.top_k_threshold(values, window=window, k=k)
+                        self.assertEqual(got.dtype, dtype)
+                        np.testing.assert_array_equal(got, _naive_top_k(values, window=window, k=k))
+                np.testing.assert_array_equal(rolling.rolling_max(values, window=window),
+                                              _naive_top_k(values, window=window, k=1))
+
+    def test_a_nan_is_not_the_largest_value(self) -> None:
+        values = np.array([1.0, 9.0, 5.0, np.nan, 2.0, 0.0])
+        for k in range(1, 6):
+            self.assertTrue(np.isnan(rolling.top_k_threshold(values, window=5, k=k)[5]), f"k={k}")
 
     def test_memory_does_not_grow_with_the_windows(self) -> None:
         values = np.random.default_rng(4).random(20_000)
