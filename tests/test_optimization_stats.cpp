@@ -211,6 +211,15 @@ TEST_F(OptimizationStatsTest, CorrelationZero)
   EXPECT_DOUBLE_EQ(corr, 0.0);
 }
 
+TEST_F(OptimizationStatsTest, CorrelationConstantDecimalSeries)
+{
+  std::vector<double> x(10, 0.1);
+  std::vector<double> y(10, 0.7);
+
+  EXPECT_DOUBLE_EQ(MockStats::correlation(x, y), 0.0);
+  EXPECT_DOUBLE_EQ(MockStats::correlation(x, x), 0.0);
+}
+
 TEST_F(OptimizationStatsTest, CorrelationDifferentSizes)
 {
   std::vector<double> x = {1.0, 2.0, 3.0};
@@ -229,7 +238,7 @@ TEST_F(OptimizationStatsTest, CorrelationEmpty)
   EXPECT_DOUBLE_EQ(corr, 0.0);
 }
 
-TEST_F(OptimizationStatsTest, CorrelationNaNTimestampsInNanoseconds)
+TEST_F(OptimizationStatsTest, CorrelationTimestampsInNanoseconds)
 {
   std::vector<double> x(100);
   std::vector<double> y(100);

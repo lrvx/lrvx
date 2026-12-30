@@ -42,6 +42,8 @@ class CorrelationPrecisionTests(unittest.TestCase):
         y = np.full(20, 7.5)
         self.assertEqual(lrvx.correlation(x, y), 0.0)
         self.assertEqual(lrvx.correlation(y, x), 0.0)
+        self.assertEqual(lrvx.correlation(np.full(10, 0.1), np.full(10, 0.7)), 0.0)
+        self.assertEqual(lrvx.correlation(np.full(10, 0.1), np.full(10, 0.1)), 0.0)
 
     def test_fewer_than_two_points_is_zero(self) -> None:
         self.assertEqual(lrvx.correlation(np.array([]), np.array([])), 0.0)

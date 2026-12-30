@@ -15,6 +15,7 @@
 // taken before multiplying them (so data around 1e100 does not overflow), and
 // the result is clamped to [-1, 1].
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -32,14 +33,17 @@ inline double correlation(const double* x, const double* y, std::size_t n)
 
   for (std::size_t i = 0; i < n; ++i)
   {
-    if (std::isnan(x[i]) || std::isnan(y[i]))
-    {
-      return std::numeric_limits<double>::quiet_NaN();
-    }
     if (!std::isfinite(x[i]) || !std::isfinite(y[i]))
     {
       return std::numeric_limits<double>::quiet_NaN();
     }
+  }
+  if (std::all_of(x, x + n, [&](double v)
+                  { return v == x[0]; }) ||
+      std::all_of(y, y + n, [&](double v)
+                  { return v == y[0]; }))
+  {
+    return 0.0;
   }
 
   double meanX = 0.0;
