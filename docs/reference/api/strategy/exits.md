@@ -31,9 +31,14 @@ The stop is `entryPrice - atrMultiple * atr` for a long and `entryPrice + atrMul
 ChandelierExit(std::size_t lookback, double atrMultiple);
 std::size_t lookback() const;
 double atrMultiple() const;
+std::size_t barsKept() const;
 ```
 
-The stop starts `atrMultiple` ATRs from the entry. Each `update` records the bar's high (low, for a short), keeps the last `lookback` of them (all of them when `lookback` is 0), and raises the stop to the highest of them minus `atrMultiple` times the bar's ATR when that is higher (lowers it to the lowest plus the same for a short). The stop never moves against the position.
+The stop starts `atrMultiple` ATRs from the entry. Each `update` takes the highest high (lowest low, for a short) of the last `lookback` bars, or of all bars since the entry when `lookback` is 0, and raises the stop to it minus `atrMultiple` times the bar's ATR when that is higher (lowers it to the lowest plus the same, for a short). The stop never moves against the position.
+
+A bar whose price is NaN counts as a bar of the window and takes no part in the extreme. When no bar of the window has a price, or the ATR is NaN, the stop stays where it is.
+
+The time of an update does not grow with `lookback` or with the length of the position. The rule keeps only the bars that can still become the extreme; `barsKept()` is their number, at most one when `lookback` is 0.
 
 ## BreakEvenTrail
 
