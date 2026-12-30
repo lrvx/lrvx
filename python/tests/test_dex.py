@@ -123,6 +123,71 @@ def test_guardrail_kills_the_footgun():
     assert raised, "a vanishing output must raise, not return a quiet 0"
 
 
+_VENUES = {
+    "UniswapV2": lambda fee: dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"),
+                                           fee=fee),
+    "RaydiumCp": lambda fee: dex.RaydiumCp(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"),
+                                           trade_fee=fee),
+    "UniswapV3": lambda fee: dex.UniswapV3.from_price(WETH, USDC, 2000, 10**18, fee=fee),
+}
+
+
+def _refused(build, *words) -> None:
+    try:
+        build()
+    except ValueError as e:
+        for word in words:
+            assert word in str(e), str(e)
+    else:
+        raise AssertionError(f"no error with {words}")
+
+
+def test_swap_returns_the_quote():
+    # swap() used to report a price impact of 0 for every size.
+    for build in _VENUES.values():
+        for amount in ("10 WETH", "20_000 USDC", "200 WETH"):
+            pool = build("0.30%")
+            quoted, swapped = pool.quote(amount), pool.swap(amount)
+            for field in dex.Quote.__slots__:
+                got, want = getattr(swapped, field), getattr(quoted, field)
+                if isinstance(want, dex.Amount):
+                    got, want = (got.token, got.wei), (want.token, want.wei)
+                assert got == want, (pool.venue, amount, field, got, want)
+            assert swapped.price_impact > 0
+            assert pool.quote(amount).out.wei < swapped.out.wei  # and the pool moved
+
+
+def test_fee_range():
+    for name, build in _VENUES.items():
+        assert build("0%").quote("1 WETH").fee.wei == 0
+        assert build("99%").quote("1 WETH").fee.wei == 99 * 10**16
+        for fee in ("-1%", "-0.0001%", "100%", "150%", 1, 1.5, -0.01, Decimal("NaN"), "free"):
+            _refused(lambda: build(fee), "fee", repr(fee))
+        assert build(0.003).quote("1 WETH").out.wei == build("0.30%").quote("1 WETH").out.wei, name
+
+
+def test_fee_finer_than_the_pool_keeps_is_refused():
+    # 0.00005% was read as no fee, and 0.25005% as 0.25%.
+    for name in ("RaydiumCp", "UniswapV3"):
+        for fee in ("0.00005%", "0.25005%", 0.0000001):
+            _refused(lambda: _VENUES[name](fee), repr(fee), "0.0001%")
+        _VENUES[name]("0.0001%")
+        _VENUES[name]("0.2501%")
+
+
+def test_raydium_cp_fees_together():
+    def build(trade, creator, on_input):
+        return dex.RaydiumCp(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"),
+                             trade_fee=trade, creator_fee=creator, creator_fee_on_input=on_input)
+
+    assert build("60%", "39%", True).quote("1 WETH").out.wei > 0
+    assert build("60%", "40%", False).quote("1 WETH").out.wei > 0  # taken one after the other
+    _refused(lambda: build("60%", "40%", True), "'60%'", "'40%'", "sum")
+    for creator in ("-1%", "100%"):
+        for on_input in (True, False):
+            _refused(lambda: build("0.25%", creator, on_input), "creator_fee", repr(creator))
+
+
 def test_clone_and_depth():
     p = dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"), fee="0.30%")
     c = p.clone()
@@ -190,7 +255,9 @@ if __name__ == "__main__":
     for fn in (test_amount_and_token, test_constant_product_human_and_exact,
                test_v2_fee_without_fee_den_is_exact, test_v2_fee_that_does_not_fit_fee_den_is_refused,
                test_uniswap_v3_readback_and_from_price, test_raydium_cp_fee,
-               test_guardrail_kills_the_footgun, test_clone_and_depth,
+               test_guardrail_kills_the_footgun, test_swap_returns_the_quote,
+               test_fee_range, test_fee_finer_than_the_pool_keeps_is_refused,
+               test_raydium_cp_fees_together, test_clone_and_depth,
                test_cross_venue_and_arb_one_liners, test_import_preserves_decimal_context,
                test_to_wei_exact_in_new_thread, test_repr_ignores_caller_decimal_context):
         fn()
