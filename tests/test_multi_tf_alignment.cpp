@@ -88,6 +88,25 @@ TEST(MultiTfAlignment, RingStoresLatestBar)
   EXPECT_EQ(s.barCallbacks, 2);
 }
 
+TEST(MultiTfAlignment, RingKeepsTheReasonABarClosed)
+{
+  Fixture f;
+  TestStrategy s(1, std::vector<lrvx::SymbolId>{f.btc}, *f.reg);
+  const uint64_t M1 = 60'000'000'000ull;
+  auto flushed = makeTimeBar(f.btc, M1, 100.0, 100.5, 0);
+  flushed.bar.reason = lrvx::BarCloseReason::Forced;
+  s.onBar(flushed);
+
+  const auto last = s.lastClosedBar(f.btc, lrvx::BarType::Time, M1);
+  ASSERT_TRUE(last.has_value());
+  EXPECT_EQ(last->close, lrvx::Price::fromDouble(100.5));
+  EXPECT_EQ(last->reason, lrvx::BarCloseReason::Forced);
+
+  const auto ring = s.lastNClosedBars(f.btc, lrvx::BarType::Time, M1, 4);
+  ASSERT_EQ(ring.size(), 1u);
+  EXPECT_EQ(ring[0].reason, lrvx::BarCloseReason::Forced);
+}
+
 TEST(MultiTfAlignment, RingHonorsCapacity)
 {
   Fixture f;

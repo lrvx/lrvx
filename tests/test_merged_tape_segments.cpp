@@ -1546,6 +1546,21 @@ TEST_P(MergedTapeSegmentsPacked, SegmentsInTurnAreClosedInTurn)
 }
 #endif
 
+TEST_F(MergedTapeSegments, ATapeThatIsNotThereIsNamed)
+{
+  const fs::path dir = newTape("tape");
+  const fs::path missing = _dir / "missing";
+  const Refusal absent = refusalOf([&]
+                                   { MergedTapeReader reader({.tape_dirs = {dir, missing}}); });
+  EXPECT_EQ(absent.code, "E_INPUT_002");
+  EXPECT_TRUE(contains(absent.message, missing.string())) << absent.message;
+
+  const Refusal none = refusalOf([]
+                                 { MergedTapeReader reader(MergedTapeReaderConfig{}); });
+  EXPECT_EQ(none.code, "E_INPUT_001");
+  EXPECT_TRUE(contains(none.message, "paths list is empty")) << none.message;
+}
+
 TEST_F(MergedTapeSegments, ANegativeWindowIsRefused)
 {
   const fs::path dir = newTape("tape");

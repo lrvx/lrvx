@@ -1877,29 +1877,51 @@ TEST(BacktestEconomics, AGridSetOnAnIndexOnlyFactoryIsReportedAndIgnored)
   }
 }
 
-// A negative size reaches the std::size_t field as a very large one. (A
-// fraction cannot be written into it.)
+// A negative size reaches the std::size_t field as a very large one, and is
+// printed as it was written. (A fraction cannot be written into it.)
 TEST(WalkForwardSizes, RefusesZeroAndNegativeWindows)
 {
-  const auto build = [](WalkForwardMode mode, long long train, long long test, long long step)
+  struct Sizes
+  {
+    long long train;
+    long long test;
+    long long step;
+    long long minTrain = 0;
+  };
+  const auto refusal = [](WalkForwardMode mode, const Sizes& sizes) -> std::string
   {
     WalkForwardConfig wf;
     wf.mode = mode;
-    wf.trainSize = static_cast<std::size_t>(train);
-    wf.testSize = static_cast<std::size_t>(test);
-    wf.step = static_cast<std::size_t>(step);
-    WalkForwardRunner runner(walkForwardConfig(), wf);
+    wf.trainSize = static_cast<std::size_t>(sizes.train);
+    wf.testSize = static_cast<std::size_t>(sizes.test);
+    wf.step = static_cast<std::size_t>(sizes.step);
+    wf.minTrainSize = static_cast<std::size_t>(sizes.minTrain);
+    try
+    {
+      WalkForwardRunner runner(walkForwardConfig(), wf);
+    }
+    catch (const std::invalid_argument& error)
+    {
+      return error.what();
+    }
+    return "";
   };
   constexpr auto kSliding = WalkForwardMode::Sliding;
   constexpr auto kAnchored = WalkForwardMode::Anchored;
+  const std::string above = " must be a whole number above zero; got ";
+  const std::string orMore = " must be a whole number, zero or more; got ";
 
-  EXPECT_THROW(build(kSliding, 0, 4, 4), std::invalid_argument);
-  EXPECT_THROW(build(kSliding, -5, 4, 4), std::invalid_argument);
-  EXPECT_THROW(build(kSliding, 6, 0, 4), std::invalid_argument);
-  EXPECT_THROW(build(kSliding, 6, -5, 4), std::invalid_argument);
-  EXPECT_THROW(build(kSliding, 6, 4, -5), std::invalid_argument);
-  EXPECT_THROW(build(kAnchored, -5, 4, 4), std::invalid_argument);
+  EXPECT_EQ(refusal(kSliding, {0, 4, 4}), "WalkForwardRunner: trainSize" + above + "0");
+  EXPECT_EQ(refusal(kSliding, {-5, 4, 4}), "WalkForwardRunner: trainSize" + above + "-5");
+  EXPECT_EQ(refusal(kAnchored, {-5, 4, 4}), "WalkForwardRunner: trainSize" + orMore + "-5");
+  for (const auto mode : {kSliding, kAnchored})
+  {
+    EXPECT_EQ(refusal(mode, {6, 0, 4}), "WalkForwardRunner: testSize" + above + "0");
+    EXPECT_EQ(refusal(mode, {6, -5, 4}), "WalkForwardRunner: testSize" + above + "-5");
+    EXPECT_EQ(refusal(mode, {6, 4, -1}), "WalkForwardRunner: step" + orMore + "-1");
+    EXPECT_EQ(refusal(mode, {6, 4, 4, -3}), "WalkForwardRunner: minTrainSize" + orMore + "-3");
+  }
   // Left unset: no train window in anchored mode, step falls back to testSize.
-  EXPECT_NO_THROW(build(kAnchored, 0, 4, 0));
-  EXPECT_NO_THROW(build(kSliding, 6, 4, 0));
+  EXPECT_EQ(refusal(kAnchored, {0, 4, 0}), "");
+  EXPECT_EQ(refusal(kSliding, {6, 4, 0}), "");
 }

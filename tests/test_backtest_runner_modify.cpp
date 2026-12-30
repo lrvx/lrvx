@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -146,11 +147,13 @@ class RecordingExecutor : public IOrderExecutor
 {
  public:
   std::vector<Order> submitted;
+  std::vector<OCOParams> ocos;
   std::vector<std::pair<OrderId, Order>> replaces;
 
   void start() override {}
   void stop() override {}
   void submitOrder(const Order& order) override { submitted.push_back(order); }
+  void submitOCO(const OCOParams& params) override { ocos.push_back(params); }
   void replaceOrder(OrderId oldOrderId, const Order& newOrder) override
   {
     replaces.emplace_back(oldOrderId, newOrder);
@@ -282,4 +285,63 @@ TEST(BacktestRunnerModify, CustomExecutorReceivesTheWholeReplacement)
   EXPECT_EQ(repl.type, OrderType::LIMIT);
   EXPECT_EQ(repl.price.raw(), Price::fromDouble(101.0).raw());
   EXPECT_EQ(repl.quantity.raw(), Quantity::fromDouble(0.5).raw());
+}
+
+// Order ids are (subscriber id << 32) + n. The runner takes the ids it needs
+// itself from a block no strategy may have.
+TEST(BacktestRunnerOrderIds, AStrategyThatWouldIssueTheRunnersOwnIdsIsRefused)
+{
+  SymbolRegistry reg;
+  const SymbolId sym = addSymbol(reg, "BTCUSDT");
+  Strategy holder(kRunnerOrderIdSubscriber, std::vector<SymbolId>{sym}, reg);
+  Strategy zero(0, std::vector<SymbolId>{sym}, reg);
+  BacktestRunner runner;
+  try
+  {
+    runner.setStrategy(&holder);
+    ADD_FAILURE() << "taken";
+  }
+  catch (const std::invalid_argument& error)
+  {
+    EXPECT_NE(std::string(error.what()).find("2097151"), std::string::npos) << error.what();
+  }
+  EXPECT_NO_THROW(runner.setStrategy(&zero));
+}
+
+TEST(BacktestRunnerOrderIds, TheSecondLegOfAnOcoDoesNotTakeAnIdOfStrategyZero)
+{
+  class OcoStrategy : public Strategy
+  {
+   public:
+    using Strategy::Strategy;
+    std::vector<OrderId> own;
+
+   protected:
+    void onSymbolBar(SymbolContext& /*ctx*/, const BarEvent& ev) override
+    {
+      const Quantity qty = Quantity::fromDouble(1.0);
+      const Price low = Price::fromDouble(90.0);
+      const Price high = Price::fromDouble(110.0);
+      own.push_back(emitLimitBuy(ev.symbol, low, qty));
+      own.push_back(emitLimitBuy(ev.symbol, low, qty));
+      emit(Signal::oco(ev.symbol, Side::SELL, high, low, qty, 1000));
+      emit(Signal::oco(ev.symbol, Side::SELL, high, low, qty, 1001));
+    }
+  };
+  SymbolRegistry reg;
+  const SymbolId sym = addSymbol(reg, "BTCUSDT");
+  OcoStrategy strat(0, std::vector<SymbolId>{sym}, reg);
+  RecordingExecutor exec;
+
+  BacktestRunner runner;
+  runner.setStrategy(&strat);
+  runner.setExecutor(&exec);
+  runner.runBars({makeBar(sym, 0, 100.5, 99.5)});
+
+  EXPECT_EQ(strat.own, (std::vector<OrderId>{1, 2}));
+  ASSERT_EQ(exec.ocos.size(), 2u);
+  EXPECT_EQ(exec.ocos[0].order1.id, 1000u);
+  EXPECT_EQ(exec.ocos[0].order2.id, kRunnerOrderIdBase + 1);
+  EXPECT_EQ(exec.ocos[1].order1.id, 1001u);
+  EXPECT_EQ(exec.ocos[1].order2.id, kRunnerOrderIdBase + 2);
 }

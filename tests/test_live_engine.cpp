@@ -18,14 +18,19 @@
 #include "lrvx/engine/engine_config.h"
 #include "support/captured_log.h"
 #include "support/live_host_parts.h"
+#include "support/partial_executor.h"
 
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -61,6 +66,48 @@ void publishBookOf(LiveEngine& engine, SymbolId symbol)
   (*book)->update.symbol = symbol;
   (*book)->update.bids.push_back({Price::fromDouble(99.0), kOne});
   engine.publishBook(std::move(*book));
+}
+
+// Each publishes one event of a kind of market data.
+const std::vector<std::function<void(LiveEngine&)>> kMarketData = {
+    [](LiveEngine& engine)
+    { engine.publishTrade(tradeAt(kSymbol, 100.0)); },
+    [](LiveEngine& engine)
+    { publishBookOf(engine, kSymbol); },
+    [](LiveEngine& engine)
+    { engine.publishBar(barOf(kSymbol)); },
+};
+
+void onMarketData(HookedStrategy& strategy, const std::function<void()>& call)
+{
+  strategy.whenTrade = [call](const TradeEvent&)
+  { call(); };
+  strategy.whenBook = [call](const BookUpdateEvent&)
+  { call(); };
+  strategy.whenBar = [call](const BarEvent&)
+  { call(); };
+}
+
+// Stops the engine on another thread. Returns once that is under way: with a
+// callback held open, a drain returns only because the engine runs no more.
+std::future<void> beginStop(LiveEngine& engine)
+{
+  auto stopped = std::async(std::launch::async, [&engine]
+                            { engine.stop(); });
+  engine.drain();
+  return stopped;
+}
+
+// The thread of a stop that does not return cannot be joined, so the program
+// ends there.
+void expectReturns(std::future<void>& stop)
+{
+  if (stop.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
+  {
+    std::fputs("LiveEngine::stop() did not return\n", stderr);
+    std::_Exit(1);
+  }
+  stop.get();
 }
 
 // Writes every event the strategy hears of into the journal.
@@ -162,6 +209,78 @@ TEST(LiveEngine, AStrategyIsNotTakenWhileItRunsAndIsTakenOnceItIsStopped)
   {
     EXPECT_EQ(heardLate.count(line), 1u) << line;
   }
+}
+
+TEST(LiveEngine, AStrategyWithTheIdOfAnAttachedOneIsRefusedAndHearsNothing)
+{
+  Journal heardFirst;
+  Journal heardTwin;
+  Journal heardNext;
+  HookedStrategy first(7);
+  HookedStrategy twin(7);
+  HookedStrategy next(8);
+  journalEvents(first, heardFirst);
+  journalEvents(twin, heardTwin);
+  journalEvents(next, heardNext);
+  LiveEngine engine;
+  engine.addStrategy(first);
+
+  try
+  {
+    engine.addStrategy(twin);
+    ADD_FAILURE() << "the two would issue the same order ids";
+  }
+  catch (const std::invalid_argument& error)
+  {
+    EXPECT_NE(std::string(error.what()).find("subscriber id 7"), std::string::npos) << error.what();
+  }
+  engine.addStrategy(next);
+  engine.start();
+  for (const auto& publish : kMarketData)
+  {
+    publish(engine);
+  }
+  engine.reportOrderEvent(fillOf(orderIdOf(7, 1), kSymbol, Side::BUY, 1.0, 100.0));
+  engine.reportOrderEvent(fillOf(orderIdOf(8, 1), kSymbol, Side::BUY, 1.0, 100.0));
+  engine.drain();
+  engine.stop();
+
+  EXPECT_TRUE(heardTwin.lines().empty());
+  for (const Journal* heard : {&heardFirst, &heardNext})
+  {
+    for (const char* line : {"trade", "book", "bar", "order event"})
+    {
+      EXPECT_EQ(heard->count(line), 1u) << line;
+    }
+  }
+}
+
+TEST(LiveEngine, AStrategyAddedLaterFindsTheOrdersOnRecordUntilTheExecutorIsReplaced)
+{
+  const CapturedLog log;
+  const std::initializer_list<ExecutorCall> calls = {ExecutorCall::Replace};
+  const auto executor = std::make_shared<PartialExecutor>(calls);
+  const auto replacing = std::make_shared<PartialExecutor>(calls);
+  const OrderId id = orderIdOf(1, 1);
+  HookedStrategy placer(1);
+  HookedStrategy late(2);
+  LiveEngine engine;
+  engine.signals().setExecutor(executor);
+  engine.addStrategy(placer);
+  placer.emit(Signal::limitSell(kSymbol, Price::fromDouble(101.0), kOne, id));
+
+  engine.addStrategy(late);
+  late.emit(Signal::modify(id, Price::fromDouble(102.0), kOne));
+  ASSERT_EQ(executor->replacements.size(), 1u);
+  EXPECT_EQ(executor->replacements[0].id, id);
+  EXPECT_EQ(executor->replacements[0].symbol, kSymbol);
+  EXPECT_EQ(executor->replacements[0].side, Side::SELL);
+  EXPECT_TRUE(log.warnings().empty());
+
+  engine.signals().setExecutor(replacing);
+  late.emit(Signal::modify(id, Price::fromDouble(103.0), kOne));
+  EXPECT_TRUE(replacing->asked.empty()) << "it never had that order";
+  EXPECT_EQ(CapturedLog::mentioning(log.warnings(), "[unknown_order]"), 1u);
 }
 
 // Not started: that would take four threads for each of them.
@@ -375,31 +494,16 @@ TEST(LiveEngine, AnOrderEventGoesToTheStrategyThatIssuedTheOrderAndAForeignOneTo
 // when the last has arrived: by then the first would have arrived as well.
 TEST(LiveEngine, AnOrderEventWaitsForTheMarketDataPublishedBeforeIt)
 {
-  const std::vector<std::function<void(LiveEngine&)>> kinds = {
-      [](LiveEngine& engine)
-      { engine.publishTrade(tradeAt(kSymbol, 100.0)); },
-      [](LiveEngine& engine)
-      { publishBookOf(engine, kSymbol); },
-      [](LiveEngine& engine)
-      { engine.publishBar(barOf(kSymbol)); },
-  };
-  for (size_t kind = 0; kind < kinds.size(); ++kind)
+  for (size_t kind = 0; kind < kMarketData.size(); ++kind)
   {
     SCOPED_TRACE(kind);
     HeldCall marketData;
     Journal journal;
     HookedStrategy held(1);
-    const auto hold = [&]
-    {
-      marketData.hold();
-      journal.add("market data");
-    };
-    held.whenTrade = [&](const TradeEvent&)
-    { hold(); };
-    held.whenBook = [&](const BookUpdateEvent&)
-    { hold(); };
-    held.whenBar = [&](const BarEvent&)
-    { hold(); };
+    onMarketData(held, [&]
+                 {
+                   marketData.hold();
+                   journal.add("market data"); });
     held.whenOrder = [&](const OrderEvent&)
     { journal.add("order event"); };
     HookedStrategy other(2);
@@ -412,7 +516,7 @@ TEST(LiveEngine, AnOrderEventWaitsForTheMarketDataPublishedBeforeIt)
     engine.addStrategy(other);
     engine.start();
 
-    kinds[kind](engine);
+    kMarketData[kind](engine);
     marketData.waitUntilEntered();
     engine.reportOrderEvent(fillOf(orderIdOf(1, 1), kSymbol, Side::BUY, 1.0, 100.0));
     for (size_t i = 0; i < arrivals.size(); ++i)
@@ -432,9 +536,123 @@ TEST(LiveEngine, AnOrderEventWaitsForTheMarketDataPublishedBeforeIt)
 TEST(LiveEngine, AStopDeliversTheMarketDataAheadOfAReportedOrderEvent)
 {
   constexpr int kQueued = 2000;
+  for (size_t kind = 0; kind < kMarketData.size(); ++kind)
+  {
+    SCOPED_TRACE(kind);
+    HeldCall firstCall;
+    int calls = 0;
+    Journal journal;
+    HookedStrategy strategy(1);
+    onMarketData(strategy, [&]
+                 {
+                   if (++calls == 1)
+                   {
+                     firstCall.hold();
+                   }
+                   journal.add("market data"); });
+    strategy.whenOrder = [&](const OrderEvent&)
+    { journal.add("order event"); };
+    LiveEngine engine;
+    engine.addStrategy(strategy);
+    engine.start();
+    for (int i = 0; i < kQueued; ++i)
+    {
+      kMarketData[kind](engine);
+    }
+    firstCall.waitUntilEntered();
+    engine.reportOrderEvent(fillOf(orderIdOf(1, 1), kSymbol, Side::BUY, 1.0, 100.0));
+
+    firstCall.release();
+    engine.stop();
+
+    EXPECT_EQ(journal.count("market data"), static_cast<size_t>(kQueued));
+    EXPECT_EQ(journal.lines().back(), "order event");
+  }
+}
+
+// The first strategy has nothing to do. It is still not told to stop before
+// the callback of the second one returns.
+TEST(LiveEngine, NoStrategyIsStoppedWhileAnotherIsStillInACallback)
+{
+  for (size_t kind = 0; kind < kMarketData.size(); ++kind)
+  {
+    SCOPED_TRACE(kind);
+    HeldCall call;
+    Journal journal;
+    std::promise<void> firstStops;
+    auto firstStopped = firstStops.get_future();
+    HookedStrategy first(1);
+    HookedStrategy second(2);
+    first.whenStopped = [&]
+    {
+      journal.add("first stops");
+      firstStops.set_value();
+    };
+    second.whenStopped = [&]
+    { journal.add("second stops"); };
+    onMarketData(second, [&]
+                 {
+                   call.hold();
+                   journal.add("callback of the second returns"); });
+    LiveEngine engine;
+    engine.addStrategy(first);
+    engine.addStrategy(second);
+    engine.start();
+    kMarketData[kind](engine);
+    call.waitUntilEntered();
+
+    auto stop = beginStop(engine);
+    // Time for a stop that comes too early to be seen.
+    EXPECT_EQ(firstStopped.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+    call.release();
+    expectReturns(stop);
+
+    EXPECT_EQ(journal.lines(),
+              (Lines{"callback of the second returns", "first stops", "second stops"}));
+  }
+}
+
+TEST(LiveEngine, PartsReplacedWhileAStopWaitsForACallbackAreEachStartedAndStoppedOnce)
+{
+  HeldCall call;
+  Journal replaced;
+  Journal replacing;
+  HookedStrategy strategy(1);
+  strategy.whenTrade = [&](const TradeEvent&)
+  { call.hold(); };
+  {
+    LiveEngine engine;
+    engine.addStrategy(strategy);
+    engine.signals().setExecutor(std::make_shared<JournalExecutor>(replaced));
+    engine.setMarketDataRecorder(std::make_shared<JournalRecorder>(replaced));
+    engine.start();
+    engine.publishTrade(tradeAt(kSymbol, 100.0));
+    call.waitUntilEntered();
+
+    auto stop = beginStop(engine);
+    engine.signals().setExecutor(std::make_shared<JournalExecutor>(replacing));
+    engine.setMarketDataRecorder(std::make_shared<JournalRecorder>(replacing));
+    EXPECT_EQ(replacing.lines(), (Lines{"executor start", "recorder start"}))
+        << "the callback in progress may still send an order";
+    call.release();
+    expectReturns(stop);
+  }
+
+  EXPECT_EQ(replaced.lines(),
+            (Lines{"executor start", "recorder start", "executor stop", "recorder stop"}));
+  EXPECT_EQ(replacing.lines(),
+            (Lines{"executor start", "recorder start", "recorder stop", "executor stop"}));
+}
+
+// The first stop delivers the order event, which waits for the trades ahead of
+// it. The second one finds the order events taken care of and ends the trade
+// bus, with most of those trades still on it.
+TEST(LiveEngine, AnOrderEventDoesNotWaitForTradesThatASecondStopDropped)
+{
+  constexpr size_t kQueued = config::DEFAULT_EVENTBUS_CAPACITY;
   HeldCall firstTrade;
-  int trades = 0;
-  Journal journal;
+  std::atomic<size_t> trades{0};
+  std::atomic<int> orderEvents{0};
   HookedStrategy strategy(1);
   strategy.whenTrade = [&](const TradeEvent&)
   {
@@ -442,25 +660,30 @@ TEST(LiveEngine, AStopDeliversTheMarketDataAheadOfAReportedOrderEvent)
     {
       firstTrade.hold();
     }
-    journal.add("trade");
   };
   strategy.whenOrder = [&](const OrderEvent&)
-  { journal.add("order event"); };
+  { ++orderEvents; };
   LiveEngine engine;
   engine.addStrategy(strategy);
   engine.start();
-  for (int i = 0; i < kQueued; ++i)
+  for (size_t i = 0; i < kQueued; ++i)
   {
     engine.publishTrade(tradeAt(kSymbol, 100.0));
   }
   firstTrade.waitUntilEntered();
   engine.reportOrderEvent(fillOf(orderIdOf(1, 1), kSymbol, Side::BUY, 1.0, 100.0));
 
+  auto firstStop = beginStop(engine);
+  auto secondStop = std::async(std::launch::async, [&]
+                               { engine.stop(); });
+  // The bus is full, so this returns once the bus has stopped.
+  engine.publishTrade(tradeAt(kSymbol, 100.0));
   firstTrade.release();
-  engine.stop();
+  expectReturns(firstStop);
+  expectReturns(secondStop);
 
-  EXPECT_EQ(journal.count("trade"), static_cast<size_t>(kQueued));
-  EXPECT_EQ(journal.lines().back(), "order event");
+  EXPECT_EQ(orderEvents.load(), 1);
+  EXPECT_LT(trades.load(), kQueued);
 }
 
 TEST(LiveEngine, AnOrderEventIsHandledOnTheReportingThreadWhileTheEngineDoesNotRun)
@@ -548,12 +771,14 @@ TEST(LiveEngine, TheRecorderSeesTradesAndBooksOnTheThreadThatPublishesThem)
 
 // Each callback publishes what the next one is called with, so there is always
 // one more event on its way until the last. A drain that takes one look at the
-// buses returns early only now and then, hence the many rounds.
+// buses returns early only now and then, hence the many rounds and threads.
 TEST(LiveEngine, ADrainWaitsForWhatTheCallbacksPublishInTurn)
 {
+  constexpr int kThreads = 4;
   constexpr int kRounds = 5000;
   constexpr int kCallsPerRound = 6;
   std::atomic<int> calls{0};
+  std::atomic<int> early{0};
   HookedStrategy strategy(1);
   LiveEngine engine;
   strategy.whenTrade = [&](const TradeEvent&)
@@ -573,13 +798,29 @@ TEST(LiveEngine, ADrainWaitsForWhatTheCallbacksPublishInTurn)
   engine.addStrategy(strategy);
   engine.start();
 
-  for (int round = 1; round <= kRounds; ++round)
+  std::barrier nextRound(kThreads, [&]() noexcept
+                         { engine.publishTrade(tradeAt(kSymbol, 100.0)); });
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kThreads; ++i)
   {
-    engine.publishTrade(tradeAt(kSymbol, 100.0));
-    engine.drain();
-    ASSERT_EQ(calls.load(), round * kCallsPerRound);
+    threads.emplace_back(
+        [&]
+        {
+          for (int round = 1; round <= kRounds; ++round)
+          {
+            nextRound.arrive_and_wait();
+            engine.drain();
+            early += calls.load() != round * kCallsPerRound;
+          }
+        });
+  }
+  for (std::thread& thread : threads)
+  {
+    thread.join();
   }
   engine.stop();
+
+  EXPECT_EQ(early.load(), 0);
 }
 
 // A callback that throws ends the thread it was called on: its bus is handed

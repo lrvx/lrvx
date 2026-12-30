@@ -96,6 +96,33 @@ def test_csv_timestamp_unit_follows_the_magnitude(tmp_path, raw, ns):
 
 
 @pytest.mark.parametrize("reader", ["engine", "runner", "walk_forward"])
+def test_csv_that_cannot_be_opened_is_named(tmp_path, reader):
+    path = str(tmp_path / "no_such.csv")
+    registry = lrvx.SymbolRegistry()
+    symbol = registry.add_symbol("exchange", "BTCUSDT", 0.01)
+    made = []
+
+    def strategy(fold):
+        made.append(fold)
+        return lrvx.Strategy([symbol])
+
+    if reader == "engine":
+        load = lrvx.Engine().load_csv
+    elif reader == "runner":
+        runner = lrvx.BacktestRunner(registry)
+        runner.set_strategy(lrvx.Strategy([symbol]))
+        load = runner.run_csv
+    else:
+        walk = lrvx.WalkForwardRunner(registry, mode="sliding", train_size=2, test_size=2)
+        walk.set_strategy_factory(strategy)
+        load = walk.run_csv
+    with pytest.raises(lrvx.LrvxError) as exc:
+        load(path, "BTCUSDT")
+    assert f"cannot open '{path}'" in str(exc.value)
+    assert made == []
+
+
+@pytest.mark.parametrize("reader", ["engine", "runner", "walk_forward"])
 def test_csv_input(files, reader):
     for path, error, close_error in files:
         seen = []
