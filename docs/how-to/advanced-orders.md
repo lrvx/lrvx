@@ -170,12 +170,13 @@ If you drive a `SimulatedExecutor` yourself, [`submit_bracket`](bracket-orders.m
 
 ## Checking exchange capabilities
 
-Real exchanges support different subsets of order types. Before using an advanced feature in live trading, ask the executor what it supports.
+Real exchanges support different subsets of order types. Before using an advanced feature in live trading, ask the executor what it supports. The engine does not ask for you: an order of a type the executor does not list is sent to it all the same.
 
 === "C++"
 
     ```cpp
-    auto caps = engine().executor().capabilities();
+    // executor: the IOrderExecutor you gave to the engine
+    auto caps = executor.capabilities();
     bool hasTrailing = caps.supports(OrderType::TRAILING_STOP);
     bool hasOCO      = caps.supportsOCO;
     ```
@@ -192,8 +193,8 @@ Real exchanges support different subsets of order types. Before using an advance
     `take_profit_market`, `take_profit_limit`, `trailing_stop`, `iceberg`, `oco`,
     `gtc`, `ioc`, `fok`, `gtd`, `post_only`, `reduce_only`, `close_position`, `batch_submit`.
     Python has no `supports(OrderType)` helper: read the flag directly.
-    `capabilities()` is a hook on `Executor`; an executor written in Python overrides it
-    and the engine queries it inline. `SimulatedExecutor` does not expose it.
+    `capabilities()` is a hook on `Executor`, and an executor written in Python overrides it.
+    `SimulatedExecutor` does not expose it.
 
 ## See also
 

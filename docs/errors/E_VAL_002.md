@@ -10,46 +10,56 @@ since: 0.5.7
 A value passed into lrvx fell outside the accepted range.
 Common cases:
 
-- A latency model was constructed with a negative mean, stddev, or
-  sample value.
-- An `EmpiricalLatency` was constructed with all three sample arrays
-  empty.
 - `deflated_sharpe`, `pbo_cscv` or `whites_reality_check` got a NaN or an
   infinite value. The message names the array and the index, or the row and
   column.
 - `DataReader` or `MergedTapeReader` got a negative `reorder_window_ns`.
-- A tape diff or other I/O-bound function received a path that is not
-  a directory.
+- A price CSV has a cell that is not a number. The message names the
+  file, the line and the column.
+- `BacktestRunner` got a `slippage_model` it does not know, or
+  `run_tape_bars` got an `interval_seconds` that is not a positive number
+  or a symbol the tape has no trades for.
+- `BacktestRunner` was built with slippage or latency settings and then given
+  an executor of your own, which would not use them.
 
 The exception message includes the field name and the bad value.
 
+Not every bad argument has this code: many constructors and functions, the
+latency models among them, raise a plain `ValueError`. `LrvxError` is not a
+subclass of `ValueError`, so catch both if you catch either.
+
 ## How to fix
 
-Inspect the failing call site and clamp or replace the offending
-value before construction. A negative latency mean is almost always a
-unit-conversion bug; an empty empirical sampler usually means the
-calibration step ran on no data.
+Inspect the failing call site and replace the offending value before the
+call. Clean the returns before they reach a statistic: a NaN there is almost
+always the first bar of a `pct_change()` or a bar with no price.
 
 ```python
-from lrvx.latency_models import GaussianLatency
+import numpy as np
+import lrvx
 
-# Bad — stddev cannot be negative.
-# GaussianLatency(feed_mean_ns=1000, feed_stddev_ns=-200, seed=42)
+# Bad -- reorder_window_ns cannot be negative.
+# lrvx.DataReader("./tape", reorder_window_ns=-1)
 
 # Good.
-GaussianLatency(feed_mean_ns=1000, feed_stddev_ns=200, seed=42)
+lrvx.DataReader("./tape", reorder_window_ns=30_000_000_000)   # 30 s
+
+# Bad -- the first return of a price series is NaN.
+# lrvx.deflated_sharpe(returns, trial_sharpes)
+
+# Good.
+returns = returns[np.isfinite(returns)]
+lrvx.deflated_sharpe(returns, trial_sharpes)
 ```
 
 ## Common causes
 
-- A microsecond value passed where nanoseconds are expected, then
-  multiplied wrong and ending up negative.
-- An empirical sampler initialised before any samples have been
-  recorded.
-- A typo passing the wrong field as the stddev (e.g. `-1` as a
-  sentinel "unset" value).
+- A NaN in the returns: the first bar has no previous price, or a bar has
+  no price at all.
+- A header, a blank or a thousands separator in a numeric column of a CSV.
+- A sentinel such as `-1` passed to mean "not set". Leave the argument out.
 
 ## See also
 
-- [Latency models](../how-to/backtest-with-latency.md)
+- [Aggregate tape events](../how-to/aggregate-tape-events.md)
 - [Tape record and diff](../how-to/tape-record.md)

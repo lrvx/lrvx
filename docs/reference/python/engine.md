@@ -54,7 +54,8 @@ engine.load_ohlcv({
 | `close` | `float64[]` | Close prices |
 | `volume` | `float64[]` | Volume |
 
-A missing key raises `LrvxError(code="E_KEY_001")`.
+A missing key raises `LrvxError(code="E_KEY_001")`; a column whose length differs from the
+timestamps raises `LrvxError(code="E_LEN_001")`. A refused call adds no symbol.
 
 #### `load_df(df, symbol='')`
 
@@ -117,7 +118,7 @@ An empty `symbol` selects the first symbol loaded. Calling any accessor before l
 
 ## SignalBuilder
 
-Accumulates the orders a backtest should submit. Timestamps are normalized the same way as bar timestamps; each signal fires on the first bar whose timestamp is at or past it.
+Accumulates the orders a backtest should submit. Timestamps are normalized the same way as bar timestamps; each signal is sent on the first bar of its own symbol whose timestamp is at or past it, and a market signal fills at that bar's close. Signals of one moment are sent in the order they were added. A signal later than the last bar of its symbol is not sent.
 
 ```python
 signals = lrvx.SignalBuilder()
@@ -159,9 +160,9 @@ repr(stats)           # Stats(trades=... pnl=... ret=...% sharpe_ratio=... dd=..
 | `losing_trades` | `int` | Losing trade count |
 | `initial_capital` | `float` | Starting capital |
 | `final_capital` | `float` | Ending capital |
-| `total_pnl` | `float` | Gross PnL |
-| `total_fees` | `float` | Total fees paid |
-| `net_pnl` | `float` | PnL after fees |
+| `total_pnl` | `float` | Realized PnL of the closed trades, before fees |
+| `total_fees` | `float` | Fees of every fill, including the entry fill of a position still open |
+| `net_pnl` | `float` | `total_pnl - total_fees` |
 | `gross_profit` | `float` | Sum of winning trades |
 | `gross_loss` | `float` | Sum of losing trades |
 | `max_drawdown` | `float` | Maximum drawdown (absolute) |
@@ -170,10 +171,12 @@ repr(stats)           # Stats(trades=... pnl=... ret=...% sharpe_ratio=... dd=..
 | `profit_factor` | `float` | Gross profit / gross loss |
 | `avg_win` | `float` | Average winning trade |
 | `avg_loss` | `float` | Average losing trade |
-| `sharpe_ratio` | `float` | Annualized Sharpe ratio |
-| `sortino_ratio` | `float` | Annualized Sortino ratio |
+| `sharpe_ratio` | `float` | Sharpe ratio over the returns between closed trades, scaled by sqrt(252); one period is one closed trade, not one day, so it is not annualized by time |
+| `sortino_ratio` | `float` | Sortino ratio over the same per-trade returns, scaled the same way |
 | `calmar_ratio` | `float` | Calmar ratio |
 | `return_pct` | `float` | Net return percentage |
+| `unrealized_pnl` | `float` | P&L of the positions still open, at their mark; no exit fee |
+| `final_equity` | `float` | `initial_capital + net_pnl + unrealized_pnl` |
 
 `BacktestResult.stats()` in [Backtest Components](backtest.md#backtestresult) returns a dict with a different, larger key set — the ratios are named `sharpe_ratio` / `sortino_ratio` / `calmar_ratio` there.
 

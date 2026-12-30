@@ -32,6 +32,7 @@ order's volume-at-arrival.
     ```python
     import lrvx
 
+    # For an executor that you drive yourself:
     ex = lrvx.SimulatedExecutor()
     ex.set_queue_model("tob")
     ex.set_queue_position_min_change_fraction(0.05)   # 5%
@@ -50,6 +51,11 @@ Set the fraction to `0.0` to fire on every change of the volume ahead
 
 ## Observe queue position from a strategy
 
+In Python a strategy gets its queue model from a venue stack.
+`BacktestRunner` does not take a `SimulatedExecutor`, and its built-in
+executor has no queue. The stack's executor has the `"full"` model, 8
+levels deep, and its threshold cannot be changed.
+
 ```python
 import lrvx
 
@@ -59,6 +65,12 @@ class QueueWatcher(lrvx.Strategy):
         if ratio > 0.8:
             # too far back, cancel and reprice
             self.cancel_order(ev.order_id)
+
+# registry: your SymbolRegistry, btc: the symbol
+runner = lrvx.BacktestRunner(registry)
+runner.set_venue_stack(
+    lrvx.VenueStack.binance_um_futures(account_id=1, equity=100_000.0))
+runner.set_strategy(QueueWatcher([btc]))
 ```
 
 ## Notes

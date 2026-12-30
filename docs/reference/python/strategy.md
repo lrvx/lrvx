@@ -129,9 +129,10 @@ needs `300 * 100_000_000`.
 ```python
 def on_bar(self, ctx, bar):
     # detect breakout on bar close
-    if bar.close > self.prev_high and ctx.is_flat():
+    prev_high = getattr(self, "prev_high", bar.high)
+    if bar.close > prev_high and ctx.is_flat():
         self.market_buy(0.01)
-    self.prev_high = max(getattr(self, "prev_high", 0.0), bar.high)
+    self.prev_high = max(prev_high, bar.high)
 ```
 
 #### `on_fill(ctx: SymbolContext, event: OrderEventData)`
@@ -203,9 +204,9 @@ Quantities are checked the same way when the symbol was registered with a quanti
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `emit_market_buy(symbol, qty)` | `int` | Market buy, returns order ID |
-| `emit_market_sell(symbol, qty)` | `int` | Market sell |
-| `emit_limit_buy(symbol, price, qty)` | `int` | Limit buy |
+| `emit_market_buy(symbol, quantity)` | `int` | Market buy, returns order ID |
+| `emit_market_sell(symbol, quantity)` | `int` | Market sell |
+| `emit_limit_buy(symbol, price, quantity)` | `int` | Limit buy |
 | `emit_limit_sell(symbol, price, quantity)` | `int` | Limit sell |
 | `emit_limit_buy_tif(symbol, price, quantity, tif='gtc')` | `int` | Limit buy with an explicit time in force |
 | `emit_limit_sell_tif(symbol, price, quantity, tif='gtc')` | `int` | Limit sell with an explicit time in force |
@@ -350,7 +351,7 @@ class Breakout(lrvx.Strategy):
 | Property | Type | Description |
 |----------|------|-------------|
 | `symbol` | `int` | Symbol ID |
-| `symbol_name` | `str` | Symbol name |
+| `symbol_name` | `str` | Not filled: always an empty string. Tell symbols apart by `symbol` |
 | `price` | `float` | Trade price |
 | `quantity` | `float` | Trade quantity |
 | `is_buy` | `bool` | Buy-side aggressor |
@@ -558,6 +559,9 @@ Passed to the `on_signal` callback.
 | `trailing_bps` | `int` | Bps trailing callback |
 | `new_price` | `float` | Replacement price on a modify |
 | `new_quantity` | `float` | Replacement quantity on a modify |
+| `time_in_force` | `str` | `"gtc"`, `"ioc"`, `"fok"` or `"post_only"`: the `tif` the order was sent with |
+| `reduce_only` | `bool` | `True` for `close_position()`: the order must not open a position the other way |
+| `post_only` | `bool` | `True` when the order must not take liquidity, also when `time_in_force` is `"post_only"` |
 
 ## Class: `lrvx.BacktestRunner`
 
@@ -571,7 +575,7 @@ compared with a result scored by hand.
 bt = lrvx.BacktestRunner(registry, fee_rate=0.0004, initial_capital=10_000)
 bt.set_strategy(strategy)
 
-stats = bt.run_csv("data.csv")             # auto-detects symbol from registry
+stats = bt.run_csv("btcusdt.csv")          # the symbol comes from the file name
 stats = bt.run_csv("data.csv", "BTCUSDT")  # explicit symbol name
 stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
 ```
@@ -733,7 +737,13 @@ class SMAcross(lrvx.Strategy):
 
 # Live
 def on_signal(sig):
-    print(sig.side, sig.order_type, sig.quantity)
+    print(sig.side, sig.order_type, sig.quantity)  # send it to the exchange
+
+def on_exchange_fill(sig, qty, price, ts_ns):
+    # Call this for every fill: without it the position stays 0, and the
+    # strategy buys again and never sells.
+    runner.on_order_event(sig.order_id, sig.symbol, sig.side, "FILLED",
+                          sig.order_type, qty, price, ts_ns)
 
 runner = lrvx.Runner(registry, on_signal)
 runner.add_strategy(SMAcross([btc]))

@@ -210,14 +210,19 @@ void SymbolRegistry::mapEquivalentSymbols(std::span<const SymbolId> equivalentSy
     return;
   }
 
+  // Refused whole: cutting the group would link the symbols past the limit to
+  // a list they are not in.
+  if (equivalentSymbols.size() > kMaxEquivalentsPerSymbol)
+  {
+    throw std::length_error("SymbolRegistry::mapEquivalentSymbols: a group holds at most " +
+                            std::to_string(kMaxEquivalentsPerSymbol) + " symbols, got " +
+                            std::to_string(equivalentSymbols.size()));
+  }
+
   // Map all symbols to each other
   EquivalentSymbols all;
   for (SymbolId eq : equivalentSymbols)
   {
-    if (all.count >= kMaxEquivalentsPerSymbol)
-    {
-      break;
-    }
     all.ids[all.count++] = eq;
   }
   for (SymbolId sym : equivalentSymbols)
@@ -1063,6 +1068,7 @@ bool SymbolRegistry::loadFromFile(const std::filesystem::path& path, std::string
     _reverse.clear();
     _nextSymbolId = 1;
     _symbolToExchange.clear();
+    _equivalents.clear();
     return false;
   };
 
@@ -1232,6 +1238,8 @@ bool SymbolRegistry::loadFromFile(const std::filesystem::path& path, std::string
   _venueTicks->reset();
   _symbols = std::move(loaded);
   _map = std::move(names);
+  // Links are by id, and neither format holds them.
+  _equivalents.clear();
   rebuildLoadedIndexes(_symbols, _exchangeNameToId, _reverse, _symbolToExchange,
                        _nextSymbolId);
   return true;
@@ -1456,6 +1464,7 @@ bool SymbolRegistry::deserialize(std::span<const std::byte> data, std::string& w
     _reverse.clear();
     _nextSymbolId = 1;
     _symbolToExchange.clear();
+    _equivalents.clear();
     return false;
   };
 
@@ -1666,6 +1675,8 @@ bool SymbolRegistry::deserialize(std::span<const std::byte> data, std::string& w
   _venueTicks->reset();
   _symbols = std::move(loaded);
   _map = std::move(names);
+  // Links are by id, and neither format holds them.
+  _equivalents.clear();
   rebuildLoadedIndexes(_symbols, _exchangeNameToId, _reverse, _symbolToExchange,
                        _nextSymbolId);
 

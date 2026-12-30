@@ -67,6 +67,8 @@ with lrvx_mlflow.log_to_mlflow(
 ) as run:
     run.log_params({"fast": 10, "slow": 30})
     run.log_tags({"data": "btcusdt_1m_2024Q4"})
+    # A new object: the old one still holds the state of the first run.
+    bt.set_strategy(MyStrategy([btc]))
     stats = bt.run_csv("btcusdt_1m.csv", symbol="BTCUSDT")
     run.log_backtest(
         stats=stats,
@@ -127,7 +129,7 @@ with lrvx_mlflow.log_to_mlflow(run_name="grid-2025-01",
                                experiment="my-strategy") as parent:
     parent.log_params({"data": "btcusdt_1m_2024Q4"})
 
-    results = grid.run()  # list of {params, stats}
+    results = grid.run()  # list of {index, params, stats}
     for cell in results:
         with lrvx_mlflow.log_to_mlflow(
             run_name=f"cell-{cell['params']}",
@@ -136,7 +138,8 @@ with lrvx_mlflow.log_to_mlflow(run_name="grid-2025-01",
         ) as child:
             child.log_backtest(
                 stats=cell["stats"],
-                params=cell["params"],
+                # cell["params"] is a list, in the order of the axes
+                params=dict(zip(("fast", "slow"), cell["params"])),
             )
 ```
 

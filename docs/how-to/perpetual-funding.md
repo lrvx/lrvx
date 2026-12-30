@@ -71,7 +71,7 @@ timestamp_ns,symbol,funding_rate
 ```
 
 ```python
-sched = FundingSchedule()
+sched = lrvx.FundingSchedule()
 sched.load_tape("funding.csv")
 sched.set_constant_rate(0.00005)  # fallback for missing rows
 payments = sched.tick(now_ns, [1, 2], [pos1, pos2], [mark1, mark2])
@@ -99,14 +99,21 @@ static `FundingSchedule.tape_by_symbol(entries)`.
 A typical backtest tick loop:
 
 ```python
-last_ns = 0
+# One schedule per symbol. tick() moves the cursor of its schedule past
+# the settlement, so with a shared schedule only the symbol whose event
+# comes first is settled.
+schedules = {}
+for symbol in symbols:
+    schedules[symbol] = lrvx.FundingSchedule.binance_um_futures()
+    schedules[symbol].set_constant_rate(0.0001)
+
 for event in market_data:
     pos, mark = current_position(event.symbol), event.mark_price
-    payments = sched.tick(event.timestamp_ns, [event.symbol], [pos], [mark])
+    payments = schedules[event.symbol].tick(
+        event.timestamp_ns, [event.symbol], [pos], [mark])
     for p in payments:
         equity += p.amount
         ledger.append(p)
-    last_ns = event.timestamp_ns
 ```
 
 ## Notes
@@ -127,5 +134,5 @@ for event in market_data:
 - The signed position should reflect the actual exposure at the
   funding boundary, not the average over the period. Snap the
   position at the boundary timestamp.
-- For multi-symbol portfolios pass parallel arrays — one tick call
-  walks every symbol per boundary.
+- To settle a multi-symbol portfolio from one schedule, pass parallel
+  arrays: one tick call walks every symbol per boundary.

@@ -13,6 +13,8 @@
 #include "lrvx/live/runner.h"
 
 #include "lrvx/live/attached.h"
+#include "lrvx/live/live_engine.h"
+#include "lrvx/strategy/strategy.h"
 #include "support/live_host_parts.h"
 
 #include <gtest/gtest.h>
@@ -20,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <memory_resource>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -414,6 +417,110 @@ TEST(Runner, ItsObserverSeesTheSignalsOfEveryStrategyThatPassedTheGates)
   second.emit(Signal::marketBuy(kSymbol, kOne, orderIdOf(2, 2)));
 
   EXPECT_EQ(seen, (std::vector<OrderId>{orderIdOf(1, 1), orderIdOf(2, 2)}));
+}
+
+class KeepingExecutor : public IOrderExecutor
+{
+ public:
+  void submitOrder(const Order& order) override { orders.push_back(order); }
+  std::vector<Order> orders;
+};
+
+struct Terms
+{
+  TimeInForce timeInForce;
+  bool reduceOnly;
+  bool operator==(const Terms&) const = default;
+};
+
+Terms termsOf(const Signal& signal) { return {signal.timeInForce, signal.reduceOnly}; }
+
+void PrintTo(const Terms& terms, std::ostream* os)
+{
+  *os << "tif " << static_cast<int>(terms.timeInForce) << (terms.reduceOnly ? " reduce-only" : "");
+}
+
+// Long 2.0 when it places its orders.
+class OrderingStrategy : public Strategy
+{
+ public:
+  OrderingStrategy(SymbolId symbol, const SymbolRegistry& registry)
+      : Strategy(1, symbol, registry)
+  {
+  }
+
+  void placeOrders()
+  {
+    emitLimitBuy(symbol(), price(90.0), kOne, TimeInForce::IOC);
+    emitLimitSell(symbol(), price(110.0), kOne, TimeInForce::POST_ONLY);
+    emitClosePosition(symbol());
+  }
+
+  static std::vector<Terms> termsOfItsOrders()
+  {
+    return {{TimeInForce::IOC, false}, {TimeInForce::POST_ONLY, false}, {TimeInForce::GTC, true}};
+  }
+};
+
+// The gates judge by the terms, a reduce-only order passes them unasked, and a
+// host without an executor places the order from the signal it observes.
+template <typename Host, typename Attach>
+void expectTheTermsOfOrdersToReachEverybody(const Attach& attach)
+{
+  SymbolRegistry registry;
+  const SymbolId symbol = registry.registerSymbol("TEST", "BTCUSDT");
+  OrderingStrategy strategy(symbol, registry);
+  std::vector<Terms> observed;
+  std::vector<Terms> judged;
+  std::vector<Terms> counted;
+  const auto executor = std::make_shared<KeepingExecutor>();
+  const std::unique_ptr<Host> host = attach(strategy, [&](const Signal& signal)
+                                            { observed.push_back(termsOf(signal)); });
+  host->signals().setRiskManager(
+      [&](const Signal& signal)
+      {
+        judged.push_back(termsOf(signal));
+        return true;
+      });
+  host->signals().setPnLTracker([&](const Signal& signal)
+                                { counted.push_back(termsOf(signal)); });
+  host->signals().setExecutor(executor);
+  host->seedPosition(strategy, symbol, quantity(2.0), price(100.0));
+
+  strategy.placeOrders();
+
+  std::vector<Terms> sent;
+  for (const Order& order : executor->orders)
+  {
+    sent.push_back({order.timeInForce, order.flags.reduceOnly != 0});
+  }
+  const std::vector<Terms> asked = OrderingStrategy::termsOfItsOrders();
+  EXPECT_EQ(judged, (std::vector<Terms>{asked[0], asked[1]}));
+  EXPECT_EQ(observed, asked);
+  EXPECT_EQ(sent, asked);
+  EXPECT_EQ(counted, asked);
+}
+
+TEST(Runner, TheTimeInForceAndReduceOnlyOfAnOrderReachEverybody)
+{
+  expectTheTermsOfOrdersToReachEverybody<Runner>(
+      [](IStrategy& strategy, SignalPath::Observer onSignal)
+      {
+        auto runner = std::make_unique<Runner>(std::move(onSignal));
+        runner->addStrategy(strategy);
+        return runner;
+      });
+}
+
+TEST(LiveEngine, TheTimeInForceAndReduceOnlyOfAnOrderReachEverybody)
+{
+  expectTheTermsOfOrdersToReachEverybody<LiveEngine>(
+      [](IStrategy& strategy, SignalPath::Observer onSignal)
+      {
+        auto engine = std::make_unique<LiveEngine>();
+        engine->addStrategy(strategy, std::move(onSignal));
+        return engine;
+      });
 }
 
 TEST(Runner, TheRecorderSeesTheSameEventAfterEveryStrategy)

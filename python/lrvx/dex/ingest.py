@@ -90,9 +90,16 @@ def tape_from_solana(pool, signatures: Sequence[str], rpc: Rpc,
     For each signature, getTransaction's pre/postTokenBalances on the pool's two vault
     accounts give the exact amount in and out and the direction -- venue-agnostic and
     exact, no instruction decoding needed. vault0/vault1 are the token0/token1 vaults.
+
+    Pass the signatures in the order of getSignaturesForAddress, from new to old. The tape
+    has the swaps from old to new. The order matters: the time of a block is in whole
+    seconds, so it can't tell the swaps of one second apart. With several pages of
+    signatures, put the newest page first.
+
+    A transaction with several swaps in this pool gives one swap with the total amounts.
     """
     tape = Tape(pool)
-    for sig in signatures:
+    for sig in reversed(list(signatures)):
         tx = rpc("getTransaction", [sig, {"encoding": "jsonParsed",
                                           "maxSupportedTransactionVersion": 0}])
         if not tx:

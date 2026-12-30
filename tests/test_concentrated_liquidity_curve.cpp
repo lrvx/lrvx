@@ -86,4 +86,139 @@ TEST(ConcentratedLiquidityCurveTest, CloneIsIndependent)
   EXPECT_EQ(pool.sqrtPrice().toDec(), before.toDec());  // original intact
 }
 
+// Price 1.0 on the middle one of three ticks. kBig lies above it, kSmall on both
+// sides. The outer ticks are too far away for the swaps below.
+const u256 kQ96 = d("79228162514264337593543950336");
+const u256 kSmall = u256::pow10(21);
+const u256 kBig = u256::pow10(23);
+const u256 kIn = u256::pow10(20);
+
+ConcentratedLiquidityCurve onTick(const u256& liquidity)
+{
+  const std::vector<ClTick> ticks{{kQ96 / u256(2), i256(kSmall, false)},
+                                  {kQ96, i256(kBig, false)},
+                                  {kQ96 * u256(2), i256(kSmall + kBig, true)}};
+  return ConcentratedLiquidityCurve(kQ96, liquidity, 3000, ticks);
+}
+
+ConcentratedLiquidityCurve above() { return onTick(kSmall + kBig); }  // not crossed yet
+ConcentratedLiquidityCurve below() { return onTick(kSmall); }         // crossed on the way down
+
+// One range and no ticks: what a swap pays when all of it uses this liquidity.
+ConcentratedLiquidityCurve range(const u256& sqrt, const u256& liquidity)
+{
+  return ConcentratedLiquidityCurve(sqrt, liquidity, 3000, {});
+}
+
+void expectSameState(const ConcentratedLiquidityCurve& a, const ConcentratedLiquidityCurve& b)
+{
+  EXPECT_EQ(a.sqrtPrice().toDec(), b.sqrtPrice().toDec());
+  EXPECT_EQ(a.liquidity().toDec(), b.liquidity().toDec());
+}
+
+TEST(ConcentratedLiquidityCurveTest, SwapThatStartsOnATickUsesTheLiquidityOfItsSide)
+{
+  for (const std::size_t i : {0u, 1u})
+  {
+    SCOPED_TRACE(i);
+    const std::size_t j = 1 - i;
+    // Down from the tick it is kSmall, up from it kSmall + kBig, wherever the
+    // price came from.
+    const u256 liquidity = (i == 0) ? kSmall : kSmall + kBig;
+    for (const auto& start : {above(), below()})
+    {
+      ConcentratedLiquidityCurve pool = start;
+      ConcentratedLiquidityCurve want = range(kQ96, liquidity);
+      EXPECT_EQ(pool.amountOut(i, j, kIn).toDec(), want.amountOut(i, j, kIn).toDec());
+      EXPECT_EQ(pool.applySwap(i, j, kIn).toDec(), want.applySwap(i, j, kIn).toDec());
+      expectSameState(pool, want);
+    }
+  }
+  // The quotes the contract gives, 90.661... and 99.601...
+  EXPECT_EQ(above().amountOut(0, 1, kIn).toDec().substr(0, 5), "90661");
+  EXPECT_EQ(below().amountOut(1, 0, kIn).toDec().substr(0, 5), "99601");
+}
+
+TEST(ConcentratedLiquidityCurveTest, ExactOutputThatStartsOnATickUsesTheLiquidityOfItsSide)
+{
+  const u256 want = u256(50) * u256::pow10(18);
+  for (const std::size_t i : {0u, 1u})
+  {
+    SCOPED_TRACE(i);
+    const std::size_t j = 1 - i;
+    const u256 liquidity = (i == 0) ? kSmall : kSmall + kBig;
+    for (const auto& start : {above(), below()})
+    {
+      ConcentratedLiquidityCurve pool = start;
+      ConcentratedLiquidityCurve flat = range(kQ96, liquidity);
+      EXPECT_EQ(pool.amountInForOutput(i, j, want).toDec(),
+                flat.amountInForOutput(i, j, want).toDec());
+      EXPECT_EQ(pool.applySwapForOutput(i, j, want).toDec(),
+                flat.applySwapForOutput(i, j, want).toDec());
+      expectSameState(pool, flat);
+    }
+  }
+}
+
+// A swap down that ends exactly on the tick crosses it. The next swap down must
+// not cross it again, and a swap up has to cross it back.
+TEST(ConcentratedLiquidityCurveTest, SwapThatEndsOnATickCrossesItOnce)
+{
+  const u256 start = kQ96 + kQ96 / u256(1000);
+  const std::vector<ClTick> ticks{{kQ96 / u256(2), i256(kSmall, false)},
+                                  {kQ96, i256(kBig, false)},
+                                  {kQ96 * u256(2), i256(kSmall + kBig, true)}};
+  ConcentratedLiquidityCurve pool(start, kSmall + kBig, 3000, ticks);
+
+  // The input that brings the price to the tick and nothing past it.
+  const u256 out = range(start, kSmall + kBig).balances()[1] - range(kQ96, kSmall + kBig).balances()[1];
+  const u256 in = pool.amountInForOutput(0, 1, out);
+  pool.applySwap(0, 1, in);
+  ASSERT_EQ(pool.sqrtPrice().toDec(), kQ96.toDec());
+  EXPECT_EQ(pool.liquidity().toDec(), kSmall.toDec());
+
+  for (const std::size_t i : {0u, 1u})
+  {
+    SCOPED_TRACE(i);
+    const std::size_t j = 1 - i;
+    ConcentratedLiquidityCurve want = range(kQ96, (i == 0) ? kSmall : kSmall + kBig);
+    auto next = pool.clone();
+    EXPECT_EQ(next->amountOut(i, j, kIn).toDec(), want.amountOut(i, j, kIn).toDec());
+    next->applySwap(i, j, kIn);
+    want.applySwap(i, j, kIn);
+    expectSameState(static_cast<const ConcentratedLiquidityCurve&>(*next), want);
+  }
+}
+
+// A swap up that ends on the tick has crossed it too, and leaves the other side.
+TEST(ConcentratedLiquidityCurveTest, SwapUpThatEndsOnATickLeavesTheUpperSide)
+{
+  ConcentratedLiquidityCurve pool = below();
+  pool.applySwap(0, 1, kIn);
+  // The smallest input that reaches the tick: nothing is left to go past it.
+  u256 lo(0);
+  u256 hi = kIn;
+  while (hi - lo > u256(1))
+  {
+    const u256 mid = (lo + hi) / u256(2);
+    ConcentratedLiquidityCurve probe = pool;
+    probe.applySwap(1, 0, mid);
+    (probe.sqrtPrice() < kQ96 ? lo : hi) = mid;
+  }
+  pool.applySwap(1, 0, hi);
+  ASSERT_EQ(pool.sqrtPrice().toDec(), kQ96.toDec());
+  EXPECT_EQ(pool.liquidity().toDec(), (kSmall + kBig).toDec());
+  EXPECT_EQ(pool.amountOut(0, 1, kIn).toDec(), above().amountOut(0, 1, kIn).toDec());
+  EXPECT_EQ(pool.amountOut(1, 0, kIn).toDec(), above().amountOut(1, 0, kIn).toDec());
+}
+
+// With ticks missing, neither sum gives the liquidity: the tick is not crossed.
+TEST(ConcentratedLiquidityCurveTest, AnIncompleteTickListMeansNotCrossed)
+{
+  const u256 other = kBig * u256(2);
+  const ConcentratedLiquidityCurve pool(kQ96, other, 3000, {{kQ96, i256(kBig, false)}});
+  EXPECT_EQ(pool.amountOut(0, 1, kIn).toDec(), range(kQ96, kBig).amountOut(0, 1, kIn).toDec());
+  EXPECT_EQ(pool.amountOut(1, 0, kIn).toDec(), range(kQ96, other).amountOut(1, 0, kIn).toDec());
+}
+
 }  // namespace

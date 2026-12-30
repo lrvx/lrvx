@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace lrvx
@@ -47,6 +48,7 @@ class ReorgSafePoolFeed
   {
     _pending.push_back({height, baseForQuote, amountIn});
     _lastHeight = height;
+    _lastTsNs = tsNs;
     _conn.onSwap(amountIn, baseForQuote, tsNs);
   }
 
@@ -61,9 +63,7 @@ class ReorgSafePoolFeed
     {
       if (s.height <= height)
       {
-        const std::size_t i = s.baseForQuote ? _conn.baseIndex() : _conn.quoteIndex();
-        const std::size_t j = s.baseForQuote ? _conn.quoteIndex() : _conn.baseIndex();
-        _finalized->applySwap(i, j, s.amountIn);
+        apply(*_finalized, s);
       }
       else
       {
@@ -77,7 +77,11 @@ class ReorgSafePoolFeed
   // Roll back to height: discard the optimistic swaps above it (the blocks that did
   // not stick) and rebuild the working curve from the finalised one. Finalised swaps
   // are not in the buffer, so they are never rolled back.
-  void reorg(uint64_t height)
+  //
+  // The strategy gets one book from the rebuilt pool and no trades: it has already seen
+  // the trades of the swaps that remain. The book has the time tsNs, or without it the
+  // time of the last swap the feed has seen. A reorg that removes no swap publishes nothing.
+  void reorg(uint64_t height, std::optional<int64_t> tsNs = std::nullopt)
   {
     std::vector<PendingSwap> survivors;
     survivors.reserve(_pending.size());
@@ -88,8 +92,13 @@ class ReorgSafePoolFeed
         survivors.push_back(s);
       }
     }
+    if (survivors.size() == _pending.size())
+    {
+      return;
+    }
     _pending = std::move(survivors);
     rebuildWorking();
+    _conn.republish(tsNs.value_or(_lastTsNs));
   }
 
   const INTokenCurve* curve() const { return _working.get(); }
@@ -105,14 +114,22 @@ class ReorgSafePoolFeed
     u256 amountIn;
   };
 
+  void apply(INTokenCurve& curve, const PendingSwap& s) const
+  {
+    const std::size_t i = s.baseForQuote ? _conn.baseIndex() : _conn.quoteIndex();
+    const std::size_t j = s.baseForQuote ? _conn.quoteIndex() : _conn.baseIndex();
+    curve.applySwap(i, j, s.amountIn);
+  }
+
+  // Straight on the curve, not through the connector, which would publish every swap again.
   void rebuildWorking()
   {
     _working = _finalized->clone();
-    _conn.setCurve(*_working);
     for (const PendingSwap& s : _pending)
     {
-      _conn.onSwap(s.amountIn, s.baseForQuote, 0);
+      apply(*_working, s);
     }
+    _conn.setCurve(*_working);
   }
 
   AmmDexConnector& _conn;
@@ -121,6 +138,7 @@ class ReorgSafePoolFeed
   std::vector<PendingSwap> _pending;
   uint64_t _finalizedHeight{0};
   uint64_t _lastHeight{0};
+  int64_t _lastTsNs{0};
 };
 
 }  // namespace lrvx

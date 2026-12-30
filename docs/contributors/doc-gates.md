@@ -8,14 +8,15 @@ line, wrong struct sizes, orphan pages nobody could navigate to, and links
 to files that were renamed years ago. Every generated-doc gate was green the
 whole time — they simply do not read prose.
 
-The six gates below close that hole. All of them are plain `python3`
+The eight gates below close that hole. All of them are plain `python3`
 scripts, no network and no site build; one of them shells out to a C++
-compiler for `-fsyntax-only`, the rest run in a few seconds end to end.
+compiler for `-fsyntax-only`, two run Python code and need the built module, and
+the rest take a few seconds end to end.
 
 ## Run them locally
 
 ```bash
-for gate in symbols cpp_examples examples nav links conventions; do
+for gate in symbols params cpp_examples examples blocks nav links conventions; do
   python3 "scripts/check_doc_$gate.py" || break
 done
 ```
@@ -40,15 +41,24 @@ It checks these forms in Python blocks:
 - attribute access on a variable whose class the snippet reveals.
 
 Prose is checked leniently — an inline-code reference only fails when the
-name exists in *no* Python module. C++ names are not checked here; the next
-gate compiles the C++ examples.
+name exists in *no* Python module. C++ names are not checked here;
+`check_doc_cpp_examples.py` compiles the C++ examples.
 
 This gate is the one that catches an entire invented API: a page-length
 walkthrough of a function that was never bound. It does **not** catch a
 signature that changed underneath an existing, correctly-spelled name —
-see `check_doc_cpp_examples.py` below for the one place that gap is
-closed, and "The rule for new APIs" for what is still open everywhere
-else.
+`check_doc_params.py`, `check_doc_cpp_examples.py` and `check_doc_blocks.py` do
+that, and "The rule for new APIs" says what is still open.
+
+### `check_doc_params.py` — the parameter names must match
+
+Compares the parameter names of the pages with the signatures in the type
+stubs and in `python/lrvx/*.py`: keyword arguments of the calls in Python
+blocks, the signatures in headings, and those in the first column of the
+reference tables.
+
+A method is looked up by its name alone. A name that several classes share
+passes when it fits any of them.
 
 ### `check_doc_cpp_examples.py` — the C++ example must still compile
 
@@ -86,7 +96,34 @@ comes from the `linux-gcc` job, which runs the same script with
 
 This is what makes the `--8<--` include pattern load-bearing: a page that
 includes a real file instead of pasting a snippet inherits a red build the
-moment that file rots. A pasted snippet inherits nothing.
+moment that file rots.
+
+### `check_doc_blocks.py` — the block on the page must run
+
+Runs the Python blocks that are written in the pages themselves, those inside
+content tabs included. The blocks of a page run from top to bottom in one
+namespace, in a process of their own, in an empty folder and without a
+network. `lrvx` and `np` are imported beforehand.
+
+A page that talks about a tape, a registry or a strategy without making one
+has a setup file, `scripts/doc_blocks/<page>.py` with `__` for each `/` of the
+path. It runs before the first block. `_common.py` in the same folder has
+helpers that make bars, CSV files and tapes. The setup file can also replace a
+path (`SUBST`), name a line that has to raise (`RAISES`), check what a block
+did (`AFTER`) or leave a block out with a reason (`SKIP`). An entry that
+matches nothing on the page is an error.
+
+Use `AFTER` when a block can do nothing without failing. A strategy that is
+only defined does not run: let `AFTER` run it and check that it traded.
+
+Run one page while you write it:
+
+```bash
+PYTHONPATH=build/python python3 scripts/check_doc_blocks.py how-to/my-page.md
+```
+
+Without the built module the gate says so and passes. The `linux-gcc` job runs
+it with `--require-runtime`, for every pull request.
 
 ### `check_doc_nav.py` — the page must be reachable
 
@@ -148,16 +185,14 @@ tweak.
 
 ## The rule for new APIs
 
-**If you add a public API, the prose that documents it must be an executable
-example, or it will not be checked.**
+**If you add a public API, the page that documents it must have an example that
+CI runs, or it will not be checked.**
 
-A snippet pasted into Markdown is checked for *symbol existence* only. That
-catches a name that never existed; it cannot catch a wrong argument order, a
-renamed keyword, a changed return shape, or a struct whose size the page
-states in bytes. `check_doc_cpp_examples.py` narrows that gap for one
-shape — a full, self-contained C++ `Strategy` subclass — by compiling it
-against the real headers; everything else is still symbol-existence-only. The only mechanism that catches all of it is
-a file under `docs/examples/` that CI runs, included in the page:
+A Python block on a page runs in CI, but nobody looks at what it prints: a
+changed return shape or a wrong number passes unless the setup file checks it.
+C++ blocks are compiled only when they are a full, self-contained `Strategy`
+subclass; the rest is not checked at all. The one form that a reader can also
+download and run is a file under `docs/examples/`, included in the page:
 
 ````markdown
 ```python
@@ -173,11 +208,12 @@ lints requires an allowlist entry in `docs/.snippet-allowlist.txt`.
 
 ## Where they run
 
-All six run in the `verify-docs-current` job in `.github/workflows/ci.yml`,
-each as its own named step so a failure names itself in the PR checks. They
+All but `check_doc_blocks.py` run in the `verify-docs-current` job in
+`.github/workflows/ci.yml`, each as its own named step so a failure names
+itself in the PR checks. They
 come before the build in that job, so a docs defect shows up without waiting
 for a compilation. The build jobs do not wait for `verify-docs-current`.
 `check_doc_examples.py` runs a second time in `linux-gcc` with
 `--require-runtime`, where the Python module exists and the examples actually
-execute. `check_doc_cpp_examples.py` needs only a C++ compiler and the
+execute; `check_doc_blocks.py` runs only there. `check_doc_cpp_examples.py` needs only a C++ compiler and the
 checked-out headers, not a full `cmake --build`.

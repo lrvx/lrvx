@@ -16,10 +16,10 @@ ts = 1_000_000_000
 fee = sched.fee_for(ts_ns=ts, notional=1000.0, is_maker=False)
 print(f"taker fee @ tier 0: {fee:.4f} USDT")
 
-# Push 1M notional through and re-query — tier advances, fee drops.
-sched.record_fill(ts, 1_200_000.0)
+# Push 3M notional through and re-query — tier advances, fee drops.
+sched.record_fill(ts, 3_000_000.0)
 fee2 = sched.fee_for(ts_ns=ts, notional=1000.0, is_maker=False)
-print(f"after 1.2M volume: tier={sched.current_tier_index()}, fee={fee2:.4f}")
+print(f"after 3M volume: tier={sched.current_tier_index()}, fee={fee2:.4f}")
 
 # Maker rebate kicks in at VIP-9.
 sched.record_fill(ts, 1_000_000_000.0)

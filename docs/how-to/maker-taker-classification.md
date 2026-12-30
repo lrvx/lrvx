@@ -21,9 +21,9 @@ Events that are not fills always report `is_maker = False`, and
   aggressive trade in the opposite direction is **maker**.
 - A market order, or a limit order that arrived marketable and
   crossed the book on submission, is **taker**.
-- A marketable limit that partially crosses then rests will record
-  the crossed fill as taker and any subsequent queue-consumption
-  fills as maker.
+- A marketable limit takes its whole quantity on arrival, also the part
+  beyond the size that the book shows, and all of it is taker. Only an
+  `ioc` limit stops at the size shown.
 
 This holds in every queue model, `none` included. Under `none` the
 resting order fills as soon as the opposite touch crosses its price,
@@ -39,6 +39,10 @@ MAKER_BPS = 1.0   # 1 bp rebate or fee depending on venue
 TAKER_BPS = 5.0
 
 class FeeTracker(lrvx.Strategy):
+    def __init__(self, symbols):
+        super().__init__(symbols)
+        self._total_fees = 0.0
+
     def on_fill(self, ctx, ev):
         notional = ev.fill_qty * ev.fill_price
         fee = notional * (MAKER_BPS if ev.is_maker else TAKER_BPS) / 10_000
@@ -47,9 +51,11 @@ class FeeTracker(lrvx.Strategy):
 
 ## Notes
 
-- The classification is exposed as data; the simulator does not
-  apply a fee model based on it. Strategies that need realistic fee
-  bookkeeping should multiply through their own `MAKER_BPS` /
-  `TAKER_BPS` values per venue tier.
+- `BacktestRunner` already charges fees on every fill: its flat
+  `fee_rate`, the same for maker and taker, or the maker and taker rates
+  of the [venue stack](realistic-backtest.md#attach-a-venuestack-to-backtestrunner)
+  when you attach one. Those fees are in `total_fees` and `net_pnl`. Do
+  not subtract a total of your own from `net_pnl` as well, or set
+  `fee_rate=0` when you do.
 - For live executors that forward exchange-side maker/taker flags,
   the field reflects whatever the venue reports.

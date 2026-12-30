@@ -2787,6 +2787,8 @@ inline LrvxSignal toLrvxSignal(const Signal& sig) noexcept
   fs.trigger_price = sig.triggerPrice.toDouble();
   fs.trailing_offset = sig.trailingOffset.toDouble();
   fs.trailing_bps = sig.trailingCallbackRate;
+  fs.time_in_force = static_cast<uint8_t>(sig.timeInForce);
+  fs.flags = (sig.reduceOnly ? 0x01 : 0) | (sig.postOnly ? 0x04 : 0);
   fs.new_price = sig.newPrice.toDouble();
   fs.new_quantity = sig.newQuantity.toDouble();
   fs.range_lower = sig.priceLower.toDouble();

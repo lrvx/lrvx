@@ -4033,7 +4033,15 @@ inline void bindStrategy(py::module_& m)
       .def_readwrite("new_quantity", &PySignal::new_quantity)
       .def_readwrite("range_lower", &PySignal::range_lower)
       .def_readwrite("range_upper", &PySignal::range_upper)
-      .def_readwrite("liquidity", &PySignal::liquidity);
+      .def_readwrite("liquidity", &PySignal::liquidity)
+      .def_readwrite("time_in_force", &PySignal::time_in_force,
+                     "\"gtc\", \"ioc\", \"fok\", \"gtd\" or \"post_only\". \"gtc\" on a signal "
+                     "that places no order.")
+      .def_readwrite("reduce_only", &PySignal::reduce_only,
+                     "The order may only make the position smaller. close_position() sets it.")
+      .def_readwrite("post_only", &PySignal::post_only,
+                     "The order may only rest, never take. True as well when time_in_force is "
+                     "\"post_only\".");
 
   // ── Extension-hook base classes (users subclass these) ──────────────
 

@@ -422,7 +422,9 @@ TEST(SignalPath, AnOcoReachesTheExecutorAsTwoLinkedLimitOrders)
 TEST_P(OrdersOnRecord, AModifyIsPutToTheGateAsTheOrderItWouldBecome)
 {
   const OrderId id = orderIdOf(1, 1);
-  send(Signal::limitSell(kSymbol, price(100.0), kOne, id).withTimeInForce(TimeInForce::GTD));
+  send(Signal::limitSell(kSymbol, price(100.0), kOne, id)
+           .withTimeInForce(TimeInForce::GTD)
+           .withPostOnly());
   asked.clear();
 
   send(Signal::modify(id, price(101.0), quantity(2.0)));
@@ -435,6 +437,7 @@ TEST_P(OrdersOnRecord, AModifyIsPutToTheGateAsTheOrderItWouldBecome)
   EXPECT_EQ(asked[0].price, price(101.0));
   EXPECT_EQ(asked[0].quantity, quantity(2.0));
   EXPECT_EQ(asked[0].timeInForce, TimeInForce::GTD);
+  EXPECT_TRUE(asked[0].postOnly);
 }
 
 TEST_P(OrdersOnRecord, AModifyToNoMoreThanIsLeftAtTheSamePriceIsNotPutToTheGate)

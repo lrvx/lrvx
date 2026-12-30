@@ -42,6 +42,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from doc_markdown import PYTHON as PY_LANGS, split_page
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS_DIR = REPO_ROOT / "docs"
@@ -57,15 +59,10 @@ EXCLUDED_DOCS = {
     DOCS_DIR / "reference" / "python" / "_api_index.md",
 }
 
-PY_LANGS = {"python", "py", "python3"}
 
 # The name docs use for the Python package.
 PY_ALIASES = {"lrvx"}
 
-# Fences can be longer than three characters so a block can contain a fence
-# (the doc-gates page shows a ```python block inside a ````markdown one).
-_FENCE_RE = re.compile(r"^\s*(?P<mark>`{3,}|~{3,})(?P<lang>[A-Za-z0-9_+-]*)")
-_INCLUDE_RE = re.compile(r'^\s*--8<--\s+".+?"\s*$')
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _FILENAME_RE = re.compile(
     r"^[\w.*/-]+\.(?:c|h|cc|cpp|hpp|py|pyi|pyx|json|toml|yaml"
@@ -246,38 +243,13 @@ def _classify(lang: str, body: str, surface: Surface) -> str:
 def _segment(page: Path, surface: Surface) -> Tuple[List[Block], List[Tuple[int, str]]]:
     """Split a page into typed code blocks plus prose lines."""
     blocks: List[Block] = []
-    prose: List[Tuple[int, str]] = []
-    lines = page.read_text(encoding="utf-8").splitlines()
-
-    fence_lang: Optional[str] = None
-    fence_mark = ""
-    fence_start = 0
-    body: List[str] = []
-
-    for lineno, line in enumerate(lines, 1):
-        fence = _FENCE_RE.match(line)
-        if fence_lang is None:
-            if fence:
-                fence_lang = fence.group("lang").lower()
-                fence_mark = fence.group("mark")
-                fence_start = lineno
-                body = []
-                continue
-            prose.append((lineno, line))
+    fences, prose = split_page(page.read_text(encoding="utf-8"))
+    for fence in fences:
+        if fence.is_include:
             continue
-
-        if (fence and not fence.group("lang")
-                and fence.group("mark")[0] == fence_mark[0]
-                and len(fence.group("mark")) >= len(fence_mark)):
-            text = "\n".join(body)
-            if not any(_INCLUDE_RE.match(b) for b in body):
-                kind = _classify(fence_lang, text, surface)
-                if kind != "skip":
-                    blocks.append(Block(kind, fence_lang, fence_start + 1, body))
-            fence_lang = None
-            continue
-        body.append(line)
-
+        kind = _classify(fence.lang, fence.text, surface)
+        if kind != "skip":
+            blocks.append(Block(kind, fence.lang, fence.start_line, fence.lines))
     return blocks, prose
 
 

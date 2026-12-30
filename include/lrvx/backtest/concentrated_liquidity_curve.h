@@ -41,6 +41,14 @@ struct ClTick
 // protected constructor lets a venue with the same math at a different fixed
 // point reuse it (see OrcaWhirlpoolCurve, RaydiumClmmCurve). Reproduces QuoterV2
 // to the wei.
+//
+// A price exactly on an initialized tick has two sides, and the contract tells
+// them apart by slot0.tick: the tick itself, or one less once a swap down has
+// crossed it. The curve is given no tick, so it reads the side off the liquidity
+// it is given: the active liquidity is the sum of liquidityNet over the ticks at
+// or below the price (not crossed) or strictly below it (crossed). When neither
+// fits, because the tick list is not complete, the tick counts as not crossed.
+// From then on the curve keeps the side itself.
 class ConcentratedLiquidityCurve : public INTokenCurve
 {
  public:
@@ -54,6 +62,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
         _minSqrt(u256::fromDec("4295128739")),
         _maxSqrt(u256::fromDec("1461446703485210103287273052203988822378723970342"))
   {
+    _crossedDown = startsCrossed();
   }
 
   u256 sqrtPrice() const { return _sqrtP; }
@@ -77,7 +86,8 @@ class ConcentratedLiquidityCurve : public INTokenCurve
     (void)j;
     u256 sqrt = _sqrtP;
     u256 L = _L;
-    return runSwap(i == 0, dx, sqrt, L);
+    bool crossedDown = _crossedDown;
+    return runSwap(i == 0, dx, sqrt, L, crossedDown);
   }
 
   u256 applySwap(std::size_t i, std::size_t j, const u256& dx) override
@@ -85,9 +95,11 @@ class ConcentratedLiquidityCurve : public INTokenCurve
     (void)j;
     u256 sqrt = _sqrtP;
     u256 L = _L;
-    const u256 out = runSwap(i == 0, dx, sqrt, L);
+    bool crossedDown = _crossedDown;
+    const u256 out = runSwap(i == 0, dx, sqrt, L, crossedDown);
     _sqrtP = sqrt;
     _L = L;
+    _crossedDown = crossedDown;
     return out;
   }
 
@@ -100,7 +112,8 @@ class ConcentratedLiquidityCurve : public INTokenCurve
     (void)j;
     u256 sqrt = _sqrtP;
     u256 L = _L;
-    return runSwapExactOut(i == 0, dy, sqrt, L);
+    bool crossedDown = _crossedDown;
+    return runSwapExactOut(i == 0, dy, sqrt, L, crossedDown);
   }
 
   // Apply an exact-output swap: move the pool to take exactly dy of the out-token and
@@ -110,9 +123,11 @@ class ConcentratedLiquidityCurve : public INTokenCurve
     (void)j;
     u256 sqrt = _sqrtP;
     u256 L = _L;
-    const u256 in = runSwapExactOut(i == 0, dy, sqrt, L);
+    bool crossedDown = _crossedDown;
+    const u256 in = runSwapExactOut(i == 0, dy, sqrt, L, crossedDown);
     _sqrtP = sqrt;
     _L = L;
+    _crossedDown = crossedDown;
     return in;
   }
 
@@ -135,11 +150,12 @@ class ConcentratedLiquidityCurve : public INTokenCurve
         _minSqrt(minSqrt),
         _maxSqrt(maxSqrt)
   {
+    _crossedDown = startsCrossed();
   }
 
-  // The v3 swap loop. Walks ticks, mutating sqrt and L (by reference); returns
-  // the total output.
-  u256 runSwap(bool zeroForOne, const u256& dx, u256& sqrt, u256& L) const
+  // The v3 swap loop. Walks ticks, mutating sqrt, L and the side of the
+  // tick the price is on (by reference); returns the total output.
+  u256 runSwap(bool zeroForOne, const u256& dx, u256& sqrt, u256& L, bool& crossedDown) const
   {
     if (dx.isZero())
     {
@@ -157,7 +173,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
       bool hasTick = false;
       u256 tickSqrt(0);
       i256 net(0);
-      findNextTick(sqrt, zeroForOne, hasTick, tickSqrt, net);
+      findNextTick(sqrt, crossedDown, zeroForOne, hasTick, tickSqrt, net);
       u256 target = limit;
       if (hasTick)
       {
@@ -169,24 +185,42 @@ class ConcentratedLiquidityCurve : public INTokenCurve
           computeStep(sqrt, target, L, rem, zeroForOne, _fee, amountIn, amountOutStep, feeAmount);
       rem = rem - (amountIn + feeAmount);
       out = out + amountOutStep;
-      if (hasTick && sqrtNext == tickSqrt)
-      {
-        const i256 dL = zeroForOne ? -net : net;
-        L = dL.neg ? (L - dL.mag) : (L + dL.mag);
-      }
-      sqrt = sqrtNext;
+      moveTo(sqrtNext, hasTick && sqrtNext == tickSqrt, net, zeroForOne, sqrt, L, crossedDown);
     }
     return out;
   }
 
-  void findNextTick(const u256& sqrt, bool zeroForOne, bool& has, u256& tickSqrt, i256& net) const
+  // The price after a step. Reaching the next tick crosses it, also at the very
+  // end of a swap. A price that moved without reaching one lies between two
+  // ticks and has no side.
+  static void moveTo(const u256& sqrtNext, bool crosses, const i256& net, bool zeroForOne,
+                     u256& sqrt, u256& L, bool& crossedDown)
+  {
+    if (crosses)
+    {
+      const i256 dL = zeroForOne ? -net : net;
+      L = dL.neg ? (L - dL.mag) : (L + dL.mag);
+      crossedDown = zeroForOne;
+    }
+    else if (sqrtNext != sqrt)
+    {
+      crossedDown = false;
+    }
+    sqrt = sqrtNext;
+  }
+
+  // The tick the swap meets next: down, the closest one at or below the current
+  // tick; up, the closest one above it. For a price on a tick that is the tick
+  // itself, unless the swap comes from the side it leads to.
+  void findNextTick(const u256& sqrt, bool crossedDown, bool zeroForOne, bool& has, u256& tickSqrt,
+                    i256& net) const
   {
     has = false;
     if (zeroForOne)
     {
       for (std::size_t k = _ticks.size(); k-- > 0;)
       {
-        if (_ticks[k].sqrtRatio < sqrt)
+        if (_ticks[k].sqrtRatio < sqrt || (!crossedDown && _ticks[k].sqrtRatio == sqrt))
         {
           has = true;
           tickSqrt = _ticks[k].sqrtRatio;
@@ -199,7 +233,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
     {
       for (std::size_t k = 0; k < _ticks.size(); ++k)
       {
-        if (_ticks[k].sqrtRatio > sqrt)
+        if (_ticks[k].sqrtRatio > sqrt || (crossedDown && _ticks[k].sqrtRatio == sqrt))
         {
           has = true;
           tickSqrt = _ticks[k].sqrtRatio;
@@ -208,6 +242,29 @@ class ConcentratedLiquidityCurve : public INTokenCurve
         }
       }
     }
+  }
+
+  // Whether the given price lies on a tick that a swap down has crossed, read off
+  // the given liquidity.
+  bool startsCrossed() const
+  {
+    i256 below(0);
+    i256 on(0);
+    bool onTick = false;
+    for (const ClTick& tick : _ticks)
+    {
+      if (tick.sqrtRatio < _sqrtP)
+      {
+        below = below + tick.liquidityNet;
+      }
+      else if (tick.sqrtRatio == _sqrtP)
+      {
+        on = on + tick.liquidityNet;
+        onTick = true;
+      }
+    }
+    const i256 active(_L, false);
+    return onTick && below + on != active && below == active;
   }
 
   static u256 divRoundingUp(const u256& a, const u256& b)
@@ -350,8 +407,8 @@ class ConcentratedLiquidityCurve : public INTokenCurve
   }
 
   // The v3 swap loop driven by a desired output. Walks ticks like runSwap, mutating
-  // sqrt and L; returns the total input (incl. fee).
-  u256 runSwapExactOut(bool zeroForOne, const u256& dy, u256& sqrt, u256& L) const
+  // sqrt, L and the side; returns the total input (incl. fee).
+  u256 runSwapExactOut(bool zeroForOne, const u256& dy, u256& sqrt, u256& L, bool& crossedDown) const
   {
     if (dy.isZero())
     {
@@ -369,7 +426,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
       bool hasTick = false;
       u256 tickSqrt(0);
       i256 net(0);
-      findNextTick(sqrt, zeroForOne, hasTick, tickSqrt, net);
+      findNextTick(sqrt, crossedDown, zeroForOne, hasTick, tickSqrt, net);
       u256 target = limit;
       if (hasTick)
       {
@@ -381,18 +438,16 @@ class ConcentratedLiquidityCurve : public INTokenCurve
           computeStepOut(sqrt, target, L, remOut, zeroForOne, _fee, amountIn, amountOutStep, feeAmount);
       remOut = remOut - amountOutStep;
       totalIn = totalIn + amountIn + feeAmount;
-      if (hasTick && sqrtNext == tickSqrt)
-      {
-        const i256 dL = zeroForOne ? -net : net;
-        L = dL.neg ? (L - dL.mag) : (L + dL.mag);
-      }
-      sqrt = sqrtNext;
+      moveTo(sqrtNext, hasTick && sqrtNext == tickSqrt, net, zeroForOne, sqrt, L, crossedDown);
     }
     return totalIn;
   }
 
   u256 _sqrtP;
   u256 _L;
+  // The price is exactly on an initialized tick and below it in liquidity: a
+  // swap down has crossed that tick. slot0.tick is one less than the tick then.
+  bool _crossedDown{false};
   uint32_t _fee;
   std::vector<ClTick> _ticks;
   u256 _q;

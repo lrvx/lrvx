@@ -590,10 +590,10 @@ class _RefusingExchange(FakeOrderExchange):
             raise self.cancel_error
         return await super().cancel_order(oid, sym)
 
-    async def edit_order(self, oid, sym, type_, side, qty, price=None, params=None):
+    async def edit_order(self, oid, sym, type_, side, qty, price=None, *params):
         if self.edit_error is not None:
             raise self.edit_error
-        return await super().edit_order(oid, sym, type_, side, qty, price, params)
+        return await super().edit_order(oid, sym, type_, side, qty, price, *params)
 
 
 class _RecordingReasons(Recording):
@@ -742,3 +742,127 @@ def test_post_accept_value_error_produces_no_rejected():
     assert len(errors) == 1 and isinstance(errors[0][1], ValueError)
     assert strategy.reasons == []
     assert closed == []
+
+
+# ── order flags as the exchange acts on them ─────────────────────────
+
+
+class _Checking(FakeOrderExchange):
+    """Refuses the combinations ccxt's is_post_only() refuses before it sends."""
+
+    def _create(self, params, sym, type_, *order):
+        asked = params[0] if params else {}
+        if asked.get("postOnly"):
+            tif = asked.get("timeInForce")
+            if tif in ("IOC", "FOK"):
+                raise InvalidOrder(f"postOnly orders cannot have timeInForce equal to {tif}")
+            if type_ == "market":
+                raise InvalidOrder("market orders cannot be postOnly")
+        return super()._create(params, sym, type_, *order)
+
+
+@pytest.mark.parametrize("fields, reason", [
+    (dict(order_type="limit", price=99.0, post_only=True, time_in_force="ioc"),
+     "postOnly orders cannot have timeInForce equal to IOC"),
+    (dict(order_type="limit", price=99.0, post_only=True, time_in_force="fok"),
+     "postOnly orders cannot have timeInForce equal to FOK"),
+    (dict(order_type="market", post_only=True), "market orders cannot be postOnly"),
+    (dict(order_type="limit", price=99.0, time_in_force="gtd"),
+     "time in force 'gtd' cannot be sent: the signal carries no expiry time"),
+])
+def test_flags_that_cannot_be_sent_reject_the_order(fields, reason):
+    """A combination ccxt refuses reaches the strategy like a refusal of the
+    exchange, and so does the time in force the broker refuses itself."""
+    fake = _Checking()
+
+    async def script(fake, strategy, broker):
+        signal = lrvx.Signal()
+        signal.order_id, signal.symbol = 777, int(broker._ccxt_to_sym["BTC/USDT"])
+        signal.side, signal.quantity = "buy", 1.0
+        for name, value in fields.items():
+            setattr(signal, name, value)
+        broker._on_signal(signal)
+
+    strategy, broker, errors, closed = _drive_with_closed_spy(
+        fake, lambda syms: _RecordingReasons(syms, lambda s: 0), script)
+
+    assert fake.orders == {}
+    assert [str(e) for _, e in errors] == [reason]
+    assert strategy.reasons == [(777, "REJECTED", reason)]
+    assert closed == [777]
+    assert broker._lrvx_to_ccxt_order == {} and broker._pending_placements == {}
+
+
+class _SwapAccount(FakeOrderExchange):
+    """One swap position. Market orders fill at once; a reduce-only one is cut
+    to the position, or refused when there is nothing to reduce."""
+
+    def __init__(self):
+        super().__init__(fill_market_at=100.0)
+        self.markets["BTC/USDT"].update(spot=False, swap=True)
+        self.net = 0.0
+
+    def _create(self, params, sym, type_, side, qty, price):
+        if type_ == "market":
+            sign = 1.0 if side == "buy" else -1.0
+            if params and params[0].get("reduceOnly"):
+                qty = min(qty, -sign * self.net)
+                if qty <= 0:
+                    raise InvalidOrder("ReduceOnly Order is rejected")
+            self.net += sign * qty
+        return super()._create(params, sym, type_, side, qty, price)
+
+    def stop_fires(self, oid, qty):
+        """The stop sells `qty`; the strategy is not told yet."""
+        self.net -= qty
+        self.fill_unseen(oid, qty, 95.0)
+
+
+@pytest.mark.parametrize("sold_by_the_stop", [2.0, 1.5, 0.0])
+def test_close_position_never_turns_the_position_around(sold_by_the_stop):
+    """The stop has sold some of the position, and close_position() is sent
+    for all 2.0 of it before the strategy hears of that. Sent as a plain market
+    order it opened a short of what the stop had sold."""
+    fake = _SwapAccount()
+
+    async def script(fake, strategy, broker):
+        assert fake.net == 2.0
+        strategy.stop_market("sell", 95.0, 2.0)
+        await asyncio.sleep(0.02)
+        if sold_by_the_stop:
+            fake.stop_fires("101", sold_by_the_stop)
+        strategy.close_position()
+        await asyncio.sleep(0.02)
+        if sold_by_the_stop:
+            fake.push("101")
+
+    strategy, _, errors = _drive(
+        fake, lambda syms: Recording(syms, lambda s: s.market_buy(2.0)), script)
+
+    assert fake.net == 0.0
+    assert strategy.fills[-1][5] == pytest.approx(0.0), "the strategy ends flat as well"
+    refused = sold_by_the_stop == 2.0
+    assert ["ReduceOnly" in text for _, text in errors] == [True] * refused
+    assert [status for _, status in strategy.updates].count("REJECTED") == int(refused)
+
+
+def test_a_replaced_order_stays_post_only_through_every_edit():
+    """The exchange answers each edit under a new id; the order the next edit
+    names is still the one the strategy asked to be post-only."""
+    fake = FakeOrderExchange()
+    fake.has = {"editOrder": "emulated"}
+    fake.on_edit = {"replace": True}
+
+    async def script(fake, strategy, broker):
+        for price in (98.0, 97.0, 96.0):
+            strategy.modify_order(strategy.order_id, price, 1.0)
+            await asyncio.sleep(0.02)
+
+    _, _, errors = _drive(
+        fake, lambda syms: Recording(syms, lambda s: s.limit_buy(99.0, 1.0, tif="post_only")),
+        script)
+
+    assert errors == []
+    flags = {"postOnly": True}
+    assert fake.params == [("create", "100", flags), ("edit", "100", flags),
+                           ("edit", "101", flags), ("edit", "102", flags)]

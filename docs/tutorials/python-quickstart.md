@@ -29,6 +29,8 @@ All streaming indicators return `None` during warmup and a float once ready. Che
 ## 3. First strategy
 
 ```python
+import math
+
 import lrvx
 
 registry = lrvx.SymbolRegistry()
@@ -52,16 +54,26 @@ class SMACross(lrvx.Strategy):
 
 def on_signal(sig):
     print(sig.side, sig.order_type, sig.quantity)
+    # Send the order to your venue here, and report the fill when the venue
+    # sends it. This example fills every order at once, at the last price.
+    runner.on_order_event(sig.order_id, sig.symbol, sig.side, "FILLED",
+                          sig.order_type, sig.quantity, price, ts_ns)
 
 runner = lrvx.Runner(registry, on_signal)
 runner.add_strategy(SMACross([btc]))
 runner.start()
 
-# Feed market data from your source:
-# runner.on_trade(btc, price, qty, is_buy, ts_ns)
+# Feed market data from your source. Here it is a made-up wave.
+for i in range(200):
+    price = 100 + 5 * math.sin(i / 15)
+    ts_ns = i * 1_000_000_000
+    runner.on_trade(btc, price, 1.0, True, ts_ns)
 
 runner.stop()
 ```
+
+A live runner learns about fills only from `on_order_event`. Without that call
+the position stays 0, and the strategy keeps buying and never sells.
 
 ## 4. Backtest
 
@@ -106,9 +118,12 @@ and the venue-availability hook. Other factories: `bybit_linear`,
 
 `VenueStack` is a standalone simulation: you can drive its
 subsystems directly, as above, or call
-`runner.set_venue_stack(stack)` to have `BacktestRunner` drive it
-for you and pick up the venue's fill mechanics during `run_csv` /
-`run_bars`. `VenueStack` itself is never a constructor argument —
+`runner.set_venue_stack(stack)` to have `BacktestRunner` send your
+orders to its executor and take the venue's fill mechanics and fees
+during `run_csv` / `run_bars`. The runner does not drive the account:
+the stack's account holds no position until your strategy writes its
+fills there, and funding and liquidation run only when you call them.
+`VenueStack` itself is never a constructor argument —
 `BacktestRunner` takes it through `set_venue_stack` after
 construction.
 

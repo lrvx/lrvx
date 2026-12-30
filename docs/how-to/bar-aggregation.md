@@ -129,8 +129,13 @@ the trade arrays in-process with the batch aggregators and feeds the result to
     auto tf = TimeframeId::time(std::chrono::seconds(60));
     auto bars = storage.getBars(tf);                    // std::span<const Bar>
 
-    MmapBarReplaySource replay(storage, symbolId);
-    replay.replay([&](const BarEvent& ev) { strat.onBar(ev); });
+    MmapBarReplaySource replay(
+        std::make_unique<MmapBarStorage>("/data/bybit/BTCUSDT/bars"), symbolId);
+    std::vector<BarEvent> events;
+    replay.replay([&](const BarEvent& ev) {   // the bars of every timeframe in the folder
+      if (ev.barType == tf.type && ev.barTypeParam == tf.param) events.push_back(ev);
+    });
+    auto result = runner.runBars(events);     // runner: a BacktestRunner with your strategy
     ```
 
 ## Live aggregation (no offline step)
@@ -150,8 +155,14 @@ For real-time bar generation while you trade, configure the aggregator with the 
     MmapBarWriter writer("/data/bybit/BTCUSDT/bars");
     bus.subscribe(&writer);
 
+    bus.start();          // without it the bars never reach the writer
     aggregator.start();
     aggregator.onTrade(tradeEvent);
+
+    // at shutdown
+    aggregator.stop();
+    bus.stop();
+    writer.flush();
     ```
 
 === "Python"

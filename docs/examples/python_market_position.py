@@ -14,4 +14,4 @@ class MarketPositionWatcher(lrvx.Strategy):
               f"distance={ev.distance_to_best_ticks}")
         # Example: cancel and reprice when we slip from best to behind_best.
         if ev.market_position == "behind_best":
-            self.cancel(ev.order_id)
+            self.cancel_order(ev.order_id)

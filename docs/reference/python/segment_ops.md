@@ -65,7 +65,10 @@ print(f"Merged {result['segments_merged']} segments, {result['events_written']} 
 
 ### `merge_dir(input_dir, output_dir) -> dict`
 
-Merge all segments in a directory (shorthand for `merge`).
+Merge all segments in a directory (shorthand for `merge`). The output is named after the current
+time, `<time_ns>_merged.lrvx`, so every call writes a new file. A second call with the same
+`output_dir` leaves the first file there, and a reader of that directory gets every event twice.
+Use an empty `output_dir`, or `merge` with a fixed `output_name`.
 
 ```python
 result = lrvx.merge_dir("./raw_data", "./merged_data")
@@ -73,9 +76,10 @@ result = lrvx.merge_dir("./raw_data", "./merged_data")
 
 A segment that cannot be opened is skipped and listed in `errors` as `"Cannot open: <path>"`; a
 damaged one is listed too and gives the events that could be read. The others are still merged,
-`segments_merged` counts them, and `success` is `False` because `errors` is not empty. Such a
-partial result does not replace a file: if one is at the output it stays, `errors` says so, and
-`events_written` and `bytes_written` are 0. `merge` follows the same rule.
+`segments_merged` counts them, and `success` is `False` because `errors` is not empty. `merge`
+follows the same rule. A partial result does not replace a file: if one is at the output it stays,
+`errors` says so, and `events_written` and `bytes_written` are 0. With `merge_dir` no file is at the
+new name, so the partial file is written: check `success` before you read it.
 
 ---
 
@@ -142,6 +146,10 @@ result = lrvx.export_data(
 | `from_ns` | `int` | `None` | Start timestamp filter |
 | `to_ns` | `int` | `None` | End timestamp filter |
 | `symbols` | `list[int]` | `None` | Symbol ID filter |
+
+In the text formats prices and quantities are the raw integers of the tape: divide them by `1e8`
+to get the decimal value. The JSON keys are `price_raw` and `qty_raw`. The CSV has a row for every event, with the event kind in the column
+`type`. A book row has `price` and `qty` 0 and only the number of levels.
 
 **Returns dict:**
 
@@ -236,7 +244,7 @@ Each issue is a dict with `type`, `message`, `severity` (0 info, 1 warning, 2 er
 `file_offset`, `event_index` and `timestamp_ns`. `event_index` is the index, counted from 0, of the
 event an issue was found at, for the issues found at one event (a CRC mismatch, a timestamp out of
 order, a timestamp jump), with that event's timestamp in `timestamp_ns`; both are 0 for an issue of
-the whole file. The key used to be absent, and the index was only in the message. `type` is an int that says which check failed; compare it with
+the whole file. For a CRC mismatch `timestamp_ns` is 0, use `event_index` or `file_offset`. The key used to be absent, and the index was only in the message. `type` is an int that says which check failed; compare it with
 the module constants:
 
 | Constant | Meaning |
@@ -315,7 +323,9 @@ One partition per symbol.
 
 #### `partition_by_event_count(num_partitions) -> list[dict]`
 
-Split by event count.
+Split by event count. The cuts are at segment boundaries only, so a directory with one segment gives
+one partition. To cut inside a segment use `partition_by_time`, or cut the file first with
+`lrvx.split(..., mode="event_count")`.
 
 ### Partition Dict
 

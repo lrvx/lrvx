@@ -49,12 +49,15 @@ The factory returns a fully-wired stack. From there:
 acct.open_position(symbol=BTC, quantity=5.0, entry_price=50_000.0)
 
 # On every tick of the strategy loop:
-#   1) give the executor the price. The engine closes a liquidated
+#   1) move the stack's clock to the time of the tick. The rate limits
+#      count orders per time window on this clock.
+#   2) give the executor the price. The engine closes a liquidated
 #      position with a market order through it, and an executor that
 #      has never seen a price cannot fill one.
-#   2) update marks (one per symbol you hold; the engine sets the
+#   3) update marks (one per symbol you hold; the engine sets the
 #      mark for the called symbol automatically).
-#   3) run the liquidation walk.
+#   4) run the liquidation walk.
+stack.clock().advance_to(now)
 exec_.on_bar(BTC, 48_000.0)
 acct.set_mark(BTC, 48_000.0)
 outcome = liq.on_mark(BTC, 48_000.0)
@@ -76,7 +79,11 @@ fees.record_fill(ts_ns=now, notional=100_000.0)
 fee_paid = fees.fee_for(ts_ns=now, notional=100_000.0, is_maker=False)
 ```
 
-Skip step 1 and nothing is ever liquidated: the closing order gets no
+Skip step 1 and the clock stays at 0, so every order falls into the same
+rate-limit window. On the Binance stack nothing fills after the first 50
+orders, and the closing order of a liquidation is refused too.
+
+Skip step 2 and nothing is ever liquidated: the closing order gets no
 fill, the position stays open and `liquidations_count` is 0 however far
 the mark has fallen. The other way out is `liq.set_executor(None)`,
 which makes the engine close at the mark plus the profile's slippage

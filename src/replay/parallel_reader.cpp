@@ -8,9 +8,11 @@
  */
 
 #include "lrvx/replay/readers/parallel_reader.h"
+#include "lrvx/util/concurrency/thread_body.h"
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 
 namespace lrvx::replay
 {
@@ -245,6 +247,71 @@ bool ParallelReader::passesFilter(const ReplayEvent& event) const
   return true;
 }
 
+void ParallelReader::runOnSegments(const SegmentTask& task)
+{
+  std::atomic<size_t> next{0};
+  std::atomic<bool> stop{false};
+  std::mutex error_mutex;
+  std::exception_ptr error;
+
+  auto work = [&]()
+  {
+    try
+    {
+      while (!stop.load())
+      {
+        const size_t index = next.fetch_add(1);
+        if (index >= _segments.size())
+        {
+          return;
+        }
+        task(index, stop);
+      }
+    }
+    catch (...)
+    {
+      stop.store(true);
+      std::lock_guard lock(error_mutex);
+      if (!error)
+      {
+        error = std::current_exception();
+      }
+    }
+  };
+
+  const size_t thread_count = std::min<size_t>(_num_threads, _segments.size());
+  std::vector<std::thread> threads;
+  threads.reserve(thread_count);
+  auto join_all = [&threads]()
+  {
+    for (auto& thread : threads)
+    {
+      thread.join();
+    }
+  };
+
+  try
+  {
+    for (size_t i = 0; i < thread_count; ++i)
+    {
+      threads.push_back(makeThread("lrvx.replay.parallel_reader", work));
+    }
+  }
+  catch (...)
+  {
+    // The system refused a thread. The ones already running use this frame.
+    stop.store(true);
+    join_all();
+    throw;
+  }
+
+  join_all();
+  if (error)
+  {
+    std::rethrow_exception(error);
+  }
+}
+
 uint64_t ParallelReader::forEach(EventCallback callback)
 {
   if (_segments.empty())
@@ -295,23 +362,12 @@ uint64_t ParallelReader::forEach(EventCallback callback)
   if (_config.sort_output)
   {
     // Read all segments in parallel, then merge
-    std::vector<std::future<std::unique_ptr<SegmentBuffer>>> futures;
-    futures.reserve(_segments.size());
+    std::vector<std::unique_ptr<SegmentBuffer>> buffers(_segments.size());
+    runOnSegments([this, &buffers](size_t index, std::atomic<bool>&)
+                  { buffers[index] = readSegment(_segments[index]); });
 
-    for (const auto& segment : _segments)
+    for (auto& buffer : buffers)
     {
-      futures.push_back(std::async(std::launch::async,
-                                   [this, &segment]()
-                                   { return readSegment(segment); }));
-    }
-
-    // Collect results
-    std::vector<std::unique_ptr<SegmentBuffer>> buffers;
-    buffers.reserve(futures.size());
-
-    for (auto& future : futures)
-    {
-      auto buffer = future.get();
       if (buffer && !buffer->info.sorted)
       {
         // The merge needs every buffer in timestamp order, and only a Sorted
@@ -324,7 +380,6 @@ uint64_t ParallelReader::forEach(EventCallback callback)
       {
         addSegmentStats(*buffer);
       }
-      buffers.push_back(std::move(buffer));
     }
 
     // Merge and deliver events
@@ -342,64 +397,54 @@ uint64_t ParallelReader::forEach(EventCallback callback)
   else
   {
     // Deliver events as they become available (no sorting)
-    std::atomic<uint64_t> count{0};
-    std::atomic<bool> stop_requested{false};
-
-    std::vector<std::future<void>> futures;
-    futures.reserve(_segments.size());
+    uint64_t count = 0;
 
     // Held while delivering a segment's events and while adding its stats, so
-    // the callback is never entered concurrently and _stats is written by one
-    // thread at a time.
+    // the callback is never entered concurrently and _stats and count are
+    // written by one thread at a time.
     std::mutex callback_mutex;
 
-    for (const auto& segment : _segments)
-    {
-      futures.push_back(std::async(std::launch::async,
-                                   [this, &segment, &callback, &count, &stop_requested,
-                                    &callback_mutex]()
-                                   {
-                                     if (stop_requested.load())
-                                     {
-                                       return;
-                                     }
+    runOnSegments(
+        [this, &callback, &count, &callback_mutex](size_t index, std::atomic<bool>& stop)
+        {
+          auto buffer = readSegment(_segments[index]);
+          if (!buffer)
+          {
+            return;
+          }
+          {
+            std::lock_guard lock(callback_mutex);
+            addSegmentStats(*buffer);
+          }
 
-                                     auto buffer = readSegment(segment);
-                                     if (!buffer)
-                                     {
-                                       return;
-                                     }
-                                     {
-                                       std::lock_guard lock(callback_mutex);
-                                       addSegmentStats(*buffer);
-                                     }
-
-                                     for (const auto& event : buffer->events)
-                                     {
-                                       if (stop_requested.load())
-                                       {
-                                         return;
-                                       }
-
-                                       std::lock_guard lock(callback_mutex);
-                                       if (!callback(event))
-                                       {
-                                         stop_requested.store(true);
-                                         return;
-                                       }
-                                       count.fetch_add(1, std::memory_order_relaxed);
-                                     }
-                                   }));
-    }
-
-    // Wait for all
-    for (auto& future : futures)
-    {
-      future.wait();
-    }
+          for (const auto& event : buffer->events)
+          {
+            // stop is read and set under the lock: a thread that waited for it
+            // must not call the callback after the call that ended the run.
+            std::lock_guard lock(callback_mutex);
+            if (stop.load())
+            {
+              return;
+            }
+            try
+            {
+              if (!callback(event))
+              {
+                stop.store(true);
+                return;
+              }
+            }
+            catch (...)
+            {
+              stop.store(true);
+              throw;
+            }
+            ++count;
+          }
+        });
 
     _stats.end_time_ns = time_utils::nowNanos();
-    return count.load();
+    return count;
   }
 }
 
@@ -413,52 +458,32 @@ uint64_t ParallelReader::forEachBatch(BatchCallback callback)
   _stats.start_time_ns = time_utils::nowNanos();
 
   std::atomic<uint64_t> total_events{0};
-  std::atomic<bool> stop_requested{false};
   std::mutex stats_mutex;
 
-  std::vector<std::future<void>> futures;
-  futures.reserve(_segments.size());
+  runOnSegments(
+      [this, &callback, &total_events, &stats_mutex](size_t index, std::atomic<bool>& stop)
+      {
+        auto buffer = readSegment(_segments[index]);
+        if (!buffer)
+        {
+          return;
+        }
+        {
+          std::lock_guard lock(stats_mutex);
+          addSegmentStats(*buffer);
+        }
+        if (buffer->events.empty() || stop.load())
+        {
+          return;
+        }
 
-  for (const auto& segment : _segments)
-  {
-    futures.push_back(std::async(std::launch::async,
-                                 [this, &segment, &callback, &total_events, &stop_requested,
-                                  &stats_mutex]()
-                                 {
-                                   if (stop_requested.load())
-                                   {
-                                     return;
-                                   }
+        total_events.fetch_add(buffer->events.size(), std::memory_order_relaxed);
 
-                                   auto buffer = readSegment(segment);
-                                   if (!buffer)
-                                   {
-                                     return;
-                                   }
-                                   {
-                                     std::lock_guard lock(stats_mutex);
-                                     addSegmentStats(*buffer);
-                                   }
-                                   if (buffer->events.empty())
-                                   {
-                                     return;
-                                   }
-
-                                   total_events.fetch_add(buffer->events.size(),
-                                                          std::memory_order_relaxed);
-
-                                   if (!callback(buffer->events))
-                                   {
-                                     stop_requested.store(true);
-                                   }
-                                 }));
-  }
-
-  // Wait for all
-  for (auto& future : futures)
-  {
-    future.wait();
-  }
+        if (!callback(buffer->events))
+        {
+          stop.store(true);
+        }
+      });
 
   _stats.end_time_ns = time_utils::nowNanos();
   return total_events.load();

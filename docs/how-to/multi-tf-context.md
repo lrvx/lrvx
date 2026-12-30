@@ -46,7 +46,7 @@ no explicit register call.
 | 3 | Renko bar | Brick size in price-raw. |
 | 4 | Range bar | Range in price-raw. |
 | 5 | Heikin-Ashi bar | Same as the underlying time interval. |
-| 6 | Bps-range bar | Range in basis points × 10. |
+| 6 | Bps-range bar | Range in basis points × 100. |
 
 ## C++
 

@@ -65,23 +65,30 @@ class RepeggingCryptoswapPool : public CryptoswapCurve
     _b[i] = _b[i] + dx;
     _b[j] = _b[j] - out;
 
-    // p and ix for tweak_price, from the contract's exchange().
-    const u256 dxp = dx * _prec[i];
-    const u256 dyp = out * _prec[j];
+    // p and ix for tweak_price, from the contract's exchange(). The price of a
+    // swap counts only when both amounts are above 10**5 native units. Below
+    // that the rounding of the output decides it, so p stays 0 and tweak_price
+    // reads the prices off the state of the pool.
     u256 p(0);
     std::size_t ix = j;
-    if (i != 0 && j != 0)
+    const u256 minAmount = u256::pow10(5);
+    if (dx > minAmount && out > minAmount)
     {
-      p = _lastPrices[i - 1] * dxp / dyp;
-    }
-    else if (i == 0)
-    {
-      p = dxp * P() / dyp;
-    }
-    else
-    {
-      p = dyp * P() / dxp;
-      ix = i;
+      const u256 dxp = dx * _prec[i];
+      const u256 dyp = out * _prec[j];
+      if (i != 0 && j != 0)
+      {
+        p = _lastPrices[i - 1] * dxp / dyp;
+      }
+      else if (i == 0)
+      {
+        p = dxp * P() / dyp;
+      }
+      else
+      {
+        p = dyp * P() / dxp;
+        ix = i;
+      }
     }
     tweakPrice(xpOf(_b), ix, p);
     return out;
@@ -161,7 +168,8 @@ class RepeggingCryptoswapPool : public CryptoswapCurve
     return y;
   }
 
-  // CurveCryptoSwap.tweak_price for an exchange (p > 0).
+  // CurveCryptoSwap.tweak_price for an exchange. p is the price of the swap, or
+  // 0 when its amounts are too small to make one.
   void tweakPrice(const std::vector<u256>& xpAfter, std::size_t ix, const u256& p)
   {
     const std::size_t n = _b.size();
@@ -180,7 +188,25 @@ class RepeggingCryptoswapPool : public CryptoswapCurve
     const u256 dUnadjusted = newtonD(xpAfter);
 
     // Save the last price.
-    if (ix > 0)
+    if (p.isZero())
+    {
+      // "calculate real prices": how much of each token a millionth of the
+      // first balance buys, with no fee.
+      const u256 dxPrice = xpAfter[0] / u256::pow10(6);
+      std::vector<u256> xpMoved = xpAfter;
+      xpMoved[0] = xpMoved[0] + dxPrice;
+      for (std::size_t k = 0; k + 1 < n; ++k)
+      {
+        const u256 y = newtonY(xpMoved, dUnadjusted, k + 1);
+        // The contract reverts when the probe buys nothing. Here the last
+        // price stays.
+        if (xpAfter[k + 1] > y)
+        {
+          _lastPrices[k] = _scale[k] * dxPrice / (xpAfter[k + 1] - y);
+        }
+      }
+    }
+    else if (ix > 0)
     {
       _lastPrices[ix - 1] = p;
     }

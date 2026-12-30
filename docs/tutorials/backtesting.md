@@ -120,8 +120,8 @@ values off `BacktestStats`.
 | `total_trades` | `totalTrades` | Number of closed trades |
 | `final_capital` | `finalCapital` | Ending capital |
 | `return_pct` | `returnPct` | Total return % |
-| `sharpe_ratio` | `sharpeRatio` | Annualised Sharpe |
-| `sortino_ratio` | `sortinoRatio` | Annualised Sortino |
+| `sharpe_ratio` | `sharpeRatio` | Sharpe ratio over the returns between closed trades, times sqrt(252). One period is one closed trade, not one day |
+| `sortino_ratio` | `sortinoRatio` | Sortino ratio over the same returns, with the same factor |
 | `calmar_ratio` | `calmarRatio` | Calmar ratio |
 | `max_drawdown_pct` | `maxDrawdownPct` | Worst drawdown |
 | `win_rate` | `winRate` | Win rate (0-1) |

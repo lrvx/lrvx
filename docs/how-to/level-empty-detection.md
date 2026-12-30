@@ -15,21 +15,25 @@ and works under every queue model but `none`.
 3. Either we are at best on our side, or no level on our side exists
    in the book (we are the only quote there)
 
-The detector handles the common case where a level "vanishes" from
-the book snapshot — providers usually drop levels at zero quantity
-rather than reporting `qty=0`. A tracked level that is missing from a
-snapshot is empty when its price is inside the depth the snapshot
-shows. A level deeper than the snapshot reaches is not known to be
-empty and keeps what was known about it.
+Most providers drop a level at zero quantity instead of reporting
+`qty=0`. When our level is dropped and other levels are left on our
+side, our price is better than all of them, and the state is
+`mid_spread`, not `level_empty`. Nobody else rests at our price in
+either state, so handle both. When no level is left on our side, the
+state is `level_empty`. A level deeper than the snapshot reaches is not
+known to be empty and keeps what was known about it.
 
 ## Configure
 
-Just enable the queue tracker — no extra config:
+Just enable the queue tracker — no extra config. In Python a strategy
+gets a queue model from a venue stack:
 
 === "Python"
 
     ```python
-    executor.set_queue_model("tob")  # or "full"
+    # The stack's executor has the "full" queue model, 8 levels deep.
+    stack = lrvx.VenueStack.binance_um_futures(account_id=1, equity=100_000.0)
+    runner.set_venue_stack(stack)   # runner: a lrvx.BacktestRunner
     ```
 
 === "C++"
@@ -44,7 +48,7 @@ Just enable the queue tracker — no extra config:
 ```python
 class Watcher(lrvx.Strategy):
     def on_market_position_change(self, ctx, ev):
-        if ev.market_position == "level_empty":
+        if ev.market_position in ("level_empty", "mid_spread"):
             # alone at our price — reprice tighter or step back
             pass
 ```

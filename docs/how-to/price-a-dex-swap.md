@@ -48,7 +48,7 @@ human price with `from_price`. Its state reads back.
 ```python
 v3 = dex.UniswapV3(usdc, weth, 1959100328691929984878240664321702,
                    2580696918646962643, fee="0.05%")
-v3.quote("1000 USDC").out        # 0.611128907033491490 WETH
+v3.quote("1000 USDC").out        # 0.61112890703349149 WETH
 v3.sqrt_price, v3.liquidity      # the current state, exact
 
 # Or build from a price instead of a raw Q64.96 number:
@@ -78,7 +78,7 @@ silent near-zero. The comfort layer owns the decimals and raises instead:
 
 ```python
 pool.quote("1 DAI")               # ValueError: unknown token 'DAI'
-pool.quote("0.000000000001 WETH") # ValueError: output 0 -- check token order / decimals
+pool.quote("0.000000000001 WETH") # ValueError: swap of 0.000000000001 WETH -> USDC returned 0 -- ...
 ```
 
 ## Venues

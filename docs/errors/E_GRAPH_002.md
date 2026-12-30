@@ -26,7 +26,7 @@ g.add_node("c", deps=["b"], fn=...)
 g.add_node("a_prev", deps=[], fn=...)   # delayed copy
 g.add_node("a",      deps=["c"], fn=...)
 g.add_node("b",      deps=["a"], fn=...)
-g.add_node("c",      deps=["a_prev", "b"], fn=...)
+g.add_node("c",      deps=["a_prev"], fn=...)
 ```
 
 ## Common causes
