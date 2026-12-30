@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import lrvx  # noqa: E402
 from lrvx.ccxt import CcxtBroker  # noqa: E402
 from lrvx.paper import PaperBroker  # noqa: E402
-from support.fake_ccxt import FakeOrderExchange  # noqa: E402
+from support.fake_ccxt import FakeOrderExchange, without_client_id  # noqa: E402
 
 T0 = 1_788_220_800_000_000_000
 
@@ -876,5 +876,6 @@ def test_a_replaced_order_stays_post_only_through_every_edit():
 
     assert errors == []
     flags = {"postOnly": True}
-    assert fake.params == [("create", "100", flags), ("edit", "100", flags),
-                           ("edit", "101", flags), ("edit", "102", flags)]
+    sent = [(call, oid, without_client_id(params)) for call, oid, params in fake.params]
+    assert sent == [("create", "100", flags), ("edit", "100", flags),
+                    ("edit", "101", flags), ("edit", "102", flags)]

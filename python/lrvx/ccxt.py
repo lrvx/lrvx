@@ -106,6 +106,8 @@ and to the ``params`` of any of them:
   ``close_position()``        → ``{'reduceOnly': True}``, except on a spot market
   ``tif='ioc'``, ``'fok'``    → ``{'timeInForce': 'IOC'}``, ``{'timeInForce': 'FOK'}``
   ``tif='post_only'``         → ``{'postOnly': True}``
+  every order                 → ``{'clientOrderId': ...}``, a new id each time, on the
+                                exchanges whose rules for it the broker knows
 
 Signals about an order already placed:
 
@@ -160,12 +162,21 @@ When a placement is refused by the exchange (``ccxt.ExchangeError`` and its
 subclasses) or by the broker before sending (invalid quantity or price,
 unsupported order type), ``on_error`` is called, the strategy receives
 ``REJECTED`` with the reason in ``on_order_update``, and ``Runner.order_closed``
-is called for the order. When a placement fails with an unknown outcome
-(``ccxt.NetworkError``, including timeouts), ``on_error`` is called and no
-``REJECTED`` is emitted because the order may still be live. Failed cancels
-and modifies call ``on_error`` without ending the order; where an edit is a
-cancel and a new order, the cancel may have worked, and is reported as
-``CANCELED``.
+is called for the order. Failed cancels and modifies call ``on_error``
+without ending the order; where an edit is a cancel and a new order, the
+cancel may have worked, and is reported as ``CANCELED``.
+
+When a placement fails with an unknown outcome (``ccxt.NetworkError``,
+including timeouts, or an answer without an order id), the order may be live.
+The broker does not send it again. It calls ``on_error`` and looks for the
+order, by its ``clientOrderId`` or else by its symbol, side, quantity, price
+and time, on the orders stream and in the exchange's lists of open and
+finished orders, after each of ``placement_search_delays``. A cancel waits
+until the order is found. An order that is found goes on as if the exchange
+had answered. One that is in neither list is reported ``REJECTED``. Where the
+exchange has not shown both lists in full, or several orders look like the
+lost one, no ``REJECTED`` is emitted, and ``on_error`` says that the outcome
+is still unknown.
 
 ccxt reports an order's running totals. ``event.fill_qty`` is the
 quantity of this fill alone (the growth of ``filled`` since the last
@@ -176,9 +187,10 @@ order. The strategy that emitted the order receives its events; an order
 the broker did not place (it carries ``order_id`` 0) goes to every
 strategy subscribed to its symbol. An update for an order the broker does
 not know yet waits for the placements and modifies of its symbol that are
-under way: one of their answers may name it. The end of an order whose
-modify is under way waits too, since the edit itself may have ended it; a
-fill that leaves the order open does not.
+under way: one of their answers may name it. It does not wait for a placement
+when its ``clientOrderId`` shows that it is another order. The end of an order
+whose modify is under way waits too, since the edit itself may have ended it;
+a fill that leaves the order open does not.
 
 The orders stream starts before the first order is placed, whatever
 ``run(streams=...)`` named: without it a resting order was never
@@ -203,6 +215,7 @@ import asyncio
 import inspect
 import logging
 import math
+import secrets
 import time
 import warnings
 from collections import OrderedDict
@@ -358,6 +371,12 @@ _TRIGGER_AT_MARKET_TYPES = frozenset(
 
 # Types that wait for a trigger price.
 _TRIGGER_TYPES = frozenset({"STOP_MARKET", "STOP_LIMIT", "TP_MARKET", "TP_LIMIT"})
+_CONDITIONAL_TYPES = _TRIGGER_TYPES | {"TRAILING_STOP"}
+
+# The ``params`` that make ccxt send any order as a conditional one. The last
+# two say that it closes a position.
+_CLOSING_TRIGGER_PARAMS = ("stopLossPrice", "takeProfitPrice")
+_TRIGGER_PARAMS = ("triggerPrice", "stopPrice") + _CLOSING_TRIGGER_PARAMS
 
 # What an edit has to say again on the exchanges whose own edit_order sends the
 # whole order, a cancel and a new one or a modify that restates every term: a
@@ -398,6 +417,55 @@ _EDIT_SIZE_INCLUDES_FILLED = frozenset({
 
 # The same for the derivatives of exchanges that replace a spot order.
 _SWAP_EDIT_SIZE_INCLUDES_FILLED = frozenset({"binance"})
+
+# How the ``clientOrderId`` the broker gives an order begins, on the exchanges
+# whose rules for it are known; 16 hex digits follow, 32 after "0x". The rest get
+# none: an id of the wrong form would have every order refused.
+_CLIENT_ID_PREFIX = {
+    **dict.fromkeys((
+        "binance", "binancecoinm", "binanceus", "binanceusdm", "bitget", "bybit", "bybiteu",
+        "bybitid", "coinbase", "htx", "kraken", "krakenfutures", "kucoin", "kucoinfutures",
+        "myokx", "okx", "okxus", "phemex", "whitebit"), "lx"),
+    "gate": "t-lx",
+    "gateeu": "t-lx",
+    "hyperliquid": "0x",
+}
+
+# Those of them that do not name a stop, a take-profit or a trailing order by it
+# in their answers.
+_NO_CLIENT_ID_OF_CONDITIONAL = frozenset({"gate", "gateeu", "myokx", "okx", "okxus"})
+
+# The ``params`` by which ccxt lets a user name an order: its own and those of
+# the exchanges.
+_CLIENT_ID_PARAMS = (
+    "clientOrderId", "client_order_id", "newClientOrderId", "clientAlgoId", "clientOid",
+    "clOrdId", "clOrdID", "cl_ord_id", "cliOrdId", "client-order-id", "orderLinkId",
+    "client_id", "text",
+)
+
+# What lists the orders that are over, best first: the first group the exchange
+# has all of. ccxt says 'emulated' of a list it filters out of another one, and
+# leaves the expired orders out of it.
+_FINISHED_LISTS = (
+    ("fetchCanceledAndClosedOrders",),
+    ("fetchClosedOrders", "fetchCanceledOrders"),
+    ("fetchOrders",),
+    ("fetchClosedOrders",),
+)
+_LIST_METHODS = {
+    "fetchOpenOrders": "fetch_open_orders",
+    "fetchCanceledAndClosedOrders": "fetch_canceled_and_closed_orders",
+    "fetchClosedOrders": "fetch_closed_orders",
+    "fetchCanceledOrders": "fetch_canceled_orders",
+    "fetchOrders": "fetch_orders",
+}
+
+# No exchange shows fewer orders than this in one answer if it has more.
+_SMALLEST_PAGE = 20
+
+# How much earlier than it was sent an order may have been created, in ms: the
+# clocks of the exchange and of this machine differ.
+_CLOCK_SKEW_MS = 10_000
 
 # Signals that act on existing orders rather than placing a new one.
 _NON_PLACEMENT_ORDER_TYPES = frozenset({"CANCEL", "CANCEL_ALL", "MODIFY"})
@@ -511,18 +579,31 @@ class _PlacedOrder:
 
 @dataclass
 class _PendingPlacement:
-    """An order sent to the exchange whose placement has not answered yet.
+    """An order sent to the exchange whose id there is not known yet: its
+    placement has not answered, or has failed and may have worked all the same.
 
     A cancel for it has no exchange id to refer to, so it is remembered here
-    and sent once the answer brings the id.
+    and sent once the id is known.
     """
 
+    lrvx_id: int
     symbol: Optional[str]
+    signal: Any
+    sent_ms: float
     cancel_requested: bool = False
     # Set by _track_order from the answer: "tracked" (on the book with an
     # id), "finished" (already done) or "no_id" (the answer named no order).
     # Still None after the placement when a subclass did not call it.
     answer: Optional[str] = None
+    # The clientOrderId it was sent with, and whether the exchange is sure to
+    # give it back.
+    client_id: Optional[str] = None
+    echoed: bool = False
+    # What order_params() gave for it.
+    params: Mapping[str, Any] = field(default_factory=dict)
+    # Why nobody knows whether the order was placed. None while the placement
+    # runs, and again once the order is found.
+    doubt: Optional[str] = None
 
 
 @dataclass
@@ -583,10 +664,27 @@ class _OrdersStream:
     # The tasks that ask the exchange about its orders, in the order they take
     # their turn, and the (ccxt symbol, ccxt id) each asks about.
     questions: dict = field(default_factory=dict)
+    # The tasks that search for orders whose placement failed.
+    searches: set = field(default_factory=set)
 
     def cancel_questions(self) -> None:
         for question in self.questions:
             question.cancel()
+
+
+def _is_conditional(sig: Any, params: Mapping[str, Any]) -> bool:
+    return ((getattr(sig, "order_type", "") or "").upper() in _CONDITIONAL_TYPES
+            or any(params.get(key) is not None for key in _TRIGGER_PARAMS))
+
+
+def _client_id_of(o: Mapping[str, Any]) -> str:
+    return str(o.get("clientOrderId") or "")
+
+
+def _tells_whose(client_id: str) -> bool:
+    """Kraken's orders stream puts a number of another meaning, usually 0, in
+    the place of the client order id."""
+    return bool(client_id) and not client_id.isdigit()
 
 
 def _id_after_edit(ccxt_id: str, res: Any) -> str:
@@ -691,6 +789,10 @@ class CcxtBroker:
         or again, and asking the exchange for its tracked orders. The new
         connection has to be open and authenticated by then: a fill between
         the check and that moment is on neither.
+    placement_search_delays
+        When a placement fails and the order may have been placed all the
+        same, the broker lists the orders of the symbol to find it: once after
+        each of these pauses, in seconds, one following another.
     on_error
         Callable ``(context_str, exception) -> None`` for stream and
         order errors. ``context_str`` is the ccxt symbol or a short
@@ -711,6 +813,7 @@ class CcxtBroker:
     retry_max_delay: float = 60.0
     retry_multiplier: float = 2.0
     orders_check_delay: float = 5.0
+    placement_search_delays: Iterable[float] = (1.0, 2.0, 4.0, 8.0, 15.0)
 
     on_error: Optional[Callable[[str, BaseException], None]] = None
     exchange: Any = None
@@ -731,9 +834,13 @@ class CcxtBroker:
     # lrvx order id -> _PlacedOrder: what a later CANCEL or MODIFY, which
     # carries the id alone, has to tell the exchange about the order.
     _placed_orders: dict = field(default_factory=dict, init=False, repr=False)
-    # lrvx order id -> _PendingPlacement, for every order whose placement
-    # has been sent and not answered yet.
+    # lrvx order id -> _PendingPlacement, for every order that has been sent and
+    # whose id on the exchange is still to come.
     _pending_placements: dict = field(default_factory=dict, init=False, repr=False)
+    # Client order id -> the _PendingPlacement sent with it, oldest first, at most
+    # _FINISHED_ORDERS_KEPT. An order that was not found stays here: an update
+    # may name it later.
+    _placements_by_client_id: Any = field(default_factory=OrderedDict, init=False, repr=False)
     _ccxt_orders_by_sym: dict = field(default_factory=dict, init=False, repr=False)
     # ccxt order id -> _OrderProgress, for every order seen and not finished.
     _order_progress: dict = field(default_factory=dict, init=False, repr=False)
@@ -777,6 +884,9 @@ class CcxtBroker:
             raise ValueError("retry_max_delay must be >= retry_initial_delay")
         if self.orders_check_delay < 0:
             raise ValueError("orders_check_delay must be >= 0")
+        self.placement_search_delays = tuple(self.placement_search_delays)
+        if any(delay < 0 for delay in self.placement_search_delays):
+            raise ValueError("placement_search_delays must be >= 0")
         if self.retry_multiplier < 1.0:
             raise ValueError("retry_multiplier must be >= 1")
         if self.on_error is None:
@@ -1342,7 +1452,8 @@ class CcxtBroker:
     async def _close_orders_streams(self) -> None:
         """Forget the orders streams, and cancel what a signal has started on
         them while ``stop()`` was waiting for the other tasks."""
-        tasks = [t for stream in self._orders_streams for t in (stream.task, *stream.questions)]
+        tasks = [t for stream in self._orders_streams
+                 for t in (stream.task, *stream.questions, *stream.searches)]
         self._orders_streams.clear()
         self._orders_stream_by_sym.clear()
         for t in tasks:
@@ -1397,6 +1508,11 @@ class CcxtBroker:
     async def _handle_signal(self, ccxt_sym: Optional[str], sig: Any) -> None:
         checks = self._orders_checks
         await self._send_signal(ccxt_sym, sig)
+        self._ask_what_was_missed(int(getattr(sig, "order_id", 0) or 0), checks)
+
+    def _ask_what_was_missed(self, lrvx_id: int, checks: int) -> None:
+        """Ask about the order whose id the exchange has just told, in answer to
+        a request sent when ``checks`` checks had started."""
 
         def missed(stream: Optional[_OrdersStream]) -> bool:
             # What happened to the order before its stream was open is not on
@@ -1406,7 +1522,6 @@ class CcxtBroker:
 
         if not any(missed(stream) for stream in self._orders_streams):
             return
-        lrvx_id = int(getattr(sig, "order_id", 0) or 0)
         for sym, ccxt_id in self._orders_not_ended(
                 lambda _, i: getattr(self._progress_of(i), "lrvx_id", None) == lrvx_id):
             stream = self._orders_stream(sym)
@@ -1421,7 +1536,9 @@ class CcxtBroker:
         pending = None
         pending_id = int(getattr(sig, "order_id", 0) or 0)
         if pending_id and order_type in _CCXT_ORDER_TYPE:
-            pending = self._pending_placements[pending_id] = _PendingPlacement(symbol=ccxt_sym)
+            pending = self._pending_placements[pending_id] = _PendingPlacement(
+                pending_id, ccxt_sym, sig, time.time() * 1000)
+        searching = False
         try:
             if order_type in _CCXT_ORDER_TYPE:
                 self._ensure_orders_stream(ccxt_sym)
@@ -1454,9 +1571,17 @@ class CcxtBroker:
                 raise UnsupportedOrderType(
                     f"order_type {order_type!r} not handled by CcxtBroker"
                 )
+            if pending is not None and pending.answer == "no_id":
+                doubt = "the exchange answered without an order id"
+                searching = self._search_for(pending, doubt)
+                self._tell(ccxt_sym, RuntimeError(
+                    f"{doubt}: it is not known whether order {pending_id} was placed"))
         except asyncio.CancelledError:
             raise
         except BaseException as e:
+            if (pending is not None and pending.answer in (None, "no_id")
+                    and not _is_placement_refusal(e)):
+                searching = self._search_for(pending, f"{type(e).__name__}: {e}")
             if self.on_error:
                 self.on_error(str(ccxt_sym or "?"), e)
             if (order_type not in _NON_PLACEMENT_ORDER_TYPES
@@ -1465,16 +1590,16 @@ class CcxtBroker:
             # A refused order is not on the book, so the cancel has nothing
             # to do. Any other failure (a timeout, a dropped connection)
             # leaves its outcome unknown: the order may be on the book with
-            # nothing to cancel it by, so the strategy hears so.
-            if (pending is not None and pending.cancel_requested
+            # nothing to cancel it by, so the strategy hears so, unless the
+            # order is being searched for.
+            if (pending is not None and pending.cancel_requested and not searching
                     and not _is_placement_refusal(e)):
                 self._report_cancel_not_sent(pending_id, pending.symbol)
             return
         finally:
-            if pending is not None:
-                self._pending_placements.pop(pending_id, None)
-                self._handle_kept_updates(answered=pending_id)
-        if pending is None:
+            if pending is not None and not searching:
+                self._stop_waiting(pending)
+        if pending is None or searching:
             return
         if pending.answer is None:
             self._warn_untracked(order_type)
@@ -1500,9 +1625,288 @@ class CcxtBroker:
 
     def _report_cancel_not_sent(self, lrvx_id: int, sym: Optional[str]) -> None:
         """A remembered cancel that has no exchange id to be sent with."""
-        if self.on_error:
-            self.on_error(str(sym or "?"), ValueError(
-                f"CANCEL: no ccxt order id tracked for lrvx order_id={lrvx_id}"))
+        self._tell(sym, ValueError(
+            f"CANCEL: no ccxt order id tracked for lrvx order_id={lrvx_id}"))
+
+    # A placement that fails with no word of the exchange about the order (a
+    # timeout, a dropped connection) may have worked. Nothing is sent again: the
+    # broker looks for the order until it is found or the exchange has shown that
+    # it does not know it, and meanwhile treats the placement as not answered.
+
+    def _search_for(self, placement: _PendingPlacement, doubt: str) -> bool:
+        """Start to look for the order. False when the broker has been stopped
+        or ``run()`` cancelled, and nothing is started."""
+        placement.doubt = doubt
+        stream = self._orders_stream(placement.symbol)
+        if stream is None or stream.task.cancelled():
+            return False
+
+        def ended(_: asyncio.Task) -> None:
+            stream.searches.discard(search)
+            if search in self._tasks:
+                self._tasks.remove(search)
+            if self._pending_placements.get(placement.lrvx_id) is placement:
+                self._give_up(placement)  # stopped
+
+        search = asyncio.create_task(
+            self._search(placement), name=f"ccxt-placement-{placement.lrvx_id}")
+        stream.searches.add(search)
+        self._tasks.append(search)
+        search.add_done_callback(ended)
+        return True
+
+    async def _search(self, placement: _PendingPlacement) -> None:
+        """``run()`` may be awaiting this task, and would end with it: it does
+        not fail, and nothing but ``stop()`` cancels it."""
+        try:
+            await self._look_for(placement)
+        except Exception:
+            logger.exception("ccxt broker: the search for order %s failed", placement.lrvx_id)
+
+    async def _look_for(self, placement: _PendingPlacement) -> None:
+        o = self._by_client_id(placement, (o for _, o in self._kept_updates))
+        if o is not None:
+            self._placement_found(placement, o)
+        alike: list = []
+        # An order that the lists had before and do not have now has not ceased
+        # to be a candidate: they do not show everything.
+        seen: dict = {}
+        all_shown = poll_failed = False
+        for delay in self.placement_search_delays:
+            if placement.doubt is None:
+                return  # found, here or on the orders stream
+            await asyncio.sleep(delay)
+            if placement.doubt is None:
+                return
+            checks, listed, all_shown = self._orders_checks, {}, False
+            try:
+                async with self._asking:
+                    all_shown = await self._list_orders(placement, listed)
+            except Exception as e:
+                if not poll_failed:
+                    poll_failed = True
+                    self._tell(placement.symbol, e)
+            if placement.doubt is None:
+                return
+            seen.update(listed)
+            o, alike = self._pick_out(placement, seen)
+            if o is not None:
+                self._placement_found(placement, o)
+                self._ask_what_was_missed(placement.lrvx_id, checks)
+                return
+            self._let_go(placement, listed)
+        if placement.doubt is None:
+            return
+        if all_shown and not alike:
+            self._stop_waiting(placement)
+            sig = placement.signal
+            self._report_rejected(
+                placement.symbol, sig, (getattr(sig, "order_type", "") or "").upper(),
+                (getattr(sig, "side", "") or "").lower(),
+                RuntimeError(
+                    f"{placement.doubt}; the exchange has no such order, open or finished"))
+            return
+        text = (f"it is not known whether order {placement.lrvx_id} was placed "
+                f"({placement.doubt}), and the search for it has ended: it may be live, and "
+                "the position may differ from the account's")
+        if alike:
+            text += f"; it may be one of these ccxt orders: {', '.join(alike)}"
+        self._tell(placement.symbol, RuntimeError(text))
+        self._give_up(placement)
+
+    def _tell(self, ccxt_sym: Optional[str], exc: BaseException) -> None:
+        """``on_error``, where the work goes on if it raises."""
+        try:
+            self.on_error(str(ccxt_sym or "?"), exc)
+        except Exception:
+            logger.exception("ccxt broker: on_error failed for %s", ccxt_sym)
+
+    async def _list_orders(self, placement: _PendingPlacement, listed: dict) -> bool:
+        """Put the orders of the symbol, open and finished, into ``listed`` by
+        their ids, as far as it takes to find the one with the client order id
+        of ``placement``. Returns whether all that may be the order were shown.
+
+        The open ones go first: Kraken Futures lists every order among the
+        cancelled ones, whatever has become of it, with nothing filled. So
+        there an open one stays open unless another list has more of it filled.
+        """
+        sym, exchange = placement.symbol, self.exchange
+        has = getattr(exchange, "has", None)
+
+        def can(name: str) -> bool:
+            return (hasattr(exchange, _LIST_METHODS[name])
+                    and (not isinstance(has, Mapping) or has.get(name, True) is True))
+
+        kinds, all_shown = self._kinds_of_lists(placement)
+        finished = next((names for names in _FINISHED_LISTS if all(map(can, names))), ())
+        for names in (("fetchOpenOrders",), finished):
+            if not names or not can(names[0]):
+                all_shown = False
+                continue
+            for name in names:
+                for params in kinds:
+                    extra = (None, None, dict(params)) if params else ()
+                    orders = await getattr(exchange, _LIST_METHODS[name])(sym, *extra) or []
+                    if (len(orders) >= _SMALLEST_PAGE
+                            and not any(self._is_older(placement, o) for o in orders)):
+                        all_shown = False  # a page of newer orders
+                    for o in orders:
+                        ccxt_id = str(o.get("id") or "")
+                        known = listed.get(ccxt_id)
+                        more = (0.0 if known is None else float(o.get("filled") or 0.0)
+                                - float(known.get("filled") or 0.0))
+                        if ccxt_id and (more > 0 or more == 0 and (
+                                known is None or self.exchange_id != "krakenfutures")):
+                            listed[ccxt_id] = o
+            if self._by_client_id(placement, listed.values()) is not None:
+                break
+        return all_shown
+
+    def _kinds_of_lists(self, placement: _PendingPlacement) -> tuple:
+        """The ``params`` of each list the order may be in, and whether that is
+        all of them: many exchanges list the conditional orders apart."""
+        params = placement.params
+        if not _is_conditional(placement.signal, params):
+            return [{}], True
+        order_type = (getattr(placement.signal, "order_type", "") or "").upper()
+        feature = getattr(self.exchange, "feature_value", None)
+        if feature is None:
+            return [{}], False
+        if (order_type == "TRAILING_STOP"
+                and feature(placement.symbol, "fetchOpenOrders", "trailing")):
+            return [{}, {"trailing": True}], True
+        # An override of order_params() may send the trigger as a stop loss or
+        # a take profit, and some exchanges have one more list for those.
+        closing = 0
+        if params.get("triggerPrice") is None and params.get("stopPrice") is None:
+            closing = sum(params.get(key) is not None for key in _CLOSING_TRIGGER_PARAMS)
+        apart = feature(placement.symbol, "fetchOpenOrders", "trigger")
+        if not apart:
+            return [{}], apart is not None and not closing
+        if self.exchange_id in ("myokx", "okx", "okxus"):
+            kind = ("trigger", "conditional", "oco")[closing]
+            return [{}, {"trigger": True, "ordType": kind}], order_type != "TRAILING_STOP"
+        return [{}, {"trigger": True}], (self.exchange_id.startswith("binance")
+                                         or order_type != "TRAILING_STOP" and not closing)
+
+    def _is_named(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> bool:
+        """Whether ``o`` has the client order id of ``placement`` and is not
+        known as another order: an override of ``order_params`` may give two the
+        same one. Of two such orders the one that waits for its answer may yet
+        be named by it, and of two that failed ``o`` is the first."""
+        return (bool(placement.client_id and o.get("id"))
+                and _client_id_of(o) == placement.client_id
+                and not getattr(self._progress_of(str(o["id"])), "lrvx_id", 0)
+                and not any(other is not placement and other.client_id == placement.client_id
+                            and (other.doubt is None or other.sent_ms < placement.sent_ms)
+                            for other in self._pending_placements.values()))
+
+    def _by_client_id(self, placement: _PendingPlacement, orders: Iterable) -> Optional[Mapping]:
+        return next((o for o in orders if self._is_named(placement, o)), None)
+
+    @staticmethod
+    def _is_older(placement: _PendingPlacement, o: Mapping[str, Any]) -> bool:
+        created = o.get("timestamp")
+        return created is not None and created < placement.sent_ms - _CLOCK_SKEW_MS
+
+    def _pick_out(self, placement: _PendingPlacement, listed: Mapping) -> tuple:
+        """The order of ``placement`` among the listed ones and those whose
+        updates are kept, or None and the ids of those that may be it."""
+        seen = {ccxt_id: o for ccxt_id, o in self._kept_updates
+                if ccxt_id and placement.lrvx_id in self._strangers.get(ccxt_id, ())}
+        seen.update(listed)
+        o = self._by_client_id(placement, seen.values())
+        if o is not None:
+            return o, []
+        alike = {ccxt_id: o for ccxt_id, o in seen.items()
+                 if self._may_be(placement, o) is not False}
+        if len(alike) == 1:
+            [o] = alike.values()
+            if self._may_be(placement, o) and not self._may_be_of_another(placement, o):
+                return o, []
+        return None, list(alike)
+
+    def _may_be(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> Optional[bool]:
+        """Whether ``o`` is the order of ``placement``, by the client order id
+        or else by what was asked for. None when ``o`` does not say enough."""
+        if self._progress_of(str(o.get("id") or "")) is not None:
+            return False
+        client_id = _client_id_of(o)
+        if placement.client_id and client_id == placement.client_id:
+            return True
+        if (placement.echoed or placement.client_id and _tells_whose(client_id)
+                or o.get("symbol") not in (None, placement.symbol)
+                or self._is_older(placement, o)):
+            return False
+        sig = placement.signal
+        same = [True if o.get("timestamp") else None,
+                str(o["side"]).lower() == (sig.side or "").lower() if o.get("side") else None,
+                self._is_rounded(placement.symbol, o.get("amount"), sig.quantity,
+                                 "amount_to_precision")]
+        if (sig.order_type or "").upper() in ("LIMIT", "STOP_LIMIT", "TP_LIMIT"):
+            same.append(self._is_rounded(placement.symbol, o.get("price"), sig.price,
+                                         "price_to_precision"))
+        if False in same:
+            return False
+        return True if all(same) else None
+
+    def _is_rounded(self, ccxt_sym: Optional[str], value: Any, asked: float,
+                    rounding: str) -> Optional[bool]:
+        """Whether ``value`` is what was ``asked`` for, as it is or as ccxt
+        rounds it for the exchange. None without a value."""
+        if value is None:
+            return None
+        if math.isclose(float(value), asked, rel_tol=1e-9):
+            return True
+        try:
+            rounded = float(getattr(self.exchange, rounding)(ccxt_sym, asked))
+        except Exception:
+            return False
+        return math.isclose(float(value), rounded, rel_tol=1e-9)
+
+    def _may_be_of_another(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> bool:
+        """Whether another request that has not answered may have placed ``o``."""
+        return (any(edit.symbol == placement.symbol for edit in self._running_edits.values())
+                or any(other is not placement and other.symbol == placement.symbol
+                       and self._may_be(other, o) is not False
+                       for other in self._pending_placements.values()))
+
+    def _let_go(self, placement: _PendingPlacement, listed: Mapping) -> None:
+        """The updates of the orders that are seen not to be the one of
+        ``placement`` need not wait for it."""
+        for ccxt_id, o in listed.items():
+            if ccxt_id in self._strangers and self._may_be(placement, o) is False:
+                self._strangers[ccxt_id].discard(placement.lrvx_id)
+        self._handle_kept_updates()
+
+    def _placement_found(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> None:
+        """``o`` is the order whose placement failed: from here on it is like
+        any other, as if the exchange had answered with it."""
+        placement.doubt = None
+        try:
+            self._track_order(placement.symbol, placement.signal, {**o, "id": str(o["id"])})
+        finally:
+            self._stop_waiting(placement)
+        if placement.cancel_requested and placement.lrvx_id in self._lrvx_to_ccxt_order:
+            asyncio.get_running_loop().create_task(
+                self._send_remembered_cancel(placement.lrvx_id, placement.symbol))
+
+    def _give_up(self, placement: _PendingPlacement) -> None:
+        """The outcome of the placement stays unknown."""
+        self._stop_waiting(placement)
+        if placement.cancel_requested:
+            self._report_cancel_not_sent(placement.lrvx_id, placement.symbol)
+
+    def _stop_waiting(self, placement: _PendingPlacement) -> None:
+        if self._pending_placements.get(placement.lrvx_id) is placement:
+            del self._pending_placements[placement.lrvx_id]
+        if placement.doubt is None:
+            self._forget_client_id(placement)
+        self._handle_kept_updates(answered=placement.lrvx_id)
+
+    def _forget_client_id(self, placement: _PendingPlacement) -> None:
+        if self._placements_by_client_id.get(placement.client_id) is placement:
+            del self._placements_by_client_id[placement.client_id]
 
     async def _send_remembered_cancel(self, lrvx_id: int, sym: Optional[str]) -> None:
         """Send a cancel that arrived while the placement was waiting."""
@@ -1585,6 +1989,10 @@ class CcxtBroker:
 
         It is asked again when the order is modified on an exchange whose edit
         is a cancel and a new order: ``sig`` then has the new price and size.
+
+        The broker adds a ``clientOrderId`` where it knows the form the
+        exchange wants, to find the order by it if the placement fails. One
+        that an override sets, a new one for every call, is used instead.
         """
         order_type = (getattr(sig, "order_type", "") or "").upper()
         params: dict = {}
@@ -1620,8 +2028,51 @@ class CcxtBroker:
 
     def _params_of(self, ccxt_sym: Optional[str], sig: Any) -> dict:
         """A copy of what ``order_params`` returns: an override may return the
-        same dict every time, and ccxt writes into the one it is given."""
-        return dict(self.order_params(ccxt_sym, sig) or {})
+        same dict every time, and ccxt writes into the one it is given. With it
+        goes the client order id of the order."""
+        params = dict(self.order_params(ccxt_sym, sig) or {})
+        lrvx_id = int(getattr(sig, "order_id", 0) or 0)
+        if not lrvx_id:
+            return params
+        client_id, echoed = self._name_order(ccxt_sym, sig, params)
+        placement = self._pending_placements.get(lrvx_id)
+        if placement is not None:
+            self._forget_client_id(placement)
+            placement.signal, placement.client_id, placement.echoed = sig, client_id, echoed
+            placement.params = params
+            if client_id:
+                self._placements_by_client_id[client_id] = placement
+                while len(self._placements_by_client_id) > _FINISHED_ORDERS_KEPT:
+                    self._placements_by_client_id.popitem(last=False)
+        return params
+
+    def _name_order(self, ccxt_sym: Optional[str], sig: Any, params: dict) -> tuple:
+        """Put a client order id into ``params`` unless they have one. Returns
+        it as the exchange will spell it, or None, and whether the exchange is
+        sure to give it back."""
+        name = self.exchange_id
+        conditional = _is_conditional(sig, params)
+        # The contracts of HTX take a whole number.
+        echoed = (name in _CLIENT_ID_PREFIX
+                  and not (conditional and name in _NO_CLIENT_ID_OF_CONDITIONAL)
+                  and (name != "htx" or self._is_spot(ccxt_sym)))
+        client_id = next((str(params[key]) for key in _CLIENT_ID_PARAMS if params.get(key)), None)
+        if client_id is None:
+            # Kraken takes one or the other.
+            if not echoed or params.get("userref"):
+                return None, False
+            prefix = _CLIENT_ID_PREFIX[name]
+            client_id = prefix + secrets.token_hex(16 if prefix == "0x" else 8)
+            params["clientOrderId"] = client_id
+        if name in ("coinbase", "coinbaseadvanced"):
+            # ccxt drops clientOrderId there and sends an id of its own, but
+            # lets this one through.
+            params.setdefault("client_order_id", client_id)
+        elif name in ("gate", "gateeu", "gateio") and not client_id.startswith("t-"):
+            client_id = "t-" + client_id
+        elif name == "hyperliquid":
+            client_id = client_id.lower()
+        return client_id, echoed
 
     def _track_order(self, ccxt_sym: Optional[str], sig: Any, res: Any) -> None:
         ccxt_id = res.get("id") if isinstance(res, dict) else None
@@ -1920,7 +2371,7 @@ class CcxtBroker:
                 self._warn_post_only_lost()
         params = {}
         if post_only or name in _EDIT_REDUCE_ONLY:
-            asked = self._params_of(placed.symbol, signal)
+            asked = self.order_params(placed.symbol, signal) or {}
             if asked.get("postOnly") or self._is_post_only(signal):
                 params.update(post_only)
             if asked.get("reduceOnly") and name in _EDIT_REDUCE_ONLY:
@@ -2145,11 +2596,19 @@ class CcxtBroker:
         self._take_order_update(o)
 
     def _take_order_update(self, o: Mapping[str, Any]) -> None:
-        ccxt_id = str(o.get("id") or "")
+        ccxt_id, client_id = str(o.get("id") or ""), _client_id_of(o)
+        placement = self._placements_by_client_id.get(client_id)
+        if (placement is not None and placement.doubt is not None
+                and self._is_named(placement, o)):
+            self._placement_found(placement, o)
+            return
         if not self._waits_for_an_answer(ccxt_id) and self._progress_of(ccxt_id) is None:
             requests = {key for under_way in (self._running_edits, self._pending_placements)
                         for key, request in under_way.items()
                         if o.get("symbol") in (None, request.symbol)}
+            if _tells_whose(client_id):
+                requests = {key for key in requests if getattr(
+                    self._pending_placements.get(key), "client_id", None) in (None, client_id)}
             if requests:
                 self._strangers[ccxt_id] = requests
         if self._waits_for_an_answer(ccxt_id) and not self._order_goes_on(ccxt_id, o):
