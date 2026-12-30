@@ -22,10 +22,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -129,6 +131,14 @@ struct DelayedSimulator : Simulator
   {
     exec.setVenueAvailability(&venue);
     venue.scheduleOutageEx(startNs, endNs - startNs, type, policy, 0, latencyMultiplier);
+  }
+
+  // The best prices: "99/101".
+  std::string touch(SymbolId symbol = SYM) const
+  {
+    std::ostringstream text;
+    text << exec.bestBidPrice(symbol).toDouble() << '/' << exec.bestAskPrice(symbol).toDouble();
+    return text.str();
   }
 
   // The trail with the time stamped on every event: "9 FILLED 1 1@101 taker".
@@ -1548,14 +1558,12 @@ TEST(DelayedRequestStandingBook, WhatACallbackFeedsComesAfterTheRecord)
         {
           fed.feed(sim);
         }
-        std::ostringstream touch;
-        touch << sim.exec.bestBidPrice(SYM).toDouble() << '/'
-              << sim.exec.bestAskPrice(SYM).toDouble();
+        const std::string touch = sim.touch();
         sim.latency(0);
         sim.at(kRecord + 1).trade(99.0, 2.5, Side::SELL);
         sim.exec.submitOrder(market(3, Side::BUY, 6.0));
         Trail lines = sim.take();
-        lines.push_back(touch.str());
+        lines.push_back(touch);
         return lines;
       };
       EXPECT_EQ(play(true), play(false));
@@ -1825,6 +1833,458 @@ TEST(DelayedRequestStandingBook, ABookFedWhileAnOutageCancelsTheOrdersIsTheFirst
         sim.rise(feed);
         EXPECT_EQ(sim.take(), (Trail{"CANCELED 1", "ACCEPTED 2", "FILLED 2 1@105 taker"}));
       });
+}
+
+TEST(DelayedRequestStandingBook, ARecordOfAnyKindKeepsItsPlaceAmongWhatCallbacksFeed)
+{
+  for (const bool bar : {false, true})
+  {
+    SCOPED_TRACE(bar ? "a bar, then a book" : "a print, then a book");
+    DelayedSimulator sim;
+    sim.strategy = [&](const OrderEvent& ev)
+    {
+      if (ev.status != OrderEventStatus::FILLED)
+      {
+        return;
+      }
+      if (ev.order.id == 1)
+      {
+        bar ? sim.bar(50.0) : sim.trade(50.0, 1.0, Side::SELL);
+      }
+      else if (ev.order.id == 2)
+      {
+        sim.book(104.0, 105.0);
+      }
+    };
+    sim.stand();
+    sim.send(market(1, Side::BUY, 1.0));
+    sim.exec.submitOrder(market(2, Side::BUY, 1.0));
+    sim.exec.submitOrder(market(3, Side::BUY, 1.0));
+    sim.rise();
+    for (const OrderId id : {1, 2, 3})
+    {
+      EXPECT_EQ(sim.trailOf(id).back(), "FILLED " + std::to_string(id) + " 1@101 taker");
+    }
+    EXPECT_EQ(sim.touch(), "104/105");
+  }
+}
+
+// The events in the middle of a request: it still ends on the standing book.
+TEST(DelayedRequestStandingBook, ARequestWhoseOwnEventFeedsABookEndsOnTheStandingOne)
+{
+  struct Case
+  {
+    const char* name;
+    OrderEventStatus feedsOn;
+    std::function<void(DelayedSimulator&)> send;
+    Trail trail;
+  };
+  const auto replace = [](DelayedSimulator& sim)
+  { sim.exec.replaceOrder(9, limit(1, Side::BUY, 1.0, 101.0)); };
+  const std::vector<Case> cases{
+      {"accepted", OrderEventStatus::ACCEPTED, [](DelayedSimulator& sim)
+       { sim.exec.submitOrder(market(1, Side::BUY, 1.0)); },
+       {"ACCEPTED 1", "FILLED 1 1@101 taker"}},
+      {"an IOC between its fills", OrderEventStatus::PARTIALLY_FILLED, [](DelayedSimulator& sim)
+       { sim.exec.submitOrder(limit(1, Side::BUY, 9.0, 101.0, TimeInForce::IOC)); },
+       {"ACCEPTED 1", "PARTIALLY_FILLED 1 5@101 taker", "CANCELED 1"}},
+      {"a post-only one", OrderEventStatus::ACCEPTED, [](DelayedSimulator& sim)
+       { sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 101.0, TimeInForce::POST_ONLY)); },
+       {"ACCEPTED 1", "REJECTED 1 late_post_only_crossed"}},
+      {"a replacement being accepted", OrderEventStatus::REPLACE_ACCEPTED, replace, {"REPLACE_ACCEPTED 9->1", "REPLACED 9->1", "FILLED 1 1@101 taker"}},
+      {"a replacement in force", OrderEventStatus::REPLACED, replace, {"REPLACE_ACCEPTED 9->1", "REPLACED 9->1", "FILLED 1 1@101 taker"}},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    onEveryBookFeed(
+        [&](DelayedSimulator& sim, Feed feed)
+        {
+          sim.stand();
+          sim.rest(limit(9, Side::BUY, 1.0, 90.0));
+          sim.strategy = [&](const OrderEvent& ev)
+          {
+            if (ev.status == c.feedsOn)
+            {
+              sim.quote(feed, 104.0, 105.0);
+            }
+          };
+          sim.at(kSent);
+          c.send(sim);
+          sim.take();
+          sim.rise(feed);
+          EXPECT_EQ(sim.take(), c.trail);
+          EXPECT_EQ(sim.touch(), "104/105");
+        });
+  }
+}
+
+TEST(DelayedRequestStandingBook, ABookFedByAnOrderThatComesToRestFillsIt)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.strategy = [&sim, feed](const OrderEvent& ev)
+        {
+          if (ev.status == OrderEventStatus::ACCEPTED)
+          {
+            sim.quote(feed, 96.0, 97.0);
+          }
+        };
+        sim.stand();
+        sim.send(limit(1, Side::BUY, 1.0, 98.0));
+        sim.rise(feed);
+        EXPECT_EQ(sim.take(), (Trail{"ACCEPTED 1", "FILLED 1 1@98 maker"}));
+        EXPECT_EQ(sim.touch(), "96/97");
+      });
+}
+
+TEST(DelayedRequestStandingBook, ABookOfAnotherSymbolThatACallbackFeedsFillsTheOrdersThere)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.strategy = [&sim](const OrderEvent& ev)
+        {
+          if (ev.status == OrderEventStatus::FILLED && ev.order.id == 1)
+          {
+            sim.bookOfOther(188.0, 189.0);
+          }
+        };
+        sim.stand();
+        sim.bookOfOther(199.0, 201.0);
+        sim.rest(ofOther(limit(2, Side::BUY, 1.0, 195.0)));
+        sim.send(market(1, Side::BUY, 1.0));
+        sim.rise(feed);
+        EXPECT_EQ(sim.trailOf(2), Trail{"FILLED 2 1@195 maker"});
+      });
+}
+
+TEST(DelayedRequestStandingBook, TheRecordThatEndsAnOutageIsWhatItWasWhenItCame)
+{
+  for (const bool cancels : {false, true})
+  {
+    SCOPED_TRACE(cancels ? "the outage cancels the order" : "the order is canceled before it");
+    DelayedSimulator sim;
+    std::pmr::vector<BookLevel> bids;
+    std::pmr::vector<BookLevel> asks;
+    sim.strategy = [&](const OrderEvent& ev)
+    {
+      if (ev.status == OrderEventStatus::CANCELED)
+      {
+        bids.assign(1, BookLevel{Price::fromDouble(1.0), Quantity::fromDouble(1.0)});
+        asks.assign(1, BookLevel{Price::fromDouble(2.0), Quantity::fromDouble(1.0)});
+      }
+    };
+    sim.outage(OutageType::Total, 6, 7, cancels ? OnOutage::CANCEL_ALL : OnOutage::HOLD);
+    sim.stand();
+    sim.rest(limit(1, Side::BUY, 1.0, 97.0));
+    if (!cancels)
+    {
+      sim.at(kSent).exec.cancelOrder(1);
+    }
+    bids.assign(1, BookLevel{Price::fromDouble(102.0), Quantity::fromDouble(5.0)});
+    asks.assign(1, BookLevel{Price::fromDouble(103.0), Quantity::fromDouble(5.0)});
+    sim.at(kRecord).exec.onBookUpdate(SYM, bids, asks);
+    EXPECT_EQ(sim.trailOf(1).back(), "CANCELED 1");
+    EXPECT_EQ(sim.touch(), "102/103");
+  }
+}
+
+TEST(DelayedRequestStandingBook, WhatWasDueBeforeAnOutageMeetsTheOldBookAlthoughACallbackFeeds)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.strategy = [&sim, feed](const OrderEvent& ev)
+        {
+          if (ev.status == OrderEventStatus::FILLED && ev.order.id == 1)
+          {
+            sim.quote(feed, 104.0, 105.0);
+          }
+        };
+        sim.outage(OutageType::Total, 6, 7);
+        sim.stand();
+        sim.send(market(1, Side::BUY, 1.0));
+        sim.exec.submitOrder(market(2, Side::BUY, 1.0));
+        sim.latency(3);
+        sim.exec.submitOrder(market(3, Side::BUY, 1.0));  // due as the outage begins
+        sim.latency(5);
+        sim.exec.submitOrder(market(4, Side::BUY, 1.0));  // due after it
+        sim.rise(feed);
+        EXPECT_EQ(sim.trailOf(2).back(), "FILLED 2 1@101 taker");
+        EXPECT_EQ(sim.trailOf(3).back(), "FILLED 3 1@101 taker");
+        EXPECT_EQ(sim.trailOf(4).back(), "FILLED 4 1@105 taker");
+      });
+}
+
+TEST(DelayedRequestStandingBook, ABookOfAnotherSymbolFedWhileAnOutageIsNotedStands)
+{
+  for (const bool cancels : {false, true})
+  {
+    SCOPED_TRACE(cancels ? "the outage cancels the order" : "the order is canceled before it");
+    DelayedSimulator sim;
+    sim.strategy = [&sim](const OrderEvent& ev)
+    {
+      if (ev.status == OrderEventStatus::CANCELED)
+      {
+        sim.bookOfOther(199.0, 201.0);
+      }
+    };
+    sim.outage(OutageType::Total, 6, 7, cancels ? OnOutage::CANCEL_ALL : OnOutage::HOLD);
+    sim.stand();
+    sim.rest(limit(1, Side::BUY, 1.0, 97.0));
+    if (!cancels)
+    {
+      sim.at(kSent).exec.cancelOrder(1);
+    }
+    sim.rise();
+    sim.at(10).exec.submitOrder(ofOther(market(2, Side::BUY, 1.0)));  // due at 12
+    sim.at(20).bookOfOther(299.0, 301.0);
+    EXPECT_EQ(sim.trailOf(2).back(), "FILLED 2 1@201 taker");
+  }
+}
+
+// The callback starts another run on the same executor and feeds it.
+TEST(DelayedRequestStandingBook, ARunACallbackStartsHasNothingOfTheOneBefore)
+{
+  for (const bool byOutage : {false, true})
+  {
+    SCOPED_TRACE(byOutage ? "the outage cancels the order" : "a delayed cancel");
+    onEveryBookFeed(
+        [byOutage](DelayedSimulator& sim, Feed feed)
+        {
+          sim.strategy = [&sim, feed, started = false](const OrderEvent& ev) mutable
+          {
+            if (ev.status == OrderEventStatus::CANCELED && !std::exchange(started, true))
+            {
+              sim.exec.reset();
+              sim.quote(feed, 49.0, 51.0);
+              // As many as the run before had on their way.
+              for (const OrderId id : {21, 22, 23})
+              {
+                sim.exec.submitOrder(market(id, Side::BUY, 1.0));
+              }
+            }
+          };
+          if (byOutage)
+          {
+            sim.outage(OutageType::Total, 6, 7, OnOutage::CANCEL_ALL);
+          }
+          sim.stand();
+          sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+          if (!byOutage)
+          {
+            sim.at(kSent).exec.cancelOrder(1);
+            sim.exec.submitOrder(market(2, Side::BUY, 1.0));
+            sim.exec.submitOrder(market(3, Side::BUY, 1.0));
+            sim.take();
+          }
+          sim.rise(feed);
+          EXPECT_EQ(sim.take(),
+                    (Trail{"CANCELED 1", "SUBMITTED 21", "SUBMITTED 22", "SUBMITTED 23"}));
+          EXPECT_EQ(sim.touch(), "49/51");
+          sim.at(30).quote(feed, 209.0, 211.0);
+          for (const OrderId id : {21, 22, 23})
+          {
+            EXPECT_EQ(sim.trailOf(id).back(), "FILLED " + std::to_string(id) + " 1@51 taker");
+          }
+        });
+  }
+}
+
+TEST(DelayedRequestStandingBook, ABookBeforeAnOutageOfARunThatWasResetDoesNotLoseTheNextOnes)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.strategy = [&sim](const OrderEvent& ev)
+        {
+          if (ev.status == OrderEventStatus::CANCELED)
+          {
+            sim.exec.reset();
+          }
+        };
+        sim.outage(OutageType::Total, 6, 7, OnOutage::CANCEL_ALL);
+        sim.stand();
+        sim.rest(limit(1, Side::BUY, 1.0, 97.0));
+        sim.rise(feed);
+        EXPECT_EQ(sim.touch(), "0/0");
+        sim.at(20).quote(feed, 109.0, 111.0);
+        sim.at(21).exec.submitOrder(market(2, Side::BUY, 1.0));
+        sim.at(30).quote(feed, 209.0, 211.0);
+        EXPECT_EQ(sim.trailOf(2).back(), "FILLED 2 1@111 taker");
+      });
+}
+
+// The callback goes on to the next record by itself, clock and all.
+TEST(DelayedRequestStandingBook, WhatIsDueBetweenTheRecordAndALaterOneMeetsTheRecord)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.strategy = [&sim, feed](const OrderEvent& ev)
+        {
+          if (ev.status == OrderEventStatus::FILLED && ev.order.id == 1)
+          {
+            sim.at(20).quote(feed, 104.0, 105.0);
+          }
+        };
+        sim.stand();
+        sim.send(market(1, Side::BUY, 1.0));
+        const std::pair<int64_t, const char*> later[] = {
+            {5, "101"}, {kRecord, "103"}, {13, "103"}, {20, "105"}};
+        OrderId id = 1;
+        for (const auto& [dueNs, price] : later)
+        {
+          sim.latency(dueNs - kSent);
+          sim.exec.submitOrder(market(++id, Side::BUY, 1.0));
+        }
+        sim.rise(feed);
+        id = 1;
+        for (const auto& [dueNs, price] : later)
+        {
+          SCOPED_TRACE(dueNs);
+          ++id;
+          EXPECT_EQ(sim.trailOf(id).back(),
+                    "FILLED " + std::to_string(id) + " 1@" + price + " taker");
+        }
+      });
+}
+
+// Whatever event of whatever due request feeds, the requests meet the standing
+// book and the market ends as if the records had come one after another.
+TEST(DelayedRequestStandingBook, WhatCallbacksFeedEqualsTheSameRecordsInARow)
+{
+  using FeedAt = void (*)(DelayedSimulator&, double);
+  constexpr FeedAt kFeeds[] = {
+      [](DelayedSimulator& sim, double at)
+      { sim.depth({{at - 1.0, 5.0}, {at, 2.0}}, {{at + 1.0, 3.0}, {at + 2.0, 50.0}}); },
+      [](DelayedSimulator& sim, double at)
+      { sim.topOfBook(at, at + 1.0, 4.0, 4.0); },
+      [](DelayedSimulator& sim, double at)
+      { sim.trade(at, 1.0, Side::SELL); },
+      [](DelayedSimulator& sim, double at)
+      { sim.bar(at); },
+      [](DelayedSimulator& sim, double at)
+      { sim.exec.onBar(SYM, Price::fromDouble(at + 1.0), Price::fromDouble(at - 1.0), Price::fromDouble(at)); },
+      [](DelayedSimulator& sim, double at)
+      { sim.flatBar(at); },
+      [](DelayedSimulator& sim, double at)
+      { sim.bookOfOther(at, at + 1.0); },
+      [](DelayedSimulator& sim, double at)
+      { sim.exec.onTrade(OTHER, Price::fromDouble(at), Quantity::fromDouble(1.0), true); },
+  };
+  enum Kind
+  {
+    SUBMIT,
+    CANCEL,
+    REPLACE
+  };
+  constexpr int kEventsOf[] = {2, 1, 3};
+  constexpr OrderId kReplacedBy = 100;
+  struct Request
+  {
+    int kind;
+    int feedsOn;  // which of its events
+    std::vector<std::pair<FeedAt, double>> feeds;
+  };
+
+  std::mt19937 rng(7);
+  const auto pick = [&rng](size_t n)
+  { return static_cast<int>(rng() % n); };
+  int fed = 0;
+  for (int round = 0; round < 3000; ++round)
+  {
+    std::vector<Request> requests(1 + pick(5));
+    for (Request& request : requests)
+    {
+      request.kind = pick(3);
+      request.feedsOn = pick(kEventsOf[request.kind]);
+      for (int n = pick(3); n > 0; --n)
+      {
+        request.feeds.emplace_back(kFeeds[pick(std::size(kFeeds))], 150.0 + pick(40));
+      }
+    }
+    const bool topOfBook = pick(2) == 1;
+
+    std::vector<std::pair<FeedAt, double>> calls;
+    const auto play = [&](bool byCallbacks)
+    {
+      DelayedSimulator sim;
+      sim.at(1).depth({{99.0, 5.0}}, {{101.0, 100.0}});
+      const auto idOf = [](size_t i)
+      { return static_cast<OrderId>(1 + i); };
+      for (size_t i = 0; i < requests.size(); ++i)
+      {
+        if (requests[i].kind != SUBMIT)
+        {
+          sim.rest(limit(idOf(i), Side::BUY, 1.0, 10.0));
+        }
+      }
+      sim.at(kSent);
+      for (size_t i = 0; i < requests.size(); ++i)
+      {
+        switch (requests[i].kind)
+        {
+          case SUBMIT:
+            sim.exec.submitOrder(market(idOf(i), Side::BUY, 1.0));
+            break;
+          case CANCEL:
+            sim.exec.cancelOrder(idOf(i));
+            break;
+          default:
+            sim.exec.replaceOrder(idOf(i), limit(kReplacedBy + idOf(i), Side::BUY, 1.0, 120.0));
+        }
+      }
+      sim.take();
+      std::vector<int> seen(requests.size());
+      sim.strategy = [&](const OrderEvent& ev)
+      {
+        const size_t i = ev.order.id % kReplacedBy - 1;
+        if (seen[i]++ != requests[i].feedsOn || !byCallbacks)
+        {
+          return;
+        }
+        for (const auto& [feed, at] : requests[i].feeds)
+        {
+          calls.emplace_back(feed, at);
+          feed(sim, at);
+        }
+      };
+      sim.at(kRecord);
+      topOfBook ? sim.topOfBook(102.0, 103.0)
+                : sim.depth({{102.0, 5.0}, {101.0, 9.0}}, {{103.0, 1.0}, {104.0, 7.0}});
+      sim.strategy = nullptr;
+      if (!byCallbacks)
+      {
+        for (const auto& [feed, at] : calls)
+        {
+          feed(sim, at);
+        }
+      }
+      Trail lines;
+      for (size_t i = 0; i < requests.size(); ++i)
+      {
+        for (const OrderId id : {idOf(i), kReplacedBy + idOf(i)})
+        {
+          std::ranges::copy(sim.trailOf(id), std::back_inserter(lines));
+        }
+      }
+      sim.take();
+      lines.push_back(sim.touch() + " " + sim.touch(OTHER));
+      sim.latency(0);
+      sim.at(20).exec.submitOrder(market(50, Side::BUY, 12.0));
+      sim.exec.submitOrder(market(51, Side::SELL, 6.0));
+      sim.exec.submitOrder(ofOther(market(52, Side::BUY, 1.0)));
+      std::ranges::copy(sim.take(), std::back_inserter(lines));
+      return lines;
+    };
+    const Trail nested = play(true);
+    ASSERT_EQ(nested, play(false)) << "round " << round;
+    fed += static_cast<int>(calls.size());
+  }
+  EXPECT_GT(fed, 1000);
 }
 
 // === Without latency ===

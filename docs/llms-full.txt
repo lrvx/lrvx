@@ -15670,11 +15670,12 @@ What the executor does with a record has a fixed order too, and results depend o
 | 5 | Trailing stops follow the price | Stops and take-profits that are triggered go off |
 | then | `onTrade` | `onBookUpdate` |
 
-Three consequences are easy to miss:
+Four consequences are easy to miss:
 
 - A cancel that is due at the time of a trade is in time: it takes the order away before the trade can fill it.
 - A trade that moves a trailing stop cannot trigger it. The next event can.
 - Which resting orders a trade fills is decided before the first fill is reported. An order you send from `onFill` is not among them, even if the trade went through its price too. It is matched when you send it, against the book; if the symbol has no book, against the price of that trade.
+- A limit order larger than the size shown takes that size and waits with the rest. The next book fills the rest only with the size it shows on top of the last one, not all of it ([limit orders](../reference/api/backtest/simulated_executor.md#limit-orders)).
 
 ### When an order arrives
 
