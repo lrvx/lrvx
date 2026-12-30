@@ -4,6 +4,7 @@ the C++ classes are held to one set of levels."""
 from __future__ import annotations
 
 import math
+import random
 
 import pytest
 
@@ -186,3 +187,75 @@ def test_refused_arm_preserves_chandelier_extremes_and_break_even_state() -> Non
     with pytest.raises(ValueError):
         be.arm("short", -1.0, 2.0)
     assert be.armed and be.at_break_even and be.stop == 103.0
+
+
+def _stops_from_a_loop(side: str, lookback: int, multiple: float, entry: float, entry_atr: float,
+                       bars: list) -> list:
+    """The stop after every bar, from a plain loop over the window."""
+    long = side == "long"
+    stop = entry - multiple * entry_atr if long else entry + multiple * entry_atr
+    stops = []
+    for i in range(len(bars)):
+        first = max(0, i + 1 - lookback) if lookback > 0 else 0
+        prices = [bar[0] if long else bar[1] for bar in bars[first:i + 1]]
+        prices = [p for p in prices if not math.isnan(p)]
+        atr = bars[i][2]
+        if prices and not math.isnan(atr):
+            if long:
+                stop = max(stop, max(prices) - multiple * atr)
+            else:
+                stop = min(stop, min(prices) + multiple * atr)
+        stops.append(stop)
+    return stops
+
+
+def _random_bars(seed: int, missing: bool) -> list:
+    # Steps of 0.25, so that equal highs and lows happen.
+    rng = random.Random(seed)
+    bars, price = [], 100.0
+    for _ in range(300):
+        price += rng.randint(-8, 8) * 0.25
+        high, low = price + rng.randint(0, 4) * 0.25, price - rng.randint(0, 4) * 0.25
+        atr = 1.0 + rng.randint(0, 8) * 0.1
+        if missing and rng.random() < 0.33:
+            high = low = math.nan
+        if missing and rng.random() < 0.15:
+            atr = math.nan
+        bars.append((high, low, atr))
+    return bars
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("side", ["long", "short"])
+@pytest.mark.parametrize("lookback", [0, 1, 2, 5, 50])
+def test_chandelier_matches_a_loop_over_the_window(missing: bool, side: str, lookback: int) -> None:
+    for seed in range(5):
+        bars = _random_bars(seed, missing)
+        rule = ChandelierExit(lookback, 3.0)
+        rule.arm(side, 100.0, 1.0)
+        got = []
+        for bar in bars:
+            rule.update(*bar)
+            got.append(rule.stop)
+        assert got == _stops_from_a_loop(side, lookback, 3.0, 100.0, 1.0, bars), f"seed {seed}"
+
+
+@pytest.mark.parametrize("lookback", [0, 5])
+def test_a_missing_price_does_not_freeze_the_chandelier_stop(lookback: int) -> None:
+    rule = ChandelierExit(lookback, 3.0)
+    rule.arm("long", 100.0, 1.0)
+    assert rule.update(math.nan, 100.0, 1.0) is False
+    assert rule.stop == 97.0
+    for i in range(1, 30):
+        rule.update(101.0 + i, 100.0 + i, 1.0)
+    assert rule.stop == 127.0
+
+
+@pytest.mark.parametrize("side", ["long", "short"])
+@pytest.mark.parametrize("step", [0.01, -0.01])
+def test_chandelier_lookback_zero_keeps_no_list_of_bars(side: str, step: float) -> None:
+    rule = ChandelierExit(0, 3.0)
+    rule.arm(side, 100.0, 1.0)
+    for i in range(1000):
+        rule.update(101.0 + i * step, 99.0 + i * step, 1.0)
+        assert len(rule._window) == 1
