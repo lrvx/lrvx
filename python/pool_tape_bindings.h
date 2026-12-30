@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,7 @@ class PyPoolReplay
 
   std::size_t driftCount() const { return _replay->driftCount(); }
   std::size_t tradeCount() const { return _trades; }
+  std::size_t skippedCount() const { return _replay->skippedCount(); }
 
   PyAmmCurve curve() const
   {
@@ -80,25 +82,43 @@ class PyPoolTape
                                  uint8_t quoteDec)
   {
     lrvx::PoolStateWriter(_bytes).descriptorConstantProduct(feeNum, feeDen, baseDec, quoteDec);
+    _venue = PoolVenue::ConstantProduct;
   }
   void descriptorRaydiumCp(uint64_t tradeFeeRate, uint64_t creatorFeeRate, bool creatorFeeOnInput,
                            uint8_t baseDec, uint8_t quoteDec)
   {
     lrvx::PoolStateWriter(_bytes).descriptorRaydiumCp(tradeFeeRate, creatorFeeRate,
                                                       creatorFeeOnInput, baseDec, quoteDec);
+    _venue = PoolVenue::RaydiumCp;
   }
-  void descriptorClmm(uint8_t venue, uint32_t feePips, uint8_t baseDec, uint8_t quoteDec)
+  void descriptorClmm(int venue, uint32_t feePips, uint8_t baseDec, uint8_t quoteDec)
   {
-    lrvx::PoolStateWriter(_bytes).descriptorClmm(static_cast<lrvx::PoolVenue>(venue), feePips,
-                                                 baseDec, quoteDec);
+    if (venue < 0 || venue > 255 || !isClmm(static_cast<PoolVenue>(venue)))
+    {
+      throw py::value_error("descriptor_clmm requires venue 2, 3 or 4");
+    }
+    lrvx::PoolStateWriter(_bytes).descriptorClmm(static_cast<PoolVenue>(venue), feePips, baseDec, quoteDec);
+    _venue = static_cast<PoolVenue>(venue);
   }
   void checkpoint(int64_t ts, const py::int_& reserve0, const py::int_& reserve1)
   {
+    if (!isTwoReserve(_venue))
+    {
+      throw py::value_error(
+          "checkpoint requires descriptor_constant_product or descriptor_raydium_cp. "
+          "Use checkpoint_clmm after descriptor_clmm");
+    }
     lrvx::PoolStateWriter(_bytes).checkpoint(ts, toU256(reserve0), toU256(reserve1));
   }
   void checkpointClmm(int64_t ts, const py::int_& sqrtPrice, const py::int_& liquidity,
                       const py::list& ticks)
   {
+    if (!isClmm(_venue))
+    {
+      throw py::value_error(
+          "checkpoint_clmm requires descriptor_clmm. "
+          "Use checkpoint for a two-reserve pool");
+    }
     std::vector<lrvx::ClTick> ts2;
     ts2.reserve(ticks.size());
     for (const py::handle& t : ticks)
@@ -113,15 +133,22 @@ class PyPoolTape
     lrvx::PoolStateWriter(_bytes).swap(ts, baseForQuote, toU256(amountIn));
   }
 
-  PyPoolReplay replay(std::size_t baseIdx, std::size_t quoteIdx, unsigned baseDec,
+  PyPoolReplay replay(py::ssize_t baseIdx, py::ssize_t quoteIdx, unsigned baseDec,
                       unsigned quoteDec) const
   {
-    return PyPoolReplay(_bytes, baseIdx, quoteIdx, baseDec, quoteDec);
+    if (baseIdx < 0 || quoteIdx < 0)
+    {
+      throw py::value_error("pool replay: negative token index in (" + std::to_string(baseIdx) +
+                            ", " + std::to_string(quoteIdx) + ")");
+    }
+    return PyPoolReplay(_bytes, static_cast<std::size_t>(baseIdx),
+                        static_cast<std::size_t>(quoteIdx), baseDec, quoteDec);
   }
 
  private:
   static lrvx::u256 toU256(const py::int_& v) { return lrvx::u256::fromDec(decimalFromInt(v)); }
 
+  PoolVenue _venue{};
   std::vector<uint8_t> _bytes;
 };
 
@@ -130,6 +157,7 @@ inline void bindPoolTape(py::module_& m)
   py::class_<PyPoolReplay>(m, "PoolReplay")
       .def("drift_count", &PyPoolReplay::driftCount)
       .def("trade_count", &PyPoolReplay::tradeCount)
+      .def("skipped_count", &PyPoolReplay::skippedCount)
       .def("curve", &PyPoolReplay::curve);
 
   py::class_<PyPoolTape>(m, "PoolTape")

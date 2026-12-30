@@ -385,4 +385,162 @@ TEST(PoolStateTapeTest, UnknownRecordSkipped)
   EXPECT_EQ(trades, 1);
 }
 
+TEST(PoolStateTapeTest, RejectsTrailingCheckpointBytes)
+{
+  std::vector<uint8_t> tape;
+  PoolStateWriter w(tape);
+  w.descriptorConstantProduct(997, 1000, 18, 6);
+  w.checkpointClmm(1, D("79228162514264337593543950336"), u256::pow10(22), {});
+  ConstantProductCurve seed(u256(1), u256(1), 1, 1);
+  auto conn = makeConnector(seed);
+  PoolStateReplay replay(conn);
+  EXPECT_THROW(replay.run(tape), std::runtime_error);
+  EXPECT_EQ(replay.curve(), nullptr);
+}
+
+// Several venues share the same wire format. Exercise each descriptor against
+// every checkpoint shape, including records that have a valid but shorter prefix.
+TEST(PoolStateTapeTest, CheckpointShapesAndRecordLengths)
+{
+  using Record = std::vector<uint8_t>;
+  Record cp, ray, uni, orca, clmm, stable, weighted, crypto, meteora;
+  const auto unit = u256::pow10(18);
+  PoolStateWriter(cp).descriptorConstantProduct(997, 1000, 18, 18);
+  PoolStateWriter(ray).descriptorRaydiumCp(2500, 0, true, 18, 18);
+  PoolStateWriter(uni).descriptorClmm(PoolVenue::UniswapV3, 3000, 18, 18);
+  PoolStateWriter(orca).descriptorClmm(PoolVenue::OrcaWhirlpool, 3000, 18, 18);
+  PoolStateWriter(clmm).descriptorClmm(PoolVenue::RaydiumClmm, 3000, 18, 18);
+  PoolStateWriter(stable).descriptorStableSwap({unit, unit}, 4000, u256(1500000), 18, 18);
+  PoolStateWriter(weighted).descriptorWeighted({unit, unit}, {unit / u256(2), unit / u256(2)},
+                                               u256::pow10(16), 18, 18);
+  PoolStateWriter(crypto).descriptorCryptoswap({u256::pow10(12), u256::pow10(10), u256(1)},
+                                               1707629, D("11809167828997"), u256(3000000),
+                                               u256(30000000), D("500000000000000"), 6, 8);
+  PoolStateWriter(meteora).descriptorDlmm(10, DlmmFeeParams{}, 9, 9);
+
+  Record reserves, ticks, balances, scale, bins;
+  PoolStateWriter(reserves).checkpoint(1, unit, unit);
+  PoolStateWriter(ticks).checkpointClmm(1, D("79228162514264337593543950336"), unit,
+                                        {{D("71305346262837903834189555302"), i256(1)}});
+  PoolStateWriter(balances).checkpointBalances(1, {unit, unit});
+  PoolStateWriter(scale).checkpointCryptoswap(1, {D("3142759669571"), D("5014135703"), D("1929303558813993742375")},
+                                              {D("61120002629999063359445"), D("1581037626232863066025")});
+  PoolStateWriter(bins).checkpointDlmm(1, 0, 1, DlmmVolatility{}, {{0, unit, unit}});
+
+  constexpr std::size_t header = 1 + 8;
+  auto checkPrefixes = [](PoolStateReplay& replay, const Record& full)
+  {
+    for (std::size_t size = header; size < full.size(); ++size)
+    {
+      SCOPED_TRACE(size);
+      Record partial{full.front()};
+      pool_tape_detail::putU64(partial, size - header);
+      partial.insert(partial.end(), full.begin() + header, full.begin() + size);
+      EXPECT_THROW(replay.run(partial), std::runtime_error);
+    }
+  };
+
+  struct Venue
+  {
+    const Record& descriptor;
+    const Record& checkpoint;
+  };
+  const Venue venues[] = {
+      {cp, reserves},
+      {ray, reserves},
+      {uni, ticks},
+      {orca, ticks},
+      {clmm, ticks},
+      {stable, balances},
+      {weighted, balances},
+      {crypto, scale},
+      {meteora, bins},
+  };
+  for (const auto& venue : venues)
+  {
+    SCOPED_TRACE(static_cast<int>(venue.descriptor[header]));
+    ConstantProductCurve seed(unit, unit, 1, 1);
+    AmmDexConnector conn("amm", SymbolId{1}, seed, 0, 1, 18, 18, 0, u256(1));
+    PoolStateReplay replay(conn);
+    checkPrefixes(replay, venue.descriptor);
+    replay.run(venue.descriptor);
+    checkPrefixes(replay, venue.checkpoint);
+    for (std::size_t cut = 1; cut < venue.checkpoint.size(); ++cut)
+    {
+      SCOPED_TRACE(cut);
+      Record truncated(venue.checkpoint.begin(), venue.checkpoint.begin() + cut);
+      EXPECT_THROW(replay.run(truncated), std::runtime_error);
+    }
+    for (const auto* record : {&reserves, &ticks, &balances, &scale, &bins})
+    {
+      if (record != &venue.checkpoint)
+      {
+        EXPECT_THROW(replay.run(*record), std::runtime_error);
+      }
+    }
+    EXPECT_EQ(replay.curve(), nullptr);
+    EXPECT_NO_THROW(replay.run(venue.checkpoint));
+    EXPECT_NE(replay.curve(), nullptr);
+  }
+}
+
+TEST(PoolStateTapeTest, DescriptorExtensionsAndUnknownVenues)
+{
+  std::vector<uint8_t> tape;
+  PoolStateWriter w(tape);
+  w.descriptorConstantProduct(997, 1000, 18, 18);
+  ++tape[8];  // Extend this short descriptor by one byte.
+  tape.push_back(1);
+  w.checkpoint(1, u256::pow10(18), u256::pow10(18));
+  ConstantProductCurve seed(u256(1), u256(1), 1, 1);
+  auto conn = makeConnector(seed);
+  PoolStateReplay replay(conn);
+  EXPECT_NO_THROW(replay.run(tape));
+  tape[9] = 99;
+  EXPECT_THROW(replay.run(tape), std::runtime_error);
+}
+
+TEST(PoolStateTapeTest, RejectsInconsistentBalanceCount)
+{
+  std::vector<uint8_t> tape;
+  PoolStateWriter w(tape);
+  const auto unit = u256::pow10(18);
+  w.descriptorStableSwap({unit, unit, unit}, 4000, u256(1500000), 18, 18);
+  w.checkpointBalances(1, {unit, unit});
+  ConstantProductCurve seed(unit, unit, 1, 1);
+  auto conn = makeConnector(seed);
+  PoolStateReplay replay(conn);
+  EXPECT_THROW(replay.run(tape), std::runtime_error);
+  EXPECT_EQ(replay.curve(), nullptr);
+}
+
+TEST(PoolStateTapeTest, CountsEarlySwapsAndRejectsBadPairs)
+{
+  std::vector<uint8_t> tape;
+  PoolStateWriter w(tape);
+  const auto unit = u256::pow10(18);
+  w.descriptorConstantProduct(997, 1000, 18, 18);
+  w.swap(1, true, u256(1));
+  w.checkpoint(2, unit, unit);
+  ConstantProductCurve seed(unit, unit, 1, 1);
+  AmmDexConnector bad("amm", SymbolId{1}, seed, 0, 2, 18, 18, 1, unit);
+  EXPECT_THROW(PoolStateReplay(bad).run(tape), std::invalid_argument);
+  auto conn = makeConnector(seed);
+  PoolStateReplay replay(conn);
+  replay.run(tape);
+  EXPECT_EQ(replay.skippedCount(), 1u);
+  tape.clear();
+  w.swapN(3, 1, 1, u256(1));
+  EXPECT_THROW(replay.run(tape), std::invalid_argument);
+  tape.clear();
+  w.swapN(4, 2, 0, u256(1));
+  EXPECT_THROW(replay.run(tape), std::invalid_argument);
+  tape.clear();
+  w.swap(5, true, u256(1));
+  --tape[8];
+  tape.pop_back();
+  EXPECT_THROW(replay.run(tape), std::runtime_error);
+  EXPECT_EQ(replay.curve()->balances(), (std::vector<u256>{unit, unit}));
+}
+
 }  // namespace
