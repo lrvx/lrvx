@@ -205,9 +205,9 @@ TEST(OptionExerciseTest, EarlyExerciseBoundary)
 // to exactly the strike (a NaN fallback), so this engine marked EVERY ATM/ITM
 // American option -- call or put -- for immediate exercise, discarding the
 // entire remaining time value on the position. A call must never be exercised
-// early when carry >= rate (holding costs nothing extra), and a put's exercise
-// boundary must be a genuine, deep-ITM threshold rather than "anything at or
-// below the strike".
+// early when carry >= rate (holding costs nothing extra), and a put must never be
+// exercised early when rate <= 0 and carry <= 0 (the strike received earlier earns
+// nothing).
 TEST(OptionExerciseTest, CryptoDefaultRateDoesNotForceExerciseAtTheMoney)
 {
   SymbolRegistry reg;
@@ -224,9 +224,9 @@ TEST(OptionExerciseTest, CryptoDefaultRateDoesNotForceExerciseAtTheMoney)
         << "spot=" << spot;
   }
 
-  // A put is only worth exercising deep in the money (well below the strike),
-  // not merely at or slightly below it.
+  // Neither does a put when rate <= 0 and carry <= 0: the strike received earlier
+  // earns nothing, however deep in the money the put is.
   EXPECT_FALSE(engine.isEarlyExerciseOptimal(put, /*spot=*/95.0, t, r, b, vol));
   EXPECT_FALSE(engine.isEarlyExerciseOptimal(put, /*spot=*/100.0, t, r, b, vol));
-  EXPECT_TRUE(engine.isEarlyExerciseOptimal(put, /*spot=*/15.0, t, r, b, vol));
+  EXPECT_FALSE(engine.isEarlyExerciseOptimal(put, /*spot=*/15.0, t, r, b, vol));
 }

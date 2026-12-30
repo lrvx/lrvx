@@ -2888,14 +2888,24 @@ class PyBacktestRunner
   }
 
   // Per-symbol slippage on the built-in simulator, the counterpart of
-  // SimulatedExecutor.set_symbol_slippage. The default model is the
-  // constructor's slippage_model.
+  // SimulatedExecutor.set_symbol_slippage, with the checks of the constructor's
+  // slippage arguments. The default model is the constructor's slippage_model.
   void set_symbol_slippage(uint32_t symbol, const std::string& model, int32_t ticks,
                            double tick_size, double bps, double impact)
   {
-    _runner->executor().setSymbolSlippage(
-        symbol, makePyProfile("BacktestRunner.set_symbol_slippage", model, ticks, tick_size,
-                              bps, impact));
+    const char* const where = "BacktestRunner.set_symbol_slippage";
+    const SlippageModel parsed =
+        makePyProfile(where, model, ticks, tick_size, bps, impact).model;
+    SlippageProfile profile;
+    try
+    {
+      profile = lrvx::checkedSlippageProfile(parsed, ticks, tick_size, bps, impact);
+    }
+    catch (const std::invalid_argument& e)
+    {
+      throw lrvx::LrvxError("E_VAL_002", std::string(where) + ": " + e.what());
+    }
+    _runner->executor().setSymbolSlippage(symbol, profile);
   }
 
  private:
@@ -4085,7 +4095,8 @@ inline void bindStrategy(py::module_& m)
       .def("set_symbol_slippage", [](PyBacktestRunner& r, py::object sym, const std::string& model, int32_t ticks, double tick_size, double bps, double impact)
            { r.set_symbol_slippage(symId(sym, r.registry()), model, ticks, tick_size, bps, impact); }, py::arg("symbol"), py::arg("model"), py::arg("ticks") = 0, py::arg("tick_size") = 0.0, py::arg("bps") = 0.0, py::arg("impact") = 0.0,
            "Per-symbol slippage on the built-in simulator; the constructor's slippage_model "
-           "is the default for every other symbol.")
+           "is the default for every other symbol. A model without its own parameter, or with "
+           "one it does not read, raises LrvxError E_VAL_002, as in the constructor.")
       .def("equity_curve", &PyBacktestRunner::equity_curve,
            "Return the equity curve from the most recent run as a dict of "
            "numpy arrays (timestamp_ns, equity, drawdown_pct).")

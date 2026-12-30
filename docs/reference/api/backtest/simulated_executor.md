@@ -94,7 +94,10 @@ A single call submits the entry leg and arms a take-profit plus stop pair on ent
 runs the state machine: what one child trades comes off the other, which reports it with `REPLACED`; the
 child that closes the position cancels the other and what is left of the entry; and cancelling the bracket
 cancels every still-live leg. See [Submit a native bracket order](../../../how-to/bracket-orders.md). Order ids are derived from the bracket id — `entry = bracketId * 3 + 0`,
-`tp = bracketId * 3 + 1`, `stop = bracketId * 3 + 2`.
+`tp = bracketId * 3 + 1`, `stop = bracketId * 3 + 2`. All three are taken from the submit on. When one
+of them belongs to a live order the bracket is refused as a whole: the entry is `REJECTED` with
+`duplicate_order_id` and nothing is placed. An entry that ends before the exits were armed ends the
+bracket as `CANCELED`.
 
 ```cpp
 void submitBracket(const BracketOrder& bracket);
@@ -395,7 +398,8 @@ the replacement's trigger, limit and quantity. The replacement must keep the ord
 (`replace_changes_order_type` otherwise). For a trailing stop a non-zero `triggerPrice` on the
 replacement becomes the current trigger, and trailing continues from there. `replaceOrder` on an id
 that is neither resting nor waiting emits `REPLACE_REJECTED` with `unknown_order`: `order.id` is the
-id that was asked for, `newOrder` the replacement.
+id that was asked for, `newOrder` the replacement. A replacement under a new id that belongs to
+another live order is refused with `duplicate_order_id`.
 
 A trailing stop is bounded by its moving trigger, which is written onto the order as it fires, so
 the `TRIGGERED` event reports the arming price. A stop-limit is additionally capped by its own limit;
@@ -418,7 +422,9 @@ executor.submitOCO(params);
 ```
 
 When one order ends, by a fill, a cancel or its GTD time, the other is canceled right after it, also
-when it is still on its way to the venue. A rejected one leaves the other in place.
+when it is still on its way to the venue. A rejected one leaves the other in place. The two need ids of
+their own: if they share one, or if one belongs to a live order, both are `REJECTED` with
+`duplicate_order_id`.
 
 ### Trailing stop
 
@@ -517,10 +523,20 @@ seeds, so a repeated run repeats. `BacktestRunner` calls it at the start of ever
 | `PARTIALLY_FILLED` | Partial execution (common with queue simulation) |
 | `CANCELED` | Order canceled |
 | `REPLACED` | Order modified |
-| `REJECTED` | Order refused; `rejectReason` says why (for example `price_off_tick`, `quantity_off_lot`, `reduce_only`) |
-| `REPLACE_REJECTED` | Replace refused; the original order is unchanged. `rejectReason` says why (`price_off_tick`, `trigger_off_tick`, `quantity_off_lot`, `unknown_order`, `replace_changes_order_type`, `late_replace_after_fill`, `late_replace_after_trigger`) |
+| `REJECTED` | Order refused; `rejectReason` says why (for example `price_off_tick`, `quantity_off_lot`, `reduce_only`, `duplicate_order_id`) |
+| `REPLACE_REJECTED` | Replace refused; the original order is unchanged. `rejectReason` says why (`price_off_tick`, `trigger_off_tick`, `quantity_off_lot`, `unknown_order`, `duplicate_order_id`, `replace_changes_order_type`, `late_replace_after_fill`, `late_replace_after_trigger`) |
 
 Trailing stop updates emit `TRAILING_UPDATED` events with the new trigger price.
+
+An order id names one live order. A submit under the id of an order that is still live, waiting for
+its trigger or for its ack is `REJECTED` with `duplicate_order_id`, and the first order works on as it
+was: the event carries the id of both, so read `rejectReason` before you take it for the end of that
+order. An order sent from a bar handler takes its id at once, so a second one under the same id is
+refused before the bar is over.
+
+The id is free again with the last event of the order: a handler of `FILLED`, `CANCELED`, `REJECTED` or
+`EXPIRED` can already submit a new order under it. If a handler throws while its order is not in the
+book, before `ACCEPTED` for example, the order is dropped and its id is free.
 
 ## Market state
 

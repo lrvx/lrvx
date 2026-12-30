@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from operator import index
 from typing import Any, Deque, List, Optional, Sequence
 
 
@@ -91,14 +92,20 @@ def _drain_pending(native: Any, queue: Deque[ChildOrder], executor: Any,
 
 class _AlgoBase:
     """Common Python facade. Subclasses build the native engine
-    object in __init__ and route step / fills / observed volume."""
+    object in __init__ and route step / fills / observed volume.
+
+    Child orders are numbered from ``first_order_id`` up. Algos that share an
+    executor need ranges that do not overlap."""
 
     side: str
     symbol: int
+    first_order_id: int
     _native: Any
 
-    def __init__(self) -> None:
+    def __init__(self, first_order_id: int) -> None:
         self._queued: Deque[ChildOrder] = deque()
+        self.first_order_id = index(first_order_id)
+        _validate_positive("first_order_id", self.first_order_id)
 
     @property
     def submitted_qty(self) -> float:
@@ -143,9 +150,10 @@ class TWAPExecutor(_AlgoBase):
         duration_ns: int = 0,
         slice_count: int = 0,
         start_time_ns: int = 0,
+        first_order_id: int = 1,
     ) -> None:
         from lrvx._lrvx import _TWAPExecutorNative  # type: ignore[attr-defined]
-        super().__init__()
+        super().__init__(first_order_id)
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -163,6 +171,7 @@ class TWAPExecutor(_AlgoBase):
             duration_ns=self.duration_ns,
             slice_count=self.slice_count,
             start_time_ns=self.start_time_ns,
+            first_order_id=self.first_order_id,
         )
 
     @property
@@ -183,9 +192,10 @@ class VWAPExecutor(_AlgoBase):
         type: str = "market",
         price: float = 0.0,
         volume_curve: Optional[Sequence[tuple]] = None,
+        first_order_id: int = 1,
     ) -> None:
         from lrvx._lrvx import _VWAPExecutorNative  # type: ignore[attr-defined]
-        super().__init__()
+        super().__init__(first_order_id)
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -199,6 +209,7 @@ class VWAPExecutor(_AlgoBase):
             type=_type_enum(self.type),
             limit_price=self.price,
             volume_curve=[(int(ts), float(v)) for ts, v in self.volume_curve],
+            first_order_id=self.first_order_id,
         )
 
 
@@ -211,9 +222,10 @@ class IcebergExecutor(_AlgoBase):
         type: str = "market",
         price: float = 0.0,
         visible_qty: float = 0.0,
+        first_order_id: int = 1,
     ) -> None:
         from lrvx._lrvx import _IcebergExecutorNative  # type: ignore[attr-defined]
-        super().__init__()
+        super().__init__(first_order_id)
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -227,6 +239,7 @@ class IcebergExecutor(_AlgoBase):
             type=_type_enum(self.type),
             limit_price=self.price,
             visible_qty=self.visible_qty,
+            first_order_id=self.first_order_id,
         )
 
 
@@ -240,9 +253,10 @@ class POVExecutor(_AlgoBase):
         price: float = 0.0,
         participation_rate: float = 0.0,
         min_slice_qty: float = 0.0,
+        first_order_id: int = 1,
     ) -> None:
         from lrvx._lrvx import _POVExecutorNative  # type: ignore[attr-defined]
-        super().__init__()
+        super().__init__(first_order_id)
         self.target_qty = float(target_qty)
         self.side = _validate_side(side)
         self.symbol = int(symbol)
@@ -258,6 +272,7 @@ class POVExecutor(_AlgoBase):
             limit_price=self.price,
             participation_rate=self.participation_rate,
             min_slice_qty=self.min_slice_qty,
+            first_order_id=self.first_order_id,
         )
 
     def observe_volume(self, qty: float) -> None:

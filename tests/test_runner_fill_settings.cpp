@@ -74,6 +74,37 @@ TEST(RunnerFillSettings, EachSlippageModelWritesItsOwnParameters)
   EXPECT_EQ(cfg.defaultSlippage.bps, 0.0);
 }
 
+TEST(RunnerFillSettings, ACheckedProfileNamesTheFieldsAsTheCallerSpellsThem)
+{
+  const SlippageProfile bps =
+      checkedSlippageProfile(SlippageModel::FIXED_BPS, 0, 0.0, 2.5, 0.0);
+  EXPECT_EQ(bps.model, SlippageModel::FIXED_BPS);
+  EXPECT_EQ(bps.bps, 2.5);
+  EXPECT_EQ(checkedSlippageProfile(SlippageModel::NONE, 0, 0.0, 0.0, 0.0).model,
+            SlippageModel::NONE);
+
+  const auto refusal = [](SlippageModel model, int32_t ticks, double tickSize, double bps,
+                          double impact, const std::string& prefix) -> std::string
+  {
+    try
+    {
+      checkedSlippageProfile(model, ticks, tickSize, bps, impact, prefix);
+    }
+    catch (const std::invalid_argument& e)
+    {
+      return e.what();
+    }
+    return "accepted";
+  };
+  EXPECT_EQ(refusal(SlippageModel::FIXED_BPS, 5, 0.0, 1.0, 0.0, ""),
+            "ticks has no effect with model='fixed_bps'; leave it at 0 or pick the model that "
+            "reads it");
+  EXPECT_EQ(refusal(SlippageModel::FIXED_TICKS, 0, 0.5, 0.0, 0.0, "slippage_"),
+            "slippage_ticks must be positive with slippage_model='fixed_ticks', got 0");
+  EXPECT_EQ(refusal(SlippageModel::VOLUME_IMPACT, 0, 0.0, 0.0, 0.0, "").substr(0, 13),
+            "impact_coeff ");
+}
+
 TEST(RunnerFillSettings, AnyOneSettingMakesThemCustomized)
 {
   EXPECT_FALSE(RunnerFillSettings{}.customized());

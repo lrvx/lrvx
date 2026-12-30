@@ -58,19 +58,20 @@ _ORDER_SIGNALS = {
 }
 
 
-def _slippage_kwargs(model: str, **params: float) -> dict:
-    """Translate a friendly model name + params dict into the
-    ``lrvx.BacktestRunner`` slippage keywords."""
+def _slippage_kwargs(model: str, *, ticks: int = 0, tick_size: float = 0.0,
+                     bps: float = 0.0, impact_coeff: float = 0.0) -> dict:
+    """The ``lrvx.BacktestRunner`` slippage keywords for a model and its
+    parameters."""
     if model not in _SLIPPAGE_MODELS:
         raise ValueError(
             f"slippage model {model!r} not in {sorted(_SLIPPAGE_MODELS)}"
         )
     return {
         "slippage_model": model,
-        "slippage_ticks": int(params.get("ticks", 0)),
-        "slippage_tick_size": float(params.get("tick_size", 0.0)),
-        "slippage_bps": float(params.get("bps", 0.0)),
-        "slippage_impact_coeff": float(params.get("impact_coeff", 0.0)),
+        "slippage_ticks": int(ticks),
+        "slippage_tick_size": float(tick_size),
+        "slippage_bps": float(bps),
+        "slippage_impact_coeff": float(impact_coeff),
     }
 
 
@@ -129,8 +130,8 @@ class PaperBroker:
     stats: PaperBrokerStats = field(default_factory=PaperBrokerStats, init=False)
 
     def __post_init__(self) -> None:
-        # Validated here so a bad model fails at construction.
-        _slippage_kwargs(self.default_slippage_model, **self.default_slippage_params)
+        # Checked here so a bad model or parameter fails at construction.
+        self._checked_slippage(self.default_slippage_model, self.default_slippage_params)
 
     # ── Strategy ──────────────────────────────────────────────────────
 
@@ -196,18 +197,26 @@ class PaperBroker:
 
     # ── Slippage tuning ───────────────────────────────────────────────
 
+    def _checked_slippage(self, model: str, params: dict) -> dict:
+        """The runner's keywords for these settings; the runner's constructor
+        refuses a missing, wrong or unused parameter."""
+        kwargs = _slippage_kwargs(model, **params)
+        import lrvx
+        lrvx.BacktestRunner(self.registry, **kwargs)
+        return kwargs
+
     def set_default_slippage(self, model: str, **params: float) -> None:
         if self._started:
             raise RuntimeError(
                 "PaperBroker.set_default_slippage: set it before start(); "
                 "set_symbol_slippage works during the session"
             )
-        _slippage_kwargs(model, **params)
+        self._checked_slippage(model, params)
         self.default_slippage_model = model
         self.default_slippage_params = dict(params)
 
     def set_symbol_slippage(self, symbol_id: int, model: str, **params: float) -> None:
-        kw = _slippage_kwargs(model, **params)
+        kw = self._checked_slippage(model, params)
         args = (int(symbol_id), model, kw["slippage_ticks"], kw["slippage_tick_size"],
                 kw["slippage_bps"], kw["slippage_impact_coeff"])
         if self._started:

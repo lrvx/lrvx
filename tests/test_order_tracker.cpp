@@ -49,6 +49,25 @@ TEST(OrderTrackerTest, FillUpdatesQuantity)
   EXPECT_EQ(state->status, OrderEventStatus::FILLED);
 }
 
+// With LRVX_SCALE_CHECKS on, the sum of the fills asserts instead of saturating.
+#if !LRVX_SCALE_CHECKS
+TEST(OrderTrackerTest, FillsBeyondTheLargestQuantityFillTheOrder)
+{
+  OrderTracker tracker;
+  Order order;
+  order.id = 1;
+  order.quantity = Quantity::fromDouble(9e10);
+  tracker.onSubmitted(order, "xid");
+  tracker.onFilled(order.id, Quantity::fromDouble(5e10));
+  tracker.onFilled(order.id, Quantity::fromDouble(5e10));
+
+  const auto state = tracker.get(order.id);
+  ASSERT_TRUE(state.has_value());
+  EXPECT_GE(state->filled, order.quantity);
+  EXPECT_EQ(state->status, OrderEventStatus::FILLED);
+}
+#endif
+
 TEST(OrderTrackerTest, CancelAndReject)
 {
   OrderTracker tracker;

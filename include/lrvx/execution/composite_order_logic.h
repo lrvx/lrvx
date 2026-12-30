@@ -12,6 +12,8 @@
 #include "lrvx/execution/abstract_execution_listener.h"
 #include "lrvx/execution/abstract_executor.h"
 
+#include <cstdint>
+#include <optional>
 #include <unordered_map>
 
 namespace lrvx
@@ -27,20 +29,69 @@ class CompositeOrderLogic : public IOrderExecutionListener
   // Register OCO: when one fills/cancels, cancel the other
   void registerOCO(OrderId id1, OrderId id2)
   {
-    _ocoLinks[id1] = id2;
-    _ocoLinks[id2] = id1;
+    unlink(id1);
+    unlink(id2);
+    ++_lastPair;
+    _pairs[_lastPair] = {.first = id1, .second = id2};
+    _pairOf[id1] = _lastPair;
+    _pairOf[id2] = _lastPair;
   }
 
-  bool isLinked(OrderId id) const { return _ocoLinks.contains(id); }
+  bool isLinked(OrderId id) const { return _pairOf.contains(id); }
 
   // The order goes on under another id, and so does its link.
   void renameOrder(OrderId from, OrderId to)
   {
-    if (auto node = _ocoLinks.extract(from))
+    if (auto node = _pairOf.extract(from))
     {
-      _ocoLinks[node.mapped()] = to;
-      _ocoLinks[to] = node.mapped();
+      Pair& pair = _pairs[node.mapped()];
+      (pair.first == from ? pair.first : pair.second) = to;
+      node.key() = to;
+      _pairOf.insert(std::move(node));
     }
+  }
+
+  // The order ends, and its id may name another order from here on. The pair
+  // itself lasts until endPair(): until then the other leg can still get a new
+  // id or end on its own. Empty when there is no other leg left.
+  std::optional<uint64_t> leavePair(OrderId id)
+  {
+    const auto leg = _pairOf.find(id);
+    if (leg == _pairOf.end())
+    {
+      return std::nullopt;
+    }
+    const uint64_t number = leg->second;
+    _pairOf.erase(leg);
+    Pair& pair = _pairs[number];
+    (pair.first == id ? pair.first : pair.second).reset();
+    if (!pair.first && !pair.second)
+    {
+      _pairs.erase(number);
+      return std::nullopt;
+    }
+    return number;
+  }
+
+  // The leg that is left of a pair, unless it has ended since.
+  std::optional<OrderId> endPair(uint64_t number)
+  {
+    const auto pair = _pairs.extract(number);
+    if (!pair)
+    {
+      return std::nullopt;
+    }
+    const std::optional<OrderId> left =
+        pair.mapped().first ? pair.mapped().first : pair.mapped().second;
+    _pairOf.erase(*left);
+    return left;
+  }
+
+  // The order is no longer a leg of anything, and the other leg works on alone.
+  std::optional<OrderId> unlink(OrderId id)
+  {
+    const std::optional<uint64_t> pair = leavePair(id);
+    return pair ? endPair(*pair) : std::nullopt;
   }
 
   void onOrderFilled(const Order& order) override { handleOCO(order.id); }
@@ -50,24 +101,24 @@ class CompositeOrderLogic : public IOrderExecutionListener
  private:
   void handleOCO(OrderId orderId)
   {
-    auto ocoIt = _ocoLinks.find(orderId);
-    if (ocoIt != _ocoLinks.end())
+    // The pair is over before the cancel goes out, which avoids recursion.
+    if (const std::optional<OrderId> linked = unlink(orderId); linked && _executor)
     {
-      OrderId linkedId = ocoIt->second;
-
-      // Remove both links before canceling to avoid recursion
-      _ocoLinks.erase(orderId);
-      _ocoLinks.erase(linkedId);
-
-      if (_executor)
-      {
-        _executor->cancelOrder(linkedId);
-      }
+      _executor->cancelOrder(*linked);
     }
   }
 
+  // A leg that has ended is empty.
+  struct Pair
+  {
+    std::optional<OrderId> first;
+    std::optional<OrderId> second;
+  };
+
   IOrderExecutor* _executor{nullptr};
-  std::unordered_map<OrderId, OrderId> _ocoLinks;
+  uint64_t _lastPair{0};
+  std::unordered_map<OrderId, uint64_t> _pairOf;
+  std::unordered_map<uint64_t, Pair> _pairs;
 };
 
 }  // namespace lrvx

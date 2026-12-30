@@ -47,11 +47,14 @@ struct ChildOrder
 // `_pending` from `step(now_ns)`. The binding caller reads `pending`,
 // dispatches to its own executor, then calls `clearPending()` before
 // the next step.
+//
+// Child orders are numbered from `first_order_id` up. Algos that share an
+// executor need ranges that do not overlap.
 class ExecutionAlgo
 {
  public:
   ExecutionAlgo(double target_qty, Side side, uint32_t symbol,
-                OrderType type, double limit_price);
+                OrderType type, double limit_price, uint64_t first_order_id = 1);
   virtual ~ExecutionAlgo() = default;
 
   virtual void step(int64_t now_ns) = 0;
@@ -82,7 +85,7 @@ class ExecutionAlgo
   uint32_t _symbol;
   OrderType _type;
   double _limit_price;
-  uint64_t _next_order_id{1};
+  uint64_t _next_order_id;
   double _submitted_qty{0.0};
   double _filled_qty{0.0};
   std::vector<ChildOrder> _pending;
@@ -97,7 +100,7 @@ class TWAPExecutor final : public ExecutionAlgo
   TWAPExecutor(double target_qty, Side side, uint32_t symbol,
                OrderType type, double limit_price,
                int64_t duration_ns, uint32_t slice_count,
-               int64_t start_time_ns);
+               int64_t start_time_ns, uint64_t first_order_id = 1);
 
   void step(int64_t now_ns) override;
 
@@ -122,7 +125,8 @@ class VWAPExecutor final : public ExecutionAlgo
  public:
   VWAPExecutor(double target_qty, Side side, uint32_t symbol,
                OrderType type, double limit_price,
-               std::vector<std::pair<int64_t, double>> volume_curve);
+               std::vector<std::pair<int64_t, double>> volume_curve,
+               uint64_t first_order_id = 1);
 
   void step(int64_t now_ns) override;
 
@@ -137,7 +141,7 @@ class IcebergExecutor final : public ExecutionAlgo
  public:
   IcebergExecutor(double target_qty, Side side, uint32_t symbol,
                   OrderType type, double limit_price,
-                  double visible_qty);
+                  double visible_qty, uint64_t first_order_id = 1);
 
   void step(int64_t now_ns) override;
 
@@ -150,7 +154,8 @@ class POVExecutor final : public ExecutionAlgo
  public:
   POVExecutor(double target_qty, Side side, uint32_t symbol,
               OrderType type, double limit_price,
-              double participation_rate, double min_slice_qty);
+              double participation_rate, double min_slice_qty,
+              uint64_t first_order_id = 1);
 
   void step(int64_t now_ns) override;
   void observeVolume(double qty) override;

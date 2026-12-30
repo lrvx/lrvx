@@ -109,7 +109,7 @@ inline void bindPricing(py::module_& m)
       "Barone-Adesi-Whaley American price: European value plus a closed-form "
       "early-exercise premium. Cheaper than a fine tree, so preferred for greeks "
       "via finite differences. An American call with carry>=rate collapses to the "
-      "European price.");
+      "European price, and so does a put with rate<=0 and carry<=0.");
 
   m.def(
       "greeks",

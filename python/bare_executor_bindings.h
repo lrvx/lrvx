@@ -37,6 +37,7 @@
 #include "lrvx/execution/order.h"
 #include "lrvx/execution/order_status_names.h"
 #include "order_type_bindings.h"
+#include "rate_limit_bindings.h"
 
 #include <cstdint>
 #include <string>
@@ -249,7 +250,13 @@ inline void bindBareExecutor(py::module_& m)
           "set_rate_limit_policy",
           [](lrvx::SimulatedExecutor& self, const lrvx::RateLimitPolicy& p)
           { self.setRateLimitPolicy(p); },
+          "Attach a rate limit. The executor works with a copy of the policy: "
+          "what is left of the limit is in `rate_limit_policy`.",
           py::arg("policy"))
+      .def_property_readonly(
+          "rate_limit_policy", &lrvx::rateLimitPolicyOf,
+          "The policy the executor charges its orders to, `None` without a "
+          "rate limit.")
       .def(
           "clear_rate_limit_policy",
           [](lrvx::SimulatedExecutor& self)
