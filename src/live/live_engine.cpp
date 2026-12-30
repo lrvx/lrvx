@@ -102,13 +102,13 @@ struct LiveEngine::Buses
   std::atomic<uint64_t> run{0};
 
   // Holds an order event back until consumer `index` has been handed the
-  // market data published before the event was reported. A bus that is not
-  // running or whose consumer has failed is not waited for.
+  // market data published before the event was reported. A consumer that failed
+  // is not waited for. The buses run: stop() ends them after the order events.
   void awaitMarketData(uint32_t index, const std::array<int64_t, 3>& head) const
   {
     const auto passed = [index](const auto& bus, int64_t seq)
     {
-      return !bus.running() || bus.consumerFailed(index) || bus.consumedThrough(index) >= seq;
+      return bus.consumerFailed(index) || bus.consumedThrough(index) >= seq;
     };
     BusyBackoff backoff;
     while (!(passed(trades, head[0]) && passed(books, head[1]) && passed(bars, head[2])))

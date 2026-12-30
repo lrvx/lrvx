@@ -683,15 +683,14 @@ TEST(LiveEngine, PartsReplacedWhileAStopWaitsForACallbackAreEachStartedAndStoppe
             (Lines{"executor start", "recorder start", "recorder stop", "executor stop"}));
 }
 
-// The first stop delivers the order event, which waits for the trades ahead of
-// it. The second one finds the order events taken care of and ends the trade
-// bus, with most of those trades still on it.
-TEST(LiveEngine, AnOrderEventDoesNotWaitForTradesThatASecondStopDropped)
+// The first stop waits for the callback in progress. The second one returns at
+// once and ends no bus: the trades ahead of the order event still arrive.
+TEST(LiveEngine, AStopDuringAnotherOneDropsNoTradeAheadOfAnOrderEvent)
 {
   constexpr size_t kQueued = config::DEFAULT_EVENTBUS_CAPACITY;
   HeldCall firstTrade;
   std::atomic<size_t> trades{0};
-  std::atomic<int> orderEvents{0};
+  std::vector<size_t> tradesBeforeOrderEvent;
   HookedStrategy strategy(1);
   strategy.whenTrade = [&](const TradeEvent&)
   {
@@ -701,7 +700,7 @@ TEST(LiveEngine, AnOrderEventDoesNotWaitForTradesThatASecondStopDropped)
     }
   };
   strategy.whenOrder = [&](const OrderEvent&)
-  { ++orderEvents; };
+  { tradesBeforeOrderEvent.push_back(trades.load()); };
   LiveEngine engine;
   engine.addStrategy(strategy);
   engine.start();
@@ -715,14 +714,12 @@ TEST(LiveEngine, AnOrderEventDoesNotWaitForTradesThatASecondStopDropped)
   auto firstStop = beginStop(engine);
   auto secondStop = std::async(std::launch::async, [&]
                                { engine.stop(); });
-  // The bus is full, so this returns once the bus has stopped.
-  engine.publishTrade(tradeAt(kSymbol, 100.0));
+  expectReturns(secondStop);
+  EXPECT_EQ(trades.load(), 1u);
   firstTrade.release();
   expectReturns(firstStop);
-  expectReturns(secondStop);
 
-  EXPECT_EQ(orderEvents.load(), 1);
-  EXPECT_LT(trades.load(), kQueued);
+  EXPECT_EQ(tradesBeforeOrderEvent, std::vector<size_t>{kQueued});
 }
 
 TEST(LiveEngine, AnOrderEventIsHandledOnTheReportingThreadWhileTheEngineDoesNotRun)
