@@ -176,8 +176,7 @@ def fix_invalid_annotations(text: str, *, rel: Path | None = None) -> str:
         # This file's own fully-qualified module name IS
         # `lrvx._lrvx` -- stubgen occasionally qualifies a type
         # this fully even for a class defined earlier in this very
-        # file (seen on `ReplaySource.next() -> lrvx._lrvx.
-        # ReplayEvent | None`), and nothing in the file ever imports
+        # file, and nothing in the file ever imports
         # the top-level `lrvx` package to make that name resolve,
         # so mypy reports "Name lrvx is not defined". Every such
         # reference is self-referential by construction, so dropping

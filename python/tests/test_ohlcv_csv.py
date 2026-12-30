@@ -1,5 +1,5 @@
-"""Feed the same files to every CSV reader in Python; tests/test_capi_contract.cpp
-feeds them to the C API. No live data or network access needed.
+"""Feed the same files to every CSV reader in Python. No live data or network
+access needed.
 """
 
 from pathlib import Path
@@ -26,7 +26,7 @@ def files(tmp_path_factory):
         header = "timestamp,open,high,low,close" + ("" if expected == "five" else ",volume")
         eol = "\r\n" if expected == "ok" else "\n"
         # Keep every test row at line 5, even for the five-column header.
-        # Extra columns are allowed. The C API also checks an all-five file.
+        # Extra columns are allowed.
         path.write_bytes((eol.join([
             header, "1700000000,100,101,99,100,5", "",
             "1700000060,101,102,100,101,5", row,
@@ -93,6 +93,33 @@ def test_csv_timestamp_unit_follows_the_magnitude(tmp_path, raw, ns):
     engine = lrvx.Engine()
     engine.load_csv(str(path), "BTCUSDT")
     assert engine.ts("BTCUSDT").tolist() == [ns]
+
+
+@pytest.mark.parametrize("reader", ["engine", "runner", "walk_forward"])
+def test_csv_that_cannot_be_opened_is_named(tmp_path, reader):
+    path = str(tmp_path / "no_such.csv")
+    registry = lrvx.SymbolRegistry()
+    symbol = registry.add_symbol("exchange", "BTCUSDT", 0.01)
+    made = []
+
+    def strategy(fold):
+        made.append(fold)
+        return lrvx.Strategy([symbol])
+
+    if reader == "engine":
+        load = lrvx.Engine().load_csv
+    elif reader == "runner":
+        runner = lrvx.BacktestRunner(registry)
+        runner.set_strategy(lrvx.Strategy([symbol]))
+        load = runner.run_csv
+    else:
+        walk = lrvx.WalkForwardRunner(registry, mode="sliding", train_size=2, test_size=2)
+        walk.set_strategy_factory(strategy)
+        load = walk.run_csv
+    with pytest.raises(lrvx.LrvxError) as exc:
+        load(path, "BTCUSDT")
+    assert f"cannot open '{path}'" in str(exc.value)
+    assert made == []
 
 
 @pytest.mark.parametrize("reader", ["engine", "runner", "walk_forward"])

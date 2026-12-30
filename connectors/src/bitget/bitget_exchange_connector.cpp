@@ -922,7 +922,25 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
           }
           ev.order.id = static_cast<OrderId>(*coidOpt);
         }
+        const auto text = [&d](std::string_view key) -> std::string_view
+        {
+          std::string_view value;
+          return d[key].get_string().get(value) ? std::string_view{} : value;
+        };
         ev.order.side = d["side"].get_string().value() == "buy" ? Side::BUY : Side::SELL;
+        if (text("posMode") == "hedge_mode")
+        {
+          // Here the venue's side is the side of the position, and tradeSide
+          // says what the order does to it: open, close, or a forced close such
+          // as burst_close_long. Order::side is the side of the trade.
+          const std::string_view posSide = text("posSide");
+          const bool isLong =
+              posSide == "long" || (posSide != "short" && ev.order.side == Side::BUY);
+          const bool closes = text("tradeSide").find("close") != std::string_view::npos;
+          ev.order.side = isLong != closes ? Side::BUY : Side::SELL;
+          ev.order.flags.reduceOnly = closes ? 1 : 0;
+          ev.order.flags.holdSide = static_cast<uint8_t>(isLong ? HoldSide::Long : HoldSide::Short);
+        }
 
         auto priceOpt = util::parsePrice(d["price"].get_string().value());
         auto qtyOpt = util::parseQty(d["size"].get_string().value());

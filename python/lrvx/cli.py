@@ -31,6 +31,7 @@ as ``__PROJECT_SLUG__/`` so it lands at e.g. ``my_indicators/`` for
 from __future__ import annotations
 
 import argparse
+import keyword
 import math
 import re
 import shutil
@@ -46,6 +47,35 @@ _TAPE_SUFFIXES = (".lrvx", ".floxlog")
 _RUN_SUFFIXES = (".lrvxrun", ".floxrun")
 
 
+# ── Error reporting ────────────────────────────────────────────────────
+
+
+def _describe_error(exc: BaseException, path: Any) -> str:
+    """``<what is wrong>: <path>`` on one line, for a file that cannot be
+    read or written. ``path`` is what the user passed; it is added when the
+    error does not name a file itself."""
+    if isinstance(exc, OSError) and exc.strerror:
+        name = exc.filename if exc.filename is not None else path
+        return f"{exc.strerror}: {name}"
+    text = " ".join(str(exc).split())
+    if text in ("", str(path)):
+        text = "file not found" if isinstance(exc, FileNotFoundError) else type(exc).__name__
+    if path is None or str(path) in text:
+        return text
+    return f"{text}: {path}"
+
+
+def _raised_in_strategy(exc: BaseException) -> bool:
+    """Whether the code of a bundled strategy was running when ``exc`` was
+    raised: such an error keeps its traceback."""
+    tb = exc.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_globals.get("__name__") == "lrvx_bundle_strategy":
+            return True
+        tb = tb.tb_next
+    return False
+
+
 # ── Template helpers ───────────────────────────────────────────────────
 
 
@@ -53,6 +83,22 @@ def _slug(name: str) -> str:
     """Lower-snake-case slug from a project name."""
     s = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_")
     return s.lower().replace("-", "_") or "project"
+
+
+def _package_name_problem(name: str) -> Optional[str]:
+    """Why the package name made from ``name`` cannot be used, or None."""
+    slug = _slug(name)
+    if slug == "lrvx":
+        problem = "would hide the lrvx library itself"
+    elif keyword.iskeyword(slug):
+        problem = "is a Python keyword"
+    elif not slug.isidentifier():
+        problem = "is not a valid Python name"
+    else:
+        return None
+    other = "my-" + slug.replace("_", "-")
+    return (f"cannot use the name '{name}': its package name '{slug}' {problem}. "
+            f"Try '{other}'.")
 
 
 def _templates_root():
@@ -137,12 +183,21 @@ def cmd_new(args: argparse.Namespace) -> int:
     project_name: str = args.name
     template: str = args.template
 
+    problem = _package_name_problem(project_name)
+    if problem is not None:
+        print(f"lrvx new: {problem}", file=sys.stderr)
+        return 1
+
     if args.here:
         dest = Path.cwd()
     else:
         dest = Path.cwd() / project_name
 
-    rc = _copy_template(template, dest, project_name)
+    try:
+        rc = _copy_template(template, dest, project_name)
+    except OSError as exc:
+        print(f"lrvx new: {_describe_error(exc, dest)}", file=sys.stderr)
+        return 1
     if rc != 0:
         return rc
 
@@ -194,6 +249,22 @@ def _read_report_json(filename: str, name: str, *, columns: bool = False) -> dic
     return data
 
 
+def _bad_report_input(render, stats: dict[str, Any], equity: Optional[dict[str, Any]],
+                      args: argparse.Namespace) -> tuple[str, str]:
+    """The input, and its file, whose values the report cannot be made from."""
+    alone = [("stats", args.stats, None)]
+    if equity:
+        # The equity chart also draws a value of the stats.
+        alone = [("stats", args.stats, {"equity": [0.0]}),
+                 ("equity", args.equity, equity)]
+    for name, filename, curve in alone:
+        try:
+            render(stats, equity_curve=curve)
+        except (TypeError, ValueError, IndexError):
+            return name, filename
+    return "trades", args.trades
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from . import report as report_mod
 
@@ -205,15 +276,26 @@ def cmd_report(args: argparse.Namespace) -> int:
         print(f"lrvx report: {exc}", file=sys.stderr)
         return 1
 
+    try:
+        html = report_mod.render_html(
+            stats,
+            equity_curve=equity,
+            trades=trades,
+            title=args.title or "lrvx backtest report",
+            subtitle=args.subtitle or "",
+        )
+    except (TypeError, ValueError, IndexError) as exc:
+        name, filename = _bad_report_input(report_mod.render_html, stats, equity, args)
+        print(f"lrvx report: wrong values in the {name} file ({exc}): {filename}",
+              file=sys.stderr)
+        return 1
     out = Path(args.output)
-    report_mod.write_html(
-        out,
-        stats=stats,
-        equity_curve=equity,
-        trades=trades,
-        title=args.title or "lrvx backtest report",
-        subtitle=args.subtitle or "",
-    )
+    try:
+        out.write_text(html, encoding="utf-8")
+    except OSError as exc:
+        print(f"lrvx report: cannot write the report: {_describe_error(exc, out)}",
+              file=sys.stderr)
+        return 1
     print(f"wrote {out}")
     return 0
 
@@ -456,6 +538,32 @@ def _bundle_slippage_params(args: argparse.Namespace) -> Dict[str, Any]:
     return {key: int(size), "tick_size": float(tick)}
 
 
+def _bundle_errors() -> tuple:
+    """What a missing, unwritable or broken file raises in the bundle verbs.
+    The strategy can raise the same types: see :func:`_raised_in_strategy`."""
+    from . import bundle as bundle_mod
+    from ._lrvx import LrvxError
+
+    return (OSError, ImportError, ValueError, RuntimeError, LrvxError,
+            bundle_mod.BundleSecurityError, *_archive_errors())
+
+
+def _archive_errors() -> tuple:
+    """What opening a file that is no tar archive, or half of one, raises."""
+    import lzma
+    import tarfile
+    import zlib
+
+    return tarfile.TarError, EOFError, zlib.error, lzma.LZMAError
+
+
+def _describe_bundle_error(exc: BaseException, path: str) -> str:
+    if isinstance(exc, _archive_errors()):
+        # tarfile's own text lists every compression it tried, one per line.
+        return f"not a readable tar archive: {path}"
+    return _describe_error(exc, path)
+
+
 def cmd_bundle_pack(args: argparse.Namespace) -> int:
     from . import bundle as bundle_mod
 
@@ -478,9 +586,12 @@ def cmd_bundle_pack(args: argparse.Namespace) -> int:
             exchange=args.exchange,
             tick_size=None if args.tick_size is None else float(args.tick_size),
         )
-    except ValueError as exc:
-        print(f"lrvx bundle pack: {exc}", file=sys.stderr)
-        return 2
+    except _bundle_errors() as exc:
+        if _raised_in_strategy(exc):
+            raise
+        # No path is added: the message names its file, or is about an option.
+        print(f"lrvx bundle pack: {_describe_error(exc, None)}", file=sys.stderr)
+        return 2 if isinstance(exc, ValueError) else 1
     print(f"lrvx bundle pack: wrote {out}")
     return 0
 
@@ -490,10 +601,12 @@ def cmd_bundle_replay(args: argparse.Namespace) -> int:
 
     try:
         res = bundle_mod.replay_bundle(Path(args.path))
-    except (FileNotFoundError, ValueError, bundle_mod.BundleSecurityError) as exc:
+    except _bundle_errors() as exc:
+        if _raised_in_strategy(exc):
+            raise
         # Every sibling verb reports a bad path as a message; this one dumped
         # a raw traceback, which reads like a crash rather than bad input.
-        print(f"lrvx bundle replay: {exc}", file=sys.stderr)
+        print(f"lrvx bundle replay: {_describe_bundle_error(exc, args.path)}", file=sys.stderr)
         return 1
     print(f"lrvx bundle replay: {args.path}")
     print(f"  lrvx_version:           {res.manifest.get('lrvx_version')}")
@@ -511,8 +624,10 @@ def cmd_bundle_validate(args: argparse.Namespace) -> int:
 
     try:
         res = bundle_mod.validate_bundle(Path(args.path))
-    except (FileNotFoundError, ValueError, bundle_mod.BundleSecurityError) as exc:
-        print(f"lrvx bundle validate: {exc}", file=sys.stderr)
+    except _bundle_errors() as exc:
+        if _raised_in_strategy(exc):
+            raise
+        print(f"lrvx bundle validate: {_describe_bundle_error(exc, args.path)}", file=sys.stderr)
         return 1
     if res.matches:
         print(f"lrvx bundle validate: OK ({args.path}) — actual matches expected")
@@ -619,8 +734,7 @@ def cmd_tape_replay(args: argparse.Namespace) -> int:
     from . import tape as tape_mod
 
     p = Path(args.path).expanduser().resolve()
-    if not p.exists():
-        print(f"lrvx tape replay: path not found: {p}", file=sys.stderr)
+    if _report_invalid_tape_path("replay", p):
         return 1
 
     counter = [0]
@@ -763,8 +877,7 @@ def cmd_tape_view(args: argparse.Namespace) -> int:
     run_path: Optional[Path] = None
     for raw in args.paths:
         p = Path(raw).expanduser().resolve()
-        if not p.exists():
-            print(f"lrvx tape view: path not found: {p}", file=sys.stderr)
+        if _report_invalid_tape_path("view", p):
             return 1
         suffix = p.suffix.lower()
         if suffix in _TAPE_SUFFIXES or any(
@@ -838,17 +951,21 @@ def cmd_tape_view(args: argparse.Namespace) -> int:
 def _archive_command(label: str):
     """Report an import that cannot proceed (unknown CSV layout, a file
     with no parsable row, a day missing from the archive, a range with
-    no file at all, a failed download, a bad market or symbol) as one
-    line on stderr and exit 1, instead of a traceback. A range whose
-    ``--from`` is later than its ``--to`` exits 2."""
+    no file at all, a failed download, a bad market or symbol, a file that
+    cannot be read or written) as one line on stderr and exit 1, instead of
+    a traceback. A range whose ``--from`` is later than its ``--to`` exits
+    2."""
     def wrap(fn):
         def run(args: argparse.Namespace) -> int:
             try:
                 return fn(args)
-            except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            except (ValueError, OSError, RuntimeError) as exc:
                 from .archives import _range
 
-                print(f"lrvx archive {label}: {exc}", file=sys.stderr)
+                text = str(exc)
+                if isinstance(exc, OSError):
+                    text = _describe_error(exc, args.csv)
+                print(f"lrvx archive {label}: {text}", file=sys.stderr)
                 return 2 if isinstance(exc, _range.DateOrderError) else 1
         run.__name__ = fn.__name__
         run.__doc__ = fn.__doc__

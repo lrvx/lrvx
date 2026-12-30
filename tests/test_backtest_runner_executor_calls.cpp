@@ -191,6 +191,38 @@ TEST(BacktestRunnerExecutorCalls, ASignalThatAGateRefusesAsWellIsOneDropByTheGat
   }
 }
 
+TEST(BacktestRunnerExecutorCalls, BothLegsOfAnOcoAreSentOnTheTermsOfTheSignal)
+{
+  PartialExecutor executor({ExecutorCall::SubmitOco});
+  BacktestRunner runner;
+  runner.setExecutor(&executor);
+  Signal signal = ocoSell(kOco);
+  signal.timeInForce = TimeInForce::IOC;
+  signal.reduceOnly = true;
+  signal.postOnly = true;
+
+  runner.onSignal(signal);
+
+  ASSERT_EQ(executor.ocos.size(), 1u);
+  const auto& [first, second] = executor.ocos[0];
+  EXPECT_EQ(first.id, kOco);
+  EXPECT_NE(second.id, first.id);
+  EXPECT_EQ(first.price, price(110.0));
+  EXPECT_EQ(second.price, price(90.0));
+  for (const Order& leg : {first, second})
+  {
+    SCOPED_TRACE(leg.id == first.id ? "first leg" : "second leg");
+    EXPECT_EQ(leg.type, OrderType::LIMIT);
+    EXPECT_EQ(leg.triggerPrice, Price{});
+    EXPECT_EQ(leg.symbol, kSymbol);
+    EXPECT_EQ(leg.side, Side::SELL);
+    EXPECT_EQ(leg.quantity, kOne);
+    EXPECT_EQ(leg.timeInForce, TimeInForce::IOC);
+    EXPECT_TRUE(leg.flags.reduceOnly);
+    EXPECT_TRUE(leg.flags.postOnly);
+  }
+}
+
 TEST(BacktestRunnerExecutorCalls, ACancelAllIsSentAsACancelOfEachOrderOfTheSymbol)
 {
   constexpr SymbolId other = kSymbol + 1;

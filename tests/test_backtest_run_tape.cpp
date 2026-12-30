@@ -263,17 +263,49 @@ TEST(BacktestRunTape, CountsOptionQuoteAndPoolStateRecordsItDoesNotDeliver)
 
 TEST(BacktestRunTape, ThrowsOnMissingDirectory)
 {
-  SymbolRegistry reg;
-  SymbolId sym = addSymbol(reg, "BTCUSDT");
-  TradeCounter strat(1, std::vector<SymbolId>{sym}, reg);
-  BacktestRunner runner;
-  runner.setStrategy(&strat);
+  const auto td = std::filesystem::temp_directory_path() / "lrvx_run_tape_not_a_directory";
+  std::filesystem::remove_all(td);
+  const auto tape = td / "tape";
+  const auto missing = td / "missing";
+  const auto file = td / "file.lrvx";
+  std::filesystem::create_directories(tape);
+  std::ofstream(file) << "not a directory";
 
-  // The factory either returns nullptr (caught + thrown) or throws.
-  // Either way the call must not silently produce zero-trade stats.
-  auto missing = std::filesystem::temp_directory_path() / "lrvx_run_tape_does_not_exist";
-  std::filesystem::remove_all(missing);
-  EXPECT_ANY_THROW(runner.runTape(missing));
+  SymbolRegistry reg;
+  const SymbolId sym = addSymbol(reg, "BTCUSDT");
+  const auto refusal = [&](const auto& run) -> std::string
+  {
+    TradeCounter strat(1, std::vector<SymbolId>{sym}, reg);
+    BacktestRunner runner;
+    runner.setStrategy(&strat);
+    try
+    {
+      run(runner);
+    }
+    catch (const std::runtime_error& error)
+    {
+      return error.what();
+    }
+    return "";
+  };
+
+  EXPECT_EQ(refusal([&](BacktestRunner& runner)
+                    { runner.runTape(missing); }),
+            "BacktestRunner.runTape: directory does not exist: " + missing.string());
+  EXPECT_EQ(refusal([&](BacktestRunner& runner)
+                    { runner.runTape(file); }),
+            "BacktestRunner.runTape: path is not a directory: " + file.string());
+
+  for (const auto& wrong : {missing, file})
+  {
+    EXPECT_EQ(refusal([&](BacktestRunner& runner)
+                      { runner.runTapes({tape, wrong}); }),
+              "BacktestRunner.runTapes: not a directory: " + wrong.string());
+  }
+  EXPECT_EQ(refusal([](BacktestRunner& runner)
+                    { runner.runTapes({}); }),
+            "BacktestRunner.runTapes: empty paths list");
+  std::filesystem::remove_all(td);
 }
 
 // runTape and runTapes on a directory with nothing to read: no segment at all,

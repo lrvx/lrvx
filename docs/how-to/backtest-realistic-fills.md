@@ -21,8 +21,8 @@ A strategy that prices an exit from its fill, such as a take-profit at `entry * 
 result to the tick before sending it: `round(entry * 1.005 / tick) * tick`, with `tick` read from
 `Symbol.tick_size` in Python.
 
-Prices the simulator computes itself -- a fill moved by a slippage model, a percentage trailing
-trigger -- are snapped onto the tick against the strategy instead.
+Prices the simulator computes itself -- a fill moved by a slippage model, the trigger of a trailing
+stop -- are snapped onto the tick against the strategy instead.
 
 Details and the exact bounds: [SimulatedExecutor](../reference/api/backtest/simulated_executor.md#execution-logic),
 [Queue simulation](../reference/api/backtest/queue_simulation.md#bar-data),

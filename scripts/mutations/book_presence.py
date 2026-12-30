@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
-"""Mutation harness for the presence flags on LrvxBookSnapshot.
+"""Mutation harness for a missing side of the book in Python.
 
-`has_bid` and `has_ask` say whether a side of the book has a best level; the
-price fields cannot, because a book may be quoted at exactly zero. The flags
-are written in two places, `BridgeStrategy::toBookSnapshot` (the book event
-and the context handed to callbacks) and `lrvx_get_symbol_context` (the query
-outside a callback).
+A book may be quoted at exactly zero, so a missing bid or ask has to read as
+None and never as 0.0. `SymbolContext.touchBid` and `touchAsk` say whether a
+side is there; python/strategy_bindings.h turns them into the fields of
+`lrvx.SymbolContext` and into the answers of `Strategy.best_bid()` and the
+like.
 
-Each mutation below breaks one of those writes, or the Python binding that
-turns the flags into None, rebuilds what reads it, and requires the tests to
-go red. A test that passes proves nothing on its own; what it has
-to do is fail when the code under it is wrong.
+Each mutation below breaks one of those reads, rebuilds the module, and
+requires python/tests/test_symbol_context_quotes.py to go red. A test that
+passes proves nothing on its own; what it has to do is fail when the code
+under it is wrong.
 
-Run from the repository root with a configured `build/` (LRVX_BUILD_CAPI=ON,
-LRVX_BUILD_TESTS=ON) and a `build-py/` with LRVX_BUILD_PYTHON=ON:
+Run from the repository root with a configured `build/` (LRVX_BUILD_PYTHON=ON)
+and pytest and numpy in the Python that runs this script:
 
     python3 scripts/mutations/book_presence.py
 """
 
 from __future__ import annotations
 
-import glob
 import hashlib
 import os
 import subprocess
@@ -30,87 +29,40 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BUILD = REPO / "build"
 
-BRIDGE = "include/lrvx/capi/bridge_strategy.h"
-SHIM = "src/capi/lrvx_capi.cpp"
+CONTEXT = "include/lrvx/strategy/symbol_context.h"
+BINDING = "python/strategy_bindings.h"
+TEST = "python/tests/test_symbol_context_quotes.py"
 
-PY_BINDING = "python/strategy_bindings.h"
-
-TARGETS = ["test_capi_book_snapshot", "test_capi_negative_book"]
-
-# (kind, target): "gtest" is a target under build/tests, "py" a pytest file
-# run against build-py.
-PY_TEST = ("py", "python/tests/test_symbol_context_quotes.py")
-
+# (name, file, old, new)
 MUTATIONS = [
     (
-        "bridge: has_bid never set",
-        BRIDGE,
-        "      snap.has_bid = 1;\n",
-        "      snap.has_bid = 0;\n",
-        ["test_capi_book_snapshot"],
+        "a bid at zero reads as no quote",
+        BINDING,
+        "  if (c.touchBid)\n  {\n    pc.best_bid = c.touchBid->price.toDouble();\n",
+        "  if (c.touchBid && c.touchBid->price.raw() != 0)\n  {\n"
+        "    pc.best_bid = c.touchBid->price.toDouble();\n",
     ),
     (
-        "bridge: has_ask never set",
-        BRIDGE,
-        "      snap.has_ask = 1;\n",
-        "      snap.has_ask = 0;\n",
-        ["test_capi_book_snapshot"],
+        "the mid needs only a bid",
+        CONTEXT,
+        "    if (!touchBid || !touchAsk)\n    {\n      return std::nullopt;\n    }\n"
+        "    return Price::fromRaw((touchBid->price.raw() + touchAsk->price.raw()) / 2);\n",
+        "    if (!touchBid)\n    {\n      return std::nullopt;\n    }\n"
+        "    const auto& ask = touchAsk ? touchAsk : touchBid;\n"
+        "    return Price::fromRaw((touchBid->price.raw() + ask->price.raw()) / 2);\n",
     ),
     (
-        "bridge: has_ask reports the bid side",
-        BRIDGE,
-        "    if (ask)\n    {\n      snap.has_ask = 1;\n",
-        "    if (ask)\n    {\n      snap.has_ask = bid ? 1 : 0;\n",
-        ["test_capi_book_snapshot"],
-    ),
-    (
-        "shim: has_bid from the price, so a bid at zero reads as absent",
-        SHIM,
-        "  out->book.has_bid = bid ? 1u : 0u;\n",
-        "  out->book.has_bid = (bid && bid->raw() != 0) ? 1u : 0u;\n",
-        ["test_capi_negative_book"],
-    ),
-    (
-        "shim: has_ask always set",
-        SHIM,
-        "  out->book.has_ask = ask ? 1u : 0u;\n",
-        "  out->book.has_ask = 1u;\n",
-        ["test_capi_book_snapshot", "test_capi_negative_book"],
-    ),
-    (
-        "shim: the flags swap sides",
-        SHIM,
-        "  out->book.has_bid = bid ? 1u : 0u;\n  out->book.has_ask = ask ? 1u : 0u;\n",
-        "  out->book.has_bid = ask ? 1u : 0u;\n  out->book.has_ask = bid ? 1u : 0u;\n",
-        ["test_capi_negative_book"],
-    ),
-    (
-        "python: a bid at zero reads as no quote",
-        PY_BINDING,
-        "  if (book.has_bid)\n  {\n    pc.best_bid = lrvx_price_to_double(book.bid_price_raw);\n",
-        "  if (book.has_bid && book.bid_price_raw != 0)\n  {\n    pc.best_bid = lrvx_price_to_double(book.bid_price_raw);\n",
-        [PY_TEST],
-    ),
-    (
-        "python: the mid needs only a bid",
-        PY_BINDING,
-        "  if (book.has_bid && book.has_ask)\n  {\n    pc.mid_price = lrvx_price_to_double(book.mid_raw);\n",
-        "  if (book.has_bid)\n  {\n    pc.mid_price = lrvx_price_to_double(book.mid_raw);\n",
-        [PY_TEST],
-    ),
-    (
-        "python: the spread answers 0.0 for a missing side",
-        PY_BINDING,
+        "the spread answers 0.0 for a missing side",
+        BINDING,
         "      return *best_ask - *best_bid;\n    }\n    return std::nullopt;\n",
         "      return *best_ask - *best_bid;\n    }\n    return 0.0;\n",
-        [PY_TEST],
     ),
     (
-        "python: the strategy accessor reads the price, not the flag",
-        PY_BINDING,
-        "    return bid ? std::optional<double>(bid->toDouble()) : std::nullopt;\n",
-        "    return (bid && bid->raw() != 0) ? std::optional<double>(bid->toDouble()) : std::nullopt;\n",
-        [PY_TEST],
+        "Strategy.best_bid() reads the price, not whether there is one",
+        BINDING,
+        "    return bid ? std::optional<double>(bid->price.toDouble()) : std::nullopt;\n",
+        "    return (bid && bid->price.raw() != 0) ? std::optional<double>(bid->price.toDouble())\n"
+        "                                          : std::nullopt;\n",
     ),
 ]
 
@@ -119,87 +71,51 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def as_pair(t):
-    return t if isinstance(t, tuple) else ("gtest", t)
+def rebuild() -> tuple[bool, bool]:
+    """(it compiled, it recompiled something)."""
+    for obj in BUILD.glob("**/CMakeFiles/_lrvx.dir/**/*.o"):
+        obj.unlink()
+    r = subprocess.run(
+        ["cmake", "--build", str(BUILD), "-j4", "--target", "lrvx_py_sync"],
+        cwd=REPO, capture_output=True, text=True, timeout=3600,
+    )
+    return r.returncode == 0, "Building CXX" in r.stdout
 
 
-def rebuild(targets: list) -> tuple[bool, bool]:
-    ok, built = True, False
-    kinds = {k for k, _ in map(as_pair, targets)}
-    gtests = [t for k, t in map(as_pair, targets) if k == "gtest"]
-    if gtests:
-        for t in gtests:
-            for o in glob.glob(str(BUILD / "**" / "CMakeFiles" / f"{t}.dir" / "**" / "*.o"), recursive=True):
-                os.remove(o)
-        r = subprocess.run(
-            ["cmake", "--build", str(BUILD), "-j4", "--target", "lrvx_capi", *gtests],
-            cwd=REPO, capture_output=True, text=True, timeout=3600,
-        )
-        ok &= r.returncode == 0
-        built |= "Building CXX" in r.stdout
-    if "py" in kinds:
-        for o in glob.glob(str(REPO / "build-py" / "**" / "lrvx.cpp.o"), recursive=True):
-            os.remove(o)
-        r = subprocess.run(
-            ["cmake", "--build", str(REPO / "build-py"), "-j4", "--target", "_lrvx"],
-            cwd=REPO, capture_output=True, text=True, timeout=3600,
-        )
-        ok &= r.returncode == 0
-        built |= "Building CXX" in r.stdout
-    return ok, built
-
-
-def run(target) -> str:
-    kind, name = as_pair(target)
-    env = dict(os.environ, LRVX_REPO_ROOT=str(REPO))
-    if kind == "gtest":
-        exe = BUILD / "tests" / name
-        if not exe.exists():
-            return "NOBIN"
-        cmd, cwd = [str(exe)], REPO
-    else:
-        env["PYTHONPATH"] = str(REPO / "build-py" / "python")
-        cmd, cwd = [sys.executable, "-m", "pytest", name, "-q", "-p", "no:cacheprovider"], REPO
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=900, env=env)
-    return "GREEN" if r.returncode == 0 else "RED"
+def run() -> str:
+    env = dict(os.environ, PYTHONPATH=str(BUILD / "python"))
+    cmd = [sys.executable, "-m", "pytest", TEST, "-q", "-p", "no:cacheprovider"]
+    r = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=900, env=env)
+    # 1 is "a test failed"; anything else is pytest unable to run them.
+    return {0: "GREEN", 1: "RED"}.get(r.returncode, f"PYTEST EXIT {r.returncode}")
 
 
 def main() -> int:
     rows = []
-    for name, rel, old, new, targets in MUTATIONS:
+    for name, rel, old, new in MUTATIONS:
         path = REPO / rel
         src = path.read_text()
         before = sha(path)
         if src.count(old) != 1:
-            rows.append((name, f"ANCHOR x{src.count(old)}"))
-            print(rows[-1], flush=True)
-            continue
-        path.write_text(src.replace(old, new))
-        try:
-            ok, built = rebuild(targets)
-            if not ok:
-                result = "NOCOMPILE"
-            else:
-                result = " / ".join(f"{as_pair(t)[1]}:{run(t)}" for t in targets)
-                if not built:
-                    result += " (not rebuilt)"
-        finally:
-            path.write_text(src)
-            assert sha(path) == before
+            result = f"ANCHOR x{src.count(old)}"
+        else:
+            path.write_text(src.replace(old, new))
+            try:
+                ok, built = rebuild()
+                result = run() if ok and built else "NOT REBUILT" if ok else "NOCOMPILE"
+            finally:
+                path.write_text(src)
+                assert sha(path) == before
         rows.append((name, result))
         print(f"{name:<64} {result}", flush=True)
 
-    controls = [*TARGETS, PY_TEST]
-    ok, _ = rebuild(controls)
-    control = " / ".join(f"{as_pair(t)[1]}:{run(t)}" for t in controls) if ok else "NOCOMPILE"
-    rows.append(("control (restored)", control))
+    ok, _ = rebuild()
+    control = run() if ok else "NOCOMPILE"
+    print(f"{'control (restored)':<64} {control}")
 
-    print("\n=== TABLE ===")
-    for name, result in rows:
-        print(f"{name:<64} {result}")
-    killed = sum(1 for _, r in rows[:-1] if "RED" in r)
+    killed = sum(1 for _, r in rows if r == "RED")
     print(f"\n{killed}/{len(MUTATIONS)} mutations red; control: {control}")
-    return 0 if killed == len(MUTATIONS) and "RED" not in control else 1
+    return 0 if killed == len(MUTATIONS) and control == "GREEN" else 1
 
 
 if __name__ == "__main__":

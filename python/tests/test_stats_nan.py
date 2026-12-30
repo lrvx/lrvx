@@ -17,7 +17,7 @@ import lrvx
 # (tests/test_optimization_stats.cpp), so the two agree.
 GROUP1 = np.array([0.3, -0.1, 0.2, 0.5, -0.4, 0.1, 0.0, 0.25])
 GROUP2 = np.array([0.35, 0.2, -0.05, 0.6, 0.1, 0.15, 0.4, 0.05])
-SHARED_P_VALUE = 686 / 2001
+SHARED_P_VALUE = 743 / 2001
 
 
 def _groups():

@@ -159,7 +159,7 @@ inline uint64_t bits(double v)
 }
 
 // What the C++ side of one case looks like through a uniform interface:
-// step, then read each output in the order the C API documents.
+// step, then read each output in the order the header documents.
 struct CppSide
 {
   std::function<double(const Step&)> step;

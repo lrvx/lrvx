@@ -16,6 +16,7 @@
 #include <array>
 #include <filesystem>
 #include <initializer_list>
+#include <string>
 #include <system_error>
 
 using namespace lrvx::replay;
@@ -324,7 +325,30 @@ TEST_F(TapeDiffTest, InspectionUsesTimestampsFromEveryEvent)
 
 TEST_F(TapeDiffTest, ADirectoryMustExist)
 {
-  EXPECT_THROW(diffTapes(_root / "missing", _root / "missing2"), lrvx::LrvxError);
-  EXPECT_THROW(inspectTape(_root / "missing"), lrvx::LrvxError);
+  tape("tape");
+  const auto there = _root / "tape";
+  const auto missing = _root / "missing";
+  const auto refusal = [](const auto& read) -> std::string
+  {
+    try
+    {
+      read();
+    }
+    catch (const lrvx::LrvxError& error)
+    {
+      return error.what();
+    }
+    return "";
+  };
+  for (const std::string& error : {refusal([&]
+                                           { diffTapes(there, missing); }),
+                                   refusal([&]
+                                           { diffTapes(missing, there); }),
+                                   refusal([&]
+                                           { inspectTape(missing); })})
+  {
+    EXPECT_NE(error.find("'" + missing.string() + "' is not a tape directory"), std::string::npos)
+        << error;
+  }
 }
 }  // namespace

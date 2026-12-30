@@ -2992,8 +2992,7 @@ class PyBacktestRunner
   lrvx::Leased<HostPtr> _host;
   std::optional<BacktestResult> _lastResult;
   // C++ adapters bridging Python hooks → lrvx::IOrderExecutor /
-  // IOrderExecutionListener used by BacktestRunner directly (without
-  // going through the C ABI).
+  // IOrderExecutionListener used by BacktestRunner.
   std::unique_ptr<lrvx::cxx_adapters::PyExecutorCxxAdapter> _executor_adapter;
   std::vector<std::unique_ptr<lrvx::cxx_adapters::PyExecutionListenerCxxAdapter>>
       _listener_adapters;
@@ -3363,10 +3362,18 @@ inline void bindStrategy(py::module_& m)
            { return static_cast<int>(s.id); })
       .def("__index__", [](const PySymbol& s)
            { return static_cast<int>(s.id); })
+      // A symbol equals another one with the same id and an integer with the value
+      // of its id. is_operator gives NotImplemented for anything else, so Python
+      // asks the other object (a numpy array compares its elements) and then
+      // answers False.
       .def("__eq__", [](const PySymbol& a, const PySymbol& b)
-           { return a.id == b.id; })
+           { return a.id == b.id; }, py::is_operator())
+      .def("__eq__", [](const PySymbol& a, std::int64_t id)
+           { return static_cast<std::int64_t>(a.id) == id; }, py::arg().noconvert(), py::is_operator())
+      // The hash of the id as a Python int: a symbol and its id are equal, so
+      // they have to find the same entry of a dictionary.
       .def("__hash__", [](const PySymbol& s)
-           { return std::hash<uint32_t>{}(s.id); });
+           { return py::hash(py::int_(s.id)); });
 
   py::class_<SymbolRegistry>(m, "SymbolRegistry")
       .def(py::init<>())
@@ -3683,26 +3690,6 @@ inline void bindStrategy(py::module_& m)
            py::arg("symbol"), py::arg("bid"), py::arg("ask"), py::arg("ts_ns"))
       .def("on_start", &lrvx::PyMarketDataRecorderHook::on_start)
       .def("on_stop", &lrvx::PyMarketDataRecorderHook::on_stop);
-
-  py::class_<lrvx::PyReplayEvent>(m, "ReplayEvent")
-      .def(py::init<>())
-      .def_readwrite("type", &lrvx::PyReplayEvent::type)
-      .def_readwrite("timestamp_ns", &lrvx::PyReplayEvent::timestamp_ns)
-      .def_readwrite("trade_symbol", &lrvx::PyReplayEvent::trade_symbol)
-      .def_readwrite("trade_is_buy", &lrvx::PyReplayEvent::trade_is_buy)
-      .def_readwrite("trade_price", &lrvx::PyReplayEvent::trade_price)
-      .def_readwrite("trade_quantity", &lrvx::PyReplayEvent::trade_quantity)
-      .def_readwrite("book_symbol", &lrvx::PyReplayEvent::book_symbol)
-      .def_readwrite("bids", &lrvx::PyReplayEvent::bids)
-      .def_readwrite("asks", &lrvx::PyReplayEvent::asks);
-
-  py::class_<lrvx::PyReplaySource,
-             std::shared_ptr<lrvx::PyReplaySource>>(m, "ReplaySource")
-      .def(py::init<>())
-      .def("on_start", &lrvx::PyReplaySource::on_start)
-      .def("on_stop", &lrvx::PyReplaySource::on_stop)
-      .def("seek_to", &lrvx::PyReplaySource::seek_to, py::arg("ts_ns"))
-      .def("next", &lrvx::PyReplaySource::next);
 
   py::class_<lrvx::PyOrder>(m, "Order")
       .def(py::init<>())

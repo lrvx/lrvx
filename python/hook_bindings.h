@@ -188,33 +188,6 @@ class PyMarketDataRecorderHook
   void on_stop() {}
 };
 
-// ── ReplaySource hook ───────────────────────────────────────────────────
-
-struct PyReplayEvent
-{
-  std::string type;  // "trade", "book_snapshot", "book_delta"
-  int64_t timestamp_ns{0};
-  // Trade
-  uint32_t trade_symbol{0};
-  bool trade_is_buy{false};
-  double trade_price{0.0};
-  double trade_quantity{0.0};
-  // Book
-  uint32_t book_symbol{0};
-  std::vector<std::pair<double, double>> bids;
-  std::vector<std::pair<double, double>> asks;
-};
-
-class PyReplaySource
-{
- public:
-  void on_start() {}
-  void on_stop() {}
-  bool seek_to(int64_t /*ts_ns*/) { return false; }
-  // Return None to signal end of stream.
-  std::optional<PyReplayEvent> next() { return std::nullopt; }
-};
-
 // ── ExecutionListener hook ──────────────────────────────────────────────
 
 class PyExecutionListener

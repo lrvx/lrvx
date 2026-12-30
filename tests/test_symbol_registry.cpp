@@ -52,6 +52,17 @@ TEST(SymbolRegistryTest, RegisterAndGetSymbolId)
   EXPECT_FALSE(missingId.has_value());
 }
 
+TEST(SymbolRegistryTest, OneNameOnTwoExchangesIsTwoSymbols)
+{
+  SymbolRegistry registry;
+  const SymbolId binance = registry.registerSymbol("Binance", "BTCUSDT");
+  const SymbolId bybit = registry.registerSymbol("Bybit", "BTCUSDT");
+
+  EXPECT_NE(binance, bybit);
+  EXPECT_EQ(registry.getSymbolId("Binance", "BTCUSDT"), binance);
+  EXPECT_EQ(registry.getSymbolId("Bybit", "BTCUSDT"), bybit);
+}
+
 TEST(SymbolRegistryTest, GetSymbolName)
 {
   SymbolRegistry registry;

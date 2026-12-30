@@ -129,26 +129,50 @@ std::string_view bitgetForceToken(NormalizedTif tif)
   return "";
 }
 
-// tradeSide/posSide only get sent once the account's position mode is
-// actually known. Sending them unconditionally off reduceOnly alone (the
-// pre-fix behaviour) meant the field's meaning depended on an account
-// setting this connector never tracked.
-void appendPositionFields(std::string& body, const Order& order, const Bitget::Params& params)
+// Which position an order acts on in hedge mode: a BUY opens a long or closes a
+// short, a SELL the other way round.
+bool actsOnLong(const Order& order)
 {
+  return (order.side == Side::BUY) != (order.flags.reduceOnly != 0);
+}
+
+// In one-way mode `side` is the side of the trade, and reduceOnly is a field of
+// its own. In hedge mode `side` is the side of the position and tradeSide says
+// whether the order opens or closes it, so closing a long is buy + close.
+void appendDirection(std::string& body, const Order& order, const Bitget::Params& params)
+{
+  const bool closes = order.flags.reduceOnly != 0;
   if (params.positionMode != Bitget::PositionMode::Hedge)
   {
+    body.append("\"side\":\"").append(order.side == Side::BUY ? "buy" : "sell").append("\",");
+    if (closes)
+    {
+      body.append("\"reduceOnly\":\"YES\",");
+    }
     return;
   }
-  body.append("\"tradeSide\":\"").append(order.flags.reduceOnly ? "close" : "open").append("\",");
+  const bool isLong = actsOnLong(order);
+  body.append("\"side\":\"").append(isLong ? "buy" : "sell").append("\",");
+  body.append("\"tradeSide\":\"").append(closes ? "close" : "open").append("\",");
+  if (static_cast<HoldSide>(order.flags.holdSide) != HoldSide::Unspecified)
+  {
+    body.append("\"posSide\":\"").append(isLong ? "long" : "short").append("\",");
+  }
+}
+
+// The reason to refuse an order whose holdSide names the other position than its
+// side and reduceOnly do, or nullptr.
+const char* holdSideConflict(const Order& order, const Bitget::Params& params)
+{
   const auto holdSide = static_cast<HoldSide>(order.flags.holdSide);
-  if (holdSide == HoldSide::Long)
+  if (params.positionMode != Bitget::PositionMode::Hedge || holdSide == HoldSide::Unspecified ||
+      actsOnLong(order) == (holdSide == HoldSide::Long))
   {
-    body.append("\"posSide\":\"long\",");
+    return nullptr;
   }
-  else if (holdSide == HoldSide::Short)
-  {
-    body.append("\"posSide\":\"short\",");
-  }
+  return order.flags.reduceOnly != 0
+             ? "holdSide does not match: a reduceOnly SELL closes a long, a reduceOnly BUY a short"
+             : "holdSide does not match: without reduceOnly a BUY opens a long, a SELL a short";
 }
 
 }  // namespace
@@ -307,6 +331,11 @@ void BitgetOrderExecutorT<Policies>::sendSubmitOrderWithLeverage(const Order& or
           publishRejection(order, offLot);
           return;
         }
+        if (const char* conflict = holdSideConflict(order, _params))
+        {
+          publishRejection(order, conflict);
+          return;
+        }
         const Price slPx = slPrice > 0 ? Price::fromDouble(slPrice) : Price{};
         const Price tpPx = tpPrice > 0 ? Price::fromDouble(tpPrice) : Price{};
         if (venue_price::isOffTick(slPx, *info2) || venue_price::isOffTick(tpPx, *info2))
@@ -338,9 +367,7 @@ void BitgetOrderExecutorT<Policies>::sendSubmitOrderWithLeverage(const Order& or
           body.append("\"price\":\"").append(venue_price::wireDecimal(order.price)).append("\",");
         }
 
-        body.append("\"side\":\"").append(order.side == Side::BUY ? "buy" : "sell").append("\",");
-
-        appendPositionFields(body, order, _params);
+        appendDirection(body, order, _params);
 
         body.append("\"orderType\":\"").append(isMarket ? "market" : "limit").append("\",");
 
@@ -498,6 +525,11 @@ void BitgetOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
     publishRejection(order, offLot);
     return;
   }
+  if (const char* conflict = holdSideConflict(order, _params))
+  {
+    publishRejection(order, conflict);
+    return;
+  }
 
   bool isPlan =
       (order.type == OrderType::STOP_MARKET || order.type == OrderType::TAKE_PROFIT_MARKET ||
@@ -552,9 +584,7 @@ void BitgetOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
     body.append("\"price\":\"").append(venue_price::wireDecimal(order.price)).append("\",");
   }
 
-  body.append("\"side\":\"").append(order.side == Side::BUY ? "buy" : "sell").append("\",");
-
-  appendPositionFields(body, order, _params);
+  appendDirection(body, order, _params);
 
   body.append("\"orderType\":\"").append(isMarket ? "market" : "limit").append("\",");
 
@@ -631,12 +661,9 @@ void BitgetOrderExecutorT<Policies>::submitPlanOrder(const Order& order, const S
       .append("\"triggerPrice\":\"")
       .append(venue_price::trimmedDecimal(order.triggerPrice))
       .append("\",")
-      .append("\"triggerType\":\"mark_price\",")
-      .append("\"side\":\"")
-      .append(order.side == Side::BUY ? "buy" : "sell")
-      .append("\",");
+      .append("\"triggerType\":\"mark_price\",");
 
-  appendPositionFields(body, order, _params);
+  appendDirection(body, order, _params);
 
   body.append("\"orderType\":\"").append(isLimitPlan ? "limit" : "market").append("\",");
 
