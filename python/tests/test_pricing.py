@@ -72,6 +72,17 @@ iv_bad = lrvx.implied_vol(lrvx.OptionType.CALL, too_high, 100, 100, 1.0, rate=0.
 check(not iv_bad["converged"], "iv rejects arbitrage price")
 check(math.isnan(iv_bad["vol"]), "iv NaN on arbitrage price")
 
+# Deep in the money any vol up to about 28% fits, so there is no answer.
+for kind, strike in ((lrvx.OptionType.CALL, 100), (lrvx.OptionType.PUT, 400)):
+    flat = lrvx.bs_price(kind, 200, strike, 0.1, 0.1)
+    iv_flat = lrvx.implied_vol(kind, flat, 200, strike, 0.1)
+    check(not iv_flat["converged"] and math.isnan(iv_flat["vol"]), f"iv of a flat price {iv_flat}")
+
+# One hour before expiry a quote can need more than 1000%.
+for kind in (lrvx.OptionType.CALL, lrvx.OptionType.PUT):
+    iv_short = lrvx.implied_vol(kind, 5.001, 100, 100, 1 / (365 * 24))
+    check(iv_short["converged"] and abs(iv_short["vol"] - 11.74) < 1e-3, f"iv above 10 {iv_short}")
+
 # Forward price.
 check(abs(lrvx.forward_price(100, 1.0, 0.05) - 100 * math.exp(0.05)) < 1e-9, "forward price")
 
