@@ -31,11 +31,49 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 
 _PCT_KEYS = {"return_pct", "max_drawdown_pct", "win_rate"}
+
+
+def _trim_zeros(dec: str, min_decimals: int = 4) -> str:
+    """Cut the zeros a fixed-point string carries after `min_decimals`."""
+    whole, _, frac = dec.partition(".")
+    frac = frac.rstrip("0")
+    if len(frac) < min_decimals:
+        frac = frac.ljust(min_decimals, "0")
+    return f"{whole}.{frac}"
+
+
+def _fmt_fine(val: float, signed: bool = False) -> str:
+    """A price or a quantity: 4 decimals at least, up to 8, zeros cut after.
+
+    `Price` and `Quantity` resolve to 8 decimals, so a coin that costs
+    0.00000815 has to keep them; 100.0 still reads 100.0000. A value that is
+    not finite has no decimals to keep and is printed as it is.
+    """
+    if not math.isfinite(val):
+        return str(val)
+    return _trim_zeros(f"{val:+.8f}" if signed else f"{val:.8f}")
+
+
+def _fmt_short(val: float, signed: bool = False) -> str:
+    """PnL, fees and the cards: 4 decimals, finer below 1 where 4 would lie."""
+    if -1.0 < val < 1.0:
+        return _fmt_fine(val, signed=signed)
+    return f"{val:+.4f}" if signed else f"{val:.4f}"
+
+
+def _axis_labels(values: Sequence[float]) -> list:
+    """Two decimals, more (up to 8) when two neighbouring labels would match."""
+    for decimals in range(2, 9):
+        labels = [f"{v:.{decimals}f}" for v in values]
+        if all(a != b for a, b in zip(labels, labels[1:])):
+            return labels
+    return [f"{v:.8f}" for v in values]
 
 
 def _fmt_value(key: str, val: Any) -> str:
@@ -45,8 +83,8 @@ def _fmt_value(key: str, val: Any) -> str:
         if key == "win_rate":
             return f"{val * 100:.2f}%"
         if key in _PCT_KEYS:
-            return f"{val:+.4f}%" if "return" in key else f"{val:.4f}%"
-        return f"{val:.4f}"
+            return _fmt_short(val, signed="return" in key) + "%"
+        return _fmt_short(val)
     return str(val)
 
 
@@ -115,6 +153,12 @@ def _svg_line_chart(
         xmax = xmin + 1
     if ymax == ymin:
         ymax = ymin + 1
+    # The labels are read before the drawing area is measured: a label wider
+    # than the room the axis keeps would be cut off by the viewBox, so the
+    # room follows the longest one. Short labels leave the chart as it was.
+    tick_values = [ymin + (ymax - ymin) * i / 4 for i in range(5)]
+    tick_labels = _axis_labels(tick_values)
+    padding_left = max(padding_left, 7 * max(map(len, tick_labels)) + 6)
     iw = width - padding_left - padding_right
     ih = height - padding_top - padding_bottom
 
@@ -129,15 +173,14 @@ def _svg_line_chart(
 
     # Y-axis ticks: 4 evenly spaced.
     y_ticks = []
-    for i in range(5):
-        yv = ymin + (ymax - ymin) * i / 4
+    for yv, label in zip(tick_values, tick_labels):
         yp = sy(yv)
         y_ticks.append(
             f'<line x1="{padding_left}" y1="{yp:.1f}" '
             f'x2="{width - padding_right}" y2="{yp:.1f}" '
             f'stroke="#30363d" stroke-dasharray="2,3"/>'
             f'<text x="{padding_left - 6}" y="{yp + 3:.1f}" '
-            f'class="ax">{yv:.2f}</text>'
+            f'class="ax">{label}</text>'
         )
     baseline_svg = ""
     if y_baseline is not None and ymin <= y_baseline <= ymax:
@@ -182,11 +225,11 @@ def _trades_table(trades: Mapping[str, Sequence[Any]],
             f'<tr class="{klass}">'
             f'<td>{i + 1}</td>'
             f'<td>{html.escape(side_str)}</td>'
-            f'<td>{ep[i]:.4f}</td>'
-            f'<td>{xp[i]:.4f}</td>'
-            f'<td>{qty[i]:.4f}</td>'
-            f'<td>{pnl[i]:+.4f}</td>'
-            f'<td>{fee[i]:.4f}</td>'
+            f'<td>{_fmt_fine(ep[i])}</td>'
+            f'<td>{_fmt_fine(xp[i])}</td>'
+            f'<td>{_fmt_fine(qty[i])}</td>'
+            f'<td>{_fmt_short(pnl[i], signed=True)}</td>'
+            f'<td>{_fmt_short(fee[i])}</td>'
             f'</tr>'
         )
     rows_html = "\n        ".join(rows)
