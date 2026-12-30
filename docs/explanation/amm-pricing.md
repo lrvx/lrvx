@@ -109,6 +109,11 @@ integer exponents (1, 2, 4) take Balancer's fast paths without the transcendenta
 amounts into the 1e18 space the math works in, the normalized weights, and the
 swap fee.
 
+Balancer refuses a swap whose input, after the fee, is more than 30% of the
+pool's balance of that token (`MAX_IN_RATIO`, error `BAL#304`). Over that limit
+`amountOut` returns 0, and `applySwap` returns 0 and leaves the balances as they
+were. An input exactly at the limit is priced.
+
 ## Concentrated liquidity
 
 `ConcentratedLiquidityCurve` is a Uniswap v3 style pool, exact in integer. The
