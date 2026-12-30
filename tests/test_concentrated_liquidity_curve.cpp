@@ -221,4 +221,64 @@ TEST(ConcentratedLiquidityCurveTest, AnIncompleteTickListMeansNotCrossed)
   EXPECT_EQ(pool.amountOut(1, 0, kIn).toDec(), range(kQ96, other).amountOut(1, 0, kIn).toDec());
 }
 
+// Three active ranges in either direction from price 1. In the upward
+// direction they end at 2, 8 and 32 (sqrt prices), with gaps from 2 to 4
+// and 8 to 16. The downward direction uses their exact reciprocals.
+ConcentratedLiquidityCurve separatedRanges()
+{
+  const i256 add(31904), remove(-31904);
+  const std::vector<ClTick> ticks{
+      {kQ96 / u256(32), add},
+      {kQ96 / u256(16), remove},
+      {kQ96 / u256(8), add},
+      {kQ96 / u256(4), remove},
+      {kQ96 / u256(2), add},
+      {kQ96 * u256(2), remove},
+      {kQ96 * u256(4), add},
+      {kQ96 * u256(8), remove},
+      {kQ96 * u256(16), add},
+      {kQ96 * u256(32), remove},
+  };
+  return ConcentratedLiquidityCurve(kQ96, u256(31904), 3000, ticks);
+}
+
+TEST(ConcentratedLiquidityCurveTest, EmptyRangesCostNothingInEitherDirection)
+{
+  // With L = 32 * 997, the first range takes 32000 including the fee and
+  // pays L/2. The second takes 4 times as much and pays L/8, the third
+  // takes 16 times as much and pays L/32.
+  for (const std::size_t i : {0u, 1u})
+  {
+    SCOPED_TRACE(i);
+    const auto j = 1 - i;
+    auto pool = separatedRanges();
+    auto exact = pool;
+    EXPECT_EQ(pool.applySwap(i, j, u256(32000)).toDec(), "15952");
+    EXPECT_EQ(exact.applySwapForOutput(i, j, u256(15952)).toDec(), "32000");
+    ASSERT_TRUE(pool.liquidity().isZero());
+    expectSameState(pool, exact);
+
+    // From the near edge we can either reverse immediately or carry on.
+    EXPECT_EQ(pool.amountOut(j, i, u256(1000)).toDec(),
+              range(pool.sqrtPrice(), u256(31904)).amountOut(j, i, u256(1000)).toDec());
+    EXPECT_EQ(exact.amountInForOutput(j, i, u256(1000)).toDec(),
+              range(pool.sqrtPrice(), u256(31904)).amountInForOutput(j, i, u256(1000)).toDec());
+    EXPECT_EQ(pool.applySwap(i, j, u256(128000)).toDec(), "3988");
+    EXPECT_EQ(exact.applySwapForOutput(i, j, u256(3988)).toDec(), "128000");
+    expectSameState(pool, exact);
+    EXPECT_EQ(pool.sqrtPrice().toDec(), (i == 0 ? kQ96 / u256(8) : kQ96 * u256(8)).toDec());
+
+    pool = separatedRanges();
+    exact = pool;
+    EXPECT_EQ(pool.amountOut(i, j, u256(672000)).toDec(), "20937");
+    EXPECT_EQ(exact.amountInForOutput(i, j, u256(20937)).toDec(), "672000");
+    EXPECT_EQ(pool.applySwap(i, j, u256(672001)).toDec(), "20937");
+    EXPECT_EQ(exact.applySwapForOutput(i, j, u256(20938)).toDec(), "672000");
+    expectSameState(pool, exact);
+    EXPECT_TRUE(pool.liquidity().isZero());
+    EXPECT_EQ(pool.sqrtPrice().toDec(),
+              i == 0 ? "4295128740" : "1461446703485210103287273052203988822378723970341");
+  }
+}
+
 }  // namespace
