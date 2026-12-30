@@ -147,15 +147,15 @@ TEST(BybitPrivateStreamFills, ExecutionTopicReportsRealFillQtyAndOrderSize)
 
   f.connector->handlePrivateMessage(
       R"({"topic":"execution","data":[{"orderId":"5001","symbol":"BTCUSDT","side":"Buy",)"
-      R"("execPrice":"60000","execQty":"1","orderQty":"3","leavesQty":"2","execTime":1000,)"
+      R"("execPrice":"60000","execQty":"1","orderQty":"3","leavesQty":"2","execTime":"1000",)"
       R"("execType":"Trade"}]})");
   f.connector->handlePrivateMessage(
       R"({"topic":"execution","data":[{"orderId":"5001","symbol":"BTCUSDT","side":"Buy",)"
-      R"("execPrice":"60000","execQty":"1","orderQty":"3","leavesQty":"1","execTime":1001,)"
+      R"("execPrice":"60000","execQty":"1","orderQty":"3","leavesQty":"1","execTime":"1001",)"
       R"("execType":"Trade"}]})");
   f.connector->handlePrivateMessage(
       R"({"topic":"execution","data":[{"orderId":"5001","symbol":"BTCUSDT","side":"Buy",)"
-      R"("execPrice":"60000","execQty":"1","orderQty":"3","leavesQty":"0","execTime":1002,)"
+      R"("execPrice":"60000","execQty":"1","orderQty":"3","leavesQty":"0","execTime":"1002",)"
       R"("execType":"Trade"}]})");
 
   f.orderBus.flush();
@@ -206,19 +206,19 @@ TEST(BybitPrivateStreamFills, OrderTopicDerivesIncrementalFillQtyFromCumulative)
 
   f.connector->handlePrivateMessage(
       R"({"topic":"order","data":[{"symbol":"BTCUSDT","orderId":"5002","side":"Buy",)"
-      R"("price":"60000","qty":"3","avgPrice":"0","cumExecQty":"0","updatedTime":1000,)"
+      R"("price":"60000","qty":"3","avgPrice":"0","cumExecQty":"0","updatedTime":"1000",)"
       R"("orderStatus":"New"}]})");
   f.connector->handlePrivateMessage(
       R"({"topic":"order","data":[{"symbol":"BTCUSDT","orderId":"5002","side":"Buy",)"
-      R"("price":"60000","qty":"3","avgPrice":"60000","cumExecQty":"1","updatedTime":1001,)"
+      R"("price":"60000","qty":"3","avgPrice":"60000","cumExecQty":"1","updatedTime":"1001",)"
       R"("orderStatus":"PartiallyFilled"}]})");
   f.connector->handlePrivateMessage(
       R"({"topic":"order","data":[{"symbol":"BTCUSDT","orderId":"5002","side":"Buy",)"
-      R"("price":"60000","qty":"3","avgPrice":"60000","cumExecQty":"2","updatedTime":1002,)"
+      R"("price":"60000","qty":"3","avgPrice":"60000","cumExecQty":"2","updatedTime":"1002",)"
       R"("orderStatus":"PartiallyFilled"}]})");
   f.connector->handlePrivateMessage(
       R"({"topic":"order","data":[{"symbol":"BTCUSDT","orderId":"5002","side":"Buy",)"
-      R"("price":"60000","qty":"3","avgPrice":"60000","cumExecQty":"3","updatedTime":1003,)"
+      R"("price":"60000","qty":"3","avgPrice":"60000","cumExecQty":"3","updatedTime":"1003",)"
       R"("orderStatus":"Filled"}]})");
 
   f.orderBus.flush();

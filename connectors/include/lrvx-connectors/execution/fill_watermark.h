@@ -55,7 +55,10 @@ class FillWatermark
   // Advances the watermark to `cumulative` and returns what that adds. A zero
   // return means the report brought no new quantity and must not reach the bus
   // as a fill.
-  Quantity advance(OrderId id, Quantity cumulative)
+  Quantity advance(OrderId id, Quantity cumulative) { return advance(id, cumulative, Price{}); }
+
+  // The same for a report that names the price of what it adds.
+  Quantity advance(OrderId id, Quantity cumulative, Price price)
   {
     auto& entry = _entries[id];
     const int64_t increment = cumulative.raw() - entry.cumulative.raw();
@@ -64,7 +67,39 @@ class FillWatermark
       return Quantity{};
     }
     entry.cumulative = cumulative;
+    entry.notional += Quantity::fromRaw(increment) * price;
     return Quantity::fromRaw(increment);
+  }
+
+  struct Increment
+  {
+    Quantity quantity{};
+    Price price{};
+  };
+
+  // The same for a report that gives the average price of the whole order (Bybit
+  // avgPrice). What is new is priced so that everything published averages
+  // `average`: 1 at 100, then a total of 2 at 105, adds 1 at 110. The average
+  // itself is the price when nothing was published before, or when the rest
+  // would come out at zero or less.
+  Increment advanceToAverage(OrderId id, Quantity cumulative, Price average)
+  {
+    auto& entry = _entries[id];
+    const Quantity increment = Quantity::fromRaw(cumulative.raw() - entry.cumulative.raw());
+    if (increment.raw() <= 0)
+    {
+      return {};
+    }
+    Price price = average;
+    if (!entry.cumulative.isZero())
+    {
+      const Price rest = (cumulative * average - entry.notional) / increment;
+      if (rest.raw() > 0)
+      {
+        price = rest;
+      }
+    }
+    return {advance(id, cumulative, price), price};
   }
 
   // Marks the order terminal, making its entry eligible for eviction. Safe to
@@ -89,6 +124,7 @@ class FillWatermark
   struct Entry
   {
     Quantity cumulative{};
+    Volume notional{};  // of what was published with a price
     bool completed{false};
   };
 

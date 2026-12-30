@@ -43,6 +43,7 @@ namespace
 {
 
 Quantity qty(double v) { return Quantity::fromDouble(v); }
+Price px(double v) { return Price::fromDouble(v); }
 
 std::string tempLogDir()
 {
@@ -206,6 +207,181 @@ TEST(FillWatermark, EvictsCompletedOrdersOnceTheHistoryIsFull)
   EXPECT_TRUE(watermark.reported(1).isZero());
   EXPECT_EQ(watermark.reported(2).toDouble(), 1.0);
   EXPECT_EQ(watermark.reported(3).toDouble(), 1.0);
+}
+
+// The order topic gives the average price of the whole order, so a new part is
+// priced to make everything published average it.
+TEST(FillWatermarkAverage, TheFirstQuantityIsPricedAtTheAverage)
+{
+  FillWatermark watermark;
+
+  const auto first = watermark.advanceToAverage(1, qty(2.0), px(105.0));
+  EXPECT_EQ(first.quantity, qty(2.0));
+  EXPECT_EQ(first.price, px(105.0));
+  EXPECT_EQ(watermark.reported(1), qty(2.0));
+}
+
+// The first quantity is not computed back from a total: 0.001 at 60010.12345678
+// is 60.01012345 with the last digits cut off, and dividing it again gives
+// another price.
+TEST(FillWatermarkAverage, TheFirstPriceIsTheVenuesToTheLastDigit)
+{
+  struct Case
+  {
+    double quantity;
+    double price;
+  };
+  for (const Case& c :
+       {Case{0.001, 60010.12345678}, Case{3.0, 100.33333333}, Case{0.00000001, 0.12345678}})
+  {
+    SCOPED_TRACE(c.quantity);
+    FillWatermark watermark;
+    const auto first = watermark.advanceToAverage(1, qty(c.quantity), px(c.price));
+    EXPECT_EQ(first.quantity, qty(c.quantity));
+    EXPECT_EQ(first.price, px(c.price));
+  }
+}
+
+TEST(FillWatermarkAverage, TheRestMakesUpTheAverage)
+{
+  FillWatermark watermark;
+
+  EXPECT_EQ(watermark.advance(1, qty(1.0), px(100.0)), qty(1.0));
+  const auto rest = watermark.advanceToAverage(1, qty(2.0), px(105.0));
+  EXPECT_EQ(rest.quantity, qty(1.0));
+  EXPECT_EQ(rest.price, px(110.0));
+  EXPECT_EQ(watermark.reported(1), qty(2.0));
+}
+
+// Trades 1 at 100, 1 at 110, 2 at 95, 4 at 120, every one of them published
+// either with its own price or from the average after it: 100, 105, 100, 110.
+TEST(FillWatermarkAverage, BothFormsRememberWhatTheyPublished)
+{
+  struct Trade
+  {
+    double cumulative;
+    double quantity;
+    double price;
+    double average;
+  };
+  const Trade trades[] = {{1, 1, 100, 100}, {2, 1, 110, 105}, {4, 2, 95, 100}, {8, 4, 120, 110}};
+
+  for (unsigned fromAverage = 0; fromAverage < 16; ++fromAverage)
+  {
+    SCOPED_TRACE(fromAverage);
+    FillWatermark watermark;
+    for (unsigned i = 0; i < 4; ++i)
+    {
+      const Trade& t = trades[i];
+      if (fromAverage & (1u << i))
+      {
+        const auto added = watermark.advanceToAverage(1, qty(t.cumulative), px(t.average));
+        EXPECT_EQ(added.quantity, qty(t.quantity));
+        EXPECT_EQ(added.price, px(t.price));
+      }
+      else
+      {
+        EXPECT_EQ(watermark.advance(1, qty(t.cumulative), px(t.price)), qty(t.quantity));
+      }
+    }
+  }
+}
+
+TEST(FillWatermarkAverage, ATotalThatAddsNothingChangesNothing)
+{
+  FillWatermark watermark;
+  EXPECT_EQ(watermark.advance(1, qty(2.0), px(100.0)), qty(2.0));
+
+  for (const double cumulative : {2.0, 1.0, 0.0})
+  {
+    SCOPED_TRACE(cumulative);
+    const auto added = watermark.advanceToAverage(1, qty(cumulative), px(500.0));
+    EXPECT_TRUE(added.quantity.isZero());
+    EXPECT_TRUE(added.price.isZero());
+    EXPECT_TRUE(watermark.advance(1, qty(cumulative), px(500.0)).isZero());
+    EXPECT_EQ(watermark.reported(1), qty(2.0));
+  }
+
+  // The prices of the repeats did not count: 2 at 100, then 4 at 105.
+  EXPECT_EQ(watermark.advanceToAverage(1, qty(4.0), px(105.0)).price, px(110.0));
+}
+
+TEST(FillWatermarkAverage, ARestThatWouldNotBePositiveIsPricedAtTheAverage)
+{
+  // 1 at 100, then 2 in total: at an average of 40 the rest would be -20, at 50
+  // it would be 0.
+  for (const double average : {40.0, 50.0})
+  {
+    SCOPED_TRACE(average);
+    FillWatermark watermark;
+    watermark.advance(1, qty(1.0), px(100.0));
+    const auto rest = watermark.advanceToAverage(1, qty(2.0), px(average));
+    EXPECT_EQ(rest.quantity, qty(1.0));
+    EXPECT_EQ(rest.price, px(average));
+  }
+
+  // The smallest positive rest is still a price: 1 at 100, 2 in total at an average of 50.00000001.
+  FillWatermark watermark;
+  watermark.advance(1, qty(1.0), px(100.0));
+  EXPECT_EQ(watermark.advanceToAverage(1, qty(2.0), px(50.00000001)).price, px(0.00000002));
+}
+
+TEST(FillWatermarkAverage, OrdersAreIndependent)
+{
+  FillWatermark watermark;
+
+  watermark.advance(1, qty(1.0), px(100.0));
+  EXPECT_EQ(watermark.advanceToAverage(2, qty(2.0), px(105.0)).price, px(105.0));
+  EXPECT_EQ(watermark.advanceToAverage(1, qty(2.0), px(105.0)).price, px(110.0));
+}
+
+TEST(FillWatermarkAverage, ACompletedOrderKeepsItsPrices)
+{
+  FillWatermark watermark;
+
+  watermark.advance(1, qty(1.0), px(100.0));
+  watermark.complete(1);
+  EXPECT_EQ(watermark.advanceToAverage(1, qty(2.0), px(105.0)).price, px(110.0));
+}
+
+TEST(FillWatermarkAverage, LargeOrdersDoNotOverflow)
+{
+  FillWatermark watermark;
+
+  // 1000 at about 100000: 400 at 100000, 600 at 100100.
+  watermark.advance(1, qty(400.0), px(100000.0));
+  const auto large = watermark.advanceToAverage(1, qty(1000.0), px(100060.0));
+  EXPECT_EQ(large.quantity, qty(600.0));
+  EXPECT_EQ(large.price, px(100100.0));
+
+  // A billion at about 0.00001: 4e8 at 0.00001, 6e8 at 0.00002.
+  watermark.advance(2, qty(4e8), px(0.00001));
+  const auto many = watermark.advanceToAverage(2, qty(1e9), px(0.000016));
+  EXPECT_EQ(many.quantity, qty(6e8));
+  EXPECT_EQ(many.price, px(0.00002));
+
+  // Many small steps to the same size: 1000 parts of 1 at 100000 and up.
+  double notional = 0.0;
+  for (int i = 1; i <= 1000; ++i)
+  {
+    const double price = 100000.0 + (i % 2);
+    notional += price;
+    const auto step = watermark.advanceToAverage(3, qty(i), px(notional / i));
+    EXPECT_EQ(step.quantity, qty(1.0));
+    ASSERT_NEAR(step.price.toDouble(), price, 0.0001) << "part " << i;
+  }
+}
+
+// An average is a rounded number: 1, 1 and 1 at 100, 100 and 101 average
+// 100.33333333.
+TEST(FillWatermarkAverage, ARoundedAverageMovesTheRestOnlyByItsRounding)
+{
+  FillWatermark watermark;
+
+  watermark.advance(1, qty(2.0), px(100.0));
+  const auto rest = watermark.advanceToAverage(1, qty(3.0), px(100.33333333));
+  EXPECT_EQ(rest.quantity, qty(1.0));
+  EXPECT_NEAR(rest.price.toDouble(), 101.0, 3e-8);
 }
 
 // Bitget re-pushes an order's current state on every private resubscribe. The

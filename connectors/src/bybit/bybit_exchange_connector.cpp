@@ -56,6 +56,67 @@ std::optional<uint64_t> parseOrderLinkId(Value& d)
   }
   return util::parseUint64(sv.value_unsafe());
 }
+
+// The private topics send updatedTime and execTime as strings of milliseconds
+// ("1672364262457"), where the public ones send numbers. A time that cannot be
+// read leaves the event without one: the fill it stamps still has to arrive.
+template <typename Value>
+UnixNanos privateFrameTime(Value& d, std::string_view key)
+{
+  auto field = d[key];
+  if (field.error())
+  {
+    return {};
+  }
+  std::string_view text;
+  if (!field.get_string().get(text))
+  {
+    return msToUnixNs(util::parseInt64(text).value_or(0));
+  }
+  int64_t ms = 0;
+  return field.get_int64().get(ms) ? UnixNanos{} : msToUnixNs(ms);
+}
+
+// orderStatus of the order topic. Nullopt for a status this connector does not
+// know, which says nothing about whether the order still works.
+std::optional<OrderEventStatus> orderStatusFrom(std::string_view status)
+{
+  if (status == "New" || status == "Created")
+  {
+    return OrderEventStatus::SUBMITTED;
+  }
+  if (status == "PartiallyFilled")
+  {
+    return OrderEventStatus::PARTIALLY_FILLED;
+  }
+  if (status == "Filled")
+  {
+    return OrderEventStatus::FILLED;
+  }
+  // PartiallyFilledCanceled is spot's name for a cancel after a partial fill,
+  // Deactivated the end of a conditional order cancelled before its trigger.
+  if (status == "Cancelled" || status == "PartiallyFilledCanceled" || status == "Deactivated")
+  {
+    return OrderEventStatus::CANCELED;
+  }
+  if (status == "Rejected")
+  {
+    return OrderEventStatus::REJECTED;
+  }
+  if (status == "Expired")
+  {
+    return OrderEventStatus::EXPIRED;
+  }
+  if (status == "Untriggered")
+  {
+    return OrderEventStatus::PENDING_TRIGGER;
+  }
+  if (status == "Triggered")
+  {
+    return OrderEventStatus::TRIGGERED;
+  }
+  return std::nullopt;
+}
 }  // namespace
 
 // "30AUG24" -> 2024-08-30T00:00:00Z. Digits and the three-letter month are
@@ -827,23 +888,6 @@ void BybitExchangeConnector::handleMessage(std::string_view payload)
   }
 }
 
-bool BybitExchangeConnector::applyFillWatermark(OrderEvent& ev, Quantity cumulative)
-{
-  ev.fillQty = _reportedFill.advance(ev.order.id, cumulative);
-
-  const bool terminal =
-      (ev.status == OrderEventStatus::FILLED || ev.status == OrderEventStatus::CANCELED ||
-       ev.status == OrderEventStatus::REJECTED || ev.status == OrderEventStatus::EXPIRED);
-  if (terminal)
-  {
-    _reportedFill.complete(ev.order.id);
-  }
-
-  const bool isFill =
-      (ev.status == OrderEventStatus::PARTIALLY_FILLED || ev.status == OrderEventStatus::FILLED);
-  return !isFill || !ev.fillQty.isZero();
-}
-
 void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
 {
   static thread_local simdjson::ondemand::parser parser;
@@ -948,38 +992,17 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         ev.order.quantity = *qtyOpt;
         ev.order.filledQuantity = Quantity::fromDouble(*filledOpt);
 
-        ev.exchangeTsNs = msToUnixNs(d["updatedTime"].get_int64().value());
-        ev.publishNs = nowMonoNanos();
+        ev.exchangeTsNs = privateFrameTime(d, "updatedTime");
 
-        std::string_view status = d["orderStatus"].get_string().value();
-        if (status == "New")
+        std::string_view statusText = d["orderStatus"].get_string().value();
+        const auto status = orderStatusFrom(statusText);
+        if (!status)
         {
-          ev.status = OrderEventStatus::SUBMITTED;
+          _logger->warn("[Bybit] Unknown orderStatus " + std::string(statusText) + ", order " +
+                        std::to_string(ev.order.id));
+          continue;
         }
-        else if (status == "PartiallyFilled")
-        {
-          ev.status = OrderEventStatus::PARTIALLY_FILLED;
-        }
-        else if (status == "Filled")
-        {
-          ev.status = OrderEventStatus::FILLED;
-        }
-        else if (status == "Cancelled")
-        {
-          ev.status = OrderEventStatus::CANCELED;
-        }
-        else if (status == "Rejected")
-        {
-          ev.status = OrderEventStatus::REJECTED;
-        }
-        else if (status == "Expired")
-        {
-          ev.status = OrderEventStatus::EXPIRED;
-        }
-        else
-        {
-          ev.status = OrderEventStatus::SUBMITTED;
-        }
+        ev.status = *status;
 
         // An increment the venue has not priced must not be published as a
         // fill. Price has no unset state, so a listener cannot tell "no price
@@ -992,12 +1015,14 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         // to ACCEPTED so nothing moves a position.
         const bool isFillStatus = (ev.status == OrderEventStatus::PARTIALLY_FILLED ||
                                    ev.status == OrderEventStatus::FILLED);
+        const bool isEnd =
+            (ev.status == OrderEventStatus::CANCELED || ev.status == OrderEventStatus::REJECTED ||
+             ev.status == OrderEventStatus::EXPIRED);
         const bool advancesFill =
             ev.order.filledQuantity.raw() > _reportedFill.reported(ev.order.id).raw();
         if (isFillStatus && advancesFill && !avgPriceReported)
         {
           ev.status = OrderEventStatus::ACCEPTED;
-          ev.fillQty = Quantity{};
           ev.publishNs = nowMonoNanos();
           _orderBus->publish(std::move(ev));
           continue;
@@ -1006,9 +1031,44 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         // cumExecQty is cumulative, so the increment (and whether this frame
         // reports an execution the execution topic has already published) comes
         // from the watermark; see _reportedFill.
-        if (!applyFillWatermark(ev, ev.order.filledQuantity))
+        if (isFillStatus || (isEnd && advancesFill && avgPriceReported))
+        {
+          const auto fill =
+              _reportedFill.advanceToAverage(ev.order.id, ev.order.filledQuantity, ev.fillPrice);
+          if (isFillStatus)
+          {
+            ev.fillQty = fill.quantity;
+            ev.fillPrice = fill.price;
+          }
+          else
+          {
+            // The frame that ends the order can be the first to report its last
+            // execution. The fill goes out before the end: what reads the bus
+            // stops counting an order that is over, and the execution frame
+            // still to come adds nothing.
+            OrderEvent last = ev;
+            last.status = OrderEventStatus::PARTIALLY_FILLED;
+            last.fillQty = fill.quantity;
+            last.fillPrice = fill.price;
+            last.publishNs = nowMonoNanos();
+            _orderBus->publish(std::move(last));
+          }
+        }
+        if (isEnd || ev.status == OrderEventStatus::FILLED)
+        {
+          _reportedFill.complete(ev.order.id);
+        }
+        if (isFillStatus && ev.fillQty.isZero())
         {
           continue;
+        }
+        // The venue ends a post-only order that would have taken with the status
+        // Cancelled, so the reason belongs to every end and not to Rejected alone.
+        std::string_view reason;
+        if (isEnd && d["rejectReason"].get_string().get(reason) == simdjson::SUCCESS &&
+            reason != "EC_NoError")
+        {
+          ev.rejectReason = reason;
         }
 
         ev.publishNs = nowMonoNanos();
@@ -1087,14 +1147,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           }
         }
 
-        if (auto et = d["execTime"]; !et.error())
-        {
-          ev.exchangeTsNs = msToUnixNs(et.get_int64().value());
-        }
-        else if (auto ts = d["ts"]; !ts.error())
-        {
-          ev.exchangeTsNs = msToUnixNs(ts.get_int64().value());
-        }
+        ev.exchangeTsNs = privateFrameTime(d, "execTime");
 
         const bool isTrade = (d["execType"].get_string().value() == "Trade");
         const bool fullyFilled = isTrade && ev.order.filledQuantity.raw() > 0 &&
@@ -1132,9 +1185,17 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             haveCumulative
                 ? ev.order.filledQuantity
                 : Quantity::fromRaw(_reportedFill.reported(ev.order.id).raw() + qtyOpt->raw());
-        if (!applyFillWatermark(ev, cumulative))
+        if (isTrade)
         {
-          continue;
+          ev.fillQty = _reportedFill.advance(ev.order.id, cumulative, ev.fillPrice);
+          if (fullyFilled)
+          {
+            _reportedFill.complete(ev.order.id);
+          }
+          if (ev.fillQty.isZero())
+          {
+            continue;
+          }
         }
 
         ev.publishNs = nowMonoNanos();
