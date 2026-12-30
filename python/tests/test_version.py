@@ -78,7 +78,6 @@ def test_bundle_records_the_version() -> None:
 _VERSION_REPORTERS = (
     "src/version.cpp",
     "include/lrvx/version.h",
-    "src/capi/lrvx_capi.cpp",
     "python/lrvx.cpp",
     "python/lrvx/__init__.py",
 )

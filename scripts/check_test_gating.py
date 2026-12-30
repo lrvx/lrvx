@@ -8,7 +8,6 @@ includes a gated header but lives outside the matching block.
 
 Examples of gated headers:
 - `lrvx/backtest/...`   → requires LRVX_ENABLE_BACKTEST
-- `lrvx/capi/...`       → requires LRVX_BUILD_CAPI
 
 The check is conservative — only direct `#include` lines are inspected,
 so transitive includes through engine headers are not chased. A past
@@ -38,34 +37,12 @@ TESTS_DIR = REPO_ROOT / "tests"
 # header prefix → required cmake flag
 GATED_PREFIXES: dict[str, str] = {
     "lrvx/backtest/": "LRVX_ENABLE_BACKTEST",
-    "lrvx/capi/": "LRVX_BUILD_CAPI",
     "lrvx/ml/": "LRVX_ENABLE_ONNX",
 }
 
-# Hard-prereq implications expressed in CMakeLists.txt. When a flag
-# is active, every flag it implies is also guaranteed active. Mirrors
-# the message(FATAL_ERROR ...) guards at config time.
-FLAG_IMPLIES: dict[str, set[str]] = {
-    "LRVX_BUILD_CAPI": {"LRVX_ENABLE_BACKTEST"},
-}
-
-
-def expand_flags(flags: list[str]) -> set[str]:
-    """Resolve transitive flag implications."""
-    out: set[str] = set(flags)
-    changed = True
-    while changed:
-        changed = False
-        for f in list(out):
-            for implied in FLAG_IMPLIES.get(f, set()):
-                if implied not in out:
-                    out.add(implied)
-                    changed = True
-    return out
-
 ADD_TEST_RE = re.compile(r"^\s*add_lrvx_test\(\s*([A-Za-z0-9_]+)\s*\)")
 # Manual registration path (bypasses add_lrvx_test entirely): e.g.
-#   add_executable(test_capi_logger test_capi_logger.cpp)
+#   add_executable(test_name test_name.cpp)
 # The function's own template line, `add_executable(${name} ${name}.cpp)`,
 # does not match this — `${name}` contains characters outside
 # [A-Za-z0-9_.], so the literal-source-list form below only matches real
@@ -171,8 +148,7 @@ def main() -> int:
         cpp = TESTS_DIR / f"{target}.cpp"
         includes = scan_includes(cpp)
         needed = required_flags_for_includes(includes)
-        effective = expand_flags(current_flags)
-        missing = needed - effective
+        missing = needed - set(current_flags)
         coverage_lines.append(
             f"  {target:<45} gating=[{', '.join(current_flags) or '-'}]  needs=[{', '.join(sorted(needed)) or '-'}]"
         )

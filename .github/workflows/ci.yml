@@ -118,7 +118,7 @@ jobs:
         python3 -m pytest scripts/tests -q
     - name: Verify error codes have docs and pages aren't stale
       run: python3 scripts/check_error_codes.py
-    - name: Verify test gating against backtest / capi headers
+    - name: Verify test gating against backtest headers
       run: python3 scripts/check_test_gating.py
     - name: Verify no thread body can terminate the process
       run: python3 scripts/check_thread_bodies_contained.py
@@ -306,7 +306,6 @@ jobs:
               -DLRVX_BUILD_DEMO=ON \
               -DLRVX_ENABLE_LZ4=ON \
               -DLRVX_ENABLE_BACKTEST=ON \
-              -DLRVX_BUILD_CAPI=ON \
               -DLRVX_BUILD_PYTHON=ON \
               -DLRVX_BUILD_TOOLS=ON
 
@@ -542,8 +541,7 @@ jobs:
               -DLRVX_BUILD_BENCHMARKS=ON \
               -DLRVX_BUILD_DEMO=ON \
               -DLRVX_ENABLE_LZ4=ON \
-              -DLRVX_ENABLE_BACKTEST=ON \
-              -DLRVX_BUILD_CAPI=ON
+              -DLRVX_ENABLE_BACKTEST=ON
 
     - name: ccache zero stats
       run: ccache -z
@@ -661,8 +659,7 @@ jobs:
               -DLRVX_BUILD_BENCHMARKS=OFF \
               -DLRVX_BUILD_DEMO=ON \
               -DLRVX_ENABLE_LZ4=ON \
-              -DLRVX_ENABLE_BACKTEST=ON \
-              -DLRVX_BUILD_CAPI=ON
+              -DLRVX_ENABLE_BACKTEST=ON
 
     - name: ccache zero stats
       if: needs.format-check.outputs.cpp != 'false'
@@ -1601,9 +1598,8 @@ jobs:
       run: |
         test -f build-venue-lite/venue/liblrvx-venue.a
         test -f build-venue-lite/venue/venue_lite_surface
-        for f in build-venue-lite/liblrvx_capi.so build-venue-lite/demo/demo; do
-          test ! -e "$f" || { echo "::error::$f was built in the lite profile"; exit 1; }
-        done
+        test ! -e build-venue-lite/demo/demo \
+          || { echo "::error::the demo was built in the lite profile"; exit 1; }
         ! ctest --test-dir build-venue-lite -N | grep -qE "Test +#[0-9]+: test_(backtest|indicator|replay)" \
           || { echo "::error::a core-suite test was configured in the lite profile"; exit 1; }
         ctest --test-dir build-venue-lite -N | grep -q "venue_lite_surface" \

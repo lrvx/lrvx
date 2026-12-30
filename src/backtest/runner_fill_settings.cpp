@@ -53,18 +53,6 @@ std::optional<SlippageModel> slippageModelFromName(std::string_view name) noexce
   return std::nullopt;
 }
 
-std::optional<SlippageModel> slippageModelFromCode(int32_t code) noexcept
-{
-  for (SlippageModel m : kSlippageModels)
-  {
-    if (code == static_cast<int32_t>(m))
-    {
-      return m;
-    }
-  }
-  return std::nullopt;
-}
-
 std::string slippageModelNameList()
 {
   std::string out;
@@ -119,18 +107,6 @@ std::optional<QueueModel> queueModelFromName(std::string_view name) noexcept
   for (QueueModel m : kQueueModels)
   {
     if (name == queueModelName(m))
-    {
-      return m;
-    }
-  }
-  return std::nullopt;
-}
-
-std::optional<QueueModel> queueModelFromCode(int32_t code) noexcept
-{
-  for (QueueModel m : kQueueModels)
-  {
-    if (code == static_cast<int32_t>(m))
     {
       return m;
     }

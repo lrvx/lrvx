@@ -1,5 +1,5 @@
-"""Feed the same files to every CSV reader in Python; tests/test_capi_contract.cpp
-feeds them to the C API. No live data or network access needed.
+"""Feed the same files to every CSV reader in Python. No live data or network
+access needed.
 """
 
 from pathlib import Path
@@ -26,7 +26,7 @@ def files(tmp_path_factory):
         header = "timestamp,open,high,low,close" + ("" if expected == "five" else ",volume")
         eol = "\r\n" if expected == "ok" else "\n"
         # Keep every test row at line 5, even for the five-column header.
-        # Extra columns are allowed. The C API also checks an all-five file.
+        # Extra columns are allowed.
         path.write_bytes((eol.join([
             header, "1700000000,100,101,99,100,5", "",
             "1700000060,101,102,100,101,5", row,

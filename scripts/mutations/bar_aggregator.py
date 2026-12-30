@@ -9,13 +9,12 @@ in the source, and checks that the tests written for it go red -- and that an
 unmutated tree goes green before and after.
 
 The close path lives in one place, OpenBar (include/lrvx/aggregator/open_bar.h),
-which BarAggregator, MultiTimeframeAggregator, doAggregateC in the C layer and
-doAggregate in the Python bindings all call; the two policies that drive it are
-RenkoBarPolicy and TimeBarPolicy. Four C++ binaries answer for most mutations:
+which BarAggregator, MultiTimeframeAggregator and doAggregate in the Python
+bindings all call; the two policies that drive it are
+RenkoBarPolicy and TimeBarPolicy. Three C++ binaries answer for most mutations:
 
     test_bar_aggregator            the pre-existing suite, two tests updated
     test_bar_aggregator_semantics  the acceptance tests for this fix
-    test_capi_bar_close_reason     the C layer's path through OpenBar
     test_time_bar_far_ahead        the trade held while it is far ahead (#961)
 
 test_bar_close_ordering and test_sync_bar_aggregator never assert on Renko or
@@ -54,7 +53,7 @@ Usage:
 The build directory is expected to be configured already:
 
     cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \\
-          -DLRVX_BUILD_TESTS=ON -DLRVX_ENABLE_BACKTEST=ON -DLRVX_BUILD_CAPI=ON
+          -DLRVX_BUILD_TESTS=ON -DLRVX_ENABLE_BACKTEST=ON
 
 The Python build (build-py, LRVX_BUILD_PYTHON=ON against a venv with
 pybind11<3.1.0) is optional; --skip-python (or its absence) is reported, not
@@ -88,13 +87,11 @@ BAR_H = "include/lrvx/aggregator/bar.h"
 POLICY_H = "include/lrvx/aggregator/aggregation_policy.h"
 AGG_H = "include/lrvx/aggregator/bar_aggregator.h"
 MTF_H = "include/lrvx/aggregator/multi_timeframe_aggregator.h"
-CAPI_CPP = "src/capi/lrvx_capi.cpp"
 PY_H = "python/aggregator_bindings.h"
 OPEN_H = "include/lrvx/aggregator/open_bar.h"
 
 T_BAR = "test_bar_aggregator"
 T_SEM = "test_bar_aggregator_semantics"
-T_CAPI = "test_capi_bar_close_reason"
 T_FAR = "test_time_bar_far_ahead"
 
 # Never kill anything on their own (no Renko, no late-trade assertion) -- run
@@ -130,9 +127,6 @@ class Mutation:
     # C++ gtest binaries expected to notice, run first with gtest_filter.
     cpp_targets: list[str] = field(default_factory=list)
     gtest_filter: str | None = None
-    # Whether this mutation reaches the lrvx_capi shared library (Renko/Time
-    # policy headers do; the aggregator classes themselves do not).
-    needs_capi: bool = False
     # This mutation's *only* observer is the Python binding (no C++ binary
     # even compiles the file changed).
     python_only: bool = False
@@ -196,7 +190,6 @@ MUTATIONS: list[Mutation] = [
     }
     bar.reason = BarCloseReason::Threshold;""",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     Mutation(
@@ -210,7 +203,6 @@ MUTATIONS: list[Mutation] = [
         new="""    update(trade, bar);
     // The crossing trade is the only one that can sit past the boundary""",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.UpBrickClosesAtTheBrickBoundary:"
                      "RenkoSemanticsTest.NextBrickOpensAtTheBoundaryNotAtTheTradePrice:"
                      "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes",
@@ -225,7 +217,6 @@ MUTATIONS: list[Mutation] = [
         new="""    bar.open = price;
     bar.close = price;""",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.NextBrickOpensAtTheBoundaryNotAtTheTradePrice:"
                      "RenkoSemanticsTest.GapLeavesTheNextBrickOpenAtTheBoundary:"
                      "RenkoSemanticsTest.DownBrickClosesAtTheBoundaryAndTheReversalOpensThere",
@@ -251,7 +242,6 @@ MUTATIONS: list[Mutation] = [
             ),
         ],
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.CrossingTradeIsCountedInTheBrickItCompletes",
     ),
     Mutation(
@@ -264,7 +254,6 @@ MUTATIONS: list[Mutation] = [
         new="""    openAtBoundary(boundary(-spanned), trade, bar);
   }""",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=False,
         gtest_filter="RenkoSemanticsTest.DownBrickClosesAtTheBoundaryAndTheReversalOpensThere:"
                      "RenkoSemanticsTest.NextBrickOpensAtTheBoundaryNotAtTheTradePrice",
     ),
@@ -292,7 +281,6 @@ MUTATIONS: list[Mutation] = [
     bar.reason = BarCloseReason::Threshold;""",
         new="""    bar.reason = BarCloseReason::Threshold;""",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     # ======================================================================
@@ -307,7 +295,6 @@ MUTATIONS: list[Mutation] = [
         old="  static constexpr std::size_t kMaxGapBricks = 1024;",
         new="  static constexpr std::size_t kMaxGapBricks = 100000;",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoGapBoundTest.*",
     ),
     Mutation(
@@ -320,7 +307,6 @@ MUTATIONS: list[Mutation] = [
         old="  static constexpr std::size_t kMaxGapBricks = 1024;",
         new="  static constexpr std::size_t kMaxGapBricks = 1023;",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoGapBoundTest.*",
     ),
     Mutation(
@@ -332,7 +318,6 @@ MUTATIONS: list[Mutation] = [
         old="    openAtBoundary(boundary(spanned), trade, bar);",
         new="    openAtBoundary(boundary(walked), trade, bar);",
         cpp_targets=[T_SEM],
-        needs_capi=False,
         gtest_filter="RenkoGapBoundTest.TheCappedGapStillCarriesThePriceForward",
     ),
     Mutation(
@@ -343,7 +328,6 @@ MUTATIONS: list[Mutation] = [
         old="      emit(syntheticBrick(boundary(walked), boundary(spanned), tradeTs, BarCloseReason::Gap));",
         new="      emit(syntheticBrick(boundary(walked), boundary(spanned), tradeTs, BarCloseReason::Threshold));",
         cpp_targets=[T_SEM],
-        needs_capi=False,
         gtest_filter="RenkoGapBoundTest.TheCapIsDocumentedAndTheRemainderIsMarked",
     ),
     Mutation(
@@ -360,7 +344,6 @@ MUTATIONS: list[Mutation] = [
   Gap = 2,        // A price jump too wide to walk brick by brick -- see RenkoBarPolicy::kMaxGapBricks
   Forced = 2,     // Forced close: stop() called or manual flush""",
         cpp_targets=[T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoGapBoundTest.TheCapIsDocumentedAndTheRemainderIsMarked:"
                      "RenkoSemanticsTest.TradesInsideOneBrickEmitNothingUntilForced",
     ),
@@ -376,7 +359,6 @@ MUTATIONS: list[Mutation] = [
         old="    return alignToInterval(fromUnixNs(trade.trade.exchangeTsNs)) < bar.startTime;",
         new="    return alignToInterval(fromUnixNs(trade.trade.exchangeTsNs)) < bar.endTime;",
         cpp_targets=[T_SEM],
-        needs_capi=False,
         gtest_filter="TimeBarLateTradeTest.*",
     ),
     Mutation(
@@ -388,7 +370,6 @@ MUTATIONS: list[Mutation] = [
         old="    return alignToInterval(fromUnixNs(trade.trade.exchangeTsNs)) < bar.startTime;",
         new="    return alignToInterval(fromUnixNs(trade.trade.exchangeTsNs)) <= bar.startTime;",
         cpp_targets=[T_SEM],
-        needs_capi=False,
         gtest_filter="TimeBarLateTradeTest.OutOfOrderTradeInsideTheLiveBucketIsStillFolded",
     ),
     Mutation(
@@ -406,20 +387,18 @@ MUTATIONS: list[Mutation] = [
         return;
       }""",
         cpp_targets=[T_SEM],
-        needs_capi=True,
         gtest_filter="TimeBarLateTradeTest.DroppedTradesAreCounted",
     ),
     Mutation(
         name="late-trade-check-never-fires",
         why="OpenBar's isLate check is short-circuited to never fire, so every caller -- "
-            "BarAggregator, MultiTimeframeAggregator, the C layer and the Python bindings -- "
+            "BarAggregator, MultiTimeframeAggregator and the Python bindings -- "
             "folds a late trade into the live bar again, the pre-fix behaviour",
         file=OPEN_H,
         old="      if (policy.isLate(trade, _bar)) [[unlikely]]",
         new="      if (false && policy.isLate(trade, _bar)) [[unlikely]]",
-        cpp_targets=[T_SEM, T_CAPI],
-        needs_capi=True,
-        gtest_filter="TimeBarLateTradeTest.*:CapiTimeBars.ATradeFromAClosedBucketIsDropped",
+        cpp_targets=[T_SEM],
+        gtest_filter="TimeBarLateTradeTest.*",
     ),
     # ======================================================================
     # Issue 961 -- a trade far ahead of the time bar is held
@@ -433,7 +412,6 @@ MUTATIONS: list[Mutation] = [
         old="        if (policy.bucketOf(trade) < policy.bucketOf(held))",
         new="        if (false && policy.bucketOf(trade) < policy.bucketOf(held))",
         cpp_targets=[T_FAR],
-        needs_capi=True,
         gtest_filter="TimeBarFarAheadTest.*",
     ),
     Mutation(
@@ -450,7 +428,6 @@ MUTATIONS: list[Mutation] = [
     }
   }""",
         cpp_targets=[T_FAR],
-        needs_capi=True,
         gtest_filter="TimeBarFarAheadTest.AWrongTimestampInTheLastTradeIsAppliedAtStop",
     ),
     # ======================================================================
@@ -465,7 +442,6 @@ MUTATIONS: list[Mutation] = [
         old="    for (int64_t i = 2; i <= walked; ++i)",
         new="    for (int64_t i = 2; i < walked; ++i)",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.GapLeavesTheNextBrickOpenAtTheBoundary:"
                      "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes",
     ),
@@ -478,7 +454,6 @@ MUTATIONS: list[Mutation] = [
         old="      emit(syntheticBrick(boundary(i - 1), boundary(i), tradeTs, BarCloseReason::Threshold));",
         new="      emit(syntheticBrick(boundary(i - 1), boundary(i), tradeTs, BarCloseReason::Gap));",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.GapLeavesTheNextBrickOpenAtTheBoundary:"
                      "RenkoGapBoundTest.*:"
                      "RenkoBarPolicyTest.GapPastSeveralBricksSynthesizesTheMissingOnes",
@@ -495,7 +470,6 @@ MUTATIONS: list[Mutation] = [
         new="""    bar.volume = Volume{};
     bar.buyVolume = Volume{};""",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
     Mutation(
@@ -507,7 +481,6 @@ MUTATIONS: list[Mutation] = [
     bar.buyVolume = Volume{};""",
         new="",
         cpp_targets=[T_BAR, T_SEM],
-        needs_capi=True,
         gtest_filter="RenkoSemanticsTest.*:RenkoBarPolicyTest.*",
     ),
 ]
@@ -588,7 +561,7 @@ def report(target: str, gtest_filter: str | None, code: int, output: str) -> Non
             print(f"    {line}")
 
 
-ALL_CPP_TARGETS = [T_BAR, T_SEM, T_CAPI, T_FAR] + SWEEP_ALWAYS
+ALL_CPP_TARGETS = [T_BAR, T_SEM, T_FAR] + SWEEP_ALWAYS
 
 
 def control_cpp() -> bool:
@@ -600,8 +573,6 @@ def control_cpp() -> bool:
         code, output = run_test(target, None)
         print(f"  control {target:<28} {'green' if code == 0 else 'RED'}   {ran_line(output)}")
         ok = ok and code == 0
-    if target_objects("lrvx_capi"):
-        pass
     return ok
 
 
@@ -656,21 +627,15 @@ def control_python() -> bool:
     return ok
 
 
-def build_cpp_targets(targets: list[str], sources: list[str]) -> None:
+def build_cpp_targets(targets: list[str]) -> None:
     removed: list[Path] = []
     for target in targets:
         removed += target_objects(target)
-    if any(t == T_CAPI for t in targets) or any(f == CAPI_CPP for f in sources):
-        removed += target_objects("lrvx_capi")
     for obj in dict.fromkeys(removed):
         obj.unlink()
     print(f"  removed {len(set(removed))} object file(s) "
           f"(0 = already deleted by the previous restore)")
-    build_order = []
-    if any(t == T_CAPI for t in targets) or any(f == CAPI_CPP for f in sources):
-        build_order.append("lrvx_capi")
-    build_order += targets
-    for target in dict.fromkeys(build_order):
+    for target in dict.fromkeys(targets):
         out = rebuild(target)
         n = sum(1 for line in out.splitlines() if "Building CXX" in line)
         print(f"  rebuilt {target}: {n} 'Building CXX' line(s)")
@@ -706,7 +671,7 @@ def run_mutation(m: Mutation, skip_python: bool) -> tuple[str, str]:
         cpp_targets = list(dict.fromkeys(m.cpp_targets + (SWEEP_ALWAYS if not m.equivalent else [])))
         try:
             if cpp_targets:
-                build_cpp_targets(cpp_targets, m.files())
+                build_cpp_targets(cpp_targets)
         except BuildFailed as e:
             print(f"  {e.target} DID NOT COMPILE -- not a mutation")
             print("\n".join(e.output.splitlines()[-25:]))
@@ -777,13 +742,9 @@ def run_mutation(m: Mutation, skip_python: bool) -> tuple[str, str]:
             print(f"  sha256  after   {after}  {f}")
             if after != before[f]:
                 raise SystemExit(f"restore failed: {f} does not hash back to its original")
-        for source in m.files():
-            for target in ALL_CPP_TARGETS:
-                for obj in target_objects(target):
-                    obj.unlink()
-            if source == CAPI_CPP or source in (RENKO_H, TIME_H, POLICY_H, BAR_H, OPEN_H):
-                for obj in target_objects("lrvx_capi"):
-                    obj.unlink()
+        for target in ALL_CPP_TARGETS:
+            for obj in target_objects(target):
+                obj.unlink()
 
     return verdict, "; ".join(detail_lines) if detail_lines else ("equivalent" if m.equivalent else "")
 
@@ -808,7 +769,7 @@ def main() -> int:
         raise SystemExit(
             f"{BUILD} is not configured; run\n"
             f"  cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo "
-            f"-DLRVX_BUILD_TESTS=ON -DLRVX_ENABLE_BACKTEST=ON -DLRVX_BUILD_CAPI=ON")
+            f"-DLRVX_BUILD_TESTS=ON -DLRVX_ENABLE_BACKTEST=ON")
 
     selected = [m for m in MUTATIONS if not args.only or m.name in args.only]
     if not selected:

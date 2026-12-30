@@ -2911,8 +2911,7 @@ class PyBacktestRunner
   lrvx::Leased<std::unique_ptr<PyStrategyHost>> _host;
   std::optional<BacktestResult> _lastResult;
   // C++ adapters bridging Python hooks → lrvx::IOrderExecutor /
-  // IOrderExecutionListener used by BacktestRunner directly (without
-  // going through the C ABI).
+  // IOrderExecutionListener used by BacktestRunner.
   std::unique_ptr<lrvx::cxx_adapters::PyExecutorCxxAdapter> _executor_adapter;
   std::vector<std::unique_ptr<lrvx::cxx_adapters::PyExecutionListenerCxxAdapter>>
       _listener_adapters;

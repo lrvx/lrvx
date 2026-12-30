@@ -404,8 +404,7 @@ class PySimulatedExecutor
     _executor.onTrade(symbol, Price::fromDouble(price), Quantity::fromDouble(qty), isBuy);
   }
 
-  // Routed to the touch path for the same reason as the C API's
-  // on_best_levels: a one-level book here would replace the ladder.
+  // Routed to the touch path: a one-level book here would replace the ladder.
   void onBestLevels(uint32_t symbol, double bidPrice, double bidQty, double askPrice,
                     double askQty)
   {

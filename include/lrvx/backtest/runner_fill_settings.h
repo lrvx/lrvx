@@ -71,10 +71,6 @@ const char* slippageModelName(SlippageModel model) noexcept;
 /// other string. Every binding that takes a model by name parses it here.
 std::optional<SlippageModel> slippageModelFromName(std::string_view name) noexcept;
 
-/// The model a numeric code (the enum value, as the C API takes it) stands
-/// for; nullopt when the code is out of range.
-std::optional<SlippageModel> slippageModelFromCode(int32_t code) noexcept;
-
 /// "'none', 'fixed_ticks', 'fixed_bps', 'volume_impact'": the valid names for
 /// an error message.
 std::string slippageModelNameList();
@@ -86,10 +82,6 @@ const char* queueModelName(QueueModel model) noexcept;
 /// The queue model `name` spells; nullopt for any other string. Every binding
 /// that takes a queue model by name parses it here.
 std::optional<QueueModel> queueModelFromName(std::string_view name) noexcept;
-
-/// The queue model a numeric code (the enum value, as the C API takes it)
-/// stands for; nullopt when the code is out of range.
-std::optional<QueueModel> queueModelFromCode(int32_t code) noexcept;
 
 /// "'none', 'tob', ...": the valid queue model names for an error message.
 std::string queueModelNameList();

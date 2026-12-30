@@ -471,9 +471,8 @@ TradeEvent tradeFromRecord(const replay::ReplayEvent& event)
 }
 
 // The time bars of one symbol's trades, closed the way the batch aggregators
-// close them (doAggregate in python/aggregator_bindings.h, doAggregateC in the
-// C ABI): the same steps (OpenBar), and the bar still open at the end is never
-// emitted. runTapeBars and runTapeBarsOnTicks both build their bars here, so
+// close them (doAggregate in python/aggregator_bindings.h): the same steps
+// (OpenBar), and the bar still open at the end is never emitted. runTapeBars and runTapeBarsOnTicks both build their bars here, so
 // the one-call routes and the explicit read_trades -> aggregate_time_bars ->
 // run_bars route all see the same bars.
 class TapeTimeBars

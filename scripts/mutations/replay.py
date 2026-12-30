@@ -68,7 +68,6 @@ RUNNER_CPP = "src/backtest/backtest_runner.cpp"
 PUMP_H = "include/lrvx/backtest/strategy_pump.h"
 PREAGG_CPP = "tools/preagg_bars.cpp"
 OHLCV_CPP = "src/replay/ohlcv_replay_source.cpp"
-CAPI_CPP = "src/capi/lrvx_capi.cpp"
 PYBIND_H = "python/strategy_bindings.h"
 WRITER_CPP = "src/replay/binary_log_writer.cpp"
 READER_CPP = "src/replay/binary_log_reader.cpp"
@@ -340,18 +339,8 @@ MUTATIONS: list[Mutation] = [
         gtest_filter="ReplayTradeSideTest.OhlcvSourceEncodesABuyTheWayTheRecorderDoes",
     ),
     Mutation(
-        name="capi-ohlcv-source-writes-one-for-a-buy",
-        why="the C API carries its own copy of the same synthetic source",
-        file=CAPI_CPP,
-        old="    ev.trade.side = 0;  // buy, in the tape's encoding",
-        new="    ev.trade.side = 1;",
-        targets=[SIDE],
-        not_built="LRVX_BUILD_CAPI is OFF in the mandated configuration, so no "
-                  "compiler reads this file and no C++ test can see the change",
-    ),
-    Mutation(
         name="python-ohlcv-source-writes-one-for-a-buy",
-        why="the pybind reader carries a third copy of the same synthetic source",
+        why="the pybind reader carries a second copy of the same synthetic source",
         file=PYBIND_H,
         old="    ev.trade.side = 0;  // buy, in the tape's encoding",
         new="    ev.trade.side = 1;",

@@ -7,7 +7,7 @@ Mental model for the CI workflow under [`.github/workflows/`](../../.github/work
 | Stage | Jobs | Starts |
 |-------|------|--------|
 | Quick gates | `format-check`, `verify-docs-current` | At once |
-| Flag combinations ([`build-matrix.yml`](../../.github/workflows/build-matrix.yml)) | `minimal-core`, `tests-only`, `python-only`, `capi-only`, `connectors-bybit-only`, `production-typical` | At once |
+| Flag combinations ([`build-matrix.yml`](../../.github/workflows/build-matrix.yml)) | `minimal-core`, `tests-only`, `python-only`, `connectors-bybit-only`, `production-typical` | At once |
 | The engine and the Python module | `linux-gcc` | After `format-check` |
 | Other compilers and configurations | `linux-clang`, `windows-msvc`, `windows-clang-cl`, `sanitizers` (`address`, `undefined`, `thread`), `connectors-build`, `venue-gate-reachability`, `venue-optional`, `venue-lite`, `venue-lite-standalone` | After `format-check`, and only for [a change that can matter to them](#pull-requests-without-c) |
 

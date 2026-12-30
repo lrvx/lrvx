@@ -19,8 +19,7 @@
 namespace lrvx::execution
 {
 
-// Side and order-type are exchanged as small enums to keep the C ABI
-// compact. The bindings translate from / to their idiomatic strings.
+// The Python module translates both to and from strings.
 enum class Side : uint8_t
 {
   Buy = 0,

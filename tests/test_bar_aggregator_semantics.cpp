@@ -440,7 +440,7 @@ TEST(RenkoGapBoundTest, TheCapIsDocumentedAndTheRemainderIsMarked)
   EXPECT_EQ(result.back().reason, BarCloseReason::Gap)
       << "the bar that absorbs the un-walked remainder must say so";
   EXPECT_EQ(static_cast<std::uint8_t>(result.back().reason), 1)
-      << "the byte MmapBarWriter writes and the C ABI documents for Gap";
+      << "the byte MmapBarWriter writes for Gap";
   EXPECT_EQ(result.back().close, Price::fromDouble(1000.0));
 
   // Exactly one bar carries it, and it is the last: the bricks the walk did
@@ -505,11 +505,9 @@ TEST(RenkoGapBoundTest, TheBoundIsTheDocumentedNumberAndIsSpentExactly)
 }
 #endif
 
-// The reason byte is ABI and on-disk format at once: MmapBarWriter writes Bar
-// as a raw struct, and the C header documents the same four values for
-// LrvxBarData::close_reason (capi/lrvx_capi.h). Every other test in this file
-// compares the symbolic enumerator, which stays true under any renumbering --
-// so the numbers themselves are pinned here. Gap sits on 1, the value left
+// The reason byte is an on-disk format: MmapBarWriter writes Bar as a raw
+// struct. Every other test in this file compares the symbolic enumerator, which
+// stays true under any renumbering -- so the numbers themselves are pinned here. Gap sits on 1, the value left
 // free for it, and cannot slide onto Forced.
 TEST(BarCloseReasonAbiTest, EnumeratorsKeepTheirDocumentedByteValues)
 {

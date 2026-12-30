@@ -54,10 +54,6 @@ jobs:
             flags: "-DLRVX_BUILD_PYTHON=ON -DLRVX_ENABLE_BACKTEST=ON"
             needs_gtest: false
             needs_pybind: true
-          - name: capi-only
-            flags: "-DLRVX_BUILD_CAPI=ON"
-            needs_gtest: false
-            needs_pybind: false
           - name: connectors-bybit-only
             flags: "-DLRVX_BUILD_CONNECTORS=ON -DLRVX_CONNECTORS=bybit -DLRVX_ENABLE_POLYMARKET_ORDER_EXECUTOR=OFF"
             needs_gtest: false

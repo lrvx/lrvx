@@ -12,7 +12,7 @@ echo "=== Format check ==="
 
 PY="${PYTHON:-python3}"
 
-# Mirror the linux-gcc job's configure: without CAPI and PYTHON this script
+# Mirror the linux-gcc job's configure: without PYTHON this script
 # builds fewer test targets than CI, so "ci-local.sh is green" would not mean CI
 # will be.
 echo "=== Clean build ==="
@@ -24,7 +24,6 @@ cmake -B "$BUILD_DIR" \
     -DLRVX_BUILD_DEMO=ON \
     -DLRVX_ENABLE_LZ4=ON \
     -DLRVX_ENABLE_BACKTEST=ON \
-    -DLRVX_BUILD_CAPI=ON \
     -DLRVX_BUILD_PYTHON=ON \
     -Dpybind11_DIR="$("$PY" -c 'import pybind11; print(pybind11.get_cmake_dir())' 2>/dev/null)"
 

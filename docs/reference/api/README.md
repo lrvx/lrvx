@@ -101,7 +101,7 @@ include/lrvx/
 
 The remaining directories — `clearing/`, `error/`, `feed/`, `indicator/`, `ml/`, `pricing/`,
 `report/`, `run/`, `stats/`, `target/`, `testing/` — have no page under `docs/reference/api/` yet;
-read the headers directly. `capi/` is internal and is not installed.
+read the headers directly.
 
 Two documentation directories do not map one-to-one onto a header directory: `cex/` collects the
 multi-exchange primitives that live under `execution/`, `position/` and `exchange/`, and
