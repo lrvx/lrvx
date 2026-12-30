@@ -358,6 +358,97 @@ def test_these_have_one_stream_for_spot_and_one_for_every_contract(exchange_id):
     assert sorted(x.watches, key=str) == [of_type(type="spot"), of_type(type="swap")]
 
 
+class SignsInOnce(Exchange):
+    """ccxt.pro.phemex: only the first call to sign in on a connection waits
+    for the answer, and a subscription that comes before it hears nothing."""
+
+    def __init__(self, *symbols, **options):
+        super().__init__(*symbols, **options)
+        self.refuses = False
+        self.sign_ins = 0
+        self.connected = self.signed_in = False
+        self.too_early = []
+
+    async def authenticate(self):
+        if self.connected:
+            return
+        self.connected = True
+        self.sign_ins += 1
+        await asyncio.sleep(CHECK / 2)
+        if self.refuses:
+            self.connected = False
+            raise ConnectionError("signing in failed")
+        self.signed_in = True
+
+    async def watch_orders(self, symbol=None, *args):
+        await self.authenticate()
+        if not self.signed_in:
+            self.too_early.append(symbol)
+        return await super().watch_orders(symbol, *args)
+
+    def drop_orders_stream(self, symbol=None):
+        self.connected = self.signed_in = False
+        super().drop_orders_stream(symbol)
+
+
+def test_the_streams_of_phemex_wait_until_it_has_signed_in():
+    x = SignsInOnce(BTC, ETH, BTC_SWAP, hears=one_market_type)
+
+    async def script(s):
+        for connection in (1, 2):
+            assert x.sign_ins == connection and x.watches == []
+            await s.later()
+            assert sorted(x.watches, key=str) == [
+                of_symbol(BTC), of_symbol(BTC_SWAP), of_symbol(ETH)]
+            assert x.sign_ins == connection and x.too_early == []
+            for symbol in (BTC, ETH, BTC_SWAP):
+                x.fill(await s.buy(symbol), 1.0, 99.0)
+                await s.quiet()
+                assert s.fills() == [(symbol, 1.0, 99.0)]
+            x.watches.clear()
+            if connection == 1:
+                assert await s.lose() == 3
+                await s.later(RETRY)
+
+    play(script, "phemex", x, streams=("orders",))
+
+
+def test_every_stream_of_phemex_tells_that_it_could_not_sign_in():
+    x = SignsInOnce(BTC, BTC_SWAP)
+    x.refuses = True
+
+    async def script(s):
+        await s.until(lambda: len(s.errors) == 2)
+        assert s.problems() == [("orders", "ConnectionError: signing in failed")] * 2
+        assert x.watches == []
+        x.refuses = False
+        await s.later(CHECK)
+        assert len(x.watches) == 2 and x.too_early == []
+
+    play(script, "phemex", x, streams=("orders",))
+
+
+def test_a_broker_of_phemex_signs_in_again_in_another_event_loop():
+    """A lock that somebody has waited for belongs to the loop of that time."""
+    x = SignsInOnce(BTC, ETH)
+    errors = []
+    broker = CcxtBroker("phemex", exchange=x, on_error=lambda where, e: errors.append(e))
+
+    async def run():
+        for symbol in (BTC, ETH):
+            await broker.add_symbol(symbol)
+        task = asyncio.create_task(broker.run(streams=("orders",), reconcile=False))
+        await asyncio.sleep(2 * CHECK)
+        await broker.stop()
+        await asyncio.wait({task})
+
+    for watched in (2, 4):
+        x.connected = x.signed_in = False
+        x._subscriptions.clear()
+        asyncio.run(run())
+        assert errors == [] and x.too_early == [] and len(x.watches) == watched
+
+
 @pytest.mark.parametrize("options, unified", [
     ({"uta": True}, True), ({"watchOrders": {"uta": True}}, True),
     ({"uta": False, "watchOrders": {"uta": False}}, False), ({"watchOrders": {}}, False),

@@ -129,6 +129,9 @@ class FakeOrderExchange:
     async def watch_bids_asks(self, symbols):
         return await self._queue("bbo").get()
 
+    async def authenticate(self):
+        """Nothing to wait for."""
+
     async def watch_orders(self, symbol=None, since=None, limit=None, params=None):
         self.orders_watched += 1
         params = dict(params or {})

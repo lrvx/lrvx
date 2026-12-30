@@ -758,6 +758,8 @@ class CcxtBroker:
     _orders_checks: int = field(default=0, init=False, repr=False)
     _asking: Any = field(default_factory=lambda: asyncio.Semaphore(_ORDERS_ASKED_AT_ONCE),
                          init=False, repr=False)
+    # Held by the stream that waits for the answer to its sign-in, on Phemex.
+    _signing_in: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _warned_no_fetch_order: bool = field(default=False, init=False, repr=False)
     # Order types whose placement did not call _track_order, already warned of.
     _warned_untracked: set = field(default_factory=set, init=False, repr=False)
@@ -1018,8 +1020,9 @@ class CcxtBroker:
         self._runner.start()
 
         self._loop = asyncio.get_running_loop()
-        # A semaphore belongs to the event loop it was used in.
+        # Both belong to the event loop they were used in.
         self._asking = asyncio.Semaphore(_ORDERS_ASKED_AT_ONCE)
+        self._signing_in = asyncio.Lock()
 
         if reconcile:
             await self._reconcile_positions()
@@ -1169,6 +1172,12 @@ class CcxtBroker:
             timer = asyncio.get_running_loop().call_later(
                 self.orders_check_delay, self._check_orders, stream)
         try:
+            if self.exchange_id == "phemex":
+                # There only the first of the calls that sign in waits for the
+                # answer, and ccxt does not tell of a subscription refused
+                # because it came before it.
+                async with self._signing_in:
+                    await self.exchange.authenticate()
             return await self.exchange.watch_orders(*stream.args)
         except Exception:
             stream.check = None
