@@ -12,6 +12,9 @@
 
 #include <lrvx/log/log.h>
 
+#include <algorithm>
+#include <vector>
+
 namespace lrvx
 {
 
@@ -58,34 +61,52 @@ void TimeoutOrderTracker::stop()
   }
 }
 
-void TimeoutOrderTracker::trackSubmit(OrderId orderId)
+TimeoutOrderTracker::Wait TimeoutOrderTracker::track(OrderId orderId, OpType opType)
 {
   std::lock_guard lock(_mutex);
-  _pending[orderId] = PendingOp{orderId, OpType::SUBMIT, std::chrono::steady_clock::now()};
+  _pending[++_lastWait] = {orderId, opType, std::chrono::steady_clock::now()};
+  return _lastWait;
 }
 
-void TimeoutOrderTracker::trackCancel(OrderId orderId)
+TimeoutOrderTracker::Wait TimeoutOrderTracker::trackSubmit(OrderId orderId)
 {
-  std::lock_guard lock(_mutex);
-  _pending[orderId] = PendingOp{orderId, OpType::CANCEL, std::chrono::steady_clock::now()};
+  return track(orderId, OpType::SUBMIT);
 }
 
-void TimeoutOrderTracker::trackReplace(OrderId orderId)
+TimeoutOrderTracker::Wait TimeoutOrderTracker::trackCancel(OrderId orderId)
+{
+  return track(orderId, OpType::CANCEL);
+}
+
+TimeoutOrderTracker::Wait TimeoutOrderTracker::trackReplace(OrderId orderId)
+{
+  return track(orderId, OpType::REPLACE);
+}
+
+void TimeoutOrderTracker::clear(Wait wait)
 {
   std::lock_guard lock(_mutex);
-  _pending[orderId] = PendingOp{orderId, OpType::REPLACE, std::chrono::steady_clock::now()};
+  _pending.erase(wait);
 }
 
 void TimeoutOrderTracker::clearPending(OrderId orderId)
 {
   std::lock_guard lock(_mutex);
-  _pending.erase(orderId);
+  std::erase_if(_pending,
+                [orderId](const auto& entry)
+                {
+                  return entry.second.orderId == orderId;
+                });
 }
 
 bool TimeoutOrderTracker::hasPending(OrderId orderId) const
 {
   std::lock_guard lock(_mutex);
-  return _pending.find(orderId) != _pending.end();
+  return std::any_of(_pending.begin(), _pending.end(),
+                     [orderId](const auto& entry)
+                     {
+                       return entry.second.orderId == orderId;
+                     });
 }
 
 size_t TimeoutOrderTracker::pendingCount() const
@@ -103,13 +124,12 @@ void TimeoutOrderTracker::checkTimeouts()
     std::lock_guard lock(_mutex);
     for (auto it = _pending.begin(); it != _pending.end();)
     {
-      const auto& op = it->second;
-      auto elapsed =
-          std::chrono::duration_cast<std::chrono::milliseconds>(now - op.startTime).count();
+      const auto elapsed =
+          std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second.sentAt).count();
 
-      if (elapsed >= getTimeoutMs(op.opType))
+      if (elapsed >= getTimeoutMs(it->second.type))
       {
-        timedOut.push_back(op);
+        timedOut.push_back(it->second);
         it = _pending.erase(it);
       }
       else
@@ -120,45 +140,45 @@ void TimeoutOrderTracker::checkTimeouts()
   }
 
   // Handle timeouts outside the lock
-  for (const auto& op : timedOut)
+  for (const auto& [orderId, opType, sentAt] : timedOut)
   {
-    auto opStr = opTypeToString(op.opType);
+    auto opStr = opTypeToString(opType);
 
     switch (_config.policy)
     {
       case TimeoutPolicy::LOG_ONLY:
-        LRVX_LOG_WARN("[TimeoutOrderTracker] Operation timed out: orderId=" << op.orderId
+        LRVX_LOG_WARN("[TimeoutOrderTracker] Operation timed out: orderId=" << orderId
                                                                             << " op=" << opStr);
         break;
 
       case TimeoutPolicy::REJECT:
         LRVX_LOG_WARN("[TimeoutOrderTracker] Rejecting timed out order: orderId="
-                      << op.orderId << " op=" << opStr);
+                      << orderId << " op=" << opStr);
         if (_config.onReject)
         {
           std::string reason = std::string(opStr) + " timeout";
-          _config.onReject(op.orderId, reason);
+          _config.onReject(orderId, reason);
         }
         break;
 
       case TimeoutPolicy::CALLBACK:
         if (_config.onTimeout)
         {
-          _config.onTimeout(op.orderId, opStr);
+          _config.onTimeout(orderId, opStr);
         }
         else
         {
           LRVX_LOG_WARN("[TimeoutOrderTracker] Timeout but no callback: orderId="
-                        << op.orderId << " op=" << opStr);
+                        << orderId << " op=" << opStr);
         }
         break;
 
       case TimeoutPolicy::RECONCILE:
-        LRVX_LOG_INFO("[TimeoutOrderTracker] Reconcile needed: orderId=" << op.orderId
+        LRVX_LOG_INFO("[TimeoutOrderTracker] Reconcile needed: orderId=" << orderId
                                                                          << " op=" << opStr);
         if (_config.onTimeout)
         {
-          _config.onTimeout(op.orderId, opStr);
+          _config.onTimeout(orderId, opStr);
         }
         break;
     }

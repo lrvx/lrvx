@@ -39,18 +39,23 @@ A rejected order publishes `OrderEventStatus::REJECTED` on the venue's `OrderExe
 **Bitget**
 
 - A stop cancel the venue lists under `failureList` is taken as done. The tracker drops the stop while the venue still holds it.
+- The private stream carries regular orders only, so nothing reports what a conditional order or a position TP/SL did after the venue took it. The tracker entry of a conditional order stays live until the order is cancelled through the executor.
+- `cancelOrder` of a position TP/SL goes to the endpoint of regular orders, which does not know it. Cancel it at the venue.
+- A strategy's modify (`emit_modify`) keeps the id of the order, but Bitget cancels the order and places another one. The end of the first one is published as `CANCELED` of the order that is still working. Fills of the second one are not published until they exceed what the first one had filled. To change a price or a size, cancel the order and send a new one.
 
 **Bybit**
 
 - Hedge mode is not supported: `positionIdx` is never sent.
 - An execution that is not a trade (`BustTrade` of a liquidation, `AdlTrade`, `Settle`) is published as `SUBMITTED` and moves no position. Compare the position with the venue's after one.
 - A fill that arrives after an amend is published under the id the order had before it.
+- An order this engine did not place (placed by hand, by another program, or by the venue in a liquidation) is published only when its `orderLinkId` or the venue's order id is a number. On contracts the venue's id is a UUID, so such an order and its fills are skipped with a warning. Compare the position with the venue's.
 - A spot stop is sent without `orderFilter`, the field that [marks a spot order as conditional](https://bybit-exchange.github.io/docs/v5/order/create-order) (`StopOrder`; the default is `Order`). What the venue does with it has not been tried.
 - Inverse contracts and a book depth of 1000 are refused by the config check.
 
 **Bybit and Bitget**
 
-- A submit whose answer is lost (a timeout, a reset connection) is published as `REJECTED`, although the venue may hold the order. Check open orders at the venue before sending it again.
+- An order whose answer was lost and that has already filled or ended when the executor asks the venue about it stays open in the tracker. The executor takes only the venue's order id from that answer; the fills and the end come from the private stream alone. If the stream was down at the time, check the order at the venue.
+- A replace whose answer is lost (a timeout, a reset connection) is published as `REPLACE_REJECTED`, although the venue may have applied it. Check the order at the venue before replacing it again.
 - A quantity is sent with six decimals. An instrument with a finer size step gets a rounded quantity.
 - The `closePosition` order flag is ignored.
 
@@ -90,11 +95,35 @@ Polymarket changes a market's tick while it trades, to a finer one as the price 
 
 A request the venue refuses, or that never reaches it (a transport error, an answer that is not the venue's shape), publishes an event carrying the venue's own error text; none ends in a log line alone:
 
-- a submit, or a Bitget position TP/SL: `REJECTED`; a Hyperliquid submit whose answer was lost after the request left (an HTTP timeout or status, a reset connection, the websocket post channel closed or timed out) is not refused, because the venue may hold the order: see the Hyperliquid executor below;
-- a cancel: `REJECTED` on the order the cancel targeted, reason `cancel rejected: <text>` — the simulator's convention for a cancel it cannot carry out; the tracker keeps the order live, because it still is;
-- a replace (Bybit amend, Bitget modify and position TP/SL modify, Hyperliquid modify): `REPLACE_REJECTED` with the order that stays live as `order` and the refused replacement as `newOrder`.
+- a submit, or a Bitget position TP/SL: `REJECTED`. A submit whose answer was lost after the request left is not refused, because the venue may hold the order: see [An order whose answer was lost](#an-order-whose-answer-was-lost) for Bybit and Bitget, and the Hyperliquid executor below;
+- a cancel: `REJECTED` on the order the cancel targeted, reason `cancel rejected: <text>` — the simulator's convention for a cancel it cannot carry out; the tracker keeps the order live, because it still is. On Bybit and Bitget a cancel of an id the tracker does not have is refused without being sent, reason `cancel rejected: unknown_order`;
+- a replace (Bybit amend, Bitget modify and position TP/SL modify, Hyperliquid modify): `REPLACE_REJECTED` with the order that stays live as `order` and the refused replacement as `newOrder`. On Bybit and Bitget the reason is `unknown_order` when the tracker does not have the old id.
 
 Hyperliquid answers HTTP 200 whatever happens, and a cancel or modify can carry `"status":"ok"` with a per-order `{"error":...}`; that is a refusal too. Two paths carry no order to report against and stay log lines: a stand-alone `setLeverage` (Hyperliquid's takes a result callback) and a Hyperliquid `placePosTpsl` given neither trigger.
+
+### An order whose answer was lost
+
+The Bybit and Bitget executors enter an order in the `OrderTracker` right before it is sent, so it can be cancelled or replaced before the venue has answered: such a request names it by its client order id. The venue's own order id is added when the answer, or the private stream, brings it.
+
+An answer may never come: a timeout, a reset connection, an HTTP 408 or 5xx, a body that is not the venue's shape, or a code with which the venue says it does not know the outcome (Bybit `10000`, `10016`, `170001`, `170007`, `170032`, `170146`, `170234`; Bitget `40010`, `40015`, `40725`, `45001`). The order may be working, so no `REJECTED` is published. It stays open, and the executor asks the venue about it by its client order id after 1, 2, 4, 8 and 16 seconds, then once a minute:
+
+- the venue has it: its order id goes to the tracker. The fills and the end of the order come only from the private stream;
+- the venue has no such order: `REJECTED`, reason `the venue has no such order: <what happened to the answer>`. That is said only once the venue can no longer accept the request: a question asked less than 12 seconds after the submit on Bybit, or 31 on Bitget, does not settle it;
+- no answer, or one that says neither: the executor keeps asking, and logs an error after the fifth question.
+
+The questions stop when the private stream reports the order or it is cancelled. They count against the rate limit like any other request. An error that proves the request never left the process (`request not sent: …`, for example a refused connection) is a refusal and is published at once.
+
+`setLostOrderTiming()` on either executor changes these times.
+
+**Give the tracker to the connector as well as to the executor.** `BybitExchangeConnector::setOrderTracker()` and `BitgetExchangeConnector::setOrderTracker()`, called before `start()`, let the private stream record fills and ends of orders:
+
+```cpp
+OrderTracker tracker;
+BybitOrderExecutor executor(std::move(client), &registry, &tracker);
+connector->setOrderTracker(&tracker);
+```
+
+Without it nothing tells the tracker that an order has filled. It counts every order as live, and once it is full (4096 orders by default) the executor refuses new ones with `REJECTED`. An `OrderId` that is still in the tracker cannot be used again, except the id of a rejected order.
 
 ### Hyperliquid executor
 
@@ -152,7 +181,9 @@ Order submission is called from the strategy / event-bus consumer thread. Nothin
 
 Two components own that rule.
 
-**`CurlTransport` is asynchronous.** `post()` copies the request, hands it to a sender thread and returns; `curl_easy_perform` and both completion callbacks run on that thread. The outcome reaches the strategy the way it always did — as an `OrderEvent` on the `OrderExecutionBus`, published from the callback — so a submit that fails on the wire still produces a `REJECTED` with the transport's reason, and nothing is dropped quietly. The defaults in `CurlDispatchConfig` are one sender thread, so requests leave in the order they were handed over (a cancel submitted after a place is sent after it), and a bounded queue: a full queue answers `onError` instead of growing, because a venue that has stopped draining is a condition the caller has to hear about rather than a buffer to absorb.
+**`CurlTransport` is asynchronous.** `post()` copies the request, hands it to a sender thread and returns; `curl_easy_perform` and both completion callbacks run on that thread. The outcome reaches the strategy the way it always did — as an `OrderEvent` on the `OrderExecutionBus`, published from the callback — so a submit that could not be sent produces a `REJECTED` with the transport's reason, and nothing is dropped quietly. The defaults in `CurlDispatchConfig` are one sender thread, so requests leave in the order they were handed over (a cancel submitted after a place is sent after it), and a bounded queue: a full queue answers `onError` instead of growing, because a venue that has stopped draining is a condition the caller has to hear about rather than a buffer to absorb.
+
+A `POST` goes onto the wire at most once. When a reused connection closes without an answer, libcurl would send the request again by itself, and a venue that had already taken the first copy would open a second order; the transport reports the error instead. `get()` has no such limit, since asking twice changes nothing.
 
 Timeouts are milliseconds throughout — `CurlTimeoutConfig` and `postWithTimeout()` map onto `CURLOPT_TIMEOUT_MS` / `CURLOPT_CONNECTTIMEOUT_MS`, so 1500 ms is 1500 ms and 250 ms is 250 ms. Second-resolution options truncated both to one second, which is the whole resolution an order path needs.
 
@@ -160,7 +191,7 @@ Timeouts are milliseconds throughout — `CurlTimeoutConfig` and `postWithTimeou
 
 - A request that takes a token is sent inline on the calling thread: unchanged ordering, unchanged latency, nothing queued.
 - `RateLimitPolicy::REJECT` and `CALLBACK` refuse it and publish `REJECTED_RATE_LIMIT` on the bus, so a cancel that never left the process cannot leave the tracker reporting the order live.
-- `RateLimitPolicy::WAIT` defers: the request is queued on the policy's own sender thread, `gate()` returns immediately, and the sender sends it once the bucket really has a token — re-checking the budget after every sleep, since several deferred requests wake into the same refill and only the one that takes the token may send. The deferral queue is bounded; past its depth the request is refused through the same `REJECTED_RATE_LIMIT` path as `REJECT`.
+- `RateLimitPolicy::WAIT` defers: the request is queued on the policy's own sender thread, `gate()` returns immediately, and the sender sends it once the bucket really has a token — re-checking the budget after every sleep, since several deferred requests wake into the same refill and only the one that takes the token may send. While one is waiting, later requests queue behind it, so a cancel never overtakes the order it cancels. The deferral queue is bounded; past its depth the request is refused through the same `REJECTED_RATE_LIMIT` path as `REJECT`.
 
 Because a deferred request runs after its entry point returned, each send path owns what it needs — it copies the order, or re-reads the tracker — instead of borrowing from the caller's frame.
 
@@ -178,7 +209,7 @@ Every connector that reports fills must honour all of the following. The engine 
 - **One event per execution.** Where a venue announces the same execution on more than one channel (Bybit's `order` and `execution` topics both report it), the connector publishes it once. Identity is the venue's own execution id and a per-order cumulative watermark: the first channel to report an execution advances the watermark and publishes the increment, the second computes a zero increment and publishes nothing. On Bybit the total of the `execution` topic is the sum of its `execQty`, each `execId` counted once.
 - **A size in the quote currency is not published.** A spot market buy on Bybit placed for 1000 USDT, from the web page for example, has an order size of 1000 while its fills are in BTC. The size appears as `order.quantity` 0 for "not known"; `fillQty` and `order.filledQuantity` are in the base currency. The connector's own orders are sent in the base currency.
 - **The end of an order is published even when it brings no fill.** An order amended down to what it has already filled is `Filled` without a new trade. It goes out once as `FILLED` with `fillQty` 0, which moves no position.
-- **`order.id` is the id the engine issued**, never the venue's. Executors send the engine's `OrderId` as the venue's client order id (Bybit `orderLinkId`, Bitget `clientOid`) and the connector reads it back off every private frame. Hyperliquid's `cloid` is 128 random bits instead, which the order ledger maps back to the engine's id ([one execution, two reports](#hyperliquid-fills-one-execution-two-reports)). The venue's own order id is the fallback for orders this engine did not place, and it belongs in the tracker's `exchangeOrderId`, not in `OrderEvent::order.id`.
+- **`order.id` is the id the engine issued**, never the venue's. Executors send the engine's `OrderId` as the venue's client order id (Bybit `orderLinkId`, Bitget `clientOid`) and the connector reads it back off every private frame. Hyperliquid's `cloid` is 128 random bits instead, which the order ledger maps back to the engine's id ([one execution, two reports](#hyperliquid-fills-one-execution-two-reports)). The venue's own order id is the fallback for orders this engine did not place, where it is a number, and it belongs in the tracker's `exchangeOrderId`, not in `OrderEvent::order.id`.
 - **A venue rejection publishes `REJECTED` with the venue's own reason text** and leaves no live order behind, in the tracker or in the strategy's belief.
 - **`recvNs` is stamped on receipt and `sourceExchange` names the venue** on every event. Both are covered in [Building a custom connector](../how-to/custom-connector.md): without `sourceExchange`, `CompositeBookMatrix` drops the update and the cross-venue book is empty in live; without `recvNs`, its staleness sweep skips the venue and a frozen feed keeps being quoted.
 

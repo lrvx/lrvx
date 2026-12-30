@@ -9,6 +9,7 @@
 
 #include "lrvx-connectors/bybit/bybit_exchange_connector.h"
 #include "lrvx-connectors/bybit/bybit_order_executor.h"
+#include "lrvx-connectors/execution/stream_tracking.h"
 #include "lrvx-connectors/net/ix_websocket_client.h"
 #include "lrvx-connectors/util/safe_parse.h"
 #include "lrvx/engine/symbol_registry.h"
@@ -956,7 +957,8 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         std::string_view symbol = d["symbol"].get_string().value();
         ev.order.symbol = resolveSymbolId(symbol);
 
-        auto orderIdOpt = util::parseUint64(d["orderId"].get_string().value());
+        const std::string_view venueOrderId = d["orderId"].get_string().value();
+        auto orderIdOpt = util::parseUint64(venueOrderId);
         // Bybit echoes back the client id the executor sent as orderLinkId,
         // and that is the OrderId the engine issued -- the only id an
         // OrderTracker or a position book has ever heard of. The venue's own
@@ -1055,8 +1057,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             _reportedFill.expectTotal(ev.order.id, ev.order.filledQuantity);
           }
           ev.status = OrderEventStatus::ACCEPTED;
-          ev.publishNs = nowMonoNanos();
-          _orderBus->publish(std::move(ev));
+          publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
           continue;
         }
 
@@ -1085,8 +1086,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             last.status = OrderEventStatus::PARTIALLY_FILLED;
             last.fillQty = fill.quantity;
             last.fillPrice = fill.price;
-            last.publishNs = nowMonoNanos();
-            _orderBus->publish(std::move(last));
+            publishPrivate(std::move(last), venueOrderId, linkIdOpt);
           }
         }
         // A Filled with nothing new in it is a repeat, unless nothing has said yet
@@ -1097,6 +1097,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             (isEnd || ev.status == OrderEventStatus::FILLED) && _reportedFill.complete(ev.order.id);
         if (isFillStatus && ev.fillQty.isZero() && !endsHere)
         {
+          trackStreamEvent(_orderTracker, ev, venueOrderId, linkIdOpt);
           continue;
         }
         // The venue ends a post-only order that would have taken with the status
@@ -1108,8 +1109,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           ev.rejectReason = reason;
         }
 
-        ev.publishNs = nowMonoNanos();
-        _orderBus->publish(std::move(ev));
+        publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
       }
     }
     else if (topic == "execution")
@@ -1119,7 +1119,8 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         OrderEvent ev{};
         ev.recvNs = MonoNanos::fromRaw(recvNs);
 
-        auto orderIdOpt = util::parseUint64(d["orderId"].get_string().value());
+        const std::string_view venueOrderId = d["orderId"].get_string().value();
+        auto orderIdOpt = util::parseUint64(venueOrderId);
         // Same reasoning as the order topic: orderLinkId is the id the engine
         // issued, the venue's orderId only stands in for orders placed
         // elsewhere.
@@ -1191,8 +1192,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             _logger->warn("[Bybit] Execution without a usable execPrice; not published as a fill");
             ev.status = OrderEventStatus::ACCEPTED;
             ev.fillQty = Quantity{};
-            ev.publishNs = nowMonoNanos();
-            _orderBus->publish(std::move(ev));
+            publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
             continue;
           }
 
@@ -1217,8 +1217,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           }
         }
 
-        ev.publishNs = nowMonoNanos();
-        _orderBus->publish(std::move(ev));
+        publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
       }
     }
   }
@@ -1227,6 +1226,14 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
     LRVX_LOG_ERROR("[Bybit] simdjson private error: " << e.what());
     _logger->warn(std::string("[Bybit] simdjson private error: ") + e.what());
   }
+}
+
+void BybitExchangeConnector::publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
+                                            std::optional<OrderId> clientId)
+{
+  trackStreamEvent(_orderTracker, ev, exchangeOrderId, clientId);
+  ev.publishNs = nowMonoNanos();
+  _orderBus->publish(std::move(ev));
 }
 
 void BybitExchangeConnector::loadInstrumentSpecs()

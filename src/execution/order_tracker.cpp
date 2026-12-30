@@ -5,6 +5,21 @@
 namespace lrvx
 {
 
+namespace
+{
+
+OrderEventStatus openStatus(Quantity filled, Quantity quantity)
+{
+  if (filled.isZero())
+  {
+    return OrderEventStatus::SUBMITTED;
+  }
+  return filled.raw() >= quantity.raw() ? OrderEventStatus::FILLED
+                                        : OrderEventStatus::PARTIALLY_FILLED;
+}
+
+}  // namespace
+
 OrderTracker::OrderTracker(size_t capacity) : _capacity(capacity)
 {
   // Sized once so the bound is also a memory bound: the map never rehashes
@@ -90,14 +105,18 @@ bool OrderTracker::onSubmitted(const Order& order, std::string_view exchangeOrde
   }
 
   auto [it, inserted] = _orders.try_emplace(order.id);
+  auto& state = it->second;
   if (!inserted)
   {
-    lock.unlock();
-    LRVX_LOG_WARN("[OrderTracker] Duplicate orderId=" << order.id << ", ignoring insert.");
-    return false;
+    if (state.status != OrderEventStatus::REJECTED)
+    {
+      lock.unlock();
+      LRVX_LOG_WARN("[OrderTracker] Duplicate orderId=" << order.id << ", ignoring insert.");
+      return false;
+    }
+    unindexExchangeIdLocked(state, order.id);
   }
 
-  auto& state = it->second;
   state.localOrder = order;
   state.exchangeOrderId = std::string(exchangeOrderId);
   state.clientOrderId = std::string(clientOrderId);
@@ -221,7 +240,7 @@ bool OrderTracker::onExpired(OrderId id)
   return true;
 }
 
-bool OrderTracker::onRejected(OrderId id, std::string_view reason)
+bool OrderTracker::onRejected(OrderId id, std::string_view reason, TimePoint enteredBy)
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onRejected");
 
@@ -236,6 +255,13 @@ bool OrderTracker::onRejected(OrderId id, std::string_view reason)
   }
 
   auto& state = it->second;
+  if (state.createdAt > enteredBy)
+  {
+    lock.unlock();
+    LRVX_LOG_WARN("[OrderTracker] Late rejection of an earlier order under orderId="
+                  << id << ", ignoring it: " << reason);
+    return false;
+  }
   if (state.isTerminal())
   {
     return false;
@@ -253,18 +279,56 @@ bool OrderTracker::onReplaced(OrderId oldId, const Order& newOrder, std::string_
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onReplaced");
 
+  return replace(oldId, newOrder, newExchangeId, newClientOrderId, false);
+}
+
+bool OrderTracker::onAmended(OrderId oldId, const Order& newOrder, std::string_view exchangeId, std::string_view clientOrderId)
+{
+  LRVX_PROFILE_SCOPE("OrderTracker::onAmended");
+
+  return replace(oldId, newOrder, exchangeId, clientOrderId, true);
+}
+
+bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_view exchangeOrderId,
+                           std::string_view clientOrderId, bool inPlace)
+{
+  const bool keepsId = newOrder.id == oldId;
+  std::string exchangeId(exchangeOrderId);
+  Quantity filled{};
+  // An amend can be answered after the end of the order it changed.
+  std::optional<OrderEventStatus> end;
+
   std::unique_lock<std::mutex> lock(_mutex);
 
-  auto oldIt = _orders.find(oldId);
-  if (oldIt != _orders.end() && !oldIt->second.isTerminal())
+  const auto holder = _orders.find(newOrder.id);
+  const bool isTaken =
+      !keepsId && holder != _orders.end() && holder->second.status != OrderEventStatus::REJECTED;
+
+  if (const auto oldIt = _orders.find(oldId); oldIt != _orders.end())
   {
-    oldIt->second.status = OrderEventStatus::REPLACED;
-    oldIt->second.lastUpdate = now();
+    auto& old = oldIt->second;
+    if (inPlace)
+    {
+      filled = old.filled;
+      if (exchangeId.empty())
+      {
+        exchangeId = old.exchangeOrderId;
+      }
+      if (old.status == OrderEventStatus::CANCELED || old.status == OrderEventStatus::EXPIRED)
+      {
+        end = old.status;
+      }
+    }
+    // An amended order that cannot move to its new id goes on under the old one.
+    if (!keepsId && !old.isTerminal() && !(inPlace && isTaken))
+    {
+      old.status = OrderEventStatus::REPLACED;
+      old.lastUpdate = now();
+    }
   }
 
   // Order matters: the superseded entry is terminal by now, so on a full
   // tracker an amend chain recycles its own history instead of being refused.
-  // makeRoomLocked() invalidates oldIt.
   if (!_orders.contains(newOrder.id) && !makeRoomLocked())
   {
     lock.unlock();
@@ -273,27 +337,36 @@ bool OrderTracker::onReplaced(OrderId oldId, const Order& newOrder, std::string_
     return false;
   }
 
-  auto [newIt, inserted] = _orders.try_emplace(newOrder.id);
-  if (!inserted)
+  if (isTaken)
   {
     lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] Duplicate orderId=" << newOrder.id << " on replace.");
     return false;
   }
 
+  auto [newIt, inserted] = _orders.try_emplace(newOrder.id);
   auto& state = newIt->second;
+  if (!inserted)
+  {
+    unindexExchangeIdLocked(state, newOrder.id);
+  }
+
   state.localOrder = newOrder;
-  state.exchangeOrderId = std::string(newExchangeId);
-  state.clientOrderId = std::string(newClientOrderId);
-  state.filled = Quantity{};
-  state.status = OrderEventStatus::SUBMITTED;
-  state.createdAt = now();
-  state.lastUpdate = state.createdAt;
+  state.exchangeOrderId = std::move(exchangeId);
+  state.clientOrderId = std::string(clientOrderId);
+  state.filled = filled;
+  state.status = end ? *end : openStatus(filled, newOrder.quantity);
+  state.lastUpdate = now();
+  if (inserted || !keepsId)
+  {
+    state.createdAt = state.lastUpdate;
+  }
   indexExchangeIdLocked(state.exchangeOrderId, newOrder.id);
   return true;
 }
 
-bool OrderTracker::onExchangeOrderId(OrderId id, std::string_view exchangeOrderId)
+bool OrderTracker::onExchangeOrderId(OrderId id, std::string_view exchangeOrderId,
+                                     TimePoint enteredBy)
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onExchangeOrderId");
 
@@ -313,13 +386,26 @@ bool OrderTracker::onExchangeOrderId(OrderId id, std::string_view exchangeOrderI
   }
 
   auto& state = it->second;
+  if (state.createdAt > enteredBy)
+  {
+    lock.unlock();
+    LRVX_LOG_WARN("[OrderTracker] Exchange order id " << exchangeOrderId
+                                                      << " is of an earlier order under orderId="
+                                                      << id << ", ignoring it.");
+    return false;
+  }
   if (!state.exchangeOrderId.empty())
   {
     return state.exchangeOrderId == exchangeOrderId;
   }
   state.exchangeOrderId = std::string(exchangeOrderId);
   state.lastUpdate = now();
-  indexExchangeIdLocked(state.exchangeOrderId, id);
+  // An amended order keeps its exchange id under a new local one: the answer to
+  // its submit, when it comes after that, does not take the id back.
+  if (!state.isTerminal() || !_byExchangeOrderId.contains(state.exchangeOrderId))
+  {
+    indexExchangeIdLocked(state.exchangeOrderId, id);
+  }
   return true;
 }
 
@@ -361,6 +447,13 @@ bool OrderTracker::exists(OrderId id) const
 {
   std::lock_guard<std::mutex> lock(_mutex);
   return _orders.count(id) > 0;
+}
+
+bool OrderTracker::isIdTaken(OrderId id) const
+{
+  std::lock_guard<std::mutex> lock(_mutex);
+  auto it = _orders.find(id);
+  return it != _orders.end() && it->second.status != OrderEventStatus::REJECTED;
 }
 
 bool OrderTracker::isActive(OrderId id) const

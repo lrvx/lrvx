@@ -27,12 +27,20 @@ public:
   bool onFilled(OrderId id, Quantity fill);
   bool onPendingCancel(OrderId id);
   bool onCanceled(OrderId id);
-  bool onRejected(OrderId id, std::string_view reason);
+  bool onExpired(OrderId id);
+  bool onRejected(OrderId id, std::string_view reason,
+                  TimePoint enteredBy = TimePoint::max());
   bool onReplaced(OrderId oldId, const Order& newOrder,
                   std::string_view newExchangeId, std::string_view newClientOrderId = "");
+  bool onAmended(OrderId oldId, const Order& newOrder,
+                 std::string_view exchangeId, std::string_view clientOrderId = "");
+  bool onExchangeOrderId(OrderId id, std::string_view exchangeOrderId,
+                         TimePoint enteredBy = TimePoint::max());
 
   std::optional<OrderState> get(OrderId id) const;
+  std::optional<OrderId> findLocalIdByExchangeOrderId(std::string_view exchangeOrderId) const;
   bool exists(OrderId id) const;
+  bool isIdTaken(OrderId id) const;
   bool isActive(OrderId id) const;
   std::optional<OrderEventStatus> getStatus(OrderId id) const;
 
@@ -53,14 +61,19 @@ public:
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `onSubmitted(order, exchangeId, clientId)` | `bool` | Record new order. Returns `false` if OrderId already exists, or if the tracker is full of live orders. |
+| `onSubmitted(order, exchangeId, clientId)` | `bool` | Record new order. Returns `false` if OrderId already exists, or if the tracker is full of live orders. The id of a rejected order is free again: its entry is overwritten. |
 | `onFilled(id, fill)` | `bool` | Update filled quantity. Returns `false` if order not found or terminal. |
 | `onPendingCancel(id)` | `bool` | Mark as pending cancel. Returns `false` if order not found or terminal. |
 | `onCanceled(id)` | `bool` | Mark as canceled. Returns `false` if already terminal (safe double-cancel). |
-| `onRejected(id, reason)` | `bool` | Mark as rejected. Returns `false` if already terminal. |
-| `onReplaced(oldId, newOrder, ...)` | `bool` | Handle order amendment. Marks old as REPLACED (terminal), inserts new. Returns `false` if the tracker is full of live orders. |
+| `onExpired(id)` | `bool` | Mark as expired. Returns `false` if order not found or terminal. |
+| `onRejected(id, reason, enteredBy)` | `bool` | Mark as rejected. Returns `false` if already terminal, or if the entry was created after `enteredBy` (see [Late answers](#late-answers)). |
+| `onReplaced(oldId, newOrder, ...)` | `bool` | The venue put a new order in the place of the old one. Marks old as REPLACED (terminal), inserts new with nothing filled. Returns `false` if the tracker is full of live orders or the new id is taken. See [Replacing an order](#replacing-an-order). |
+| `onAmended(oldId, newOrder, ...)` | `bool` | The same for a venue that changes the order itself. What was filled before counts towards the new size, and an empty `exchangeId` keeps the venue's id. An order that was canceled or expired before the answer to the amend came stays so under the new id. If the new id is taken, the order goes on under the old one. |
+| `onExchangeOrderId(id, exchangeId, enteredBy)` | `bool` | Set the exchange order id of an order entered without one. Returns `false` if the order is not found or has another id, or if the entry was created after `enteredBy`. |
 | `get(id)` | `optional<OrderState>` | Retrieve order state copy (nullopt if not found). |
+| `findLocalIdByExchangeOrderId(id)` | `optional<OrderId>` | The local id of the order with this exchange order id. |
 | `exists(id)` | `bool` | Check if order exists. |
+| `isIdTaken(id)` | `bool` | Whether a new order cannot have this id: the tracker has an order under it that was not rejected. |
 | `isActive(id)` | `bool` | Check if order exists and is not terminal. |
 | `getStatus(id)` | `optional<Status>` | Get just the status without copying full state. |
 | `activeOrderCount()` | `size_t` | Count of non-terminal orders. |
@@ -91,6 +104,29 @@ An order is considered terminal when status is one of:
 - `REPLACED` — superseded by an amendment; `onReplaced()` writes it on the old order, which will never report again
 
 Terminal orders cannot be modified. Methods return `false` when attempting to modify terminal orders.
+
+## Replacing an order
+
+The two methods differ in what the venue does. Order 1 has size 1 and 0.3 of it is filled. It is changed to size 2:
+
+| | Bitget: `onReplaced` | Bybit: `onAmended` |
+|---|---|---|
+| At the venue | order 1 is canceled, a new order is placed | the same order gets the new size |
+| Filled | 0 | 0.3 |
+| Exchange order id | new | the same |
+
+The new order can keep the local id, as `Strategy::emitModify` does: `onReplaced(1, order1, ...)`. There is one entry then. It stays live under the same id and keeps `createdAt`.
+
+## Late answers
+
+The id of a rejected order can be used again. An answer about the first order can come after that:
+
+1. order 5 is sent, no answer yet;
+2. the private stream reports that the venue refused it;
+3. a new order 5 is sent;
+4. the answer to the first one arrives.
+
+Pass the time at which the first order was entered as `enteredBy`. The entry of the second one was created later, so the call changes nothing and returns `false`.
 
 ## Thread Safety
 

@@ -190,108 +190,8 @@ struct Schema<UnpricedFillStatus>
 
 }  // namespace hl
 
-template <typename Policies>
-struct HyperliquidOrderExecutorT<Policies>::Lifeline
-{
-  std::mutex mutex;
-  std::condition_variable idle;
-  std::condition_variable closing;
-  // One entry per callback running, naming its thread (a thread can run
-  // callbacks nested in one another).
-  std::vector<std::thread::id> inFlight;
-  bool open{true};
-
-  // Waits `d`, or less when the lifeline closes meanwhile; false when it has.
-  bool sleepFor(std::chrono::milliseconds d)
-  {
-    std::unique_lock lock(mutex);
-    closing.wait_for(lock, d,
-                     [&]
-                     {
-                       return !open;
-                     });
-    return open;
-  }
-
-  bool enter()
-  {
-    std::lock_guard lock(mutex);
-    if (!open)
-    {
-      return false;
-    }
-    inFlight.push_back(std::this_thread::get_id());
-    return true;
-  }
-
-  void leave()
-  {
-    std::lock_guard lock(mutex);
-    inFlight.erase(std::find(inFlight.begin(), inFlight.end(), std::this_thread::get_id()));
-    idle.notify_all();
-  }
-
-  // After this returns no callback runs on another thread and none will
-  // start. It does not wait for callbacks of the calling thread, which are
-  // below it on the stack. Returns whether it was called from inside one.
-  bool close()
-  {
-    std::unique_lock lock(mutex);
-    open = false;
-    closing.notify_all();
-    const auto self = std::this_thread::get_id();
-    idle.wait(lock,
-              [&]
-              {
-                return std::all_of(inFlight.begin(), inFlight.end(),
-                                   [&](std::thread::id t)
-                                   {
-                                     return t == self;
-                                   });
-              });
-    return !inFlight.empty();
-  }
-
-  bool isOpen()
-  {
-    std::lock_guard lock(mutex);
-    return open;
-  }
-
-  void awaitIdle()
-  {
-    std::unique_lock lock(mutex);
-    idle.wait(lock,
-              [&]
-              {
-                return inFlight.empty();
-              });
-  }
-};
-
 namespace
 {
-
-template <typename Life>
-struct LifelineLease
-{
-  Life* life;
-  ~LifelineLease() { life->leave(); }
-};
-
-template <typename Life, typename F>
-auto guarded(std::shared_ptr<Life> life, F f)
-{
-  return [life = std::move(life), f = std::move(f)](auto&&... args) mutable
-  {
-    if (!life->enter())
-    {
-      return;
-    }
-    LifelineLease<Life> lease{life.get()};
-    f(std::forward<decltype(args)>(args)...);
-  };
-}
 
 std::string genCloid128()
 {
@@ -1745,7 +1645,7 @@ void HyperliquidOrderExecutorT<Policies>::postOrder(
     std::string body, std::function<void(hl::Result<std::string>, bool sent)> onAnswer)
 {
   // An answer on another thread, or on this one after post() returned, is
-  // the transport's report of a request it sent.
+  // the transport's report of a request it sent, unless it says otherwise.
   auto returned = std::make_shared<std::atomic<bool>>(false);
   const std::thread::id caller = std::this_thread::get_id();
   _exchange->post(
@@ -1753,7 +1653,8 @@ void HyperliquidOrderExecutorT<Policies>::postOrder(
       guarded(_lifeline,
               [returned, caller, onAnswer = std::move(onAnswer)](hl::Result<std::string> raw)
               {
-                const bool sent = returned->load() || std::this_thread::get_id() != caller;
+                const bool sent = (returned->load() || std::this_thread::get_id() != caller) &&
+                                  !requestNotSent(raw.error);
                 onAnswer(std::move(raw), sent);
               }));
   returned->store(true);

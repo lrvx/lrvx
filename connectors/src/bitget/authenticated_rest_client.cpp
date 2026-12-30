@@ -61,41 +61,56 @@ BitgetAuthenticatedRestClient::BitgetAuthenticatedRestClient(std::string apiKey,
 {
 }
 
-void BitgetAuthenticatedRestClient::post(std::string_view path, std::string_view body,
-                                         MoveOnlyFunction<void(std::string_view)> onSuccess,
-                                         MoveOnlyFunction<void(std::string_view)> onError)
+BitgetAuthenticatedRestClient::Signed BitgetAuthenticatedRestClient::sign(
+    std::string_view method, std::string_view target, std::string_view body) const
 {
   using namespace std::chrono;
 
-  const auto ts = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-  char tsBuf[32];
-  const auto tsLen = std::snprintf(tsBuf, sizeof(tsBuf), "%lld", static_cast<long long>(ts));
-  const std::string_view tsStr{tsBuf, static_cast<std::size_t>(tsLen)};
+  Signed s;
+  s.timestamp =
+      std::to_string(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
 
   std::string toSign;
-  toSign.reserve(tsStr.size() + 4 + path.size() + body.size());
-  toSign.append(tsStr).append("POST").append(path);
-  toSign.append(body);
+  toSign.reserve(s.timestamp.size() + method.size() + target.size() + body.size());
+  toSign.append(s.timestamp).append(method).append(target).append(body);
 
   unsigned char hash[EVP_MAX_MD_SIZE];
   unsigned int hashLen = 0;
   HMAC(EVP_sha256(), _apiSecret.data(), static_cast<int>(_apiSecret.size()),
        reinterpret_cast<const unsigned char*>(toSign.data()), toSign.size(), hash, &hashLen);
 
-  std::string sign = base64_encode(hash, hashLen);
+  s.signature = base64_encode(hash, hashLen);
+  return s;
+}
 
-  std::vector<std::pair<std::string_view, std::string_view>> headers;
-  headers.reserve(5);
-  headers.emplace_back("Content-Type", "application/json");
-  headers.emplace_back("ACCESS-KEY", _apiKey);
-  headers.emplace_back("ACCESS-SIGN", sign);
-  headers.emplace_back("ACCESS-TIMESTAMP", tsStr);
-  headers.emplace_back("ACCESS-PASSPHRASE", _passphrase);
+std::vector<std::pair<std::string_view, std::string_view>> BitgetAuthenticatedRestClient::headers(
+    const Signed& s) const
+{
+  return {{"Content-Type", "application/json"},
+          {"ACCESS-KEY", _apiKey},
+          {"ACCESS-SIGN", s.signature},
+          {"ACCESS-TIMESTAMP", s.timestamp},
+          {"ACCESS-PASSPHRASE", _passphrase}};
+}
 
+void BitgetAuthenticatedRestClient::post(std::string_view path, std::string_view body,
+                                         MoveOnlyFunction<void(std::string_view)> onSuccess,
+                                         MoveOnlyFunction<void(std::string_view)> onError)
+{
+  const Signed s = sign("POST", path, body);
   std::string url = _endpoint;
   url.append(path);
+  _transport->post(url, body, headers(s), std::move(onSuccess), std::move(onError));
+}
 
-  _transport->post(url, body, headers, std::move(onSuccess), std::move(onError));
+void BitgetAuthenticatedRestClient::get(std::string_view path, std::string_view query,
+                                        MoveOnlyFunction<void(std::string_view)> onSuccess,
+                                        MoveOnlyFunction<void(std::string_view)> onError)
+{
+  std::string target(path);
+  target.append("?").append(query);
+  const Signed s = sign("GET", target, {});
+  _transport->get(_endpoint + target, headers(s), std::move(onSuccess), std::move(onError));
 }
 
 }  // namespace lrvx

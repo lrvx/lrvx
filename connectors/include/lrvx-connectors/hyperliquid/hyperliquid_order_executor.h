@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lrvx-connectors/execution/executor_policies.h"
+#include "lrvx-connectors/execution/lifeline.h"
 #include "lrvx-connectors/execution/timeout_order_tracker.h"
 #include "lrvx-connectors/hyperliquid/hl_actions.h"
 #include "lrvx-connectors/hyperliquid/hl_exchange_client.h"
@@ -468,11 +469,6 @@ class HyperliquidOrderExecutorT
   std::string assetLoadError(HyperliquidAssetClass assetClass) const;
 
  private:
-  // Lets a response that arrives after destruction began find the executor
-  // gone instead of touching freed members: the clients, and so their
-  // transport, may be shared with code that outlives the executor.
-  struct Lifeline;
-
   // What the constructors that build their own clients were given.
   struct LegacySetup
   {
@@ -702,6 +698,9 @@ class HyperliquidOrderExecutorT
   std::shared_ptr<hl::InfoClient> _info;
   std::shared_ptr<HyperliquidOrderLedger> _ledger;
   HyperliquidExecutorOptions _options;
+  // Lets a response that arrives after destruction began find the executor
+  // gone instead of touching freed members: the clients, and so their
+  // transport, may be shared with code that outlives the executor.
   std::shared_ptr<Lifeline> _lifeline;
   // Set once at construction (clientMismatch); every call is refused with it.
   std::string _setupError;

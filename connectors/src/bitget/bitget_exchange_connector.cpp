@@ -8,6 +8,7 @@
  */
 
 #include "lrvx-connectors/bitget/bitget_exchange_connector.h"
+#include "lrvx-connectors/execution/stream_tracking.h"
 #include "lrvx-connectors/net/ix_websocket_client.h"
 #include "lrvx-connectors/util/safe_parse.h"
 #include "lrvx/engine/symbol_registry.h"
@@ -902,9 +903,12 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
         auto clientOidField = d["clientOid"];
         std::string_view clientOid =
             clientOidField.error() ? "" : clientOidField.get_string().value();
+        std::string_view venueOrderId;
+        (void)d["orderId"].get_string().get(venueOrderId);
+        std::optional<OrderId> clientId;
         if (clientOid.empty())
         {
-          auto orderIdOpt = util::parseUint64(d["orderId"].get_string().value());
+          auto orderIdOpt = util::parseUint64(venueOrderId);
           if (!orderIdOpt)
           {
             _logger->warn("[Bitget] Invalid orderId in order event");
@@ -920,7 +924,8 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
             _logger->warn("[Bitget] Invalid clientOid in order event");
             continue;
           }
-          ev.order.id = static_cast<OrderId>(*coidOpt);
+          clientId = static_cast<OrderId>(*coidOpt);
+          ev.order.id = *clientId;
         }
         const auto text = [&d](std::string_view key) -> std::string_view
         {
@@ -1022,8 +1027,7 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
         {
           ev.status = OrderEventStatus::ACCEPTED;
           ev.fillQty = Quantity{};
-          ev.publishNs = nowMonoNanos();
-          _orderBus->publish(std::move(ev));
+          publishPrivate(std::move(ev), venueOrderId, clientId);
           continue;
         }
 
@@ -1034,6 +1038,8 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
           const Quantity newlyFilled = _reportedFill.advance(ev.order.id, ev.order.filledQuantity);
           if (newlyFilled.isZero())
           {
+            ev.fillQty = Quantity{};
+            trackStreamEvent(_orderTracker, ev, venueOrderId, clientId);
             continue;
           }
           // baseVolume is the venue's view of the execution it is reporting
@@ -1052,8 +1058,7 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
           _reportedFill.complete(ev.order.id);
         }
 
-        ev.publishNs = nowMonoNanos();
-        _orderBus->publish(std::move(ev));
+        publishPrivate(std::move(ev), venueOrderId, clientId);
       }
     }
   }
@@ -1062,6 +1067,14 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
     LRVX_LOG_ERROR(std::string("[Bitget] priv json error: ") + e.what());
     _logger->warn(std::string("[Bitget] priv json error: ") + e.what());
   }
+}
+
+void BitgetExchangeConnector::publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
+                                             std::optional<OrderId> clientId)
+{
+  trackStreamEvent(_orderTracker, ev, exchangeOrderId, clientId);
+  ev.publishNs = nowMonoNanos();
+  _orderBus->publish(std::move(ev));
 }
 
 void BitgetExchangeConnector::loadInstrumentSpecs()

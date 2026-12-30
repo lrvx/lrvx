@@ -18,6 +18,7 @@
 #include <lrvx/connector/abstract_exchange_connector.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/bus/order_execution_bus.h>
+#include <lrvx/execution/order_tracker.h>
 #include <lrvx/log/abstract_logger.h>
 #include <lrvx/net/abstract_websocket_client.h>
 
@@ -109,6 +110,12 @@ class BybitExchangeConnector : public IExchangeConnector
 
   std::string exchangeId() const override { return "bybit"; }
 
+  // The tracker the order executor was built with, set before start(). The
+  // private stream reports fills and the ends of orders to it. Without this the
+  // tracker holds every order as live, and once it is full the executor rejects
+  // new ones. Not owned.
+  void setOrderTracker(OrderTracker* tracker) { _orderTracker = tracker; }
+
   SymbolId resolveSymbolId(std::string_view symbol);
 
   // Reads every configured symbol's instrument info (see
@@ -167,6 +174,10 @@ class BybitExchangeConnector : public IExchangeConnector
   // exchange and the caller's resync latch stays set until the next full
   // reconnect re-subscribes everything from onOpen.
   void resubscribeBook(std::string_view symbolName);
+
+  // Reports the event to the tracker (see trackStreamEvent), then publishes it.
+  void publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
+                      std::optional<OrderId> clientId);
 
   // The public market-data client. Built by the constructor, released by
   // stop() and built again by the next start().
@@ -232,6 +243,7 @@ class BybitExchangeConnector : public IExchangeConnector
 
   pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;
   OrderExecutionBus* _orderBus = nullptr;
+  OrderTracker* _orderTracker = nullptr;
   std::thread _pingThread;
 };
 

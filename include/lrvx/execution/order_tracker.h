@@ -61,19 +61,41 @@ class OrderTracker
 
   size_t capacity() const noexcept { return _capacity; }
 
+  /// Enters the order. False when the tracker is full of live orders or the id
+  /// is taken. The id of a rejected order is free again: it never worked at the
+  /// venue, so its entry is overwritten.
   bool onSubmitted(const Order& order, std::string_view exchangeOrderId, std::string_view clientOrderId = "");
   bool onFilled(OrderId id, Quantity fill);
   bool onPendingCancel(OrderId id);
   bool onCanceled(OrderId id);
   bool onExpired(OrderId id);
-  bool onRejected(OrderId id, std::string_view reason);
+
+  /// `enteredBy` is for an answer that can come late. The id of a rejected order
+  /// may be in use again by then, so an entry created after `enteredBy` is
+  /// another order: nothing changes and the result is false.
+  bool onRejected(OrderId id, std::string_view reason, TimePoint enteredBy = TimePoint::max());
+
+  /// The venue put `newOrder` in the place of `oldId`: the old entry becomes
+  /// REPLACED, the new one starts with nothing filled. A replacement under the
+  /// id of the old order takes over its entry and keeps createdAt. False when
+  /// the tracker is full of live orders or the new id is taken; the id of a
+  /// rejected order is free, as in onSubmitted().
   bool onReplaced(OrderId oldId, const Order& newOrder, std::string_view newExchangeId, std::string_view newClientOrderId = "");
+
+  /// The same for a venue that changes the order itself: what was filled before
+  /// counts towards the new size, an empty `exchangeId` means that the order
+  /// keeps the one it has, and an order that was canceled or expired by then
+  /// stays so under the new id. When the new id is taken the order goes on under
+  /// the old one.
+  bool onAmended(OrderId oldId, const Order& newOrder, std::string_view exchangeId, std::string_view clientOrderId = "");
 
   /// Sets and indexes the exchange order id of an order entered without one
   /// (a lost answer, or an amend whose answer carries no new id), in any
   /// status. Returns true when set or already equal; false, changing nothing,
   /// when the order is unknown, the id is empty, or it already has another.
-  bool onExchangeOrderId(OrderId id, std::string_view exchangeOrderId);
+  /// `enteredBy` as in onRejected().
+  bool onExchangeOrderId(OrderId id, std::string_view exchangeOrderId,
+                         TimePoint enteredBy = TimePoint::max());
 
   std::optional<OrderState> get(OrderId id) const;
 
@@ -87,6 +109,10 @@ class OrderTracker
   std::optional<OrderId> findLocalIdByExchangeOrderId(std::string_view exchangeOrderId) const;
 
   bool exists(OrderId id) const;
+
+  /// Whether a new order cannot have this id: an order here has it, and that
+  /// order was not rejected.
+  bool isIdTaken(OrderId id) const;
 
   bool isActive(OrderId id) const;
 
@@ -110,6 +136,9 @@ class OrderTracker
   /// index on insert, un-index exactly when the entry is dropped.
   void indexExchangeIdLocked(const std::string& exchangeOrderId, OrderId id);
   void unindexExchangeIdLocked(const OrderState& state, OrderId id);
+
+  bool replace(OrderId oldId, const Order& newOrder, std::string_view exchangeOrderId,
+               std::string_view clientOrderId, bool inPlace);
 
   /// Heterogeneous lookup so a string_view query does not allocate a
   /// temporary std::string on the fill path.

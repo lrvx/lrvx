@@ -68,6 +68,10 @@ struct NoRateLimitPolicy
 /// retry found a token, which sent over the budget -- the one thing a
 /// client-side limiter exists to prevent.
 ///
+/// Requests leave in the order they came. While a deferred one is waiting or
+/// being sent, the next one queues behind it even if a token has become free:
+/// otherwise a cancel could overtake the order it cancels.
+///
 /// The handoff is bounded: past kMaxDeferred queued requests the submit is
 /// refused through onRejected instead of queueing without limit. Deferred
 /// actions run after gate() returned, so they must own everything they touch;
@@ -154,6 +158,13 @@ class ActiveRateLimitPolicy
       return;
     }
 
+    if (_config.policy == RateLimitPolicy::WAIT && hasBacklog())
+    {
+      defer(orderId, std::function<void()>(std::forward<Action>(action)),
+            std::function<void()>(std::forward<OnRejected>(onRejected)));
+      return;
+    }
+
     if (limiter->tryAcquire())
     {
       action();
@@ -201,6 +212,7 @@ class ActiveRateLimitPolicy
     std::mutex mutex;
     std::condition_variable cv;
     std::deque<Deferred> deferred;
+    bool sending{false};  // the sender thread holds a request it has not finished with
     bool stopping{false};
   };
 
@@ -212,6 +224,12 @@ class ActiveRateLimitPolicy
   // Upper bound on one sleep, so a stop is noticed promptly even when the
   // bucket says to wait for a long time.
   static constexpr auto kMaxSleepSlice = std::chrono::milliseconds(50);
+
+  bool hasBacklog() const
+  {
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    return _state->sending || !_state->deferred.empty();
+  }
 
   void defer(OrderId orderId, std::function<void()> action, std::function<void()> onRejected)
   {
@@ -254,6 +272,7 @@ class ActiveRateLimitPolicy
       Deferred item;
       {
         std::unique_lock<std::mutex> lock(state.mutex);
+        state.sending = false;
         state.cv.wait(lock,
                       [&state]
                       {
@@ -265,6 +284,7 @@ class ActiveRateLimitPolicy
         }
         item = std::move(state.deferred.front());
         state.deferred.pop_front();
+        state.sending = true;
       }
 
       if (!waitForToken(state))
@@ -328,12 +348,14 @@ class ActiveRateLimitPolicy
 struct NoTimeoutPolicy
 {
   static constexpr bool enabled = false;
+  using Wait = TimeoutOrderTracker::Wait;
 
   void init(const OrderTimeoutConfig&) {}
   void start() {}
-  void trackSubmit(OrderId) {}
-  void trackCancel(OrderId) {}
-  void trackReplace(OrderId) {}
+  Wait trackSubmit(OrderId) { return {}; }
+  Wait trackCancel(OrderId) { return {}; }
+  Wait trackReplace(OrderId) { return {}; }
+  void clear(Wait) {}
   void clearPending(OrderId) {}
 };
 
@@ -342,6 +364,7 @@ class ActiveTimeoutPolicy
 {
  public:
   static constexpr bool enabled = true;
+  using Wait = TimeoutOrderTracker::Wait;
 
   void init(OrderTimeoutConfig config)
   {
@@ -359,27 +382,17 @@ class ActiveTimeoutPolicy
     }
   }
 
-  void trackSubmit(OrderId id)
-  {
-    if (_tracker)
-    {
-      _tracker->trackSubmit(id);
-    }
-  }
+  Wait trackSubmit(OrderId id) { return _tracker ? _tracker->trackSubmit(id) : Wait{}; }
 
-  void trackCancel(OrderId id)
-  {
-    if (_tracker)
-    {
-      _tracker->trackCancel(id);
-    }
-  }
+  Wait trackCancel(OrderId id) { return _tracker ? _tracker->trackCancel(id) : Wait{}; }
 
-  void trackReplace(OrderId id)
+  Wait trackReplace(OrderId id) { return _tracker ? _tracker->trackReplace(id) : Wait{}; }
+
+  void clear(Wait wait)
   {
     if (_tracker)
     {
-      _tracker->trackReplace(id);
+      _tracker->clear(wait);
     }
   }
 

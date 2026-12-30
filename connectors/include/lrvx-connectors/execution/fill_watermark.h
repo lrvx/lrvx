@@ -107,9 +107,9 @@ class FillWatermark
   }
 
   // What the executions of the order add up to with this one, each counted once
-  // by the venue's id. It is never more than the order's true total, so it can
-  // go to `advance` next to totals from another channel. One without an id
-  // cannot be told from a repeat and always counts.
+  // by the venue's id. While they all have one, that is never more than the
+  // order's true total and can go to `advance` next to totals from another
+  // channel. One without an id cannot be told from a repeat and always counts.
   Quantity addExecution(OrderId id, std::string_view executionId, Quantity quantity)
   {
     auto& entry = _entries[id];
