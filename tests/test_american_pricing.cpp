@@ -4,6 +4,8 @@
 #include "lrvx/pricing/black_scholes.h"
 
 #include <cmath>
+#include <string>
+#include <vector>
 
 using namespace lrvx;
 using namespace lrvx::pricing;
@@ -310,4 +312,131 @@ TEST(AmericanPricingTest, CriticalPriceUnreachableWhenCarryCoversRate)
   const double critPut = bawCriticalPrice(OptionType::PUT, 100.0, 1.0, 0.05, 0.0, 0.3);
   EXPECT_GT(critPut, 0.0);
   EXPECT_LT(critPut, 100.0);
+}
+
+namespace
+{
+
+struct SmallVolCase
+{
+  OptionType type;
+  double strike, t, rate, vol;
+};
+
+// Spot is 100 and carry is equal to the rate.
+std::vector<SmallVolCase> smallVolGrid()
+{
+  std::vector<SmallVolCase> cases;
+  for (OptionType type : {OptionType::CALL, OptionType::PUT})
+  {
+    for (double strike = 80.0; strike <= 130.0; strike += 10.0)
+    {
+      for (double t : {0.25, 1.0, 5.0})
+      {
+        for (double rate : {-0.05, 0.0, 0.05, 0.2})
+        {
+          for (double vol : {0.0, 1e-20, 1e-6, 0.001, 0.005, 0.01, 0.05})
+          {
+            cases.push_back({type, strike, t, rate, vol});
+          }
+        }
+      }
+    }
+  }
+  return cases;
+}
+
+std::string describe(const SmallVolCase& c)
+{
+  return "type=" + std::to_string(static_cast<int>(c.type)) + " K=" + std::to_string(c.strike) +
+         " T=" + std::to_string(c.t) + " r=" + std::to_string(c.rate) +
+         " vol=" + std::to_string(c.vol);
+}
+
+// Up-probability of the usual tree; NaN when u == d.
+double crrProbability(const SmallVolCase& c, int steps)
+{
+  const double dt = c.t / steps;
+  const double u = std::exp(c.vol * std::sqrt(dt));
+  return (std::exp(c.rate * dt) - 1.0 / u) / (u - 1.0 / u);
+}
+
+}  // namespace
+
+// The three examples of issue #1074.
+TEST(AmericanPricingTest, ZeroAndSmallVolatilityExamples)
+{
+  EXPECT_NEAR(binomialPrice(OptionType::PUT, 80, 100, 1, 0.08, 0.08, 0.0, 200, true), 20.0, 1e-10);
+  EXPECT_DOUBLE_EQ(bawPrice(OptionType::CALL, 105, 100, 1, 0.08, 0.08, 0.0),
+                   bsPrice(OptionType::CALL, 105, 100, 1, 0.08, 0.08, 0.0));
+  EXPECT_NEAR(binomialPrice(OptionType::CALL, 100, 100, 5, 0.05, 0.05, 0.005, 200, false), 22.119922,
+              1e-6);
+  EXPECT_NEAR(binomialPrice(OptionType::PUT, 100, 130, 5, 0.05, 0.05, 0.005, 200, false), 1.320344,
+              1e-6);
+}
+
+// With no volatility the best time to exercise can lie between now and expiry.
+// The price goes from 100 to e^0.25 * 100 in five years, and the value of
+// exercising is highest when it reaches r*K / (r - b) = 120.
+TEST(AmericanPricingTest, ZeroVolatilityExercisesOnTheWay)
+{
+  const double r = 0.10, b = 0.05, K = 60.0;
+  const double best = std::log(120.0 / 100.0) / b;
+  const double exact = std::exp(-r * best) * (120.0 - K);
+  ASSERT_GT(exact, bsPrice(OptionType::CALL, 100, K, 5, r, b, 0.0) + 0.1);
+  EXPECT_NEAR(binomialPrice(OptionType::CALL, 100, K, 5, r, b, 0.0, 200, true), exact, 1e-3);
+}
+
+// Where the usual tree has no valid probability, the tree along the forward price
+// is used, and it is close to the exact price.
+TEST(AmericanPricingTest, TreeMatchesBlackScholesWhenTheUsualProbabilityIsInvalid)
+{
+  const int steps = 200;
+  int checked = 0;
+  for (const auto& c : smallVolGrid())
+  {
+    const double p = crrProbability(c, steps);
+    if (p >= 0.0 && p <= 1.0)
+    {
+      continue;
+    }
+    ++checked;
+    EXPECT_NEAR(binomialPrice(c.type, 100, c.strike, c.t, c.rate, c.rate, c.vol, steps, false),
+                bsPrice(c.type, 100, c.strike, c.t, c.rate, c.rate, c.vol), 0.01)
+        << describe(c);
+  }
+  EXPECT_GT(checked, 400);
+}
+
+// Prices of the usual tree, taken before the tree along the forward was added.
+TEST(AmericanPricingTest, UsualTreeIsUnchanged)
+{
+  EXPECT_NEAR(binomialPrice(OptionType::PUT, 100, 100, 1, 0.08, 0, 0.3, 200, true), 11.217669785455211, 1e-10);
+  EXPECT_NEAR(binomialPrice(OptionType::CALL, 100, 105, 0.75, 0.05, 0.05, 0.25, 50, false), 8.1230698402369725, 1e-10);
+  EXPECT_NEAR(binomialPrice(OptionType::CALL, 100, 90, 1, 0.05, -0.04, 0.2, 100, true), 11.600188137183807, 1e-10);
+  EXPECT_NEAR(binomialPrice(OptionType::PUT, 100, 95, 1, -0.05, -0.05, 0.01, 200, false), 0.31169146826156569, 1e-10);
+}
+
+TEST(AmericanPricingTest, NeverCheaperThanEuropeanOrExercisingNow)
+{
+  for (const auto& c : smallVolGrid())
+  {
+    SCOPED_TRACE(describe(c));
+    const double now = intrinsic(c.type, 100, c.strike);
+    // The European price of the same tree, because both carry its step error.
+    const double tree = binomialPrice(c.type, 100, c.strike, c.t, c.rate, c.rate, c.vol, 200, true);
+    EXPECT_TRUE(std::isfinite(tree));
+    EXPECT_GE(tree, now);
+    EXPECT_GE(tree, binomialPrice(c.type, 100, c.strike, c.t, c.rate, c.rate, c.vol, 200, false));
+    if (c.rate > 0.0)
+    {
+      for (double carry : {c.rate, c.rate - 0.03, 0.0})
+      {
+        const double baw = bawPrice(c.type, 100, c.strike, c.t, c.rate, carry, c.vol);
+        EXPECT_TRUE(std::isfinite(baw));
+        EXPECT_GE(baw, now);
+        EXPECT_GE(baw, bsPrice(c.type, 100, c.strike, c.t, c.rate, carry, c.vol));
+      }
+    }
+  }
 }
