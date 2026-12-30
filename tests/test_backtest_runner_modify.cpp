@@ -344,4 +344,8 @@ TEST(BacktestRunnerOrderIds, TheSecondLegOfAnOcoDoesNotTakeAnIdOfStrategyZero)
   EXPECT_EQ(exec.ocos[0].order2.id, kRunnerOrderIdBase + 1);
   EXPECT_EQ(exec.ocos[1].order1.id, 1001u);
   EXPECT_EQ(exec.ocos[1].order2.id, kRunnerOrderIdBase + 2);
+
+  runner.runBars({makeBar(sym, 0, 100.5, 99.5)});
+  ASSERT_EQ(exec.ocos.size(), 4u);
+  EXPECT_EQ(exec.ocos[2].order2.id, kRunnerOrderIdBase + 1) << "another run, the same ids";
 }

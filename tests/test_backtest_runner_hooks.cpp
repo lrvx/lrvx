@@ -312,7 +312,7 @@ TEST(BacktestRunnerHooks, AReduceOnlyOrderAndACancelPassEveryGateUnasked)
   ov.ok = false;
   RejectingRisk rm;
   const auto asked = [&]
-  { return ks.checks + ov.calls + rm.calls; };
+  { return std::vector<int>{ks.checks, ov.calls, rm.calls}; };
 
   BacktestRunner runner;
   SteppedStrategy strat(1, std::vector<SymbolId>{sym}, reg);
@@ -333,12 +333,15 @@ TEST(BacktestRunnerHooks, AReduceOnlyOrderAndACancelPassEveryGateUnasked)
         runner.setRiskManager(&rm);
         closing = strat.emitClosePosition(sym);
         strat.emitCancel(resting);
-        EXPECT_EQ(asked(), 0);
+        EXPECT_EQ(asked(), (std::vector{0, 0, 0}));
       },
       [&]
       {
         refused = strat.emitMarketBuy(sym, qty);
-        EXPECT_EQ(asked(), 1) << "the kill switch refuses an entry, the others are not reached";
+        EXPECT_EQ(asked(), (std::vector{1, 0, 0})) << "the first refusal is the last question";
+        runner.setKillSwitch(nullptr);
+        strat.emitMarketBuy(sym, qty);
+        EXPECT_EQ(asked(), (std::vector{1, 1, 0}));
       },
   };
   runner.setStrategy(&strat);

@@ -573,6 +573,7 @@ TEST_F(MultiSymbolStrategyTest, TouchFollowsEveryFrameKind)
   EXPECT_EQ(c.touchBid->quantity, Quantity::fromDouble(7.0));
   ASSERT_TRUE(c.touchAsk.has_value());
   EXPECT_EQ(c.touchAsk->price, Price::fromDouble(101.0));
+  EXPECT_EQ(c.touchAsk->quantity, Quantity::fromDouble(1.0));
 }
 
 class TouchRecorder : public Strategy
