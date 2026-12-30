@@ -2,6 +2,7 @@
 
 #include "lrvx/common.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -103,47 +104,72 @@ struct ImpliedVolResult
 
 // Implied volatility from an observed option price. Newton-Raphson seeded by a
 // Brenner-Subrahmanyam ATM guess, with bracketed bisection fallback when vega
-// collapses (deep ITM/OTM) or Newton steps leave the [lo, hi] bracket. Returns
-// NaN if the price violates no-arbitrage bounds (below intrinsic / above spot).
+// collapses (deep ITM/OTM) or Newton steps leave the [lo, hi] bracket.
+//
+// vol is NaN and converged is false when
+//   - the price violates the no-arbitrage bounds: below the discounted intrinsic
+//     value of the forward, or at the discounted asset (call) or strike (put) and
+//     above;
+//   - the price does not depend on the volatility there, so that many
+//     volatilities fit it, as deep in the money;
+//   - the caller passes volLo or volHi and the answer is outside them.
+// By default the search has no upper end: an hour before expiry a real quote can
+// need a volatility above 1000%.
 inline ImpliedVolResult impliedVol(OptionType type, double price, double spot, double strike,
-                                   double t, double rate, double carry, double volLo = 1e-6,
-                                   double volHi = 10.0, double tol = 1e-8,
-                                   int maxIter = 100) noexcept
+                                   double t, double rate, double carry, double volLo = 0.0,
+                                   double volHi = std::numeric_limits<double>::infinity(),
+                                   double tol = 1e-8, int maxIter = 100) noexcept
 {
   ImpliedVolResult res;
-  if (spot <= 0.0 || strike <= 0.0 || t <= 0.0 || price <= 0.0)
+  if (!(spot > 0.0) || !(strike > 0.0) || !(t > 0.0) || !(price > 0.0))
   {
     return res;
   }
 
-  // No-arbitrage bounds: price must sit within [discounted intrinsic, asset bound].
-  const double carryDisc = std::exp((carry - rate) * t);
-  const double rateDisc = std::exp(-rate * t);
-  const double loBound = bsPrice(type, spot, strike, t, rate, carry, volLo);
-  const double hiBound = bsPrice(type, spot, strike, t, rate, carry, volHi);
-  if (price < loBound - 1e-12 || price > hiBound + 1e-12)
+  const double asset = spot * std::exp((carry - rate) * t);
+  const double cash = strike * std::exp(-rate * t);
+  const bool call = type == OptionType::CALL;
+  const double lower = call ? asset - cash : cash - asset;
+  const double upper = call ? asset : cash;
+  if (price < lower || !(price < upper))
   {
-    return res;  // outside representable vol range → no solution
+    return res;
   }
+
+  const auto model = [&](double vol)
+  { return bsPrice(type, spot, strike, t, rate, carry, vol); };
 
   // Brenner-Subrahmanyam ATM seed: sigma ~ price/S * sqrt(2pi/T).
   double vol = (price / spot) * std::sqrt(2.0 * std::numbers::pi / t);
-  if (!(vol > volLo) || !(vol < volHi))
+
+  double lo = volLo;
+  double hi = volHi;
+  if (std::isinf(hi))
   {
-    vol = 0.5 * (volLo + volHi);
+    // The model price goes up to `upper`, which is above the price.
+    hi = std::max({1.0, 2.0 * lo, 2.0 * vol});
+    while (model(hi) < price && std::isfinite(hi))
+    {
+      hi *= 2.0;
+    }
+  }
+  if (price < model(lo) - 1e-12 || price > model(hi) + 1e-12)
+  {
+    return res;  // outside the range that the caller gave
+  }
+  if (!(vol > lo) || !(vol < hi))
+  {
+    vol = 0.5 * (lo + hi);
   }
 
   // Convergence is measured in vol space, not price space: for deep ITM/OTM
   // options the price is near-flat in vol (tiny vega), so a loose price
   // tolerance would "converge" at the wrong vol. Bracket bisection guarantees
   // we narrow the actual root to volTol regardless of vega.
-  double lo = volLo;
-  double hi = volHi;
   for (int i = 0; i < maxIter; ++i)
   {
     res.iterations = i + 1;
-    const double model = bsPrice(type, spot, strike, t, rate, carry, vol);
-    const double diff = model - price;
+    const double diff = model(vol) - price;
     // Maintain the bracket: price is monotone increasing in vol.
     if (diff > 0.0)
     {
@@ -171,8 +197,15 @@ inline ImpliedVolResult impliedVol(OptionType type, double price, double spot, d
     }
     if (std::fabs(next - vol) < tol)
     {
-      res.vol = next;
-      res.converged = true;
+      // An answer only if the price moves with the volatility here, by a bit
+      // more than the rounding of a double.
+      constexpr double kVolMove = 1e-4;
+      const double move = model(next + kVolMove) - model(std::max(next - kVolMove, 0.0));
+      if (move > 1e-14 * std::max(asset, cash))
+      {
+        res.vol = next;
+        res.converged = true;
+      }
       return res;
     }
     vol = next;

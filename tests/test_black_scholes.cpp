@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "lrvx/pricing/black_scholes.h"
 
@@ -145,6 +147,103 @@ TEST(BlackScholes, ImpliedVolDeepOtmConvergesViaBisection)
   const auto iv = impliedVol(OptionType::CALL, price, 100.0, 300.0, 0.1, R, B);
   ASSERT_TRUE(iv.converged);
   EXPECT_NEAR(iv.vol, trueVol, 1e-4);
+}
+
+// The bounds themselves: the lower one is a volatility of 0, the upper one none.
+TEST(BlackScholes, ImpliedVolBoundsAreTheNoArbitrageOnes)
+{
+  const double t = 0.5, r = 0.05, b = 0.02;
+  const double asset = 100.0 * std::exp((b - r) * t);
+  for (auto type : {OptionType::CALL, OptionType::PUT})
+  {
+    const bool call = type == OptionType::CALL;
+    const double strike = call ? 90.0 : 110.0;
+    const double cash = strike * std::exp(-r * t);
+    const double lower = call ? asset - cash : cash - asset;
+    const double upper = call ? asset : cash;
+    SCOPED_TRACE(static_cast<int>(type));
+    for (double price : {lower - 1e-6, upper, upper + 1e-6})
+    {
+      const auto iv = impliedVol(type, price, 100.0, strike, t, r, b);
+      EXPECT_FALSE(iv.converged) << price;
+      EXPECT_TRUE(std::isnan(iv.vol)) << price;
+    }
+    for (double price : {lower + 1e-6, upper - 1e-6})
+    {
+      const auto iv = impliedVol(type, price, 100.0, strike, t, r, b);
+      ASSERT_TRUE(iv.converged) << price;
+      EXPECT_NEAR(bsPrice(type, 100.0, strike, t, r, b, iv.vol), price, 1e-10);
+    }
+  }
+}
+
+// Deep in the money the price is the same for any volatility up to about 28%.
+TEST(BlackScholes, ImpliedVolIsNanWhenAnyVolatilityFits)
+{
+  for (const auto& [type, strike] : {std::pair{OptionType::CALL, 100.0}, {OptionType::PUT, 400.0}})
+  {
+    const double price = bsPrice(type, 200.0, strike, 0.1, 0.0, 0.0, 0.1);
+    ASSERT_DOUBLE_EQ(price, bsPrice(type, 200.0, strike, 0.1, 0.0, 0.0, 0.2));
+    const auto iv = impliedVol(type, price, 200.0, strike, 0.1, 0.0, 0.0);
+    EXPECT_FALSE(iv.converged);
+    EXPECT_TRUE(std::isnan(iv.vol));
+  }
+}
+
+// One hour before expiry a real quote can need more than 1000%.
+TEST(BlackScholes, ImpliedVolAboveTenOneHourBeforeExpiry)
+{
+  const double hour = 1.0 / (365 * 24);
+  for (auto type : {OptionType::CALL, OptionType::PUT})
+  {
+    const auto iv = impliedVol(type, 5.001, 100.0, 100.0, hour, 0.0, 0.0);
+    ASSERT_TRUE(iv.converged);
+    EXPECT_NEAR(iv.vol, 11.74, 1e-3);
+    // A limit of the caller still holds.
+    EXPECT_FALSE(impliedVol(type, 5.001, 100.0, 100.0, hour, 0.0, 0.0, 1e-6, 10.0).converged);
+    EXPECT_FALSE(impliedVol(type, 5.001, 100.0, 100.0, hour, 0.0, 0.0, 12.0).converged);
+    EXPECT_TRUE(impliedVol(type, 5.001, 100.0, 100.0, hour, 0.0, 0.0, 11.0, 12.0).converged);
+  }
+}
+
+// Every price either gives back the volatility it was made with, or no answer
+// because the volatility cannot be read from it.
+TEST(BlackScholes, ImpliedVolRoundTripOnAWideGrid)
+{
+  int converged = 0;
+  for (auto type : {OptionType::CALL, OptionType::PUT})
+  {
+    for (double rate : {0.0, 0.05})
+    {
+      for (double t : {1.0 / 8760, 1.0 / 365, 0.1, 1.0, 5.0})
+      {
+        for (double strike : {50.0, 80.0, 95.0, 100.0, 105.0, 130.0, 200.0})
+        {
+          for (double vol = 0.01; vol < 30.0; vol *= 1.2)
+          {
+            const double price = bsPrice(type, 100.0, strike, t, rate, rate, vol);
+            const auto iv = impliedVol(type, price, 100.0, strike, t, rate, rate);
+            const double move = bsPrice(type, 100.0, strike, t, rate, rate, vol + 1e-4) -
+                                bsPrice(type, 100.0, strike, t, rate, rate, vol - 1e-4);
+            const double size = std::max(100.0, strike * std::exp(-rate * t));
+            SCOPED_TRACE(testing::Message() << "type=" << static_cast<int>(type) << " r=" << rate
+                                            << " t=" << t << " K=" << strike << " vol=" << vol);
+            if (iv.converged)
+            {
+              ++converged;
+              EXPECT_NEAR(iv.vol, vol, 1e-5);
+            }
+            else
+            {
+              EXPECT_TRUE(std::isnan(iv.vol));
+              EXPECT_LT(move, 2e-14 * size);
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GT(converged, 3000);
 }
 
 TEST(BlackScholes, InvalidInputsReturnNan)
