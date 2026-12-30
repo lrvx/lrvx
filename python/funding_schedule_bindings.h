@@ -12,8 +12,10 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "last_error.h"
 #include "lrvx/backtest/funding_schedule.h"
-#include "lrvx/capi/lrvx_capi.h"
+
+#include <string>
 
 namespace py = pybind11;
 
@@ -53,14 +55,18 @@ inline void bindFundingSchedule(py::module_& m)
       .def_static("bybit_linear", &lrvx::FundingSchedule::bybit_linear)
       .def_static("okx_swap", &lrvx::FundingSchedule::okx_swap)
       .def_static("bitget_hourly", &lrvx::FundingSchedule::bitget_hourly)
-      // Through the C API so that the reason for a False is on record for
-      // lrvx.last_error(); a LrvxFundingScheduleHandle is a FundingSchedule*.
       .def(
           "load_tape",
           [](lrvx::FundingSchedule& self, const std::string& path)
           {
-            lrvx_clear_last_error();
-            return lrvx_funding_schedule_load_tape(&self, path.c_str()) != 0;
+            lrvx::clearLastError();
+            const bool ok = self.loadTape(path);
+            if (!ok)
+            {
+              // The only way loadTape fails; the schedule keeps the tape it had.
+              lrvx::noteLastError("FundingSchedule.load_tape: cannot open '" + path + "'");
+            }
+            return ok;
           },
           py::arg("path"),
           "Read CSV with columns timestamp_ns, symbol, funding_rate. "

@@ -139,9 +139,8 @@ def test_bar_type_is_checked_before_the_strategy_is_attached() -> None:
                     "bar_type", 7)
 
 
-# The engine takes the capacity as a uint32. Python
-# took any size_t and stored it as is, so 2**32 read back 4294967296 here and
-# would be cut to 0 (taken as 1) by the C API.
+# The engine takes the capacity as a uint32. Python took any size_t and stored
+# it as is, so 2**32 read back 4294967296 here and was cut to 0 (taken as 1).
 _CAP_MAX = 4294967295
 
 

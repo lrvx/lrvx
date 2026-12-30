@@ -14,6 +14,8 @@
 #include "lrvx/book/events/trade_event.h"
 #include "lrvx/live/live_host.h"
 
+#include <atomic>
+#include <stdexcept>
 #include <utility>
 
 namespace lrvx
@@ -33,12 +35,28 @@ class Runner final : public LiveHost
   /// strategies are not told to stop.
   ~Runner() { stopSubsystems(); }
 
-  void addStrategy(IStrategy& strategy) { attach(strategy, _onSignal); }
+  /// Throws std::logic_error between start() and stop().
+  void addStrategy(IStrategy& strategy)
+  {
+    if (_running)
+    {
+      throw std::logic_error("a strategy is added to a runner before it starts");
+    }
+    attach(strategy, _onSignal);
+  }
 
   /// An exception from a strategy's start() leaves the runner running, with
   /// that strategy and those after it not started: call stop().
-  void start() { startParts(); }
-  void stop() { stopParts(); }
+  void start()
+  {
+    _running = true;
+    startParts();
+  }
+  void stop()
+  {
+    stopParts();
+    _running = false;
+  }
 
   void onTrade(const TradeEvent& event);
   void onBookUpdate(const BookUpdateEvent& event);
@@ -49,6 +67,7 @@ class Runner final : public LiveHost
 
  private:
   SignalPath::Observer _onSignal;
+  std::atomic<bool> _running{false};
 };
 
 }  // namespace lrvx

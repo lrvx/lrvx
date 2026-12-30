@@ -1,8 +1,7 @@
 """Verify Runner.attach_trace_recorder() surface.
 
 The runner mirrors emitted signals into a TraceRecorder when one is
-attached. Driving real signals through the C ABI from a unit test is
-heavy, so this suite verifies the attach / detach surface is reachable
+attached. This suite verifies that the attach / detach surface is reachable
 and the per-tick `feed_ts_ns` setter is wired.
 """
 from __future__ import annotations

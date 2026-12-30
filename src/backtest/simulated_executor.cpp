@@ -2436,7 +2436,12 @@ void SimulatedExecutor::fitExit(const BracketRole& exit, int64_t boughtRaw)
 
 void SimulatedExecutor::setVenueAvailability(VenueAvailability* availability)
 {
-  _venue = availability;
+  setVenueAvailability(std::shared_ptr<VenueAvailability>(std::shared_ptr<void>{}, availability));
+}
+
+void SimulatedExecutor::setVenueAvailability(std::shared_ptr<VenueAvailability> availability)
+{
+  _venue = std::move(availability);
   _venueFollowed = false;
   _venueSeenNs.reset();
   if (_marketSeen)
@@ -2534,7 +2539,7 @@ bool SimulatedExecutor::feedAllowed(bool (VenueAvailability::*gate)(int64_t))
   }
   followVenue(/*marketEvent=*/true);
   const int64_t now = _clock.nowNs().raw();
-  if ((_venue->*gate)(now))
+  if (((*_venue).*gate)(now))
   {
     return true;
   }

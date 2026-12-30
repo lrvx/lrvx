@@ -105,7 +105,7 @@ With these arguments fills are instant and carry no slippage. The keyword-only a
 
 Returns a plain dict. Keys: `total_trades`, `winning_trades`, `losing_trades`, `initial_capital`, `final_capital`, `total_pnl`, `total_fees`, `net_pnl`, `gross_profit`, `gross_loss`, `max_drawdown`, `max_drawdown_pct`, `win_rate`, `profit_factor`, `sharpe_ratio`, `sortino_ratio`, `calmar_ratio`, `return_pct`, `unrealized_pnl`, `final_equity`. A position still open when the data ends is valued at the last price the run replayed for its symbol (a bar's close on bar replay, the last trade on tick replay; book records do not move it): `unrealized_pnl` is that valuation, with no exit fee, and `final_equity` is `initial_capital + net_pnl + unrealized_pnl`. `net_pnl`, `final_capital` and `return_pct` hold the P&L of closed trades minus the fees of every fill, including the entry fee of a position still open, and `open_positions()` lists what was left open. `Engine.run` returns a `Stats` object carrying the same two fields.
 
-Hooks attach after construction: `set_executor(executor)` (a subclass of `lrvx.Executor`), `set_risk_manager`, `set_kill_switch`, `set_order_validator`, `set_pnl_tracker`, `add_execution_listener`.
+Hooks attach after construction: `set_executor(executor)` (a subclass of `lrvx.Executor` that defines at least `submit`), `set_risk_manager`, `set_kill_switch`, `set_order_validator`, `set_pnl_tracker`, `add_execution_listener`.
 
 #### Venue physics
 
@@ -174,7 +174,7 @@ One strategy class runs backtest, paper, and live. See [Connect lrvx to a CCXT e
 
 ### When a callback raises
 
-Every Python callable the engine calls back into — the ten `Strategy` callbacks, the extension hooks (`PnLTracker`, `StorageSink`, `Executor`, `ExecutionListener`, `MarketDataRecorderHook`), and the three pre-trade gates — runs in the middle of an engine call. An exception is never allowed to unwind through the engine: with `threaded=True` it would kill the bus consumer delivering the event, so the strategy would stop receiving events for the rest of the run. One rule applies to all of them:
+Every Python callable the engine calls back into — the ten `Strategy` callbacks, the `on_signal` of a `Runner`, the extension hooks (`PnLTracker`, `StorageSink`, `Executor`, `ExecutionListener`, `MarketDataRecorderHook`), and the three pre-trade gates — runs in the middle of an engine call. An exception is never allowed to unwind through the engine: with `threaded=True` it would kill the bus consumer delivering the event, so the strategy would stop receiving events for the rest of the run. One rule applies to all of them:
 
 1. **The exception stops at the bridge.** The engine carries on with the next event, and the call that drove it — `Runner.on_trade`, `BacktestRunner.run_bars`, `runner.start()` — returns normally.
 2. **A pre-trade gate that did not answer denies.** `RiskManager.allow`, `KillSwitch.check` and `OrderValidator.validate` drop the signal when the callable raises, or returns something that is not a bool. A broken gate is a closed gate, never an open one.

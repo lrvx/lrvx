@@ -108,6 +108,71 @@ class PyBinaryLogRecorderHook
   std::string currentSegmentPath() const { return _hook->currentSegmentPath().string(); }
 };
 
+// The recorder in a live runner. It stays in C++, so it needs no GIL.
+class PyBinaryLogRecorderAdapter : public lrvx::IMarketDataRecorder
+{
+ public:
+  explicit PyBinaryLogRecorderAdapter(std::shared_ptr<PyBinaryLogRecorderHook> recorder)
+      : _recorder(std::move(recorder))
+  {
+  }
+  void start() override { _recorder->raw()->start(); }
+  void stop() override { _recorder->raw()->stop(); }
+
+  void onTrade(const lrvx::TradeEvent& event) override
+  {
+    const lrvx::Trade& trade = event.trade;
+    _recorder->raw()->onTrade(trade.symbol, trade.price.raw(), trade.quantity.raw(), trade.isBuy,
+                              trade.exchangeTsNs.raw(), 0);
+  }
+
+  void onBookUpdate(const lrvx::BookUpdateEvent& event) override
+  {
+    const lrvx::BookUpdate& book = event.update;
+    const Levels bids(book.bids);
+    const Levels asks(book.asks);
+    const uint8_t type = book.type == lrvx::BookUpdateType::SNAPSHOT ? 1
+                         : book.type == lrvx::BookUpdateType::DELTA  ? 0
+                                                                     : 2;
+    _recorder->raw()->onBookUpdate(book.symbol, type, bids.data(), bids.size(), asks.data(),
+                                   asks.size(), book.exchangeTsNs.raw(), 0);
+  }
+
+ private:
+  // One side of a book as the tape stores it: on the stack up to a small
+  // depth, on the heap past it.
+  class Levels
+  {
+   public:
+    explicit Levels(const std::pmr::vector<lrvx::BookLevel>& side)
+        : _size(static_cast<uint32_t>(side.size()))
+    {
+      lrvx::replay::BookLevel* out = _stack.data();
+      if (side.size() > _stack.size())
+      {
+        _heap.resize(side.size());
+        out = _heap.data();
+      }
+      for (const lrvx::BookLevel& level : side)
+      {
+        *out++ = {level.price.raw(), level.quantity.raw()};
+      }
+    }
+    const lrvx::replay::BookLevel* data() const
+    {
+      return _heap.empty() ? _stack.data() : _heap.data();
+    }
+    uint32_t size() const { return _size; }
+
+   private:
+    std::array<lrvx::replay::BookLevel, 64> _stack;
+    std::vector<lrvx::replay::BookLevel> _heap;
+    uint32_t _size;
+  };
+
+  std::shared_ptr<PyBinaryLogRecorderHook> _recorder;
+};
+
 }  // namespace lrvx
 
 namespace
@@ -960,6 +1025,13 @@ class PyDataWriter
                               std::to_string(h[i].event_type) +
                               "; it takes the record byte, 0 snapshot, 1 delta or 2 top");
       }
+      const uint64_t end = uint64_t{h[i].level_offset} + h[i].bid_count + h[i].ask_count;
+      if (end > static_cast<uint64_t>(levels.size()))
+      {
+        throw py::value_error("write_books: headers[" + std::to_string(i) +
+                              "] takes its levels up to " + std::to_string(end) +
+                              ", and levels has " + std::to_string(levels.size()));
+      }
     }
     std::vector<lrvx::replay::BookLevel> scratch;
     uint64_t written = 0;
@@ -1521,7 +1593,8 @@ inline void bindReplay(py::module_& m)
            "Batched book writer. Round-trip with DataReader.read_book_updates: "
            "event_type is its record byte (0 snapshot, 1 delta, 2 top). "
            "MergedTapeReader.read_books rows carry frame types (2, 3, 6) and "
-           "need mapping first.",
+           "need mapping first. ValueError, with nothing written, for any other "
+           "event_type and for a row whose levels reach past the end of levels.",
            py::arg("headers"), py::arg("levels"))
       .def("write_trades", &PyDataWriter::writeTrades,
            "Write trades from numpy arrays (vectorized). Returns number of trades written.",

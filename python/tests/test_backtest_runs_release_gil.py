@@ -457,9 +457,10 @@ class SameRunTests(TempDirTest):
                 log.append("fill")
 
         make_runner(S([1])).run_tape(write_tape(self.root / "tape", PRICES))
-        # A handler does not get the updates of an order it is sending, and
-        # still gets the ones after that.
-        self.assertEqual(log, ["SUBMITTED", "fill", "ACCEPTED", "fill"])
+        # The events of the second order come while it is being sent.
+        self.assertEqual(log, ["SUBMITTED",
+                               "SUBMITTED", "ACCEPTED", "fill",
+                               "ACCEPTED", "fill"])
 
     def test_replaced_live_strategy_brings_its_own_handlers(self) -> None:
         registry = lrvx.SymbolRegistry()

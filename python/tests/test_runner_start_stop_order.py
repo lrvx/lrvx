@@ -91,6 +91,41 @@ def test_a_runner_dropped_while_it_runs_stops_the_recorder_and_the_executor(thre
 
 
 @pytest.mark.parametrize("threaded", [False, True])
+def test_a_strategy_is_not_added_to_a_runner_that_runs(threaded):
+    log, late = [], []
+    registry = lrvx.SymbolRegistry()
+    btc = registry.add_symbol("test", "BTC", 0.01)
+    runner = lrvx.Runner(registry, None, threaded=threaded)
+    runner.add_strategy(Places([btc], log))
+    runner.start()
+    with pytest.raises(lrvx.LrvxError, match="add_strategy") as refused:
+        runner.add_strategy(Places([btc], late))
+    assert refused.value.code == "E_VAL_002"
+
+    runner.on_trade(btc, 100.0, 1.0, True, 1)
+    runner.stop()
+    assert log == ["strategy start", "strategy stop"]
+    assert late == []
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+def test_a_strategy_added_after_stop_starts_with_the_next_run(threaded):
+    first, second = [], []
+    registry = lrvx.SymbolRegistry()
+    btc = registry.add_symbol("test", "BTC", 0.01)
+    runner = lrvx.Runner(registry, None, threaded=threaded)
+    runner.add_strategy(Places([btc], first))
+    runner.start()
+    runner.stop()
+    runner.add_strategy(Places([btc], second))
+    assert second == []
+    runner.start()
+    runner.stop()
+    assert first == ["strategy start", "strategy stop"] * 2
+    assert second == ["strategy start", "strategy stop"]
+
+
+@pytest.mark.parametrize("threaded", [False, True])
 def test_attaching_the_part_that_is_there_does_not_restart_it(threaded):
     log = []
     runner = lrvx.Runner(lrvx.SymbolRegistry(), lambda signal: None, threaded=threaded)

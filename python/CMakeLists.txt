@@ -17,12 +17,11 @@ endif()
 # `lrvx` is provided by the pure-Python wrapper in lrvx/__init__.py
 # that re-exports everything. This split lets us ship .pyi stubs and a
 # PEP 561 `py.typed` marker alongside the .so in one importable package.
-pybind11_add_module(_lrvx lrvx.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../src/capi/lrvx_capi.cpp)
+pybind11_add_module(_lrvx lrvx.cpp)
 
 target_link_libraries(_lrvx PRIVATE lrvx)
 target_include_directories(_lrvx PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../include
-  ${CMAKE_CURRENT_SOURCE_DIR}/../src/capi
 )
 
 if(NOT MSVC)

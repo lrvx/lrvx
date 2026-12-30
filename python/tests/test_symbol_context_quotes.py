@@ -4,9 +4,7 @@
 ``best_bid(symbol)`` / ``best_ask(symbol)`` / ``mid_price(symbol)`` used to
 write 0.0 for an empty side, the number a bid at exactly 0.0 also writes,
 so a strategy could not tell the two apart and ``book_spread()`` guarded on
-``> 0``, which threw away a real quote at or below zero. The C API's
-snapshot now carries presence flags and the raw accessors have their
-``_opt`` variants; this is the Python surface reading them.
+``> 0``, which threw away a real quote at or below zero.
 """
 
 from __future__ import annotations

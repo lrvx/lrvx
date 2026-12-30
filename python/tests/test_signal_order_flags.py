@@ -164,9 +164,7 @@ def test_a_new_signal_asks_for_nothing_and_can_be_changed():
     assert (signal.time_in_force, signal.reduce_only, signal.post_only) == ("ioc", True, True)
 
 
-# An Order handed to a hook says the same as the signal: the executor of a
-# live runner reads it from the C ABI, a listener of a backtest from the C++
-# struct.
+# An Order handed to a hook says the same as the signal.
 ORDERS = [pytest.param(lambda s, sym, tif=tif: s.limit_buy(90.0, 1.0, tif=tif),
                        tif, id=tif) for tif in ("gtc", "ioc", "fok", "post_only")]
 

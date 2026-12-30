@@ -261,6 +261,8 @@ class SimpleOrderExecutor final : public IOrderExecutor
   void start() override { _bus.start(); }
   void stop() override { _bus.stop(); }
 
+  bool implements(ExecutorCall) const override { return false; }
+
   void submitOrder(const Order& order) override
   {
     LRVX_PROFILE_SCOPE("SimpleOrderExecutor::submitOrder");

@@ -9,10 +9,14 @@
 
 // python/handler_call.h
 //
-// Calling a handler that a Python strategy defines. PYBIND11_OVERRIDE does the
-// same, but once it has not found a handler it never looks for it again in any
-// object of that class, so a handler assigned later is not called. Nothing is
-// remembered here.
+// Calling what a Python strategy or hook defines. PYBIND11_OVERRIDE does the
+// same, with two differences that lose calls:
+// - Once it has not found a method it never looks for it again in any object of
+//   that class, so one assigned later is not called. Nothing is remembered here.
+// - It takes a call made while the method runs for super().on_fill(...), and
+//   goes to the base class. But an on_fill that sends an order is called for the
+//   next fill before it has returned. Here the caller is always the engine, so
+//   the method is always called, and super() gets to the base class directly.
 //
 // Everything here runs with the GIL held.
 
@@ -22,6 +26,7 @@
 
 #include <array>
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 namespace lrvx
@@ -79,77 +84,17 @@ class ReusableArgument
   T* _value{nullptr};
 };
 
-// The code of the Python function running right now, null outside of Python.
-inline py::object runningCode()
+// Whether `method`, looked up in `self`, is the one of the lrvx class.
+inline bool isOfBaseClass(py::handle method, PyObject* self)
 {
-  PyFrameObject* frame = PyThreadState_GetFrame(PyThreadState_Get());
-  if (frame == nullptr)
-  {
-    return {};
-  }
-  PyCodeObject* code = PyFrame_GetCode(frame);
-  Py_DECREF(frame);
-  return py::reinterpret_steal<py::object>(reinterpret_cast<PyObject*>(code));
-}
-
-// Whether the Python function running right now is called `name`, whatever it
-// was called on.
-inline bool insideFunction(PyObject* name)
-{
-  const py::object code = runningCode();
-  if (!code)
-  {
-    return false;
-  }
-  PyObject* running = reinterpret_cast<PyCodeObject*>(code.ptr())->co_name;
-  return running == name || PyUnicode_Compare(running, name) == 0;
-}
-
-// Whether the Python function running right now is `name` called on `self`. A
-// handler that calls super().on_trade(...) comes back to where it was called
-// from, and must not be entered again.
-inline bool insideMethod(py::handle self, const char* name)
-{
-  const py::object code = runningCode();
-  if (!code)
-  {
-    return false;
-  }
-  const auto* function = reinterpret_cast<const PyCodeObject*>(code.ptr());
-  if (function->co_argcount == 0 ||
-      PyUnicode_CompareWithASCIIString(function->co_name, name) != 0)
-  {
-    return false;
-  }
-#if PY_VERSION_HEX >= 0x030d0000
-  const auto locals = py::reinterpret_steal<py::object>(PyEval_GetFrameLocals());
-#else
-  const auto locals = py::reinterpret_borrow<py::object>(PyEval_GetLocals());
-#endif
-  if (!locals)
-  {
-    throw py::error_already_set();
-  }
-  const py::tuple names = code.attr("co_varnames");
-  return py::detail::dict_getitem(locals.ptr(), py::object(names[0]).ptr()) == self.ptr();
+  return PyMethod_Check(method.ptr()) && PyMethod_GET_SELF(method.ptr()) == self &&
+         PyCFunction_Check(PyMethod_GET_FUNCTION(method.ptr()));
 }
 
 // Calls the handler `name` that `self` has now: a method of its class or a
 // function assigned to it. Does nothing when there is only the empty one of
-// the base class.
-template <typename... Args>
-void callHandler(py::handle self, const char* name, const Args&... args)
-{
-  const py::function handler = self.attr(name);
-  if (handler.is_cpp_function() || insideMethod(self, name))
-  {
-    return;
-  }
-  handler(args...);
-}
-
-// The same as callHandler for a call made once per event: the name is a Python
-// string already, and the objects of the arguments are used again.
+// the base class. The name is a Python string already, and the objects of the
+// arguments are used again, because this is done once per event.
 template <typename... Uses>
 void callMethod(PyObject* self, PyObject* name, const Uses&... args)
 {
@@ -158,7 +103,7 @@ void callMethod(PyObject* self, PyObject* name, const Uses&... args)
   {
     throw py::error_already_set();
   }
-  if (handler.is_cpp_function())
+  if (isOfBaseClass(handler, self))
   {
     return;
   }
@@ -171,6 +116,34 @@ void callMethod(PyObject* self, PyObject* name, const Uses&... args)
   {
     throw py::error_already_set();
   }
+}
+
+// Calls the method `name` of a hook. One that answers nothing is not called
+// when there is only the empty one of the base class.
+template <typename R = void, typename Hook, typename... Args>
+R callHook(const std::shared_ptr<Hook>& hook, const char* name, Args&&... args)
+{
+  const py::object self = py::cast(hook);
+  const py::function method = self.attr(name);
+  if constexpr (std::is_void_v<R>)
+  {
+    if (!isOfBaseClass(method, self.ptr()))
+    {
+      method(std::forward<Args>(args)...);
+    }
+  }
+  else
+  {
+    return method(std::forward<Args>(args)...).template cast<R>();
+  }
+}
+
+// Whether the hook has a method `name` of its own.
+template <typename Hook>
+bool definesHook(const std::shared_ptr<Hook>& hook, const char* name)
+{
+  const py::object self = py::cast(hook);
+  return !isOfBaseClass(self.attr(name), self.ptr());
 }
 
 }  // namespace lrvx

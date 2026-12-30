@@ -108,7 +108,8 @@ SECTIONS: list[tuple[str, list[Entry]]] = [
     ]),
     ("Errors", [
         ("docs/errors/index.md", "Error code reference", "Catalog of LrvxError codes, format, and lifecycle"),
-        ("docs/errors/E_SYM_001.md", "E_SYM_001 — Symbol is not registered", "Fix: call Engine.add_symbol() before referencing the symbol"),
+        ("docs/errors/E_SYM_001.md", "E_SYM_001 — Symbol is not registered", "Fix: load the data under that name, or register it with SymbolRegistry.add_symbol()"),
+        ("docs/errors/E_SYM_002.md", "E_SYM_002 — Symbol name is ambiguous", "Fix: pass \"exchange:name\", the Symbol or its id"),
     ]),
     ("Reference: Python", [
         ("docs/reference/python/index.md", "Python reference index", "All Python binding modules"),

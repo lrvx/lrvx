@@ -196,7 +196,7 @@ Damage outside the part of the file that is read for the range is not an error.
 ### `last_error() -> str`
 
 Why the last `recompress` returned `False` or the last `extract_symbols` / `extract_time_range`
-returned `0`: a string that opens with the C function's name and names the file that could not
+returned `0`: a string that opens with the function's name and names the file that could not
 be read or written. Each of the three clears it on entry, so `''` means the call did not fail; an
 extract that matched nothing returns `0` with `''`. `FundingSchedule.load_tape(path)` reports a
 file it could not open the same way. The record is per thread.

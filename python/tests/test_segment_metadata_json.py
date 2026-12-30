@@ -355,7 +355,7 @@ def test_the_own_file_names_the_id_otherwise(tmp_path, day):
     target = out / "x.lrvx"
     assert lrvx.extract_symbols(day, str(target), [7]) == 0
     assert lrvx.last_error() == (
-        f"lrvx_segment_extract_symbols: Cannot write output file: {target}: Symbol 7 is "
+        f"extract_symbols: Cannot write output file: {target}: Symbol 7 is "
         f"a symbol without a name (okx spot) in {out / 'metadata.json'} and "
         f"BTCUSDT (binance spot) in {tmp_path / 'day' / 'metadata.json'}")
     assert _contents(tmp_path) == before

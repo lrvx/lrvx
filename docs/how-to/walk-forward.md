@@ -72,7 +72,12 @@ for f in folds:
 The factory pattern is non-negotiable: the engine calls it once per
 window with no shortcut for "reuse my strategy". A leaked indicator
 buffer or position counter from a prior fold would silently corrupt
-the next fold's stats.
+the next fold's stats. The factory has to return an `lrvx.Strategy`:
+anything else, `None` included, raises a `TypeError`.
+
+A strategy that the factory also keeps for itself can be read once its
+window is over: `position()`, `last_price()` and `ctx()` stay as that
+window left them.
 
 `run_csv` raises an `LrvxError` with the reason when the CSV cannot be opened,
 a row cannot be parsed or the symbol is not registered. An empty list means
