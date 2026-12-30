@@ -90,7 +90,7 @@ class StableSwapCurve : public INTokenCurve
     const u256 x = xp[i] + mulDiv(dx, _rates[i], prec());
     const u256 D = getD(xp);
     const u256 y = getY(i, j, x, xp, D);
-    if (xp[j] <= y + u256(1))
+    if (xp[j] < y + u256(1))
     {
       return u256(0);
     }

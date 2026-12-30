@@ -83,6 +83,7 @@ struct ExchangeResult
 {
   u256 out;
   u256 adminFee;
+  u256 quote;
 };
 
 ExchangeResult refExchange(const std::vector<u256>& bal, const std::vector<u256>& rates,
@@ -146,7 +147,9 @@ ExchangeResult refExchange(const std::vector<u256>& bal, const std::vector<u256>
   const u256 dyFee = mulDiv(dy, fee, feeDenom);
   const u256 out = mulDiv(dy - dyFee, prec, rates[j]);
   const u256 adminFee = mulDiv(mulDiv(dyFee, adminRate, feeDenom), prec, rates[j]);
-  return {out, adminFee};
+  const u256 g = mulDiv(dy, prec, rates[j]);
+  const u256 quote = g - mulDiv(fee, g, feeDenom);
+  return {out, adminFee, quote};
 }
 }  // namespace
 
@@ -206,6 +209,7 @@ TEST(StableSwapCurveTest, QuoteAndSwapCanDifferByOneUnit)
     const u256 swapped = p.applySwap(i, j, dx);
     refBal[i] = refBal[i] + dx;
     refBal[j] = refBal[j] - (ref.out + ref.adminFee);
+    EXPECT_EQ(quote.toDec(), ref.quote.toDec());
     EXPECT_EQ(swapped.toDec(), ref.out.toDec());
     const u256 diff = (quote > swapped) ? (quote - swapped) : (swapped - quote);
     if (diff == u256(1))
@@ -215,6 +219,20 @@ TEST(StableSwapCurveTest, QuoteAndSwapCanDifferByOneUnit)
     }
   }
   EXPECT_TRUE(sawOneUnitDiff);
+}
+
+TEST(StableSwapCurveTest, ZeroOutputSwapStillTakesInput)
+{
+  const u256 dai = u256::pow10(18);
+  const u256 usdc = u256::pow10(6);
+  const u256 pool100M(100'000'000);
+  const u256 fee(1'500'000);
+  const u256 feeDenom = u256::pow10(10);
+  StableSwapCurve p({dai * pool100M, usdc * pool100M, usdc * pool100M}, kRates, 4000, fee,
+                    feeDenom);
+  EXPECT_EQ(p.applySwap(0, 1, u256(1)).toDec(), "0");
+  EXPECT_EQ(p.balances()[0].toDec(), "100000000000000000000000001");
+  EXPECT_EQ(p.balances()[1].toDec(), "100000000000000");
 }
 
 TEST(StableSwapCurveTest, CloneIsIndependent)
