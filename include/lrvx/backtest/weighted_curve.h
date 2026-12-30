@@ -297,11 +297,13 @@ class WeightedCurve : public INTokenCurve
   }
 
  private:
-  // The input after the swap fee, in the 1e18 space.
+  // The input after the swap fee, in the 1e18 space. The contract takes the fee
+  // from the token's own units, rounded up to a whole one, and scales the rest
+  // (BasePool._subtractSwapFeeAmount, then _upscale).
   u256 scaledInAfterFee(std::size_t i, const u256& dx) const
   {
-    const u256 aIn = weighted_detail::mulDown(dx, _sf[i]);
-    return aIn - weighted_detail::mulUp(aIn, _fee);
+    const u256 afterFee = dx - weighted_detail::mulUp(dx, _fee);
+    return weighted_detail::mulDown(afterFee, _sf[i]);
   }
 
   // WeightedMath._MAX_IN_RATIO, 0.3e18, of a balance in the 1e18 space.
