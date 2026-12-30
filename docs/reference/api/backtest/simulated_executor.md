@@ -187,6 +187,12 @@ void applyLatencyProfile(const char* name);
 The scalar setters delegate to the distribution setters: zero jitter becomes `Constant`, non-zero
 becomes `Uniform` over `[base - jitter, base + jitter]`.
 
+A request on its way is carried out by the first market event at or after the time it is due, and its
+events carry the time of that event. When that is an `onBookUpdate` or `onTopOfBook` later than the
+due time, the request meets the book that stood until then, not the one the call brings. Without a
+standing book (none yet, or an outage that took the venue down since) it meets the new one. See
+[When an order arrives](../../../explanation/replay.md#when-an-order-arrives).
+
 ### Venue availability and rate limits
 
 ```cpp

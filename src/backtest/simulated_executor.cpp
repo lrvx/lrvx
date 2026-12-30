@@ -348,6 +348,8 @@ void SimulatedExecutor::reset()
   _leftovers.clear();
   _marketStatesFlat.fill(MarketState{});
   _marketStatesOverflow.clear();
+  _booksApplied = 0;
+  _lastLostBook = 0;
   _pendingCancels.clear();
   _pendingReplaces.clear();
   _pendingSubmissions.clear();
@@ -964,7 +966,8 @@ void SimulatedExecutor::sendSubmit(Order order, bool holdsId)
     // next event and not the state that is already here.
     _pendingSubmissions.push_back({.ackAtNs = _clock.nowNs().raw() + deferNs,
                                    .seq = ++_requestSeq,
-                                   .order = order});
+                                   .order = order,
+                                   .forNextEvent = deferNs <= 0});
   }
   else
   {
@@ -1470,7 +1473,10 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
   {
     ackAtNs = std::max(ackAtNs, inFlight->ackAtNs);
   }
-  _pendingCancels.push_back({.orderId = orderId, .ackAtNs = ackAtNs, .seq = ++_requestSeq});
+  _pendingCancels.push_back({.orderId = orderId,
+                             .ackAtNs = ackAtNs,
+                             .seq = ++_requestSeq,
+                             .forNextEvent = ackNs <= 0 && inFlight->forNextEvent});
   emitEvent(OrderEventStatus::PENDING_CANCEL, *live);
 }
 
@@ -1707,6 +1713,7 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
   if (inFlight != nullptr)
   {
     replace.ackAtNs = std::max(replace.ackAtNs, inFlight->ackAtNs);
+    replace.forNextEvent = ackNs <= 0 && inFlight->forNextEvent;
   }
   replace.seq = ++_requestSeq;
   _pendingReplaces.push_back(replace);
@@ -2059,9 +2066,28 @@ void SimulatedExecutor::settle()
   }
 }
 
-void SimulatedExecutor::deliverAcks(int64_t untilNs)
+bool SimulatedExecutor::settleOnStandingBook(SymbolId symbol)
 {
-  if (_pendingSubmissions.empty() && _pendingCancels.empty() && _pendingReplaces.empty())
+  const MarketState& state = getMarketState(symbol);
+  const uint64_t standing = state.bookNo;
+  if (state.touch != TouchSource::BOOK || standing <= _lastLostBook)
+  {
+    return true;
+  }
+  const size_t heldBefore = _outageBuffer.size();
+  deliverAcks(_clock.nowNs().raw() - 1, /*beforeEvent=*/true);
+  // Requests an outage has held wait for the new prices, but they go out ahead
+  // of one a callback has just made.
+  if (_outageBuffer.size() > heldBefore)
+  {
+    releaseHeldRequests();
+  }
+  return getMarketState(symbol).bookNo == standing;
+}
+
+void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
+{
+  if (!requestsOnTheirWay())
   {
     return;
   }
@@ -2069,14 +2095,23 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs)
   std::vector<std::pair<int64_t, uint64_t>> due;
   const auto collect = [&](const auto& ack)
   {
-    if (ack.ackAtNs <= untilNs)
+    if (ack.ackAtNs <= untilNs && !(beforeEvent && ack.forNextEvent))
     {
       due.emplace_back(ack.ackAtNs, ack.seq);
     }
   };
+  const auto collectAbout = [&](const auto& ack)
+  {
+    const PendingSubmission* inFlight =
+        beforeEvent && ack.ackAtNs <= untilNs ? findInFlight(ack.orderId) : nullptr;
+    if (inFlight == nullptr || !inFlight->forNextEvent)
+    {
+      collect(ack);
+    }
+  };
   std::ranges::for_each(_pendingSubmissions, collect);
-  std::ranges::for_each(_pendingCancels, collect);
-  std::ranges::for_each(_pendingReplaces, collect);
+  std::ranges::for_each(_pendingCancels, collectAbout);
+  std::ranges::for_each(_pendingReplaces, collectAbout);
   std::ranges::sort(due);
 
   const InTurn turn{_inTurn};
@@ -2595,6 +2630,7 @@ void SimulatedExecutor::followVenue(bool marketEvent)
 void SimulatedExecutor::applyOutagePolicy(const VenueAvailability::Outage& outage,
                                           int64_t untilNs, bool begins)
 {
+  _lastLostBook = _booksApplied;
   const bool cancelsAll = outage.policy == OnOutage::CANCEL_ALL && begins;
   const bool expires = outage.policy == OnOutage::EXPIRE_GTC_AFTER && outage.gtcTtlNs > 0;
   if (!cancelsAll && !expires)
@@ -2655,11 +2691,17 @@ void SimulatedExecutor::applyBook(SymbolId symbol, std::span<const BookLevel> bi
   {
     return;
   }
+  // Before anything below: its callbacks can reach the state and the scratch.
+  if (requestsOnTheirWay() && !settleOnStandingBook(symbol))
+  {
+    return;
+  }
   bids = bestFirst(bids, Side::BUY, _sortedBids);
   asks = bestFirst(asks, Side::SELL, _sortedAsks);
 
   MarketState& state = getMarketState(symbol);
   state.touch = TouchSource::BOOK;
+  state.bookNo = ++_booksApplied;
   state.hasBid = !bids.empty();
   state.hasAsk = !asks.empty();
   if (state.hasBid)

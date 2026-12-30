@@ -130,6 +130,7 @@ SECTIONS: list[tuple[str, list[Entry]]] = [
         ("docs/explanation/README.md", "Explanation index", "Conceptual background"),
         ("docs/explanation/architecture.md", "Architecture", "How the engine is structured"),
         ("docs/explanation/integration-flow.md", "Integration flow", "Data flow end-to-end"),
+        ("docs/explanation/replay.md", "How replay works", "One loop over a tape: the order of steps, the clock, when a delayed order arrives, what a run costs"),
         ("docs/explanation/bar-types.md", "Bar types", "Time, tick, volume, dollar bars"),
         ("docs/explanation/indicators.md", "Indicators concept", "How indicators participate in the graph"),
         ("docs/explanation/disruptor.md", "Disruptor pattern", "Single-producer ringbuffer model"),

@@ -138,6 +138,11 @@ class SimulatedExecutor : public IOrderExecutor
   // distribution = remaining × priorityMultiplier.
   void setOrderPriorityMultiplier(OrderId id, double multiplier);
   void setQueuePositionMinChangeFraction(double fraction);
+  // A request with latency is carried out by the first market event at or
+  // after the time it is due. When that is a book update from after that time,
+  // the request goes first and meets the book that stood until then. A book
+  // stands until the next one, a bar or an outage that takes the venue down.
+  // When none stands, the request meets the new one.
   void setSubmitAckLatency(int64_t latencyNs, int64_t jitterNs);
   void setCancelAckLatency(int64_t latencyNs, int64_t jitterNs);
   void setReplaceAckLatency(int64_t latencyNs, int64_t jitterNs);
@@ -358,9 +363,11 @@ class SimulatedExecutor : public IOrderExecutor
   // limits, reduce-only, the sampled wire and ack latency -- but is never
   // matched inside the call: it waits in the pending-submission queue for the
   // first market event (onTrade / onBookUpdate / onTopOfBook) at or after
-  // now + latency, and is matched against the state that event leaves. With
-  // zero latency that is the very next event, so the market state the bar was
-  // built from can never fill it. Counted like the bar-callback window.
+  // now + latency. With zero latency that is the very next event, and the
+  // order is matched against the state that event leaves, so the market state
+  // the bar was built from can never fill it. With latency it meets the market
+  // as any delayed order does (setSubmitAckLatency). Counted like the
+  // bar-callback window.
   void beginNextEventWindow() noexcept { ++_nextEventDepth; }
   void endNextEventWindow() noexcept
   {
@@ -454,6 +461,8 @@ class SimulatedExecutor : public IOrderExecutor
     bool hasAsk{false};
     bool hasTrade{false};
     TouchSource touch{TouchSource::NONE};
+    // Which of the applied books was the last of this symbol, 0 for none.
+    uint64_t bookNo{0};
     // The end of the last bar, and of the last one walked in full.
     std::optional<int64_t> lastBarNs;
     std::optional<int64_t> walkedToNs;
@@ -531,12 +540,16 @@ class SimulatedExecutor : public IOrderExecutor
     bool untriggered{false};
     // Fills of the original since the replace was asked for.
     Quantity filledSince{};
+    // Sent without latency about a submission that is `forNextEvent`.
+    bool forNextEvent{false};
   };
   struct PendingSubmission
   {
     int64_t ackAtNs;
     uint64_t seq;
     Order order;
+    // Sent without latency inside a next-event window.
+    bool forNextEvent{false};
   };
   enum class BufferedAction : uint8_t
   {
@@ -782,7 +795,18 @@ class SimulatedExecutor : public IOrderExecutor
 
   // Acks in the order the venue sent them, and what is due at the same event.
   void settle();
-  void deliverAcks(int64_t untilNs);
+  // `beforeEvent`: the event at hand is not in the market state yet, so what
+  // is `forNextEvent` is passed over, and so are the requests about an order
+  // that is.
+  void deliverAcks(int64_t untilNs, bool beforeEvent = false);
+  bool requestsOnTheirWay() const
+  {
+    return !_pendingSubmissions.empty() || !_pendingCancels.empty() || !_pendingReplaces.empty();
+  }
+  // Carries out what was due before the book update at hand, if `symbol` has
+  // a standing book. Returns false when a callback has brought a newer book
+  // meanwhile, which the update must not replace.
+  bool settleOnStandingBook(SymbolId symbol);
   bool expireOrders(int64_t untilNs);
   void noteExpiry(const Order& order);
   int64_t sampleAck(LatencyDistribution& distribution);
@@ -875,6 +899,10 @@ class SimulatedExecutor : public IOrderExecutor
   std::unordered_map<SymbolId, DepthLadder> _ladders;
   // On one side of a symbol in the order they trade.
   std::vector<Leftover> _leftovers;
+  uint64_t _booksApplied{0};
+  // The books up to this one are from before an outage that took the venue
+  // down.
+  uint64_t _lastLostBook{0};
 
   // Orders submitted while a bar-callback window was open, in arrival order,
   // waiting for a bar of their symbol. `createdAt` is when they were sent.
@@ -991,6 +1019,8 @@ class SimulatedExecutor : public IOrderExecutor
     OrderId orderId;
     int64_t ackAtNs;
     uint64_t seq;
+    // Sent without latency about a submission that is `forNextEvent`.
+    bool forNextEvent{false};
   };
   // Deques: the ack that is due is at or near the front.
   std::deque<PendingCancel> _pendingCancels;
