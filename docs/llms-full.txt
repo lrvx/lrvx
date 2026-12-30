@@ -3557,6 +3557,9 @@ The rules of `run_tape_bars_on_ticks`, exactly:
   the end included. With a submit latency L it is due at the bar's end + L and
   comes in with the first record from then on: 5 ms of latency moves a fill by
   milliseconds, not by a bar.
+- `modify_order` of an order in the book follows the same rule: with no latency
+  the change is in force from the next record on, and until then the order
+  stands as it was. An order that waits on its trigger is changed at once.
 - Stops, take-profits, trailing stops and limits already working are matched
   by the trades inside the following bars, by `run_tape`'s rules. A
   conditional order never fills better than its trigger.
@@ -14185,7 +14188,8 @@ Bracket a hand-driven strategy callback so orders it submits are held instead
 of matched immediately — matching against a bar's own high/low/close from
 inside its callback is look-ahead, since the market has already been walked
 through that bar by the time the callback runs. Held orders release at the
-next `on_bar_ohlc` call's open.
+next `on_bar_ohlc` call's open. An order in the book that `modify_order` moves to
+another price or a larger quantity meets no price before that open either.
 
 With bars of several symbols, move the clock to the end of each bar and feed
 every bar that ends at one time before the callbacks run. A held order goes
@@ -15705,9 +15709,9 @@ The time between books is still a limit on how fine a latency can be: on a tape 
 
 A bar has no record of the way the price took inside it, so the executor walks a fixed one: open, low, high, close. When the stop and the target of a position both lie inside a bar, the low decides first: a long position is stopped out, and a short one reaches its target. A stop fills at the far end of the step that crossed it, so a stop to sell fills at the low of the bar ([what fills where](../how-to/backtest.md#decide-on-bars-fill-on-ticks)).
 
-A bar is over when the strategy sees it: its open, high, low and close are all in the past. If an order from `onBar` could fill inside that bar, the strategy would trade on prices it could not have had. The runner therefore holds the order until the next bar of that symbol opens.
+A bar is over when the strategy sees it: its open, high, low and close are all in the past. If an order from `onBar` could fill inside that bar, the strategy would trade on prices it could not have had. The runner therefore holds the order until the next bar of that symbol opens. An order that already rests in the book and is changed from `onBar` waits for the same open: the change is in force at once, but the order meets no price before that.
 
-`runTapeBarsOnTicks` takes a middle way. The strategy gets bars, and the executor gets the trades and books of the tape. A bar reaches the strategy when the first trade at or after its end arrives. With no latency configured, an order from `onBar` is first matched on that trade, against the book of that moment; book records between the end of the bar and that trade do not fill it. See [Decide on bars, fill on ticks](../how-to/backtest.md#decide-on-bars-fill-on-ticks).
+`runTapeBarsOnTicks` takes a middle way. The strategy gets bars, and the executor gets the trades and books of the tape. A bar reaches the strategy when the first trade at or after its end arrives. With no latency configured, an order from `onBar` is first matched on that trade, against the book of that moment; book records between the end of the bar and that trade do not fill it. A change of an order in the book reaches the venue on that trade too. See [Decide on bars, fill on ticks](../how-to/backtest.md#decide-on-bars-fill-on-ticks).
 
 ### Pausing
 

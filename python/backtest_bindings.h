@@ -890,7 +890,8 @@ inline void bindBacktest(py::module_& m)
       .def("begin_bar_callback_window", &PySimulatedExecutor::beginBarCallbackWindow,
            "Open the bar-callback window: every order submitted while it is "
            "open is held instead of matched immediately, and released at the "
-           "next bar's open. Call before invoking a strategy's bar callback "
+           "next bar's open; an order in the book that is modified meets no "
+           "price before that open either. Call before invoking a strategy's bar callback "
            "by hand; always pair with end_bar_callback_window.")
       .def("end_bar_callback_window", &PySimulatedExecutor::endBarCallbackWindow,
            "Close the bar-callback window opened by begin_bar_callback_window.")

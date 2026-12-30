@@ -3030,7 +3030,7 @@ class SimulatedExecutor:
         """
     def begin_bar_callback_window(self) -> None:
         """
-        Open the bar-callback window: every order submitted while it is open is held instead of matched immediately, and released at the next bar's open. Call before invoking a strategy's bar callback by hand; always pair with end_bar_callback_window.
+        Open the bar-callback window: every order submitted while it is open is held instead of matched immediately, and released at the next bar's open; an order in the book that is modified meets no price before that open either. Call before invoking a strategy's bar callback by hand; always pair with end_bar_callback_window.
         """
     def bracket_state(self, bracket_id: typing.SupportsInt | typing.SupportsIndex) -> str:
         """

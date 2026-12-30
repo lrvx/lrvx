@@ -215,9 +215,9 @@ The time between books is still a limit on how fine a latency can be: on a tape 
 
 A bar has no record of the way the price took inside it, so the executor walks a fixed one: open, low, high, close. When the stop and the target of a position both lie inside a bar, the low decides first: a long position is stopped out, and a short one reaches its target. A stop fills at the far end of the step that crossed it, so a stop to sell fills at the low of the bar ([what fills where](../how-to/backtest.md#decide-on-bars-fill-on-ticks)).
 
-A bar is over when the strategy sees it: its open, high, low and close are all in the past. If an order from `onBar` could fill inside that bar, the strategy would trade on prices it could not have had. The runner therefore holds the order until the next bar of that symbol opens.
+A bar is over when the strategy sees it: its open, high, low and close are all in the past. If an order from `onBar` could fill inside that bar, the strategy would trade on prices it could not have had. The runner therefore holds the order until the next bar of that symbol opens. An order that already rests in the book and is changed from `onBar` waits for the same open: the change is in force at once, but the order meets no price before that.
 
-`runTapeBarsOnTicks` takes a middle way. The strategy gets bars, and the executor gets the trades and books of the tape. A bar reaches the strategy when the first trade at or after its end arrives. With no latency configured, an order from `onBar` is first matched on that trade, against the book of that moment; book records between the end of the bar and that trade do not fill it. See [Decide on bars, fill on ticks](../how-to/backtest.md#decide-on-bars-fill-on-ticks).
+`runTapeBarsOnTicks` takes a middle way. The strategy gets bars, and the executor gets the trades and books of the tape. A bar reaches the strategy when the first trade at or after its end arrives. With no latency configured, an order from `onBar` is first matched on that trade, against the book of that moment; book records between the end of the bar and that trade do not fill it. A change of an order in the book reaches the venue on that trade too. See [Decide on bars, fill on ticks](../how-to/backtest.md#decide-on-bars-fill-on-ticks).
 
 ### Pausing
 
