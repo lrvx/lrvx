@@ -101,7 +101,7 @@ trades.
 
 ## Weighted
 
-`WeightedCurve` is a Balancer weighted pool of n assets, exact in integer. The
+`WeightedCurve` is a Balancer V2 weighted pool of n assets, exact in integer. The
 output for swapping token i into token j is `balanceOut · (1 −
 (balanceIn/(balanceIn+amountInAfterFee))^(weightIn/weightOut))`, and the power
 goes through Balancer's own fixed-point `pow`, which is `exp(y · ln(x))` with
@@ -112,7 +112,9 @@ integer exponents (1, 2, 4) take Balancer's fast paths without the transcendenta
 
 `WeightedCurve` holds n balances, per-token scaling factors that carry native
 amounts into the 1e18 space the math works in, the normalized weights, and the
-swap fee.
+swap fee. The order is the one of Balancer V2: the fee comes off the input in
+the token's own units, rounded up to a whole unit, and only the rest is scaled
+to 18 decimals.
 
 Balancer refuses a swap whose input, after the fee, is more than 30% of the
 pool's balance of that token (`MAX_IN_RATIO`, error `BAL#304`). Over that limit
