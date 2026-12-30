@@ -3363,10 +3363,18 @@ inline void bindStrategy(py::module_& m)
            { return static_cast<int>(s.id); })
       .def("__index__", [](const PySymbol& s)
            { return static_cast<int>(s.id); })
+      // A symbol equals another one with the same id and an integer with the value
+      // of its id. is_operator gives NotImplemented for anything else, so Python
+      // asks the other object (a numpy array compares its elements) and then
+      // answers False.
       .def("__eq__", [](const PySymbol& a, const PySymbol& b)
-           { return a.id == b.id; })
+           { return a.id == b.id; }, py::is_operator())
+      .def("__eq__", [](const PySymbol& a, std::int64_t id)
+           { return static_cast<std::int64_t>(a.id) == id; }, py::arg().noconvert(), py::is_operator())
+      // The hash of the id as a Python int: a symbol and its id are equal, so
+      // they have to find the same entry of a dictionary.
       .def("__hash__", [](const PySymbol& s)
-           { return std::hash<uint32_t>{}(s.id); });
+           { return py::hash(py::int_(s.id)); });
 
   py::class_<SymbolRegistry>(m, "SymbolRegistry")
       .def(py::init<>())

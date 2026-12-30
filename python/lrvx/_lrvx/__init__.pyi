@@ -3529,6 +3529,10 @@ class Strategy:
     def symbols(self) -> list[int]:
         ...
 class Symbol:
+    @typing.overload
+    def __eq__(self, arg0: object) -> bool:
+        ...
+    @typing.overload
     def __eq__(self, arg0: object) -> bool:
         ...
     def __hash__(self) -> int:
