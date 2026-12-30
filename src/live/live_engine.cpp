@@ -16,6 +16,7 @@
 #include "lrvx/util/eventing/event_bus.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <stdexcept>
 #include <utility>
@@ -38,6 +39,8 @@ struct QueuedOrderEvent
   // The last sequence claimed on the trade, book and bar buses when the event
   // was reported: the market data a strategy is handed before this event.
   std::array<int64_t, 3> marketHead{-1, -1, -1};
+  // The run those are sequences of: the next one counts from the start again.
+  uint64_t run{0};
 };
 
 template <>
@@ -69,7 +72,12 @@ struct LiveEngine::Buses
       {
         return;
       }
-      engine->_buses->awaitMarketData(index, queued.marketHead);
+      // Reported while the run before this one was ending: the market data it
+      // came after went with that run.
+      if (queued.run == engine->_buses->run.load())
+      {
+        engine->_buses->awaitMarketData(index, queued.marketHead);
+      }
       if (queued.owner)
       {
         engine->deliverTo(*strategy, queued.event);
@@ -90,6 +98,8 @@ struct LiveEngine::Buses
   BookUpdateBus books;
   BarBus bars;
   OrderEventBus orders;
+
+  std::atomic<uint64_t> run{0};
 
   // Holds an order event back until consumer `index` has been handed the
   // market data published before the event was reported. A bus that is not
@@ -157,6 +167,11 @@ void LiveEngine::addStrategy(IStrategy& strategy, SignalPath::Observer onSignal)
 
 void LiveEngine::start()
 {
+  if (!beginRun())
+  {
+    return;
+  }
+  ++_buses->run;
   _buses->trades.start();
   _buses->books.start();
   _buses->bars.start();
@@ -166,6 +181,10 @@ void LiveEngine::start()
 
 void LiveEngine::stop()
 {
+  if (!endRun())
+  {
+    return;
+  }
   _buses->stop();
   // The consumer threads are gone, so on_stop is the last callback of this run
   // and the only one in progress, unless order events are still being
@@ -229,11 +248,15 @@ void LiveEngine::reportOrderEvent(const OrderEvent& event)
   // against what is left.
   signals().orders().countFill(event.order.id, event.fillQty);
 
+  // Before the sequences: when the engine is started again in between, they
+  // must not pass for those of the new run.
+  const uint64_t run = _buses->run.load();
   QueuedOrderEvent queued{.event = event,
                           .owner = ownerOf(event.order.id),
                           .marketHead = {_buses->trades.claimedThrough(),
                                          _buses->books.claimedThrough(),
-                                         _buses->bars.claimedThrough()}};
+                                         _buses->bars.claimedThrough()},
+                          .run = run};
   // Not running: there is no consumer thread to hand it to.
   if (_buses->orders.publish(std::move(queued)) < 0)
   {

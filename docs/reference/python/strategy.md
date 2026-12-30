@@ -379,8 +379,8 @@ runner.stop()
 |--------|-------------|
 | `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy |
 | `replace_strategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `on_stop` fires, the bridge's internal state survives, the new strategy's `on_start` fires afterwards. WebSocket / gRPC connections are unaffected |
-| `start()` | Start the runner |
-| `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
+| `start()` | Start the runner. Does nothing while it runs |
+| `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered. Does nothing when the runner does not run |
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
 | `on_book_snapshot(symbol, bid_prices, bid_qtys, ask_prices, ask_qtys, ts_ns=0)` | Inject an order book snapshot |
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |

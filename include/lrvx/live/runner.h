@@ -36,9 +36,22 @@ class Runner final : public LiveHost
   void addStrategy(IStrategy& strategy) { attach(strategy, _onSignal); }
 
   /// An exception from a strategy's start() leaves the runner running, with
-  /// that strategy and those after it not started: call stop().
-  void start() { startParts(); }
-  void stop() { stopParts(); }
+  /// that strategy and those after it not started: call stop(). A start() of a
+  /// runner that runs does nothing, and so does a stop() of one that does not.
+  void start()
+  {
+    if (beginRun())
+    {
+      startParts();
+    }
+  }
+  void stop()
+  {
+    if (endRun())
+    {
+      stopParts();
+    }
+  }
 
   void onTrade(const TradeEvent& event);
   void onBookUpdate(const BookUpdateEvent& event);

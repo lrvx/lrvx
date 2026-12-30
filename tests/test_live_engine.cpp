@@ -216,6 +216,45 @@ TEST(LiveEngine, StartsTheExecutorTheRecorderAndTheStrategiesAndStopsThemInRever
       << "the buses stop, and deliver what was reported, before any part does";
 }
 
+// The stop() of another thread returns while the first is still in the
+// strategy's.
+TEST(LiveEngine, ASecondStartOrStopInARowChangesNothing)
+{
+  HeldCall stopping;
+  LiveEngine engine;
+  Journal journal;
+  HookedStrategy strategy(1);
+  strategy.whenStarted = [&]
+  { journal.add("strategy start"); };
+  strategy.whenStopped = [&]
+  {
+    journal.add("strategy stop");
+    if (journal.count("strategy stop") == 1)
+    {
+      stopping.hold();
+    }
+  };
+  engine.addStrategy(strategy);
+
+  engine.stop();
+  EXPECT_EQ(journal.lines(), Lines{});
+  engine.start();
+  engine.start();
+  EXPECT_EQ(journal.lines(), Lines{"strategy start"});
+  std::thread first([&]
+                    { engine.stop(); });
+  stopping.waitUntilEntered();
+  engine.stop();
+  stopping.release();
+  first.join();
+  engine.stop();
+  EXPECT_EQ(journal.lines(), (Lines{"strategy start", "strategy stop"}));
+  engine.start();
+  engine.stop();
+  EXPECT_EQ(journal.lines(),
+            (Lines{"strategy start", "strategy stop", "strategy start", "strategy stop"}));
+}
+
 // The executor starts first of the parts, and what it publishes from its
 // start() is already read.
 TEST(LiveEngine, TheBusesRunBeforeThePartsStart)

@@ -41,10 +41,12 @@ class LiveEngine final : public LiveHost
   void addStrategy(IStrategy& strategy, SignalPath::Observer onSignal = {});
 
   /// An exception from a strategy's start() leaves the engine running, with
-  /// that strategy and those after it not started: call stop().
+  /// that strategy and those after it not started: call stop(). Does nothing
+  /// while the engine runs.
   void start();
   /// Order events already reported are delivered; market data still queued is
-  /// not.
+  /// not. Does nothing when the engine does not run, and returns at once while
+  /// another thread is in stop().
   void stop();
 
   /// What is published while the engine is not running reaches no strategy.

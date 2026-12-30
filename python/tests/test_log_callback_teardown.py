@@ -43,6 +43,27 @@ def test_detaching_by_hand_still_works():
     assert "detached" in done.stdout
 
 
+def test_a_callback_may_use_the_object_the_line_is_about():
+    # From several threads: one that logs waits for the GIL, and one that has
+    # it may be on its way into the same tracker.
+    done = _run("import threading\n"
+                "tracker = lrvx.OrderTracker()\n"
+                "seen = []\n"
+                "def sink(level, msg):\n"
+                "    seen.append(tracker.active_count())\n"
+                "lrvx.set_log_callback(sink)\n"
+                "def work():\n"
+                "    for _ in range(2000):\n"
+                "        tracker.on_canceled(7)\n"
+                "threads = [threading.Thread(target=work) for _ in range(4)]\n"
+                "[t.start() for t in threads]\n"
+                "[t.join() for t in threads]\n"
+                "lrvx.set_log_callback(None)\n"
+                "print('LINES', len(seen))\n")
+    assert done.returncode == 0, f"{done.stdout}{done.stderr}"
+    assert "LINES 8000" in done.stdout, f"{done.stdout}{done.stderr}"
+
+
 def test_a_callback_installed_at_exit_is_not_called_after_teardown():
     # The sink is detached, not merely dropped: a log line emitted from a
     # C++ destructor during shutdown must reach the console logger, never

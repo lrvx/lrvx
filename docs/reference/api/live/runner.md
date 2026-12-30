@@ -97,6 +97,6 @@ Sees every trade and book event the host is fed, on the thread that feeds it. `R
 
 * The host does not own its strategies. They must live until it is stopped or destroyed, and must not emit or read a position once it is destroyed.
 * Two strategies with the same subscriber id would issue the same order ids: the second one is refused with `std::invalid_argument`.
-* `start()` starts the executor, then the recorder, then the strategies. `stop()` goes in reverse. A strategy can place an order from its `start()` and cancel its orders from its `stop()`: the executor is running both times.
+* `start()` starts the executor, then the recorder, then the strategies. `stop()` goes in reverse. A strategy can place an order from its `start()` and cancel its orders from its `stop()`: the executor is running both times. A second `start()` or `stop()` in a row changes nothing.
 * A recorder or an executor attached while the host runs is started at once; the one it replaces is stopped. Attaching the one that is there already changes nothing.
 * A host destroyed without `stop()` stops the recorder and the executor, but not the strategies.

@@ -58,6 +58,6 @@ if (auto book = engine.acquireBook())
 
 * A strategy's callbacks for trades, books, bars and order events may run at the same time. `Strategy` serializes them per symbol; state shared between symbols needs a lock of its own.
 * The gates and the executor are shared by all strategies and are called from their threads, so they must be thread-safe.
-* `stop()`, then `start()` again is a new run with the same strategies.
+* `stop()`, then `start()` again is a new run with the same strategies. A second `start()` or `stop()` in a row changes nothing; `stop()` returns at once while another thread is in it.
 * A destructor without `stop()` stops the threads, the recorder and the executor. Order events already reported are still delivered, and `stop()` of the strategies is not called.
 * With the engine stopped, `reportOrderEvent()` delivers on the calling thread and the `publish*()` calls reach no strategy.

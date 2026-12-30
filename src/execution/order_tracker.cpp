@@ -72,14 +72,18 @@ void OrderTracker::pruneTerminalLocked()
   }
 }
 
+// Each of these lets go of the mutex before it logs: a logger may ask the
+// tracker about the order, or wait for a thread that does.
+
 bool OrderTracker::onSubmitted(const Order& order, std::string_view exchangeOrderId, std::string_view clientOrderId)
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onSubmitted");
 
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
 
   if (!_orders.contains(order.id) && !makeRoomLocked())
   {
+    lock.unlock();
     LRVX_LOG_ERROR("[OrderTracker] Refusing orderId=" << order.id << ": tracker full at "
                                                       << _capacity << " live orders.");
     return false;
@@ -88,6 +92,7 @@ bool OrderTracker::onSubmitted(const Order& order, std::string_view exchangeOrde
   auto [it, inserted] = _orders.try_emplace(order.id);
   if (!inserted)
   {
+    lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] Duplicate orderId=" << order.id << ", ignoring insert.");
     return false;
   }
@@ -108,11 +113,12 @@ bool OrderTracker::onFilled(OrderId id, Quantity fill)
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onFilled");
 
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
 
   auto it = _orders.find(id);
   if (it == _orders.end())
   {
+    lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] onFilled for unknown orderId=" << id);
     return false;
   }
@@ -120,7 +126,9 @@ bool OrderTracker::onFilled(OrderId id, Quantity fill)
   auto& state = it->second;
   if (state.isTerminal())
   {
-    LRVX_LOG_WARN("[OrderTracker] onFilled for terminal order " << id << " (status=" << static_cast<int>(state.status) << ")");
+    const auto status = static_cast<int>(state.status);
+    lock.unlock();
+    LRVX_LOG_WARN("[OrderTracker] onFilled for terminal order " << id << " (status=" << status << ")");
     return false;
   }
 
@@ -142,11 +150,12 @@ bool OrderTracker::onPendingCancel(OrderId id)
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onPendingCancel");
 
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
 
   auto it = _orders.find(id);
   if (it == _orders.end())
   {
+    lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] onPendingCancel for unknown orderId=" << id);
     return false;
   }
@@ -166,11 +175,12 @@ bool OrderTracker::onCanceled(OrderId id)
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onCanceled");
 
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
 
   auto it = _orders.find(id);
   if (it == _orders.end())
   {
+    lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] onCanceled for unknown orderId=" << id);
     return false;
   }
@@ -190,11 +200,12 @@ bool OrderTracker::onExpired(OrderId id)
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onExpired");
 
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
 
   auto it = _orders.find(id);
   if (it == _orders.end())
   {
+    lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] onExpired for unknown orderId=" << id);
     return false;
   }
@@ -214,11 +225,12 @@ bool OrderTracker::onRejected(OrderId id, std::string_view reason)
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onRejected");
 
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
 
   auto it = _orders.find(id);
   if (it == _orders.end())
   {
+    lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] onRejected for unknown orderId=" << id);
     return false;
   }
@@ -232,6 +244,7 @@ bool OrderTracker::onRejected(OrderId id, std::string_view reason)
   state.status = OrderEventStatus::REJECTED;
   state.lastUpdate = now();
 
+  lock.unlock();
   LRVX_LOG_ERROR("[OrderTracker] Order " << id << " rejected: " << reason);
   return true;
 }
@@ -240,7 +253,7 @@ bool OrderTracker::onReplaced(OrderId oldId, const Order& newOrder, std::string_
 {
   LRVX_PROFILE_SCOPE("OrderTracker::onReplaced");
 
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
 
   auto oldIt = _orders.find(oldId);
   if (oldIt != _orders.end() && !oldIt->second.isTerminal())
@@ -254,6 +267,7 @@ bool OrderTracker::onReplaced(OrderId oldId, const Order& newOrder, std::string_
   // makeRoomLocked() invalidates oldIt.
   if (!_orders.contains(newOrder.id) && !makeRoomLocked())
   {
+    lock.unlock();
     LRVX_LOG_ERROR("[OrderTracker] Refusing replace into orderId=" << newOrder.id << ": tracker full at "
                                                                    << _capacity << " live orders.");
     return false;
@@ -262,6 +276,7 @@ bool OrderTracker::onReplaced(OrderId oldId, const Order& newOrder, std::string_
   auto [newIt, inserted] = _orders.try_emplace(newOrder.id);
   if (!inserted)
   {
+    lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] Duplicate orderId=" << newOrder.id << " on replace.");
     return false;
   }
@@ -287,11 +302,12 @@ bool OrderTracker::onExchangeOrderId(OrderId id, std::string_view exchangeOrderI
     return false;
   }
 
-  std::lock_guard<std::mutex> lock(_mutex);
+  std::unique_lock<std::mutex> lock(_mutex);
 
   auto it = _orders.find(id);
   if (it == _orders.end())
   {
+    lock.unlock();
     LRVX_LOG_WARN("[OrderTracker] onExchangeOrderId for unknown orderId=" << id);
     return false;
   }

@@ -17,6 +17,7 @@
 #include "lrvx/position/multi_mode_position_tracker.h"
 #include "lrvx/strategy/abstract_strategy.h"
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -77,6 +78,11 @@ class LiveHost
 
   const std::vector<IStrategy*>& strategies() const noexcept { return _strategies; }
 
+  /// True for the call that begins, or ends, a run: a second start() or stop()
+  /// in a row changes nothing.
+  bool beginRun() noexcept { return !_inRun.exchange(true); }
+  bool endRun() noexcept { return _inRun.exchange(false); }
+
   /// The executor, then the recorder, then the strategies; stop() in reverse.
   /// An order a strategy emits from its start() or stop() finds the executor
   /// running.
@@ -111,6 +117,7 @@ class LiveHost
   };
   // Written while strategies are attached, before any event is reported.
   std::unordered_map<SubscriberId, Positions> _positions;
+  std::atomic<bool> _inRun{false};
 };
 
 }  // namespace lrvx

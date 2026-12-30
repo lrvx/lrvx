@@ -11,6 +11,7 @@
 
 #include "closing_metadata.h"
 #include "directory_metadata.h"
+#include "log_after_unlock.h"
 #include "lrvx/replay/binary_format_v1.h"
 #include "metadata_join.h"
 
@@ -58,13 +59,14 @@ void BinaryLogRecorderHook::start()
   };
 
   _writer = std::make_unique<BinaryLogWriter>(std::move(wcfg));
+  _writer->_owner_unlogged = &_unlogged;
   _directory.reset();
   _recording.store(true, std::memory_order_release);
 }
 
 void BinaryLogRecorderHook::stop()
 {
-  const std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged);
   if (!_writer)
   {
     return;
@@ -96,7 +98,7 @@ void BinaryLogRecorderHook::onTrade(uint32_t symbol_id, int64_t price_raw,
   rec.side = is_buy ? 0 : 1;
   rec.exchange_id = _config.exchange_id;
 
-  const std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged);
   if (_writer && !_writer->writeTrade(rec))
   {
     ++_stats.errors;
@@ -127,7 +129,7 @@ void BinaryLogRecorderHook::onBookUpdate(uint32_t symbol_id, uint8_t update_type
   std::span<const BookLevel> bid_span(bids, n_bids);
   std::span<const BookLevel> ask_span(asks, n_asks);
 
-  const std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged);
   if (_writer && !_writer->writeBook(header, bid_span, ask_span))
   {
     ++_stats.errors;
@@ -160,7 +162,7 @@ void BinaryLogRecorderHook::addSymbol(const SymbolInfo& info)
 
 void BinaryLogRecorderHook::flush()
 {
-  const std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged);
   if (_writer)
   {
     _writer->flush();

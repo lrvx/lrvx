@@ -72,6 +72,7 @@ This is useful for benchmark builds or environments where logging must be comple
 
 ## Thread Safety
 
+* A logger may use the object a line is about: `OrderTracker`, `BinaryLogWriter` and `BinaryLogRecorderHook` log once they have let go of their lock.
 * Logging macros are thread-safe if the selected logger (e.g. `AtomicLogger`) is thread-safe.
 * Overhead is minimal: each macro checks the global atomic `loggingEnabled` flag and the global level before constructing a `LogStream`.
 

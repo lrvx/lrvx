@@ -12,8 +12,8 @@
 
 #include "closing_metadata.h"
 #include "directory_metadata.h"
+#include "log_after_unlock.h"
 #include "lrvx/error/lrvx_error.h"
-#include "lrvx/log/log.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -280,7 +280,7 @@ void BinaryLogWriter::noteFailure(const std::string& why) noexcept
   try
   {
     _failure = why;
-    LRVX_LOG_ERROR(why);
+    _unlogged.emplace_back(LogLevel::Error, why);
   }
   catch (...)
   {
@@ -339,7 +339,12 @@ void BinaryLogWriter::saveMetadata(bool closed) noexcept
       }
       detail::completeMetadata(metadata, _stats);
     }
-    const std::string why = directory().save(metadata, _own_segments, closed);
+    std::string warning;
+    const std::string why = directory().save(metadata, _own_segments, closed, warning);
+    if (!warning.empty())
+    {
+      _unlogged.emplace_back(LogLevel::Warn, std::move(warning));
+    }
     if (!why.empty())
     {
       noteFailure(why);
@@ -357,7 +362,7 @@ void BinaryLogWriter::saveMetadata(bool closed) noexcept
 
 bool BinaryLogWriter::writeFrame(EventType type, const void* payload, size_t size)
 {
-  std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged, _owner_unlogged);
 
   const size_t frame_size = sizeof(FrameHeader) + size;
   if (!maybeRotate(frame_size))
@@ -595,7 +600,7 @@ bool BinaryLogWriter::flushBlock()
 
 bool BinaryLogWriter::writeTrade(const TradeRecord& trade)
 {
-  std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged, _owner_unlogged);
 
   if (!ensureOpen())
   {
@@ -669,7 +674,7 @@ bool BinaryLogWriter::writeTrade(const TradeRecord& trade)
 
 bool BinaryLogWriter::writeOptionQuote(const OptionQuoteRecord& quote)
 {
-  std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged, _owner_unlogged);
 
   if (!ensureOpen())
   {
@@ -742,7 +747,7 @@ bool BinaryLogWriter::writeOptionQuote(const OptionQuoteRecord& quote)
 bool BinaryLogWriter::writePoolState(const PoolStateRecordHeader& hdr, const void* payload,
                                      size_t payload_size)
 {
-  std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged, _owner_unlogged);
 
   if (!ensureOpen())
   {
@@ -829,7 +834,7 @@ bool BinaryLogWriter::writePoolState(const PoolStateRecordHeader& hdr, const voi
 bool BinaryLogWriter::writeBook(const BookRecordHeader& hdr, std::span<const BookLevel> bids,
                                 std::span<const BookLevel> asks)
 {
-  std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged, _owner_unlogged);
 
   if (!ensureOpen())
   {
@@ -921,7 +926,7 @@ bool BinaryLogWriter::writeBook(const BookRecordHeader& hdr, std::span<const Boo
 
 void BinaryLogWriter::flush()
 {
-  std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged, _owner_unlogged);
   if (_file)
   {
     noteResult(std::fflush(_file) == 0);
@@ -1021,7 +1026,7 @@ void BinaryLogWriter::closeInternal()
 
 void BinaryLogWriter::close()
 {
-  std::lock_guard lock(_mutex);
+  const detail::LogAfterUnlock lock(_mutex, _unlogged, _owner_unlogged);
   closeInternal();
   saveMetadata(true);
 }
