@@ -260,10 +260,11 @@ class PoolStateWriter
     frame(PoolRecord::Descriptor, p);
   }
 
-  // A Curve StableSwap venue: per-coin RATES, the contract A() value, and the raw
-  // fee over 1e10. Uses checkpointBalances().
+  // A Curve StableSwap venue: per-coin RATES, the contract A() value, the raw
+  // fee over 1e10, and the admin share of the fee over 1e10. Uses
+  // checkpointBalances().
   void descriptorStableSwap(const std::vector<u256>& rates, uint64_t A, const u256& fee,
-                            uint8_t baseDec, uint8_t quoteDec)
+                            const u256& adminRate, uint8_t baseDec, uint8_t quoteDec)
   {
     std::vector<uint8_t> p;
     using namespace pool_tape_detail;
@@ -274,6 +275,7 @@ class PoolStateWriter
     putU256Vec(p, rates);
     putU64(p, A);
     putU256(p, fee);
+    putU256(p, adminRate);
     frame(PoolRecord::Descriptor, p);
   }
 
@@ -506,6 +508,9 @@ class PoolStateReplay
       _rates = getU256Vec(rec, n);
       _amp = getU64(rec);
       _feeWide = getU256(rec);
+      // Older descriptors ended after fee and keep adminRate at 0; a shorter
+      // trailing tail is still rejected as truncated by getU256().
+      _adminRate = rec.remaining == 0 ? u256(0) : getU256(rec);
       return;
     }
     if (_venue == PoolVenue::Weighted)
@@ -586,7 +591,8 @@ class PoolStateReplay
       std::vector<u256> balances = getU256Vec(rec, n);
       if (_venue == PoolVenue::StableSwap)
       {
-        next = std::make_unique<StableSwapCurve>(std::move(balances), _rates, _amp, _feeWide);
+        next = std::make_unique<StableSwapCurve>(std::move(balances), _rates, _amp, _feeWide,
+                                                 _adminRate);
       }
       else if (_venue == PoolVenue::Weighted)
       {
@@ -752,6 +758,7 @@ class PoolStateReplay
   bool _creatorOnInput{true};
   uint64_t _amp{0};
   u256 _feeWide{0};
+  u256 _adminRate{0};
   std::vector<u256> _rates;
   std::vector<u256> _scalingFactors;
   std::vector<u256> _weights;
