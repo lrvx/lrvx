@@ -235,7 +235,8 @@ class BacktestOptimizer
   static bool exportToCSV(const std::vector<OptimizationResult<ParamsT>>& results,
                           const std::filesystem::path& path)
   {
-    std::ofstream file(path);
+    // Binary: text mode on Windows would change the line breaks inside a parameter text.
+    std::ofstream file(path, std::ios::binary);
     if (!file.is_open())
     {
       LRVX_LOG_ERROR("Failed to open CSV file: " << path.string());
