@@ -580,13 +580,13 @@ endif()
 option(LRVX_BUILD_TESTS "Build tests" OFF)
 if (LRVX_BUILD_TESTS)
   enable_testing()
-  # Linked into every test of the core and the connectors.
-  add_library(lrvx_own_temp_dir OBJECT tests/support/own_temp_dir.cpp)
   # tests/ is the core suite: it drives the backtest module, the replay
   # pipeline and the indicator graph, none of which the lite profile builds.
   # The venue's own suite registers from venue/CMakeLists.txt further down,
   # and that is what the lite profile runs.
   if(NOT LRVX_VENUE_LITE)
+    # Linked into every test of the core and the connectors.
+    add_library(lrvx_own_temp_dir OBJECT tests/support/own_temp_dir.cpp)
     add_subdirectory(tests)
   endif()
 endif()
