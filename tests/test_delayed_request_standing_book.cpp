@@ -1273,6 +1273,33 @@ TEST(DelayedRequestStandingBook, AfterAnOutageAnOrderWaitsForTheBookWhateverCome
                 {}, taken);
 }
 
+TEST(DelayedRequestStandingBook, AfterAnOutageASymbolThatHadNoBookDoesNotWaitForOne)
+{
+  for (const OutageType type : kVenueDown)
+  {
+    SCOPED_TRACE(static_cast<int>(type));
+    const auto afterThePrint = [type](const std::function<void(DelayedSimulator&)>& record)
+    {
+      DelayedSimulator sim;
+      sim.outage(type, 4, 5);
+      sim.at(1).trade(100.0, 1.0, Side::BUY);
+      sim.send(market(1, Side::BUY, 1.0));  // due at 5
+      record(sim.at(7));
+      return sim.takeTimed();
+    };
+    EXPECT_EQ(afterThePrint([](DelayedSimulator& sim)
+                            { sim.trade(105.0, 1.0, Side::BUY); }),
+              (Trail{"7 ACCEPTED 1", "7 FILLED 1 1@105 taker"}));
+    EXPECT_EQ(afterThePrint([](DelayedSimulator& sim)
+                            { sim.bar(106.0); }),
+              (Trail{"7 ACCEPTED 1", "7 FILLED 1 1@106 taker"}));
+    // As without an outage: the last price of its own symbol.
+    EXPECT_EQ(afterThePrint([](DelayedSimulator& sim)
+                            { sim.bookOfOther(199.0, 201.0); }),
+              (Trail{"7 ACCEPTED 1", "7 FILLED 1 1@100 taker"}));
+  }
+}
+
 TEST(DelayedRequestStandingBook, AfterAnOutageEveryOrderTypeMeetsTheFirstBook)
 {
   struct Case

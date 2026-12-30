@@ -45,7 +45,9 @@ run starts and however often it asks.
   after the outage, and not just for the first event. If its time in
   force runs out before that, it expires without a fill. If another
   outage begins while it waits, the on-open-orders policy of that outage
-  applies to it as to any order the venue holds.
+  applies to it as to any order the venue holds. An order on a symbol
+  that had no book before the outage does not wait: the first event
+  carries it out.
 - A request about an order waits behind an earlier one about the same
   order. What a strategy sends from a callback of a request being sent
   on goes behind the ones still waiting.
