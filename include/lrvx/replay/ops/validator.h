@@ -88,12 +88,19 @@ struct SegmentValidationResult
   bool is_compressed{false};
   CompressionType compression_type{CompressionType::None};
 
+  // False when ValidatorConfig::scan_all_events was off. Then nothing below was
+  // counted: actual_event_count, the actual timestamps and the per-type counts
+  // are 0 and say nothing about the file.
+  bool events_scanned{true};
   uint32_t actual_event_count{0};
   int64_t actual_first_ts{0};
   int64_t actual_last_ts{0};
   uint64_t bytes_scanned{0};
 
   bool has_index{false};
+  // False when ValidatorConfig::verify_index was off. Then index_valid is false
+  // because nobody looked, not because the index is damaged.
+  bool index_checked{true};
   bool index_valid{false};
   uint32_t index_entry_count{0};
 
@@ -164,11 +171,14 @@ struct DatasetValidationResult
   }
 };
 
+// A check that is off adds no issue and does not change `valid`.
 struct ValidatorConfig
 {
   bool verify_crc{true};
   bool verify_timestamps{true};
   bool verify_index{true};
+  // Off, only the header and the index are read. The number of events in the
+  // header is then not compared with the file.
   bool scan_all_events{true};
   bool stop_on_first_error{false};
   int64_t max_timestamp_jump_ns{3600LL * 1000000000LL};
@@ -230,6 +240,8 @@ struct RepairConfig
 struct RepairResult
 {
   std::filesystem::path path;
+  // The file passes a full validation after the repair. When it does not,
+  // `errors` says what is still wrong.
   bool success{false};
   bool backup_created{false};
   std::filesystem::path backup_path;
@@ -242,7 +254,10 @@ class SegmentRepairer
  public:
   explicit SegmentRepairer(RepairConfig config = {});
 
+  // Starts with a full validation of the file.
   RepairResult repair(const std::filesystem::path& segment_path);
+  // The same. `validation` is not used: it may come from a validator with a check
+  // off, or from before the file changed.
   RepairResult repair(const std::filesystem::path& segment_path,
                       const SegmentValidationResult& validation);
 
