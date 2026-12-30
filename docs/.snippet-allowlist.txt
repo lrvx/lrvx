@@ -189,3 +189,20 @@ docs/how-to/venue-downtime.md
 # Reference: C++ pages with one Python usage block each.
 docs/reference/api/backtest/slippage.md
 docs/reference/api/replay/market_data_recorder.md
+
+# Code inside content tabs. scripts/check_doc_blocks.py runs these blocks.
+docs/errors/E_DATA_002.md
+docs/errors/E_DATA_003.md
+docs/errors/E_RUN_004.md
+docs/how-to/advanced-orders.md
+docs/how-to/backtest.md
+docs/how-to/bar-aggregation.md
+docs/how-to/indicator-graph.md
+docs/how-to/multi-symbol-indicators.md
+docs/how-to/strategy-classes.md
+docs/how-to/submit-latency-modeling.md
+docs/how-to/use-volume-profile.md
+docs/index.md
+docs/tutorials/backtesting.md
+docs/tutorials/first-strategy.md
+docs/tutorials/recording-data.md

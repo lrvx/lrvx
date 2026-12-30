@@ -24,7 +24,7 @@ Failure modes:
 2. A doc file is in the allowlist but contains zero typed code blocks
    anymore → fail (stale entry; remove it from the allowlist).
 
-Lints languages: python, py.
+Lints Python blocks, also those inside content tabs.
 
 Usage:
     python3 scripts/check_doc_snippets.py            # report + exit 1 on violation
@@ -33,22 +33,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Set
+
+from doc_markdown import PYTHON, split_page
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS_DIR = REPO_ROOT / "docs"
 ALLOWLIST_PATH = DOCS_DIR / ".snippet-allowlist.txt"
-
-LINTED_LANGS = {"python", "py"}
-
-# Match a fenced code block opener: ```lang [...]
-_FENCE_RE = re.compile(r"^```([A-Za-z0-9_+-]+)")
-_INCLUDE_RE = re.compile(r"^\s*--8<--\s+\".+?\"\s*$")
-
 
 def _load_allowlist(path: Path) -> Dict[str, str]:
     """Read allowlist file. Each non-comment line is `path # rationale`."""
@@ -70,39 +64,12 @@ def _load_allowlist(path: Path) -> Dict[str, str]:
 def _scan_blocks(md_path: Path) -> tuple[int, int]:
     """Return (typed_blocks_total, blocks_via_include) for a Markdown file.
 
-    A block "via include" has its first non-blank inner line matching the
-    `--8<--` directive. Blocks with no body or with code outside that
-    pattern are inline.
+    A block "via include" has a line with the `--8<--` directive. The others
+    are inline.
     """
-    text = md_path.read_text()
-    lines = text.splitlines()
-    total = 0
-    via_include = 0
-
-    in_block = False
-    block_lang = ""
-    block_lines: List[str] = []
-
-    for line in lines:
-        if not in_block:
-            m = _FENCE_RE.match(line)
-            if m and m.group(1).lower() in LINTED_LANGS:
-                in_block = True
-                block_lang = m.group(1).lower()
-                block_lines = []
-            continue
-        # in_block
-        if line.startswith("```"):
-            in_block = False
-            total += 1
-            non_blank = [ln for ln in block_lines if ln.strip()]
-            if non_blank and _INCLUDE_RE.match(non_blank[0]):
-                via_include += 1
-            block_lines = []
-        else:
-            block_lines.append(line)
-
-    return total, via_include
+    fences, _ = split_page(md_path.read_text(encoding="utf-8"))
+    typed = [f for f in fences if f.lang in PYTHON]
+    return len(typed), sum(f.is_include for f in typed)
 
 
 def main(argv=None) -> int:

@@ -59,7 +59,7 @@ print(reader.strategy_id, len(reader.read_all_signals()))
 
 ## Multi-symbol decisions
 
-A signal can carry several symbol ids. A pair-trade signal that goes long ETH and short BTC lists both:
+A signal can carry several symbol ids. A pair-trade signal that goes long ETH and short BTC lists both. Like every write, this comes before `rec.close()`:
 
 ```python
 rec.write_signal(
