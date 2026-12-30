@@ -188,5 +188,6 @@ replay reader.
 
 ## See also
 
+* [How replay works](../explanation/replay.md). What happens between the tape and the strategy.
 * [Backtest with realistic fills](backtest-realistic-fills.md). Drive a backtest off a recorded tape.
 * [CCXT adapter](ccxt-adapter.md). The live-feed source that `lrvx tape record` wraps.

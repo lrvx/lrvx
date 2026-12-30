@@ -302,6 +302,7 @@ std::cout << "Sharpe: " << stats.sharpeRatio << "\n";
 
 ## See Also
 
+- [How replay works](../../../explanation/replay.md) — One event from the tape to the strategy, and the reasons for the order of the steps
 - [Interactive Backtest Mode](../../../how-to/interactive-backtest.md) — Pause, step, breakpoints
 - [SimulatedExecutor](./simulated_executor.md) — Order execution simulation
 - [BacktestResult](./backtest_result.md) — Performance statistics
