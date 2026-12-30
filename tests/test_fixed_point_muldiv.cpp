@@ -20,16 +20,22 @@
  * So the software path is compiled everywhere now, reachable by name, and
  * checked here against the hardware one on the values that matter: large
  * products, negatives on each side, and the boundaries.
+ *
+ * mulDivI64 itself divides in one of three ways, by the divisor and the size of
+ * the product. The tests at the end hold it against a plain 128-bit division on
+ * both sides of every place where the way changes.
  */
 #include "lrvx/common.h"
 #include "lrvx/util/base/scale_check.h"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <utility>
 #include <vector>
 
 using namespace lrvx;
@@ -268,3 +274,218 @@ TEST(FixedPointMulDiv, TheHighWordGuardTripsWhenItReachesTheDivisor)
             360'000'740'740'680'000LL);
 }
 #endif
+
+static_assert(mulDivI64(50'000'000, 6'000'000'000'000, 100'000'000) == 3'000'000'000'000);
+static_assert(mulDivI64(-199'999'999, 1, 100'000'000) == -1);
+static_assert(mulDivI64(-7, 1, 2) == -3);
+static_assert(mulDivI64(kMin, 100'000'000, 100'000'000) == kMin);
+static_assert(mulDivI64(kMax, kMax, kMax) == kMax);
+
+#if defined(__SIZEOF_INT128__)
+
+namespace
+{
+constexpr int64_t kScale = 100'000'000;
+
+// Whether mulDivI64 answers what a 128-bit division does, held at the int64
+// boundary. A checked build stops at a quotient past the boundary, so there such
+// a triple is left out.
+::testing::AssertionResult dividesPlainly(int64_t a, int64_t b, int64_t d)
+{
+  const __int128_t quotient = static_cast<__int128_t>(a) * b / d;
+  const bool fits = quotient >= kMin && quotient <= kMax;
+  if (!fits && LRVX_SCALE_CHECKS)
+  {
+    return ::testing::AssertionSuccess();
+  }
+  const int64_t expected = fits ? static_cast<int64_t>(quotient) : (quotient < 0 ? kMin : kMax);
+  const int64_t answer = mulDivI64(a, b, d);
+  if (answer == expected)
+  {
+    return ::testing::AssertionSuccess();
+  }
+  return ::testing::AssertionFailure()
+         << a << " * " << b << " / " << d << " is " << expected << ", not " << answer;
+}
+
+// The same for the four signs of the product.
+::testing::AssertionResult dividesPlainlyWithAnySigns(int64_t a, int64_t b, int64_t d)
+{
+  for (const auto& [x, y] : {std::pair{a, b}, {-a, b}, {a, -b}, {-a, -b}})
+  {
+    if (auto result = dividesPlainly(x, y, d); !result)
+    {
+      return result;
+    }
+  }
+  return ::testing::AssertionSuccess();
+}
+
+// Any number of bits is as likely as any other, and so is either sign.
+int64_t ofAnyMagnitude(std::mt19937_64& rng)
+{
+  const uint64_t magnitude = rng() >> (rng() % 64);
+  return static_cast<int64_t>(rng() % 2 == 0 ? magnitude : uint64_t{0} - magnitude);
+}
+
+// The x below `modulus` with a * x = 1 modulo it, for an `a` that has one.
+int64_t inverseModulo(int64_t a, int64_t modulus)
+{
+  int64_t r = modulus;
+  int64_t rNext = a % modulus;
+  int64_t x = 0;
+  int64_t xNext = 1;
+  while (rNext != 0)
+  {
+    const int64_t times = r / rNext;
+    r = std::exchange(rNext, r - times * rNext);
+    x = std::exchange(xNext, x - times * xNext);
+  }
+  return x < 0 ? x + modulus : x;
+}
+}  // namespace
+
+TEST(FixedPointMulDivQuickWays, RandomTriplesOfEveryMagnitude)
+{
+  for (uint64_t seed = 1; seed <= 4; ++seed)
+  {
+    std::mt19937_64 rng(seed);
+    for (int step = 0; step < 200'000; ++step)
+    {
+      const int64_t a = ofAnyMagnitude(rng);
+      const int64_t b = ofAnyMagnitude(rng);
+      const int64_t d = step % 2 == 0 ? kScale : ofAnyMagnitude(rng);
+      if (d != 0)
+      {
+        ASSERT_TRUE(dividesPlainly(a, b, d)) << "seed " << seed << ", step " << step;
+      }
+    }
+  }
+}
+
+TEST(FixedPointMulDivQuickWays, ProductsNextToAMultipleOfTheScale)
+{
+  for (uint64_t seed = 1; seed <= 4; ++seed)
+  {
+    std::mt19937_64 rng(seed);
+    for (int step = 0; step < 50'000; ++step)
+    {
+      // A number that shares no factor with the scale, so that some multiplier
+      // below the scale gives the product any remainder that is asked for.
+      int64_t a = static_cast<int64_t>(rng() >> (1 + rng() % 63)) | 1;
+      a -= a % 5 == 0 ? 2 : 0;
+      const int64_t remainder = std::array<int64_t, 3>{kScale - 1, 0, 1}[rng() % 3];
+      const int64_t least = static_cast<int64_t>(static_cast<__int128_t>(inverseModulo(a, kScale)) *
+                                                 remainder % kScale);
+      const int64_t more = static_cast<int64_t>(rng() >> (28 + rng() % 36));
+      const int64_t b = least + more * kScale;
+      ASSERT_TRUE(static_cast<__int128_t>(a) * b % kScale == remainder);
+      ASSERT_TRUE(dividesPlainlyWithAnySigns(a, b, kScale))
+          << "seed " << seed << ", step " << step << ", remainder " << remainder;
+    }
+  }
+}
+
+TEST(FixedPointMulDivQuickWays, ProductsNextToAMultipleOfAnotherDivisor)
+{
+  for (const int64_t d : {int64_t{1}, int64_t{2}, int64_t{3}, int64_t{10'000}, kScale - 1, kScale + 1,
+                          int64_t{1} << 32, int64_t{1'000'000'007}, kMax})
+  {
+    for (const int64_t times : {int64_t{0}, int64_t{1}, int64_t{2}, kMax / d - 1, kMax / d})
+    {
+      for (const int64_t beside : {-1, 0, 1})
+      {
+        const __int128_t product = static_cast<__int128_t>(times) * d + beside;
+        if (product < 0 || product > kMax)
+        {
+          continue;
+        }
+        EXPECT_TRUE(dividesPlainlyWithAnySigns(static_cast<int64_t>(product), 1, d));
+        EXPECT_TRUE(dividesPlainlyWithAnySigns(static_cast<int64_t>(product), 1, -d));
+      }
+    }
+    // The same beside a multiple that is far past 64 bits for the larger ones.
+    EXPECT_TRUE(dividesPlainlyWithAnySigns(d - 1, d < kMax ? d + 1 : d, d));
+    EXPECT_TRUE(dividesPlainlyWithAnySigns(d, d, d));
+    EXPECT_TRUE(dividesPlainlyWithAnySigns(d - 1, d - 1, d));
+  }
+}
+
+// 2^63 times the scale is the first product whose quotient has no place on the
+// positive side, and the last one that has on the negative side.
+TEST(FixedPointMulDivQuickWays, ProductsNextToTheLargestTheScaleCanDivide)
+{
+  const __int128_t limit = static_cast<__int128_t>(kScale) << 63;
+  for (int power = 28; power < 63; ++power)
+  {
+    const int64_t a = int64_t{1} << power;
+    const int64_t b = static_cast<int64_t>(limit >> power);
+    ASSERT_TRUE(static_cast<__int128_t>(a) * b == limit);
+    for (const int64_t beside : {-1, 0, 1})
+    {
+      EXPECT_TRUE(dividesPlainlyWithAnySigns(a, b + beside, kScale));
+      EXPECT_TRUE(dividesPlainlyWithAnySigns(a + beside, b, kScale));
+    }
+  }
+
+  std::mt19937_64 rng(1);
+  for (int step = 0; step < 100'000; ++step)
+  {
+    const int64_t a = static_cast<int64_t>((rng() >> (1 + rng() % 35)) | (uint64_t{1} << 28));
+    const auto b = static_cast<int64_t>(limit / a);
+    ASSERT_TRUE(dividesPlainlyWithAnySigns(a, b, kScale)) << "seed 1, step " << step;
+    ASSERT_TRUE(dividesPlainlyWithAnySigns(a, b + 1, kScale)) << "seed 1, step " << step;
+  }
+}
+
+TEST(FixedPointMulDivQuickWays, ProductsNextToThePowersOfTwoOfAWord)
+{
+  const __int128_t one = 1;
+  const std::pair<int64_t, __int128_t> productsByAFactor[] = {
+      {337, (one << 63) - 1},
+      {int64_t{1} << 31, one << 63},
+      {5419, (one << 63) + 1},
+      {65537, (one << 64) - 1},
+      {int64_t{1} << 40, one << 64},
+      {274'177, (one << 64) + 1},
+      {641, (one << 64) * 5 - 5},
+  };
+  for (const auto& [a, product] : productsByAFactor)
+  {
+    ASSERT_TRUE(product % a == 0);
+    const auto b = static_cast<int64_t>(product / a);
+    for (const int64_t d : {int64_t{1}, int64_t{2}, int64_t{3}, int64_t{7}, kScale - 1, kScale,
+                            kScale + 1, kMax})
+    {
+      EXPECT_TRUE(dividesPlainlyWithAnySigns(a, b, d));
+      EXPECT_TRUE(dividesPlainlyWithAnySigns(a, b, -d));
+    }
+    EXPECT_TRUE(dividesPlainlyWithAnySigns(a, b, kMin));
+  }
+}
+
+TEST(FixedPointMulDivQuickWays, EveryTripleOfTheOutermostValues)
+{
+  std::vector<int64_t> values{0, kMin, kMin + 1, kMax};
+  for (const int64_t v : {int64_t{1}, int64_t{2}, kScale - 1, kScale, kScale + 1, int64_t{1} << 31,
+                          int64_t{1} << 32, int64_t{1} << 62, kMax - 1})
+  {
+    values.push_back(v);
+    values.push_back(-v);
+  }
+  for (const int64_t a : values)
+  {
+    for (const int64_t b : values)
+    {
+      for (const int64_t d : values)
+      {
+        if (d != 0)
+        {
+          EXPECT_TRUE(dividesPlainly(a, b, d));
+        }
+      }
+    }
+  }
+}
+
+#endif  // __SIZEOF_INT128__

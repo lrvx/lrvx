@@ -1048,6 +1048,21 @@ TEST(DuplicateOrderIdEvents, CancelAllDoesNotAskForTheNextOrderWithAnId)
   EXPECT_DOUBLE_EQ(sim.left(2), 7.0);
 }
 
+// Both wait for the end of the outage, and the order fills before the cancel-all
+// has its turn.
+TEST(DuplicateOrderIdEvents, CancelAllLeavesTheIdOfAnOrderThatIsDoneFree)
+{
+  Simulator sim;
+  sim.at(1).book(100.0, 101.0);
+  refuseSubmits(sim);
+  sim.at(11).exec.submitOrder(market(1, Side::BUY, 1.0));
+  sim.exec.cancelAllOrders(SYM);
+  sim.at(21).book(100.0, 101.0);
+  EXPECT_EQ(sim.take(), (Trail{"SUBMITTED 1", "ACCEPTED 1", "FILLED 1 1@101 taker"}));
+  sim.exec.submitOrder(limit(1, Side::BUY, 2.0, 95.0));
+  EXPECT_EQ(sim.take(), (Trail{"SUBMITTED 1", "ACCEPTED 1"}));
+}
+
 // A replacement is the same order, also when it goes to the back of the queue or
 // gets another id on the way.
 TEST(DuplicateOrderIdEvents, CancelAllTakesTheOrdersThatItsOwnEventsReplace)
@@ -1398,6 +1413,20 @@ TEST(DuplicateOrderIdEvents, AReplacedOrderKeepsItsTimestampsUnderItsNewId)
     }
     EXPECT_EQ(sim.events.back().timestamps.canceledAtNs.raw(), 30);
   }
+}
+
+TEST(DuplicateOrderIdEvents, ARefusedReplacementCarriesTheTimestampsOfTheOrder)
+{
+  Simulator sim;
+  sim.exec.setSubmitAckLatency(10, 0);
+  sim.at(1).book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.submitOrder(limit(2, Side::BUY, 1.0, 94.0));
+  sim.at(11).book(100.0, 101.0);
+  sim.take();
+  sim.at(20).exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 93.0));
+  ASSERT_EQ(sim.trail(), (Trail{"REPLACE_REJECTED 1 duplicate_order_id"}));
+  EXPECT_EQ(stampsOf(sim.events.back()), (std::array<int64_t, 8>{1, 11, 0, 0, 0, 0, 0, 0}));
 }
 
 // Both orders are behind the best bid. The position of the first is not that

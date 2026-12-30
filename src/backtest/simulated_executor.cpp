@@ -296,9 +296,9 @@ void SimulatedExecutor::emitReplaceRejected(const Order& order, const Order& new
   ev.newOrder = newOrder;
   ev.rejectReason = reason;
   ev.exchangeTsNs = _clock.nowNs();
-  if (const auto known = _heldIds.find(order.id); known != _heldIds.end())
+  if (const HeldId* known = _heldIds.find(order.id))
   {
-    ev.timestamps = known->second.timestamps;
+    ev.timestamps = known->timestamps;
   }
   tell(ev);
 }
@@ -1587,9 +1587,9 @@ void SimulatedExecutor::sendCancelAll(const std::vector<OrderId>& orderIds,
   const Targets targets{_cancelTargets};
   const auto askLater = [&](OrderId id)
   {
-    if (const auto held = _heldIds.find(id); held != _heldIds.end())
+    if (const HeldId* held = _heldIds.find(id))
     {
-      _cancelTargets.push_back({.id = id, .order = held->second.order});
+      _cancelTargets.push_back({.id = id, .order = held->order});
     }
   };
   if (!_cancelAckDist.isInstant())
@@ -1624,8 +1624,8 @@ void SimulatedExecutor::sendCancelAll(const std::vector<OrderId>& orderIds,
   for (size_t i = targets.begin; i < _cancelTargets.size(); ++i)
   {
     const CancelTarget target = _cancelTargets[i];
-    if (const auto held = _heldIds.find(target.id);
-        held != _heldIds.end() && held->second.order == target.order)
+    if (const HeldId* held = _heldIds.find(target.id);
+        held != nullptr && held->order == target.order)
     {
       sendCancel(target.id, /*counted=*/false);
     }
@@ -1990,7 +1990,7 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to)
       byId.insert_or_assign(to, std::move(node.mapped()));
     }
   };
-  move(_heldIds);
+  _heldIds.rename(from, to);
   renewId(to);
   move(_iceberg);
   move(_lastEmittedMarketPosition);
@@ -2109,8 +2109,8 @@ bool SimulatedExecutor::isFree(OrderId id) const
 
 bool SimulatedExecutor::isSameOrder(OrderId id, uint64_t serial) const
 {
-  const auto held = _heldIds.find(id);
-  return held != _heldIds.end() && held->second.since <= serial;
+  const HeldId* held = _heldIds.find(id);
+  return held != nullptr && held->since <= serial;
 }
 
 void SimulatedExecutor::giveUp(OrderId id)

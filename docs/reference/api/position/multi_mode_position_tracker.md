@@ -62,9 +62,12 @@ symbol is flat. In PER_SIDE mode a book that is long and short at once has no
 single entry price, so the two sides are blended by quantity the same way the
 net position is.
 
-`positionSnapshot()` returns the net position and that blended entry price
-under one acquisition of the mutex; it is what `Strategy::refreshPosition()`
-calls on every tick. Note the two snapshots are different things:
+`positionSnapshot()` returns the net position and that blended entry price of
+one moment; it is what `Strategy::refreshPosition()` calls on every tick. The
+first call after a fill takes the mutex and works them out, and the calls up to
+the next fill read the finished pair without the mutex. In GROUPED mode, and for
+symbol ids from 256 on, every call takes the mutex. Note the two snapshots are
+different things:
 `snapshot()` above is this tracker's own per-side breakdown, while
 `lrvx::PositionSnapshot` is the interface's `{position, avgEntryPrice}` pair.
 
@@ -114,7 +117,11 @@ tracker.reset();  // Clear all positions and PnL
 
 ## Thread Safety
 
-- All public methods are mutex-protected
+- All public methods are mutex-protected, except that `getPosition()`,
+  `getAverageEntryPrice()` and `positionSnapshot()` read the pair worked out
+  since the last fill, if there is one, without the mutex. They are safe to call
+  from any thread, also while fills are being processed
+- `onPositionChange()` takes no lock: set the callback before the first fill
 - `lockedGroups()` returns a proxy that holds the lock:
 
 ```cpp

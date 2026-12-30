@@ -393,6 +393,32 @@ constexpr int64_t mulDivMagnitude(uint64_t ua, uint64_t ub, uint64_t ud, bool ne
   }
   return static_cast<int64_t>(q);
 }
+
+#if LRVX_HAS_NATIVE_INT128
+// The scale of every Decimal, which most products are divided by.
+inline constexpr uint64_t kDecimalScale = 100'000'000;
+
+// Whether value / kDecimalScale is below 2^63.
+constexpr bool quotientByScaleFits(__uint128_t value) noexcept
+{
+  return static_cast<uint64_t>(value >> 64) < kDecimalScale / 2;
+}
+
+// value / kDecimalScale for a value that passes the check above, which makes it
+// less than 2^90. The first quotient takes the upper 64 bits of those 90 times
+// the reciprocal of the scale; dropping the lower 26 and rounding the reciprocal
+// down leave it at most 2 short, and the remainder says by how much.
+constexpr uint64_t divideByScale(__uint128_t value) noexcept
+{
+  constexpr auto kReciprocal =
+      static_cast<uint64_t>((static_cast<__uint128_t>(1) << 90) / kDecimalScale);
+  const auto upper = static_cast<uint64_t>(value >> 26);
+  const auto quotient =
+      static_cast<uint64_t>((static_cast<__uint128_t>(upper) * kReciprocal) >> 64);
+  const uint64_t remainder = static_cast<uint64_t>(value) - quotient * kDecimalScale;
+  return quotient + (remainder >= kDecimalScale ? 1 : 0) + (remainder >= 2 * kDecimalScale ? 1 : 0);
+}
+#endif
 }  // namespace detail
 
 constexpr int64_t mulDivI64(int64_t a, int64_t b, int64_t d) noexcept
@@ -404,8 +430,24 @@ constexpr int64_t mulDivI64(int64_t a, int64_t b, int64_t d) noexcept
     return dividedByZeroI64(nonZeroProduct ? (negativeProduct ? -1 : 1) : 0);
   }
 #if LRVX_HAS_NATIVE_INT128
-  using i128 = __int128_t;
-  return checkedNarrowI64((i128)a * (i128)b / (i128)d);
+  const __int128_t product = static_cast<__int128_t>(a) * b;
+  // A division of 128 bits is a call into the runtime library. Neither of the
+  // two usual cases needs it.
+  if (d == static_cast<int64_t>(detail::kDecimalScale))
+  {
+    const __uint128_t magnitude =
+        static_cast<__uint128_t>(detail::absToU64(a)) * detail::absToU64(b);
+    if (detail::quotientByScaleFits(magnitude)) [[likely]]
+    {
+      const auto quotient = static_cast<int64_t>(detail::divideByScale(magnitude));
+      return (a ^ b) < 0 ? -quotient : quotient;
+    }
+  }
+  else if (const auto low = static_cast<int64_t>(product); low == product && d > 0) [[likely]]
+  {
+    return low / d;
+  }
+  return checkedNarrowI64(product / d);
 #else
   const bool negative = ((a < 0) != (b < 0)) != (d < 0);
   return detail::mulDivMagnitude(detail::absToU64(a), detail::absToU64(b), detail::absToU64(d),
