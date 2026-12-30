@@ -32,7 +32,7 @@ TEST(AmericanPricingTest, CrrConvergesToBlackScholes)
   EXPECT_LT(fine, 5e-3);    // and the fine tree is close in absolute terms
 }
 
-// An American call on an asset whose carry covers the rate (b >= r) is never
+// An American call with non-negative carry covering the rate (b >= r) is never
 // exercised early, so BAW must reproduce the European price exactly.
 TEST(AmericanPricingTest, BawCallNoCarryEqualsEuropean)
 {
@@ -103,11 +103,7 @@ TEST(AmericanPricingTest, BawTracksBinomialAtZeroRate)
   }
 }
 
-// A call is never worth exercising early when carry >= rate (holding costs
-// nothing extra versus exercising, so there is no reason to give up optionality)
-// -- bawPrice's own shortcut for this is line ~204. At rate=0 this covers every
-// non-negative carry, including the crypto default (both zero), which is
-// exactly the regime the K=1-exp(-rate*t) NaN used to corrupt.
+// At a zero rate, calls with any non-negative carry match their European value.
 TEST(AmericanPricingTest, ZeroRateCallEqualsEuropeanWhenCarryNonNegative)
 {
   const double K = 100.0, T = 1.0, vol = 0.3;
@@ -174,6 +170,68 @@ TEST(AmericanPricingTest, PutMatchesBinomialWhenRateAndCarryAreNotPositive)
   }
 }
 
+TEST(AmericanPricingTest, NegativeRatesTrackBinomialAndRespectBothFloors)
+{
+  struct Case
+  {
+    OptionType type;
+    double rate, carry;
+  };
+  const Case cases[] = {
+      {OptionType::CALL, -0.01, -0.01},
+      {OptionType::CALL, -0.01, -0.005},
+      {OptionType::CALL, -0.03, -0.03},
+      {OptionType::CALL, -0.03, -0.02},
+      {OptionType::CALL, -0.03, -0.01},
+      {OptionType::CALL, -0.03, 0.0},
+      {OptionType::CALL, -0.03, 0.02},
+      {OptionType::PUT, -0.01, 0.01},
+      {OptionType::PUT, -0.01, 0.02},
+      {OptionType::PUT, -0.03, 0.01},
+      {OptionType::PUT, -0.03, 0.02},
+  };
+  const double K = 100.0;
+  for (const auto& [type, r, b] : cases)
+  {
+    for (double T : {0.25, 1.0})
+    {
+      for (double vol : {0.1, 0.3, 0.8})
+      {
+        for (double S = 60.0; S <= 250.0; S += 10.0)
+        {
+          SCOPED_TRACE(testing::Message() << "type=" << static_cast<int>(type) << " r=" << r
+                                          << " b=" << b << " T=" << T << " vol=" << vol << " S=" << S);
+          const double baw = bawPrice(type, S, K, T, r, b, vol);
+          const double tree = binomialPrice(type, S, K, T, r, b, vol, 500, true);
+          EXPECT_LT(std::fabs(baw - tree), 0.6);
+          EXPECT_GE(baw, bsPrice(type, S, K, T, r, b, vol));
+          EXPECT_GE(baw, intrinsic(type, S, K));
+        }
+      }
+    }
+  }
+}
+
+TEST(AmericanPricingTest, NegativeRatesDistinguishOneBoundaryFromTwo)
+{
+  // With equal negative carry and rate a call still has a single exercise price.
+  EXPECT_NEAR(bawCriticalPrice(OptionType::CALL, 100.0, 1.0, -0.03, -0.03, 0.3), 157.18, 0.005);
+  // At carry = rate = -vol^2 / 2 the perpetual exponent is exactly one.
+  EXPECT_NEAR(bawCriticalPrice(OptionType::CALL, 100.0, 1.0, -0.03125, -0.03125, 0.25), 141.7813, 0.001);
+
+  // A single threshold would also exercise outside the two-boundary interval.
+  EXPECT_TRUE(std::isinf(bawCriticalPrice(OptionType::CALL, 100.0, 1.0, -0.03, -0.01, 0.3)));
+  EXPECT_EQ(bawCriticalPrice(OptionType::PUT, 100.0, 1.0, -0.03, 0.01, 0.3), 0.0);
+}
+
+TEST(AmericanPricingTest, NegativeRatesRespectEuropeanFloorNearZero)
+{
+  const double S = 101.0, K = 100.0, T = 1.0 / 12.0, r = -1e-6, vol = 0.01;
+  const double euro = bsPrice(OptionType::CALL, S, K, T, r, r, vol);
+  ASSERT_GT(euro, S - K);
+  EXPECT_GE(bawPrice(OptionType::CALL, S, K, T, r, r, vol), euro);
+}
+
 // The three prices reported in issue #1054.
 TEST(AmericanPricingTest, PutIsNeverNegativeOrBelowEuropeanAtNonPositiveRate)
 {
@@ -224,13 +282,8 @@ TEST(AmericanPricingTest, ContinuousAsRateApproachesZero)
   EXPECT_NEAR(atZero, nearZero, 1e-4);
 }
 
-// The public bawCriticalPrice wrapper must agree with bawPrice's own internal
-// judgment about when early exercise is never optimal: bawPrice short-circuits a
-// call to the European price whenever carry >= rate (line ~204), so the critical
-// price the wrapper reports for that same call must be unreachable (+inf), not a
-// finite spot -- otherwise a caller like OptionExerciseEngine which only sees the
-// wrapper (not bawPrice's internal guard) exercises calls that are never actually
-// optimal to exercise.
+// The simulator must never reach an exercise threshold when bawPrice returns
+// the European price for non-negative carry covering the rate.
 TEST(AmericanPricingTest, CriticalPriceUnreachableWhenCarryCoversRate)
 {
   // b == r: at the crypto default (both zero) the unguarded quadratic formula
