@@ -94,5 +94,12 @@ in and out and the direction come straight from the pre/post token balances, so 
 venue-agnostic and exact.
 
 ```python
+found = rpc("getSignaturesForAddress", [pool_address, {"limit": 1000}])
+signatures = [s["signature"] for s in found]    # from new to old
 tape = dex.tape_from_solana(pool, signatures, rpc, vault0=base_vault, vault1=quote_vault)
 ```
+
+Pass the signatures as the node lists them, from new to old. The tape has the swaps from
+old to new. Don't sort them by time: a block time is in whole seconds, so several swaps
+can share one. A transaction with several swaps in the pool gives one swap with the total
+amounts.
