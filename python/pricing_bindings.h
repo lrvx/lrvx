@@ -75,7 +75,8 @@ inline void bindPricing(py::module_& m)
       py::arg("rate") = 0.0, py::arg("carry") = 0.0,
       "Implied volatility from an option price via Newton-Raphson with bracketed "
       "bisection fallback. Returns dict(vol, converged, iterations); vol is NaN "
-      "and converged False when the price violates no-arbitrage bounds.");
+      "and converged False when the price violates no-arbitrage bounds, or when it "
+      "does not depend on the volatility and many volatilities fit it.");
 
   m.def(
       "forward_price",

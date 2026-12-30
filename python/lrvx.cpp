@@ -56,8 +56,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -664,34 +666,60 @@ class Engine
 
   static int64_t parseInterval(const std::string& s)
   {
-    if (s.empty())
+    const auto refuse = [&s](const std::string& why)
     {
-      return 0;
-    }
+      throw lrvx::LrvxError("E_TIME_001", "Interval '" + s + "': " + why);
+    };
+
     size_t numEnd = 0;
-    int64_t val = std::stoll(s, &numEnd);
-    std::string unit = s.substr(numEnd);
+    int64_t val = 0;
+    try
+    {
+      val = std::stoll(s, &numEnd);
+    }
+    catch (const std::invalid_argument&)
+    {
+      refuse("expected a number and a unit, for example '5m'.");
+    }
+    catch (const std::out_of_range&)
+    {
+      refuse("the number is too large.");
+    }
+
+    const std::string unit = s.substr(numEnd);
+    int64_t unitNs = 0;
     if (unit == "s")
     {
-      return val * 1'000'000'000LL;
+      unitNs = 1'000'000'000LL;
     }
-    if (unit == "m")
+    else if (unit == "m")
     {
-      return val * 60'000'000'000LL;
+      unitNs = 60'000'000'000LL;
     }
-    if (unit == "h")
+    else if (unit == "h")
     {
-      return val * 3'600'000'000'000LL;
+      unitNs = 3'600'000'000'000LL;
     }
-    if (unit == "d")
+    else if (unit == "d")
     {
-      return val * 86'400'000'000'000LL;
+      unitNs = 86'400'000'000'000LL;
     }
-    throw lrvx::LrvxError(
-        "E_TIME_001",
-        "Unknown interval unit '" + unit +
-            "'. Expected one of: 's', 'm', 'h', 'd' "
-            "(seconds, minutes, hours, days).");
+    else
+    {
+      refuse("unknown interval unit '" + unit +
+             "'. Expected one of: 's', 'm', 'h', 'd' "
+             "(seconds, minutes, hours, days).");
+    }
+
+    if (val <= 0)
+    {
+      refuse("the number must be above zero.");
+    }
+    if (val > std::numeric_limits<int64_t>::max() / unitNs)
+    {
+      refuse("longer than 64-bit nanoseconds can hold (about 292 years).");
+    }
+    return val * unitNs;
   }
 
   BacktestConfig _config;

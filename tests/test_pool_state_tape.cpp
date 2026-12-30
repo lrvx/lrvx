@@ -164,19 +164,20 @@ TEST(PoolStateTapeTest, StableSwapRoundTripOffPairSwapMovesState)
   const u256 dxPair = D("1000000000000000000000000");           // 1M DAI -> USDC
   const u256 dxOff = D("2000000000000");                        // 2M USDC -> USDT
 
-  StableSwapCurve expected(bal, rates, 4000, fee);
+  const u256 adminRate = u256::pow10(10);  // 100% admin fee (3pool)
+  StableSwapCurve expected(bal, rates, 4000, fee, adminRate);
   expected.applySwap(0, 1, dxPair);
   expected.applySwap(1, 2, dxOff);
 
   std::vector<uint8_t> tape;
   PoolStateWriter w(tape);
-  w.descriptorStableSwap(rates, 4000, fee, 18, 6);
+  w.descriptorStableSwap(rates, 4000, fee, adminRate, 18, 6);
   w.checkpointBalances(100, bal);
   w.swapN(200, 0, 1, dxPair);
   w.swapN(300, 1, 2, dxOff);
   w.checkpointBalances(400, expected.balances());
 
-  StableSwapCurve seed(bal, rates, 4000, fee);
+  StableSwapCurve seed(bal, rates, 4000, fee, adminRate);
   AmmDexConnector conn("amm", SymbolId{1}, seed, 0, 1, 18, 6, 1, D("1000000000000000000"));
   int trades = 0;
   conn.setCallbacks([](const BookUpdateEvent&) {}, [&](const TradeEvent&)
@@ -340,12 +341,12 @@ TEST(PoolStateTapeTest, StableSwapMismatchedCheckpointIsDrift)
 
   std::vector<uint8_t> tape;
   PoolStateWriter w(tape);
-  w.descriptorStableSwap(rates, 4000, fee, 18, 6);
+  w.descriptorStableSwap(rates, 4000, fee, u256(0), 18, 6);
   w.checkpointBalances(100, bal);
   w.swapN(200, 0, 1, D("1000000000000000000000000"));
   w.checkpointBalances(300, bal);  // does NOT match the post-swap state
 
-  StableSwapCurve seed(bal, rates, 4000, fee);
+  StableSwapCurve seed(bal, rates, 4000, fee, u256(0));
   AmmDexConnector conn("amm", SymbolId{1}, seed, 0, 1, 18, 6, 1, D("1000000000000000000"));
   conn.setCallbacks([](const BookUpdateEvent&) {}, [](const TradeEvent&) {});
 
@@ -410,7 +411,7 @@ TEST(PoolStateTapeTest, CheckpointShapesAndRecordLengths)
   PoolStateWriter(uni).descriptorClmm(PoolVenue::UniswapV3, 3000, 18, 18);
   PoolStateWriter(orca).descriptorClmm(PoolVenue::OrcaWhirlpool, 3000, 18, 18);
   PoolStateWriter(clmm).descriptorClmm(PoolVenue::RaydiumClmm, 3000, 18, 18);
-  PoolStateWriter(stable).descriptorStableSwap({unit, unit}, 4000, u256(1500000), 18, 18);
+  PoolStateWriter(stable).descriptorStableSwap({unit, unit}, 4000, u256(1500000), u256(0), 18, 18);
   PoolStateWriter(weighted).descriptorWeighted({unit, unit}, {unit / u256(2), unit / u256(2)},
                                                u256::pow10(16), 18, 18);
   PoolStateWriter(crypto).descriptorCryptoswap({u256::pow10(12), u256::pow10(10), u256(1)},
@@ -428,10 +429,15 @@ TEST(PoolStateTapeTest, CheckpointShapesAndRecordLengths)
   PoolStateWriter(bins).checkpointDlmm(1, 0, 1, DlmmVolatility{}, {{0, unit, unit}});
 
   constexpr std::size_t header = 1 + 8;
-  auto checkPrefixes = [](PoolStateReplay& replay, const Record& full)
+  auto checkPrefixes = [](PoolStateReplay& replay, const Record& full,
+                          std::size_t allowedLegacySize = 0)
   {
     for (std::size_t size = header; size < full.size(); ++size)
     {
+      if (allowedLegacySize != 0 && size == allowedLegacySize)
+      {
+        continue;
+      }
       SCOPED_TRACE(size);
       Record partial{full.front()};
       pool_tape_detail::putU64(partial, size - header);
@@ -444,6 +450,7 @@ TEST(PoolStateTapeTest, CheckpointShapesAndRecordLengths)
   {
     const Record& descriptor;
     const Record& checkpoint;
+    std::size_t legacyDescriptorSize{0};
   };
   const Venue venues[] = {
       {cp, reserves},
@@ -451,7 +458,7 @@ TEST(PoolStateTapeTest, CheckpointShapesAndRecordLengths)
       {uni, ticks},
       {orca, ticks},
       {clmm, ticks},
-      {stable, balances},
+      {stable, balances, stable.size() - 32},
       {weighted, balances},
       {crypto, scale},
       {meteora, bins},
@@ -462,7 +469,7 @@ TEST(PoolStateTapeTest, CheckpointShapesAndRecordLengths)
     ConstantProductCurve seed(unit, unit, 1, 1);
     AmmDexConnector conn("amm", SymbolId{1}, seed, 0, 1, 18, 18, 0, u256(1));
     PoolStateReplay replay(conn);
-    checkPrefixes(replay, venue.descriptor);
+    checkPrefixes(replay, venue.descriptor, venue.legacyDescriptorSize);
     replay.run(venue.descriptor);
     checkPrefixes(replay, venue.checkpoint);
     for (std::size_t cut = 1; cut < venue.checkpoint.size(); ++cut)
@@ -505,13 +512,55 @@ TEST(PoolStateTapeTest, RejectsInconsistentBalanceCount)
   std::vector<uint8_t> tape;
   PoolStateWriter w(tape);
   const auto unit = u256::pow10(18);
-  w.descriptorStableSwap({unit, unit, unit}, 4000, u256(1500000), 18, 18);
+  w.descriptorStableSwap({unit, unit, unit}, 4000, u256(1500000), u256(0), 18, 18);
   w.checkpointBalances(1, {unit, unit});
   ConstantProductCurve seed(unit, unit, 1, 1);
   auto conn = makeConnector(seed);
   PoolStateReplay replay(conn);
   EXPECT_THROW(replay.run(tape), std::runtime_error);
   EXPECT_EQ(replay.curve(), nullptr);
+}
+
+// Legacy StableSwap descriptors written without the trailing adminRate field
+// still open and default adminRate to 0.
+TEST(PoolStateTapeTest, StableSwapLegacyDescriptorDefaultsAdminRateToZero)
+{
+  const std::vector<u256> rates{u256::pow10(18), u256::pow10(30), u256::pow10(30)};
+  const u256 fee = D("1500000");
+  const std::vector<u256> bal{D("50000000000000000000000000"), D("50000000000000"),
+                              D("50000000000000")};
+  const u256 dx = D("1000000000000000000000000");
+  StableSwapCurve expected(bal, rates, 4000, fee, u256(0));
+  expected.applySwap(0, 1, dx);
+
+  std::vector<uint8_t> legacy;
+  {
+    using namespace pool_tape_detail;
+    std::vector<uint8_t> p;
+    putU8(p, static_cast<uint8_t>(PoolVenue::StableSwap));
+    putU8(p, 18);
+    putU8(p, 6);
+    putU64(p, rates.size());
+    putU256Vec(p, rates);
+    putU64(p, 4000);
+    putU256(p, fee);
+    putU8(legacy, static_cast<uint8_t>(PoolRecord::Descriptor));
+    putU64(legacy, p.size());
+    legacy.insert(legacy.end(), p.begin(), p.end());
+  }
+  PoolStateWriter w(legacy);
+  w.checkpointBalances(100, bal);
+  w.swapN(200, 0, 1, dx);
+  w.checkpointBalances(300, expected.balances());
+
+  StableSwapCurve seed(bal, rates, 4000, fee, u256::pow10(10));
+  AmmDexConnector conn("amm", SymbolId{1}, seed, 0, 1, 18, 6, 1, D("1000000000000000000"));
+  conn.setCallbacks([](const BookUpdateEvent&) {}, [](const TradeEvent&) {});
+  PoolStateReplay replay(conn);
+  replay.run(legacy);
+  EXPECT_EQ(replay.driftCount(), 0u);
+  ASSERT_NE(replay.curve(), nullptr);
+  EXPECT_EQ(replay.curve()->balances()[1].toDec(), expected.balances()[1].toDec());
 }
 
 TEST(PoolStateTapeTest, CountsEarlySwapsAndRejectsBadPairs)

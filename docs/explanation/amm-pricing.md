@@ -60,7 +60,14 @@ contract's defensive `-1`. `A * N` sets the amplification, the original
 StableSwap convention.
 
 One class covers 3pool and other plain stableswap pools: it is parameterized by
-the balances, the rates, `A`, and the fee, and `n` is the number of coins.
+the balances, the rates, `A`, the fee, and the admin share of the fee (`adminRate`,
+over `1e10`).
+
+On every swap, `applySwap` follows the contract's `exchange`: it takes the fee in
+normalized units before converting to the output coin, deducts the admin share from
+the output balance alongside the payout, and returns the payout. `amountOut` follows
+`get_dy`, which converts before taking the fee, so a quote and a swap can differ by
+1 unit because of integer rounding.
 
 ## Cryptoswap
 

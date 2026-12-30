@@ -40,13 +40,13 @@ btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
 | `tick_size_declared(symbol)` | `bool` | Whether order prices on the symbol are checked against it |
 | `lot_size(symbol)` | `float \| None` | The quantity step the entry holds now, `None` when it declares none |
 
-`tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01.
+`tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01. A `tick_size` that is not a finite number above zero, or that rounds to zero as a `Price` (below 0.000000005), raises `ValueError`, and the symbol is not registered.
 
 The three getters take a `Symbol` or its id and read the current registry entry. They reflect a tick or lot a connector applies later. `tick_size(symbol)` is 0.01 with `tick_size_declared(symbol)` `False` for a symbol registered without a tick. An unregistered id raises `ValueError`.
 
 A `Symbol` equals another `Symbol` with the same id and an integer with the value of its id, so `trade.symbol == btc` works, and a dictionary with ids as keys can be read with a `Symbol` and the other way round. It does not equal a name: two exchanges can have the same one. Compared with a numpy array of ids it gives an array of booleans.
 
-`lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. A `lot_size` that is not positive raises `ValueError`.
+`lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. The same values are refused for a `lot_size`.
 
 Options require `strike`, `expiry_ns`, and `option_type`. Supplying `strike`
 or `option_type` for another instrument raises `ValueError`. A future, such
@@ -593,7 +593,10 @@ stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
 
 ### Constructor
 
-`BacktestRunner(registry, fee_rate=0.0004, initial_capital=100000.0, *, ...)`
+`BacktestRunner(registry, fee_rate=0.0004, initial_capital=None, *, ...)`
+
+`initial_capital` is 100000 when it is left out. A run that keeps the account of a `VenueStack` starts
+with the account's equity instead, and raises `ValueError` when another `initial_capital` was passed.
 
 The keyword-only arguments configure the built-in simulated executor. Each is the `BacktestConfig`
 field of the same name (snake_cased) and means what it means there. All defaults reproduce the
@@ -634,6 +637,7 @@ name.
 | `equity_curve()` | Equity curve from the most recent run, as a dict of numpy arrays (`timestamp_ns`, `equity`, `drawdown_pct`). One point per closed trade; a position still open at the end adds none (see [A position open at the end](#a-position-open-at-the-end)) |
 | `trades()` | Closed trades from the most recent run, as a dict of numpy arrays (`symbol`, `side`, `entry_price`, `exit_price`, `quantity`, `pnl`, `fee`, `entry_time_ns`, `exit_time_ns`). A position still open at the end is not a trade and is not listed. On bar replay (`run_bars`, `run_tape_bars`) `entry_time_ns` / `exit_time_ns` are the end of the bar in which the fill happened, wherever in the bar it matched: a fill inside a daily bar carries the next day's 00:00. On tick replay, and with `run_tape_bars_on_ticks`, they are the timestamp of the filling event |
 | `open_positions()` | Positions the most recent run left open, as a dict of numpy arrays (`symbol`, `side`, `quantity`, `entry_price`, `mark_price`, `unrealized_pnl`), marked at the last price the run saw per symbol (see [A position open at the end](#a-position-open-at-the-end)) |
+| `funding_payments()` | Funding payments of the most recent run, as a dict of numpy arrays (`timestamp_ns`, `symbol`, `rate`, `mark_price`, `position_signed`, `amount`; a negative amount is paid). Empty unless the run keeps the account of a `VenueStack` |
 
 An empty `symbol` resolves to `"default"`.
 
@@ -642,6 +646,7 @@ An empty `symbol` resolves to `"default"`.
 | Method | Description |
 |--------|-------------|
 | `set_executor(executor)` | Replace the built-in simulated executor |
+| `set_venue_stack(stack, track_account=True)` | Run on a `VenueStack`: its fills and fees, and its account with funding and liquidation. `track_account=False` takes the fills and fees alone. See [Liquidation in a replay](../../how-to/realistic-backtest.md#liquidation-in-a-replay) |
 | `add_execution_listener(listener)` | Attach an `ExecutionListener` |
 | `set_pnl_tracker(tracker)` | Attach a PnL tracker; fires `on_signal(signal)` for every fill the simulator dispatches |
 | `set_risk_manager(rm)` | Attach a pre-trade risk manager |
@@ -661,7 +666,10 @@ to the live runner's; what a gate is shown of a modify is in
 | `return_pct` | Net return percentage, `net_pnl / initial_capital * 100` |
 | `total_pnl` | Realized P&L of the closed trades, before fees |
 | `total_fees` | Fees of every fill, including the entry fill of a position still open at the end |
-| `net_pnl` | `total_pnl - total_fees`. Carries the entry fee of a position still open at the end, but not its unrealized P&L |
+| `total_funding` | Funding received minus funding paid. 0 unless the run keeps the account of a `VenueStack` |
+| `covered_loss` | Loss beyond the balance of that account, paid by the insurance fund or auto-deleveraging. Otherwise 0 |
+| `liquidations` | Closing orders of the liquidation engine for that account. Otherwise 0 |
+| `net_pnl` | `total_pnl - total_fees + total_funding + covered_loss`. Carries the entry fee of a position still open at the end, but not its unrealized P&L |
 | `final_capital` | `initial_capital + net_pnl` |
 | `unrealized_pnl` | P&L of the positions still open at the end, marked at the last price the run saw for each symbol; 0 when the run ends flat. See [A position open at the end](#a-position-open-at-the-end) |
 | `final_equity` | `initial_capital + net_pnl + unrealized_pnl`: what the account is worth with the open position valued |

@@ -45,6 +45,9 @@ struct LeveragedPosition
   // The order a LiquidationEngine sent to an executor to close this position,
   // 0 when there is none. The engine keeps it, callers leave it alone.
   OrderId liquidationOrderId{0};
+  // Opened by a BacktestRunner that keeps its books in the account. The next
+  // run clears such a leg; it refuses to start next to one the caller opened.
+  bool ofRun{false};
 };
 
 }  // namespace lrvx

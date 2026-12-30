@@ -266,9 +266,9 @@ class BacktestResult:
         Write equity curve to CSV (timestamp_ns,equity,drawdown_pct header)
         """
 class BacktestRunner:
-    def __init__(self, registry: SymbolRegistry, fee_rate: typing.SupportsFloat | typing.SupportsIndex = 0.0004, initial_capital: typing.SupportsFloat | typing.SupportsIndex = 100000.0, *, slippage_model: str = 'none', slippage_ticks: typing.SupportsInt | typing.SupportsIndex = 0, slippage_tick_size: typing.SupportsFloat | typing.SupportsIndex = 0.0, slippage_bps: typing.SupportsFloat | typing.SupportsIndex = 0.0, slippage_impact_coeff: typing.SupportsFloat | typing.SupportsIndex = 0.0, submit_ack_latency_ns: typing.SupportsInt | typing.SupportsIndex = 0, submit_ack_jitter_ns: typing.SupportsInt | typing.SupportsIndex = 0, cancel_ack_latency_ns: typing.SupportsInt | typing.SupportsIndex = 0, cancel_ack_jitter_ns: typing.SupportsInt | typing.SupportsIndex = 0, cancel_ack_seed: typing.SupportsInt | typing.SupportsIndex = 42, replace_ack_latency_ns: typing.SupportsInt | typing.SupportsIndex = 0, replace_ack_jitter_ns: typing.SupportsInt | typing.SupportsIndex = 0, latency: typing.Any = None) -> None:
+    def __init__(self, registry: SymbolRegistry, fee_rate: typing.SupportsFloat | typing.SupportsIndex = 0.0004, initial_capital: typing.SupportsFloat | typing.SupportsIndex | None = None, *, slippage_model: str = 'none', slippage_ticks: typing.SupportsInt | typing.SupportsIndex = 0, slippage_tick_size: typing.SupportsFloat | typing.SupportsIndex = 0.0, slippage_bps: typing.SupportsFloat | typing.SupportsIndex = 0.0, slippage_impact_coeff: typing.SupportsFloat | typing.SupportsIndex = 0.0, submit_ack_latency_ns: typing.SupportsInt | typing.SupportsIndex = 0, submit_ack_jitter_ns: typing.SupportsInt | typing.SupportsIndex = 0, cancel_ack_latency_ns: typing.SupportsInt | typing.SupportsIndex = 0, cancel_ack_jitter_ns: typing.SupportsInt | typing.SupportsIndex = 0, cancel_ack_seed: typing.SupportsInt | typing.SupportsIndex = 42, replace_ack_latency_ns: typing.SupportsInt | typing.SupportsIndex = 0, replace_ack_jitter_ns: typing.SupportsInt | typing.SupportsIndex = 0, latency: typing.Any = None) -> None:
         """
-        Backtest runner over the built-in SimulatedExecutor. The keyword-only arguments are BacktestConfig's executor fields under their snake_case names. slippage_model: none | fixed_ticks (slippage_ticks x slippage_tick_size) | fixed_bps (slippage_bps) | volume_impact (slippage_impact_coeff x order/level size; needs book depth), each against the taker; a setting the chosen model does not read is refused. submit/cancel/replace_ack_latency_ns and *_jitter_ns: venue ack delay, drawn uniformly from [latency - jitter, latency + jitter] floored at 0, with cancel_ack_seed seeding the draw. latency: a lrvx.LatencyModel whose order_delay() is added to the submit deferral. On bar replay the clock reads the bar's end, so any positive submit deferral moves a fill to a later bar's open (docs/how-to/backtest-with-latency.md). The defaults reproduce the instant, slippage-free run.
+        Backtest runner over the built-in SimulatedExecutor. initial_capital: 100000 when it is left out; a run that keeps the account of a venue stack starts with the account's equity and refuses another number. The keyword-only arguments are BacktestConfig's executor fields under their snake_case names. slippage_model: none | fixed_ticks (slippage_ticks x slippage_tick_size) | fixed_bps (slippage_bps) | volume_impact (slippage_impact_coeff x order/level size; needs book depth), each against the taker; a setting the chosen model does not read is refused. submit/cancel/replace_ack_latency_ns and *_jitter_ns: venue ack delay, drawn uniformly from [latency - jitter, latency + jitter] floored at 0, with cancel_ack_seed seeding the draw. latency: a lrvx.LatencyModel whose order_delay() is added to the submit deferral. On bar replay the clock reads the bar's end, so any positive submit deferral moves a fill to a later bar's open (docs/how-to/backtest-with-latency.md). The defaults reproduce the instant, slippage-free run.
         """
     def add_execution_listener(self, listener: ExecutionListener) -> None:
         ...
@@ -283,6 +283,10 @@ class BacktestRunner:
     def equity_curve(self) -> typing.Any:
         """
         Return the equity curve from the most recent run as a dict of numpy arrays (timestamp_ns, equity, drawdown_pct).
+        """
+    def funding_payments(self) -> typing.Any:
+        """
+        Funding the most recent run paid or received on the account of its venue stack, as a dict of numpy arrays aligned by row (timestamp_ns of the settlement, symbol, rate, mark_price, position_signed, amount: negative is paid). Their sum is the stats' total_funding. Empty without such an account.
         """
     def open_positions(self) -> typing.Any:
         """
@@ -359,9 +363,9 @@ class BacktestRunner:
         """
         Per-symbol slippage on the built-in simulator; the constructor's slippage_model is the default for every other symbol. A model without its own parameter, or with one it does not read, raises LrvxError E_VAL_002, as in the constructor.
         """
-    def set_venue_stack(self, stack: VenueStack) -> None:
+    def set_venue_stack(self, stack: VenueStack, track_account: bool = True) -> None:
         """
-        Run against a VenueStack: the runner feeds the stack executor market data and harvests its fills, so the run uses the venue's fill mechanics (queue model, iceberg latency, venue availability, rate limits) and its fee ladder -- each fill is billed at the tier the stack's 30-day notional resolves to instead of the flat fee_rate. Funding and liquidation are still driven by explicit calls rather than the replay loop. Pass None to revert to the built-in executor.
+        Run against a VenueStack: the runner feeds the stack executor market data and harvests its fills, so the run uses the venue's fill mechanics (queue model, iceberg latency, venue availability, rate limits) and its fee ladder -- each fill is billed at the tier the stack's 30-day notional resolves to instead of the flat fee_rate. The run also keeps the stack's account: it starts flat with the account's equity, books every fill and fee, pays funding from the stack's schedule and liquidates the account when it goes under water, all of it in the stats, the equity curve and trades(). Each run starts from what the stack was before the last one. track_account=False uses the fills and fees alone and leaves account, funding and liquidation to explicit calls. Pass None to revert to the built-in executor.
         """
     def trades(self) -> typing.Any:
         """
@@ -761,7 +765,7 @@ class DataWriter:
         """
         Write a single trade record
         """
-    def write_trades(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], trade_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], sides: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8]) -> int:
+    def write_trades(self, exchange_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], recv_ts_ns: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], trade_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint64], symbol_ids: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32], sides: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> int:
         """
         Write trades from numpy arrays (vectorized). Returns number of trades written.
         """
@@ -4307,7 +4311,7 @@ def implied_percentile_in_cone(realized_samples: collections.abc.Sequence[typing
     """
 def implied_vol(option_type: OptionType, price: typing.SupportsFloat | typing.SupportsIndex, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> dict:
     """
-    Implied volatility from an option price via Newton-Raphson with bracketed bisection fallback. Returns dict(vol, converged, iterations); vol is NaN and converged False when the price violates no-arbitrage bounds.
+    Implied volatility from an option price via Newton-Raphson with bracketed bisection fallback. Returns dict(vol, converged, iterations); vol is NaN and converged False when the price violates no-arbitrage bounds, or when it does not depend on the volatility and many volatilities fit it.
     """
 def inspect(data_dir: str) -> dict:
     """

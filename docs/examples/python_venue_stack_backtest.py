@@ -1,4 +1,4 @@
-"""Run a BacktestRunner against a VenueStack's fill mechanics.
+"""Run a BacktestRunner against a VenueStack.
 
 The runner feeds the stack's executor market data and harvests its fills,
 so the run uses that venue's queue model and depth, iceberg refresh
@@ -6,10 +6,10 @@ latency, venue availability and rate limits.
 
 Fees come from the stack's FeeSchedule: each fill is billed at the tier
 the account's 30-day notional resolves to, maker or taker by the fill's
-is_maker, not at the runner's fee_rate. Funding and liquidation are driven
-by explicit calls rather than the replay loop, so read the result as "this
-venue's fill mechanics and fees", not "this venue's full economics".
-python_venue_stack_liquidation.py adds liquidation to such a run.
+is_maker, not at the runner's fee_rate. The run keeps the stack's account
+as well: it starts with the account's equity, pays funding from the stack's
+schedule and liquidates the account when it goes under water.
+python_venue_stack_liquidation.py shows both.
 """
 import pathlib
 from collections import deque
@@ -42,7 +42,7 @@ def main():
     registry = lrvx.SymbolRegistry()
     btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
 
-    bt = lrvx.BacktestRunner(registry, fee_rate=0.0004, initial_capital=10_000.0)
+    bt = lrvx.BacktestRunner(registry)
     bt.set_strategy(CrossAboveSMA([btc]))
 
     stack = lrvx.VenueStack.binance_um_futures(account_id=42, equity=10_000.0)

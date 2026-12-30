@@ -143,7 +143,10 @@ def _digest(stats, trades, equity) -> str:
 # Re-captured again when a trade's side became the side of its position; with
 # the sides turned over the digest is
 # 4bece33ba2d57c78cc5ae1411acd94071da892846c107ed131a6db18f4916ecd.
-BASELINE_DIGEST = "4f37ef6df6e4151888db83a339954ce5e81469d02722ed6a91fe5e504a89c42b"
+# Re-captured when stats gained total_funding, covered_loss and liquidations;
+# without those three keys the digest is
+# 4f37ef6df6e4151888db83a339954ce5e81469d02722ed6a91fe5e504a89c42b.
+BASELINE_DIGEST = "cfdcdcbedc5b9e30b1701c9ef7bfd570e14c0799b13cb1cc3bba8183a62d1e88"
 
 
 def test_defaults_reproduce_the_baseline_bit_for_bit():
