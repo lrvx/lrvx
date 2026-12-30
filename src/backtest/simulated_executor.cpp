@@ -2067,7 +2067,7 @@ bool SimulatedExecutor::carryOutDue(int64_t untilNs)
   return _resets == resetsBefore;
 }
 
-void SimulatedExecutor::settle(int64_t atNs)
+void SimulatedExecutor::settleWaiting(int64_t atNs)
 {
   // The clock is behind `atNs` once a callback has started a new run.
   const auto now = [&]

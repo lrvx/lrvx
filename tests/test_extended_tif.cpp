@@ -281,6 +281,32 @@ TEST(ExtendedTIF, GTD_ExpiresAfterDeadline)
   EXPECT_TRUE(cap.hasStatus(OrderEventStatus::EXPIRED));
 }
 
+TEST(ExtendedTIF, GTD_IsGoneAtItsDeadline)
+{
+  for (const int64_t early : {0, 1})
+  {
+    SCOPED_TRACE(early);
+    SimulatedClock clock;
+    SimulatedExecutor exec(clock);
+
+    EventCapture cap;
+    exec.setOrderEventCallback([&](const OrderEvent& e)
+                               { cap.record(e); });
+
+    pushBook(exec, BTC, 49000.0, 1.0, 51000.0, 1.0);
+    Order o = makeLimit(1, Side::BUY, 49500.0, 1.0, TimeInForce::GTD);
+    o.expiresAfter = TimePoint(std::chrono::nanoseconds(1'000'000'000LL));
+    exec.submitOrder(o);
+
+    // The print goes through the price of the order.
+    clock.advanceTo(UnixNanos(1'000'000'000LL - early));
+    exec.onTrade(BTC, Price::fromDouble(49400.0), Quantity::fromDouble(1.0), false);
+
+    EXPECT_EQ(cap.hasStatus(OrderEventStatus::EXPIRED), early == 0);
+    EXPECT_EQ(cap.hasStatus(OrderEventStatus::FILLED), early == 1);
+  }
+}
+
 TEST(ExtendedTIF, GTD_StaysWhenNotYetExpired)
 {
   SimulatedClock clock;

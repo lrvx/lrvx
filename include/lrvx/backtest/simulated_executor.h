@@ -829,7 +829,15 @@ class SimulatedExecutor : public IOrderExecutor
   const PendingSubmission* findInFlight(OrderId orderId) const;
 
   // Acks in the order the venue sent them, and what is due at the same event.
-  void settle(int64_t atNs);
+  void settle(int64_t atNs)
+  {
+    if (requestsOnTheirWay() || atNs >= _firstExpiryNs || !_outageBuffer.empty() ||
+        !_iceberg.empty())
+    {
+      settleWaiting(atNs);
+    }
+  }
+  void settleWaiting(int64_t atNs);
   // Requests and expiries. False when a callback has started a new run.
   bool carryOutDue(int64_t untilNs);
   // `beforeEvent`: the event at hand is not in the market state yet, so what
