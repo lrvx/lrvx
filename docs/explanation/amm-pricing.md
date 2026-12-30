@@ -344,6 +344,16 @@ the tape is compact and a swap is both the trade and the state mutation, one str
 the curve, a SwapDelta is applied through `onSwap`. All amounts are u256, 32 bytes
 big-endian, chain-native.
 
+Replay rejects incomplete records, unknown venues, and checkpoints whose
+size or balance count does not match the descriptor. Extra descriptor fields
+are allowed and unknown record types are skipped. The connector pair and
+each explicit swap pair must name two different tokens in the pool.
+
+A reader starting partway through a log can see swaps before the first
+checkpoint. There is no state to apply them to. Replay skips those swaps
+and reports their number through `skippedCount()` (`skipped_count()` on
+the Python `PoolReplay`). They do not contribute to trade or drift counts.
+
 A Checkpoint is venue-shaped: reserves for a constant-product pool; the sqrt
 price, active liquidity, and tick array for a concentrated-liquidity pool (Uniswap
 v3, Orca Whirlpool, Raydium CLMM); the full balance vector for an n-token pool

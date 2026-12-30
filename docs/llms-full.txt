@@ -9888,6 +9888,7 @@ Streaming top-N busiest fixed-width windows per scale. For each window_ns in the
 
 - `curve(self) -> AmmCurve`
 - `drift_count(self) -> int`
+- `skipped_count(self) -> int`
 - `trade_count(self) -> int`
 
 ### `class PoolTape`

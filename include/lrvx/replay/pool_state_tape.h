@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace lrvx
@@ -114,8 +115,39 @@ inline void putI256(std::vector<uint8_t>& b, const i256& v)
   putU8(b, v.neg ? 1 : 0);
   putU256(b, v.mag);
 }
-inline uint64_t getU64(const uint8_t*& p)
+// Both the outer tape and each payload have their own byte budget.
+struct Reader
 {
+  const uint8_t* data;
+  std::size_t remaining;
+
+  const uint8_t* take(uint64_t bytes)
+  {
+    if (bytes > remaining)
+    {
+      throw std::runtime_error("pool-state tape: truncated record");
+    }
+    const auto* start = data;
+    data += bytes;
+    remaining -= bytes;
+    return start;
+  }
+
+  uint8_t byte() { return *take(1); }
+
+  std::size_t checkedCount(uint64_t n, std::size_t width) const
+  {
+    if (n > remaining / width)
+    {
+      throw std::runtime_error("pool-state tape: count exceeds record length");
+    }
+    return static_cast<std::size_t>(n);
+  }
+};
+
+inline uint64_t getU64(Reader& rec)
+{
+  const uint8_t* p = rec.take(8);
   uint64_t v = 0;
   for (int byte = 0; byte < 8; ++byte)
   {
@@ -123,7 +155,7 @@ inline uint64_t getU64(const uint8_t*& p)
   }
   return v;
 }
-inline u256 getU256(const uint8_t*& p)
+inline u256 getU256(Reader& p)
 {
   u256 v;
   for (int limb = 3; limb >= 0; --limb)
@@ -136,7 +168,7 @@ inline void putI64(std::vector<uint8_t>& b, int64_t v)
 {
   putU64(b, static_cast<uint64_t>(v));
 }
-inline int64_t getI64(const uint8_t*& p)
+inline int64_t getI64(Reader& p)
 {
   return static_cast<int64_t>(getU64(p));
 }
@@ -147,8 +179,9 @@ inline void putU256Vec(std::vector<uint8_t>& b, const std::vector<u256>& vs)
     putU256(b, v);
   }
 }
-inline std::vector<u256> getU256Vec(const uint8_t*& p, std::size_t n)
+inline std::vector<u256> getU256Vec(Reader& p, uint64_t count)
 {
+  const auto n = p.checkedCount(count, 32);
   std::vector<u256> vs;
   vs.reserve(n);
   for (std::size_t k = 0; k < n; ++k)
@@ -157,9 +190,9 @@ inline std::vector<u256> getU256Vec(const uint8_t*& p, std::size_t n)
   }
   return vs;
 }
-inline i256 getI256(const uint8_t*& p)
+inline i256 getI256(Reader& p)
 {
-  const bool neg = *p++ != 0;
+  const bool neg = p.byte() != 0;
   return i256(getU256(p), neg);
 }
 }  // namespace pool_tape_detail
@@ -171,15 +204,12 @@ inline i256 getI256(const uint8_t*& p)
 template <typename F>
 inline void forEachPoolRecord(const std::vector<uint8_t>& tape, F&& fn)
 {
-  const uint8_t* p = tape.data();
-  const uint8_t* end = p + tape.size();
-  while (p < end)
+  pool_tape_detail::Reader p{tape.data(), tape.size()};
+  while (p.remaining)
   {
-    const auto type = static_cast<PoolRecord>(*p++);
+    const auto type = static_cast<PoolRecord>(p.byte());
     const uint64_t len = pool_tape_detail::getU64(p);
-    const uint8_t* rec = p;
-    p += len;
-    fn(type, rec, len);
+    fn(type, p.take(len), len);
   }
 }
 
@@ -431,6 +461,8 @@ class PoolStateReplay
   explicit PoolStateReplay(AmmDexConnector& connector) : _conn(connector) {}
 
   std::size_t driftCount() const { return _drift; }
+  // Swaps seen before the first checkpoint cannot be applied.
+  std::size_t skippedCount() const { return _skipped; }
   const INTokenCurve* curve() const { return _curve.get(); }
 
   void run(const std::vector<uint8_t>& tape)
@@ -445,17 +477,16 @@ class PoolStateReplay
   // read off a standalone tape.
   void step(PoolRecord type, const uint8_t* rec, std::size_t len)
   {
-    (void)len;
     switch (type)
     {
       case PoolRecord::Descriptor:
-        readDescriptor(rec);
+        readDescriptor({rec, len});
         break;
       case PoolRecord::Checkpoint:
-        readCheckpoint(rec);
+        readCheckpoint({rec, len});
         break;
       case PoolRecord::SwapDelta:
-        readSwap(rec, len);
+        readSwap({rec, len});
         break;
       default:
         break;  // unknown record type: skipped via len
@@ -463,12 +494,12 @@ class PoolStateReplay
   }
 
  private:
-  void readDescriptor(const uint8_t* rec)
+  void readDescriptor(pool_tape_detail::Reader rec)
   {
     using namespace pool_tape_detail;
-    _venue = static_cast<PoolVenue>(*rec++);
-    _baseDec = *rec++;
-    _quoteDec = *rec++;
+    _venue = static_cast<PoolVenue>(rec.byte());
+    _baseDec = rec.byte();
+    _quoteDec = rec.byte();
     if (_venue == PoolVenue::StableSwap)
     {
       const uint64_t n = getU64(rec);
@@ -479,7 +510,7 @@ class PoolStateReplay
     }
     if (_venue == PoolVenue::Weighted)
     {
-      const uint64_t n = getU64(rec);
+      const auto n = rec.checkedCount(getU64(rec), 2 * 32);
       _scalingFactors = getU256Vec(rec, n);
       _weights = getU256Vec(rec, n);
       _feeWide = getU256(rec);
@@ -500,13 +531,17 @@ class PoolStateReplay
     {
       _binStep = static_cast<uint16_t>(getU64(rec));
       _dlmmParams.baseFactor = static_cast<uint32_t>(getU64(rec));
-      _dlmmParams.baseFeePowerFactor = *rec++;
+      _dlmmParams.baseFeePowerFactor = rec.byte();
       _dlmmParams.variableFeeControl = static_cast<uint32_t>(getU64(rec));
       _dlmmParams.filterPeriod = static_cast<uint16_t>(getU64(rec));
       _dlmmParams.decayPeriod = static_cast<uint16_t>(getU64(rec));
       _dlmmParams.reductionFactor = static_cast<uint16_t>(getU64(rec));
       _dlmmParams.maxVolatilityAccumulator = static_cast<uint32_t>(getU64(rec));
       return;
+    }
+    if (!isTwoReserve(_venue) && !isClmm(_venue))
+    {
+      throw std::runtime_error("pool-state tape: unknown venue");
     }
     _fee = getU64(rec);  // feeNum (CP) / feePips (CLMM) / tradeFeeRate (RaydiumCp)
     if (_venue == PoolVenue::ConstantProduct)
@@ -516,11 +551,11 @@ class PoolStateReplay
     else if (_venue == PoolVenue::RaydiumCp)
     {
       _creatorFee = getU64(rec);
-      _creatorOnInput = *rec++ != 0;
+      _creatorOnInput = rec.byte() != 0;
     }
   }
 
-  void readCheckpoint(const uint8_t* rec)
+  void readCheckpoint(pool_tape_detail::Reader rec)
   {
     using namespace pool_tape_detail;
     const int64_t tsNs = static_cast<int64_t>(getU64(rec));
@@ -541,6 +576,13 @@ class PoolStateReplay
     else if (isBalancesShaped(_venue))
     {
       const uint64_t n = getU64(rec);
+      const auto tokens = _venue == PoolVenue::StableSwap ? _rates.size()
+                          : _venue == PoolVenue::Weighted ? _weights.size()
+                                                          : _precisions.size();
+      if (n != tokens || n == 0)
+      {
+        throw std::runtime_error("pool-state tape: balance count does not match descriptor");
+      }
       std::vector<u256> balances = getU256Vec(rec, n);
       if (_venue == PoolVenue::StableSwap)
       {
@@ -568,7 +610,7 @@ class PoolStateReplay
       vol.volatilityReference = static_cast<uint32_t>(getU64(rec));
       vol.indexReference = static_cast<int32_t>(getI64(rec));
       vol.lastUpdateTimestamp = getU64(rec);
-      const uint64_t n = getU64(rec);
+      const auto n = rec.checkedCount(getU64(rec), 8 + 32 + 32);
       std::vector<DlmmBin> bins;
       bins.reserve(n);
       for (uint64_t k = 0; k < n; ++k)
@@ -586,7 +628,7 @@ class PoolStateReplay
     {
       const u256 sqrtP = getU256(rec);
       const u256 L = getU256(rec);
-      const uint64_t n = getU64(rec);
+      const auto n = rec.checkedCount(getU64(rec), 32 + 1 + 32);
       std::vector<ClTick> ticks;
       ticks.reserve(n);
       for (uint64_t k = 0; k < n; ++k)
@@ -597,6 +639,12 @@ class PoolStateReplay
       }
       next = buildClmm(sqrtP, L, std::move(ticks));
     }
+
+    if (rec.remaining)
+    {
+      throw std::runtime_error("pool-state tape: trailing checkpoint bytes");
+    }
+    checkPair(_conn.baseIndex(), _conn.quoteIndex(), next->tokenCount());
 
     // Drift check via the composition, which every venue exposes.
     if (_curve)
@@ -618,22 +666,39 @@ class PoolStateReplay
     _conn.republish(tsNs);
   }
 
+  static void checkPair(std::size_t i, std::size_t j, std::size_t tokens)
+  {
+    if (i == j || i >= tokens || j >= tokens)
+    {
+      throw std::invalid_argument("pool-state tape: invalid token pair (" + std::to_string(i) +
+                                  ", " + std::to_string(j) + ") for " + std::to_string(tokens) +
+                                  " tokens");
+    }
+  }
+
   // A directional record (41 bytes) swaps the connector's pair; an n-token record
   // (42 bytes) names (i, j) -- on the connector's pair it emits the trade, off it
   // the state still moves and the book republishes, but no trade prints on this
   // symbol (the swap happened on a pair this connector does not present).
-  void readSwap(const uint8_t* rec, std::size_t len)
+  void readSwap(pool_tape_detail::Reader rec)
   {
     using namespace pool_tape_detail;
+    const auto len = rec.remaining;
+    if (len != kSwapNPayload && len != kSwapNPayload - 1)
+    {
+      throw std::runtime_error("pool-state tape: invalid swap length");
+    }
     const int64_t tsNs = static_cast<int64_t>(getU64(rec));
     if (!_curve)
     {
+      ++_skipped;
       return;
     }
     if (len == kSwapNPayload)
     {
-      const std::size_t i = *rec++;
-      const std::size_t j = *rec++;
+      const std::size_t i = rec.byte();
+      const std::size_t j = rec.byte();
+      checkPair(i, j, _curve->tokenCount());
       const u256 amountIn = getU256(rec);
       if (i == _conn.baseIndex() && j == _conn.quoteIndex())
       {
@@ -650,7 +715,7 @@ class PoolStateReplay
       }
       return;
     }
-    const bool baseForQuote = *rec++ != 0;
+    const bool baseForQuote = rec.byte() != 0;
     const u256 amountIn = getU256(rec);
     _conn.onSwap(amountIn, baseForQuote, tsNs);
   }
@@ -698,6 +763,7 @@ class PoolStateReplay
   uint16_t _binStep{0};
   DlmmFeeParams _dlmmParams{};
   std::size_t _drift{0};
+  std::size_t _skipped{0};
 };
 
 }  // namespace lrvx
