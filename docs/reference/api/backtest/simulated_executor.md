@@ -189,8 +189,9 @@ becomes `Uniform` over `[base - jitter, base + jitter]`.
 
 A request on its way is carried out by the first market event at or after the time it is due, and its
 events carry the time of that event. When that is an `onBookUpdate` or `onTopOfBook` later than the
-due time, the request meets the book that stood until then, not the one the call brings. Without a
-standing book (none yet, or an outage that took the venue down since) it meets the new one. See
+due time, the request meets the book that stood until then, not the one the call brings. If there is
+no book yet, it meets the new one. A submit or a replace that is due after an outage took the venue
+down waits for the first book or bar of its symbol after the outage. See
 [When an order arrives](../../../explanation/replay.md#when-an-order-arrives).
 
 An order event callback may feed the executor its next market event, which is in force when the call

@@ -227,6 +227,24 @@ TEST(DelayedRequestStandingBook, AMarketOrderWalksTheStandingLadder)
       });
 }
 
+TEST(DelayedRequestStandingBook, AMarketOrderPaysTheLastTradeWhenTheStandingSideIsGone)
+{
+  for (const bool byATrade : {true, false})
+  {
+    SCOPED_TRACE(byATrade ? "a trade brings it in" : "a book does");
+    DelayedSimulator sim;
+    sim.stand();
+    sim.at(2).trade(100.0, 1.0, Side::BUY);
+    sim.rest(market(1, Side::BUY, 5.0));
+    sim.take();
+    sim.latency(kLatency);
+    sim.send(market(2, Side::BUY, 1.0));
+    sim.at(kRecord);
+    byATrade ? sim.trade(100.5, 1.0, Side::BUY) : sim.book(102.0, 103.0);
+    EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 2", byATrade ? "9 FILLED 2 1@100.5 taker" : "9 FILLED 2 1@100 taker"}));
+  }
+}
+
 TEST(DelayedRequestStandingBook, AMarketOrderWalksTheDepthUnderTheStandingTop)
 {
   onEveryBookFeed(
@@ -1125,39 +1143,31 @@ TEST(DelayedRequestStandingBook, ABookStandsAfterAResetAlthoughAnOutageCameBefor
 
 TEST(DelayedRequestStandingBook, AnOutageOfTheRunBeforeSaysNothingAboutTheNextOne)
 {
-  onEveryBookFeed(
-      [](DelayedSimulator& sim, Feed feed)
-      {
-        sim.outage(OutageType::Total, 60, 70);
-        sim.stand();
-        sim.at(80).trade(100.0, 1.0, Side::BUY);
-        sim.exec.reset();
-        sim.clock.reset();
+  for (const OnOutage policy : {OnOutage::HOLD, OnOutage::CANCEL_ALL})
+  {
+    SCOPED_TRACE(policy == OnOutage::HOLD ? "hold" : "cancel all");
+    onEveryBookFeed(
+        [policy](DelayedSimulator& sim, Feed feed)
+        {
+          sim.outage(OutageType::Total, 60, 70);
+          sim.stand();
+          sim.at(80).trade(100.0, 1.0, Side::BUY);
+          sim.exec.reset();
+          sim.clock.reset();
 
-        sim.exec.setVenueAvailability(nullptr);
-        sim.stand(feed);
-        sim.latency(5);
-        sim.send(market(1, Side::BUY, 1.0), 2);  // due at 7
-        sim.at(4);
-        VenueAvailability venue;
-        venue.scheduleOutageEx(3, 3, OutageType::Total, OnOutage::HOLD, 0, 1.0);
-        sim.exec.setVenueAvailability(&venue);
-        sim.rise(feed);
-        EXPECT_EQ(sim.take(), (Trail{"ACCEPTED 1", "FILLED 1 1@103 taker"}));
-        sim.exec.setVenueAvailability(nullptr);
-      });
-}
-
-TEST(DelayedRequestStandingBook, APrintThatComesFirstAfterAnOutageCarriesARequestOutOnTheOldBook)
-{
-  DelayedSimulator sim;
-  sim.outage(OutageType::Total, 4, 6);
-  sim.stand();
-  sim.send(market(1, Side::BUY, 1.0));
-  sim.at(7).trade(100.5, 1.0, Side::BUY);
-  EXPECT_EQ(sim.takeTimed(), (Trail{"7 ACCEPTED 1", "7 FILLED 1 1@101 taker"}));
-  EXPECT_DOUBLE_EQ(sim.exec.bestBidPrice(SYM).toDouble(), 99.0);
-  EXPECT_DOUBLE_EQ(sim.exec.bestAskPrice(SYM).toDouble(), 101.0);
+          sim.exec.setVenueAvailability(nullptr);
+          sim.stand(feed);
+          sim.latency(5);
+          sim.send(market(1, Side::BUY, 1.0), 2);  // due at 7
+          sim.at(4);
+          VenueAvailability venue;
+          venue.scheduleOutageEx(3, 3, OutageType::Total, policy, 0, 1.0);
+          sim.exec.setVenueAvailability(&venue);
+          sim.rise(feed);
+          EXPECT_EQ(sim.take(), (Trail{"ACCEPTED 1", "FILLED 1 1@103 taker"}));
+          sim.exec.setVenueAvailability(nullptr);
+        });
+  }
 }
 
 TEST(DelayedRequestStandingBook, ABookTheOutageSwallowedDoesNotStand)
@@ -1188,26 +1198,300 @@ TEST(DelayedRequestStandingBook, ARequestSentAfterTheOutageMeetsTheFirstBookAfte
       });
 }
 
-// Neither shows a book of this symbol, so the request still has none to meet
-// when it is due.
-TEST(DelayedRequestStandingBook, NoOtherRecordAfterTheOutageBringsTheOldBookBack)
+// === Nothing but a price from after the outage ends the wait ===
+
+namespace
 {
-  for (const bool print : {true, false})
+struct OtherRecord
+{
+  const char* name;
+  std::function<void(DelayedSimulator&)> come;
+};
+
+// None of them says what this symbol is worth after the outage.
+const std::vector<OtherRecord>& recordsWithoutABook()
+{
+  static const std::vector<OtherRecord> records{
+      {"a print", [](DelayedSimulator& sim)
+       { sim.trade(100.5, 1.0, Side::BUY); }},
+      {"a print of another symbol", [](DelayedSimulator& sim)
+       { sim.exec.onTrade(OTHER, Price::fromDouble(50.0), Quantity::fromDouble(1.0), true); }},
+      {"a bar of another symbol", [](DelayedSimulator& sim)
+       { sim.exec.onBar(OTHER, Price::fromDouble(50.0)); }},
+      {"a book of another symbol", [](DelayedSimulator& sim)
+       { sim.bookOfOther(199.0, 201.0); }},
+  };
+  return records;
+}
+
+// The venue is down from 4 to 5, `record` comes at 7 and the first book at 9.
+void afterAnOutage(const std::function<void(DelayedSimulator&)>& send, const Trail& atTheRecord,
+                   const Trail& atTheBook)
+{
+  for (const OutageType type : kVenueDown)
   {
-    SCOPED_TRACE(print ? "a print" : "a book of another symbol");
-    onEveryBookFeed(
-        [print](DelayedSimulator& sim, Feed feed)
-        {
-          sim.outage(OutageType::Total, 4, 5);
-          sim.stand();
-          sim.latency(4);
-          sim.send(market(1, Side::BUY, 1.0));  // due at 7
-          sim.at(6);
-          print ? sim.trade(100.0, 1.0, Side::BUY) : sim.bookOfOther(199.0, 201.0);
-          sim.rise(feed);
-          EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 1", "9 FILLED 1 1@103 taker"}));
-        });
+    for (const OtherRecord& record : recordsWithoutABook())
+    {
+      SCOPED_TRACE(std::string(record.name) + ", outage type " +
+                   std::to_string(static_cast<int>(type)));
+      onEveryBookFeed(
+          [&](DelayedSimulator& sim, Feed feed)
+          {
+            sim.outage(type, 4, 5);
+            sim.stand();
+            send(sim);
+            sim.take();
+            record.come(sim.at(7));
+            EXPECT_EQ(sim.takeTimed(), atTheRecord);
+            sim.rise(feed);
+            EXPECT_EQ(sim.takeTimed(), atTheBook);
+          });
+    }
   }
+}
+}  // namespace
+
+TEST(DelayedRequestStandingBook, AfterAnOutageAnOrderWaitsForTheBookWhateverComesBeforeIt)
+{
+  const Trail taken{"9 ACCEPTED 1", "9 FILLED 1 1@103 taker"};
+  for (const int64_t dueNs : {5, 6, 7, 8})
+  {
+    SCOPED_TRACE("due at " + std::to_string(dueNs));
+    afterAnOutage(
+        [dueNs](DelayedSimulator& sim)
+        {
+          sim.latency(dueNs - kSent);
+          sim.send(market(1, Side::BUY, 1.0));
+        },
+        {}, taken);
+  }
+  // Sent when the outage is over.
+  afterAnOutage([](DelayedSimulator& sim)
+                {
+                  sim.latency(1);
+                  sim.send(market(1, Side::BUY, 1.0), 6); },
+                {}, taken);
+}
+
+TEST(DelayedRequestStandingBook, AfterAnOutageEveryOrderTypeMeetsTheFirstBook)
+{
+  struct Case
+  {
+    const char* name;
+    Order order;
+    Trail atTheBook;  // 102/103; the one before the outage was 99/101
+  };
+  const std::vector<Case> cases{
+      {"a limit the old book would have filled", limit(1, Side::BUY, 1.0, 102.5), {"9 ACCEPTED 1"}},
+      {"a limit the new book fills", limit(1, Side::SELL, 1.0, 101.5), {"9 ACCEPTED 1", "9 FILLED 1 1@102 taker"}},
+      {"post-only over the old ask", limit(1, Side::BUY, 1.0, 102.0, TimeInForce::POST_ONLY), {"9 ACCEPTED 1"}},
+      {"post-only under the new bid", limit(1, Side::SELL, 1.0, 101.5, TimeInForce::POST_ONLY), {"9 ACCEPTED 1", "9 REJECTED 1 late_post_only_crossed"}},
+      {"immediate or cancel", limit(1, Side::BUY, 1.0, 102.0, TimeInForce::IOC), {"9 ACCEPTED 1", "9 CANCELED 1"}},
+      {"a stop", conditional(1, OrderType::STOP_MARKET, Side::SELL, 1.0, 90.0), {"9 ACCEPTED 1", "9 PENDING_TRIGGER 1"}},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    afterAnOutage([&](DelayedSimulator& sim)
+                  { sim.send(c.order); },
+                  {}, c.atTheBook);
+  }
+}
+
+TEST(DelayedRequestStandingBook, ARecordTheStaleBookHidesDoesNotEndTheWaitAfterAnOutage)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.outage(OutageType::Total, 4, 5);
+        sim.outage(OutageType::StaleBook, 5, 8);
+        sim.stand();
+        sim.send(market(1, Side::BUY, 1.0));  // due at 5
+        sim.at(7).quote(feed, 104.0, 105.0);
+        EXPECT_EQ(sim.take(), Trail{});
+        sim.rise(feed);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 1", "9 FILLED 1 1@103 taker"}));
+      });
+}
+
+TEST(DelayedRequestStandingBook, ABarAfterAnOutageCarriesARequestOutAtItsOwnPrice)
+{
+  DelayedSimulator sim;
+  sim.outage(OutageType::Total, 4, 5);
+  sim.stand();
+  sim.send(market(1, Side::BUY, 1.0));
+  sim.at(7).bar(105.0);
+  EXPECT_EQ(sim.takeTimed(), (Trail{"7 ACCEPTED 1", "7 FILLED 1 1@105 taker"}));
+}
+
+TEST(DelayedRequestStandingBook, WhatWaitsForABookAfterAnOutageDoesNotHoldAnotherSymbol)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.outage(OutageType::Total, 4, 5);
+        sim.stand();
+        sim.bookOfOther(199.0, 201.0);
+        sim.send(market(1, Side::BUY, 1.0));           // due at 5
+        sim.send(ofOther(market(2, Side::BUY, 1.0)));  // due at 5
+        sim.latency(4);
+        sim.send(ofOther(market(3, Side::BUY, 1.0)));  // due at 7
+        sim.at(6).bookOfOther(209.0, 211.0);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"6 ACCEPTED 2", "6 FILLED 2 1@211 taker"}));
+        sim.at(8).bookOfOther(219.0, 221.0);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"8 ACCEPTED 3", "8 FILLED 3 1@211 taker"}));
+        sim.rise(feed);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 1", "9 FILLED 1 1@103 taker"}));
+      });
+}
+
+// At 7 its own price trades, and by then it is off the venue.
+TEST(DelayedRequestStandingBook, AfterAnOutageACancelIsCarriedOutByTheFirstRecord)
+{
+  for (const bool all : {false, true})
+  {
+    SCOPED_TRACE(all ? "cancel all" : "cancel");
+    afterAnOutage(
+        [all](DelayedSimulator& sim)
+        {
+          sim.rest(limit(1, Side::BUY, 1.0, 100.5));
+          sim.at(kSent);
+          all ? sim.exec.cancelAllOrders(SYM) : sim.exec.cancelOrder(1);
+        },
+        {"7 CANCELED 1"}, {});
+  }
+}
+
+TEST(DelayedRequestStandingBook, AfterAnOutageAReplaceWaitsForTheBook)
+{
+  afterAnOutage(
+      [](DelayedSimulator& sim)
+      {
+        sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+        sim.at(kSent).exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 102.5));
+      },
+      {}, {"9 REPLACE_ACCEPTED 1->2", "9 REPLACED 1->2"});
+}
+
+TEST(DelayedRequestStandingBook, AReplaceDueAsTheVenueGoesDownTakesTheStandingBook)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.outage(OutageType::Total, 5, 6);
+        sim.stand();
+        sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+        sim.latency(kLatency);
+        sim.at(kSent).exec.replaceOrder(1, limit(1, Side::BUY, 1.0, 110.0));  // due at 5
+        sim.take();
+        sim.rise(feed);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"9 REPLACE_ACCEPTED 1->1", "9 REPLACED 1->1", "9 FILLED 1 1@101 taker"}));
+      });
+}
+
+TEST(DelayedRequestStandingBook, AfterAnOutageACancelDoesNotOvertakeAnEarlierRequestAboutItsOrder)
+{
+  // The order itself is on its way.
+  afterAnOutage(
+      [](DelayedSimulator& sim)
+      {
+        sim.send(limit(1, Side::BUY, 1.0, 100.5));
+        sim.exec.cancelOrder(1);
+      },
+      {}, {"9 ACCEPTED 1", "9 CANCELED 1"});
+  // The new price is, and due at 5; the cancel is due at 6.
+  afterAnOutage(
+      [](DelayedSimulator& sim)
+      {
+        sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+        sim.at(kSent).exec.replaceOrder(1, limit(1, Side::BUY, 1.0, 91.0));
+        sim.exec.setCancelAckLatency(3, 0);
+        sim.exec.cancelOrder(1);
+      },
+      {}, {"9 REPLACE_ACCEPTED 1->1", "9 REPLACED 1->1", "9 CANCELED 1"});
+  // Both due at 5, the replace sent first.
+  afterAnOutage(
+      [](DelayedSimulator& sim)
+      {
+        sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+        sim.at(kSent).exec.replaceOrder(1, limit(1, Side::BUY, 1.0, 91.0));
+        sim.exec.cancelOrder(1);
+      },
+      {}, {"9 REPLACE_ACCEPTED 1->1", "9 REPLACED 1->1", "9 CANCELED 1"});
+}
+
+TEST(DelayedRequestStandingBook, AfterAnOutageACancelGoesAheadOfALaterRequestAboutItsOrder)
+{
+  // The cancel is due at 5, the replace at 6.
+  afterAnOutage(
+      [](DelayedSimulator& sim)
+      {
+        sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+        sim.exec.setReplaceAckLatency(3, 0);
+        sim.at(kSent).exec.replaceOrder(1, limit(1, Side::BUY, 1.0, 91.0));
+        sim.exec.cancelOrder(1);
+      },
+      {"7 CANCELED 1"}, {});
+  // What waits is about another order.
+  afterAnOutage(
+      [](DelayedSimulator& sim)
+      {
+        sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+        sim.rest(limit(2, Side::BUY, 1.0, 89.0));
+        sim.at(kSent).exec.replaceOrder(2, limit(2, Side::BUY, 1.0, 88.0));
+        sim.exec.submitOrder(limit(3, Side::BUY, 1.0, 87.0));
+        sim.exec.cancelOrder(1);
+      },
+      {"7 CANCELED 1"}, {"9 REPLACE_ACCEPTED 2->2", "9 REPLACED 2->2", "9 ACCEPTED 3"});
+}
+
+// The order waited for this book and the cancel for any record.
+TEST(DelayedRequestStandingBook, WhatTheFirstBookAfterAnOutageCarriesOutGoesInTheOrderItWasDue)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.outage(OutageType::Total, 4, 5);
+        sim.stand();
+        sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+        sim.send(market(2, Side::BUY, 1.0));  // due at 5
+        sim.exec.setCancelAckLatency(3, 0);
+        sim.exec.cancelOrder(1);  // due at 6
+        sim.take();
+        sim.rise(feed);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 2", "9 FILLED 2 1@103 taker", "9 CANCELED 1"}));
+      });
+}
+
+TEST(DelayedRequestStandingBook, AnOrderThatRunsOutBeforeTheFirstBookAfterAnOutageIsNotFilledByIt)
+{
+  // The deadline is 8, the book of 9 would fill it.
+  afterAnOutage([](DelayedSimulator& sim)
+                { sim.send(goodTill(limit(1, Side::BUY, 1.0, 110.0), 8)); },
+                {}, {"9 ACCEPTED 1", "9 EXPIRED 1"});
+  afterAnOutage([](DelayedSimulator& sim)
+                { sim.send(goodTill(limit(1, Side::BUY, 1.0, 110.0), 9)); },
+                {}, {"9 ACCEPTED 1", "9 FILLED 1 1@103 taker"});
+  afterAnOutage(
+      [](DelayedSimulator& sim)
+      {
+        sim.rest(limit(1, Side::BUY, 1.0, 90.0));
+        sim.at(kSent).exec.replaceOrder(1, goodTill(limit(1, Side::BUY, 1.0, 110.0), 8));
+      },
+      {}, {"9 REPLACE_ACCEPTED 1->1", "9 REPLACED 1->1", "9 EXPIRED 1"});
+}
+
+TEST(DelayedRequestStandingBook, AnOrderThatRunsOutBeforeTheFirstBookOfTheRunIsNotFilledByIt)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.at(1).bookOfOther(199.0, 201.0);
+        sim.latency(kLatency);
+        sim.send(goodTill(limit(1, Side::BUY, 1.0, 110.0), 8));
+        sim.rise(feed);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 1", "9 EXPIRED 1"}));
+      });
 }
 
 TEST(DelayedRequestStandingBook, AnOrderDueBeforeTheVenueWentDownIsWorkingWhenItsOrdersAreCanceled)
@@ -1227,7 +1511,10 @@ TEST(DelayedRequestStandingBook, AfterSeveralOutagesOfTheVenueTheOldBookIsGone)
 {
   constexpr OutageType total = OutageType::Total;
   constexpr OutageType wrongSide = OutageType::WrongSideRecovery;
-  expectFill({{"due after both", 8, {{total, 4, 5}, {wrongSide, 6, 7}}},
+  expectFill({{"due between them", 6, {{total, 4, 5}, {wrongSide, 7, 8}}},
+              {"due as the second begins", 7, {{total, 4, 5}, {total, 7, 8}}},
+              {"due between the last two", 7, {{total, 4, 5}, {total, 5, 6}, {total, 8, 9}}},
+              {"due after both", 8, {{total, 4, 5}, {wrongSide, 6, 7}}},
               {"due in the second", 7, {{total, 4, 5}, {total, 6, 8}}},
               {"overlapping, due in both", 6, {{total, 4, 7}, {wrongSide, 5, 8}}},
               {"overlapping, due after the first", 7, {{total, 4, 6}, {wrongSide, 5, 8}}},
@@ -1242,6 +1529,133 @@ TEST(DelayedRequestStandingBook, ARequestDueBeforeTheFirstOfSeveralOutagesTakesT
   expectFill({{"one after the other", 5, {{total, 6, 7}, {wrongSide, 7, 8}}},
               {"overlapping", 5, {{total, 6, 8}, {wrongSide, 7, 20}}}},
              "1@101 taker");
+}
+
+TEST(DelayedRequestStandingBook, ASecondOutageThatIsStillOnDoesNotBringTheOldBookBack)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.outage(OutageType::Total, 4, 5);
+        sim.outage(OutageType::Total, 7, 12);
+        sim.stand();
+        sim.latency(3);
+        sim.send(market(1, Side::BUY, 1.0));  // due at 6
+        sim.rise(feed);
+        EXPECT_EQ(sim.take(), Trail{});
+        sim.at(14).quote(feed, 105.0, 106.0);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"14 ACCEPTED 1", "14 FILLED 1 1@106 taker"}));
+      });
+}
+
+// No record came while they lasted.
+TEST(DelayedRequestStandingBook, OutagesThatWereDeclaredAfterTheyBeganTakeTheBookAway)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        const auto declare = [&](int64_t startNs, int64_t endNs)
+        { sim.venue.scheduleOutageEx(startNs, endNs - startNs, OutageType::Total, OnOutage::HOLD, 0, 1.0); };
+        sim.exec.setVenueAvailability(&sim.venue);
+        sim.stand();
+        sim.latency(3);
+        sim.send(market(1, Side::BUY, 1.0), 3);  // due at 6
+        sim.latency(5);
+        sim.send(market(2, Side::BUY, 1.0), 3);  // due at 8
+        sim.at(5).trade(100.0, 1.0, Side::BUY);
+        declare(4, 7);
+        sim.rise(feed);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 1", "9 FILLED 1 1@103 taker",
+                                          "9 ACCEPTED 2", "9 FILLED 2 1@103 taker"}));
+        sim.send(market(3, Side::BUY, 1.0), 9);  // due at 14
+        sim.at(11).trade(100.0, 1.0, Side::BUY);
+        declare(10, 13);
+        sim.at(15).quote(feed, 105.0, 106.0);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"15 ACCEPTED 3", "15 FILLED 3 1@106 taker"}));
+      });
+}
+
+// The first outage is only known from 6 on. The second takes nothing the first
+// has left.
+TEST(DelayedRequestStandingBook, ASecondOutageAfterOneDeclaredLateDoesNotBringTheOldBookBack)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.exec.setVenueAvailability(&sim.venue);
+        sim.stand();
+        sim.at(5).quote(feed, 98.0, 100.0);
+        sim.venue.scheduleOutageEx(4, 4, OutageType::Total, OnOutage::HOLD, 0, 1.0);
+        sim.at(6).trade(100.0, 1.0, Side::BUY);
+        sim.venue.scheduleOutageEx(20, 5, OutageType::Total, OnOutage::HOLD, 0, 1.0);
+        sim.latency(5);
+        sim.send(market(1, Side::BUY, 1.0), 10);  // due at 15
+        sim.at(30).quote(feed, 105.0, 106.0);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"30 ACCEPTED 1", "30 FILLED 1 1@106 taker"}));
+      });
+}
+
+// It is at the venue when the second outage begins, though it has met no book.
+TEST(DelayedRequestStandingBook, ASecondOutageCancelsAnOrderThatStillWaitsForABook)
+{
+  for (const bool endsAll : {true, false})
+  {
+    SCOPED_TRACE(endsAll ? "cancel all" : "expire after 5");
+    onEveryBookFeed(
+        [endsAll](DelayedSimulator& sim, Feed feed)
+        {
+          const OnOutage policy = endsAll ? OnOutage::CANCEL_ALL : OnOutage::EXPIRE_GTC_AFTER;
+          sim.outage(OutageType::Total, 4, 5);
+          sim.venue.scheduleOutageEx(10, 2, OutageType::Total, policy, 5, 1.0);
+          sim.stand();
+          sim.latency(4);
+          sim.send(limit(1, Side::BUY, 1.0, 104.0));  // due at 7
+          sim.exec.submitOCO({limit(2, Side::BUY, 1.0, 90.0), limit(3, Side::BUY, 1.0, 80.0)});
+          sim.take();
+          sim.latency(7);
+          sim.send(limit(4, Side::BUY, 1.0, 90.0));  // due at 10
+          sim.latency(9);
+          sim.send(limit(5, Side::BUY, 1.0, 90.0));  // due at 12
+          sim.at(13).bookOfOther(199.0, 201.0);
+          EXPECT_EQ(sim.takeTimed(), (Trail{"13 CANCELED 1", "13 CANCELED 2", "13 CANCELED 3", "13 CANCELED 4"}));
+          sim.at(14).quote(feed, 102.0, 103.0);
+          EXPECT_EQ(sim.takeTimed(), Trail{"14 ACCEPTED 5"});
+        });
+  }
+}
+
+// It was due while the venue was down already, so the venue does not have it.
+TEST(DelayedRequestStandingBook, AnOutageInsideAnotherDoesNotCancelWhatIsStillOnItsWay)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.outage(OutageType::Total, 4, 8);
+        sim.outage(OutageType::Total, 6, 10, OnOutage::CANCEL_ALL);
+        sim.stand();
+        sim.send(market(1, Side::BUY, 1.0));  // due at 5
+        sim.at(11).quote(feed, 102.0, 103.0);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"11 ACCEPTED 1", "11 FILLED 1 1@103 taker"}));
+      });
+}
+
+// The callback finds the outage and what it ends, while order 2 is still to
+// come in.
+TEST(DelayedRequestStandingBook, AnOutageFoundInACallbackEndsNoOrderThatIsStillComingIn)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.exec.setVenueAvailability(&sim.venue);
+        sim.venue.scheduleOutageEx(6, 6, OutageType::Total, OnOutage::EXPIRE_GTC_AFTER, 1, 1.0);
+        sim.stand();
+        sim.send(limit(1, Side::BUY, 1.0, 90.0));
+        sim.send(limit(2, Side::BUY, 1.0, 91.0));
+        sim.on("ACCEPTED 1", [&]
+               { sim.exec.submitOrder(limit(3, Side::BUY, 1.0, 92.0)); });
+        sim.rise(feed);
+        EXPECT_EQ(sim.trailOf(2), (Trail{"ACCEPTED 2", "CANCELED 2"}));
+      });
 }
 
 TEST(DelayedRequestStandingBook, ABookBetweenTwoOutagesStandsUntilTheSecond)
@@ -1261,6 +1675,40 @@ TEST(DelayedRequestStandingBook, ABookBetweenTwoOutagesStandsUntilTheSecond)
         EXPECT_EQ(sim.takeTimed(), (Trail{"14 ACCEPTED 1", "14 FILLED 1 1@103 taker",
                                           "14 ACCEPTED 2", "14 FILLED 2 1@106 taker"}));
       });
+}
+
+// The record of 9 brings the outage of 6 to 7 with it, and first carries out what
+// was due by 6. The callback feeds a book of its own.
+TEST(DelayedRequestStandingBook, ABookFedAsTheVenueGoesDownDoesNotBringTheOldBookBack)
+{
+  for (const bool sameSymbol : {true, false})
+  {
+    SCOPED_TRACE(sameSymbol ? "the same symbol" : "another symbol");
+    onEveryBookFeed(
+        [sameSymbol](DelayedSimulator& sim, Feed feed)
+        {
+          sim.outage(OutageType::Total, 6, 7);
+          sim.stand();
+          sim.send(market(1, Side::BUY, 1.0));  // due at 5
+          sim.send(market(2, Side::BUY, 1.0));  // due at 5
+          sim.latency(5);
+          sim.send(market(3, Side::BUY, 1.0));  // due at 8
+          sim.strategy = [&](const OrderEvent& ev)
+          {
+            if (ev.status == OrderEventStatus::FILLED && ev.order.id == 1)
+            {
+              sameSymbol ? sim.quote(feed, 104.0, 105.0) : sim.bookOfOther(199.0, 201.0);
+            }
+          };
+          sim.at(kRecord).bookOfOther(189.0, 191.0);
+          EXPECT_EQ(lastOf(sim, 1), "FILLED 1 1@101 taker");
+          EXPECT_EQ(lastOf(sim, 2), "FILLED 2 1@101 taker");
+          EXPECT_EQ(lastOf(sim, 3), sameSymbol ? "FILLED 3 1@105 taker" : "");
+          sim.at(10).quote(feed, 105.0, 106.0);
+          EXPECT_EQ(lastOf(sim, 3),
+                    sameSymbol ? "FILLED 3 1@105 taker" : "FILLED 3 1@106 taker");
+        });
+  }
 }
 
 // === Outages of a part of the venue ===
@@ -3989,6 +4437,20 @@ TEST(DelayedRequestStandingBook, AnInstantOrderThatWaitsForTheNextEventMeetsTheN
           const SimulatedExecutor::NextEventScope window(sim.exec);
           sim.exec.submitOrder(market(1, Side::BUY, 1.0));
         }
+        sim.take();
+        sim.rise(feed);
+        EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 1", "9 FILLED 1 1@103 taker"}));
+      });
+}
+
+// It was at the venue from 3 on, in time for its deadline.
+TEST(DelayedRequestStandingBook, AnInstantOrderWhoseDeadlineIsBeforeTheNextEventMeetsTheNewBook)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.stand();
+        sim.at(kSent).sendForTheNextEvent(goodTill(limit(1, Side::BUY, 1.0, 110.0), 8));
         sim.take();
         sim.rise(feed);
         EXPECT_EQ(sim.takeTimed(), (Trail{"9 ACCEPTED 1", "9 FILLED 1 1@103 taker"}));

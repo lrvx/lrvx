@@ -15692,10 +15692,12 @@ Take a market order that is due at 5 ms, and a book that has asked 101 since 3 m
 | a book at 9 ms that asks 103 | 101, from the same book: the order comes in before it is replaced |
 | a book at exactly 5 ms that asks 103 | 103, from the new book |
 
+If earlier orders have already taken everything that side of the book shows, a market order pays the price of the last trade. When a trade brings the order in, that is the trade itself, not the last one from before 5 ms.
+
 Two things have no standing book to offer:
 
 - **A tape without books.** A trade is over the moment it is printed. The order meets the first trade at its time or later. If a record of another symbol comes in before that trade, the order comes in with it and takes the last price of its own symbol.
-- **An outage that takes the venue down.** The book from before the outage says nothing about the market after it. An order due after the outage began waits for the first book after it.
+- **An outage that takes the venue down.** The book from before the outage says nothing about the market after it. An order due after the outage began waits for the first book of its symbol after it, and so does a change of an order's price or size. A bar of the symbol will do as well, at its own price; a trade or a record of another symbol will not, so on a tape that shows no book after the outage the order never comes in. A cancel needs no price and goes through with the first record, unless an earlier request about the same order is still waiting.
 
 The time between books is still a limit on how fine a latency can be: on a tape that has nothing but a book snapshot every 100 ms, orders with 5 ms and with 50 ms of latency meet the same book.
 

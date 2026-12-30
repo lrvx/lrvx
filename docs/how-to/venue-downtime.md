@@ -40,6 +40,12 @@ run starts and however often it asks.
   trailing stop starts from the last trade, as at any other time: the
   event itself when it is a trade or a bar, and the last one before the
   outage when it is a book update.
+- With a [latency model](backtest-with-latency.md), an order that is due
+  after the outage began waits for the first book or bar of its symbol
+  after the outage, and not just for the first event. If its time in
+  force runs out before that, it expires without a fill. If another
+  outage begins while it waits, the on-open-orders policy of that outage
+  applies to it as to any order the venue holds.
 - A request about an order waits behind an earlier one about the same
   order. What a strategy sends from a callback of a request being sent
   on goes behind the ones still waiting.

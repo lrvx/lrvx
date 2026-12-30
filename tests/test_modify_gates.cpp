@@ -2545,22 +2545,35 @@ class TradesReader : public lrvx::replay::IMultiSegmentReader
 {
  public:
   // {price, quantity}, each a sell into the bid. A book comes first that shows
-  // nothing at the prices they trade at: an order there is next in line.
-  TradesReader(SymbolId symbol, const std::vector<std::pair<double, double>>& trades)
+  // nothing at the prices they trade at: an order there is next in line. Right
+  // before each trade of `bookBefore` comes an empty one.
+  TradesReader(SymbolId symbol, const std::vector<std::pair<double, double>>& trades,
+               const std::set<size_t>& bookBefore = {})
   {
-    lrvx::replay::ReplayEvent book{};
-    book.type = lrvx::replay::EventType::BookSnapshot;
-    book.timestamp_ns = 1;
-    book.book_header.symbol_id = symbol;
-    book.book_header.exchange_ts_ns = book.timestamp_ns;
-    book.bids = {{Price::fromDouble(1.0).raw(), Quantity::fromDouble(1.0).raw()}};
-    book.asks = {{Price::fromDouble(1000.0).raw(), Quantity::fromDouble(1.0).raw()}};
-    _events.push_back(book);
-    for (const auto& [price, qty] : trades)
+    const auto addBook = [&](int64_t atNs)
     {
+      lrvx::replay::ReplayEvent book{};
+      book.type = lrvx::replay::EventType::BookSnapshot;
+      book.timestamp_ns = atNs;
+      book.book_header.symbol_id = symbol;
+      book.book_header.exchange_ts_ns = atNs;
+      return &_events.emplace_back(book);
+    };
+    lrvx::replay::ReplayEvent* const first = addBook(1);
+    first->bids = {{Price::fromDouble(1.0).raw(), Quantity::fromDouble(1.0).raw()}};
+    first->asks = {{Price::fromDouble(1000.0).raw(), Quantity::fromDouble(1.0).raw()}};
+    int64_t atNs = 0;
+    for (size_t trade = 0; trade < trades.size(); ++trade)
+    {
+      const auto& [price, qty] = trades[trade];
+      atNs += 1'000'000;
+      if (bookBefore.contains(trade))
+      {
+        addBook(atNs);
+      }
       lrvx::replay::ReplayEvent ev{};
       ev.type = lrvx::replay::EventType::Trade;
-      ev.timestamp_ns = static_cast<int64_t>(_events.size()) * 1'000'000;
+      ev.timestamp_ns = atNs;
       ev.trade.symbol_id = symbol;
       ev.trade.price_raw = Price::fromDouble(price).raw();
       ev.trade.qty_raw = Quantity::fromDouble(qty).raw();
@@ -5491,7 +5504,15 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       }
       _stepping = false;
     };
-    TradesReader reader(_symbol, _trades);
+    // An outage of the whole venue takes the book.
+    for (size_t i = 1; i < trades; ++i)
+    {
+      if (_reach[i] != Reach::Nothing && _reach[i - 1] == Reach::Nothing)
+      {
+        _comesWithABook.insert(i);
+      }
+    }
+    TradesReader reader(_symbol, _trades, _comesWithABook);
     _runner.run(reader);
     return _wrong.str().empty() ? "" : _steps.str() + "\n =>" + _wrong.str();
   }
@@ -5748,6 +5769,14 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
 
   double market() const { return _trades[_met].first; }
 
+  // The last trade the venue has seen. What waited for a book comes in before
+  // the trade that follows it.
+  double lastTrade() const
+  {
+    const bool isBeforeTheTrade = _comesWithABook.contains(_met) && !_isMatched;
+    return _reach[_met] == Reach::Nothing || isBeforeTheTrade ? _lastSeen : market();
+  }
+
   // ── What the venue does by itself ──
 
   // The venue sees a trade, unless it is down.
@@ -5770,6 +5799,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     _isToCancelAll = _cancelsAllAt.contains(trade);
     _met = trade;
     _isMatched = false;
+    _seenBefore = _lastSeen;
     _arrived = 0;
     if (_wrong.str().empty())
     {
@@ -5956,7 +5986,11 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     if (Line* line = movedByTheMarket(id))
     {
       const bool isAbove = (line->type == OrderType::TAKE_PROFIT_MARKET) == (line->side == Side::SELL);
-      if (line->type == OrderType::LIMIT || (isAbove ? market() < line->price : market() > line->price))
+      const auto isReachedBy = [&](double price)
+      { return isAbove ? price >= line->price : price <= line->price; };
+      // The book that comes before a trade triggers by the last trade before it.
+      const bool isReached = isReachedBy(market()) || (_comesWithABook.contains(_met) && isReachedBy(_seenBefore));
+      if (line->type == OrderType::LIMIT || !isReached)
       {
         _wrong << " the trigger is at " << line->price;
       }
@@ -6068,7 +6102,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     _arrived = id;
     if (line.type == OrderType::TRAILING_STOP && _venue != Venue::CustomExecutor)
     {
-      line.price = (_reach[_met] == Reach::Nothing ? _lastSeen : market()) - (line.side == Side::SELL ? 1 : -1) * line.trailing;
+      line.price = lastTrade() - (line.side == Side::SELL ? 1 : -1) * line.trailing;
     }
   }
 
@@ -6539,7 +6573,8 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
   size_t _cancelTakes{0};
   size_t _next{0};  // the first trade the strategy has not seen
   size_t _met{std::numeric_limits<size_t>::max()};
-  double _lastSeen{kMarket};  // by the venue
+  double _lastSeen{kMarket};    // by the venue
+  double _seenBefore{kMarket};  // as the trade that was met came
   bool _stepping{false};
   bool _isInAnEvent{false};
   AttachedGates _gates;
@@ -6551,11 +6586,12 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
   std::deque<Request> _fromEvents;
   std::deque<Answer> _answers;  // to come, before anything else is done
   size_t _together{0};
-  OrderId _entering{0};        // is in once its ACCEPTED is over
-  OrderId _arrived{0};         // the last one that came in or was moved
-  bool _isStillUp{false};      // for what is due before the outage starts
-  bool _isToCancelAll{false};  // as the outage starts
-  bool _isMatched{false};      // against the trade that was met
+  OrderId _entering{0};              // is in once its ACCEPTED is over
+  OrderId _arrived{0};               // the last one that came in or was moved
+  std::set<size_t> _comesWithABook;  // the first trades after an outage of it all
+  bool _isStillUp{false};            // for what is due before the outage starts
+  bool _isToCancelAll{false};        // as the outage starts
+  bool _isMatched{false};            // against the trade that was met
   std::vector<OrderId> _ids;
   std::vector<std::string> _drops;
   std::ostringstream _steps;

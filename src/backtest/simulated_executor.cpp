@@ -349,7 +349,7 @@ void SimulatedExecutor::reset()
   _marketStatesFlat.fill(MarketState{});
   _marketStatesOverflow.clear();
   _waitingRecords.clear();
-  _booksLostBeforeNs = std::numeric_limits<int64_t>::min();
+  _bookLosses.clear();
   _wentDownNs = std::numeric_limits<int64_t>::min();
   _pendingCancels.clear();
   _pendingReplaces.clear();
@@ -2088,14 +2088,25 @@ void SimulatedExecutor::settleWaiting(int64_t atNs)
   }
 }
 
+int64_t SimulatedExecutor::bookLostAt(SymbolId symbol)
+{
+  if (_bookLosses.empty())
+  {
+    return std::numeric_limits<int64_t>::max();
+  }
+  const MarketState& state = getMarketState(symbol);
+  const auto loss =
+      std::ranges::upper_bound(_bookLosses, state.bookNs, {}, &BookLoss::beforeNs);
+  return state.touch != TouchSource::BOOK || loss == _bookLosses.end()
+             ? std::numeric_limits<int64_t>::max()
+             : loss->metUntilNs;
+}
+
 int64_t SimulatedExecutor::standsUntil(SymbolId symbol, int64_t nextNs)
 {
-  const MarketState& state = getMarketState(symbol);
-  if (state.touch != TouchSource::BOOK)
-  {
-    return std::numeric_limits<int64_t>::min();
-  }
-  return state.bookNs >= _booksLostBeforeNs ? nextNs - 1 : _wentDownNs;
+  return getMarketState(symbol).touch == TouchSource::BOOK
+             ? std::min(bookLostAt(symbol), nextNs - 1)
+             : std::numeric_limits<int64_t>::min();
 }
 
 void SimulatedExecutor::takeWaitingRecords()
@@ -2173,28 +2184,47 @@ bool SimulatedExecutor::catchUp()
 }
 
 std::vector<std::pair<int64_t, uint64_t>> SimulatedExecutor::dueRequests(int64_t untilNs,
-                                                                         bool beforeEvent) const
+                                                                         bool beforeEvent)
 {
   std::vector<std::pair<int64_t, uint64_t>> due;
-  const auto collect = [&](const auto& ack)
-  {
-    if (ack.ackAtNs <= untilNs && !(beforeEvent && ack.forNextEvent))
-    {
-      due.emplace_back(ack.ackAtNs, ack.seq);
-    }
-  };
-  const auto collectAbout = [&](const auto& ack)
+  const auto place = [](const auto& ack)
+  { return std::pair{ack.ackAtNs, ack.seq}; };
+  const auto isDue = [&](const auto& ack)
+  { return ack.ackAtNs <= untilNs && !(beforeEvent && ack.forNextEvent); };
+  const auto submissionWaits = [&](const PendingSubmission& submission)
+  { return (beforeEvent && submission.forNextEvent) || waitsForBook(submission); };
+  // A request does not overtake an earlier one about the same order.
+  const auto waitsBehind = [&](const auto& ack)
   {
     const PendingSubmission* inFlight =
-        beforeEvent && ack.ackAtNs <= untilNs ? findInFlight(ack.orderId) : nullptr;
-    if (inFlight == nullptr || !inFlight->forNextEvent)
-    {
-      collect(ack);
-    }
+        beforeEvent || !_bookLosses.empty() ? findInFlight(ack.orderId) : nullptr;
+    return (inFlight != nullptr && submissionWaits(*inFlight)) ||
+           (!_bookLosses.empty() &&
+            std::ranges::any_of(_pendingReplaces, [&](const PendingReplace& earlier)
+                                { return earlier.orderId == ack.orderId &&
+                                         place(earlier) < place(ack) && waitsForBook(earlier); }));
   };
-  std::ranges::for_each(_pendingSubmissions, collect);
-  std::ranges::for_each(_pendingCancels, collectAbout);
-  std::ranges::for_each(_pendingReplaces, collectAbout);
+  for (const PendingSubmission& submission : _pendingSubmissions)
+  {
+    if (isDue(submission) && !submissionWaits(submission))
+    {
+      due.push_back(place(submission));
+    }
+  }
+  for (const PendingCancel& cancel : _pendingCancels)
+  {
+    if (isDue(cancel) && !waitsBehind(cancel))
+    {
+      due.push_back(place(cancel));
+    }
+  }
+  for (const PendingReplace& replace : _pendingReplaces)
+  {
+    if (isDue(replace) && !waitsForBook(replace) && !waitsBehind(replace))
+    {
+      due.push_back(place(replace));
+    }
+  }
   std::ranges::sort(due);
   return due;
 }
@@ -2228,9 +2258,14 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
       acks.erase(it);
       return ack;
     };
+    // One that had no book to meet when it was due arrives with the first.
+    const auto arrivedNs = [&](const auto& ack, SymbolId symbol)
+    {
+      return ack.forNextEvent ? ack.ackAtNs : std::max(ack.ackAtNs, getMarketState(symbol).bookNs);
+    };
     if (const auto submission = take(_pendingSubmissions))
     {
-      finishSubmission(submission->order, ackAtNs);
+      finishSubmission(submission->order, arrivedNs(*submission, submission->order.symbol));
     }
     else if (const auto cancel = take(_pendingCancels))
     {
@@ -2239,8 +2274,9 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
         finishOrder(*live, OrderEventStatus::CANCELED);
       }
     }
-    else if (const auto replace = take(_pendingReplaces))
+    else if (auto replace = take(_pendingReplaces))
     {
+      replace->ackAtNs = arrivedNs(*replace, replace->newOrder.symbol);
       applyReplace(*replace, /*acknowledged=*/true);
     }
   }
@@ -2702,8 +2738,21 @@ bool SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook*
   // Requests that wait go out after all of this.
   const InTurn turn{_inTurn};
   const uint64_t resetsBefore = _resets;
-  const auto loseBooks = [&](int64_t beforeNs)
-  { _booksLostBeforeNs = std::max(_booksLostBeforeNs, beforeNs); };
+  const auto loseBooks = [&](int64_t atNs, bool begins)
+  {
+    if (!_bookLosses.empty() && _bookLosses.back().beforeNs >= atNs)
+    {
+      return;
+    }
+    if (begins || _bookLosses.empty())
+    {
+      _bookLosses.push_back(
+          {.beforeNs = atNs, .metUntilNs = begins ? atNs : std::numeric_limits<int64_t>::min()});
+      return;
+    }
+    // It goes on, or was declared late. What was due by `metUntilNs` is long in.
+    _bookLosses.back().beforeNs = atNs;
+  };
   const auto keepLevels = [&]
   {
     if (arriving != nullptr)
@@ -2717,7 +2766,7 @@ bool SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook*
         outage != nullptr && outage->takesVenueDown())
     {
       const VenueAvailability::Outage active = *outage;
-      loseBooks(atNs);
+      loseBooks(atNs, /*begins=*/false);
       applyOutagePolicy(active, std::min(now, active.endNs), begins);
     }
   };
@@ -2737,14 +2786,18 @@ bool SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook*
         continue;
       }
       keepLevels();
-      loseBooks(change.atNs);
       if (change.starts && _venue->isUp(change.atNs - 1))
       {
         _wentDownNs = change.atNs;
+        loseBooks(change.atNs, /*begins=*/true);
         if (!carryOutDue(change.atNs))
         {
           return false;
         }
+      }
+      else
+      {
+        loseBooks(change.atNs, /*begins=*/false);
       }
       applyOutagePolicy(change.outage, std::min(now, change.outage.endNs), change.starts);
       if (_resets != resetsBefore)
@@ -2773,13 +2826,19 @@ void SimulatedExecutor::applyOutagePolicy(const VenueAvailability::Outage& outag
   const auto collect = [&](const Order& order)
   {
     const int64_t createdNs = lrvxNsToUnixNs(order.createdAt.time_since_epoch().count());
-    if (cancelsAll || untilNs - createdNs >= outage.gtcTtlNs)
+    const bool ends = cancelsAll || untilNs - createdNs >= outage.gtcTtlNs;
+    if (ends)
     {
       dropped.push_back(order);
     }
+    return ends;
   };
   std::ranges::for_each(_pending_orders, collect);
   std::ranges::for_each(_conditional_orders, collect);
+  // The venue has those too that came after an outage before this one and still
+  // wait for a book.
+  std::erase_if(_pendingSubmissions, [&](const PendingSubmission& submission)
+                { return waitsForBook(submission) && submission.ackAtNs <= _wentDownNs && collect(submission.order); });
   finishOrders(dropped, OrderEventStatus::CANCELED);
 }
 

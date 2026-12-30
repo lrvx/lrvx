@@ -845,10 +845,23 @@ class SimulatedExecutor : public IOrderExecutor
   // that is.
   void deliverAcks(int64_t untilNs, bool beforeEvent = false);
   // Due time and `seq` of what deliverAcks would carry out, in that order.
-  std::vector<std::pair<int64_t, uint64_t>> dueRequests(int64_t untilNs, bool beforeEvent) const;
+  // An order or a new price that is due after its symbol lost the book waits for
+  // the next one, and so do the later requests about that order.
+  std::vector<std::pair<int64_t, uint64_t>> dueRequests(int64_t untilNs, bool beforeEvent);
   bool requestsOnTheirWay() const
   {
     return !_pendingSubmissions.empty() || !_pendingCancels.empty() || !_pendingReplaces.empty();
+  }
+  // When an outage took the book `symbol` has, max() if none did.
+  int64_t bookLostAt(SymbolId symbol);
+  // It is due after that, and no other book has come since.
+  bool waitsForBook(const PendingSubmission& submission)
+  {
+    return !submission.forNextEvent && submission.ackAtNs > bookLostAt(submission.order.symbol);
+  }
+  bool waitsForBook(const PendingReplace& replace)
+  {
+    return !replace.forNextEvent && replace.ackAtNs > bookLostAt(replace.newOrder.symbol);
   }
   // A request due by then meets the book `symbol` has now, and not the one
   // that comes at `nextNs`.
@@ -950,11 +963,15 @@ class SimulatedExecutor : public IOrderExecutor
   std::unordered_map<SymbolId, DepthLadder> _ladders;
   // On one side of a symbol in the order they trade.
   std::vector<Leftover> _leftovers;
-  // The books from before this time are lost to an outage that took the venue
-  // down.
-  int64_t _booksLostBeforeNs{std::numeric_limits<int64_t>::min()};
-  // When the last of those outages began. What was due by then still meets
-  // the lost books.
+  // An outage took the venue down: the books from before `beforeNs` are lost,
+  // and only what was due by `metUntilNs` still meets them.
+  struct BookLoss
+  {
+    int64_t beforeNs;
+    int64_t metUntilNs;
+  };
+  std::vector<BookLoss> _bookLosses;  // by time
+  // When the last of those outages began.
   int64_t _wentDownNs{std::numeric_limits<int64_t>::min()};
   // A book update that found requests due before it, and behind it what their
   // callbacks feed, in the order it comes. Whoever takes one takes them all, so
