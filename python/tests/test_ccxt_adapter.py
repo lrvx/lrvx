@@ -107,7 +107,7 @@ class FakeCcxtExchange:
     async def watch_bids_asks(self, symbols):
         return await self._bbo_q.get()
 
-    async def watch_orders(self):
+    async def watch_orders(self, symbol=None, since=None, limit=None, params=None):
         return await self._orders_q.get()
 
     async def fetch_balance(self):
