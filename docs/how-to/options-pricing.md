@@ -100,9 +100,16 @@ amer > euro  # True: the right to exercise early is worth more
 
 `baw_price` is the Barone-Adesi-Whaley closed-form approximation. It is far cheaper
 than a fine tree, so it is the engine to reach for when computing greeks by finite
-differences. An American call whose carry covers the rate (`carry >= rate`) is never
-exercised early, so it returns the European price exactly. So does an American put
-with `rate <= 0` and `carry <= 0`: the strike received earlier earns nothing.
+differences. It returns the European price for calls with `carry >= rate` and
+`carry >= 0`, and for puts with `rate <= 0` and `carry <= 0`. Calls with
+`carry == rate < 0` still use the usual single-boundary formula.
+
+Calls with `rate < carry < 0` and puts with `rate < 0 < carry` can have two
+exercise boundaries. In that case early exercise is optimal only between the
+boundaries. Here `baw_price` returns only a lower bound, the larger of
+the European price and the value of exercising now. The simulator skips
+automatic early exercise in these cases. Use `binomial_price` to model
+both boundaries.
 
 ```python
 amer = lrvx.baw_price(lrvx.OptionType.PUT, spot=100, strike=100, t=1.0, vol=0.30, rate=0.08)
