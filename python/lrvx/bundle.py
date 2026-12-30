@@ -37,6 +37,7 @@ network/exchange-stub bundles land in follow-up work.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -46,11 +47,12 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 
 log = logging.getLogger("lrvx.bundle")
@@ -226,6 +228,11 @@ def _tape_symbol(tape_path: Path, sym: int, symbol_name: str) -> int:
     return tape_ids[0] if tape_ids else sym
 
 
+# Held while a strategy class has other methods: two runs in two threads may
+# share a class that their strategy files import.
+_CLASS_CHANGE = threading.RLock()
+
+
 class _SessionTrace:
     """Writes the trace of a backtest session: the strategy's signals, what
     became of its orders, and the fills.
@@ -257,13 +264,15 @@ class _SessionTrace:
         except Exception as e:
             self.error = e
 
-    def timed(self, strat_cls: type) -> type:
-        """``strat_cls`` that notes when it sends a cancel-all. The events do
+    @contextlib.contextmanager
+    def noting_cancel_alls(self, strat_cls: type) -> Iterator[None]:
+        """Note when a strategy of this class sends a cancel-all. The events do
         not tell: a strategy that answers the end of one order with a
-        cancel-all gets the same ones as if the cancel-all had ended both."""
-        def noting(name: str) -> Any:
-            send = getattr(strat_cls, name)
+        cancel-all gets the same ones as if the cancel-all had ended both.
 
+        The class gets its own methods back at the end. A subclass or an
+        attribute of the strategy would show in what it reads about itself."""
+        def noting(send: Any) -> Any:
             def call(strategy: Any, *args: Any, **kwargs: Any) -> Any:
                 self.fills()
                 self._cancel_alls.append(time.time_ns())
@@ -273,9 +282,19 @@ class _SessionTrace:
                     self._cancel_alls.pop()
             return call
 
-        body = {name: noting(name) for name in ("cancel_all_orders", "emit_cancel_all")}
-        return type(strat_cls.__name__, (strat_cls,),
-                    {"__module__": strat_cls.__module__, **body})
+        names = ("cancel_all_orders", "emit_cancel_all")
+        with _CLASS_CHANGE:
+            own = {name: vars(strat_cls)[name] for name in names if name in vars(strat_cls)}
+            for name in names:
+                setattr(strat_cls, name, noting(getattr(strat_cls, name)))
+            try:
+                yield
+            finally:
+                for name in names:
+                    if name in own:
+                        setattr(strat_cls, name, own[name])
+                    else:
+                        delattr(strat_cls, name)
 
     def next_trade(self, ts_ns: int) -> None:
         self.feed_ts = ts_ns
@@ -385,7 +404,6 @@ def _run_in_backtest_session(
             run_started_ns=time.time_ns(),
         )
     trace = _SessionTrace(rec, runner, sym)
-    runner.set_strategy(_make_strategy(trace.timed(strat_cls), sym))
     counts = {"cancel_count": 0, "modify_count": 0, "reject_count": 0}
 
     class Listener(lrvx.ExecutionListener):
@@ -416,8 +434,6 @@ def _run_in_backtest_session(
                 price=(new.trigger_price if new.order_type in _MODIFY_MOVES_TRIGGER
                        else new.price))
 
-    listener = Listener()
-    runner.add_execution_listener(listener)
     trade_count = 0
 
     def on_trade(ts_ns: int, sym_id: int, price: float, qty: float, side: int) -> None:
@@ -429,9 +445,13 @@ def _run_in_backtest_session(
         trace.fills()
         trade_count += 1
 
-    runner.begin_session(trace.signal)
-    replay_tape(tape_path, on_trade=on_trade)
-    runner.end_session()
+    listener = Listener()
+    with trace.noting_cancel_alls(strat_cls):
+        runner.set_strategy(_make_strategy(strat_cls, sym))
+        runner.add_execution_listener(listener)
+        runner.begin_session(trace.signal)
+        replay_tape(tape_path, on_trade=on_trade)
+        runner.end_session()
     trace.fills(final=True)
     if trace.error is not None:
         raise RuntimeError(

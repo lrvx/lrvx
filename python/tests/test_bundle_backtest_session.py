@@ -12,6 +12,7 @@ strategy heard of none of its fills, and is replayed that way.
 """
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import itertools
 import json
@@ -19,6 +20,7 @@ import os
 import sys
 import tarfile
 import textwrap
+import threading
 import time
 import types
 import warnings
@@ -905,9 +907,35 @@ def test_a_cancel_and_a_modify_name_the_symbol_of_their_order(tmp_path):
         ("limit", [1]), ("modify", [1]), ("cancel", [1]), ("limit", [5])]
 
 
-def test_the_run_does_not_change_the_strategy_it_is_given(tmp_path):
+CANCEL_ALL_ON_THE_SECOND_TRADE = """
+    if self.n == 1: self.limit_buy(90.0, 1.0)
+    elif self.n == 2: self.cancel_all_orders()
+"""
+TWO_ORDERS_THEN_A_CANCEL_ALL_FOR_ONE = ["limit", "SUBMIT", "limit", "SUBMIT", "cancel", "CANCEL",
+                                        "cancel_all", "CANCEL"]
+
+
+def test_the_strategy_finds_its_own_class(tmp_path):
+    """A strategy may look itself up by its class, or refuse to be anything
+    but that class."""
     _, recs = _pack(tmp_path, _source("""
-        if (type(self).__name__, type(self).__module__) != (Strat.__name__, Strat.__module__): return
+        assert type(self) is Strat and SIZES[type(self)] == 2.0
+        assert not Strat.__subclasses__() and set(vars(self)) == {"n", "ids"}
+        self.limit_buy(90.0, SIZES[type(self)])
+    """) + "\n\nSIZES = {Strat: 2.0}\n", [100.0])
+    assert [s["name"] for s in recs["signals"]] == ["limit"]
+
+
+def test_a_strategy_whose_subclasses_need_an_argument_runs(tmp_path):
+    _, recs = _pack(tmp_path, _source(CANCEL_ALL_ON_THE_SECOND_TRADE, more="""
+        def __init_subclass__(cls, *, venue, **kwargs):
+            super().__init_subclass__(**kwargs)
+    """), [100.0, 101.0])
+    assert [s["name"] for s in recs["signals"]] == ["limit", "cancel_all"]
+
+
+def test_a_strategy_with_its_own_cancel_all_runs_that(tmp_path):
+    _, recs = _pack(tmp_path, _source("""
         if self.cancel_all_orders() == "done": self.limit_buy(90.0, 1.0)
     """, more="""
         def cancel_all_orders(self):
@@ -915,6 +943,78 @@ def test_the_run_does_not_change_the_strategy_it_is_given(tmp_path):
             return "done"
     """), [100.0])
     assert [s["name"] for s in recs["signals"]] == ["cancel_all", "limit"]
+
+
+@pytest.mark.parametrize("keep, slots, call", [
+    ("", '__slots__ = ("n", "ids", "clear")', "self.cancel_all_orders()"),
+    ("", '__slots__ = ("n", "ids", "clear")', "self.emit_cancel_all(self.symbols[0])"),
+    ("self.clear = self.cancel_all_orders", "", "self.clear()"),
+], ids=["slots", "slots, emit", "kept in __init__"])
+def test_the_time_of_a_cancel_all_is_noted(tmp_path, clock, keep, slots, call):
+    """The cancel-all answers the end of the first order, so it comes after
+    that order's cancel and before the second one's."""
+    source = _source("""
+        if self.n == 1: self.ids = [self.limit_buy(90.0, 1.0), self.limit_buy(89.0, 1.0)]
+        elif self.n == 2: self.cancel_order(self.ids[0])
+    """, more=f"""
+        def on_order_update(self, ctx, ev):
+            if ev.status == "CANCELED" and ev.order_id == self.ids[0]: {call}
+    """)
+    source = source.replace("        self.n = 0\n", f"        self.n = 0\n        {keep}\n", 1)
+    source = source.replace("class Strat(lrvx.Strategy):\n",
+                            f"class Strat(lrvx.Strategy):\n    {slots}\n", 1)
+    _, recs = _pack(tmp_path, source, [100.0, 101.0, 102.0])
+    assert _brief(recs) == TWO_ORDERS_THEN_A_CANCEL_ALL_FOR_ONE
+
+
+@pytest.fixture
+def shared_class(tmp_path, monkeypatch):
+    """A strategy class in a module that strategy files import, so it is the
+    same class in every run. It has its own ``cancel_all_orders``."""
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "shared_strategies.py").write_text(_source(CANCEL_ALL_ON_THE_SECOND_TRADE, more="""
+        fail = False
+        def cancel_all_orders(self):
+            super().cancel_all_orders()
+    """).replace("        self.n = 0\n", """        self.n = 0
+        if self.fail: raise RuntimeError("no such strategy")
+""", 1))
+    yield importlib.import_module("shared_strategies").Strat
+    del sys.modules["shared_strategies"]
+
+
+def test_a_class_is_as_it_was_after_the_run(tmp_path, shared_class):
+    before = dict(vars(shared_class))
+    source = "from shared_strategies import Strat\n"
+    _pack(tmp_path / "good", source, [100.0, 101.0])
+    assert dict(vars(shared_class)) == before
+
+    shared_class.fail = True
+    with pytest.raises(RuntimeError, match="no such strategy"):
+        _pack(tmp_path / "bad", source, [100.0, 101.0])
+    shared_class.fail = False
+    assert dict(vars(shared_class)) == before
+
+
+def test_a_class_is_as_it_was_after_two_runs_at_once(shared_class):
+    """The second run tries to begin during the first and ends after it."""
+    before = dict(vars(shared_class))
+    first_runs, second_runs, first_ended = (threading.Event() for _ in range(3))
+
+    def second():
+        first_runs.wait()
+        with bundle._SessionTrace(None, None, 1).noting_cancel_alls(shared_class):
+            second_runs.set()
+            first_ended.wait()
+
+    thread = threading.Thread(target=second, daemon=True)
+    thread.start()
+    with bundle._SessionTrace(None, None, 1).noting_cancel_alls(shared_class):
+        first_runs.set()
+        second_runs.wait(timeout=0.2)
+    first_ended.set()
+    thread.join()
+    assert dict(vars(shared_class)) == before
 
 
 @pytest.mark.parametrize("told, kind", [("on_expired", "EXPIRE"), ("on_canceled", "CANCEL")])
