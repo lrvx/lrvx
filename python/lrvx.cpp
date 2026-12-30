@@ -861,6 +861,7 @@ PYBIND11_MODULE(_lrvx, m)
   bindReplay(m);
   lrvx::bindTapeAggregators(m);
   bindSegmentOps(m);
+  lrvx::bindRateLimitPolicy(m);
   bindBacktest(m);
   lrvx::bindWalkForward(m);
   lrvx::bindGridSearch(m);
@@ -869,7 +870,6 @@ PYBIND11_MODULE(_lrvx, m)
   lrvx::bindTapeDiff(m);
   lrvx::bindPortfolioRisk(m);
   lrvx::bindOrderGroup(m);
-  lrvx::bindRateLimitPolicy(m);
   lrvx::bindVenueAvailability(m);
   lrvx::bindFundingSchedule(m);
   lrvx::bindAccount(m);

@@ -16,6 +16,7 @@ using namespace lrvx;
 namespace
 {
 constexpr SymbolId BTC = 1;
+constexpr SymbolId ETH = 2;
 constexpr int64_t SEC = 1'000'000'000LL;
 }  // namespace
 
@@ -135,4 +136,49 @@ TEST(HiddenOrderAttribution, AccumulatesHiddenAcrossMultipleTrades)
   auto snap = est.snapshot(1, 3 * SEC);
   ASSERT_TRUE(snap.has_value());
   EXPECT_NEAR(snap->hiddenVolumeSeen.toDouble(), 1.0, 1e-9);
+}
+
+TEST(HiddenOrderAttribution, HiddenVolumeGoesToTheOrdersAtTheTradeOnly)
+{
+  for (const HiddenOrderPolicy policy :
+       {HiddenOrderPolicy::TrustTradeFlag, HiddenOrderPolicy::InferIfTradeExceedsVisible})
+  {
+    SCOPED_TRACE(static_cast<int>(policy));
+    LiveQueuePositionEstimator est;
+    est.setHiddenOrderPolicy(policy);
+    const Price price = Price::fromDouble(50000.0);
+    const Price below = Price::fromDouble(49999.0);
+    // Too large for the visible part of the trade to fill them.
+    const Quantity qty = Quantity::fromDouble(10.0);
+    const Quantity shown = Quantity::fromDouble(2.0);
+    est.onOrderPlaced(BTC, Side::BUY, price, 1, qty, shown, 1);
+    est.onOrderPlaced(BTC, Side::SELL, price, 2, qty, shown, 2);
+    est.onOrderPlaced(BTC, Side::BUY, below, 3, qty, shown, 3);
+    est.onOrderPlaced(ETH, Side::BUY, price, 4, qty, shown, 4);
+
+    est.onTradeWithFlag(BTC, price, Quantity::fromDouble(5.0), 1 * SEC, /*isHidden=*/true);
+
+    const Quantity hidden =
+        Quantity::fromDouble(policy == HiddenOrderPolicy::TrustTradeFlag ? 5.0 : 3.0);
+    EXPECT_EQ(est.snapshot(1)->hiddenVolumeSeen, hidden);
+    EXPECT_EQ(est.snapshot(1)->lastUpdateNs, 1 * SEC);
+    EXPECT_EQ(est.snapshot(2)->hiddenVolumeSeen, hidden);
+    EXPECT_EQ(est.snapshot(2)->lastUpdateNs, 1 * SEC);
+    EXPECT_EQ(est.snapshot(3)->hiddenVolumeSeen, Quantity{});
+    EXPECT_EQ(est.snapshot(3)->lastUpdateNs, 3);
+    EXPECT_EQ(est.snapshot(4)->hiddenVolumeSeen, Quantity{});
+    EXPECT_EQ(est.snapshot(4)->lastUpdateNs, 4);
+  }
+}
+
+TEST(HiddenOrderAttribution, AHiddenTradeNeverFillsTheOrder)
+{
+  LiveQueuePositionEstimator est;
+  est.setHiddenOrderPolicy(HiddenOrderPolicy::TrustTradeFlag);
+  const Price price = Price::fromDouble(50000.0);
+  est.onOrderPlaced(BTC, Side::BUY, price, 1, Quantity::fromDouble(0.5), Quantity::fromDouble(2.0),
+                    0);
+  est.onTradeWithFlag(BTC, price, Quantity::fromDouble(100.0), 1 * SEC, /*isHidden=*/true);
+  EXPECT_EQ(est.trackedOrderCount(), 1u);
+  EXPECT_EQ(est.snapshot(1)->hiddenVolumeSeen, Quantity::fromDouble(100.0));
 }

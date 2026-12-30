@@ -41,6 +41,10 @@ inline constexpr const char* kRejectTrailingOffsetOffTick = "trailing_offset_off
 // lotSizeFilter.qtyStep, the lrvx venue's LotSizeViolation).
 inline constexpr const char* kRejectQuantityOffLot = "quantity_off_lot";
 
+// A submit, or a replace to a new id, under the id of another order that is
+// still live.
+inline constexpr const char* kRejectDuplicateOrderId = "duplicate_order_id";
+
 // Why a replace was refused, other than its prices.
 inline constexpr const char* kRejectUnknownOrder = "unknown_order";
 inline constexpr const char* kRejectReplaceChangesType = "replace_changes_order_type";
