@@ -334,7 +334,7 @@ MUTATIONS: list[Mutation] = [
         name="gap-reason-given-value-2",
         why="Gap is renumbered onto Forced's byte value (both compile to 2). Every test "
             "compares the *symbolic* enumerator on both sides, so a bar closed for Forced and "
-            "one closed for Gap become indistinguishable at the byte level (the C ABI, and "
+            "one closed for Gap become indistinguishable at the byte level (in "
             "MmapBarWriter's on-disk format) without a single test noticing",
         file=BAR_H,
         old="""  Threshold = 0,  // Normal close: interval/count/volume reached
