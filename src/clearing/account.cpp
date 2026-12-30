@@ -85,11 +85,11 @@ void Account::closePosition(SymbolId symbol)
     _equity = Volume::fromRaw(checkedAddI64(_equity.raw(), realised));
   }
 
-  _positions.erase(
-      std::remove_if(_positions.begin(), _positions.end(),
-                     [&](const LeveragedPosition& p)
-                     { return p.symbol == symbol; }),
-      _positions.end());
+  if (std::erase_if(_positions, [&](const LeveragedPosition& p)
+                    { return p.symbol == symbol; }) > 0)
+  {
+    _beforeRun.reset();
+  }
 }
 
 int64_t Account::legUnrealisedPnlRaw(const LeveragedPosition& p, Price mark)

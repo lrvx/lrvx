@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -92,6 +93,7 @@ class LiquidationEngine
   void setInsuranceFundCapital(double capital) noexcept
   {
     _insuranceFund = capital;
+    _fundBeforeRun.reset();
   }
   double insuranceFundBalance() const noexcept { return _insuranceFund; }
 
@@ -261,6 +263,8 @@ class LiquidationEngine
   static LiquidationEngine okx_swap();
 
  private:
+  friend class BacktestRunner;
+
   std::vector<MarginTier> _tiers;
   std::vector<LeveragedPosition> _positions;
   double _insuranceFund{0.0};
@@ -334,6 +338,25 @@ class LiquidationEngine
     double pnl{0.0};
   };
   std::unordered_map<const Account*, std::vector<ClosedLegs>> _closedLegs;
+  void noteClosedLeg(const Account& account, SymbolId symbol, bool longs, double pnl);
+  // Shares what the account owes by the legs that lost it.
+  void addDebt(const Account& account, double owed, std::vector<Deficit>& deficits);
+  // The leg to close first, or the number of legs when none can be closed.
+  static size_t worstLeg(const Account& account);
+
+  // The account a BacktestRunner keeps right now. The runner books its fills,
+  // also those of the closing orders; the engine sends the orders, counts them
+  // and pays what the account owes in the end.
+  Account* _runAccount{nullptr};
+  bool _runOrderTraded{false};
+  size_t _runLiquidations{0};
+  Volume _runDebt{};
+  // The fund the last such run started from, for the next one. Gone once the
+  // caller sets the fund.
+  std::optional<double> _fundBeforeRun;
+  void walkRunAccount(LiquidationOutcome& out, std::vector<Deficit>& deficits);
+  // Counts the closing order at its first trade and forgets it when it ended.
+  void followRunOrder(LiquidationOutcome& out);
 
   // One pass of the underwater-detect + liquidate + insurance/ADL
   // pipeline. The mark-impact feedback loop in `onMark` calls this
