@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iomanip>
 #include <iterator>
@@ -574,12 +575,21 @@ class BookLadder
   {
     uint8_t* const mark = marks();
     Quantity* const slot = slots();
-    for (size_t i = 0; i < _width / kBlock; ++i)
+    // Most snapshots fill a few blocks of many.
+    for (size_t i = 0; i < _width / kBlock; i += kMarksAtOnce)
     {
-      if (mark[i] != 0)
+      uint64_t used;
+      std::memcpy(&used, mark + i, kMarksAtOnce);
+      if (used == 0)
       {
-        std::fill_n(slot + i * kBlock, kBlock, Quantity{});
-        mark[i] = 0;
+        continue;
+      }
+      std::memset(mark + i, 0, kMarksAtOnce);
+      for (; used != 0; used &= used - 1)
+      {
+        const size_t byte = static_cast<size_t>(std::countr_zero(used)) / 8;
+        const size_t block = i + (std::endian::native == std::endian::little ? byte : 7 - byte);
+        std::fill_n(slot + block * kBlock, kBlock, Quantity{});
       }
     }
     _best = kMinKey;
@@ -666,6 +676,8 @@ class BookLadder
   static constexpr size_t kWideSlots = std::max<size_t>(kSlots, 32768);
   static constexpr size_t kBlock = std::clamp<size_t>(kSlots / 16, 1, 64);
   static constexpr int kBlockShift = std::countr_zero(kBlock);
+  // clear() looks at so many marks at a time, and a window has no fewer.
+  static constexpr size_t kMarksAtOnce = sizeof(uint64_t);
   // So many far levels are cheaper to search for than a wider window. More of
   // them come from a deep feed, and the next table lasts for a long time.
   static constexpr size_t kFewFarLevels = std::max<size_t>(kSlots / 8, 16);
@@ -1102,7 +1114,7 @@ class BookLadder
   void widen(size_t width)
   {
     ZeroedVector<Quantity> wide(width);
-    ZeroedVector<uint8_t> wideMarks(width / kBlock);
+    ZeroedVector<uint8_t> wideMarks(std::max(width / kBlock, kMarksAtOnce));
     const Quantity* const slot = slots();
     const uint8_t* const mark = marks();
     for (size_t done = 0; done < _width;)
@@ -1130,7 +1142,7 @@ class BookLadder
   // The slots and marks of a window wider than kSlots, which has them in _slots.
   ZeroedVector<Quantity> _wide;
   ZeroedVector<uint8_t> _wideMarks;
-  std::array<uint8_t, kSlots / kBlock> _marks{};
+  std::array<uint8_t, std::max(kSlots / kBlock, kMarksAtOnce)> _marks{};
   alignas(64) std::array<Quantity, kSlots> _slots{};
 };
 
