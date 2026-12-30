@@ -259,7 +259,7 @@ result = lrvx.autocorrelation(closes, window=100, lag=1)
 
 ### `adf(input, max_lag=4, regression='c') -> dict`
 
-Augmented Dickey-Fuller unit-root test. `regression` selects the deterministic terms. Returns `test_stat`, `p_value`, `used_lag`.
+Augmented Dickey-Fuller unit-root test. `regression` selects the deterministic terms. Returns `test_stat`, `p_value`, `used_lag`. The p-value is the asymptotic one of MacKinnon (1994), as in `statsmodels`. Multiplying the series by a number does not change the answer, and with `'c'` or `'ct'` adding one does not either.
 
 ```python
 result = lrvx.adf(spread, max_lag=4)

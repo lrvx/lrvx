@@ -30,5 +30,8 @@ result = lrvx.adf(prices, max_lag=4, regression="c")
 - The series is constant (`var == 0`) or near-constant after rounding.
 - The series has < N unique values where N is the regressor count.
 - `max_lag` is too large for the available variation.
-- Floating-point underflow in the augmented regression — try the same
-  series scaled (e.g. multiply by 1000 and re-test).
+- The series is a straight line, up to rounding, and `regression` is
+  `"c"` or `"ct"`.
+
+The unit of the series is not a cause: very small and very large numbers
+give the same answer as numbers around 1.
