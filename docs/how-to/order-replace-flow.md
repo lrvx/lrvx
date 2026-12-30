@@ -51,8 +51,8 @@ Whether the replacement carries the id of the order or a new one makes no
 difference to its place.
 
 A replacement that crosses the market does what a new order would: it
-fills at the price of the market, as a taker. A post-only one is replaced
-and then cancelled.
+takes what the book shows within its limit, as a taker, and the rest
+waits at its price. A post-only one is replaced and then cancelled.
 
 An order whose submit is not acknowledged yet can be replaced and
 cancelled too. REPLACE_SUBMITTED (PENDING_CANCEL for a cancel) comes at

@@ -1534,7 +1534,7 @@ TEST(LimitOrderFills, WithoutABookAnImmediateOrderFillsInFull)
                });
 }
 
-TEST(LimitOrderFills, OtherTakersFillInFullAtTheDeepestLevelTheyReach)
+TEST(LimitOrderFills, ALimitOrderTakesWhatIsShownAndAMarketOrderFillsInFull)
 {
   onEitherSide(kEveryModel,
                [](SidedSimulator& sim)
@@ -1547,7 +1547,7 @@ TEST(LimitOrderFills, OtherTakersFillInFullAtTheDeepestLevelTheyReach)
                  sim.levels({{99.0, 5.0}}, theirs);
                  sim.exec.submitOrder(market(3, sim.side, 10.0));
                  EXPECT_EQ(without(sim.take(), {"SUBMITTED", "ACCEPTED"}),
-                           (Trail{"FILLED 1 10@101 taker", "FILLED 2 10@102 taker", "FILLED 3 10@102 taker"}));
+                           (Trail{"PARTIALLY_FILLED 1 1@101 taker", "PARTIALLY_FILLED 2 3@101.667 taker", "FILLED 3 10@102 taker"}));
                });
 }
 
@@ -1680,7 +1680,8 @@ TEST(LimitOrderFills, ATriggeredOrderFollowsItsTimeInForce)
   const Simulator::Levels offers{{105.0, 1.0}, {106.0, 2.0}, {107.0, 9.0}};
   const Case cases[] = {
       {"rests", TimeInForce::GTC, 10.0, 106.0, {{107.0, 9.0}}, {}, 10.0},
-      {"fills", TimeInForce::GTC, 10.0, 106.0, offers, {"FILLED 1 10@106 taker"}, 0.0},
+      {"fills in part", TimeInForce::GTC, 10.0, 106.0, offers, {"PARTIALLY_FILLED 1 3@105.667 taker"}, 7.0},
+      {"fills", TimeInForce::GTC, 3.0, 106.0, offers, {"FILLED 1 3@105.667 taker"}, 0.0},
       {"past its limit rests", TimeInForce::GTC, 10.0, 104.5, {{104.0, 9.0}}, {}, 10.0},
 
       {"ioc in part", TimeInForce::IOC, 10.0, 106.0, offers, {"PARTIALLY_FILLED 1 3@105.667 taker", "CANCELED 1"}, 0.0},

@@ -469,6 +469,10 @@ class SimulatedExecutor : public IOrderExecutor
     std::vector<std::pair<int64_t, int64_t>> levels;  // (priceRaw, qtyRaw)
     // The data has said what rests at this price and at every better one.
     int64_t knownToRaw{0};
+    // What our own orders took since the book showed it, best price first.
+    std::vector<std::pair<int64_t, int64_t>> taken{};
+    // The best price as the book showed it.
+    std::optional<int64_t> shownBestRaw{};
   };
   struct DepthLadder
   {
@@ -480,8 +484,12 @@ class SimulatedExecutor : public IOrderExecutor
     {
       bids.levels.clear();
       bids.knownToRaw = kNoBidKnown;
+      bids.taken.clear();
+      bids.shownBestRaw.reset();
       asks.levels.clear();
       asks.knownToRaw = kNoAskKnown;
+      asks.taken.clear();
+      asks.shownBestRaw.reset();
     }
 
    private:
@@ -496,6 +504,20 @@ class SimulatedExecutor : public IOrderExecutor
     Volume notional{};         // sum(price * qty) over the levels consumed
     bool walked{false};        // false when the symbol has no visible ladder
     size_t levels{0};          // price levels the walk took size from
+  };
+
+  // What a limit order left when it took all the book showed within its price.
+  // It waits there while the other side of the book reaches it, and trades
+  // only with size that was not there before.
+  struct Leftover
+  {
+    OrderId orderId;
+    SymbolId symbol;
+    Side side;
+    int64_t priceRaw;
+    int64_t seenRaw;          // the size within its price it has already met
+    int64_t fromBookRaw{0};   // due to it out of the book at hand
+    int64_t fromTradeRaw{0};  // due to it out of the trade at hand
   };
 
   struct PendingReplace
@@ -555,6 +577,10 @@ class SimulatedExecutor : public IOrderExecutor
   // is left. Returns what the walk found.
   LadderWalk consumeLadder(SymbolId symbol, Side side, int64_t qtyRaw,
                            int64_t limitPriceRaw);
+  // The size the last book showed to a taker of `side` at `limitRaw` or
+  // better, with what our own orders took of it. Empty when the book does not
+  // reach that price.
+  std::optional<int64_t> shownWithin(SymbolId symbol, Side side, int64_t limitRaw);
   const SlippageProfile& slippageFor(SymbolId symbol) const;
   // `shownRaw`: what the book showed on the side the order takes.
   int64_t applySlippage(int64_t priceRaw, Side side, SymbolId symbol,
@@ -566,8 +592,9 @@ class SimulatedExecutor : public IOrderExecutor
   // `triggerBoundRaw` (0 = none) is the price that armed a conditional order:
   // its fill may be worse than that price but never better, whatever the
   // market state the trigger happened to be evaluated against says.
-  // Returns whether nothing is left of the order. `order` may name one of the
-  // books; after a fill the caller finds it again by id.
+  // Returns whether nothing is left to do: the order is filled, or its rest is
+  // in the book. `order` may name one of the books; after a fill the caller
+  // finds it again by id.
   bool tryFillOrder(Order& order, int64_t triggerBoundRaw = 0);
   // Whether the price has gone through a resting limit order, which then has
   // traded whatever stood in front of it. `printed`: the trade at hand, if
@@ -581,6 +608,21 @@ class SimulatedExecutor : public IOrderExecutor
   void collectCrossed(SymbolId symbol, std::optional<Price> printed, std::vector<OrderId>& ids);
   void fillCrossed(const std::vector<OrderId>& ids, std::optional<Price> printed);
   void fillCrossed(SymbolId symbol);
+
+  // The order has just come to rest: it is a leftover if the last book reaches
+  // its price.
+  void noteLeftover(const Order& order);
+  bool isLeftover(OrderId orderId) const;
+  // A new book: what it adds within the price of each leftover is due to it.
+  // One it does not reach any more is an ordinary resting order.
+  void measureLeftovers(SymbolId symbol);
+  // A trade is due to the leftovers of `side` it reaches. Returns the size
+  // they leave to the queue.
+  int64_t offerTrade(SymbolId symbol, Side side, Price price, int64_t qtyRaw);
+  // Fills them with what is due, the best price first, then the earliest.
+  // `dueRaw` is fromBookRaw or fromTradeRaw. What they trade out of a book
+  // leaves the ladder.
+  void fillLeftovers(SymbolId symbol, Side side, int64_t Leftover::*dueRaw);
   void processConditionalOrders(SymbolId symbol);
   void updateTrailingStops(SymbolId symbol, Price currentPrice);
   bool checkStopTrigger(const Order& order, const MarketState& state) const;
@@ -811,6 +853,8 @@ class SimulatedExecutor : public IOrderExecutor
   std::vector<std::pair<SymbolId, MarketState>> _marketStatesOverflow;
 
   std::unordered_map<SymbolId, DepthLadder> _ladders;
+  // On one side of a symbol in the order they trade.
+  std::vector<Leftover> _leftovers;
 
   // Orders submitted while a bar-callback window was open, in arrival order,
   // waiting for a bar of their symbol. `createdAt` is when they were sent.
