@@ -274,7 +274,7 @@ inline void bindWalkForward(py::module_& m)
                     { return std::make_unique<PyWalkForwardRunner>(
                           reg, feeRate, initialCapital, mode,
                           trainSize, testSize, step, minTrainSize); }),
-           py::arg("registry"),
+           py::arg("registry").none(false),
            py::arg("fee_rate") = 0.0004,
            py::arg("initial_capital") = 10000.0,
            py::arg("mode") = "anchored",

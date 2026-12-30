@@ -65,7 +65,7 @@ The shape of the snapshot is your call. Pickle, JSON, msgpack, a binary buffer, 
 
 - **Cancel orders.** Working orders and the position stay with the slot. The new strategy reads the position from `self.position()` and gets the events of the orders the old one placed. Cancel in `on_stop` what the new strategy must not inherit.
 - **Replay the past.** Only the events that came during the swap are handed over. If the new strategy needs to "see" the last hour of trades to warm up its indicators, run a brief replay through it before swapping it in.
-- **Validate symbol overlap.** The new strategy is expected to watch the same symbols as the old one. If you need to change the symbol set, tear down and recreate the strategy slot.
+- **Change the symbols.** The slot hears the symbols of its first strategy. A strategy with other symbols, more or fewer, raises [`E_VAL_002`](../errors/E_VAL_002.md), and the old one stays in place; their order does not matter. To add symbols, stop the runner, add a second strategy for them and start it again. To drop some, build a new runner.
 
 ## When to reach for it
 
@@ -76,7 +76,7 @@ The shape of the snapshot is your call. Pickle, JSON, msgpack, a binary buffer, 
 ## When to skip it
 
 - Cold starts. If you can afford a 30-second drop and you already have `on_start` warmup logic, restarting is simpler.
-- Symbol-set changes. Add or remove a strategy slot instead.
+- Symbol-set changes. `replace_strategy` refuses them, see above.
 
 ## See also
 
