@@ -229,11 +229,12 @@ TEST(ValidatorMessages, RepairNamesTheFileInEveryError)
   expectOneErrorNaming(SegmentRepairer(inPlace).repair(empty),
                        "Still wrong after the repair: Cannot read segment header", empty);
 
-  // Not a file at all.
+  // Not a file at all. Linux opens a directory and fails to read it, Windows
+  // does not open it, so only the start of the message is the same.
   const auto notAFile = dir / "directory.lrvx";
   std::filesystem::create_directories(notAFile);
   expectOneErrorNaming(SegmentRepairer(inPlace).repair(notAFile),
-                       "Still wrong after the repair: Cannot read segment header", notAFile);
+                       "Still wrong after the repair: Cannot ", notAFile);
 
   // The backup's name is taken by a directory.
   const auto segment = dir / "segment.lrvx";
