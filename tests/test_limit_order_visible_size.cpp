@@ -1623,6 +1623,47 @@ TEST(LimitOrderVisibleSize, AnIcebergTakesWithItsWholeSizeAndShowsASliceOfTheRes
                });
 }
 
+TEST(LimitOrderVisibleSize, AnIcebergWhoseNextSliceComesLaterTakesNoMoreOfATradeThanItShows)
+{
+  onEitherSide(kInTurn,
+               [](SidedSimulator& sim)
+               {
+                 sim.at(1).exec.setIcebergRefreshLatency(100);
+                 show(sim, kShown);
+                 ASSERT_EQ(send(sim, sim.sliced(1, 12.0, 1.0, 101.0)),
+                           (Trail{"PARTIALLY_FILLED 1 2@100 taker"}));
+                 sim.rest(sim.order(2, 3.0, 99.0));
+                 sim.print(99.0, 3.0);
+                 EXPECT_EQ(sim.take(),
+                           (Trail{"PARTIALLY_FILLED 1 1@101 maker", "PARTIALLY_FILLED 2 2@99 maker"}));
+                 // Nothing of order 1 is shown until its next slice comes.
+                 sim.at(50).print(99.0, 1.0);
+                 EXPECT_EQ(sim.take(), (Trail{"FILLED 2 1@99 maker"}));
+                 EXPECT_EQ(sim.left(1), 9.0);
+                 sim.at(200).print(99.0, 5.0);
+                 EXPECT_EQ(sim.take(), (Trail{"PARTIALLY_FILLED 1 1@101 maker"}));
+                 EXPECT_EQ(sim.left(1), 8.0);
+               });
+  onEitherSide(kInTurn,
+               [](SidedSimulator& sim)
+               {
+                 SCOPED_TRACE("less of the position is left than the slice shows");
+                 sim.at(1).exec.setIcebergRefreshLatency(100);
+                 show(sim, kShown);
+                 sim.exec.submitOrder(market(9, otherSide(sim), 6.0));
+                 sim.take();
+                 Order exit = sim.sliced(1, 6.0, 2.0, 101.0);
+                 exit.flags.reduceOnly = 1;
+                 ASSERT_EQ(send(sim, exit), (Trail{"PARTIALLY_FILLED 1 2@100 taker"}));
+                 ASSERT_EQ(send(sim, market(3, sim.side, 3.0)), (Trail{"FILLED 3 3@102 taker"}));
+                 sim.rest(sim.order(2, 5.0, 99.0));
+                 sim.print(99.0, 3.0);
+                 EXPECT_EQ(sim.take(),
+                           (Trail{"PARTIALLY_FILLED 1 1@101 maker", "CANCELED 1",
+                                  "PARTIALLY_FILLED 2 2@99 maker"}));
+               });
+}
+
 // === Requests from inside the fill ===
 
 TEST(LimitOrderVisibleSize, TheFillOfTheArrivalCancelsTheRest)

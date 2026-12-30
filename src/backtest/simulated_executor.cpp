@@ -3537,12 +3537,17 @@ int64_t SimulatedExecutor::offerTrade(SymbolId symbol, Side side, Price price, i
     if (reached(rest))
     {
       rest.fromTradeRaw = addSaturating(rest.fromTradeRaw, qtyRaw);
-      leftRaw -= std::min(leftRaw, tradableRaw(*findPendingOrder(rest.orderId)));
+      const Order& order = *findPendingOrder(rest.orderId);
+      const auto iceberg = _iceberg.find(rest.orderId);
+      const bool showsOneSlice = iceberg != _iceberg.end() && iceberg->second.refreshLatencyNs > 0;
+      const int64_t takesRaw =
+          showsOneSlice ? std::min(tradableRaw(order), exposedRaw(order)) : tradableRaw(order);
+      leftRaw -= std::min(leftRaw, takesRaw);
     }
   }
   if (leftRaw > 0)
   {
-    // Each of them trades to its end, so the queue has nothing to give it.
+    // Each of them trades all it shows, so the queue has nothing to give it.
     for (const Leftover& rest : _leftovers)
     {
       if (reached(rest))
