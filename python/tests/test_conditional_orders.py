@@ -1,7 +1,7 @@
 """Conditional orders through the Python SimulatedExecutor binding.
 
 submit_order accepts stop_market / stop_limit / tp_market / tp_limit /
-trailing_stop -- the names order_type_names.hpp defines -- and the
+trailing_stop -- the names order_type_names.h defines -- and the
 trigger must actually reach
 Order::triggerPrice (respectively trailingOffset / trailingCallbackRate)
 on the C++ side. Before the fix the binding dropped the trigger: a BUY

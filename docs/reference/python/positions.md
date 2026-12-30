@@ -154,12 +154,14 @@ tracker = lrvx.OrderTracker()
 
 ### Methods
 
-#### `on_submitted(order_id, exchange_order_id, client_order_id="") -> bool`
+#### `on_submitted(order_id, exchange_order_id, client_order_id="", *, quantity) -> bool`
 
-Record an order submission.
+Record an order submission. `quantity` is the size of the order: the status is
+`"partially_filled"` until the fills reach it, then `"filled"`. A quantity that is not
+positive raises `ValueError`.
 
 ```python
-tracker.on_submitted(order_id=1, exchange_order_id="EX-12345")
+tracker.on_submitted(order_id=1, exchange_order_id="EX-12345", quantity=0.5)
 ```
 
 #### `on_filled(order_id, fill_quantity) -> bool`
@@ -184,6 +186,7 @@ Get order state.
 | `exchange_order_id` | `str` | Exchange-assigned ID |
 | `client_order_id` | `str` | Client-assigned ID |
 | `status` | `str` | Current status (see below) |
+| `quantity` | `float` | Quantity of the order |
 | `filled` | `float` | Filled quantity |
 | `is_terminal` | `bool` | Whether order is in a terminal state |
 

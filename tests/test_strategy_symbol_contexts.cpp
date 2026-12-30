@@ -1803,6 +1803,48 @@ TEST(StrategySymbolContexts, AVenueTickReplacesTheBookAndNothingElse)
   }
 }
 
+// On both sides of the border between the two kinds of storage.
+TEST(StrategySymbolContexts, ASubscribedSymbolCarriesItsRegisteredNameForGood)
+{
+  auto registry = registryOf(300);
+  const std::vector<SymbolId> syms = {300, 1, 255, 256};
+  ProbeStrategy strategy(syms, *registry);
+  const auto expectNames = [&](const std::string& when)
+  {
+    for (SymbolId sym : syms)
+    {
+      EXPECT_EQ(strategy.ctx(sym).symbolName, "SYM" + std::to_string(sym)) << when;
+    }
+  };
+  expectNames("from the start");
+
+  for (SymbolId sym : syms)
+  {
+    ASSERT_EQ(registry->applyVenueTick(sym, px(0.5)).outcome, VenueTickOutcome::Applied);
+    sendOneOfEach(strategy, sym, px(100.0), px(101.0));
+  }
+  expectNames("after events and a venue tick");
+
+  strategy.resetMarketState();
+  expectNames("after a reset of the strategy");
+
+  for (SymbolId sym : syms)
+  {
+    strategy.ctx(sym).reset();
+  }
+  expectNames("after a reset of the contexts");
+}
+
+TEST(StrategySymbolContexts, AnUnsubscribedSymbolHasNoNameInItsContext)
+{
+  auto registry = registryOf(300);
+  ProbeStrategy strategy({1}, *registry);
+  for (SymbolId sym : {2u, 300u})
+  {
+    EXPECT_EQ(strategy.ctx(sym).symbolName, "") << "symbol " << sym;
+  }
+}
+
 // ------------------------------------------------------------------ reset
 
 namespace

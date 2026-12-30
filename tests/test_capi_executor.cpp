@@ -520,7 +520,9 @@ TEST(CapiExecutor, TwoStrategiesOnOneRunnerNeverShareAnOrderId)
   owned.handle = lrvx_strategy_create(2, syms, 2, ctx.registry, scb);
   LrvxStrategyHandle second = owned.handle;
   ASSERT_NE(second, nullptr);
+  lrvx_runner_stop(ctx.runner);
   lrvx_runner_add_strategy(ctx.runner, second);
+  lrvx_runner_start(ctx.runner);
 
   // Each strategy's first order: the same position in its own numbering.
   const uint64_t a = lrvx_emit_limit_sell(ctx.strategy, ctx.symbol, 10100000000LL, 300000000LL);

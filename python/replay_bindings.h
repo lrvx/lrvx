@@ -18,11 +18,13 @@
 #include "row_blocks.h"
 #include "tape_aggregator_bindings.h"
 
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -106,6 +108,71 @@ class PyBinaryLogRecorderHook
   }
 
   std::string currentSegmentPath() const { return _hook->currentSegmentPath().string(); }
+};
+
+// The recorder in a live runner. It stays in C++, so it needs no GIL.
+class PyBinaryLogRecorderAdapter : public lrvx::IMarketDataRecorder
+{
+ public:
+  explicit PyBinaryLogRecorderAdapter(std::shared_ptr<PyBinaryLogRecorderHook> recorder)
+      : _recorder(std::move(recorder))
+  {
+  }
+  void start() override { _recorder->raw()->start(); }
+  void stop() override { _recorder->raw()->stop(); }
+
+  void onTrade(const lrvx::TradeEvent& event) override
+  {
+    const lrvx::Trade& trade = event.trade;
+    _recorder->raw()->onTrade(trade.symbol, trade.price.raw(), trade.quantity.raw(), trade.isBuy,
+                              trade.exchangeTsNs.raw(), 0);
+  }
+
+  void onBookUpdate(const lrvx::BookUpdateEvent& event) override
+  {
+    const lrvx::BookUpdate& book = event.update;
+    const Levels bids(book.bids);
+    const Levels asks(book.asks);
+    const uint8_t type = book.type == lrvx::BookUpdateType::SNAPSHOT ? 1
+                         : book.type == lrvx::BookUpdateType::DELTA  ? 0
+                                                                     : 2;
+    _recorder->raw()->onBookUpdate(book.symbol, type, bids.data(), bids.size(), asks.data(),
+                                   asks.size(), book.exchangeTsNs.raw(), 0);
+  }
+
+ private:
+  // One side of a book as the tape stores it: on the stack up to a small
+  // depth, on the heap past it.
+  class Levels
+  {
+   public:
+    explicit Levels(const std::pmr::vector<lrvx::BookLevel>& side)
+        : _size(static_cast<uint32_t>(side.size()))
+    {
+      lrvx::replay::BookLevel* out = _stack.data();
+      if (side.size() > _stack.size())
+      {
+        _heap.resize(side.size());
+        out = _heap.data();
+      }
+      for (const lrvx::BookLevel& level : side)
+      {
+        *out++ = {level.price.raw(), level.quantity.raw()};
+      }
+    }
+    const lrvx::replay::BookLevel* data() const
+    {
+      return _heap.empty() ? _stack.data() : _heap.data();
+    }
+    uint32_t size() const { return _size; }
+
+   private:
+    std::array<lrvx::replay::BookLevel, 64> _stack;
+    std::vector<lrvx::replay::BookLevel> _heap;
+    uint32_t _size;
+  };
+
+  std::shared_ptr<PyBinaryLogRecorderHook> _recorder;
 };
 
 }  // namespace lrvx
@@ -709,6 +776,38 @@ class PyDataWriter
 {
   BinaryLogWriter _writer;
 
+  // ValueError unless the price and the quantity fit their fixed-point types and
+  // the side is 0 or 1. fromDouble() would turn a NaN into 0 and clamp the rest.
+  static void checkTrade(const char* function, double price, double qty, double side,
+                         std::optional<size_t> row = std::nullopt)
+  {
+    const auto refuse = [&](const char* what, double value)
+    {
+      std::ostringstream message;
+      message << function << ": " << what << ", got " << value;
+      if (row)
+      {
+        message << " in row " << *row;
+      }
+      throw py::value_error(message.str());
+    };
+    // Also false for a NaN.
+    const auto fits = [](double value, int64_t scale)
+    { return std::abs(value) < -static_cast<double>(std::numeric_limits<int64_t>::min()) / static_cast<double>(scale); };
+    if (!fits(price, lrvx::Price::Scale))
+    {
+      refuse("the price must be finite and fit Price", price);
+    }
+    if (!fits(qty, lrvx::Quantity::Scale))
+    {
+      refuse("the quantity must be finite and fit Quantity", qty);
+    }
+    if (side != 0.0 && side != 1.0)
+    {
+      refuse("the side must be 0 (buy) or 1 (sell)", side);
+    }
+  }
+
  public:
   PyDataWriter(const std::string& outputDir, uint64_t maxSegmentMb, uint8_t exchangeId,
                const std::string& compression)
@@ -717,8 +816,9 @@ class PyDataWriter
   }
 
   bool writeTrade(int64_t exchangeTsNs, int64_t recvTsNs, double price, double qty,
-                  uint64_t tradeId, uint32_t symbolId, uint8_t side)
+                  uint64_t tradeId, uint32_t symbolId, int64_t side)
   {
+    checkTrade("write_trade", price, qty, static_cast<double>(side));
     lrvx::replay::TradeRecord tr{};
     tr.exchange_ts_ns = exchangeTsNs;
     tr.recv_ts_ns = recvTsNs;
@@ -726,7 +826,7 @@ class PyDataWriter
     tr.qty_raw = lrvx::Quantity::fromDouble(qty).raw();
     tr.trade_id = tradeId;
     tr.symbol_id = symbolId;
-    tr.side = side;
+    tr.side = static_cast<uint8_t>(side);
     return _writer.writeTrade(tr);
   }
 
@@ -743,7 +843,8 @@ class PyDataWriter
                        py::array_t<double, py::array::c_style | py::array::forcecast> quantities,
                        py::array_t<uint64_t, py::array::c_style | py::array::forcecast> tradeIds,
                        py::array_t<uint32_t, py::array::c_style | py::array::forcecast> symbolIds,
-                       py::array_t<uint8_t, py::array::c_style | py::array::forcecast> sides)
+                       // Not uint8_t: numpy would turn 256 into 0 before the check.
+                       py::array_t<double, py::array::c_style | py::array::forcecast> sides)
   {
     size_t n = exchangeTsNs.size();
     if (recvTsNs.size() != static_cast<py::ssize_t>(n) ||
@@ -769,6 +870,11 @@ class PyDataWriter
     uint64_t written = 0;
     {
       py::gil_scoped_release release;
+      // All rows first, so that nothing is written when one of them is wrong.
+      for (size_t i = 0; i < n; ++i)
+      {
+        checkTrade("write_trades", px[i], qt[i], sd[i], i);
+      }
       for (size_t i = 0; i < n; ++i)
       {
         lrvx::replay::TradeRecord tr{};
@@ -778,7 +884,7 @@ class PyDataWriter
         tr.qty_raw = lrvx::Quantity::fromDouble(qt[i]).raw();
         tr.trade_id = tid[i];
         tr.symbol_id = sid[i];
-        tr.side = sd[i];
+        tr.side = static_cast<uint8_t>(sd[i]);
         if (_writer.writeTrade(tr))
         {
           ++written;
@@ -959,6 +1065,13 @@ class PyDataWriter
         throw py::value_error("write_books: headers[" + std::to_string(i) + "].event_type is " +
                               std::to_string(h[i].event_type) +
                               "; it takes the record byte, 0 snapshot, 1 delta or 2 top");
+      }
+      const uint64_t end = uint64_t{h[i].level_offset} + h[i].bid_count + h[i].ask_count;
+      if (end > static_cast<uint64_t>(levels.size()))
+      {
+        throw py::value_error("write_books: headers[" + std::to_string(i) +
+                              "] takes its levels up to " + std::to_string(end) +
+                              ", and levels has " + std::to_string(levels.size()));
       }
     }
     std::vector<lrvx::replay::BookLevel> scratch;
@@ -1521,7 +1634,8 @@ inline void bindReplay(py::module_& m)
            "Batched book writer. Round-trip with DataReader.read_book_updates: "
            "event_type is its record byte (0 snapshot, 1 delta, 2 top). "
            "MergedTapeReader.read_books rows carry frame types (2, 3, 6) and "
-           "need mapping first.",
+           "need mapping first. ValueError, with nothing written, for any other "
+           "event_type and for a row whose levels reach past the end of levels.",
            py::arg("headers"), py::arg("levels"))
       .def("write_trades", &PyDataWriter::writeTrades,
            "Write trades from numpy arrays (vectorized). Returns number of trades written.",

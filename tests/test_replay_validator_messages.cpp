@@ -212,11 +212,6 @@ TEST(ValidatorMessages, RepairNamesTheFileInEveryError)
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
 
-  // A count to fix makes the repair open the file and read its header.
-  SegmentValidationResult validation;
-  validation.reported_event_count = 1;
-  validation.actual_event_count = 2;
-
   const auto expectOneErrorNaming =
       [](const RepairResult& r, const std::string& what, const std::filesystem::path& file)
   {
@@ -231,23 +226,65 @@ TEST(ValidatorMessages, RepairNamesTheFileInEveryError)
   // Too short to hold a header.
   const auto empty = dir / "empty.lrvx";
   std::ofstream(empty, std::ios::binary).close();
-  expectOneErrorNaming(SegmentRepairer(inPlace).repair(empty, validation), "Cannot read header",
-                       empty);
+  expectOneErrorNaming(SegmentRepairer(inPlace).repair(empty),
+                       "Still wrong after the repair: Cannot read segment header", empty);
 
-  // Not something that opens for writing.
+  // Not a file at all. Linux opens a directory and fails to read it, Windows
+  // does not open it, so only the start of the message is the same.
   const auto notAFile = dir / "directory.lrvx";
   std::filesystem::create_directories(notAFile);
-  expectOneErrorNaming(SegmentRepairer(inPlace).repair(notAFile, validation),
-                       "Cannot open file for writing", notAFile);
+  expectOneErrorNaming(SegmentRepairer(inPlace).repair(notAFile),
+                       "Still wrong after the repair: Cannot ", notAFile);
 
   // The backup's name is taken by a directory.
   const auto segment = dir / "segment.lrvx";
   std::ofstream(segment, std::ios::binary) << "not a segment";
   std::filesystem::create_directories(dir / "segment.lrvx.backup");
-  const RepairResult backedUp = SegmentRepairer().repair(segment, validation);
+  const RepairResult backedUp = SegmentRepairer().repair(segment);
   expectOneErrorNaming(backedUp, "Failed to create backup", segment);
   EXPECT_NE(backedUp.errors.front().find("segment.lrvx.backup"), std::string::npos)
       << backedUp.errors.front();
 
   std::filesystem::remove_all(dir);
+}
+
+// The count in the header is wrong and the file is read-only.
+TEST(ValidatorMessages, RepairNamesTheFileItCannotWrite)
+{
+  const auto dir = scratchDir("read_only");
+  const auto path = dir / "read_only.lrvx";
+  {
+    BinaryLogWriter writer(WriterConfig{.output_dir = dir, .output_filename = "read_only.lrvx"});
+    TradeRecord trade{};
+    trade.exchange_ts_ns = trade.recv_ts_ns = 1'700'000'000'000'000'000LL;
+    trade.price_raw = trade.qty_raw = 100;
+    trade.symbol_id = 1;
+    ASSERT_TRUE(writer.writeTrade(trade));
+    writer.close();
+  }
+  std::FILE* f = std::fopen(path.string().c_str(), "r+b");
+  ASSERT_NE(f, nullptr);
+  const uint32_t wrongCount = 2;
+  std::fseek(f, offsetof(SegmentHeader, event_count), SEEK_SET);
+  ASSERT_EQ(std::fwrite(&wrongCount, sizeof(wrongCount), 1, f), 1u);
+  std::fclose(f);
+
+  std::filesystem::permissions(path, std::filesystem::perms::owner_read);
+  if (std::FILE* writable = std::fopen(path.string().c_str(), "r+b"))
+  {
+    std::fclose(writable);
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+    std::filesystem::remove_all(dir);
+    GTEST_SKIP() << "this user can write to a read-only file";
+  }
+
+  RepairConfig inPlace;
+  inPlace.backup_before_repair = false;
+  const RepairResult r = SegmentRepairer(inPlace).repair(path);
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  std::filesystem::remove_all(dir);
+
+  EXPECT_FALSE(r.success);
+  ASSERT_EQ(r.errors.size(), 1u);
+  EXPECT_EQ(r.errors.front(), "Cannot open file for writing: " + path.string());
 }

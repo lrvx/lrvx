@@ -23,16 +23,17 @@
 #include "heatmap_bindings.h"
 #include "history_bindings.h"
 #include "indicator_bindings.h"
+#include "last_error.h"
 #include "latency_bindings.h"
 #include "liquidation_engine_bindings.h"
 #include "live_queue_position_bindings.h"
 #include "lrvx/backtest/backtest_result.h"
 #include "lrvx/backtest/simulated_clock.h"
 #include "lrvx/backtest/simulated_executor.h"
-#include "lrvx/capi/abi_check.hpp"
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/util/ohlcv_csv.h"
+#include "lrvx/version.h"
 #include "optimizer_bindings.h"
 #include "order_group_bindings.h"
 #include "order_journey_tracer_bindings.h"
@@ -55,8 +56,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -663,34 +666,60 @@ class Engine
 
   static int64_t parseInterval(const std::string& s)
   {
-    if (s.empty())
+    const auto refuse = [&s](const std::string& why)
     {
-      return 0;
-    }
+      throw lrvx::LrvxError("E_TIME_001", "Interval '" + s + "': " + why);
+    };
+
     size_t numEnd = 0;
-    int64_t val = std::stoll(s, &numEnd);
-    std::string unit = s.substr(numEnd);
+    int64_t val = 0;
+    try
+    {
+      val = std::stoll(s, &numEnd);
+    }
+    catch (const std::invalid_argument&)
+    {
+      refuse("expected a number and a unit, for example '5m'.");
+    }
+    catch (const std::out_of_range&)
+    {
+      refuse("the number is too large.");
+    }
+
+    const std::string unit = s.substr(numEnd);
+    int64_t unitNs = 0;
     if (unit == "s")
     {
-      return val * 1'000'000'000LL;
+      unitNs = 1'000'000'000LL;
     }
-    if (unit == "m")
+    else if (unit == "m")
     {
-      return val * 60'000'000'000LL;
+      unitNs = 60'000'000'000LL;
     }
-    if (unit == "h")
+    else if (unit == "h")
     {
-      return val * 3'600'000'000'000LL;
+      unitNs = 3'600'000'000'000LL;
     }
-    if (unit == "d")
+    else if (unit == "d")
     {
-      return val * 86'400'000'000'000LL;
+      unitNs = 86'400'000'000'000LL;
     }
-    throw lrvx::LrvxError(
-        "E_TIME_001",
-        "Unknown interval unit '" + unit +
-            "'. Expected one of: 's', 'm', 'h', 'd' "
-            "(seconds, minutes, hours, days).");
+    else
+    {
+      refuse("unknown interval unit '" + unit +
+             "'. Expected one of: 's', 'm', 'h', 'd' "
+             "(seconds, minutes, hours, days).");
+    }
+
+    if (val <= 0)
+    {
+      refuse("the number must be above zero.");
+    }
+    if (val > std::numeric_limits<int64_t>::max() / unitNs)
+    {
+      refuse("longer than 64-bit nanoseconds can hold (about 292 years).");
+    }
+    return val * unitNs;
   }
 
   BacktestConfig _config;
@@ -716,39 +745,19 @@ PYBIND11_MODULE(_lrvx, m)
 {
   m.doc() = "lrvx -- Python bindings";
 
-  // The C ABI handshake lrvx_capi.h asks every caller to run once at
-  // startup. The extension compiles src/capi/lrvx_capi.cpp into itself
-  // today, so the two halves match by construction; an install that ever
-  // links a separately-built liblrvx would not, and the structs on that
-  // boundary have no reserved tail, so the skew would read as wrong
-  // numbers rather than a failed load. Refusing the import is the only
-  // point at which that is still cheap to notice.
-  {
-    std::string abiMessage;
-    if (!lrvx::capi::checkAbiVersion(LRVX_CAPI_ABI_VERSION, &abiMessage))
-    {
-      throw py::import_error(abiMessage);
-    }
-  }
-  m.attr("CAPI_ABI_VERSION") = static_cast<uint32_t>(LRVX_CAPI_ABI_VERSION);
-  m.def("capi_abi_version", []()
-        { return lrvx_capi_abi_version(); },
-        "C ABI version the loaded lrvx library reports. Equal to\n"
-        "CAPI_ABI_VERSION, which the extension was compiled against --\n"
-        "the import fails outright when they disagree.");
   m.def("version", []()
-        { return std::string(lrvx_version()); },
-        "The release the compiled library was built from (lrvx_version()),\n"
-        "the same string as lrvx.__version__.");
+        { return std::string(lrvx::projectVersion()); },
+        "The release the compiled library was built from, the same string\n"
+        "as lrvx.__version__.");
   m.def(
       "last_error", []()
-      { return std::string(lrvx_last_error_message()); },
+      { return lrvx::lastErrorText(); },
       "Why the last call that reports failure through its return value\n"
       "failed: FundingSchedule.load_tape returning False, recompress\n"
       "returning False, extract_symbols / extract_time_range returning 0.\n"
       "Each clears it on entry, so '' after one means it did not fail (an\n"
       "extract that matched nothing returns 0 with ''). The text opens with\n"
-      "the name of the C function. Strategy.modify_order clears it too, and\n"
+      "the name of the function. Strategy.modify_order clears it too, and\n"
       "a live Runner that refuses the modify (an id it has no order on record\n"
       "for) leaves the reason here, ending in [unknown_order]. Per thread.");
 
@@ -861,6 +870,7 @@ PYBIND11_MODULE(_lrvx, m)
   bindReplay(m);
   lrvx::bindTapeAggregators(m);
   bindSegmentOps(m);
+  lrvx::bindRateLimitPolicy(m);
   bindBacktest(m);
   lrvx::bindWalkForward(m);
   lrvx::bindGridSearch(m);
@@ -869,7 +879,6 @@ PYBIND11_MODULE(_lrvx, m)
   lrvx::bindTapeDiff(m);
   lrvx::bindPortfolioRisk(m);
   lrvx::bindOrderGroup(m);
-  lrvx::bindRateLimitPolicy(m);
   lrvx::bindVenueAvailability(m);
   lrvx::bindFundingSchedule(m);
   lrvx::bindAccount(m);

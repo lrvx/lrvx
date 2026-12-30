@@ -106,7 +106,7 @@ The Linux jobs run `ctest -j"$(nproc)"`. Two kinds of tests carry a property for
 
 Both lists are at the end of `tests/CMakeLists.txt`, `venue/CMakeLists.txt` and `connectors/tests/CMakeLists.txt`. If you add a test that asserts elapsed time, add its name to the first list.
 
-Test programs also share the machine's temporary directory. Name temporary files after the test, and let the system choose the port of a socket.
+Test programs also share the machine. Let the system choose the port of a socket. Put temporary files in `std::filesystem::temp_directory_path()`: each test program of the core and the connectors has a temporary directory of its own, which is removed when the program ends. The venue tests do not have one, so build their file names with `tmpPath()` from `venue/tests/support/tmp_path.h`, which adds the process id.
 
 ### Downloads
 

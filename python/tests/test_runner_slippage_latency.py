@@ -143,7 +143,10 @@ def _digest(stats, trades, equity) -> str:
 # Re-captured again when a trade's side became the side of its position; with
 # the sides turned over the digest is
 # 4bece33ba2d57c78cc5ae1411acd94071da892846c107ed131a6db18f4916ecd.
-BASELINE_DIGEST = "4f37ef6df6e4151888db83a339954ce5e81469d02722ed6a91fe5e504a89c42b"
+# Re-captured when stats gained total_funding, covered_loss and liquidations;
+# without those three keys the digest is
+# 4f37ef6df6e4151888db83a339954ce5e81469d02722ed6a91fe5e504a89c42b.
+BASELINE_DIGEST = "cfdcdcbedc5b9e30b1701c9ef7bfd570e14c0799b13cb1cc3bba8183a62d1e88"
 
 
 def test_defaults_reproduce_the_baseline_bit_for_bit():
@@ -305,6 +308,35 @@ def test_invalid_settings_raise(kw, match):
     reg, _ = _registry()
     with pytest.raises(lrvx.LrvxError, match=match):
         lrvx.BacktestRunner(reg, 0.0004, 10_000.0, **kw)
+
+
+WRONG_SLIPPAGE = [
+    ("fixed_tick", {}, "model"),
+    ("fixed_ticks", {}, "ticks"),
+    ("fixed_ticks", {"ticks": 2}, "tick_size"),
+    ("fixed_ticks", {"ticks": 2, "tick_size": 0.5, "bps": 3.0}, "bps"),
+    ("fixed_bps", {}, "bps"),
+    ("fixed_bps", {"bps": -1.0}, "bps"),
+    ("fixed_bps", {"bps": float("nan")}, "bps"),
+    ("fixed_bps", {"bps": 2.0, "ticks": 1}, "ticks"),
+    ("volume_impact", {}, "impact_coeff"),
+    ("none", {"bps": 2.0}, "bps"),
+]
+
+
+@pytest.mark.parametrize("model, kw, name", WRONG_SLIPPAGE)
+def test_a_wrong_symbol_slippage_raises_and_changes_nothing(model, kw, name):
+    """The setter checks what the constructor checks; the slippage set before stays."""
+    reg, sid = _registry()
+    bt = lrvx.BacktestRunner(reg, 0.0, 10_000.0)
+    bt.set_symbol_slippage(sid, "fixed_bps", bps=100.0)
+    with pytest.raises(lrvx.LrvxError, match=rf"set_symbol_slippage: {name}\b"):
+        bt.set_symbol_slippage(sid, model, **kw)
+    strat = Planned([sid])
+    bt.set_strategy(strat)
+    bt.run_bars(symbol="AAA", **_bars())
+    assert strat.fills
+    assert strat.fills == _by_hand(lambda ex: ex.set_symbol_slippage(sid, "fixed_bps", bps=100.0))
 
 
 @pytest.mark.parametrize("setter", [

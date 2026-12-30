@@ -242,41 +242,33 @@ const Bar* MmapBarStorage::getBar(TimeframeId tf, size_t index) const
 
 const Bar* MmapBarStorage::findBar(TimeframeId tf, TimePoint time, char mode) const
 {
+  if (mode != 'e' && mode != 'b' && mode != 'a')
+  {
+    throw std::invalid_argument("MmapBarStorage::findBar: mode must be 'e', 'b', or 'a'");
+  }
+
   auto span = getBars(tf);
   if (span.empty())
   {
     return nullptr;
   }
 
-  auto compare = [](const Bar& bar, TimePoint t)
-  { return bar.endTime < t; };
-
-  auto it = std::lower_bound(span.begin(), span.end(), time, compare);
-
-  if (mode == 'e')
+  if (mode == 'b')
   {
-    if (it != span.end() && it->endTime == time)
-    {
-      return &(*it);
-    }
+    auto it = std::upper_bound(span.begin(), span.end(), time,
+                               [](TimePoint t, const Bar& bar)
+                               { return t < bar.endTime; });
+    return it == span.begin() ? nullptr : &*(it - 1);
+  }
+
+  auto it = std::lower_bound(span.begin(), span.end(), time,
+                             [](const Bar& bar, TimePoint t)
+                             { return bar.endTime < t; });
+  if (it == span.end() || (mode == 'e' && it->endTime != time))
+  {
     return nullptr;
   }
-  else if (mode == 'b')
-  {
-    if (it == span.begin())
-    {
-      return nullptr;
-    }
-    return &(*(--it));
-  }
-  else
-  {
-    if (it == span.end())
-    {
-      return nullptr;
-    }
-    return &(*it);
-  }
+  return &*it;
 }
 
 std::span<const Bar> MmapBarStorage::getBars(TimeframeId tf) const

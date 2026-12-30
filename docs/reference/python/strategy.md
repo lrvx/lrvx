@@ -40,11 +40,11 @@ btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01)
 | `tick_size_declared(symbol)` | `bool` | Whether order prices on the symbol are checked against it |
 | `lot_size(symbol)` | `float \| None` | The quantity step the entry holds now, `None` when it declares none |
 
-`tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01.
+`tick_size` is the venue's price increment, and a backtest rejects orders priced off it. Left out, the symbol's book uses 0.01 and order prices are not checked; `Symbol.tick_size` then reads 0.01. A `tick_size` that is not a finite number above zero, or that rounds to zero as a `Price` (below 0.000000005), raises `ValueError`, and the symbol is not registered.
 
 The three getters take a `Symbol` or its id and read the current registry entry. They reflect a tick or lot a connector applies later. `tick_size(symbol)` is 0.01 with `tick_size_declared(symbol)` `False` for a symbol registered without a tick. An unregistered id raises `ValueError`.
 
-`lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. A `lot_size` that is not positive raises `ValueError`.
+`lot_size` is the venue's quantity step, and a backtest rejects an order whose quantity is not a whole number of it (`reject_reason` `"quantity_off_lot"`). Left out, quantities are not checked and `Symbol.lot_size` is `None`. The same values are refused for a `lot_size`.
 
 Options require `strike`, `expiry_ns`, and `option_type`. Supplying `strike`
 or `option_type` for another instrument raises `ValueError`. A future, such
@@ -175,7 +175,7 @@ placed in `on_start` and a cancel sent from `on_stop` find it running.
 
 ### Order Emission — Shorthand
 
-These methods use the first registered symbol when `symbol` is omitted. `symbol` is a symbol name.
+These methods use the first registered symbol when `symbol` is omitted. `symbol` is a name (`"BTCUSDT"`), an exchange and a name (`"bybit:BTCUSDT"`), a `Symbol` or its id. A name that two of the strategy's symbols share raises [`E_SYM_002`](../../errors/E_SYM_002.md), an unknown one [`E_SYM_001`](../../errors/E_SYM_001.md).
 
 | Method | Description |
 |--------|-------------|
@@ -227,7 +227,7 @@ Quantities are checked the same way when the symbol was registered with a quanti
 
 ### Context Queries
 
-`symbol` defaults to the first registered symbol when omitted.
+`symbol` defaults to the first registered symbol when omitted, and is given as for the shorthand emits: a name, `"exchange:name"`, a `Symbol` or an id.
 
 | Method / Property | Returns | Description |
 |-------------------|---------|-------------|
@@ -243,6 +243,10 @@ Quantities are checked the same way when the symbol was registered with a quanti
 | `symbols` | `list[int]` | Subscribed symbol IDs (property) |
 | `symbol_names` | `list[str]` | Subscribed symbol names (property) |
 | `primary_symbol_name` | `str` | Name of the first subscribed symbol (property) |
+
+A strategy can be read after its runner is gone, or after the runner took
+another strategy: the position, the contexts and the closed bars stay as the
+run left them. An order it sends then goes nowhere, and the emit returns 0.
 
 ### Closed-bar history
 
@@ -270,7 +274,7 @@ threshold is notional: price times quantity, in the quote currency.
 | `best_bid` | `float \| None` | Best bid price; `None` when the bid side has no level (`0.0` is a price) |
 | `best_ask` | `float \| None` | Best ask price; `None` when the ask side has no level |
 | `mid_price` | `float \| None` | Mid price; `None` unless both sides have a level |
-| `unrealized_pnl` | `float` | Unrealized P&L, or `NaN` when the position manager reports no entry price (see below) |
+| `unrealized_pnl` | `float` | Unrealized P&L at the mid price, or at the last trade while a side has no quote. `0.0` when flat, `NaN` with no price to measure with (see below) |
 | `last_update_ns` | `int` | Exchange timestamp (ns) of the last dispatched event: trade, depth frame or bar |
 | `last_touch_ns` | `int` | Exchange timestamp (ns) of the frame that last wrote the touch. A `TOP_OF_BOOK` frame moves it without firing `on_book_update`, so it can be fresher than `last_update_ns` |
 | `entry_price` | `float \| None` | Quantity-weighted average entry of the open position: an add moves it, a partial close leaves it, a fill that flips the position sets it to that fill's price. `None` when flat. Fees do not move it |
@@ -285,7 +289,8 @@ manager attached to the strategy. A manager that keeps no cost basis reports
 none, and the field is `NaN` rather than a number. Check it with
 `math.isnan()` before comparing against a threshold; the two shipped managers,
 `PositionTracker` and `MultiModePositionTracker`, always report one while a
-position is open.
+position is open. It is also `NaN` until the symbol has had a price: a quote on
+both sides, a trade or a bar.
 
 `entry_price` and `bars_in_position` are what a bar strategy needs to exit at
 a percentage from its entry or after N bars, with no bookkeeping of its own.
@@ -377,8 +382,8 @@ runner.stop()
 
 | Method | Description |
 |--------|-------------|
-| `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy |
-| `replace_strategy(index, strategy)` | Atomically swap the strategy at `index`. The old strategy's `on_stop` fires, the bridge's internal state survives, the new strategy's `on_start` fires afterwards. WebSocket / gRPC connections are unaffected |
+| `add_strategy(strategy)` | Register a strategy instance. The runner gives each strategy its own subscriber id, 1, 2, ... in the order added, and order ids are `(id << 32) + n`, so two strategies on one runner never issue the same order id. Raises `LrvxError` when the engine refuses the strategy, and between `start()` and `stop()`: add strategies before the runner starts |
+| `replace_strategy(index, strategy)` | Swap the strategy at `index` while the runner goes on: `on_stop` of the old one, then `on_start` of the new one. Subscriptions, orders and positions stay. Market data that comes in between is kept and handed to the new strategy after its `on_start`. Before `start()` and after `stop()` only the object changes and no callback is called: the next `start()` calls `on_start`. See [Hot-reload a strategy](../../how-to/strategy-hot-reload.md) |
 | `start()` | Start the runner |
 | `stop()` | Stop the runner: wait for the callbacks in progress, then call `on_stop`, each strategy's last callback unless another thread goes on reporting order events. A callback must not wait for `on_stop`. A threaded runner may drop the market data still queued: stop the feed and call `drain()` first to have it delivered |
 | `on_trade(symbol, price, qty, is_buy, ts_ns=0)` | Inject a trade event |
@@ -386,7 +391,7 @@ runner.stop()
 | `on_book_top(symbol, bid, ask, ts_ns=0)` | Inject a touch-only frame: moves the strategy's touch without a book callback. `bid` / `ask` are `(price, qty)` tuples; `None` means that side of the book is empty |
 | `on_bar(symbol, open, high, low, close, volume=0, buy_volume=0, start_time_ns=0, end_time_ns=0, bar_type=0, bar_type_param=0, close_reason=0)` | Inject a closed OHLC bar (`volume` and `buy_volume` are notional: price times quantity, in the quote currency) |
 
-`symbol` accepts a `Symbol` object or a raw `int`.
+`symbol` is a `Symbol`, its id, a name (`"BTCUSDT"`) or an exchange and a name (`"bybit:BTCUSDT"`). A name is looked up in the registry on every call, so a feed that brings many events is faster with the `Symbol` or the id. A name two symbols of the registry share raises [`E_SYM_002`](../../errors/E_SYM_002.md), an unknown one [`E_SYM_001`](../../errors/E_SYM_001.md).
 
 ### Hook setters
 
@@ -398,11 +403,11 @@ runner.stop()
 | `set_kill_switch(ks)` | Attach a `KillSwitch` |
 | `set_order_validator(ov)` | Attach an `OrderValidator` |
 | `set_market_data_recorder(recorder)` | Attach a `MarketDataRecorderHook` or `BinaryLogRecorderHook` |
-| `set_executor(executor)` | Replace the executor |
+| `set_executor(executor)` | Replace the executor. `TypeError` when it does not define `submit(order)`. A call it does not define is refused, see `[unsupported_by_executor]` [below](#reading-why-a-signal-went-nowhere) |
 | `order_closed(order_id)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired) |
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
-| `drain()` | Wait until a threaded runner's strategies have been handed everything published so far |
+| `drain()` | Wait until the strategies have been handed everything published so far, the market data kept during a `replace_strategy` included |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
@@ -451,6 +456,9 @@ whatever those callbacks published in turn; it is the barrier for a feeder that 
 strategy to have finished with one event before it sends the next, and what to call before
 `stop()` when the last events matter. Stop the feed first: while it publishes faster than the
 callbacks run, there is always something left to wait for. Never call it from a strategy callback.
+
+More than one thread may feed a runner. The events of one symbol are handled one at a time, in
+the order they get to the runner; the order between two feeding threads is theirs to keep.
 
 An unknown side, status or order type raises `ValueError`. `CcxtBroker` calls it for
 every order the exchange reports: see [Order updates and fills](../../how-to/ccxt-adapter.md#order-updates-and-fills).
@@ -501,8 +509,9 @@ Every emit method (`market_buy`, `limit_sell`, `stop_market`, `cancel_order`, `m
 | `[order_validator]` | `OrderValidator.validate` returned `False` |
 | `[risk_manager]` | `RiskManager.allow` returned `False` |
 | `[unknown_order]` | a `modify_order` named an order the runner has no record of |
+| `[unsupported_by_executor]` | the executor does not define the method the signal needs: `cancel` for a cancel, `replace` for a modify, `submit_oco` for an OCO. Nothing was sent and the order stays as it was. A cancel-all without `cancel_all` is sent as a `cancel` for every order at work on the symbol. The log carries the reason as a warning too |
 
-A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`. The gates are asked in the order kill switch, order validator, risk manager, and the first that says no is the one named. The emit still returns the order id it assigned.
+A dropped signal reads `emit: <type> signal for order <id> on symbol <n> was dropped by the <gate>; <outcome> [<token>]`, without the order for a cancel-all and without the symbol for a cancel or modify the executor cannot do. The gates are asked in the order kill switch, order validator, risk manager, then the executor, and the first that says no is the one named. The emit still returns the order id it assigned.
 
 What is put to the gates depends on what runs the strategy:
 
@@ -514,7 +523,7 @@ What is put to the gates depends on what runs the strategy:
 | `<outcome>` | `it reached neither on_signal nor the executor` | `it reached no executor` |
 | Kill switch | asked again for every signal it is asked about | stays triggered for the rest of the run once it said no |
 
-`on_signal` is an observer: a runner created without one gates and forwards its signals the same way.
+`on_signal` is an observer: a runner created with `on_signal=None` gates and forwards its signals the same way. An exception it raises is written to the log as an error and the order goes on to the executor.
 
 ```python
 def on_trade(self, ctx, trade):
@@ -537,7 +546,7 @@ snapshot and delta. A hook that does not define it is not called for tops.
 
 | Method | Description |
 |--------|-------------|
-| `attach_trace_recorder(recorder)` | Auto-capture every signal into a `.lrvxrun` recorder |
+| `attach_trace_recorder(recorder)` | Auto-capture every signal into a `.lrvxrun` recorder, on a synchronous and on a threaded runner. A record that cannot be written is reported in the log, once for a recorder, and does not hold the order back |
 | `set_trace_feed_ts_ns(feed_ts_ns)` | Stamp every recorded signal with this `feed_ts_ns` until the next call |
 | `trace_order_event(order_id, parent_signal_id, symbol_id, event_kind, side, order_type, price, qty, flags=0)` | Mirror an order event into the attached recorder |
 | `trace_fill(order_id, fill_id, price, qty, fee, symbol_id, side, liquidity=0)` | Mirror a fill into the attached recorder |
@@ -582,7 +591,10 @@ stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
 
 ### Constructor
 
-`BacktestRunner(registry, fee_rate=0.0004, initial_capital=100000.0, *, ...)`
+`BacktestRunner(registry, fee_rate=0.0004, initial_capital=None, *, ...)`
+
+`initial_capital` is 100000 when it is left out. A run that keeps the account of a `VenueStack` starts
+with the account's equity instead, and raises `ValueError` when another `initial_capital` was passed.
 
 The keyword-only arguments configure the built-in simulated executor. Each is the `BacktestConfig`
 field of the same name (snake_cased) and means what it means there. All defaults reproduce the
@@ -623,6 +635,7 @@ name.
 | `equity_curve()` | Equity curve from the most recent run, as a dict of numpy arrays (`timestamp_ns`, `equity`, `drawdown_pct`). One point per closed trade; a position still open at the end adds none (see [A position open at the end](#a-position-open-at-the-end)) |
 | `trades()` | Closed trades from the most recent run, as a dict of numpy arrays (`symbol`, `side`, `entry_price`, `exit_price`, `quantity`, `pnl`, `fee`, `entry_time_ns`, `exit_time_ns`). A position still open at the end is not a trade and is not listed. On bar replay (`run_bars`, `run_tape_bars`) `entry_time_ns` / `exit_time_ns` are the end of the bar in which the fill happened, wherever in the bar it matched: a fill inside a daily bar carries the next day's 00:00. On tick replay, and with `run_tape_bars_on_ticks`, they are the timestamp of the filling event |
 | `open_positions()` | Positions the most recent run left open, as a dict of numpy arrays (`symbol`, `side`, `quantity`, `entry_price`, `mark_price`, `unrealized_pnl`), marked at the last price the run saw per symbol (see [A position open at the end](#a-position-open-at-the-end)) |
+| `funding_payments()` | Funding payments of the most recent run, as a dict of numpy arrays (`timestamp_ns`, `symbol`, `rate`, `mark_price`, `position_signed`, `amount`; a negative amount is paid). Empty unless the run keeps the account of a `VenueStack` |
 
 An empty `symbol` resolves to `"default"`.
 
@@ -631,6 +644,7 @@ An empty `symbol` resolves to `"default"`.
 | Method | Description |
 |--------|-------------|
 | `set_executor(executor)` | Replace the built-in simulated executor |
+| `set_venue_stack(stack, track_account=True)` | Run on a `VenueStack`: its fills and fees, and its account with funding and liquidation. `track_account=False` takes the fills and fees alone. See [Liquidation in a replay](../../how-to/realistic-backtest.md#liquidation-in-a-replay) |
 | `add_execution_listener(listener)` | Attach an `ExecutionListener` |
 | `set_pnl_tracker(tracker)` | Attach a PnL tracker; fires `on_signal(signal)` for every fill the simulator dispatches |
 | `set_risk_manager(rm)` | Attach a pre-trade risk manager |
@@ -650,7 +664,10 @@ to the live runner's; what a gate is shown of a modify is in
 | `return_pct` | Net return percentage, `net_pnl / initial_capital * 100` |
 | `total_pnl` | Realized P&L of the closed trades, before fees |
 | `total_fees` | Fees of every fill, including the entry fill of a position still open at the end |
-| `net_pnl` | `total_pnl - total_fees`. Carries the entry fee of a position still open at the end, but not its unrealized P&L |
+| `total_funding` | Funding received minus funding paid. 0 unless the run keeps the account of a `VenueStack` |
+| `covered_loss` | Loss beyond the balance of that account, paid by the insurance fund or auto-deleveraging. Otherwise 0 |
+| `liquidations` | Closing orders of the liquidation engine for that account. Otherwise 0 |
+| `net_pnl` | `total_pnl - total_fees + total_funding + covered_loss`. Carries the entry fee of a position still open at the end, but not its unrealized P&L |
 | `final_capital` | `initial_capital + net_pnl` |
 | `unrealized_pnl` | P&L of the positions still open at the end, marked at the last price the run saw for each symbol; 0 when the run ends flat. See [A position open at the end](#a-position-open-at-the-end) |
 | `final_equity` | `initial_capital + net_pnl + unrealized_pnl`: what the account is worth with the open position valued |

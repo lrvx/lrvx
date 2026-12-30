@@ -49,15 +49,18 @@ struct ClTick
 // or below the price (not crossed) or strictly below it (crossed). When neither
 // fits, because the tick list is not complete, the tick counts as not crossed.
 // From then on the curve keeps the side itself.
+//
+// The ticks can be given in any order. A tick that is in the list more than once
+// is one tick with the sum of its liquidityNet values.
 class ConcentratedLiquidityCurve : public INTokenCurve
 {
  public:
-  // Uniswap v3: ticks sorted ascending by sqrtRatio, Q64.96.
+  // Uniswap v3, sqrt prices in Q64.96. Ticks in any order, repeated ones are added.
   ConcentratedLiquidityCurve(u256 sqrtRatio, u256 liquidity, uint32_t feePips, std::vector<ClTick> ticks)
       : _sqrtP(sqrtRatio),
         _L(liquidity),
         _fee(feePips),
-        _ticks(std::move(ticks)),
+        _ticks(sortedTicks(std::move(ticks))),
         _q(u256::fromDec("79228162514264337593543950336")),  // 2^96
         _minSqrt(u256::fromDec("4295128739")),
         _maxSqrt(u256::fromDec("1461446703485210103287273052203988822378723970342"))
@@ -145,7 +148,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
       : _sqrtP(sqrtRatio),
         _L(liquidity),
         _fee(feePips),
-        _ticks(std::move(ticks)),
+        _ticks(sortedTicks(std::move(ticks))),
         _q(q),
         _minSqrt(minSqrt),
         _maxSqrt(maxSqrt)
@@ -244,6 +247,36 @@ class ConcentratedLiquidityCurve : public INTokenCurve
         }
       }
     }
+  }
+
+  // The ticks ascending by sqrtRatio, each one once: findNextTick needs them so. A
+  // list that is already like that is only checked, since the replay of a tape
+  // builds a curve from a long one at every checkpoint.
+  static std::vector<ClTick> sortedTicks(std::vector<ClTick> ticks)
+  {
+    const auto below = [](const ClTick& a, const ClTick& b)
+    { return a.sqrtRatio < b.sqrtRatio; };
+    const auto notBelow = [&below](const ClTick& a, const ClTick& b)
+    { return !below(a, b); };
+    if (std::adjacent_find(ticks.begin(), ticks.end(), notBelow) == ticks.end())
+    {
+      return ticks;
+    }
+    std::sort(ticks.begin(), ticks.end(), below);
+    std::vector<ClTick> out;
+    out.reserve(ticks.size());
+    for (const ClTick& tick : ticks)
+    {
+      if (!out.empty() && out.back().sqrtRatio == tick.sqrtRatio)
+      {
+        out.back().liquidityNet = out.back().liquidityNet + tick.liquidityNet;
+      }
+      else
+      {
+        out.push_back(tick);
+      }
+    }
+    return out;
   }
 
   // Whether the given price lies on a tick that a swap down has crossed, read off

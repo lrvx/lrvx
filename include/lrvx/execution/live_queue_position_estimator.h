@@ -12,6 +12,7 @@
 #include "lrvx/backtest/order_queue_tracker.h"
 #include "lrvx/common.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -100,29 +101,21 @@ class LiveQueuePositionEstimator
   void onOrderPlaced(SymbolId symbol, Side side, Price levelPrice, OrderId orderId,
                      Quantity orderQty, Quantity levelQtyNow, int64_t tsNs)
   {
+    forget(orderId);
+    const LevelKey level{symbol, side, levelPrice.raw()};
+    noteCancels(level, _tracker.levelVolume(symbol, side, levelPrice), levelQtyNow, tsNs);
     _tracker.addOrder(symbol, side, levelPrice, orderId, orderQty, levelQtyNow);
-    OrderState st{};
-    st.placedNs = tsNs;
-    st.lastUpdateNs = tsNs;
-    st.confidence = 1.0;
-    st.symbol = symbol;
-    st.side = side;
-    st.levelPriceRaw = levelPrice.raw();
-    _orders[orderId] = st;
-    _lastLevelQty[{symbol, side, levelPrice.raw()}] = levelQtyNow.raw();
+    _orders[orderId] = {
+        .placedNs = tsNs, .lastUpdateNs = tsNs, .quantity = orderQty, .level = level};
+    _ordersAt[level].push_back(orderId);
+    noteLevel(level, levelQtyNow);
   }
 
-  void onOrderCancelled(OrderId orderId, int64_t /*tsNs*/)
-  {
-    _tracker.removeOrder(orderId);
-    _orders.erase(orderId);
-  }
+  void onOrderCancelled(OrderId orderId, int64_t /*tsNs*/) { forget(orderId); }
 
-  // Called when our resting order receives a fill — this volume is
-  // taken from the queue but is ours, not "ahead of us". The
-  // OrderQueueTracker handles the bookkeeping when we feed the
-  // trade via onTrade(), but the live estimator also wants to know
-  // when the order has fully filled so it can drop the entry.
+  // Called when our resting order receives a fill. The volume of the fill
+  // leaves the queue with the trade that onTrade() reports; this drops the
+  // order once `cumulativeFill` reaches the quantity it was placed with.
   void onOrderFilled(OrderId orderId, Quantity cumulativeFill, int64_t tsNs)
   {
     auto it = _orders.find(orderId);
@@ -131,13 +124,9 @@ class LiveQueuePositionEstimator
       return;
     }
     it->second.lastUpdateNs = tsNs;
-    auto snap = _tracker.snapshot(orderId);
-    if (!snap.has_value() || snap->total.raw() == 0 ||
-        cumulativeFill.raw() >= snap->total.raw())
+    if (cumulativeFill >= it->second.quantity)
     {
-      // Fully filled (or no longer tracked) — drop.
-      _tracker.removeOrder(orderId);
-      _orders.erase(it);
+      forget(orderId);
     }
   }
 
@@ -162,31 +151,15 @@ class LiveQueuePositionEstimator
   void onLevelUpdate(SymbolId symbol, Side side, Price price, Quantity newQty,
                      int64_t tsNs)
   {
-    // We don't see the tracker's internal state delta — if its level
-    // shrank beyond what trades explained, that's a cancellation
-    // attribution. Approximate by capturing each tracked order's
-    // total before the update and comparing after; any order whose
-    // level total decreased gets one shrink-attribution confidence
-    // hit.
-    std::unordered_map<OrderId, int64_t> preTotals;
-    preTotals.reserve(_orders.size());
-    for (const auto& [oid, _] : _orders)
+    const LevelKey level{symbol, side, price.raw()};
+    noteLevel(level, newQty);
+    const std::optional<Quantity> before = _tracker.levelVolume(symbol, side, price);
+    if (!before)
     {
-      auto snap = _tracker.snapshot(oid);
-      preTotals[oid] = snap.has_value() ? snap->total.raw() : 0;
+      return;
     }
     _tracker.onLevelUpdate(symbol, side, price, newQty);
-    _lastLevelQty[{symbol, side, price.raw()}] = newQty.raw();
-    for (auto& [oid, state] : _orders)
-    {
-      auto snap = _tracker.snapshot(oid);
-      int64_t post = snap.has_value() ? snap->total.raw() : 0;
-      if (post < preTotals[oid])
-      {
-        state.confidence *= _shrinkFactor;
-        state.lastUpdateNs = tsNs;
-      }
-    }
+    noteCancels(level, before, newQty, tsNs);
   }
 
   // Read -----------------------------------------------------------
@@ -231,22 +204,11 @@ class LiveQueuePositionEstimator
   size_t trackedOrderCount() const noexcept { return _orders.size(); }
 
  private:
-  struct OrderState
-  {
-    int64_t placedNs{0};
-    int64_t lastUpdateNs{0};
-    double confidence{1.0};
-    int64_t hiddenVolumeSeenRaw{0};
-    SymbolId symbol{};
-    Side side{};
-    int64_t levelPriceRaw{0};
-  };
-
   struct LevelKey
   {
-    SymbolId symbol;
-    Side side;
-    int64_t priceRaw;
+    SymbolId symbol{};
+    Side side{};
+    int64_t priceRaw{0};
     bool operator==(const LevelKey& o) const noexcept
     {
       return symbol == o.symbol && side == o.side && priceRaw == o.priceRaw;
@@ -262,16 +224,70 @@ class LiveQueuePositionEstimator
     }
   };
 
-  void touchOrdersAtPrice(SymbolId /*symbol*/, Price /*price*/, int64_t tsNs)
+  struct OrderState
   {
-    for (auto& [oid, state] : _orders)
+    int64_t placedNs{0};
+    int64_t lastUpdateNs{0};
+    double confidence{1.0};
+    int64_t hiddenVolumeSeenRaw{0};
+    Quantity quantity{};
+    LevelKey level{};
+  };
+
+  void forget(OrderId orderId)
+  {
+    _tracker.removeOrder(orderId);
+    const auto order = _orders.find(orderId);
+    if (order == _orders.end())
     {
-      auto snap = _tracker.snapshot(oid);
-      if (!snap.has_value())
+      return;
+    }
+    const auto at = _ordersAt.find(order->second.level);
+    std::erase(at->second, orderId);
+    if (at->second.empty())
+    {
+      _ordersAt.erase(at);
+    }
+    _orders.erase(order);
+  }
+
+  // The tracker has taken the trades off the level already, so what the level
+  // shows below its volume was cancelled.
+  void noteCancels(const LevelKey& level, std::optional<Quantity> before, Quantity now,
+                   int64_t tsNs)
+  {
+    if (before && now < *before)
+    {
+      forEachAt(level,
+                [&](OrderState& state)
+                {
+                  state.confidence *= _shrinkFactor;
+                  state.lastUpdateNs = tsNs;
+                });
+    }
+  }
+
+  template <typename Fn>
+  void forEachAt(const LevelKey& level, Fn&& fn)
+  {
+    if (const auto at = _ordersAt.find(level); at != _ordersAt.end())
+    {
+      for (OrderId orderId : at->second)
       {
-        continue;
+        fn(_orders.at(orderId));
       }
-      state.lastUpdateNs = tsNs;
+    }
+  }
+
+  void noteLevel(const LevelKey& level, Quantity qty)
+  {
+    if (qty.isZero())
+    {
+      _lastLevelQty.erase(level);
+    }
+    else
+    {
+      _lastLevelQty[level] = qty.raw();
     }
   }
 
@@ -315,33 +331,24 @@ class LiveQueuePositionEstimator
                                        Quantity::fromRaw(visibleTradeRaw), filled);
       for (const auto& f : filled)
       {
-        auto it = _orders.find(f.first);
-        if (it != _orders.end())
-        {
-          it->second.lastUpdateNs = tsNs;
-        }
         if (_tracker.snapshot(f.first)->remaining.isZero())
         {
-          _tracker.removeOrder(f.first);
+          forget(f.first);
         }
       }
     }
 
-    if (hiddenAttributedRaw > 0)
+    // The feed does not say which side the trade took, so it counts for the
+    // orders of both.
+    for (const Side side : {Side::BUY, Side::SELL})
     {
-      // Accumulate hidden volume on every tracked order at this price
-      // on either side — we don't know which side the hidden order
-      // sat on, so we credit it to all orders at the same price.
-      for (auto& [oid, state] : _orders)
-      {
-        if (state.symbol == symbol && state.levelPriceRaw == price.raw())
-        {
-          state.hiddenVolumeSeenRaw += hiddenAttributedRaw;
-        }
-      }
+      forEachAt({symbol, side, price.raw()},
+                [&](OrderState& state)
+                {
+                  state.hiddenVolumeSeenRaw += hiddenAttributedRaw;
+                  state.lastUpdateNs = tsNs;
+                });
     }
-
-    touchOrdersAtPrice(symbol, price, tsNs);
   }
 
   int64_t lookupLevel(const LevelKey& k) const
@@ -352,6 +359,7 @@ class LiveQueuePositionEstimator
 
   OrderQueueTracker _tracker;
   std::unordered_map<OrderId, OrderState> _orders;
+  std::unordered_map<LevelKey, std::vector<OrderId>, LevelKeyHash> _ordersAt;
   int64_t _halfLifeNs{60'000'000'000LL};  // 60s default
   double _shrinkFactor{0.85};
   HiddenOrderPolicy _hiddenPolicy{HiddenOrderPolicy::Ignore};

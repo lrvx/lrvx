@@ -132,6 +132,18 @@ TEST(VenueStack, FeeBindingTracksAggregateNotional)
   EXPECT_GE(stack.fees().currentTierIndex(), 1u);
 }
 
+TEST(VenueStack, ItsScheduleOutlivesItForWhoeverSharesIt)
+{
+  std::shared_ptr<VenueAvailability> schedule;
+  {
+    auto stack = VenueStack::binance_um_futures(7, 500.0);
+    schedule = stack.sharedVenue();
+    EXPECT_EQ(schedule.get(), &stack.venue());
+    EXPECT_EQ(schedule.get(), stack.executor().venueAvailability());
+  }
+  EXPECT_EQ(schedule.use_count(), 1);
+}
+
 TEST(VenueStack, MoveSemanticsPreservePointers)
 {
   // Stack is move-only; after move, accessors point to the moved-to

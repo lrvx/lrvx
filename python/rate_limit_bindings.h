@@ -14,11 +14,25 @@
 #include "bindings_common.h"
 
 #include "lrvx/backtest/rate_limit_policy.h"
+#include "lrvx/backtest/simulated_executor.h"
+
+#include <optional>
 
 namespace py = pybind11;
 
 namespace lrvx
 {
+
+// `None` without a rate limit. An optional pointer, so that the type of the
+// property says so.
+inline std::optional<RateLimitPolicy*> rateLimitPolicyOf(SimulatedExecutor& executor)
+{
+  if (!executor.hasRateLimitPolicy())
+  {
+    return std::nullopt;
+  }
+  return &executor.rateLimitPolicy();
+}
 
 inline void bindRateLimitPolicy(py::module_& m)
 {

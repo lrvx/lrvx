@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from typing import Deque
+from typing import Deque, Tuple
 
 _SIDES = ("long", "short")
 
@@ -93,13 +93,19 @@ class ChandelierExit:
     """The stop hangs ``atr_multiple`` ATRs below the highest high since the
     entry (above the lowest low for a short), looking back at most
     ``lookback`` bars; 0 looks back to the entry. The stop only moves in the
-    position's favour and starts ``atr_multiple`` ATRs from the entry."""
+    position's favour and starts ``atr_multiple`` ATRs from the entry.
+
+    A bar without a price (NaN) counts as a bar of the window and takes no
+    part in the extreme; a NaN ATR leaves the stop where it is on that bar."""
 
     def __init__(self, lookback: int, atr_multiple: float) -> None:
         self.lookback = int(lookback)
         self.atr_multiple = _positive_finite("ChandelierExit", "atr_multiple", atr_multiple)
         self._side = "long"
-        self._extremes: Deque[float] = deque()
+        # (bar, price) of the prices that can still become the extreme of the
+        # window, the best one in front. With lookback 0 that is one price.
+        self._window: Deque[Tuple[int, float]] = deque()
+        self._bar = 0
         self.stop = math.nan
         self.armed = False
 
@@ -110,28 +116,45 @@ class ChandelierExit:
         self._side = s
         d = self.atr_multiple * a
         self.stop = entry - d if s == "long" else entry + d
-        self._extremes.clear()
+        self._window.clear()
+        self._bar = 0
         self.armed = True
 
     def update(self, high: float, low: float, atr: float) -> bool:
         if not self.armed:
             return False
         hit = _reached(self._side, high, low, self.stop)
-        self._extremes.append(high if self._side == "long" else low)
-        if self.lookback > 0 and len(self._extremes) > self.lookback:
-            self._extremes.popleft()
-        if self._side == "long":
-            candidate = max(self._extremes) - self.atr_multiple * atr
-            self.stop = max(self.stop, candidate)
-        else:
-            candidate = min(self._extremes) + self.atr_multiple * atr
-            self.stop = min(self.stop, candidate)
+        self._push(high if self._side == "long" else low)
+        if self._window and not math.isnan(atr):
+            anchor = self._window[0][1]
+            if self._side == "long":
+                self.stop = max(self.stop, anchor - self.atr_multiple * atr)
+            else:
+                self.stop = min(self.stop, anchor + self.atr_multiple * atr)
         return hit
+
+    def _push(self, price: float) -> None:
+        window, bar = self._window, self._bar
+        self._bar += 1
+        if self.lookback > 0 and window and bar - window[0][0] >= self.lookback:
+            window.popleft()
+        if math.isnan(price):
+            return
+        long = self._side == "long"
+        if self.lookback <= 0 and window:
+            best = window[0][1]
+            if not (price > best if long else price < best):
+                return
+        # A price that is not better than a later one never becomes the extreme.
+        while window and (window[-1][1] <= price if long else window[-1][1] >= price):
+            window.pop()
+        window.append((bar, price))
 
     def disarm(self) -> None:
         self.armed = False
         self.stop = math.nan
-        self._extremes.clear()
+        self._window.clear()
+        self._bar = 0
 
 
 class BreakEvenTrail:

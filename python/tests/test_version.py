@@ -4,8 +4,8 @@
 wheel, and ``lrvx.bundle`` recorded every bundle's ``lrvx_version`` as
 "unknown". The value has to be the version this tree declares in
 pyproject.toml, and, where lrvx is installed as a distribution, the version
-pip reports for it. The compiled library reports the same release through
-the C API (``lrvx_version()``), so the two cannot drift apart.
+pip reports for it. The compiled library reports the same release
+(``lrvx::projectVersion()``), so the two cannot drift apart.
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def test_version_is_the_installed_distribution_version() -> None:
 
 
 def test_version_matches_the_compiled_library() -> None:
-    """lrvx.version() is the compiled library's lrvx_version(); a stale
+    """lrvx.version() is what the compiled library reports; a stale
     extension next to newer Python sources shows up here."""
     assert lrvx.version() == lrvx.__version__
 
@@ -70,11 +70,11 @@ def test_bundle_records_the_version() -> None:
 # ── Where the number lives ───────────────────────────────────────────
 
 # The code that reports the version at run time. Every one of them reads it
-# from the compiled library (lrvx_version(), from CMake's PROJECT_VERSION),
-# never from a literal of its own: scripts/set-version.sh rewrites the
-# release in CMakeLists.txt, pyproject.toml and the compat manifest only, so a literal here would survive the next bump and
-# report the old release while every check above still passed on the day it
-# was written.
+# from the compiled library (lrvx::projectVersion(), from CMake's
+# PROJECT_VERSION), never from a literal of its own: scripts/set-version.sh
+# rewrites the release in CMakeLists.txt, pyproject.toml and the compat manifest
+# only, so a literal here would survive the next bump and report the old release
+# while every check above still passed on the day it was written.
 _VERSION_REPORTERS = (
     "src/version.cpp",
     "include/lrvx/version.h",

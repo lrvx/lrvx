@@ -18,6 +18,7 @@
 #include <cctype>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace lrvx
 {
@@ -39,6 +40,16 @@ inline double pnlAt(const LeveragedPosition& p, double price)
   return qtyOf(p) * (price - entryOf(p)) * multOf(p);
 }
 inline Side closingSide(const LeveragedPosition& p) { return isLong(p) ? Side::SELL : Side::BUY; }
+// A premium-paid long option is never closed: its loss is already paid.
+inline bool canBeClosed(const LeveragedPosition& p)
+{
+  return !p.isLongOption && !p.quantity.isZero();
+}
+inline double markOf(const Account& account, const LeveragedPosition& p)
+{
+  const double mark = account.markFor(p.symbol).toDouble();
+  return mark > 0.0 ? mark : entryOf(p);
+}
 
 // Marks a position to be erased when the walk is over; until then indexes stay
 // valid.
@@ -75,6 +86,18 @@ std::atomic<uint64_t> g_liquidationOrderIdCounter{1ULL << 62};
 OrderId nextLiquidationOrderId()
 {
   return g_liquidationOrderIdCounter.fetch_add(1, std::memory_order_relaxed);
+}
+
+Order closingOrder(const LeveragedPosition& p, double markPrice)
+{
+  Order order;
+  order.id = nextLiquidationOrderId();
+  order.symbol = p.symbol;
+  order.side = closingSide(p);
+  order.type = OrderType::MARKET;
+  order.quantity = Quantity::fromRaw(std::abs(p.quantity.raw()));
+  order.price = Price::fromDouble(markPrice);
+  return order;
 }
 }  // namespace
 
@@ -321,7 +344,11 @@ LiquidationOutcome LiquidationEngine::onMarkOnce(SymbolId symbol, double markPri
     {
       acct->setMark(symbol, markPrice);
     }
-    if (acct->marginMode() == MarginMode::Cross)
+    if (acct == _runAccount)
+    {
+      walkRunAccount(out, deficits);
+    }
+    else if (acct->marginMode() == MarginMode::Cross)
     {
       walkCrossAccount(*acct, out, deficits);
     }
@@ -531,6 +558,161 @@ void LiquidationEngine::autoDeleverage(const Deficit& deficit, uint64_t tickIdx,
   }
 }
 
+void LiquidationEngine::noteClosedLeg(const Account& account, SymbolId symbol, bool longs,
+                                      double pnl)
+{
+  auto& legs = _closedLegs[&account];
+  auto leg = std::ranges::find_if(legs, [&](const ClosedLegs& l)
+                                  { return l.symbol == symbol && l.longs == longs; });
+  if (leg == legs.end())
+  {
+    leg = legs.insert(leg, {.symbol = symbol, .longs = longs});
+  }
+  leg->pnl += pnl;
+  std::rotate(leg, leg + 1, legs.end());
+}
+
+size_t LiquidationEngine::worstLeg(const Account& account)
+{
+  // Pick the worst-PnL position (most negative uPnL). If tied,
+  // pick the one with the largest absolute notional.
+  const auto& book = account.positions();
+  size_t worst = book.size();
+  double worstUpnl = 0.0;
+  double worstNotional = 0.0;
+  for (size_t i = 0; i < book.size(); ++i)
+  {
+    const auto& p = book[i];
+    if (!canBeClosed(p))
+    {
+      continue;
+    }
+    const double px = markOf(account, p);
+    const double upnl = pnlAt(p, px);
+    const double n = absQtyOf(p) * px * multOf(p);
+    if (worst == book.size() || upnl < worstUpnl ||
+        (upnl == worstUpnl && n > worstNotional))
+    {
+      worst = i;
+      worstUpnl = upnl;
+      worstNotional = n;
+    }
+  }
+  return worst;
+}
+
+void LiquidationEngine::addDebt(const Account& account, double owed,
+                                std::vector<Deficit>& deficits)
+{
+  const std::vector<ClosedLegs> legs = std::move(_closedLegs[&account]);
+  _closedLegs.erase(&account);
+  double lost = 0.0;
+  for (const ClosedLegs& leg : legs)
+  {
+    lost += std::max(0.0, -leg.pnl);
+  }
+  for (const ClosedLegs& leg : legs)
+  {
+    const double share = lost > 0.0 ? std::max(0.0, -leg.pnl) / lost
+                                    : (&leg == &legs.back() ? 1.0 : 0.0);
+    if (share > 0.0)
+    {
+      addDeficit(deficits, {.symbol = leg.symbol,
+                            .longs = leg.longs,
+                            .amount = owed * share,
+                            .markPrice = account.markFor(leg.symbol).toDouble()});
+    }
+  }
+}
+
+void LiquidationEngine::followRunOrder(LiquidationOutcome& out)
+{
+  if (_executor == nullptr || _executor->_runClosing == 0)
+  {
+    return;
+  }
+  const OrderId id = _executor->_runClosing;
+  auto& fills = _executor->_liquidationFills;
+  if (const auto it = fills.find(id); it != fills.end())
+  {
+    if (std::exchange(it->second, {}).quantityRaw > 0 && !std::exchange(_runOrderTraded, true))
+    {
+      countLiquidation(_runAccount->accountId(), out);
+      ++_runLiquidations;
+    }
+    if (_executor->orderAsRequested(id))
+    {
+      return;
+    }
+    fills.erase(it);
+  }
+  _executor->_runClosing = 0;
+  for (LeveragedPosition& p : _runAccount->positionsMut())
+  {
+    if (p.liquidationOrderId == id)
+    {
+      p.liquidationOrderId = 0;
+    }
+  }
+}
+
+void LiquidationEngine::walkRunAccount(LiquidationOutcome& out, std::vector<Deficit>& deficits)
+{
+  Account& account = *_runAccount;
+  const auto sinks = [&]
+  { return account.crossHeadroom(mmFractionFor(account.marginNotional().toDouble())).raw() < 0; };
+  // Before each closing order, also one that follows another: the strategy may
+  // have sent orders since. Its answers to the cancels change the legs.
+  const auto cancelItsOrders = [&]
+  {
+    if (_executor != nullptr && _executor->_runClosing == 0 && account.positionCount() != 0 &&
+        sinks())
+    {
+      _executor->cancelEveryOrder();
+    }
+  };
+  followRunOrder(out);
+  cancelItsOrders();
+  // A strategy can open a position again each time it hears of a close. No more
+  // orders go out in one call than there were legs; the next mark goes on.
+  for (size_t turns = account.positionCount();; --turns)
+  {
+    if (!sinks())
+    {
+      _closedLegs.erase(&account);
+      return;
+    }
+    const size_t worst = worstLeg(account);
+    if (_executor == nullptr || _executor->_runClosing != 0 || turns == 0 ||
+        worst == account.positionCount())
+    {
+      break;
+    }
+    // The events of the order change the legs, so none is used after it is sent.
+    LeveragedPosition& p = account.positionsMut()[worst];
+    Order order = closingOrder(p, markOf(account, p));
+    // It may wait for a price while an order of the strategy closes the leg.
+    order.flags.reduceOnly = 1;
+    p.liquidationOrderId = order.id;
+    _ordersAtWork.push_back({.id = order.id, .side = order.side});
+    _executor->_liquidationFills.try_emplace(order.id);
+    _executor->_runClosing = order.id;
+    _runOrderTraded = false;
+    _executor->submitOrder(order);
+    followRunOrder(out);
+    cancelItsOrders();
+  }
+  // A leg in profit may cover a balance below zero.
+  if (account.positionCount() != 0)
+  {
+    return;
+  }
+  const Volume owed = Volume::fromRaw(-account._equity.raw());
+  account._equity = Volume{};
+  _runDebt += owed;
+  addDebt(account, owed.toDouble(), deficits);
+}
+
 void LiquidationEngine::walkCrossAccount(Account& account, LiquidationOutcome& out,
                                          std::vector<Deficit>& deficits)
 {
@@ -545,16 +727,7 @@ void LiquidationEngine::walkCrossAccount(Account& account, LiquidationOutcome& o
     account.addEquity(realized);
     countLiquidation(account.accountId(), out);
     closedAny = true;
-
-    auto& legs = _closedLegs[&account];
-    auto leg = std::ranges::find_if(legs, [&](const ClosedLegs& l)
-                                    { return l.symbol == p.symbol && l.longs == isLong(p); });
-    if (leg == legs.end())
-    {
-      leg = legs.insert(leg, {.symbol = p.symbol, .longs = isLong(p)});
-    }
-    leg->pnl += realized;
-    std::rotate(leg, leg + 1, legs.end());
+    noteClosedLeg(account, p.symbol, isLong(p), realized);
 
     const int64_t left = std::abs(p.quantity.raw()) - closed.quantity.raw();
     if (left == 0)
@@ -564,14 +737,6 @@ void LiquidationEngine::walkCrossAccount(Account& account, LiquidationOutcome& o
     }
     p.quantity = Quantity::fromRaw(isLong(p) ? left : -left);
   };
-  const auto markOf = [&](const LeveragedPosition& p)
-  {
-    const double mark = account.markFor(p.symbol).toDouble();
-    return mark > 0.0 ? mark : entryOf(p);
-  };
-  // A premium-paid long option is never closed: its loss is already paid.
-  const auto canBeClosed = [](const LeveragedPosition& p)
-  { return !p.isLongOption && !p.quantity.isZero(); };
 
   for (size_t i = 0; i < book.size(); ++i)
   {
@@ -600,34 +765,12 @@ void LiquidationEngine::walkCrossAccount(Account& account, LiquidationOutcome& o
       break;
     }
 
-    // Pick the worst-PnL position (most negative uPnL). If tied,
-    // pick the one with the largest absolute notional.
-    size_t worst = book.size();
-    double worstUpnl = 0.0;
-    double worstNotional = 0.0;
-    for (size_t i = 0; i < book.size(); ++i)
-    {
-      const auto& p = book[i];
-      if (!canBeClosed(p))
-      {
-        continue;
-      }
-      const double px = markOf(p);
-      const double upnl = pnlAt(p, px);
-      const double n = absQtyOf(p) * px * multOf(p);
-      if (worst == book.size() || upnl < worstUpnl ||
-          (upnl == worstUpnl && n > worstNotional))
-      {
-        worst = i;
-        worstUpnl = upnl;
-        worstNotional = n;
-      }
-    }
+    const size_t worst = worstLeg(account);
     if (worst == book.size())
     {
       break;
     }
-    const Close closed = close(book, worst, markOf(book[worst]));
+    const Close closed = close(book, worst, markOf(account, book[worst]));
     if (closed.quantity.isZero())
     {
       break;
@@ -645,25 +788,7 @@ void LiquidationEngine::walkCrossAccount(Account& account, LiquidationOutcome& o
     return;
   }
   account.setEquity(0.0);
-  const std::vector<ClosedLegs> legs = std::move(_closedLegs[&account]);
-  _closedLegs.erase(&account);
-  double lost = 0.0;
-  for (const ClosedLegs& leg : legs)
-  {
-    lost += std::max(0.0, -leg.pnl);
-  }
-  for (const ClosedLegs& leg : legs)
-  {
-    const double share = lost > 0.0 ? std::max(0.0, -leg.pnl) / lost
-                                    : (&leg == &legs.back() ? 1.0 : 0.0);
-    if (share > 0.0)
-    {
-      addDeficit(deficits, {.symbol = leg.symbol,
-                            .longs = leg.longs,
-                            .amount = owed * share,
-                            .markPrice = account.markFor(leg.symbol).toDouble()});
-    }
-  }
+  addDebt(account, owed, deficits);
 }
 
 void LiquidationEngine::walkSeparatePositions(std::vector<LeveragedPosition>& book,
@@ -734,19 +859,13 @@ LiquidationEngine::Close LiquidationEngine::close(std::vector<LeveragedPosition>
                                                   size_t idx, double markPrice)
 {
   auto& p = book[idx];
-  const Quantity quantity = Quantity::fromRaw(std::abs(p.quantity.raw()));
   if (_executor == nullptr)
   {
     const double slip = _slippageBps / 10000.0;
-    return {.quantity = quantity, .price = markPrice * (1.0 - (isLong(p) ? slip : -slip))};
+    return {.quantity = Quantity::fromRaw(std::abs(p.quantity.raw())),
+            .price = markPrice * (1.0 - (isLong(p) ? slip : -slip))};
   }
-  Order order;
-  order.id = nextLiquidationOrderId();
-  order.symbol = p.symbol;
-  order.side = closingSide(p);
-  order.type = OrderType::MARKET;
-  order.quantity = quantity;
-  order.price = Price::fromDouble(markPrice);
+  const Order order = closingOrder(p, markPrice);
   p.liquidationOrderId = order.id;
   _ordersAtWork.push_back({.id = order.id, .side = order.side});
   _executor->_liquidationFills.try_emplace(order.id);
@@ -833,8 +952,12 @@ void LiquidationEngine::dropStrayOrders()
                 });
   for (const OrderId id : strays)
   {
-    _executor->_liquidationFills.erase(id);
-    _executor->cancelLinked(id);
+    // Canceled first: until it is forgotten its events tell whose it is.
+    _executor->cancelLinked({&id, 1});
+    if (id != _executor->_runClosing)
+    {
+      _executor->_liquidationFills.erase(id);
+    }
   }
 }
 

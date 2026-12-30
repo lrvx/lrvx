@@ -11,6 +11,8 @@
 #include "lrvx/position/position_group.h"
 #include "lrvx/position/position_tracker.h"
 
+#include <limits>
+
 namespace py = pybind11;
 
 namespace
@@ -197,10 +199,19 @@ class PyOrderTracker
 
  public:
   bool onSubmitted(uint64_t orderId, const std::string& exchangeOrderId,
-                   const std::string& clientOrderId = "")
+                   const std::string& clientOrderId, double quantity)
   {
     lrvx::Order order;
     order.id = orderId;
+    order.quantity = lrvx::Quantity::fromDouble(quantity);
+    if (order.quantity.raw() <= 0)
+    {
+      throw py::value_error("quantity must be positive");
+    }
+    if (order.quantity.raw() == std::numeric_limits<int64_t>::max())
+    {
+      throw py::value_error("quantity is too large");
+    }
     return _tracker.onSubmitted(order, exchangeOrderId, clientOrderId);
   }
 
@@ -231,6 +242,7 @@ class PyOrderTracker
     d["exchange_order_id"] = state->exchangeOrderId;
     d["client_order_id"] = state->clientOrderId;
     d["status"] = statusToStr(state->status);
+    d["quantity"] = state->localOrder.quantity.toDouble();
     d["filled"] = state->filled.toDouble();
     d["is_terminal"] = state->isTerminal();
     return d;
@@ -364,9 +376,9 @@ inline void bindPositions(py::module_& m)
   py::class_<PyOrderTracker>(m, "OrderTracker")
       .def(py::init<>())
       .def("on_submitted", &PyOrderTracker::onSubmitted,
-           "Record order submission",
+           "Record order submission. The order is filled when its fills reach `quantity`.",
            py::arg("order_id"), py::arg("exchange_order_id"),
-           py::arg("client_order_id") = "")
+           py::arg("client_order_id") = "", py::kw_only(), py::arg("quantity"))
       .def("on_filled", &PyOrderTracker::onFilled,
            "Record order fill",
            py::arg("order_id"), py::arg("fill_quantity"))

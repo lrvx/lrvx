@@ -275,7 +275,7 @@ result = lrvx.autocorrelation(closes, window=100, lag=1)
 
 ### `adf(input, max_lag=4, regression='c') -> dict`
 
-Augmented Dickey-Fuller unit-root test. `regression` selects the deterministic terms. Returns `test_stat`, `p_value`, `used_lag`.
+Augmented Dickey-Fuller unit-root test. `regression` selects the deterministic terms. Returns `test_stat`, `p_value`, `used_lag`. The p-value is the asymptotic one of MacKinnon (1994), as in `statsmodels`. Multiplying the series by a number does not change the answer, and with `'c'` or `'ct'` adding one does not either.
 
 ```python
 result = lrvx.adf(spread, max_lag=4)
@@ -285,7 +285,7 @@ if result['p_value'] < 0.05:
 
 ### `hurst_dfa(returns, scales=None) -> float`
 
-Hurst exponent via Detrended Fluctuation Analysis. Input is a series of **returns**, not prices. `H ~ 0.5` random, `H > 0.5` persistent/trending, `H < 0.5` mean-reverting. `scales=None` uses a log-spaced grid from 4 to `N/4`. Returns NaN for inputs shorter than 32 or degenerate ones.
+Hurst exponent via Detrended Fluctuation Analysis. Input is a series of **returns**, not prices. `H ~ 0.5` random, `H > 0.5` persistent/trending, `H < 0.5` mean-reverting. `scales=None` uses a log-spaced grid from 4 to `N/4`. With your own `scales`, a repeated one counts once, and at least three different ones between 4 and `N/2` are needed. Returns NaN for inputs shorter than 32 or degenerate ones.
 
 ```python
 h = lrvx.hurst_dfa(np.diff(np.log(closes)))
