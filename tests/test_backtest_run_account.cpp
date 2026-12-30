@@ -3108,6 +3108,104 @@ TEST(BacktestRunAccount, AWaitingClosingOrderDoesNotCloseThePositionOpenedInItsP
   EXPECT_EQ(rig.stats.liquidations, 0u);
 }
 
+TEST(BacktestRunAccount, OrdersAreCanceledBeforeTheClosingThatFollowsAWaitingOneToo)
+{
+  // As above, but what is opened in its place is under water at once, and a
+  // limit order was sent with it.
+  Rig rig;
+  rig.at(1, [](Bot& b)
+         {
+           b.buy(2);
+           b.limitBuy(40000, 1); });
+  rig.bot.onUpdate = [&bot = rig.bot](const OrderEvent& ev)
+  {
+    if (ev.status == OrderEventStatus::CANCELED && bot.numberOf(ev.order.id) == "2")
+    {
+      bot.sell(2);
+    }
+  };
+  rig.onFill = [](Bot& b, const std::string& order)
+  {
+    if (order == "3")
+    {
+      b.limitBuy(40000, 0.1);
+      b.buy(2.5);
+    }
+  };
+  rig.funding({{1.5, kRateThatSinks}});
+
+  rig.run(withoutBidsUntil4());
+
+  EXPECT_EQ(rig.orders, (Trail{"1: FILLED 1", "2: CANCELED 2", "4: FILLED 3", "4: FILLED 5",
+                               "4: CANCELED close", "4: CANCELED 4", "4: FILLED close"}));
+  EXPECT_EQ(rig.legs(), "flat");
+  EXPECT_EQ(rig.stats.liquidations, 1u);
+}
+
+TEST(BacktestRunAccount, OrdersSentBetweenTwoClosingsAreCanceledBeforeTheSecond)
+{
+  const auto runWith = [](double equity)
+  {
+    auto rig = std::make_unique<Rig>(RigSetup{.equity = equity});
+    rig->at(1, buys(1, A));
+    rig->at(2, buys(10, B));
+    rig->onFill = [closings = 0](Bot& b, const std::string& order) mutable
+    {
+      if (order == "close" && closings++ == 0)
+      {
+        b.limitBuy(30000, 0.1);
+      }
+    };
+    rig->run({trade(1, 50000, A), trade(2, 1000, B), trade(3, 39000, A), trade(4, 39000, A)});
+    return rig;
+  };
+
+  EXPECT_EQ(runWith(10000)->orders, (Trail{"1: FILLED 1", "2: FILLED 2", "3: FILLED close",
+                                           "3: CANCELED 3", "3: FILLED close"}));
+  // One closing is enough here, so the order is left alone.
+  EXPECT_EQ(runWith(11200)->orders,
+            (Trail{"1: FILLED 1", "2: FILLED 2", "3: FILLED close"}));
+}
+
+TEST(BacktestRunAccount, AnOrderSentAfterTheLastClosingStaysThoughTheBalanceIsBelowZero)
+{
+  Rig rig;
+  rig.at(1, buys(1));
+  rig.onFill = [](Bot& b, const std::string& order)
+  {
+    if (order == "close")
+    {
+      b.limitBuy(30000, 0.1);
+    }
+  };
+
+  rig.run({trade(1, 50000), trade(2, 39000), trade(3, 39000)});
+
+  EXPECT_EQ(rig.orders, (Trail{"1: FILLED 1", "2: FILLED close"}));
+  expectNear(rig.stats.coveredLoss, 1035.6);
+}
+
+TEST(BacktestRunAccount, APositionOpenedInAnswerToACancelIsClosedInTheSameRecord)
+{
+  Rig rig;
+  rig.at(1, [](Bot& b)
+         {
+           b.buy(1, A);
+           b.limitBuy(30000, 0.1, A); });
+  rig.bot.onUpdate = [&bot = rig.bot](const OrderEvent& ev)
+  {
+    if (ev.status == OrderEventStatus::CANCELED)
+    {
+      bot.buy(10, B);
+    }
+  };
+
+  rig.run({trade(0.5, 1000, B), trade(1, 50000, A), trade(2, 39000, A), trade(3, 39000, A)});
+
+  EXPECT_EQ(rig.orders, (Trail{"1: FILLED 1", "2: CANCELED 2", "2: FILLED 3", "2: FILLED close",
+                               "2: FILLED close"}));
+}
+
 TEST(BacktestRunAccount, AClosingOrderThatARunLeftIsCanceledByTheEngineUsedByHand)
 {
   Tape tape = withoutBidsUntil4();

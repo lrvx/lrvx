@@ -659,12 +659,25 @@ void LiquidationEngine::followRunOrder(LiquidationOutcome& out)
 void LiquidationEngine::walkRunAccount(LiquidationOutcome& out, std::vector<Deficit>& deficits)
 {
   Account& account = *_runAccount;
+  const auto sinks = [&]
+  { return account.crossHeadroom(mmFractionFor(account.marginNotional().toDouble())).raw() < 0; };
+  // Before each closing order, also one that follows another: the strategy may
+  // have sent orders since. Its answers to the cancels change the legs.
+  const auto cancelItsOrders = [&]
+  {
+    if (_executor != nullptr && _executor->_runClosing == 0 && account.positionCount() != 0 &&
+        sinks())
+    {
+      _executor->cancelEveryOrder();
+    }
+  };
   followRunOrder(out);
+  cancelItsOrders();
   // A strategy can open a position again each time it hears of a close. No more
   // orders go out in one call than there were legs; the next mark goes on.
   for (size_t turns = account.positionCount();; --turns)
   {
-    if (account.crossHeadroom(mmFractionFor(account.marginNotional().toDouble())).raw() >= 0)
+    if (!sinks())
     {
       _closedLegs.erase(&account);
       return;
@@ -687,6 +700,7 @@ void LiquidationEngine::walkRunAccount(LiquidationOutcome& out, std::vector<Defi
     _runOrderTraded = false;
     _executor->submitOrder(order);
     followRunOrder(out);
+    cancelItsOrders();
   }
   // A leg in profit may cover a balance below zero.
   if (account.positionCount() != 0)

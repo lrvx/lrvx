@@ -1660,13 +1660,7 @@ void BacktestRunner::checkAccount(SymbolId symbol)
   {
     return;
   }
-  bool sinks = underWater(*_account);
-  if (sinks && sim()._runClosing == 0 && !_account->_positions.empty())
-  {
-    sim().cancelEveryOrder();
-    sinks = underWater(*_account);
-  }
-  if (!sinks && sim()._runClosing == 0 && !engineHoldsOthers())
+  if (sim()._runClosing == 0 && !underWater(*_account) && !engineHoldsOthers())
   {
     if (std::exchange(_checkDue, false))
     {

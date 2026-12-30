@@ -154,8 +154,11 @@ held before the record of that moment and the last price of the symbol.
 
 **Liquidation.** The account is checked after each record, before the
 strategy sees it. Under water, all open orders of the run are canceled
-and the engine closes the position with a market order. Both reach the
-strategy as ordinary order events. On bars the closing order trades at
+and the engine closes the position with a market order. With several
+positions it closes the one with the biggest loss first, and goes on
+only while the account is still under water. Orders sent since the last
+closing order are canceled before the next one. The cancels and the
+closings reach the strategy as ordinary order events. On bars the closing order trades at
 the first price of the way (open, low, high, close) at which the account
 is under water, not at the low. When several symbols are held, bars do
 not say which low came first, so the account is checked at the closes.
