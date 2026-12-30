@@ -254,7 +254,10 @@ class SegmentRepairer
  public:
   explicit SegmentRepairer(RepairConfig config = {});
 
+  // Starts with a full validation of the file.
   RepairResult repair(const std::filesystem::path& segment_path);
+  // The same. `validation` is not used: it may come from a validator with a check
+  // off, or from before the file changed.
   RepairResult repair(const std::filesystem::path& segment_path,
                       const SegmentValidationResult& validation);
 

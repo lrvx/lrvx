@@ -12,6 +12,7 @@
 
 #include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/replay/ops/validator.h"
+#include "lrvx/replay/readers/binary_log_reader.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
 
 #include <gtest/gtest.h>
@@ -97,7 +98,7 @@ class ValidatorOptions : public ::testing::TestWithParam<CompressionType>
   {
     if (GetParam() == CompressionType::None)
     {
-      overwrite(static_cast<long>(sizeof(SegmentHeader)) + 400 * kFrame, uint32_t{50u << 20});
+      overwrite(frameAt(400), uint32_t{50u << 20});
       return;
     }
     // The second block's magic.
@@ -117,8 +118,47 @@ class ValidatorOptions : public ::testing::TestWithParam<CompressionType>
     overwrite(static_cast<long>(header().index_offset + sizeof(SegmentIndexHeader)), int64_t{42});
   }
 
+  // Where frame `i` of an uncompressed file starts.
+  static long frameAt(long i) { return static_cast<long>(sizeof(SegmentHeader)) + i * kFrame; }
+
+  // A size that covers the next three frames too. The file still parses to the
+  // end, with three events fewer and one CRC mismatch.
+  void swallowThreeFrames() const
+  {
+    overwrite(frameAt(400), static_cast<uint32_t>(sizeof(TradeRecord) + 3 * kFrame));
+  }
+
+  uint32_t eventsReadByTime() const
+  {
+    BinaryLogReader reader(ReaderConfig{
+        .data_dir = _dir, .from_ns = kBase, .to_ns = kBase + kEvents * kStep});
+    uint32_t count = 0;
+    reader.forEach(
+        [&](const ReplayEvent&)
+        {
+          ++count;
+          return true;
+        });
+    return count;
+  }
+
+  void expectTheOriginalHeader() const
+  {
+    EXPECT_EQ(header().event_count, kEvents);
+    EXPECT_EQ(header().first_event_ns, kBase);
+    EXPECT_EQ(header().last_event_ns, kBase + (kEvents - 1) * kStep);
+  }
+
   std::filesystem::path _dir;
   std::filesystem::path _file;
+};
+
+// Damage that needs the place of a frame in the file, or a compressed block.
+class ValidatorOptionsPlain : public ValidatorOptions
+{
+};
+class ValidatorOptionsBlocks : public ValidatorOptions
+{
 };
 
 const ValidatorConfig kNoScan{.scan_all_events = false};
@@ -181,9 +221,7 @@ TEST_P(ValidatorOptions, RepairOfADamagedFrameIsNotASuccess)
       << r.errors.front();
 
   // The header still tells of the events behind the damage.
-  EXPECT_EQ(header().event_count, kEvents);
-  EXPECT_EQ(header().first_event_ns, kBase);
-  EXPECT_EQ(header().last_event_ns, kBase + (kEvents - 1) * kStep);
+  expectTheOriginalHeader();
 }
 
 TEST_P(ValidatorOptions, RepairFillsAHeaderThatWasNeverFinalised)
@@ -195,9 +233,7 @@ TEST_P(ValidatorOptions, RepairFillsAHeaderThatWasNeverFinalised)
   const RepairResult r = SegmentRepairer().repair(_file);
   EXPECT_TRUE(r.success);
   EXPECT_TRUE(r.errors.empty()) << r.errors.front();
-  EXPECT_EQ(header().event_count, kEvents);
-  EXPECT_EQ(header().first_event_ns, kBase);
-  EXPECT_EQ(header().last_event_ns, kBase + (kEvents - 1) * kStep);
+  expectTheOriginalHeader();
   EXPECT_TRUE(SegmentValidator().validate(_file).valid);
 }
 
@@ -247,6 +283,81 @@ TEST_P(ValidatorOptions, RepairDoesNotTrustAValidationThatSkippedAPart)
   EXPECT_TRUE(SegmentValidator().validate(_file).index_valid);
 }
 
+// The validator without the CRC check never saw the damage: its count is three
+// short and it has no issue to say why.
+TEST_P(ValidatorOptionsPlain, RepairDoesNotTrustAValidationThatMissedTheDamage)
+{
+  swallowThreeFrames();
+  const auto blind = SegmentValidator({.verify_crc = false}).validate(_file);
+  ASSERT_EQ(blind.actual_event_count, kEvents - 3);
+
+  EXPECT_FALSE(SegmentRepairer().repair(_file, blind).success);
+  expectTheOriginalHeader();
+}
+
+TEST_P(ValidatorOptions, RepairFillsTheTimeRangeWhenTheValidationSkippedTheTimes)
+{
+  overwrite(offsetof(SegmentHeader, event_count), uint32_t{0});
+  overwrite(offsetof(SegmentHeader, first_event_ns), int64_t{0});
+  overwrite(offsetof(SegmentHeader, last_event_ns), int64_t{0});
+  const auto untimed = SegmentValidator({.verify_timestamps = false}).validate(_file);
+
+  EXPECT_TRUE(SegmentRepairer().repair(_file, untimed).success);
+  expectTheOriginalHeader();
+}
+
+// The counts are equal here. The time in the damaged frame must not become the
+// end of the range: a read by time would skip the whole file.
+TEST_P(ValidatorOptionsPlain, RepairKeepsTheTimeRangeWhenTheLastEventIsDamaged)
+{
+  overwrite(frameAt(kEvents - 1) + static_cast<long>(sizeof(FrameHeader) +
+                                                     offsetof(TradeRecord, exchange_ts_ns)),
+            int64_t{5});
+  ASSERT_EQ(SegmentValidator().validate(_file).actual_event_count, kEvents);
+  ASSERT_EQ(eventsReadByTime(), kEvents - 1);
+
+  EXPECT_FALSE(SegmentRepairer().repair(_file).success);
+  expectTheOriginalHeader();
+  EXPECT_EQ(eventsReadByTime(), kEvents - 1);
+}
+
+TEST_P(ValidatorOptionsPlain, RepairKeepsTheHeaderWhenAWrongSizeSkipsFrames)
+{
+  swallowThreeFrames();
+  const auto before = SegmentValidator().validate(_file);
+  ASSERT_EQ(before.actual_event_count, kEvents - 3);
+  ASSERT_EQ(before.issues.front().type, IssueType::FrameCrcMismatch);
+
+  EXPECT_FALSE(SegmentRepairer().repair(_file).success);
+  expectTheOriginalHeader();
+}
+
+TEST_P(ValidatorOptionsPlain, RepairKeepsTheHeaderWhenAFrameReachesPastTheEnd)
+{
+  overwrite(frameAt(400), uint32_t{5u << 20});  // under the size limit, over the file
+  const auto before = SegmentValidator().validate(_file);
+  ASSERT_EQ(before.actual_event_count, 400u);
+  ASSERT_EQ(before.issues.front().type, IssueType::FrameTruncated);
+
+  EXPECT_FALSE(SegmentRepairer().repair(_file).success);
+  expectTheOriginalHeader();
+}
+
+TEST_P(ValidatorOptionsBlocks, RepairKeepsTheHeaderWhenABlockDoesNotDecompress)
+{
+  // The first block's data: a literal run longer than the block.
+  overwrite(static_cast<long>(sizeof(SegmentHeader) + sizeof(CompressedBlockHeader)),
+            uint64_t{0xFFFFFFFFFFFFFFFFull});
+  const auto before = SegmentValidator().validate(_file);
+  ASSERT_EQ(before.actual_event_count, kEvents - 250);
+  ASSERT_EQ(before.issues.front().type, IssueType::BlockDecompressionFailed);
+
+  EXPECT_FALSE(SegmentRepairer().repair(_file).success);
+  expectTheOriginalHeader();
+}
+
+INSTANTIATE_TEST_SUITE_P(Plain, ValidatorOptionsPlain, ::testing::Values(CompressionType::None));
+INSTANTIATE_TEST_SUITE_P(Blocks, ValidatorOptionsBlocks, ::testing::Values(CompressionType::LZ4));
 INSTANTIATE_TEST_SUITE_P(Compression, ValidatorOptions,
                          ::testing::Values(CompressionType::None, CompressionType::LZ4),
                          [](const auto& info)

@@ -245,13 +245,14 @@ cannot be decoded fails the rebuild and leaves the segment as it was.
 
 `success` is true only when the file passes a full validation after the repair. Otherwise `errors`
 says what is still wrong. The repair fixes the header and the index, not the frames, so a file with
-a damaged frame ends with `success == false`. When the scan finds fewer events than the header
-because of such a frame, the header keeps its event count and its time range: smaller ones would
-hide the events after the damage. A file whose recorder was killed, with a header that says 0
-events, gets the count and the time range of the events that are there.
+a damaged frame ends with `success == false`. The header of such a file keeps its event count and
+its time range, unless the scan finds more events than the header says: a smaller count, or a wrong
+time from the damaged frame, would hide good events. A file whose recorder was killed, with a header
+that says 0 events, gets the count and the time range of the events that are there.
 
-`repair(path, validation)` with a result from a validator that skipped the events or the index
-validates the file again first.
+Every repair starts with a full validation of the file. `repair(path, validation)` does the same as
+`repair(path)` and does not use the numbers in `validation`, because they may come from a validator
+with a check switched off.
 
 ### Repair Usage
 

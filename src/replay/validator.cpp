@@ -882,8 +882,8 @@ DatasetValidationResult DatasetValidator::validate(const std::filesystem::path& 
 namespace
 {
 
-// The scan met a frame or a block it could not read, so events after it may be
-// missing from its count.
+// The scan met a damaged frame or block, so events may be missing from its count
+// and the times it read may be wrong.
 bool hasFrameDamage(const SegmentValidationResult& validation)
 {
   return std::any_of(validation.issues.begin(), validation.issues.end(),
@@ -908,21 +908,17 @@ bool hasFrameDamage(const SegmentValidationResult& validation)
 
 SegmentRepairer::SegmentRepairer(RepairConfig config) : _config(std::move(config)) {}
 
-RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
+RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path,
+                                     const SegmentValidationResult& /*validation*/)
 {
-  SegmentValidator validator;
-  auto validation = validator.validate(segment_path);
-  return repair(segment_path, validation);
+  return repair(segment_path);
 }
 
-RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path,
-                                     const SegmentValidationResult& validation)
+RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
 {
-  // A validation that skipped a check has no numbers to repair from.
-  if (!validation.events_scanned || !validation.index_checked)
-  {
-    return repair(segment_path);
-  }
+  // Always with every check on: a validator with one switched off misses damage
+  // or has no numbers, and the header would be written from that.
+  const auto validation = SegmentValidator().validate(segment_path);
 
   RepairResult result;
   result.path = segment_path;
@@ -942,11 +938,11 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path,
     }
   }
 
-  // Behind a damaged frame the scan counts fewer events than the header. The
-  // header is the better witness then: a smaller count, or the time range of the
-  // part before the damage, would hide the events after it.
+  // With a damaged frame the scan may count fewer events than the header, or read
+  // a wrong time from the frame itself. The header is the better witness then: a
+  // smaller count or a wrong time range would hide good events.
   const bool keepHeader = hasFrameDamage(validation) &&
-                          validation.actual_event_count < validation.reported_event_count;
+                          validation.actual_event_count <= validation.reported_event_count;
 
   // Fix header timestamps if needed
   if (_config.fix_header_timestamps && !keepHeader && validation.actual_first_ts > 0)
