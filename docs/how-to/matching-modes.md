@@ -44,8 +44,10 @@ resting order between two observations — a 1-minute or 1-hour bar
 rather than a tick — the order still trades at its own price. It does
 not collect the distance the touch travelled. A limit order that
 arrives already marketable is a different case: it crosses the book,
-walks the visible ladder up to its own limit price and is reported as
-a taker fill.
+takes what the visible ladder shows up to its own limit price and is
+reported as a taker fill. What the ladder did not cover waits at the
+order's price and trades there as a maker, with new size only. See
+[The rest of a marketable limit order](../reference/api/backtest/simulated_executor.md#the-rest-of-a-marketable-limit-order).
 
 A price that goes through a resting order fills it in full under every
 model: the market cannot get past a level while the order still waits
