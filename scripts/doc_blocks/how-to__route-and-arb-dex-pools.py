@@ -27,14 +27,17 @@ def balances(weth_, usdc_):
 
 pool_address, base_vault, quote_vault = "pool", "vault0", "vault1"
 # Sales of 10 and 20 WETH in one second: only the order of the signatures tells
-# which came first. The fee of a sale is not in the vault when the next one comes.
+# which came first. Of the 0.25% fee of a sale, the protocol (12%) and fund (4%)
+# shares are set aside before the next one comes; the rest stays in the pool.
 vaults = [(10**21, 2 * 10**12)]
 moves = []
 for size in (10**19, 2 * 10**19):
     weth_, usdc_ = vaults[-1]
-    paid = size * 9975 // 10_000
+    fee = -(-size * 2500 // 10**6)
+    paid = size - fee
     got = usdc_ * paid // (weth_ + paid)
-    vaults.append((weth_ + paid, usdc_ - got))
+    kept = size - fee * 120_000 // 10**6 - fee * 40_000 // 10**6
+    vaults.append((weth_ + kept, usdc_ - got))
     moves.append(((weth_, usdc_), (weth_ + size, usdc_ - got)))
 sales = {name: {"blockTime": 5,
                 "transaction": {"message": {"accountKeys": ["user", "vault0", "vault1"]}},
