@@ -355,8 +355,8 @@ TEST(OpenPositionAtEnd, ShortLosesWhenTheMarkIsAboveTheEntry)
   EXPECT_NEAR(r.computeStats().unrealizedPnl, -12.0, kEps);
 }
 
-// No trade closed: the existing statistics stay zero, as documented, but the
-// open position is still valued.
+// No trade closed: the trade statistics stay zero, the fee of the entry is paid
+// and the open position is valued.
 TEST(OpenPositionAtEnd, NoClosedTradeStillValuesTheOpenPosition)
 {
   BacktestResult r(makeConfig());
@@ -365,10 +365,40 @@ TEST(OpenPositionAtEnd, NoClosedTradeStillValuesTheOpenPosition)
 
   const auto s = r.computeStats();
   EXPECT_EQ(s.totalTrades, 0u);
-  EXPECT_EQ(s.netPnl, 0.0);
+  EXPECT_EQ(s.grossProfit, 0.0);
+  EXPECT_EQ(s.winRate, 0.0);
+  EXPECT_EQ(s.totalPnl, 0.0);
+  EXPECT_NEAR(s.totalFees, 0.04, kEps);
+  EXPECT_NEAR(s.netPnl, -0.04, kEps);
+  EXPECT_NEAR(s.finalCapital, 9'999.96, kEps);
+  EXPECT_NEAR(s.returnPct, -0.0004, kEps);
   EXPECT_NEAR(s.unrealizedPnl, -5.0, kEps);
-  EXPECT_NEAR(s.finalEquity, s.initialCapital + s.netPnl - 5.0, kEps);
+  EXPECT_NEAR(s.finalEquity, 9'994.96, kEps);
   EXPECT_EQ(r.openPositions().size(), 1u);
+}
+
+// The statistics of a run nobody traded in.
+TEST(OpenPositionAtEnd, ARunWithoutFillsKeepsItsCapital)
+{
+  const auto s = BacktestResult(makeConfig()).computeStats();
+  EXPECT_EQ(s.totalFees, 0.0);
+  EXPECT_EQ(s.netPnl, 0.0);
+  EXPECT_EQ(s.finalCapital, 10'000.0);
+  EXPECT_EQ(s.finalEquity, 10'000.0);
+  EXPECT_EQ(s.returnPct, 0.0);
+}
+
+// There is nothing to take a percentage of.
+TEST(OpenPositionAtEnd, WithoutCapitalTheReturnIsZero)
+{
+  BacktestResult r(makeConfig(0.0004, 0.0));
+  EXPECT_EQ(r.computeStats().returnPct, 0.0);
+
+  r.recordFill(fill(kSym, Side::BUY, 100.0, 1.0, kT0));
+  EXPECT_EQ(r.computeStats().returnPct, 0.0);
+  r.recordFill(fill(kSym, Side::SELL, 110.0, 1.0, kT0 + kSec));
+  EXPECT_EQ(r.computeStats().returnPct, 0.0);
+  EXPECT_NEAR(r.computeStats().netPnl, 10.0 - 0.084, kEps);
 }
 
 // Adds average the entry; a partial close keeps the average and the rest open.

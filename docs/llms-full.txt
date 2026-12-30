@@ -10317,7 +10317,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 - `clear_rate_limit_policy(self) -> None`
 - `end_bar_callback_window(self) -> None`
 - `fills(self) -> numpy.ndarray[typing.Any, numpy.dtype[numpy.void]]`
-- `fills_list(self) -> list`
+- `fills_list(self, first: typing.SupportsInt | typing.SupportsIndex = 0) -> list`
 - `fok_mode(self) -> str`
 - `iceberg_hidden_remaining_raw(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> int`
 - `modify_order(self, order_id: typing.SupportsInt | typing.SupportsIndex, new_price: typing.SupportsFloat | typing.SupportsIndex, new_quantity: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex) -> str`
@@ -10694,7 +10694,7 @@ Executor handed out by VenueStack.executor(). Same simulated
 - `cancel_order(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> None`
 - `clear_fills(self) -> None`
 - `clear_rate_limit_policy(self) -> None`
-- `fills_list(self) -> list`
+- `fills_list(self, first: typing.SupportsInt | typing.SupportsIndex = 0) -> list`
 - `on_bar(self, symbol: typing.SupportsInt | typing.SupportsIndex, close_price: typing.SupportsFloat | typing.SupportsIndex) -> None`
 - `on_trade(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None`
 - `on_trade_qty(self, symbol: typing.SupportsInt | typing.SupportsIndex, price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool) -> None`
@@ -11714,8 +11714,8 @@ net_pnl = sum(trades()["pnl"] - trades()["fee"]) - fee of the open entry
 
 For 0.01 BTC entered at 78,000 with a 4 bp fee that is 0.312 below the closed
 trades' net, and below the last `equity_curve()` point minus `initial_capital`.
-When no trade has closed at all, the trade statistics are all zero, `total_fees`
-and `net_pnl` included, even though an entry was filled and charged.
+It is the same when no trade has closed at all: `total_fees` is the entry fee
+and `net_pnl` is minus that fee, while the trade statistics are zero.
 
 The open position itself is valued in two more keys:
 
@@ -14367,7 +14367,8 @@ net_pnl = sum(trades()["pnl"] - trades()["fee"]) - fee of the open entry
 
 For 0.01 BTC entered at 78,000 with a 4 bp fee, `net_pnl` is 0.312 below the
 closed trades' net and below the last equity point minus `initial_capital`.
-When no trade has closed, every trade statistic is zero, `total_fees` included.
+It is the same when no trade has closed: `total_fees` is the entry fee and
+`net_pnl` is minus that fee.
 
 The open position is valued in `unrealized_pnl`: `(mark - entry) * quantity`
 for a long and `(entry - mark) * quantity` for a short, summed over symbols,

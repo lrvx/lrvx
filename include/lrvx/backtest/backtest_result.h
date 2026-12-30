@@ -85,7 +85,8 @@ struct BacktestStats
   // The positions still open when the run ended, each valued at its mark
   // (see BacktestResult::markPrice): (mark - entry) * qty for a long,
   // (entry - mark) * qty for a short, no exit fee. Nothing above includes
-  // it -- netPnl, finalCapital and returnPct stay the closed trades' figures.
+  // it: netPnl, finalCapital and returnPct count the PnL of closed trades and
+  // every fee paid, also the ones that opened these positions.
   double unrealizedPnl{0.0};
   // initialCapital + netPnl + unrealizedPnl.
   double finalEquity{0.0};

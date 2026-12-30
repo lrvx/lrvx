@@ -135,11 +135,18 @@ BacktestStats BacktestResult::computeStats() const
   stats.totalTrades = _trades.size();
   stats.initialCapital = _config.initialCapital;
   stats.unrealizedPnl = unrealizedPnl().toDouble();
+  stats.totalPnl = _totalPnl.toDouble();
+  stats.totalFees = _totalFees.toDouble();
+  stats.netPnl = stats.totalPnl - stats.totalFees;
+  stats.finalCapital = _config.initialCapital + stats.netPnl;
+  stats.finalEquity = stats.finalCapital + stats.unrealizedPnl;
+  if (_config.initialCapital > 0.0)
+  {
+    stats.returnPct = (stats.netPnl / _config.initialCapital) * 100.0;
+  }
 
   if (stats.totalTrades == 0)
   {
-    stats.finalCapital = _config.initialCapital;
-    stats.finalEquity = _config.initialCapital + stats.unrealizedPnl;
     return stats;
   }
 
@@ -187,15 +194,8 @@ BacktestStats BacktestResult::computeStats() const
     }
   }
 
-  stats.totalPnl = _totalPnl.toDouble();
-  stats.totalFees = _totalFees.toDouble();
-  stats.netPnl = stats.totalPnl - stats.totalFees;
   stats.grossProfit = Volume::fromRaw(grossProfitRaw).toDouble();
   stats.grossLoss = Volume::fromRaw(grossLossRaw).toDouble();
-
-  stats.finalCapital = _config.initialCapital + stats.netPnl;
-  stats.finalEquity = stats.finalCapital + stats.unrealizedPnl;
-  stats.returnPct = (stats.netPnl / _config.initialCapital) * 100.0;
 
   stats.winRate =
       static_cast<double>(stats.winningTrades) / static_cast<double>(stats.totalTrades);

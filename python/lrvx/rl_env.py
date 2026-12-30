@@ -7,13 +7,11 @@ speak. The default action space is discrete (hold / buy / sell)
 and the observation vector packs the recent price window, current
 position, and unrealized PnL; both are configurable.
 
-This module does not import ``gymnasium``. The class implements the
-``Env`` protocol structurally so callers can plug it into any RL
-library without lrvx dragging gymnasium into its dependency surface.
-Pass a constructed ``LrvxTradingEnv`` straight into
-``gymnasium.make`` or to a learner; the duck-typed ``observation_space``
-and ``action_space`` mirror the ``gymnasium.spaces`` API closely
-enough for that to work.
+``gymnasium`` is not a dependency of lrvx. When it is installed, the
+environment is a ``gymnasium.Env`` and its spaces are
+``gymnasium.spaces``, which is what the learners check for. Without
+it the class works the same through a loop of your own, with small
+stand-ins for the spaces.
 
 Two construction paths:
 
@@ -31,26 +29,49 @@ Two construction paths:
 """
 from __future__ import annotations
 
+import math
+import warnings
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
 
-# ── Minimal space implementations (duck-typed against gymnasium) ──
+try:
+    import gymnasium as _gymnasium
+except ImportError:
+    _gymnasium = None
+
+_EnvBase: Any = object if _gymnasium is None else _gymnasium.Env
+
+
+# ── Spaces: gymnasium's own, or stand-ins when it is not installed ──
+
+
+class _SeededSpace:
+    """What the stand-ins share: a random source of their own."""
+
+    def seed(self, seed: Optional[int] = None) -> None:
+        import random as _random
+        self._random = _random.Random(seed)
+
+    def _rng(self) -> Any:
+        if not hasattr(self, "_random"):
+            self.seed()
+        return self._random
 
 
 @dataclass
-class _DiscreteSpace:
+class _DiscreteSpace(_SeededSpace):
     n: int
     dtype: str = "int64"
 
     def sample(self) -> int:
-        import random as _random
-        return _random.randrange(self.n)
+        return self._rng().randrange(self.n)
 
     def contains(self, x: Any) -> bool:
-        return isinstance(x, int) and 0 <= x < self.n
+        return isinstance(x, (int, np.integer)) and 0 <= x < self.n
 
 
 @dataclass
@@ -66,6 +87,10 @@ class _DictSpace:
     def dtype(self) -> str:
         return "dict"
 
+    def seed(self, seed: Optional[int] = None) -> None:
+        for i, space in enumerate(self.spaces.values()):
+            space.seed(None if seed is None else seed + i)
+
     def sample(self) -> Dict[str, Any]:
         return {k: v.sample() for k, v in self.spaces.items()}
 
@@ -78,16 +103,15 @@ class _DictSpace:
 
 
 @dataclass
-class _BoxSpace:
+class _BoxSpace(_SeededSpace):
     low: Sequence[float]
     high: Sequence[float]
     shape: Tuple[int, ...]
     dtype: str = "float32"
 
     def sample(self) -> List[float]:
-        import random as _random
         return [
-            _random.uniform(float(lo), float(hi))
+            self._rng().uniform(float(lo), float(hi))
             for lo, hi in zip(self.low, self.high)
         ]
 
@@ -103,6 +127,26 @@ class _BoxSpace:
         )
 
 
+def _discrete(n: int) -> Any:
+    if _gymnasium is None:
+        return _DiscreteSpace(n=n)
+    return _gymnasium.spaces.Discrete(n)
+
+
+def _box(low: Sequence[float], high: Sequence[float], dtype: str) -> Any:
+    if _gymnasium is None:
+        return _BoxSpace(low=low, high=high, shape=(len(low),), dtype=dtype)
+    return _gymnasium.spaces.Box(
+        low=np.array(low, dtype=dtype), high=np.array(high, dtype=dtype), dtype=dtype
+    )
+
+
+def _dict(spaces: Dict[str, Any]) -> Any:
+    if _gymnasium is None:
+        return _DictSpace(spaces=spaces)
+    return _gymnasium.spaces.Dict(spaces)
+
+
 # ── Trade source ──────────────────────────────────────────────────
 
 
@@ -111,7 +155,6 @@ def _load_tape_trades(path: str | Path) -> List[Tuple[int, float, float, int]]:
     ``(ts_ns, price, qty, side)`` tuples. Loaded once at construction;
     episode playback then iterates the list."""
     import lrvx
-    import numpy as np  # noqa: F401  — reader returns a structured ndarray
 
     reader = lrvx.DataReader(str(path))
     trades = reader.read_trades()
@@ -126,16 +169,201 @@ def _load_tape_trades(path: str | Path) -> List[Tuple[int, float, float, int]]:
     return out
 
 
-# ── Environment ───────────────────────────────────────────────────
+# ── Orders on their way to a target position ──────────────────────
+#
+# An action names a target position. The env and the live policy reach it
+# by the same rules, so a policy meets the orders it was trained with:
+#
+# * What is already ordered counts. Only what the position and the orders
+#   still working lack is sent.
+# * A resting order stays while it moves the position toward the target
+#   without passing it. Any other is canceled. A market action cancels
+#   every resting order: it asks for the rest now.
+# * An order counts until the venue says it is over, also while its cancel
+#   is on the way, so a late fill cannot take the position past the target.
+#
+# An order is a dict with side, type, tif, price, qty_remaining, heard_of
+# (the venue has said something about it) and cancel_asked_ns.
 
+# Quantities are multiples of 1e-8. Less than half of that is what
+# rounding leaves, and no venue takes an order for it.
+_DUST = 5e-9
+
+# A venue may refuse a cancel or never answer it, so it is asked again.
+_ASK_CANCEL_AGAIN_NS = 1_000_000_000
 
 # Order event statuses after which the venue no longer has the order.
 _REFUSED = frozenset({"REJECTED", "REJECTED_RATE_LIMIT"})
 _ENDED = frozenset({"CANCELED", "EXPIRED"})
 
 
-@dataclass
-class LrvxTradingEnv:
+def _new_order(
+    side: str, order_type: str, price: float, quantity: float, tif: str, step: int = 0
+) -> dict:
+    return {
+        "side": side,
+        "type": order_type,
+        "price": price,
+        "qty_remaining": quantity,
+        "initial_qty": quantity,
+        "tif": tif,
+        "submit_step": step,
+        "heard_of": False,
+        "cancel_asked_ns": None,
+    }
+
+
+def _signed_left(order: dict) -> float:
+    left = order["qty_remaining"]
+    return left if order["side"] == "buy" else -left
+
+
+def _on_the_way(need: float, orders: Dict[int, dict]) -> float:
+    """How much of ``need``, a signed quantity, the working orders are going
+    to do. Those on the other side do not count against it."""
+    same_side = sum(left for left in map(_signed_left, orders.values()) if left * need > 0)
+    return same_side if abs(same_side) < abs(need) else need
+
+
+def _to_cancel(need: float, orders: Dict[int, dict], at_market: bool, now_ns: int) -> List[int]:
+    """The resting orders that do not serve ``need``, except those whose
+    cancel is on the way. Market and IOC orders end on their own."""
+    if abs(need) < _DUST:
+        need = 0.0
+    resting = {
+        oid: order for oid, order in orders.items()
+        if order["type"] != "market" and order["tif"] != "ioc"
+    }
+    counted = sum(
+        abs(_signed_left(order)) for oid, order in orders.items()
+        if oid not in resting and _signed_left(order) * need > 0
+    )
+    cancel = []
+    for oid, order in resting.items():
+        left = _signed_left(order)
+        if not at_market and left * need > 0 and counted + abs(left) <= abs(need) + _DUST:
+            counted += abs(left)
+            continue
+        asked = order["cancel_asked_ns"]
+        if asked is None or now_ns - asked >= _ASK_CANCEL_AGAIN_NS:
+            cancel.append(oid)
+    return cancel
+
+
+def _is_over(order: dict, status: str, reason: str) -> bool:
+    """Take an order event: True when the venue no longer has the order."""
+    # A rate limit refuses an order before anything else is said about it, so
+    # a later refusal is of a cancel, and the order works on.
+    of_a_cancel = (status == "REJECTED_RATE_LIMIT" and order["heard_of"]) or (
+        status == "REJECTED" and reason.startswith("cancel rejected")
+    )
+    if not of_a_cancel and (status == "FILLED" or status in _REFUSED or status in _ENDED):
+        return True
+    order["heard_of"] = True
+    return False
+
+
+def _book_fill(
+    position: float, entry: float, signed: float, price: float
+) -> Tuple[float, float, float]:
+    """Add a fill of ``signed`` at ``price`` to a position. Returns the new
+    position, its average entry price and the PnL the fill realized."""
+    total = position + signed
+    if abs(total) < _DUST:
+        total = 0.0
+    if position == 0.0:
+        return total, price if total else 0.0, 0.0
+    if position * signed > 0:
+        return total, (entry * position + price * signed) / total, 0.0
+    closed = min(abs(signed), abs(position))
+    realized = (price - entry) * (closed if position > 0 else -closed)
+    if total == 0.0:
+        return 0.0, 0.0, realized
+    return total, entry if total * position > 0 else price, realized
+
+
+def _finite_action(action: Any) -> Tuple[float, float, float]:
+    """The three numbers of a continuous action. A model that has diverged
+    returns NaN, which clipping would turn into an order."""
+    try:
+        values = tuple(float(x) for x in action)
+    except TypeError as exc:
+        raise ValueError(f"continuous action {action!r} is not a list of numbers") from exc
+    if len(values) != 3:
+        raise ValueError(f"continuous action must have length 3; got {len(values)}")
+    if not all(math.isfinite(x) for x in values):
+        raise ValueError(f"continuous action {values} is not finite")
+    return values
+
+
+def _clip_action(
+    action: Tuple[float, float, float], max_offset_ticks: float
+) -> Tuple[float, float, float]:
+    fraction, offset, tif = action
+    return (
+        max(-1.0, min(1.0, fraction)),
+        max(-max_offset_ticks, min(max_offset_ticks, offset)),
+        max(0.0, min(2.0, tif)),
+    )
+
+
+_TIF_BY_INDEX = {0: "gtc", 1: "ioc", 2: "post_only"}
+
+
+def _plan_order(
+    delta: float, offset_ticks: float, tif: float, last_price: float, tick_size: float
+) -> Optional[dict]:
+    """The order that moves a position by ``delta``, or None when that is
+    nothing. A market order has no price."""
+    if abs(delta) < _DUST:
+        return None
+    side = "buy" if delta > 0 else "sell"
+    offset = int(round(offset_ticks))
+    plan = {"side": side, "quantity": abs(delta), "type": "market", "price": None, "tif": "gtc"}
+    if offset:
+        plan["type"] = "limit"
+        plan["price"] = last_price + offset * tick_size * (1.0 if side == "buy" else -1.0)
+        plan["tif"] = _TIF_BY_INDEX[int(round(tif))]
+    return plan
+
+
+def _observe(
+    *,
+    window: Sequence[float],
+    first_price: float,
+    last_price: float,
+    position: float,
+    entry_price: float,
+    orders: Dict[int, dict],
+    step: int,
+    n_open_slots: int,
+    tick_size: float,
+    max_price_offset_ticks: int,
+    max_position: float,
+    window_size: int,
+) -> Any:
+    """The observation vector, the same for the env and the live policy."""
+    denom = first_price if first_price > 0 else 1.0
+    values = [p / denom for p in window]
+    values += [position, (last_price - entry_price) * position if position else 0.0]
+    oldest = sorted(orders.values(), key=lambda order: order["submit_step"])[:n_open_slots]
+    for order in oldest:
+        distance_ticks = (order["price"] - last_price) / tick_size
+        values += [
+            _signed_left(order) / max_position,
+            max(0, step - order["submit_step"]) / window_size,
+            max(-1.0, min(1.0, distance_ticks / max_price_offset_ticks)),
+            0.0 if order["type"] == "market" else 0.5,
+        ]
+    values += [0.0] * (4 * (n_open_slots - len(oldest)))
+    return np.array(values, dtype=np.float64)
+
+
+# ── Environment ───────────────────────────────────────────────────
+
+
+@dataclass(eq=False)
+class LrvxTradingEnv(_EnvBase):
     """Gymnasium-compatible environment over a lrvx tape.
 
     Action space (discrete, default):
@@ -168,11 +396,10 @@ class LrvxTradingEnv:
     # the reward signal. None → Phase-1 bare-fill mode.
     venue_stack: Optional[Any] = None
     symbol_id: int = 1
-    # Fee side assumed when recording fills for tier tracking and fee
-    # deduction. Market orders are takers; limit orders sitting on the
-    # book are makers. The discrete-action Phase 1 surface only emits
-    # market orders, so this defaults to taker.
-    is_maker: bool = False
+    # Which fee a fill pays. None: the maker fee when the order was resting
+    # on the book, the taker fee when it was not. True or False charges
+    # every fill the same way.
+    is_maker: Optional[bool] = None
 
     # Action mode: "discrete" → Discrete(3) (hold / long qty / short qty,
     # Phase 1 default). "continuous" → Box((3,)) (signed qty fraction,
@@ -203,9 +430,10 @@ class LrvxTradingEnv:
 
     # Filled at __post_init__.
     action_space: Any = field(init=False)
-    observation_space: _BoxSpace = field(init=False)
+    observation_space: Any = field(init=False)
 
     # Episode state.
+    _started: bool = field(default=False, init=False)
     _idx: int = field(default=0, init=False)
     _position: float = field(default=0.0, init=False)
     _entry_price: float = field(default=0.0, init=False)
@@ -226,9 +454,9 @@ class LrvxTradingEnv:
     _initial_account_equity: float = field(default=0.0, init=False)
     _initial_insurance_fund: float = field(default=0.0, init=False)
     _last_outcome: dict = field(default_factory=dict, init=False)
-    # order_id → dict(side, type, price, qty_remaining, submit_step,
-    # initial_qty). Orders disappear when qty_remaining ≈ 0 or when the
-    # venue refuses, cancels or expires them.
+    # order_id → the order, see _new_order, plus submit_step. Orders
+    # disappear when nothing is left to fill or when the venue refuses,
+    # cancels or expires them.
     _open_orders: Dict[int, dict] = field(default_factory=dict, init=False)
 
     # Multi-symbol mode internals. Each entry is the per-symbol slice
@@ -243,7 +471,6 @@ class LrvxTradingEnv:
     _multi_open_orders: Dict[int, Dict[int, dict]] = field(
         default_factory=dict, init=False
     )
-    _multi_last_fill_idx: int = field(default=0, init=False)
 
     # Static metadata gymnasium learners look at.
     metadata: dict = field(default_factory=lambda: {"render_modes": []})
@@ -257,8 +484,12 @@ class LrvxTradingEnv:
 
         if self.multi_tapes is not None:
             self._init_multi_symbol()
-            return
+        else:
+            self._init_single_symbol()
+        if self.seed is not None:
+            self.action_space.seed(self.seed)
 
+    def _init_single_symbol(self) -> None:
         if not self.trades:
             raise ValueError(
                 "LrvxTradingEnv needs a non-empty trade list; "
@@ -278,35 +509,30 @@ class LrvxTradingEnv:
                 f"got {self.action_mode!r}"
             )
         if self.action_mode == "discrete":
-            self.action_space = _DiscreteSpace(n=3)
+            self.action_space = _discrete(3)
         else:
-            # Axes:
-            #   0 — signed quantity as a fraction of max_position [-1, 1]
-            #   1 — price offset from mid in ticks; 0 means market
-            #   2 — TIF flag, rounded to int: 0=GTC, 1=IOC, 2=Post-only
-            offset = float(self.max_price_offset_ticks)
-            self.action_space = _BoxSpace(
-                low=[-1.0, -offset, 0.0],
-                high=[1.0, offset, 2.0],
-                shape=(3,),
-                dtype="float32",
-            )
+            self.action_space = self._action_box()
+        self.observation_space = self._observation_box()
 
-        # Observation bounds: prices are positive but unbounded;
-        # position is bounded by ±max_position; PnL is unbounded;
-        # open-order slots are normalised so each entry sits in
-        # roughly [-1, 1] but we leave headroom for early-step
-        # observations.
-        slot_count = max(0, int(self.n_open_slots))
-        obs_dim = self.window_size + 2 + 4 * slot_count
-        pos_bound = max(float(self.qty), float(self.max_position))
-        slot_low = [-1.0, 0.0, -1.0, 0.0] * slot_count
-        slot_high = [1.0, 10.0, 1.0, 1.0] * slot_count
-        self.observation_space = _BoxSpace(
-            low=[0.0] * self.window_size + [-pos_bound, -1e9] + slot_low,
-            high=[1e9] * self.window_size + [pos_bound, 1e9] + slot_high,
-            shape=(obs_dim,),
-            dtype="float32",
+    def _action_box(self) -> Any:
+        """Axes: signed quantity as a fraction of max_position; price offset
+        from the last price in ticks, 0 means market; TIF flag, rounded to
+        int: 0=GTC, 1=IOC, 2=Post-only."""
+        offset = float(self.max_price_offset_ticks)
+        return _box([-1.0, -offset, 0.0], [1.0, offset, 2.0], "float32")
+
+    def _observation_box(self) -> Any:
+        """Prices, PnL and the age of an order have no bound of their own.
+        An order that turns a full short into a full long is for twice
+        max_position."""
+        slots = max(0, int(self.n_open_slots))
+        # Venues round a quantity to 1e-8.
+        position = max(float(self.qty), float(self.max_position)) + 1e-8
+        turn = 2.0 * position / (self.max_position if self.max_position > 0 else 1.0)
+        return _box(
+            [0.0] * self.window_size + [-position, -1e9] + [-turn, 0.0, -1.0, 0.0] * slots,
+            [1e9] * self.window_size + [position, 1e9] + [turn, 1e9, 1.0, 1.0] * slots,
+            "float64",
         )
 
     def _init_multi_symbol(self) -> None:
@@ -374,40 +600,11 @@ class LrvxTradingEnv:
                 else self.qty,
             )
 
-        # Per-symbol Box action — same shape as single-symbol.
-        offset = float(self.max_price_offset_ticks)
-        per_symbol_action = _BoxSpace(
-            low=[-1.0, -offset, 0.0],
-            high=[1.0, offset, 2.0],
-            shape=(3,),
-            dtype="float32",
-        )
-        self.action_space = _DictSpace(
-            spaces={str(sym): per_symbol_action for sym in normalised}
-        )
-
-        # Per-symbol Box observation — window + 2 + 4*n_open_slots.
-        slot_count = int(self.n_open_slots)
-        obs_dim = self.window_size + 2 + 4 * slot_count
-        pos_bound = max(float(self.qty), float(self.max_position or self.qty))
-        slot_low = [-1.0, 0.0, -1.0, 0.0] * slot_count
-        slot_high = [1.0, 10.0, 1.0, 1.0] * slot_count
-        per_symbol_obs = _BoxSpace(
-            low=[0.0] * self.window_size + [-pos_bound, -1e9] + slot_low,
-            high=[1e9] * self.window_size + [pos_bound, 1e9] + slot_high,
-            shape=(obs_dim,),
-            dtype="float32",
-        )
-        # Account-level slot: [equity, total_notional, total_unrealized_pnl].
-        account_obs = _BoxSpace(
-            low=[-1e12, 0.0, -1e12],
-            high=[1e12, 1e12, 1e12],
-            shape=(3,),
-            dtype="float32",
-        )
-        spaces = {str(sym): per_symbol_obs for sym in normalised}
-        spaces["account"] = account_obs
-        self.observation_space = _DictSpace(spaces=spaces)
+        self.action_space = _dict({str(sym): self._action_box() for sym in normalised})
+        spaces = {str(sym): self._observation_box() for sym in normalised}
+        # [equity, total_notional, total_unrealized_pnl]
+        spaces["account"] = _box([-1e12, 0.0, -1e12], [1e12, 1e12, 1e12], "float64")
+        self.observation_space = _dict(spaces)
 
     # ── Constructors ─────────────────────────────────────────────
 
@@ -448,7 +645,7 @@ class LrvxTradingEnv:
         qty: float = 1.0,
         window_size: int = 8,
         symbol_id: int = 1,
-        is_maker: bool = False,
+        is_maker: Optional[bool] = None,
         action_mode: str = "continuous",
         max_position: Optional[float] = None,
         tick_size: float = 0.01,
@@ -464,8 +661,10 @@ class LrvxTradingEnv:
         so fills, fees, funding, liquidation walks, rate-limit policy,
         and venue availability are the same simulated subsystems the
         rest of the venue-stack uses. Reward is the change in account
-        equity at mark, with taker (or maker, if ``is_maker=True``)
-        fees deducted on each fill via the stack's fee schedule.
+        equity at mark, with the fee of each fill deducted via the
+        stack's fee schedule: the maker fee for an order that was
+        resting on the book, the taker fee for any other, or the same
+        for every fill if ``is_maker`` is given.
 
         Episodes terminate on the first liquidation event reported by
         ``stack.liquidation()``.
@@ -564,12 +763,15 @@ class LrvxTradingEnv:
     def reset(
         self, *, seed: Optional[int] = None, options: Optional[dict] = None
     ) -> Tuple[Any, dict]:
+        if _gymnasium is not None:
+            super().reset(seed=seed)
         if seed is not None:
             self.seed = seed
+            self.action_space.seed(seed)
+        self._started = True
         self._idx = 0
         self._next_order_id = 0
         self._last_fill_idx = 0
-        self._multi_last_fill_idx = 0
         self._last_outcome = {}
         self._reset_venue_stack()
 
@@ -598,9 +800,15 @@ class LrvxTradingEnv:
 
         obs = self._observation()
         info = {"step": self._idx, "position": self._position}
+        if self.venue_stack is not None:
+            info["equity_at_mark"] = self._last_equity_at_mark
         return obs, info
 
     def step(self, action: Any) -> Tuple[Any, float, bool, bool, dict]:
+        if not self._started:
+            raise RuntimeError("no episode has begun: call reset() before the first step()")
+        if self._idx >= len(self.trades):
+            raise RuntimeError("the episode is over: call reset() before the next step()")
         if self.multi_tapes is not None:
             return self._step_multi(action)
         if self.action_mode == "discrete":
@@ -614,38 +822,50 @@ class LrvxTradingEnv:
                 raise ValueError(
                     f"action {action!r} not in action_space (n=3)"
                 )
-            if self.venue_stack is not None:
-                return self._step_venue_stack_discrete(action_int)
-            return self._step_bare(action_int)
+            target = {0: None, 1: float(self.qty), 2: -float(self.qty)}[action_int]
+            if self.venue_stack is None:
+                return self._step_bare(target)
+            return self._step_venue_stack(target, 0.0, 0.0, was_clipped=False)
 
         # Continuous mode — Box((3,)). Clip out-of-bounds rather than
         # reject so learners that occasionally sample outside the range
         # do not crash the env; the clip is recorded in info.
-        seq = self._coerce_action(action)
-        clipped, was_clipped = self._clip_continuous(seq)
-        if self.venue_stack is None:
-            return self._step_bare_continuous(clipped, was_clipped)
-        return self._step_venue_stack_continuous(clipped, was_clipped)
+        given = _finite_action(action)
+        clipped = _clip_action(given, float(self.max_price_offset_ticks))
+        was_clipped = clipped != given
+        if was_clipped:
+            warnings.warn(
+                f"continuous action {given} clipped to {clipped}", RuntimeWarning, stacklevel=2
+            )
+        fraction, offset_ticks, tif = clipped
+        target = fraction * float(self.max_position)
+        if self.venue_stack is not None:
+            return self._step_venue_stack(target, offset_ticks, tif, was_clipped=was_clipped)
+        # No venue here to rest a limit order at, so the offset and the TIF
+        # change nothing.
+        obs, reward, terminated, truncated, info = self._step_bare(target)
+        info["action_clipped"] = was_clipped
+        return obs, reward, terminated, truncated, info
 
     def _reset_multi(self) -> Tuple[Any, dict]:
         self._multi_positions = {sym: 0.0 for sym in self.multi_tapes}
         self._multi_entry_prices = {sym: 0.0 for sym in self.multi_tapes}
-        self._multi_open_orders = {sym: {} for sym in self.multi_tapes}
         for sym, builder in self._multi_builders.items():
             tape = self.multi_tapes[sym]
             first_price = float(tape[0][1]) if tape else 0.0
             builder.reset(first_price=first_price)
+        self._multi_open_orders = {
+            sym: builder._open_orders for sym, builder in self._multi_builders.items()
+        }
         if self.venue_stack is not None:
             acct = self.venue_stack.account()
             self._last_equity_at_mark = float(
                 acct.equity() + acct.total_unrealised_pnl()
             )
-        obs = self._observation_multi(
-            event_price=float(self._merged_events[0][2])
-            if self._merged_events
-            else 0.0
-        )
+        obs = self._observation_multi()
         info = {"step": 0, "positions": dict(self._multi_positions)}
+        if self.venue_stack is not None:
+            info["equity_at_mark"] = self._last_equity_at_mark
         return obs, info
 
     def render(self) -> None:
@@ -659,25 +879,20 @@ class LrvxTradingEnv:
 
     # ── Internal — bare-fill (Phase 1) path ──────────────────────
 
-    def _step_bare(self, action: int) -> Tuple[List[float], float, bool, bool, dict]:
+    def _step_bare(self, target: Optional[float]) -> Tuple[Any, float, bool, bool, dict]:
+        """Take the position ``target`` at the price of this trade. None
+        keeps the position."""
         ts_ns, price, _, _ = self.trades[self._idx]
         self._price_window.append(float(price))
         if len(self._price_window) > self.window_size:
             self._price_window.popleft()
 
-        target_position = {
-            0: self._position,
-            1: float(self.qty),
-            2: -float(self.qty),
-        }[action]
-        if target_position != self._position:
-            if self._position != 0.0:
-                pnl_close = (price - self._entry_price) * self._position
-                self._realized_pnl += pnl_close
-            self._position = target_position
-            self._entry_price = (
-                float(price) if target_position != 0.0 else 0.0
+        if target is not None and abs(target - self._position) >= _DUST:
+            position, self._entry_price, realized = _book_fill(
+                self._position, self._entry_price, target - self._position, price
             )
+            self._position = target if position else 0.0
+            self._realized_pnl += realized
 
         unrealized = (
             (price - self._entry_price) * self._position
@@ -696,6 +911,7 @@ class LrvxTradingEnv:
                 "realized_pnl": self._realized_pnl,
                 "unrealized_pnl": unrealized,
                 "step": self._idx,
+                "reward": reward_default,
             }
             reward = float(self.reward_fn(self, ctx))
         else:
@@ -718,291 +934,89 @@ class LrvxTradingEnv:
 
     # ── Internal — venue-stack path ─────────────────────────────
 
-    def _step_venue_stack_discrete(
-        self, action: int
-    ) -> Tuple[List[float], float, bool, bool, dict]:
-        target_position = {
-            0: self._position,
-            1: float(self.qty),
-            2: -float(self.qty),
-        }[action]
-        delta = target_position - self._position
-        return self._step_venue_stack_common(
-            delta_qty=delta,
-            order_type="market",
-            limit_price=None,
-            tif="gtc",
-            was_clipped=False,
-        )
-
-    def _step_venue_stack_continuous(
-        self, clipped: Tuple[float, float, float], was_clipped: bool
-    ) -> Tuple[List[float], float, bool, bool, dict]:
-        signed_frac, offset_ticks, tif_axis = clipped
-        target_position = float(signed_frac) * float(self.max_position)
-        delta = target_position - self._position
-        offset_int = int(round(offset_ticks))
-        tif_int = int(round(tif_axis))
-        tif_name = {0: "gtc", 1: "ioc", 2: "post_only"}.get(tif_int, "gtc")
-        if offset_int == 0:
-            return self._step_venue_stack_common(
-                delta_qty=delta,
-                order_type="market",
-                limit_price=None,
-                tif="gtc",  # market orders ignore TIF in practice
-                was_clipped=was_clipped,
-            )
-        # Limit order at mid ± offset_ticks * tick_size. Mid is
-        # approximated by the most recent trade price; once the env
-        # tracks best bid / best ask explicitly this becomes
-        # exact.
-        mid = float(self.trades[self._idx][1])
-        side_sign = 1.0 if delta > 0 else -1.0
-        limit_price = mid + offset_int * float(self.tick_size) * side_sign
-        return self._step_venue_stack_common(
-            delta_qty=delta,
-            order_type="limit",
-            limit_price=limit_price,
-            tif=tif_name,
-            was_clipped=was_clipped,
-        )
-
-    def _step_multi(
-        self, action: Any
+    def _step_venue_stack(
+        self, target: Optional[float], offset_ticks: float, tif: float, *, was_clipped: bool
     ) -> Tuple[Any, float, bool, bool, dict]:
+        ts_ns, price, qty, side = self.trades[self._idx]
+        seen = self._last_known_price()
+        self._price_window.append(float(price))
+        if len(self._price_window) > self.window_size:
+            self._price_window.popleft()
+
+        funding = self._start_venue_step(
+            int(ts_ns), {self.symbol_id: self._position}, {self.symbol_id: float(price)}
+        )
+        wishes = {}
+        if target is not None:
+            wishes[self.symbol_id] = (target, offset_ticks, tif, seen)
+        refused = self._trade_toward(wishes, int(ts_ns), self.symbol_id, price, qty, side)
+        reward, terminated, truncated, info = self._end_venue_step(
+            self.symbol_id, refused, funding,
+            {"ts_ns": ts_ns, "price": price, "position": self._position},
+        )
+        info["action_clipped"] = was_clipped
+        info["order_type"] = "limit" if int(round(offset_ticks)) else "market"
+        info["open_orders"] = len(self._open_orders)
+        return self._observation(), reward, terminated, truncated, info
+
+    def _step_multi(self, action: Any) -> Tuple[Any, float, bool, bool, dict]:
         if not isinstance(action, dict):
             raise ValueError(
                 f"multi-symbol action must be a dict; got {type(action).__name__}"
             )
-        if self._idx >= len(self._merged_events):
-            obs = self._observation_multi(event_price=0.0)
-            return obs, 0.0, False, True, {"step": self._idx}
-
-        ts_ns, sym_event, price_event, qty_event, side_event = (
-            self._merged_events[self._idx]
-        )
-
-        stack = self.venue_stack
-        exec_ = stack.executor()
-        acct = stack.account()
-        liq = stack.liquidation()
-        fees = stack.fees()
-
-        # 1. Decode actions per symbol into orders for non-zero deltas.
         # Symbols not present in the action dict default to a hold.
-        orders: List[dict] = []
-        for sym in self.multi_tapes:
-            sym_action = action.get(str(sym))
-            if sym_action is None:
+        wishes = {}
+        for sym, builder in self._multi_builders.items():
+            if action.get(str(sym)) is None:
                 continue
             try:
-                signed_frac = float(sym_action[0])
-                offset_ticks = float(sym_action[1])
-                tif_axis = float(sym_action[2])
-            except (TypeError, IndexError) as exc:
-                raise ValueError(
-                    f"action for symbol {sym} must have length 3"
-                ) from exc
+                given = _finite_action(action[str(sym)])
+            except ValueError as exc:
+                raise ValueError(f"action for symbol {sym}: {exc}") from exc
+            fraction, offset_ticks, tif = _clip_action(given, float(self.max_price_offset_ticks))
+            target = fraction * float(self.max_position)
+            wishes[sym] = (target, offset_ticks, tif, builder._latest_price)
 
-            signed_frac = max(-1.0, min(1.0, signed_frac))
-            offset_int = int(round(offset_ticks))
-            tif_int = int(round(max(0.0, min(2.0, tif_axis))))
-            tif_name = {0: "gtc", 1: "ioc", 2: "post_only"}.get(tif_int, "gtc")
+        ts_ns, sym_event, price, qty, side = self._merged_events[self._idx]
+        marks = {sym: b._latest_price for sym, b in self._multi_builders.items()}
+        marks[sym_event] = price
+        funding = self._start_venue_step(ts_ns, self._multi_positions, marks)
+        refused = self._trade_toward(wishes, ts_ns, sym_event, price, qty, side)
 
-            target_pos = signed_frac * float(self.max_position)
-            delta = target_pos - self._multi_positions[sym]
-            if abs(delta) <= 1e-12:
-                continue
-            side = "buy" if delta > 0 else "sell"
+        # Only the symbol of this trade gets a new price. The others keep
+        # their last one.
+        self._multi_builders[sym_event].on_trade(price)
+        for sym, builder in self._multi_builders.items():
+            builder.set_position(self._multi_positions[sym], self._multi_entry_prices[sym])
 
-            self._next_order_id += 1
-            oid = self._next_order_id
-            if offset_int == 0:
-                # market — submit at current event price for that symbol
-                order_type = "market"
-                tif_name = "gtc"
-                submit_price = float(
-                    self._multi_builders[sym]._latest_price or price_event
-                )
-            else:
-                mid = self._multi_builders[sym]._latest_price or price_event
-                side_sign = 1.0 if side == "buy" else -1.0
-                order_type = "limit"
-                submit_price = (
-                    float(mid) + offset_int * float(self.tick_size) * side_sign
-                )
-            orders.append(dict(
-                id=oid,
-                side=side,
-                price=submit_price,
-                quantity=abs(delta),
-                type=order_type,
-                symbol=sym,
-                tif=tif_name,
-                account_id=acct.account_id(),
-            ))
-
-        # 2. Move the venue to the time of this event, send the orders and
-        # feed the event's tick to the matching engine for its symbol.
-        marks = {
-            sym: float(builder._latest_price)
-            for sym, builder in self._multi_builders.items()
-        }
-        marks[sym_event] = float(price_event)
-        funding = self._start_venue_step(int(ts_ns), self._multi_positions, marks)
-        for order in orders:
-            self._multi_open_orders[order["symbol"]][order["id"]] = {
-                "side": order["side"], "type": order["type"],
-                "price": order["price"], "qty_remaining": order["quantity"],
-                "submit_step": self._idx, "tif": order["tif"],
-            }
-            self._multi_builders[order["symbol"]].add_open_order(
-                order["id"], side=order["side"], order_type=order["type"],
-                price=order["price"], quantity=order["quantity"],
-                tif=order["tif"],
-            )
-        refused, ended = self._send_orders(
-            orders, sym_event, float(price_event), float(qty_event),
-            side_event == 0,
-        )
-
-        # 3. Drain fills produced this step. Each fill carries
-        # symbol; route bookkeeping to the right per-symbol state.
-        all_fills = exec_.fills_list()
-        new_fills = all_fills[self._multi_last_fill_idx :]
-        self._multi_last_fill_idx = len(all_fills)
-        for f in new_fills:
-            fsym = int(f["symbol"])
-            fill_qty = float(f["quantity"])
-            fill_price = float(f["price"])
-            signed = fill_qty if f["side"] == "buy" else -fill_qty
-            self._apply_fill_multi(acct, fsym, signed, fill_price)
-            notional = fill_price * fill_qty
-            fees.record_fill(int(ts_ns), notional)
-            fee = float(fees.fee_for(int(ts_ns), notional, self.is_maker))
-            acct.add_equity(-fee)
-            oid = int(f["order_id"])
-            if oid in self._multi_open_orders.get(fsym, {}):
-                self._multi_open_orders[fsym][oid]["qty_remaining"] -= fill_qty
-                if (
-                    self._multi_open_orders[fsym][oid]["qty_remaining"]
-                    <= 1e-12
-                ):
-                    del self._multi_open_orders[fsym][oid]
-                    self._multi_builders[fsym].remove_open_order(oid)
-                else:
-                    self._multi_builders[fsym].apply_fill(oid, fill_qty)
-
-        for oid, sym in ended.items():
-            if self._multi_open_orders.get(sym, {}).pop(oid, None) is not None:
-                self._multi_builders[sym].remove_open_order(oid)
-
-        # 4. Update mark for the event's symbol and run liquidation
-        # walk on the cross-margin Account.
-        acct.set_mark(sym_event, float(price_event), int(ts_ns))
-        outcome = liq.on_mark(sym_event, float(price_event))
-        self._last_outcome = outcome
-        terminated = bool(outcome.get("liquidations_count", 0))
-
-        # 5. Update per-symbol builder with the new price tick (only
-        # the symbol whose event arrived; others keep their last
-        # known price in the window).
-        self._multi_builders[sym_event].on_trade(float(price_event))
-        for sym in self.multi_tapes:
-            self._multi_builders[sym].set_position(
-                self._multi_positions[sym], self._multi_entry_prices[sym]
-            )
-
-        equity_now = float(acct.equity() + acct.total_unrealised_pnl())
-        reward = equity_now - self._last_equity_at_mark
-        reward -= refused * float(self.reject_penalty)
-        self._last_equity_at_mark = equity_now
-        if self.reward_fn is not None:
-            ctx = {
+        reward, terminated, truncated, info = self._end_venue_step(
+            sym_event, refused, funding,
+            {
                 "ts_ns": ts_ns,
                 "event_symbol": sym_event,
-                "event_price": price_event,
+                "event_price": price,
                 "positions": dict(self._multi_positions),
-                "equity": acct.equity(),
-                "unrealized_pnl": acct.total_unrealised_pnl(),
-                "equity_at_mark": equity_now,
-                "liquidation_outcome": outcome,
-                "step": self._idx,
-            }
-            reward = float(self.reward_fn(self, ctx))
+            },
+        )
+        info["open_orders"] = sum(len(o) for o in self._multi_open_orders.values())
+        return self._observation_multi(), reward, terminated, truncated, info
 
-        self._idx += 1
-        truncated = self._idx >= len(self._merged_events)
-        obs = self._observation_multi(event_price=float(price_event))
-        info = {
-            "ts_ns": ts_ns,
-            "event_symbol": sym_event,
-            "event_price": price_event,
-            "positions": dict(self._multi_positions),
-            "equity": acct.equity(),
-            "unrealized_pnl": acct.total_unrealised_pnl(),
-            "equity_at_mark": equity_now,
-            "fee_tier": fees.current_tier_index(),
-            "liquidation_outcome": outcome,
-            "open_orders": sum(len(o) for o in self._multi_open_orders.values()),
-            "rejected": refused > 0,
-            "funding": funding,
-            "step": self._idx,
+    def _observation_multi(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            str(sym): builder.build() for sym, builder in self._multi_builders.items()
         }
-        return obs, reward, terminated, truncated, info
-
-    def _apply_fill_multi(
-        self, acct: Any, sym: int, signed: float, fill_price: float
-    ) -> None:
-        old_pos = self._multi_positions[sym]
-        new_pos = old_pos + signed
-        entry = self._multi_entry_prices[sym]
-
-        if abs(old_pos) < 1e-12:
-            if abs(new_pos) > 1e-12:
-                acct.open_position(sym, new_pos, fill_price)
-                self._multi_entry_prices[sym] = fill_price
-            else:
-                self._multi_entry_prices[sym] = 0.0
-        elif old_pos * signed > 0:
-            old_notional = entry * old_pos
-            new_notional = fill_price * signed
-            avg_entry = (old_notional + new_notional) / new_pos
-            self._multi_entry_prices[sym] = avg_entry
-            acct.close_position(sym)
-            acct.open_position(sym, new_pos, avg_entry)
-        elif old_pos * new_pos >= 0:
-            direction = 1.0 if old_pos > 0 else -1.0
-            realized = (fill_price - entry) * direction * abs(signed)
-            acct.add_equity(realized)
-            acct.close_position(sym)
-            if abs(new_pos) > 1e-12:
-                acct.open_position(sym, new_pos, entry)
-            else:
-                self._multi_entry_prices[sym] = 0.0
-        else:
-            direction = 1.0 if old_pos > 0 else -1.0
-            realized = (fill_price - entry) * direction * abs(old_pos)
-            acct.add_equity(realized)
-            acct.close_position(sym)
-            acct.open_position(sym, new_pos, fill_price)
-            self._multi_entry_prices[sym] = fill_price
-        self._multi_positions[sym] = new_pos
-
-    def _observation_multi(self, *, event_price: float) -> Dict[str, Any]:
-        out: Dict[str, Any] = {}
-        for sym, builder in self._multi_builders.items():
-            out[str(sym)] = builder.build()
-        if self.venue_stack is not None:
-            acct = self.venue_stack.account()
-            out["account"] = [
-                float(acct.equity()),
-                float(acct.total_notional()),
-                float(acct.total_unrealised_pnl()),
-            ]
-        else:
-            out["account"] = [0.0, 0.0, 0.0]
+        acct = self.venue_stack.account()
+        out["account"] = np.array(
+            [acct.equity(), acct.total_notional(), acct.total_unrealised_pnl()],
+            dtype=np.float64,
+        )
         return out
+
+    def _orders_of(self, symbol: int) -> Dict[int, dict]:
+        return self._open_orders if self.multi_tapes is None else self._multi_open_orders[symbol]
+
+    def _position_of(self, symbol: int) -> float:
+        return self._position if self.multi_tapes is None else self._multi_positions[symbol]
 
     def _start_venue_step(
         self, ts_ns: int, positions: Dict[int, float], marks: Dict[int, float]
@@ -1022,266 +1036,159 @@ class LrvxTradingEnv:
             stack.account().add_equity(amount)
         return amount
 
-    def _send_orders(
-        self, orders: List[dict], symbol: int, price: float, qty: float, is_buy: bool
-    ) -> Tuple[int, Dict[int, int]]:
-        """Send the orders of this step, then feed its trade. Returns how
-        many of them the venue refused, and the orders it refused, canceled
-        or expired, from this step or an earlier one, as id → symbol."""
+    def _trade_toward(
+        self,
+        wishes: Dict[int, Tuple[float, float, float, float]],
+        ts_ns: int,
+        symbol: int,
+        price: float,
+        qty: float,
+        side: int,
+    ) -> int:
+        """Make the orders at the venue serve the wanted positions, then feed
+        the trade of this step. ``wishes`` is symbol → (target position,
+        price offset in ticks, TIF, last price the agent has seen). Returns
+        how many orders of this step the venue refused."""
         executor = self.venue_stack.executor()
 
-        def run() -> None:
-            for order in orders:
-                executor.submit_order(**order)
-            executor.on_trade_qty(symbol, price, qty, is_buy)
-
-        sent = {order["id"] for order in orders}
-        refused = set()
-        ended: Dict[int, int] = {}
-        for event in executor.record_order_events(run):
-            if event["status"] in _REFUSED:
-                if event["order_id"] in sent:
-                    refused.add(event["order_id"])
-            elif event["status"] not in _ENDED:
-                continue
-            ended[event["order_id"]] = event["symbol"]
-        return len(refused), ended
-
-    def _step_venue_stack_common(
-        self,
-        *,
-        delta_qty: float,
-        order_type: str,
-        limit_price: Optional[float],
-        tif: str,
-        was_clipped: bool,
-    ) -> Tuple[List[float], float, bool, bool, dict]:
-        stack = self.venue_stack
-        exec_ = stack.executor()
-        acct = stack.account()
-        liq = stack.liquidation()
-        fees = stack.fees()
-
-        ts_ns, price, trade_qty, trade_side = self.trades[self._idx]
-        self._price_window.append(float(price))
-        if len(self._price_window) > self.window_size:
-            self._price_window.popleft()
-
-        funding = self._start_venue_step(
-            int(ts_ns),
-            {self.symbol_id: self._position},
-            {self.symbol_id: float(price)},
-        )
-
-        orders: List[dict] = []
-        if abs(delta_qty) > 1e-12:
-            side = "buy" if delta_qty > 0 else "sell"
-            self._next_order_id += 1
-            submit_price = (
-                float(limit_price) if limit_price is not None else float(price)
+        cancel = []
+        for sym, (target, offset_ticks, _tif, _seen) in wishes.items():
+            orders = self._orders_of(sym)
+            at_market = int(round(offset_ticks)) == 0
+            for oid in _to_cancel(target - self._position_of(sym), orders, at_market, ts_ns):
+                orders[oid]["cancel_asked_ns"] = ts_ns
+                cancel.append(oid)
+        if cancel:
+            self._take_events(
+                executor.record_order_events(
+                    lambda: [executor.cancel_order(oid) for oid in cancel]
+                )
             )
-            orders.append(dict(
+            self._book_fills(ts_ns)
+
+        sent = []
+        for sym, (target, offset_ticks, tif, seen) in wishes.items():
+            orders = self._orders_of(sym)
+            need = target - self._position_of(sym)
+            plan = _plan_order(
+                need - _on_the_way(need, orders), offset_ticks, tif, seen, float(self.tick_size)
+            )
+            if plan is None:
+                continue
+            if plan["price"] is None:
+                plan["price"] = seen
+            self._next_order_id += 1
+            step = self._idx if self.multi_tapes is None else self._multi_builders[sym]._step
+            orders[self._next_order_id] = _new_order(
+                plan["side"], plan["type"], plan["price"], plan["quantity"], plan["tif"], step
+            )
+            sent.append(dict(
+                plan,
                 id=self._next_order_id,
-                side=side,
-                price=submit_price,
-                quantity=abs(delta_qty),
-                type=order_type,
-                symbol=self.symbol_id,
-                tif=tif,
-                account_id=acct.account_id(),
+                symbol=sym,
+                account_id=self.venue_stack.account().account_id(),
             ))
-            self._open_orders[self._next_order_id] = {
-                "side": side,
-                "type": order_type,
-                "price": submit_price,
-                "qty_remaining": abs(delta_qty),
-                "initial_qty": abs(delta_qty),
-                "submit_step": self._idx,
-                "tif": tif,
-            }
 
-        refused, ended = self._send_orders(
-            orders, self.symbol_id, float(price), float(trade_qty), trade_side == 0
-        )
+        def run() -> None:
+            for order in sent:
+                executor.submit_order(**order)
+            executor.on_trade_qty(symbol, float(price), float(qty), side == 0)
 
-        # Drain fills produced during this step.
-        all_fills = exec_.fills_list()
-        new_fills = all_fills[self._last_fill_idx :]
-        self._last_fill_idx = len(all_fills)
-        for f in new_fills:
-            fill_qty = float(f["quantity"])
-            fill_price = float(f["price"])
-            signed = fill_qty if f["side"] == "buy" else -fill_qty
-            self._apply_fill(acct, signed, fill_price)
+        refused = self._take_events(executor.record_order_events(run))
+        self._book_fills(ts_ns)
+        return len(refused & {order["id"] for order in sent})
 
-            # Record notional for tier tracking and deduct the fee from
-            # account equity.
-            notional = fill_price * fill_qty
-            fees.record_fill(int(ts_ns), notional)
-            fee = float(fees.fee_for(int(ts_ns), notional, self.is_maker))
-            acct.add_equity(-fee)
+    def _take_events(self, events: List[dict]) -> set:
+        """Forget the orders that are over. Returns those the venue refused."""
+        refused = set()
+        for event in events:
+            orders, oid = self._orders_of(event["symbol"]), event["order_id"]
+            if oid in orders and _is_over(orders[oid], event["status"], event["reason"]):
+                del orders[oid]
+                if event["status"] in _REFUSED:
+                    refused.add(oid)
+        return refused
 
-            oid = int(f["order_id"])
-            if oid in self._open_orders:
-                self._open_orders[oid]["qty_remaining"] -= fill_qty
-                if self._open_orders[oid]["qty_remaining"] <= 1e-12:
-                    del self._open_orders[oid]
+    def _book_fills(self, ts_ns: int) -> None:
+        """Take the new fills into the position, the account and the fees."""
+        acct = self.venue_stack.account()
+        fees = self.venue_stack.fees()
+        fills = self.venue_stack.executor().fills_list(self._last_fill_idx)
+        self._last_fill_idx += len(fills)
+        for fill in fills:
+            sym, qty, price = int(fill["symbol"]), float(fill["quantity"]), float(fill["price"])
+            self._apply_fill(acct, sym, qty if fill["side"] == "buy" else -qty, price)
 
-        for oid in ended:
-            self._open_orders.pop(oid, None)
+            notional = price * qty
+            maker = fill["is_maker"] if self.is_maker is None else self.is_maker
+            # The volume of a fill counts towards the fees of the later ones.
+            acct.add_equity(-float(fees.fee_for(ts_ns, notional, maker)))
+            fees.record_fill(ts_ns, notional)
 
-        # Mark + liquidation walk.
-        acct.set_mark(self.symbol_id, float(price), int(ts_ns))
-        outcome = liq.on_mark(self.symbol_id, float(price))
+            orders, oid = self._orders_of(sym), int(fill["order_id"])
+            if oid in orders:
+                orders[oid]["qty_remaining"] -= qty
+                if orders[oid]["qty_remaining"] < _DUST:
+                    del orders[oid]
+
+    def _apply_fill(self, acct: Any, sym: int, signed: float, price: float) -> None:
+        """Give the account the position after a fill and the PnL the fill
+        realized. Closing a position in the account books all of it at the
+        last mark, not the part that was closed at the price of the fill, so
+        the equity is set here."""
+        single = self.multi_tapes is None
+        position = self._position_of(sym)
+        entry = self._venue_entry_price if single else self._multi_entry_prices[sym]
+        new_position, new_entry, realized = _book_fill(position, entry, signed, price)
+        equity = float(acct.equity())
+        if position:
+            acct.close_position(sym)
+        if new_position:
+            acct.open_position(sym, new_position, new_entry)
+        acct.set_equity(equity + realized)
+        if single:
+            self._position, self._venue_entry_price = new_position, new_entry
+        else:
+            self._multi_positions[sym] = new_position
+            self._multi_entry_prices[sym] = new_entry
+
+    def _end_venue_step(
+        self, symbol: int, refused: int, funding: float, ctx: dict
+    ) -> Tuple[float, bool, bool, dict]:
+        """Mark the account at the trade of this step, run the liquidation
+        walk and work out the reward: the change of equity at mark since the
+        previous step. That covers realized and unrealized PnL, the fees and
+        the funding of this step."""
+        ts_ns, price = self.trades[self._idx][:2]
+        acct = self.venue_stack.account()
+        acct.set_mark(symbol, float(price), int(ts_ns))
+        outcome = self.venue_stack.liquidation().on_mark(symbol, float(price))
         self._last_outcome = outcome
-        terminated = bool(outcome.get("liquidations_count", 0))
 
-        # Reward = change in equity-at-mark since previous step. This
-        # naturally folds in realized PnL, unrealized PnL, fees just
-        # deducted, and the funding charged at the start of the step.
         equity_now = float(acct.equity() + acct.total_unrealised_pnl())
-        reward_default = equity_now - self._last_equity_at_mark
-        reward_default -= refused * float(self.reject_penalty)
+        reward = equity_now - self._last_equity_at_mark - refused * float(self.reject_penalty)
         self._last_equity_at_mark = equity_now
 
+        ctx = dict(
+            ctx,
+            equity=acct.equity(),
+            unrealized_pnl=acct.total_unrealised_pnl(),
+            equity_at_mark=equity_now,
+            liquidation_outcome=outcome,
+            step=self._idx,
+        )
         if self.reward_fn is not None:
-            ctx = {
-                "ts_ns": ts_ns,
-                "price": price,
-                "position": self._position,
-                "equity": acct.equity(),
-                "unrealized_pnl": acct.total_unrealised_pnl(),
-                "equity_at_mark": equity_now,
-                "liquidation_outcome": outcome,
-                "step": self._idx,
-            }
-            reward = float(self.reward_fn(self, ctx))
-        else:
-            reward = float(reward_default)
-
+            reward = float(self.reward_fn(self, dict(ctx, reward=reward)))
         self._idx += 1
-        truncated = self._idx >= len(self.trades)
-
-        info = {
-            "ts_ns": ts_ns,
-            "price": price,
-            "position": self._position,
-            "equity": acct.equity(),
-            "unrealized_pnl": acct.total_unrealised_pnl(),
-            "equity_at_mark": equity_now,
-            "fee_tier": fees.current_tier_index(),
-            "liquidation_outcome": outcome,
-            "action_clipped": was_clipped,
-            "order_type": order_type,
-            "open_orders": len(self._open_orders),
-            "rejected": refused > 0,
-            "funding": funding,
-            "step": self._idx,
-        }
-        return self._observation(), reward, terminated, truncated, info
-
-    def _step_bare_continuous(
-        self, clipped: Tuple[float, float, float], was_clipped: bool
-    ) -> Tuple[List[float], float, bool, bool, dict]:
-        # The bare path ignores limit semantics — there is no executor
-        # to honour them — so continuous mode here collapses to the
-        # signed-qty axis interpreted against max_position. price
-        # offset and TIF are recorded in info but otherwise ignored.
-        signed_frac, _offset_ticks, _tif_axis = clipped
-        target_position = float(signed_frac) * float(self.max_position)
-        # Reuse the bare path's machinery by mapping the continuous
-        # target back onto the discrete {hold, long, short} buckets,
-        # since the bare path's _position bookkeeping is fixed-qty.
-        if target_position > 1e-12:
-            action_int = 1
-        elif target_position < -1e-12:
-            action_int = 2
-        else:
-            action_int = 0
-        obs, reward, terminated, truncated, info = self._step_bare(action_int)
-        info["action_clipped"] = was_clipped
-        return obs, reward, terminated, truncated, info
-
-    def _coerce_action(self, action: Any) -> Tuple[float, float, float]:
-        """Accept numpy arrays, lists, tuples — anything with three
-        float-coercible entries."""
-        try:
-            seq = list(action)
-        except TypeError as exc:
-            raise ValueError(
-                f"continuous action {action!r} is not iterable"
-            ) from exc
-        if len(seq) != 3:
-            raise ValueError(
-                f"continuous action must have length 3; got {len(seq)}"
-            )
-        return float(seq[0]), float(seq[1]), float(seq[2])
-
-    def _clip_continuous(
-        self, action: Tuple[float, float, float]
-    ) -> Tuple[Tuple[float, float, float], bool]:
-        lo = self.action_space.low
-        hi = self.action_space.high
-        clipped = (
-            min(max(action[0], float(lo[0])), float(hi[0])),
-            min(max(action[1], float(lo[1])), float(hi[1])),
-            min(max(action[2], float(lo[2])), float(hi[2])),
+        info = dict(
+            ctx,
+            fee_tier=self.venue_stack.fees().current_tier_index(),
+            rejected=refused > 0,
+            funding=funding,
+            step=self._idx,
         )
-        was_clipped = any(
-            abs(c - a) > 1e-12 for c, a in zip(clipped, action)
-        )
-        if was_clipped:
-            import warnings as _warnings
-            _warnings.warn(
-                f"continuous action {action} clipped to {clipped}",
-                RuntimeWarning,
-                stacklevel=3,
-            )
-        return clipped, was_clipped
-
-    def _apply_fill(self, acct: Any, signed: float, fill_price: float) -> None:
-        """Update position, weighted entry, and realize PnL into account
-        equity. The bound Account exposes open_position / close_position
-        but does not realize PnL into equity on close; we model that
-        explicitly here via add_equity. Same-direction adds keep a
-        weighted entry; flips realize the closed portion first then
-        re-open at the fill price."""
-        old_pos = self._position
-        new_pos = old_pos + signed
-        sym = self.symbol_id
-
-        if abs(old_pos) < 1e-12:
-            if abs(new_pos) > 1e-12:
-                acct.open_position(sym, new_pos, fill_price)
-                self._venue_entry_price = fill_price
-            else:
-                self._venue_entry_price = 0.0
-        elif old_pos * signed > 0:
-            old_notional = self._venue_entry_price * old_pos
-            new_notional = fill_price * signed
-            self._venue_entry_price = (old_notional + new_notional) / new_pos
-            acct.close_position(sym)
-            acct.open_position(sym, new_pos, self._venue_entry_price)
-        elif old_pos * new_pos >= 0:
-            closed_qty = abs(signed)
-            direction = 1.0 if old_pos > 0 else -1.0
-            realized = (fill_price - self._venue_entry_price) * direction * closed_qty
-            acct.add_equity(realized)
-            acct.close_position(sym)
-            if abs(new_pos) > 1e-12:
-                acct.open_position(sym, new_pos, self._venue_entry_price)
-            else:
-                self._venue_entry_price = 0.0
-        else:
-            closed_qty = abs(old_pos)
-            direction = 1.0 if old_pos > 0 else -1.0
-            realized = (fill_price - self._venue_entry_price) * direction * closed_qty
-            acct.add_equity(realized)
-            acct.close_position(sym)
-            acct.open_position(sym, new_pos, fill_price)
-            self._venue_entry_price = fill_price
-
-        self._position = new_pos
+        terminated = bool(outcome.get("liquidations_count", 0))
+        return reward, terminated, self._idx >= len(self.trades), info
 
     # ── Internal — shared observation ────────────────────────────
 
@@ -1305,57 +1212,23 @@ class LrvxTradingEnv:
             return float(self._price_window[-1])
         return self._first_price
 
-    def _observation(self) -> List[float]:
-        denom = self._first_price if self._first_price > 0 else 1.0
-        normalized = [p / denom for p in self._price_window]
-        unreal = 0.0
-        if self._position != 0.0:
-            cur_price = self._last_known_price()
-            # Venue-stack mode tracks its own weighted entry price
-            # (_apply_fill keeps it in lockstep with the Account); the
-            # bare path's _entry_price is never written there (see
-            # _step_venue_stack_common / _apply_fill), so reading it
-            # here would silently report entry price 0 and turn this
-            # slot into raw price * position instead of unrealized PnL.
-            entry_price = (
-                self._venue_entry_price
-                if self.venue_stack is not None
-                else self._entry_price
-            )
-            unreal = (cur_price - entry_price) * self._position
-        return list(normalized) + [self._position, unreal] + self._open_order_slots()
-
-    def _open_order_slots(self) -> List[float]:
-        n = int(self.n_open_slots)
-        if n <= 0:
-            return []
-
-        cur_price = self._last_known_price()
-        max_offset_ticks = max(int(self.max_price_offset_ticks), 1)
-        tick = float(self.tick_size) if self.tick_size > 0 else 1.0
-        norm_qty = float(self.max_position) if self.max_position > 0 else 1.0
-        window = max(int(self.window_size), 1)
-
-        items = sorted(
-            self._open_orders.items(), key=lambda kv: kv[1]["submit_step"]
-        )[:n]
-
-        slots: List[float] = []
-        for _, od in items:
-            qty_signed = od["qty_remaining"] * (1.0 if od["side"] == "buy" else -1.0)
-            age = max(0, self._idx - od["submit_step"])
-            distance_ticks = (od["price"] - cur_price) / tick
-            queue_pos = 0.0 if od["type"] == "market" else 0.5
-            slots.extend([
-                qty_signed / norm_qty,
-                age / window,
-                max(-1.0, min(1.0, distance_ticks / max_offset_ticks)),
-                queue_pos,
-            ])
-
-        # Pad unused slots with zeros so the obs shape is constant.
-        slots.extend([0.0] * (4 * (n - len(items))))
-        return slots
+    def _observation(self) -> Any:
+        # The venue path keeps its own entry price, in step with the account.
+        entry = self._venue_entry_price if self.venue_stack is not None else self._entry_price
+        return _observe(
+            window=self._price_window,
+            first_price=self._first_price,
+            last_price=self._last_known_price(),
+            position=self._position,
+            entry_price=entry,
+            orders=self._open_orders,
+            step=self._idx,
+            n_open_slots=max(0, int(self.n_open_slots)),
+            tick_size=float(self.tick_size) if self.tick_size > 0 else 1.0,
+            max_price_offset_ticks=max(int(self.max_price_offset_ticks), 1),
+            max_position=float(self.max_position) if self.max_position > 0 else 1.0,
+            window_size=self.window_size,
+        )
 
 
 # ── Reusable observation builder and action decoder ──────────────
@@ -1437,56 +1310,36 @@ class ObservationBuilder:
         quantity: float,
         tif: str = "gtc",
     ) -> None:
-        self._open_orders[int(order_id)] = {
-            "side": side,
-            "type": order_type,
-            "price": float(price),
-            "qty_remaining": float(quantity),
-            "initial_qty": float(quantity),
-            "submit_step": self._step,
-            "tif": tif,
-        }
+        self._open_orders[int(order_id)] = _new_order(
+            side, order_type, float(price), float(quantity), tif, self._step
+        )
 
     def apply_fill(self, order_id: int, fill_qty: float) -> None:
         oid = int(order_id)
         if oid not in self._open_orders:
             return
         self._open_orders[oid]["qty_remaining"] -= float(fill_qty)
-        if self._open_orders[oid]["qty_remaining"] <= 1e-12:
+        if self._open_orders[oid]["qty_remaining"] < _DUST:
             del self._open_orders[oid]
 
     def remove_open_order(self, order_id: int) -> None:
         self._open_orders.pop(int(order_id), None)
 
-    def build(self) -> List[float]:
-        denom = self._first_price if self._first_price > 0 else 1.0
-        normalized = [p / denom for p in self._price_window]
-        unreal = (
-            (self._latest_price - self._entry_price) * self._position
-            if self._position != 0.0
-            else 0.0
+    def build(self) -> Any:
+        return _observe(
+            window=self._price_window,
+            first_price=self._first_price,
+            last_price=self._latest_price,
+            position=self._position,
+            entry_price=self._entry_price,
+            orders=self._open_orders,
+            step=self._step,
+            n_open_slots=self.n_open_slots,
+            tick_size=self.tick_size,
+            max_price_offset_ticks=self.max_price_offset_ticks,
+            max_position=self.max_position,
+            window_size=self.window_size,
         )
-        slots: List[float] = []
-        if self.n_open_slots > 0:
-            items = sorted(
-                self._open_orders.items(),
-                key=lambda kv: kv[1]["submit_step"],
-            )[: self.n_open_slots]
-            for _, od in items:
-                qty_signed = od["qty_remaining"] * (
-                    1.0 if od["side"] == "buy" else -1.0
-                )
-                age = max(0, self._step - od["submit_step"])
-                distance_ticks = (od["price"] - self._latest_price) / self.tick_size
-                queue_pos = 0.0 if od["type"] == "market" else 0.5
-                slots.extend([
-                    qty_signed / self.max_position,
-                    age / self.window_size,
-                    max(-1.0, min(1.0, distance_ticks / self.max_price_offset_ticks)),
-                    queue_pos,
-                ])
-            slots.extend([0.0] * (4 * (self.n_open_slots - len(items))))
-        return list(normalized) + [self._position, unreal] + slots
 
 
 class ActionDecoder:
@@ -1496,8 +1349,6 @@ class ActionDecoder:
     expressed as a fraction of ``max_position``; price offset of 0
     means market; TIF rounds to {GTC, IOC, Post-only}.
     """
-
-    _TIF_BY_INDEX = {0: "gtc", 1: "ioc", 2: "post_only"}
 
     def __init__(
         self,
@@ -1513,45 +1364,21 @@ class ActionDecoder:
     def decode(
         self, action: Sequence[float], mid_price: float, current_position: float
     ) -> dict:
-        signed_frac = max(-1.0, min(1.0, float(action[0])))
-        offset_ticks = max(
-            -float(self.max_price_offset_ticks),
-            min(float(self.max_price_offset_ticks), float(action[1])),
+        fraction, offset_ticks, tif = _clip_action(
+            _finite_action(action), float(self.max_price_offset_ticks)
         )
-        tif_axis = max(0.0, min(2.0, float(action[2])))
-        target_position = signed_frac * self.max_position
+        target_position = fraction * self.max_position
         delta = target_position - float(current_position)
-        offset_int = int(round(offset_ticks))
-        tif_int = int(round(tif_axis))
-        if abs(delta) < 1e-12:
-            return {
-                "order_type": "hold",
-                "side": None,
-                "quantity": 0.0,
-                "price": None,
-                "tif": "gtc",
-                "target_position": target_position,
-                "delta": 0.0,
-            }
-        side = "buy" if delta > 0 else "sell"
-        if offset_int == 0:
-            return {
-                "order_type": "market",
-                "side": side,
-                "quantity": abs(delta),
-                "price": None,
-                "tif": "gtc",
-                "target_position": target_position,
-                "delta": delta,
-            }
-        side_sign = 1.0 if side == "buy" else -1.0
-        limit_price = float(mid_price) + offset_int * self.tick_size * side_sign
+        plan = _plan_order(delta, offset_ticks, tif, float(mid_price), self.tick_size)
+        if plan is None:
+            plan = {"type": "hold", "side": None, "quantity": 0.0, "price": None, "tif": "gtc"}
+            delta = 0.0
         return {
-            "order_type": "limit",
-            "side": side,
-            "quantity": abs(delta),
-            "price": limit_price,
-            "tif": self._TIF_BY_INDEX.get(tif_int, "gtc"),
+            "order_type": plan["type"],
+            "side": plan["side"],
+            "quantity": plan["quantity"],
+            "price": plan["price"],
+            "tif": plan["tif"],
             "target_position": target_position,
             "delta": delta,
         }
@@ -1587,7 +1414,13 @@ def make_rl_policy(
     ``model`` must expose ``.predict(observation, deterministic=...) ->
     (action, state)``. Stable-Baselines3, RLlib, and CleanRL all
     satisfy that contract.
+
+    The policy treats its orders as the env does: one still working
+    counts toward the target, and one that no longer serves it is
+    canceled. Each start is an episode of its own.
     """
+    import lrvx
+
     Strategy = _import_strategy_base()
 
     class _RLPolicy(Strategy):
@@ -1598,51 +1431,102 @@ def make_rl_policy(
             self.action_decoder = action_decoder
             self.deterministic = bool(deterministic)
             self.symbol_id = int(symbol_id)
-            self._initialised = False
+            self._orders: Dict[int, dict] = {}
+            self._filled = 0.0  # signed, since the last trade
+            # Events that come before the emit that caused them has returned
+            # the number of the order.
+            self._early: Optional[List[tuple]] = None
 
         def on_start(self) -> None:
-            if not self._initialised:
-                self.observation_builder.reset()
-                self._initialised = True
+            self.observation_builder.reset()
+            self._orders.clear()
 
         def on_stop(self) -> None:
             pass
 
         def on_trade(self, ctx, trade) -> None:
-            price = float(trade.price)
+            price, position = float(trade.price), float(ctx.position)
+            now_ns = int(trade.exchange_ts_ns)
+            self._filled = 0.0
             self.observation_builder.on_trade(price)
-            self.observation_builder.set_position(
-                float(getattr(ctx, "position", 0.0)),
-                float(getattr(ctx, "avg_entry_price", 0.0)),
-            )
-            obs = self.observation_builder.build()
+            self.observation_builder.set_position(position, float(ctx.entry_price or 0.0))
             action, _state = self.model.predict(
-                obs, deterministic=self.deterministic
+                self.observation_builder.build(), deterministic=self.deterministic
             )
-            decoded = self.action_decoder.decode(
-                action, price, float(getattr(ctx, "position", 0.0))
-            )
-            self._emit(decoded)
 
-        def _emit(self, decoded: dict) -> None:
+            wanted = self.action_decoder.decode(action, price, position)
+            at_market = wanted["order_type"] == "market"
+            for oid in _to_cancel(wanted["delta"], self._orders, at_market, now_ns):
+                if oid in self._orders:
+                    self._orders[oid]["cancel_asked_ns"] = now_ns
+                    self.emit_cancel(oid)
+
+            # A cancel can bring fills with it.
+            position += self._filled
+            need = self.action_decoder.decode(action, price, position)["delta"]
+            self._emit(
+                self.action_decoder.decode(
+                    action, price, position + _on_the_way(need, self._orders)
+                ),
+                price,
+            )
+
+        def on_fill(self, ctx, event) -> None:
+            signed = event.fill_qty if event.side == "buy" else -event.fill_qty
+            self._filled += signed
+            self._follow(event.order_id, event.status, event.fill_qty, event.reject_reason)
+
+        def on_order_update(self, ctx, event) -> None:
+            self._follow(event.order_id, event.status, 0.0, event.reject_reason)
+
+        def _follow(self, oid: int, status: str, fill_qty: float, reason: str) -> None:
+            order = self._orders.get(oid)
+            if order is None:
+                if self._early is not None:
+                    self._early.append((oid, status, fill_qty, reason))
+                return
+            order["qty_remaining"] -= fill_qty
+            self.observation_builder.apply_fill(oid, fill_qty)
+            if _is_over(order, status, reason) or order["qty_remaining"] < _DUST:
+                del self._orders[oid]
+                self.observation_builder.remove_open_order(oid)
+
+        def _emit(self, decoded: dict, last_price: float) -> None:
             qty = float(decoded["quantity"])
             if qty <= 0.0 or decoded["order_type"] == "hold":
                 return
-            side = decoded["side"]
-            otype = decoded["order_type"]
-            tif = decoded["tif"]
-            if otype == "market":
-                if side == "buy":
-                    self.emit_market_buy(self.symbol_id, qty)
-                else:
-                    self.emit_market_sell(self.symbol_id, qty)
+            self._early = []
+            try:
+                oid = self._submit(decoded, qty)
+            finally:
+                early, self._early = self._early, None
+            # The engine gives a number also to an order that its risk
+            # manager then drops, and no event follows.
+            error = lrvx.last_error()
+            if not oid or (f"order {oid} " in error and "was dropped" in error):
                 return
-            # limit
-            price = float(decoded["price"])
-            if side == "buy":
-                self.emit_limit_buy_tif(self.symbol_id, price, qty, tif=tif)
-            else:
-                self.emit_limit_sell_tif(self.symbol_id, price, qty, tif=tif)
+            price = last_price if decoded["price"] is None else float(decoded["price"])
+            self._orders[oid] = _new_order(
+                decoded["side"], decoded["order_type"], price, qty, decoded["tif"]
+            )
+            self.observation_builder.add_open_order(
+                oid,
+                side=decoded["side"],
+                order_type=decoded["order_type"],
+                price=price,
+                quantity=qty,
+                tif=decoded["tif"],
+            )
+            for event in early:
+                self._follow(*event)
+
+        def _submit(self, decoded: dict, qty: float) -> int:
+            buy = decoded["side"] == "buy"
+            if decoded["order_type"] == "market":
+                emit = self.emit_market_buy if buy else self.emit_market_sell
+                return emit(self.symbol_id, qty)
+            emit = self.emit_limit_buy_tif if buy else self.emit_limit_sell_tif
+            return emit(self.symbol_id, float(decoded["price"]), qty, tif=decoded["tif"])
 
     return _RLPolicy()
 
@@ -1801,8 +1685,9 @@ class WalkForwardRL:
         return a per-fold metrics dict. The dict shape mirrors the
         supervised walk-forward output so cross-mode aggregations are
         possible."""
-        obs, _ = test_env.reset(seed=0)
-        equities: List[float] = []
+        obs, info = test_env.reset(seed=0)
+        # With the equity before the first step: that step trades too.
+        equities: List[float] = [info["equity_at_mark"]] if "equity_at_mark" in info else []
         rewards: List[float] = []
         total_reward = 0.0
         steps = 0
