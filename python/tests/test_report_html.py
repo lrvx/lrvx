@@ -224,5 +224,77 @@ class ReportOpenPositionCardsTests(unittest.TestCase):
         self.assertIn(_card("Final equity", "10014.0000"), html)
 
 
+
+class ReportFormattingTests(unittest.TestCase):
+    """Prices and quantities keep their decimals; PnL and the cards keep four."""
+
+    @staticmethod
+    def _cells(html: str) -> list:
+        return re.findall(r"<td>(.*?)</td>", html)
+
+    def test_prices_of_a_cheap_coin_keep_their_decimals(self):
+        # Price and Quantity resolve to 8 decimals: a coin at 0.00000815 had
+        # no price at all in the table when every cell was %.4f.
+        trades = dict(symbol=[1], side=[0], entry_price=[0.00000815],
+                      exit_price=[0.00000824], quantity=[1_000_000.0],
+                      pnl=[0.09], fee=[0.0066])
+        html = render_html({"net_pnl": 0.09}, trades=trades)
+        self.assertEqual(self._cells(html),
+                         ["1", "long", "0.00000815", "0.00000824",
+                          "1000000.0000", "+0.0900", "0.0066"])
+
+    def test_a_small_quantity_keeps_its_decimals(self):
+        trades = dict(symbol=[1], side=[0], entry_price=[100.0],
+                      exit_price=[100.5], quantity=[0.00002],
+                      pnl=[0.5], fee=[0.04])
+        html = render_html({"net_pnl": 0.5}, trades=trades)
+        self.assertEqual(self._cells(html)[4], "0.00002")
+
+    def test_a_pnl_below_a_ten_thousandth_is_not_rounded_away(self):
+        trades = dict(symbol=[1, 2], side=[0, 1],
+                      entry_price=[100.0, 100.0], exit_price=[100.0, 100.0],
+                      quantity=[1.0, 1.0], pnl=[0.000012, -0.00005],
+                      fee=[0.04, 0.04])
+        html = render_html({"net_pnl": 0.000012}, trades=trades)
+        cells = self._cells(html)
+        self.assertEqual(cells[5], "+0.000012")
+        self.assertEqual(cells[12], "-0.00005")
+        self.assertIn(_card("Net PnL", "0.000012"), html)
+
+    def test_a_long_axis_label_gets_the_room_it_needs(self):
+        # The chart keeps 54 px for a label, about nine characters. A label
+        # that needs more is cut off by the viewBox unless the axis makes room.
+        equity = [10000.0 + 0.00005 * i for i in range(10)]
+        html = render_html({"net_pnl": 0.0005}, equity_curve={"equity": equity})
+        pairs = re.findall(r'<text x="([^"]+)" y="[^"]+" class="ax">([^<]*)</text>',
+                           html)
+        self.assertEqual(len(pairs), 5)
+        for x, label in pairs:
+            self.assertGreaterEqual(float(x), 7 * len(label),
+                                    f"the label {label} at x={x} has no room")
+        # A short label leaves the chart where it was.
+        html = render_html({"net_pnl": 0.0}, equity_curve={"equity": [1.0, 2.0, 3.0]})
+        pairs = re.findall(r'<text x="([^"]+)" y="[^"]+" class="ax">([^<]*)</text>',
+                           html)
+        self.assertEqual({x for x, _ in pairs}, {"54"})
+
+    def test_a_price_that_is_not_a_number_is_printed_as_it_is(self):
+        trades = dict(symbol=[1], side=[0], entry_price=[float("nan")],
+                      exit_price=[100.0], quantity=[float("inf")],
+                      pnl=[0.0], fee=[0.04])
+        cells = self._cells(render_html({"net_pnl": 0.0}, trades=trades))
+        self.assertEqual(cells[2], "nan")
+        self.assertEqual(cells[4], "inf")
+
+    def test_a_narrow_equity_curve_labels_its_axis_distinctly(self):
+        # Two decimals printed 1.00 five times for a curve from 1.0001 to
+        # 1.0003; the axis takes as many decimals as it needs to say more.
+        equity = [1.0001 + 0.0002 * i / 9 for i in range(10)]
+        html = render_html({"net_pnl": 0.0}, equity_curve={"equity": equity})
+        labels = re.findall(r'class="ax">([^<]*)<', html)
+        self.assertEqual(labels, ["1.00010", "1.00015", "1.00020",
+                                  "1.00025", "1.00030"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
