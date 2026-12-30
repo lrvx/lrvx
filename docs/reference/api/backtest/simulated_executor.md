@@ -327,7 +327,7 @@ and a crossing order consumes them in order until its size is covered:
 | Case | Fill price |
 |------|-----------|
 | Size covered by the visible ladder | Volume-weighted price of the levels consumed |
-| Size past the visible ladder | The deepest level the walk reached, for the **whole** order. An `IOC` limit order takes the visible size only |
+| Size past the visible ladder | The deepest level the walk reached, for the **whole** order. A limit order takes the visible size only, see [Limit orders](#limit-orders) |
 | No ladder for the symbol (bar or trade-only feed) | Best ask / best bid, or the last trade when neither side is known |
 
 Three consequences worth knowing:
@@ -337,10 +337,12 @@ Three consequences worth knowing:
   a side eaten to the last lot reports no touch at all. The next book snapshot restores the ladder —
   consumption is within a step, not permanent.
 - **Size past the ladder is not free.** The feed says nothing past the deepest visible level, so the
-  simulator refuses to invent liquidity there and prices the whole order at that level. The order
+  simulator refuses to invent liquidity there and prices the whole order at that level. A market order
   still fills in full; it just stops being cheap. Sweeping a book you could not really sweep is a
   modelling error either way — size the orders to the book you replayed.
-- **A maker takes nothing.** A resting limit provides the liquidity, so it consumes no depth.
+- **An order that was resting takes no depth.** It provides the liquidity. The exception is
+  [the rest of a marketable limit order](#the-rest-of-a-marketable-limit-order): what it trades out
+  of a book is gone for the next order too.
 
 The walk is one fill per order, reported at the volume-weighted price, not one fill per level.
 
@@ -356,7 +358,9 @@ levels, keep the book with `replay::DeltaBookReplayer` and pass on what `update(
 
 ### Limit orders
 
-A limit order that arrives at or beyond the opposite best price is marketable: it fills at once as a taker, walking the ladder up to its own limit price, without slippage. Any other rests, and fills at the price it posted as a maker:
+A limit order that arrives at or beyond the opposite best price is marketable: it takes at once, as a taker and without slippage, what the ladder shows at its limit or better. If that is less than its size, the order is `PARTIALLY_FILLED` and [the rest](#the-rest-of-a-marketable-limit-order) stays in the book at the order's own price. When the size on offer is unknown (bars, trades only, a quote without sizes) the order fills in full.
+
+Any other limit order rests, and fills at the price it posted as a maker:
 
 | Event | Without a queue model (`QueueModel::NONE`, the default) | With one |
 |-------|---------|----------|
@@ -366,7 +370,26 @@ A limit order that arrives at or beyond the opposite best price is marketable: i
 
 On data without a book, top of book or bar for the symbol the price of the last trade stands for both best prices. On bars the price of the step does; a bar that only touches the price of an order fills it without a queue model and leaves it with one. See [Queue simulation](./queue_simulation.md).
 
-An `IOC` limit order trades what the ladder shows at or better than its limit, and the rest is `CANCELED`. Without a ladder (bars, trades only) the size on offer is unknown and it fills in full.
+An `IOC` limit order takes the same size on arrival, and the rest is `CANCELED`.
+
+### The rest of a marketable limit order
+
+The order has taken what the book showed, so the same book does not fill the rest. While the opposite best price is at the order's price or beyond it, the rest trades at its own price, as a maker, with new size only:
+
+| Event | The rest trades |
+|-------|-----------------|
+| A book | What the size shown at the order's price or better has grown by since the last book |
+| A trade against the order, at its price or beyond | Up to the quantity of the trade |
+| A trade without a quantity | Nothing |
+
+For example, the bids are 2 at 100 and 5 at 98, and a SELL of 4 arrives at 99. It takes 2 at 100, and 2 wait at 99. The same book again trades nothing. A book with 3 at 100 trades 1 more, at 99.
+
+- The rule is the same with every queue model.
+- The sizes compared are those the feed shows. What your own orders took is not a change of the book.
+- What the rest trades out of a book leaves the ladder, from the best level on, and the next order does not find it. A fill from a trade leaves the ladder as it is.
+- Several such orders on one side share the new size: the best price first, then the order that came first.
+- A replacement of the rest arrives as a new order, also at the same price.
+- When a book comes whose opposite best price does not reach the order, or a bar, the rest becomes an ordinary resting order.
 
 ### Conditional orders
 

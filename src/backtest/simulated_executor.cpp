@@ -75,6 +75,45 @@ bool ranOut(const Order& order, int64_t atNs)
          order.expiresAfter->time_since_epoch().count() <= atNs;
 }
 
+// A stop-limit armed at a price past its own limit cannot trade there: it
+// waits at the limit, which is what a venue does with a stop-limit triggered
+// on a gap.
+bool armedPastItsLimit(const Order& order, int64_t triggerBoundRaw)
+{
+  return triggerBoundRaw != 0 && (order.side == Side::BUY ? triggerBoundRaw > order.price.raw()
+                                                          : triggerBoundRaw < order.price.raw());
+}
+
+// Whether a taker of `side` with the limit `limitRaw` trades at `priceRaw`.
+bool isWithin(Side side, int64_t priceRaw, int64_t limitRaw)
+{
+  return side == Side::BUY ? priceRaw <= limitRaw : priceRaw >= limitRaw;
+}
+
+int64_t addSaturating(int64_t a, int64_t b)
+{
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  return a > kMax - b ? kMax : a + b;
+}
+
+// Adds what an order of `side` took at a price. `taken` goes from the best
+// price to the deepest.
+void noteTaken(std::vector<std::pair<int64_t, int64_t>>& taken, Side side, int64_t priceRaw,
+               int64_t qtyRaw)
+{
+  const auto better = [side](const auto& level, int64_t price)
+  { return side == Side::BUY ? level.first < price : level.first > price; };
+  const auto at = std::lower_bound(taken.begin(), taken.end(), priceRaw, better);
+  if (at != taken.end() && at->first == priceRaw)
+  {
+    at->second += qtyRaw;
+  }
+  else
+  {
+    taken.emplace(at, priceRaw, qtyRaw);
+  }
+}
+
 // Stands in for an order there is no record of: only its id is known.
 Order underId(OrderId id, Order order)
 {
@@ -305,6 +344,7 @@ void SimulatedExecutor::reset()
   _trailing_states.clear();
   _netPositionRaw.clear();
   _ladders.clear();
+  _leftovers.clear();
   _marketStatesFlat.fill(MarketState{});
   _marketStatesOverflow.clear();
   _pendingCancels.clear();
@@ -1077,6 +1117,10 @@ void SimulatedExecutor::enterBook(Order& order, Arrival arrival, int64_t trigger
     return;
   }
   restOrder(order);
+  if (limited && !isPostOnly(order) && !armedPastItsLimit(order, triggerBoundRaw))
+  {
+    noteLeftover(order);
+  }
 }
 
 TrailingState SimulatedExecutor::startTrailing(const Order& order)
@@ -1120,11 +1164,7 @@ void SimulatedExecutor::restOrder(const Order& order)
 bool SimulatedExecutor::crossesBook(const Order& order, int64_t triggerBoundRaw)
 {
   const bool buys = order.side == Side::BUY;
-  // A stop-limit armed at a price past its own limit cannot trade there: it
-  // waits at the limit, which is what a venue does with a stop-limit triggered
-  // on a gap.
-  if (triggerBoundRaw != 0 && (buys ? triggerBoundRaw > order.price.raw()
-                                    : triggerBoundRaw < order.price.raw()))
+  if (armedPastItsLimit(order, triggerBoundRaw))
   {
     return false;
   }
@@ -1675,8 +1715,10 @@ void SimulatedExecutor::applyReplace(const PendingReplace& replace, bool acknowl
       next.visibleQuantity.raw() > 0 ? next.visibleQuantity.raw() : leftRaw;
   const int64_t sliceRaw = isIceberg ? std::min(visibleRaw, leftRaw) : leftRaw;
 
-  // The order keeps its place in the queue while it only gets smaller.
+  // The order keeps its place in the queue while it only gets smaller. One the
+  // book reaches has no queue to keep a place in.
   const bool keepsPlace =
+      !isLeftover(id) &&
       next.symbol == old.symbol && next.side == old.side && next.price == old.price &&
       next.timeInForce == old.timeInForce && next.flags.postOnly == old.flags.postOnly &&
       (next.type == old.type || (fillsAsLimit(next.type) && fillsAsLimit(old.type))) &&
@@ -1741,6 +1783,8 @@ void SimulatedExecutor::detach(OrderId orderId)
   _queueTracker.removeOrder(orderId);
   _lastEmittedMarketPosition.erase(orderId);
   _iceberg.erase(orderId);
+  std::erase_if(_leftovers, [&](const Leftover& rest)
+                { return rest.orderId == orderId; });
 }
 
 void SimulatedExecutor::dropRequestsAbout(OrderId orderId)
@@ -2552,13 +2596,20 @@ void SimulatedExecutor::applyBook(SymbolId symbol, std::span<const BookLevel> bi
     showTouch(ladder.bids, bids, Side::BUY);
     showTouch(ladder.asks, asks, Side::SELL);
   }
+  ladder.bids.shownBestRaw = state.hasBid ? std::optional{state.bestBidRaw} : std::nullopt;
+  ladder.asks.shownBestRaw = state.hasAsk ? std::optional{state.bestAskRaw} : std::nullopt;
+  measureLeftovers(symbol);
   _queueTracker.onBook(symbol, Side::BUY, bids);
   _queueTracker.onBook(symbol, Side::SELL, asks);
   maybeEmitQueuePositionChanges();
   maybeEmitMarketPositionChanges(symbol);
 
   settle();
+  // The leftovers come last: they take from the ladder, and an order the book
+  // has reached fills by the touch it showed.
   fillCrossed(symbol);
+  fillLeftovers(symbol, Side::BUY, &Leftover::fromBookRaw);
+  fillLeftovers(symbol, Side::SELL, &Leftover::fromBookRaw);
   processConditionalOrders(symbol);
 }
 
@@ -2582,6 +2633,7 @@ std::span<const BookLevel> SimulatedExecutor::bestFirst(std::span<const BookLeve
 // again.
 void SimulatedExecutor::showDepth(LadderSide& ladder, std::span<const BookLevel> levels, Side side)
 {
+  ladder.taken.clear();
   ladder.levels.resize(levels.size());
   size_t shown = 0;
   for (const BookLevel& level : levels)
@@ -2607,6 +2659,7 @@ void SimulatedExecutor::showTouch(LadderSide& ladder, std::span<const BookLevel>
   const auto deeper = [&](const auto& level)
   { return side == Side::BUY ? level.first < touchRaw : level.first > touchRaw; };
   ladder.levels.erase(ladder.levels.begin(), std::ranges::find_if(ladder.levels, deeper));
+  ladder.taken.erase(ladder.taken.begin(), std::ranges::find_if(ladder.taken, deeper));
   if (touchQtyRaw > 0)
   {
     ladder.levels.insert(ladder.levels.begin(), {touchRaw, touchQtyRaw});
@@ -2679,10 +2732,13 @@ void SimulatedExecutor::matchTrade(SymbolId symbol, Price price, Quantity qty, S
   // callback adds comes after the print.
   std::vector<OrderId> crossed = std::exchange(_fillScanIds, {});
   collectCrossed(symbol, price, crossed);
+  const Side resting = aggressor == Side::BUY ? Side::SELL : Side::BUY;
+  qty = Quantity::fromRaw(offerTrade(symbol, resting, price, qty.raw()));
   std::vector<std::pair<OrderId, Quantity>> traded = std::exchange(_queueFills, {});
   traded.clear();
   _queueTracker.onTrade(symbol, price, qty, aggressor, traded);
 
+  fillLeftovers(symbol, resting, &Leftover::fromTradeRaw);
   fillCrossed(crossed, price);
   while (!traded.empty())
   {
@@ -2837,6 +2893,8 @@ void SimulatedExecutor::setBarMarketState(SymbolId symbol, Price price)
   {
     ladder->forget();
   }
+  std::erase_if(_leftovers, [&](const Leftover& rest)
+                { return rest.symbol == symbol; });
 
   MarketState& state = getMarketState(symbol);
   setTouch(state, price, TouchSource::BAR);
@@ -3097,7 +3155,8 @@ SimulatedExecutor::LadderWalk SimulatedExecutor::consumeLadder(SymbolId symbol, 
   {
     return walk;
   }
-  auto& levels = (side == Side::BUY) ? ladder->asks.levels : ladder->bids.levels;
+  LadderSide& ladderSide = (side == Side::BUY) ? ladder->asks : ladder->bids;
+  auto& levels = ladderSide.levels;
   if (levels.empty())
   {
     return walk;
@@ -3133,6 +3192,7 @@ SimulatedExecutor::LadderWalk SimulatedExecutor::consumeLadder(SymbolId symbol, 
       walk.takenRaw += take;
       walk.worstPriceRaw = priceRaw;
       ++walk.levels;
+      noteTaken(ladderSide.taken, side, priceRaw, take);
       left -= take;
       levelQtyRaw -= take;
     }
@@ -3166,6 +3226,34 @@ SimulatedExecutor::LadderWalk SimulatedExecutor::consumeLadder(SymbolId symbol, 
     state.bestBidQtyRaw = empty ? 0 : levels.front().second;
   }
   return walk;
+}
+
+std::optional<int64_t> SimulatedExecutor::shownWithin(SymbolId symbol, Side side,
+                                                      int64_t limitRaw)
+{
+  const DepthLadder* ladder = findLadder(symbol);
+  if (ladder == nullptr)
+  {
+    return std::nullopt;
+  }
+  const LadderSide& shown = side == Side::BUY ? ladder->asks : ladder->bids;
+  if (!shown.shownBestRaw || !isWithin(side, *shown.shownBestRaw, limitRaw))
+  {
+    return std::nullopt;
+  }
+  int64_t totalRaw = 0;
+  for (const auto* sizes : {&shown.levels, &shown.taken})
+  {
+    for (const auto& [priceRaw, qtyRaw] : *sizes)
+    {
+      if (!isWithin(side, priceRaw, limitRaw))
+      {
+        break;
+      }
+      totalRaw = addSaturating(totalRaw, qtyRaw);
+    }
+  }
+  return totalRaw;
 }
 
 bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
@@ -3221,12 +3309,13 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
   // touch, and what it ate is gone for the next order in this same step. The
   // fill is reported once, at the volume-weighted price of the walk.
   //
-  // Size the ladder cannot cover is priced at the deepest level the walk
-  // reached -- for the whole order, not just the excess. Past that level the
-  // feed said nothing, and averaging the unknown remainder in at the touch is
-  // the one answer that is certainly wrong: it makes size free, which is the
-  // bug this replaces. The order still fills in full, so a thin book slows
-  // nothing down; it just stops being cheap.
+  // A limit order takes what the book shows within its price and no more.
+  //
+  // A market order trades in full. Size the ladder cannot cover is priced at
+  // the deepest level the walk reached -- for the whole order, not just the
+  // excess. Past that level the feed said nothing, and averaging the unknown
+  // remainder in at the touch is the one answer that is certainly wrong: it
+  // makes size free.
   bool averaged = false;
   const int64_t limitRaw = fillsAsMarket(order.type) ? 0 : order.price.raw();
   const double shownBefore =
@@ -3237,18 +3326,33 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
   const LadderWalk walk = consumeLadder(order.symbol, order.side, remainingQty.raw(), limitRaw);
   const bool covered = walk.takenRaw >= remainingQty.raw();
   const Quantity taken = Quantity::fromRaw(walk.takenRaw);
-  if (walk.walked && !covered && fillsAsLimit(order.type) &&
-      order.timeInForce == TimeInForce::IOC)
+  if (walk.walked && !covered && fillsAsLimit(order.type))
   {
-    // An IOC takes what is shown and no more; the caller cancels the rest.
-    if (walk.takenRaw > 0)
+    if (walk.takenRaw <= 0)
     {
+      return false;
+    }
+    const Price average = Price::fromRaw(noBetterThanTrigger((walk.notional / taken).raw()));
+    if (order.timeInForce == TimeInForce::IOC)
+    {
+      // The caller cancels the rest.
       _iceberg.erase(order.id);
       inHand(order, [&]
-             { executeFill(order, Price::fromRaw(noBetterThanTrigger((walk.notional / taken).raw())),
-                           taken, /*isMaker=*/false); });
+             { executeFill(order, average, taken, /*isMaker=*/false); });
+      return false;
     }
-    return false;
+    if (const auto iceberg = _iceberg.find(order.id); iceberg != _iceberg.end())
+    {
+      // It takes with its whole size. The rest shows one slice.
+      const int64_t restRaw = remainingQty.raw() - walk.takenRaw;
+      iceberg->second.hiddenRaw = std::max<int64_t>(0, restRaw - iceberg->second.visibleRaw);
+    }
+    // In the book before its fill is reported: what the callback asks of the
+    // order finds it there, and what it sends comes after it.
+    restOrder(order);
+    noteLeftover(order);
+    executeFill(_pending_orders.back(), average, taken, /*isMaker=*/false);
+    return true;
   }
   if (walk.takenRaw > 0)
   {
@@ -3276,6 +3380,10 @@ bool SimulatedExecutor::tryFillOrder(Order& order, int64_t triggerBoundRaw)
 
 bool SimulatedExecutor::wentThrough(const Order& order, std::optional<Price> printed)
 {
+  if (isLeftover(order.id))
+  {
+    return false;
+  }
   const bool buys = order.side == Side::BUY;
   const auto beyond = [&](int64_t priceRaw)
   { return buys ? priceRaw < order.price.raw() : priceRaw > order.price.raw(); };
@@ -3358,6 +3466,126 @@ void SimulatedExecutor::fillCrossed(SymbolId symbol)
   collectCrossed(symbol, std::nullopt, ids);
   fillCrossed(ids, std::nullopt);
   _fillScanIds = std::move(ids);
+}
+
+void SimulatedExecutor::noteLeftover(const Order& order)
+{
+  const int64_t limitRaw = order.price.raw();
+  const auto seenRaw = shownWithin(order.symbol, order.side, limitRaw);
+  if (!seenRaw)
+  {
+    return;
+  }
+  const auto worse = std::ranges::find_if(
+      _leftovers, [&](const Leftover& rest)
+      { return rest.symbol == order.symbol && rest.side == order.side &&
+               !isWithin(order.side, limitRaw, rest.priceRaw); });
+  _leftovers.insert(worse, {.orderId = order.id,
+                            .symbol = order.symbol,
+                            .side = order.side,
+                            .priceRaw = limitRaw,
+                            .seenRaw = *seenRaw});
+}
+
+bool SimulatedExecutor::isLeftover(OrderId orderId) const
+{
+  return !_leftovers.empty() && std::ranges::contains(_leftovers, orderId, &Leftover::orderId);
+}
+
+void SimulatedExecutor::measureLeftovers(SymbolId symbol)
+{
+  for (auto rest = _leftovers.begin(); rest != _leftovers.end();)
+  {
+    if (rest->symbol != symbol)
+    {
+      ++rest;
+      continue;
+    }
+    const auto shownRaw = shownWithin(symbol, rest->side, rest->priceRaw);
+    if (!shownRaw)
+    {
+      rest = _leftovers.erase(rest);
+      continue;
+    }
+    // Growth an earlier book still owes it is not met yet.
+    const int64_t metRaw = rest->seenRaw - rest->fromBookRaw;
+    rest->fromBookRaw = std::max<int64_t>(0, *shownRaw - metRaw);
+    rest->seenRaw = *shownRaw;
+    ++rest;
+  }
+}
+
+int64_t SimulatedExecutor::offerTrade(SymbolId symbol, Side side, Price price, int64_t qtyRaw)
+{
+  if (_leftovers.empty() || qtyRaw <= 0)
+  {
+    return qtyRaw;
+  }
+  const auto reached = [&](const Leftover& rest)
+  {
+    return rest.symbol == symbol && rest.side == side &&
+           isWithin(side, price.raw(), rest.priceRaw);
+  };
+  int64_t leftRaw = qtyRaw;
+  for (Leftover& rest : _leftovers)
+  {
+    if (reached(rest))
+    {
+      rest.fromTradeRaw = addSaturating(rest.fromTradeRaw, qtyRaw);
+      leftRaw -= std::min(leftRaw, tradableRaw(*findPendingOrder(rest.orderId)));
+    }
+  }
+  if (leftRaw > 0)
+  {
+    // Each of them trades to its end, so the queue has nothing to give it.
+    for (const Leftover& rest : _leftovers)
+    {
+      if (reached(rest))
+      {
+        _queueTracker.resizeOrder(rest.orderId, Quantity{});
+      }
+    }
+  }
+  return leftRaw;
+}
+
+void SimulatedExecutor::fillLeftovers(SymbolId symbol, Side side, int64_t Leftover::*dueRaw)
+{
+  // A fill callback can change the list, so it is searched anew for each fill.
+  // An order that comes to it meanwhile has nothing due.
+  const auto isDue = [&](const Leftover& rest)
+  { return rest.symbol == symbol && rest.side == side && rest.*dueRaw > 0; };
+  for (;;)
+  {
+    const auto next = std::ranges::find_if(_leftovers, isDue);
+    if (next == _leftovers.end())
+    {
+      return;
+    }
+    Order& order = *findPendingOrder(next->orderId);
+    int64_t& nextDueRaw = (*next).*dueRaw;
+    int64_t givenRaw = std::min(nextDueRaw, exposedRaw(order));
+    int64_t tradedRaw = std::min(givenRaw, tradableRaw(order));
+    if (tradedRaw > 0 && dueRaw == &Leftover::fromBookRaw)
+    {
+      // Another order of ours may have taken a part of it before.
+      tradedRaw = consumeLadder(symbol, side, tradedRaw, order.price.raw()).takenRaw;
+      givenRaw = tradedRaw;
+    }
+    if (tradedRaw <= 0)
+    {
+      nextDueRaw = 0;
+    }
+    // What one trades is no longer there for the others.
+    for (Leftover& rest : _leftovers)
+    {
+      if (isDue(rest))
+      {
+        rest.*dueRaw -= std::min(rest.*dueRaw, tradedRaw);
+      }
+    }
+    executeFill(order, order.price, Quantity::fromRaw(givenRaw), /*isMaker=*/true);
+  }
 }
 
 int64_t SimulatedExecutor::exposedRaw(const Order& order) const
