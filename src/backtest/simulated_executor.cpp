@@ -2246,14 +2246,14 @@ std::span<const BookLevel> SimulatedExecutor::bestFirst(std::span<const BookLeve
 // again.
 void SimulatedExecutor::showDepth(LadderSide& ladder, std::span<const BookLevel> levels, Side side)
 {
-  ladder.levels.clear();
+  ladder.levels.resize(levels.size());
+  size_t shown = 0;
   for (const BookLevel& level : levels)
   {
-    if (level.quantity.raw() > 0)
-    {
-      ladder.levels.emplace_back(level.price.raw(), level.quantity.raw());
-    }
+    ladder.levels[shown] = {level.price.raw(), level.quantity.raw()};
+    shown += level.quantity.raw() > 0 ? 1 : 0;
   }
+  ladder.levels.resize(shown);
   ladder.knownToRaw = levels.empty() ? deepestRaw(side) : levels.back().price.raw();
 }
 

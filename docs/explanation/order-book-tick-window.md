@@ -31,9 +31,9 @@ levels in the snapshot, centres the window on it, and refills from scratch.
 
 A `DELTA` carries only what changed, so the book has to decide for itself. It
 re-anchors when the delta adds a level outside the current window and everything
-already in the book still fits alongside it. Both conditions, not either. The
-new window is centred on the union of the two ranges, and the existing levels
-are carried across rather than dropped.
+that stays in the book after the delta still fits alongside it. Both conditions,
+not either. The new window is centred on the union of the two ranges, and the
+existing levels are carried across rather than dropped.
 
 When the two do not fit together, the out-of-window level is discarded and the
 book is left alone. This is deliberate. A venue that emits one stale quote, a
@@ -41,10 +41,18 @@ placeholder price, or a fat finger thousands of ticks from the market should not
 be able to evict live depth; losing one bad level is cheaper than losing the
 book.
 
+A delta can also remove everything the book holds. If it quotes each side it
+emptied again, the window follows the new levels. If it does not, the window
+follows only when the new levels fit in one window together with the removed
+ones; otherwise it stays, because a lone far-off quote does not say where the
+market is.
+
 A removal never re-anchors. A delta that zeroes a price outside the window is
 naming a level the book cannot be holding, so there is nothing to do.
 
-A delta that arrives before any snapshot anchors the book on its own levels.
+A delta that arrives before any snapshot anchors the book on its own levels, when
+they fit in one window. When they do not, the ones outside the window are
+discarded as above, and the next delta gets the same chance.
 
 ## Why this matters on a live feed
 
