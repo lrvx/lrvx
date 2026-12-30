@@ -10,26 +10,20 @@
 // python/callback_guard.h
 //
 // One exception policy for every Python callable the engine calls back
-// into: the strategy bridge callbacks, the extension hooks and the three
+// into: a strategy's callbacks, the extension hooks and the three
 // pre-trade gates. It is written out once in docs/bindings/python.md and
-// implemented here; no bridge is allowed its own rules.
+// implemented here; nothing that calls into Python has its own rules.
 //
-//   1. The exception stops at the bridge. Unwinding out of a frame with
-//      C linkage is undefined behaviour, and on the live path it also
-//      kills the bus consumer that was delivering the event, so the
-//      engine would lose every later event for that strategy.
-//   2. A pre-trade gate that did not answer denies. RiskManager.allow,
-//      KillSwitch.check and OrderValidator.validate return kGateDenied
-//      when the Python callable raises or returns something that is not
-//      a bool -- lrvx_capi.h:47, "a call that was stopped this way
-//      returns its failure value", and a gate's failure value is the one
-//      that drops the signal.
+//   1. The exception stops at the binding. Unwinding into the engine
+//      would leave an event half delivered, and on a thread of the
+//      engine it would end the process.
+//   2. A pre-trade gate that did not answer denies. When RiskManager.allow,
+//      KillSwitch.check or OrderValidator.validate raises or returns
+//      something that is not a bool, the signal is dropped.
 //   3. The description survives. The text of the exception goes to the
 //      engine log at error level, which is the same sink
 //      lrvx.set_log_callback redirects into Python; with no callback
-//      installed the bundled ConsoleLogger writes it to stderr. This is
-//      the "leaves a description behind" half of lrvx_capi.h:47 for a
-//      binding that exposes no lrvx_last_error_* accessor.
+//      installed the bundled ConsoleLogger writes it to stderr.
 //
 // Everything here runs with the GIL held -- the caller acquires it
 // before invoking the Python callable and still holds it while the error
@@ -39,7 +33,6 @@
 
 #include <pybind11/pybind11.h>
 
-#include <cstdint>
 #include <exception>
 #include <source_location>
 #include <string>
@@ -52,16 +45,11 @@ namespace py = pybind11;
 namespace lrvx
 {
 
-// What a pre-trade gate answers. Deny is the safe side of the question,
-// so it is also the answer when the Python callable never produced one.
-inline constexpr uint8_t kGateDenied = 0;
-inline constexpr uint8_t kGateAllowed = 1;
-
 namespace detail
 {
 
 // Set while an error report is being delivered on this thread. The log
-// sink is a Python callable too (loggerBridge), so a sink that raises
+// sink is a Python callable too (logToPython), so a sink that raises
 // would otherwise report itself forever.
 inline thread_local bool g_reportingCallbackError = false;
 
@@ -115,7 +103,7 @@ inline void reportCallbackError(const char* source, const std::string& what)
 
 }  // namespace detail
 
-// Run a Python callable so that nothing unwinds past this frame into C.
+// Run a Python callable so that nothing unwinds past this frame.
 // Returns true when it completed. `source` names the callback in the
 // report; left empty it is taken from the enclosing function. The GIL
 // must be held.

@@ -13,7 +13,7 @@
 // after a market_buy, producing 0-trade backtests with no error.
 // Root cause: `Strategy::_positionManager` was never attached in the
 // backtest path, so `position()` always returned `Quantity{}` and
-// `SymbolContext.position` (which the C ABI bridge reads from) was
+// `SymbolContext.position` was
 // dead-initialised to zero. Fix: BacktestRunner registers a
 // MultiModePositionTracker as an execution listener and attaches it
 // to the strategy in setStrategy(); Strategy refreshes

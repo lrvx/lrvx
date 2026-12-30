@@ -18,12 +18,12 @@
 #include "lrvx/replay/recording_metadata.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
 #include "support/captured_log.h"
+#include "support/file_size_cap.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <cerrno>
-#include <csignal>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -32,10 +32,6 @@
 #include <system_error>
 #include <utility>
 #include <vector>
-
-#ifndef _WIN32
-#include <sys/resource.h>
-#endif
 
 using namespace lrvx::replay;
 using lrvx::test_support::CapturedLog;
@@ -250,35 +246,6 @@ TEST_F(WriterFailedTest, TheDestructorOfAWriterThatCannotWrite)
 }
 
 #ifndef _WIN32
-// Makes every write past `bytes` of a file fail while it lives. The limit is
-// the whole process's, so nothing is printed, the failure the writer logs
-// included, and nothing else is written under it.
-class FileSizeCap
-{
- public:
-  explicit FileSizeCap(uint64_t bytes)
-  {
-    _oldHandler = std::signal(SIGXFSZ, SIG_IGN);
-    getrlimit(RLIMIT_FSIZE, &_old);
-    rlimit capped = _old;
-    capped.rlim_cur = static_cast<rlim_t>(bytes);
-    _set = setrlimit(RLIMIT_FSIZE, &capped) == 0;
-  }
-  ~FileSizeCap()
-  {
-    setrlimit(RLIMIT_FSIZE, &_old);
-    std::signal(SIGXFSZ, _oldHandler);
-  }
-  FileSizeCap(const FileSizeCap&) = delete;
-  FileSizeCap& operator=(const FileSizeCap&) = delete;
-  bool set() const { return _set; }
-
- private:
-  rlimit _old{};
-  void (*_oldHandler)(int){SIG_DFL};
-  bool _set{false};
-};
-
 TEST_F(WriterFailedTest, AWriteThatOverflowsTheBuffers)
 {
   for (const auto compression : kCompressions)
@@ -288,7 +255,7 @@ TEST_F(WriterFailedTest, AWriteThatOverflowsTheBuffers)
     BinaryLogWriter w(config(compression));
     bool capped = false;
     {
-      FileSizeCap limit(1000);
+      lrvx::test_support::FileSizeCap limit(1000);
       capped = limit.set();
       for (int i = 0; i < 3000; ++i)
       {
@@ -327,7 +294,7 @@ TEST_F(WriterFailedTest, AFlushThatFails)
     {
       // Less than the segment header, the one thing a compressed segment has
       // in the stdio buffer before its first block.
-      FileSizeCap limit(10);
+      lrvx::test_support::FileSizeCap limit(10);
       capped = limit.set();
       w.flush();
     }
@@ -372,7 +339,7 @@ TEST_F(WriterFailedTest, ACloseThatFails)
       EXPECT_FALSE(w.failed());
       bool capped = false;
       {
-        FileSizeCap limit(cap);
+        lrvx::test_support::FileSizeCap limit(cap);
         capped = limit.set();
         w.close();
       }
@@ -400,7 +367,7 @@ TEST_F(WriterFailedTest, ASegmentLostOnRotationIsNotForgottenInTheNext)
   const auto lost = w.currentSegmentPath();
   bool capped = false;
   {
-    FileSizeCap limit(500);
+    lrvx::test_support::FileSizeCap limit(500);
     capped = limit.set();
     w.writeTrade(trade(kFits));
   }
@@ -419,7 +386,7 @@ TEST_F(WriterFailedTest, AMovedWriterKeepsTheAnswer)
   ASSERT_TRUE(bad.writeTrade(trade(0)));
   bool capped = false;
   {
-    FileSizeCap limit(10);
+    lrvx::test_support::FileSizeCap limit(10);
     capped = limit.set();
     bad.flush();
   }

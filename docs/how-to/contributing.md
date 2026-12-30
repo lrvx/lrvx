@@ -70,7 +70,6 @@ Artefact selection uses the `LRVX_BUILD_*` prefix; behaviour switches keep `LRVX
 | `LRVX_BUILD_DEMO` | `OFF` | Build demo application |
 | `LRVX_BUILD_TOOLS` | `OFF` | Build command-line tools (preagg_bars, etc.) |
 | `LRVX_BUILD_PYTHON` | `OFF` | Build the Python module |
-| `LRVX_BUILD_CAPI` | `OFF` | Build the internal C layer that the runner tests link. Not a public API (implies `LRVX_ENABLE_BACKTEST`) |
 | `LRVX_BUILD_VENUE` | `ON` | Build the venue module: matching engine, clearing, venue risk (implies `LRVX_ENABLE_BACKTEST`) |
 | `LRVX_VENUE_LITE` | `OFF` | Build only the venue, see [Build profiles](../venue/build-profiles.md) |
 | `LRVX_BUILD_CONNECTORS` | `OFF` | Build the native exchange connectors module |

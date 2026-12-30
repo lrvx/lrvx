@@ -10,7 +10,7 @@
 // python/order_type_bindings.h
 //
 // The Python binding's single door onto the canonical order-type table in
-// include/lrvx/capi/order_type_names.hpp.
+// include/lrvx/execution/order_type_names.h.
 //
 // It used to keep three hand-written copies instead -- one in
 // strategy_bindings.h, one in backtest_bindings.h, one in
@@ -30,8 +30,8 @@
 
 #include <pybind11/pybind11.h>
 
-#include "lrvx/capi/order_type_names.hpp"
 #include "lrvx/common.h"
+#include "lrvx/execution/order_type_names.h"
 
 #include <cstdint>
 #include <stdexcept>
@@ -46,19 +46,19 @@ namespace lrvx
 inline lrvx::OrderType parseOrderTypeStrict(const std::string& name)
 {
   uint8_t code = 0;
-  if (!lrvx::capi::orderTypeCodeFromName(name, &code))
+  if (!lrvx::orderTypeCodeFromName(name, &code))
   {
-    throw std::invalid_argument(lrvx::capi::unknownOrderTypeMessage(name));
+    throw std::invalid_argument(lrvx::unknownOrderTypeMessage(name));
   }
   return static_cast<lrvx::OrderType>(code);
 }
 
 inline void bindOrderTypes(py::module_& m)
 {
-  py::tuple names(lrvx::capi::kOrderTypeNameCount);
-  for (std::size_t i = 0; i < lrvx::capi::kOrderTypeNameCount; ++i)
+  py::tuple names(lrvx::kOrderTypeNameCount);
+  for (std::size_t i = 0; i < lrvx::kOrderTypeNameCount; ++i)
   {
-    names[i] = lrvx::capi::kOrderTypeNamesLower[i];
+    names[i] = lrvx::kOrderTypeNamesLower[i];
   }
   m.attr("ORDER_TYPE_NAMES") = names;
 
@@ -66,14 +66,14 @@ inline void bindOrderTypes(py::module_& m)
       "order_type_name",
       [](uint32_t code)
       {
-        if (code >= lrvx::capi::kOrderTypeNameCount)
+        if (code >= lrvx::kOrderTypeNameCount)
         {
           throw std::invalid_argument(
               "order type code " + std::to_string(code) + " is outside the table; codes 0.." +
-              std::to_string(lrvx::capi::kOrderTypeNameCount - 1) + " name " +
-              lrvx::capi::orderTypeNameList() + ".");
+              std::to_string(lrvx::kOrderTypeNameCount - 1) + " name " +
+              lrvx::orderTypeNameList() + ".");
         }
-        return std::string(lrvx::capi::kOrderTypeNamesLower[code]);
+        return std::string(lrvx::kOrderTypeNamesLower[code]);
       },
       "Canonical name of an order-type wire code (lrvx::OrderType space).\n"
       "Raises ValueError for a code outside ORDER_TYPE_NAMES.",
@@ -84,9 +84,9 @@ inline void bindOrderTypes(py::module_& m)
       [](const std::string& name)
       {
         uint8_t code = 0;
-        if (!lrvx::capi::orderTypeCodeFromName(name, &code))
+        if (!lrvx::orderTypeCodeFromName(name, &code))
         {
-          throw std::invalid_argument(lrvx::capi::unknownOrderTypeMessage(name));
+          throw std::invalid_argument(lrvx::unknownOrderTypeMessage(name));
         }
         return static_cast<uint32_t>(code);
       },

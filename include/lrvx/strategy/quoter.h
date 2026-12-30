@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 namespace lrvx
@@ -67,7 +68,8 @@ class Quoter
   }
 
   // The desired two-sided ladder: levels bids and levels asks, stepped out
-  // from the reservation price.
+  // from the reservation price. A quote that comes out at zero or below is
+  // left out, which is what an offset of 100% or more does to a bid.
   std::vector<QuoteLevel> quotes(Price fair, Quantity inventory) const
   {
     std::vector<QuoteLevel> out;
@@ -81,19 +83,26 @@ class Quoter
     {
       const double offBps = static_cast<double>(_halfSpreadBps + i * _levelStepBps);
       const double frac = offBps / 10000.0;
-      out.push_back({Side::BUY, Price::fromDouble(res * (1.0 - frac)), _levelSize});
-      out.push_back({Side::SELL, Price::fromDouble(res * (1.0 + frac)), _levelSize});
+      for (const auto& [side, price] :
+           {std::pair{Side::BUY, res * (1.0 - frac)}, std::pair{Side::SELL, res * (1.0 + frac)}})
+      {
+        const Price quote = Price::fromDouble(price);
+        if (quote > Price{})
+        {
+          out.push_back({side, quote, _levelSize});
+        }
+      }
     }
     return out;
   }
 
   // True when a resting quote should be cancel-replaced: the new price has
-  // moved more than tolTicks (in Price ticks) from the old one. Lets a
-  // strategy hold quotes through small moves instead of churning the book.
-  static bool shouldRequote(Price oldPrice, Price newPrice, int64_t tolTicks)
+  // moved more than tolTicks from the old one, in ticks of tickSize, the
+  // symbol's price increment (SymbolInfo::tickSize). Lets a strategy hold
+  // quotes through small moves instead of churning the book.
+  static bool shouldRequote(Price oldPrice, Price newPrice, Price tickSize, int64_t tolTicks)
   {
-    const int64_t deltaTicks = std::llabs(newPrice.raw() - oldPrice.raw()) / Price::TickSize;
-    return deltaTicks > tolTicks;
+    return std::llabs(newPrice.raw() - oldPrice.raw()) > tolTicks * tickSize.raw();
   }
 
  private:

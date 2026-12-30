@@ -3,6 +3,8 @@
 !!! info "C++ CEX layer"
     Multi-exchange aggregation, clock sync, and smart routing live in the C++ CEX coordination layer (`CompositeBookMatrix`, `ExchangeClockSync`, `OrderRouter`). Python has `CompositeBookMatrix`; clock sync and routing are C++ only. See [CEX reference](../reference/api/cex/index.md).
 
+    A Python strategy subscribed to one name on two exchanges says which one it means: `self.market_buy(1.0, symbol="binance:BTCUSDT")`, or the `Symbol` itself. The bare name raises [`E_SYM_002`](../errors/E_SYM_002.md).
+
 Set up trading across multiple exchanges with position aggregation and smart routing.
 
 ## Prerequisites

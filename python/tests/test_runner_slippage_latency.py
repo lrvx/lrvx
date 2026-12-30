@@ -307,6 +307,35 @@ def test_invalid_settings_raise(kw, match):
         lrvx.BacktestRunner(reg, 0.0004, 10_000.0, **kw)
 
 
+WRONG_SLIPPAGE = [
+    ("fixed_tick", {}, "model"),
+    ("fixed_ticks", {}, "ticks"),
+    ("fixed_ticks", {"ticks": 2}, "tick_size"),
+    ("fixed_ticks", {"ticks": 2, "tick_size": 0.5, "bps": 3.0}, "bps"),
+    ("fixed_bps", {}, "bps"),
+    ("fixed_bps", {"bps": -1.0}, "bps"),
+    ("fixed_bps", {"bps": float("nan")}, "bps"),
+    ("fixed_bps", {"bps": 2.0, "ticks": 1}, "ticks"),
+    ("volume_impact", {}, "impact_coeff"),
+    ("none", {"bps": 2.0}, "bps"),
+]
+
+
+@pytest.mark.parametrize("model, kw, name", WRONG_SLIPPAGE)
+def test_a_wrong_symbol_slippage_raises_and_changes_nothing(model, kw, name):
+    """The setter checks what the constructor checks; the slippage set before stays."""
+    reg, sid = _registry()
+    bt = lrvx.BacktestRunner(reg, 0.0, 10_000.0)
+    bt.set_symbol_slippage(sid, "fixed_bps", bps=100.0)
+    with pytest.raises(lrvx.LrvxError, match=rf"set_symbol_slippage: {name}\b"):
+        bt.set_symbol_slippage(sid, model, **kw)
+    strat = Planned([sid])
+    bt.set_strategy(strat)
+    bt.run_bars(symbol="AAA", **_bars())
+    assert strat.fills
+    assert strat.fills == _by_hand(lambda ex: ex.set_symbol_slippage(sid, "fixed_bps", bps=100.0))
+
+
 @pytest.mark.parametrize("setter", [
     lambda ex, model: ex.set_default_slippage(model, ticks=1, tick_size=0.01),
     lambda ex, model: ex.set_symbol_slippage(1, model, ticks=1, tick_size=0.01),

@@ -9,12 +9,11 @@
 
 #pragma once
 
-// lrvx.History and lrvx.crossed_above / lrvx.crossed_below, over the C API
-// handles (lrvx_history_*), which own a lrvx::History.
+// lrvx.History and lrvx.crossed_above / lrvx.crossed_below.
 
 #include <pybind11/pybind11.h>
 
-#include "lrvx/capi/lrvx_capi.h"
+#include "lrvx/strategy/history.h"
 
 #include <cmath>
 #include <optional>
@@ -29,42 +28,36 @@ namespace lrvx
 class PyHistory
 {
  public:
-  explicit PyHistory(int64_t capacity)
+  explicit PyHistory(int64_t capacity) : _history(checkedCapacity(capacity)) {}
+
+  void push(double value) { _history.push(value); }
+
+  double get(int64_t index) const
+  {
+    if (index < 0 || index >= static_cast<int64_t>(_history.size()))
+    {
+      throw py::index_error("History index " + std::to_string(index) + " out of range (size " +
+                            std::to_string(_history.size()) + ")");
+    }
+    return _history[static_cast<size_t>(index)];
+  }
+
+  size_t size() const { return _history.size(); }
+  size_t capacity() const { return _history.capacity(); }
+  bool full() const { return _history.full(); }
+
+ private:
+  static size_t checkedCapacity(int64_t capacity)
   {
     if (capacity < 1 || capacity > static_cast<int64_t>(UINT32_MAX))
     {
       throw py::value_error("History capacity must be >= 1 (and fit 32 bits); got " +
                             std::to_string(capacity));
     }
-    _h = lrvx_history_create(static_cast<uint32_t>(capacity));
-    if (_h == nullptr)
-    {
-      throw py::value_error(lrvx_last_error_message());
-    }
-  }
-  ~PyHistory() { lrvx_history_destroy(_h); }
-  PyHistory(const PyHistory&) = delete;
-  PyHistory& operator=(const PyHistory&) = delete;
-
-  void push(double value) { lrvx_history_push(_h, value); }
-
-  double get(int64_t index) const
-  {
-    const uint32_t n = lrvx_history_size(_h);
-    if (index < 0 || index >= static_cast<int64_t>(n))
-    {
-      throw py::index_error("History index " + std::to_string(index) + " out of range (size " +
-                            std::to_string(n) + ")");
-    }
-    return lrvx_history_get(_h, static_cast<uint32_t>(index));
+    return static_cast<size_t>(capacity);
   }
 
-  uint32_t size() const { return lrvx_history_size(_h); }
-  uint32_t capacity() const { return lrvx_history_capacity(_h); }
-  bool full() const { return lrvx_history_full(_h) != 0; }
-
- private:
-  LrvxHistoryHandle _h{nullptr};
+  History _history;
 };
 
 // None reads as no value, so no cross.
@@ -75,8 +68,7 @@ inline bool pyCrossed(bool above, std::optional<double> aPrev, std::optional<dou
   {
     return false;
   }
-  return (above ? lrvx_crossed_above(*aPrev, *a, *bPrev, *b)
-                : lrvx_crossed_below(*aPrev, *a, *bPrev, *b)) != 0;
+  return above ? crossedAbove(*aPrev, *a, *bPrev, *b) : crossedBelow(*aPrev, *a, *bPrev, *b);
 }
 
 inline void bindHistory(py::module_& m)

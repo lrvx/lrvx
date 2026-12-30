@@ -27,6 +27,7 @@ A replace is also refused, with or without an ack delay, when:
 - its quantity is off the symbol's declared lot: "quantity_off_lot"
 - it would turn an order still waiting on its trigger into another
   order type: "replace_changes_order_type"
+- its new id belongs to another live order: "duplicate_order_id"
 - the order triggered inside the ack window: "late_replace_after_trigger".
   The replacement was written for an untriggered order, so the triggered
   one works on as placed.
@@ -50,8 +51,8 @@ Whether the replacement carries the id of the order or a new one makes no
 difference to its place.
 
 A replacement that crosses the market does what a new order would: it
-fills at the price of the market, as a taker. A post-only one is replaced
-and then cancelled.
+takes what the book shows within its limit, as a taker, and the rest
+waits at its price. A post-only one is replaced and then cancelled.
 
 An order whose submit is not acknowledged yet can be replaced and
 cancelled too. REPLACE_SUBMITTED (PENDING_CANCEL for a cancel) comes at

@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """Mutation harness for the negative-best-quote fix (bestBid/bestAsk deriving
 the tick from the ladder index instead of reading a cached tick and testing
-its sign; the C API _opt trio that separates "no quote" from a price of
-exactly 0.0).
+its sign).
 
 A test that passes proves nothing on its own; what it has to do is fail when
 the code it covers is wrong. This script breaks the fix one piece at a time,
 in the source, and checks that a test goes red.
 
-Two areas, two primary targets:
-
-    include/lrvx/book/nlevel_order_book.h   -> test_nlevel_order_book_negative_prices
-    src/capi/lrvx_capi.cpp                  -> test_capi_negative_book
+The file broken is include/lrvx/book/nlevel_order_book.h, and the primary
+target is test_nlevel_order_book_negative_prices.
 
 Every mutation runs its primary target first: a narrow gtest filter naming
 the test expected to catch it, falling back to the whole binary if the
@@ -22,10 +19,8 @@ swept across the other binaries that can actually observe the mutated file
 rebuilding it recompiles nothing, so running it again would not be a real
 check, only a repeat of the control run):
 
-    book mutations  -> test_nlevel_order_book, test_nlevel_order_book_window,
-                        test_nlevel_order_book_model, test_nlevel_tick_rounding,
-                        test_capi_negative_book
-    capi mutations   -> test_capi_book_snapshot
+    test_nlevel_order_book, test_nlevel_order_book_window,
+    test_nlevel_order_book_model, test_nlevel_tick_rounding
 
 Every run is honest about the build: the mutated file's hash is printed
 before and after, the primary target's own object files are deleted so
@@ -47,7 +42,7 @@ Usage:
 The build directory is expected to be configured already:
 
     cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLRVX_BUILD_TESTS=ON \
-          -DLRVX_BUILD_CAPI=ON -DLRVX_NATIVE=OFF
+          -DLRVX_NATIVE=OFF
 """
 
 from __future__ import annotations
@@ -70,23 +65,16 @@ BUILD_TIMEOUT = 300
 TEST_TIMEOUT = 60
 
 BOOK = "include/lrvx/book/nlevel_order_book.h"
-CAPI_CPP = "src/capi/lrvx_capi.cpp"
 
 NLEVEL_NEG = "test_nlevel_order_book_negative_prices"
-CAPI_NEG = "test_capi_negative_book"
 
-# The book sweep: every binary that includes nlevel_order_book.h, directly or
-# via lrvx_capi.cpp.
+# The sweep: the other binaries that test nlevel_order_book.h.
 BOOK_SWEEP = [
     "test_nlevel_order_book",
     "test_nlevel_order_book_window",
     "test_nlevel_order_book_model",
     "test_nlevel_tick_rounding",
-    "test_capi_negative_book",
 ]
-# The capi sweep: binaries that link lrvx_capi and exercise the strategy-side
-# book accessors, minus the primary target itself.
-CAPI_SWEEP = ["test_capi_book_snapshot"]
 
 
 @dataclass
@@ -454,178 +442,6 @@ MUTATIONS: list[Mutation] = [
         expected_occurrences=2,
         sweep=BOOK_SWEEP,
     ),
-
-    # ========================================================================
-    # C API: lrvx_capi.cpp / lrvx_capi.h
-    # ========================================================================
-    Mutation(
-        name="capi-bid-opt-flag-inverted",
-        why="lrvx_best_bid_raw_opt returns 1 for an empty side and 0 for a "
-            "present one -- the presence flag inverted",
-        file=CAPI_CPP,
-        old="""uint8_t lrvx_best_bid_raw_opt(LrvxStrategyHandle s, uint32_t symbol, int64_t* price_out)
-{
-  LRVX_CAPI_ENTER(s);
-  auto bid = toStrategy(s)->ctx(symbol).book.bestBid();
-  if (!bid)
-  {
-    return 0;
-  }
-  if (price_out)
-  {
-    *price_out = bid->raw();
-  }
-  return 1;
-  LRVX_CAPI_LEAVE;
-}""",
-        new="""uint8_t lrvx_best_bid_raw_opt(LrvxStrategyHandle s, uint32_t symbol, int64_t* price_out)
-{
-  LRVX_CAPI_ENTER(s);
-  auto bid = toStrategy(s)->ctx(symbol).book.bestBid();
-  if (!bid)
-  {
-    return 1;
-  }
-  if (price_out)
-  {
-    *price_out = bid->raw();
-  }
-  return 0;
-  LRVX_CAPI_LEAVE;
-}""",
-        primary=CAPI_NEG,
-        gtest_filter="CapiNegativeBook.StrategyRawBestQuotesSeparateNoQuoteFromAPriceOfZero",
-        sweep=CAPI_SWEEP,
-    ),
-    Mutation(
-        name="capi-ask-opt-flag-inverted",
-        why="lrvx_best_ask_raw_opt's presence flag inverted, same as the bid "
-            "mutation above. No acceptance or regression test calls "
-            "lrvx_best_ask_raw_opt at all -- see the task note for this as a hole",
-        file=CAPI_CPP,
-        old="""uint8_t lrvx_best_ask_raw_opt(LrvxStrategyHandle s, uint32_t symbol, int64_t* price_out)
-{
-  LRVX_CAPI_ENTER(s);
-  auto ask = toStrategy(s)->ctx(symbol).book.bestAsk();
-  if (!ask)
-  {
-    return 0;
-  }
-  if (price_out)
-  {
-    *price_out = ask->raw();
-  }
-  return 1;
-  LRVX_CAPI_LEAVE;
-}""",
-        new="""uint8_t lrvx_best_ask_raw_opt(LrvxStrategyHandle s, uint32_t symbol, int64_t* price_out)
-{
-  LRVX_CAPI_ENTER(s);
-  auto ask = toStrategy(s)->ctx(symbol).book.bestAsk();
-  if (!ask)
-  {
-    return 1;
-  }
-  if (price_out)
-  {
-    *price_out = ask->raw();
-  }
-  return 0;
-  LRVX_CAPI_LEAVE;
-}""",
-        primary=CAPI_NEG,
-        sweep=CAPI_SWEEP,
-    ),
-    Mutation(
-        name="capi-mid-opt-uses-bid",
-        why="lrvx_mid_price_raw_opt reads ctx(symbol).book.bestBid() instead of "
-            "ctx(symbol).mid() -- the mid price becomes the bid price. No "
-            "acceptance or regression test calls lrvx_mid_price_raw_opt at all",
-        file=CAPI_CPP,
-        old="""uint8_t lrvx_mid_price_raw_opt(LrvxStrategyHandle s, uint32_t symbol, int64_t* price_out)
-{
-  LRVX_CAPI_ENTER(s);
-  auto mid = toStrategy(s)->ctx(symbol).mid();""",
-        new="""uint8_t lrvx_mid_price_raw_opt(LrvxStrategyHandle s, uint32_t symbol, int64_t* price_out)
-{
-  LRVX_CAPI_ENTER(s);
-  auto mid = toStrategy(s)->ctx(symbol).book.bestBid();""",
-        primary=CAPI_NEG,
-        sweep=CAPI_SWEEP,
-    ),
-    Mutation(
-        name="capi-bid-opt-price-written-when-absent",
-        why="lrvx_best_bid_raw_opt writes 0 into *price_out on the empty-side "
-            "path before returning 0. The acceptance test reuses the same "
-            "local across both calls and only checks it after the present-bid "
-            "call, so a write on the absent path is never observed",
-        file=CAPI_CPP,
-        old="""  auto bid = toStrategy(s)->ctx(symbol).book.bestBid();
-  if (!bid)
-  {
-    return 0;
-  }
-  if (price_out)
-  {
-    *price_out = bid->raw();
-  }
-  return 1;""",
-        new="""  auto bid = toStrategy(s)->ctx(symbol).book.bestBid();
-  if (!bid)
-  {
-    if (price_out)
-    {
-      *price_out = 0;
-    }
-    return 0;
-  }
-  if (price_out)
-  {
-    *price_out = bid->raw();
-  }
-  return 1;""",
-        primary=CAPI_NEG,
-        gtest_filter="CapiNegativeBook.StrategyRawBestQuotesSeparateNoQuoteFromAPriceOfZero",
-        sweep=CAPI_SWEEP,
-    ),
-    Mutation(
-        name="capi-bid-opt-null-deref-unconditional",
-        why="lrvx_best_bid_raw_opt drops the `if (price_out)` guard and "
-            "dereferences price_out unconditionally, contradicting the header "
-            "comment that price_out may be NULL. Every caller in the tree "
-            "passes a real pointer, so nothing here crashes and nothing catches it",
-        file=CAPI_CPP,
-        old="""uint8_t lrvx_best_bid_raw_opt(LrvxStrategyHandle s, uint32_t symbol, int64_t* price_out)
-{
-  LRVX_CAPI_ENTER(s);
-  auto bid = toStrategy(s)->ctx(symbol).book.bestBid();
-  if (!bid)
-  {
-    return 0;
-  }
-  if (price_out)
-  {
-    *price_out = bid->raw();
-  }
-  return 1;
-  LRVX_CAPI_LEAVE;
-}""",
-        new="""uint8_t lrvx_best_bid_raw_opt(LrvxStrategyHandle s, uint32_t symbol, int64_t* price_out)
-{
-  LRVX_CAPI_ENTER(s);
-  auto bid = toStrategy(s)->ctx(symbol).book.bestBid();
-  if (!bid)
-  {
-    return 0;
-  }
-  *price_out = bid->raw();
-  return 1;
-  LRVX_CAPI_LEAVE;
-}""",
-        primary=CAPI_NEG,
-        gtest_filter="CapiNegativeBook.StrategyRawBestQuotesSeparateNoQuoteFromAPriceOfZero",
-        sweep=CAPI_SWEEP,
-    ),
 ]
 
 
@@ -816,7 +632,7 @@ def main() -> int:
         raise SystemExit(
             f"{BUILD} is not configured; run\n"
             "  cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLRVX_BUILD_TESTS=ON "
-            "-DLRVX_BUILD_CAPI=ON -DLRVX_NATIVE=OFF"
+            "-DLRVX_NATIVE=OFF"
         )
 
     selected = [m for m in MUTATIONS if not args.only or m.name in args.only]

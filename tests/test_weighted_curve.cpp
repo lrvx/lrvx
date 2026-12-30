@@ -91,8 +91,31 @@ TEST(WeightedCurveTest, InputUpToThirtyPercentOfTheBalanceIsPriced)
     // Two units: the fee is rounded up, so one more unit can go to it whole.
     EXPECT_TRUE(pool.amountOut(i, j, kLimitIn[i] + u256(2)).isZero());
   }
-  // One USDC unit is 1e12 in the 1e18 space, so there a single unit is enough.
-  EXPECT_TRUE(pool.amountOut(0, 1, kLimitIn[0] + u256(1)).isZero());
+  // One USDC unit more goes to the fee whole, so the pool still takes it.
+  EXPECT_FALSE(pool.amountOut(0, 1, kLimitIn[0] + u256(1)).isZero());
+}
+
+// Balancer V2 takes the fee in the token's own units, rounded up to a whole one,
+// and scales the rest to 18 decimals. Small swaps of a token with few decimals
+// show it: scaling first makes the fee up to one unit smaller.
+TEST(WeightedCurveTest, TheFeeIsTakenInTheTokensOwnUnits)
+{
+  const auto pool = [](const char* balance, unsigned decimals)
+  {
+    return WeightedCurve({e(balance), e("1000000000000000000000")},
+                         {u256::pow10(36 - decimals), u256::pow10(18)},
+                         {e("500000000000000000"), e("500000000000000000")},
+                         e("3000000000000000"));
+  };
+  const WeightedCurve usdc = pool("2000000000000", 6);
+  EXPECT_EQ(usdc.amountOut(0, 1, u256(10003)).toDec(), "4985999975000");
+  EXPECT_EQ(usdc.amountOut(0, 1, u256(1003004)).toDec(), "499996750003000");
+  EXPECT_EQ(usdc.amountOut(0, 1, u256(100693700)).toDec(), "50193289507226000");
+
+  const WeightedCurve wbtc = pool("5000000000", 8);
+  EXPECT_EQ(wbtc.amountOut(0, 1, u256(16)).toDec(), "2999999991000");
+  EXPECT_EQ(wbtc.amountOut(0, 1, u256(1668)).toDec(), "332399889510000");
+  EXPECT_EQ(wbtc.amountOut(0, 1, u256(167670)).toDec(), "33432082258507000");
 }
 
 // The same edge with no fee, where every unit of the input counts.

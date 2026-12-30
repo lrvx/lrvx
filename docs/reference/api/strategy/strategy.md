@@ -73,7 +73,7 @@ struct SymbolContext
   std::optional<Price> mid() const noexcept;      // Mid price
   std::optional<Price> bookSpread() const noexcept; // Bid-ask spread
   std::optional<double> unrealizedPnl(Price markPrice) const noexcept;
-  std::optional<double> unrealizedPnl() const noexcept;  // Uses mid()
+  std::optional<double> unrealizedPnl() const noexcept;  // touchMid(), else the last trade
 
   bool isLong() const noexcept;
   bool isShort() const noexcept;
@@ -112,8 +112,8 @@ protected:
   virtual void onSymbolMarketPositionChange(SymbolContext& ctx, const OrderEvent& ev) {}
 ```
 
-`onTrade`, `onBookUpdate` and `onBar` are **`final`** on `Strategy` — do not try to override them.
-They filter by subscription, update `SymbolContext`, push into the bar ring, and then dispatch to the
+Override the `onSymbol*` hooks, not `onTrade`, `onBookUpdate` and `onBar`. Those are virtual for a
+host that wraps a strategy, and such an override has to call the base method: they filter by subscription, update `SymbolContext`, push into the bar ring, and then dispatch to the
 `onSymbol*` hooks above.
 
 `onBookUpdate` sends a `TOP_OF_BOOK` frame to `onSymbolTouch` only, and only when it changed the

@@ -33,7 +33,7 @@ std::string toLower(const std::string& s)
 // account peer relationships consistently: liquidation attached to
 // account + executor, fees bound to account and handed to the executor so
 // a run's result prices fills off this venue's ladder, queue/iceberg/
-// rate-limit applied to executor, venue availability pointer installed.
+// rate-limit applied to executor, venue availability installed.
 VenueStack wireStack(uint64_t accountId, double equity,
                      std::unique_ptr<FeeSchedule> fees,
                      std::unique_ptr<FundingSchedule> funding,
@@ -50,7 +50,7 @@ VenueStack wireStack(uint64_t accountId, double equity,
   a.fees = std::move(fees);
   a.funding = std::move(funding);
   a.liquidation = std::move(liquidation);
-  a.venue = std::make_unique<VenueAvailability>();
+  a.venue = std::make_shared<VenueAvailability>();
   a.rateLimits = std::move(rateLimits);
   a.venueName = venueName;
 
@@ -60,7 +60,7 @@ VenueStack wireStack(uint64_t accountId, double equity,
   {
     a.executor->setIcebergRefreshLatency(icebergRefreshLatencyNs);
   }
-  a.executor->setVenueAvailability(a.venue.get());
+  a.executor->setVenueAvailability(a.venue);
   a.executor->setRateLimitPolicy(a.rateLimits);
   a.executor->setFeeSchedule(a.fees.get());
 

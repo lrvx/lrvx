@@ -7,51 +7,33 @@
  * license information.
  */
 
-// Regression coverage for the shared order-type string<->code table
-// (include/lrvx/capi/order_type_names.hpp). Python's order-type decoders
-// (pyOrderFromC, pySignalFromC) forward to these functions.
+// The tables of names for order types and order event statuses
+// (include/lrvx/execution/order_type_names.h, order_status_names.h).
 
-#include "lrvx/capi/lrvx_capi.h"
-#include "lrvx/capi/order_type_names.hpp"
+#include "lrvx/execution/order_status_names.h"
+#include "lrvx/execution/order_type_names.h"
+
 #include "lrvx/common.h"
+#include "lrvx/execution/events/order_event.h"
+#include "lrvx/strategy/signal.h"
 
 #include <gtest/gtest.h>
 
-using lrvx::capi::kOrderTypeNameCount;
-using lrvx::capi::kSignalTypeNameCount;
-using lrvx::capi::orderTypeCodeFromName;
-using lrvx::capi::orderTypeNameLower;
-using lrvx::capi::orderTypeNameUpper;
-using lrvx::capi::signalTypeName;
+#include <string>
 
-// ── Space A: lrvx::OrderType ────────────────────────────────────────
+using lrvx::kOrderTypeNameCount;
+using lrvx::orderTypeCodeFromName;
+using lrvx::orderTypeNameLower;
 
-TEST(OrderTypeNames, SpaceACoversTheWholeEnum)
+TEST(OrderTypeNames, CoverTheWholeEnum)
 {
   // If this ever fails, lrvx::OrderType grew a member that
-  // order_type_names.hpp does not know about yet.
+  // order_type_names.h does not know about yet.
   EXPECT_EQ(kOrderTypeNameCount,
             static_cast<std::size_t>(lrvx::OrderType::ICEBERG) + 1);
 }
 
-TEST(OrderTypeNames, SpaceAUpperNamesMatchTheEnum)
-{
-  EXPECT_STREQ(orderTypeNameUpper(0), "LIMIT");
-  EXPECT_STREQ(orderTypeNameUpper(1), "MARKET");
-  EXPECT_STREQ(orderTypeNameUpper(2), "STOP_MARKET");
-  EXPECT_STREQ(orderTypeNameUpper(3), "STOP_LIMIT");
-  EXPECT_STREQ(orderTypeNameUpper(4), "TP_MARKET");
-  EXPECT_STREQ(orderTypeNameUpper(5), "TP_LIMIT");
-  // Code 6 used to come back "ICEBERG" (off by one).
-  EXPECT_STREQ(orderTypeNameUpper(6), "TRAILING_STOP");
-  // Code 7 used to fall into the default case and come back
-  // "UNKNOWN".
-  EXPECT_STREQ(orderTypeNameUpper(7), "ICEBERG");
-  EXPECT_STREQ(orderTypeNameUpper(8), "UNKNOWN");
-  EXPECT_STREQ(orderTypeNameUpper(255), "UNKNOWN");
-}
-
-TEST(OrderTypeNames, SpaceALowerNamesMatchTheEnum)
+TEST(OrderTypeNames, NamesMatchTheEnum)
 {
   EXPECT_STREQ(orderTypeNameLower(0), "limit");
   EXPECT_STREQ(orderTypeNameLower(1), "market");
@@ -64,7 +46,7 @@ TEST(OrderTypeNames, SpaceALowerNamesMatchTheEnum)
   EXPECT_STREQ(orderTypeNameLower(8), "unknown");
 }
 
-TEST(OrderTypeNames, SpaceAEncodeRoundTripsWithDecode)
+TEST(OrderTypeNames, EveryNameReadsBackAsItsCode)
 {
   for (std::size_t i = 0; i < kOrderTypeNameCount; ++i)
   {
@@ -75,10 +57,8 @@ TEST(OrderTypeNames, SpaceAEncodeRoundTripsWithDecode)
   }
 }
 
-TEST(OrderTypeNames, SpaceAEncodeMatchesLrvxOrderType)
+TEST(OrderTypeNames, CodesAreTheEnumsValues)
 {
-  // "market" is 0 in the LRVX_SIGNAL_TYPE_* space and "limit" is 0 in
-  // lrvx::OrderType. Pin the mapping for the second one explicitly.
   uint8_t code = 0xFF;
   ASSERT_TRUE(orderTypeCodeFromName("limit", &code));
   EXPECT_EQ(code, static_cast<uint8_t>(lrvx::OrderType::LIMIT));
@@ -101,60 +81,53 @@ TEST(OrderTypeNames, SpaceAEncodeMatchesLrvxOrderType)
   EXPECT_EQ(code, static_cast<uint8_t>(lrvx::OrderType::ICEBERG));
 }
 
-TEST(OrderTypeNames, SpaceAEncodeRejectsUnknownNames)
+TEST(OrderTypeNames, UnknownNamesAreRefused)
 {
   uint8_t code = 42;
   EXPECT_FALSE(orderTypeCodeFromName("", &code));
   EXPECT_FALSE(orderTypeCodeFromName("LIMIT", &code));   // case-sensitive
-  EXPECT_FALSE(orderTypeCodeFromName("cancel", &code));  // Space B only
+  EXPECT_FALSE(orderTypeCodeFromName("cancel", &code));  // a signal, not an order type
   EXPECT_EQ(code, 42) << "unrecognized name must not touch *out";
 }
 
-// ── Space B: LRVX_SIGNAL_TYPE_* ─────────────────────────────────────
-
-TEST(OrderTypeNames, SpaceBCoversAllDefinedCodes)
+TEST(OrderEventStatusNames, FollowTheEnum)
 {
-  EXPECT_EQ(kSignalTypeNameCount,
-            static_cast<std::size_t>(LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY) + 1);
+  using Status = lrvx::OrderEventStatus;
+  const auto name = [](Status s)
+  { return std::string(lrvx::orderEventStatusName(static_cast<uint8_t>(s))); };
+  EXPECT_EQ(name(Status::NEW), "NEW");
+  EXPECT_EQ(name(Status::SUBMITTED), "SUBMITTED");
+  EXPECT_EQ(name(Status::ACCEPTED), "ACCEPTED");
+  EXPECT_EQ(name(Status::FILLED), "FILLED");
+  EXPECT_EQ(name(Status::REPLACE_REJECTED), "REPLACE_REJECTED");
+  EXPECT_EQ(name(Status::REJECTED_RATE_LIMIT), "REJECTED_RATE_LIMIT");
+  EXPECT_EQ(name(Status::REPLACED_GAS), "REPLACED_GAS");
+  EXPECT_EQ(lrvx::kOrderEventStatusNameCount,
+            static_cast<size_t>(Status::REPLACED_GAS) + 1);
+
+  uint8_t code = 0;
+  EXPECT_TRUE(lrvx::orderEventStatusCodeFromName("ACCEPTED", &code));
+  EXPECT_EQ(code, static_cast<uint8_t>(Status::ACCEPTED));
+  EXPECT_FALSE(lrvx::orderEventStatusCodeFromName("PENDING_NEW", &code));
+  EXPECT_FALSE(lrvx::orderEventStatusCodeFromName("UNKNOWN", &code));
 }
 
-TEST(OrderTypeNames, SpaceBNamesMatchTheWireCodes)
+// What a captured trace and the reason for a refusal call a signal.
+TEST(SignalTypeNames, FollowTheEnum)
 {
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_MARKET), "market");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_LIMIT), "limit");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_STOP_MARKET), "stop_market");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_STOP_LIMIT), "stop_limit");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_TAKE_PROFIT_MARKET), "tp_market");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_TAKE_PROFIT_LIMIT), "tp_limit");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_TRAILING_STOP), "trailing_stop");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_CANCEL), "cancel");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_CANCEL_ALL), "cancel_all");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_MODIFY), "modify");
-  // Code 10 used to fall outside a ten-element array (`< 10`) and come back
-  // as "unknown".
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_ICEBERG), "iceberg");
-  EXPECT_EQ(LRVX_SIGNAL_TYPE_ICEBERG, 10);
-  // The three that used to fall into the conversion switch's default and
-  // reach the caller as a market order with two zeros.
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_OCO), "oco");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_PROVIDE_LIQUIDITY), "provide_liquidity");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY), "withdraw_liquidity");
-  EXPECT_STREQ(signalTypeName(LRVX_SIGNAL_TYPE_WITHDRAW_LIQUIDITY + 1), "unknown");
-  EXPECT_STREQ(signalTypeName(255), "unknown");
-}
-
-// ── Space A and Space B never agree on 0/1 by construction ─────────
-
-TEST(OrderTypeNames, SpacesADisagreeWithBOnMarketAndLimit)
-{
-  // The whole reason the two spaces keep drifting: LIMIT and MARKET are swapped
-  // between the two code spaces on purpose. A binding that decodes one
-  // space's code with the other space's table gets exactly these two
-  // values backwards.
-  EXPECT_STRNE(orderTypeNameLower(0), signalTypeName(0));
-  EXPECT_STREQ(orderTypeNameLower(0), "limit");
-  EXPECT_STREQ(signalTypeName(0), "market");
-  EXPECT_STRNE(orderTypeNameLower(1), signalTypeName(1));
-  EXPECT_STREQ(orderTypeNameLower(1), "market");
-  EXPECT_STREQ(signalTypeName(1), "limit");
+  using lrvx::SignalType;
+  using lrvx::signalTypeName;
+  EXPECT_STREQ(signalTypeName(SignalType::Market), "market");
+  EXPECT_STREQ(signalTypeName(SignalType::Limit), "limit");
+  EXPECT_STREQ(signalTypeName(SignalType::Cancel), "cancel");
+  EXPECT_STREQ(signalTypeName(SignalType::CancelAll), "cancel_all");
+  EXPECT_STREQ(signalTypeName(SignalType::Modify), "modify");
+  EXPECT_STREQ(signalTypeName(SignalType::StopMarket), "stop_market");
+  EXPECT_STREQ(signalTypeName(SignalType::StopLimit), "stop_limit");
+  EXPECT_STREQ(signalTypeName(SignalType::TakeProfitMarket), "take_profit_market");
+  EXPECT_STREQ(signalTypeName(SignalType::TakeProfitLimit), "take_profit_limit");
+  EXPECT_STREQ(signalTypeName(SignalType::TrailingStop), "trailing_stop");
+  EXPECT_STREQ(signalTypeName(SignalType::OCO), "oco");
+  EXPECT_STREQ(signalTypeName(SignalType::ProvideLiquidity), "provide_liquidity");
+  EXPECT_STREQ(signalTypeName(SignalType::WithdrawLiquidity), "withdraw_liquidity");
 }

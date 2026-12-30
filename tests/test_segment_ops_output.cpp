@@ -2408,6 +2408,19 @@ TEST_F(SegmentOpsOutput, SplitASecondTimeReplacesTheNumberedPartsToo)
   EXPECT_TRUE(untouched(before, out));
 }
 
+TEST_F(SegmentOpsOutput, SplitOfAMissingInput)
+{
+  const fs::path out = fresh("out");
+  for (const auto& mode : kModes)
+  {
+    SCOPED_TRACE(mode.name);
+    const auto got = SegmentOps::split(_dir / "missing.lrvx", splitTo(out, mode.mode));
+    expectNoParts(got);
+    EXPECT_THAT(got.errors, ElementsAre("Cannot open input file: " + (_dir / "missing.lrvx").string()));
+    EXPECT_TRUE(listing(out).empty());
+  }
+}
+
 TEST_F(SegmentOpsOutput, SplitAFileNamedLikeOneOfItsParts)
 {
   const Events h22 = trades(100, kHour22, 0);

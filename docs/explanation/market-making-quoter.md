@@ -13,7 +13,8 @@ Given a fair price, the quoter produces a ladder: a set of bid levels and a
 set of ask levels, each a configured size. The first level sits a target
 half-spread away from the price, and each further level steps out by a fixed
 amount. A wider ladder captures more flow at worse prices; a tighter one fills
-more often near the top.
+more often near the top. A level that would land at zero or below, a bid
+offset by 100% or more, is left out.
 
 ## Inventory skew
 
@@ -28,8 +29,8 @@ price and the ladder is symmetric.
 
 Re-quoting on every tick burns through order operations and queue priority for
 no gain. `shouldRequote` answers whether a resting quote has drifted far
-enough from its target to be worth replacing, measured in price ticks. A
-strategy uses it to hold quotes through small moves and only cancel-replace
+enough from its target to be worth replacing, measured in the symbol's price
+ticks: it takes the tick size next to the tolerance. A strategy uses it to hold quotes through small moves and only cancel-replace
 when the price has moved past a tolerance.
 
 ## What the strategy still owns

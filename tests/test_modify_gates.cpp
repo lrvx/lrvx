@@ -13,23 +13,34 @@
 // same on the synchronous runner, the live engine and the backtest runner, so
 // most cases below run on all of them.
 
+#include "lrvx/aggregator/events/bar_event.h"
 #include "lrvx/backtest/backtest_runner.h"
 #include "lrvx/backtest/simulated_clock.h"
 #include "lrvx/backtest/simulated_executor.h"
 #include "lrvx/backtest/venue_availability.h"
-#include "lrvx/capi/bridge_strategy.h"
-#include "lrvx/capi/lrvx_capi.h"
 #include "lrvx/common.h"
+#include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/abstract_execution_listener.h"
+#include "lrvx/execution/abstract_executor.h"
 #include "lrvx/execution/events/order_event.h"
+#include "lrvx/execution/order.h"
 #include "lrvx/killswitch/abstract_killswitch.h"
+#include "lrvx/live/live_engine.h"
+#include "lrvx/live/runner.h"
+#include "lrvx/replay/ohlcv_replay_source.h"
 #include "lrvx/risk/abstract_risk_manager.h"
 #include "lrvx/strategy/signal.h"
+#include "lrvx/strategy/signal_order.h"
+#include "lrvx/strategy/signal_refusal.h"
+#include "lrvx/strategy/strategy.h"
 #include "lrvx/validation/abstract_order_validator.h"
+
+#include "support/live_host_parts.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -50,13 +61,25 @@
 namespace
 {
 
-constexpr uint8_t kBuy = 0;
-constexpr uint8_t kSell = 1;
+using lrvx::ExecutionFlags;
+using lrvx::Order;
+using lrvx::OrderEvent;
+using lrvx::OrderId;
+using lrvx::OrderType;
+using lrvx::Price;
+using lrvx::Quantity;
+using lrvx::Side;
+using lrvx::Signal;
+using lrvx::SignalType;
+using lrvx::SymbolId;
+
+constexpr Side kBuy = Side::BUY;
+constexpr Side kSell = Side::SELL;
 constexpr double kMarket = 100.0;
 
 int64_t raw(double v)
 {
-  return lrvx::Price::fromDouble(v).raw();
+  return Price::fromDouble(v).raw();
 }
 
 enum class Host
@@ -109,15 +132,15 @@ std::string nameOf(Kind kind)
 // An order's terms, in the fields a gate and an executor read them from.
 struct Terms
 {
-  uint8_t signalType{0};
-  lrvx::OrderType orderType{};
+  SignalType signalType{};
+  OrderType orderType{};
   double price{0};
   double trigger{0};
   double offset{0};
   int32_t bps{0};
   bool worksAtTrigger{false};
   lrvx::TimeInForce tif{lrvx::TimeInForce::GTC};
-  uint8_t flags{0};  // the bits of LrvxOrder.flags
+  ExecutionFlags flags{};
 
   double workingPrice() const { return worksAtTrigger ? trigger : price; }
   Terms movedTo(double newPrice) const
@@ -131,32 +154,31 @@ struct Terms
 // Every order here waits: none is marketable or triggered at kMarket, nor
 // after a move of 1 either way. A trailing stop is placed with a distance and
 // no trigger, so its trigger on record is 0.
-Terms termsOf(Kind kind, uint8_t side)
+Terms termsOf(Kind kind, Side side)
 {
   // Towards the side an order of this side rests on: below the market for a
   // buy, above it for a sell.
   const double away = side == kBuy ? -1.0 : 1.0;
-  using lrvx::OrderType;
   switch (kind)
   {
     case Kind::Limit:
-      return {LRVX_SIGNAL_TYPE_LIMIT, OrderType::LIMIT, kMarket + away * 10};
+      return {SignalType::Limit, OrderType::LIMIT, kMarket + away * 10};
     case Kind::StopMarket:
-      return {LRVX_SIGNAL_TYPE_STOP_MARKET, OrderType::STOP_MARKET, 0, kMarket - away * 10, 0, 0,
+      return {SignalType::StopMarket, OrderType::STOP_MARKET, 0, kMarket - away * 10, 0, 0,
               true};
     case Kind::StopLimit:
-      return {LRVX_SIGNAL_TYPE_STOP_LIMIT, OrderType::STOP_LIMIT, kMarket - away * 12,
+      return {SignalType::StopLimit, OrderType::STOP_LIMIT, kMarket - away * 12,
               kMarket - away * 10};
     case Kind::TakeProfitMarket:
-      return {LRVX_SIGNAL_TYPE_TAKE_PROFIT_MARKET, OrderType::TAKE_PROFIT_MARKET, 0,
+      return {SignalType::TakeProfitMarket, OrderType::TAKE_PROFIT_MARKET, 0,
               kMarket + away * 10, 0, 0, true};
     case Kind::TakeProfitLimit:
-      return {LRVX_SIGNAL_TYPE_TAKE_PROFIT_LIMIT, OrderType::TAKE_PROFIT_LIMIT,
+      return {SignalType::TakeProfitLimit, OrderType::TAKE_PROFIT_LIMIT,
               kMarket + away * 8, kMarket + away * 10};
     case Kind::Trailing:
-      return {LRVX_SIGNAL_TYPE_TRAILING_STOP, OrderType::TRAILING_STOP, 0, 0, 5, 0, true};
+      return {SignalType::TrailingStop, OrderType::TRAILING_STOP, 0, 0, 5, 0, true};
     case Kind::TrailingPercent:
-      return {LRVX_SIGNAL_TYPE_TRAILING_STOP, OrderType::TRAILING_STOP, 0, 0, 0, 500, true};
+      return {SignalType::TrailingStop, OrderType::TRAILING_STOP, 0, 0, 0, 500, true};
   }
   return {};
 }
@@ -169,7 +191,7 @@ enum class Move
 };
 
 // Better for the order's owner is a cheaper buy or a dearer sell.
-double moved(Kind kind, uint8_t side, Move move)
+double moved(Kind kind, Side side, Move move)
 {
   const double from = termsOf(kind, side).workingPrice();
   if (move == Move::Same)
@@ -185,64 +207,73 @@ double moved(Kind kind, uint8_t side, Move move)
   return from + step;
 }
 
-std::string text(const LrvxSignal& s)
+std::string text(const ExecutionFlags& f)
 {
   std::ostringstream out;
-  out << "id=" << s.order_id << " symbol=" << s.symbol << " side=" << int{s.side}
-      << " type=" << int{s.order_type} << " price=" << s.price << " qty=" << s.quantity
-      << " trigger=" << s.trigger_price << " offset=" << s.trailing_offset
-      << " bps=" << s.trailing_bps << " new_price=" << s.new_price
-      << " new_qty=" << s.new_quantity << " range=" << s.range_lower << ".." << s.range_upper
-      << " liquidity=" << s.liquidity << " tif=" << int{s.time_in_force}
-      << " flags=" << int{s.flags};
+  out << "reduce_only:" << int{f.reduceOnly} << ",close_position:" << int{f.closePosition}
+      << ",post_only:" << int{f.postOnly} << ",hold_side:" << int{f.holdSide};
   return out.str();
 }
 
-std::string text(const LrvxOrder& o)
+std::string text(const Signal& s)
 {
   std::ostringstream out;
-  out << "id=" << o.id << " symbol=" << o.symbol << " side=" << int{o.side}
-      << " type=" << int{o.type} << " price=" << o.price_raw << " qty=" << o.quantity_raw
-      << " filled=" << o.filled_quantity_raw << " trigger=" << o.trigger_price_raw
-      << " offset=" << o.trailing_offset_raw << " tif=" << int{o.time_in_force}
-      << " flags=" << int{o.flags};
+  out << "id=" << s.orderId << " symbol=" << s.symbol << " side=" << static_cast<int>(s.side)
+      << " type=" << static_cast<int>(s.type) << " price=" << s.price.toDouble()
+      << " qty=" << s.quantity.toDouble() << " trigger=" << s.triggerPrice.toDouble()
+      << " offset=" << s.trailingOffset.toDouble() << " bps=" << s.trailingCallbackRate
+      << " new_price=" << s.newPrice.toDouble() << " new_qty=" << s.newQuantity.toDouble()
+      << " range=" << s.priceLower.toDouble() << ".." << s.priceUpper.toDouble()
+      << " liquidity=" << s.liquidity.toDouble() << " tif=" << static_cast<int>(s.timeInForce)
+      << " flags=" << text(ExecutionFlags{.reduceOnly = s.reduceOnly, .postOnly = s.postOnly});
+  return out.str();
+}
+
+std::string text(const Order& o)
+{
+  std::ostringstream out;
+  out << "id=" << o.id << " symbol=" << o.symbol << " side=" << static_cast<int>(o.side)
+      << " type=" << static_cast<int>(o.type) << " price=" << o.price.raw()
+      << " qty=" << o.quantity.raw() << " filled=" << o.filledQuantity.raw()
+      << " trigger=" << o.triggerPrice.raw() << " offset=" << o.trailingOffset.raw()
+      << " tif=" << static_cast<int>(o.timeInForce) << " flags=" << text(o.flags);
   return out.str();
 }
 
 // The signal a gate is asked about for an order on these terms, new or
 // modified: a modified order is described like a new one.
-std::string gateView(const Terms& t, uint64_t id, uint32_t symbol, uint8_t side, double qty)
+std::string gateView(const Terms& t, uint64_t id, SymbolId symbol, Side side, double qty)
 {
-  LrvxSignal s{};
-  s.order_id = id;
-  s.symbol = symbol;
-  s.side = side;
-  s.order_type = t.signalType;
-  s.price = t.price;
-  s.quantity = qty;
-  s.trigger_price = t.trigger;
-  s.trailing_offset = t.offset;
-  s.trailing_bps = t.bps;
-  s.time_in_force = static_cast<uint8_t>(t.tif);
-  s.flags = t.flags;
-  return text(s);
+  return text(Signal{.type = t.signalType,
+                     .symbol = symbol,
+                     .side = side,
+                     .price = Price::fromDouble(t.price),
+                     .quantity = Quantity::fromDouble(qty),
+                     .orderId = id,
+                     .triggerPrice = Price::fromDouble(t.trigger),
+                     .trailingOffset = Price::fromDouble(t.offset),
+                     .trailingCallbackRate = t.bps,
+                     .timeInForce = t.tif,
+                     .reduceOnly = t.flags.reduceOnly != 0,
+                     .postOnly = t.flags.postOnly != 0});
 }
 
-std::string replacement(const Terms& t, uint64_t id, uint32_t symbol, uint8_t side, double qty)
+std::string replacement(const Terms& t, uint64_t id, SymbolId symbol, Side side, double qty)
 {
-  LrvxOrder o{};
-  o.id = id;
-  o.symbol = symbol;
-  o.side = side;
-  o.type = static_cast<uint8_t>(t.orderType);
-  o.price_raw = raw(t.price);
-  o.quantity_raw = raw(qty);
-  o.trigger_price_raw = raw(t.trigger);
-  o.trailing_offset_raw = raw(t.offset);
-  o.time_in_force = static_cast<uint8_t>(t.tif);
-  o.flags = t.flags;
-  return text(o);
+  return text(Order{.id = id,
+                    .side = side,
+                    .price = Price::fromDouble(t.price),
+                    .quantity = Quantity::fromDouble(qty),
+                    .type = t.orderType,
+                    .symbol = symbol,
+                    .timeInForce = t.tif,
+                    .flags = t.flags,
+                    .triggerPrice = Price::fromDouble(t.trigger),
+                    .trailingOffset = Price::fromDouble(t.offset)});
 }
+
+// What a gate answers about a signal; empty for no gate.
+using Ask = std::function<bool(const Signal&)>;
 
 // Three gates that keep what they were asked, in the order they were asked:
 // 'k' kill switch, 'v' order validator, 'r' risk manager. The one named by
@@ -253,14 +284,60 @@ struct Gates
   std::vector<std::string> saw;
   char refusing{0};
 
-  template <char Gate>
-  static uint8_t ask(void* ud, const LrvxSignal* s)
+  Ask gate(char name)
   {
-    auto* self = static_cast<Gates*>(ud);
-    self->asked += Gate;
-    self->saw.push_back(text(*s));
-    return self->refusing == Gate ? 0 : 1;
+    return [this, name](const Signal& s)
+    {
+      asked += name;
+      saw.push_back(text(s));
+      return refusing != name;
+    };
   }
+};
+
+// A backtest asks its gates about an order. They are shown to the test as the
+// signal that would place it, which is what a live gate is asked about.
+class BacktestKillSwitch : public lrvx::IKillSwitch
+{
+ public:
+  explicit BacktestKillSwitch(Ask ask) : _ask(std::move(ask)) {}
+  void check(const Order& order) override
+  {
+    if (!_ask(lrvx::signalFromOrder(order)))
+    {
+      _triggered = true;
+    }
+  }
+  void trigger(const std::string&) override { _triggered = true; }
+  bool isTriggered() const override { return _triggered; }
+  std::string reason() const override { return {}; }
+
+ private:
+  Ask _ask;
+  bool _triggered{false};
+};
+
+class BacktestValidator : public lrvx::IOrderValidator
+{
+ public:
+  explicit BacktestValidator(Ask ask) : _ask(std::move(ask)) {}
+  bool validate(const Order& order, std::string&) const override
+  {
+    return _ask(lrvx::signalFromOrder(order));
+  }
+
+ private:
+  Ask _ask;
+};
+
+class BacktestRiskManager : public lrvx::IRiskManager
+{
+ public:
+  explicit BacktestRiskManager(Ask ask) : _ask(std::move(ask)) {}
+  bool allow(const Order& order) const override { return _ask(lrvx::signalFromOrder(order)); }
+
+ private:
+  Ask _ask;
 };
 
 const char* gateName(char gate)
@@ -275,37 +352,38 @@ const char* gateToken(char gate)
                                                    : "risk_manager";
 }
 
+// What an executor was sent.
 struct FakeExecutor
 {
-  std::vector<LrvxOrder> submitted;
-  std::vector<LrvxOrder> replaced;
+  std::vector<Order> submitted;
+  std::vector<Order> replaced;
   std::vector<uint64_t> replacedIds;
   std::vector<int32_t> replacedBps;
-  std::vector<uint64_t> cancelled;
-
-  LrvxExecutorCallbacks callbacks()
-  {
-    LrvxExecutorCallbacks cb{};
-    cb.submit = [](void* ud, const LrvxOrder* o)
-    { static_cast<FakeExecutor*>(ud)->submitted.push_back(*o); };
-    cb.submit_oco = [](void* ud, const LrvxOrder* a, const LrvxOrder* b)
-    {
-      static_cast<FakeExecutor*>(ud)->submitted.push_back(*a);
-      static_cast<FakeExecutor*>(ud)->submitted.push_back(*b);
-    };
-    cb.cancel = [](void* ud, uint64_t id)
-    { static_cast<FakeExecutor*>(ud)->cancelled.push_back(id); };
-    cb.cancel_all = [](void*, uint32_t) {};
-    cb.replace = [](void* ud, uint64_t id, const LrvxOrder* o)
-    {
-      static_cast<FakeExecutor*>(ud)->replacedIds.push_back(id);
-      static_cast<FakeExecutor*>(ud)->replaced.push_back(*o);
-      static_cast<FakeExecutor*>(ud)->replacedBps.push_back(lrvx_order_trailing_bps(o));
-    };
-    cb.user_data = this;
-    return cb;
-  }
 };
+
+class RecordingPort : public lrvx::IOrderExecutor
+{
+ public:
+  explicit RecordingPort(FakeExecutor& to) : _to(to) {}
+  void submitOrder(const Order& order) override { _to.submitted.push_back(order); }
+  void submitOCO(const lrvx::OCOParams& oco) override
+  {
+    _to.submitted.push_back(oco.order1);
+    _to.submitted.push_back(oco.order2);
+  }
+  void replaceOrder(OrderId id, const Order& order) override
+  {
+    _to.replacedIds.push_back(id);
+    _to.replaced.push_back(order);
+    _to.replacedBps.push_back(order.trailingCallbackRate);
+  }
+
+ private:
+  FakeExecutor& _to;
+};
+
+// Why the last signal emitted on this thread was dropped; empty when it was not.
+thread_local std::string lastRefusal;
 
 // What one Modify did, everywhere it could have shown.
 struct Outcome
@@ -332,7 +410,7 @@ struct Outcome
       out << "    " << r << "\n";
     }
     out << "  on_signal " << onSignal << ", pnl " << pnl << ", storage " << stored << "\n"
-        << "  last error: '" << error << "'";
+        << "  refused: '" << error << "'";
     return out.str();
   }
 };
@@ -342,114 +420,163 @@ struct Outcome
 // the real one.
 class Bench
 {
+  // Hands what its strategy hears to the hooks of the bench.
+  class BenchStrategy : public lrvx::Strategy
+  {
+   public:
+    BenchStrategy(Bench& bench, lrvx::SubscriberId id, SymbolId symbol)
+        : Strategy(id, symbol, bench.registry), _bench(bench)
+    {
+    }
+    using Strategy::position;
+
+   protected:
+    void onSymbolTrade(lrvx::SymbolContext&, const lrvx::TradeEvent&) override
+    {
+      if (_bench.tradeHook)
+      {
+        _bench.tradeHook();
+      }
+    }
+    void onSymbolBar(lrvx::SymbolContext&, const lrvx::BarEvent&) override
+    {
+      if (_bench.barHook)
+      {
+        _bench.barHook();
+      }
+    }
+    void onSymbolFill(lrvx::SymbolContext&, const OrderEvent& ev) override
+    {
+      if (_bench.fillHook)
+      {
+        _bench.fillHook(ev);
+      }
+    }
+
+   private:
+    Bench& _bench;
+  };
+
+  class SimulatorEvents : public lrvx::IOrderExecutionListener
+  {
+   public:
+    explicit SimulatorEvents(Bench& bench) : IOrderExecutionListener(1), _bench(bench) {}
+    void onOrderAccepted(const Order& order) override { _bench.simAccepted.push_back(order); }
+    void onOrderFilled(const Order& order) override { _bench.simFilled.push_back(order); }
+    void onOrderReplaced(const Order&, const Order& now) override
+    {
+      _bench.simReplaced.push_back(now);
+    }
+    void onOrderReplaceRejected(const Order&, const Order& now, const std::string& why) override
+    {
+      _bench.simRefused.push_back(std::to_string(now.id) + " " + why);
+    }
+
+   private:
+    Bench& _bench;
+  };
+
  public:
   explicit Bench(Host h) : host(h)
   {
-    registry = lrvx_registry_create();
-    lrvx_registry_add_symbol(registry, "test", "FILLER1", 0.01);
-    lrvx_registry_add_symbol(registry, "test", "FILLER2", 0.01);
-    symbols[0] = lrvx_registry_add_symbol(registry, "test", "BTC", 0.01);
-    symbols[1] = lrvx_registry_add_symbol(registry, "test", "ETH", 0.01);
+    addSymbol("FILLER1");
+    addSymbol("FILLER2");
+    symbols[0] = addSymbol("BTC");
+    symbols[1] = addSymbol("ETH");
     for (uint32_t i = 0; i < 2; ++i)
     {
-      LrvxStrategyCallbacks scb{};
-      scb.on_trade = &Bench::onTrade;
-      scb.on_bar = &Bench::onBar;
-      scb.on_fill = &Bench::onFill;
-      scb.user_data = this;
-      strategies[i] = lrvx_strategy_create(i + 1, &symbols[i], 1, registry, scb);
+      strategies[i] = std::make_unique<BenchStrategy>(*this, i + 1, symbols[i]);
     }
-    executor = lrvx_executor_create(fake.callbacks());
-    otherExecutor = lrvx_executor_create(otherFake.callbacks());
-    ks = lrvx_kill_switch_create({&Gates::ask<'k'>, &gates});
-    ov = lrvx_order_validator_create({&Gates::ask<'v'>, &gates});
-    rm = lrvx_risk_manager_create({&Gates::ask<'r'>, &gates});
-    pnl = lrvx_pnl_tracker_create(
-        {[](void* ud, const LrvxSignal* s)
-         { static_cast<Bench*>(ud)->pnlSaw.push_back(text(*s)); },
-         this});
-    sink = lrvx_storage_sink_create(
-        {[](void* ud, const LrvxSignal* s)
-         { static_cast<Bench*>(ud)->stored.push_back(text(*s)); },
-         this});
+    const auto onSignal = [this](const Signal& s)
+    {
+      signals.push_back(text(s));
+      if (signalHook)
+      {
+        signalHook(s);
+      }
+    };
     switch (host)
     {
       case Host::SyncRunner:
-        runner = lrvx_runner_create(registry, &Bench::onSignal, this);
-        lrvx_runner_add_strategy(runner, strategies[0]);
-        lrvx_runner_add_strategy(runner, strategies[1]);
-        lrvx_runner_set_pnl_tracker(runner, pnl);
-        lrvx_runner_set_storage_sink(runner, sink);
+        _runner.emplace(onSignal);
+        _runner->addStrategy(*strategies[0]);
+        _runner->addStrategy(*strategies[1]);
         break;
       case Host::LiveEngine:
-        engine = lrvx_live_engine_create(registry);
-        lrvx_live_engine_add_strategy(engine, strategies[0], &Bench::onSignal, this);
-        lrvx_live_engine_add_strategy(engine, strategies[1], &Bench::onSignal, this);
-        lrvx_live_engine_set_pnl_tracker(engine, pnl);
-        lrvx_live_engine_set_storage_sink(engine, sink);
+        _engine.emplace();
+        _engine->addStrategy(*strategies[0], onSignal);
+        _engine->addStrategy(*strategies[1], onSignal);
         break;
       case Host::Simulator:
       case Host::CustomExecutor:
-        backtest = lrvx_backtest_runner_create(registry, 0.0, 100000.0);
-        lrvx_backtest_runner_set_strategy(backtest, strategies[0]);
-        listener = lrvx_execution_listener_create(listenerCallbacks());
-        lrvx_backtest_runner_add_execution_listener(backtest, listener);
+      {
+        lrvx::BacktestConfig config;
+        config.initialCapital = 100000.0;
+        config.feeRate = 0.0;
+        config.usePercentageFee = true;
+        _backtest.emplace(config);
+        _backtest->setSymbolRegistry(&registry);
+        _backtest->setStrategy(strategies[0].get());
+        _backtest->addExecutionListener(&_simulatorEvents);
+        _backtest->setSignalDropHandler(
+            [](const lrvx::BacktestRunner::SignalDrop& drop)
+            {
+              lastRefusal = lrvx::droppedSignalReason(drop.signal, drop.gate, drop.token,
+                                                      drop.detail, "it reached no executor");
+            });
         break;
+      }
     }
-    lrvx_clear_last_error();
-  }
-
-  ~Bench()
-  {
-    if (runner != nullptr)
+    if (lrvx::SignalPath* path = livePath())
     {
-      lrvx_runner_destroy(runner);
+      path->setPnLTracker([this](const Signal& s)
+                          { pnlSaw.push_back(text(s)); });
+      path->setStorageSink([this](const Signal& s)
+                           { stored.push_back(text(s)); });
+      path->setRefusalHandler([](const lrvx::SignalRefusal& refusal)
+                              { lastRefusal = refusal.reason; });
     }
-    if (engine != nullptr)
-    {
-      lrvx_live_engine_destroy(engine);
-    }
-    if (backtest != nullptr)
-    {
-      lrvx_backtest_runner_destroy(backtest);
-      lrvx_execution_listener_destroy(listener);
-    }
-    lrvx_storage_sink_destroy(sink);
-    lrvx_pnl_tracker_destroy(pnl);
-    lrvx_risk_manager_destroy(rm);
-    lrvx_order_validator_destroy(ov);
-    lrvx_kill_switch_destroy(ks);
-    lrvx_executor_destroy(otherExecutor);
-    lrvx_executor_destroy(executor);
-    lrvx_strategy_destroy(strategies[0]);
-    lrvx_strategy_destroy(strategies[1]);
-    lrvx_registry_destroy(registry);
-    lrvx_clear_last_error();
+    lastRefusal.clear();
   }
 
   Bench(const Bench&) = delete;
   Bench& operator=(const Bench&) = delete;
 
-  void setKillSwitch(bool on)
+  // A backtest gets a new kill switch every time, as one that said no stays
+  // triggered. An empty Ask detaches.
+  void attachKillSwitch(Ask ask)
   {
-    LrvxKillSwitchHandle h = on ? ks : nullptr;
-    runner != nullptr   ? lrvx_runner_set_kill_switch(runner, h)
-    : engine != nullptr ? lrvx_live_engine_set_kill_switch(engine, h)
-                        : lrvx_backtest_runner_set_kill_switch(backtest, h);
+    if (lrvx::SignalPath* path = livePath())
+    {
+      path->setKillSwitch(std::move(ask));
+      return;
+    }
+    auto next = ask ? std::make_unique<BacktestKillSwitch>(std::move(ask)) : nullptr;
+    _backtest->setKillSwitch(next.get());
+    _killSwitch = std::move(next);
   }
+  void setKillSwitch(bool on) { attachKillSwitch(on ? gates.gate('k') : Ask{}); }
   void setOrderValidator(bool on)
   {
-    LrvxOrderValidatorHandle h = on ? ov : nullptr;
-    runner != nullptr   ? lrvx_runner_set_order_validator(runner, h)
-    : engine != nullptr ? lrvx_live_engine_set_order_validator(engine, h)
-                        : lrvx_backtest_runner_set_order_validator(backtest, h);
+    if (lrvx::SignalPath* path = livePath())
+    {
+      path->setOrderValidator(on ? gates.gate('v') : Ask{});
+      return;
+    }
+    auto next = on ? std::make_unique<BacktestValidator>(gates.gate('v')) : nullptr;
+    _backtest->setOrderValidator(next.get());
+    _validator = std::move(next);
   }
   void setRiskManager(bool on)
   {
-    LrvxRiskManagerHandle h = on ? rm : nullptr;
-    runner != nullptr   ? lrvx_runner_set_risk_manager(runner, h)
-    : engine != nullptr ? lrvx_live_engine_set_risk_manager(engine, h)
-                        : lrvx_backtest_runner_set_risk_manager(backtest, h);
+    if (lrvx::SignalPath* path = livePath())
+    {
+      path->setRiskManager(on ? gates.gate('r') : Ask{});
+      return;
+    }
+    auto next = on ? std::make_unique<BacktestRiskManager>(gates.gate('r')) : nullptr;
+    _backtest->setRiskManager(next.get());
+    _riskManager = std::move(next);
   }
   void setGates(bool on)
   {
@@ -457,21 +584,21 @@ class Bench
     setOrderValidator(on);
     setRiskManager(on);
   }
-  // The built-in simulator is there without being attached.
-  void setExecutor(LrvxExecutorHandle h)
+  // The built-in simulator is there without being attached. A live host keeps
+  // its record when the executor it has is attached once more, so this one is
+  // new every time.
+  void setExecutor(FakeExecutor* to)
   {
-    if (runner != nullptr)
+    auto next = to != nullptr ? std::make_shared<RecordingPort>(*to) : nullptr;
+    if (lrvx::SignalPath* path = livePath())
     {
-      lrvx_runner_set_executor(runner, h);
-    }
-    else if (engine != nullptr)
-    {
-      lrvx_live_engine_set_executor(engine, h);
+      path->setExecutor(next);
     }
     else if (host == Host::CustomExecutor)
     {
-      lrvx_backtest_runner_set_executor(backtest, h);
+      _backtest->setExecutor(next.get());
     }
+    _executor = std::move(next);
   }
   Bench& withGates()
   {
@@ -480,7 +607,7 @@ class Bench
   }
   Bench& withExecutor()
   {
-    setExecutor(executor);
+    setExecutor(&fake);
     return *this;
   }
 
@@ -501,11 +628,11 @@ class Bench
         body();
       }
     };
-    const int64_t ts = 1'700'000'000'000'000'000LL;
-    LrvxBacktestStats stats{};
-    const int ok = lrvx_backtest_runner_run_ohlcv(backtest, &ts, &kMarket, 1, "BTC", &stats);
+    lrvx::OhlcvReplaySource tape({{.ts_ns = 1'700'000'000'000'000'000LL,
+                                   .price_raw = raw(kMarket),
+                                   .symbol_id = symbols[0]}});
+    _backtest->run(tape);
     tradeHook = nullptr;
-    EXPECT_EQ(ok, 1);
     EXPECT_TRUE(ran);
   }
 
@@ -519,60 +646,59 @@ class Bench
     size_t seen = 0;
     barHook = [&]
     { script(seen++); };
-    const int64_t minute = 60'000'000'000LL;
-    std::vector<int64_t> start, end;
-    std::vector<double> open, high, low, close;
+    constexpr std::chrono::nanoseconds kMinute = std::chrono::minutes{1};
+    lrvx::TimePoint start{std::chrono::nanoseconds{1'700'000'000'000'000'000LL}};
+    std::vector<lrvx::BarEvent> events;
     for (const Bar& b : bars)
     {
-      start.push_back(1'700'000'000'000'000'000LL + static_cast<int64_t>(start.size()) * minute);
-      end.push_back(start.back() + minute);
-      open.push_back(b.open);
-      high.push_back(b.high);
-      low.push_back(b.low);
-      close.push_back(b.close);
+      lrvx::BarEvent ev;
+      ev.symbol = symbols[0];
+      ev.barType = lrvx::BarType::Time;
+      ev.barTypeParam = static_cast<uint64_t>(kMinute.count());
+      ev.bar.open = Price::fromDouble(b.open);
+      ev.bar.high = Price::fromDouble(b.high);
+      ev.bar.low = Price::fromDouble(b.low);
+      ev.bar.close = Price::fromDouble(b.close);
+      ev.bar.startTime = start;
+      ev.bar.endTime = start + kMinute;
+      events.push_back(ev);
+      start += kMinute;
     }
-    LrvxBacktestStats stats{};
-    const int ok = lrvx_backtest_runner_run_bars(
-        backtest, start.data(), end.data(), open.data(), high.data(), low.data(), close.data(),
-        nullptr, static_cast<uint32_t>(bars.size()), "BTC", 0, static_cast<uint64_t>(minute),
-        &stats);
+    _backtest->runBars(events);
     barHook = nullptr;
-    EXPECT_EQ(ok, 1) << lrvx_last_error_message();
     EXPECT_EQ(seen, bars.size());
   }
 
-  uint64_t place(Kind kind, uint8_t side, double qty, size_t strategy = 0)
+  uint64_t place(Kind kind, Side side, double qty, size_t strategy = 0)
   {
     const Terms t = termsOf(kind, side);
-    LrvxStrategyHandle s = strategies[strategy];
-    const uint32_t symbol = symbols[strategy];
+    BenchStrategy& s = *strategies[strategy];
+    const SymbolId symbol = symbols[strategy];
+    const Price price = Price::fromDouble(t.price);
+    const Price trigger = Price::fromDouble(t.trigger);
+    const Quantity quantity = Quantity::fromDouble(qty);
     switch (kind)
     {
       case Kind::Limit:
-        return side == kBuy ? lrvx_emit_limit_buy(s, symbol, raw(t.price), raw(qty))
-                            : lrvx_emit_limit_sell(s, symbol, raw(t.price), raw(qty));
+        return side == kBuy ? s.emitLimitBuy(symbol, price, quantity)
+                            : s.emitLimitSell(symbol, price, quantity);
       case Kind::StopMarket:
-        return lrvx_emit_stop_market(s, symbol, side, raw(t.trigger), raw(qty));
+        return s.emitStopMarket(symbol, side, trigger, quantity);
       case Kind::StopLimit:
-        return lrvx_emit_stop_limit(s, symbol, side, raw(t.trigger), raw(t.price), raw(qty));
+        return s.emitStopLimit(symbol, side, trigger, price, quantity);
       case Kind::TakeProfitMarket:
-        return lrvx_emit_take_profit_market(s, symbol, side, raw(t.trigger), raw(qty));
+        return s.emitTakeProfitMarket(symbol, side, trigger, quantity);
       case Kind::TakeProfitLimit:
-        return lrvx_emit_take_profit_limit(s, symbol, side, raw(t.trigger), raw(t.price),
-                                           raw(qty));
+        return s.emitTakeProfitLimit(symbol, side, trigger, price, quantity);
       case Kind::Trailing:
-        return lrvx_emit_trailing_stop(s, symbol, side, raw(t.offset), raw(qty));
+        return s.emitTrailingStop(symbol, side, Price::fromDouble(t.offset), quantity);
       case Kind::TrailingPercent:
-        return lrvx_emit_trailing_stop_percent(s, symbol, side, t.bps, raw(qty));
+        return s.emitTrailingStopPercent(symbol, side, t.bps, quantity);
     }
     return 0;
   }
 
-  // The C ABI has no emitter for these two.
-  void emit(const lrvx::Signal& signal)
-  {
-    static_cast<lrvx::BridgeStrategy*>(strategies[0])->emit(signal);
-  }
+  void emit(const Signal& signal) { strategies[0]->emit(signal); }
 
   Outcome modify(uint64_t id, double price, double qty, size_t strategy = 0)
   {
@@ -582,10 +708,10 @@ class Bench
     const size_t signalsBefore = signals.size();
     const size_t pnlBefore = pnlSaw.size();
     const size_t storedBefore = stored.size();
-    lrvx_clear_last_error();
-    lrvx_emit_modify(strategies[strategy], id, raw(price), raw(qty));
+    lastRefusal.clear();
+    strategies[strategy]->emitModify(id, Price::fromDouble(price), Quantity::fromDouble(qty));
     Outcome out;
-    out.error = lrvx_last_error_message();
+    out.error = std::exchange(lastRefusal, {});
     out.asked = gates.asked;
     out.saw = gates.saw;
     for (size_t i = replacedBefore; i < replacements().size(); ++i)
@@ -595,22 +721,20 @@ class Bench
     out.onSignal = signals.size() - signalsBefore;
     out.pnl = pnlSaw.size() - pnlBefore;
     out.stored = stored.size() - storedBefore;
-    lrvx_clear_last_error();
     return out;
   }
 
   void report(uint64_t id, lrvx::OrderEventStatus status, double fillQty = 0,
               size_t strategy = 0)
   {
-    LrvxOrderEventData ev{};
-    ev.order_id = id;
-    ev.symbol_id = symbols[strategy];
-    ev.order_type = static_cast<uint8_t>(lrvx::OrderType::LIMIT);
-    ev.status = static_cast<uint8_t>(status);
-    ev.fill_qty_raw = raw(fillQty);
-    ev.fill_price_raw = fillQty > 0 ? raw(kMarket) : 0;
-    engine != nullptr ? lrvx_live_engine_on_order_event(engine, &ev)
-                      : lrvx_runner_on_order_event(runner, &ev);
+    OrderEvent ev;
+    ev.status = status;
+    ev.order.id = id;
+    ev.order.symbol = symbols[strategy];
+    ev.order.type = OrderType::LIMIT;
+    ev.fillQty = Quantity::fromDouble(fillQty);
+    ev.fillPrice = Price::fromDouble(fillQty > 0 ? kMarket : 0);
+    _engine ? _engine->reportOrderEvent(ev) : _runner->onOrderEvent(ev);
   }
   void reportFill(uint64_t id, double qty, size_t strategy = 0)
   {
@@ -618,15 +742,16 @@ class Bench
   }
   void orderClosed(uint64_t id)
   {
-    engine != nullptr ? lrvx_live_engine_order_closed(engine, id)
-                      : lrvx_runner_order_closed(runner, id);
+    _engine ? _engine->orderClosed(id) : _runner->orderClosed(id);
   }
 
-  const std::vector<LrvxOrder>& replacements() const
+  lrvx::LiveEngine& liveEngine() { return *_engine; }
+
+  const std::vector<Order>& replacements() const
   {
     return host == Host::Simulator ? simReplaced : fake.replaced;
   }
-  const std::vector<LrvxOrder>& placed() const
+  const std::vector<Order>& placed() const
   {
     return host == Host::Simulator ? simAccepted : fake.submitted;
   }
@@ -635,81 +760,49 @@ class Bench
   Gates gates;
   FakeExecutor fake;
   FakeExecutor otherFake;
-  std::vector<LrvxOrder> simAccepted;
-  std::vector<LrvxOrder> simReplaced;
+  std::vector<Order> simAccepted;
+  std::vector<Order> simReplaced;
   std::vector<std::string> simRefused;
-  std::vector<LrvxOrder> simFilled;
+  std::vector<Order> simFilled;
   std::vector<std::string> signals;
   std::vector<std::string> pnlSaw;
   std::vector<std::string> stored;
-  std::function<void(const LrvxSignal&)> signalHook;
+  std::function<void(const Signal&)> signalHook;
   std::function<void()> tradeHook;
   std::function<void()> barHook;
-  std::function<void(const LrvxOrderEventData&)> fillHook;
+  std::function<void(const OrderEvent&)> fillHook;
 
-  LrvxRegistryHandle registry{nullptr};
-  uint32_t symbols[2]{0, 0};
-  LrvxStrategyHandle strategies[2]{nullptr, nullptr};
-  LrvxExecutorHandle executor{nullptr};
-  LrvxExecutorHandle otherExecutor{nullptr};
-  LrvxKillSwitchHandle ks{nullptr};
-  LrvxOrderValidatorHandle ov{nullptr};
-  LrvxRiskManagerHandle rm{nullptr};
-  LrvxPnLTrackerHandle pnl{nullptr};
-  LrvxStorageSinkHandle sink{nullptr};
-  LrvxExecutionListenerHandle listener{nullptr};
-  LrvxRunnerHandle runner{nullptr};
-  LrvxLiveEngineHandle engine{nullptr};
-  LrvxBacktestRunnerHandle backtest{nullptr};
+  lrvx::SymbolRegistry registry;
+  SymbolId symbols[2]{0, 0};
+  std::unique_ptr<BenchStrategy> strategies[2];
 
  private:
-  static void onSignal(void* ud, const LrvxSignal* s)
+  SymbolId addSymbol(const char* name)
   {
-    auto* self = static_cast<Bench*>(ud);
-    self->signals.push_back(text(*s));
-    if (self->signalHook)
-    {
-      self->signalHook(*s);
-    }
+    lrvx::SymbolInfo info;
+    info.exchange = "test";
+    info.symbol = name;
+    info.tickSize = Price::fromDouble(0.01);
+    info.tickSizeKnown = true;
+    return registry.registerSymbol(info);
   }
-  static void onTrade(void* ud, const LrvxSymbolContext*, const LrvxTradeData*)
+
+  // Null in a backtest.
+  lrvx::SignalPath* livePath()
   {
-    if (auto& hook = static_cast<Bench*>(ud)->tradeHook)
-    {
-      hook();
-    }
+    return _runner ? &_runner->signals() : _engine ? &_engine->signals()
+                                                   : nullptr;
   }
-  static void onBar(void* ud, const LrvxSymbolContext*, const LrvxBarData*)
-  {
-    if (auto& hook = static_cast<Bench*>(ud)->barHook)
-    {
-      hook();
-    }
-  }
-  static void onFill(void* ud, const LrvxSymbolContext*, const LrvxOrderEventData* ev)
-  {
-    if (auto& hook = static_cast<Bench*>(ud)->fillHook)
-    {
-      hook(*ev);
-    }
-  }
-  LrvxExecutionListenerCallbacks listenerCallbacks()
-  {
-    LrvxExecutionListenerCallbacks cb{};
-    cb.on_accepted = [](void* ud, const LrvxOrder* o)
-    { static_cast<Bench*>(ud)->simAccepted.push_back(*o); };
-    cb.on_filled = [](void* ud, const LrvxOrder* o)
-    { static_cast<Bench*>(ud)->simFilled.push_back(*o); };
-    cb.on_replaced = [](void* ud, const LrvxOrder*, const LrvxOrder* n)
-    { static_cast<Bench*>(ud)->simReplaced.push_back(*n); };
-    cb.on_replace_rejected = [](void* ud, const LrvxOrder*, const LrvxOrder* n, const char* why)
-    {
-      static_cast<Bench*>(ud)->simRefused.push_back(std::to_string(n->id) + " " +
-                                                    (why != nullptr ? why : ""));
-    };
-    cb.user_data = this;
-    return cb;
-  }
+
+  SimulatorEvents _simulatorEvents{*this};
+  std::shared_ptr<RecordingPort> _executor;
+  std::unique_ptr<BacktestKillSwitch> _killSwitch;
+  std::unique_ptr<BacktestValidator> _validator;
+  std::unique_ptr<BacktestRiskManager> _riskManager;
+  // Last, so that a host goes before everything it points to.
+  std::optional<lrvx::Runner> _runner;
+  std::optional<lrvx::LiveEngine> _engine;
+  std::optional<lrvx::BacktestRunner> _backtest;
 };
 
 // A kill switch of its own on the bench for as long as it lives: it runs `hook`
@@ -717,36 +810,21 @@ class Bench
 class ScopedKillSwitch
 {
  public:
-  ScopedKillSwitch(Bench& bench, std::function<void(const LrvxSignal&)> hook)
-      : _bench(bench), _hook(std::move(hook))
+  ScopedKillSwitch(Bench& bench, std::function<void(const Signal&)> hook) : _bench(bench)
   {
-    _handle = lrvx_kill_switch_create({[](void* ud, const LrvxSignal* s) -> uint8_t
-                                       {
-                                         static_cast<ScopedKillSwitch*>(ud)->_hook(*s);
-                                         return 1;
-                                       },
-                                       this});
-    attach(_handle);
+    _bench.attachKillSwitch(
+        [hook = std::move(hook)](const Signal& s)
+        {
+          hook(s);
+          return true;
+        });
   }
-  ~ScopedKillSwitch()
-  {
-    attach(_bench.ks);
-    lrvx_kill_switch_destroy(_handle);
-  }
+  ~ScopedKillSwitch() { _bench.setKillSwitch(true); }
   ScopedKillSwitch(const ScopedKillSwitch&) = delete;
   ScopedKillSwitch& operator=(const ScopedKillSwitch&) = delete;
 
  private:
-  void attach(LrvxKillSwitchHandle h)
-  {
-    _bench.runner != nullptr   ? lrvx_runner_set_kill_switch(_bench.runner, h)
-    : _bench.engine != nullptr ? lrvx_live_engine_set_kill_switch(_bench.engine, h)
-                               : lrvx_backtest_runner_set_kill_switch(_bench.backtest, h);
-  }
-
   Bench& _bench;
-  std::function<void(const LrvxSignal&)> _hook;
-  LrvxKillSwitchHandle _handle{nullptr};
 };
 
 // An order as it stands, and what a Modify of it has to do.
@@ -755,7 +833,7 @@ struct Resting
   const Bench& bench;
   uint64_t id;
   Terms terms;
-  uint8_t side;
+  Side side;
   double left;
   size_t strategy{0};
   bool hasExecutor{true};
@@ -815,7 +893,7 @@ struct Resting
     left = qty;
   }
 
-  uint32_t symbol() const { return bench.symbols[strategy]; }
+  SymbolId symbol() const { return bench.symbols[strategy]; }
 };
 
 // Collects the rows that differ and prints the first few in full, so a table
@@ -900,7 +978,7 @@ TEST_P(ModifyTable, IsAskedAboutUnlessItSurelyTakesRiskAway)
       isLive(host) ? std::vector<double>{0.0, 1.0} : std::vector<double>{0.0};
 
   Rows rows;
-  for (const uint8_t side : {kBuy, kSell})
+  for (const Side side : {kBuy, kSell})
   {
     for (const double filled : fills)
     {
@@ -968,7 +1046,7 @@ TEST_P(ModifyTable, IsAskedAboutUnlessItSurelyTakesRiskAway)
 TEST_P(ModifyTable, ANewOrderIsShownToTheGatesWithAllItsTerms)
 {
   const auto [host, kind] = GetParam();
-  for (const uint8_t side : {kBuy, kSell})
+  for (const Side side : {kBuy, kSell})
   {
     SCOPED_TRACE(side == kBuy ? "buy" : "sell");
     Bench bench(host);
@@ -1128,7 +1206,7 @@ TEST_P(ModifyOnEveryHost, APostOnlyOrderIsAskedAboutLikeAnyOther)
       lrvx::Signal::limitSell(1, lrvx::Price::fromDouble(110.0),
                               lrvx::Quantity::fromDouble(3.0), kId);
   Terms byFlag = termsOf(Kind::Limit, kSell);
-  byFlag.flags = 0x04;
+  byFlag.flags.postOnly = 1;
   Terms byTimeInForce = termsOf(Kind::Limit, kSell);
   byTimeInForce.tif = lrvx::TimeInForce::POST_ONLY;
   const std::pair<lrvx::Signal, Terms> ways[] = {
@@ -1149,8 +1227,8 @@ TEST_P(ModifyOnEveryHost, APostOnlyOrderIsAskedAboutLikeAnyOther)
           EXPECT_EQ(bench.gates.saw, std::vector<std::string>(
                                          3, gateView(terms, kId, bench.symbols[0], kSell, 3.0)));
           ASSERT_EQ(bench.placed().size(), 1u);
-          EXPECT_EQ(bench.placed()[0].flags, terms.flags);
-          EXPECT_EQ(bench.placed()[0].time_in_force, static_cast<uint8_t>(terms.tif));
+          EXPECT_EQ(text(bench.placed()[0].flags), text(terms.flags));
+          EXPECT_EQ(bench.placed()[0].timeInForce, terms.tif);
           const Resting order{bench, kId, terms, kSell, 3.0};
           EXPECT_OUTCOME(bench.modify(kId, 111, 4), order.sent(111, 4, true));
           bench.gates.refusing = 'k';
@@ -1175,17 +1253,17 @@ TEST_P(ModifyOnEveryHost, AReduceOnlyOrderIsModifiedUnasked)
   {
     ASSERT_FALSE(bench.placed().empty());
     ASSERT_EQ(bench.placed().back().id, kId);
-    ASSERT_NE(bench.placed().back().flags & 0x01, 0) << "it is reduce-only";
+    ASSERT_NE(bench.placed().back().flags.reduceOnly, 0) << "it is reduce-only";
 
     Terms terms = termsOf(Kind::Limit, kSell);
-    terms.flags = 0x01;
+    terms.flags.reduceOnly = 1;
     const Resting order{bench, kId, terms, kSell, 3.0};
     bench.gates.refusing = 'k';
     EXPECT_OUTCOME(bench.modify(kId, 109, 3), order.sent(109, 3, false));
     EXPECT_OUTCOME(bench.modify(kId, 109, 5), order.sent(109, 5, false));
     EXPECT_OUTCOME(bench.modify(kId, 111, 2), order.sent(111, 2, false));
     ASSERT_FALSE(bench.replacements().empty());
-    EXPECT_NE(bench.replacements().back().flags & 0x01, 0) << "it stays reduce-only";
+    EXPECT_NE(bench.replacements().back().flags.reduceOnly, 0) << "it stays reduce-only";
   };
 
   if (GetParam() != Host::Simulator)
@@ -1204,11 +1282,12 @@ TEST_P(ModifyOnEveryHost, AReduceOnlyOrderIsModifiedUnasked)
                    {
                      if (bar == 0)
                      {
-                       lrvx_emit_market_buy(bench.strategies[0], bench.symbols[0], raw(3.0));
+                       bench.strategies[0]->emitMarketBuy(bench.symbols[0],
+                                                          Quantity::fromDouble(3.0));
                      }
                      else if (bar == 1)
                      {
-                       ASSERT_EQ(lrvx_position_raw(bench.strategies[0], bench.symbols[0]),
+                       ASSERT_EQ(bench.strategies[0]->position(bench.symbols[0]).raw(),
                                  raw(3.0));
                        place();
                      }
@@ -1337,7 +1416,7 @@ TEST_P(OcoLegs, BothArePlacedAndReplacedWithoutATrigger)
 
         // A live gate is asked once, about the pair; a backtest gate about each leg.
         Terms pair = limitAt(110.0);
-        pair.signalType = LRVX_SIGNAL_TYPE_OCO;
+        pair.signalType = SignalType::OCO;
         pair.trigger = 120.0;
         const std::vector<std::string> live(3, gateView(pair, kFirst, symbol, kSell, 3.0));
         std::vector<std::string> legs(3, gateView(limitAt(110.0), kFirst, symbol, kSell, 3.0));
@@ -1479,10 +1558,10 @@ TEST_P(ModifyOnALiveHost, AStrategyThatHearsOfAFillIsJudgedWithItCounted)
   bench.withGates().withExecutor();
   const Resting order = buyLimit(bench, 10.0);
   size_t heard = 0;
-  bench.fillHook = [&](const LrvxOrderEventData& ev)
+  bench.fillHook = [&](const OrderEvent& ev)
   {
     ++heard;
-    EXPECT_EQ(ev.order_id, order.id);
+    EXPECT_EQ(ev.order.id, order.id);
     bench.gates.refusing = 'r';
     EXPECT_OUTCOME(bench.modify(order.id, 90, 8), order.dropped(90, 8, 'r'));
     EXPECT_OUTCOME(bench.modify(order.id, 90, 6), order.sent(90, 6, false));
@@ -1526,15 +1605,15 @@ TEST_P(ModifyOnALiveHost, AnOrderOffTheRecordIsRefusedWithoutAskingTheGates)
   };
   const Case cases[] = {
       {"cancelled", [](Bench& b, uint64_t id)
-       { lrvx_emit_cancel(b.strategies[0], id); }},
+       { b.strategies[0]->emitCancel(id); }},
       {"all cancelled", [](Bench& b, uint64_t)
-       { lrvx_emit_cancel_all(b.strategies[0], b.symbols[0]); }},
+       { b.strategies[0]->emitCancelAll(b.symbols[0]); }},
       {"reported closed", [](Bench& b, uint64_t id)
        { b.orderClosed(id); }},
       {"executor swapped", [](Bench& b, uint64_t)
-       { b.setExecutor(b.otherExecutor); }},
+       { b.setExecutor(&b.otherFake); }},
       {"executor attached again", [](Bench& b, uint64_t)
-       { b.setExecutor(b.executor); }},
+       { b.setExecutor(&b.fake); }},
   };
   for (const Case& c : cases)
   {
@@ -1561,12 +1640,13 @@ TEST_P(ModifyOnALiveHost, AnIdTheExecutorNeverGotIsRefusedWithoutAskingTheGates)
   const uint64_t refused = bench.place(Kind::Limit, kBuy, 3.0);
   bench.gates.refusing = 0;
   EXPECT_OUTCOME(bench.modify(refused, 90, 1), unknownToTheExecutor(refused));
-  const uint64_t market = lrvx_emit_market_buy(bench.strategies[0], bench.symbols[0], raw(3.0));
+  const uint64_t market =
+      bench.strategies[0]->emitMarketBuy(bench.symbols[0], Quantity::fromDouble(3.0));
   EXPECT_OUTCOME(bench.modify(market, 0, 1), unknownToTheExecutor(market));
   for (const auto tif : {lrvx::TimeInForce::IOC, lrvx::TimeInForce::FOK})
   {
-    const uint64_t id = lrvx_emit_limit_buy_tif(bench.strategies[0], bench.symbols[0], raw(90.0),
-                                                raw(3.0), static_cast<uint8_t>(tif));
+    const uint64_t id = bench.strategies[0]->emitLimitBuy(
+        bench.symbols[0], Price::fromDouble(90.0), Quantity::fromDouble(3.0), tif);
     EXPECT_OUTCOME(bench.modify(id, 90, 1), unknownToTheExecutor(id));
   }
 }
@@ -1612,11 +1692,8 @@ TEST_P(ModifyOnALiveHost, TheSignalThatPassedStillNamesTheRequest)
   const Resting order = buyLimit(bench, 3.0);
   bench.modify(order.id, 91, 5);
 
-  LrvxSignal want{};
-  want.order_id = order.id;
-  want.order_type = LRVX_SIGNAL_TYPE_MODIFY;
-  want.new_price = 91;
-  want.new_quantity = 5;
+  const Signal want =
+      Signal::modify(order.id, Price::fromDouble(91), Quantity::fromDouble(5));
   ASSERT_EQ(bench.signals.size(), 2u);
   EXPECT_EQ(bench.signals[1], text(want));
   ASSERT_EQ(bench.stored.size(), 2u);
@@ -1639,8 +1716,8 @@ TEST_P(ModifyOnALiveHost, AnOrderReportedClosedWhileAGateRunsIsUnknown)
       bench.withExecutor();
     }
     const Resting order = buyLimit(bench, 3.0);
-    ScopedKillSwitch closing(bench, [&](const LrvxSignal& s)
-                             { bench.orderClosed(s.order_id); });
+    ScopedKillSwitch closing(bench, [&](const Signal& s)
+                             { bench.orderClosed(s.orderId); });
 
     Outcome want;
     if (hasExecutor)
@@ -1733,13 +1810,13 @@ TEST_P(ModifyOnALiveHost, WithoutAnExecutorAnOrderOffTheRecordIsHiddenFromOnSign
       {"cancelled", [&](Bench& b)
        {
          const uint64_t id = limit(b);
-         lrvx_emit_cancel(b.strategies[0], id);
+         b.strategies[0]->emitCancel(id);
          return id;
        }},
       {"all cancelled", [&](Bench& b)
        {
          const uint64_t id = limit(b);
-         lrvx_emit_cancel_all(b.strategies[0], b.symbols[0]);
+         b.strategies[0]->emitCancelAll(b.symbols[0]);
          return id;
        }},
       {"reported closed", [&](Bench& b)
@@ -1750,8 +1827,8 @@ TEST_P(ModifyOnALiveHost, WithoutAnExecutorAnOrderOffTheRecordIsHiddenFromOnSign
        }},
       {"reported closed from on_signal", [&](Bench& b)
        {
-         b.signalHook = [&b](const LrvxSignal& s)
-         { b.orderClosed(s.order_id); };
+         b.signalHook = [&b](const Signal& s)
+         { b.orderClosed(s.orderId); };
          const uint64_t id = limit(b);
          b.signalHook = nullptr;
          return id;
@@ -1764,11 +1841,11 @@ TEST_P(ModifyOnALiveHost, WithoutAnExecutorAnOrderOffTheRecordIsHiddenFromOnSign
          return id;
        }},
       {"a market order", [](Bench& b)
-       { return lrvx_emit_market_buy(b.strategies[0], b.symbols[0], raw(3.0)); }},
+       { return b.strategies[0]->emitMarketBuy(b.symbols[0], Quantity::fromDouble(3.0)); }},
       {"an IOC order", [](Bench& b)
        {
-         return lrvx_emit_limit_buy_tif(b.strategies[0], b.symbols[0], raw(90.0), raw(3.0),
-                                        static_cast<uint8_t>(lrvx::TimeInForce::IOC));
+         return b.strategies[0]->emitLimitBuy(b.symbols[0], Price::fromDouble(90.0),
+                                              Quantity::fromDouble(3.0), lrvx::TimeInForce::IOC);
        }},
       {"the first leg of an IOC OCO", [](Bench& b)
        {
@@ -1896,7 +1973,7 @@ TEST_P(ModifyOnALiveHost, TheRecordLastsWhileAGateOrTheExecutorStays)
          b.setOrderValidator(false);
          b.setRiskManager(false);
          {
-           const ScopedKillSwitch other(b, [](const LrvxSignal&) {});
+           const ScopedKillSwitch other(b, [](const Signal&) {});
          }
          b.setGates(true);
        },
@@ -2004,7 +2081,7 @@ TEST_P(ModifyOnALiveHost, WithNeitherGateNorExecutorOnSignalSeesEveryId)
   const Resting order = buyLimit(bench, 3.0);
   EXPECT_OUTCOME(bench.modify(order.id, 90, 100), want);
   EXPECT_OUTCOME(bench.modify(order.id, 95, 1), want);
-  lrvx_emit_cancel(bench.strategies[0], order.id);
+  bench.strategies[0]->emitCancel(order.id);
   EXPECT_OUTCOME(bench.modify(order.id, 90, 100), want);
   for (uint64_t id = 1; id <= 200; ++id)
   {
@@ -2023,13 +2100,13 @@ TEST_P(ModifyOnALiveHost, FromInsideOnSignalAHostWithoutAnExecutorFindsTheOrder)
   Bench bench(GetParam());
   bench.withGates();
   std::vector<Outcome> nested;
-  bench.signalHook = [&](const LrvxSignal& s)
+  bench.signalHook = [&](const Signal& s)
   {
-    if (s.order_type == LRVX_SIGNAL_TYPE_LIMIT)
+    if (s.type == SignalType::Limit)
     {
       bench.gates.refusing = 'r';
-      nested.push_back(bench.modify(s.order_id, 90, 100));
-      nested.push_back(bench.modify(s.order_id, 90, 2));
+      nested.push_back(bench.modify(s.orderId, 90, 100));
+      nested.push_back(bench.modify(s.orderId, 90, 2));
     }
   };
   Resting order = buyLimit(bench, 3.0);
@@ -2055,13 +2132,13 @@ TEST_P(ModifyOnALiveHost, FromInsideOnSignalAnExecutorWithoutTheOrderIsSentNothi
     bench.setGates(gated);
     bench.withExecutor();
     std::vector<Outcome> nested;
-    bench.signalHook = [&](const LrvxSignal& s)
+    bench.signalHook = [&](const Signal& s)
     {
-      if (s.order_type == LRVX_SIGNAL_TYPE_LIMIT)
+      if (s.type == SignalType::Limit)
       {
         bench.gates.refusing = 'r';
-        nested.push_back(bench.modify(s.order_id, 91, 5));
-        nested.push_back(bench.modify(s.order_id, 90, 2));
+        nested.push_back(bench.modify(s.orderId, 91, 5));
+        nested.push_back(bench.modify(s.orderId, 90, 2));
       }
     };
     const Resting order = buyLimit(bench, 3.0);
@@ -2071,8 +2148,8 @@ TEST_P(ModifyOnALiveHost, FromInsideOnSignalAnExecutorWithoutTheOrderIsSentNothi
     EXPECT_OUTCOME(nested[0], unknownToTheExecutor(order.id));
     EXPECT_OUTCOME(nested[1], unknownToTheExecutor(order.id));
     ASSERT_EQ(bench.placed().size(), 1u);
-    EXPECT_EQ(bench.placed()[0].quantity_raw, raw(3.0));
-    EXPECT_EQ(bench.placed()[0].price_raw, raw(90.0));
+    EXPECT_EQ(bench.placed()[0].quantity.raw(), raw(3.0));
+    EXPECT_EQ(bench.placed()[0].price.raw(), raw(90.0));
     EXPECT_OUTCOME(bench.modify(order.id, 90, 3), order.sent(90, 3, false));
   }
 }
@@ -2081,11 +2158,11 @@ TEST_P(ModifyOnALiveHost, AFillReportedFromInsideOnSignalIsCounted)
 {
   Bench bench(GetParam());
   bench.withGates();
-  bench.signalHook = [&](const LrvxSignal& s)
+  bench.signalHook = [&](const Signal& s)
   {
-    if (s.order_type == LRVX_SIGNAL_TYPE_LIMIT)
+    if (s.type == SignalType::Limit)
     {
-      bench.reportFill(s.order_id, 4.0);
+      bench.reportFill(s.orderId, 4.0);
     }
   };
   Resting order = buyLimit(bench, 10.0);
@@ -2112,24 +2189,23 @@ TEST(ModifyOnAStartedEngine, TheEmittingThreadReadsTheRefusal)
   std::function<void()> step;
   bench.tradeHook = [&]
   { step(); };
-  int64_t ts = 1'700'000'000'000'000'000LL;
   const auto run = [&](std::function<void()> s)
   {
     step = std::move(s);
-    lrvx_live_engine_publish_trade(bench.engine, bench.symbols[0], kMarket, 1.0, 1, ts++);
-    lrvx_live_engine_drain(bench.engine);
+    bench.liveEngine().publishTrade(lrvx::test_support::tradeAt(bench.symbols[0], kMarket));
+    bench.liveEngine().drain();
   };
-  lrvx_live_engine_start(bench.engine);
+  bench.liveEngine().start();
   run([&]
       { id = bench.place(Kind::Limit, kBuy, 10.0); });
   bench.reportFill(id, 4.0);
-  lrvx_live_engine_drain(bench.engine);
+  bench.liveEngine().drain();
   run([&]
       {
         bench.gates.refusing = 'k';
         outcomes.push_back(bench.modify(id, 90, 8));
         outcomes.push_back(bench.modify(id, 90, 6)); });
-  lrvx_live_engine_stop(bench.engine);
+  bench.liveEngine().stop();
 
   const Resting order{bench, id, termsOf(Kind::Limit, kBuy), kBuy, 6.0};
   ASSERT_EQ(outcomes.size(), 2u);
@@ -2151,7 +2227,7 @@ TEST_P(ModifyInABacktest, AnIdNobodyHoldsIsAnsweredByTheExecutorEveryTime)
       [&]
       {
         const Resting order = buyLimit(bench, 3.0);
-        lrvx_emit_cancel(bench.strategies[0], order.id);
+        bench.strategies[0]->emitCancel(order.id);
         bench.gates.refusing = 'k';
         for (const uint64_t id : {order.id, uint64_t{12345}})
         {
@@ -2211,11 +2287,12 @@ TEST_P(ModifyInABacktest, AnOrderThatNeverRestedOrLeftIsAnsweredByTheExecutor)
         expectAnswered(refused, "");
         bench.gates.refusing = 0;
 
-        expectAnswered(lrvx_emit_market_buy(bench.strategies[0], bench.symbols[0], raw(3.0)), "");
+        expectAnswered(
+            bench.strategies[0]->emitMarketBuy(bench.symbols[0], Quantity::fromDouble(3.0)), "");
 
         const uint64_t stop = bench.place(Kind::StopMarket, kSell, 3.0);
-        ScopedKillSwitch cancelling(bench, [&](const LrvxSignal& s)
-                                    { lrvx_emit_cancel(bench.strategies[0], s.order_id); });
+        ScopedKillSwitch cancelling(bench, [&](const Signal& s)
+                                    { bench.strategies[0]->emitCancel(s.orderId); });
         // What is sent says no more of the order than the next request does.
         const auto sent = expectAnswered(stop, "vr");
         EXPECT_EQ(sent, expectAnswered(stop, ""));
@@ -2231,10 +2308,10 @@ TEST_P(ModifyInABacktest, ACancelAllLeavesTheOrdersOfOtherSymbolsToBeJudged)
       {
         const Resting gone = buyLimit(bench, 3.0);
         const Resting stays{bench,
-                            lrvx_emit_limit_buy(bench.strategies[0], bench.symbols[1], raw(90.0),
-                                                raw(3.0)),
+                            bench.strategies[0]->emitLimitBuy(
+                                bench.symbols[1], Price::fromDouble(90.0), Quantity::fromDouble(3.0)),
                             termsOf(Kind::Limit, kBuy), kBuy, 3.0, /*strategy=*/1};
-        lrvx_emit_cancel_all(bench.strategies[0], bench.symbols[0]);
+        bench.strategies[0]->emitCancelAll(bench.symbols[0]);
         bench.gates.refusing = 'k';
         const Outcome got = bench.modify(gone.id, 90, 100);
         EXPECT_EQ(got.asked, "");
@@ -2275,9 +2352,9 @@ TEST_P(ModifyInABacktest, AKillSwitchThatSaidNoStaysTriggered)
         bench.gates.refusing = 0;
 
         EXPECT_OUTCOME(bench.modify(order.id, 90, 4), order.dropped(90, 4, 'k'));
-        lrvx_clear_last_error();
+        lastRefusal.clear();
         bench.place(Kind::Limit, kBuy, 1.0);
-        const std::string why = lrvx_last_error_message();
+        const std::string why = lastRefusal;
         EXPECT_NE(why.find("[kill_switch]"), std::string::npos) << why;
         EXPECT_EQ(bench.placed().size(), 1u);
 
@@ -2334,8 +2411,8 @@ TEST(ModifyInABarReplay, ARefusedOneLeavesTheOldOrderToFill)
                        });
       ASSERT_EQ(bench.simFilled.size(), 1u);
       EXPECT_EQ(bench.simFilled[0].id, order.id);
-      EXPECT_EQ(bench.simFilled[0].quantity_raw, raw(1.0));
-      EXPECT_EQ(lrvx_position_raw(bench.strategies[0], bench.symbols[0]), raw(1.0));
+      EXPECT_EQ(bench.simFilled[0].quantity.raw(), raw(1.0));
+      EXPECT_EQ(bench.strategies[0]->position(bench.symbols[0]).raw(), raw(1.0));
     }
   }
 }
@@ -2351,14 +2428,14 @@ TEST(ModifyInABarReplay, AnOrderHeldForTheNextOpenIsJudgedToo)
     Terms terms;
   };
   Terms market;
-  market.signalType = LRVX_SIGNAL_TYPE_MARKET;
+  market.signalType = SignalType::Market;
   market.orderType = lrvx::OrderType::MARKET;
   const Case cases[] = {
       {"limit", [](Bench& b)
        { return b.place(Kind::Limit, kBuy, 1.0); },
        termsOf(Kind::Limit, kBuy)},
       {"market", [](Bench& b)
-       { return lrvx_emit_market_buy(b.strategies[0], b.symbols[0], raw(1.0)); },
+       { return b.strategies[0]->emitMarketBuy(b.symbols[0], Quantity::fromDouble(1.0)); },
        market},
   };
   for (const Case& c : cases)
@@ -2380,7 +2457,7 @@ TEST(ModifyInABarReplay, AnOrderHeldForTheNextOpenIsJudgedToo)
                        EXPECT_OUTCOME(bench.modify(id, own, 100), order.dropped(own, 100, 'r'));
                        EXPECT_OUTCOME(bench.modify(id, own, 1), order.sent(own, 1, false));
                      });
-    EXPECT_EQ(lrvx_position_raw(bench.strategies[0], bench.symbols[0]), raw(1.0));
+    EXPECT_EQ(bench.strategies[0]->position(bench.symbols[0]).raw(), raw(1.0));
   }
 }
 
@@ -2462,17 +2539,7 @@ TEST(ModifyOnAHostsOwnExecutor, ATrailingStopKeepsItsRateAndIsJudgedByTheTrigger
   }
 }
 
-// ── The C++ backtest runner ──────────────────────────────────
-
-using lrvx::Order;
-using lrvx::OrderId;
-using lrvx::OrderType;
-using lrvx::Price;
-using lrvx::Quantity;
-using lrvx::Side;
-using lrvx::Signal;
-using lrvx::SignalType;
-using lrvx::SymbolId;
+// ── The backtest runner, trade by trade ──────────────────────
 
 class TradesReader : public lrvx::replay::IMultiSegmentReader
 {
@@ -4971,7 +5038,7 @@ class LiveSequence
   struct Line
   {
     Terms terms;
-    uint8_t side;
+    Side side;
     size_t symbol;
     double left;
     bool reduceOnly{false};
@@ -4992,14 +5059,14 @@ class LiveSequence
     else if (what == 7)
     {
       _steps << "\n cancel " << id;
-      lrvx_emit_cancel(_bench.strategies[0], id);
+      _bench.strategies[0]->emitCancel(id);
       drop(id);
     }
     else if (what == 8)
     {
       const size_t symbol = static_cast<size_t>(_dice.below(2));
       _steps << "\n cancel all of symbol " << symbol;
-      lrvx_emit_cancel_all(_bench.strategies[symbol], _bench.symbols[symbol]);
+      _bench.strategies[symbol]->emitCancelAll(_bench.symbols[symbol]);
       std::erase_if(_record, [&](const auto& line)
                     { return line.second.symbol == symbol; });
     }
@@ -5056,8 +5123,8 @@ class LiveSequence
   void setExecutor(int which)
   {
     _steps << "\n executor " << which;
-    _bench.setExecutor(which == 0 ? nullptr : which == 1 ? _bench.executor
-                                                         : _bench.otherExecutor);
+    _bench.setExecutor(which == 0 ? nullptr : which == 1 ? &_bench.fake
+                                                         : &_bench.otherFake);
     if (which != 0 || _executor != 0)
     {
       _record.clear();
@@ -5089,7 +5156,7 @@ class LiveSequence
   void place()
   {
     const size_t symbol = static_cast<size_t>(_dice.below(2));
-    const uint8_t side = _dice.oneIn(2) ? kBuy : kSell;
+    const Side side = _dice.oneIn(2) ? kBuy : kSell;
     const double quantity = 1 + _dice.below(5);
     const char refusing = _dice.pick(std::string("kvr---"));
     _bench.gates.refusing = refusing;
@@ -5110,7 +5177,7 @@ class LiveSequence
     else if (what == 8)
     {
       line.reduceOnly = true;
-      line.terms.flags = 0x01;
+      line.terms.flags.reduceOnly = 1;
       asked.clear();
       passes = true;
       _bench.emit(lrvx::Signal::limitSell(_bench.symbols[symbol], lrvx::Price::fromDouble(line.terms.price),
@@ -5121,14 +5188,13 @@ class LiveSequence
     else if (what == 9)
     {
       rests = false;
-      id = lrvx_emit_market_buy(_bench.strategies[symbol], _bench.symbols[symbol], raw(quantity));
+      id = _bench.strategies[symbol]->emitMarketBuy(_bench.symbols[symbol], Quantity::fromDouble(quantity));
       _steps << "\n place market";
     }
     else if (what == 10)
     {
       rests = false;
-      id = lrvx_emit_limit_buy_tif(_bench.strategies[symbol], _bench.symbols[symbol], raw(90.0), raw(quantity),
-                                   static_cast<uint8_t>(lrvx::TimeInForce::IOC));
+      id = _bench.strategies[symbol]->emitLimitBuy(_bench.symbols[symbol], Price::fromDouble(90.0), Quantity::fromDouble(quantity), lrvx::TimeInForce::IOC);
       _steps << "\n place IOC";
     }
     else
@@ -5142,7 +5208,7 @@ class LiveSequence
                       .withTimeInForce(tif));
       _steps << "\n place OCO, time in force " << static_cast<int>(tif);
     }
-    _steps << " " << id << " side " << int{side} << " x " << quantity << ", refusing: " << refusing;
+    _steps << " " << id << " side " << static_cast<int>(side) << " x " << quantity << ", refusing: " << refusing;
     _ids.push_back(id);
     if (_bench.gates.asked != asked)
     {
@@ -5215,7 +5281,7 @@ class LiveSequence
     {
       _wrong << " error '" << got.error << "', want '" << error << "'";
     }
-    const std::vector<LrvxOrder>& replaced = sentTo().replaced;
+    const std::vector<Order>& replaced = sentTo().replaced;
     if (known && passes && _executor != 0)
     {
       const std::string want = replacement(terms, id, _bench.symbols[line.symbol], line.side, newQuantity);

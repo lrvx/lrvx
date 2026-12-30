@@ -83,6 +83,8 @@ Or per symbol, at any time:
 broker.set_symbol_slippage(int(sym), "fixed_bps", bps=10.0)
 ```
 
+A model takes only its own parameters: `ticks` and `tick_size`, `bps`, or `impact_coeff`. Without them, or with any other, the call raises an error.
+
 `fee_rate`, `initial_capital` and `runner_options` (any other `lrvx.BacktestRunner` keyword, such as `submit_ack_latency_ns`) configure the runner the same way.
 
 `fee_rate` defaults to `0.0004`, the same default as `lrvx.BacktestRunner`, so a strategy with default settings pays the same fee in paper and in backtest. Pass `fee_rate=0.0` to turn the fee off.

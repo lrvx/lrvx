@@ -50,14 +50,21 @@ The bracket transitions through five states:
 
 | state           | meaning                                          |
 |-----------------|--------------------------------------------------|
-| pending_entry   | entry submitted; not filled yet                  |
+| pending_entry   | entry submitted; TP + stop are not armed yet     |
 | entry_filled    | TP + stop are armed and the position is still open |
 | tp_filled       | take-profit closed the position; the rest was cancelled |
 | stop_filled     | stop closed the position; the rest was cancelled |
-| canceled        | bracket cancelled before children resolved       |
+| canceled        | bracket cancelled, or its entry ended before the exits were armed |
 
 `cancel_bracket(bracket_id)` (C++: `cancelBracket`) cancels every leg that is still live, an entry that is
 filled in part included. It does nothing to a bracket that has ended.
+Before the exits are armed there is nothing to cancel under their ids:
+cancel the bracket or the entry.
+
+An entry that is rejected, cancelled or expired before the exits were
+armed ends the bracket as `canceled`. With the default arm mode that
+includes an entry that was filled in part: what it bought has no exits,
+so close that position yourself.
 
 ## Partial fills of the exits
 
@@ -85,9 +92,17 @@ To keep the API simple, leg OrderIds are derived from the
 - take-profit: `bracket_id * 3 + 1`
 - stop: `bracket_id * 3 + 2`
 
-If your strategy assigns OrderIds manually, allocate `bracket_id`s
-out of a space that doesn't collide with the manually-issued
-OrderIds. The simulator does not currently enforce this.
+All three ids are taken from the moment you submit the bracket, although
+the exits go out later. If one of them already belongs to a live order,
+the whole bracket is refused: its entry is `REJECTED` with
+`duplicate_order_id`, nothing is placed, and the order that holds the id
+works on. An order you submit later under one of the three ids is
+refused in the same way.
+
+Small numbers collide easily: bracket 1 takes the ids 3, 4 and 5. If your
+strategy numbers its orders itself, start the `bracket_id`s high enough,
+for example at 1,000,000. An id is free again after the last event of its
+order, the ids of exits that were never armed when the bracket ends.
 
 ## Notes
 
@@ -97,14 +112,15 @@ OrderIds. The simulator does not currently enforce this.
   and `BracketArmMode::OnPartialFill`:
     - `'on_full_fill'` (**default**) — TP + stop are armed once, on
       the *full* entry fill, each sized to the entry quantity. A
-      partially filled entry arms nothing.
+      partially filled entry arms nothing. When the take-profit trades
+      a part at once, the stop is sent for what is left.
     - `'on_partial_fill'` — children are armed on the first fill of
       the entry, and every further fill adds its quantity to both. A
       child that grows goes to the back of the queue at its price.
 - Re-entering after a partial fill on the entry leg is left to
   higher-level strategies.
-- Bracket is not chainable: you cannot submit a new bracket whose
-  entry order id collides with an existing one. Reuse a fresh
-  `bracket_id` per attempt.
+- One `bracket_id` names one bracket at a time. While a leg of the first
+  is live, a second bracket under the same id is refused and the first
+  keeps its state. A fresh `bracket_id` per attempt is the simplest.
 - Trailing-stop variant is filed as a follow-up — it needs trailing
   logic in the engine, not just composition.

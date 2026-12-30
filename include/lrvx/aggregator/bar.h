@@ -31,9 +31,7 @@ enum class BarType : uint8_t
 // The numeric values are fixed: `Bar` (this `reason` byte included) is
 // written to disk as a raw struct by MmapBarWriter, so renumbering an
 // enumerator would silently change the meaning of a byte already sitting in
-// existing bar files. 1 was left free for `Gap` when no policy could set it;
-// RenkoBarPolicy::closeAndReopen now does, and the C ABI has documented the
-// value as Gap all along (LrvxBarData::close_reason in capi/lrvx_capi.h).
+// existing bar files.
 enum class BarCloseReason : uint8_t
 {
   Threshold = 0,  // Normal close: interval/count/volume reached

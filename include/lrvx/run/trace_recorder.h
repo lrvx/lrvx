@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -80,6 +81,9 @@ struct FillView
   FillLiquidity liquidity{FillLiquidity::Unknown};
 };
 
+// Any thread may write: the strategies of a live engine do, each from its own.
+// A write that fails throws std::runtime_error; what a full disk lost from the
+// buffer of a file is reported by the write after it, or by close().
 class TraceRecorder
 {
  public:
@@ -97,9 +101,12 @@ class TraceRecorder
   void addTapeRef(TapeRef ref);
 
   // Optional: caller-provided run-end timestamp. Defaults to last seen ts.
-  void setRunEndedNs(int64_t ns) noexcept { _run_ended_ns = ns; }
+  void setRunEndedNs(int64_t ns);
 
-  // Flush and finalize segment files + manifest.json. Idempotent.
+  // Flush and finalize segment files + manifest.json. Idempotent. Throws
+  // std::runtime_error when a record did not get to the disk; the destructor
+  // logs it instead. The records that did get there can be read, unless the
+  // disk had no room for the manifest either: call close() again once it has.
   void close();
 
  private:
@@ -108,25 +115,36 @@ class TraceRecorder
     std::string filename;
     std::ofstream stream;
     RunSegmentHeader header{};
-    bool header_written{false};
     int64_t first_event_ns{0};
     int64_t last_event_ns{0};
     uint32_t event_count{0};
     uint64_t size_bytes{0};
+    int64_t last_ts_ns{0};
+    bool sorted{true};
+    bool lost_records{false};
+    // The header at the start of the file is the final one.
+    bool finalized{false};
+
+    void addRecord(uint64_t bytes, int64_t ts);
   };
 
   SegmentWriter& openSegment(RecordKind kind);
   void writeFrameBlob(SegmentWriter& seg, FrameType type, const void* payload, uint32_t size, int64_t ts);
+  void requireWritten(const SegmentWriter& seg) const;
+  void keepWholeRecords(SegmentWriter& seg) const;
   void finalizeSegment(SegmentWriter& seg);
   void writeManifest();
 
   std::string _root;
+  std::mutex _mutex;
   TraceRecorderOptions _options;
   int64_t _run_ended_ns{0};
   std::unique_ptr<SegmentWriter> _signals;
   std::unique_ptr<SegmentWriter> _orders;
   std::unique_ptr<SegmentWriter> _fills;
   bool _closed{false};
+  // Every file has its final contents: close() has nothing left to do.
+  bool _complete{false};
 };
 
 }  // namespace lrvx::run

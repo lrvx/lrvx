@@ -41,6 +41,8 @@ namespace lrvx
 /// goes no further. A signal that is dropped, or a Modify of an order that is
 /// not on record, is reported to the refusal handler. Such a Modify reaches no
 /// executor; on_signal sees it when an executor is attached and not otherwise.
+/// A signal the executor has no call for (IOrderExecutor::implements) is
+/// reported too, after on_signal has seen it, and changes nothing on record.
 ///
 /// A host has one of these and every one of its strategies emits into it, each
 /// through a handler of its own. The parts can be swapped from any thread
@@ -100,6 +102,7 @@ class SignalPath
   bool recordForOnSignal(const Signal& signal, const std::optional<Order>& modified);
   void sendToExecutor(const Signal& signal, const std::optional<Order>& modified,
                       IOrderExecutor& executor);
+  bool canTake(const IOrderExecutor& executor, ExecutorCall call, const Signal& signal);
   void refuse(const Signal& signal, std::string_view token, const std::string& reason);
 
   ForwardedOrders _orders;
@@ -110,6 +113,8 @@ class SignalPath
   Attached<Observer> _storageSink;
   AttachedSubsystem<IOrderExecutor> _executor;
   Attached<run::TraceRecorder> _trace;
+  // The recorder whose failure is in the log already.
+  std::atomic<const run::TraceRecorder*> _failedTrace{nullptr};
   std::atomic<int64_t> _traceFeedTsNs{0};
   SignalRefusalHandler _onRefusal;
 };

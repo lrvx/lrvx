@@ -184,6 +184,10 @@ OCO, cancelAll). The simulator is left intact to match live data into `BacktestR
 executor must report fills through its own execution-listener path. Pass `nullptr` to revert. The
 caller retains ownership.
 
+A signal that needs a call the executor leaves out (its `implements()` says so) is not sent. It reaches
+the handler of `setSignalDropHandler` with the token `unsupported_by_executor`; see
+[Calls an executor leaves out](../execution/abstract_executor.md#calls-an-executor-leaves-out).
+
 ## Two Modes
 
 ### Non-Interactive Mode
