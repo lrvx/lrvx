@@ -138,6 +138,9 @@ class AtrStop
 // most `lookback` bars; 0 looks back to the entry. The stop only moves in
 // the position's favour, and starts at the entry price minus (plus) the same
 // number of ATRs, so the position is protected from the first bar.
+//
+// A bar without a price (NaN) counts as a bar of the window and takes no part
+// in the extreme; a NaN ATR leaves the stop where it is on that bar.
 class ChandelierExit
 {
  public:
@@ -153,7 +156,7 @@ class ChandelierExit
     detail::requireNonNegativeFinite(atr, "ChandelierExit", "atr");
     _side = side;
     _stop = side == Side::BUY ? entryPrice - _multiple * atr : entryPrice + _multiple * atr;
-    _extremes.clear();
+    clearWindow();
     _armed = true;
   }
 
@@ -165,17 +168,14 @@ class ChandelierExit
     }
     const bool hit = detail::reached(_side, high, low, _stop);
 
-    _extremes.push_back(_side == Side::BUY ? high : low);
-    if (_lookback > 0 && _extremes.size() > _lookback)
+    push(_side == Side::BUY ? high : low);
+    if (_window.empty())
     {
-      _extremes.pop_front();
+      return hit;
     }
-    double anchor = _extremes.front();
-    for (double v : _extremes)
-    {
-      anchor = _side == Side::BUY ? std::max(anchor, v) : std::min(anchor, v);
-    }
+    const double anchor = _window.front().price;
     const double candidate = _side == Side::BUY ? anchor - _multiple * atr : anchor + _multiple * atr;
+    // std::max and std::min keep _stop when the candidate is NaN.
     _stop = _side == Side::BUY ? std::max(_stop, candidate) : std::min(_stop, candidate);
     return hit;
   }
@@ -186,17 +186,59 @@ class ChandelierExit
   {
     _armed = false;
     _stop = std::numeric_limits<double>::quiet_NaN();
-    _extremes.clear();
+    clearWindow();
   }
   std::size_t lookback() const noexcept { return _lookback; }
   double atrMultiple() const noexcept { return _multiple; }
+  // How many bars the exit remembers: never more than one with a lookback of 0.
+  std::size_t barsKept() const noexcept { return _window.size(); }
 
  private:
+  struct Extreme
+  {
+    std::size_t bar;
+    double price;
+  };
+
+  void clearWindow() noexcept
+  {
+    _window.clear();
+    _bar = 0;
+  }
+
+  // Keeps the prices that can still become the extreme of the window, the best
+  // one in front. A price that is not better than a later one never can. With no
+  // window nothing expires, so the best one is enough.
+  void push(double price)
+  {
+    const std::size_t bar = _bar++;
+    if (_lookback > 0 && !_window.empty() && bar - _window.front().bar >= _lookback)
+    {
+      _window.pop_front();
+    }
+    if (std::isnan(price))
+    {
+      return;
+    }
+    const auto better = [this](double a, double b)
+    { return _side == Side::BUY ? a > b : a < b; };
+    if (_lookback == 0 && !_window.empty() && !better(price, _window.front().price))
+    {
+      return;
+    }
+    while (!_window.empty() && !better(_window.back().price, price))
+    {
+      _window.pop_back();
+    }
+    _window.push_back({bar, price});
+  }
+
   std::size_t _lookback;
   double _multiple;
   Side _side{Side::BUY};
   double _stop{std::numeric_limits<double>::quiet_NaN()};
-  std::deque<double> _extremes;
+  std::deque<Extreme> _window;
+  std::size_t _bar{0};
   bool _armed{false};
 };
 
