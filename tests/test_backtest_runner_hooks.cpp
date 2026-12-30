@@ -18,6 +18,8 @@
 
 #include "lrvx/backtest/backtest_runner.h"
 #include "lrvx/engine/symbol_registry.h"
+#include "lrvx/execution/abstract_execution_listener.h"
+#include "lrvx/execution/events/order_event.h"
 #include "lrvx/killswitch/abstract_killswitch.h"
 #include "lrvx/metrics/abstract_pnl_tracker.h"
 #include "lrvx/replay/binary_format_v1.h"
@@ -30,12 +32,16 @@
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
+#include <utility>
 #include <vector>
 
 using namespace lrvx;
 
 namespace
 {
+
+constexpr OrderId kExitId = 99;
 
 // Strategy that emits one market_buy on the first trade and one
 // market_sell on the second (a flatten / exit). We use both signal
@@ -46,6 +52,7 @@ class TwoStepStrategy : public Strategy
  public:
   using Strategy::Strategy;
   size_t trades_seen{0};
+  OrderId entry{0};
 
  protected:
   void onSymbolTrade(SymbolContext& /*ctx*/, const TradeEvent& /*ev*/) override
@@ -54,7 +61,7 @@ class TwoStepStrategy : public Strategy
     if (trades_seen == 1)
     {
       // Entry: subject to gate.
-      emitMarketBuy(_sym, Quantity::fromDouble(0.1));
+      entry = emitMarketBuy(_sym, Quantity::fromDouble(0.1));
     }
     else if (trades_seen == 5)
     {
@@ -63,7 +70,7 @@ class TwoStepStrategy : public Strategy
       // with reduceOnly explicitly so the gate's bypass branch
       // fires.
       Signal sig = Signal::marketSell(_sym, Quantity::fromDouble(0.1),
-                                      static_cast<OrderId>(99));
+                                      kExitId);
       sig.reduceOnly = true;
       emit(sig);
     }
@@ -74,6 +81,55 @@ class TwoStepStrategy : public Strategy
 
  private:
   SymbolId _sym{0};
+};
+
+// Takes the next of its steps on every trade.
+class SteppedStrategy : public Strategy
+{
+ public:
+  using Strategy::emitCancel;
+  using Strategy::emitClosePosition;
+  using Strategy::emitLimitBuy;
+  using Strategy::emitMarketBuy;
+  using Strategy::Strategy;
+
+  std::vector<std::function<void()>> steps;
+  size_t taken{0};
+
+ protected:
+  void onSymbolTrade(SymbolContext& /*ctx*/, const TradeEvent& /*ev*/) override
+  {
+    if (taken < steps.size())
+    {
+      steps[taken++]();
+    }
+  }
+};
+
+// Every event of every order the executor was given.
+class OrderEventLog : public IOrderExecutionListener
+{
+ public:
+  explicit OrderEventLog(SubscriberId id = 77) : IOrderExecutionListener(id) {}
+
+  void onOrderEvent(const OrderEvent& event) override
+  {
+    events.emplace_back(event.order.id, event.status);
+  }
+  std::vector<OrderEventStatus> of(OrderId id) const
+  {
+    std::vector<OrderEventStatus> statuses;
+    for (const auto& [order, status] : events)
+    {
+      if (order == id)
+      {
+        statuses.push_back(status);
+      }
+    }
+    return statuses;
+  }
+
+  std::vector<std::pair<OrderId, OrderEventStatus>> events;
 };
 
 // Test risk manager that rejects every entry with quantity > 0.05.
@@ -127,6 +183,17 @@ class CountingPnL : public IPnLTracker
   void onOrderFilled(const Order& /*order*/) override { ++fills; }
 };
 
+// Of what TwoStepStrategy sent, only the exit reached the executor, which
+// refused it: there is no position to reduce.
+void expectOnlyTheExitWasSent(const TwoStepStrategy& strategy, const OrderEventLog& orders,
+                              const BacktestResult& result)
+{
+  EXPECT_NE(strategy.entry, 0u);
+  EXPECT_TRUE(orders.of(strategy.entry).empty());
+  EXPECT_EQ(orders.of(kExitId), std::vector{OrderEventStatus::REJECTED});
+  EXPECT_TRUE(result.fills().empty());
+}
+
 SymbolId addSymbol(SymbolRegistry& reg, const std::string& name)
 {
   SymbolInfo info;
@@ -178,10 +245,12 @@ TEST(BacktestRunnerHooks, RiskManagerRejectsEntryAndDropsToZeroTrades)
   BacktestRunner runner;
   runner.setStrategy(&strat);
   runner.setRiskManager(&rm);
-  runner.runTape(tape);
+  OrderEventLog orders;
+  runner.addExecutionListener(&orders);
+  const BacktestResult result = runner.runTape(tape);
 
-  EXPECT_GT(rm.calls.load(), 0)
-      << "risk manager must see at least the entry order";
+  EXPECT_EQ(rm.calls.load(), 1) << "the entry, and not the reduce-only exit";
+  expectOnlyTheExitWasSent(strat, orders, result);
   std::filesystem::remove_all(tape);
 }
 
@@ -199,10 +268,12 @@ TEST(BacktestRunnerHooks, OrderValidatorRejectionDropsTheOrder)
   BacktestRunner runner;
   runner.setStrategy(&strat);
   runner.setOrderValidator(&ov);
-  runner.runTape(tape);
+  OrderEventLog orders;
+  runner.addExecutionListener(&orders);
+  const BacktestResult result = runner.runTape(tape);
 
-  EXPECT_GT(ov.calls.load(), 0)
-      << "validator must see at least the entry order";
+  EXPECT_EQ(ov.calls.load(), 1) << "the entry, and not the reduce-only exit";
+  expectOnlyTheExitWasSent(strat, orders, result);
   std::filesystem::remove_all(tape);
 }
 
@@ -219,10 +290,97 @@ TEST(BacktestRunnerHooks, KillSwitchHaltsNewEntries)
   BacktestRunner runner;
   runner.setStrategy(&strat);
   runner.setKillSwitch(&ks);
+  OrderEventLog orders;
+  runner.addExecutionListener(&orders);
+  const BacktestResult result = runner.runTape(tape);
+
+  EXPECT_EQ(ks.checks.load(), 1) << "the entry, and not the reduce-only exit";
+  expectOnlyTheExitWasSent(strat, orders, result);
+  std::filesystem::remove_all(tape);
+}
+
+TEST(BacktestRunnerHooks, AReduceOnlyOrderAndACancelPassEveryGateUnasked)
+{
+  SymbolRegistry reg;
+  const SymbolId sym = addSymbol(reg, "BTCUSDT");
+  const auto tape = writeTinyTape(sym, 10);
+  const Quantity qty = Quantity::fromDouble(0.1);
+
+  TripWireKill ks;
+  ks.tripped = true;
+  CountingValidator ov;
+  ov.ok = false;
+  RejectingRisk rm;
+  const auto asked = [&]
+  { return std::vector<int>{ks.checks, ov.calls, rm.calls}; };
+
+  BacktestRunner runner;
+  SteppedStrategy strat(1, std::vector<SymbolId>{sym}, reg);
+  OrderEventLog orders;
+  OrderId resting = 0;
+  OrderId closing = 0;
+  OrderId refused = 0;
+  strat.steps = {
+      [&]
+      {
+        strat.emitMarketBuy(sym, qty);
+        resting = strat.emitLimitBuy(sym, Price::fromDouble(90.0), qty);
+      },
+      [&]
+      {
+        runner.setKillSwitch(&ks);
+        runner.setOrderValidator(&ov);
+        runner.setRiskManager(&rm);
+        closing = strat.emitClosePosition(sym);
+        strat.emitCancel(resting);
+        EXPECT_EQ(asked(), (std::vector{0, 0, 0}));
+      },
+      [&]
+      {
+        refused = strat.emitMarketBuy(sym, qty);
+        EXPECT_EQ(asked(), (std::vector{1, 0, 0})) << "the first refusal is the last question";
+        runner.setKillSwitch(nullptr);
+        strat.emitMarketBuy(sym, qty);
+        EXPECT_EQ(asked(), (std::vector{1, 1, 0}));
+      },
+  };
+  runner.setStrategy(&strat);
+  runner.addExecutionListener(&orders);
+  const BacktestResult result = runner.runTape(tape);
+
+  EXPECT_EQ(strat.taken, 3u);
+  ASSERT_NE(closing, 0u) << "there was a position to close";
+  EXPECT_EQ(orders.of(resting).back(), OrderEventStatus::CANCELED);
+  EXPECT_TRUE(orders.of(refused).empty());
+  ASSERT_EQ(result.fills().size(), 2u);
+  EXPECT_EQ(result.fills()[1].orderId, closing);
+  std::filesystem::remove_all(tape);
+}
+
+TEST(BacktestRunnerHooks, EveryExecutionListenerHearsEveryOrderEventOnce)
+{
+  SymbolRegistry reg;
+  const SymbolId sym = addSymbol(reg, "BTCUSDT");
+  const auto tape = writeTinyTape(sym, 10);
+
+  TwoStepStrategy strat(1, std::vector<SymbolId>{sym}, reg);
+  strat.set_symbol(sym);
+  OrderEventLog first(77);
+  OrderEventLog second(78);
+
+  BacktestRunner runner;
+  runner.setStrategy(&strat);
+  runner.addExecutionListener(&first);
+  runner.addExecutionListener(&second);
   runner.runTape(tape);
 
-  // The kill-switch must have been consulted at least for the entry.
-  EXPECT_GT(ks.checks.load(), 0);
+  const std::vector filled{OrderEventStatus::SUBMITTED, OrderEventStatus::ACCEPTED,
+                           OrderEventStatus::FILLED};
+  for (const OrderEventLog* log : {&first, &second})
+  {
+    EXPECT_EQ(log->of(strat.entry), filled) << log->id();
+    EXPECT_EQ(log->of(kExitId), filled) << log->id();
+  }
   std::filesystem::remove_all(tape);
 }
 

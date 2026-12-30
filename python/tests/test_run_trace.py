@@ -164,6 +164,8 @@ def test_order_count_in_chronological_order() -> None:
         assert o["event_kind"] == int(OrderEventKind.SUBMIT)
 
 
-def test_unknown_path_raises() -> None:
-    with pytest.raises(Exception):
-        TraceReader("/tmp/does-not-exist-lrvxrun-aoeuhtns")
+def test_unknown_path_raises(tmp_path) -> None:
+    missing = str(tmp_path / "no_such_trace")
+    with pytest.raises(RuntimeError) as exc:
+        TraceReader(missing)
+    assert missing in str(exc.value)

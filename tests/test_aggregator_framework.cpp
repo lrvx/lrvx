@@ -797,6 +797,33 @@ TEST_F(AggregatorFrameworkTest, VolumeBinRejectsNonPositiveBucket)
   EXPECT_THROW(VolumeBinAggregator(-100), std::invalid_argument);
 }
 
+// A bucket holds [start, start + bucket_ns) on both sides of zero.
+TEST_F(AggregatorFrameworkTest, VolumeBinTimeBeforeZero)
+{
+  constexpr int64_t bucket_ns = 100;
+  VolumeBinAggregator vol(bucket_ns);
+  int64_t qty = 1;
+  for (const int64_t ts : {-101, -100, -1, 0, 99})
+  {
+    ReplayEvent ev{};
+    ev.type = EventType::Trade;
+    ev.timestamp_ns = ts;
+    ev.trade.qty_raw = qty;
+    vol.onEvent(ev);
+    qty *= 10;
+  }
+  vol.finalize();
+
+  const auto& rows = vol.result();
+  ASSERT_EQ(rows.size(), 3u);
+  EXPECT_EQ(rows[0].bucket_ts_ns, -200);
+  EXPECT_EQ(rows[0].qty_raw, 1);
+  EXPECT_EQ(rows[1].bucket_ts_ns, -100);
+  EXPECT_EQ(rows[1].qty_raw, 110);
+  EXPECT_EQ(rows[2].bucket_ts_ns, 0);
+  EXPECT_EQ(rows[2].qty_raw, 11'000);
+}
+
 // ───────────────────────────────────────────────────────────────────────
 // OHLCBinAggregator
 // ───────────────────────────────────────────────────────────────────────

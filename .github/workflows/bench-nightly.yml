@@ -26,7 +26,7 @@ jobs:
   # Mirrors linux-gcc's Configure/Build/Run-benchmarks steps in ci.yml, minus
   # the Python module that job also builds -- it is not needed to build and
   # run the benchmark binaries, and linux-clang already proves the same core
-  # flag set (tests/benchmarks/demo/capi, no Python) builds and runs them
+  # flag set (tests/benchmarks/demo, no Python) builds and runs them
   # fine.
   bench-gcc:
     runs-on: ubuntu-24.04
@@ -105,8 +105,7 @@ jobs:
               -DLRVX_BUILD_BENCHMARKS=ON \
               -DLRVX_BUILD_DEMO=ON \
               -DLRVX_ENABLE_LZ4=ON \
-              -DLRVX_ENABLE_BACKTEST=ON \
-              -DLRVX_BUILD_CAPI=ON
+              -DLRVX_ENABLE_BACKTEST=ON
 
     - name: ccache zero stats
       run: ccache -z
@@ -207,8 +206,7 @@ jobs:
               -DLRVX_BUILD_BENCHMARKS=ON \
               -DLRVX_BUILD_DEMO=ON \
               -DLRVX_ENABLE_LZ4=ON \
-              -DLRVX_ENABLE_BACKTEST=ON \
-              -DLRVX_BUILD_CAPI=ON
+              -DLRVX_ENABLE_BACKTEST=ON
 
     - name: ccache zero stats
       run: ccache -z

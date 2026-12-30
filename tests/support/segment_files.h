@@ -1,7 +1,7 @@
 // tests/support/segment_files.h
 //
 // Shared by the tests of what the segment operations and the writer leave on
-// disk (test_segment_ops_*, test_capi_segment_merge, test_replay_writer_move):
+// disk (test_segment_ops_*, test_replay_writer_move):
 // recordings to start from, segments and whole directories read back so that
 // they can be compared, and a directory of its own for each test.
 

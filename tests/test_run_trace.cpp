@@ -563,8 +563,6 @@ TEST(RunTrace, EachSegmentIsMarkedByItsOwnTimes)
   std::filesystem::remove_all(tmp);
 }
 
-#ifndef _WIN32
-
 namespace
 {
 
@@ -582,6 +580,20 @@ std::string errorOf(const std::function<void()>& call)
 }
 
 }  // namespace
+
+TEST(RunTrace, ARecorderSaysWhichDirectoryItCannotCreate)
+{
+  const auto tmp = makeTmp("blocked");
+  std::filesystem::create_directories(tmp);
+  std::ofstream(tmp / "file") << "not a directory";
+  const std::string inside = (tmp / "file" / "trace").string();
+  const std::string error = errorOf([&inside]
+                                    { lrvx::run::TraceRecorder recorder(inside, {}); });
+  EXPECT_NE(error.find(inside), std::string::npos) << error;
+  std::filesystem::remove_all(tmp);
+}
+
+#ifndef _WIN32
 
 TEST(RunTrace, AFullDiskIsReportedByTheWritesAndByClose)
 {

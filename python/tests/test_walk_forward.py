@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 
 build_dir = os.path.join(os.path.dirname(__file__), "..", "..", "build", "python")
@@ -96,6 +97,20 @@ class WalkForwardTests(unittest.TestCase):
         for f in folds:
             self.assertEqual(f["train_end_bar"] - f["train_start_bar"], 200)
             self.assertEqual(f["test_end_bar"] - f["test_start_bar"], 100)
+
+    def test_fewer_bars_than_one_fold_needs_make_no_folds(self):
+        for bars, folds in ((1, 0), (3, 0), (4, 1)):
+            with self.subTest(bars=bars), tempfile.TemporaryDirectory() as directory:
+                path = os.path.join(directory, "short.csv")
+                with open(path, "w") as f:
+                    f.write("timestamp,open,high,low,close,volume\n")
+                    f.writelines(f"{i + 1},1,1,1,100,1\n" for i in range(bars))
+                wfr = lrvx.WalkForwardRunner(
+                    self.reg, mode="sliding", train_size=2, test_size=2, step=2,
+                    fee_rate=0.0, initial_capital=1_000,
+                )
+                wfr.set_strategy_factory(lambda _i: _SmaStrategy([self.btc]))
+                self.assertEqual(len(wfr.run_csv(path, "BTCUSDT")), folds)
 
     def test_run_with_unknown_symbol_raises(self):
         wfr = lrvx.WalkForwardRunner(

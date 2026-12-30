@@ -318,6 +318,25 @@ def test_backtest_gate_denies_when_the_python_callable_raises(gate, base, method
         f"the backtest {gate} exception was not reported\n{outcome.describe()}")
 
 
+def test_a_backtest_kill_switch_that_halted_once_stays_halted():
+    """An allow after the halt does not start the trading again."""
+    outcome = drive(_BACKTEST_GATE_SETUP + """
+        class HaltsOnce(lrvx.KillSwitch):
+            def check(self, sig):
+                fired[0] += 1
+                return fired[0] != 1
+
+        bt.set_kill_switch(HaltsOnce())
+    """ + _BACKTEST_GATE_RUN)
+
+    assert not outcome.timed_out, outcome.describe()
+    assert outcome.returncode == 0, outcome.describe()
+    assert outcome.payload.get("fired", 0) >= 1, outcome.describe()
+    assert outcome.payload.get("alive") == 0, (
+        f"{outcome.payload.get('alive')} order(s) filled after the kill switch halted\n"
+        f"{outcome.describe()}")
+
+
 @pytest.mark.parametrize("gate,base,method,_attach,bt_attach", GATES,
                          ids=[g[0] for g in GATES])
 def test_backtest_gate_that_returns_true_allows(gate, base, method, _attach,
