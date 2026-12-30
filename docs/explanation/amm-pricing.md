@@ -90,6 +90,11 @@ contract's integer arithmetic, so the evolved scale, oracle, and profit match th
 chain. The pricing within a single swap is the exact `CryptoswapCurve`; this adds
 the state evolution across swaps.
 
+The oracle follows the price of the last swap. As in the contract, a swap counts
+for that only when both its input and its output are above 10^5 native units.
+After a smaller one the last prices are taken from the state of the pool, because
+a price made from a few rounded units says nothing about the market.
+
 Each swap advances an internal clock by `dtPerSwap`, since the curve interface
 carries no wall-clock time; a backtest sets it to the spacing it wants between
 trades.
