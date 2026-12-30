@@ -274,8 +274,8 @@ MUTATIONS: list[Mutation] = [
         why="the host calls the handler directly instead of through PyStrategyHost::dispatch, "
             "so a raise in Strategy.on_stop is unguarded",
         file=STRATEGY,
-        old="dispatch(OnStop, [this]",
-        new="std::invoke([this]",
+        old="dispatch(OnStop, [last]",
+        new="std::invoke([last]",
     ),
     Mutation(
         name="strategy-host-order-callbacks-bypass-dispatch",

@@ -264,7 +264,8 @@ class SwapEvents:
         def at_trade(strategy: Trades, price: float) -> None:
             if price == 101.0:
                 self.later = self.spawn(self.trade, 103.0, ETH)
-                overtaken.wait(GRACE)
+                # Longer than the second a feeding thread waits for the delivery.
+                overtaken.wait(1.0 + GRACE)
             elif price == 103.0:
                 overtaken.set()
 
