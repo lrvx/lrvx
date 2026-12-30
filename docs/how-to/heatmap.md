@@ -6,9 +6,12 @@ The most natural pairing is with the [grid search](grid-search.md) results — s
 
 ## Render a sweep
 
+`my_strategies.py` holds the `SmaCrossover` from [Strategy classes](strategy-classes.md).
+
 ```python
 import lrvx
 from lrvx.report import write_heatmap
+from my_strategies import SmaCrossover
 
 reg = lrvx.SymbolRegistry()
 btc = reg.add_symbol("exchange", "BTCUSDT", 0.01)
@@ -18,9 +21,8 @@ def factory(params):
     fast, slow = int(params[0]), int(params[1])
     if fast >= slow:
         return {"sharpe_ratio": 0.0}
-    # ... build BacktestRunner, run, return stats dict
     bt = lrvx.BacktestRunner(reg, 0.0004, 10_000)
-    bt.set_strategy(_build(fast, slow))
+    bt.set_strategy(SmaCrossover([btc], fast=fast, slow=slow))
     return bt.run_csv("data.csv", symbol="BTCUSDT")
 
 

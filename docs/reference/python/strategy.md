@@ -129,9 +129,10 @@ needs `300 * 100_000_000`.
 ```python
 def on_bar(self, ctx, bar):
     # detect breakout on bar close
-    if bar.close > self.prev_high and ctx.is_flat():
+    prev_high = getattr(self, "prev_high", bar.high)
+    if bar.close > prev_high and ctx.is_flat():
         self.market_buy(0.01)
-    self.prev_high = max(getattr(self, "prev_high", 0.0), bar.high)
+    self.prev_high = max(prev_high, bar.high)
 ```
 
 #### `on_fill(ctx: SymbolContext, event: OrderEventData)`
@@ -567,7 +568,7 @@ compared with a result scored by hand.
 bt = lrvx.BacktestRunner(registry, fee_rate=0.0004, initial_capital=10_000)
 bt.set_strategy(strategy)
 
-stats = bt.run_csv("data.csv")             # auto-detects symbol from registry
+stats = bt.run_csv("btcusdt.csv")          # the symbol comes from the file name
 stats = bt.run_csv("data.csv", "BTCUSDT")  # explicit symbol name
 stats = bt.run_tape_bars("data/tape", interval_seconds=300, symbol="BTCUSDT")
 ```
@@ -729,7 +730,13 @@ class SMAcross(lrvx.Strategy):
 
 # Live
 def on_signal(sig):
-    print(sig.side, sig.order_type, sig.quantity)
+    print(sig.side, sig.order_type, sig.quantity)  # send it to the exchange
+
+def on_exchange_fill(sig, qty, price, ts_ns):
+    # Call this for every fill: without it the position stays 0, and the
+    # strategy buys again and never sells.
+    runner.on_order_event(sig.order_id, sig.symbol, sig.side, "FILLED",
+                          sig.order_type, qty, price, ts_ns)
 
 runner = lrvx.Runner(registry, on_signal)
 runner.add_strategy(SMAcross([btc]))

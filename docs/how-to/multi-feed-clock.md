@@ -13,7 +13,7 @@ clock = lrvx.MultiFeedClock(
     timeout_ms=200,
 )
 
-class PairTrade(Strategy):
+class PairTrade(lrvx.Strategy):
     def on_trade(self, ctx, trade):
         state = clock.tick(trade.exchange_ts_ns, ctx.symbol_id)
         if state["fired"]:

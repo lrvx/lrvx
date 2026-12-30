@@ -140,13 +140,15 @@ jobs:
       run: python3 scripts/gen_api_index.py --check
     - name: Verify doc snippets follow the --8<-- include pattern
       run: |
-        # Ratchet floor: 30 `--8<--` includes today (7% of 385 typed
+        # Ratchet floor: 41 `--8<--` includes today (9% of 442 typed
         # blocks). Migration target is 50% coverage. Bump the floor
         # in this step every time a PR successfully migrates more
         # snippets — never lower it.
-        python3 scripts/check_doc_snippets.py --min-includes 30
+        python3 scripts/check_doc_snippets.py --min-includes 41
     - name: Verify every API symbol named in hand-written docs exists
       run: python3 scripts/check_doc_symbols.py
+    - name: Verify parameter names in the docs match the signatures
+      run: python3 scripts/check_doc_params.py
     - name: Verify self-contained C++ Strategy examples in docs compile
       # check_doc_symbols.py only proves a named symbol still exists, not
       # that its signature still matches the doc's claim -- three
@@ -407,6 +409,9 @@ jobs:
     # check; --require-runtime makes the missing extension a failure here.
     - name: Run every doc example against the built bindings
       run: PYTHONPATH=build/python python3 scripts/check_doc_examples.py --require-runtime
+
+    - name: Run the Python blocks of the documentation pages
+      run: PYTHONPATH=build/python python3 scripts/check_doc_blocks.py --require-runtime
 
     - name: RL env→paper alpha-decay gate (synthetic)
       run: PYTHONPATH=build/python python3 scripts/rl_alpha_decay_gate.py --max-decay 0.30

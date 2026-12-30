@@ -49,8 +49,8 @@ sits at a more aggressive level than the limit. `any_price` accepts
 that same scenario.
 
 ```python
-exec.set_fok_mode("single_price")
-print(exec.fok_mode())  # 'single_price'
+executor.set_fok_mode("single_price")
+print(executor.fok_mode())  # 'single_price'
 ```
 
 ## Apply from a strategy

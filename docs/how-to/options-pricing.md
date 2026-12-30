@@ -67,7 +67,9 @@ Newton-Raphson with a bracketed bisection fallback, so it still lands when vega
 collapses on deep in- or out-of-the-money strikes.
 
 ```python
-result = lrvx.implied_vol(lrvx.OptionType.CALL, price=call, spot=100, strike=100,
+quote = lrvx.bs_price(lrvx.OptionType.CALL, spot=100, strike=100,
+                      t=1.0, vol=0.20, rate=0.05, carry=0.05)
+result = lrvx.implied_vol(lrvx.OptionType.CALL, price=quote, spot=100, strike=100,
                           t=1.0, rate=0.05, carry=0.05)
 result["vol"]        # 0.20
 result["converged"]  # True
@@ -194,7 +196,7 @@ samples = [lrvx.realized_vol(rets[i - horizon:i], 365)
 rich = lrvx.implied_percentile_in_cone(samples, implied_vol=0.65)
 ```
 
-`len(samples)` matches `cone[0]["samples"]` and `min` / `max` match the cone's
+`len(samples)` matches `cone[1]["samples"]` and `min` / `max` match the cone's
 `min` / `max` for that horizon.
 
 ## Vega and forward price

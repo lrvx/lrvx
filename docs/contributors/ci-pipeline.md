@@ -70,7 +70,7 @@ Checks that need no build, in sequence:
 | `check_suite_discovery.py` | Every Python test file is reachable by the suite runners, and nobody lists files by hand | Rename the file to `test_*`, add cases, or drop the hand-written step |
 | `gen_api_index.py --check` | `docs/reference/python/_api_index.md` matches `.pyi` | Run `python3 scripts/gen_api_index.py` |
 | `check_doc_snippets.py` | Doc snippets follow `--8<--` include pattern | Refactor inline snippets into includes |
-| `check_doc_symbols.py`, `check_doc_cpp_examples.py`, `check_doc_examples.py`, `check_doc_nav.py`, `check_doc_links.py`, `check_doc_conventions.py` | Hand-written pages name real symbols, their examples compile and run, links and navigation resolve | See [doc-gates.md](doc-gates.md) |
+| `check_doc_symbols.py`, `check_doc_params.py`, `check_doc_cpp_examples.py`, `check_doc_examples.py`, `check_doc_nav.py`, `check_doc_links.py`, `check_doc_conventions.py` | Hand-written pages name real symbols and parameters, their examples compile and run, links and navigation resolve | See [doc-gates.md](doc-gates.md) |
 | `check_wheel_matrix.py` | A wheel is built for every Python version the package claims | Align `pyproject.toml` and `python-wheels.yml` |
 | `check_sanitizer_scan.py` | Every job that builds with `-fsanitize=` runs its tests through the transcript scan | Wrap the step in `scripts/run-with-sanitizer-scan.sh` |
 
@@ -86,6 +86,7 @@ The job that builds the engine and the Python module together and tests both. It
 | `gen_pyi_stubs.py --check` | The committed type stubs match the built module | Build `_lrvx`, run `python3 scripts/gen_pyi_stubs.py` |
 | mypy and pyright | The examples type-check against the stubs | Fix the example, or the signature in `python/*.h` |
 | `check_doc_examples.py --require-runtime` | `docs/examples/*.py` run | See [doc-gates.md](doc-gates.md) |
+| `check_doc_blocks.py --require-runtime` | The Python blocks written in the pages run | Fix the page, or give it a setup file, see [doc-gates.md](doc-gates.md#check_doc_blockspy-the-block-on-the-page-must-run) |
 | `rl_alpha_decay_gate.py` | The same policy on the same tape ends with close equity in `LrvxTradingEnv` and in `PaperBroker` | Find which of the two changed |
 
 It also runs a few Python examples and the demo. The benchmarks run on a pull request that has the `bench` label.

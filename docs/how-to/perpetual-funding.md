@@ -71,7 +71,7 @@ timestamp_ns,symbol,funding_rate
 ```
 
 ```python
-sched = FundingSchedule()
+sched = lrvx.FundingSchedule()
 sched.load_tape("funding.csv")
 sched.set_constant_rate(0.00005)  # fallback for missing rows
 payments = sched.tick(now_ns, [1, 2], [pos1, pos2], [mark1, mark2])
@@ -104,7 +104,7 @@ A typical backtest tick loop:
 # comes first is settled.
 schedules = {}
 for symbol in symbols:
-    schedules[symbol] = FundingSchedule.binance_um_futures()
+    schedules[symbol] = lrvx.FundingSchedule.binance_um_futures()
     schedules[symbol].set_constant_rate(0.0001)
 
 for event in market_data:

@@ -6,9 +6,12 @@ Find good strategy parameters by sweeping a grid and ranking results. The patter
 
 === "Python"
 
+    `my_strategies.py` holds the `SmaCrossover` from [Strategy classes](strategy-classes.md).
+
     ```python
     import lrvx
     import pandas as pd
+    from my_strategies import SmaCrossover
 
     def run_one(fast: int, slow: int) -> dict:
         reg = lrvx.SymbolRegistry()

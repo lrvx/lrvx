@@ -25,6 +25,15 @@ from pathlib import Path
 SNAPSHOT = Path("/tmp/strategy_state.json")
 
 class EmaStrategy(lrvx.Strategy):
+    def __init__(self, symbols, fast, slow):
+        super().__init__(symbols)
+        self.fast, self.slow = fast, slow
+        self.prices = []
+
+    def on_trade(self, ctx, trade):
+        self.prices.append(trade.price)
+        # ... the signal of the strategy ...
+
     def on_stop(self):
         SNAPSHOT.write_text(json.dumps({"prices": list(self.prices)}))
 
