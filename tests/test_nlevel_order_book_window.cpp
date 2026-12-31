@@ -1975,6 +1975,63 @@ TEST(NLevelOrderBookWindow, ADeeperSnapshotWidensTheWindowAgain)
   }
 }
 
+// The window of a book of few levels starts with few marks and grows by few when
+// a price below the touch is repeated. With many prices it gets its full width.
+template <size_t Levels>
+void replaceSnapshotsOfASmallWindow()
+{
+  const auto check = [](Side side, int64_t gap, int repeats, int64_t depth)
+  {
+    SCOPED_TRACE(std::string(nameOf(side)) + ", " + std::to_string(Levels) + " levels, gap " +
+                 std::to_string(gap) + ", " + std::to_string(repeats) + " times, " +
+                 std::to_string(depth) + " deep");
+    NLevelOrderBook<Levels> book{Price::fromRaw(1)};
+    for (const int64_t best : {10000, 10001, 10100, 10000})
+    {
+      const auto tick = [&](int64_t down)
+      { return side == Side::BUY ? best - down : ~(best - down); };
+      Ladder want{{tick(0), 5.0}};
+      Update snap(BookUpdateType::SNAPSHOT);
+      snap.level(side, tick(0), 5.0);
+      for (int64_t level = 1; level <= depth; ++level)
+      {
+        for (int i = 1; i <= repeats; ++i)
+        {
+          snap.level(side, tick(level * gap), i);
+        }
+        want.push_back({tick(level * gap), static_cast<double>(repeats)});
+      }
+      book.applyBookUpdate(snap.event());
+      ASSERT_EQ(ladderOf(book, side), want);
+    }
+  };
+  for (const Side side : kSides)
+  {
+    for (int64_t gap = 1; gap <= 12; ++gap)
+    {
+      ASSERT_NO_FATAL_FAILURE(check(side, gap, 1, 0));
+      for (const int repeats : {1, 15, 16, 17, 18, 40, 70})
+      {
+        ASSERT_NO_FATAL_FAILURE(check(side, gap, repeats, 1));
+      }
+      for (const int64_t depth : {2, 5, 20, 300})
+      {
+        ASSERT_NO_FATAL_FAILURE(check(side, gap, 1, depth));
+      }
+    }
+  }
+}
+
+TEST(NLevelOrderBookWindow, ASnapshotReplacesTheEarlierOneInASmallWindow)
+{
+  replaceSnapshotsOfASmallWindow<1>();
+  replaceSnapshotsOfASmallWindow<2>();
+  replaceSnapshotsOfASmallWindow<3>();
+  replaceSnapshotsOfASmallWindow<4>();
+  replaceSnapshotsOfASmallWindow<8>();
+  replaceSnapshotsOfASmallWindow<16>();
+}
+
 TEST(NLevelOrderBookWindow, AFillOfLessThanNothingTakesNothing)
 {
   NLevelOrderBook<512> book{Price::fromRaw(kTenthRaw)};
