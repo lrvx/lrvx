@@ -647,7 +647,7 @@ Resample with replacement from observed values. Pass three lists of measured lat
 - `load_ohlcv(self, data: dict, symbol: str = '') -> None`
 - `low(self, symbol: str = '') -> numpy.typing.NDArray[numpy.float64]`
 - `open(self, symbol: str = '') -> numpy.typing.NDArray[numpy.float64]`
-- `resample(self, symbol: str, target: str, interval: str) -> None`
+- `resample(self, symbol: str, target: str, interval: str, label: str = 'start') -> None`
 - `run(self, signals: SignalBuilder, default_symbol: typing.SupportsInt | typing.SupportsIndex = 0) -> Stats`
 - `ts(self, symbol: str = '') -> numpy.typing.NDArray[numpy.int64]`
 - `volume(self, symbol: str = '') -> numpy.typing.NDArray[numpy.float64]`
