@@ -420,7 +420,9 @@ class Matcher
   //
   // Three classes of depth are visible in the book and cannot fill the order:
   //   - same-STP-scope makers, which the sweep cancels or decrements instead of
-  //     trading;
+  //     trading. Under every mode but CancelOldest such a maker also ends the
+  //     sweep: the aggressor is canceled, or trimmed by what the maker holds,
+  //     so nothing at or behind it can fill the rest of the order;
   //   - last-look makers, which are non-firm -- they can only be held, never
   //     guaranteed. One inside the crossing range is enough to refuse the order
   //     outright: the sweep is strict price-time, so it could be hit before the
@@ -458,12 +460,38 @@ class Matcher
     const int64_t wantRaw = order.quantity.raw();
     int64_t planned = 0;
     bool riskConstrained = false;
+    const bool stpEndsSweep = stpActive && order.stp != STPMode::CancelOldest;
+    bool sweepEnded = false;
+    // How much of the level being walked the sweep gets to only after it has
+    // met every order queued there. An iceberg's reserve goes to the tail of
+    // the level each time its peak is taken; pro-rata settles self-trades over
+    // the whole level before it allocates any of it.
+    Price levelPrice{};
+    int64_t levelBehind = 0;
 
     auto measure = [&](const RestingOrder& m)
     {
-      if ((lastLookActive && m.lastLook) || skipStp(m))
+      if (m.price.raw() != levelPrice.raw())
       {
+        levelPrice = m.price;
+        levelBehind = 0;
+      }
+      if (skipStp(m))
+      {
+        if (stpEndsSweep && !sweepEnded)
+        {
+          sweepEnded = true;
+          planned -= levelBehind;
+        }
         return true;  // excluded from the total entirely
+      }
+      if (lastLookActive && m.lastLook)
+      {
+        return true;
+      }
+      if (sweepEnded)
+      {
+        return false;
       }
       const bool covered = (planned >= wantRaw);
       const Quantity total = m.leaves + m.hidden;
@@ -494,6 +522,9 @@ class Matcher
         deltas.add(order.accountId, order.side == Side::BUY ? signedQty : -signedQty);
       }
       planned += bite.allowedRaw;
+      levelBehind += (policy_ == MatchPolicy::ProRata)
+                         ? bite.allowedRaw
+                         : std::max<int64_t>(0, bite.allowedRaw - m.leaves.raw());
       plan_.push_back(bite);
       return false;
     };
