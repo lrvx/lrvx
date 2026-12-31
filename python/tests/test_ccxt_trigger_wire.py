@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import ccxt  # noqa: E402
 import ccxt.async_support as plain  # noqa: E402
 import lrvx  # noqa: E402
+from lrvx import _ccxt_triggers  # noqa: E402
 from lrvx.ccxt import CcxtBroker  # noqa: E402
 from support import own_levels  # noqa: E402
 from test_ccxt_unknown_placement import JumpingClock, Listener  # noqa: E402
@@ -2253,11 +2254,126 @@ def test_an_empty_condition_in_the_words_of_the_exchange_is_none(name, kind, emp
     report(wrong)
 
 
+# The words of the two lists in the module, with the other fields that make an order of
+# them, and whether they are the distance of a trailing stop.
+def level(o):
+    return str(o.level)
+
+
+EVERY_WORD = [
+    ("bitfinex", {"type": "EXCHANGE STOP", "price": level}, {}, False),
+    ("bitfinex", {"type": "EXCHANGE LIMIT", "price_oco_stop": level}, {"flags": 16384}, False),
+    ("bitmex", {"pegOffsetValue": "5"},
+     {"pegPriceType": "TrailingStopPeg", "triggerDirection": "above"}, False),
+    ("bitso", {"stop": level}, {}, False),
+    ("bitvavo", {"triggerAmount": level}, {"orderType": "stopLoss"}, False),
+    ("coinbase", {"order_configuration": lambda o: order_configuration(o)["order_configuration"]},
+     {}, False),
+    ("coincheck", {"stop_loss_rate": level}, {}, False),
+    ("cryptocom", {"ref_price": level}, {}, False),
+    ("deribit", {"trigger_offset": 5.0}, {}, False),
+    ("exmo", {"type": "trailing_stop_sell", "distance": 5},
+     {"marginMode": "isolated", "leverage": 2}, False),
+    ("hollaex", {"stop": level}, {}, False),
+    ("interactivebrokers", {"orderType": "STP LMT", "auxPrice": level}, {}, False),
+    ("interactivebrokers", {"orderType": "STP", "price": level}, {}, False),
+    ("kraken", {"ordertype": "stop-loss", "price": level}, {}, False),
+    ("phemex", {"pegPriceType": "TrailingStopPeg", "pegOffsetValueRp": "-5"},
+     {"ordType": "Stop"}, False),
+    ("phemex", {"pegPriceType": "TrailingStopPeg", "pegOffsetValueEp": -50000},
+     {"ordType": "Stop"}, False),
+    ("xt", {"stopLoss": lambda o: o.level}, {}, False),
+    ("xt", {"takeProfit": lambda o: o.level}, {}, False),
+    ("bingx", {"price": 5.0}, {}, True),
+    ("deribit", {"trigger_offset": 5.0}, {}, True)]
+
+
+def test_every_word_of_the_lists_is_tried():
+    for of, trails in ((_ccxt_triggers._OTHER_LEVELS, False),
+                       (_ccxt_triggers._OTHER_DISTANCES, True)):
+        listed = sorted((name, words) for name, lists in of.items() for words in lists)
+        assert listed == sorted((name, tuple(words)) for name, words, _, distance in EVERY_WORD
+                                if distance == trails)
+
+
+@pytest.mark.parametrize("name, kind, words, others, trails", [
+    pytest.param(name, kind, words, others, trails, id=f"{name}-{kind}-{'+'.join(words)}")
+    for name, words, others, trails in EVERY_WORD for kind in (*ROWS, "inverse")
+    # On the spot market of XT it is a dict, that attaches a stop to the order.
+    if (name, kind) in [*VENUES, ("phemex", "inverse")] and (name, kind) != ("xt", "spot")])
+def test_a_word_of_the_lists(name, kind, words, others, trails):
+    wrong, compared = [], 0
+
+    async def script():
+        nonlocal compared
+        # A word that says nothing by itself, the type of an order or a price of something
+        # else: the level of the strategy stays.
+        for word in words if len(words) > 1 else ():
+            given = {word: value(order(False, False, False)) if callable(value := words[word])
+                     else value}
+            wrong.extend(await the_same_as_added(given, trails)(name, kind))
+        async with Session(name, kind) as session:
+            exchange = session.exchange
+            for o in [order(False, buy, False) for buy in (False, True)] if trails else orders():
+                async def sent(given):
+                    session.broker.given = given
+                    _, wire, *_ = await (session.trail(o, True) if trails else session.place(o))
+                    return wire
+
+                def compare(what, came, wanted):
+                    if not same_fields(came, wanted):
+                        wrong.append(f"{o}, {what}: {came} was sent, not {wanted}")
+
+                own = await sent(None)
+                given = {**others, **{word: value(o) if callable(value) else value
+                                      for word, value in words.items()}}
+                # A condition: it is the only one.
+                exchange.wire.clear()
+                type_ = "trailing_stop_market" if trails else o.named(
+                    "stop_market", "stop_limit", "take_profit_market", "take_profit_limit")
+                try:
+                    await exchange.create_order(session.ccxt_symbol, type_, o.side("buy", "sell"),
+                                                QTY, o.price, given)
+                except Exception:
+                    assert exchange.wire == []
+                alone = list(exchange.wire)
+                compared += bool(alone)
+                compare(given, await sent(given), alone)
+                # Next to the condition of ccxt: both are in the request, unless ccxt reads
+                # one of these words too and makes another order of them.
+                if own and not trails:
+                    both = await sent({**given, "stopPrice": o.level})
+                    if name not in ("cryptocom", "deribit", "exmo", "interactivebrokers", "xt"):
+                        compare({**given, "stopPrice": o.level}, both,
+                                [(address, {**body, **given}) for address, body in own])
+                    session.broker.added = given
+                    compare({"super()": 0, **given}, await sent(None), both)
+                    session.broker.added = {}
+                # An empty one is none.
+                for nothing in ("", None, 0):
+                    empty = dict.fromkeys(words, nothing)
+                    if len(words) > 1:
+                        empty[next(iter(words))] = nothing or None
+                    compare(empty, await sent(empty), own)
+
+    play(script())
+    report(wrong)
+    # There is no trailing stop on the spot market of BingX.
+    assert compared or (name, kind) == ("bingx", "spot")
+
+
 @pytest.mark.parametrize("name, kind, half", [
     ("bitfinex", "spot", {"type": "EXCHANGE STOP"}), ("kraken", "spot", {"ordertype": "stop-loss"}),
-    ("interactivebrokers", "spot", {"orderType": "STP"})], ids=str)
-def test_a_type_of_the_exchange_without_its_price_names_no_level(name, kind, half):
-    if (name, kind) not in VENUES:
+    ("interactivebrokers", "spot", {"orderType": "STP"}),
+    # The price of a stop that is cancelled with the order, and the distance of a type that is
+    # not named.
+    ("bitfinex", "spot", {"flags": 16384, "price_oco_stop": "95"}),
+    ("bitfinex", "swap", {"flags": 16384, "price_oco_stop": "95"}),
+    ("exmo", "spot", {"distance": 5}), ("interactivebrokers", "spot", {"auxPrice": 95.0}),
+    ("phemex", "swap", {"pegOffsetValueRp": "-5"}),
+    ("phemex", "inverse", {"pegOffsetValueEp": -50000})], ids=str)
+def test_half_of_a_condition_names_no_level(name, kind, half):
+    if (name, kind) not in [*VENUES, ("phemex", "inverse")]:
         pytest.skip("not in this ccxt")
     wrong = []
 
