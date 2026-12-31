@@ -39,6 +39,7 @@ ROWS = {
     "slope": (lrvx.Slope, [1], lambda a: lrvx.slope(C, a[0])),
     "skewness": (lrvx.Skewness, [3], lambda a: lrvx.skewness(C, a[0])),
     "kurtosis": (lrvx.Kurtosis, [4], lambda a: lrvx.kurtosis(C, a[0])),
+    "roc": (lrvx.ROC, [1], lambda a: lrvx.roc(C, a[0])),
     "rolling_zscore": (lrvx.RollingZScore, [2], lambda a: lrvx.rolling_zscore(C, a[0])),
     "shannon_entropy": (lrvx.ShannonEntropy, [2, 2], lambda a: lrvx.shannon_entropy(C, a[0], a[1])),
     "autocorrelation": (lrvx.AutoCorrelation, [2, 1], lambda a: lrvx.autocorrelation(C, a[0], a[1])),

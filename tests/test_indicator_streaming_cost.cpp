@@ -34,6 +34,7 @@
 #include "lrvx/indicator/macd.h"
 #include "lrvx/indicator/parkinson_vol.h"
 #include "lrvx/indicator/rma.h"
+#include "lrvx/indicator/roc.h"
 #include "lrvx/indicator/rogers_satchell_vol.h"
 #include "lrvx/indicator/rolling_zscore.h"
 #include "lrvx/indicator/rsi.h"
@@ -314,6 +315,8 @@ TEST(IndicatorStreamingCost, NoAllocationPerUpdate)
                     { return Slope(20); });
   checkNoAllocation("Skewness", []
                     { return Skewness(20); });
+  checkNoAllocation("ROC", []
+                    { return ROC(10); });
   checkNoAllocation("Kurtosis", []
                     { return Kurtosis(20); });
   checkNoAllocation("RollingZScore", []

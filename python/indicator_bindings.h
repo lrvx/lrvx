@@ -37,6 +37,7 @@
 #include "lrvx/indicator/params.h"
 #include "lrvx/indicator/parkinson_vol.h"
 #include "lrvx/indicator/rma.h"
+#include "lrvx/indicator/roc.h"
 #include "lrvx/indicator/rogers_satchell_vol.h"
 #include "lrvx/indicator/rolling_zscore.h"
 #include "lrvx/indicator/rsi.h"
@@ -723,6 +724,11 @@ inline void bindIndicators(py::module_& m)
       py::arg("input"), py::arg("period"));
 
   m.def(
+      "roc", [](lrvx_py::Series<double, "input"> input, size_t period)
+      { return computeSingle(checkedIndicator<lrvx::indicator::ROC>("roc", period), input); },
+      py::arg("input"), py::arg("period"));
+
+  m.def(
       "kurtosis", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::Kurtosis>("kurtosis", period), input); },
       py::arg("input"), py::arg("period"));
@@ -1042,6 +1048,8 @@ inline void bindIndicators(py::module_& m)
 
   bindSingleIndicator<lrvx::indicator::Skewness>(m, "Skewness")
       .def(checkedInit<lrvx::indicator::Skewness, size_t>("skewness"), py::arg("period"));
+  bindSingleIndicator<lrvx::indicator::ROC>(m, "ROC")
+      .def(checkedInit<lrvx::indicator::ROC, size_t>("roc"), py::arg("period"));
 
   bindSingleIndicator<lrvx::indicator::Kurtosis>(m, "Kurtosis")
       .def(checkedInit<lrvx::indicator::Kurtosis, size_t>("kurtosis"), py::arg("period"));

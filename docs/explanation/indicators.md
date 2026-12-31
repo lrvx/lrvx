@@ -125,6 +125,16 @@ CCI = (TP − SMA(TP)) / (0.015 × mean_deviation)
 
 Scaled so roughly 70% of values fall between −100 and +100. Values outside that band signal unusual strength or weakness. Often used as a momentum filter rather than a primary entry signal.
 
+### ROC
+
+Rate of change: how far the value is from the one `period` steps ago, in percent.
+
+```
+ROC = 100 × (x[now] − x[now − period]) / x[now − period]
+```
+
+Positive when the value has risen over the period, negative when it has fallen; it is a simple momentum measure. It needs `period + 1` values, so the first `period` results are NaN. It looks at the two values only: NaN when one of them is NaN or infinite, or when the old one is 0. The smallest period is 1.
+
 ### Bollinger Bands
 
 SMA with bands at ±N standard deviations.
