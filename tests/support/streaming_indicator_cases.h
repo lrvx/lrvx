@@ -19,6 +19,7 @@
 #include "lrvx/indicator/macd.h"
 #include "lrvx/indicator/parkinson_vol.h"
 #include "lrvx/indicator/rma.h"
+#include "lrvx/indicator/roc.h"
 #include "lrvx/indicator/rogers_satchell_vol.h"
 #include "lrvx/indicator/rolling_zscore.h"
 #include "lrvx/indicator/rsi.h"
@@ -72,6 +73,7 @@ inline const std::map<std::string, std::vector<double>> kCases = {
     {"slope", {12}},
     {"skewness", {20}},
     {"kurtosis", {20}},
+    {"roc", {10}},
     {"rolling_zscore", {30}},
     {"shannon_entropy", {20, 8}},
     {"autocorrelation", {20, 3}},
