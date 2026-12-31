@@ -549,10 +549,7 @@ class TlsGateway
         // frame it refused for every reason (GatewaySession::handle fills
         // `echo` from the decoded command, or from the ClOrdID legible in the
         // raw bytes when the frame did not decode).
-        registry_->send(session.account(),
-                        OutboundEvent{OrderRejected{echo.id, echo.symbol, toRejectReason(rej),
-                                                    session.account(), echo.clientOrderId}},
-                        rejectText);
+        registry_->send(session.account(), refusalOf(echo, rej, session.account()), rejectText);
       }
     }
     if (writer != nullptr)

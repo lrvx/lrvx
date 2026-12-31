@@ -444,10 +444,7 @@ class WsGateway
       // Same policy as TcpGateway: the refusal names the frame it refused for
       // every reason -- `echo` comes from the decoded command, or from the
       // ClOrdID legible in the raw bytes when the frame did not decode.
-      registry_->send(session.account(),
-                      OutboundEvent{OrderRejected{echo.id, echo.symbol, toRejectReason(rej),
-                                                  session.account(), echo.clientOrderId}},
-                      rejectText);
+      registry_->send(session.account(), refusalOf(echo, rej, session.account()), rejectText);
     }
   }
 

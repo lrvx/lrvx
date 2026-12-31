@@ -116,6 +116,18 @@ void MatchingEngine<Book>::decrementForStp(OrderId id, Quantity by)
                       trimmedTo < before.leaves ? trimmedTo : before.leaves});
 }
 
+template <class Book>
+uint32_t MatchingEngine<Book>::sessionOf(OrderId) const
+{
+  return 0;
+}
+
+template <class Book>
+bool MatchingEngine<Book>::hasSessionOrders() const noexcept
+{
+  return false;
+}
+
 // Every path that puts an order on the book comes through here, and the STP
 // mode is a required argument on purpose: a new rest path cannot compile
 // without saying what self-trade prevention the order carries.

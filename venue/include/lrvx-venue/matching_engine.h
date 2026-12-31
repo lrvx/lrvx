@@ -160,6 +160,14 @@ class MatchingEngine
 
   // engine/ledger_fees.inl
   AccountSnapshot snapshotAccount(uint64_t acct) const;
+
+  // engine/publications.inl
+  // The connection a live order is tied to (NewOrder::session), 0 = none. An
+  // order last look holds whole still has its own.
+  uint32_t sessionOf(OrderId id) const;
+  bool hasSessionOrders() const noexcept;
+
+  // engine/ledger_fees.inl
   Amount totalPositionMargin() const;
 
   // engine/clearing.inl

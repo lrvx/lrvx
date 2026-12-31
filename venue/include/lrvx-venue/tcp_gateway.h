@@ -320,10 +320,7 @@ class TcpGateway
         // when it did not. A refusal the client cannot match to an order is
         // one it waits out and resends, and the resend comes back as a
         // duplicate ClOrdID.
-        registry_->send(session.account(),
-                        OutboundEvent{OrderRejected{echo.id, echo.symbol, toRejectReason(rej),
-                                                    session.account(), echo.clientOrderId}},
-                        rejectText);
+        registry_->send(session.account(), refusalOf(echo, rej, session.account()), rejectText);
       }
     }
     if (writer != nullptr)

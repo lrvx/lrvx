@@ -147,6 +147,15 @@ constexpr bool inRange(TriggerRef r) noexcept
   return false;
 }
 
+// An order can be tied to the connection that placed it: `session` on NewOrder,
+// Quote and QuoteLadder. The engine keeps the number for as long as the order
+// lives, and a MassCancel that names it takes down that connection's orders and
+// no others. The gateways number the connections and fill it in where
+// cancel-on-disconnect is on. Numbers are not unique across restarts, so a
+// recovered venue first cancels what still carries one (SequencedShard::start),
+// with this value: every session.
+inline constexpr uint32_t kEverySession = UINT32_MAX;
+
 struct NewOrder
 {
   OrderId id{};
@@ -163,7 +172,8 @@ struct NewOrder
   TimeInForce tif{TimeInForce::GTC};
   bool postOnly{false};
   STPMode stp{STPMode::None};
-  uint8_t pad1_[5]{};  // explicit alignment padding
+  uint8_t pad1_[1]{};   // explicit alignment padding
+  uint32_t session{0};  // the connection whose end cancels it (see kEverySession), 0 = none
   uint64_t accountId{0};
   uint64_t clientOrderId{0};
   Quantity visibleQuantity{};  // iceberg display size; 0 or >= quantity = fully visible
@@ -231,11 +241,14 @@ struct ModifyOrder  // cancel/replace
   uint8_t pad1_[7]{};  // explicit alignment padding, tail
 };
 
-struct MassCancel  // cancel every order of an account, waiting stops included (MM cancel-all)
+// Cancel every order of an account, waiting stops included (MM cancel-all). With
+// a `session`, cancel that session's orders instead, whatever account each was
+// placed for: `accountId` is then not looked at.
+struct MassCancel
 {
   uint64_t accountId{};
   SymbolId symbol{};
-  uint8_t pad0_[4]{};  // explicit alignment padding, tail
+  uint32_t session{0};
 };
 
 struct Quote  // two-sided market-maker quote (replace prior quote on this symbol)
@@ -243,7 +256,7 @@ struct Quote  // two-sided market-maker quote (replace prior quote on this symbo
   OrderId bidId{};
   OrderId askId{};
   SymbolId symbol{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
+  uint32_t session{0};  // see kEverySession
   Price bidPrice{};
   Quantity bidQty{};  // 0 = no bid side
   Price askPrice{};
@@ -338,7 +351,8 @@ struct QuoteLadder
   bool postOnly{false};
   bool reduceOnly{false};
   TimeInForce tif{TimeInForce::GTC};
-  uint8_t pad0_[6]{};  // explicit alignment padding
+  uint8_t pad0_[2]{};   // explicit alignment padding
+  uint32_t session{0};  // see kEverySession
   QuoteLadderLevel level[kQuoteLadderLevels]{};
 };
 
@@ -722,9 +736,9 @@ struct RestoreOrder  // one resting book order, applied straight to the TAIL of 
   Price price{};
   Quantity leaves{};  // displayed peak
   Side side{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
-  Quantity hidden{};   // iceberg reserve (0 = none)
-  Quantity peak{};     // iceberg display size (0 = non-iceberg)
+  uint32_t session{0};  // see kEverySession
+  Quantity hidden{};    // iceberg reserve (0 = none)
+  Quantity peak{};      // iceberg display size (0 = non-iceberg)
   bool lastLook{false};
   bool reduceOnly{false};
   bool postOnly{false};       // may never take, including after an amend
@@ -780,7 +794,7 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   OrderId taker{};
   uint64_t takerAccount{};
   Side takerSide{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
+  uint32_t takerSession{0};  // see kEverySession
   OrderId maker{};
   uint64_t makerAccount{};
   Price price{};
@@ -788,7 +802,8 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   SeqNanos deadline{};
   TimeInForce takerTif{TimeInForce::GTC};
   OrderType takerType{OrderType::LIMIT};
-  uint8_t pad1_[6]{};  // explicit alignment padding
+  uint8_t pad1_[2]{};  // explicit alignment padding
+  uint32_t makerSession{0};
   Price takerPrice{};
   SeqNanos takerExpiryNs{};
   bool makerReduceOnly{false};

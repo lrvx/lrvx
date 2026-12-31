@@ -211,7 +211,8 @@ static_assert(kQuoteLadderHeadSize ==
                       sizeof(QuoteLadder::symbol) + sizeof(QuoteLadder::levels) +
                       sizeof(QuoteLadder::stp) + sizeof(QuoteLadder::lastLook) +
                       sizeof(QuoteLadder::postOnly) + sizeof(QuoteLadder::reduceOnly) +
-                      sizeof(QuoteLadder::tif) + sizeof(QuoteLadder::pad0_),
+                      sizeof(QuoteLadder::tif) + sizeof(QuoteLadder::pad0_) +
+                      sizeof(QuoteLadder::session),
               "QuoteLadder has a gap between its head and its levels");
 static_assert(sizeof(QuoteLadder) ==
                   kQuoteLadderHeadSize + kQuoteLadderLevels * sizeof(QuoteLadderLevel),
