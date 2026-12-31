@@ -321,6 +321,10 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
   h.takerExpiryNs = r.takerExpiryNs;
   h.makerReduceOnly = r.makerReduceOnly;
   h.takerReduceOnly = r.takerReduceOnly;
+  h.makerPostOnly = r.makerPostOnly;
+  h.takerLastLook = r.takerLastLook;
+  h.makerPeak = r.makerPeak;
+  h.takerPeak = r.takerPeak;
   h.refAtHoldRaw = r.refAtHoldRaw;
   // The names the submitters gave the two legs. Without them a restored hold
   // resolves under zeroes -- and, because stateHash folds a non-zero id in,

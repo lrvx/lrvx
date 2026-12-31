@@ -465,6 +465,8 @@ What trades differently:
   protection has pulled its quotes.
 - The ladder book refuses a price between two of its levels.
 - A quote with a fault in one leg is refused whole, and the old one stays.
+- An order that a refused hold gives back is what it was sent as: last look,
+  post-only or an iceberg.
 
 What is reported differently: an order trimmed by self-trade prevention, an
 amended order, and an order with open last-look holds.
@@ -475,8 +477,10 @@ current name) and the name a replace brings; a checkpoint carries the current
 name of every renamed order. It also carries which resting orders are market
 orders waiting for the auction. For an order held out of the book whole, the
 hold record carries its deadline, its OCO group and whether the venue still
-tracks it. `makerCumQtyAtHold` and `takerCumQtyAtHold` carry the total confirmed
-when the snapshot was written, not when the hold opened.
+tracks it. It also says how each order of the hold was sent: `makerPostOnly`,
+`takerLastLook`, `makerPeak` and `takerPeak`. `makerCumQtyAtHold` and
+`takerCumQtyAtHold` carry the total confirmed when the snapshot was written, not
+when the hold opened.
 
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a

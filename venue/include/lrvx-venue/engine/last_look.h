@@ -59,6 +59,13 @@ struct Held
   // Captured so a checkpoint can re-reserve the taker leg's held backing
   // exactly (a perp reduce-only taker reserves nothing).
   bool takerReduceOnly{false};
+  // What else each leg was sent with. A maker is a last-look order by
+  // definition, and no taker is post-only: an order that would cross is refused
+  // before it reaches a maker.
+  bool makerPostOnly{false};
+  bool takerLastLook{false};
+  Quantity makerPeak{};
+  Quantity takerPeak{};
   // Captured for the same reason as the rest of this block: a reject rebuilds
   // either leg, and the report that follows has to name the order the way its
   // submitter does.
@@ -333,6 +340,10 @@ class LastLook
     h.makerClientOrderId = maker.clientOrderId;
     h.takerClientOrderId = taker.clientOrderId;
     h.takerReduceOnly = taker.reduceOnly;
+    h.makerPostOnly = maker.postOnly;
+    h.takerLastLook = taker.lastLook;
+    h.makerPeak = maker.peak;
+    h.takerPeak = taker.visibleQuantity;
     // The book has not counted this fill yet (that happens in the caller,
     // after this call returns), but it has counted the holds already open on
     // the maker. takerCumSoFar is the caller's own running total for the
@@ -620,8 +631,8 @@ class LastLook
       h = mix(h, static_cast<uint64_t>(x.takerType));
       h = mix(h, static_cast<uint64_t>(x.takerPrice.raw()));
       h = mix(h, static_cast<uint64_t>(x.takerExpiryNs.raw()));
-      h = mix(h, x.makerReduceOnly ? 1U : 0U);
-      h = mix(h, x.takerReduceOnly ? 1U : 0U);
+      h = mix(h, (x.makerReduceOnly ? 1U : 0U) | (x.makerPostOnly ? 2U : 0U));
+      h = mix(h, (x.takerReduceOnly ? 1U : 0U) | (x.takerLastLook ? 2U : 0U));
       // The reference the hold was stamped against. It is written and
       // restored, and it decides both the tolerance reject and the conduct
       // split, so a value that drifted or came back wrong changes how the
@@ -650,6 +661,11 @@ class LastLook
       if (!x.takerCumQtyAtHold.isZero())
       {
         h = mix(h, static_cast<uint64_t>(x.takerCumQtyAtHold.raw()));
+      }
+      if (!x.makerPeak.isZero() || !x.takerPeak.isZero())
+      {
+        h = mix(h, static_cast<uint64_t>(x.makerPeak.raw()));
+        h = mix(h, static_cast<uint64_t>(x.takerPeak.raw()));
       }
       const HeldLeg maker = legOf(x.maker);
       const HeldLeg taker = legOf(x.taker);
@@ -696,6 +712,10 @@ class LastLook
       r.makerOcoGroup = maker.ocoGroup;
       r.takerOcoGroup = taker.ocoGroup;
       r.refAtHoldRaw = x.refAtHoldRaw;
+      r.makerPostOnly = x.makerPostOnly;
+      r.takerLastLook = x.takerLastLook;
+      r.makerPeak = x.makerPeak;
+      r.takerPeak = x.takerPeak;
       out.append(InboundCommand{r}, ts);
     }
   }
@@ -952,6 +972,18 @@ class LastLook
                                leaves, cumQty});
   }
 
+  // What a refused hold gives back joins what rests. An iceberg still shows no
+  // more than its peak: the rest goes behind it.
+  static void giveBack(RestingOrder& o, Quantity q)
+  {
+    o.leaves += q;
+    if (!o.peak.isZero() && o.peak < o.leaves)
+    {
+      o.hidden += o.leaves - o.peak;
+      o.leaves = o.peak;
+    }
+  }
+
   // Return a rejected hold's qty to the maker: back onto its price level at the
   // tail (as-if re-entered). If the hold consumed the whole displayed size the
   // order left the book -- rebuild it from the hold record.
@@ -960,7 +992,7 @@ class LastLook
   {
     if (auto ro = host.takeResting(h.maker); ro.has_value())
     {
-      ro->leaves += h.qty;  // the returned slice was displayed when it was held
+      giveBack(*ro, h.qty);
       // The book counted this quantity as filled when the hold opened, and it
       // never traded (see Held). Other holds on the order are still in there,
       // so the book gives back this one's share and the owner is told the
@@ -984,10 +1016,13 @@ class LastLook
     else
     {
       const Side makerSide = (h.takerSide == Side::BUY) ? Side::SELL : Side::BUY;
-      RestingOrder rebuilt{h.maker, h.makerAccount, h.price, h.qty, makerSide};
+      RestingOrder rebuilt{h.maker, h.makerAccount, h.price, {}, makerSide};
       rebuilt.clientOrderId = h.makerClientOrderId;
       rebuilt.lastLook = true;
       rebuilt.reduceOnly = h.makerReduceOnly;
+      rebuilt.postOnly = h.makerPostOnly;
+      rebuilt.peak = h.makerPeak;
+      giveBack(rebuilt, h.qty);
       // As the book counts it: the holds still open on this order included.
       rebuilt.cumQty = h.makerCumQtyAtHold + heldAsMaker(h.maker);
       if (!host.reinsertTail(makerSide, rebuilt))
@@ -1002,8 +1037,9 @@ class LastLook
       }
       // Still tracked in orderAccount_/byAccount_: a fully-held maker is never
       // forgotten while its hold is open (see create()).
-      host.publish(OrderModified{h.maker, symbol, h.price, h.qty, false, h.makerAccount,
-                                 h.makerClientOrderId, h.makerCumQtyAtHold, h.qty});
+      host.publish(OrderModified{h.maker, symbol, h.price, rebuilt.leaves + rebuilt.hidden, false,
+                                 h.makerAccount, h.makerClientOrderId, h.makerCumQtyAtHold,
+                                 rebuilt.leaves});
     }
   }
 
@@ -1017,7 +1053,7 @@ class LastLook
       // Reservation keeps backing the restored resting quantity.
       if (auto ro = host.takeResting(h.taker); ro.has_value())
       {
-        ro->leaves += h.qty;  // combine with the already-resting remainder, tail requeue
+        giveBack(*ro, h.qty);
         // Nothing to undo in its cumQty, unlike the maker side above: the
         // held quantity was never counted there.
         if (!host.reinsertTail(ro->side, *ro))
@@ -1031,15 +1067,17 @@ class LastLook
       }
       else
       {
-        RestingOrder rebuilt{h.taker, h.takerAccount, h.takerPrice, h.qty, h.takerSide};
+        RestingOrder rebuilt{h.taker, h.takerAccount, h.takerPrice, {}, h.takerSide};
         rebuilt.clientOrderId = h.takerClientOrderId;
-        // Its own flag, for the same reason the maker rebuild carries one: a
+        // Its own flags, for the same reason the maker rebuild carries them: a
         // reduce-only leg reserves no margin, so re-resting it as a plain
         // order leaves an order on the book that can OPEN a position with
-        // nothing behind it. There is no post-only counterpart: an order that
-        // would cross is refused before it reaches a maker, so no hold's
-        // taker is ever post-only.
+        // nothing behind it, and a last-look one would trade without being
+        // asked.
         rebuilt.reduceOnly = h.takerReduceOnly;
+        rebuilt.lastLook = h.takerLastLook;
+        rebuilt.peak = h.takerPeak;
+        giveBack(rebuilt, h.qty);
         // As the book counts it. A remainder that rested can have been held
         // against in its turn, as a maker.
         rebuilt.cumQty = h.takerCumQtyAtHold + heldAsMaker(h.taker);
@@ -1054,7 +1092,7 @@ class LastLook
         }
         host.adoptRestingTaker(h);
         host.publish(OrderAccepted{h.taker, symbol, h.takerSide, h.takerPrice, h.qty, true,
-                                   h.qty, h.takerAccount, h.takerClientOrderId,
+                                   rebuilt.leaves, h.takerAccount, h.takerClientOrderId,
                                    h.takerCumQtyAtHold});
       }
       return;

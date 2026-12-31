@@ -361,12 +361,12 @@ consteval uint64_t bodyLayoutFingerprint()
 // that did not add up during recovery. Now it stops the build here, next to
 // the version it invalidates.
 #if LRVX_SCALE_CHECKS
-static_assert(bodyLayoutFingerprint() == 0x9868e8bd91b87b1bULL,
+static_assert(bodyLayoutFingerprint() == 0xf2c8e16e1ab5093bULL,
               "a journaled command struct changed size, so the on-disk layout is no longer the "
               "one kRecordVersion promises. Bump kRecordVersion, update this fingerprint, and "
               "record the change in docs/venue/runtime.md");
 #else
-static_assert(bodyLayoutFingerprint() == 0x4d66ceab8253282bULL,
+static_assert(bodyLayoutFingerprint() == 0xf9c699547fdd75dbULL,
               "a journaled command struct changed size, so the on-disk layout is no longer the "
               "one kRecordVersion promises. Bump kRecordVersion, update this fingerprint, and "
               "record the change in docs/venue/runtime.md");

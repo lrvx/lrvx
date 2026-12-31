@@ -977,6 +977,9 @@ with `LastLookDecision{heldId, accept}`.
     the matching residual reason. The restored taker rests **passively** -- it
     does not re-aggress, so the book may be transiently crossed against the
     rejecting maker until new flow arrives.
+  - Either order comes back as it was sent: last look, post-only and reduce-only
+    still apply, and an iceberg shows its peak and no more, with the rest of what
+    came back behind it.
   - A hold refused while its taker is still matching gives the quantity back to
     that sweep. Self-trade prevention does this when the sweep meets a resting
     order of its own that has an open hold with it. The quantity trades on, and

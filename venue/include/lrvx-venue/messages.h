@@ -819,7 +819,10 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   // the book whole has no RestoreOrder to say so.
   bool makerRenamed{false};
   bool takerRenamed{false};
-  uint8_t pad2_[2]{};  // explicit alignment padding
+  // What else a leg was sent with, for one that is held out of the book whole
+  // and has no RestoreOrder to say so.
+  bool makerPostOnly{false};
+  bool takerLastLook{false};
   // Reference when the hold was taken; the move that last look is about is
   // measured from here. Appended -- the record grows, and this module has not
   // shipped.
@@ -843,6 +846,8 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   SeqNanos takerDueNs{};
   uint64_t makerOcoGroup{0};
   uint64_t takerOcoGroup{0};
+  Quantity makerPeak{};  // iceberg display size of each leg (0 = shown whole)
+  Quantity takerPeak{};
 };
 
 struct RestorePosition  // one perp position (qty, average entry, posted margin)

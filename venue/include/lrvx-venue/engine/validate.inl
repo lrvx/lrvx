@@ -607,6 +607,10 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   committed = true;  // past all reject gates: the order will match/rest, and any
                      // OCO resolution is now owned by processOco / forgetOrder.
+  if (o.visibleQuantity.raw() < 0 || o.visibleQuantity >= o.quantity)
+  {
+    o.visibleQuantity = Quantity{};  // it shows itself whole, so it is not an iceberg
+  }
 
   if (session_.auction())
   {
@@ -626,7 +630,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     ro.reduceOnly = o.reduceOnly;
     ro.postOnly = o.postOnly;
     ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < o.quantity)
+    if (o.visibleQuantity.raw() > 0)
     {
       showPeak(ro, o.visibleQuantity);
     }
@@ -702,7 +706,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // RestingOrder now so a later report (cancel, exec, modify) on this
     // order carries the real running total instead of starting over at 0.
     ro.cumQty = out.filled;
-    if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < o.quantity)
+    if (o.visibleQuantity.raw() > 0)
     {
       showPeak(ro, o.visibleQuantity);
     }
