@@ -1449,7 +1449,12 @@ bool SimulatedExecutor::takeEndedLeg(OrderId orderId)
 
 void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
 {
-  const Order* live = findLiveOrder(orderId);
+  const PendingSubmission* inFlight = findInFlight(orderId);
+  const Order* live = findWorkingOrder(orderId);
+  if (live == nullptr && inFlight != nullptr)
+  {
+    live = &inFlight->order;
+  }
   if (counted && _hasRateLimit &&
       !_rateLimit.tryConsume(RateLimitPolicy::ActionKind::Cancel,
                              _clock.nowNs().raw()))
@@ -1465,7 +1470,6 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
     return;
   }
 
-  const PendingSubmission* inFlight = findInFlight(orderId);
   const int64_t ackNs = sampleAck(_cancelAckDist);
   if (ackNs <= 0 && inFlight == nullptr)
   {
@@ -1683,7 +1687,12 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
   // The order rests in the book, still waits on its trigger, or is on its way
   // to the venue. Anything else -- an id never seen, an order already filled
   // or cancelled -- is refused, so the caller hears that nothing changed.
-  const Order* live = findLiveOrder(oldOrderId);
+  const PendingSubmission* inFlight = findInFlight(oldOrderId);
+  const Order* live = findWorkingOrder(oldOrderId);
+  if (live == nullptr && inFlight != nullptr)
+  {
+    live = &inFlight->order;
+  }
   if (live == nullptr)
   {
     emitReplaceRejected(underId(oldOrderId, newOrder), newOrder, kRejectUnknownOrder);
@@ -1710,7 +1719,6 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
                          .newOrder = newOrder,
                          .untriggered = untriggered,
                          .filledSince = filledSince};
-  const PendingSubmission* inFlight = findInFlight(oldOrderId);
   const int64_t ackNs = sampleAck(_replaceAckDist);
   if (ackNs <= 0 && inFlight == nullptr)
   {
@@ -1996,13 +2004,15 @@ void SimulatedExecutor::finishOrders(std::span<const Order> orders, OrderEventSt
   }
 }
 
+const Order* SimulatedExecutor::findWorkingOrder(OrderId orderId)
+{
+  const Order* resting = findPendingOrder(orderId);
+  return resting != nullptr ? resting : findConditionalOrder(orderId);
+}
+
 const Order* SimulatedExecutor::findLiveOrder(OrderId orderId)
 {
-  if (const Order* order = findPendingOrder(orderId))
-  {
-    return order;
-  }
-  if (const Order* order = findConditionalOrder(orderId))
+  if (const Order* order = findWorkingOrder(orderId))
   {
     return order;
   }

@@ -831,6 +831,8 @@ class SimulatedExecutor : public IOrderExecutor
   void finishOrder(Order order, OrderEventStatus status);
   // The order wherever it is: in a book, waiting on its trigger, or on its way.
   const Order* findLiveOrder(OrderId orderId);
+  // The first two of those places.
+  const Order* findWorkingOrder(OrderId orderId);
   const PendingSubmission* findInFlight(OrderId orderId) const;
 
   // Acks in the order the venue sent them, and what is due at the same event.
