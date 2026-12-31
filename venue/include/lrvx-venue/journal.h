@@ -613,7 +613,9 @@ class Journal
   //          reached the disk before its data reads back that way.
   // Corrupt: a record failed to verify and WHOLE BYTES FOLLOW it, so the file
   //          was not cut short: it rotted, and there is history behind the
-  //          hole that this build will not replay.
+  //          hole that this build will not replay. So is a record that does
+  //          verify and has a length its command cannot have, wherever it is:
+  //          nothing of it is missing, it was written like that.
   enum class Tail : uint8_t
   {
     Intact,
@@ -633,6 +635,9 @@ class Journal
     // when the tail is Intact.
     uint64_t stopOffset{0};
     uint64_t fileSize{0};
+    // Nothing was recovered although a whole header of this build's format
+    // stands at the start: the very first record is damaged.
+    bool firstRecordBad{false};
   };
 
   // Replay records with their sequencer timestamps. Stops at the first record
@@ -646,9 +651,17 @@ class Journal
   // after the header was laid out by rules this build does not have. Returning
   // a prefix there would hand back a state that looks plausible and is short of
   // history, which is the outcome the whole recovery path is written to refuse.
+  //
+  // It throws the same for a file whose first record is damaged: there is
+  // nobody here to tell that the empty result is not an empty history.
   static std::vector<std::pair<int64_t, InboundCommand>> loadTimed(const std::string& path)
   {
-    return loadReported(path).records;
+    LoadReport report = loadReported(path);
+    if (report.firstRecordBad)
+    {
+      throw JournalFormatError(unreadableFileMessage(path, kRecordStamp));
+    }
+    return std::move(report.records);
   }
 
   // THE CRC DECIDES WHICH FAILURE THIS IS, so it is checked before anything
@@ -667,15 +680,15 @@ class Journal
   // statement and is refused by name, exactly as before.
   //
   // The other half of the rule: "the largest intact prefix" has to be a prefix
-  // OF SOMETHING. A file whose very first record does not read has never been
-  // this build's file, and handing back zero records from it is not a prefix,
+  // OF SOMETHING. Zero records from a file with a header in it is not a prefix,
   // it is the whole history lost without a word -- the outcome every check in
-  // this loader exists to refuse. So a stop at offset 0, with a header there to
-  // read, is refused by name rather than returned. That is also where a
-  // genuinely foreign file usually lands: a version that moves a field moves
-  // the frame the crc is computed over, so a foreign build's crc does not match
-  // the one computed here either. "Crc valid, stamp foreign" is the narrow
-  // case; "the file reads as nothing at all" is the common one.
+  // this loader exists to refuse. So at offset 0 the stamp is asked after all:
+  // another one than ours is refused by name, and ours sets firstRecordBad.
+  // The first is where a genuinely foreign file usually lands: a version that
+  // moves a field moves the frame the crc is computed over, so a foreign
+  // build's crc does not match the one computed here either. "Crc valid, stamp
+  // foreign" is the narrow case; "the file reads as nothing at all" is the
+  // common one.
   //
   // Truncation is the exception, because truncation is not a statement about
   // format: a file that simply ENDS inside a record whose shape this build
@@ -733,14 +746,18 @@ class Journal
       }
       uint32_t len;
       std::memcpy(&len, frame.data() + 10, sizeof(len));
-      // A header is there, so from here on a stop that recovers nothing is a
-      // file this build cannot read rather than a prefix of one it can.
+      // A header is there, so from here on a stop that recovers nothing is not
+      // a prefix of anything.
       const uint8_t stamp = frame[8];
       const auto refuseIfNothingRead = [&]
       {
         if (report.records.empty())
         {
-          throw JournalFormatError(unreadableFileMessage(path, stamp));
+          if (stamp != kRecordStamp)
+          {
+            throw JournalFormatError(unreadableFileMessage(path, stamp));
+          }
+          report.firstRecordBad = true;
         }
       };
       // A length past the largest body this build writes describes no record
@@ -834,26 +851,21 @@ class Journal
         // not.
         throw JournalFormatError(unknownTagMessage(path, tag, report.records.size()));
       }
-      if (!bodySizeAccepted(tag, len, expect))
+      // The body has to be the size its tag asks for, and a ladder's also the
+      // one its own `levels` byte does. The crc has already passed, so a
+      // mismatch is not damage in transit -- it is a record laid out by rules
+      // this build does not have, and applying it would replay a command
+      // nobody sent. Nor is it an append cut short, so it is never Torn.
+      if (!bodySizeAccepted(tag, len, expect) ||
+          (tag == kQuoteLadderWireTag && !quoteLadderLengthAgrees(frame.data() + kHeaderSize, len)))
       {
         refuseIfNothingRead();
-        report.tail = tailAfter(off + need);  // body the wrong size for its tag
+        report.tail = Tail::Corrupt;
         break;
       }
 
       int64_t ts;
       std::memcpy(&ts, frame.data(), sizeof(ts));
-      // The one length that the framing alone cannot confirm: a ladder's
-      // record length has to be the length its own `levels` byte asks for.
-      // The crc has already passed, so a mismatch is not damage in transit --
-      // it is a record laid out by rules this build does not have, and
-      // applying its rungs would replay a ladder nobody sent.
-      if (tag == kQuoteLadderWireTag && !quoteLadderLengthAgrees(frame.data() + kHeaderSize, len))
-      {
-        refuseIfNothingRead();
-        report.tail = tailAfter(off + need);
-        break;
-      }
       appendDecoded(report.records, ts, tag, frame.data() + kHeaderSize, len);
       off += need;
     }

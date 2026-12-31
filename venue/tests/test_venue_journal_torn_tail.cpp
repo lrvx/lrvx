@@ -844,13 +844,13 @@ TEST(VenueJournalTornTail, AMisSizedRecordBehindAGoodPrefixIsDamageAtItsOffset)
       << "a body the wrong size for its tag was decoded as though it were the right one";
   expectCorruptReport<Journal>(mid, kGood, kGood * kRecordSize);
 
-  // As the last record in the file: the same refusal to decode, reported as a
-  // tail rather than as rot.
+  // As the last record in the file: still not a tail, because every byte of it
+  // is there and verifies. A tail is what start() cuts off without asking.
   const std::string tail = goodJournal("venue_missized_tail");
   appendMisSizedRecord(tail);
   ASSERT_EQ(std::filesystem::file_size(tail), kGood * kRecordSize + kMisSizedRecordSize);
   EXPECT_EQ(Journal::loadTimed(tail).size(), kGood);
-  expectTornTailReport<Journal>(tail, kGood, kGood * kRecordSize);
+  expectCorruptReport<Journal>(tail, kGood, kGood * kRecordSize);
 
   std::remove(mid.c_str());
   std::remove(tail.c_str());

@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -869,7 +870,7 @@ class SequencedShard
       std::fprintf(stderr, "lrvx-venue: WARN snapshot %s invalid, falling back a generation\n",
                    snapshotPath(journalPath_, *it).c_str());
     }
-    std::vector<std::string> files;  // what follows the snapshot, oldest first
+    std::vector<int64_t> cuts;  // the files that follow the snapshot, oldest first
     if (chosen < 0)
     {
       // Falling back a generation is unbounded, but what pruning keeps is not.
@@ -881,12 +882,11 @@ class SequencedShard
       // instead: a venue that will not start is an incident, a venue that
       // starts on a truncated ledger is a disaster.
       //
-      // An empty pre-checkpoint journal is one that is gone: a checkpoint is
-      // taken behind a record, and this constructor creates the file.
-      std::error_code ec;
-      const uintmax_t legacySize = std::filesystem::file_size(journalPath_, ec);
-      const bool haveLegacy = !ec && legacySize > 0;
-      if (!haveLegacy && (!g.snapshots.empty() || !g.segments.empty()))
+      // A pre-checkpoint journal without a record to replay is one that is
+      // gone: a checkpoint is taken behind a record, and this constructor
+      // creates the file.
+      if ((!g.snapshots.empty() || !g.segments.empty()) &&
+          Journal::loadReported(journalPath_).records.empty())
       {
         throw std::runtime_error(
             "lrvx-venue: no snapshot validates and the pre-checkpoint journal " + journalPath_ +
@@ -898,40 +898,34 @@ class SequencedShard
         std::fprintf(stderr, "lrvx-venue: WARN no valid snapshot for %s, full-history replay\n",
                      journalPath_.c_str());
       }
-      files.push_back(journalPath_);  // legacy single file (absent -> 0 records)
+      cuts.push_back(kBeforeCheckpoints);  // legacy single file (absent -> 0 records)
     }
-    for (const int64_t ts : g.segments)
-    {
-      if (ts >= chosen)
-      {
-        files.push_back(segmentPath(journalPath_, ts));
-      }
-    }
-    if (files.empty())
-    {
-      // A crash between snapshot publish and segment rotation leaves a snapshot
-      // with no segment of its own -- open (create) that segment now, so new
-      // records never land in a segment older than the snapshot they follow.
-      files.push_back(segmentPath(journalPath_, chosen));
-    }
+    // A checkpoint opens its segment before it publishes its snapshot, so a
+    // snapshot asks for a segment even when the directory has none: that one
+    // is lost, not unwritten.
+    std::set<int64_t> taken(g.segments.begin(), g.segments.end());
+    taken.insert(g.snapshots.begin(), g.snapshots.end());
+    cuts.insert(cuts.end(), taken.lower_bound(chosen), taken.end());
 
     Journal::LoadReport newest;
-    const size_t end = readableHistory(files, newest);
+    const size_t end = readableHistory(cuts, newest);
+    const std::string current = historyFile(cuts[end - 1]);
 
     // Continue appending where the recovered history ends. The files are put in
     // order before the engine sees a record, so a start() that fails here can
     // be called again.
-    journal_.reopen(files[end - 1], Journal::OpenMode::Append);
-    if (end < files.size() || newest.tail == Journal::Tail::Corrupt)
+    journal_.reopen(current, Journal::OpenMode::Append);
+    if (end < cuts.size() || newest.tail == Journal::Tail::Corrupt)
     {
-      setAsideDamage(files, end);
+      setAsideDamage(cuts, end, newest);
     }
     if (newest.tail != Journal::Tail::Intact)
     {
       journal_.cutTo(newest.stopOffset);
       std::fprintf(stderr, "lrvx-venue: WARN %s; the file now ends there\n",
-                   Journal::stopMessage(files[end - 1], newest).c_str());
+                   Journal::stopMessage(current, newest).c_str());
     }
+    syncDir();  // the file may be a new one, and its name has to last as well
 
     uint64_t n = 0;
     if (chosen >= 0)
@@ -942,60 +936,95 @@ class SequencedShard
     }
     for (size_t i = 0; i + 1 < end; ++i)
     {
-      n += consumer_.replay(Journal::loadTimed(files[i]));
+      n += consumer_.replay(Journal::loadTimed(historyFile(cuts[i])));
     }
     return n + consumer_.replay(newest.records);
   }
 
-  // How many of `files` make up a history without a hole, and what the last of
-  // those holds. A file is read here and again when it is replayed, except the
+  // The journal file a cut opened; what was written before any checkpoint is in
+  // the file the shard was given.
+  static constexpr int64_t kBeforeCheckpoints = -1;
+  std::string historyFile(int64_t cut) const
+  {
+    return cut == kBeforeCheckpoints ? journalPath_ : segmentPath(journalPath_, cut);
+  }
+
+  // How many of these files make up a history without a hole, and what the last
+  // of those holds. A file is read here and again when it is replayed, except the
   // last one: nothing may be applied before all of them are known to be good,
   // and holding every file's records at once costs more than a second read.
-  size_t readableHistory(const std::vector<std::string>& files, Journal::LoadReport& newest) const
+  size_t readableHistory(const std::vector<int64_t>& cuts, Journal::LoadReport& newest) const
   {
-    for (size_t i = 0; i < files.size(); ++i)
+    for (size_t i = 0; i < cuts.size(); ++i)
     {
-      newest = Journal::loadReported(files[i]);
-      const bool last = i + 1 == files.size();
-      if (newest.tail == Journal::Tail::Intact || (last && newest.tail == Journal::Tail::Torn))
+      const std::string file = historyFile(cuts[i]);
+      newest = Journal::loadReported(file);
+      const bool last = i + 1 == cuts.size();
+      // A snapshot and nothing else is a venue restored from it.
+      const bool missing = cuts.size() > 1 && !std::filesystem::exists(file);
+      if (!missing && (newest.tail == Journal::Tail::Intact ||
+                       (last && newest.tail == Journal::Tail::Torn)))
       {
         continue;
       }
+      const std::string what = missing ? "journal '" + file + "' is missing"
+                                       : Journal::stopMessage(file, newest);
       if (!allowDamagedHistory_)
       {
         const std::string later =
-            last ? "" : ", and " + std::to_string(files.size() - i - 1) + " later segment(s) follow it";
+            last ? "" : ", and " + std::to_string(cuts.size() - i - 1) + " later segment(s) follow it";
         throw JournalDamageError(
-            "lrvx-venue: " + Journal::stopMessage(files[i], newest) + later +
+            "lrvx-venue: " + what + later +
             ". What is recorded behind that point may have been acknowledged, so the shard does "
             "not start without it. Restore the file from a copy, or start once with "
             "allowDamagedHistory(true) to go back to the state before the damage.");
       }
+      if (missing)
+      {
+        std::fprintf(stderr, "lrvx-venue: WARN %s; the history goes on from there\n", what.c_str());
+      }
       return i + 1;
     }
-    return files.size();
+    return cuts.size();
   }
 
   // Take the damage out of the way of the next start: everything behind
-  // files[end - 1] is renamed, newest first, and that file itself is copied
-  // whole. The caller cuts it last of all, so a crash anywhere in between
-  // leaves either the damage to be found again or the history ending at it,
-  // never a journal with a hole.
-  void setAsideDamage(const std::vector<std::string>& files, size_t end)
+  // the history that is kept is renamed, newest first, and the file it ends in
+  // is copied whole when there is something to cut from it. The caller cuts it
+  // last of all, so a crash anywhere in between leaves either the damage to be
+  // found again or the history ending at it, never a journal with a hole.
+  void setAsideDamage(const std::vector<int64_t>& cuts, size_t end,
+                      const Journal::LoadReport& last)
   {
-    for (size_t i = files.size(); i > end; --i)
+    const auto setAside = [](const std::string& file)
     {
-      const std::string kept = unusedName(files[i - 1] + ".damaged");
-      std::filesystem::rename(files[i - 1], kept);
-      std::fprintf(stderr, "lrvx-venue: WARN %s was not replayed and is now %s\n",
-                   files[i - 1].c_str(), kept.c_str());
+      if (!std::filesystem::exists(file))
+      {
+        return;
+      }
+      const std::string kept = unusedName(file + ".damaged");
+      std::filesystem::rename(file, kept);
+      std::fprintf(stderr, "lrvx-venue: WARN %s was not replayed and is now %s\n", file.c_str(),
+                   kept.c_str());
+    };
+    for (size_t i = cuts.size(); i > end; --i)
+    {
+      // The snapshot of a later cut did not validate, or the history would
+      // start from it. Left behind, it would ask for its segment next time.
+      setAside(snapshotPath(journalPath_, cuts[i - 1]));
+      setAside(historyFile(cuts[i - 1]));
     }
-    const std::string kept = unusedName(files[end - 1] + ".damaged");
-    std::filesystem::copy_file(files[end - 1], kept);
+    if (last.tail == Journal::Tail::Intact)
+    {
+      return;  // the file was missing, and is a new one now
+    }
+    const std::string file = historyFile(cuts[end - 1]);
+    const std::string kept = unusedName(file + ".damaged");
+    std::filesystem::copy_file(file, kept);
     Journal{kept, Journal::Sync::Off, Journal::OpenMode::Append}.flush();
     syncDir();
-    std::fprintf(stderr, "lrvx-venue: WARN %s is damaged, its copy is %s\n",
-                 files[end - 1].c_str(), kept.c_str());
+    std::fprintf(stderr, "lrvx-venue: WARN %s is damaged, its copy is %s\n", file.c_str(),
+                 kept.c_str());
   }
 
   static std::string unusedName(const std::string& wanted)

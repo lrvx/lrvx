@@ -435,7 +435,7 @@ TEST(VenueAllowDamagedHistory, FilesAfterTheDamageArePutAside)
       {"first file cut", noSnapshots, "shard", base.substr(0, baseAt + 20), 2, firstOf(run.base, 2), {run.first, run.second}},
       {"first file full of zeroes", noSnapshots, "shard", base.substr(0, baseAt) + zeroes(400), 2, firstOf(run.base, 2), {run.first, run.second}},
       {"middle file damaged", noSnapshots, run.first, flipped(one, oneAt + 20), 3, joined(run.base, firstOf(run.one, 3)), {run.second}},
-      {"middle file damaged behind its snapshot", badSecond, run.first, flipped(one, oneAt + 20), 3, joined(run.base, firstOf(run.one, 3)), {run.second}},
+      {"middle file damaged behind its snapshot", badSecond, run.first, flipped(one, oneAt + 20), 3, joined(run.base, firstOf(run.one, 3)), {run.second, run.secondSnap}},
       {"last file damaged", run.files, run.second, flipped(run.files.at(run.second), offsetOf(run.two, 3) + 20), 3, joined(joined(run.base, run.one), firstOf(run.two, 3)), {}},
   };
   for (const Case& c : cases)

@@ -140,6 +140,10 @@ WindowResult replayWindow(const SymbolConfig& cfg, const std::string& snapshot,
 
   if (!snapshot.empty())
   {
+    if (!std::filesystem::exists(snapshot))
+    {
+      throw std::runtime_error("snapshot '" + snapshot + "' does not exist");
+    }
     const Journal::LoadReport file = Journal::loadReported(snapshot);
     if (file.records.empty() || !std::holds_alternative<SnapshotEnd>(file.records.back().second))
     {

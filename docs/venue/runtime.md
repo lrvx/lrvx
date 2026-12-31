@@ -266,8 +266,11 @@ last record's bytes are not all in the file -- the ordinary shape of a crash.
 cut short but rotted, and there is history behind the hole this build will not
 replay. Zeros up to the end of the file count as missing bytes, not as whole
 ones: after a power cut a file can have its new length and not yet its new
-data. `loadTimed` is `loadReported(path).records` and keeps throwing by name
-for a foreign version or an unknown tag.
+data. A record that verifies and has a length its command cannot have is
+`Corrupt` wherever it is: nothing of it is missing. `loadTimed` returns the
+records alone. It throws by name for a foreign version or an unknown tag, as
+`loadReported` does, and for a file whose first record is damaged, where
+`loadReported` sets `firstRecordBad` instead.
 
 What that means per file:
 
@@ -282,8 +285,10 @@ What that means per file:
   It has to go: a record appended behind it could never be read back;
 - damage anywhere else stops the shard from starting, with
   `JournalDamageError`. That is a record that does not verify and has whole
-  bytes behind it, or a segment cut short although a later one exists. The
-  message names the file, the record and the byte, and no file is changed.
+  bytes behind it, a segment cut short although a later one exists, or a
+  segment that is missing although its snapshot is there. The message names the
+  file, the record and the byte, and no file is changed. A snapshot on its own,
+  with no segment in the directory, is a state to start from.
 
 ### Starting on a damaged journal
 
@@ -298,11 +303,12 @@ shard.start();
 ```
 
 `start()` then replays the history up to the damage and continues from there.
-The damaged file is kept whole as `<file>.damaged`, and every later segment is
-renamed the same way (`.damaged.1`, `.damaged.2` when the name is taken). None
-of the later segments is replayed: their commands were applied to a state that
-includes the lost ones. Each file set aside is named in a WARN. This does not
-open a journal in a foreign version.
+The damaged file is kept whole as `<file>.damaged`, and every later segment and
+snapshot is renamed the same way (`.damaged.1`, `.damaged.2` when the name is
+taken). None of the later segments is replayed: their commands were applied to
+a state that includes the lost ones. Each file set aside is named in a WARN.
+This does not open a journal in a foreign version, and it does not replace the
+journal from before the first checkpoint when no snapshot validates.
 
 `replayWindow()` and `venue_replay_window` refuse the same damage. A torn
 record at the end of the last segment is reported in `WindowResult::tornTail`.

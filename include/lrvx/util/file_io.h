@@ -82,7 +82,12 @@ inline bool syncFd(Fd fd)
 #if defined(_WIN32)
   return ::_commit(fd) == 0;
 #else
-  return ::fsync(fd) == 0;
+  int r;
+  do
+  {
+    r = ::fsync(fd);
+  } while (r != 0 && errno == EINTR);
+  return r == 0;
 #endif
 }
 
@@ -185,7 +190,7 @@ inline bool syncDirectory(const std::string& dir)
   {
     return false;
   }
-  const bool ok = ::fsync(fd) == 0;
+  const bool ok = syncFd(fd);
   ::close(fd);
   return ok;
 #endif

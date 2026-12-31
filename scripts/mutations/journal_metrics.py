@@ -228,7 +228,11 @@ MUTATIONS: list[Mutation] = [
       {
         if (report.records.empty())
         {
-          throw JournalFormatError(unreadableFileMessage(path, stamp));
+          if (stamp != kRecordStamp)
+          {
+            throw JournalFormatError(unreadableFileMessage(path, stamp));
+          }
+          report.firstRecordBad = true;
         }
       };""",
         new="""      const auto refuseIfNothingRead = [&] { (void)stamp; };""",
@@ -259,13 +263,12 @@ MUTATIONS: list[Mutation] = [
         why="the prefix is thrown away by the old entry point whenever anything is wrong, "
             "which is the whole finding restated at the caller the shard actually uses",
         file=JOURNAL,
-        old="    return loadReported(path).records;",
-        new="""    LoadReport r = loadReported(path);
-    if (r.tail != Tail::Intact)
+        old="    return std::move(report.records);",
+        new="""    if (report.tail != Tail::Intact)
     {
       return {};
     }
-    return r.records;""",
+    return std::move(report.records);""",
         targets=JOURNAL_TARGETS,
         gtest_filter="VenueJournalTornTail.ACorruptStampByteOnTheLastRecordKeepsTheIntactPrefix",
     ),
