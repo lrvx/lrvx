@@ -94,6 +94,8 @@ class TcpGateway
   // with its own account at the venue. A command naming an account outside the
   // set is refused (`Unauthenticated`); reports for any account in it reach
   // this connection, and an event naming two of them arrives once.
+  // Call it once: the delivery registry only adds the accounts it is told of,
+  // so it goes on keeping reports for those a second call leaves out.
   void setAccounts(std::vector<uint64_t> accounts)
   {
     accounts_ = std::move(accounts);
