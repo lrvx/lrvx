@@ -325,8 +325,8 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
                 "new InboundCommand alternative: give it a branch in submit(), or confirm it "
                 "is snapshot-only and handled in applySnapshotRecord");
   processOco();
-  repeg();
   mmpEnforce();
+  repeg();  // last: a peg follows the book the passes above leave
 }
 
 // Idempotent time sweep: advance engine time and resolve overdue last-look

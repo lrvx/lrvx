@@ -802,7 +802,8 @@ Before the first trade there is no reference price, so no band exists yet.
   `LastLookDecision`. See the full lifecycle below.
 - **MMP.** `setMmp(account, qtyLimit, windowNs)`: if an account is filled
   faster than its limit inside the window, its book is pulled and
-  `MmpTriggered` fires.
+  `MmpTriggered` fires. Pegged orders that followed a pulled price move after
+  it, in the same command.
 - **Mass quote.** `Quote` replaces both sides of a two-sided quote, by id: the
   engine cancels `bidId` and `askId` and re-posts them at the new prices, so a
   maker keeps one pair of ids and reuses it. It is checked before anything is

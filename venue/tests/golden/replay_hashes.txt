@@ -18,7 +18,7 @@ gtd_expiry_sweep                       60c418095c1a9782  fc19dd0073f69048  69a68
 last_look_accept_reject_timeout        42bbcb3c3d9dd082  fc19236df12ef7b3  565c88c243147c71
 last_look_tolerance_accept_on_timeout  0894680d986a3816  fc192c242e4dde4e  ef9b3e54e3eebc87
 last_look_wrong_account_decision       857caca165292029  8052ef67ccdd52af  ac02d0ab733357b0
-mmp_quote_mass_cancel                  d40062dab75bb879  fc19dd0073f69048  1386c50552463f48
+mmp_quote_mass_cancel                  f5196b277b4fcd6f  fc19dd0073f69048  80725b05b3fcad02
 mass_cancel_named_orders               f6fb0ea5c09fdc32  fc19dd0073f69048  a017326da6d8f580
 stp_cancel_both_continuous             31b2911463963425  fc19dd0073f69048  6400f340e7a363b3
 stp_groups_and_admission               0c30de60d32bcecb  fc19dd0073f69048  53d4a8ff504dd608
@@ -31,7 +31,7 @@ perp_adl_bankruptcy                    70417ac9a8a4a833  fc19dd0070f0868e  2b6a9
 perp_adl_scripted                      17a056ea7a73878a  fc19dd0070f0868e  68471ffa3b5e1a5b
 account_limits_tightened_across_checkpoint 2c2841da98e32bbb  fc19dd0070df52c3  7162e10946768a51
 snapshot_midstream_spot                a4c9c477054e356a  fc19dd0073f69048  ca72a37b10fb9bc6
-snapshot_midstream_lastlook            c214db90cae42a02  fc19236df12ef7b3  8eb9d973dba08ad5
+snapshot_midstream_lastlook            e99ab6a003ecd486  fc19236df12ef7b3  2118702e89c5ae86
 snapshot_midstream_perp                f3419d7d3d044985  fc19dd0070df52c3  c9d9bb9b64f57c42
 snapshot_midstream_delisted            7868af69d1a0fe9b  fc19dd0073f69048  e8ece1429e0bf7b3
 snapshot_midstream_held_clordid        ca56f6ad2a0d0996  8052ef67ccdd52af  7223b670235afbbe

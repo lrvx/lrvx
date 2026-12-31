@@ -987,6 +987,48 @@ TYPED_TEST(VenuePegs, TheLastAnswerBringsTheOrderToItsTarget)
   }
 }
 
+// What market-maker protection pulls is gone before the pegs are priced: the
+// order does not rest at a price that nobody quotes any more.
+TYPED_TEST(VenuePegs, AnOrderLeavesThePriceThatProtectionPulled)
+{
+  Desk<TypeParam> desk;
+  desk.engine.setMmp(MARKET_MAKER, qty(1), DurationNs{1'000'000'000'000});
+  desk.send(limitOrder(20, 4, Side::BUY, 97, 1));
+  desk.send(limitOrder(21, MARKET_MAKER, Side::BUY, 99, 5));
+  desk.send(limitOrder(22, MARKET_MAKER, Side::SELL, 105, 2));
+  desk.send(peggedOrder(PEG, OWNER, Side::BUY, PegRef::Bid, 0, 1));
+  ASSERT_EQ(desk.find(PEG)->price, px(99));
+
+  const Events e = desk.send(iocOrder(40, 3, Side::BUY, 105, 1));
+  ASSERT_EQ(all<MmpTriggered>(e).size(), 1u) << describe(e);
+  EXPECT_EQ(desk.find(PEG)->price, px(97)) << describe(e);
+  EXPECT_EQ(queueAt(desk, Side::BUY, px(97)), (std::vector<OrderId>{20, PEG}));
+  EXPECT_TRUE(desk.send(clockTick()).empty()) << "nothing was left for the next command";
+}
+
+// Protection refuses the holds of the account it pulls, the last hold of the
+// order among them.
+TYPED_TEST(VenuePegs, ProtectionThatEndsTheLastHoldBringsTheOrderToItsTarget)
+{
+  Desk<TypeParam> desk;
+  desk.engine.setMmp(MARKET_MAKER, qty(2), DurationNs{1'000'000'000'000});
+  desk.send(limitOrder(20, 4, Side::BUY, 97, 1));
+  NewOrder peg = peggedOrder(PEG, OWNER, Side::BUY, PegRef::Bid, 0, 3);
+  peg.lastLook = true;
+  desk.send(peg);
+  desk.send(limitOrder(22, MARKET_MAKER, Side::SELL, 105, 2));
+  desk.send(iocOrder(41, MARKET_MAKER, Side::SELL, 97, 2));
+  desk.send(limitOrder(23, 4, Side::BUY, 98, 1));
+  ASSERT_EQ(desk.holdsOf(PEG).size(), 1u);
+  ASSERT_EQ(desk.find(PEG)->price, px(97));
+
+  const Events e = desk.send(iocOrder(40, 3, Side::BUY, 105, 1));
+  ASSERT_EQ(all<MmpTriggered>(e).size(), 1u) << describe(e);
+  EXPECT_TRUE(desk.holdsOf(PEG).empty());
+  EXPECT_EQ(desk.find(PEG)->price, px(98)) << describe(e);
+  EXPECT_EQ(desk.find(PEG)->leaves, qty(3));
+}
+
 // The reference may also be where it was: then the order is back at its price.
 TYPED_TEST(VenuePegs, AnOrderComesBackToTheSamePriceWhenTheReferenceStands)
 {
