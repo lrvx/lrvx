@@ -2,7 +2,6 @@
 code: E_LEN_003
 title: Wrong array dimensionality
 severity: error
-since: 0.5.7
 ---
 
 # E_LEN_003 — Wrong array dimensionality

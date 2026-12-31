@@ -2,7 +2,6 @@
 code: E_RUN_002
 title: No data loaded
 severity: error
-since: 0.5.7
 ---
 
 # E_RUN_002 — No data loaded

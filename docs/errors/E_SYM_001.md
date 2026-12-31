@@ -2,7 +2,6 @@
 code: E_SYM_001
 title: Symbol is not registered
 severity: error
-since: 0.1.0
 ---
 
 # E_SYM_001 — Symbol is not registered

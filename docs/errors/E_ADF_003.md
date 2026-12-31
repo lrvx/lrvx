@@ -2,7 +2,6 @@
 code: E_ADF_003
 title: ADF — NaN in input
 severity: error
-since: 0.5.7
 ---
 
 # E_ADF_003 — ADF: NaN in input

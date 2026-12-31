@@ -2,7 +2,6 @@
 code: E_INPUT_003
 title: Precision mismatch across tapes for same (exchange, name)
 severity: error
-since: 0.6.0
 ---
 
 # E_INPUT_003 — Precision mismatch across tapes

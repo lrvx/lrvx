@@ -2,7 +2,6 @@
 code: E_VAL_002
 title: Invalid argument to a constructor or function
 severity: error
-since: 0.5.7
 ---
 
 # E_VAL_002 — Invalid argument to a constructor or function

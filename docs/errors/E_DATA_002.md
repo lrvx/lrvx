@@ -2,7 +2,6 @@
 code: E_DATA_002
 title: Tape event arrived past reorder window
 severity: error
-since: 0.6.1
 ---
 
 # E_DATA_002 — Tape event arrived past reorder window

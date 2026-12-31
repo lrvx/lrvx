@@ -67,8 +67,9 @@ internal state for re-use across walk-forward folds.
    `tests/data/btcusdt_sample.csv` — `tests/test_zlema.py` shows how
    to load it.
 4. Optionally register the class under the `lrvx.indicators`
-   entry-point group in `pyproject.toml` so `lrvx.list_indicators()`
-   can discover it alongside the built-ins:
+   entry-point group in `pyproject.toml`, so that a program can find it with
+   `importlib.metadata.entry_points(group="lrvx.indicators")`. lrvx itself does
+   not read the group:
    ```toml
    [project.entry-points."lrvx.indicators"]
    my_indicator = "__PROJECT_SLUG__.my_indicator:MyIndicator"

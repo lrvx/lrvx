@@ -248,7 +248,7 @@ jobs:
       # here test_fit_scipy_matches_or_beats_grid_rmse always skips while
       # its mirror (missing-dependency error message) always passes, so the
       # suite summary reads clean either way.
-      run: python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy scipy "pybind11-stubgen<3" mypy pyright pytest
+      run: python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy scipy "pybind11-stubgen<3" mypy pyright pytest ruff
 
     - name: Build and Install GoogleTest
       run: |

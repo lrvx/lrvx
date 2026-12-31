@@ -68,6 +68,5 @@ Browse the full set by opening any `E_*.md` in this folder.
 code: E_SYM_001
 title: Symbol is not registered
 severity: error
-since: 0.1.0
 ---
 ```

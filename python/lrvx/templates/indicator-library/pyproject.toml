@@ -31,11 +31,9 @@ dev = [
 Homepage = "https://example.com/__PROJECT_SLUG__"
 Issues = "https://example.com/__PROJECT_SLUG__/issues"
 
-# Plugin entry point — strategies that depend on this package can
-# either `from __PROJECT_SLUG__ import ZLEMA` directly, OR they can
-# discover indicators via the entry-point group, which lets
-# `lrvx.list_indicators()` (host-side helper) enumerate registered
-# third-party indicators alongside the built-in ones.
+# Lets a program find the indicators of every installed package with
+# `importlib.metadata.entry_points(group="lrvx.indicators")`. lrvx does not
+# read the group itself: `lrvx.list_indicators()` names the built-in ones.
 [project.entry-points."lrvx.indicators"]
 zlema = "__PROJECT_SLUG__.zlema:ZLEMA"
 
@@ -58,3 +56,7 @@ addopts = "-ra"
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+# Named here because the default set grows with ruff releases.
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

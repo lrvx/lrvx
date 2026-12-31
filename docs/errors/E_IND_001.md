@@ -2,7 +2,6 @@
 code: E_IND_001
 title: Indicator period must be positive
 severity: error
-since: 0.8.1
 ---
 
 # E_IND_001 — Indicator period must be positive

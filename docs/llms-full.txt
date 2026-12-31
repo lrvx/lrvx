@@ -8141,7 +8141,6 @@ Browse the full set by opening any `E_*.md` in this folder.
 code: E_SYM_001
 title: Symbol is not registered
 severity: error
-since: 0.1.0
 ---
 ```
 
@@ -8154,7 +8153,6 @@ since: 0.1.0
 code: E_SYM_001
 title: Symbol is not registered
 severity: error
-since: 0.1.0
 ---
 
 # E_SYM_001 — Symbol is not registered
@@ -8243,7 +8241,6 @@ except lrvx.LrvxError as e:
 code: E_SYM_002
 title: Symbol name is ambiguous
 severity: error
-since: 0.12.3
 ---
 
 # E_SYM_002 — Symbol name is ambiguous

@@ -11,6 +11,7 @@
 
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/replay/readers/binary_log_reader.h"
+#include "lrvx/util/concurrency/jthread.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -18,7 +19,6 @@
 #include <exception>
 #include <mutex>
 #include <set>
-#include <thread>
 #include <tuple>
 #include <utility>
 
@@ -158,7 +158,7 @@ class TapeEventStream
   bool _done{false};
   bool _stopped{false};
   // Destroy the worker before the queue and its synchronization members.
-  std::jthread _worker;
+  jthread _worker;
 };
 
 bool sameLevel(const BookLevel& a, const BookLevel& b)

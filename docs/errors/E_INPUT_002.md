@@ -2,7 +2,6 @@
 code: E_INPUT_002
 title: Cannot load tape metadata.json
 severity: error
-since: 0.6.0
 ---
 
 # E_INPUT_002 — Cannot load tape metadata.json
@@ -36,7 +35,7 @@ mytape/
 If `metadata.json` is missing the directory was either
 - written without metadata: by `DataWriter`, which has none, or by a
   `BinaryLogWriter` that was given none,
-- written by a version before 0.12.3 that was killed: the file was then
+- written by a version before 0.13.0 that was killed: the file was then
   written only at the end of the recording, or
 - copied / synced incompletely.
 
