@@ -196,7 +196,7 @@ AFTER_4_4 = {
     **dict.fromkeys(("aster", "bullish"), (4, 5, 40)),
     **dict.fromkeys(("bybiteu", "weex", "pacifica", "lighter", "grvt", "extended"), (4, 5, 60)),
     **dict.fromkeys(("bybitid", "gateeu", "nado"), (4, 5, 90)),
-    **dict.fromkeys(("bit2me", "foxbit", "interactivebrokers"), (4, 6, 0))}
+    "bit2me": (4, 5, 93), "interactivebrokers": (4, 5, 94), "foxbit": (4, 5, 99)}
 BYBITS = ("bybit", "bybiteu", "bybitid")
 OKXS = ("okx", "okxus", "myokx")
 GATES = ("gate", "gateeu")

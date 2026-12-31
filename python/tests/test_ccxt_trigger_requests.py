@@ -1142,7 +1142,13 @@ def test_what_is_not_known_to_be_misread_goes_out(exchange_id, symbol, o, params
     ("bitfinex", SWAP, TAKE, {"triggerPrice": 110.0, "type": "stop"},
      "ccxt sends a stop in its place"),
     ("bitfinex", SWAP, TAKE, {"trigger_price": 110.0, "type": "LIMIT"},
-     "ccxt does not read the level there")], ids=str)
+     "ccxt does not read the level there"),
+    ("cryptocom", SPOT, STOP, {"takeProfitPrice": 90.0}, "ccxt sends a take-profit in its place"),
+    ("cryptocom", SPOT, TAKE, {"stopLossPrice": 110.0}, "ccxt sends a stop in its place"),
+    ("dydx", SWAP, STOP_LIMIT, {"takeProfitPrice": 90.0}, "ccxt sends a take-profit in its place"),
+    ("dydx", SWAP, TAKE_LIMIT, {"stopLossPrice": 110.0}, "ccxt sends a stop in its place"),
+    ("dydx", SWAP, STOP_LIMIT, {"trigger_price": 90.0}, "ccxt does not read the level there")],
+    ids=str)
 def test_a_refusal_says_what_would_become_of_the_order(exchange_id, symbol, o, params, reason):
     async def script(s, x):
         placed = await place(s, x, o)

@@ -243,6 +243,7 @@ OWN_LEVELS = [
     # triggerPrice is not read, and a stop with a takeProfitPrice ccxt refuses itself.
     Own("deribit", BOTH, EITHER, words("triggerPrice"), NONE),
     Own("deribit", BOTH, BESIDE, words("triggerPrice", stopPrice=another), NONE),
+    Own("deribit", BOTH, EITHER, words("triggerPrice", price=limit), NONE),
     Own("deribit", BOTH, EITHER, words("triggerPrice", type=deribit_type, price=limit), NONE),
     Own("deribit", BOTH, EITHER, words("stopLossPrice"), NONE, ours=STOPS),
     Own("deribit", BOTH, EITHER, words("takeProfitPrice"), STOPS, ours=TAKES),
@@ -250,8 +251,8 @@ OWN_LEVELS = [
     Own("deribit", BOTH, EITHER, words("triggerPrice", "takeProfitPrice"), STOPS),
     Own("deribit", BOTH, EITHER, words("triggerPrice", "takeProfitPrice", price=limit),
         (*STOPS, "take limit")),
-    Own("deribit", BOTH, EITHER,
-        words("triggerPrice", "stopLossPrice", type=deribit_type, price=limit), ALL),
+    *(Own("deribit", BOTH, EITHER, words("triggerPrice", name, type=deribit_type, price=limit),
+          ALL) for name in CLOSING),
     Own("deribit", BOTH, EITHER, words("triggerPrice", "stopLossPrice", trigger_offset=5.0), ALL),
     Own("hyperliquid", BOTH, EITHER, words("triggerPrice"), ("stop limit",)),
     Own("hyperliquid", BOTH, BESIDE, words("triggerPrice", stopPrice=another), ("stop limit",)),
@@ -312,6 +313,7 @@ OWN_LEVELS = [
       for name in ("bithumb", "bitstamp", "lbank", "onetrading", "p2b")
       for word in ("stop_price", "triggerPrice", "takeProfitPrice")),
     # ccxt passes the names of the exchange on, and reads none of its own.
+    Own("bitstamp", SPOT, EITHER, words("stop_price", subtype=subtype), NONE),
     Own("bitstamp", SWAP, EITHER, words("triggerPrice"), NONE),
     Own("bitstamp", SWAP, EITHER, words("stop_price"), NONE),
     Own("bitstamp", SWAP, EITHER, words("triggerPrice", subtype=subtype), NONE),
@@ -401,6 +403,7 @@ OWN_LEVELS = [
     Own("bitfinex", BOTH, BESIDE, words("trigger_price"), ("stop market",)),
     Own("bitfinex", BOTH, EITHER, words("triggerPrice"), NONE, ours=STOPS),
     Own("bitfinex", BOTH, ALONE, words("stopLossPrice"), NONE),
+    Own("bitfinex", BOTH, ALONE, words("stopLossPrice", price=level), NONE),
     Own("bitfinex", BOTH, BESIDE, words("stopLossPrice"), ("stop market",)),
     Own("bitfinex", BOTH, BESIDE, words("trigger_price", price_aux_limit=limit),
         ("stop market",)),
@@ -434,6 +437,10 @@ OWN_LEVELS = [
     Own("cryptocom", BOTH, BESIDE, words("stopLossPrice"), ("take market sell",), ours=STOPS),
     Own("cryptocom", BOTH, BESIDE, words("takeProfitPrice"), ("stop market buy", "stop limit"),
         ours=TAKES),
+    Own("cryptocom", BOTH, ALONE, words("stopLossPrice"), NONE, ours=STOPS),
+    Own("cryptocom", BOTH, ALONE, words("takeProfitPrice"), NONE, ours=TAKES),
+    Own("cryptocom", BOTH, ALONE, words(*CLOSING), STOPS),
+    Own("cryptocom", BOTH, ALONE, words("trigger_price"), ALL),
     *(Own("cryptocom", BOTH, beside, params, ("stop market buy", *LIMITS, "take market sell"))
       for beside, params in ((BESIDE, words("triggerPrice", stopPrice=100.0)),
                              (ALONE, words("ref_price", triggerPrice=100.0)))),
@@ -460,10 +467,20 @@ OWN_LEVELS = [
         ours=("stop limit",)),
     Own("bullish", BOTH, EITHER, words("triggerPrice", type="STOP_LIMIT"),
         ("stop market", "take market", "take limit"), ours=("stop limit",)),
+    *(Own("bullish", BOTH, ALONE, params, NONE)
+      for params in (words("stopLossPrice"), words("takeProfitPrice"),
+                     words(*CLOSING, type="STOP_LIMIT"))),
+    # Its own name of the level is stopPrice, and that one is there.
+    Own("bullish", BOTH, BESIDE, words("stopLossPrice"), ALL),
+    Own("bullish", BOTH, ALONE, words("trigger_price"), ALL),
+    # ccxt takes any of the names for a stop but takeProfitPrice, and reads that one last.
     Own("dydx", SWAP, EITHER, words("triggerPrice"), ("stop limit",)),
     Own("dydx", SWAP, EITHER, words("triggerPrice", "takeProfitPrice"), ("stop limit",)),
-    Own("dydx", SWAP, BESIDE, words("stopLossPrice"), NONE, ours=STOPS),
+    Own("dydx", SWAP, EITHER, words("stopLossPrice"), NONE, ours=STOPS),
     Own("dydx", SWAP, BESIDE, words("takeProfitPrice"), ("stop limit",), ours=TAKES),
+    Own("dydx", SWAP, ALONE, words("takeProfitPrice"), NONE, ours=TAKES),
+    Own("dydx", SWAP, ALONE, words(*CLOSING), ("stop limit",)),
+    Own("dydx", SWAP, ALONE, words("trigger_price"), NONE),
 ]
 
 # One for each kind of market and for each of with and without stopPrice.
