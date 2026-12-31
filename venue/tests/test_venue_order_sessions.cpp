@@ -13,6 +13,7 @@
 #include "support/counterexample.h"
 #include "support/engine_desk.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -1339,6 +1340,52 @@ TEST(VenueOrderSessionsInAFullBook, NothingIsLeftOfAnOrderTheBookRefused)
   d.send(cancelOf(2, OTHER));
   expectTheIdIsFree(d);
 }
+
+// A hold can be over before the order that asked for it has finished matching.
+// OWNER is long 4 and sells 4 twice: under last look, only to reduce and 2 at a
+// time, and then firmly. An order that comes for more has 2 of the first held,
+// closes the position with the second, and what only reduces it is pulled.
+template <class Book>
+Lines matchPastAHold(Desk<Book>& d, NewOrder order)
+{
+  d.send(limitOrder(100, BUY, 100, 4, OWNER, NOBODY));
+  d.send(limitOrder(101, SELL, 100, 4, OTHER, NOBODY));
+  d.send(reducing(iceberg(lastLookOrder(2, SELL, 100, 4, OWNER, NOBODY), 2)));
+  d.send(limitOrder(3, SELL, 100, 4, OWNER, NOBODY));
+  Lines said = d.send(order);
+  EXPECT_THAT(said, ::testing::IsSupersetOf({held(2, ID, 2), calledOff(2, ID, 2)}));
+  EXPECT_EQ(d.holds(), 0u);
+  return said;
+}
+
+template <class Book>
+void expectNothingIsLeft(Desk<Book>& d)
+{
+  ASSERT_FALSE(d.isAlive(ID));
+  EXPECT_EQ(d.engine.sessionOf(ID), NOBODY);
+  EXPECT_FALSE(d.engine.hasSessionOrders());
+  EXPECT_EQ(d.restored()->engine.stateHash(), d.engine.stateHash());
+  expectTheIdIsFree(d);
+}
+
+TYPED_TEST(VenueOrderSessions, NothingIsLeftOfAnOrderCanceledAfterAHoldThatIsOver)
+{
+  Desk<TypeParam> d(perpDeskConfig());
+  const NewOrder order = limitOrder(ID, BUY, 101, 10, TAKER, MINE);
+  EXPECT_EQ(matchPastAHold(d, with(order, TimeInForce::IOC)).back(),
+            canceled(ID, TAKER, 6, 4, CancelReason::ImmediateOrCancelResidual));
+  expectNothingIsLeft(d);
+}
+
+TYPED_TEST(VenueOrderSessions, NothingIsLeftOfAnOrderFilledAfterAHoldThatIsOver)
+{
+  Desk<TypeParam> d(perpDeskConfig());
+  d.send(limitOrder(4, SELL, 101, 20, OTHER, NOBODY));
+  EXPECT_EQ(matchPastAHold(d, limitOrder(ID, BUY, 101, 10, TAKER, MINE)).back(),
+            executed(ID, TAKER, 6, 0, 10));
+  expectNothingIsLeft(d);
+}
+
 // ---- the end of a connection ------------------------------------------------
 
 // Two accounts, two connections and none, on the book and as stops. The ids of

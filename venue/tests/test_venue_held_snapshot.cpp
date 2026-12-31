@@ -611,6 +611,43 @@ TYPED_TEST(HeldSnapshot, AHoldRecordSaysWhichOrderWasRenamed)
   }
 }
 
+TYPED_TEST(HeldSnapshot, AHoldRecordSaysWhichConnectionAnOrderBelongsTo)
+{
+  constexpr uint32_t CONNECTION = 5;
+  for (const Way way : {Way::Maker, Way::AmendedTaker, Way::PartlyMaker, Way::PartlyTaker})
+  {
+    const bool maker = way == Way::Maker || way == Way::PartlyMaker;
+    const bool whole = way == Way::Maker || way == Way::AmendedTaker;
+    SCOPED_TRACE(std::string(maker ? "a maker" : "an aggressor") +
+                 (whole ? " held whole" : " partly on the book"));
+    Twins<TypeParam> v;
+    const double quantity = whole ? 2 : 3;
+    const double held = whole ? 2 : 1;
+    NewOrder subject = maker ? lastLookOrder(SUBJECT, OWNER, Side::BUY, 100, quantity)
+                             : limitOrder(SUBJECT, OWNER, Side::BUY, 99, quantity);
+    subject.session = CONNECTION;
+    v.send(subject);
+    if (maker)
+    {
+      v.send(iocOrder(40, OTHER, Side::SELL, 100, held));
+    }
+    else
+    {
+      v.send(lastLookOrder(QUOTE_A, MAKER, Side::SELL, 100, held));
+      v.send(amendOf(SUBJECT, OWNER, 100, quantity));
+    }
+    ASSERT_EQ(v.live.holdsOf(SUBJECT).size(), 1u);
+    ASSERT_EQ(v.live.heldWhole(SUBJECT), whole);
+
+    const std::vector<RestoreHeld> records = holdRecordsOf(v.live.engine);
+    ASSERT_EQ(records.size(), 1u);
+    EXPECT_EQ(maker ? records[0].makerSession : records[0].takerSession, CONNECTION);
+    EXPECT_EQ(maker ? records[0].takerSession : records[0].makerSession, 0u)
+        << "the other order of the hold";
+    EXPECT_TRUE(v.split());
+  }
+}
+
 TYPED_TEST(HeldSnapshot, ASnapshotWithAChangedHoldRecordIsRefused)
 {
   struct Change

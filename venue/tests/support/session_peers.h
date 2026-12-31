@@ -129,24 +129,31 @@ class Connection
       {
         return Got::Message;
       }
-      uint8_t chunk[16384];
-      const long r = receive(chunk, sizeof chunk);
+      const long r = receiveSome();
       if (r == 0)
       {
         return Got::Closed;
       }
-      if (r > 0)
-      {
-        in_.erase(in_.begin(), in_.begin() + static_cast<std::ptrdiff_t>(used_));
-        used_ = 0;
-        in_.insert(in_.end(), chunk, chunk + r);
-        continue;
-      }
-      if (std::chrono::steady_clock::now() >= deadline)
+      if (r < 0 && std::chrono::steady_clock::now() >= deadline)
       {
         return Got::Nothing;
       }
     }
+  }
+
+  // Takes at most 16 KB from the socket and leaves them for read(). Returns how
+  // many, 0 when the connection is over, -1 when nothing has come yet.
+  long receiveSome()
+  {
+    uint8_t chunk[16384];
+    const long r = receive(chunk, sizeof chunk);
+    if (r > 0)
+    {
+      in_.erase(in_.begin(), in_.begin() + static_cast<std::ptrdiff_t>(used_));
+      used_ = 0;
+      in_.insert(in_.end(), chunk, chunk + r);
+    }
+    return r;
   }
 
   virtual void close() { closeSocket(); }
@@ -164,13 +171,16 @@ class Connection
   // be read.
   virtual bool endSending() { return ::shutdown(fd_, SHUT_WR) == 0; }
 
+  // The start of a message of n bytes, and none of them.
+  virtual bool announce(uint32_t n)
+  {
+    const std::vector<uint8_t> length = lengthPrefixed(nullptr, 0, n);
+    return sendAll(length.data(), length.size());
+  }
+
   // Bytes that are not a message of this transport, so the venue has to give
   // the connection up.
-  virtual bool sendGarbage()
-  {
-    const uint8_t length[4] = {0xFF, 0xFF, 0xFF, 0xFF};
-    return sendAll(length, sizeof length);
-  }
+  virtual bool sendGarbage() { return announce(0xFFFFFFFF); }
 
  protected:
   virtual bool handshake() { return true; }
@@ -221,8 +231,12 @@ class Connection
 
   static std::vector<uint8_t> lengthPrefixed(const uint8_t* p, size_t n)
   {
-    std::vector<uint8_t> f{static_cast<uint8_t>(n >> 24), static_cast<uint8_t>(n >> 16),
-                           static_cast<uint8_t>(n >> 8), static_cast<uint8_t>(n)};
+    return lengthPrefixed(p, n, static_cast<uint32_t>(n));
+  }
+  static std::vector<uint8_t> lengthPrefixed(const uint8_t* p, size_t n, uint32_t length)
+  {
+    std::vector<uint8_t> f{static_cast<uint8_t>(length >> 24), static_cast<uint8_t>(length >> 16),
+                           static_cast<uint8_t>(length >> 8), static_cast<uint8_t>(length)};
     f.insert(f.end(), p, p + n);
     return f;
   }
@@ -291,6 +305,14 @@ class WsConnection : public Connection
   {
     const uint8_t close[6] = {0x88, 0x80, 0, 0, 0, 0};
     return sendAll(close, sizeof close);
+  }
+
+  bool announce(uint32_t n) override
+  {
+    const uint8_t start[14] = {0x81, 0x80 | 127, 0, 0, 0, 0, static_cast<uint8_t>(n >> 24),
+                               static_cast<uint8_t>(n >> 16), static_cast<uint8_t>(n >> 8),
+                               static_cast<uint8_t>(n), 0, 0, 0, 0};
+    return sendAll(start, sizeof start);
   }
 
   bool sendGarbage() override
@@ -370,10 +392,10 @@ class TlsConnection : public Connection
 
   bool endSending() override { return ssl_ != nullptr && SSL_shutdown(ssl_) >= 0; }
 
-  bool sendGarbage() override
+  bool announce(uint32_t n) override
   {
-    const uint8_t length[4] = {0xFF, 0xFF, 0xFF, 0xFF};
-    return ssl_ != nullptr && tls::writeAll(ssl_, length, sizeof length);
+    const std::vector<uint8_t> length = lengthPrefixed(nullptr, 0, n);
+    return ssl_ != nullptr && tls::writeAll(ssl_, length.data(), length.size());
   }
 
  protected:

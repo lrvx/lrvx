@@ -174,6 +174,10 @@ inline bool isConnected(SessionRegistry& registry, uint64_t account)
 // the sockets of both sides hold (see Perimeter::flood).
 constexpr OrderId kLongReports = OrderId{1} << 60;
 
+// This one alone is more than the sockets hold.
+constexpr OrderId kHugeReport = OrderId{1} << 61;
+constexpr size_t kHugeReportBytes = size_t{12} << 20;
+
 inline SessionRegistry::Encoder withLongReports(SessionRegistry::Encoder encoder)
 {
   return [encoder = std::move(encoder)](const OutboundEvent& e, uint64_t seq, int64_t tsNs,
@@ -181,7 +185,7 @@ inline SessionRegistry::Encoder withLongReports(SessionRegistry::Encoder encoder
   {
     if (const auto* x = std::get_if<OrderExecuted>(&e); x != nullptr && x->id >= kLongReports)
     {
-      out.assign(64 * 1024, 'x');
+      out.assign(x->id == kHugeReport ? kHugeReportBytes : 64 * 1024, 'x');
       return true;
     }
     return encoder(e, seq, tsNs, out);
@@ -193,6 +197,7 @@ struct Endpoint
   bool cancelOnDisconnect{false};
   Millis idleTimeout{30'000};
   SessionRateLimit rateLimit{SessionRateLimit::off()};
+  SessionConfigHandler configVerb{};
 };
 
 class Perimeter
@@ -291,6 +296,10 @@ class Perimeter
     gw->setRateLimit(how.rateLimit);
     gw->setCancelOnDisconnect(how.cancelOnDisconnect);
     gw->setIdleTimeout(how.idleTimeout);
+    if (how.configVerb)
+    {
+      gw->setSessionConfigVerb(how.configVerb);
+    }
     const int port = gw->start(0, [this](const InboundCommand& c, const auto&, int64_t)
                                {
                                  submit(c);

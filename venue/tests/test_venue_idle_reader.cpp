@@ -106,6 +106,40 @@ TEST(VenueIdleReader, AClientThatReadsSlowlyIsNot)
     EXPECT_TRUE(isConnected(venue.registry, ACCOUNT)); });
 }
 
+// One report takes longer than the timeout to go out, and moves all the time.
+TEST(VenueIdleReader, AClientThatReadsOneLongReportSlowlyIsNot)
+{
+  withEveryClient([]<class Client>()
+                  {
+    Perimeter venue;
+    const int port = Client::open(venue, {ACCOUNT}, {.idleTimeout = LONGER_IDLE});
+    Client client;
+    ASSERT_TRUE(client.enter(port, 64 * 1024));
+    client.order(1);
+    ASSERT_TRUE(heard(venue, 1));
+    venue.fill(ACCOUNT, kHugeReport);
+    size_t taken = 0;
+    for (size_t pause = 256 * 1024; taken < kHugeReportBytes;)
+    {
+      client.keepAlive();
+      const long n = client.connection().receiveSome();
+      ASSERT_NE(n, 0) << "closed after " << taken << " bytes";
+      taken += n > 0 ? static_cast<size_t>(n) : 0;
+      if (taken >= pause)
+      {
+        std::this_thread::sleep_for(Millis(40));
+        pause += 256 * 1024;
+      }
+    }
+    std::vector<uint8_t> message;
+    while (message.size() != kHugeReportBytes)
+    {
+      ASSERT_EQ(client.connection().read(message), Got::Message);
+    }
+    EXPECT_TRUE(isConnected(venue.registry, ACCOUNT));
+    EXPECT_EQ(venue.counters.slowConsumerDisconnects.load(), 0u); });
+}
+
 TEST(VenueIdleReader, AClientWithNothingToReadIsNot)
 {
   withEveryClient([]<class Client>()

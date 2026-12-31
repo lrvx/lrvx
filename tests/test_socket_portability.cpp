@@ -1,6 +1,7 @@
 // The socket layer, exercised rather than declared. A portability header
 // that nothing calls proves only that it compiles.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include "lrvx/net/socket.h"
+#include "lrvx/util/transport.h"
 
 using namespace lrvx::net;
 
@@ -229,10 +231,13 @@ TEST(Socket, PollWriteWaitsUntilThePeerMakesRoom)
   ASSERT_TRUE(valid(accepted));
   ASSERT_TRUE(suppressSigPipe(client));
   ASSERT_TRUE(setNonBlocking(client, true));
+  // Something to read is there all the time, and is not what is waited for.
+  ASSERT_EQ(sendNoSignal(accepted, "x", 1), 1);
+  ASSERT_TRUE(pollRead(client, 2000).readable);
 
   const auto room = pollWrite(client, 1000);
   EXPECT_TRUE(room.writable);
-  EXPECT_FALSE(room.readable);
+  ASSERT_FALSE(room.readable);
   EXPECT_FALSE(room.timedOut);
 
   // The kernel moves bytes to the peer after a refused send, so the buffers are
@@ -598,5 +603,64 @@ TEST(Socket, ASignalDuringAWaitIsReportedAsInterruptedNotAsAnError)
   closeSocket(acc);
   closeSocket(cli);
   closeSocket(srv);
+}
+
+// A signal the process handles is not the peer's doing: the rest of the bytes
+// still goes out, and in order.
+TEST(Transport, AWriteGoesOnAfterASignal)
+{
+  struct sigaction sa
+  {
+  };
+  sa.sa_handler = &onSignal;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0;
+  struct sigaction prev
+  {
+  };
+  ASSERT_EQ(::sigaction(SIGUSR1, &sa, &prev), 0);
+
+  Handle server = kInvalid;
+  const uint16_t port = listenLoopback(server);
+  Handle client = connectLoopback(port);
+  Handle accepted = acceptWithin(server, 2000);
+  ASSERT_TRUE(valid(accepted));
+  ASSERT_TRUE(suppressSigPipe(accepted));
+  // As every gateway sets it. A send with a timeout is not restarted.
+  ASSERT_TRUE(setSendTimeout(accepted, 30'000));
+
+  // More than both sockets hold, so the writer waits until somebody reads.
+  std::vector<uint8_t> sent(size_t{32} << 20);
+  for (size_t i = 0; i < sent.size(); ++i)
+  {
+    sent[i] = static_cast<uint8_t>(i % 251);
+  }
+  std::promise<bool> result;
+  std::thread writer([&]
+                     {
+                       result.set_value(writeAll(accepted, sent.data(), sent.size()));
+                       shutdownBoth(accepted); });
+  std::future<bool> written = result.get_future();
+  for (int i = 0; i < 20; ++i)
+  {
+    EXPECT_EQ(written.wait_for(std::chrono::milliseconds(10)), std::future_status::timeout);
+    ::pthread_kill(writer.native_handle(), SIGUSR1);
+  }
+
+  std::vector<uint8_t> got;
+  std::vector<uint8_t> chunk(65536);
+  for (long n = 1; n > 0;)
+  {
+    n = receive(client, chunk.data(), chunk.size());
+    got.insert(got.end(), chunk.begin(), chunk.begin() + std::max(n, 0L));
+  }
+  EXPECT_TRUE(written.get());
+  EXPECT_TRUE(got == sent) << got.size() << " bytes of " << sent.size();
+
+  writer.join();
+  ::sigaction(SIGUSR1, &prev, nullptr);
+  closeSocket(accepted);
+  closeSocket(client);
+  closeSocket(server);
 }
 #endif

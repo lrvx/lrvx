@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -249,6 +250,33 @@ TYPED_TEST(VenueQuoteTakedown, AQuoteWithAnyQuantityIsRefusedOnADelistedInstrume
     EXPECT_EQ(d.send(q), Lines{refused(BID, MAKER, RejectReason::InstrumentDelisted)});
   }
   EXPECT_EQ(d.alive(), Ids{});
+}
+
+// The position limit alone would turn these legs down and leave the maker
+// without its standing quote. That no order is taken comes first.
+TYPED_TEST(VenueQuoteTakedown, AQuotePastThePositionLimitIsRefusedForTheStateOfTheInstrument)
+{
+  SymbolConfig config = perpDeskConfig();
+  config.maxPositionQty = qty(10);
+  const std::vector<std::pair<AdminAction, RejectReason>> states{
+      {AdminAction::Halt, RejectReason::Halted},
+      {AdminAction::CloseSession, RejectReason::MarketClosed}};
+  for (const auto& [stop, refusal] : states)
+  {
+    for (const Quote& q : {quote(20, 30), quote(20, 0), quote(0, 30)})
+    {
+      SCOPED_TRACE(std::string(toString(refusal)) + ", " + text(q.bidQty.toDouble()) +
+                   " to buy and " + text(q.askQty.toDouble()) + " to sell");
+      Desk<TypeParam> d(config);
+      d.send(quote(5, 6));
+      d.admin(stop);
+      const uint64_t before = d.engine.stateHash();
+      EXPECT_EQ(d.send(q), Lines{refused(BID, MAKER, refusal)});
+      EXPECT_TRUE(d.isAlive(BID));
+      EXPECT_TRUE(d.isAlive(ASK));
+      EXPECT_EQ(d.engine.stateHash(), before);
+    }
+  }
 }
 
 // ---- ladders ----------------------------------------------------------------
