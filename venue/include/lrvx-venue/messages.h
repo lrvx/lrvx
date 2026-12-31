@@ -724,9 +724,10 @@ struct RestoreOrder  // one resting book order, applied straight to the TAIL of 
   Quantity peak{};     // iceberg display size (0 = non-iceberg)
   bool lastLook{false};
   bool reduceOnly{false};
-  bool postOnly{false};  // may never take, including after an amend
-  bool renamed{false};   // an amend gave it the clientOrderId below (engine/order_names.h)
-  uint8_t pad1_[4]{};    // explicit alignment padding
+  bool postOnly{false};       // may never take, including after an amend
+  bool renamed{false};        // an amend gave it the clientOrderId below (engine/order_names.h)
+  bool auctionMarket{false};  // a market order waiting for the uncross; `price` is not its own
+  uint8_t pad1_[3]{};         // explicit alignment padding
   // The identifier the submitter gave the order. The resting record carries
   // it now (see RestingOrder), so this is the real value and not a placeholder
   // -- a restored order reports under the same name its submitter chose.

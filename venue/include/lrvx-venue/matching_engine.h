@@ -46,6 +46,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -222,6 +223,9 @@ class MatchingEngine
   void openContinuous();
   void runAuction();
   bool uncrossPass();
+  Price marketRestPrice(Side side, Price named) const;
+  void quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out) const;
+  void cancelAuctionMarket();
 
   // ---- checkpoint (journal-format snapshot) ----
   // engine/checkpoint.inl
@@ -520,6 +524,7 @@ class MatchingEngine
 
   // engine/expiry_pegs.inl
   void expireOrders();
+  std::optional<Price> bestQuoted(Side side) const;
   int64_t pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw) const;
   void repeg();
   void processOco();
@@ -603,6 +608,11 @@ class MatchingEngine
 
   // Live orders an amend has renamed (see engine/order_names.h).
   OrderNames names_;
+
+  // The market orders an auction has collected. They rest on the book like the
+  // rest of it, but name no price: the uncross does not clear at theirs, and
+  // whatever it leaves of them is canceled. Empty in continuous trading.
+  std::set<OrderId> auctionMarket_;
 
   // The two refusals that are not supposed to happen: snapshot-only records
   // seen on the live submit path, and trades left unsettled rather than

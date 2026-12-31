@@ -165,6 +165,7 @@ void MatchingEngine<Book>::dropRecords(OrderId id)
   oco_.unlink(id);
   pegs_.erase(id);
   stp_.forget(id);
+  auctionMarket_.erase(id);
   forgetName(id);
 }
 

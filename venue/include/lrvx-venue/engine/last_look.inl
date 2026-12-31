@@ -153,8 +153,8 @@ void MatchingEngine<Book>::LastLookHost::adoptRestingTaker(const Held& h)
 template <class Book>
 int64_t MatchingEngine<Book>::referenceRaw() const
 {
-  const auto bb = book_.bestBid();
-  const auto ba = book_.bestAsk();
+  const auto bb = bestQuoted(Side::BUY);
+  const auto ba = bestQuoted(Side::SELL);
   if (bb && ba)
   {
     return (bb->raw() + ba->raw()) / 2;

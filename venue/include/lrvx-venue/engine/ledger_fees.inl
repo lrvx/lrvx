@@ -128,7 +128,12 @@ Amount MatchingEngine<Book>::imForRaw(int64_t qtyRaw, int64_t priceRaw) const
 template <class Book>
 bool MatchingEngine<Book>::reserveFunds(const NewOrder& o)
 {
-  return credit_.reserveFunds(o, cfg_, ledger_);
+  // A market order an auction collects waits at a level of the book, and the
+  // band can reach past the last one.
+  const Price top = session_.auction() && o.type == OrderType::MARKET
+                        ? marketRestPrice(Side::BUY, o.price)
+                        : Price{};
+  return credit_.reserveFunds(o, cfg_, ledger_, top);
 }
 
 // Deposits/withdrawals are sequenced commands, not direct Ledger calls, so

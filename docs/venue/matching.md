@@ -1109,6 +1109,28 @@ for expiry does not expire later either: it outlives the auction, the
 reopening and the rest of the session, and only an explicit cancel removes
 it.
 
+A market order sent into an auction adds its volume to the uncross and no price.
+The clearing price is chosen among the prices limit orders name. When the volume
+does not decide between the best limit bid and the best limit ask, or nobody
+named a price at all, the uncross clears at the price of the last trade,
+provided it lies between those two and inside the band. With no limit price and
+no last trade nothing trades. Whatever the uncross leaves of a market order is
+canceled with `MarketResidual`: it does not stay for continuous trading.
+
+Until the uncross the order rests on the book at the edge of the price band
+(`maxPrice` for a buy, `minPrice` for a sell). That is the price `OrderAccepted`
+reports, the price a buy is funded at, and the worst the order can trade at.
+Pegged orders and the last-look reference price look past it to the best limit
+order. An amend that names no price, or that same one, leaves it a market order;
+an amend to another price makes it a limit order. An amend that adds to it is
+refused (`InvalidPrice`) when the band has moved to where a `LadderBook` has no
+level for it to wait at.
+
+Without a price band a market sell waits at zero. A market buy waits at the price
+it carries, which is what a ledger reserved for it; one that carries none is
+refused when a ledger has to fund it, and otherwise trades at whatever price the
+uncross clears at.
+
 ## Order paths and the gates on them
 
 Eight paths admit or re-admit an order into matching, and each applies the

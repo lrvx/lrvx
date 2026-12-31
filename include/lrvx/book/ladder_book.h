@@ -155,6 +155,28 @@ class LadderBook
     return levelOf(p) >= 0;
   }
 
+  // The level farthest from the other side that `limit` allows an order of
+  // `side`: the highest one for a purchase, the lowest one for a sale. Zero is
+  // no limit. Answers `limit` itself when it leaves the order no level.
+  Price farthest(Side side, Price limit) const noexcept
+  {
+    const int64_t above = limit.raw() - base_;
+    if (side == Side::BUY)
+    {
+      if (limit.isZero() || above / tick_ >= numLevels_)
+      {
+        return priceOf(numLevels_ - 1);
+      }
+      return above < 0 ? limit : priceOf(static_cast<int32_t>(above / tick_));
+    }
+    if (above <= 0)
+    {
+      return priceOf(0);
+    }
+    const int64_t lvl = above / tick_ + (above % tick_ != 0 ? 1 : 0);
+    return lvl < numLevels_ ? priceOf(static_cast<int32_t>(lvl)) : limit;
+  }
+
   const RestingOrder* find(OrderId id) const noexcept
   {
     const int32_t n = findSlot(id);

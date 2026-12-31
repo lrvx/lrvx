@@ -260,6 +260,10 @@ bool MatchingEngine<Book>::applyRestoreOrder(const RestoreOrder& r)
   {
     names_.rename(r.id, r.accountId, r.clientOrderId);
   }
+  if (r.auctionMarket)
+  {
+    auctionMarket_.insert(r.id);
+  }
   if (static_cast<bool>(r.expiryNs))
   {
     expiry_.set(r.id, r.expiryNs);

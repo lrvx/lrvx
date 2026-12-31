@@ -589,7 +589,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
     return;
   }
-  if (!credit_.reserveFunds(o, cfg_, ledger_))
+  if (!reserveFunds(o))
   {
     sink_(OrderRejected{o.id, o.symbol, credit_.creditReason(), o.accountId, o.clientOrderId});
     credit_.resetCreditReason();  // reset for the next order
@@ -601,13 +601,9 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   if (session_.auction())
   {
     // Pre-open / auction: accumulate without matching (a crossed book is
-    // allowed). Market orders rest at the band edge so they always execute in
-    // the uncross.
-    Price restPx = o.price;
-    if (o.type == OrderType::MARKET)
-    {
-      restPx = (o.side == Side::BUY) ? cfg_.maxPrice : cfg_.minPrice;
-    }
+    // allowed).
+    const bool market = o.type == OrderType::MARKET;
+    const Price restPx = market ? marketRestPrice(o.side, o.price) : o.price;
     // Everything an order carries into continuous trading it also carries
     // into an auction. The uncross prices on displayed-plus-hidden depth, so
     // an iceberg's peak was never load-bearing for price discovery -- the one
@@ -636,6 +632,10 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       return;
     }
     trackResting(o.id, o.accountId, o.stp);
+    if (market)
+    {
+      auctionMarket_.insert(o.id);
+    }
     if (o.tif == TimeInForce::GTD && static_cast<bool>(o.expiryNs))
     {
       expiry_.set(o.id, o.expiryNs);

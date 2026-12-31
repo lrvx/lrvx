@@ -246,9 +246,9 @@ MUTATIONS: list[Mutation] = [
         name="modify-holds-before-tick",
         why="resolves the order's holds before the tick-size check (shared code path with the band check)",
         file=ORDERS,
-        old="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);""",
+        old="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);""",
         new="""  rejectHoldsFor(m.id);
-  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);""",
+  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyOffTickLeavesTheHoldsIntact",
     ),
@@ -256,9 +256,9 @@ MUTATIONS: list[Mutation] = [
         name="modify-holds-before-band",
         why="resolves the order's holds before the band check -- same code change as modify-holds-before-tick, checked against the band test",
         file=ORDERS,
-        old="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);""",
+        old="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);""",
         new="""  rejectHoldsFor(m.id);
-  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);""",
+  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyOutsideTheBandLeavesTheHoldsIntact",
     ),

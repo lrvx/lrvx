@@ -334,9 +334,9 @@ MUTATIONS: list[Mutation] = [
         why="an amend to a price the book has no level for is no longer refused up front: it "
             "lifts the order off the book and then cannot put it back",
         file=ORDERS,
-        old="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+        old="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
       r != RejectReason::None)""",
-        new="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+        new="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
       r != RejectReason::None && book_.canRest(newPrice))""",
     ),
     # ---- the engine's re-entry paths --------------------------------------
@@ -522,9 +522,9 @@ MUTATIONS: list[Mutation] = [
         edits=[
             Edit(
                 file=ORDERS,
-                old="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+                old="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
       r != RejectReason::None)""",
-                new="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+                new="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
       r != RejectReason::None && book_.canRest(newPrice))""",
             ),
             Edit(

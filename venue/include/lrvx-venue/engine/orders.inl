@@ -365,6 +365,9 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   }
 
   const Price newPrice = m.newPrice.raw() != 0 ? m.newPrice : was->price;
+  // An amend that names no other price leaves a market order in an auction the
+  // market order it was; one that does makes it a limit order.
+  const bool market = newPrice == was->price && auctionMarket_.contains(m.id);
   const Quantity newLeaves =
       m.qtyMeans == AmendQty::WholeOrder ? m.newQty - was->filled : m.newQty;
   // Taking size away at the same price puts nothing new to work: it is a
@@ -399,7 +402,7 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   re.id = m.id;
   re.symbol = cfg_.id;
   re.side = was->side;
-  re.type = OrderType::LIMIT;
+  re.type = market ? OrderType::MARKET : OrderType::LIMIT;
   re.price = newPrice;
   re.quantity = newLeaves;
   re.tif = TimeInForce::GTC;
@@ -418,10 +421,17 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // The price even when the amend names none: the instrument can have been
   // retuned since the order was admitted, and size is not added at a price a
   // new order could not have.
-  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
       r != RejectReason::None)
   {
     refuse(r);
+    return;
+  }
+  // A market order waits at the edge of the band, which can have moved to where
+  // the book has no levels since it was taken.
+  if (market && !shrinks && !book_.canRest(marketRestPrice(re.side, newPrice)))
+  {
+    refuse(RejectReason::InvalidPrice);
     return;
   }
 
@@ -528,6 +538,10 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // price/qty -- a reprice-up must not leave the order under-collateralized.
   book_.cancel(m.id);
   releaseReservation(m.id);
+  if (!market)
+  {
+    auctionMarket_.erase(m.id);
+  }
 
   // Perp risk gate: a modified perp order re-enters matching HERE, not through
   // onNew, so it must run the same reduce-only cap + position-cap checks (spot:
@@ -551,6 +565,10 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   {
     // An auction accumulates without matching: the order goes back at its new
     // terms.
+    if (market)
+    {
+      re.price = marketRestPrice(re.side, newPrice);
+    }
     MatchOutcome rests;
     rests.leaves = re.quantity;
     rests.residualRests = true;

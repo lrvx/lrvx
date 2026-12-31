@@ -51,13 +51,29 @@ void MatchingEngine<Book>::expireOrders()
   }
 }
 
+// The best price anybody quotes on `side`, for whatever is priced off the book.
+// The market orders an auction has collected rest at the edge of the band, and
+// that is not a quote.
+template <class Book>
+std::optional<Price> MatchingEngine<Book>::bestQuoted(Side side) const
+{
+  const auto best = side == Side::BUY ? book_.bestBid() : book_.bestAsk();
+  if (!best || auctionMarket_.empty())
+  {
+    return best;
+  }
+  std::vector<std::pair<Price, Quantity>> quoted;
+  quotedLevels(side, quoted);
+  return quoted.empty() ? std::nullopt : std::optional<Price>{quoted.front().first};
+}
+
 // Peg price for `side` tracking `ref` (+ signed offset), tick-aligned, clamped
 // to not cross the opposite touch and to stay inside the price band.
 template <class Book>
 int64_t MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw) const
 {
-  const auto bb = book_.bestBid();
-  const auto ba = book_.bestAsk();
+  const auto bb = bestQuoted(Side::BUY);
+  const auto ba = bestQuoted(Side::SELL);
   PegBook::Market m;
   m.hasBid = bb.has_value();
   m.bidRaw = bb ? bb->raw() : 0;
