@@ -448,7 +448,11 @@ profile does not allow.
 - **Iceberg.** `visibleQuantity` shows a peak and hides the rest; the hidden
   reserve is real liquidity for matching and stays out of the public feed.
 - **Peg.** `PegRef::{Bid,Ask,Mid}` plus a signed offset; repriced at each
-  submit boundary, tick-aligned, clamped so it never crosses. The clamp steps
+  submit boundary, tick-aligned, clamped so it never crosses. The price comes
+  from the market without the order itself, and an order already at that price
+  is left alone and keeps its place in the queue. A peg with an open last-look
+  hold is not repriced: the command that resolves its last hold brings it to
+  its price. The clamp steps
   back by one tick, so an instrument that declares **no tick**
   (`tickSize == 0`) cannot carry a peg at all: it is refused at admission with
   `PegRequiresTick`. Taking it instead would put the order ON the opposite
@@ -651,7 +655,7 @@ sink.
 | `ClOrdIdWindow` | `engine/clordid_window.h` | the per-account clientOrderId dedup index in two rotating generations, and the verdict on a resend | `clOrdIdDuplicate`, one line; the reject the verdict causes |
 | `StpState` | `engine/stp.h` | self-trade-prevention modes of resting orders, the scope two accounts are compared in, the verdict on a self-matching auction pair | `runAuction` executing that verdict: decrement or cancel |
 | `ExpiryBook` | `engine/expiry.h` | GTD deadlines, and which orders are due at a given sequencer time | `expireOrders`: the book, the stop book, the holds, the events |
-| `PegBook` | `engine/pegs.h` | peg specs, the order a reprice pass walks them in, the target price for a given market | `repeg`: cancel, re-price, re-reserve, re-add, report |
+| `PegBook` | `engine/pegs.h` | peg specs, the order a reprice pass walks them in, the target price for a given market | `repeg`: pass over an order that is held or already at its price; otherwise cancel, re-price, re-reserve, re-add, report |
 | `MmpState` | `engine/mmp.h` | per-account fill windows, the breach list, the re-arm after a pull | `mmpEnforce`: `cancelAllForAccount` and `MmpTriggered` |
 | `sortedKeysOf` | `engine/sorted_keys.h` | the canonical key traversal every hash and snapshot section uses | -- |
 
@@ -705,13 +709,14 @@ So the four checkpoint functions are calls and little else. `stateHash` and
 `writeSnapshot` are a list in file order -- `clearing_.hashFunding`,
 `credit_.hashAdmission`, `stp_.hashInto`, `pegs_.hashInto`,
 `lastLook_.hashInto`, `mmp_.hashInto`, `clOrdIds_.hashInto`, and their
-`write*` twins. `applySnapshotRecord` is a branch per record that hands it to
+`write*` twins (the pegs are written after the holds, because a pegged order
+may be held whole and have no order record). `applySnapshotRecord` is a branch per record that hands it to
 whoever keeps that state (`applyComponentRestore` holds the ones that need
 nothing from the engine but a single check). `cloneForSnapshot` is one copy
 per component. Two facts a component cannot answer arrive as arguments rather
-than as a dependency: the maker-tracking flag a hold carries comes in as a
-callable (`lastLook_.hashInto(h, tracked)`), and the matcher's firm-group
-table is read through by `engine::StpState`, which is already the component
+than as a dependency: what the engine knows of each order in a hold (whether it
+is tracked, its deadline, its OCO group) comes in as a callable
+(`lastLook_.hashInto(h, legOf)`), and the matcher's firm-group table is read through by `engine::StpState`, which is already the component
 that reads it for a matching decision.
 
 What is left in the engine is the state that belongs to no component: the
@@ -940,12 +945,13 @@ with `LastLookDecision{heldId, accept}`.
   injects a `TimeTick` command through the sequenced stream (journaled, so
   replay reproduces the timeout at the same point).
 - **Cancel-while-held.** Every path that removes or reshapes an order --
-  `CancelOrder`, `ModifyOrder`, `Quote` replace, GTD expiry, OCO, peg reprice,
+  `CancelOrder`, `ModifyOrder`, `Quote` replace, GTD expiry, OCO,
   `MassCancel`/MMP/liquidation (account scope), `HaltAndCancelAll` (all) --
   deterministically resolves (rejects) the affected holds FIRST. An accept
   after the cancel is impossible (`UnknownOrder`), and reservations release
   exactly once: the held slice stays reserved until its hold resolves, then
-  either settles (accept) or is released/re-rests (reject).
+  either settles (accept) or is released/re-rests (reject). A peg reprice
+  resolves nothing: the order waits for its holds instead.
 - **FOK vs last look.** Last-look liquidity is non-firm: it never counts
   toward the FOK all-or-none precheck, and a FOK whose crossing range contains
   ANY last-look maker is rejected `FillOrKillUnfulfillable` outright -- the
@@ -1096,7 +1102,9 @@ flowchart TD
     QVAL -->|ok| HOLDS2[resolve open holds] --> LEGS[each leg through NewOrder]
     LEGS --> DEDUP
 
-    PEG[reference moves] --> HOLDS3[resolve open holds] --> FUND4[reserveFunds<br/>at the new price] --> BOOK[re-enter book]
+    PEG[reference moves] --> HOLDS3{open hold?}
+    HOLDS3 -->|yes| WAIT[wait for it to resolve]
+    HOLDS3 -->|no| FUND4[reserveFunds<br/>at the new price] --> BOOK[re-enter book]
 
     MATCH --> FR{fill-time risk<br/>perp only}
     FR -->|blocked| PULL[pull the blocked leg]
@@ -1117,7 +1125,7 @@ leg goes through that path.
 | stop trigger | yes | - | yes | yes | yes | yes | yes | - | - |
 | modify | yes | - | yes | yes | yes | yes | yes | - | yes |
 | quote (per leg) | yes, and once for the whole quote before the replace | yes | yes, and for both legs before the replace | yes | yes | yes | yes | - | yes |
-| peg reprice | - | - | yes | yes | yes | yes | yes | - | yes |
+| peg reprice | - | - | yes | yes | yes | yes | yes | - | waits |
 | auction uncross | - | - | - | yes | - | - | yes | yes | yes |
 | hold accept | - | - | - | - | - | - | - | yes | yes |
 

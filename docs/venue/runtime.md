@@ -443,14 +443,18 @@ prices cross, a pro-rata level under a position limit, a fill-or-kill order
 that would meet one of its owner's own, a one-cancels-other group (it belongs
 to one account, and a price that runs through two of its stops fires one), a
 hold refused while its aggressor is still matching or after that aggressor was
-canceled, a price between two levels of the ladder book, and a quote with a
-fault in one leg. What is reported differently: an order trimmed by
+canceled, a pegged order (it keeps its place in the queue while its price stays
+the same, and waits for its open holds instead of refusing them), a price
+between two levels of the ladder book, and a quote with a fault in one leg. What is reported differently: an order trimmed by
 self-trade prevention, and an order with open last-look holds.
 
 The records of this version carry more than those of the last one. Cancel and
 amend commands carry how the order is named (by its number or by the client's
 current name) and the name a replace brings; a checkpoint carries the current
-name of every renamed order.
+name of every renamed order. For an order held out of the book whole, the hold
+record carries its deadline, its OCO group and whether the venue still tracks
+it. `makerCumQtyAtHold` and `takerCumQtyAtHold` carry the total confirmed when
+the snapshot was written, not when the hold opened.
 
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a
@@ -489,10 +493,11 @@ A snapshot therefore carries two version numbers with different jobs. The
 stamp on every record says how to read the bytes, and a build reads one value
 of it. `SnapshotBegin.formatVersion` says what the records mean -- which
 records a snapshot of this generation is expected to contain -- and a mismatch
-there names both numbers and discards the generation. Contents version 3 is
-the current one: order and held-fill records carry the identifier the
-submitter gave the order, so an order restored from a snapshot still reports
-under the name its submitter chose.
+there names both numbers and discards the generation. Contents version 4 is
+the current one. Since version 3 order and held-fill records carry the
+identifier the submitter gave the order, so an order restored from a snapshot
+still reports under the name its submitter chose; version 4 added the two
+generations of the clientOrderId window.
 
 Snapshot contents, in canonical order (price levels best-first, FIFO within a
 level; everything else sorted by key -- the file is byte-for-byte
@@ -532,12 +537,14 @@ deterministic):
   version and uses the older records;
 - snapshot-only `Restore*` records: book orders (applied straight to the tail
   of their level, no matching pass -- a crossing restore marks the file
-  corrupt), pending stops with their current triggers, peg specs, open
-  last-look holds (both legs exactly as they were named: the hold record
-  carries the maker's and the taker's `clientOrderId` and the loader restores
-  them, so a hold that resolves after a restart reports under the names its
-  submitters chose -- and, since `stateHash` folds a non-zero one in, a loader
-  that dropped them would reject its own file), perp positions, MMP config,
+  corrupt), pending stops with their current triggers, open last-look holds
+  (both legs exactly as they were named: the hold record carries the maker's and
+  the taker's `clientOrderId` and the loader restores them, so a hold that
+  resolves after a restart reports under the names its submitters chose -- and,
+  since `stateHash` folds a non-zero one in, a loader that dropped them would
+  reject its own file; an order held whole has no order record, so its deadline
+  and OCO group are in the hold record), peg specs (after the holds, for the same
+  reason), perp positions, MMP config,
   MMP sliding-window fills
   (`RestoreMmpFills`, exact -- a maker one fill from its limit is still one
   fill from it after recovery), and the clientOrderId dedup sets in

@@ -119,8 +119,8 @@ bool MatchingEngine<Book>::applySnapshotBegin(const SnapshotBegin& b)
 
 // The records a component owns: handed to whoever keeps that state, with the
 // engine adding only the check the component cannot make for itself -- a peg
-// spec must reference a restored resting order, a clOrdId batch must fit the
-// wire array. std::nullopt means the record is not one of these.
+// spec must reference a restored order, resting or held whole, a clOrdId batch
+// must fit the wire array. std::nullopt means the record is not one of these.
 template <class Book>
 std::optional<bool> MatchingEngine<Book>::applyComponentRestore(const InboundCommand& cmd)
 {
@@ -131,7 +131,7 @@ std::optional<bool> MatchingEngine<Book>::applyComponentRestore(const InboundCom
   }
   if (const auto* r = std::get_if<RestorePeg>(&cmd))
   {
-    if (!book_.contains(r->id))
+    if (!book_.contains(r->id) && !hasHoldsFor(r->id))
     {
       return false;
     }
@@ -320,17 +320,40 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
   h.takerClientOrderId = r.takerClientOrderId;
   h.makerCumQtyAtHold = r.makerCumQtyAtHold;
   h.takerCumQtyAtHold = r.takerCumQtyAtHold;
-  lastLook_.insertRestored(h);
-  // Tracking follows the recorded live truth rather than being re-derived: a
-  // held maker stays tracked even fully off the book (see createHeld), and
-  // the flag also carries snapshots written before the matcher's own removals
-  // learned to resolve holds first. Idempotent when the maker also rests
-  // (RestoreOrder tracked it). The taker is tracked only while resting.
   // Reservations backing the legs arrive as RestoreReservation records --
   // nothing is re-derived here.
-  if (r.makerTracked)
+  if (!restoreHeldLeg(h.maker, h.makerAccount, {r.makerTracked, r.makerDueNs, r.makerOcoGroup}) ||
+      !restoreHeldLeg(h.taker, h.takerAccount, {r.takerTracked, r.takerDueNs, r.takerOcoGroup}))
   {
-    trackResting(h.maker, h.makerAccount, stpOf(h.maker));
+    return false;
+  }
+  lastLook_.insertRestored(h);
+  return true;
+}
+
+// One leg of a restored hold. Tracking follows the recorded live truth rather
+// than being re-derived: a held maker stays tracked even fully off the book (see
+// createHeld), and so does a resting order that an amend made an aggressor. An
+// order the file has already described, by its RestoreOrder or by an earlier
+// hold, has to be described the same way again.
+template <class Book>
+bool MatchingEngine<Book>::restoreHeldLeg(OrderId id, uint64_t account, const engine::HeldLeg& leg)
+{
+  if (book_.contains(id) || hasHoldsFor(id))
+  {
+    return heldLeg(id) == leg;
+  }
+  if (leg.tracked)
+  {
+    trackResting(id, account, stpOf(id));
+  }
+  if (static_cast<bool>(leg.dueNs))
+  {
+    expiry_.set(id, leg.dueNs);
+  }
+  if (leg.ocoGroup != 0)
+  {
+    oco_.link(id, account, leg.ocoGroup);
   }
   return true;
 }

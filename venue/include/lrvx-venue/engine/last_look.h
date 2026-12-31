@@ -77,6 +77,18 @@ struct Held
   Quantity takerCumQtyAtHold{};
 };
 
+// What the venue knows of one leg of a hold beyond the hold itself, for the
+// checkpoint. The deadline and the OCO group are given only for an order that is
+// off the book; while it rests, its own RestoreOrder carries them.
+struct HeldLeg
+{
+  bool tracked{false};
+  SeqNanos dueNs{};
+  uint64_t ocoGroup{0};
+
+  bool operator==(const HeldLeg&) const = default;
+};
+
 // The venue knobs a hold reads. Fetched from the host on use rather than
 // copied when the hold opens: they are live config, and a hold outlives the
 // command that opened it.
@@ -414,7 +426,7 @@ class LastLook
 
   // Deterministically resolve (reject) every open hold that references `id` as
   // maker or taker. MUST run before any path that permanently removes the order
-  // or reshapes its reservation (cancel/modify/quote-replace/expiry/OCO/peg):
+  // or reshapes its reservation (cancel/modify/quote-replace/expiry/OCO):
   // a hold left behind would let a later accept settle with no backing
   // reservation (unchecked debit -> conservation breach).
   //
@@ -543,14 +555,14 @@ class LastLook
     open_.store(held_.size(), std::memory_order_relaxed);
   }
 
-  // The holds in the state hash, in id order. `tracked(orderId)` answers the
-  // one thing a hold carries that this component cannot see: whether the
-  // maker is still in the engine's resting-order index (a held maker stays
-  // tracked even fully off the book -- see createHeld and
-  // RestoreHeld::makerTracked). Duck-typed like the Host, so the hold table
-  // stays free of the publication side.
-  template <class Tracked>
-  uint64_t hashInto(uint64_t h, Tracked&& tracked) const
+  // The holds in the state hash, in id order. `legOf(orderId)` answers with a
+  // HeldLeg, what this component cannot see: whether the order is still in the
+  // engine's resting-order index (a held maker stays tracked even fully off the
+  // book, see createHeld and RestoreHeld::makerTracked), its deadline and its
+  // OCO group. Duck-typed like the Host, so the hold table stays free of the
+  // rest of the engine.
+  template <class LegOf>
+  uint64_t hashInto(uint64_t h, LegOf&& legOf) const
   {
     for (uint64_t hid : sortedIds())
     {
@@ -600,16 +612,29 @@ class LastLook
       {
         h = mix(h, static_cast<uint64_t>(x.takerCumQtyAtHold.raw()));
       }
-      h = mix(h, tracked(x.maker) ? 1U : 0U);
+      const HeldLeg maker = legOf(x.maker);
+      const HeldLeg taker = legOf(x.taker);
+      h = mix(h, maker.tracked ? 1U : 0U);
+      // Same guard: a hold whose taker never rested and whose maker has neither
+      // a deadline nor a group hashes as before.
+      if (taker.tracked || static_cast<bool>(maker.dueNs) || static_cast<bool>(taker.dueNs) ||
+          maker.ocoGroup != 0 || taker.ocoGroup != 0)
+      {
+        h = mix(h, taker.tracked ? 1U : 0U);
+        h = mix(h, static_cast<uint64_t>(maker.dueNs.raw()));
+        h = mix(h, static_cast<uint64_t>(taker.dueNs.raw()));
+        h = mix(h, maker.ocoGroup);
+        h = mix(h, taker.ocoGroup);
+      }
     }
     return h;
   }
 
   // One RestoreHeld per open hold, id order -- the same traversal the hash
-  // folds. `tracked` as above: the recorded live truth, so recovery does not
+  // folds. `legOf` as above: the recorded live truth, so recovery does not
   // have to re-derive it.
-  template <class Tracked>
-  void writeSnapshot(Journal& out, int64_t ts, Tracked&& tracked) const
+  template <class LegOf>
+  void writeSnapshot(Journal& out, int64_t ts, LegOf&& legOf) const
   {
     for (uint64_t hid : sortedIds())
     {
@@ -619,7 +644,14 @@ class LastLook
       r.takerClientOrderId = x.takerClientOrderId;
       r.makerCumQtyAtHold = x.makerCumQtyAtHold;
       r.takerCumQtyAtHold = x.takerCumQtyAtHold;
-      r.makerTracked = tracked(x.maker);
+      const HeldLeg maker = legOf(x.maker);
+      const HeldLeg taker = legOf(x.taker);
+      r.makerTracked = maker.tracked;
+      r.takerTracked = taker.tracked;
+      r.makerDueNs = maker.dueNs;
+      r.takerDueNs = taker.dueNs;
+      r.makerOcoGroup = maker.ocoGroup;
+      r.takerOcoGroup = taker.ocoGroup;
       r.refAtHoldRaw = x.refAtHoldRaw;
       out.append(InboundCommand{r}, ts);
     }

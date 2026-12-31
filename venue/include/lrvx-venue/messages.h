@@ -766,7 +766,10 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   // STP-cancel can legally remove a maker while its hold stays open -- the
   // write side records the live truth instead of re-deriving it.
   bool makerTracked{true};
-  uint8_t pad2_[5]{};  // explicit alignment padding
+  // The same for the taker. One that never rested is not tracked; one held whole
+  // after an amend is.
+  bool takerTracked{false};
+  uint8_t pad2_[4]{};  // explicit alignment padding
   // Reference when the hold was taken; the move that last look is about is
   // measured from here. Appended -- the record grows, and this module has not
   // shipped.
@@ -775,8 +778,8 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   // after a restart reports under the names they chose.
   uint64_t makerClientOrderId{0};
   uint64_t takerClientOrderId{0};
-  // Each leg's CONFIRMED cumulative fill as of the moment this hold
-  // was taken (mirrors Held::makerCumQtyAtHold/takerCumQtyAtHold). Needed so
+  // Each leg's CONFIRMED cumulative fill as of the moment the snapshot was
+  // written (mirrors Held::makerCumQtyAtHold/takerCumQtyAtHold). Needed so
   // a hold that resolves after a restart reports the same FIX 14 (CumQty) it
   // would have without the restart, on both the reject-restore path
   // (rebuilding a maker/taker that left the book entirely) and FillRejected
@@ -784,6 +787,12 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   // uint64_t, so no new padding.
   Quantity makerCumQtyAtHold{};
   Quantity takerCumQtyAtHold{};
+  // An order held out of the book whole has no RestoreOrder, so its deadline and
+  // its OCO group are said here. Zero for an order that also rests.
+  SeqNanos makerDueNs{};
+  SeqNanos takerDueNs{};
+  uint64_t makerOcoGroup{0};
+  uint64_t takerOcoGroup{0};
 };
 
 struct RestorePosition  // one perp position (qty, average entry, posted margin)

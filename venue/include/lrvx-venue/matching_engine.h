@@ -418,6 +418,7 @@ class MatchingEngine
   void writeConfigSection(Journal& out, int64_t ts) const;
   void writeBookAndStops(Journal& out, int64_t ts) const;
   void writeBalances(Journal& out, int64_t ts) const;
+  engine::HeldLeg heldLeg(OrderId id) const;
 
   // engine/checkpoint_restore.inl
   SeqNanos expiryOf(OrderId id) const;
@@ -428,6 +429,7 @@ class MatchingEngine
   bool applyRestoreStop(const RestoreStop& r);
   bool applyRestoreBalance(const RestoreBalance& r);
   bool applyRestoreHeld(const RestoreHeld& r);
+  bool restoreHeldLeg(OrderId id, uint64_t account, const engine::HeldLeg& leg);
   bool applyRestoreReservation(const RestoreReservation& r);
   bool applyRestorePosition(const RestorePosition& r);
   bool applySnapshotEnd(const SnapshotEnd& e);
@@ -482,7 +484,7 @@ class MatchingEngine
 
   // engine/expiry_pegs.inl
   void expireOrders();
-  int64_t pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw) const;
+  int64_t pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw, OrderId self) const;
   void repeg();
   void processOco();
   void cancelOcoSibling(OrderId id);

@@ -325,6 +325,12 @@ class MatchingBook
     return asks_.begin()->first;
   }
 
+  // The best price of `side` as if the order `id` were not there.
+  std::optional<Price> bestWithout(Side side, OrderId id) const noexcept
+  {
+    return side == Side::BUY ? bestWithout(bids_, id) : bestWithout(asks_, id);
+  }
+
   // Total resting quantity a taker of `takerSide` could sweep at prices that
   // cross `limit` (or the whole opposite side when `isMarket`). Used for the
   // FOK all-or-none precheck.
@@ -388,6 +394,19 @@ class MatchingBook
     Price price{};
     std::list<RestingOrder>::iterator pos{};
   };
+
+  template <class Map>
+  static std::optional<Price> bestWithout(const Map& m, OrderId id) noexcept
+  {
+    for (const auto& [px, lst] : m)
+    {
+      if (lst.size() > 1 || lst.front().id != id)
+      {
+        return px;
+      }
+    }
+    return std::nullopt;
+  }
 
   template <class Map>
   void fillFront(Map& m, Quantity by)

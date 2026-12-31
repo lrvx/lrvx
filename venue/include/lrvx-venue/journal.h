@@ -289,6 +289,10 @@ static_assert(sizeof(QuoteLadder) ==
 // 23/24 -> 25/26: the same commands give other fills and other reports than
 // the previous build gave for them (docs/venue/runtime.md says which), so the
 // pair moves for the reason it did at 9/10, whether or not a body changed size.
+// Bodies did change as well: CancelOrder, ModifyOrder and RestoreOrder carry how
+// an order is named, and RestoreHeld carries whether the taker is tracked and,
+// for an order held whole, its deadline and its OCO group. The two totals of
+// RestoreHeld are now the ones confirmed when the snapshot was written.
 #if LRVX_SCALE_CHECKS
 inline constexpr uint8_t kRecordVersion = 26;
 #else
@@ -356,12 +360,12 @@ consteval uint64_t bodyLayoutFingerprint()
 // that did not add up during recovery. Now it stops the build here, next to
 // the version it invalidates.
 #if LRVX_SCALE_CHECKS
-static_assert(bodyLayoutFingerprint() == 0x0159e90e53c0851bULL,
+static_assert(bodyLayoutFingerprint() == 0x05a120e75b5323fbULL,
               "a journaled command struct changed size, so the on-disk layout is no longer the "
               "one kRecordVersion promises. Bump kRecordVersion, update this fingerprint, and "
               "record the change in docs/venue/runtime.md");
 #else
-static_assert(bodyLayoutFingerprint() == 0xe6bd1bd208922c4bULL,
+static_assert(bodyLayoutFingerprint() == 0xac42185f95cea6abULL,
               "a journaled command struct changed size, so the on-disk layout is no longer the "
               "one kRecordVersion promises. Bump kRecordVersion, update this fingerprint, and "
               "record the change in docs/venue/runtime.md");

@@ -294,10 +294,10 @@ const std::vector<std::string> kRecordedLayout = {
     "RestoreOrder", "RestoreOrder", "RestoreOrder", "RestoreOrder",
     "RestoreOrder", "RestoreOrder",
     "RestoreStop", "RestoreStop",            // the stop book, by order id
-    "RestorePeg",                            // pegs: must reference a restored order
     "RestoreOrderStp",                       // per-order STP modes
     "RestorePosition", "RestorePosition",    // clearing: positions and margin
     "RestoreHeld",                           // last look: the unprinted fill
+    "RestorePeg",                            // pegs: the order rests or is held whole
     "RestoreReservation", "RestoreReservation", "RestoreReservation",
     "RestoreReservation", "RestoreReservation", "RestoreReservation",
     "RestoreReservation",

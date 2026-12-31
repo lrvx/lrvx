@@ -371,6 +371,25 @@ class LadderBook
     return bestAskLevel_ < 0 ? std::nullopt : std::optional<Price>{priceOf(bestAskLevel_)};
   }
 
+  // The best price of `side` as if the order `id` were not there.
+  std::optional<Price> bestWithout(Side side, OrderId id) const noexcept
+  {
+    const int32_t best = side == Side::BUY ? bestBidLevel_ : bestAskLevel_;
+    if (best < 0)
+    {
+      return std::nullopt;
+    }
+    const Level& level = side == Side::BUY ? bidLevels_[static_cast<size_t>(best)]
+                                           : askLevels_[static_cast<size_t>(best)];
+    if (level.head != level.tail || nodes_[static_cast<size_t>(level.head)].order.id != id)
+    {
+      return priceOf(best);
+    }
+    const int32_t next = side == Side::BUY ? highestSetAtOrBelow(bidBits_, best - 1)
+                                           : lowestSetAtOrAbove(askBits_, best + 1);
+    return next < 0 ? std::nullopt : std::optional<Price>{priceOf(next)};
+  }
+
   Quantity availableWithin(Side takerSide, Price limit, bool isMarket) const noexcept
   {
     Quantity total{};
