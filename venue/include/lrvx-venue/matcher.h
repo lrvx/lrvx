@@ -11,6 +11,7 @@
 #include "lrvx-venue/event_sink.h"
 #include "lrvx-venue/messages.h"
 #include "lrvx/book/resting_order.h"
+#include "lrvx/util/base/scale_check.h"
 
 #include <algorithm>
 #include <functional>
@@ -977,7 +978,7 @@ class Matcher
         {
           if (allocable[i] > 0 && takesPart(i))
           {
-            add(i, static_cast<int64_t>(static_cast<__int128>(give) * allocable[i] / of));
+            add(i, mulDivI64(give, allocable[i], of));
           }
         }
         for (size_t i = 0; i < level.size() && left > 0; ++i)
@@ -998,7 +999,7 @@ class Matcher
               { return !own(i); });
         if (totOwn > 0)
         {
-          share(static_cast<int64_t>(static_cast<__int128>(takerRoom) * totOwn / totOthers), totOwn,
+          share(mulDivI64(takerRoom, totOwn, totOthers), totOwn,
                 own);
         }
       }
