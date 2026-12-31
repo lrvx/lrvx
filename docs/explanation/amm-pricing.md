@@ -230,6 +230,8 @@ is priced per step. Each step is bounded to the next tick-group boundary so the 
 is constant within it; a volatility accumulator updates as groups are crossed, and
 the step fee is the static fee plus an adaptive term quadratic in that accumulator.
 An empty range is crossed in one step, however many tick groups it spans.
+An exact-output swap (`amountInForOutput`, `applySwapForOutput`) goes through the
+same steps and pays the same fee in each.
 The fee resumes in the group containing the new current tick. At a downward
 crossing that tick is one less than the tick just crossed. The
 current tick and the swap timestamp come from the pool; the fee state -- the

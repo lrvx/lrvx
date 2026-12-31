@@ -110,7 +110,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
   // out-token j, without moving the pool. This is the other v3 SwapMath branch (the
   // contract rounds the price the opposite way from exact-input), the one a
   // router-style exact-output swap takes.
-  u256 amountInForOutput(std::size_t i, std::size_t j, const u256& dy) const
+  virtual u256 amountInForOutput(std::size_t i, std::size_t j, const u256& dy) const
   {
     (void)j;
     u256 sqrt = _sqrtP;
@@ -121,7 +121,7 @@ class ConcentratedLiquidityCurve : public INTokenCurve
 
   // Apply an exact-output swap: move the pool to take exactly dy of the out-token and
   // return the input spent.
-  u256 applySwapForOutput(std::size_t i, std::size_t j, const u256& dy)
+  virtual u256 applySwapForOutput(std::size_t i, std::size_t j, const u256& dy)
   {
     (void)j;
     u256 sqrt = _sqrtP;
