@@ -2,7 +2,7 @@
 code: E_SYM_002
 title: Symbol name is ambiguous
 severity: error
-since: 0.12.3
+since: 0.13.0
 ---
 
 # E_SYM_002 — Symbol name is ambiguous

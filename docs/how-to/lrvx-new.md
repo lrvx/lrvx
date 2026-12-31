@@ -44,8 +44,8 @@ not use an agent.
 
 ### `research` (default)
 
-A single-file SMA(10/30) crossover on BTCUSDT plus an optional
-backtest path. After scaffolding:
+A single-file SMA(10/30) crossover on BTCUSDT, run as a backtest. After
+scaffolding:
 
 ```bash
 cd my-strategy
@@ -53,10 +53,9 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Without a CSV the script runs the strategy against a synthetic price
-path so the round-trip is short. To run a real backtest, point the
-`<SLUG>_DATA` env var at a CSV with columns
-`timestamp_ms,price,qty,is_buyer_maker`:
+The script reads the bundled `data/btcusdt_sample.csv`, 500 one-minute bars. To
+use your own data, point the `<PREFIX>_DATA` env var at a CSV with columns
+`timestamp,open,high,low,close,volume`:
 
 ```bash
 MY_STRATEGY_DATA=/path/to/btcusdt_1m.csv python main.py
@@ -107,7 +106,7 @@ that other lrvx projects can `pip install`. Ships with:
   a `lrvx.Strategy`.
 - `pyproject.toml` — `hatchling` build, `lrvx` runtime dep, `[dev]`
   extras (`pytest`, `ruff`). Includes a `[project.entry-points."lrvx.indicators"]`
-  table so the library can be discovered alongside built-ins.
+  table, so that a program can find the indicators of every installed package.
 - `.github/workflows/ci.yml` — runs lint + tests on push (Python 3.10/3.11/3.12).
 
 ```bash

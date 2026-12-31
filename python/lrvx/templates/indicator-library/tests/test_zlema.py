@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import csv
 import math
-import os
 from pathlib import Path
 
 import pytest
 
 from __PROJECT_SLUG__ import ZLEMA
-
 
 HERE = Path(__file__).resolve().parent
 SAMPLE_CSV = HERE / "data" / "btcusdt_sample.csv"

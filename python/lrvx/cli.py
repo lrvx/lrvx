@@ -154,6 +154,9 @@ def _copy_template(template: str, dest: Path, project_name: str) -> int:
 
     def _walk(node, target: Path) -> None:
         for child in node.iterdir():
+            # pip byte-compiles the templates when it installs the package.
+            if child.name == "__pycache__" or child.name.endswith(".pyc"):
+                continue
             # Substitute placeholders in file/directory names too — the
             # indicator-library template ships its package directory as
             # `__PROJECT_SLUG__/` which becomes e.g. `my_indicators/`.
