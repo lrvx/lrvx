@@ -65,7 +65,7 @@ Load bars from a pandas DataFrame with `open`, `high`, `low`, `close`, `volume` 
 engine.load_df(df, symbol="BTCUSDT")
 ```
 
-#### `resample(symbol, target, interval)`
+#### `resample(symbol, target, interval, label='start')`
 
 Resample an already-loaded symbol into a new symbol named `target`.
 
@@ -79,10 +79,54 @@ engine.resample("BTC_1M", "BTC_1H", "1h")
 | `symbol` | `str` | Source symbol name |
 | `target` | `str` | Name of the resampled symbol |
 | `interval` | `str` | Bucket size — number plus `s`, `m`, `h` or `d` |
+| `label` | `str` | Which time a resampled bar carries: `'start'` or `'end'` of its interval |
 
 An unknown unit, a missing number, zero, a negative number and an interval longer than
-64-bit nanoseconds can hold raise `LrvxError(code="E_TIME_001")`. No symbol is added then,
-and one that is already named `target` keeps its bars.
+64-bit nanoseconds can hold raise `LrvxError(code="E_TIME_001")`. A `label` that is neither
+`'start'` nor `'end'` raises `LrvxError(code="E_VAL_002")`. No symbol is added then, and one
+that is already named `target` keeps its bars.
+
+`label` changes the `ts` of the resampled bars and nothing else. With the default, a bar
+carries the time its interval starts, but its close is known only when the interval ends. If a
+signal is computed from that close and sent to the source symbol, make the bars with
+`label="end"` and stamp the signal with their `ts`. Stamped with the start, it fills before the
+close it was computed from. This is look-ahead: the backtest trades on prices nobody knew yet.
+For example, a signal from the hour 10:00-11:00 fills on the minute bar 10:00 with `"start"`,
+and on the first minute bar at or after 11:00 with `"end"`.
+
+Hourly signals traded on the minute bars:
+
+```python
+engine.resample("BTC_1M", "BTC_1H_END", "1h", label="end")
+hour_ts = engine.ts("BTC_1H_END")
+hour_close = engine.close("BTC_1H_END")
+
+hourly = lrvx.SignalBuilder()
+held = False
+for i in range(1, len(hour_close)):
+    rising = hour_close[i] > hour_close[i - 1]
+    if rising and not held:
+        hourly.buy(int(hour_ts[i]), 1.0, "BTC_1M")
+    elif held and not rising:
+        hourly.sell(int(hour_ts[i]), 1.0, "BTC_1M")
+    held = rising
+
+hourly_stats = engine.run(hourly)
+print(hourly_stats.total_trades, hourly_stats.net_pnl)
+```
+
+- A source bar that carries its start and whose `ts` is exactly the end belongs to the next
+  interval, so the signal can fill on it. If the source was itself made with `"end"`, that bar
+  is the last one of the interval, and the signal fills at its close.
+- A market signal sent to `target` itself fills at the close of the bar it is stamped with,
+  for either label.
+- A symbol made with `"end"` can be resampled again. Each of its bars goes into the interval
+  that contains its last nanosecond, so 1m to 5m with `"end"` and then to 1h gives the same
+  hours as 1m to 1h.
+- When resampling in steps, make the intermediate bars with `"end"` too, unless their interval
+  divides the next one. A 7m bar that runs from 10:58 to 11:05 and carries its start goes into
+  the hour 10:00-11:00, and that hour then closes at a price from after 11:00.
+- Bars from `load_csv`, `load_ohlcv` and `load_df` are always taken to carry their start.
 
 ### Running
 
