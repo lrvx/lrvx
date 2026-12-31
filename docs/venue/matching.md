@@ -1154,9 +1154,10 @@ refused (`InvalidPrice`) when the band has moved to where a `LadderBook` has no
 level for it to wait at.
 
 Without a price band a market sell waits at zero. A market buy waits at the price
-it carries, which is what a ledger reserved for it; one that carries none is
-refused when a ledger has to fund it, and otherwise trades at whatever price the
-uncross clears at.
+it carries, which is what a ledger reserved for it. One that carries none, or one
+below the first level of a `LadderBook` that starts at zero, is refused when a
+ledger has to fund it, and otherwise trades at whatever price the uncross clears
+at.
 
 ## Order paths and the gates on them
 

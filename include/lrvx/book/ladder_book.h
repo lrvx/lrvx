@@ -415,6 +415,27 @@ class LadderBook
     }
   }
 
+  // The resting orders a taker of `takerSide` meets, in the order it meets them,
+  // until fn returns false.
+  template <class Fn>
+  void walkAgainst(Side takerSide, Fn&& fn) const
+  {
+    const bool buys = takerSide == Side::BUY;
+    const auto& levels = buys ? askLevels_ : bidLevels_;
+    for (int32_t l = buys ? bestAskLevel_ : bestBidLevel_; l >= 0;
+         l = buys ? lowestSetAtOrAbove(askBits_, l + 1) : highestSetAtOrBelow(bidBits_, l - 1))
+    {
+      for (int32_t i = levels[static_cast<size_t>(l)].head; i >= 0;
+           i = nodes_[static_cast<size_t>(i)].next)
+      {
+        if (!fn(nodes_[static_cast<size_t>(i)].order))
+        {
+          return;
+        }
+      }
+    }
+  }
+
   std::optional<Price> bestBid() const noexcept
   {
     return bestBidLevel_ < 0 ? std::nullopt : std::optional<Price>{priceOf(bestBidLevel_)};

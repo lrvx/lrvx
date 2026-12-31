@@ -81,6 +81,8 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
           engine::LastLook::Sweep sweep{taker, leaves};
           return resolveHoldsFor(resting, &sweep);
         });
+    matcher_.setRestingHeldHook([this](OrderId resting)
+                                { return lastLook_.heldQtyFor(resting); });
   }
 
   // An STP decrement trims a resting order in place. Freeing the reservation

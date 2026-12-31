@@ -31,7 +31,8 @@ venue.setLedger(&ledger, /*venue account*/ 999);
 
 1. **Order entry reserves.** A bid reserves quote (`limitPrice * quantity`), an
    ask reserves base. If the reservation fails the order is rejected; this is
-   the pre-trade buying-power gate.
+   the pre-trade buying-power gate. A market order is counted at `maxPrice`, or
+   at the worst price it is about to trade at when that is higher (see below).
 2. **A fill settles.** Base and quote change hands, the over-reservation (price
    improvement) is released, fees move to the venue account.
 3. **Every exit releases.** Cancel, IOC/FOK/MARKET residual, post-only
@@ -43,6 +44,24 @@ invisible to a conservation-of-total check, because the money stayed in the
 account; it is simply frozen. The fuzz therefore asserts a second property:
 after the book is drained, every account's `reserved` is zero. See
 [Verification](verification.md).
+
+The price written on a market order is not a limit: the match does not read it,
+and neither does the reservation. The match does not stop at the band either.
+With no band, or with one narrowed over orders that rest already, a market order
+can trade above `maxPrice`, so the engine looks through the orders it is about to
+meet and counts the whole quantity at the highest price among them:
+
+| Band | Offers | Market buy | Reserved | Spent |
+|---|---|---|---|---|
+| 90 to 110 | 7 at 104 | 5 | 550 | 520 |
+| 97 to 103, narrowed later | 7 at 104 | 5 | 520 | 520 |
+| none | 3 at 100, 2 at 104 | 4 | 416 | 404 |
+| none | nothing | 5 | 0 | 0, canceled |
+
+A stop is counted the same way when it triggers. A linear perp is margined at
+that price on both sides, and with no band it refuses market orders. In an
+auction a market buy is counted at the price it waits at, and one that names no
+price is refused when there is no band.
 
 Two rules keep step 3 from turning into step 2's problem:
 

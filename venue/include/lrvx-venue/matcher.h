@@ -141,6 +141,10 @@ class Matcher
       std::function<bool(OrderId resting, OrderId taker, Quantity& leaves)>;
   void setRestingHoldHook(RestingHoldHook hook) { onRestingHolds_ = std::move(hook); }
 
+  // How much of a resting order its open last-look holds have. Asks only.
+  using RestingHeldHook = std::function<Quantity(OrderId resting)>;
+  void setRestingHeldHook(RestingHeldHook hook) { onRestingHeld_ = std::move(hook); }
+
   // Called when a resting order is trimmed in place (STP decrement) with the
   // quantity before and after. The matcher does not own reservations; the
   // engine frees the part that no longer rests.
@@ -229,6 +233,70 @@ class Matcher
       return refused;
     }
     return sweep(order, book, nextTradeId, sink, priorCumQty);
+  }
+
+  // The highest price a market order sent into this book now can trade at: that
+  // of the last level a purchase gets to, or of the first one a sale meets. Zero
+  // when nothing here can trade with it.
+  Price highestPrice(const NewOrder& order, const Book& book) const
+  {
+    static thread_local PositionDeltas deltas;
+    deltas.clear();
+    Price highest{};
+    int64_t left = order.quantity.raw();
+    std::optional<Price> last;  // the level an order of its own ends the sweep at
+    book.walkAgainst(order.side, [&](const RestingOrder& m)
+                     {
+      if (last && m.price != *last)
+      {
+        return false;
+      }
+      const Quantity total = m.leaves + m.hidden;
+      if (order.stp != STPMode::None && stpScope(m.accountId) == stpScope(order.accountId))
+      {
+        if (order.stp == STPMode::CancelOldest)
+        {
+          return true;
+        }
+        // With a hold open the order first goes to the tail of its level, the
+        // held part with it, and the rest of the level trades before it.
+        const Quantity held = onRestingHeld_ ? onRestingHeld_(m.id) : Quantity{};
+        const bool ends = order.stp != STPMode::Decrement;
+        if (!ends)
+        {
+          left -= total.raw() + held.raw();
+        }
+        if (!held.isZero() && (ends || left <= 0))
+        {
+          last = m.price;
+        }
+        return last.has_value() || (!ends && left > 0);
+      }
+      int64_t takes = total.raw();
+      if (onFillLimitDry_)
+      {
+        const FillLimit lim = onFillLimitDry_(m, order, total, deltas);
+        if (lim.qty.raw() <= 0)
+        {
+          return !lim.takerBlocked;
+        }
+        if (m.lastLook && onLastLook_)
+        {
+          // A hold takes all of it and moves no position. What a peak gave up
+          // comes back if a limit pulls the order before the next one.
+          takes = m.hidden.isZero() ? takes : 0;
+        }
+        else
+        {
+          takes = lim.qty.raw();
+          deltas.add(m.accountId, m.side == Side::BUY ? takes : -takes);
+          deltas.add(order.accountId, order.side == Side::BUY ? takes : -takes);
+        }
+      }
+      highest = std::max(highest, m.price);
+      left -= takes;
+      return left > 0 && order.side == Side::BUY; });
+    return highest;
   }
 
  private:
@@ -999,6 +1067,7 @@ class Matcher
   MatchPolicy policy_;
   LastLookHook onLastLook_;
   RestingHoldHook onRestingHolds_;
+  RestingHeldHook onRestingHeld_;
   RestingReducedHook onRestingReduced_;
   FillLimitHook onFillLimit_;
   FillLimitDryHook onFillLimitDry_;

@@ -152,12 +152,24 @@ Amount MatchingEngine<Book>::imForRaw(int64_t qtyRaw, int64_t priceRaw) const
 template <class Book>
 bool MatchingEngine<Book>::reserveFunds(const NewOrder& o)
 {
-  // A market order an auction collects waits at a level of the book, and the
-  // band can reach past the last one.
-  const Price top = session_.auction() && o.type == OrderType::MARKET
-                        ? marketRestPrice(Side::BUY, o.price)
-                        : Price{};
-  return credit_.reserveFunds(o, cfg_, ledger_, top);
+  std::optional<Price> highest;
+  if (ledger_ != nullptr && o.type == OrderType::MARKET)
+  {
+    if (!session_.auction())
+    {
+      // The band does not stop a match: with none set, or one narrowed over
+      // orders that rest already, a print can be above it.
+      highest = std::max(cfg_.maxPrice, matcher_.highestPrice(o, book_));
+    }
+    else if (cfg_.maxPrice.raw() > 0 || o.price.raw() > 0)
+    {
+      // An auction trades it no higher than the level it waits at. At zero it
+      // pays any price.
+      const Price rest = marketRestPrice(Side::BUY, o.price);
+      highest = rest.raw() > 0 ? std::optional<Price>{rest} : std::nullopt;
+    }
+  }
+  return credit_.reserveFunds(o, cfg_, ledger_, highest);
 }
 
 // Deposits/withdrawals are sequenced commands, not direct Ledger calls, so

@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -271,12 +272,14 @@ class Credit
     return notional * cfg.initialMarginBps / 10000;
   }
 
-  // `top` is the highest price the order can trade at when the caller knows one
-  // below the band's; zero when it does not.
-  bool reserveFunds(const NewOrder& o, const SymbolConfig& cfg, Ledger* ledger, Price top = {})
+  // `highest` is the highest price a market order can trade at, zero when it has
+  // nothing to trade with. A caller that does not know it leaves the order to
+  // the top of the band, and with no band it is refused. The price a market
+  // order carries is not a limit: the match does not read it.
+  bool reserveFunds(const NewOrder& o, const SymbolConfig& cfg, Ledger* ledger,
+                    std::optional<Price> highest = std::nullopt)
   {
-    const auto reachable = [top](Price limit)
-    { return top.raw() > 0 && top < limit ? top : limit; };
+    const Price bound = o.type == OrderType::LIMIT ? o.price : highest.value_or(cfg.maxPrice);
     // Permission first, funding second. An external risk owner answers a
     // question the engine cannot ("is this account good for it across every
     // instrument it holds?"), so it has to be asked whether or not this engine
@@ -297,8 +300,8 @@ class Credit
       // Derivatives: reserve initial margin in quote collateral (reduce-only
       // reserves nothing -- it frees position margin instead).
       //
-      // An unpriced (market / triggered-stop) order is bounded by the price
-      // band, and for a linear perp that bound is the band's TOP on BOTH sides.
+      // An unpriced (market / triggered-stop) order is bounded from ABOVE on
+      // BOTH sides: by the band's top, or by a print the band no longer covers.
       // Nothing is delivered here: the exposure is notional, and notional --
       // hence initial margin -- grows with price whether the account is long or
       // short. Bounding a perp SELL at minPrice (which is the correct worst case
@@ -306,11 +309,10 @@ class Credit
       // with price -- see the spot branch below) under-reserves it by the whole
       // maxPrice/minPrice ratio, and consumeOrderIM then caps the position's
       // margin at that under-reserved number.
-      const int64_t limitRaw = (o.type == OrderType::LIMIT) ? o.price.raw() : reachable(cfg.maxPrice).raw();
-      // A market/stop order with no price band (limitRaw == 0) cannot be bounded
-      // for margin: reserving 0 IM would let it open a position with no
-      // collateral. Reject rather than admit an uncollateralized fill.
-      if (!o.reduceOnly && o.type != OrderType::LIMIT && limitRaw <= 0)
+      const int64_t limitRaw = bound.raw();
+      // With no price band a market/stop order is refused: the position it
+      // opens keeps the margin reserved here.
+      if (!o.reduceOnly && o.type != OrderType::LIMIT && cfg.maxPrice.raw() <= 0)
       {
         return false;
       }
@@ -329,18 +331,16 @@ class Credit
       int64_t limitRaw;
       if (o.side == Side::BUY)
       {
-        const Price px = reachable(
-            (o.type == OrderType::LIMIT || cfg.maxPrice.raw() == 0) ? o.price : cfg.maxPrice);
-        // A market/stop buy with no price band (px == 0) cannot bound its quote
-        // spend, so reserving amountOf(0) would gate nothing and let the fill
-        // drive the account's reserved balance negative. Reject it instead.
-        if (px.raw() <= 0)
+        // A market/stop buy nobody can bound: reserving nothing would gate
+        // nothing and let the fill drive the account's reserved balance
+        // negative. Reject it instead.
+        if (bound.raw() <= 0 && !highest)
         {
           return false;
         }
         asset = cfg.quoteAsset;
-        amt = notionalRaw(px.raw(), o.quantity.raw(), cfg.priceScale, cfg.qtyScale);
-        limitRaw = px.raw();
+        amt = notionalRaw(bound.raw(), o.quantity.raw(), cfg.priceScale, cfg.qtyScale);
+        limitRaw = bound.raw();
       }
       else
       {
