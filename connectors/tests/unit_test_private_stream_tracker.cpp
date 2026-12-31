@@ -324,20 +324,52 @@ TYPED_TEST(PrivateStreamTracker, AnEndedOrderStaysAsItIs)
     expectEntry(r.tracker, 7, OrderEventStatus::FILLED, 3, "V-7");
   }
   {
-    SCOPED_TRACE("canceled by the executor");
-    StreamRig<TypeParam> r;
-    r.enter(7, "V-7");
-    ASSERT_TRUE(r.tracker.onCanceled(7));
-    late(r);
-    expectEntry(r.tracker, 7, OrderEventStatus::CANCELED, 0, "V-7");
-  }
-  {
     SCOPED_TRACE("rejected");
     StreamRig<TypeParam> r;
     r.enter(7, "V-7");
     ASSERT_TRUE(r.tracker.onRejected(7, "refused"));
     late(r);
     expectEntry(r.tracker, 7, OrderEventStatus::REJECTED, 0, "V-7");
+  }
+}
+
+// ----- After the answer to a cancel -----
+
+// The answer says that the venue took the request. The order can have filled by
+// then, with the frames still on their way. The submit can be unanswered too:
+// the cancel names the order by its client id.
+TYPED_TEST(PrivateStreamTracker, FillsReachTheTrackerAfterTheAnswerToACancel)
+{
+  using Route = typename TypeParam::Route;
+  for (const bool isSubmitAnswered : {true, false})
+  {
+    for (const bool isFull : {true, false})
+    {
+      SCOPED_TRACE(std::string(isSubmitAnswered ? "submit answered" : "submit unanswered") +
+                   (isFull ? ", filled" : ", filled in part"));
+      Rig<Route> r;
+      PrivateStream<TypeParam> stream(r.registry, r.bus, &r.tracker);
+      if (!isSubmitAnswered)
+      {
+        r.answerSubmit(1, held());
+      }
+      r.ex->submitOrder(sized(r, 1, 3));
+      r.ex->cancelOrder(1);
+      expectEntry(r.tracker, 1, OrderEventStatus::CANCELED, 0, isSubmitAnswered ? "EX-1" : "");
+
+      stream.send(TypeParam::fillFrame("EX-1", "1", 1, 1, 3));
+      expectEntry(r.tracker, 1, OrderEventStatus::CANCELED, 1, "EX-1");
+      stream.send(isFull ? TypeParam::fillFrame("EX-1", "1", 2, 3, 3)
+                         : TypeParam::endFrame("EX-1", "1", OrderEventStatus::CANCELED));
+
+      const auto end = isFull ? OrderEventStatus::FILLED : OrderEventStatus::CANCELED;
+      expectEntry(r.tracker, 1, end, isFull ? 3 : 1, "EX-1");
+      if (!isSubmitAnswered)
+      {
+        ASSERT_TRUE(r.venue.answerHeld(answer(Route::accepted("EX-1"))));
+        expectEntry(r.tracker, 1, end, isFull ? 3 : 1, "EX-1");
+      }
+    }
   }
 }
 
@@ -414,6 +446,20 @@ TEST(PrivateStreamTrackerBybit, FramesAfterAReplaceReachTheReplacement)
     EXPECT_EQ(r.tracker.getStatus(1), OrderEventStatus::REPLACED);
     EXPECT_DOUBLE_EQ(r.tracker.get(1)->filled.toDouble(), 1);
   }
+}
+
+// Bitget cancels the first order, and what it had filled can come after the
+// answer.
+TEST(PrivateStreamTrackerBitget, FillsOfTheOldOrderReachItAfterTheAnswer)
+{
+  ReplaceRig<BitgetStream> r(3, 2, 3);
+  r.accept("EX-2");
+
+  r.send({BitgetStream::fillFrame("EX-1", "1", 1, 1, 3),
+          BitgetStream::endFrame("EX-1", "1", OrderEventStatus::CANCELED)});
+
+  expectEntry(r.tracker, 1, OrderEventStatus::REPLACED, 1, "EX-1");
+  expectEntry(r.tracker, 2, OrderEventStatus::SUBMITTED, 0, "EX-2");
 }
 
 // ----- Before the answer to a replace -----

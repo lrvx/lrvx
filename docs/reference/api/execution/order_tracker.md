@@ -108,9 +108,9 @@ An order is considered terminal when status is one of:
 - `CANCELED` — canceled by user or system
 - `REJECTED` — rejected by exchange
 - `EXPIRED` — time-in-force expired
-- `REPLACED` — superseded by an amendment; `onReplaced()` writes it on the old order, which will never report again
+- `REPLACED` — superseded by an amendment; `onReplaced()` writes it on the old order
 
-Terminal orders cannot be modified. Methods return `false` when attempting to modify terminal orders.
+Terminal orders cannot be modified. Methods return `false` when attempting to modify terminal orders. Only `onVenueEvent()` still changes an order that was closed by the answer to a cancel or a replace: see [Events after the answer](#events-after-the-answer).
 
 ## Replacing an order
 
@@ -143,6 +143,16 @@ A venue that places a new order can report it before it answers the request:
 At step 2 the tracker has no order 2. Call `onPendingReplace(2)` before the request is sent, and the tracker keeps the report until the answer. `onReplaced(1, order2, ...)` then enters order 2 with 1 filled. If the venue refuses the request, call `onReplaceRejected(2)`: the report is dropped, and order 1 is as it was.
 
 Each `onPendingReplace()` ends with one `onReplaced()` or one `onReplaceRejected()`. A venue that changes the order itself (`onAmended`) does not need them.
+
+### Events after the answer
+
+The answer to a cancel says that the venue took the request. What the order filled before that can come later:
+
+1. order 1 of size 3 is canceled, the venue takes the request, and `onCanceled(1)` closes the order with 0 filled;
+2. the private stream reports a fill of 1: the order stays `CANCELED`, now with 1 filled;
+3. the private stream reports the end of the order. If it says `FILLED` with 3 filled, the order was filled before the cancel reached it, and the tracker says so too.
+
+An order that was replaced takes such fills in the same way and stays `REPLACED`. After the end that the venue gave the order, and after `REJECTED`, nothing changes any more.
 
 ## Late answers
 

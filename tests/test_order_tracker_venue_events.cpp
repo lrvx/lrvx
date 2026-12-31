@@ -244,6 +244,129 @@ TEST(OrderTrackerVenueEvents, NothingComesAfterTheEnd)
   }
 }
 
+// The answer to a cancel says that the venue took the request. What the order
+// filled before that can come after it.
+TEST(OrderTrackerVenueEvents, WhatFilledBeforeACancelCountsAfterItsAnswer)
+{
+  const std::pair<Status, bool (OrderTracker::*)(OrderId)> closings[] = {
+      {Status::CANCELED, &OrderTracker::onCanceled}, {Status::EXPIRED, &OrderTracker::onExpired}};
+  for (const auto& [closed, close] : closings)
+  {
+    for (const Status end : kEnds)
+    {
+      SCOPED_TRACE(name(closed) + ", then " + name(end));
+      OrderTracker tracker;
+      ASSERT_TRUE(tracker.onSubmitted(makeOrder(1), "ex-1"));
+      ASSERT_TRUE((tracker.*close)(1));
+
+      // A fill does not open the order again.
+      tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.3), "ex-1", 1);
+      expectOrder(tracker, 1, closed, 0.3, "ex-1");
+      tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.4), "ex-1", 1);
+      expectOrder(tracker, 1, closed, 0.4, "ex-1");
+
+      tracker.onVenueEvent(said(end, 0.5), "ex-1", 1);
+      expectOrder(tracker, 1, end, 0.5, "ex-1");
+      tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.8), "ex-1", 1);
+      expectOrder(tracker, 1, end, 0.5, "ex-1");
+    }
+  }
+}
+
+TEST(OrderTrackerVenueEvents, WhatFilledBeforeAReplaceCountsOnTheOldOrder)
+{
+  for (const Status end : kEnds)
+  {
+    SCOPED_TRACE(name(end));
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1), "ex-1"));
+    ASSERT_TRUE(tracker.onReplaced(1, makeOrder(2), "ex-2"));
+
+    tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.3), "ex-1", 1);
+    expectOrder(tracker, 1, Status::REPLACED, 0.3, "ex-1");
+    tracker.onVenueEvent(said(end, 0.5), "ex-1", 1);
+    expectOrder(tracker, 1, Status::REPLACED, 0.5, "ex-1");
+    tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.8), "ex-1", 1);
+    expectOrder(tracker, 1, Status::REPLACED, 0.5, "ex-1");
+
+    expectOrder(tracker, 2, Status::SUBMITTED, 0, "ex-2");
+  }
+}
+
+TEST(OrderTrackerVenueEvents, WhatFilledBeforeACancelCountsAfterAnAmend)
+{
+  for (const OrderId newId : {OrderId{1}, OrderId{2}})
+  {
+    SCOPED_TRACE("id " + std::to_string(newId));
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1), "ex-1"));
+    ASSERT_TRUE(tracker.onCanceled(1));
+    ASSERT_TRUE(tracker.onAmended(1, makeOrder(newId, 3.0), ""));
+
+    tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 1), "ex-1", 1);
+    expectOrder(tracker, newId, Status::CANCELED, 1, "ex-1");
+    tracker.onVenueEvent(said(Status::FILLED, 3), "ex-1", 1);
+    expectOrder(tracker, newId, Status::FILLED, 3, "ex-1");
+  }
+}
+
+// The cancel or the replace named the order by its client id, and the answer to
+// the submit is still on its way.
+TEST(OrderTrackerVenueEvents, AClosedOrderWithoutAVenueIdGetsTheOneOfItsFirstEvent)
+{
+  for (const bool isReplaced : {false, true})
+  {
+    SCOPED_TRACE(isReplaced ? "replaced" : "canceled");
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1), ""));
+    ASSERT_TRUE(isReplaced ? tracker.onReplaced(1, makeOrder(2), "ex-2") : tracker.onCanceled(1));
+
+    tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.3), "ex-1", 1);
+
+    expectOrder(tracker, 1, isReplaced ? Status::REPLACED : Status::CANCELED, 0.3, "ex-1");
+    EXPECT_EQ(tracker.findLocalIdByExchangeOrderId("ex-1"), std::optional<OrderId>(1));
+  }
+}
+
+// Order 1 is canceled while its replacement under the same id is on its way. The
+// event is about the one or the other, and the answer tells which.
+TEST(OrderTrackerVenueEvents, AnEventOfAClosedOrderOrOfItsReplacementIsKept)
+{
+  for (const bool isReplaced : {true, false})
+  {
+    SCOPED_TRACE(isReplaced ? "replaced" : "refused");
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1), ""));
+    tracker.onPendingReplace(1);
+    ASSERT_TRUE(tracker.onCanceled(1));
+    tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.5), "ex-x", 1);
+
+    if (isReplaced)
+    {
+      ASSERT_TRUE(tracker.onReplaced(1, makeOrder(1, 3.0), "ex-x"));
+      expectOrder(tracker, 1, Status::PARTIALLY_FILLED, 0.5, "ex-x");
+    }
+    else
+    {
+      tracker.onReplaceRejected(1);
+      expectOrder(tracker, 1, Status::CANCELED, 0.5, "ex-x");
+    }
+  }
+}
+
+TEST(OrderTrackerVenueEvents, ARejectedOrderStaysAsItIs)
+{
+  for (const Status later : {Status::PARTIALLY_FILLED, Status::FILLED, Status::CANCELED})
+  {
+    SCOPED_TRACE(name(later));
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1), "ex-1"));
+    ASSERT_TRUE(tracker.onRejected(1, "refused"));
+    tracker.onVenueEvent(said(later, 0.5), "ex-1", 1);
+    expectOrder(tracker, 1, Status::REJECTED, 0, "ex-1");
+  }
+}
+
 // FILLED can be the count of this process: after onFilled(), or after an amend
 // to what the order has filled.
 TEST(OrderTrackerVenueEvents, AnOrderFullByTheCountIsStillOpenToTheVenue)

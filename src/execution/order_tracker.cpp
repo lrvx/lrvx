@@ -387,8 +387,11 @@ bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_vie
   state.filled = known ? known->filled : Quantity{};
   // The venue can answer after the end of the order.
   state.isEndedByVenue = known && known->isEndedByVenue;
-  const bool isOver = known && (known->isEndedByVenue || known->status == OrderEventStatus::CANCELED ||
-                                known->status == OrderEventStatus::EXPIRED);
+  // The answer to a cancel ends an amended order, but not the one that a replace
+  // puts in its place.
+  const bool isOver = known && (known->isEndedByVenue ||
+                                (inPlace && (known->status == OrderEventStatus::CANCELED ||
+                                             known->status == OrderEventStatus::EXPIRED)));
   state.status = isOver ? known->status : openStatus(state.filled, newOrder.quantity);
   state.lastUpdate = now();
   if (inserted || !keepsId)
@@ -447,8 +450,11 @@ OrderTracker::Entry* OrderTracker::findVenueOrderLocked(const OrderEvent& ev,
   {
     return nullptr;
   }
+  // A closed order can be without its exchange id too: the cancel named it by its
+  // client id.
   if (const auto it = _orders.find(*clientId);
-      it != _orders.end() && !it->second.isTerminal() && it->second.exchangeOrderId.empty())
+      it != _orders.end() && it->second.exchangeOrderId.empty() &&
+      it->second.status != OrderEventStatus::REJECTED)
   {
     auto& state = it->second;
     state.exchangeOrderId = std::string(exchangeOrderId);
@@ -486,8 +492,9 @@ void OrderTracker::onVenueEvent(const OrderEvent& ev, std::string_view exchangeO
   {
     return;
   }
-  // FILLED by the count alone does not close the order to the venue.
-  if (state->isTerminal() && (state->isEndedByVenue || state->status != OrderEventStatus::FILLED))
+  // Neither the count of the fills nor the answer to a cancel or a replace is
+  // the last word: what the order filled before can still come.
+  if (state->isEndedByVenue || state->status == OrderEventStatus::REJECTED)
   {
     return;
   }
@@ -498,7 +505,12 @@ void OrderTracker::onVenueEvent(const OrderEvent& ev, std::string_view exchangeO
     return;
   }
   state->filled = filled;
-  state->status = ev.status;
+  const bool isClosedByAnswer = state->status == OrderEventStatus::CANCELED ||
+                                state->status == OrderEventStatus::EXPIRED;
+  if (state->status != OrderEventStatus::REPLACED && (ends || !isClosedByAnswer))
+  {
+    state->status = ev.status;
+  }
   state->isEndedByVenue = ends;
   state->lastUpdate = now();
 

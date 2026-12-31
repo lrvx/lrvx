@@ -115,7 +115,7 @@ The questions stop when the private stream reports the order or it is cancelled.
 
 `setLostOrderTiming()` on either executor changes these times.
 
-**Give the tracker to the connector as well as to the executor.** `BybitExchangeConnector::setOrderTracker()` and `BitgetExchangeConnector::setOrderTracker()`, called before `start()`, let the private stream record fills and ends of orders, also those that come before the answer to a submit or a replace:
+**Give the tracker to the connector as well as to the executor.** `BybitExchangeConnector::setOrderTracker()` and `BitgetExchangeConnector::setOrderTracker()`, called before `start()`, let the private stream record fills and ends of orders, whether they come before the answer to a request or after it:
 
 ```cpp
 OrderTracker tracker;

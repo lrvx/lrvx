@@ -28,9 +28,9 @@ struct OrderState
   TimePoint lastUpdate{};
 
   /// REPLACED belongs here: onReplaced() writes it on the superseded order,
-  /// which by definition will never report again. Leaving it out kept every
-  /// amended order "active" for the life of the process, so activeOrderCount()
-  /// counted dead orders and pruneTerminal() could not reclaim them.
+  /// which works no longer. Leaving it out kept every amended order "active" for
+  /// the life of the process, so activeOrderCount() counted dead orders and
+  /// pruneTerminal() could not reclaim them.
   bool isTerminal() const noexcept
   {
     return status == OrderEventStatus::FILLED || status == OrderEventStatus::CANCELED ||
@@ -102,7 +102,13 @@ class OrderTracker
   /// order is the one with `exchangeOrderId`, or else the one with `clientId`
   /// that has no exchange order id yet and gets this one; `clientId` is the id
   /// this process gave the order, absent when it was placed elsewhere. Nothing
-  /// changes for any other order, or for one that is over.
+  /// changes for any other order, for one that was rejected, or after the end that
+  /// the venue gave the order.
+  ///
+  /// A cancel or a replace closes the order here when the venue takes the
+  /// request, and what it had filled by then can come later. Such fills count,
+  /// and do not open the order again. The end that the venue gives it takes the
+  /// place of CANCELED and EXPIRED; REPLACED stays.
   ///
   /// `ev.order.filledQuantity` is all that the order has filled, `ev.fillQty`
   /// what is new, used when the total is zero. The order is over when the venue
