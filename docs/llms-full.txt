@@ -2102,7 +2102,7 @@ PYTHONPATH=build/python python3 docs/examples/python_multi_symbol.py
 Connects to Binance public WebSocket via `ccxt.pro`, streams BTC/USDT trades in real time, and runs an SMA crossover strategy. No API key required.
 
 ```
-pip install ccxt
+pip install "ccxt>=4.4.100"
 cd /path/to/lrvx
 PYTHONPATH=build/python python3 docs/examples/python_ccxt_live.py
 ```
@@ -2174,6 +2174,7 @@ Solve specific problems. Assumes you know the basics.
 | [Strategy classes](strategy-classes.md) | Structure strategy code idiomatically |
 | [Strategy hot-reload](strategy-hot-reload.md) | Swap a strategy at runtime without dropping connections |
 | [CCXT adapter](ccxt-adapter.md) | Connect to an exchange via the CCXT bridge |
+| [Stops on each CCXT exchange](ccxt-stops.md) | Which exchange takes which stop and take-profit, and why one is refused |
 
 ## Backtesting and analysis
 

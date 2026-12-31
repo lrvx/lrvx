@@ -112,9 +112,10 @@ CLIENT_ID_FORMS = {
     **dict.fromkeys((
         "binance", "binanceus", "binancecoinm", "binanceusdm", "bybit", "bybiteu", "bybitid",
         "okx", "okxus", "myokx", "bitget", "kucoin", "kucoinfutures", "kraken", "krakenfutures",
-        "coinbase", "phemex", "whitebit", "htx"), r"lx[0-9a-f]{16}"),
+        "coinbase", "coinbaseadvanced", "phemex", "whitebit", "htx", "huobi"), r"lx[0-9a-f]{16}"),
     "gate": r"t-lx[0-9a-f]{16}",
     "gateeu": r"t-lx[0-9a-f]{16}",
+    "gateio": r"t-lx[0-9a-f]{16}",
     "hyperliquid": r"0x[0-9a-f]{32}",
 }
 
@@ -127,6 +128,20 @@ def without_client_id(params, exchange_id="binance"):
     assert isinstance(client_id, str), f"no clientOrderId in {params}"
     assert re.fullmatch(CLIENT_ID_FORMS[exchange_id], client_id), client_id
     return rest
+
+
+_TRIGGERS = ("triggerPrice", "stopPrice", "stopLossPrice", "takeProfitPrice")
+_TRAILS = ("trailingPercent", "trailingAmount")
+
+
+def kind_of(type_, params):
+    """What ccxt makes of an order: "trailing", "trigger", or None for one that
+    does not wait for a price."""
+    if type_.startswith("trailing") or any(params.get(key) for key in _TRAILS):
+        return "trailing"
+    if type_.startswith(("stop", "take_profit")) or any(params.get(key) for key in _TRIGGERS):
+        return "trigger"
+    return None
 
 
 class _Subscription:
@@ -164,6 +179,9 @@ class FakeOrderExchange:
         self.on_watch_orders = None
         # What fetch_positions answers, as unified ccxt position dicts.
         self.positions = []
+        # The last price of every symbol, and the symbols it was asked for.
+        self.last = 100.0
+        self.tickers = []
         # Applied to an order while edit_order runs: {"fill": (qty, price)}
         # fills that much of it, {"replace": True} answers under a new id.
         self.on_edit = {}
@@ -171,6 +189,16 @@ class FakeOrderExchange:
         self._queues = {}
         self._subscriptions = {}
         self._unheard = []
+
+    def handle_option_and_params(self, params, method, name, default=None):
+        """ccxt looks in the order, in the options of the method, in all of them."""
+        names = (name, f"default{name[0].upper()}{name[1:]}")
+        options = getattr(self, "options", None) or {}
+        for said in (params, options.get(method) or {}, options):
+            for key in names:
+                if said.get(key) is not None:
+                    return [said[key], {k: v for k, v in params.items() if k not in names}]
+        return [default, params]
 
     def _queue(self, name):
         if name == "orders":
@@ -261,6 +289,10 @@ class FakeOrderExchange:
     async def fetch_positions(self):
         return [dict(p) for p in self.positions]
 
+    async def fetch_ticker(self, sym, params=None):
+        self.tickers.append(sym)
+        return {"symbol": sym, "last": self.last}
+
     async def close(self):
         pass
 
@@ -273,9 +305,6 @@ class FakeOrderExchange:
                  "average": None, "timestamp": 1_700_000_000_000 + len(self.orders)}
         self.orders[oid] = order
         self.calls.append(("create", oid, sym, type_, side, qty, price))
-        if type_ == "market" and self.fill_market_at is not None:
-            order.update(status="closed", filled=qty, remaining=0.0,
-                         average=self.fill_market_at)
         return dict(order)
 
     def _note(self, call, oid, params):
@@ -283,6 +312,12 @@ class FakeOrderExchange:
 
     def _create(self, params, *order):
         answer = self._place(*order)
+        _, type_, _, qty, _ = order
+        placed = self.orders.get(answer.get("id"))
+        if (type_ == "market" and self.fill_market_at is not None and placed
+                and not kind_of(type_, params[0] if params else {})):
+            answer.update(status="closed", filled=qty, remaining=0.0, average=self.fill_market_at)
+            placed.update(answer)
         self._note("create", answer.get("id"), params)
         return answer
 
@@ -428,8 +463,10 @@ class ListingExchange(FakeOrderExchange):
         self.answer_without_id = {"id": None}
         # (params, order) of the placements that did not get here.
         self.lost = []
-        # Requests that wait for `release`: "create", "cancel", "list".
+        # Requests that wait for `release`: "create", "cancel", "edit", "list".
         self.hold = set()
+        # The error an edit is answered with.
+        self.fail_edit = None
         self._held = []
         # What the orders stream says of every order instead of the truth.
         self.stream_says = {}
@@ -446,6 +483,8 @@ class ListingExchange(FakeOrderExchange):
         self.apart = {"trigger": False, "trailing": False}
         # symbol -> the step of the sizes and of the prices.
         self.steps = {}
+        # The ids of the trailing orders placed here.
+        self.trailing = set()
 
     # Placements.
     def _create(self, params, sym, type_, side, qty, price):
@@ -457,6 +496,8 @@ class ListingExchange(FakeOrderExchange):
         qty = float(self.amount_to_precision(sym, qty))
         price = None if price is None else float(self.price_to_precision(sym, price))
         oid = super()._create(params, sym, type_, side, qty, price)["id"]
+        if kind_of(type_, params[0] if params else {}) == "trailing":
+            self.trailing.add(oid)
         self.orders[oid].update(timestamp=int(time.time() * 1000),
                                 clientOrderId=self.name_of(params[0] if params else {}),
                                 **self.triggers_of(params[0] if params else {}))
@@ -468,7 +509,7 @@ class ListingExchange(FakeOrderExchange):
 
     def triggers_of(self, params):
         """What ccxt says of the trigger prices of an order placed with these params."""
-        price = params.get("triggerPrice", params.get("stopPrice"))
+        price = next((params[key] for key in _TRIGGERS if params.get(key)), None)
         return {"triggerPrice": price, "stopPrice": price,
                 **{key: params.get(key) for key in ("stopLossPrice", "takeProfitPrice")}}
 
@@ -577,13 +618,15 @@ class ListingExchange(FakeOrderExchange):
     def _is_shown(self, name, symbol, params, order):
         asked = next((kind for kind in ("trailing", "trigger") if (params or {}).get(kind)), None)
         return (order["status"] in _LISTS[name] and symbol in (None, order["symbol"])
-                and self._kind_apart(order["type"]) == asked)
+                and self._kind_apart(order) == asked)
 
-    def _kind_apart(self, type_):
-        """The parameter that asks for the list of the orders of this type."""
-        if type_ == "trailing_stop_market" and self.apart["trailing"]:
+    def _kind_apart(self, order):
+        """The parameter that asks for the list this order is in."""
+        kind = ("trailing" if order["id"] in self.trailing
+                else kind_of(order["type"] or "", order))
+        if kind == "trailing" and self.apart["trailing"]:
             return "trailing"
-        return "trigger" if self.apart["trigger"] and type_ not in ("market", "limit") else None
+        return "trigger" if kind and self.apart["trigger"] else None
 
     def feature_value(self, symbol, method=None, param=None, default=None):
         value = self.apart.get(param)
@@ -593,25 +636,36 @@ class ListingExchange(FakeOrderExchange):
 # Where ccxt 4.6.0 has the conditional orders of an exchange apart from the
 # others, and needs a parameter to cancel one or to ask about it.
 _APART_ANYWHERE = frozenset({"okx", "okxus", "myokx", "gate", "gateeu", "bitget", "deepcoin", "woo",
-                             "woofipro", "modetrade", "derive"})
-_APART_ON_CONTRACTS = frozenset({"binance", "binanceusdm", "binancecoinm", "blofin", "htx", "mexc",
-                                 "weex", "xt"})
-_APART_ON_SPOT = frozenset({"kucoin", "poloniex", "bybit", "bybiteu", "bybitid"})
+                             "woofipro", "modetrade", "derive", "dydx", "nado", "okcoin",
+                             "pacifica"})
+_APART_ON_CONTRACTS = frozenset({"binance", "binanceusdm", "binancecoinm", "blofin", "bydfi",
+                                 "hashkey", "htx", "mexc", "weex", "xt"})
+_APART_ON_SPOT = frozenset({"exmo", "kucoin", "poloniex", "bybit", "bybiteu", "bybitid"})
 # Those of them that cannot be asked about a conditional order.
-_NOT_ASKED = frozenset({"blofin", "deepcoin", "derive", "mexc", "weex", "bitget"})
+_NOT_ASKED = frozenset({"bitget", "blofin", "deepcoin", "derive", "dydx", "exmo", "mexc", "nado",
+                        "pacifica", "weex"})
 _STREAM_APART = frozenset({"okx", "okxus", "myokx", "bitget", "blofin", "gate", "gateeu", "kucoin",
                            "kucoinfutures", "modetrade", "woo", "woofipro"})
+
+
+_FLAGS = ("trigger", "trailing", "stopLossTakeProfit")
+# What the exchanges were called in a ccxt before 4.5.60.
+_OLD_NAMES = {"gateio": "gate", "huobi": "htx", "coinbaseadvanced": "coinbase"}
 
 
 def flag_of(exchange_id, symbol, type_):
     """The parameter that names the place of a conditional order, None where it
     is among the others."""
+    exchange_id = _OLD_NAMES.get(exchange_id, exchange_id)
     spot = ":" not in symbol
     if exchange_id not in _APART_ANYWHERE | (_APART_ON_SPOT if spot else _APART_ON_CONTRACTS):
         return None
     trailing_apart = exchange_id in ("okx", "okxus", "myokx") or (
         exchange_id in ("bitget", "htx", "xt") and not spot)
-    return "trailing" if type_ == "trailing_stop_market" and trailing_apart else "trigger"
+    if type_ == "trailing_stop_market" and trailing_apart:
+        return "trailing"
+    # The orders with a stopLossPrice or a takeProfitPrice.
+    return "stopLossTakeProfit" if exchange_id == "htx" else "trigger"
 
 
 def can_be_asked(exchange_id, symbol, type_):
@@ -721,7 +775,7 @@ _SAME_ORDER = _Speech(
     info=_bybit_info, usual_info=_bybit_info, same_id=True)
 _SPEECH = {
     **dict.fromkeys(("binance", "binanceusdm", "binancecoinm"), _BINANCE),
-    **dict.fromkeys(("okx", "okxus", "myokx"), _OKX),
+    **dict.fromkeys(("okx", "okxus", "myokx", "okcoin"), _OKX),
     **dict.fromkeys(("gate", "gateeu"), _GATE),
     "bitget": _Speech(
         fired="triggered", done="executed", failed="fail_execute",
@@ -779,12 +833,22 @@ class ConditionalExchange(ListingExchange):
 
     def _create(self, params, sym, type_, side, qty, price):
         placed = super()._create(params, sym, type_, side, qty, price)
-        if placed is None or not type_.startswith(("stop", "take_profit", "trailing")):
+        kind = kind_of(type_, params[0] if params else {})
+        if placed is None or kind is None:
             return placed
         oid = placed["id"]
-        self.waiting[oid] = [flag_of(self.exchange_id, sym, type_), "live"]
-        self.orders[oid]["type"] = "market" if price is None else "limit"
+        self.waiting[oid] = [self._place_of(sym, kind, params[0] if params else {}), "live"]
+        # The price of a market order is only what its slippage is counted from.
+        self.orders[oid]["type"] = "market" if price is None or type_ == "market" else "limit"
         return self._bare(oid) if self.speech is not _BINANCE else self.says(oid)
+
+    def _place_of(self, sym, kind, params):
+        flag = flag_of(self.exchange_id, sym,
+                       "trailing_stop_market" if kind == "trailing" else "stop_market")
+        if flag == "stopLossTakeProfit" and not (
+                params.get("stopLossPrice") or params.get("takeProfitPrice")):
+            return "trigger"
+        return flag
 
     def _bare(self, oid):
         order = self.orders[oid]
@@ -871,10 +935,12 @@ class ConditionalExchange(ListingExchange):
         self.orders[oid]["status"] = "canceled"
 
     def _look_up(self, call, oid, params):
-        flags = [flag for flag in ("trigger", "trailing") if flag in (params or {})]
+        flags = [flag for flag in _FLAGS if flag in (params or {})]
         order = super()._look_up(call, oid, params)
         known = {flag_of(self.exchange_id, order["symbol"], t)
                  for t in ("stop_market", "trailing_stop_market")}
+        if "stopLossTakeProfit" in known:
+            known.add("trigger")
         if call == "fetch" and self.exchange_id in _NOT_ASKED:
             known = {None}
         if set(flags) - known:
@@ -894,7 +960,7 @@ class ConditionalExchange(ListingExchange):
             answer = await super().cancel_order(oid, sym, params)
         except OrderNotFound:
             # Bitget does not call it an error.
-            if self.exchange_id == "bitget" and (params or {}).keys() & {"trigger", "trailing"}:
+            if self.exchange_id == "bitget" and (params or {}).keys() & set(_FLAGS):
                 return dict(self.not_cancelled)
             raise
         if self.is_conditional(oid):
@@ -911,6 +977,9 @@ class ConditionalExchange(ListingExchange):
 
     async def edit_order(self, oid, *order):
         answer = await super().edit_order(oid, *order)
+        await self._wait("edit")
+        if self.fail_edit is not None:
+            raise self.fail_edit
         return self._bare(oid) if self.speech.bare else answer
 
     def asked(self, *calls):

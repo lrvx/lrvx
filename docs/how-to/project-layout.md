@@ -27,7 +27,7 @@ my-project/
 ├── main.py              # entry point: loads config, wires strategy + broker
 ├── config.py            # config loader (typed)
 ├── config.toml.example  # template config — copy to config.toml
-├── requirements.txt     # lrvx + ccxt[pro]
+├── requirements.txt     # lrvx + ccxt
 ├── .gitignore
 └── README.md
 ```

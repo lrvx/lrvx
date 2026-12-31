@@ -45,7 +45,8 @@ class Exchange:
 
 
 sys.modules["ccxt"] = types.ModuleType("ccxt")
-sys.modules["ccxt"].pro = sys.modules["ccxt.pro"] = types.SimpleNamespace(binance=Exchange)
+sys.modules["ccxt"].pro = sys.modules["ccxt.pro"] = types.SimpleNamespace(
+    binance=Exchange, bybit=Exchange)
 
 
 def strategy_bought_and_sold():
@@ -62,7 +63,7 @@ def stop_has_the_extra_parameter():
                 self.sent = self.stop_market("sell", trade.price - 1, 0.001)
 
     async def one_stop():
-        async with BybitBroker("binance") as broker:
+        async with BybitBroker("bybit") as broker:
             broker.add_strategy(Stop([await broker.add_symbol("BTC/USDT")]))
             await broker.run(streams=("trades",))
 
@@ -71,7 +72,7 @@ def stop_has_the_extra_parameter():
     except asyncio.CancelledError:
         pass
     kind, side, params = Exchange.orders[-1]
-    assert (kind, params["triggerBy"]) == ("stop_market", "MarkPrice")
+    assert (kind, params["triggerDirection"], params["triggerBy"]) == ("market", "below", "MarkPrice")
 
 
 # The page: "blocks until cancelled". The stand-in cancels at its end.

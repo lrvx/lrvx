@@ -11,6 +11,7 @@ Solve specific problems. Assumes you know the basics.
 | [Strategy classes](strategy-classes.md) | Structure strategy code idiomatically |
 | [Strategy hot-reload](strategy-hot-reload.md) | Swap a strategy at runtime without dropping connections |
 | [CCXT adapter](ccxt-adapter.md) | Connect to an exchange via the CCXT bridge |
+| [Stops on each CCXT exchange](ccxt-stops.md) | Which exchange takes which stop and take-profit, and why one is refused |
 
 ## Backtesting and analysis
 
