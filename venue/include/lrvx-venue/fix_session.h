@@ -594,7 +594,7 @@ class FixConnection
   // frame here, because its registry carries fully-framed WS bytes.
   using WireWrap = std::function<std::vector<uint8_t>(const uint8_t*, size_t)>;
   // Wire-negotiated cancel-on-disconnect (Logon tag 20003): the gateway
-  // applies the value to the live session + DisconnectCanceller.
+  // applies the value to the live session.
   using CodListener = std::function<void(bool)>;
 
   // `writer` is what registry.attach(..., held = true) returned for `account`.

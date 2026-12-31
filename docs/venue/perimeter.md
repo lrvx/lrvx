@@ -84,12 +84,18 @@ connection and the process keeps running.
     order, and why a SESSION refused a frame is not a property of any order.
     Without a reject encoder the refusal still arrives, just without the wait.
 
+    A refused cancel or replace is answered as what it is: `CancelRejected`,
+    on FIX `35=9` naming the request in `11` and the order in `41`. The order
+    itself keeps working, and an execution report with `39=8` would tell the
+    client that it does not.
+
     A ban is also announced on the venue's own side, once per ban, through
     `GatewaySession::setBanObserver` (default: a `WARN` naming the session).
     Refusing a named client for minutes is an operational event, not a private
     matter between the limiter and one connection.
-- **Cancel-on-disconnect** optionally pulls the session's resting orders when
-  the connection drops.
+- **Cancel-on-disconnect** optionally pulls the session's resting orders,
+  stops and quotes when the connection drops. See
+  [below](#liveness-and-cancel-on-disconnect).
 
 ## Exec-report delivery (SessionRegistry)
 
@@ -211,9 +217,8 @@ monotonic `seq`:
   and `WsGateway`; requires delivery mode). The `FixConnection` is
   transport-independent; the wire shape per transport:
   - **TCP / TLS**: one FIX message per length-prefixed frame (TLS inside the
-    encrypted stream, using the existing per-connection `sslMu` writer path
-    and poll-before-lock read loop; the FIX timers run on the read loop's
-    poll tick).
+    encrypted stream; the FIX timers run between the reads, and a client that
+    does not read its reports holds neither the reads nor the timers up).
   - **WebSocket**: one FIX message per WebSocket data frame. The venue sends
     Text frames (FIX tag=value is ASCII; Text keeps the messages readable in
     WS tooling) and accepts inbound FIX in Text or Binary frames alike.
@@ -354,12 +359,26 @@ numbers again: leave that file beside the journal, also while the venue runs.
   orders normally -- a half-open peer can no longer hold orders and a thread
   forever. The WebSocket gateway pings at half the window first; any inbound
   (Pong or data) before the deadline keeps the session alive.
+  The same window limits the other direction: a client that takes no byte of
+  what the venue sends it for that long is disconnected, however much it sends
+  itself (`GatewayCounters::slowConsumerDisconnects`). `0` turns both off.
 - **Shutdown**: `SocketAcceptor` tracks connection fds and owns their
   lifecycle; `stop()` shuts every one of them down before joining, so a
   silent client cannot hang `stop()`. Gateway handlers must not close the fd.
-- **`DisconnectCanceller` is bounded**: the per-session delivery observer
-  prunes an order on its terminal report (complete fill / cancel / reject),
-  so the disconnect flush cancels only what is actually still live.
+- **What a disconnect cancels**: the gateway stamps its session's number on
+  every order, quote and ladder it sends while COD is on, and the engine keeps
+  the number with the order for as long as the order lives, also through an
+  amend and in a checkpoint. When the connection ends, for whatever reason, the
+  handler gets one `MassCancel` with that number for each instrument the
+  session traded, and the engine cancels what still carries it: resting orders,
+  stops, quotes, and trades held for last look. Orders of another connection of
+  the same account stay. So do the ones sent while COD was off. If COD is off
+  when the connection ends, nothing is cancelled.
+  This does not ask what the account may do or whether the instrument trades: a
+  halted instrument and a quotes-only maker are swept as well.
+- **After a crash** every connection is gone, so a shard that recovers orders
+  with a session's number cancels them as it starts, before it takes any other
+  command. A clean stop ends the connections first and leaves no such orders.
 - **COD is per-session**: `GatewaySession::setCancelOnDisconnect` carries the
   flag; the gateway-wide atomic is only the default seeded into new sessions.
   Wire-level negotiation overrides the default in either direction: FIX Logon

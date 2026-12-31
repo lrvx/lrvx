@@ -36,6 +36,10 @@ inline bool writeAll(net::Handle fd, const uint8_t* p, size_t n)
   while (off < n)
   {
     const long w = net::sendNoSignal(fd, p + off, n - off);
+    if (w < 0 && net::interrupted(net::lastError()))
+    {
+      continue;  // the kernel does not restart a send that has a timeout
+    }
     if (w <= 0)
     {
       return false;

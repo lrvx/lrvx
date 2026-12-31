@@ -439,9 +439,17 @@ class SequencedShard
     runHook(recoveredHook_, "recovery");
     outbound_.setOwnConsumerThreads(ownThreads_);
     ingress_.setOwnConsumerThreads(ownThreads_);
+    const bool orphans = engine().hasSessionOrders();
     outbound_.start();  // must be live before the matching thread publishes
     ingress_.subscribe(&consumer_, true, waitMode_);
     ingress_.start();
+    if (orphans)
+    {
+      // The connections these orders were tied to ended with the process that
+      // had them. The first command is what their ends would have sent, and is
+      // journaled like it.
+      submit(InboundCommand{MassCancel{0, symbol_, kEverySession}});
+    }
     if (idleSweepNs_ > 0 && ownThreads_)
     {
       startIdleSweeper();

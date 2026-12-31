@@ -367,8 +367,9 @@ class GatewaySession
 
   // Per-SESSION cancel-on-disconnect. The gateway-wide atomic is only the
   // default seeded into each new session; this flag is what the connection
-  // actually honours. Wire-level negotiation (a logon COD field / per-account
-  // config) is future work -- today deployments set it at accept time.
+  // actually honours, and what its client can change on the wire (FIX Logon tag
+  // 20003, SBE SetSessionConfig). An order is tied to the session by the flag
+  // at the moment it is sent, and cancelled by the flag at the disconnect.
   void setCancelOnDisconnect(bool on) noexcept { cancelOnDisconnect_ = on; }
   bool cancelOnDisconnect() const noexcept { return cancelOnDisconnect_; }
   // Bind this session to an authenticated account (e.g. after logon resolves

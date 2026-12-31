@@ -211,7 +211,7 @@ TEST(ExpectedAccounts, AnEncoderForRefusalsInPlaceIsNotReplaced)
   SessionRegistry registry;
   const auto writer = registry.attach(
       kAccount, countingEncoder(calls), [](const uint8_t*, size_t)
-      { return true; }, [] {}, {}, counting(live));
+      { return true; }, [] {}, counting(live));
   registry.expect({kAccount}, countingEncoder(calls), counting(announced));
   registry.send(kAccount, fillOf(kAccount, 1), "a refusal with text");
   EXPECT_EQ(live, 1);
@@ -237,7 +237,7 @@ TEST(ExpectedAccounts, AnEncoderForRefusalsLeavesWithItsConnection)
   { return true; };
   SessionRegistry registry;
   const auto first =
-      registry.attach(kAccount, countingEncoder(plain), write, [] {}, {}, counting);
+      registry.attach(kAccount, countingEncoder(plain), write, [] {}, counting);
   registry.detach(kAccount, first);
   first->stop();
   const auto second = registry.attach(kAccount, countingEncoder(plain), write, [] {});
@@ -740,7 +740,7 @@ class Link
           got_.emplace_back(p[0], p[1]);
           return true;
         },
-        [] {}, {}, {}, held);
+        [] {}, {}, held);
   }
   ~Link() { end(); }
 
@@ -900,7 +900,7 @@ class ConnectionsOfOneClient : public ::testing::Test
                 got.push_back(m);
                 return true;
               },
-              [] {}, {}, {}, true)),
+              [] {}, {}, true)),
           fix(t.host, registry, kAccount, writer, 0)
     {
     }
@@ -1364,22 +1364,17 @@ void expectReachesItsAccounts()
     return;
   }
   SessionRegistry registry;
-  std::map<uint64_t, int> seen;
   std::map<uint64_t, int> encoded;
   std::vector<std::shared_ptr<SessionWriter>> writers;
   for (const uint64_t account : {kAccount, kOther})
   {
     writers.push_back(registry.attach(
         account, countingEncoder(encoded[account]), [](const uint8_t*, size_t)
-        { return true; }, [] {},
-        [&seen, account](const OutboundEvent&)
-        { ++seen[account]; }));
+        { return true; }, [] {}));
   }
   registry.route(OutboundEvent{event});
   constexpr bool two = requires { event.takerAccount; };
-  EXPECT_EQ(seen[kAccount], 1);
   EXPECT_EQ(encoded[kAccount], 1);
-  EXPECT_EQ(seen[kOther], two ? 1 : 0);
   EXPECT_EQ(encoded[kOther], two ? 1 : 0);
   registry.detach(kAccount, writers[0]);
   registry.detach(kOther, writers[1]);
@@ -1390,15 +1385,12 @@ void expectReachesItsAccounts()
 TEST(RoutedEvents, AnEventWithoutAnAccountIsNobodys)
 {
   int encoded = 0;
-  int seen = 0;
   SessionRegistry registry;
   const auto writer = registry.attach(
       0, countingEncoder(encoded), [](const uint8_t*, size_t)
-      { return true; }, [] {}, [&](const OutboundEvent&)
-      { ++seen; });
+      { return true; }, [] {});
   registry.route(fillOf(0, 1));
   EXPECT_EQ(encoded, 0);
-  EXPECT_EQ(seen, 0);
   EXPECT_EQ(registry.lastSeq(0), 0u);
   registry.detach(writer);
   writer->stop();

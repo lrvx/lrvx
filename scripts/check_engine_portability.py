@@ -35,6 +35,7 @@ PLATFORM = re.compile(r"_WIN32|__linux__|__APPLE__|__unix__|POSIX|__has_include"
 PERIMETER = {
     "socket_acceptor.h", "tcp_gateway.h", "ws_gateway.h", "tls_gateway.h",
     "udp_multicast.h", "session.h", "session_registry.h", "cancel_on_disconnect.h",
+    "connection_end.h",
     "fix_session.h", "md_distribution.h", "md_recovery.h", "control_server.h",
     "control_api.h", "metrics_server.h", "rest_json.h",
 }

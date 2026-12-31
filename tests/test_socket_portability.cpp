@@ -219,6 +219,55 @@ TEST(Socket, PollSeesReadableAndTimesOut)
   closeSocket(server);
 }
 
+TEST(Socket, PollWriteWaitsUntilThePeerMakesRoom)
+{
+  Handle server = kInvalid;
+  const uint16_t port = listenLoopback(server);
+  Handle client = connectLoopback(port);
+  Handle accepted = acceptWithin(server, 2000);
+  ASSERT_TRUE(valid(accepted));
+  ASSERT_TRUE(suppressSigPipe(client));
+  ASSERT_TRUE(setNonBlocking(client, true));
+
+  const auto room = pollWrite(client, 1000);
+  EXPECT_TRUE(room.writable);
+  EXPECT_FALSE(room.readable);
+  EXPECT_FALSE(room.timedOut);
+
+  // The kernel moves bytes to the peer after a refused send, so the buffers are
+  // full only when a wait after it finds no room either.
+  const std::string chunk(65536, 'x');
+  size_t sent = 0;
+  PollResult full;
+  while (!full.timedOut && sent < (size_t{1} << 30))
+  {
+    const long n = sendNoSignal(client, chunk.data(), chunk.size());
+    if (n > 0)
+    {
+      sent += static_cast<size_t>(n);
+      continue;
+    }
+    ASSERT_TRUE(wouldBlock(lastError()));
+    full = pollWrite(client, 50);
+  }
+  EXPECT_TRUE(full.timedOut);
+  EXPECT_FALSE(full.writable);
+
+  std::string got(65536, '\0');
+  size_t received = 0;
+  while (received < sent)
+  {
+    const long n = receive(accepted, got.data(), got.size());
+    ASSERT_GT(n, 0);
+    received += static_cast<size_t>(n);
+  }
+  EXPECT_TRUE(pollWrite(client, 1000).writable);
+
+  closeSocket(accepted);
+  closeSocket(client);
+  closeSocket(server);
+}
+
 TEST(Socket, AddressParsingAcceptsWhatItShouldAndRefusesWhatItShouldNot)
 {
   ::sockaddr_in a{};

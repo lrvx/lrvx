@@ -370,6 +370,7 @@ inline long receive(Handle h, void* p, size_t n, bool peek = false) noexcept
 struct PollResult
 {
   bool readable{false};
+  bool writable{false};
   bool hangup{false};
   bool error{false};
   bool timedOut{false};
@@ -380,10 +381,12 @@ struct PollResult
   bool interrupted{false};
 };
 
+namespace detail
+{
 // One socket, one wait. WSAPoll takes the same struct and the same flags as
 // poll, so only the function's name differs -- which is why this is a thin
 // wrapper and not a redesign.
-inline PollResult pollRead(Handle h, int timeoutMs) noexcept
+inline PollResult pollOne(Handle h, short events, int timeoutMs) noexcept
 {
 #if defined(_WIN32)
   ::WSAPOLLFD p{};
@@ -391,7 +394,7 @@ inline PollResult pollRead(Handle h, int timeoutMs) noexcept
   ::pollfd p{};
 #endif
   p.fd = h;
-  p.events = POLLIN;
+  p.events = events;
 #if defined(_WIN32)
   const int n = ::WSAPoll(&p, 1, timeoutMs);
 #else
@@ -416,6 +419,7 @@ inline PollResult pollRead(Handle h, int timeoutMs) noexcept
     return r;
   }
   r.readable = (p.revents & POLLIN) != 0;
+  r.writable = (p.revents & POLLOUT) != 0;
   r.hangup = (p.revents & POLLHUP) != 0;
   r.error = (p.revents & POLLERR) != 0;
   // POLLNVAL is what poll reports for a descriptor that is closed or was
@@ -432,6 +436,18 @@ inline PollResult pollRead(Handle h, int timeoutMs) noexcept
   }
 #endif
   return r;
+}
+}  // namespace detail
+
+inline PollResult pollRead(Handle h, int timeoutMs) noexcept
+{
+  return detail::pollOne(h, POLLIN, timeoutMs);
+}
+
+// Waits for room in the send buffer of a non-blocking socket.
+inline PollResult pollWrite(Handle h, int timeoutMs) noexcept
+{
+  return detail::pollOne(h, POLLOUT, timeoutMs);
 }
 
 // ---------------------------------------------------------------- addresses

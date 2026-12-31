@@ -9,6 +9,7 @@
 #pragma once
 
 #include "lrvx-venue/cancel_on_disconnect.h"
+#include "lrvx-venue/connection_end.h"
 #include "lrvx-venue/fix_session.h"
 #include "lrvx-venue/messages.h"
 #include "lrvx-venue/metrics.h"
@@ -50,6 +51,28 @@ inline void setRecvTimeoutMs(net::Handle fd, int64_t ms) noexcept
 // session.
 inline bool wasRecvTimeout() noexcept { return net::wouldBlock(net::lastError()); }
 
+// The same for writes: how long a peer may take nothing before a blocking write
+// to it is given up on.
+inline void setSendTimeoutMs(net::Handle fd, int64_t ms) noexcept
+{
+  if (ms <= 0)
+  {
+    return;
+  }
+  net::setSendTimeout(fd, static_cast<int>(ms));
+}
+
+// Passes on the result of a write, counting the one that ran into the timeout
+// above. A connection it happens to is over: part of a frame may have left.
+inline bool noteWrite(bool written, GatewayCounters* counters) noexcept
+{
+  if (!written && net::wouldBlock(net::lastError()) && counters != nullptr)
+  {
+    counters->slowConsumerDisconnects.fetch_add(1, std::memory_order_relaxed);
+  }
+  return written;
+}
+
 class TcpGateway
 {
  public:
@@ -82,8 +105,8 @@ class TcpGateway
     announce();
   }
 
-  // Gateway-wide default for NEW sessions; each session carries its own flag
-  // (GatewaySession::setCancelOnDisconnect). Wire negotiation is future work.
+  // Gateway-wide default for NEW sessions; each session carries its own flag,
+  // which its client can change (setSessionConfigVerb, FIX Logon tag 20003).
   void setCancelOnDisconnect(bool on) noexcept { cancelOnDisconnect_.store(on); }
 
   // Client rate limit for NEW sessions. A setting, not one venue's published
@@ -140,7 +163,8 @@ class TcpGateway
   void setCounters(GatewayCounters* counters) noexcept { counters_ = counters; }
 
   // Liveness: a session with no inbound bytes for this long is disconnected
-  // (COD then fires normally). 0 disables.
+  // (COD then fires normally), and so is one that takes none of the bytes sent
+  // to it for as long. 0 disables both.
   void setIdleTimeout(std::chrono::milliseconds t) noexcept { idleTimeoutMs_.store(t.count()); }
 
   int start(uint16_t port, Handler handler)
@@ -174,25 +198,26 @@ class TcpGateway
     session.setName("tcp/" + std::to_string(account_));
     session.authenticate(true);  // transport-level auth out of scope here
     session.setCancelOnDisconnect(cancelOnDisconnect_.load());
-    DisconnectCanceller cod(session.cancelOnDisconnect());
+    ConnectionEnd end(session, handler_, [fd]
+                      { net::shutdownBoth(fd); });  // acceptor owns the close
 
+    const int64_t idleMs = idleTimeoutMs_.load();
+    setSendTimeoutMs(fd, idleMs);
     std::shared_ptr<SessionWriter> writer;
     if (registry_ != nullptr)
     {
       writer = registry_->attach(
           session.accounts(), encoder_,
-          [fd](const uint8_t* p, size_t n)
-          { return net::writeFrame(fd, p, n); },
+          [this, fd](const uint8_t* p, size_t n)
+          { return noteWrite(net::writeFrame(fd, p, n), counters_); },
           [fd]
           { net::shutdownBoth(fd); },
-          [&cod](const OutboundEvent& e)
-          { cod.observe(e); },
           rejectEncoder_, fixHost_ != nullptr);
       if (writer == nullptr)
       {
-        net::shutdownBoth(fd);  // another session speaks for this account
-        return;
+        return;  // another session speaks for this account
       }
+      end.attached(*registry_, writer);
     }
     // In delivery mode the responder feeds the same per-session queue as the
     // routed events, so a slow consumer can never stall the caller.
@@ -200,8 +225,12 @@ class TcpGateway
         (writer != nullptr)
             ? Responder([w = writer.get()](const uint8_t* p, size_t n)
                         { w->enqueue(std::vector<uint8_t>(p, p + n)); })
-            : Responder([fd](const uint8_t* p, size_t n)
-                        { net::writeFrame(fd, p, n); });
+            : Responder([this, fd](const uint8_t* p, size_t n)
+                        {
+                          if (!noteWrite(net::writeFrame(fd, p, n), counters_))
+                          {
+                            net::shutdownBoth(fd);
+                          } });
 
     // FIX mode: the connection carries a FixConnection whose timers run on
     // the same SO_RCVTIMEO tick, just at heartbeat granularity instead of the
@@ -214,12 +243,9 @@ class TcpGateway
       fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(), writer,
                                             wallClockNs());
       // Logon tag 20003 (CancelOnDisconnect=Y/N) lands on this session.
-      fix->setCodListener([&session, &cod](bool on)
-                          {
-                            session.setCancelOnDisconnect(on);
-                            cod.setEnabled(on); });
+      fix->setCodListener([&session](bool on)
+                          { session.setCancelOnDisconnect(on); });
     }
-    const int64_t idleMs = idleTimeoutMs_.load();
     const int64_t tickMs = fixMode ? std::min<int64_t>(idleMs > 0 ? idleMs : 250, 250) : idleMs;
     setRecvTimeoutMs(fd, tickMs);
 
@@ -257,7 +283,7 @@ class TcpGateway
             if (idleMs > 0 && counters_ != nullptr)
             {
               // No inbound bytes for the whole idle window: half-open or wedged
-              // peer. Close the session; COD sweeps its orders below.
+              // peer. Close the session; COD sweeps its orders on the way out.
               counters_->idleDisconnects.fetch_add(1, std::memory_order_relaxed);
             }
           }
@@ -270,7 +296,7 @@ class TcpGateway
             fix->onFrame(std::string(frame.begin(), frame.end()), wallClockNs());
         if (verdict == FixConnection::Verdict::Disconnect)
         {
-          break;  // Logout exchanged / fatal session error; COD sweeps below
+          break;  // Logout exchanged / fatal session error
         }
         if (verdict == FixConnection::Verdict::Handled)
         {
@@ -286,7 +312,6 @@ class TcpGateway
           // Session-config verb: applied in place, fire-and-forget (the
           // effect -- a disconnect sweeping or keeping orders -- is the ack).
           session.setCancelOnDisconnect(u->cancelOnDisconnect);
-          cod.setEnabled(u->cancelOnDisconnect);
           continue;
         }
       }
@@ -308,7 +333,7 @@ class TcpGateway
       auto cmd = session.handle(frame.data(), frame.size(), nowNs, rej, &echo, &rejectText);
       if (cmd)
       {
-        cod.track(*cmd);
+        end.placing(*cmd);
         handler_(*cmd, responder, nowNs);
       }
       else if (rej != SessionReject::None && registry_ != nullptr)
@@ -323,13 +348,6 @@ class TcpGateway
         registry_->send(session.account(), refusalOf(echo, rej, session.account()), rejectText);
       }
     }
-    if (writer != nullptr)
-    {
-      registry_->detach(session.accounts(), writer);
-      writer->stop();
-    }
-    cod.flush(handler_);
-    net::shutdownBoth(fd);  // acceptor owns the close
   }
 
   GatewaySession::Decoder decoder_;

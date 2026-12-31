@@ -247,7 +247,6 @@ class Bound
  public:
   struct Late
   {
-    std::atomic<int> observed{0};
     std::atomic<int> written{0};
     std::atomic<int> closed{0};
   };
@@ -259,8 +258,9 @@ class Bound
     const auto s = state_;
     writer_ = registry_.attach(
         accounts_,
-        [](const OutboundEvent&, uint64_t, int64_t, std::vector<uint8_t>& out)
+        [s](const OutboundEvent&, uint64_t, int64_t, std::vector<uint8_t>& out)
         {
+          s->observed.fetch_add(s->detached.load() ? 0 : 1);
           out.assign(1, 0);
           return true;
         },
@@ -276,11 +276,6 @@ class Bound
           {
             onClose();
           }
-        },
-        [s, &late](const OutboundEvent&)
-        {
-          late.observed.fetch_add(s->detached.load() ? 1 : 0);
-          s->observed.fetch_add(1);
         });
   }
   ~Bound() { end(); }
@@ -316,7 +311,6 @@ class Bound
 
 void expectNothingLate(const Bound::Late& late)
 {
-  EXPECT_EQ(late.observed.load(), 0) << "the observer was called after detach";
   EXPECT_EQ(late.written.load(), 0) << "something was written after detach and stop";
   EXPECT_EQ(late.closed.load(), 0) << "the socket was shut down after detach and stop";
 }
@@ -507,21 +501,27 @@ TEST(BoundConnections, TheAccountOfABridgeIsFreeOnceTheBridgeHasGone)
   EXPECT_EQ(alone.observed(), 1);
 }
 
-// What the observer uses goes away with the connection.
-TEST(BoundConnections, ADetachWaitsForTheObserverThatIsAtWork)
+// Once it is detached a connection is given nothing more, the report that is
+// being encoded for it included.
+TEST(BoundConnections, ADetachWaitsForTheReportThatIsBeingEncoded)
 {
   SessionRegistry registry;
   std::atomic<bool> entered{false};
   std::atomic<bool> leave{false};
   std::atomic<bool> left{false};
   const auto writer = registry.attach(
-      kExtra, fixEncoder(), [](const uint8_t*, size_t)
-      { return true; }, [] {}, [&](const OutboundEvent&)
+      kExtra,
+      [&](const OutboundEvent&, uint64_t, int64_t, std::vector<uint8_t>& out)
       {
         entered.store(true);
         EXPECT_TRUE(waitFor([&]
                             { return leave.load(); }));
-        left.store(true); });
+        left.store(true);
+        out.assign(1, 0);
+        return true;
+      },
+      [](const uint8_t*, size_t)
+      { return true; }, [] {});
   std::thread events([&]
                      { registry.route(fillOf(kExtra, 1)); });
   EXPECT_TRUE(waitFor([&]

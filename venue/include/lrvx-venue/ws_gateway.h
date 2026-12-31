@@ -9,13 +9,14 @@
 #pragma once
 
 #include "lrvx-venue/cancel_on_disconnect.h"
+#include "lrvx-venue/connection_end.h"
 #include "lrvx-venue/fix_session.h"
 #include "lrvx-venue/messages.h"
 #include "lrvx-venue/metrics.h"
 #include "lrvx-venue/session.h"
 #include "lrvx-venue/session_registry.h"
 #include "lrvx-venue/socket_acceptor.h"
-#include "lrvx-venue/tcp_gateway.h"  // setRecvTimeoutMs / wasRecvTimeout
+#include "lrvx-venue/tcp_gateway.h"  // setRecvTimeoutMs / wasRecvTimeout / noteWrite
 #include "lrvx/net/socket.h"
 #include "lrvx/util/transport.h"
 #include "lrvx/util/websocket.h"
@@ -121,7 +122,8 @@ class WsGateway
   void setFixSession(FixSessionHost* host) noexcept { fixHost_ = host; }
 
   // Liveness: the server pings at half this window; a peer with no inbound
-  // bytes (data or Pong) for the whole window is disconnected. 0 disables.
+  // bytes (data or Pong) for the whole window is disconnected, and so is one
+  // that takes none of the bytes sent to it for as long. 0 disables both.
   void setIdleTimeout(std::chrono::milliseconds t) noexcept { idleTimeoutMs_.store(t.count()); }
 
   int start(uint16_t port, Handler handler)
@@ -159,6 +161,7 @@ class WsGateway
   {
     const int64_t idleMs = idleTimeoutMs_.load();
     setRecvTimeoutMs(fd, idleMs > 0 ? std::max<int64_t>(idleMs / 2, 1) : 0);
+    setSendTimeoutMs(fd, idleMs);
 
     // 1. HTTP Upgrade handshake.
     std::string req;
@@ -177,57 +180,53 @@ class WsGateway
     {
       return;
     }
-    net::writeAll(fd, reinterpret_cast<const uint8_t*>(resp.data()), resp.size());
+    if (!net::writeAll(fd, reinterpret_cast<const uint8_t*>(resp.data()), resp.size()))
+    {
+      return;
+    }
 
     // 2. Frame loop.
     GatewaySession session(accounts_, decoder_, rateLimit_.policy());
     session.setName("ws/" + std::to_string(account_));
     session.authenticate(true);
     session.setCancelOnDisconnect(cancelOnDisconnect_.load());
-    DisconnectCanceller cod(session.cancelOnDisconnect());
+    ConnectionEnd end(session, handler_, [fd]
+                      { net::shutdownBoth(fd); });  // acceptor owns the close
 
+    const auto write = [this, fd](const uint8_t* p, size_t n)
+    { return noteWrite(net::writeAll(fd, p, n), counters_); };
     std::shared_ptr<SessionWriter> writer;
     if (registry_ != nullptr)
     {
       // The registry logs/queues COMPLETE WebSocket frames so replay and live
       // delivery are byte-identical and only the writer thread touches the fd.
       writer = registry_->attach(
-          session.accounts(), encoder_,
-          [fd](const uint8_t* p, size_t n)
-          { return net::writeAll(fd, p, n); },
+          session.accounts(), encoder_, write,
           [fd]
           { net::shutdownBoth(fd); },
-          [&cod](const OutboundEvent& e)
-          { cod.observe(e); },
           rejectEncoder_, fixHost_ != nullptr);
       if (writer == nullptr)
       {
-        net::shutdownBoth(fd);  // another session speaks for this account
-        return;
+        return;  // another session speaks for this account
       }
+      end.attached(*registry_, writer);
     }
-    const Responder responder =
-        (writer != nullptr)
-            ? Responder([w = writer.get()](const uint8_t* p, size_t n)
-                        { w->enqueue(ws::buildFrame(ws::Opcode::Text, p, n)); })
-            : Responder([fd](const uint8_t* p, size_t n)
-                        {
-                          const auto f = ws::buildFrame(ws::Opcode::Text, p, n);
-                          net::writeAll(fd, f.data(), f.size()); });
     // Single-writer rule: with a writer thread every outbound frame (including
     // Pong/Ping control frames) goes through the queue; without one the read
     // thread is the only writer and may write directly.
-    const auto sendControl = [&](std::vector<uint8_t> f)
+    const auto sendWsFrame = [w = writer.get(), write, fd](std::vector<uint8_t> f)
     {
-      if (writer != nullptr)
+      if (w != nullptr)
       {
-        writer->enqueue(std::move(f));
+        w->enqueue(std::move(f));
       }
-      else
+      else if (!write(f.data(), f.size()))
       {
-        net::writeAll(fd, f.data(), f.size());
+        net::shutdownBoth(fd);
       }
     };
+    const Responder responder = [sendWsFrame](const uint8_t* p, size_t n)
+    { sendWsFrame(ws::buildFrame(ws::Opcode::Text, p, n)); };
 
     // FIX mode (see setFixSession): the FixConnection gates every data
     // message; its outbound raw messages (admin, PossDup replays) wrap into
@@ -242,10 +241,8 @@ class WsGateway
                                             wallClockNs());
       fix->setWireWrap([](const uint8_t* p, size_t n)
                        { return ws::buildFrame(ws::Opcode::Text, p, n); });
-      fix->setCodListener([&session, &cod](bool on)
-                          {
-                            session.setCancelOnDisconnect(on);
-                            cod.setEnabled(on); });
+      fix->setCodListener([&session](bool on)
+                          { session.setCancelOnDisconnect(on); });
       setRecvTimeoutMs(fd, idleMs > 0 ? std::min<int64_t>(idleMs, 250) : 250);
     }
 
@@ -254,27 +251,18 @@ class WsGateway
     auto lastInbound = now();
     bool idleTripped = false;
 
-    // One fully-assembled data message: session-config verb, then the FIX
-    // session gate (in FIX mode), then the normal decoder path. False = tear
+    // One fully-assembled data message: the FIX session gate (in FIX mode),
+    // then the session-config verb, then the normal decoder path. False = tear
     // the connection down.
     const auto onMessage = [&](const uint8_t* p, size_t n) -> bool
     {
-      if (sessionCfg_)
-      {
-        if (const auto u = sessionCfg_(p, n))
-        {
-          session.setCancelOnDisconnect(u->cancelOnDisconnect);
-          cod.setEnabled(u->cancelOnDisconnect);
-          return true;
-        }
-      }
       if (fixMode)
       {
         const auto verdict =
             fix->onFrame(std::string(reinterpret_cast<const char*>(p), n), wallClockNs());
         if (verdict == FixConnection::Verdict::Disconnect)
         {
-          return false;  // Logout exchanged / fatal session error; COD sweeps below
+          return false;  // Logout exchanged / fatal session error
         }
         if (verdict == FixConnection::Verdict::Handled)
         {
@@ -282,7 +270,15 @@ class WsGateway
         }
         // Verdict::App: fall through to the decoder / admission path.
       }
-      dispatch(session, cod, responder, p, n);
+      if (sessionCfg_)
+      {
+        if (const auto u = sessionCfg_(p, n))
+        {
+          session.setCancelOnDisconnect(u->cancelOnDisconnect);
+          return true;
+        }
+      }
+      dispatch(session, end, responder, p, n);
       return true;
     };
 
@@ -313,6 +309,10 @@ class WsGateway
           buf.insert(buf.end(), tmp, tmp + r);
           continue;
         }
+        if (r < 0 && net::interrupted(net::lastError()))
+        {
+          continue;
+        }
         if (r < 0 && wasRecvTimeout())
         {
           if (fixMode)
@@ -329,9 +329,9 @@ class WsGateway
           if (idleMs > 0)
           {
             // Half the idle window elapsed with no bytes. Past the full
-            // window: the peer is gone or wedged -- disconnect (COD fires
-            // below). Otherwise probe with a Ping; any inbound (Pong or data)
-            // before the deadline keeps the session alive.
+            // window: the peer is gone or wedged -- disconnect (COD fires on
+            // the way out). Otherwise probe with a Ping; any inbound (Pong or
+            // data) before the deadline keeps the session alive.
             const auto idle =
                 std::chrono::duration_cast<std::chrono::milliseconds>(now() - lastInbound).count();
             if (idle >= idleMs)
@@ -339,7 +339,7 @@ class WsGateway
               idleTripped = true;
               break;
             }
-            sendControl(ws::buildFrame(ws::Opcode::Ping, nullptr, 0));
+            sendWsFrame(ws::buildFrame(ws::Opcode::Ping, nullptr, 0));
             continue;
           }
         }
@@ -355,7 +355,7 @@ class WsGateway
       }
       if (op == ws::Opcode::Ping)
       {
-        sendControl(ws::buildFrame(ws::Opcode::Pong, payload.data(), payload.size()));
+        sendWsFrame(ws::buildFrame(ws::Opcode::Pong, payload.data(), payload.size()));
         continue;
       }
       if (op == ws::Opcode::Pong)
@@ -412,17 +412,10 @@ class WsGateway
     {
       counters_->idleDisconnects.fetch_add(1, std::memory_order_relaxed);
     }
-    if (writer != nullptr)
-    {
-      registry_->detach(session.accounts(), writer);
-      writer->stop();
-    }
-    cod.flush(handler_);
-    net::shutdownBoth(fd);  // acceptor owns the close
   }
 
   // Decode one fully-assembled message and, if it is a valid command, run it.
-  void dispatch(GatewaySession& session, DisconnectCanceller& cod, const Responder& responder,
+  void dispatch(GatewaySession& session, ConnectionEnd& end, const Responder& responder,
                 const uint8_t* p, size_t n)
   {
     SessionReject rej{};
@@ -436,7 +429,7 @@ class WsGateway
     auto cmd = session.handle(p, n, nowNs, rej, &echo, &rejectText);
     if (cmd)
     {
-      cod.track(*cmd);
+      end.placing(*cmd);
       handler_(*cmd, responder, nowNs);
     }
     else if (rej != SessionReject::None && registry_ != nullptr)

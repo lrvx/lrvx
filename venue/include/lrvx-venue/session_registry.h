@@ -129,8 +129,20 @@ class SessionWriter
         replayCapacity_(cfg.replayCapacity),
         counters_(counters)
   {
-    thread_ = makeThread("venue.session.writer", [this]
-                         { run(); });
+    thread_ = makeThread(
+        "venue.session.writer",
+        [this]
+        {
+          run();
+          std::lock_guard<std::mutex> lk(m_);
+          finished();
+        },
+        [this]
+        {
+          std::lock_guard<std::mutex> lk(m_);
+          shutDown();
+          finished();
+        });
   }
   ~SessionWriter() { stop(); }
 
@@ -191,22 +203,27 @@ class SessionWriter
       {
         return;
       }
-      dead_ = true;
-      close_();
+      shutDown();
     }
     cv_.notify_one();
   }
 
-  // Drain what is queued (best effort unless dead), then join the writer
-  // thread. Called by the owning connection on teardown; idempotent. Neither
-  // callback is called once this has returned.
-  void stop()
+  // Give what is queued up to `drain` to leave, then join the writer thread. A
+  // peer that is not reading has its connection shut down at that point, so
+  // the caller is never held longer. Called by the owning connection on
+  // teardown; idempotent. Neither callback is called once this has returned.
+  void stop(std::chrono::milliseconds drain = std::chrono::seconds(1))
   {
     {
-      std::lock_guard<std::mutex> lk(m_);
+      std::unique_lock<std::mutex> lk(m_);
       stopping_ = true;
+      cv_.notify_one();
+      if (!finishedCv_.wait_for(lk, drain, [this]
+                                { return finished_; }))
+      {
+        shutDown();
+      }
     }
-    cv_.notify_one();
     if (thread_.joinable())
     {
       thread_.join();
@@ -222,11 +239,27 @@ class SessionWriter
     bool replay;
   };
 
+  // m_ held.
+  void shutDown()
+  {
+    dead_ = true;
+    if (close_)
+    {
+      close_();
+    }
+  }
+
+  // The writer thread's last word. m_ held.
+  void finished()
+  {
+    finished_ = true;
+    finishedCv_.notify_all();
+  }
+
   // `add` queues under the lock, or returns false when there is no room.
   template <class Add>
   bool push(Add&& add)
   {
-    CloseFn closeNow;
     bool queued = false;
     {
       std::lock_guard<std::mutex> lk(m_);
@@ -237,17 +270,12 @@ class SessionWriter
       queued = add();
       if (!queued)
       {
-        dead_ = true;
-        closeNow = close_;  // invoke outside the lock
         if (counters_ != nullptr)
         {
           counters_->slowConsumerDisconnects.fetch_add(1, std::memory_order_relaxed);
         }
+        shutDown();
       }
-    }
-    if (closeNow)
-    {
-      closeNow();
     }
     cv_.notify_one();
     return queued;
@@ -284,14 +312,8 @@ class SessionWriter
       lk.lock();
       if (!ok)
       {
-        dead_ = true;
         q_.clear();
-        CloseFn c = close_;
-        lk.unlock();
-        if (c)
-        {
-          c();  // peer gone mid-write: make sure the reader unblocks too
-        }
+        shutDown();  // peer gone mid-write: make sure the reader unblocks too
         return;
       }
     }
@@ -304,10 +326,12 @@ class SessionWriter
   GatewayCounters* counters_;
   mutable std::mutex m_;
   std::condition_variable cv_;
+  std::condition_variable finishedCv_;
   std::deque<Queued> q_;
   size_t replayQueued_{0};  // how many of q_ are replay
   bool dead_{false};
   bool stopping_{false};
+  bool finished_{false};
   std::thread thread_;
 };
 
@@ -343,9 +367,6 @@ class SessionRegistry
     std::string text;
     bool sent;  // handed to a connection, live or as a resend
   };
-  // Observed on the producer thread for every event routed to the account
-  // while this connection is attached (terminal-event pruning hooks).
-  using EventObserver = std::function<void(const OutboundEvent&)>;
 
   explicit SessionRegistry(DeliveryConfig cfg = {}, GatewayCounters* counters = nullptr)
       : cfg_(cfg), counters_(counters)
@@ -405,11 +426,10 @@ class SessionRegistry
   // get somebody else's. The caller closes it.
   std::shared_ptr<SessionWriter> attach(uint64_t account, Encoder encoder,
                                         SessionWriter::WriteFn write, SessionWriter::CloseFn close,
-                                        EventObserver observer = {},
                                         RejectEncoder rejectEncoder = {}, bool held = false)
   {
     return attach(std::vector<uint64_t>{account}, std::move(encoder), std::move(write),
-                  std::move(close), std::move(observer), std::move(rejectEncoder), held);
+                  std::move(close), std::move(rejectEncoder), held);
   }
 
   // Bind a connection that speaks for SEVERAL accounts -- the ordinary shape
@@ -429,7 +449,6 @@ class SessionRegistry
   // protocol whose first message has to be the answer to a Logon.
   std::shared_ptr<SessionWriter> attach(const std::vector<uint64_t>& accounts, Encoder encoder,
                                         SessionWriter::WriteFn write, SessionWriter::CloseFn close,
-                                        EventObserver observer = {},
                                         RejectEncoder rejectEncoder = {}, bool held = false)
   {
     const uint64_t identity = accounts.empty() ? 0 : accounts.front();
@@ -467,7 +486,6 @@ class SessionRegistry
         s.writer = writer;
         s.encoder = std::move(encoder);
         s.rejectEncoder = std::move(rejectEncoder);
-        s.observer = std::move(observer);
         s.held = held;
       }
       bound_.emplace(writer.get(), std::move(b));
@@ -485,9 +503,8 @@ class SessionRegistry
   }
 
   // Unbind `writer`, whatever account it was attached for. After detach
-  // returns, no further events or observer calls reach this connection
-  // (synchronized on the stream mutex); the seq counter and resend log stay for
-  // the next attach.
+  // returns, no further events reach this connection (synchronized on the
+  // stream mutex); the seq counter and resend log stay for the next attach.
   void detach(uint64_t /*account*/, const std::shared_ptr<SessionWriter>& writer)
   {
     detach(writer);
@@ -1026,10 +1043,9 @@ class SessionRegistry
     std::mutex m;
     uint64_t start{0};  // the number this run began after
     uint64_t lastSeq{0};
-    std::deque<Logged> log;       // seq-ascending, events (not frames): re-encoded on resend
-    Encoder encoder;              // sticky across disconnects: offline events keep being logged
-    RejectEncoder rejectEncoder;  // optional: only a protocol with a text field wants one
-    EventObserver observer;
+    std::deque<Logged> log;                 // seq-ascending, events (not frames): re-encoded on resend
+    Encoder encoder;                        // sticky across disconnects: offline events keep being logged
+    RejectEncoder rejectEncoder;            // optional: only a protocol with a text field wants one
     std::shared_ptr<SessionWriter> writer;  // null while the account is offline
     bool held{false};                       // number and keep events, send none
     bool lostUnsent{false};                 // an event left the log before any client was sent it
@@ -1114,7 +1130,6 @@ class SessionRegistry
   // Takes the connection off the stream. s.m held.
   static std::shared_ptr<SessionWriter> release(AccountStream& s)
   {
-    s.observer = {};
     s.held = false;
     return std::move(s.writer);
   }
@@ -1223,10 +1238,6 @@ class SessionRegistry
   void deliver(AccountStream& s, const OutboundEvent& e, std::string_view text = {})
   {
     std::lock_guard<std::mutex> lk(s.m);
-    if (s.observer)
-    {
-      s.observer(e);
-    }
     if (!s.encoder)
     {
       return;  // never announced nor attached: no protocol to serialize with
