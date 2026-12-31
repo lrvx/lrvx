@@ -784,14 +784,29 @@ class MultiModePositionTracker : public IPositionManager
       return remaining < fillQty.raw();
     }
 
-    auto* pos = _groups->getPositionByOrder(order.id);
-    if (!pos)
+    if (fillQty.isZero())
     {
-      PositionId pid = _groups->openPosition(order.id, order.symbol, order.side, order.price, fillQty);
-      if (order.orderTag != 0)
+      return false;
+    }
+
+    auto* pos = _groups->getPositionByOrder(order.id);
+    if (!pos || pos->closed)
+    {
+      // What an earlier part opened may have been closed since. The later part
+      // is a position of its own then, in the tag's group and the group the
+      // earlier one was last put in.
+      const GroupId chosen = pos ? pos->groupId : GroupId{0};
+      const double multiplier = pos ? pos->contractMultiplier : 1.0;
+      const PositionId pid = _groups->openPosition(order.id, order.symbol, order.side, order.price,
+                                                   fillQty, multiplier);
+      const GroupId tagged = order.orderTag != 0 ? getOrCreateTagGroup(order.orderTag) : GroupId{0};
+      if (tagged != 0)
       {
-        GroupId gid = getOrCreateTagGroup(order.orderTag);
-        _groups->assignToGroup(pid, gid);
+        _groups->assignToGroup(pid, tagged);
+      }
+      if (chosen != 0 && chosen != tagged)
+      {
+        _groups->assignToGroup(pid, chosen);
       }
       return true;
     }
@@ -811,7 +826,7 @@ class MultiModePositionTracker : public IPositionManager
           Volume::fromRaw(held.raw() + added.raw()) / Quantity::fromRaw(newQtyRaw);
     }
     pos->quantity = Quantity::fromRaw(newQtyRaw);
-    return fillQty.raw() != 0;
+    return true;
   }
 
   GroupId getOrCreateTagGroup(uint16_t tag)

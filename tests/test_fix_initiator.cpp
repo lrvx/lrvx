@@ -8,21 +8,28 @@
  *
  * The FIX initiator's session rules, driven from a scripted counterparty in
  * memory: no sockets, no venue module, so the rules are pinned where they are
- * decided rather than where they happen to show through. The paired test
+ * decided rather than where they happen to show through. Only FixTcpSession,
+ * which owns a socket, talks to a listener on the loopback. The paired test
  * against the venue's real acceptor lives in
  * venue/tests/test_venue_fix_initiator.cpp.
  */
 #include "lrvx/connector/fix/fix_client_codec.h"
 #include "lrvx/connector/fix/fix_executor.h"
 #include "lrvx/connector/fix/fix_initiator.h"
+#include "lrvx/connector/fix/fix_tcp_client.h"
 #include "lrvx/connector/fix/fix_wire.h"
 
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -97,13 +104,21 @@ struct Harness
 {
   fix::FixInitiator initiator;
   std::vector<std::string> sent;
+  std::vector<std::string> unsent;  // refused by the transport
   std::vector<fix::InboundReport> reports;
+  int failWrites{0};  // refuse this many of the next writes
 
   explicit Harness(fix::FixInitiatorConfig cfg = defaults()) : initiator(cfg)
   {
     initiator.setSend(
         [this](const std::string& m)
         {
+          if (failWrites > 0)
+          {
+            --failWrites;
+            unsent.push_back(m);
+            return false;
+          }
           sent.push_back(m);
           return true;
         });
@@ -732,4 +747,1863 @@ TEST(FixInitiator, SessionRules)
   test_decimal_exactness();
   std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   EXPECT_EQ(g_failures, 0);
+}
+
+namespace
+{
+using fix::SessionDownReason;
+using Verdict = fix::FixInitiator::Verdict;
+
+constexpr int64_t kMs = 1'000'000LL;
+
+fix::FixInitiatorConfig continuingConfig()
+{
+  fix::FixInitiatorConfig c = Harness::defaults();
+  c.resetSeqNumOnLogon = false;
+  return c;
+}
+
+// Logon without 141=Y in either direction: both sequence spaces go on.
+void logonContinuing(Harness& h, Peer& p, int64_t nowNs)
+{
+  h.initiator.connect(nowNs);
+  h.initiator.onFrame(p.admin("A", {{98, "0"}, {108, "10"}}), nowNs);
+}
+
+fix::CancelRequest cancelOf(uint64_t orig, uint64_t id)
+{
+  fix::CancelRequest c;
+  c.origClOrdId = orig;
+  c.clOrdId = id;
+  c.symbol = 1;
+  c.side = Side::BUY;
+  c.quantity = Quantity::fromDouble(5);
+  return c;
+}
+
+fix::CancelReplaceRequest replaceOf(uint64_t orig, uint64_t id)
+{
+  fix::CancelReplaceRequest r;
+  r.origClOrdId = orig;
+  r.clOrdId = id;
+  r.symbol = 1;
+  r.side = Side::BUY;
+  r.price = Price::fromDouble(99.5);
+  r.quantity = Quantity::fromDouble(3);
+  return r;
+}
+
+// The three application messages a client sends, by name.
+struct Request
+{
+  const char* name;
+  const char* msgType;
+  bool (*send)(fix::FixInitiator&, uint64_t id, int64_t nowNs);
+};
+
+const Request kRequests[] = {
+    {"submit", "D", [](fix::FixInitiator& i, uint64_t id, int64_t now)
+     { return i.submit(order(id, "100", "5"), now); }},
+    {"cancel", "F", [](fix::FixInitiator& i, uint64_t id, int64_t now)
+     { return i.cancel(cancelOf(1, id), now); }},
+    {"replace", "G", [](fix::FixInitiator& i, uint64_t id, int64_t now)
+     { return i.replace(replaceOf(1, id), now); }},
+};
+
+// The receiving side of a FIX 4.4 sequence space: applies a message only in
+// order, drops everything above a hole and moves over GapFills. What it applied
+// is what a correct counterparty believes it was sent.
+struct Receiver
+{
+  uint64_t expected{1};
+  std::vector<fix::Fields> applied;  // application messages only
+  bool violated{false};              // a number below the expected one without 43=Y
+
+  void feed(const std::string& msg)
+  {
+    fix::Fields f = fix::parseFields(msg);
+    const uint64_t seq = fix::msgSeqNum(msg);
+    if (seq < expected)
+    {
+      violated = violated || f[43] != "Y";
+      return;
+    }
+    if (seq > expected)
+    {
+      return;
+    }
+    if (f[35] == "4")
+    {
+      expected = std::max(expected + 1, fix::tagValueU64(msg, 36));
+      return;
+    }
+    ++expected;
+    if (f[35] == "D" || f[35] == "F" || f[35] == "G")
+    {
+      applied.push_back(f);
+    }
+  }
+
+  void feedFrom(const std::vector<std::string>& sent, size_t from)
+  {
+    for (size_t i = from; i < sent.size(); ++i)
+    {
+      feed(sent[i]);
+    }
+  }
+};
+
+bool everSent(const Harness& h, const std::string& clOrdId)
+{
+  return std::any_of(h.sent.begin(), h.sent.end(), [&clOrdId](const std::string& m)
+                     { return fix::parseFields(m)[11] == clOrdId; });
+}
+
+size_t countSince(const Harness& h, size_t from, const std::string& type)
+{
+  size_t n = 0;
+  for (size_t i = from; i < h.sent.size(); ++i)
+  {
+    n += fix::parseFields(h.sent[i])[35] == type ? 1u : 0u;
+  }
+  return n;
+}
+
+uint64_t execOrderId(const fix::InboundReport& r)
+{
+  const auto* e = std::get_if<fix::ExecutionReport>(&r);
+  return e != nullptr ? e->orderId : 0;
+}
+
+}  // namespace
+
+// ---- a message reported as not sent -----------------------------------------
+
+TEST(FixInitiatorUnsent, FailedWriteIsGapFilledAfterAReconnectThatContinues)
+{
+  for (const Request& req : kRequests)
+  {
+    SCOPED_TRACE(req.name);
+    Harness h{continuingConfig()};
+    Peer p;
+    const int64_t t0 = 1000 * kSec;
+    logonContinuing(h, p, t0);
+    ASSERT_TRUE(h.initiator.loggedOn());
+
+    ASSERT_TRUE(h.initiator.submit(order(1, "100.25", "5"), t0 + 1 * kSec));  // 34=2
+    const std::string before = h.sent.back();
+    h.failWrites = 1;
+    EXPECT_FALSE(req.send(h.initiator, 50, t0 + 2 * kSec));  // 34=3, never left
+    ASSERT_EQ(h.unsent.size(), 1u);
+    EXPECT_EQ(fix::parseFields(h.unsent[0])[35], req.msgType);
+    EXPECT_EQ(fix::msgSeqNum(h.unsent[0]), 3u);
+
+    // One failed write does not close the session, and its number stays used.
+    EXPECT_TRUE(h.initiator.loggedOn());
+    EXPECT_TRUE(h.initiator.onTick(t0 + 2 * kSec));
+    EXPECT_EQ(h.initiator.seqState().nextOut, 4u);
+    ASSERT_TRUE(h.initiator.submit(order(2, "101.5", "5"), t0 + 3 * kSec));  // 34=4
+    const std::string after = h.sent.back();
+    EXPECT_EQ(fix::msgSeqNum(after), 4u);
+
+    h.initiator.disconnected("connection closed", t0 + 4 * kSec);
+
+    const int64_t t1 = t0 + 60 * kSec;
+    const size_t from = h.sent.size();
+    logonContinuing(h, p, t1);
+    ASSERT_TRUE(h.initiator.loggedOn());
+    fix::Fields logon;
+    ASSERT_TRUE(h.last("A", logon));
+    EXPECT_EQ(logon[34], "5");
+    EXPECT_NE(logon[141], "Y");
+
+    // The counterparty has the first Logon only and asks for the rest.
+    h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}), t1);
+    Receiver venue;
+    venue.expected = 2;
+    venue.feedFrom(h.sent, from);
+    EXPECT_FALSE(venue.violated);
+    EXPECT_EQ(venue.expected, 6u);
+    ASSERT_EQ(venue.applied.size(), 2u);
+    const std::string* originals[] = {&before, &after};
+    for (size_t i = 0; i < 2; ++i)
+    {
+      fix::Fields orig = fix::parseFields(*originals[i]);
+      fix::Fields& f = venue.applied[i];
+      EXPECT_EQ(f[35], "D");
+      EXPECT_EQ(f[34], orig[34]);
+      EXPECT_EQ(f[43], "Y");
+      EXPECT_EQ(f[122], orig[52]);
+      EXPECT_EQ(f[11], orig[11]);
+      EXPECT_EQ(f[44], orig[44]);
+    }
+
+    // The unsent number itself: a GapFill over it and nothing else.
+    size_t fills = 0;
+    for (size_t i = from; i < h.sent.size(); ++i)
+    {
+      fix::Fields f = fix::parseFields(h.sent[i]);
+      if (f[34] == "3")
+      {
+        ++fills;
+        EXPECT_EQ(f[35], "4");
+        EXPECT_EQ(f[123], "Y");
+        EXPECT_EQ(f[36], "4");
+        EXPECT_EQ(f[43], "Y");
+      }
+    }
+    EXPECT_EQ(fills, 1u);
+    EXPECT_FALSE(everSent(h, "50"));
+
+    // The session goes on, and the next order takes the next number.
+    ASSERT_TRUE(h.initiator.submit(order(3, "102", "5"), t1 + 1 * kSec));
+    fix::Fields next = fix::parseFields(h.sent.back());
+    EXPECT_EQ(next[34], "6");
+    EXPECT_EQ(next[11], "3");
+    EXPECT_EQ(next.count(43), 0u);
+    venue.feed(h.sent.back());
+    EXPECT_EQ(venue.applied.size(), 3u);
+  }
+}
+
+TEST(FixInitiatorUnsent, FailedWriteIsGapFilledOnTheSameConnection)
+{
+  for (const Request& req : kRequests)
+  {
+    SCOPED_TRACE(req.name);
+    Harness h;
+    Peer p;
+    h.logon(p);
+    // The first and the last message fail, and two in a row fail in between.
+    h.failWrites = 1;
+    EXPECT_FALSE(req.send(h.initiator, 50, 1 * kSec));                // 34=2
+    ASSERT_TRUE(h.initiator.submit(order(1, "100", "5"), 1 * kSec));  // 34=3
+    h.failWrites = 2;
+    EXPECT_FALSE(req.send(h.initiator, 51, 1 * kSec));            // 34=4
+    EXPECT_FALSE(req.send(h.initiator, 52, 1 * kSec));            // 34=5
+    ASSERT_TRUE(h.initiator.replace(replaceOf(1, 2), 2 * kSec));  // 34=6
+    ASSERT_TRUE(h.initiator.cancel(cancelOf(1, 3), 2 * kSec));    // 34=7
+    h.failWrites = 1;
+    EXPECT_FALSE(req.send(h.initiator, 53, 2 * kSec));  // 34=8
+
+    const size_t from = h.sent.size();
+    h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}), 2 * kSec);
+    Receiver venue;
+    venue.expected = 2;
+    venue.feedFrom(h.sent, from);
+    EXPECT_FALSE(venue.violated);
+    EXPECT_EQ(venue.expected, 9u);
+    ASSERT_EQ(venue.applied.size(), 3u);
+    EXPECT_EQ(venue.applied[0][11], "1");
+    EXPECT_EQ(venue.applied[0][34], "3");
+    EXPECT_EQ(venue.applied[1][11], "2");
+    EXPECT_EQ(venue.applied[1][34], "6");
+    EXPECT_EQ(venue.applied[2][11], "3");
+    EXPECT_EQ(venue.applied[2][34], "7");
+    for (fix::Fields& f : venue.applied)
+    {
+      EXPECT_EQ(f[43], "Y");
+      EXPECT_EQ(f.count(122), 1u);
+    }
+    for (const char* id : {"50", "51", "52", "53"})
+    {
+      EXPECT_FALSE(everSent(h, id)) << id;
+    }
+    EXPECT_TRUE(h.initiator.loggedOn());
+    ASSERT_TRUE(h.initiator.submit(order(4, "100", "5"), 3 * kSec));
+    EXPECT_EQ(fix::msgSeqNum(h.sent.back()), 9u);
+  }
+}
+
+TEST(FixInitiatorUnsent, ARequestForTheUnsentNumberAloneGetsOneGapFill)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.submit(order(1, "100", "5"), 0));  // 34=2
+  h.failWrites = 1;
+  ASSERT_FALSE(h.initiator.submit(order(50, "100", "5"), 0));  // 34=3
+  ASSERT_TRUE(h.initiator.submit(order(2, "100", "5"), 0));    // 34=4
+
+  const size_t from = h.sent.size();
+  h.initiator.onFrame(p.admin("2", {{7, "3"}, {16, "3"}}), 0);
+  ASSERT_EQ(h.sent.size(), from + 1);
+  fix::Fields f = fix::parseFields(h.sent.back());
+  EXPECT_EQ(f[35], "4");
+  EXPECT_EQ(f[34], "3");
+  EXPECT_EQ(f[123], "Y");
+  EXPECT_EQ(f[36], "4");
+}
+
+// The retained log holds the last resendLogCapacity messages that were sent. An
+// unsent one is not history and must not push a sent one out.
+TEST(FixInitiatorUnsent, UnsentMessagesTakeNoRoomInTheResendLog)
+{
+  fix::FixInitiatorConfig cfg = Harness::defaults();
+  cfg.resendLogCapacity = 2;
+  Harness h{cfg};
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.submit(order(1, "100", "5"), 0));  // 34=2
+  ASSERT_TRUE(h.initiator.submit(order(2, "100", "5"), 0));  // 34=3
+  h.failWrites = 3;
+  for (uint64_t id = 50; id < 53; ++id)
+  {
+    ASSERT_FALSE(h.initiator.submit(order(id, "100", "5"), 0));
+  }
+  const size_t from = h.sent.size();
+  h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}), 0);
+  Receiver venue;
+  venue.expected = 2;
+  venue.feedFrom(h.sent, from);
+  ASSERT_EQ(venue.applied.size(), 2u);
+  EXPECT_EQ(venue.applied[0][11], "1");
+  EXPECT_EQ(venue.applied[1][11], "2");
+  EXPECT_EQ(venue.expected, 7u);
+}
+
+// A replay that could not be written does not turn a sent order into an unsent
+// one: the next request gets it.
+TEST(FixInitiatorUnsent, AFailedReplayKeepsTheSentMessage)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.submit(order(1, "100", "5"), 0));  // 34=2
+  h.failWrites = 1;
+  h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "2"}}), 0);
+  EXPECT_EQ(h.failWrites, 0);
+
+  const size_t from = h.sent.size();
+  h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "2"}}), 0);
+  Receiver venue;
+  venue.expected = 2;
+  venue.feedFrom(h.sent, from);
+  ASSERT_EQ(venue.applied.size(), 1u);
+  EXPECT_EQ(venue.applied[0][11], "1");
+  EXPECT_EQ(venue.applied[0][43], "Y");
+}
+
+TEST(FixInitiatorUnsent, NothingGoesOutBeforeTheLogonReply)
+{
+  Harness h;
+  ASSERT_TRUE(h.initiator.connect(0));
+  for (const Request& req : kRequests)
+  {
+    EXPECT_FALSE(req.send(h.initiator, 50, 0)) << req.name;
+  }
+  EXPECT_EQ(h.sent.size(), 1u);  // the Logon
+  EXPECT_EQ(h.initiator.seqState().nextOut, 2u);
+}
+
+TEST(FixInitiatorUnsent, ALogonThatDidNotLeaveIsNotWaitedFor)
+{
+  Harness h;
+  h.failWrites = 1;
+  EXPECT_FALSE(h.initiator.connect(0));
+  EXPECT_FALSE(h.initiator.loggedOn());
+  EXPECT_FALSE(h.initiator.onTick(0));
+  EXPECT_FALSE(h.initiator.logout("end of day", 0));  // nothing to log out of
+  EXPECT_TRUE(h.sent.empty());
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Refused);
+  EXPECT_NE(h.initiator.sessionDown().text, "end of day");
+}
+
+TEST(FixInitiatorUnsent, ALogoutThatDidNotLeaveAnswersFalse)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  h.failWrites = 1;
+  EXPECT_FALSE(h.initiator.logout("end of day", 0));
+  EXPECT_EQ(h.count("5"), 0u);
+  EXPECT_FALSE(h.initiator.loggedOn());
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+  EXPECT_EQ(h.initiator.sessionDown().text, "end of day");
+}
+
+// The observer is where a caller saves the counters. It learns of a number
+// before the message with that number is written, so a process that dies in
+// between does not use the number again, and it learns of an unsent one too.
+TEST(FixInitiatorUnsent, TheObserverKnowsANumberBeforeItIsWritten)
+{
+  for (const Request& req : kRequests)
+  {
+    SCOPED_TRACE(req.name);
+    fix::FixInitiator initiator{Harness::defaults()};
+    Peer p;
+    fix::FixSeqState observed;
+    uint64_t written = 0;
+    bool fail = false;
+    initiator.setSeqObserver([&observed](const fix::FixSeqState& s)
+                             { observed = s; });
+    initiator.setSend(
+        [&](const std::string& m)
+        {
+          written = fix::msgSeqNum(m);
+          EXPECT_EQ(observed.nextOut, written + 1);
+          return !fail;
+        });
+    initiator.connect(0);
+    initiator.onFrame(p.admin("A", {{108, "10"}, {141, "Y"}}), 0);
+    EXPECT_TRUE(req.send(initiator, 1, 0));
+    EXPECT_EQ(written, 2u);
+    fail = true;
+    EXPECT_FALSE(req.send(initiator, 2, 0));
+    EXPECT_EQ(written, 3u);
+    EXPECT_EQ(observed.nextOut, 4u);
+    EXPECT_EQ(initiator.seqState().nextOut, 4u);
+  }
+}
+
+// Several threads submit while the connection goes. Nothing is written to a
+// session that is down, and every answer still holds after a reconnect: an order
+// answered true is replayed once, one answered false never.
+TEST(FixInitiatorUnsent, AnswersHoldWhenTheConnectionGoesDuringSubmits)
+{
+  constexpr int kThreads = 4;
+  const fix::NewOrderRequest sample = order(1, "100", "5");
+  fix::FixInitiatorConfig cfg = continuingConfig();
+  cfg.resendLogCapacity = 1'000'000;
+  for (int round = 0; round < 50; ++round)
+  {
+    SCOPED_TRACE(round);
+    fix::FixInitiator initiator{cfg};
+    Peer p;
+    std::vector<std::string> sent;
+    std::atomic<int> orders{0};
+    std::atomic<int> writtenWhileDown{0};
+    std::atomic<bool> stop{false};
+    bool replaying = false;  // set once the submitting threads have ended
+    initiator.setSend(
+        [&](const std::string& m)
+        {
+          bool ok = true;
+          if (fix::parseFields(m)[35] == "D" && !replaying)
+          {
+            ok = orders.fetch_add(1) % 3 != 2;  // every third write fails
+            std::this_thread::yield();
+            writtenWhileDown.fetch_add(initiator.loggedOn() ? 0 : 1);
+          }
+          if (ok)
+          {
+            sent.push_back(m);
+          }
+          return ok;
+        });
+    initiator.connect(0);
+    initiator.onFrame(p.admin("A", {{98, "0"}, {108, "10"}}), 0);
+    ASSERT_TRUE(initiator.loggedOn());
+
+    std::vector<uint64_t> accepted[kThreads];
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t)
+    {
+      threads.emplace_back(
+          [&, t]
+          {
+            fix::NewOrderRequest o = sample;
+            for (o.clOrdId = static_cast<uint64_t>(t + 1) * 1'000'000; !stop.load(); ++o.clOrdId)
+            {
+              if (initiator.submit(o, 0))
+              {
+                accepted[t].push_back(o.clOrdId);
+              }
+            }
+          });
+    }
+    while (orders.load() < 20)
+    {
+      std::this_thread::yield();
+    }
+    initiator.disconnected("connection closed", 1 * kSec);
+    stop.store(true);
+    for (std::thread& t : threads)
+    {
+      t.join();
+    }
+    EXPECT_EQ(writtenWhileDown.load(), 0);
+
+    std::vector<uint64_t> expected;
+    for (const std::vector<uint64_t>& ids : accepted)
+    {
+      expected.insert(expected.end(), ids.begin(), ids.end());
+    }
+    const size_t from = sent.size();
+    replaying = true;
+    initiator.connect(60 * kSec);
+    initiator.onFrame(p.admin("A", {{98, "0"}, {108, "10"}}), 60 * kSec);
+    initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}), 60 * kSec);
+    Receiver venue;
+    venue.expected = 2;
+    venue.feedFrom(sent, from);
+    std::vector<uint64_t> replayed;
+    for (fix::Fields& f : venue.applied)
+    {
+      replayed.push_back(std::stoull(f[11]));
+    }
+    std::sort(expected.begin(), expected.end());
+    std::sort(replayed.begin(), replayed.end());
+    ASSERT_EQ(replayed, expected);
+    ASSERT_EQ(venue.expected, initiator.seqState().nextOut);
+  }
+}
+
+// ---- a ResendRequest from above our own hole ---------------------------------
+
+TEST(FixInitiatorDoubleGap, ResendRequestAboveAHoleIsServedAndNotConsumed)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.submit(order(1, "100.25", "5"), 0));  // 34=2
+
+  // The report at 34=2 is lost; the first thing to arrive is their request.
+  const size_t from = h.sent.size();
+  EXPECT_EQ(h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}, /*seq*/ 3), 0),
+            Verdict::Handled);
+  Receiver venue;
+  venue.expected = 2;
+  venue.feedFrom(h.sent, from);
+  ASSERT_EQ(venue.applied.size(), 1u);
+  EXPECT_EQ(venue.applied[0][11], "1");
+  EXPECT_EQ(venue.applied[0][34], "2");
+  EXPECT_EQ(venue.applied[0][43], "Y");
+  EXPECT_EQ(h.initiator.seqState().expectedIn, 2u);
+
+  // The hole is ours to close as well.
+  EXPECT_EQ(countSince(h, from, "2"), 1u);
+  fix::Fields ask;
+  ASSERT_TRUE(h.last("2", ask));
+  EXPECT_EQ(ask[7], "2");
+  EXPECT_EQ(ask[16], "0");
+
+  // Asked again while the hole is open, served again. Our own request is not
+  // repeated inside one HeartBtInt.
+  const size_t again = h.sent.size();
+  h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "2"}}, /*seq*/ 4), 1 * kSec);
+  Receiver second;
+  second.expected = 2;
+  second.feedFrom(h.sent, again);
+  EXPECT_EQ(second.applied.size(), 1u);
+  EXPECT_EQ(countSince(h, again, "2"), 0u);
+  EXPECT_EQ(h.initiator.seqState().expectedIn, 2u);
+
+  // Their replay: the report, then a GapFill over the two requests.
+  h.initiator.onFrame(p.execReport(1, "0", "100.25", /*seq*/ 2, /*possDup*/ true), 1 * kSec);
+  EXPECT_EQ(h.initiator.seqState().expectedIn, 3u);
+  h.initiator.onFrame(p.admin("4", {{123, "Y"}, {36, "5"}}, /*seq*/ 3, /*possDup*/ true), 1 * kSec);
+  EXPECT_EQ(h.initiator.seqState().expectedIn, 5u);
+  h.initiator.onFrame(p.execReport(2, "0", "100.25", /*seq*/ 5), 1 * kSec);
+  ASSERT_EQ(h.reports.size(), 2u);
+  EXPECT_EQ(execOrderId(h.reports[0]), 1u);
+  EXPECT_EQ(execOrderId(h.reports[1]), 2u);
+}
+
+TEST(FixInitiatorDoubleGap, OneMessageLostEachWayHealsAfterAReconnect)
+{
+  Harness h{continuingConfig()};
+  Peer p;
+  logonContinuing(h, p, 0);
+  ASSERT_TRUE(h.initiator.submit(order(1, "100.25", "5"), 0));  // 34=2, lost on the way
+  // Their report at 34=2 is lost as well.
+  h.initiator.disconnected("connection closed", 1 * kSec);
+
+  const int64_t t1 = 60 * kSec;
+  const size_t from = h.sent.size();
+  h.initiator.connect(t1);  // 34=3
+  h.initiator.onFrame(p.admin("A", {{98, "0"}, {108, "10"}}, /*seq*/ 3), t1);
+  EXPECT_TRUE(h.initiator.loggedOn());
+  h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}, /*seq*/ 4), t1);
+  EXPECT_EQ(h.initiator.seqState().expectedIn, 2u);
+
+  Receiver venue;
+  venue.expected = 2;
+  venue.feedFrom(h.sent, from);
+  ASSERT_EQ(venue.applied.size(), 1u);
+  EXPECT_EQ(venue.applied[0][11], "1");
+  EXPECT_FALSE(venue.violated);
+
+  // They answer ours: the lost report and a GapFill over their admin messages.
+  EXPECT_EQ(countSince(h, from, "2"), 1u);
+  h.initiator.onFrame(p.execReport(9, "0", "100", /*seq*/ 2, /*possDup*/ true), t1);
+  h.initiator.onFrame(p.admin("4", {{123, "Y"}, {36, "5"}}, /*seq*/ 3, /*possDup*/ true), t1);
+  ASSERT_EQ(h.reports.size(), 1u);
+  EXPECT_EQ(execOrderId(h.reports[0]), 9u);
+  EXPECT_EQ(h.initiator.seqState().expectedIn, 5u);
+
+  // Both directions are whole: a new order is applied at once, a new report too.
+  const size_t tail = h.sent.size();
+  ASSERT_TRUE(h.initiator.submit(order(2, "100", "5"), t1));
+  venue.feedFrom(h.sent, tail);
+  ASSERT_EQ(venue.applied.size(), 2u);
+  EXPECT_EQ(venue.applied[1][11], "2");
+  EXPECT_EQ(venue.expected, h.initiator.seqState().nextOut);
+  h.initiator.onFrame(p.execReport(2, "0", "100", /*seq*/ 5), t1);
+  EXPECT_EQ(h.reports.size(), 2u);
+  EXPECT_TRUE(h.initiator.onTick(t1 + 1 * kSec));
+}
+
+// ---- the transport is gone ---------------------------------------------------
+
+TEST(FixInitiatorDisconnected, ReasonSaysWhetherTheSessionWasUp)
+{
+  {
+    SCOPED_TRACE("before the Logon reply");
+    Harness h;
+    ASSERT_TRUE(h.initiator.connect(0));
+    h.initiator.disconnected("connection closed", 7 * kSec);
+    EXPECT_FALSE(h.initiator.loggedOn());
+    EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Refused);
+    EXPECT_EQ(h.initiator.sessionDown().text, "connection closed");
+    EXPECT_EQ(h.initiator.sessionDown().sinceNs, 7 * kSec);
+  }
+  {
+    SCOPED_TRACE("after the Logon reply");
+    Harness h;
+    Peer p;
+    h.logon(p);
+    ASSERT_TRUE(h.initiator.loggedOn());
+    h.initiator.disconnected("connection closed", 7 * kSec);
+    EXPECT_FALSE(h.initiator.loggedOn());
+    EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+    EXPECT_EQ(h.initiator.sessionDown().text, "connection closed");
+    EXPECT_EQ(h.initiator.sessionDown().sinceNs, 7 * kSec);
+
+    const size_t before = h.sent.size();
+    EXPECT_FALSE(h.initiator.submit(order(1, "100", "5"), 7 * kSec));
+    EXPECT_EQ(h.sent.size(), before);
+  }
+  {
+    SCOPED_TRACE("a second connection that never got its reply");
+    Harness h;
+    Peer p;
+    h.logon(p);
+    h.initiator.disconnected("first", 1 * kSec);
+    h.initiator.connect(2 * kSec);
+    EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Connecting);
+    h.initiator.disconnected("second", 3 * kSec);
+    EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Refused);
+    EXPECT_EQ(h.initiator.sessionDown().text, "second");
+  }
+}
+
+TEST(FixInitiatorDisconnected, AnEarlierReasonStands)
+{
+  auto expectKept = [](Harness& h, SessionDownReason reason, const std::string& text)
+  {
+    const fix::SessionDown was = h.initiator.sessionDown();
+    ASSERT_EQ(was.reason, reason);
+    ASSERT_EQ(was.text, text);
+    h.initiator.disconnected("connection closed", 500 * kSec);
+    EXPECT_EQ(h.initiator.sessionDown().reason, reason);
+    EXPECT_EQ(h.initiator.sessionDown().text, text);
+    EXPECT_EQ(h.initiator.sessionDown().sinceNs, was.sinceNs);
+    EXPECT_FALSE(h.initiator.loggedOn());
+  };
+  {
+    SCOPED_TRACE("Logon rejected");
+    Harness h;
+    Peer p;
+    h.initiator.connect(0);
+    ASSERT_EQ(h.initiator.onFrame(p.admin("5", {{58, "not authorised"}}), 0), Verdict::Disconnect);
+    expectKept(h, SessionDownReason::LogonRejected, "not authorised");
+  }
+  {
+    SCOPED_TRACE("our Logout");
+    Harness h;
+    Peer p;
+    h.logon(p);
+    h.initiator.logout("end of day", 1 * kSec);
+    expectKept(h, SessionDownReason::Lost, "end of day");
+  }
+  {
+    SCOPED_TRACE("their Logout");
+    Harness h;
+    Peer p;
+    h.logon(p);
+    ASSERT_EQ(h.initiator.onFrame(p.admin("5", {{58, "venue closing"}}), 0), Verdict::Disconnect);
+    expectKept(h, SessionDownReason::Lost, "venue closing");
+  }
+  {
+    SCOPED_TRACE("TestRequest unanswered");
+    Harness h;
+    Peer p;
+    h.logon(p);
+    ASSERT_TRUE(h.initiator.onTick(30 * kSec));
+    ASSERT_FALSE(h.initiator.onTick(60 * kSec));
+    expectKept(h, SessionDownReason::HeartbeatMissed, h.initiator.sessionDown().text);
+  }
+  {
+    SCOPED_TRACE("no Logon reply in time");
+    Harness h;
+    h.initiator.connect(0);
+    ASSERT_FALSE(h.initiator.onTick(11 * kSec));
+    expectKept(h, SessionDownReason::Refused, h.initiator.sessionDown().text);
+  }
+}
+
+namespace
+{
+// One listening socket on the loopback and the connection it accepted.
+struct Acceptor
+{
+  net::Handle listener{net::kInvalid};
+  net::Handle conn{net::kInvalid};
+  net::FrameReader reader;
+  uint16_t port{0};
+  Peer peer;
+
+  Acceptor()
+  {
+    listener = net::openSocket(net::Kind::Tcp);
+    if (net::bindTo(listener, "127.0.0.1", 0) && net::listenOn(listener, 1))
+    {
+      port = net::boundPort(listener);
+    }
+  }
+  ~Acceptor()
+  {
+    hangUp();
+    net::closeSocket(listener);
+  }
+  Acceptor(const Acceptor&) = delete;
+  Acceptor& operator=(const Acceptor&) = delete;
+
+  // Accept and read the client's Logon. Reading it matters: closing a socket
+  // with unread bytes resets it, and a reset can lose what was sent before it.
+  bool takeLogon()
+  {
+    conn = net::acceptOne(listener);
+    return net::valid(conn) && net::setReceiveTimeout(conn, 5000) &&
+           fix::parseFields(readOne())[35] == "A";
+  }
+  std::string readOne()
+  {
+    std::vector<uint8_t> frame;
+    if (reader.read(conn, frame) != net::FrameReader::Status::Frame)
+    {
+      return {};
+    }
+    return {frame.begin(), frame.end()};
+  }
+  bool write(const std::string& m)
+  {
+    return net::writeFrame(conn, reinterpret_cast<const uint8_t*>(m.data()), m.size());
+  }
+  void hangUp()
+  {
+    if (net::valid(conn))
+    {
+      net::closeSocket(conn);
+      conn = net::kInvalid;
+    }
+  }
+};
+
+struct TcpHarness
+{
+  Acceptor acceptor;
+  fix::FixInitiator initiator{Harness::defaults()};
+  fix::FixTcpClient tcp;
+  fix::FixTcpSession session{initiator, tcp};
+  std::vector<fix::InboundReport> reports;
+
+  TcpHarness()
+  {
+    initiator.setReportHandler([this](const fix::InboundReport& r)
+                               { reports.push_back(r); });
+  }
+
+  bool open(int64_t nowNs)
+  {
+    return acceptor.port != 0 &&
+           session.connect("127.0.0.1", acceptor.port, nowNs, /*recvTimeoutMs*/ 50) &&
+           acceptor.takeLogon();
+  }
+  bool logon(int64_t nowNs)
+  {
+    return open(nowNs) && acceptor.write(acceptor.peer.admin("A", {{108, "10"}, {141, "Y"}})) &&
+           pollUntil([this]
+                     { return initiator.loggedOn(); },
+                     nowNs);
+  }
+  template <typename Pred>
+  bool pollUntil(Pred pred, int64_t nowNs)
+  {
+    for (int i = 0; i < 100 && !pred(); ++i)
+    {
+      if (!session.poll(nowNs))
+      {
+        break;
+      }
+    }
+    return pred();
+  }
+  // Polls until poll() says the session is over; false if it never does.
+  bool pollToTheEnd(int64_t nowNs)
+  {
+    for (int i = 0; i < 100; ++i)
+    {
+      if (!session.poll(nowNs))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+};
+}  // namespace
+
+TEST(FixTcpSession, ConnectionClosedBeforeTheLogonReplyIsRefused)
+{
+  TcpHarness t;
+  ASSERT_TRUE(t.open(1 * kSec));
+  ASSERT_TRUE(t.session.poll(1 * kSec));
+  EXPECT_EQ(t.initiator.sessionDown().reason, SessionDownReason::Connecting);
+  t.acceptor.hangUp();
+  ASSERT_TRUE(t.pollToTheEnd(2 * kSec));
+  EXPECT_FALSE(t.initiator.loggedOn());
+  EXPECT_EQ(t.initiator.sessionDown().reason, SessionDownReason::Refused);
+  EXPECT_FALSE(t.session.poll(3 * kSec));
+  EXPECT_EQ(t.initiator.sessionDown().reason, SessionDownReason::Refused);
+}
+
+TEST(FixTcpSession, ConnectionClosedAfterLogonIsLost)
+{
+  TcpHarness t;
+  ASSERT_TRUE(t.logon(1 * kSec));
+  // A report written right before the close still counts.
+  ASSERT_TRUE(t.acceptor.write(t.acceptor.peer.execReport(7, "0", "100")));
+  t.acceptor.hangUp();
+  ASSERT_TRUE(t.pollToTheEnd(2 * kSec));
+  EXPECT_EQ(t.reports.size(), 1u);
+  EXPECT_FALSE(t.initiator.loggedOn());
+  EXPECT_EQ(t.initiator.sessionDown().reason, SessionDownReason::Lost);
+  EXPECT_FALSE(t.initiator.submit(order(1, "100", "5"), 2 * kSec));
+}
+
+// Nothing can be sent to a closed connection, so no number is spent on it.
+TEST(FixTcpSession, AClosedConnectionTakesNoNumber)
+{
+  TcpHarness t;
+  ASSERT_TRUE(t.logon(1 * kSec));
+  const uint64_t nextOut = t.initiator.seqState().nextOut;
+  t.acceptor.hangUp();
+  ASSERT_TRUE(t.pollToTheEnd(2 * kSec));
+  EXPECT_FALSE(t.session.poll(3 * kSec));
+  EXPECT_EQ(t.initiator.seqState().nextOut, nextOut);
+}
+
+TEST(FixTcpSession, ClosedConnectionKeepsTheEarlierReason)
+{
+  {
+    SCOPED_TRACE("Logon rejected");
+    TcpHarness t;
+    ASSERT_TRUE(t.open(1 * kSec));
+    ASSERT_TRUE(t.acceptor.write(t.acceptor.peer.admin("5", {{58, "unknown CompID"}})));
+    ASSERT_TRUE(t.pollToTheEnd(1 * kSec));
+    t.acceptor.hangUp();
+    EXPECT_FALSE(t.session.poll(2 * kSec));
+    EXPECT_FALSE(t.session.poll(3 * kSec));
+    EXPECT_EQ(t.initiator.sessionDown().reason, SessionDownReason::LogonRejected);
+    EXPECT_EQ(t.initiator.sessionDown().text, "unknown CompID");
+  }
+  {
+    SCOPED_TRACE("our Logout, never answered");
+    TcpHarness t;
+    ASSERT_TRUE(t.logon(1 * kSec));
+    ASSERT_TRUE(t.initiator.logout("end of day", 1 * kSec));
+    EXPECT_EQ(fix::parseFields(t.acceptor.readOne())[35], "5");
+    t.acceptor.hangUp();
+    ASSERT_TRUE(t.pollToTheEnd(2 * kSec));
+    EXPECT_FALSE(t.initiator.loggedOn());
+    EXPECT_EQ(t.initiator.sessionDown().reason, SessionDownReason::Lost);
+    EXPECT_EQ(t.initiator.sessionDown().text, "end of day");
+  }
+  {
+    SCOPED_TRACE("TestRequest unanswered");
+    TcpHarness t;
+    ASSERT_TRUE(t.logon(0));
+    ASSERT_TRUE(t.session.poll(30 * kSec));
+    ASSERT_FALSE(t.session.poll(60 * kSec));
+    ASSERT_EQ(t.initiator.sessionDown().reason, SessionDownReason::HeartbeatMissed);
+    // Read the Heartbeats and TestRequests out before closing, so the close is
+    // a plain end of stream.
+    net::setReceiveTimeout(t.acceptor.conn, 50);
+    while (!t.acceptor.readOne().empty())
+    {
+    }
+    t.acceptor.hangUp();
+    EXPECT_FALSE(t.session.poll(61 * kSec));
+    EXPECT_EQ(t.initiator.sessionDown().reason, SessionDownReason::HeartbeatMissed);
+  }
+}
+
+// ---- after our own Logout ----------------------------------------------------
+
+TEST(FixInitiatorLogout, NothingNewGoesOutAndTheInboundSideStillWorks)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.submit(order(1, "100", "5"), 1 * kSec));  // 34=2
+  ASSERT_TRUE(h.initiator.logout("end of day", 1 * kSec));          // 34=3
+  EXPECT_FALSE(h.initiator.loggedOn());
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+  EXPECT_EQ(h.initiator.sessionDown().text, "end of day");
+
+  const size_t before = h.sent.size();
+  for (const Request& req : kRequests)
+  {
+    EXPECT_FALSE(req.send(h.initiator, 50, 1 * kSec)) << req.name;
+  }
+  EXPECT_EQ(h.sent.size(), before);
+  EXPECT_EQ(h.initiator.seqState().nextOut, 4u);
+
+  // A fill sent before they read the Logout.
+  EXPECT_EQ(h.initiator.onFrame(p.execReport(1, "F", "100"), 1 * kSec), Verdict::Handled);
+  ASSERT_EQ(h.reports.size(), 1u);
+  EXPECT_EQ(execOrderId(h.reports[0]), 1u);
+
+  // Their TestRequest.
+  EXPECT_EQ(h.initiator.onFrame(p.admin("1", {{112, "are you there"}}), 1 * kSec), Verdict::Handled);
+  fix::Fields f;
+  ASSERT_TRUE(h.last("0", f));
+  EXPECT_EQ(f[112], "are you there");
+
+  // Their ResendRequest: the order again, then a GapFill over what is not kept.
+  const size_t from = h.sent.size();
+  EXPECT_EQ(h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}), 1 * kSec), Verdict::Handled);
+  Receiver venue;
+  venue.expected = 2;
+  venue.feedFrom(h.sent, from);
+  ASSERT_EQ(venue.applied.size(), 1u);
+  EXPECT_EQ(venue.applied[0][11], "1");
+  EXPECT_EQ(venue.applied[0][43], "Y");
+  EXPECT_EQ(venue.expected, h.initiator.seqState().nextOut);
+
+  // A hole: seq 5 is lost, 6 arrives, the replay brings both in order.
+  const size_t asked = h.count("2");
+  EXPECT_EQ(h.initiator.onFrame(p.execReport(3, "F", "100", /*seq*/ 6), 1 * kSec), Verdict::Handled);
+  EXPECT_EQ(h.reports.size(), 1u);
+  EXPECT_EQ(h.count("2"), asked + 1);
+  ASSERT_TRUE(h.last("2", f));
+  EXPECT_EQ(f[7], "5");
+  h.initiator.onFrame(p.execReport(2, "F", "100", /*seq*/ 5, /*possDup*/ true), 1 * kSec);
+  h.initiator.onFrame(p.execReport(3, "F", "100", /*seq*/ 6, /*possDup*/ true), 1 * kSec);
+  ASSERT_EQ(h.reports.size(), 3u);
+  EXPECT_EQ(execOrderId(h.reports[1]), 2u);
+  EXPECT_EQ(execOrderId(h.reports[2]), 3u);
+  EXPECT_TRUE(h.initiator.onTick(2 * kSec));
+  EXPECT_FALSE(h.initiator.loggedOn());
+
+  // The answer ends the session; the reason and the text stay ours.
+  EXPECT_EQ(h.initiator.onFrame(p.admin("5", {{58, "bye from the venue"}}, /*seq*/ 7), 2 * kSec),
+            Verdict::Disconnect);
+  EXPECT_FALSE(h.initiator.loggedOn());
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+  EXPECT_EQ(h.initiator.sessionDown().text, "end of day");
+  EXPECT_EQ(h.count("5"), 1u);
+}
+
+TEST(FixInitiatorLogout, TheAnswerIsWaitedForNoLongerThanLogonTimeout)
+{
+  fix::FixInitiatorConfig cfg = Harness::defaults();
+  cfg.logonTimeoutNs = 3 * kSec;
+  for (const char* heartBtInt : {"10", "0"})
+  {
+    SCOPED_TRACE(heartBtInt);
+    Harness h{cfg};
+    Peer p;
+    h.initiator.connect(0);
+    h.initiator.onFrame(p.admin("A", {{108, heartBtInt}, {141, "Y"}}), 0);
+    ASSERT_TRUE(h.initiator.loggedOn());
+    // The clock starts at the Logout, not at the Logon.
+    ASSERT_TRUE(h.initiator.onTick(8 * kSec));
+    ASSERT_TRUE(h.initiator.logout("end of day", 8 * kSec));
+    EXPECT_TRUE(h.initiator.onTick(8 * kSec + 1 * kMs));
+    // Traffic in between does not extend the wait.
+    h.initiator.onFrame(p.execReport(1, "F", "100"), 10 * kSec);
+    EXPECT_EQ(h.reports.size(), 1u);
+    EXPECT_TRUE(h.initiator.onTick(11 * kSec - 1 * kMs));
+    EXPECT_FALSE(h.initiator.onTick(11 * kSec + 1 * kMs));
+    EXPECT_FALSE(h.initiator.loggedOn());
+    EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+    EXPECT_EQ(h.initiator.sessionDown().text, "end of day");
+  }
+}
+
+// The liveness timers do not end the wait early under another name.
+TEST(FixInitiatorLogout, SilenceWhileWaitingKeepsOurReason)
+{
+  Harness h;
+  Peer p;
+  h.initiator.connect(0);
+  h.initiator.onFrame(p.admin("A", {{108, "1"}, {141, "Y"}}), 0);
+  ASSERT_TRUE(h.initiator.logout("end of day", 0));
+  int64_t now = 0;
+  while (now <= 11 * kSec && h.initiator.onTick(now))
+  {
+    now += 100 * kMs;
+  }
+  EXPECT_LE(now, 10 * kSec + 100 * kMs);
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+  EXPECT_EQ(h.initiator.sessionDown().text, "end of day");
+}
+
+TEST(FixInitiatorLogout, ALogonReplyThatComesAfterItDoesNotOpenTheSession)
+{
+  Harness h;
+  Peer p;
+  h.initiator.connect(0);
+  h.initiator.logout("changed our mind", 0);
+  h.initiator.onFrame(p.admin("A", {{108, "10"}, {141, "Y"}}), 0);
+  EXPECT_FALSE(h.initiator.loggedOn());
+  const size_t before = h.sent.size();
+  EXPECT_FALSE(h.initiator.submit(order(1, "100", "5"), 0));
+  EXPECT_EQ(h.sent.size(), before);
+}
+
+// Both sides lost a message before the Logout: their ResendRequest comes from
+// above our hole and is still answered at once.
+TEST(FixInitiatorLogout, AResendRequestAboveAHoleIsStillServed)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.submit(order(1, "100", "5"), 1 * kSec));  // 34=2, lost on the way
+  ASSERT_TRUE(h.initiator.logout("end of day", 1 * kSec));          // 34=3
+  const size_t from = h.sent.size();
+  // Their 34=2 is lost too, the request is 34=3.
+  EXPECT_EQ(h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}, /*seq*/ 3), 1 * kSec),
+            Verdict::Handled);
+  std::vector<fix::Fields> replayed;
+  for (size_t i = from; i < h.sent.size(); ++i)
+  {
+    fix::Fields f = fix::parseFields(h.sent[i]);
+    if (f[35] == "D")
+    {
+      replayed.push_back(f);
+    }
+  }
+  ASSERT_EQ(replayed.size(), 1u);
+  EXPECT_EQ(replayed[0][34], "2");
+  EXPECT_EQ(replayed[0][43], "Y");
+  EXPECT_EQ(replayed[0][11], "1");
+  // Our own hole is asked for and stays open.
+  fix::Fields f;
+  EXPECT_EQ(h.count("2"), 1u);
+  ASSERT_TRUE(h.last("2", f));
+  EXPECT_EQ(f[7], "2");
+  EXPECT_EQ(h.initiator.seqState().expectedIn, 2u);
+  EXPECT_FALSE(h.initiator.loggedOn());
+}
+
+// The answer arrives from above a hole: the report below it still has to come.
+TEST(FixInitiatorLogout, AnAnswerAboveAHoleWaitsForTheLostReport)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.logout("end of day", 1 * kSec));
+  // The fill at 34=2 is lost, their Logout is 34=3.
+  EXPECT_EQ(h.initiator.onFrame(p.admin("5", {{58, "bye"}}, /*seq*/ 3), 1 * kSec), Verdict::Handled);
+  EXPECT_EQ(h.count("2"), 1u);
+  EXPECT_TRUE(h.initiator.onTick(1 * kSec));
+  h.initiator.onFrame(p.execReport(1, "F", "100", /*seq*/ 2, /*possDup*/ true), 2 * kSec);
+  ASSERT_EQ(h.reports.size(), 1u);
+  EXPECT_EQ(execOrderId(h.reports[0]), 1u);
+
+  // The replay skips the Logout itself, so the deadline ends the session.
+  h.initiator.onFrame(p.admin("4", {{123, "Y"}, {36, "4"}}, /*seq*/ 3, /*possDup*/ true), 2 * kSec);
+  EXPECT_TRUE(h.initiator.onTick(10 * kSec));
+  EXPECT_FALSE(h.initiator.onTick(12 * kSec));
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+  EXPECT_EQ(h.initiator.sessionDown().text, "end of day");
+}
+
+TEST(FixInitiatorLogout, ASequenceFaultAfterItKeepsOurReason)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.logout("end of day", 1 * kSec));
+  EXPECT_EQ(h.initiator.onFrame(p.execReport(1, "F", "100", /*seq*/ 1), 2 * kSec),
+            Verdict::Disconnect);
+  EXPECT_TRUE(h.reports.empty());
+  EXPECT_EQ(h.count("5"), 1u);
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+  EXPECT_EQ(h.initiator.sessionDown().text, "end of day");
+}
+
+// Before the Logon reply there is no session to end politely: the socket can go
+// at once, and nothing the venue still sends is delivered.
+TEST(FixInitiatorLogout, BeforeTheLogonReplyNoAnswerIsWaitedFor)
+{
+  Harness h;
+  Peer p;
+  h.initiator.connect(0);
+  ASSERT_TRUE(h.initiator.logout("changed our mind", 1 * kSec));
+  EXPECT_EQ(h.count("5"), 1u);
+  EXPECT_FALSE(h.initiator.onTick(1 * kSec));
+  EXPECT_EQ(h.initiator.onFrame(p.execReport(1, "F", "100"), 1 * kSec), Verdict::Disconnect);
+  EXPECT_TRUE(h.reports.empty());
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Refused);
+  EXPECT_EQ(h.initiator.sessionDown().text, "changed our mind");
+}
+
+// The connection can go before the answer does.
+TEST(FixInitiatorLogout, NoAnswerIsWaitedForOnceTheConnectionIsGone)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.logout("end of day", 1 * kSec));
+  ASSERT_TRUE(h.initiator.onTick(2 * kSec));
+  h.initiator.disconnected("connection closed", 2 * kSec);
+  EXPECT_FALSE(h.initiator.onTick(2 * kSec));
+  EXPECT_EQ(h.initiator.onFrame(p.execReport(1, "F", "100"), 2 * kSec), Verdict::Disconnect);
+  EXPECT_TRUE(h.reports.empty());
+}
+
+TEST(FixInitiatorLogout, WithNoSessionItSendsNothingAndTheReasonStands)
+{
+  {
+    SCOPED_TRACE("never connected");
+    Harness h;
+    EXPECT_FALSE(h.initiator.logout("end of day", 0));
+    EXPECT_TRUE(h.sent.empty());
+    EXPECT_EQ(h.initiator.seqState().nextOut, 1u);
+  }
+  {
+    SCOPED_TRACE("connection lost");
+    Harness h;
+    Peer p;
+    h.logon(p);
+    h.initiator.disconnected("connection closed", 1 * kSec);
+    const uint64_t nextOut = h.initiator.seqState().nextOut;
+    EXPECT_FALSE(h.initiator.logout("end of day", 2 * kSec));
+    EXPECT_EQ(h.count("5"), 0u);
+    EXPECT_EQ(h.initiator.seqState().nextOut, nextOut);
+    EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+    EXPECT_EQ(h.initiator.sessionDown().text, "connection closed");
+    EXPECT_EQ(h.initiator.sessionDown().sinceNs, 1 * kSec);
+  }
+}
+
+// A session closed by logout() leaves nothing behind for the next one.
+TEST(FixInitiatorLogout, TheNextConnectionStartsClean)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  h.initiator.logout("end of day", 1 * kSec);
+  ASSERT_EQ(h.initiator.onFrame(p.admin("5"), 1 * kSec), Verdict::Disconnect);
+  EXPECT_EQ(h.initiator.sessionDown().text, "end of day");
+
+  Peer p2;
+  h.logon(p2, 5 * kSec);
+  ASSERT_TRUE(h.initiator.loggedOn());
+  EXPECT_TRUE(h.initiator.submit(order(1, "100", "5"), 5 * kSec));
+  h.initiator.onFrame(p2.execReport(1, "0", "100"), 12 * kSec);
+  EXPECT_TRUE(h.initiator.onTick(12 * kSec));  // past the first Logout's deadline
+  EXPECT_TRUE(h.initiator.loggedOn());
+  h.initiator.disconnected("connection closed", 13 * kSec);
+
+  // A refused Logon is still a refused Logon, with their text.
+  Peer p3;
+  h.initiator.connect(14 * kSec);
+  EXPECT_EQ(h.initiator.onFrame(p3.admin("5", {{58, "not authorised"}}), 14 * kSec),
+            Verdict::Disconnect);
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::LogonRejected);
+  EXPECT_EQ(h.initiator.sessionDown().text, "not authorised");
+}
+
+// The second session has a Logout of its own, with its own text and deadline.
+TEST(FixInitiatorLogout, TheNextSessionCanBeLoggedOutToo)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);
+  ASSERT_TRUE(h.initiator.logout("end of day", 1 * kSec));
+  ASSERT_EQ(h.initiator.onFrame(p.admin("5"), 1 * kSec), Verdict::Disconnect);
+
+  Peer p2;
+  h.logon(p2, 20 * kSec);
+  ASSERT_TRUE(h.initiator.loggedOn());
+  ASSERT_TRUE(h.initiator.logout("maintenance", 21 * kSec));
+  EXPECT_EQ(h.count("5"), 2u);
+  fix::Fields f;
+  ASSERT_TRUE(h.last("5", f));
+  EXPECT_EQ(f[58], "maintenance");
+  EXPECT_FALSE(h.initiator.loggedOn());
+  EXPECT_FALSE(h.initiator.submit(order(1, "100", "5"), 21 * kSec));
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Lost);
+  EXPECT_EQ(h.initiator.sessionDown().text, "maintenance");
+  EXPECT_TRUE(h.initiator.onTick(30 * kSec));
+  EXPECT_FALSE(h.initiator.onTick(32 * kSec));
+}
+
+// ---- HeartBtInt (108) in the reply -------------------------------------------
+
+namespace
+{
+// Log on with `configured` seconds of our own; `reply108` is the raw text of 108
+// in the answer, nullptr for an answer without the field.
+void logonWithHeartBtInt(Harness& h, Peer& p, const char* reply108)
+{
+  h.initiator.connect(0);
+  std::vector<std::pair<int, std::string>> fields{{98, "0"}, {141, "Y"}};
+  if (reply108 != nullptr)
+  {
+    fields.emplace_back(108, reply108);
+  }
+  h.initiator.onFrame(p.admin("A", fields), 0);
+}
+
+fix::FixInitiatorConfig heartBtIntConfig(uint32_t seconds)
+{
+  fix::FixInitiatorConfig c = Harness::defaults();
+  c.heartBtIntSec = seconds;
+  return c;
+}
+
+// The timers of a session with a non-zero interval: a Heartbeat after one
+// interval, a TestRequest after 1.2, the end after 1.2 more.
+void expectTimersRunAt(Harness& h, int64_t intervalNs)
+{
+  EXPECT_TRUE(h.initiator.onTick(intervalNs - kSec));
+  EXPECT_EQ(h.count("0"), 0u);
+  EXPECT_TRUE(h.initiator.onTick(intervalNs + kMs));
+  EXPECT_EQ(h.count("0"), 1u);
+  EXPECT_EQ(h.count("1"), 0u);
+  const int64_t probeAt = intervalNs + intervalNs / 5 + kMs;
+  EXPECT_TRUE(h.initiator.onTick(probeAt));
+  EXPECT_EQ(h.count("1"), 1u);
+  EXPECT_FALSE(h.initiator.onTick(probeAt + intervalNs + intervalNs / 5 + kMs));
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::HeartbeatMissed);
+}
+}  // namespace
+
+TEST(FixInitiatorHeartBtInt, ZeroMeansNoTimersAndNoEndBySilence)
+{
+  struct Case
+  {
+    const char* name;
+    uint32_t configured;
+    const char* reply108;
+  };
+  const Case cases[] = {{"configured 10, reply 0", 10, "0"},
+                        {"configured 0, reply 0", 0, "0"},
+                        {"configured 0, no 108 in the reply", 0, nullptr}};
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    Harness h{heartBtIntConfig(c.configured)};
+    Peer p;
+    logonWithHeartBtInt(h, p, c.reply108);
+    ASSERT_TRUE(h.initiator.loggedOn());
+    EXPECT_EQ(h.initiator.negotiatedHeartBtIntSec(), 0u);
+    const size_t before = h.sent.size();
+    for (int64_t t = 1; t <= 600; ++t)
+    {
+      ASSERT_TRUE(h.initiator.onTick(t * kSec)) << "at " << t << " s";
+    }
+    EXPECT_TRUE(h.initiator.onTick(86'400 * kSec));
+    EXPECT_EQ(h.sent.size(), before);
+    EXPECT_TRUE(h.initiator.loggedOn());
+
+    h.initiator.onFrame(p.admin("1", {{112, "probe"}}), 86'400 * kSec);
+    ASSERT_EQ(h.sent.size(), before + 1);
+    fix::Fields f = fix::parseFields(h.sent.back());
+    EXPECT_EQ(f[35], "0");
+    EXPECT_EQ(f[112], "probe");
+    EXPECT_TRUE(h.initiator.submit(order(1, "100", "5"), 86'400 * kSec));
+  }
+}
+
+TEST(FixInitiatorHeartBtInt, ZeroStillLimitsTheResendRequestToOnceIn30Seconds)
+{
+  Harness h{heartBtIntConfig(0)};
+  Peer p;
+  logonWithHeartBtInt(h, p, "0");
+  ASSERT_TRUE(h.initiator.loggedOn());
+  const int64_t t0 = 100 * kSec;
+  uint64_t seq = 3;  // 2 is lost and never replayed
+  h.initiator.onFrame(p.execReport(1, "0", "100", seq++), t0);
+  EXPECT_EQ(h.count("2"), 1u);
+  for (int64_t s = 1; s < 30; ++s)
+  {
+    h.initiator.onFrame(p.execReport(1, "0", "100", seq++), t0 + s * kSec);
+    h.initiator.onTick(t0 + s * kSec);
+  }
+  EXPECT_EQ(h.count("2"), 1u);
+  h.initiator.onFrame(p.execReport(1, "0", "100", seq++), t0 + 30 * kSec + kMs);
+  EXPECT_EQ(h.count("2"), 2u);
+  h.initiator.onFrame(p.execReport(1, "0", "100", seq++), t0 + 59 * kSec);
+  EXPECT_EQ(h.count("2"), 2u);
+  EXPECT_TRUE(h.reports.empty());
+}
+
+TEST(FixInitiatorHeartBtInt, AnOpenHoleIsAskedForAgainAfterEachInterval)
+{
+  Harness h;
+  Peer p;
+  h.logon(p);        // 108=10
+  uint64_t seq = 3;  // 2 is lost and never replayed
+  auto requestsAfterAMessageAt = [&](int64_t now)
+  {
+    h.initiator.onFrame(p.execReport(1, "0", "100", seq++), now);
+    return h.count("2");
+  };
+  EXPECT_EQ(requestsAfterAMessageAt(0), 1u);
+  EXPECT_EQ(requestsAfterAMessageAt(9 * kSec), 1u);
+  EXPECT_EQ(requestsAfterAMessageAt(10 * kSec + kMs), 2u);
+  EXPECT_EQ(requestsAfterAMessageAt(19 * kSec), 2u);
+  EXPECT_EQ(requestsAfterAMessageAt(20 * kSec + 2 * kMs), 3u);
+}
+
+TEST(FixInitiatorHeartBtInt, TheLogonReplyIsStillWaitedForWithAZeroInterval)
+{
+  Harness h{heartBtIntConfig(0)};
+  h.initiator.connect(0);
+  fix::Fields f;
+  ASSERT_TRUE(h.last("A", f));
+  EXPECT_EQ(f[108], "0");
+  EXPECT_TRUE(h.initiator.onTick(5 * kSec));
+  EXPECT_FALSE(h.initiator.onTick(11 * kSec));
+  EXPECT_EQ(h.initiator.sessionDown().reason, SessionDownReason::Refused);
+}
+
+TEST(FixInitiatorHeartBtInt, TheReplyTurnsTimersOnWhenWeProposedNone)
+{
+  Harness h{heartBtIntConfig(0)};
+  Peer p;
+  logonWithHeartBtInt(h, p, "30");
+  ASSERT_TRUE(h.initiator.loggedOn());
+  EXPECT_EQ(h.initiator.negotiatedHeartBtIntSec(), 30u);
+  expectTimersRunAt(h, 30 * kSec);
+}
+
+TEST(FixInitiatorHeartBtInt, AnAbsentOrUnusableValueKeepsTheConfiguredOne)
+{
+  for (const char* reply : {static_cast<const char*>(nullptr), "-5", "abc", "", "7x"})
+  {
+    SCOPED_TRACE(reply == nullptr ? "no 108" : reply);
+    {
+      Harness h{heartBtIntConfig(10)};
+      Peer p;
+      logonWithHeartBtInt(h, p, reply);
+      ASSERT_TRUE(h.initiator.loggedOn());
+      EXPECT_EQ(h.initiator.negotiatedHeartBtIntSec(), 10u);
+      expectTimersRunAt(h, 10 * kSec);
+    }
+    {
+      Harness h{heartBtIntConfig(0)};
+      Peer p;
+      logonWithHeartBtInt(h, p, reply);
+      ASSERT_TRUE(h.initiator.loggedOn());
+      EXPECT_EQ(h.initiator.negotiatedHeartBtIntSec(), 0u);
+      EXPECT_TRUE(h.initiator.onTick(3600 * kSec));
+      EXPECT_EQ(h.count("0") + h.count("1"), 0u);
+    }
+  }
+}
+
+// 18446744074 seconds in nanoseconds is 2^64 plus 0.29 s. The timers must not
+// see the 0.29 s.
+TEST(FixInitiatorHeartBtInt, AHugeValueMeansALongIntervalNotAShortOne)
+{
+  for (const char* reply : {"18446744074", "99999999999999999999999"})
+  {
+    SCOPED_TRACE(reply);
+    Harness h{heartBtIntConfig(10)};
+    Peer p;
+    logonWithHeartBtInt(h, p, reply);
+    ASSERT_TRUE(h.initiator.loggedOn());
+    for (int64_t t = 1; t <= 600; ++t)
+    {
+      ASSERT_TRUE(h.initiator.onTick(t * kSec)) << "at " << t << " s";
+    }
+    EXPECT_EQ(h.count("0") + h.count("1"), 0u);
+  }
+}
+
+// Without 108 in the reply the interval is the one we proposed on this Logon, not
+// the one the previous session had agreed on.
+TEST(FixInitiatorHeartBtInt, AnAgreedZeroDoesNotOutliveItsSession)
+{
+  Harness h{heartBtIntConfig(10)};
+  Peer first;
+  logonWithHeartBtInt(h, first, "0");
+  ASSERT_EQ(h.initiator.negotiatedHeartBtIntSec(), 0u);
+  h.initiator.disconnected("connection closed", 0);
+
+  Peer second;
+  logonWithHeartBtInt(h, second, nullptr);
+  ASSERT_TRUE(h.initiator.loggedOn());
+  fix::Fields logon;
+  ASSERT_TRUE(h.last("A", logon));
+  ASSERT_EQ(logon[108], "10");
+  ASSERT_EQ(h.initiator.negotiatedHeartBtIntSec(), 10u);
+  expectTimersRunAt(h, 10 * kSec);
+}
+
+// ---- order types -------------------------------------------------------------
+
+namespace
+{
+struct OrdTypeCase
+{
+  OrderType type;
+  const char* ordType;  // tag 40, nullptr when FIX 4.4 has no value for it
+};
+
+const OrdTypeCase kOrdTypes[] = {
+    {OrderType::MARKET, "1"},
+    {OrderType::LIMIT, "2"},
+    {OrderType::ICEBERG, "2"},
+    {OrderType::STOP_MARKET, "3"},
+    {OrderType::STOP_LIMIT, "4"},
+    {OrderType::TAKE_PROFIT_MARKET, nullptr},
+    {OrderType::TAKE_PROFIT_LIMIT, nullptr},
+    {OrderType::TRAILING_STOP, nullptr},
+};
+}  // namespace
+
+TEST(FixOrderTypes, OnlyTypesFix44HasAreEncodedAndSent)
+{
+  for (const OrdTypeCase& c : kOrdTypes)
+  {
+    SCOPED_TRACE(static_cast<int>(c.type));
+    fix::NewOrderRequest o = order(7, "110", "5");
+    o.type = c.type;
+    o.triggerPrice = Price::fromDouble(109);
+    fix::CancelReplaceRequest r = replaceOf(1, 8);
+    r.type = c.type;
+
+    const std::string newOrder = fix::ClientCodec::encode(o);
+    const std::string amend = fix::ClientCodec::encode(r);
+    const std::string framed =
+        fix::ClientCodec::encodeSequenced(o, 2, "CLIENT", "VENUE", fix::sendingTime(0));
+
+    Harness h;
+    Peer p;
+    h.logon(p);
+    const size_t before = h.sent.size();
+    const bool submitted = h.initiator.submit(o, 0);
+    const bool replaced = h.initiator.replace(r, 0);
+
+    if (c.ordType == nullptr)
+    {
+      EXPECT_TRUE(newOrder.empty());
+      EXPECT_TRUE(amend.empty());
+      EXPECT_TRUE(framed.empty());
+      EXPECT_FALSE(submitted);
+      EXPECT_FALSE(replaced);
+      EXPECT_EQ(h.sent.size(), before);
+      EXPECT_TRUE(h.unsent.empty());
+      EXPECT_TRUE(h.initiator.loggedOn());
+      // No number was used, so there is nothing to fill later.
+      EXPECT_EQ(h.initiator.seqState().nextOut, 2u);
+      ASSERT_TRUE(h.initiator.submit(order(9, "100", "5"), 0));
+      EXPECT_EQ(fix::msgSeqNum(h.sent.back()), 2u);
+      continue;
+    }
+    EXPECT_EQ(fix::parseFields(newOrder)[40], c.ordType);
+    EXPECT_EQ(fix::parseFields(amend)[40], c.ordType);
+    EXPECT_EQ(fix::parseFields(framed)[40], c.ordType);
+    EXPECT_TRUE(submitted);
+    EXPECT_TRUE(replaced);
+    ASSERT_EQ(h.sent.size(), before + 2);
+    fix::Fields d = fix::parseFields(h.sent[before]);
+    EXPECT_EQ(d[35], "D");
+    EXPECT_EQ(d[40], c.ordType);
+    EXPECT_EQ(d[34], "2");
+    fix::Fields g = fix::parseFields(h.sent[before + 1]);
+    EXPECT_EQ(g[35], "G");
+    EXPECT_EQ(g[40], c.ordType);
+    EXPECT_EQ(g[34], "3");
+  }
+}
+
+// ---- the executor over a session ---------------------------------------------
+
+namespace
+{
+struct ExecutorHarness : Harness
+{
+  Peer peer;
+  fix::FixRoutableExecutor exec{initiator};
+
+  explicit ExecutorHarness(fix::FixInitiatorConfig cfg = Harness::defaults()) : Harness(cfg)
+  {
+    exec.setClock([]
+                  { return int64_t{0}; });
+    initiator.setReportHandler(
+        [this](const fix::InboundReport& r)
+        {
+          reports.push_back(r);
+          exec.onReport(r);
+        });
+    logonContinuingOrFresh(cfg);
+  }
+
+  void logonContinuingOrFresh(const fix::FixInitiatorConfig& cfg)
+  {
+    if (cfg.resetSeqNumOnLogon)
+    {
+      logon(peer);
+      return;
+    }
+    logonContinuing(*this, peer, 0);
+  }
+
+  bool submit(OrderId id)
+  {
+    return exec.submit(1, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(5), id);
+  }
+
+  void report(OrderId id, const char* execType, const char* ordStatus)
+  {
+    // The venue's own id (37) differs from ours (11).
+    initiator.onFrame(peer.admin("8", {{37, std::to_string(id + 9000)},
+                                       {11, std::to_string(id)},
+                                       {55, "1"},
+                                       {54, "1"},
+                                       {150, execType},
+                                       {39, ordStatus},
+                                       {32, "1"},
+                                       {31, "100"}}),
+                      0);
+  }
+};
+}  // namespace
+
+TEST(FixRoutableExecutor, AnOrderIsForgottenOnAnyReportWithAFinalStatus)
+{
+  struct Case
+  {
+    const char* execType;
+    const char* ordStatus;
+    bool working;
+  };
+  const Case cases[] = {
+      {"F", "2", false},  // the last fill, reported as a trade
+      {"2", "2", false},  // the same fill in FIX 4.2 words
+      {"4", "4", false},
+      {"8", "8", false},
+      {"C", "C", false},
+      {"I", "2", false},  // the answer to a status request
+      {"I", "4", false},
+      {"I", "8", false},
+      {"0", "0", true},
+      {"A", "A", true},  // pending new
+      {"F", "1", true},
+      {"1", "1", true},
+      {"5", "0", true},
+      {"5", "1", true},
+      {"5", "5", true},  // replaced, in FIX 4.2 words
+      {"U", "0", true},  // a fill held for the maker's decision
+      {"U", "1", true},
+      {"H", "0", true},  // the held fill does not stand
+      {"H", "1", true},
+      {"6", "6", true},  // pending cancel
+      {"E", "E", true},  // pending replace
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(std::string("150=") + c.execType + " 39=" + c.ordStatus);
+    ExecutorHarness h;
+    ASSERT_TRUE(h.submit(77));
+    ASSERT_TRUE(h.submit(78));
+    ASSERT_EQ(h.exec.liveOrderCount(), 2u);
+
+    h.report(77, c.execType, c.ordStatus);
+    ASSERT_EQ(h.reports.size(), 1u);
+    EXPECT_EQ(h.exec.liveOrderCount(), c.working ? 2u : 1u);
+
+    const size_t before = h.count("F");
+    EXPECT_EQ(h.exec.cancel(77), c.working);
+    EXPECT_EQ(h.count("F"), before + (c.working ? 1u : 0u));
+    EXPECT_TRUE(h.exec.cancel(78));  // the other order is untouched
+  }
+}
+
+// A report without 39: ExecType alone still says that the order is over.
+TEST(FixRoutableExecutor, AFinalExecTypeIsEnoughWithoutAnOrdStatus)
+{
+  const std::pair<const char*, size_t> cases[] = {{"2", 0}, {"4", 0}, {"8", 0}, {"0", 1}, {"F", 1}};
+  for (const auto& [execType, left] : cases)
+  {
+    SCOPED_TRACE(std::string("150=") + execType);
+    ExecutorHarness h;
+    ASSERT_TRUE(h.submit(77));
+    h.initiator.onFrame(h.peer.admin("8", {{37, "9077"}, {11, "77"}, {55, "1"}, {150, execType}}), 0);
+    ASSERT_EQ(h.reports.size(), 1u);
+    EXPECT_EQ(h.exec.liveOrderCount(), left);
+  }
+}
+
+// Without 11 the report names the order by 37 alone.
+TEST(FixRoutableExecutor, AFinalReportWithoutClOrdIdIsMatchedByOrderId)
+{
+  ExecutorHarness h;
+  ASSERT_TRUE(h.submit(77));
+  ASSERT_TRUE(h.submit(78));
+  h.initiator.onFrame(h.peer.admin("8", {{37, "77"}, {55, "1"}, {150, "F"}, {39, "2"}}), 0);
+  ASSERT_EQ(h.reports.size(), 1u);
+  EXPECT_EQ(h.exec.liveOrderCount(), 1u);
+  EXPECT_FALSE(h.exec.cancel(77));
+  EXPECT_TRUE(h.exec.cancel(78));
+}
+
+TEST(FixRoutableExecutor, AnOrderStaysThroughPartialFillsUntilTheLastOne)
+{
+  ExecutorHarness h;
+  ASSERT_TRUE(h.submit(77));
+  h.report(77, "0", "0");
+  h.report(77, "F", "1");
+  h.report(77, "U", "1");
+  h.report(77, "H", "1");
+  h.report(77, "F", "1");
+  EXPECT_EQ(h.exec.liveOrderCount(), 1u);
+  h.report(77, "F", "2");
+  EXPECT_EQ(h.exec.liveOrderCount(), 0u);
+}
+
+TEST(FixRoutableExecutor, AnswersSayWhetherTheMessageLeft)
+{
+  ExecutorHarness h;
+  IRoutableExecutor& sink = h.exec;
+
+  h.failWrites = 1;
+  EXPECT_FALSE(sink.submit(1, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(5), 76));
+  EXPECT_EQ(h.exec.liveOrderCount(), 0u);  // never sent, so nothing is working
+  EXPECT_FALSE(sink.cancel(76));
+
+  EXPECT_TRUE(sink.submit(1, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(5), 77));
+  EXPECT_EQ(h.exec.liveOrderCount(), 1u);
+
+  // A cancel that did not leave: the order still works and can be cancelled.
+  h.failWrites = 1;
+  EXPECT_FALSE(sink.cancel(77));
+  EXPECT_EQ(h.exec.liveOrderCount(), 1u);
+  EXPECT_TRUE(sink.cancel(77));
+
+  // No such order: nothing is written.
+  const size_t before = h.sent.size();
+  EXPECT_FALSE(sink.cancel(4242));
+  EXPECT_FALSE(h.exec.replace(4242, Price::fromDouble(99).raw(), Quantity::fromDouble(1).raw()));
+  EXPECT_EQ(h.sent.size(), before);
+
+  EXPECT_TRUE(h.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(1).raw()));
+  EXPECT_EQ(h.sent.size(), before + 1);
+
+  // The session is down: false three times, and the working order is kept.
+  h.initiator.logout("end of day", 0);
+  const size_t after = h.sent.size();
+  EXPECT_FALSE(h.submit(78));
+  EXPECT_FALSE(sink.cancel(77));
+  EXPECT_FALSE(h.exec.replace(77, Price::fromDouble(98).raw(), Quantity::fromDouble(2).raw()));
+  EXPECT_EQ(h.sent.size(), after);
+  EXPECT_EQ(h.exec.liveOrderCount(), 1u);
+}
+
+TEST(FixRoutableExecutor, AnUnsentReplaceDoesNotChangeTheQuantityOfTheNextCancel)
+{
+  auto replaceTo = [](ExecutorHarness& h, double qty)
+  { return h.exec.replace(77, Price::fromDouble(99.5).raw(), Quantity::fromDouble(qty).raw()); };
+  auto cancelledQuantity = [](ExecutorHarness& h)
+  {
+    EXPECT_TRUE(h.exec.cancel(77));
+    fix::Fields f;
+    EXPECT_TRUE(h.last("F", f));
+    return f[38];
+  };
+  {
+    SCOPED_TRACE("the only replace failed");
+    ExecutorHarness h;
+    ASSERT_TRUE(h.submit(77));
+    h.failWrites = 1;
+    EXPECT_FALSE(replaceTo(h, 3));
+    EXPECT_EQ(cancelledQuantity(h), "5");
+  }
+  {
+    SCOPED_TRACE("a sent replace");
+    ExecutorHarness h;
+    ASSERT_TRUE(h.submit(77));
+    EXPECT_TRUE(replaceTo(h, 3));
+    EXPECT_EQ(cancelledQuantity(h), "3");
+  }
+  {
+    SCOPED_TRACE("a sent replace, then a failed one");
+    ExecutorHarness h;
+    ASSERT_TRUE(h.submit(77));
+    EXPECT_TRUE(replaceTo(h, 3));
+    h.failWrites = 1;
+    EXPECT_FALSE(replaceTo(h, 8));
+    EXPECT_EQ(cancelledQuantity(h), "3");
+  }
+  {
+    SCOPED_TRACE("refused while the session was down");
+    ExecutorHarness h{continuingConfig()};
+    ASSERT_TRUE(h.submit(77));
+    h.initiator.disconnected("connection closed", 0);
+    EXPECT_FALSE(replaceTo(h, 3));
+    logonContinuing(h, h.peer, 1 * kSec);
+    ASSERT_TRUE(h.initiator.loggedOn());
+    EXPECT_EQ(cancelledQuantity(h), "5");
+  }
+}
+
+// The first replace is still being written when the second comes, and its write
+// fails. The cancel has the quantity of the last one that was sent.
+TEST(FixRoutableExecutor, AnUnsentReplaceDoesNotUndoTheOneThatFollows)
+{
+  for (const bool secondIsSent : {true, false})
+  {
+    SCOPED_TRACE(secondIsSent ? "the second is sent" : "neither is sent");
+    ExecutorHarness h;
+    ASSERT_TRUE(h.submit(77));
+    std::atomic<int> writes{0};
+    h.initiator.setSend(
+        [&](const std::string& m)
+        {
+          if (fix::parseFields(m)[35] == "G")
+          {
+            if (writes.fetch_add(1) == 0)
+            {
+              std::this_thread::sleep_for(std::chrono::milliseconds(20));
+              return false;
+            }
+            if (!secondIsSent)
+            {
+              return false;
+            }
+          }
+          h.sent.push_back(m);
+          return true;
+        });
+    const auto replaceWith = [&h](double quantity)
+    {
+      return h.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(quantity).raw());
+    };
+    std::thread first([&]
+                      { EXPECT_FALSE(replaceWith(3)); });
+    while (writes.load() == 0)
+    {
+      std::this_thread::yield();
+    }
+    EXPECT_EQ(replaceWith(8), secondIsSent);
+    first.join();
+
+    ASSERT_TRUE(h.exec.cancel(77));
+    fix::Fields f;
+    ASSERT_TRUE(h.last("F", f));
+    EXPECT_EQ(f[38], secondIsSent ? "8" : "5");
+  }
+}
+
+// The replace is still being written when the cancel comes.
+TEST(FixRoutableExecutor, ACancelHasTheQuantityOfTheReplaceThatWasSentBeforeIt)
+{
+  ExecutorHarness h;
+  ASSERT_TRUE(h.submit(77));
+  std::atomic<bool> writing{false};
+  h.initiator.setSend(
+      [&](const std::string& m)
+      {
+        if (fix::parseFields(m)[35] == "G")
+        {
+          writing = true;
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        h.sent.push_back(m);
+        return true;
+      });
+  std::thread replacing(
+      [&h]
+      {
+        EXPECT_TRUE(h.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(3).raw()));
+      });
+  while (!writing.load())
+  {
+    std::this_thread::yield();
+  }
+  EXPECT_TRUE(h.exec.cancel(77));
+  replacing.join();
+  fix::Fields f;
+  ASSERT_TRUE(h.last("F", f));
+  EXPECT_EQ(f[38], "3");
+}
+
+// The last fill comes in while the replace is being written, and the write fails.
+TEST(FixRoutableExecutor, AnUnsentReplaceDoesNotBringBackAFinishedOrder)
+{
+  ExecutorHarness h;
+  ASSERT_TRUE(h.submit(77));
+  h.initiator.setSend(
+      [&h](const std::string&)
+      {
+        fix::ExecutionReport fill;
+        fill.clOrdId = 77;
+        fill.execType = fix::ExecType::Trade;
+        fill.ordStatus = "2";
+        h.exec.onReport(fill);
+        return false;
+      });
+  EXPECT_FALSE(h.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(3).raw()));
+  EXPECT_EQ(h.exec.liveOrderCount(), 0u);
+}
+
+// The order a dead session refused is at the backup, and only there: the primary
+// does not send it later, when its counterparty asks for the missing number.
+TEST(FixRoutableExecutor, ARouterFailsOverAndTheRefusedOrderStaysUnsent)
+{
+  ExecutorHarness primary{continuingConfig()};
+  ExecutorHarness backup;
+  OrderRouter<4> router;
+  router.registerExecutor(0, &primary.exec);
+  router.registerExecutor(1, &backup.exec);
+  router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+  auto route = [&router](OrderId id, ExchangeId& out)
+  { return router.route(1, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(5), id, &out); };
+
+  ExchangeId out = InvalidExchangeId;
+  ASSERT_EQ(route(1, out), RoutingError::Success);
+  ASSERT_EQ(out, 0);
+
+  // The write fails while the session still looks healthy.
+  primary.failWrites = 1;
+  ASSERT_TRUE(primary.initiator.loggedOn());
+  EXPECT_EQ(route(2, out), RoutingError::Success);
+  EXPECT_EQ(out, 1);
+  EXPECT_TRUE(everSent(backup, "2"));
+
+  // Then the session is down altogether.
+  primary.initiator.disconnected("connection closed", 0);
+  EXPECT_EQ(route(3, out), RoutingError::Success);
+  EXPECT_EQ(out, 1);
+  EXPECT_TRUE(everSent(backup, "3"));
+
+  const size_t from = primary.sent.size();
+  logonContinuing(primary, primary.peer, 1 * kSec);
+  primary.initiator.onFrame(primary.peer.admin("2", {{7, "2"}, {16, "0"}}), 1 * kSec);
+  Receiver venue;
+  venue.expected = 2;
+  venue.feedFrom(primary.sent, from);
+  ASSERT_EQ(venue.applied.size(), 1u);
+  EXPECT_EQ(venue.applied[0][11], "1");
+  EXPECT_EQ(venue.expected, primary.initiator.seqState().nextOut);
+  EXPECT_FALSE(everSent(primary, "2"));
+  EXPECT_FALSE(everSent(primary, "3"));
+
+  // Neither session can take it.
+  primary.initiator.logout("end of day", 1 * kSec);
+  backup.initiator.logout("end of day", 1 * kSec);
+  out = 3;
+  EXPECT_EQ(route(4, out), RoutingError::NotSent);
+  EXPECT_EQ(out, 3);
 }

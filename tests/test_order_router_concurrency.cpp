@@ -63,17 +63,23 @@ class CountingExecutor : public IRoutableExecutor
   // Deliberately not marked `override`: whichever of the two signatures
   // IRoutableExecutor declares, this class implements it, so the file keeps
   // compiling once the typed interface of finding 22 lands.
-  void submit(SymbolId, Side, int64_t, int64_t, OrderId)
+  bool submit(SymbolId, Side, int64_t, int64_t, OrderId)
   {
     submits.fetch_add(1, std::memory_order_relaxed);
+    return true;
   }
 
-  void submit(SymbolId, Side, Price, Quantity, OrderId)
+  bool submit(SymbolId, Side, Price, Quantity, OrderId)
   {
     submits.fetch_add(1, std::memory_order_relaxed);
+    return true;
   }
 
-  void cancel(OrderId) override { cancels.fetch_add(1, std::memory_order_relaxed); }
+  bool cancel(OrderId) override
+  {
+    cancels.fetch_add(1, std::memory_order_relaxed);
+    return true;
+  }
 
   std::atomic<int> submits{0};
   std::atomic<int> cancels{0};
@@ -316,6 +322,68 @@ TEST(OrderRouterConcurrencyTest, UnregisterRacesWithRoute)
 
   EXPECT_EQ(accepted + refused, kRoutes);
   EXPECT_EQ(executor.submits.load(), accepted);
+}
+
+// Failover reads the pointers of the other destinations, and those can be
+// withdrawn at the same moment. The first destination refuses every order, so
+// each one ends at the second or is reported as not sent.
+TEST(OrderRouterConcurrencyTest, UnregisterRacesWithFailover)
+{
+  class RefusingExecutor : public IRoutableExecutor
+  {
+   public:
+    bool submit(SymbolId, Side, Price, Quantity, OrderId) override
+    {
+      ++asked;
+      return false;
+    }
+    bool cancel(OrderId) override { return false; }
+
+    int asked{0};
+  };
+
+  OrderRouter<4> router;
+  RefusingExecutor refusing;
+  CountingExecutor backup;
+
+  router.registerExecutor(0, &refusing);
+  router.registerExecutor(1, &backup);
+  router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+
+  constexpr int kRoutes = 50'000;
+
+  std::atomic<bool> stop{false};
+  std::atomic<bool> go{false};
+  std::thread control(
+      [&]
+      {
+        while (!go.load(std::memory_order_relaxed))
+        {
+        }
+        while (!stop.load(std::memory_order_relaxed))
+        {
+          router.registerExecutor(1, nullptr);
+          router.registerExecutor(1, &backup);
+        }
+      });
+
+  go.store(true, std::memory_order_relaxed);
+
+  int accepted = 0;
+  int unexpected = 0;
+  for (int i = 0; i < kRoutes; ++i)
+  {
+    const auto err = routeOne(router, 1, Side::BUY, static_cast<OrderId>(i) + 1);
+    accepted += err == RoutingError::Success ? 1 : 0;
+    unexpected += err != RoutingError::Success && err != RoutingError::NotSent ? 1 : 0;
+  }
+
+  stop.store(true, std::memory_order_relaxed);
+  control.join();
+
+  EXPECT_EQ(unexpected, 0);
+  EXPECT_EQ(refusing.asked, kRoutes);
+  EXPECT_EQ(backup.submits.load(), accepted);
 }
 
 // The same contract without the threads: once a destination is unregistered,

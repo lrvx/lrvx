@@ -29,7 +29,7 @@ class SimulatedExecutor : public IRoutableExecutor
  public:
   explicit SimulatedExecutor(std::string name) : _name(std::move(name)) {}
 
-  void submit(SymbolId symbol,
+  bool submit(SymbolId symbol,
               Side side,
               Price price,
               Quantity quantity,
@@ -39,11 +39,13 @@ class SimulatedExecutor : public IRoutableExecutor
               << (quantity.raw() / 1'000'000.0) << " @ " << (price.raw() / 1'000'000.0) << "\n";
     ++_orderCount;
     _totalVolume += quantity.raw();
+    return true;
   }
 
-  void cancel(OrderId orderId) override
+  bool cancel(OrderId orderId) override
   {
     std::cout << "  [" << _name << "] CANCEL: id=" << orderId << "\n";
+    return true;
   }
 
   int orderCount() const { return _orderCount; }
