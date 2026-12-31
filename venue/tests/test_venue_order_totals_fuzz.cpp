@@ -15,6 +15,9 @@
 //     and one that has had it is none of those;
 //   - the public book, built from the reports alone, is the engine's book;
 //   - outside an auction, and without last look, the book is not crossed;
+//   - an order is canceled for a position limit only if its account has one, and
+//     for not reducing only if it is reduce-only (not asked of a fill-or-kill
+//     sweep, whose plan can shut out an order that has neither);
 //   - the ladder book does all of this event for event like the reference one.
 //
 // The profiles are the ways a sweep can stop short or an order can leave the
@@ -57,6 +60,9 @@ constexpr AssetId QUOTE = 1;
 constexpr uint64_t HOUSE = 999;
 constexpr uint64_t ACCOUNTS = 6;
 constexpr int64_t STEP_NS = 1000;
+
+// Under Profile::limits every other account has a position limit.
+bool capped(uint64_t account) { return account % 2 == 1; }
 
 Price px(double v) { return Price::fromDouble(v); }
 Quantity qty(double v) { return Quantity::fromDouble(v); }
@@ -124,8 +130,12 @@ struct Desk
         ledger.deposit(a, QUOTE, amountOf(Volume::fromDouble(1e7)));
       }
       eng.setLedger(&ledger, HOUSE);
-      for (uint64_t a = 1; a <= ACCOUNTS; a += 2)
+      for (uint64_t a = 1; a <= ACCOUNTS; ++a)
       {
+        if (!capped(a))
+        {
+          continue;
+        }
         SetAccountRiskLimits cap;
         cap.symbol = SYM;
         cap.account = a;
@@ -145,15 +155,29 @@ struct Desk
     {
       holds.emplace_back(h->heldId, h->makerAccount);
     }
+    if (const auto* c = std::get_if<OrderCanceled>(&e); c != nullptr && !fillOrKill)
+    {
+      if ((c->reason == CancelReason::PositionLimitExceeded && !capped(c->account)) ||
+          (c->reason == CancelReason::ReduceOnlyNotReducing && !reduceOnly.contains(c->id)))
+      {
+        totals.fail(c->id, "canceled for a limit it does not have");
+      }
+    }
     trades += std::holds_alternative<Trade>(e) ? 1 : 0;
   }
 
   void submit(const InboundCommand& cmd, int64_t ts)
   {
+    fillOrKill = false;
     if (const auto* o = std::get_if<NewOrder>(&cmd))
     {
+      fillOrKill = o->tif == TimeInForce::FOK;
       totals.submitted(*o);
       ids.insert(o->id);
+      if (o->reduceOnly)
+      {
+        reduceOnly.insert(o->id);
+      }
     }
     if (const auto* d = std::get_if<LastLookDecision>(&cmd))
     {
@@ -241,8 +265,10 @@ struct Desk
   uint64_t hash{0};
   uint64_t trades{0};
   bool auction{false};
+  bool fillOrKill{false};
   std::vector<std::pair<uint64_t, uint64_t>> holds;  // id, maker account
   std::set<OrderId> ids;                             // not yet seen dead
+  std::set<OrderId> reduceOnly;
   std::map<std::pair<Side, Price>, Quantity> shown;  // displayed size of every level
   MatchingEngine<Book> eng;
 };
