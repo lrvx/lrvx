@@ -39,7 +39,7 @@ answer into a report rather than acking an order the book never took:
 
 | refusal | engine answer |
 |---|---|
-| price with no level (below `basePriceRaw`, or past the top of the ladder) | `OrderRejected` / `CancelRejected` with `InvalidPrice` |
+| price with no level (below `basePriceRaw`, past the top of the ladder, or between two levels) | `OrderRejected` / `CancelRejected` with `InvalidPrice` |
 | node pool exhausted (`full()`) | `OrderRejected` with `BookCapacityExceeded` |
 | either one, for an order that has already printed | `OrderCanceled` with `BookRefused` -- a reject cannot follow its own executions |
 
@@ -48,16 +48,20 @@ to matching, so an unrepresentable price is refused before it can trade;
 `full()` is asked at the last node, after matching, because a marketable order
 frees nodes as it consumes makers and must not be refused for a pool its own
 fills empty. A deployment sizes `numLevels`/`basePriceRaw` to cover the
-instrument's collar (`minPrice`/`maxPrice`) and `maxOrders` to cover its book:
-within those bounds the two books are interchangeable, outside them
+instrument's collar (`minPrice`/`maxPrice`) and `maxOrders` to cover its book,
+and gives the ladder the instrument's own `tickSize` as its `tickRaw`: within
+those bounds the two books are interchangeable, outside them
 `MatchingBook` (a `std::map`, bounded only by the allocator) accepts what
 `LadderBook` refuses.
 
-The level of a price is `floor((price - base) / tick)`, floored and not
-truncated: truncation mapped the whole window `(base - tick, base)` onto level
-0 -- the base level -- so an ask at 995 with a base of 1000 was filed under
-1000 while the order kept its own price, and the ladder quoted liquidity at a
-price nothing rested at.
+A level holds one price, `base + level * tick`, because the orders of one level
+trade in the order they arrived: with 100.70 and 100.20 on the same level a
+buyer would pay 100.70 for having come first. So a price between two levels has
+no level, and neither has one under the base: a ladder with a tick of 1.00
+refuses 100.20 even on an instrument whose own `tickSize` allows it, and an
+instrument that declares no tick (`tickSize == 0`) can rest only the prices the
+ladder has. A limit order is refused for it before it trades, whatever its time
+in force.
 
 ```cpp
 LadderBook book(LadderBook::Config{
