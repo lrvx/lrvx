@@ -11,513 +11,42 @@
  * clients pointing at one network, and status events shared with the user
  * stream through the ledger.
  *
- * The /exchange transport answers on the caller's thread, or holds the answer
- * for the test to deliver later from its own thread. The /info transport
- * answers meta from a fixture (BTC = 0, ETH = 1, ATOM = 2) and every other
- * request from what the test set, or fails it.
+ * The transports and the harness are hyperliquid_fake_venue.h: /exchange
+ * answers on the caller's thread, or holds the answer for the test to deliver
+ * later from its own thread; /info answers meta from a fixture (BTC = 0,
+ * ETH = 1, ATOM = 2) and every other request from what the test set, or fails
+ * it.
  *
  * Offline: no network, no key, no signing.
  */
 
 #include "lrvx-connectors/hyperliquid/hl_exchange_client.h"
-#include "lrvx-connectors/hyperliquid/hl_info_client.h"
-#include "lrvx-connectors/hyperliquid/hl_signer.h"
 #include "lrvx-connectors/hyperliquid/hyperliquid_order_executor.h"
 #include "lrvx-connectors/hyperliquid/hyperliquid_order_ledger.h"
 
+#include "hyperliquid_fake_venue.h"
+
 #include <lrvx/common.h>
-#include <lrvx/engine/symbol_registry.h>
-#include <lrvx/execution/abstract_execution_listener.h>
-#include <lrvx/execution/bus/order_execution_bus.h>
 #include <lrvx/execution/events/order_event.h>
 #include <lrvx/execution/order.h>
 #include <lrvx/execution/order_tracker.h>
-#include <lrvx/log/abstract_logger.h>
-#include <lrvx/net/abstract_transport.h>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <deque>
-#include <fstream>
-#include <functional>
-#include <map>
-#include <memory>
-#include <mutex>
 #include <optional>
-#include <regex>
-#include <sstream>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 using namespace lrvx;
+using namespace lrvx::hltest;
 
 namespace
 {
-
-constexpr const char* kApiUrl = "https://api.example.test";
-constexpr const char* kUser = "0x1111111111111111111111111111111111111111";
-
-constexpr const char* kSigR = "0xd65369825a9df5d80099e513cce430311d7d26ddf477f5b3a33d2806b100d78e";
-constexpr const char* kSigS = "0x2b54116ff64054968aa237c20ca9ff68000f977c93289157748a3162b6ea940e";
-
-std::string readFixture(const std::string& name)
-{
-  const std::string path = std::string(LRVX_CONNECTOR_FIXTURES) + "/hyperliquid/exec/" + name;
-  std::ifstream in(path);
-  EXPECT_TRUE(in.good()) << "missing fixture " << path;
-  std::stringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
-}
-
-template <typename F>
-bool waitUntil(F&& pred, std::chrono::milliseconds timeout = std::chrono::milliseconds(5000))
-{
-  const auto end = std::chrono::steady_clock::now() + timeout;
-  while (!pred())
-  {
-    if (std::chrono::steady_clock::now() >= end)
-    {
-      return false;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-  }
-  return true;
-}
-
-class RecordingLogger final : public ILogger
-{
- public:
-  void info(std::string_view) override {}
-  void warn(std::string_view) override {}
-  void error(std::string_view line) override
-  {
-    std::lock_guard lk(_m);
-    _errors.emplace_back(line);
-  }
-
-  std::vector<std::string> errors()
-  {
-    std::lock_guard lk(_m);
-    return _errors;
-  }
-
- private:
-  std::mutex _m;
-  std::vector<std::string> _errors;
-};
-
-class FakeSigner final : public hl::ISigner
-{
- public:
-  std::string address() const override { return "0x00000000000000000000000000000000000000aa"; }
-
-  std::optional<hl::HlSig> signL1(std::string_view, uint64_t, std::optional<std::string_view>,
-                                  std::optional<uint64_t>, bool) override
-  {
-    return hl::HlSig{kSigR, kSigS, 28};
-  }
-
-  std::optional<hl::HlSig> signUserSigned(std::string_view, std::string_view,
-                                          std::span<const hl::TypedField>) override
-  {
-    return std::nullopt;
-  }
-};
-
-std::string actionOf(const std::string& body)
-{
-  const std::string head = "{\"action\":";
-  const auto end = body.find(",\"nonce\":");
-  if (body.rfind(head, 0) != 0 || end == std::string::npos)
-  {
-    return "<malformed body: " + body + ">";
-  }
-  return body.substr(head.size(), end - head.size());
-}
-
-std::string actionType(const std::string& action)
-{
-  static const std::regex re(R"re(^\{"type":"([A-Za-z0-9]+)")re");
-  std::smatch m;
-  return std::regex_search(action, m, re) ? m[1].str() : std::string{};
-}
-
-std::string firstCloid(const std::string& s)
-{
-  static const std::regex cloid(R"re("c":"(0x[0-9a-f]{32})")re");
-  std::smatch m;
-  return std::regex_search(s, m, cloid) ? m[1].str() : std::string{};
-}
-
-// The /exchange side. Each answer is the next one queued for the action's
-// type, or a success shaped for it (orders resting under oid 1000, 1001, ...;
-// cancels succeeding; a modify accepted; a trailing stop on oid 900). An
-// answer starting with '!' is a transport error. With hold set, answers are
-// kept for deliver().
-class ExchangeTransport final : public ITransport
-{
- public:
-  void post(std::string_view, std::string_view body,
-            const std::vector<std::pair<std::string_view, std::string_view>>&,
-            MoveOnlyFunction<void(std::string_view)> onSuccess,
-            MoveOnlyFunction<void(std::string_view)> onError) override
-  {
-    const std::string action = actionOf(std::string{body});
-    const std::string type = actionType(action);
-    std::string reply;
-    std::function<void(const std::string&)> hook;
-    bool keep = false;
-    {
-      std::lock_guard lk(_m);
-      actions.push_back(action);
-      auto& queue = replies[type];
-      if (!queue.empty())
-      {
-        reply = queue.front();
-        queue.pop_front();
-      }
-      else
-      {
-        reply = defaultReply(type);
-      }
-      hook = onPost;
-      keep = hold;
-    }
-    if (hook)
-    {
-      hook(action);
-    }
-    if (keep)
-    {
-      std::lock_guard lk(_m);
-      held.push_back({std::move(reply), std::move(onSuccess), std::move(onError)});
-      return;
-    }
-    answer(reply, onSuccess, onError);
-  }
-
-  void deliver()
-  {
-    std::vector<Held> out;
-    {
-      std::lock_guard lk(_m);
-      out.swap(held);
-    }
-    for (auto& h : out)
-    {
-      answer(h.reply, h.onSuccess, h.onError);
-    }
-  }
-
-  void queue(const std::string& type, std::string reply)
-  {
-    std::lock_guard lk(_m);
-    replies[type].push_back(std::move(reply));
-  }
-
-  std::vector<std::string> actionsOfType(const std::string& type)
-  {
-    std::lock_guard lk(_m);
-    std::vector<std::string> out;
-    for (const auto& a : actions)
-    {
-      if (actionType(a) == type)
-      {
-        out.push_back(a);
-      }
-    }
-    return out;
-  }
-
-  std::mutex _m;
-  std::vector<std::string> actions;
-  std::map<std::string, std::deque<std::string>> replies;
-  std::function<void(const std::string& action)> onPost;
-  bool hold{false};
-  uint64_t nextOid{1000};
-
- private:
-  struct Held
-  {
-    std::string reply;
-    MoveOnlyFunction<void(std::string_view)> onSuccess;
-    MoveOnlyFunction<void(std::string_view)> onError;
-  };
-  std::vector<Held> held;
-
-  static void answer(const std::string& reply, MoveOnlyFunction<void(std::string_view)>& onSuccess,
-                     MoveOnlyFunction<void(std::string_view)>& onError)
-  {
-    if (!reply.empty() && reply[0] == '!')
-    {
-      onError(std::string_view{reply}.substr(1));
-      return;
-    }
-    onSuccess(reply);
-  }
-
-  std::string defaultReply(const std::string& type)
-  {
-    if (type == "order")
-    {
-      return R"({"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":)" +
-             std::to_string(nextOid++) + "}}]}}}";
-    }
-    if (type == "cancel" || type == "cancelByCloid")
-    {
-      return R"({"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}})";
-    }
-    if (type == "trailingStop")
-    {
-      return R"({"status":"ok","response":{"type":"trailingStop","data":{"oid":900}}})";
-    }
-    return R"({"status":"ok","response":{"type":"default"}})";
-  }
-};
-
-// The /info side. meta comes from the fixture; a request whose body contains
-// a text given to replyTo gets that reply; any other request type is
-// answered with the next reply queued for it, then with the last one given,
-// and fails while there is none.
-class InfoTransport final : public ITransport
-{
- public:
-  void post(std::string_view, std::string_view body,
-            const std::vector<std::pair<std::string_view, std::string_view>>&,
-            MoveOnlyFunction<void(std::string_view)> onSuccess,
-            MoveOnlyFunction<void(std::string_view)> onError) override
-  {
-    const std::string text{body};
-    if (text == R"({"type":"meta"})")
-    {
-      onSuccess(meta);
-      return;
-    }
-    static const std::regex re(R"re("type":"([A-Za-z]+)")re");
-    std::smatch m;
-    const std::string type = std::regex_search(text, m, re) ? m[1].str() : std::string{};
-    std::string reply;
-    {
-      std::lock_guard lk(_m);
-      requests.push_back(text);
-      auto& r = replies[type];
-      if (const auto it = std::ranges::find_if(matched,
-                                               [&](const auto& m)
-                                               {
-                                                 return text.find(m.first) != std::string::npos;
-                                               });
-          it != matched.end())
-      {
-        reply = it->second;
-      }
-      else if (r.size() > 1)
-      {
-        reply = r.front();
-        r.pop_front();
-      }
-      else if (!r.empty())
-      {
-        reply = r.front();
-      }
-    }
-    if (reply.empty())
-    {
-      onError("HTTP 503: unavailable");
-      return;
-    }
-    onSuccess(reply);
-  }
-
-  void reply(const std::string& type, std::string text)
-  {
-    std::lock_guard lk(_m);
-    replies[type].push_back(std::move(text));
-  }
-
-  void replyTo(std::string needle, std::string text)
-  {
-    std::lock_guard lk(_m);
-    matched.emplace_back(std::move(needle), std::move(text));
-  }
-
-  std::vector<std::string> requestsOfType(const std::string& type)
-  {
-    std::lock_guard lk(_m);
-    std::vector<std::string> out;
-    for (const auto& r : requests)
-    {
-      if (r.find("\"type\":\"" + type + "\"") != std::string::npos)
-      {
-        out.push_back(r);
-      }
-    }
-    return out;
-  }
-
-  std::string meta{readFixture("meta.json")};
-
- private:
-  std::mutex _m;
-  std::vector<std::string> requests;
-  std::map<std::string, std::deque<std::string>> replies;
-  std::vector<std::pair<std::string, std::string>> matched;
-};
-
-class EventLog final : public IOrderExecutionListener
-{
- public:
-  EventLog() : IOrderExecutionListener(37) {}
-
-  void onOrderEvent(const OrderEvent& ev) override
-  {
-    std::lock_guard<std::mutex> lk(_m);
-    _events.push_back(ev);
-  }
-
-  std::vector<OrderEvent> events()
-  {
-    std::lock_guard<std::mutex> lk(_m);
-    return _events;
-  }
-
- private:
-  std::mutex _m;
-  std::vector<OrderEvent> _events;
-};
-
-HyperliquidExecutorOptions queryOptions()
-{
-  HyperliquidExecutorOptions o;
-  o.accountAddress = kUser;
-  o.venueQueryBackoff.assign(400, std::chrono::milliseconds{5});
-  return o;
-}
-
-struct Harness
-{
-  std::shared_ptr<ExchangeTransport> exchangeTransport{std::make_shared<ExchangeTransport>()};
-  std::shared_ptr<InfoTransport> infoTransport{std::make_shared<InfoTransport>()};
-  std::shared_ptr<HyperliquidOrderLedger> ledger{std::make_shared<HyperliquidOrderLedger>()};
-  std::shared_ptr<RecordingLogger> logger{std::make_shared<RecordingLogger>()};
-  SymbolRegistry registry;
-  OrderTracker tracker;
-  OrderExecutionBus bus;
-  EventLog log;
-  SymbolId btc{0};
-  std::unique_ptr<HyperliquidOrderExecutor> executor;
-
-  explicit Harness(HyperliquidExecutorOptions options = queryOptions(),
-                   std::string exchangeUrl = kApiUrl, std::string infoUrl = kApiUrl,
-                   bool mainnet = true)
-  {
-    SymbolInfo info;
-    info.exchange = "hyperliquid";
-    info.symbol = "BTC";
-    info.type = InstrumentType::Future;
-    btc = registry.registerSymbol(info);
-
-    options.ledger = ledger;
-    auto exchange = std::make_shared<hl::ExchangeClient>(exchangeTransport, exchangeUrl,
-                                                         std::make_shared<FakeSigner>(), mainnet);
-    auto infoClient = std::make_shared<hl::InfoClient>(infoTransport, infoUrl);
-    executor = std::make_unique<HyperliquidOrderExecutor>(exchange, infoClient, &registry, &tracker,
-                                                          logger, std::move(options));
-    bus.subscribe(&log);
-    bus.start();
-    executor->setOrderBus(&bus);
-  }
-
-  ~Harness()
-  {
-    executor.reset();
-    bus.stop();
-  }
-
-  std::vector<OrderEvent> eventsFor(OrderId id)
-  {
-    bus.flush();
-    std::vector<OrderEvent> out;
-    for (const auto& e : log.events())
-    {
-      if (e.order.id == id)
-      {
-        out.push_back(e);
-      }
-    }
-    return out;
-  }
-
-  size_t countFor(OrderId id, OrderEventStatus s)
-  {
-    size_t n = 0;
-    for (const auto& e : eventsFor(id))
-    {
-      n += e.status == s ? 1 : 0;
-    }
-    return n;
-  }
-
-  bool waitStatus(OrderId id, OrderEventStatus s)
-  {
-    return waitUntil(
-        [&]
-        {
-          return countFor(id, s) > 0;
-        });
-  }
-
-  Order limit(OrderId id, double price = 60000.0, double size = 0.5) const
-  {
-    Order o;
-    o.id = id;
-    o.symbol = btc;
-    o.side = Side::BUY;
-    o.type = OrderType::LIMIT;
-    o.price = Price::fromDouble(price);
-    o.quantity = Quantity::fromDouble(size);
-    o.timeInForce = TimeInForce::GTC;
-    return o;
-  }
-
-  // Submits an order the venue rests under the next oid, and returns its cloid.
-  std::string rest(const Order& o)
-  {
-    executor->submitOrder(o);
-    const auto orders = exchangeTransport->actionsOfType("order");
-    return orders.empty() ? std::string{} : firstCloid(orders.back());
-  }
-};
-
-std::string frontendOrder(uint64_t oid, const std::string& cloid, const std::string& sz,
-                          const std::string& origSz)
-{
-  return R"({"coin":"BTC","side":"B","limitPx":"60000.0","sz":")" + sz + R"(","oid":)" +
-         std::to_string(oid) +
-         R"(,"timestamp":1796478205056,"triggerCondition":"N/A","isTrigger":false,)"
-         R"("triggerPx":"0.0","children":[],"isPositionTpsl":false,"reduceOnly":false,)"
-         R"("orderType":"Limit","origSz":")" +
-         origSz + R"(","tif":"Gtc","cloid":")" + cloid + R"("})";
-}
-
-std::string orderStatusAnswer(uint64_t oid, const std::string& cloid, const std::string& status,
-                              const std::string& sz = "0.5")
-{
-  return R"({"status":"order","order":{"order":)" + frontendOrder(oid, cloid, sz, "0.5") +
-         R"(,"status":")" + status + R"(","statusTimestamp":1796478205777}})";
-}
-
-std::string openOrder(uint64_t oid, const std::string& cloid)
-{
-  return R"({"coin":"BTC","side":"B","limitPx":"58000.0","sz":"0.5","oid":)" + std::to_string(oid) +
-         R"(,"timestamp":1796478205777,"origSz":"0.5","cloid":")" + cloid + R"("})";
-}
 
 TEST(HyperliquidExecutorClients, ClientsOnDifferentHostsRefuseEveryCall)
 {
@@ -949,45 +478,6 @@ TEST(HyperliquidExecutorLostAnswer, ARefusedModifyOfAPendingOrderDoesNotCostItsS
                                                      OrderEventStatus::SUBMITTED}));
 }
 
-// Waits until the executor has stopped asking orderStatus, and says whether it
-// did within the wait.
-bool orderStatusAskingStops(Harness& h)
-{
-  size_t before = h.infoTransport->requestsOfType("orderStatus").size();
-  for (int i = 0; i < 40; ++i)
-  {
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    const size_t now = h.infoTransport->requestsOfType("orderStatus").size();
-    if (now == before)
-    {
-      return true;
-    }
-    before = now;
-  }
-  return false;
-}
-
-// Whether the executor logged an error naming `text`.
-bool loggedError(Harness& h, const std::string& text)
-{
-  return std::ranges::any_of(h.logger->errors(),
-                             [&](const std::string& line)
-                             {
-                               return line.find(text) != std::string::npos;
-                             });
-}
-
-// The order's events, by status.
-std::vector<OrderEventStatus> statusesOf(Harness& h, OrderId id)
-{
-  std::vector<OrderEventStatus> out;
-  for (const auto& e : h.eventsFor(id))
-  {
-    out.push_back(e.status);
-  }
-  return out;
-}
-
 // The answer under the cloid names another order's oid while the order has
 // none of its own: the executor has nothing else to ask by, logs it, and
 // leaves the order pending.
@@ -1059,9 +549,8 @@ TEST(HyperliquidExecutorLostAnswer, AnAnswerNamingAnotherOrdersOidSendsTheAskToT
   EXPECT_EQ(*h.tracker.findLocalIdByExchangeOrderId("1000"), 5u);
 }
 
-// A modify of the pending order was given up after its answer was lost, but
-// the venue had carried it out and the replacement was since cancelled by
-// cloid. The answer under the cloid names the replacement's oid, which the
+// A modify of the pending order was given up on an HTTP refusal, but the venue
+// had carried it out and the replacement was since cancelled by cloid. The answer under the cloid names the replacement's oid, which the
 // order refuses; the executor asks by the order's own oid and settles it from
 // that answer.
 TEST(HyperliquidExecutorLostAnswer, AnAnswerNamingAGivenUpModifysOidSendsTheAskToTheOrdersOwnOid)
@@ -1079,7 +568,7 @@ TEST(HyperliquidExecutorLostAnswer, AnAnswerNamingAGivenUpModifysOidSendsTheAskT
       }));
   ASSERT_TRUE(h.ledger->bindOid(cloid, 4000));
 
-  h.exchangeTransport->queue("modify", "!HTTP 504: gateway timeout");
+  h.exchangeTransport->queue("modify", "!HTTP 400: bad request");
   Order n = h.limit(2, 58000.0);
   n.flags.postOnly = 1;
   h.executor->replaceOrder(1, n);

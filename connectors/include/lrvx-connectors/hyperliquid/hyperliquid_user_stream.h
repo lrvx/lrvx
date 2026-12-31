@@ -153,14 +153,16 @@ struct HyperliquidUserStreamHandlers
 // modify's answer; this order binds the new oid to the pending replacement,
 // which commits the replace. The stream then publishes the old order's
 // REPLACED (HyperliquidOrderLedger::takeReplace) before anything else of the
-// message. It tells the tracker nothing of the replace.
+// message, with the replacement in the tracker by then. A fill of the
+// replacement that comes before its orderUpdates commits the replace too.
 //
 // Events per report:
 //  - a fill: the ledger's increment (onStreamFill) as PARTIALLY_FILLED, or
 //    FILLED when it completes the order and the claim is granted. isMaker is
-//    the fill's crossed flag negated. The tracker is told when
-//    Increment::tracked. A fill that adds nothing still moves the watermark;
-//    one that does not fit the fixed point goes to onFillsLost.
+//    the fill's crossed flag negated. The tracker is told as well
+//    (HyperliquidOrderLedger::trackFills), also of a fill that comes after the
+//    order's end. A fill that adds nothing still moves the watermark; one that
+//    does not fit the fixed point goes to onFillsLost.
 //  - "open": ACCEPTED for a resting order, nothing for a trigger order (the
 //    executor publishes PENDING_TRIGGER).
 //  - "triggered": TRIGGERED.

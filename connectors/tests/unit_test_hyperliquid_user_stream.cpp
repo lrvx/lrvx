@@ -38,6 +38,8 @@
 #include "lrvx-connectors/hyperliquid/hyperliquid_order_executor.h"
 #include "lrvx-connectors/hyperliquid/hyperliquid_order_ledger.h"
 
+#include "hyperliquid_stream_frames.h"
+
 #include <lrvx/common.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/abstract_execution_listener.h>
@@ -78,118 +80,23 @@
 #include <vector>
 
 using namespace lrvx;
+using namespace lrvx::hltest;
 using namespace std::chrono_literals;
 
 namespace
 {
 
-std::string addr(unsigned n)
-{
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string s(42, '0');
-  s[1] = 'x';
-  for (size_t i = 41; n != 0; --i, n >>= 4)
-  {
-    s[i] = kHex[n & 0xf];
-  }
-  return s;
-}
-
-std::string hash(char digit) { return "0x" + std::string(64, digit); }
-
-const std::string kUser = addr(1);
 const std::string kCloidA = "0x1f3a6c0d9b2e4a7c8d5e6f708192a3b4";
 const std::string kCloidB = "0x8e27d4c1a05f936b7c2d1e0f4a5b6c7d";
 const std::string kCloidUnknown = "0x00000000000000000000000000000abc";
 
 constexpr uint64_t kOidA = 625720352986;
 constexpr uint64_t kOidB = 625729548640;
-constexpr uint64_t kOidForeign = 625731154720;
-
-// Times and trade ids of a userFills snapshot, oldest first.
-constexpr int64_t kT0 = 1796439695324;
-constexpr int64_t kT1 = 1796439731829;
-constexpr int64_t kT2 = 1796439736285;
-constexpr int64_t kT3 = 1796439741726;
-constexpr int64_t kT4 = 1796440247971;
-constexpr int64_t kT5 = 1796440380189;
-constexpr int64_t kT6 = 1796440382705;
-constexpr int64_t kT7 = 1796440447483;
-constexpr int64_t kT8 = 1796440447603;
-constexpr int64_t kBeforeT0 = 1796436938305;
-
-constexpr uint64_t kTid0 = 1102881305701876;
-constexpr uint64_t kTid0b = 912442680071442;
-constexpr uint64_t kTid1 = 284163404404567;
-constexpr uint64_t kTid2 = 63546823463931;
-constexpr uint64_t kTid3 = 556229105582233;
-constexpr uint64_t kTid4 = 79328259499664;
-constexpr uint64_t kTid5 = 498362715092011;
-constexpr uint64_t kTid6 = 1009382745510392;
-constexpr uint64_t kTid7 = 868043010592254;
-constexpr uint64_t kTid8 = 341209877123555;
-constexpr uint64_t kTidOld = 1109171041568256;
-constexpr uint64_t kTidOld2 = 770104118375710;
-
-struct Fill
-{
-  int64_t time{0};
-  uint64_t tid{0};
-  uint64_t oid{kOidForeign};
-  std::string sz{"0.11116"};
-  std::string px{"44098.0"};
-  bool crossed{true};
-  std::optional<std::string> cloid;
-  std::string coin{"BTC"};
-  std::string side{"B"};
-  char hashDigit{'8'};
-};
-
-Fill foreign(int64_t time, uint64_t tid) { return Fill{.time = time, .tid = tid}; }
-
-std::string fillJson(const Fill& f)
-{
-  std::string s = R"({"coin":")" + f.coin + R"(","px":")" + f.px + R"(","sz":")" + f.sz +
-                  R"(","side":")" + f.side + R"(","time":)" + std::to_string(f.time) +
-                  R"(,"startPosition":"3.05054","dir":")" +
-                  (f.side == "B" ? "Open Long" : "Open Short") + R"(","closedPnl":"0.0","hash":")" +
-                  hash(f.hashDigit) + R"(","oid":)" + std::to_string(f.oid) + R"(,"crossed":)" +
-                  (f.crossed ? "true" : "false") + R"(,"fee":"1.715676","tid":)" +
-                  std::to_string(f.tid) + R"(,"feeToken":"USDC","twapId":null)";
-  if (f.cloid)
-  {
-    s += R"(,"cloid":")" + *f.cloid + "\"";
-  }
-  s += "}";
-  return s;
-}
-
-std::string fillArray(const std::vector<Fill>& fills)
-{
-  std::string s = "[";
-  for (size_t i = 0; i < fills.size(); ++i)
-  {
-    if (i != 0)
-    {
-      s += ",";
-    }
-    s += fillJson(fills[i]);
-  }
-  s += "]";
-  return s;
-}
 
 std::string snapshotFrame(const std::vector<Fill>& fills)
 {
   return R"({"channel":"userFills","data":{"isSnapshot":true,"user":")" + kUser + R"(","fills":)" +
          fillArray(fills) + "}}";
-}
-
-// A live message: the venue leaves isSnapshot out.
-std::string liveFrame(const std::vector<Fill>& fills)
-{
-  return R"({"channel":"userFills","data":{"user":")" + kUser + R"(","fills":)" + fillArray(fills) +
-         "}}";
 }
 
 std::string userEventFillsFrame(const std::vector<Fill>& fills)
@@ -287,70 +194,6 @@ const std::string kTwapHistoryFrame =
     R"(","side":"B","sz":"10000.0","executedSz":"10000.0","executedNtl":"9024.0177",)"
     R"("minutes":30,"reduceOnly":false,"randomize":true,"timestamp":1759883233928,)"
     R"("trigger":null,"stopPx":null},"status":{"status":"finished"}}]}})";
-
-Quantity qty(std::string_view text)
-{
-  auto q = hl::Decimal{std::string{text}}.quantity();
-  EXPECT_TRUE(q.has_value()) << text;
-  return q.value_or(Quantity{});
-}
-
-Price price(std::string_view text)
-{
-  auto p = hl::Decimal{std::string{text}}.price();
-  EXPECT_TRUE(p.has_value()) << text;
-  return p.value_or(Price{});
-}
-
-class SocketLog
-{
- public:
-  void push(const std::string& frame)
-  {
-    std::lock_guard<std::mutex> lock(_mutex);
-    _sent.push_back(frame);
-  }
-
-  std::vector<std::string> sent() const
-  {
-    std::lock_guard<std::mutex> lock(_mutex);
-    return _sent;
-  }
-
-  void clear()
-  {
-    std::lock_guard<std::mutex> lock(_mutex);
-    _sent.clear();
-  }
-
- private:
-  mutable std::mutex _mutex;
-  std::vector<std::string> _sent;
-};
-
-// The socket's own callbacks are never used: the tests drive the client
-// through its handle* seam.
-class FakeSocket final : public IWebSocketClient
-{
- public:
-  explicit FakeSocket(std::shared_ptr<SocketLog> log) : _log(std::move(log)) {}
-
-  void onOpen(MoveOnlyFunction<void()>) override {}
-  void onMessage(MoveOnlyFunction<void(std::string_view)>) override {}
-  void onClose(MoveOnlyFunction<void(int, std::string_view)>) override {}
-
-  bool send(const std::string& data) override
-  {
-    _log->push(data);
-    return true;
-  }
-
-  void start() override {}
-  void stop() override {}
-
- private:
-  std::shared_ptr<SocketLog> _log;
-};
 
 // Every request stays pending until the test answers or fails it.
 class FakeInfoTransport final : public ITransport
@@ -3313,38 +3156,6 @@ class ExchangeFake final : public ITransport
     return R"({"status":"ok","response":{"type":"default"}})";
   }
 };
-
-struct OrderReport
-{
-  uint64_t oid{0};
-  std::optional<std::string> cloid;
-  std::string status;
-  // The order's remaining size as the update reports it.
-  std::string sz{"0.4"};
-};
-
-// One orderUpdates message carrying several updates, as the venue sends a
-// modify (the new order open, the old one canceled) and an IOC that fills at
-// once (open, then filled with nothing left).
-std::string orderUpdatesFrame(const std::vector<OrderReport>& reports)
-{
-  std::string data;
-  for (const auto& r : reports)
-  {
-    std::string order = R"({"coin":"BTC","side":"B","limitPx":"60000.0","sz":")" + r.sz +
-                        R"(","oid":)" + std::to_string(r.oid) +
-                        R"(,"timestamp":1796440345665,"origSz":"0.4")";
-    if (r.cloid)
-    {
-      order += R"(,"cloid":")" + *r.cloid + "\"";
-    }
-    order += "}";
-    data += data.empty() ? "" : ",";
-    data += R"({"order":)" + order + R"(,"status":")" + r.status + R"(","statusTimestamp":)" +
-            std::to_string(kT5) + "}";
-  }
-  return R"({"channel":"orderUpdates","data":[)" + data + "]}";
-}
 
 std::vector<OrderEventStatus> statusesOf(const std::vector<OrderEvent>& events, OrderId id)
 {

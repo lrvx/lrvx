@@ -9,6 +9,8 @@
 
 #include "lrvx-connectors/hyperliquid/hyperliquid_order_ledger.h"
 
+#include <utility>
+
 namespace lrvx
 {
 
@@ -103,35 +105,35 @@ void HyperliquidOrderLedger::releaseTurn(OrderId id)
   _turnReleased.notify_all();
 }
 
-bool HyperliquidOrderLedger::registerOrder(std::string_view cloid, const Order& order,
-                                           bool inTracker)
+bool HyperliquidOrderLedger::registerOrder(std::string_view cloid, const Order& order)
 {
   std::lock_guard lock(_mutex);
   std::string key(cloid);
-  if (_byCloid.contains(key) || _entries.contains(order.id) || _reserved.contains(order.id))
+  if (_byCloid.contains(key) || _reserved.contains(order.id))
   {
     return false;
+  }
+  if (const auto known = _entries.find(order.id); known != _entries.end())
+  {
+    if (!known->second.completed || known->second.terminal != OrderEventStatus::REJECTED)
+    {
+      return false;
+    }
+    std::erase(_completed, order.id);
+    forgetLocked(known);
   }
   Entry& entry = _entries[order.id];
   entry.order = order;
   entry.cloid = key;
-  entry.tracked = inTracker;
   _byCloid.emplace(std::move(key), order.id);
   return true;
 }
 
-Quantity HyperliquidOrderLedger::track(OrderId id)
+bool HyperliquidOrderLedger::reused(OrderId id, std::string_view cloid) const
 {
   std::lock_guard lock(_mutex);
-  Entry* entry = entryLocked(id);
-  if (!entry || entry->tracked)
-  {
-    return Quantity{};
-  }
-  entry->tracked = true;
-  const Quantity handed = Quantity::fromRaw(entry->untrackedQty);
-  entry->untrackedQty = 0;
-  return handed;
+  const Entry* entry = entryLocked(id);
+  return entry && entry->cloid != cloid;
 }
 
 bool HyperliquidOrderLedger::bindOid(std::string_view cloid, uint64_t oid)
@@ -146,25 +148,66 @@ bool HyperliquidOrderLedger::bindOid(std::string_view cloid, uint64_t oid)
   {
     return bound->second == byCloid->second;
   }
-  Entry& entry = _entries.at(byCloid->second);
-  if (!entry.oids.empty())
+  const std::optional<OrderId> waiting = withoutOidLocked(byCloid->second, oid);
+  const Entry& entry = _entries.at(byCloid->second);
+  if (!waiting && entry.pendingReplacement)
   {
-    if (entry.pendingReplacement)
-    {
-      const Order replacement = *entry.pendingReplacement;
-      replaceLocked(byCloid, replacement, false, Clock::now());
-      _byOid.emplace(oid, replacement.id);
-      _entries.at(replacement.id).oids.push_back(oid);
-      return true;
-    }
-    if (entry.replaceAborted)
-    {
-      return false;
-    }
+    const Order replacement = *entry.pendingReplacement;
+    replaceLocked(byCloid, replacement, Clock::now());
   }
-  _byOid.emplace(oid, byCloid->second);
-  entry.oids.push_back(oid);
-  return true;
+  else if (!waiting && entry.replaceAborted)
+  {
+    return false;
+  }
+  const OrderId owner = waiting.value_or(byCloid->second);
+  _byOid.emplace(oid, owner);
+  _entries.at(owner).oids.push_back(oid);
+  return owner == byCloid->second;
+}
+
+std::optional<OrderId> HyperliquidOrderLedger::withoutOidLocked(OrderId named, uint64_t oid) const
+{
+  const std::string& cloid = _entries.at(named).cloid;
+  std::optional<OrderId> earliest;
+  for (std::optional<OrderId> id = named; id;)
+  {
+    const Entry* entry = entryLocked(*id);
+    // Forgotten, or its id names an order sent under another cloid by now.
+    if (!entry || entry->cloid != cloid)
+    {
+      break;
+    }
+    if (entry->oids.empty())
+    {
+      earliest = id;
+    }
+    else if (oid > entry->oids.front())
+    {
+      break;
+    }
+    else
+    {
+      earliest.reset();
+    }
+    id = entry->predecessor;
+  }
+  return earliest;
+}
+
+bool HyperliquidOrderLedger::bindOwnOid(OrderId id, uint64_t oid)
+{
+  std::lock_guard lock(_mutex);
+  Entry* entry = entryLocked(id);
+  if (!entry)
+  {
+    return false;
+  }
+  const auto [bound, inserted] = _byOid.emplace(oid, id);
+  if (inserted)
+  {
+    entry->oids.push_back(oid);
+  }
+  return bound->second == id;
 }
 
 std::optional<uint64_t> HyperliquidOrderLedger::oidOf(OrderId id) const
@@ -197,7 +240,8 @@ bool HyperliquidOrderLedger::beginReplace(std::string_view cloid, const Order& r
   return true;
 }
 
-bool HyperliquidOrderLedger::commitReplace(std::string_view cloid, Clock::time_point now)
+bool HyperliquidOrderLedger::commitReplace(std::string_view cloid, OrderId replacement,
+                                           Clock::time_point now)
 {
   std::lock_guard lock(_mutex);
   const auto byCloid = _byCloid.find(std::string(cloid));
@@ -206,16 +250,16 @@ bool HyperliquidOrderLedger::commitReplace(std::string_view cloid, Clock::time_p
     return false;
   }
   const Entry& entry = _entries.at(byCloid->second);
-  if (!entry.pendingReplacement)
+  if (!entry.pendingReplacement || entry.pendingReplacement->id != replacement)
   {
     return false;
   }
-  const Order replacement = *entry.pendingReplacement;
-  replaceLocked(byCloid, replacement, false, now);
+  const Order pending = *entry.pendingReplacement;
+  replaceLocked(byCloid, pending, now);
   return true;
 }
 
-bool HyperliquidOrderLedger::abortReplace(std::string_view cloid)
+bool HyperliquidOrderLedger::abortReplace(std::string_view cloid, OrderId replacement)
 {
   std::lock_guard lock(_mutex);
   const auto byCloid = _byCloid.find(std::string(cloid));
@@ -224,11 +268,11 @@ bool HyperliquidOrderLedger::abortReplace(std::string_view cloid)
     return false;
   }
   Entry& entry = _entries.at(byCloid->second);
-  if (!entry.pendingReplacement)
+  if (!entry.pendingReplacement || entry.pendingReplacement->id != replacement)
   {
     return false;
   }
-  _reserved.erase(entry.pendingReplacement->id);
+  _reserved.erase(replacement);
   entry.pendingReplacement.reset();
   entry.replaceAborted = true;
   return true;
@@ -245,13 +289,13 @@ bool HyperliquidOrderLedger::replaceOrder(std::string_view cloid, const Order& r
   {
     return false;
   }
-  replaceLocked(byCloid, replacement, true, now);
+  replaceLocked(byCloid, replacement, now);
   return true;
 }
 
 void HyperliquidOrderLedger::replaceLocked(
     std::unordered_map<std::string, OrderId>::iterator byCloid, const Order& replacement,
-    bool tracked, Clock::time_point now)
+    Clock::time_point now)
 {
   const OrderId oldId = byCloid->second;
   Entry& old = _entries.at(oldId);
@@ -276,7 +320,9 @@ void HyperliquidOrderLedger::replaceLocked(
   Entry& entry = _entries[replacement.id];
   entry.order = replacement;
   entry.cloid = byCloid->first;
-  entry.tracked = tracked;
+  entry.predecessor = oldId;
+  // The venue takes no modify of a canceled order, so the cancel came after.
+  entry.canceled = std::exchange(old.canceled, false);
   // The replace is reported on the old order; nobody publishes the
   // replacement's SUBMITTED.
   entry.claimed |= bitOf(OrderEventStatus::SUBMITTED);
@@ -289,6 +335,37 @@ bool HyperliquidOrderLedger::knows(OrderId id) const
 {
   std::lock_guard lock(_mutex);
   return _entries.contains(id) || _reserved.contains(id);
+}
+
+bool HyperliquidOrderLedger::replacePending(OrderId id) const
+{
+  std::lock_guard lock(_mutex);
+  const Entry* entry = entryLocked(id);
+  return _reserved.contains(id) || (entry && entry->pendingReplacement);
+}
+
+std::optional<OrderId> HyperliquidOrderLedger::cancelConfirmed(OrderId id, std::string_view cloid)
+{
+  std::lock_guard lock(_mutex);
+  const auto byCloid = _byCloid.find(std::string(cloid));
+  if (byCloid == _byCloid.end())
+  {
+    return id;
+  }
+  Entry& entry = _entries.at(byCloid->second);
+  entry.canceled = true;
+  if (entry.pendingReplacement)
+  {
+    return std::nullopt;
+  }
+  return byCloid->second;
+}
+
+bool HyperliquidOrderLedger::canceled(OrderId id) const
+{
+  std::lock_guard lock(_mutex);
+  const Entry* entry = entryLocked(id);
+  return entry && entry->canceled && !entry->pendingReplacement;
 }
 
 bool HyperliquidOrderLedger::replaced(OrderId id) const
@@ -309,6 +386,71 @@ std::optional<HyperliquidOrderLedger::Replace> HyperliquidOrderLedger::takeRepla
   Replace due = std::move(it->second);
   _replaceDue.erase(it);
   return due;
+}
+
+void HyperliquidOrderLedger::trackReplacement(OrderTracker& tracker, OrderId oldId,
+                                              const Order& replacement)
+{
+  std::string oid;
+  std::string cloid;
+  {
+    std::lock_guard lock(_mutex);
+    const Entry* entry = entryLocked(replacement.id);
+    if (!entry)
+    {
+      return;
+    }
+    cloid = entry->cloid;
+    if (!entry->oids.empty())
+    {
+      oid = std::to_string(entry->oids.back());
+    }
+  }
+  if (tracker.exists(replacement.id) || !tracker.onReplaced(oldId, replacement, oid, cloid))
+  {
+    return;
+  }
+  trackFills(tracker, replacement.id);
+  // Read last: a cancel confirmed since then finds the order in the tracker.
+  if (canceled(replacement.id))
+  {
+    tracker.onCanceled(replacement.id);
+    complete(replacement.id);
+  }
+}
+
+void HyperliquidOrderLedger::trackFills(OrderTracker& tracker, OrderId id) const
+{
+  // Held over the tracker's read and write: two reports of one order must not
+  // both add the same difference.
+  std::lock_guard lock(_mutex);
+  const Entry* entry = entryLocked(id);
+  const std::optional<OrderState> state = tracker.get(id);
+  if (!entry || !state)
+  {
+    return;
+  }
+  const Quantity published = Quantity::fromRaw(entry->publishedQty);
+  if (published <= state->filled)
+  {
+    return;
+  }
+  std::string oid = state->exchangeOrderId;
+  if (oid.empty() && !entry->oids.empty())
+  {
+    oid = std::to_string(entry->oids.back());
+  }
+  if (oid.empty())
+  {
+    tracker.onFilled(id, published - state->filled);
+    return;
+  }
+  OrderEvent ev;
+  ev.status = published >= entry->order.quantity ? OrderEventStatus::FILLED
+                                                 : OrderEventStatus::PARTIALLY_FILLED;
+  ev.order = state->localOrder;
+  ev.order.filledQuantity = published;
+  tracker.onVenueEvent(ev, oid, id);
 }
 
 std::optional<Order> HyperliquidOrderLedger::findByCloid(std::string_view cloid) const
@@ -349,14 +491,14 @@ std::optional<Order> HyperliquidOrderLedger::find(std::string_view cloid, uint64
   {
     return std::nullopt;
   }
-  // A bound oid of this entry was answered above, so here the oid is either
-  // none or one no remembered order owns.
-  const Entry& entry = _entries.at(it->second);
-  if (oid != 0 && !entry.oids.empty())
+  // A bound oid was answered above, so here the oid is either none or one no
+  // remembered order owns.
+  const std::optional<OrderId> owner = oid == 0 ? it->second : withoutOidLocked(it->second, oid);
+  if (!owner)
   {
     return std::nullopt;
   }
-  return entry.order;
+  return _entries.at(*owner).order;
 }
 
 std::optional<HyperliquidOrderLedger::Increment> HyperliquidOrderLedger::onInlineTotal(
@@ -430,11 +572,7 @@ HyperliquidOrderLedger::Increment HyperliquidOrderLedger::publishLocked(Entry& e
 {
   entry.publishedQty = cumulative.raw();
   entry.publishedNotional += qty * price;
-  if (!entry.tracked)
-  {
-    entry.untrackedQty += qty.raw();
-  }
-  return Increment{qty, price, cumulative, cumulative >= entry.order.quantity, entry.tracked};
+  return Increment{qty, price, cumulative, cumulative >= entry.order.quantity};
 }
 
 bool HyperliquidOrderLedger::claimStatus(OrderId id, OrderEventStatus status)
@@ -559,24 +697,29 @@ void HyperliquidOrderLedger::evictLocked(Clock::time_point now)
     {
       break;
     }
-    // After a modify the cloid names the replacement in this ledger, which
-    // outlives this entry.
-    if (const auto byCloid = _byCloid.find(it->second.cloid);
-        byCloid != _byCloid.end() && byCloid->second == it->first)
-    {
-      _byCloid.erase(byCloid);
-    }
-    for (uint64_t oid : it->second.oids)
-    {
-      _byOid.erase(oid);
-    }
-    if (it->second.pendingReplacement)
-    {
-      _reserved.erase(it->second.pendingReplacement->id);
-    }
-    _entries.erase(it);
+    forgetLocked(it);
     _completed.pop_front();
   }
+}
+
+void HyperliquidOrderLedger::forgetLocked(std::unordered_map<OrderId, Entry>::iterator entry)
+{
+  // After a modify the cloid names the replacement in this ledger, which
+  // outlives this entry.
+  if (const auto byCloid = _byCloid.find(entry->second.cloid);
+      byCloid != _byCloid.end() && byCloid->second == entry->first)
+  {
+    _byCloid.erase(byCloid);
+  }
+  for (uint64_t oid : entry->second.oids)
+  {
+    _byOid.erase(oid);
+  }
+  if (entry->second.pendingReplacement)
+  {
+    _reserved.erase(entry->second.pendingReplacement->id);
+  }
+  _entries.erase(entry);
 }
 
 }  // namespace lrvx
