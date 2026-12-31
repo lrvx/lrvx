@@ -2458,11 +2458,14 @@ int64_t SimulatedExecutor::listDue(int64_t untilNs, bool beforeEvent,
     anySubmissionWaits = anySubmissionWaits || waits;
     list(submission, reached && !waits);
   }
-  // A request does not overtake an earlier one about the same order.
+  // A request does not overtake an earlier one about the same order, and waits
+  // while that order is in no book.
   const auto waitsBehind = [&](const auto& ack)
   {
     const PendingSubmission* inFlight = anySubmissionWaits ? findInFlight(ack.orderId) : nullptr;
     return (inFlight != nullptr && submissionWaits(*inFlight)) ||
+           std::ranges::any_of(_betweenBooks, [&](const Order* order)
+                               { return ack.isAbout(order->id); }) ||
            (!_bookLosses.empty() &&
             std::ranges::any_of(_pendingReplaces, [&](const PendingReplace& earlier)
                                 { return earlier.isAbout(ack.orderId) &&

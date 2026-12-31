@@ -1707,6 +1707,60 @@ TEST(SimulatorRequestOrder, AReplacementOfTheNewIdFromTheAcceptanceReachesItsOrd
   }
 }
 
+// The event finds the order in no book, and the callback feeds one right then.
+TEST(SimulatorRequestOrder, ARequestThatIsDueStandsWhenTheEventOfItsOrderFeedsABook)
+{
+  struct Case
+  {
+    const char* event;
+    int64_t submitNs;
+    bool isReplaced;
+    OrderId id;
+  };
+  for (const Case& c : {Case{"ACCEPTED 1", 50, false, 1}, Case{"REPLACED 1->1", 0, true, 1},
+                        Case{"REPLACED 1->2", 0, true, 2}})
+  {
+    for (const auto& kind : workingOrderKinds())
+    {
+      for (const bool cancels : {true, false})
+      {
+        SCOPED_TRACE(std::string(kind.name) + ", " + c.event + (cancels ? ", cancel" : ", replace"));
+        Simulator sim;
+        setLatencies(sim, c.submitNs, 50, 50);
+        sim.book(100.0, 101.0);
+        size_t fed = 0;
+        sim.on(c.event, [&]
+               {
+                 if (++fed == 1)
+                 {
+                   sim.book(100.0, 101.0);
+                 } });
+        sim.exec.submitOrder(kind.make(1));
+        if (c.isReplaced)
+        {
+          sim.exec.replaceOrder(1, kind.make(c.id));
+        }
+        if (cancels)
+        {
+          sim.exec.cancelOrder(1);
+        }
+        else
+        {
+          sim.exec.replaceOrder(1, kind.make(5));
+        }
+        sim.take();
+        sim.at(50).book(100.0, 101.0);
+        const std::string id = std::to_string(c.id);
+        EXPECT_EQ(without(sim.take(), kInFlight),
+                  (Trail{c.event, cancels ? "CANCELED " + id : "REPLACED " + id + "->5"}));
+        EXPECT_EQ(sim.listed(5), !cancels);
+        EXPECT_FALSE(sim.listed(c.id));
+        EXPECT_EQ(fed, 1u);
+      }
+    }
+  }
+}
+
 // The callback starts the next run in the middle of the acceptance.
 TEST(SimulatorRequestOrder, ANewRunFromTheAcceptanceOfAReplacementKeepsNothingOfIt)
 {

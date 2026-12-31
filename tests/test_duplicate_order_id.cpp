@@ -1813,10 +1813,10 @@ TEST(DuplicateOrderIdRandom, ARefusedDuplicateLeavesNoTrace)
   EXPECT_GT(fills, 1000u);
 }
 
-// The strategy acts from inside its events too, and the venue is down for a
-// while. A cancel-all ends every order that was live when it was called, under
-// whatever id the order is by then, and no other one. A cancel of an id that a
-// replacement on its way brings ends the order when it has that id.
+// The strategy acts and feeds books from inside its events too, and the venue
+// is down for a while. A cancel-all ends every order that was live when it was
+// called, under whatever id the order is by then, and no other one. A cancel of
+// an id that a replacement on its way brings ends the order when it has that id.
 TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
 {
   constexpr OrderId kIds = 12;
@@ -2010,6 +2010,10 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
         --budget;
         askedInEvents += cancelAlls > 0;
         act(/*inEvent=*/true);
+        if (pick(4) == 0)
+        {
+          sim.book(100.0, 101.0);
+        }
       }
     };
 
