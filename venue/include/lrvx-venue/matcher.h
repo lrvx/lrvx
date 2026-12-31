@@ -672,12 +672,18 @@ class Matcher
         }
         else  // incoming smaller: reduce resting, incoming fully decremented
         {
-          const int64_t trimmedTo = restTotal.raw() - dec.raw();
-          book.reduceTotal(m.id, Quantity::fromRaw(trimmedTo));
+          // The trim is the only thing that happens to this order, so it is
+          // reported: the owner and the public book both carry its size. What
+          // is copied out here `m` may no longer say after the reduce.
+          const Quantity trimmedTo = restTotal - dec;
+          const OrderModified trimmed{m.id, order.symbol, m.price, qmin(m.leaves, trimmedTo),
+                                      true, m.accountId, m.clientOrderId, m.cumQty};
+          book.reduceTotal(trimmed.id, trimmedTo);
           if (onRestingReduced_)
           {
-            onRestingReduced_(m.id, restTotal.raw(), trimmedTo);
+            onRestingReduced_(trimmed.id, restTotal.raw(), trimmedTo.raw());
           }
+          sink(trimmed);
         }
         leaves = Quantity::fromRaw(leaves.raw() - dec.raw());
         return leaves.isZero() ? StpOutcome::CancelTaker : StpOutcome::RePeek;
