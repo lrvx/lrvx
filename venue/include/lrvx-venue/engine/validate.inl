@@ -402,9 +402,9 @@ FillLimit MatchingEngine<Book>::fillLimit(const RestingOrder& maker, const NewOr
 }
 
 // fillLimit against a state the sweep has not reached yet: `deltas` holds the
-// position change each account would already have taken on. Used by the
-// all-or-none precheck, which has to ask about every maker in the crossing
-// range as though the earlier ones had already printed.
+// position change each account would already have taken on. An all-or-none order
+// is swept on paper first, and asks this as though the earlier trades had
+// printed.
 template <class Book>
 FillLimit MatchingEngine<Book>::fillLimitDry(const RestingOrder& maker, const NewOrder& taker, Quantity want,
                                              const PositionDeltas& deltas) const

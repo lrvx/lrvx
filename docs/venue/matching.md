@@ -160,10 +160,9 @@ A decremented order keeps its place in the queue, and its owner gets an
 `OrderModified` with `priorityKept` set, what is left of the order in
 `leavesQty` and what it now shows in `displayLeaves`.
 
-STP interacts with `FOK`: an all-or-none order cannot count liquidity it would
-never be allowed to trade with, so the precheck excludes same-scope resting
-size -- and, in every mode but `CancelOldest`, whatever the sweep would reach
-only after meeting it (see
+STP interacts with `FOK`: an all-or-none order cannot fill from orders it is
+never allowed to trade with, and in every mode but `CancelOldest` it is refused
+if the sweep would meet one (see
 [below](#fill-or-kill-and-the-depth-that-cannot-fill-it)).
 
 A mass quote carries the mode too, and both of its legs inherit it -- so a
@@ -544,54 +543,56 @@ reserved, and keep its slot in `maxOpenOrders` while cancel answers
 
 ### Fill-or-kill and the depth that cannot fill it
 
-A `FOK` either fills in full or never exists. Some of the depth visible in the
-book cannot fill one, and the plan below subtracts it before answering:
+A `FOK` either fills in full or never exists. Before anything prints, the
+matcher sweeps the order on paper: `PaperSide` stands in for the side of the
+book the order would take from, and the sweep that runs over it is the one that
+runs over the book. If the order comes out filled, the book is swept. If not, it
+is refused with `FillOrKillUnfulfillable` and nothing has changed.
 
-- same-STP-scope makers, which the sweep cancels or decrements instead of
-  trading;
-- depth behind the first such maker, unless the mode is `CancelOldest`: the
-  order is canceled there, or reduced by what that maker holds, so nothing
-  further on can complete it. Behind it is also the hidden reserve of the
-  icebergs queued ahead of it, which goes to the tail of the level each time a
-  peak is taken, and under pro-rata the whole level it rests on, because
-  self-trades are settled before the level is split;
-- last-look makers, which are non-firm (see the last-look section below);
-- depth a fill-time risk limit will not let trade. This one is measured maker
-  by maker in sweep order, because each prospective print moves the position
-  the next maker is measured against: two reduce-only sells of 10 against a
-  long of 10 look like depth 20 to the book and are worth 10 at the fill.
+So a `FOK` fills exactly when the same order sent `IOC` would fill in full, with
+the same trades. Depth that shows in the book and still does not fill one:
 
-#### The decision is made once
+- an order of the same STP scope. The sweep cancels or trims it instead of
+  trading, and in every mode but `CancelOldest` it ends or trims the `FOK` as
+  well, so meeting one is a refusal. What stands behind it is out of reach: the
+  next peaks of the icebergs queued ahead of it, which come up from the tail of
+  the level, and under pro-rata the whole level it rests on, because self-trades
+  are settled before the level is split;
+- a last-look order, which is not firm: one anywhere in the crossing range
+  refuses the `FOK` (see the last-look section below), though an `IOC` might
+  never reach it;
+- what a fill-time risk limit does not let trade. Each print on paper moves the
+  position the next order is measured against: two reduce-only sells of 10
+  against a long of 10 look like depth 20 to the book and are worth 10 at the
+  fill;
+- an open last-look hold. A sweep that pulls an order gives its holds back
+  first, and the order goes to the tail of its level; on paper it is gone the
+  first time it is met.
 
-A `FOK` walks its crossing range before it prints anything and writes down the
-size of every bite the sweep will take. If those bites do not add up to the
-whole order, it is refused and nothing prints. If they do, the sweep spends
-that plan and does not ask the risk limits again.
+#### The limits are asked once
 
-Asking again mid-sweep looks safer and is not. The second answer describes a
-position the earlier prints have already moved, and if it disagrees there is
-nothing to do about it: a venue does not un-print a trade that is already on
-the public feed, journaled and settled. The order would print its first half
-and kill the second, which is the outcome all-or-none exists to rule out.
-Deciding once, before anything is printed, removes that gap instead of
-narrowing it. The same goes for a position moved by something outside the
-sweep -- a liquidation, a funding settlement, a close on another instrument.
+The answers the risk limits give on paper are kept, and the sweep of the book
+spends them in the same order instead of asking again.
 
-The plan walks only as far as the order's own quantity. Depth past that point
-is depth the sweep never reaches, and counting simulated position moves that
-will not happen is how an order that fills perfectly well gets refused. Under
-pro-rata it walks to the end of the level that covers the order, since every
-order of that level takes a part of it.
+Asking again mid-sweep looks safer and is not. If the second answer disagreed
+there would be nothing to do about it: a venue does not un-print a trade that is
+already on the public feed, journaled and settled. The order would print its
+first half and kill the second, which is the outcome all-or-none exists to rule
+out. The same goes for a position moved by something outside the sweep, such as
+a liquidation or a close on another instrument.
 
-The other way to close the gap was to refuse any `FOK` whose crossing range
-holds a risk-limited maker at all. On a randomised perp workload (200,000
-commands, three seeds) that rule would have refused 21.8% to 22.6% of the
-all-or-none orders that fill in full today -- better than one in five honest
-orders, to remove an outcome the plan removes for nothing.
+The paper sweep ends where the order does. Depth past that point is never
+reached, and what is copied from the book is only what the order takes.
+An order that no fill-time limit and no self-trade prevention applies to is not
+swept on paper at all: the total of its crossing range answers for it.
 
-Both matching policies run that plan and both carry the same safety net behind
-it: whatever it concluded, a `FOK` residual is killed with
-`FillOrKillResidual` rather than left resting as a GTC.
+Refusing any `FOK` whose crossing range holds a risk-limited order would be
+simpler, and `fillOrKillRiskConstrained()` counts what that would cost: the
+orders that met a limit, filled or not.
+
+Both matching policies carry the same safety net behind the paper sweep:
+whatever it concluded, a `FOK` residual is killed with `FillOrKillResidual`
+rather than left resting as a GTC.
 
 ## The engine
 
@@ -1024,7 +1025,7 @@ with `LastLookDecision{heldId, accept}`.
   either settles (accept) or is released/re-rests (reject). A peg reprice
   resolves nothing: the order waits for its holds instead.
 - **FOK vs last look.** Last-look liquidity is non-firm: it never counts
-  toward the FOK all-or-none precheck, and a FOK whose crossing range contains
+  toward filling a FOK, and a FOK whose crossing range contains
   ANY last-look maker is rejected `FillOrKillUnfulfillable` outright -- the
   sweep is strict price-time, so a last-look maker inside the range could be
   hit before the FOK completes, and a partial execution followed by a hold

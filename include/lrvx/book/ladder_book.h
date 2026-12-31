@@ -296,6 +296,28 @@ class LadderBook
     return head < 0 ? nullptr : &nodes_[static_cast<size_t>(head)].order;
   }
 
+  const RestingOrder* peekBest(Side restingSide) const noexcept
+  {
+    return headOf(restingSide, (restingSide == Side::BUY) ? bestBidLevel_ : bestAskLevel_);
+  }
+
+  // The order behind `id` for a sweep of its side. See MatchingBook::orderAfter.
+  const RestingOrder* orderAfter(OrderId id) const noexcept
+  {
+    const int32_t n = findSlot(id);
+    if (n < 0)
+    {
+      return nullptr;
+    }
+    const Node& node = nodes_[static_cast<size_t>(n)];
+    if (node.next >= 0)
+    {
+      return &nodes_[static_cast<size_t>(node.next)].order;
+    }
+    return headOf(node.side, (node.side == Side::BUY) ? highestSetAtOrBelow(bidBits_, node.level - 1)
+                                                      : lowestSetAtOrAbove(askBits_, node.level + 1));
+  }
+
   // Aggregated (price, total qty) per level, best-first. Used by auction uncross.
   void levels(Side side, std::vector<std::pair<Price, Quantity>>& out) const
   {
@@ -446,9 +468,8 @@ class LadderBook
   }
 
   // availableWithin, skipping makers for which skip(order) is true. Iterates the
-  // per-level node lists (not the aggregate totalQty) so an STP-aware FOK
-  // precheck can exclude same-scope liquidity, and a last-look-aware one can
-  // exclude non-firm liquidity. See MatchingBook::availableWithinExcl.
+  // per-level node lists (not the aggregate totalQty), so the predicate sees every
+  // order. See MatchingBook::availableWithinExcl.
   template <class Skip>
   Quantity availableWithinExcl(Side takerSide, Price limit, bool isMarket, Skip skip) const noexcept
   {
@@ -553,6 +574,17 @@ class LadderBook
   Price priceOf(int32_t lvl) const noexcept
   {
     return Price::fromRaw(base_ + static_cast<int64_t>(lvl) * tick_);
+  }
+
+  const RestingOrder* headOf(Side s, int32_t lvl) const noexcept
+  {
+    if (lvl < 0)
+    {
+      return nullptr;
+    }
+    const Level& level = (s == Side::BUY) ? bidLevels_[static_cast<size_t>(lvl)]
+                                          : askLevels_[static_cast<size_t>(lvl)];
+    return level.head < 0 ? nullptr : &nodes_[static_cast<size_t>(level.head)].order;
   }
 
   Level& levelRef(Side s, int32_t lvl) noexcept

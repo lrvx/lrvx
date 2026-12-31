@@ -201,21 +201,21 @@ MUTATIONS: list[Mutation] = [
     # ---- risk-block clientOrderId captured after the resting-hold hook -----
     Mutation(
         name="matcher-risk-block-clord-captured-after-hook",
-        why=("moves blockedClOrd's capture from before the onRestingHolds_ hook to after it -- "
+        why=("moves blockedClOrd's capture from before the resting-hold hook to after it -- "
              "the comment says the capture exists BECAUSE the hook may reshape the book, so "
              "reading m-> after it ran is the bug the comment warns against"),
         file=MATCHER,
         old="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
             const uint64_t blockedClOrd = m->clientOrderId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
+            if (resolveHolds(book, blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
             sink(OrderCanceled{blockedId, order.symbol, lim.reason, blockedAcct, blockedClOrd,""",
         new="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
+            if (resolveHolds(book, blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }

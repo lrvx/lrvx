@@ -455,7 +455,8 @@ What trades differently:
 - An auction repeats until no prices cross.
 - A pro-rata level under a position limit fills to the end and cancels the makers
   whose limit blocks them.
-- A fill-or-kill order that would meet one of its owner's own is refused.
+- A fill-or-kill order that would meet one of its owner's own is refused. Before
+  an iceberg or under a position limit it trades exactly when it can fill whole.
 - A one-cancels-other group belongs to one account, and a price that runs through
   two of its stops fires one.
 - A hold is refused while its aggressor is still matching, or after that
