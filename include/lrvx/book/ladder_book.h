@@ -198,6 +198,16 @@ class LadderBook
     return true;
   }
 
+  // Count a fill on an order whose size does not change here. See
+  // MatchingBook::addFilled.
+  void addFilled(OrderId id, Quantity by) noexcept
+  {
+    if (const int32_t n = findSlot(id); n >= 0)
+    {
+      nodes_[static_cast<size_t>(n)].order.cumQty += by;
+    }
+  }
+
   // Reduce an order (by id) by `by`, with iceberg refill+requeue when its peak
   // is exhausted, else remove it. Used by pro-rata matching.
   void consumeById(OrderId id, Quantity by) noexcept

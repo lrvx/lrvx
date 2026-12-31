@@ -132,8 +132,8 @@ class MatchingEngine
     OrderId id{};
     Side side{};
     Price price{};
-    Quantity leaves{};  // total remaining (displayed + hidden)
-    // RestingOrder::cumQty as it stands now, so a reconnect resync's
+    Quantity leaves{};  // total remaining (displayed + hidden + held by last look)
+    // What the order has filled as it stands now, so a reconnect resync's
     // synthesized OrderAccepted (session_verbs.h) reports the real running
     // total instead of always 0.
     Quantity cumQty{};
@@ -276,6 +276,9 @@ class MatchingEngine
   uint64_t venueAccount() const noexcept;
 
  private:
+  // engine/dispatch.inl
+  void publishTracked(const OutboundEvent& e);
+
   // engine/validate.inl
   RejectReason instrumentStateRefusal() const;
   RejectReason validateConditional(const NewOrder& o) const;
@@ -447,6 +450,7 @@ class MatchingEngine
     const RestingOrder* findResting(OrderId id) const;
     std::optional<RestingOrder> takeResting(OrderId id);
     bool reinsertTail(Side side, const RestingOrder& o);
+    void addFilled(OrderId id, Quantity qty);
     void publish(const OutboundEvent& ev);
     void publishTracked(const OutboundEvent& ev);
     engine::LastLookConfig lastLookConfig() const;
@@ -488,7 +492,7 @@ class MatchingEngine
 
   EventSink sink_;
 
-  EventSink emit_;  // sink_ wrapper that tracks lastPrice_ from trades
+  EventSink emit_;  // what the matcher and the auction publish through
 
   Matcher<Book> matcher_;
 

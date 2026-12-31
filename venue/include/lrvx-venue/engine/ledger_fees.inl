@@ -64,8 +64,11 @@ typename MatchingEngine<Book>::AccountSnapshot MatchingEngine<Book>::snapshotAcc
     {
       if (const RestingOrder* r = book_.find(id))
       {
+        // A quantity in a last-look hold is outstanding, not filled -- the
+        // same reading the execution reports give.
         s.openOrders.push_back({id, r->side, r->price,
-                                Quantity::fromRaw(r->leaves.raw() + r->hidden.raw()), r->cumQty});
+                                r->leaves + r->hidden + lastLook_.heldQtyFor(id),
+                                r->cumQty - lastLook_.heldAsMaker(id)});
       }
     }
     std::sort(s.openOrders.begin(), s.openOrders.end(),

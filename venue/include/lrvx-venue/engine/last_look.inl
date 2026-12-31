@@ -52,6 +52,12 @@ bool MatchingEngine<Book>::LastLookHost::reinsertTail(Side side, const RestingOr
 }
 
 template <class Book>
+void MatchingEngine<Book>::LastLookHost::addFilled(OrderId id, Quantity qty)
+{
+  e_.book_.addFilled(id, qty);
+}
+
+template <class Book>
 void MatchingEngine<Book>::LastLookHost::publish(const OutboundEvent& ev)
 {
   e_.sink_(ev);
@@ -60,7 +66,7 @@ void MatchingEngine<Book>::LastLookHost::publish(const OutboundEvent& ev)
 template <class Book>
 void MatchingEngine<Book>::LastLookHost::publishTracked(const OutboundEvent& ev)
 {
-  e_.emit_(ev);
+  e_.publishTracked(ev);
 }
 
 template <class Book>

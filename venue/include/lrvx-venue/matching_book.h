@@ -102,6 +102,16 @@ class MatchingBook
     return true;
   }
 
+  // Count a fill on an order whose size does not change here: the quantity
+  // left it earlier, or never rested. Nothing happens when it does not rest.
+  void addFilled(OrderId id, Quantity by)
+  {
+    if (auto it = index_.find(id); it != index_.end())
+    {
+      it->second.pos->cumQty += by;
+    }
+  }
+
   // Reduce an order (by id) by `by`, with iceberg refill+requeue when its peak
   // is exhausted, else remove it. Used by pro-rata matching.
   void consumeById(OrderId id, Quantity by)
