@@ -383,7 +383,14 @@ Versions 23 and 24 were the pair before a round of corrections to matching and
 reporting. A journal is a list of commands, and this build gives other fills
 and other reports for some of them, so an older file replayed here could end in
 balances and positions that differ from what its clients were told. It is
-refused instead.
+refused instead. What trades differently: an auction that repeats until no
+prices cross, a pro-rata level under a position limit, a fill-or-kill order
+that would meet one of its owner's own, a one-cancels-other group (it belongs
+to one account, and a price that runs through two of its stops fires one), a
+hold refused while its aggressor is still matching or after that aggressor was
+canceled, a price between two levels of the ladder book, and a quote with a
+fault in one leg. What is reported differently: an order trimmed by
+self-trade prevention, and an order with open last-look holds.
 
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a
