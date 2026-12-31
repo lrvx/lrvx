@@ -8,7 +8,6 @@
  */
 
 #include "lrvx-connectors/bitget/bitget_exchange_connector.h"
-#include "lrvx-connectors/execution/stream_tracking.h"
 #include "lrvx-connectors/net/ix_websocket_client.h"
 #include "lrvx-connectors/util/safe_parse.h"
 #include "lrvx/engine/symbol_registry.h"
@@ -1039,7 +1038,7 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
           if (newlyFilled.isZero())
           {
             ev.fillQty = Quantity{};
-            trackStreamEvent(_orderTracker, ev, venueOrderId, clientId);
+            tellTracker(ev, venueOrderId, clientId);
             continue;
           }
           // baseVolume is the venue's view of the execution it is reporting
@@ -1069,10 +1068,19 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
   }
 }
 
+void BitgetExchangeConnector::tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
+                                          std::optional<OrderId> clientId)
+{
+  if (_orderTracker)
+  {
+    _orderTracker->onVenueEvent(ev, exchangeOrderId, clientId);
+  }
+}
+
 void BitgetExchangeConnector::publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
                                              std::optional<OrderId> clientId)
 {
-  trackStreamEvent(_orderTracker, ev, exchangeOrderId, clientId);
+  tellTracker(ev, exchangeOrderId, clientId);
   ev.publishNs = nowMonoNanos();
   _orderBus->publish(std::move(ev));
 }

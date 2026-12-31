@@ -2,6 +2,9 @@
 #include "lrvx/log/log.h"
 #include "lrvx/util/performance/profile.h"
 
+#include <algorithm>
+#include <utility>
+
 namespace lrvx
 {
 
@@ -16,6 +19,30 @@ OrderEventStatus openStatus(Quantity filled, Quantity quantity)
   }
   return filled.raw() >= quantity.raw() ? OrderEventStatus::FILLED
                                         : OrderEventStatus::PARTIALLY_FILLED;
+}
+
+bool isEnd(OrderEventStatus status)
+{
+  return status == OrderEventStatus::FILLED || status == OrderEventStatus::CANCELED ||
+         status == OrderEventStatus::REJECTED || status == OrderEventStatus::EXPIRED;
+}
+
+// All that the order has filled once the venue has said `ev`.
+Quantity filledAfter(const OrderState& state, const OrderEvent& ev)
+{
+  if (!ev.order.filledQuantity.isZero())
+  {
+    return std::max(state.filled, ev.order.filledQuantity);
+  }
+  switch (ev.status)
+  {
+    case OrderEventStatus::PARTIALLY_FILLED:
+      return state.filled + ev.fillQty;
+    case OrderEventStatus::FILLED:
+      return std::max(state.filled + ev.fillQty, state.localOrder.quantity);
+    default:
+      return state.filled;
+  }
 }
 
 }  // namespace
@@ -122,6 +149,7 @@ bool OrderTracker::onSubmitted(const Order& order, std::string_view exchangeOrde
   state.clientOrderId = std::string(clientOrderId);
   state.filled = Quantity{};
   state.status = OrderEventStatus::SUBMITTED;
+  state.isEndedByVenue = false;
   state.createdAt = now();
   state.lastUpdate = state.createdAt;
   indexExchangeIdLocked(state.exchangeOrderId, order.id);
@@ -294,11 +322,15 @@ bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_vie
 {
   const bool keepsId = newOrder.id == oldId;
   std::string exchangeId(exchangeOrderId);
-  Quantity filled{};
-  // An amend can be answered after the end of the order it changed.
-  std::optional<OrderEventStatus> end;
+  // What is known of the order at the venue that the new entry stands for.
+  std::optional<Entry> known;
 
   std::unique_lock<std::mutex> lock(_mutex);
+
+  if (!inPlace)
+  {
+    known = endPendingReplaceLocked(newOrder.id, exchangeOrderId);
+  }
 
   const auto holder = _orders.find(newOrder.id);
   const bool isTaken =
@@ -307,17 +339,15 @@ bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_vie
   if (const auto oldIt = _orders.find(oldId); oldIt != _orders.end())
   {
     auto& old = oldIt->second;
-    if (inPlace)
+    if (inPlace && exchangeId.empty())
     {
-      filled = old.filled;
-      if (exchangeId.empty())
-      {
-        exchangeId = old.exchangeOrderId;
-      }
-      if (old.status == OrderEventStatus::CANCELED || old.status == OrderEventStatus::EXPIRED)
-      {
-        end = old.status;
-      }
+      exchangeId = old.exchangeOrderId;
+    }
+    // An order without an exchange id can have got the one of its replacement
+    // from the stream: they have the same client id.
+    if (inPlace || (keepsId && !exchangeId.empty() && old.exchangeOrderId == exchangeId))
+    {
+      known = old;
     }
     // An amended order that cannot move to its new id goes on under the old one.
     if (!keepsId && !old.isTerminal() && !(inPlace && isTaken))
@@ -354,8 +384,12 @@ bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_vie
   state.localOrder = newOrder;
   state.exchangeOrderId = std::move(exchangeId);
   state.clientOrderId = std::string(clientOrderId);
-  state.filled = filled;
-  state.status = end ? *end : openStatus(filled, newOrder.quantity);
+  state.filled = known ? known->filled : Quantity{};
+  // The venue can answer after the end of the order.
+  state.isEndedByVenue = known && known->isEndedByVenue;
+  const bool isOver = known && (known->isEndedByVenue || known->status == OrderEventStatus::CANCELED ||
+                                known->status == OrderEventStatus::EXPIRED);
+  state.status = isOver ? known->status : openStatus(state.filled, newOrder.quantity);
   state.lastUpdate = now();
   if (inserted || !keepsId)
   {
@@ -363,6 +397,117 @@ bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_vie
   }
   indexExchangeIdLocked(state.exchangeOrderId, newOrder.id);
   return true;
+}
+
+void OrderTracker::onPendingReplace(OrderId newId)
+{
+  std::lock_guard<std::mutex> lock(_mutex);
+  ++_pendingReplaces[newId].requests;
+}
+
+void OrderTracker::onReplaceRejected(OrderId newId)
+{
+  std::lock_guard<std::mutex> lock(_mutex);
+  endPendingReplaceLocked(newId, {});
+}
+
+std::optional<OrderTracker::Entry> OrderTracker::endPendingReplaceLocked(
+    OrderId newId, std::string_view exchangeOrderId)
+{
+  const auto it = _pendingReplaces.find(newId);
+  if (it == _pendingReplaces.end())
+  {
+    return std::nullopt;
+  }
+  auto& pending = it->second;
+  std::optional<Entry> report;
+  if (auto node = pending.reports.extract(std::string(exchangeOrderId)))
+  {
+    report = std::move(node.mapped());
+  }
+  if (--pending.requests == 0)
+  {
+    _pendingReplaces.erase(it);
+  }
+  return report;
+}
+
+OrderTracker::Entry* OrderTracker::findVenueOrderLocked(const OrderEvent& ev,
+                                                        std::string_view exchangeOrderId,
+                                                        std::optional<OrderId> clientId)
+{
+  // The venue's id goes first: a Bybit amend keeps the client id of the order it
+  // replaced, and the tracker has the order under the new id by then.
+  if (const auto holder = _byExchangeOrderId.find(exchangeOrderId);
+      holder != _byExchangeOrderId.end())
+  {
+    return &_orders.at(holder->second);
+  }
+  if (!clientId)
+  {
+    return nullptr;
+  }
+  if (const auto it = _orders.find(*clientId);
+      it != _orders.end() && !it->second.isTerminal() && it->second.exchangeOrderId.empty())
+  {
+    auto& state = it->second;
+    state.exchangeOrderId = std::string(exchangeOrderId);
+    state.lastUpdate = now();
+    indexExchangeIdLocked(state.exchangeOrderId, *clientId);
+    return &state;
+  }
+  if (const auto it = _pendingReplaces.find(*clientId); it != _pendingReplaces.end())
+  {
+    auto [report, inserted] = it->second.reports.try_emplace(std::string(exchangeOrderId));
+    if (inserted)
+    {
+      report->second.localOrder = ev.order;
+    }
+    return &report->second;
+  }
+  return nullptr;
+}
+
+void OrderTracker::onVenueEvent(const OrderEvent& ev, std::string_view exchangeOrderId,
+                                std::optional<OrderId> clientId)
+{
+  LRVX_PROFILE_SCOPE("OrderTracker::onVenueEvent");
+
+  if (exchangeOrderId.empty())
+  {
+    return;
+  }
+
+  std::unique_lock<std::mutex> lock(_mutex);
+
+  Entry* const state = findVenueOrderLocked(ev, exchangeOrderId, clientId);
+  const bool ends = isEnd(ev.status);
+  if (!state || (!ends && ev.status != OrderEventStatus::PARTIALLY_FILLED))
+  {
+    return;
+  }
+  // FILLED by the count alone does not close the order to the venue.
+  if (state->isTerminal() && (state->isEndedByVenue || state->status != OrderEventStatus::FILLED))
+  {
+    return;
+  }
+
+  const Quantity filled = filledAfter(*state, ev);
+  if (!ends && filled == state->filled)
+  {
+    return;
+  }
+  state->filled = filled;
+  state->status = ev.status;
+  state->isEndedByVenue = ends;
+  state->lastUpdate = now();
+
+  if (ev.status == OrderEventStatus::REJECTED)
+  {
+    const OrderId id = state->localOrder.id;
+    lock.unlock();
+    LRVX_LOG_ERROR("[OrderTracker] Order " << id << " rejected: " << ev.rejectReason);
+  }
 }
 
 bool OrderTracker::onExchangeOrderId(OrderId id, std::string_view exchangeOrderId,

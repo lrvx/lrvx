@@ -84,10 +84,32 @@ class OrderTracker
 
   /// The same for a venue that changes the order itself: what was filled before
   /// counts towards the new size, an empty `exchangeId` means that the order
-  /// keeps the one it has, and an order that was canceled or expired by then
-  /// stays so under the new id. When the new id is taken the order goes on under
-  /// the old one.
+  /// keeps the one it has, and an order that was over by then stays so under the
+  /// new id. FILLED by the count of onFilled() alone is not over: the new size
+  /// can leave something to fill. When the new id is taken the order goes on
+  /// under the old one.
   bool onAmended(OrderId oldId, const Order& newOrder, std::string_view exchangeId, std::string_view clientOrderId = "");
+
+  /// For a venue that places a new order: a request to put `newId` in the place
+  /// of an order is on its way. The venue can report the new order before it
+  /// answers, and what onVenueEvent() hears of it is kept for the entry that
+  /// onReplaced() makes. Call it before the request is sent; each call ends with
+  /// one onReplaced() or, when nothing was replaced, one onReplaceRejected().
+  void onPendingReplace(OrderId newId);
+  void onReplaceRejected(OrderId newId);
+
+  /// What the private stream of the venue says of an order, in one step. The
+  /// order is the one with `exchangeOrderId`, or else the one with `clientId`
+  /// that has no exchange order id yet and gets this one; `clientId` is the id
+  /// this process gave the order, absent when it was placed elsewhere. Nothing
+  /// changes for any other order, or for one that is over.
+  ///
+  /// `ev.order.filledQuantity` is all that the order has filled, `ev.fillQty`
+  /// what is new, used when the total is zero. The order is over when the venue
+  /// says so, whatever its size is here: the size can be changing at the venue
+  /// with the answer still on its way.
+  void onVenueEvent(const OrderEvent& ev, std::string_view exchangeOrderId,
+                    std::optional<OrderId> clientId);
 
   /// Sets and indexes the exchange order id of an order entered without one
   /// (a lost answer, or an amend whose answer carries no new id), in any
@@ -137,8 +159,32 @@ class OrderTracker
   void indexExchangeIdLocked(const std::string& exchangeOrderId, OrderId id);
   void unindexExchangeIdLocked(const OrderState& state, OrderId id);
 
+  struct Entry : OrderState
+  {
+    // FILLED can also be the count of onFilled(), and then an amend to a larger
+    // size opens the order again.
+    bool isEndedByVenue{false};
+  };
+
+  // Requests on their way that put a new order under one id, and what the venue
+  // has said of the orders it could be, by exchange order id.
+  struct PendingReplace
+  {
+    size_t requests{0};
+    std::unordered_map<std::string, Entry> reports;
+  };
+
   bool replace(OrderId oldId, const Order& newOrder, std::string_view exchangeOrderId,
                std::string_view clientOrderId, bool inPlace);
+
+  /// Caller holds _mutex. The order an event of the venue is about: an entry, or
+  /// a report on an order that is replacing one.
+  Entry* findVenueOrderLocked(const OrderEvent& ev, std::string_view exchangeOrderId,
+                              std::optional<OrderId> clientId);
+
+  /// Caller holds _mutex. One request to replace is over; returns what the venue
+  /// has said of `exchangeOrderId` in the meantime.
+  std::optional<Entry> endPendingReplaceLocked(OrderId newId, std::string_view exchangeOrderId);
 
   /// Heterogeneous lookup so a string_view query does not allocate a
   /// temporary std::string on the fill path.
@@ -153,7 +199,8 @@ class OrderTracker
 
   mutable std::mutex _mutex;
   size_t _capacity;
-  std::unordered_map<OrderId, OrderState> _orders;
+  std::unordered_map<OrderId, Entry> _orders;
+  std::unordered_map<OrderId, PendingReplace> _pendingReplaces;
 
   // exchangeOrderId -> local id. Bounded by the same capacity as _orders (at
   // most one entry per tracked order) and pruned with it, so the memory

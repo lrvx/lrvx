@@ -187,7 +187,11 @@ class BitgetExchangeConnector : public IExchangeConnector
   void subscribePrivateOrders();
   void pingLoop();
 
-  // Reports the event to the tracker (see trackStreamEvent), then publishes it.
+  // Tells the tracker, if there is one, what the private stream has said.
+  void tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
+                   std::optional<OrderId> clientId);
+
+  // Tells the tracker of the event, then publishes it.
   void publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
                       std::optional<OrderId> clientId);
 

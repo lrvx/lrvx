@@ -9,7 +9,6 @@
 
 #include "lrvx-connectors/bybit/bybit_exchange_connector.h"
 #include "lrvx-connectors/bybit/bybit_order_executor.h"
-#include "lrvx-connectors/execution/stream_tracking.h"
 #include "lrvx-connectors/net/ix_websocket_client.h"
 #include "lrvx-connectors/util/safe_parse.h"
 #include "lrvx/engine/symbol_registry.h"
@@ -1097,7 +1096,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             (isEnd || ev.status == OrderEventStatus::FILLED) && _reportedFill.complete(ev.order.id);
         if (isFillStatus && ev.fillQty.isZero() && !endsHere)
         {
-          trackStreamEvent(_orderTracker, ev, venueOrderId, linkIdOpt);
+          tellTracker(ev, venueOrderId, linkIdOpt);
           continue;
         }
         // The venue ends a post-only order that would have taken with the status
@@ -1228,10 +1227,19 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
   }
 }
 
+void BybitExchangeConnector::tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
+                                         std::optional<OrderId> clientId)
+{
+  if (_orderTracker)
+  {
+    _orderTracker->onVenueEvent(ev, exchangeOrderId, clientId);
+  }
+}
+
 void BybitExchangeConnector::publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
                                             std::optional<OrderId> clientId)
 {
-  trackStreamEvent(_orderTracker, ev, exchangeOrderId, clientId);
+  tellTracker(ev, exchangeOrderId, clientId);
   ev.publishNs = nowMonoNanos();
   _orderBus->publish(std::move(ev));
 }

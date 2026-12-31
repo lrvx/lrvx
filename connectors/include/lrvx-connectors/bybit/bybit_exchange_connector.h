@@ -175,7 +175,11 @@ class BybitExchangeConnector : public IExchangeConnector
   // reconnect re-subscribes everything from onOpen.
   void resubscribeBook(std::string_view symbolName);
 
-  // Reports the event to the tracker (see trackStreamEvent), then publishes it.
+  // Tells the tracker, if there is one, what the private stream has said.
+  void tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
+                   std::optional<OrderId> clientId);
+
+  // Tells the tracker of the event, then publishes it.
   void publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
                       std::optional<OrderId> clientId);
 

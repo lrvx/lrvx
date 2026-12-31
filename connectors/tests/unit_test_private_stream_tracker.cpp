@@ -16,8 +16,11 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <barrier>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -87,6 +90,46 @@ void expectEntry(const OrderTracker& tracker, OrderId id, OrderEventStatus statu
   EXPECT_DOUBLE_EQ(state->filled.toDouble(), filled);
   EXPECT_EQ(state->exchangeOrderId, exchangeId);
 }
+
+template <typename Route>
+Order sized(const Rig<Route>& r, OrderId id, double quantity)
+{
+  Order o = r.order(id);
+  o.quantity = Quantity::fromDouble(quantity);
+  return o;
+}
+
+// Order 1 for `size` is at the venue as EX-1, and a change of it is on its way:
+// the venue has it, the answer has not come.
+template <typename Stream>
+struct ReplaceRig : Rig<typename Stream::Route>
+{
+  using Route = typename Stream::Route;
+
+  PrivateStream<Stream> stream{this->registry, this->bus, &this->tracker};
+
+  ReplaceRig(double size, OrderId newId, double newSize,
+             const std::vector<std::string>& before = {})
+  {
+    this->answerPath(Route::kReplacePath, held());
+    this->ex->submitOrder(sized(*this, 1, size));
+    send(before);
+    this->ex->replaceOrder(1, sized(*this, newId, newSize));
+  }
+
+  void send(const std::vector<std::string>& frames)
+  {
+    for (const std::string& frame : frames)
+    {
+      stream.send(frame);
+    }
+  }
+
+  void accept(const std::string& exchangeId)
+  {
+    ASSERT_TRUE(this->venue.answerHeld(answer(Route::accepted(exchangeId))));
+  }
+};
 
 bool isEnd(OrderEventStatus s)
 {
@@ -351,21 +394,14 @@ TYPED_TEST(PrivateStreamTracker, AnotherVenueOrderWithOurClientIdDoesNotEndOurs)
 // of the first order. The venue's total also counts what was filled before.
 TEST(PrivateStreamTrackerBybit, FramesAfterAReplaceReachTheReplacement)
 {
-  const auto sized = [](const Rig<BybitRoute>& r, OrderId id)
-  {
-    Order o = r.order(id);
-    o.quantity = Quantity::fromDouble(3);
-    return o;
-  };
-
   for (const bool cancelled : {false, true})
   {
     SCOPED_TRACE(cancelled ? "canceled" : "filled");
     Rig<BybitRoute> r;
     PrivateStream<BybitStream> stream(r.registry, r.bus, &r.tracker);
-    r.ex->submitOrder(sized(r, 1));
+    r.ex->submitOrder(sized(r, 1, 3));
     stream.send(BybitStream::fillFrame("EX-1", "1", 1, 1, 3));
-    r.ex->replaceOrder(1, sized(r, 2));
+    r.ex->replaceOrder(1, sized(r, 2, 3));
     ASSERT_TRUE(r.tracker.isActive(2));
 
     stream.send(BybitStream::fillFrame("EX-1", "1", 1, 2, 3));
@@ -377,6 +413,362 @@ TEST(PrivateStreamTrackerBybit, FramesAfterAReplaceReachTheReplacement)
                 cancelled ? 2 : 3, "EX-1");
     EXPECT_EQ(r.tracker.getStatus(1), OrderEventStatus::REPLACED);
     EXPECT_DOUBLE_EQ(r.tracker.get(1)->filled.toDouble(), 1);
+  }
+}
+
+// ----- Before the answer to a replace -----
+
+// The venue is done with a change before its answer is here, and the stream does
+// not wait for the answer. A strategy's modify keeps the id of the order (1).
+constexpr OrderId kNewIds[] = {2, 1};
+
+// Bitget places another order. Its frames name an order the tracker has not
+// heard of, by the client id that the request gave it.
+TEST(PrivateStreamTrackerBitget, TheNewOrderIsReportedBeforeTheReplaceIsAnswered)
+{
+  using Frames = std::vector<std::string>;
+  const auto cancel = [](const std::string& ex, const std::string& client)
+  {
+    return BitgetStream::endFrame(ex, client, OrderEventStatus::CANCELED);
+  };
+  struct Case
+  {
+    std::string name;
+    std::function<Frames(const std::string&)> early;
+    OrderEventStatus status;
+    double filled;
+    Frames late;
+  };
+  const Case cases[] = {
+      {"filled at once",
+       [&](const std::string& c)
+       {
+         return Frames{cancel("EX-1", "1"), BitgetStream::openFrame("EX-2", c),
+                       BitgetStream::fillFrame("EX-2", c, 3, 3, 3)};
+       },
+       OrderEventStatus::FILLED,
+       3,
+       {}},
+      {"filled in parts",
+       [&](const std::string& c)
+       {
+         return Frames{cancel("EX-1", "1"), BitgetStream::fillFrame("EX-2", c, 1, 1, 3),
+                       BitgetStream::fillFrame("EX-2", c, 2, 3, 3)};
+       },
+       OrderEventStatus::FILLED,
+       3,
+       {}},
+      {"the end of the old order comes last",
+       [&](const std::string& c)
+       {
+         return Frames{BitgetStream::openFrame("EX-2", c),
+                       BitgetStream::fillFrame("EX-2", c, 3, 3, 3), cancel("EX-1", "1")};
+       },
+       OrderEventStatus::FILLED,
+       3,
+       {}},
+      {"the end of the old order comes after the answer",
+       [&](const std::string& c)
+       {
+         return Frames{BitgetStream::fillFrame("EX-2", c, 3, 3, 3)};
+       },
+       OrderEventStatus::FILLED,
+       3,
+       {cancel("EX-1", "1")}},
+      {"filled in part",
+       [&](const std::string& c)
+       {
+         return Frames{cancel("EX-1", "1"), BitgetStream::fillFrame("EX-2", c, 1, 1, 3)};
+       },
+       OrderEventStatus::PARTIALLY_FILLED,
+       1,
+       {}},
+      {"canceled",
+       [&](const std::string& c)
+       {
+         return Frames{cancel("EX-1", "1"), BitgetStream::fillFrame("EX-2", c, 1, 1, 3),
+                       cancel("EX-2", c)};
+       },
+       OrderEventStatus::CANCELED,
+       1,
+       {}},
+      {"only open",
+       [&](const std::string& c)
+       {
+         return Frames{cancel("EX-1", "1"), BitgetStream::openFrame("EX-2", c)};
+       },
+       OrderEventStatus::SUBMITTED,
+       0,
+       {}},
+      {"another order had the same client id",
+       [&](const std::string& c)
+       {
+         return Frames{BitgetStream::fillFrame("V-old", c, 1, 1, 3), cancel("V-old", c)};
+       },
+       OrderEventStatus::SUBMITTED,
+       0,
+       {cancel("V-old", "1")}},
+  };
+  for (const Case& c : cases)
+  {
+    for (const OrderId newId : kNewIds)
+    {
+      SCOPED_TRACE(c.name + ", id " + std::to_string(newId));
+      const std::string client = std::to_string(newId);
+      ReplaceRig<BitgetStream> r(3, newId, 3);
+
+      r.send(c.early(client));
+      r.accept("EX-2");
+      r.send(c.late);
+
+      expectEntry(r.tracker, newId, c.status, c.filled, "EX-2");
+      EXPECT_EQ(r.tracker.activeOrderCount(), isEnd(c.status) ? 0u : 1u);
+      if (c.status == OrderEventStatus::PARTIALLY_FILLED)
+      {
+        r.stream.send(BitgetStream::fillFrame("EX-2", client, 2, 3, 3));
+        expectEntry(r.tracker, newId, OrderEventStatus::FILLED, 3, "EX-2");
+      }
+    }
+  }
+}
+
+// What the first order had filled is no part of the second one, and does not
+// hide what that one fills.
+TEST(PrivateStreamTrackerBitget, TheNewOrderCountsItsOwnFills)
+{
+  for (const bool early : {true, false})
+  {
+    for (const OrderId newId : kNewIds)
+    {
+      SCOPED_TRACE(std::string(early ? "before" : "after") + " the answer, id " +
+                   std::to_string(newId));
+      const std::string client = std::to_string(newId);
+      ReplaceRig<BitgetStream> r(3, newId, 3, {BitgetStream::fillFrame("EX-1", "1", 2, 2, 3)});
+      const std::string first = BitgetStream::fillFrame("EX-2", client, 1, 1, 3);
+
+      if (early)
+      {
+        r.send({first});
+        r.accept("EX-2");
+      }
+      else
+      {
+        r.accept("EX-2");
+        r.send({first});
+      }
+      expectEntry(r.tracker, newId, OrderEventStatus::PARTIALLY_FILLED, 1, "EX-2");
+
+      r.send({BitgetStream::fillFrame("EX-2", client, 2, 3, 3)});
+      expectEntry(r.tracker, newId, OrderEventStatus::FILLED, 3, "EX-2");
+      EXPECT_EQ(r.tracker.activeOrderCount(), 0u);
+    }
+  }
+}
+
+// The submit has no answer yet either, so the tracker does not know which of the
+// two orders at the venue is the first.
+TEST(PrivateStreamTrackerBitget, TheNewOrderIsReportedWhileTheOldOneHasNoVenueId)
+{
+  const std::string end = BitgetStream::endFrame("EX-1", "1", OrderEventStatus::CANCELED);
+  for (const OrderId newId : kNewIds)
+  {
+    const std::string fill = BitgetStream::fillFrame("EX-2", std::to_string(newId), 3, 3, 3);
+    for (const bool endFirst : {true, false})
+    {
+      SCOPED_TRACE("id " + std::to_string(newId) + (endFirst ? ", end first" : ", fill first"));
+      Rig<BitgetRoute> r;
+      PrivateStream<BitgetStream> stream(r.registry, r.bus, &r.tracker);
+      r.answerSubmit(1, held());
+      r.answerPath(BitgetRoute::kReplacePath, answer(BitgetRoute::accepted("EX-2")));
+      r.setProbe(
+          [&](const Request& request)
+          {
+            if (request.path == BitgetRoute::kReplacePath)
+            {
+              stream.send(endFirst ? end : fill);
+              stream.send(endFirst ? fill : end);
+            }
+          });
+      r.ex->submitOrder(sized(r, 1, 3));
+
+      r.ex->replaceOrder(1, sized(r, newId, 3));
+
+      expectEntry(r.tracker, newId, OrderEventStatus::FILLED, 3, "EX-2");
+      EXPECT_EQ(r.tracker.activeOrderCount(), 0u);
+      ASSERT_TRUE(r.venue.answerHeld(answer(BitgetRoute::accepted("EX-1"))));
+      expectEntry(r.tracker, newId, OrderEventStatus::FILLED, 3, "EX-2");
+    }
+  }
+}
+
+// What came for a replace that was refused is not kept for the next one.
+TEST(PrivateStreamTrackerBitget, ARefusedReplaceLeavesTheOrderAsItIs)
+{
+  for (const OrderId newId : kNewIds)
+  {
+    for (const Reply& refusal : {answer(BitgetRoute::refused()), error("Operation timed out")})
+    {
+      SCOPED_TRACE("id " + std::to_string(newId) + ", " + refusal.text);
+      const std::string client = std::to_string(newId);
+      ReplaceRig<BitgetStream> r(3, newId, 3);
+      r.send({BitgetStream::fillFrame("EX-2", client, 3, 3, 3)});
+
+      ASSERT_TRUE(r.venue.answerHeld(refusal));
+      expectEntry(r.tracker, 1, OrderEventStatus::SUBMITTED, 0, "EX-1");
+
+      r.send({BitgetStream::fillFrame("EX-2", client, 3, 3, 3)});
+      expectEntry(r.tracker, 1, OrderEventStatus::SUBMITTED, 0, "EX-1");
+      EXPECT_EQ(r.tracker.totalOrderCount(), 1u);
+
+      r.ex->replaceOrder(1, sized(r, newId, 3));
+      r.accept("EX-2");
+      expectEntry(r.tracker, newId, OrderEventStatus::SUBMITTED, 0, "EX-2");
+    }
+  }
+}
+
+// Bybit changes the order itself. Until the answer the tracker has the old size,
+// and what fills in the meantime can reach it with the order still open.
+TEST(PrivateStreamTrackerBybit, TheOrderFillsBeforeTheAmendIsAnswered)
+{
+  const auto fill = [](int traded, int total, int size)
+  {
+    return BybitStream::fillFrame("EX-1", "1", traded, total, size);
+  };
+  const auto order = [](const char* status, const char* total)
+  {
+    return BybitStream::orderFrame("EX-1", "1", status, total);
+  };
+  struct Case
+  {
+    std::string name;
+    double size;
+    double newSize;
+    std::vector<std::string> before;
+    std::vector<std::string> early;
+    OrderEventStatus status;
+    double filled;
+  };
+  const Case cases[] = {
+      {"up, filled in parts",
+       1,
+       2,
+       {},
+       {fill(1, 1, 2), fill(1, 2, 2)},
+       OrderEventStatus::FILLED,
+       2},
+      {"up, filled at once", 1, 2, {}, {fill(2, 2, 2)}, OrderEventStatus::FILLED, 2},
+      {"up, filled to the old size",
+       1,
+       3,
+       {},
+       {fill(1, 1, 3)},
+       OrderEventStatus::PARTIALLY_FILLED,
+       1},
+      {"up, filled past the old size",
+       1,
+       3,
+       {},
+       {fill(1, 1, 3), fill(1, 2, 3)},
+       OrderEventStatus::PARTIALLY_FILLED,
+       2},
+      {"up, filled past the old size, then canceled",
+       1,
+       3,
+       {},
+       {fill(1, 1, 3), fill(1, 2, 3),
+        BybitStream::endFrame("EX-1", "1", OrderEventStatus::CANCELED)},
+       OrderEventStatus::CANCELED,
+       2},
+      {"down to what it has filled",
+       3,
+       1,
+       {fill(1, 1, 3)},
+       {order("Filled", "1")},
+       OrderEventStatus::FILLED,
+       1},
+      // The answer says only that the request was taken.
+      {"up, but it had filled at the old size",
+       1,
+       2,
+       {},
+       {fill(1, 1, 1)},
+       OrderEventStatus::FILLED,
+       1},
+      {"the venue refused the order itself",
+       1,
+       2,
+       {},
+       {BybitStream::endFrame("EX-1", "1", OrderEventStatus::REJECTED)},
+       OrderEventStatus::REJECTED,
+       0},
+  };
+  for (const Case& c : cases)
+  {
+    for (const OrderId newId : kNewIds)
+    {
+      SCOPED_TRACE(c.name + ", id " + std::to_string(newId));
+      ReplaceRig<BybitStream> r(c.size, newId, c.newSize, c.before);
+
+      r.send(c.early);
+      EXPECT_EQ(r.tracker.isActive(1), !isEnd(c.status)) << "before the answer";
+      r.accept("EX-1");
+
+      expectEntry(r.tracker, newId, c.status, c.filled, "EX-1");
+      EXPECT_EQ(r.tracker.activeOrderCount(), isEnd(c.status) ? 0u : 1u);
+      if (c.status == OrderEventStatus::PARTIALLY_FILLED)
+      {
+        r.stream.send(fill(3 - static_cast<int>(c.filled), 3, 3));
+        expectEntry(r.tracker, newId, OrderEventStatus::FILLED, 3, "EX-1");
+      }
+    }
+  }
+}
+
+// The answer renames the order while the last fill of it is on its way in.
+TYPED_TEST(PrivateStreamTracker, TheLastFillAndTheAnswerToAReplaceComeTogether)
+{
+  using Route = typename TypeParam::Route;
+  constexpr OrderId kOrders = 4000;
+  const bool kept = Route::kKeepsClientIdOnReplace;
+  for (const bool sameId : {false, true})
+  {
+    SCOPED_TRACE(sameId ? "the same id" : "a new id");
+    Rig<Route> r;
+    PrivateStream<TypeParam> stream(r.registry, r.bus, &r.tracker);
+    r.answerPath(Route::kReplacePath, held());
+    std::barrier<> sync(2);
+    std::string frame;
+    std::thread feed(
+        [&]
+        {
+          for (OrderId i = 0; i < kOrders; ++i)
+          {
+            sync.arrive_and_wait();
+            stream.send(frame);
+            sync.arrive_and_wait();
+          }
+        });
+    OrderId stale = 0;
+    for (OrderId i = 0; i < kOrders; ++i)
+    {
+      const OrderId first = 2 * i + 1;
+      const OrderId second = sameId ? first : first + 1;
+      r.ex->submitOrder(sized(r, first, 3));
+      r.ex->replaceOrder(first, sized(r, second, 3));
+      const std::string ex = kept ? "EX-" + std::to_string(first) : "NEW-" + std::to_string(first);
+      frame = TypeParam::fillFrame(ex, std::to_string(kept ? first : second), 3, 3, 3);
+
+      sync.arrive_and_wait();
+      const bool answered = r.venue.answerHeld(answer(Route::accepted(ex)));
+      sync.arrive_and_wait();
+
+      EXPECT_TRUE(answered);
+      stale += r.tracker.getStatus(second) != OrderEventStatus::FILLED;
+      r.tracker.pruneTerminal();
+    }
+    feed.join();
+    EXPECT_EQ(stale, 0u) << "orders that are over and still open in the tracker";
   }
 }
 

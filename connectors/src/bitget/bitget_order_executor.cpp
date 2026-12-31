@@ -1053,6 +1053,7 @@ void BitgetOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldId, const Order
       .append("\"}");
 
   const auto wait = _policies.timeout.trackReplace(oldId);
+  _orderTracker->onPendingReplace(newOrd.id);
 
   _client->post(
       std::string(kPathModify), body,
@@ -1064,6 +1065,7 @@ void BitgetOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldId, const Order
                 const VenueAck ack = readBitgetAck(resp);
                 if (!ack.accepted())
                 {
+                  _orderTracker->onReplaceRejected(newOrd.id);
                   publishReplaceRejected(target, newOrd, ack.reason);
                   return;
                 }
@@ -1073,6 +1075,7 @@ void BitgetOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldId, const Order
               [this, newOrd, target, wait](std::string_view err)
               {
                 _policies.timeout.clear(wait);
+                _orderTracker->onReplaceRejected(newOrd.id);
                 publishReplaceRejected(target, newOrd, "transport error: " + std::string(err));
               }));
 }
