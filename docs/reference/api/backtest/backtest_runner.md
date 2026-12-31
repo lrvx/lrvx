@@ -124,6 +124,8 @@ extremes either.
   ends, visible as `executor().heldOrderCount()`.
 - Deferring does not drop, split or resize the order, and a cancel in the same callback pulls it
   before it is ever submitted.
+- An order in the book that the callback changes to another price or a larger quantity waits for the same
+  open, and from there does what a new order does. The change itself is in force at once.
 - An order emitted for a *different* symbol waits for that symbol's next bar, not for the next bar
   of any symbol. The bar of that symbol with the same `endTime` is over too, in whatever order the two
   were passed.
@@ -137,7 +139,7 @@ Tick and book replay (`run`, `runTape`, `runTapes`) is not affected: there the n
 next price, and the strategy callback runs after the event has been matched. `runTapeBars` is bar
 replay and follows the rule above. `runTapeBarsOnTicks` follows neither: its orders from `onBar`
 are not held for a bar but deferred to the next record of the tape, the first trade at or after the
-bar's end (see the table above).
+bar's end (see the table above), and so are its changes of orders in the book.
 
 On bar replay the clock reads each bar's end time. A held order released at the next open with a
 positive submit deferral (`BacktestConfig::latency` order delay plus the submit ack latency) is

@@ -336,6 +336,7 @@ void SimulatedExecutor::reset()
   _conditional_orders.clear();
   _firstExpiryNs = std::numeric_limits<int64_t>::max();
   _heldBarOrders.clear();
+  _awaitsBar.clear();
   _walkedSymbol.reset();
   _barCallbackDepth = 0;
   _nextEventDepth = 0;
@@ -873,7 +874,7 @@ void SimulatedExecutor::releaseHeldRequests()
         break;
       }
       case BufferedAction::REPLACE:
-        sendReplace(request.oldOrderId, request.order, request.filledSince);
+        sendReplace(request.oldOrderId, request.order, request.filledSince, request.sentOnBarNs);
         break;
     }
   }
@@ -1174,7 +1175,7 @@ Price SimulatedExecutor::trailingTrigger(const Order& order, Price market) const
       orderTickRaw(order.symbol), order.side));
 }
 
-void SimulatedExecutor::restOrder(const Order& order)
+void SimulatedExecutor::joinQueue(const Order& order)
 {
   // A limit joins the queue at its level. An order the tracker never heard of
   // would wait behind nothing.
@@ -1185,8 +1186,20 @@ void SimulatedExecutor::restOrder(const Order& order)
                            marketVolume(order.symbol, order.side, order.price));
   }
   _positionsStale = true;
+}
+
+void SimulatedExecutor::restOrder(const Order& order)
+{
+  joinQueue(order);
   _pending_orders.push_back(order);
   noteExpiry(order);
+}
+
+bool SimulatedExecutor::restsAsItStands(const Order& order)
+{
+  return fillsAsLimit(order.type) && !order.flags.reduceOnly &&
+         order.timeInForce != TimeInForce::IOC && order.timeInForce != TimeInForce::FOK &&
+         !crossesBook(order, 0) && !findLadder(order.symbol);
 }
 
 bool SimulatedExecutor::crossesBook(const Order& order, int64_t triggerBoundRaw)
@@ -1218,7 +1231,7 @@ const char* SimulatedExecutor::preventSelfTrade(Order& order)
     // same explicit STP group). Default accountId=0 keeps the
     // original single-account self-trade-prevention semantics.
     if (existing.symbol == order.symbol && existing.side != order.side &&
-        !better(order.price, existing.price) &&
+        !better(order.price, existing.price) && !awaitsBar(existing.id) &&
         sameStpScope(existing.accountId, order.accountId))
     {
       crossed.emplace_back(existing.price, existing.id);
@@ -1427,7 +1440,7 @@ std::vector<Order> SimulatedExecutor::limitsBefore(SymbolId symbol, Price from,
   for (const Order& order : _pending_orders)
   {
     if (order.symbol != symbol || !fillsAsLimit(order.type) ||
-        (order.side == Side::BUY) != down || tradableAtOnceRaw(order) <= 0)
+        (order.side == Side::BUY) != down || tradableAtOnceRaw(order) <= 0 || awaitsBar(order.id))
     {
       continue;
     }
@@ -1638,13 +1651,20 @@ void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
     return;
   }
 
+  std::optional<int64_t> sentOnBarNs;
+  if (_barCallbackDepth > 0)
+  {
+    sentOnBarNs = _clock.nowNs().raw();
+  }
   if (heldBack(BufferedAction::REPLACE, oldOrderId))
   {
-    _outageBuffer.push_back(
-        {.action = BufferedAction::REPLACE, .order = newOrder, .oldOrderId = oldOrderId});
+    _outageBuffer.push_back({.action = BufferedAction::REPLACE,
+                             .order = newOrder,
+                             .oldOrderId = oldOrderId,
+                             .sentOnBarNs = sentOnBarNs});
     return;
   }
-  sendReplace(oldOrderId, newOrder, Quantity{});
+  sendReplace(oldOrderId, newOrder, Quantity{}, sentOnBarNs);
 }
 
 bool SimulatedExecutor::refusesReplacement(OrderId oldOrderId, const Order& newOrder)
@@ -1682,7 +1702,7 @@ bool SimulatedExecutor::refusesReplacement(OrderId oldOrderId, const Order& newO
 }
 
 void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
-                                    Quantity filledSince)
+                                    Quantity filledSince, std::optional<int64_t> sentOnBarNs)
 {
   // The order rests in the book, still waits on its trigger, or is on its way
   // to the venue. Anything else -- an id never seen, an order already filled
@@ -1718,9 +1738,13 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
   PendingReplace replace{.orderId = oldOrderId,
                          .newOrder = newOrder,
                          .untriggered = untriggered,
-                         .filledSince = filledSince};
+                         .filledSince = filledSince,
+                         .sentOnBarNs = sentOnBarNs};
   const int64_t ackNs = sampleAck(_replaceAckDist);
-  if (ackNs <= 0 && inFlight == nullptr)
+  // Inside a next-event window the change of an order in the book waits like a
+  // submit does. One that waits on its trigger meets no price before that event.
+  const bool waitsForEvent = _nextEventDepth > 0 && !untriggered;
+  if (ackNs <= 0 && inFlight == nullptr && !waitsForEvent)
   {
     applyReplace(replace, /*acknowledged=*/false);
     return;
@@ -1728,6 +1752,7 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
   // The original stays in force until the ack, and can still fill or trigger
   // in the race window.
   replace.ackAtNs = _clock.nowNs().raw() + ackNs;
+  replace.forNextEvent = ackNs <= 0 && waitsForEvent;
   if (inFlight != nullptr)
   {
     replace.ackAtNs = std::max(replace.ackAtNs, inFlight->ackAtNs);
@@ -1860,6 +1885,16 @@ void SimulatedExecutor::applyReplace(const PendingReplace& replace, bool acknowl
 
   // Anything else goes to the venue as a new order would: it can cross, it can
   // be refused, and it joins the queue at the back.
+  std::optional<int64_t> sentOnBarNs = replace.sentOnBarNs;
+  if (!sentOnBarNs)
+  {
+    const auto waiting = std::ranges::find(_awaitsBar, id, &AwaitsBar::orderId);
+    if (waiting != _awaitsBar.end())
+    {
+      // From an event of the bar being walked the prices still to come are newer.
+      sentOnBarNs = _walkedSymbol == waiting->symbol ? waiting->sentNs : _clock.nowNs().raw();
+    }
+  }
   detach(id);
   renameOrder(id, next.id);
   renewId(next.id);
@@ -1878,8 +1913,22 @@ void SimulatedExecutor::applyReplace(const PendingReplace& replace, bool acknowl
   }
   inHand(next, [&]
          { emitReplacement(OrderEventStatus::REPLACED, old, next); });
-  placeOrder(next, Arrival::REPLACED, acknowledged ? replace.ackAtNs : _clock.nowNs().raw(),
-             isConditionalOrder(next.type) && next.type != old.type);
+  const bool waitsForTrigger = isConditionalOrder(next.type) && next.type != old.type;
+  // A leg whose pair ended inside that callback ends now.
+  if (sentOnBarNs && !waitsForTrigger && !std::ranges::contains(_endedLegs, next.id))
+  {
+    _pending_orders.push_back(next);
+    noteExpiry(next);
+    _awaitsBar.push_back({.orderId = next.id,
+                          .symbol = next.symbol,
+                          .sentNs = *sentOnBarNs,
+                          .asked = _heldIds.at(next.id).since});
+  }
+  else
+  {
+    placeOrder(next, Arrival::REPLACED, acknowledged ? replace.ackAtNs : _clock.nowNs().raw(),
+               waitsForTrigger);
+  }
   releaseHeldRequests();
 }
 
@@ -1896,6 +1945,13 @@ void SimulatedExecutor::detach(OrderId orderId)
   _iceberg.erase(orderId);
   std::erase_if(_leftovers, [&](const Leftover& rest)
                 { return rest.orderId == orderId; });
+  std::erase_if(_awaitsBar, [&](const AwaitsBar& waiting)
+                { return waiting.orderId == orderId; });
+}
+
+bool SimulatedExecutor::awaitsBar(OrderId orderId) const
+{
+  return std::ranges::find(_awaitsBar, orderId, &AwaitsBar::orderId) != _awaitsBar.end();
 }
 
 void SimulatedExecutor::dropRequestsAbout(OrderId orderId)
@@ -1945,6 +2001,10 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to)
   for (auto& [id, trailing] : _trailing_states)
   {
     rename(id);
+  }
+  for (AwaitsBar& waiting : _awaitsBar)
+  {
+    rename(waiting.orderId);
   }
   _compositeLogic.renameOrder(from, to);
   move(_legToBracket);
@@ -2328,7 +2388,8 @@ bool SimulatedExecutor::expireOrders(int64_t untilNs)
   std::vector<Order> expired;
   const auto collect = [&](const Order& order)
   {
-    if (ranOut(order, untilNs))
+    // One that waits for a bar still meets the bar its time ends with.
+    if (ranOut(order, awaitsBar(order.id) ? untilNs - 1 : untilNs))
     {
       expired.push_back(order);
     }
@@ -3280,7 +3341,7 @@ void SimulatedExecutor::releaseHeldOrders(SymbolId symbol)
 template <typename Due>
 void SimulatedExecutor::releaseHeldOrdersIf(SymbolId symbol, const Due& due)
 {
-  if (_heldBarOrders.empty() || _barCallbackDepth > 0)
+  if ((_heldBarOrders.empty() && _awaitsBar.empty()) || _barCallbackDepth > 0)
   {
     return;
   }
@@ -3289,12 +3350,35 @@ void SimulatedExecutor::releaseHeldOrdersIf(SymbolId symbol, const Due& due)
     return order.symbol == symbol &&
            due(lrvxNsToUnixNs(order.createdAt.time_since_epoch().count()));
   };
+  const auto comesIn = [&](const AwaitsBar& waiting)
+  { return waiting.symbol == symbol && due(waiting.sentNs); };
   // Submitting runs order-event callbacks. Outside a bar callback they add
-  // nothing to the list, but they can cancel or replace an order that is still
-  // in it.
+  // nothing to the lists, but they can cancel or replace an order that is still
+  // in one of them.
   for (;;)
   {
     const auto next = std::ranges::find_if(_heldBarOrders, goesOut);
+    const auto changed = std::ranges::find_if(_awaitsBar, comesIn);
+    // In the order the strategy asked for them.
+    if (changed != _awaitsBar.end() &&
+        (next == _heldBarOrders.end() ||
+         changed->asked < _heldIds.at(next->id).order))
+    {
+      const auto waiting = std::ranges::find(_pending_orders, changed->orderId, &Order::id);
+      // Both lists have the waiting orders in one sequence.
+      const bool isLast = _pending_orders.end() - waiting == _awaitsBar.end() - changed;
+      _awaitsBar.erase(changed);
+      if (isLast && restsAsItStands(*waiting))
+      {
+        joinQueue(*waiting);
+        continue;
+      }
+      const Order order = *waiting;
+      _pending_orders.erase(waiting);
+      placeOrder(order, Arrival::REPLACED, _clock.nowNs().raw(), /*waitsForTrigger=*/false);
+      releaseHeldRequests();
+      continue;
+    }
     if (next == _heldBarOrders.end())
     {
       return;
@@ -3837,7 +3921,8 @@ void SimulatedExecutor::collectCrossed(SymbolId symbol, std::optional<Price> pri
   ids.clear();
   for (const Order& order : _pending_orders)
   {
-    if (order.symbol == symbol && (fillsAsMarket(order.type) || wentThrough(order, printed)))
+    if (order.symbol == symbol && (fillsAsMarket(order.type) || wentThrough(order, printed)) &&
+        !awaitsBar(order.id))
     {
       ids.push_back(order.id);
     }

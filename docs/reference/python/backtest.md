@@ -127,7 +127,8 @@ Bracket a hand-driven strategy callback so orders it submits are held instead
 of matched immediately — matching against a bar's own high/low/close from
 inside its callback is look-ahead, since the market has already been walked
 through that bar by the time the callback runs. Held orders release at the
-next `on_bar_ohlc` call's open.
+next `on_bar_ohlc` call's open. An order in the book that `modify_order` moves to
+another price or a larger quantity meets no price before that open either.
 
 With bars of several symbols, move the clock to the end of each bar and feed
 every bar that ends at one time before the callbacks run. A held order goes

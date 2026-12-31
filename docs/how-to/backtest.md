@@ -299,6 +299,9 @@ The rules of `run_tape_bars_on_ticks`, exactly:
   the end included. With a submit latency L it is due at the bar's end + L and
   comes in with the first record from then on: 5 ms of latency moves a fill by
   milliseconds, not by a bar.
+- `modify_order` of an order in the book follows the same rule: with no latency
+  the change is in force from the next record on, and until then the order
+  stands as it was. An order that waits on its trigger is changed at once.
 - Stops, take-profits, trailing stops and limits already working are matched
   by the trades inside the following bars, by `run_tape`'s rules. A
   conditional order never fills better than its trigger.

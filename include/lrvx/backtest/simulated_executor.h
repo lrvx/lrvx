@@ -321,8 +321,11 @@ class SimulatedExecutor : public IOrderExecutor
   // the time the callback runs. Matching an order submitted from there is
   // look-ahead: it prints at a price that exists only because the bar has
   // already happened. While the window is open every arriving order is held
-  // instead of submitted, and the next bar's open releases it. The depth is
-  // counted so a re-entrant callback cannot close a window it did not open.
+  // instead of submitted, and the next bar's open releases it. An order in the
+  // book that is replaced from there is replaced at once, but it meets no price
+  // before the same bar lets the held orders out, and then it does what a new
+  // order does. The depth is counted so a re-entrant callback cannot close a
+  // window it did not open.
   void beginBarCallbackWindow() noexcept { ++_barCallbackDepth; }
   void endBarCallbackWindow() noexcept
   {
@@ -367,8 +370,9 @@ class SimulatedExecutor : public IOrderExecutor
   // now + latency. With zero latency that is the very next event, and the
   // order is matched against the state that event leaves, so the market state
   // the bar was built from can never fill it. With latency it meets the market
-  // as any delayed order does (setSubmitAckLatency). Counted like the
-  // bar-callback window.
+  // as any delayed order does (setSubmitAckLatency). A replace of an order in
+  // the book waits for the same event; one of an order that waits on its trigger
+  // is applied at once. Counted like the bar-callback window.
   void beginNextEventWindow() noexcept { ++_nextEventDepth; }
   void endNextEventWindow() noexcept
   {
@@ -541,8 +545,11 @@ class SimulatedExecutor : public IOrderExecutor
     bool untriggered{false};
     // Fills of the original since the replace was asked for.
     Quantity filledSince{};
-    // Sent without latency about a submission that is `forNextEvent`.
+    // Sent without latency inside a next-event window, or about a submission
+    // that is `forNextEvent`.
     bool forNextEvent{false};
+    // When it was sent, for one from a bar callback.
+    std::optional<int64_t> sentOnBarNs{};
   };
   struct PendingSubmission
   {
@@ -569,6 +576,8 @@ class SimulatedExecutor : public IOrderExecutor
     uint64_t cancelAll{0};
     // For a SUBMIT: the order has its id already.
     bool holdsId{false};
+    // For a REPLACE from a bar callback: when it was sent.
+    std::optional<int64_t> sentOnBarNs{};
   };
 
   MarketState& getMarketState(SymbolId symbol);
@@ -786,7 +795,8 @@ class SimulatedExecutor : public IOrderExecutor
   }
   // Off the tick or off the lot: the original stays as it was.
   bool refusesReplacement(OrderId oldOrderId, const Order& newOrder);
-  void sendReplace(OrderId oldOrderId, const Order& newOrder, Quantity filledSince);
+  void sendReplace(OrderId oldOrderId, const Order& newOrder, Quantity filledSince,
+                   std::optional<int64_t> sentOnBarNs);
   // `ackAtNs`: when the venue took the order; empty when it is now.
   void finishSubmission(const Order& order, std::optional<int64_t> ackAtNs);
   void applyReplace(const PendingReplace& replace, bool acknowledged);
@@ -805,6 +815,10 @@ class SimulatedExecutor : public IOrderExecutor
   // a part that does not trade. `triggerBoundRaw` as in tryFillOrder.
   void enterBook(Order& order, Arrival arrival, int64_t triggerBoundRaw = 0);
   void restOrder(const Order& order);
+  void joinQueue(const Order& order);
+  // A changed order a bar lets out takes its place in the book, and nothing
+  // else happens to it on the way.
+  bool restsAsItStands(const Order& order);
   bool crossesBook(const Order& order, int64_t triggerBoundRaw = 0);
   // Ends an order that does not get into the book.
   void refuse(const Order& order, Arrival arrival, const char* reason);
@@ -1023,6 +1037,19 @@ class SimulatedExecutor : public IOrderExecutor
   // Orders submitted while a bar-callback window was open, in arrival order,
   // waiting for a bar of their symbol. `createdAt` is when they were sent.
   std::vector<Order> _heldBarOrders;
+  // The replacements a bar callback sent that go to the book as a new order
+  // does. The venue has them and they are in `_pending_orders`, but they meet no
+  // price before a bar of their symbol lets the orders held for it out.
+  struct AwaitsBar
+  {
+    OrderId orderId;
+    SymbolId symbol;
+    int64_t sentNs;
+    // Its place among the requests: the `_idSerial` it was replaced at.
+    uint64_t asked;
+  };
+  std::vector<AwaitsBar> _awaitsBar;
+  bool awaitsBar(OrderId orderId) const;
   // The symbol whose bar is being walked.
   std::optional<SymbolId> _walkedSymbol;
   struct BarWalk

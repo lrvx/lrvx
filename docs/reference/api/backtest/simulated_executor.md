@@ -538,6 +538,11 @@ a scope.
   `heldOrderCount()` reports how many are waiting.
 - Cancel and replace reach a held order where it waits, so an order submitted and pulled inside one
   callback cannot leak into the next bar.
+- An order in the book that is replaced while the window is open is replaced at once: REPLACED comes
+  inside the callback, and a cancel after it works at once. When the replacement goes to the book anew
+  (another price, a larger quantity), it meets no price before the bar that lets the held orders of its
+  symbol out. Held orders and replacements go out in the order they were sent. A smaller quantity at the
+  same price keeps its place in the queue, and an order that waits on its trigger is changed in place.
 - The hold is per symbol. An order for a symbol whose bar never comes back is never released.
 - Window depth is counted, so a re-entrant callback cannot close a window it did not open.
 
