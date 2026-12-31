@@ -350,8 +350,9 @@ MUTATIONS: list[Mutation] = [
       {
         // Same rule as the submit path: a residual the book refused is a
         // reject when the triggered order printed nothing, and a cancel once
-        // it has, because a reject cannot follow its own executions.
-        if (out.filled.isZero())
+        // it has, because a reject cannot follow its own executions. Nor can
+        // it come before one a maker is still deciding on.
+        if (out.filled.isZero() && !hasHoldsFor(agg->id))
         {
           releaseReservation(agg->id);
           sink_(OrderRejected{agg->id, cfg_.id, why, agg->accountId, agg->clientOrderId});
@@ -359,6 +360,7 @@ MUTATIONS: list[Mutation] = [
         else
         {
           releaseReservationExceptHeld(agg->id);
+          lastLook_.endTaker(agg->id);
           sink_(OrderCanceled{agg->id, cfg_.id, CancelReason::BookRefused, agg->accountId,
                               agg->clientOrderId, out.leaves, out.filled});
         }
@@ -386,6 +388,7 @@ MUTATIONS: list[Mutation] = [
       // rather than being sent an OrderModified about an order on no book.
       releaseReservationExceptHeld(re.id);
       forgetOrder(re.id);
+      lastLook_.endTaker(re.id);
       sink_(OrderCanceled{re.id, re.symbol, CancelReason::BookRefused, re.accountId,
                           re.clientOrderId, out.leaves, filled});
       return;
@@ -533,6 +536,7 @@ MUTATIONS: list[Mutation] = [
       // rather than being sent an OrderModified about an order on no book.
       releaseReservationExceptHeld(re.id);
       forgetOrder(re.id);
+      lastLook_.endTaker(re.id);
       sink_(OrderCanceled{re.id, re.symbol, CancelReason::BookRefused, re.accountId,
                           re.clientOrderId, out.leaves, filled});
       return;

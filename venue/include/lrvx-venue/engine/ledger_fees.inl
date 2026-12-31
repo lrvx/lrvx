@@ -196,6 +196,26 @@ bool MatchingEngine<Book>::hasHoldsFor(OrderId id) const
   return lastLook_.referencesOrder(id);
 }
 
+// Account of an order that last look holds as the taker. One held whole on its
+// way in is on no other list of the engine.
+template <class Book>
+std::optional<uint64_t> MatchingEngine<Book>::heldTakerAccount(OrderId id) const
+{
+  std::optional<uint64_t> account;
+  if (hasHoldsFor(id))
+  {
+    lastLook_.forEach(
+        [&](const auto& h)
+        {
+          if (h.taker == id)
+          {
+            account = h.takerAccount;
+          }
+        });
+  }
+  return account;
+}
+
 // releaseReservation, but keep the slice backing this order's open held
 // fills reserved: a canceled residual must not strip the collateral an
 // accept still needs to settle from (the unchecked-debit fallback would

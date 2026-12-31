@@ -800,6 +800,12 @@ class VenueConditionalAtTheCap : public ::testing::Test
 using Books = ::testing::Types<MatchingBook, LadderBook>;
 TYPED_TEST_SUITE(VenueConditionalAtTheCap, Books);
 
+template <class Book>
+class VenueConditionalOnBothBooks : public ::testing::Test
+{
+};
+TYPED_TEST_SUITE(VenueConditionalOnBothBooks, Books);
+
 // The owner is at a cap of one with a bid at 50, and a buy stop for three waits
 // at 102 with a limit of 105.
 template <class Book>
@@ -1331,6 +1337,40 @@ TEST(VenueConditionalLifecycle, AFiredStopThatTradedAPartRestsUntilItsDeadline)
   expectTheIdIsFree(d);
 }
 
+// The bid the peg followed is still there when the order that has its id now is
+// taken, within the same command.
+TYPED_TEST(VenueConditionalOnBothBooks, AnOrderWithTheIdOfAnExpiredPegStaysAtItsOwnPrice)
+{
+  Desk<TypeParam> d(spot());
+  d.send(limit(9, Side::BUY, 95, 5, MARKET));
+  NewOrder peg = dated(limit(7, Side::BUY, 90, 1, OWNER));
+  peg.peg = PegRef::Bid;
+  ASSERT_EQ(d.send(peg), Lines{"accepted 7/1/1007 buy 1 @ 95 resting, filled 0"});
+  d.now = DEADLINE;
+  EXPECT_EQ(d.send(reused(limit(7, Side::BUY, 80, 1, OWNER))),
+            (Lines{"canceled 7/1/1007 Expired, leaves 1, filled 0",
+                   "accepted 7/1/2007 buy 1 @ 80 resting, filled 0"}));
+}
+
+// ---- a trailing stop ------------------------------------------------------
+
+// The trade at 102 fires a buy stop that lifts the ask at 110, and nothing
+// trades at 110 again.
+TYPED_TEST(VenueConditionalOnBothBooks, ATrailingStopFollowsThePriceAnotherStopTradedAt)
+{
+  Desk<TypeParam> d(spot());
+  d.print(100);
+  d.send(stop(OrderType::TRAILING_STOP, 7, Side::SELL, 1, 5, OWNER));
+  d.send(limit(9, Side::SELL, 110, 2, MARKET));
+  d.send(stop(OrderType::STOP_MARKET, 8, Side::BUY, 2, 102, OTHER));
+  d.print(102);
+  const auto stops = d.eng.snapshotAccount(OWNER).pendingStops;
+  ASSERT_EQ(stops.size(), 1u);
+  EXPECT_EQ(stops[0].trigger, px(105));
+  EXPECT_EQ(d.print(104), (Lines{"triggered 7/1 at 104",
+                                 "canceled 7/1/1007 MarketResidual, leaves 1, filled 0"}));
+}
+
 // ---- a fired stop held by last look ---------------------------------------
 
 // The market bids `bid` at 94 with last look. A sell stop for three fires into
@@ -1625,6 +1665,77 @@ TEST(VenueConditionalLifecycle, ARefusedDuplicateDoesNotTieTheIdToTheOldGroup)
     d.send(unrelated);
     EXPECT_EQ(linesAbout(d.send(limit(9, Side::BUY, 120, 1, MARKET)), 7), Lines{});
     EXPECT_EQ(d.resting(), Ids{7});
+  }
+}
+
+// ---- who reaches a waiting stop -------------------------------------------
+
+TYPED_TEST(VenueConditionalOnBothBooks, AStrangerDoesNotReachAWaitingStopOfAccountZero)
+{
+  Desk<TypeParam> d(spot());
+  d.led.deposit(0, BASE, amountOf(qty(3)));
+  d.send(stop(OrderType::STOP_MARKET, 7, Side::SELL, 3, 80, 0));
+  ASSERT_EQ(d.waiting(0), Ids{7});
+
+  for (const auto& [id, why] : {std::pair{OrderId{7}, "7/2 NotOrderOwner"},
+                                std::pair{OrderId{77}, "77/2 UnknownOrder"}})
+  {
+    EXPECT_EQ(d.send(CancelOrder{id, SYM, {}, OTHER}), Lines{std::string("cancel refused ") + why});
+    ModifyOrder amend;
+    amend.id = id;
+    amend.symbol = SYM;
+    amend.newQty = qty(1);
+    amend.accountId = OTHER;
+    EXPECT_EQ(d.send(amend), Lines{std::string("amend refused ") + why});
+  }
+  for (const auto& [bid, ask] : {std::pair{OrderId{7}, OrderId{8}}, std::pair{OrderId{8}, OrderId{7}}})
+  {
+    Quote q;
+    q.bidId = bid;
+    q.askId = ask;
+    q.symbol = SYM;
+    q.bidPrice = px(90);
+    q.bidQty = qty(1);
+    q.askPrice = px(110);
+    q.askQty = qty(1);
+    q.accountId = OTHER;
+    EXPECT_EQ(d.send(q), Lines{"rejected " + std::to_string(bid) + "/2/0 NotOrderOwner, filled 0"});
+  }
+  EXPECT_EQ(d.resting(OTHER), Ids{});
+  EXPECT_EQ(d.waiting(0), Ids{7});
+
+  EXPECT_EQ(d.send(CancelOrder{7, SYM, {}, 0}),
+            Lines{"canceled 7/0/1007 UserRequested, leaves 3, filled 0"});
+}
+
+TYPED_TEST(VenueConditionalOnBothBooks, AnIdIsTakenWhileItsOrderRestsWaitsOrIsHeldWhole)
+{
+  struct Case
+  {
+    const char* name;
+    std::vector<NewOrder> orders;
+  };
+  const Case cases[] = {
+      {"rests", {limit(7, Side::SELL, 100, 3, OWNER)}},
+      {"waits as a stop", {stop(OrderType::STOP_MARKET, 7, Side::SELL, 3, 80, OWNER)}},
+      {"the maker of a hold",
+       {lastLook(limit(7, Side::SELL, 100, 3, OWNER)), limit(9, Side::BUY, 100, 3, MARKET)}},
+      {"the taker of a hold",
+       {lastLook(limit(9, Side::BUY, 100, 3, MARKET)), limit(7, Side::SELL, 100, 3, OWNER)}},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    Desk<TypeParam> d(withLastLook(spot()));
+    for (const NewOrder& o : c.orders)
+    {
+      d.send(o);
+    }
+    ASSERT_EQ(d.eng.openHolds(), c.orders.size() - 1);
+    EXPECT_EQ(d.send(limit(7, Side::SELL, 130, 1, OTHER)),
+              Lines{"rejected 7/2/1007 DuplicateOrderId, filled 0"});
+    EXPECT_EQ(d.send(reused(stop(OrderType::STOP_MARKET, 7, Side::SELL, 1, 70, OTHER))),
+              Lines{"rejected 7/2/2007 DuplicateOrderId, filled 0"});
   }
 }
 

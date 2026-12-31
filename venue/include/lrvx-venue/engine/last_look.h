@@ -75,6 +75,13 @@ struct Held
   //   RestingOrder::cumQty == confirmed + heldAsMaker(order).
   Quantity makerCumQtyAtHold{};
   Quantity takerCumQtyAtHold{};
+
+  // Whether what a refused hold gives back goes on the book.
+  bool takerCanRest() const
+  {
+    return takerType == OrderType::LIMIT &&
+           (takerTif == TimeInForce::GTC || takerTif == TimeInForce::GTD);
+  }
 };
 
 // The venue knobs a hold reads. Fetched from the host on use rather than
@@ -918,8 +925,7 @@ class LastLook
   template <LastLookHost Host>
   void restoreTaker(Host& host, const Held& h, SymbolId symbol)
   {
-    const bool rests = h.takerType == OrderType::LIMIT &&
-                       (h.takerTif == TimeInForce::GTC || h.takerTif == TimeInForce::GTD);
+    const bool rests = h.takerCanRest();
     if (rests)
     {
       // Reservation keeps backing the restored resting quantity.

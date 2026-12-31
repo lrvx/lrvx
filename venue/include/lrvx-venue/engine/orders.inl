@@ -257,7 +257,7 @@ void MatchingEngine<Book>::processTriggers()
 
 // The book's own record leaves out what open last-look holds took from it, and
 // counts a held slice of a resting maker as executed until the maker answers.
-// Nothing if the order neither rests nor is held.
+// Nothing if the order neither rests nor would rest again if its hold is refused.
 template <class Book>
 std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::openOrder(OrderId id) const
 {
@@ -265,13 +265,14 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
   std::optional<OpenOrder> open;
   if (ro != nullptr)
   {
-    open = OpenOrder{ro->side, ro->price, ro->leaves + ro->hidden, ro->cumQty, ro->reduceOnly};
+    open = OpenOrder{ro->accountId, ro->side, ro->price,
+                     ro->leaves + ro->hidden, ro->cumQty, ro->reduceOnly};
   }
   lastLook_.forEach(
       [&](const auto& h)
       {
         const bool maker = h.maker == id;
-        if (!maker && h.taker != id)
+        if (!maker && (h.taker != id || (ro == nullptr && !h.takerCanRest())))
         {
           return;
         }
@@ -282,8 +283,12 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
           const Side other = h.takerSide == Side::BUY ? Side::SELL : Side::BUY;
           if (!open)
           {
-            open = OpenOrder{maker ? other : h.takerSide, maker ? h.price : h.takerPrice, Quantity{},
-                             filled, maker ? h.makerReduceOnly : h.takerReduceOnly};
+            open = OpenOrder{maker ? h.makerAccount : h.takerAccount,
+                             maker ? other : h.takerSide,
+                             maker ? h.price : h.takerPrice,
+                             Quantity{},
+                             filled,
+                             maker ? h.makerReduceOnly : h.takerReduceOnly};
           }
           else if (filled < open->filled)
           {
@@ -325,13 +330,13 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   // that is then refused would have destroyed a hold the order still needs --
   // the order survives the refusal and its holds do not. So the order is read
   // through openOrder(), which counts the held slices where they are.
-  const std::optional<OpenOrder> was = pub_.tracked(m.id) ? openOrder(m.id) : std::nullopt;
+  const std::optional<OpenOrder> was = openOrder(m.id);
   if (!was)
   {
     sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
     return;
   }
-  const uint64_t acct = ownerOf(m.id);
+  const uint64_t acct = was->accountId;
   const auto refuse = [&](RejectReason r)
   { sink_(CancelRejected{m.id, m.symbol, r, acct, true}); };
   if (m.newQty.raw() <= 0)
@@ -654,8 +659,12 @@ bool MatchingEngine<Book>::ownershipRefused(OrderId id, uint64_t actor) const
   {
     return *owner != actor;
   }
-  const uint64_t stopAcct = stops_.accountOf(id);
-  return stopAcct != 0 && stopAcct != actor;
+  if (stops_.contains(id))
+  {
+    return stops_.accountOf(id) != actor;
+  }
+  const std::optional<uint64_t> held = heldTakerAccount(id);
+  return held && *held != actor;
 }
 
 }  // namespace lrvx::venue

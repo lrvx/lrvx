@@ -220,11 +220,11 @@ MUTATIONS: list[Mutation] = [
     # ---- onModify: rejectHoldsFor() moved back above one check at a time ---
     Mutation(
         name="modify-holds-before-existence",
-        why="resolves the order's holds before even checking the order exists (pub_.tracked)",
+        why="resolves the order's holds before even checking the order exists (openOrder)",
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = pub_.tracked(m.id) ? openOrder(m.id) : std::nullopt;""",
+        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
         new="""  rejectHoldsFor(m.id);
-  const std::optional<OpenOrder> was = pub_.tracked(m.id) ? openOrder(m.id) : std::nullopt;""",
+  const std::optional<OpenOrder> was = openOrder(m.id);""",
         target=ATOM_TEST,
         test=None,  # no acceptance test names an unknown-id-with-holds case; run the whole binary
     ),
@@ -266,12 +266,12 @@ MUTATIONS: list[Mutation] = [
     # ---- onModify: existence check reverted to reading the book directly ---
     Mutation(
         name="modify-existence-back-to-book-find",
-        why=("existence goes back to book_.find(m.id) == nullptr instead of pub_.tracked(m.id) -- "
+        why=("existence goes back to book_.find(m.id) == nullptr instead of openOrder(m.id) -- "
              "wrong for a maker whose whole size is held out of the book (the finding's own "
              "motivating case). No acceptance test builds that fully-held-out state: HeldMaker "
              "only holds 3 of 5, leaving 2 resting, so book_.find still succeeds either way"),
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = pub_.tracked(m.id) ? openOrder(m.id) : std::nullopt;""",
+        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
         new="""  const std::optional<OpenOrder> was = book_.find(m.id) != nullptr ? openOrder(m.id) : std::nullopt;""",
         target=ATOM_TEST,
         test=None,  # run the whole binary; no test builds a fully-held-out maker
@@ -642,8 +642,8 @@ MUTATIONS: list[Mutation] = [
              "UnknownOrder). The later book_.find guard hides it for a well-formed amend, which "
              "is why an ill-formed one has to be the test"),
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = pub_.tracked(m.id) ? openOrder(m.id) : std::nullopt;""",
-        new="""  const std::optional<OpenOrder> was = pub_.tracked(m.id) ? openOrder(m.id) : OpenOrder{};""",
+        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
+        new="""  const std::optional<OpenOrder> was = openOrder(m.id).value_or(OpenOrder{});""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyForAnUnknownOrderIsRefusedAndTouchesNothing:"
              "RejectAtomicity.AModifyForACancelledOrderIsRefusedAsUnknown",

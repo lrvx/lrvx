@@ -340,6 +340,17 @@ TEST(VenueFixReplace, OrderQtyNotAboveTheFilledEndsTheOrderInAHaltedInstrumentTo
   }
 }
 
+// It asks for an end, not for a small order.
+TEST(VenueFixReplace, OrderQtyNotAboveTheFilledEndsTheOrderEvenBelowTheMinimum)
+{
+  SymbolConfig c = cfg();
+  c.minQty = qty(10);
+  Desk d{c};
+  d.restFilled(30);
+  EXPECT_EQ(d.fix(replace("5")), Reports{canceled("70", "30")});
+  EXPECT_EQ(d.open(), 0);
+}
+
 // Zero is no size for an order, so it is refused rather than read as a cancel.
 TEST(VenueFixReplace, AnOrderQtyOfZeroIsRefused)
 {

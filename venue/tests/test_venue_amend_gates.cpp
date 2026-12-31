@@ -792,6 +792,27 @@ TYPED_TEST(VenueAmend, AnAccountAtItsOrderCountMayStillAmend)
   EXPECT_EQ(v.askNew(Side::SELL, 101, 11), RejectReason::TooManyOpenOrders);
 }
 
+// The maker's owner is at its cap with this one order, and the order never left
+// the count while last look had it, be it the whole of it or a part.
+TYPED_TEST(VenueAmend, ARefusedHoldGoesBackToAnOrderOfAnAccountAtItsOrderCount)
+{
+  SymbolConfig c = cfg();
+  c.maxOpenOrders = 1;
+  for (const double held : {10.0, 4.0})
+  {
+    SCOPED_TRACE(held);
+    Venue<TypeParam> v{c};
+    v.rest(Side::SELL, 100, 10, 0, true);
+    v.send(limit(3, Side::BUY, 100, held, TAKER));
+    ASSERT_EQ(v.engine.openHolds(), 1u);
+    ASSERT_EQ(v.open(), 10 - held);
+
+    EXPECT_EQ(v.decide(false).front(), modified(100, 10, false).front());
+    EXPECT_EQ(v.open(), 10);
+    EXPECT_EQ(v.askNew(Side::SELL, 101, 1), RejectReason::TooManyOpenOrders);
+  }
+}
+
 // ---- the upper limits -----------------------------------------------------
 
 // Each limit one raw unit above, at and one raw unit below what is asked for.
@@ -917,6 +938,49 @@ TYPED_TEST(VenueAmend, AReduceOnlyOrderHeldWholeStaysReduceOnly)
   EXPECT_EQ(v.open(), 10);
   ASSERT_NE(v.find(), nullptr);
   EXPECT_TRUE(v.find()->reduceOnly);
+}
+
+// The owner's order is the taker of the hold, and the maker's is an ordinary one.
+TYPED_TEST(VenueAmend, AReduceOnlyOrderHeldOnItsWayInStaysReduceOnly)
+{
+  Venue<TypeParam> v{perpCfg()};
+  v.send(limit(80, Side::BUY, 100, 10, OWNER));
+  v.send(limit(81, Side::SELL, 100, 10, TAKER));
+  ASSERT_EQ(v.engine.positionQty(OWNER), qty(10).raw());
+  NewOrder bid = limit(3, Side::BUY, 100, 5, OTHER);
+  bid.lastLook = true;
+  v.send(bid);
+  NewOrder ask = limit(ORDER, Side::SELL, 100, 5, OWNER);
+  ask.clientOrderId = NAME;
+  ask.reduceOnly = true;
+  v.send(ask);
+  ASSERT_EQ(v.engine.openHolds(), 1u);
+  ASSERT_EQ(v.find(), nullptr);
+
+  EXPECT_EQ(v.send(amend(105, 500)).back(), modified(105, 10, false).back());
+  EXPECT_EQ(v.open(), 10);
+  ASSERT_NE(v.find(), nullptr);
+  EXPECT_TRUE(v.find()->reduceOnly);
+}
+
+// ---- post-only ------------------------------------------------------------
+
+TYPED_TEST(VenueAmend, APostOnlyOrderStaysPostOnlyAmendAfterAmendAndItsRejectSaysWhatItFilled)
+{
+  Venue<TypeParam> v;
+  v.send(limit(3, Side::BUY, 99, 5, OTHER));
+  NewOrder ask = limit(ORDER, Side::SELL, 101, 10, OWNER);
+  ask.clientOrderId = NAME;
+  ask.postOnly = true;
+  v.send(ask);
+  v.send(limit(4, Side::BUY, 101, 4, TAKER));
+  ASSERT_EQ(v.open(), 6);
+
+  EXPECT_EQ(v.send(amend(102, 6)), modified(102, 6, false, 4));
+  EXPECT_EQ(v.send(amend(99, 6)),
+            expected(OrderRejected{ORDER, SYM, RejectReason::PostOnlyWouldCross, OWNER, NAME, qty(4)}));
+  EXPECT_EQ(v.find(), nullptr);
+  EXPECT_EQ(v.open(3), 5);
 }
 
 // ---- taking size away -----------------------------------------------------
@@ -1085,6 +1149,56 @@ TYPED_TEST(VenueAmend, TheLevelOfACutIcebergLosesWhatTheIcebergLost)
   }
 }
 
+// Three ways down from 20 to what the peak of 5 covers. An order that was
+// entered showing all of it, or more than it has, is no iceberg.
+TYPED_TEST(VenueAmend, AnOrderEnteredAsAnIcebergAndNoOtherHidesTheRestWhenItIsMadeLargerAgain)
+{
+  enum class Down
+  {
+    Repriced,
+    TradedOnEntry,
+    TradedByAnAmend
+  };
+  for (const double visible : {5.0, 20.0, 25.0})
+  {
+    for (const double left : {5.0, 3.0})
+    {
+      for (const Down down : {Down::Repriced, Down::TradedOnEntry, Down::TradedByAnAmend})
+      {
+        SCOPED_TRACE(::testing::Message() << "shows " << visible << ", down to " << left << ", way "
+                                          << static_cast<int>(down));
+        Venue<TypeParam> v;
+        if (down != Down::Repriced)
+        {
+          v.send(limit(3, Side::BUY, 100, 20 - left, TAKER));
+        }
+        v.rest(Side::SELL, down == Down::TradedOnEntry ? 100 : 105, 20, visible);
+        if (down == Down::Repriced)
+        {
+          v.send(amend(104, 5));
+          v.send(amend(103, left));
+        }
+        else if (down == Down::TradedByAnAmend)
+        {
+          v.send(amend(100, 20));
+        }
+        ASSERT_NE(v.find(), nullptr);
+        ASSERT_EQ(v.find()->leaves, qty(left));
+        ASSERT_EQ(v.find()->hidden, qty(0));
+
+        for (const double total : {20.0, 30.0})
+        {
+          v.send(amend(0, total));
+          const double shown = visible < 20 ? visible : total;
+          ASSERT_NE(v.find(), nullptr);
+          EXPECT_EQ(v.find()->leaves, qty(shown));
+          EXPECT_EQ(v.find()->hidden, qty(total - shown));
+        }
+      }
+    }
+  }
+}
+
 TYPED_TEST(VenueAmend, ACutPassesUnderAPositionCapLoweredBelowTheOrder)
 {
   for (const double visible : {0.0, 3.0})
@@ -1144,6 +1258,103 @@ TYPED_TEST(VenueAmend, AnOrderHeldWholeIsAmendedOnItsOwnSideAndAtItsOwnPrice)
   }
 }
 
+// An order that met a last look on its way in and is held whole.
+template <class Book>
+void holdOnTheWayIn(Venue<Book>& v, TimeInForce tif = TimeInForce::GTC)
+{
+  NewOrder bid = limit(3, Side::BUY, 100, 10, TAKER);
+  bid.lastLook = true;
+  v.send(bid);
+  NewOrder ask = limit(ORDER, Side::SELL, 99, 10, OWNER);
+  ask.clientOrderId = NAME;
+  ask.tif = tif;
+  v.send(ask);
+  ASSERT_EQ(v.engine.openHolds(), 1u);
+  ASSERT_EQ(v.find(), nullptr);
+}
+
+TYPED_TEST(VenueAmend, AStrangerNeitherCancelsNorAmendsAnOrderHeldOnItsWayIn)
+{
+  Venue<TypeParam> v;
+  holdOnTheWayIn(v);
+  const uint64_t before = v.engine.stateHash();
+  EXPECT_EQ(v.send(CancelOrder{ORDER, SYM, {}, OTHER}),
+            expected(CancelRejected{ORDER, SYM, RejectReason::NotOrderOwner, OTHER, false}));
+  EXPECT_EQ(v.send(amend(98, 5, ORDER, OTHER)),
+            expected(CancelRejected{ORDER, SYM, RejectReason::NotOrderOwner, OTHER, true}));
+  EXPECT_EQ(v.engine.stateHash(), before);
+
+  EXPECT_EQ(v.send(CancelOrder{ORDER, SYM, {}, OWNER}).back(),
+            text(OutboundEvent{OrderCanceled{ORDER, SYM, CancelReason::UserRequested, OWNER, NAME, qty(10), {}}}));
+  EXPECT_EQ(v.engine.openHolds(), 0u);
+  EXPECT_EQ(v.open(3), 10);
+}
+
+TYPED_TEST(VenueAmend, TheOwnerAmendsAnOrderHeldOnItsWayIn)
+{
+  Venue<TypeParam> v;
+  holdOnTheWayIn(v);
+  EXPECT_EQ(v.send(amend(101, 8)).back(), modified(101, 8, false).back());
+  EXPECT_EQ(v.engine.openHolds(), 0u);
+  EXPECT_EQ(v.trades(), 0);
+  EXPECT_EQ(v.open(), 8);
+  EXPECT_EQ(v.open(3), 10);
+  EXPECT_TRUE(v.reserved(OWNER, BASE, 8));
+}
+
+// To another account the orders of account 0 are a stranger's like any other;
+// account 0 itself reaches every order.
+TYPED_TEST(VenueAmend, AStrangerNeitherCancelsNorAmendsAnOrderOfAccountZeroHeldOnItsWayIn)
+{
+  for (const bool cancels : {true, false})
+  {
+    SCOPED_TRACE(cancels ? "then account 0 cancels" : "then account 0 amends");
+    Venue<TypeParam> v;
+    v.ledger.deposit(0, BASE, amountOf(qty(10)));
+    NewOrder bid = limit(3, Side::BUY, 100, 10, TAKER);
+    bid.lastLook = true;
+    v.send(bid);
+    NewOrder ask = limit(ORDER, Side::SELL, 99, 10, 0);
+    ask.clientOrderId = NAME;
+    v.send(ask);
+    ASSERT_EQ(v.engine.openHolds(), 1u);
+    ASSERT_EQ(v.find(), nullptr);
+
+    const uint64_t before = v.engine.stateHash();
+    for (const auto& [id, reason] : {std::pair{ORDER, RejectReason::NotOrderOwner},
+                                     std::pair{OrderId{77}, RejectReason::UnknownOrder}})
+    {
+      EXPECT_EQ(v.send(CancelOrder{id, SYM, {}, OTHER}),
+                expected(CancelRejected{id, SYM, reason, OTHER, false}));
+      EXPECT_EQ(v.send(amend(101, 8, id, OTHER)),
+                expected(CancelRejected{id, SYM, reason, OTHER, true}));
+    }
+    EXPECT_EQ(v.engine.stateHash(), before);
+    EXPECT_EQ(v.engine.openHolds(), 1u);
+
+    const OutboundEvent done =
+        cancels ? OutboundEvent{OrderCanceled{ORDER, SYM, CancelReason::UserRequested, 0, NAME, qty(10), {}}}
+                : OutboundEvent{OrderModified{ORDER, SYM, px(101), qty(8), false, 0, NAME, {}}};
+    EXPECT_EQ((cancels ? v.send(CancelOrder{ORDER, SYM, {}, 0}) : v.send(amend(101, 8, ORDER, 0))).back(),
+              text(done));
+    EXPECT_EQ(v.engine.openHolds(), 0u);
+    EXPECT_EQ(v.open(), cancels ? 0 : 8);
+    EXPECT_EQ(v.open(3), 10);
+  }
+}
+
+// It would not rest again, so there is nothing to amend, and the maker's answer
+// is still worth a trade.
+TYPED_TEST(VenueAmend, AnImmediateOrderIsNotAmendedAndKeepsItsHold)
+{
+  Venue<TypeParam> v;
+  holdOnTheWayIn(v, TimeInForce::IOC);
+  const uint64_t before = v.engine.stateHash();
+  EXPECT_EQ(v.send(amend(101, 8)), refusal(RejectReason::UnknownOrder));
+  EXPECT_EQ(v.engine.stateHash(), before);
+  EXPECT_EQ(v.engine.openHolds(), 1u);
+}
+
 // The slice the owner was still looking at goes back into the order first, and
 // that costs the place. The cut keeps the place the order has by then.
 TYPED_TEST(VenueAmend, ACutOfAnOrderWithAnOpenHoldReportsTheReturnedSliceAndThenTheCut)
@@ -1190,6 +1401,40 @@ TYPED_TEST(VenueAmend, TheLotIsAskedOfEveryAmend)
   EXPECT_EQ(v.engine.stateHash(), before);
   EXPECT_EQ(v.send(amend(0, 15)), modified(100, 15, true));
   EXPECT_EQ(v.send(amend(0, 25)), modified(100, 25, false));
+}
+
+// The ask may only reduce a position, and that is 3 by the time it trades: the
+// bid fills off the lot and 17 of it stay open. The size a replace names is that
+// of a whole order, and on the lot like the size of any other.
+TYPED_TEST(VenueAmend, TheLotOfAReplaceIsAskedOfTheWholeOrder)
+{
+  SymbolConfig c = perpCfg();
+  c.lotSize = qty(5);
+  Venue<TypeParam> v{c};
+  const auto adjust = [&](double by)
+  {
+    AdjustPosition a;
+    a.accountId = OTHER;
+    a.symbol = SYM;
+    a.qtyDeltaRaw = qty(by).raw();
+    a.entryRaw = px(100).raw();
+    v.send(a);
+  };
+  adjust(5);
+  NewOrder ask = limit(3, Side::SELL, 100, 5, OTHER);
+  ask.reduceOnly = true;
+  v.send(ask);
+  adjust(-2);
+  NewOrder bid = limit(ORDER, Side::BUY, 100, 20, OWNER);
+  bid.clientOrderId = NAME;
+  v.send(bid);
+  ASSERT_EQ(v.open(), 17);
+
+  ModifyOrder whole = amend(0, 8);
+  whole.qtyMeans = AmendQty::WholeOrder;
+  EXPECT_EQ(v.send(whole), refusal(RejectReason::LotSizeViolation));
+  whole.newQty = qty(10);
+  EXPECT_EQ(v.send(whole), modified(100, 7, true, 3));
 }
 
 // The order has filled `filled` of its 100. The taker first takes the 20
@@ -1458,6 +1703,64 @@ TYPED_TEST(VenueAmend, AnAmendWhoseTradesEndOutsideTheBandStartsThePauseLikeANew
   }
 }
 
+TYPED_TEST(VenueAmend, AnAmendThatTradesAtTheEdgeOfTheBandStartsNoPause)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    SCOPED_TRACE(side == Side::BUY ? "up" : "down");
+    const double edge = side == Side::BUY ? 110 : 90;
+    const double away = side == Side::BUY ? 95 : 105;
+    Venue<TypeParam> v{luldCfg()}, asNew{luldCfg()};
+    for (auto* x : {&v, &asNew})
+    {
+      lastTradeAt100(*x);
+      x->send(limit(3, side == Side::BUY ? Side::SELL : Side::BUY, edge, 5, OTHER));
+    }
+    v.send(limit(ORDER, side, away, 5, OWNER));
+    v.send(amend(edge, 5));
+    asNew.send(limit(ORDER, side, edge, 5, OWNER));
+    for (const auto* x : {&v, &asNew})
+    {
+      EXPECT_EQ(x->trades(), 1);
+      EXPECT_EQ(x->engine.tradingStatus(), TradingStatus::Trading);
+    }
+    EXPECT_EQ(v.engine.stateHash(), asNew.engine.stateHash());
+  }
+}
+
+// ---- a hold the amend opens -----------------------------------------------
+
+// The book is 99 to 105 when the amended ask is held. With the bid at 99 gone
+// the mid has fallen by two, and the venue tolerates one.
+TYPED_TEST(VenueAmend, AHoldAnAmendOpensIsMeasuredFromThePriceOfThatMoment)
+{
+  SymbolConfig c = cfg();
+  c.lastLookToleranceRaw = px(1).raw();
+  for (const bool moved : {false, true})
+  {
+    SCOPED_TRACE(moved ? "the mid moved" : "the mid stood still");
+    Venue<TypeParam> v{c};
+    NewOrder maker = limit(ORDER, Side::BUY, 100, 5, OWNER);
+    maker.lastLook = true;
+    v.send(maker);
+    v.send(limit(3, Side::BUY, 99, 5, OTHER));
+    v.send(limit(4, Side::BUY, 95, 5, OTHER));
+    v.send(limit(5, Side::SELL, 105, 5, OTHER));
+    v.send(limit(6, Side::SELL, 104, 5, TAKER));
+    v.send(amend(100, 5, 6, TAKER));
+    ASSERT_EQ(v.engine.openHolds(), 1u);
+    if (moved)
+    {
+      v.send(CancelOrder{.id = 3, .symbol = SYM, .accountId = OTHER});
+    }
+
+    v.decide(true);
+    EXPECT_EQ(v.trades(), moved ? 0 : 1);
+    EXPECT_EQ(v.engine.toleranceRejectedHolds(), moved ? 1u : 0u);
+    EXPECT_EQ(v.open(6), moved ? 5 : 0);
+  }
+}
+
 // ---- the auction ----------------------------------------------------------
 
 // The only price at which 15 trade is 99: the bids are 10 at 100 and 5 at 99,
@@ -1512,6 +1815,28 @@ TYPED_TEST(VenueAmend, AnAmendInThePreOpenKeepsWhatTheOrderHasFilled)
   v.admin(AdminAction::BeginPreOpen);
   EXPECT_EQ(v.send(amend(101, 60)), modified(101, 60, false, 30));
   EXPECT_EQ(v.find()->cumQty, qty(30));
+}
+
+// The band is 90 to 110, and the auction has no use for it until it uncrosses.
+TYPED_TEST(VenueAmend, APriceOutsideTheBandIsTakenInThePreOpenLikeANewOrder)
+{
+  Venue<TypeParam> v{luldCfg()};
+  lastTradeAt100(v);
+  v.rest();
+  v.admin(AdminAction::BeginPreOpen);
+  EXPECT_EQ(v.askNew(Side::SELL, 89, 10), RejectReason::None);
+  EXPECT_EQ(v.send(amend(89, 10)), modified(89, 10, false));
+  EXPECT_EQ(v.price(), 89);
+  EXPECT_EQ(v.engine.tradingStatus(), TradingStatus::AuctionPreOpen);
+}
+
+TYPED_TEST(VenueAmend, AReduceOnlyOrderRaisedInThePreOpenIsCutToThePosition)
+{
+  Venue<TypeParam> v{perpCfg()};
+  restReduceOnly(v);
+  v.admin(AdminAction::BeginPreOpen);
+  EXPECT_EQ(v.send(amend(0, 500)), modified(105, 10, false));
+  EXPECT_EQ(v.open(), 10);
 }
 
 // ---- what still ends the order --------------------------------------------

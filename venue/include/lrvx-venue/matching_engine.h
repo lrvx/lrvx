@@ -347,6 +347,7 @@ class MatchingEngine
   // held slices and hidden reserve included, and what has been executed.
   struct OpenOrder
   {
+    uint64_t accountId{0};
     Side side{Side::BUY};
     Price price{};
     Quantity remaining{};
@@ -407,6 +408,7 @@ class MatchingEngine
   void emitBalance(uint64_t account, AssetId asset, BalanceReason reason);
   void releaseReservation(OrderId id);
   bool hasHoldsFor(OrderId id) const;
+  std::optional<uint64_t> heldTakerAccount(OrderId id) const;
   void releaseReservationExceptHeld(OrderId id);
   void cleanupOrderIfDone(OrderId id);
   void settleTrade(const Trade& t);
