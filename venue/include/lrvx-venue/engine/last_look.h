@@ -47,7 +47,9 @@ struct Held
   // the last print, which is a stale quote, not a move.
   int64_t refAtHoldRaw{0};
   // Captured at hold time so a reject can route the taker residual by its
-  // TIF and rebuild either leg if it was fully held out of the book.
+  // TIF and rebuild either leg if it was fully held out of the book. The
+  // remainder of the order may be canceled while the hold is open; this is IOC
+  // from then on (endTaker()).
   TimeInForce takerTif{TimeInForce::GTC};
   OrderType takerType{OrderType::LIMIT};
   Price takerPrice{};
@@ -434,6 +436,26 @@ class LastLook
       }
     }
     rejectAllOf(host, due, sweep);
+  }
+
+  // The remainder of this aggressor was canceled, and its owner told so. What a
+  // refused hold gives back is part of the same remainder: it is canceled too,
+  // whatever the order's own time in force.
+  void endTaker(OrderId id)
+  {
+    if (!referencesOrder(id))
+    {
+      return;
+    }
+    // order: not observable -- the same value is written to every match
+    for (auto& [hid, h] : held_)
+    {
+      (void)hid;
+      if (h.taker == id)
+      {
+        h.takerTif = TimeInForce::IOC;
+      }
+    }
   }
 
   // Account-scope variant for mass-cancel / MMP / liquidation.
@@ -903,6 +925,7 @@ class LastLook
         if (!host.reinsertTail(ro->side, *ro))
         {
           host.releaseHeldLeg(h.taker, h.qty);
+          endTaker(h.taker);
           host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
                                      ro->clientOrderId, ro->leaves, h.takerCumQtyAtHold});
           return;
@@ -930,6 +953,7 @@ class LastLook
           // ends the way its TIF would have ended it, with its held buying
           // power released.
           host.releaseHeldLeg(h.taker, h.qty);
+          endTaker(h.taker);
           host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
                                      h.takerClientOrderId, h.qty, h.takerCumQtyAtHold});
           return;

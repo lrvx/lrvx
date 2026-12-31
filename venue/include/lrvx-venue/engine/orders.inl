@@ -222,6 +222,7 @@ void MatchingEngine<Book>::processTriggers()
     else if (out.residualCanceled)
     {
       releaseReservationExceptHeld(agg->id);  // held slices stay reserved
+      lastLook_.endTaker(agg->id);
       sink_(OrderCanceled{agg->id, cfg_.id, out.residualCancelReason, agg->accountId,
                           agg->clientOrderId, out.leaves, out.filled});
     }
@@ -460,6 +461,7 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
     // the order's real running total.
     releaseReservationExceptHeld(m.id);
     forgetOrder(m.id);
+    lastLook_.endTaker(m.id);
     sink_(OrderCanceled{m.id, m.symbol, out.residualCancelReason, acct, curClientOrderId,
                         out.leaves, curCumQty + out.filled});
     processTriggers();

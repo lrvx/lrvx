@@ -40,6 +40,7 @@ class OrderTotals
     Quantity held{};    // sitting in open last-look holds
     uint64_t account{};
     bool finished{false};  // told its owner that nothing more is coming
+    bool canceled{false};  // told its owner that the rest is gone; only holds are left of it
     bool reduceOnly{false};
     // Whether `size` is what the order has, or only the most it can have: a
     // reduce-only order is cut to the position when it enters the book, and
@@ -53,7 +54,7 @@ class OrderTotals
 
   void submitted(const NewOrder& o)
   {
-    orders_[o.id] = {o.quantity, {}, {}, o.accountId, false, o.reduceOnly, true};
+    orders_[o.id] = {o.quantity, {}, {}, o.accountId, false, false, o.reduceOnly, true};
     entering(o.id);
   }
 
@@ -123,6 +124,10 @@ class OrderTotals
   void read(const OrderAccepted& x)
   {
     total(x.id, x.cumQty, "OrderAccepted");
+    if (orders_[x.id].canceled)
+    {
+      fail(x.id, "OrderAccepted after OrderCanceled");
+    }
     unsettled_.push_back({x.id, x.leavesQty, false});
     if (orders_[x.id].held.isZero())
     {
@@ -191,6 +196,7 @@ class OrderTotals
   void read(const OrderCanceled& x)
   {
     total(x.id, x.cumQty, "OrderCanceled");
+    orders_[x.id].canceled = true;
     unsettled_.push_back({x.id, x.leavesQty, true});
     if (orders_[x.id].held.isZero())
     {
@@ -205,9 +211,9 @@ class OrderTotals
     settleAll();
     const Order& o = orders_[x.id];
     total(x.id, x.cumQty, "OrderModified");
-    if (o.finished)
+    if (o.finished || o.canceled)
     {
-      fail(x.id, "OrderModified after its last report");
+      fail(x.id, "OrderModified after OrderCanceled, or after its last report");
     }
     // The displayed size. A reserve is not in it, and a hold is until the
     // refusal, which comes after the report that puts the quantity back.
