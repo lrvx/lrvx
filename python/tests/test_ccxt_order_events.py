@@ -597,7 +597,7 @@ class _RefusingExchange(FakeOrderExchange):
             return dict(self.create_response)
         return super()._place(sym, type_, side, qty, price)
 
-    async def cancel_order(self, oid, sym=None):
+    async def cancel_order(self, oid, sym=None, params=None):
         if self.cancel_error is not None:
             raise self.cancel_error
         return await super().cancel_order(oid, sym)

@@ -82,7 +82,7 @@ class Exchange(FakeOrderExchange):
     async def create_limit_sell_order(self, sym, qty, price, *params):
         return await self._trade(params, sym, "limit", "sell", qty, price)
 
-    async def cancel_order(self, oid, sym=None):
+    async def cancel_order(self, oid, sym=None, params=None):
         if self.orders[oid]["status"] != "open":
             raise RuntimeError(f"order {oid} is not open")
         await super().cancel_order(oid, sym)
