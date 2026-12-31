@@ -9,7 +9,9 @@ injected fake RPC, so CI never touches the network.
 Run from repo root:
     PYTHONPATH=build/python python3 python/tests/test_dex_router.py
 """
+import math
 import os
+import random
 import sys
 
 build_dir = os.path.join(os.path.dirname(__file__), "..", "..", "build", "python")
@@ -152,6 +154,87 @@ def test_arb_searches_past_a_v3_range_with_no_liquidity_at_the_price():
     a = dex.arb(cheap, dear)
     assert a.size.wei == 70_099_580_993, f"arb size {a.size.human} USDC, want 70099.580993"
     assert a.profit.wei == 1_587_469_834, f"arb profit {a.profit.human} USDC, want 1587.469834"
+
+
+def _sqrt_x96(price):
+    # The Q64.96 root of a WETH/USDC price (USDC per WETH), as the v3 pool stores it.
+    return int(math.sqrt(price * 1e6 / 1e18) * 2 ** 96)
+
+
+def _random_v3_pool(rng, price):
+    """A WETH/USDC v3 pool near `price`. Its current liquidity is empty, thin or deep, and
+    one deep range sits on either side of the price."""
+    fee = rng.choice(["0.05%", "0.30%"])
+    deep = int(10 ** rng.uniform(13, 17))
+    positions = []                                   # (sqrt lower, sqrt upper, liquidity)
+
+    def add(lo, hi, liquidity):
+        positions.append((_sqrt_x96(lo), _sqrt_x96(hi), liquidity))
+
+    mode = rng.choice(["empty", "thin", "deep"])
+    if mode == "empty":                              # the nearest range starts above the price
+        lo = price * rng.uniform(1.002, 1.02)
+        add(lo, lo * rng.uniform(1.01, 1.1), deep)
+    else:
+        add(price * rng.uniform(0.98, 0.998), price * rng.uniform(1.002, 1.02),
+            int(10 ** rng.uniform(6, 9)) if mode == "thin" else deep)
+    x = rng.uniform(1.01, 1.12)
+    y = x * rng.uniform(1.01, 1.08)
+    if rng.random() < 0.5:
+        add(price * x, price * y, deep)              # above the price
+    else:
+        add(price / y, price / x, deep)              # below the price
+
+    sqrt0 = _sqrt_x96(price)
+    current = sum(liq for lo, hi, liq in positions if lo <= sqrt0 < hi)
+    ticks = [t for lo, hi, liq in positions for t in ((lo, liq), (hi, -liq))]
+    return dex.UniswapV3(WETH, USDC, sqrt0, current, fee=fee, ticks=ticks)
+
+
+def _random_pool(rng, price):
+    if rng.random() < 0.5:
+        weth = rng.uniform(50, 5000)
+        return dex.UniswapV2(WETH, USDC, reserves=(f"{weth:.9f} WETH", f"{weth * price:.6f} USDC"),
+                             fee=rng.choice(["0.05%", "0.30%"]))
+    return _random_v3_pool(rng, price)
+
+
+def _round_trip_profit(buy, sell, usdc_wei):
+    """Token1 profit of buying WETH on `buy` with `usdc_wei` and selling it on `sell`, or
+    None where a leg cannot be priced."""
+    try:
+        weth = buy.quote(dex.Amount(USDC, usdc_wei), into=WETH).out
+        return sell.quote(weth, into=USDC).out.wei - usdc_wei
+    except ValueError:
+        return None
+
+
+def test_arb_matches_a_size_scan_on_random_v2_v3_pairs():
+    # Fixed seed. Some v3 pools have an empty or thin range at the current price. Each pair
+    # is scanned in both directions over a log grid and around arb's size; no size may earn
+    # more than arb by more than 2 wei of USDC.
+    rng = random.Random(1087)
+    profitable = 0
+    for _ in range(120):
+        price = rng.uniform(1800, 2200)
+        a = _random_pool(rng, price)
+        b = _random_pool(rng, price * rng.uniform(0.97, 1.03))
+        arb_result = dex.arb(a, b)
+        profitable += arb_result.profitable
+        best = arb_result.size.wei
+        step = max(1, best // 1000)
+        sizes = [int(10 ** (6 + k * 7 / 60)) for k in range(61)]
+        sizes += [best + k * step for k in range(-20, 21) if best + k * step > 0]
+        scan = 0
+        for buy, sell in ((a, b), (b, a)):
+            for x in sizes:
+                p = _round_trip_profit(buy, sell, x)
+                if p is not None:
+                    scan = max(scan, p)
+        assert scan <= arb_result.profit.wei + 2, (
+            f"scan earns {scan} wei USDC, arb {arb_result.profit.wei} at size {best}; "
+            f"{a.venue}/{b.venue}")
+    assert profitable >= 20, f"only {profitable} of 120 random pairs had an edge"
 
 
 def _fake_rpc(table):
@@ -371,6 +454,7 @@ if __name__ == "__main__":
                test_arb_profit_is_the_maximum,
                test_arb_searches_past_a_v3_pools_current_balances,
                test_arb_searches_past_a_v3_range_with_no_liquidity_at_the_price,
+               test_arb_matches_a_size_scan_on_random_v2_v3_pairs,
                test_from_evm_pool_v2_and_v3,
                test_tape_from_evm_logs,
                test_tape_from_evm_logs_of_a_v3_pool,
