@@ -1029,6 +1029,30 @@ TYPED_TEST(VenuePegs, ProtectionThatEndsTheLastHoldBringsTheOrderToItsTarget)
   EXPECT_EQ(desk.find(PEG)->leaves, qty(3));
 }
 
+// The group is decided by the fill, not by what protection pulls after it: the
+// sibling is canceled as the leg that lost.
+TYPED_TEST(VenuePegs, AnAcceptedFillDecidesTheGroupBeforeProtectionPulls)
+{
+  Desk<TypeParam> desk;
+  desk.engine.setMmp(OWNER, qty(1), DurationNs{1'000'000'000'000});
+  desk.send(limitOrder(ANCHOR, MARKET_MAKER, Side::BUY, 100, 5));
+  NewOrder sibling = limitOrder(SIBLING, OWNER, Side::SELL, 105, 1);
+  sibling.ocoGroup = 7;
+  desk.send(sibling);
+  NewOrder peg = peggedOrder(PEG, OWNER, Side::BUY, PegRef::Bid, 0.1, 3);
+  peg.lastLook = true;
+  peg.ocoGroup = 7;
+  desk.send(peg);
+  desk.send(iocOrder(40, OTHER, Side::SELL, 100.1, 1));
+  ASSERT_EQ(desk.holdsOf(PEG).size(), 1u);
+
+  const Events e = desk.send(answerOf(desk.holdsOf(PEG)[0].id, true, OWNER));
+  ASSERT_EQ(all<Trade>(e).size(), 1u) << describe(e);
+  ASSERT_EQ(all<MmpTriggered>(e).size(), 1u) << describe(e);
+  EXPECT_TRUE(canceledFor(e, SIBLING, CancelReason::OcoTriggered)) << describe(e);
+  EXPECT_TRUE(canceledFor(e, PEG, CancelReason::UserRequested)) << describe(e);
+}
+
 // The reference may also be where it was: then the order is back at its price.
 TYPED_TEST(VenuePegs, AnOrderComesBackToTheSamePriceWhenTheReferenceStands)
 {
@@ -1161,6 +1185,87 @@ TYPED_TEST(VenuePegs, AMoveTheOwnerCannotPayForCancelsTheOrder)
     EXPECT_EQ(desk.ledger.reserved(POOR, kQuote), 0);
     EXPECT_EQ(desk.totalOf(kQuote), quote);
     EXPECT_TRUE(about(desk.send(amendOf(ANCHOR, MARKET_MAKER, 100, 5)), PEG).empty());
+  }
+}
+
+TYPED_TEST(VenuePegs, AnOrderCanceledForLackOfMoneyLeavesNothingBehind)
+{
+  constexpr uint64_t POOR = 7;
+  constexpr int64_t DUE = 500;
+  Desk<TypeParam> desk;
+  desk.ledger.deposit(POOR, kQuote, money(200.2));  // 2 at 100.1 and nothing more
+  desk.ledger.deposit(POOR, kBase, money(1));
+  SetAccountRiskLimits limits;
+  limits.symbol = kSymbol;
+  limits.account = POOR;
+  limits.fields = AccountRiskMaxOpenOrders;
+  limits.maxOpenOrders = 2;
+  desk.send(limits);
+  desk.send(limitOrder(ANCHOR, MARKET_MAKER, Side::BUY, 100, 5));
+  NewOrder sibling = limitOrder(SIBLING, POOR, Side::SELL, 101, 1);
+  sibling.ocoGroup = 7;
+  desk.send(sibling);
+  NewOrder peg = peggedOrder(PEG, POOR, Side::BUY, PegRef::Bid, 0.1, 2);
+  peg.ocoGroup = 7;
+  peg.tif = TimeInForce::GTD;
+  peg.expiryNs = SeqNanos::fromRaw(DUE);
+  desk.send(peg);
+  ASSERT_TRUE(canceledFor(desk.send(amendOf(ANCHOR, MARKET_MAKER, 100.2, 5)), PEG,
+                          CancelReason::UserRequested));
+
+  // The place among the open orders is free, and so is the id. The order that
+  // takes them has neither the group nor the deadline of the one before.
+  desk.send(limitOrder(PEG, POOR, Side::BUY, 95, 1));
+  ASSERT_TRUE(desk.rests(PEG));
+  ASSERT_EQ(all<Trade>(desk.send(iocOrder(40, OTHER, Side::BUY, 101, 1))).size(), 1u);
+  EXPECT_TRUE(desk.rests(PEG)) << "the group is not its own";
+  desk.sendAt(DUE, clockTick());
+  EXPECT_TRUE(desk.rests(PEG)) << "the deadline is not its own";
+}
+
+// Whatever becomes of one pegged order, the next one still gets its turn.
+TYPED_TEST(VenuePegs, AnOrderThatDoesNotMoveDoesNotKeepTheOthers)
+{
+  constexpr uint64_t POOR = 7;
+  constexpr OrderId NEXT = PEG + 1;
+  enum class First
+  {
+    Held,
+    AtItsTarget,
+    CannotBePaidFor,
+  };
+  for (const First first : {First::Held, First::AtItsTarget, First::CannotBePaidFor})
+  {
+    SCOPED_TRACE("case " + std::to_string(static_cast<int>(first)));
+    Desk<TypeParam> desk;
+    desk.ledger.deposit(POOR, kQuote, money(200));  // 2 at 100 and nothing more
+    desk.send(limitOrder(ANCHOR, MARKET_MAKER, Side::BUY, 99, 5));
+    desk.send(limitOrder(OPPOSITE, MARKET_MAKER, Side::SELL, 101, 5));
+    NewOrder peg = first == First::AtItsTarget
+                       ? peggedOrder(PEG, OWNER, Side::BUY, PegRef::Bid, -1, 2)
+                       : peggedOrder(PEG, first == First::Held ? OWNER : POOR, Side::BUY,
+                                     PegRef::Ask, -1, 2);
+    peg.lastLook = first == First::Held;
+    desk.send(peg);
+    if (first == First::Held)
+    {
+      desk.send(iocOrder(40, OTHER, Side::SELL, 100, 1));
+      ASSERT_EQ(desk.holdsOf(PEG).size(), 1u);
+    }
+    desk.send(peggedOrder(NEXT, RIVAL, Side::BUY, PegRef::Ask, -3, 1));
+    ASSERT_EQ(desk.find(NEXT)->price, px(98));
+
+    const Events e = desk.send(amendOf(OPPOSITE, MARKET_MAKER, 102, 5));
+    if (first == First::CannotBePaidFor)
+    {
+      EXPECT_TRUE(canceledFor(e, PEG, CancelReason::UserRequested)) << describe(e);
+    }
+    else
+    {
+      EXPECT_TRUE(about(e, PEG).empty()) << describe(e);
+    }
+    ASSERT_EQ(of<OrderModified>(e, NEXT).size(), 1u) << describe(e);
+    EXPECT_EQ(desk.find(NEXT)->price, px(99));
   }
 }
 

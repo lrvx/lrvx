@@ -605,32 +605,36 @@ TYPED_TEST(HeldSnapshot, ASnapshotWithAChangedHoldRecordIsRefused)
        { return r.takerOcoGroup != 0; }},
   };
   std::map<std::string, int> tried;
-  for (const Scene& scene : kScenes)
+  // Without terms the changed field is the only one of the record that is set.
+  for (const Terms& terms : {Terms{DUE, GROUP, STPMode::CancelNewest}, Terms{}})
   {
-    SCOPED_TRACE(scene.name);
-    Twins<TypeParam> v;
-    openHolds(v, scene, Terms{DUE, scene.canGroup ? GROUP : 0, STPMode::CancelNewest});
-    ASSERT_FALSE(this->HasFatalFailure());
-    const Records records = snapshotOf(v.live.engine).records;
-    ASSERT_FALSE(load<TypeParam>(records).refused) << "the snapshot as it was written";
-    for (size_t i = 0; i < records.size(); ++i)
+    for (const Scene& scene : kScenes)
     {
-      const RestoreHeld* held = std::get_if<RestoreHeld>(&records[i].second);
-      if (held == nullptr)
+      SCOPED_TRACE(std::string(scene.name) + (terms.due != 0 ? "" : ", no terms"));
+      Twins<TypeParam> v;
+      openHolds(v, scene, Terms{terms.due, scene.canGroup ? terms.group : 0, terms.stp});
+      ASSERT_FALSE(this->HasFatalFailure());
+      const Records records = snapshotOf(v.live.engine).records;
+      ASSERT_FALSE(load<TypeParam>(records).refused) << "the snapshot as it was written";
+      for (size_t i = 0; i < records.size(); ++i)
       {
-        continue;
-      }
-      for (const Change& change : changes)
-      {
-        if (!change.possible(*held))
+        const RestoreHeld* held = std::get_if<RestoreHeld>(&records[i].second);
+        if (held == nullptr)
         {
           continue;
         }
-        Records changed = records;
-        change.apply(std::get<RestoreHeld>(changed[i].second));
-        ++tried[change.name];
-        EXPECT_TRUE(load<TypeParam>(changed).refused)
-            << change.name << ", hold " << held->heldId;
+        for (const Change& change : changes)
+        {
+          if (!change.possible(*held))
+          {
+            continue;
+          }
+          Records changed = records;
+          change.apply(std::get<RestoreHeld>(changed[i].second));
+          ++tried[change.name];
+          EXPECT_TRUE(load<TypeParam>(changed).refused)
+              << change.name << ", hold " << held->heldId;
+        }
       }
     }
   }
