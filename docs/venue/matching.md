@@ -998,7 +998,8 @@ with `LastLookDecision{heldId, accept}`.
   stays false until nothing of the order rests or is held.
   `snapshotAccount` counts the same way, and it lists an order whose whole size is
   held: that order is off the book but still open, an IOC or market taker
-  included. `displayLeaves` is what the book shows, without the held quantity.
+  included (a market order has price zero there). `displayLeaves` is what the
+  book shows, without the held quantity.
 - **Timeout on a quiet symbol.** Hold expiry runs on every submit AND on
   `tick(nowNs)` (idempotent sweep). Under `SequencedShard`, pass
   `idleSweepIntervalNs > 0` to arm the idle sweeper: while holds are open it

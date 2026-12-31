@@ -87,7 +87,9 @@ typename MatchingEngine<Book>::AccountSnapshot MatchingEngine<Book>::snapshotAcc
       {
         offBook(h.maker, h.makerAccount, h.takerSide == Side::BUY ? Side::SELL : Side::BUY, h.price,
                 h.makerCumQtyAtHold);
-        offBook(h.taker, h.takerAccount, h.takerSide, h.takerPrice, h.takerCumQtyAtHold);
+        // A market order has no price, whatever its price field was sent with.
+        offBook(h.taker, h.takerAccount, h.takerSide,
+                h.takerType == OrderType::MARKET ? Price{} : h.takerPrice, h.takerCumQtyAtHold);
       });
   std::sort(s.openOrders.begin(), s.openOrders.end(),
             [](const OrderView& a, const OrderView& b)

@@ -176,9 +176,9 @@ inline bool isConnected(SessionRegistry& registry, uint64_t account)
 class Perimeter
 {
  public:
-  explicit Perimeter(DeliveryConfig delivery = {})
+  explicit Perimeter(DeliveryConfig delivery = {}, const SymbolConfig& config = journalConfig())
       : registry(delivery, &counters),
-        engine(journalConfig(), [this](const OutboundEvent& e)
+        engine(config, [this](const OutboundEvent& e)
                { registry.route(e); })
   {
   }
