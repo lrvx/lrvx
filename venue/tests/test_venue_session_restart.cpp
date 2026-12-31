@@ -104,6 +104,7 @@ namespace
 
 constexpr uint64_t kAccount = 1;
 const std::string kNumbers = "shard.fixsessions";
+const std::string kStart = kNumbers + ".start";
 
 bool hasNumbers(const JournalDir& dir) { return std::filesystem::exists(dir.path(kNumbers)); }
 
@@ -662,6 +663,118 @@ TEST_F(SessionNumbersFile, NumbersBeginBehindTheJournalWhenTheClockWasSetBack)
   EXPECT_GE(venue.registry.lastSeq(kAccount), static_cast<uint64_t>(ahead) / 1000);
 }
 
+// ---- where the numbers began ----
+
+namespace
+{
+
+// A run that gives account 1 `reports` numbers and crashes. The first and the
+// last of them.
+std::pair<uint64_t, uint64_t> crashAfter(const JournalDir& dir, OrderId firstOrder, int reports)
+{
+  ShardVenue<> venue(dir);
+  CapturedStderr quiet;
+  venue.start();
+  const uint64_t before = venue.registry.lastSeq(kAccount);
+  for (int i = 0; i < reports; ++i)
+  {
+    venue.submit(limit(firstOrder + static_cast<OrderId>(i), Side::BUY, 99.0, 1.0, kAccount));
+  }
+  return {before + 1, venue.registry.lastSeq(kAccount)};
+}
+
+}  // namespace
+
+// The journal is an hour ahead of the clock and its time moves by nanoseconds,
+// so neither of them tells one run from the next.
+TEST_F(SessionNumbersFile, EveryRunBeginsAboveTheOneBeforeWithTheClockSetBack)
+{
+  const int64_t ahead = wallClockNs() + int64_t{3600} * 1'000'000'000;
+  dir.write("shard", recordBytes(dir, order(1), ahead));
+  uint64_t given = 0;
+  for (OrderId run = 1; run <= 4; ++run)
+  {
+    SCOPED_TRACE("run " + std::to_string(run));
+    const auto [first, last] = crashAfter(dir, 100 * run, 10);
+    ASSERT_GE(last, first + 9);
+    EXPECT_GT(first, given) << "numbers of the run before are given again";
+    given = last;
+  }
+}
+
+// What the first run gave its numbers to never reached the disk.
+TEST_F(SessionNumbersFile, AFirstRunThatLeftAnEmptyJournalIsNotTakenForNone)
+{
+  const auto [first, last] = crashAfter(dir, 1, 5);
+  EXPECT_EQ(first, 1u);
+  FileSet files = dir.files();
+  ASSERT_EQ(files.count(kStart), 1u);
+  files["shard"].clear();
+  dir.put(files);
+  EXPECT_GT(crashAfter(dir, 1, 5).first, last + 1'000'000);
+}
+
+TEST_F(SessionNumbersFile, ABeginningThatCannotBeReadIsNoFirstRun)
+{
+  crashAfter(dir, 1, 5);
+  const std::string whole = dir.read(kStart);
+  ASSERT_FALSE(whole.empty());
+  std::vector<std::string> damaged{"", whole.substr(0, 3), whole.substr(0, whole.size() - 1),
+                                   whole + '\0'};
+  for (size_t i = 0; i < whole.size(); ++i)
+  {
+    damaged.push_back(flipped(whole, i));
+  }
+  for (size_t i = 0; i < damaged.size(); ++i)
+  {
+    SCOPED_TRACE("file " + std::to_string(i));
+    dir.put({{"shard", ""}, {kStart, damaged[i]}});
+    EXPECT_GT(crashAfter(dir, 1, 5).first, 1'000'000u);
+    EXPECT_NE(dir.read(kStart), damaged[i]) << "it is still damaged for the next start";
+  }
+}
+
+// The numbers that went on after a clean stop count from the same beginning.
+TEST_F(SessionNumbersFile, ACleanStopKeepsTheBeginning)
+{
+  const int64_t ahead = wallClockNs() + int64_t{3600} * 1'000'000'000;
+  dir.write("shard", recordBytes(dir, order(1), ahead));
+  crashAfter(dir, 100, 1);
+  std::string beginning;
+  uint64_t given = 0;
+  for (OrderId run = 2; run <= 4; ++run)
+  {
+    SCOPED_TRACE("run " + std::to_string(run));
+    ShardVenue<> venue(dir);
+    CapturedStderr quiet;
+    venue.start();
+    EXPECT_EQ(venue.sidecar->restored(), run > 2);
+    beginning = run == 2 ? dir.read(kStart) : beginning;
+    EXPECT_EQ(dir.read(kStart), beginning);
+    venue.submit(limit(100 * run, Side::BUY, 99.0, 1.0, kAccount));
+    EXPECT_GT(venue.registry.lastSeq(kAccount), given);
+    given = venue.registry.lastSeq(kAccount);
+    venue.stop();
+  }
+  std::filesystem::remove(dir.path(kNumbers));
+  EXPECT_GT(crashAfter(dir, 500, 1).first, given);
+}
+
+TEST_F(SessionNumbersFile, ABeginningThatCannotBeKeptIsAWarning)
+{
+  dir.write("shard", recordBytes(dir, order(1), dir.nextTs()));
+  std::filesystem::create_directories(dir.path(kStart) + "/taken");
+  ShardVenue<> venue(dir);
+  CapturedStderr captured;
+  venue.start();
+  const std::string err = captured.take();
+  EXPECT_TRUE(aLineHas(err, {"WARN", kStart})) << "stderr: " << err;
+  EXPECT_TRUE(aLineHas(err, {"WARN", "141=Y"})) << "stderr: " << err;
+  EXPECT_TRUE(venue.shard().ready());
+  EXPECT_GT(venue.registry.lastSeq(kAccount), 1'000'000u);
+  EXPECT_FALSE(std::filesystem::exists(dir.path(kStart) + ".tmp"));
+}
+
 // ---- the file belongs to one stop ----
 
 TEST_F(SessionNumbersFile, AFileThatCannotBeDeletedIsNotUsed)
@@ -954,7 +1067,7 @@ void expectNoFile(JournalDir& dir, Trouble&& trouble, bool stderrWorks = true)
     {
       CapturedStderr captured;
       {
-        const auto inTheWay = trouble();
+        [[maybe_unused]] const auto inTheWay = trouble();
         EXPECT_NO_THROW(venue.stopShard());
       }
       err = captured.take();
@@ -1651,8 +1764,9 @@ TEST(WithASidecar, TheJournalIsTheSameByteForByte)
     }
     return dir.files();
   };
-  const FileSet with = run(true);
+  FileSet with = run(true);
   const FileSet without = run(false);
+  EXPECT_EQ(with.erase(kStart), 1u);
   EXPECT_EQ(with.count(kNumbers), 1u);
   EXPECT_EQ(without.count(kNumbers), 0u);
   EXPECT_GE(without.size(), 4u);

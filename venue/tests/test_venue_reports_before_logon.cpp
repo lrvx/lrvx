@@ -849,6 +849,19 @@ TEST_F(BrokenConnection, AResendItWasNotSentLosesNoReport)
   EXPECT_EQ(afterTheNextLogon(), (Written{{1, 0}, {2, 1}, {3, 2}}));
 }
 
+TEST_F(BrokenConnection, WhatAClientFetchedOverADeadConnectionIsNotGone)
+{
+  registry.expect({kAccount}, sbeEncoder());
+  fill(1, 3);
+  {
+    Link sbe(registry, /*held*/ false);
+    sbe.breaks();
+    registry.resendFrom(kAccount, 1);
+    EXPECT_EQ(sbe.end(), Written{});
+  }
+  EXPECT_EQ(afterTheNextLogon(), (Written{{1, 0}, {2, 1}, {3, 2}, {4, 3}}));
+}
+
 TEST_F(BrokenConnection, WhatAClientFetchedOverAnotherProtocolIsNotSentAgain)
 {
   registry.expect({kAccount}, sbeEncoder());

@@ -355,6 +355,7 @@ TEST(BoundConnections, AttachOfAnAccountOfAConnectedBridgeReturnsNothing)
 // ---- which accounts were announced for whom ----
 
 constexpr uint64_t kOther = 3;  // logs on for itself and for accounts of the bridge
+constexpr uint64_t kFourth = 4;
 
 class AnnouncedBridge : public ::testing::Test
 {
@@ -409,6 +410,27 @@ TEST_F(AnnouncedBridge, TakesNothingFromAnotherSessionWhenItEnds)
   bridge.end();
   EXPECT_FALSE(goesToTheBridge(kExtra));
   EXPECT_EQ(other.observed(), 1);
+}
+
+TEST_F(AnnouncedBridge, KeepsAnAccountWhoseOwnSessionIsRefused)
+{
+  announce({kExtra, kFourth});
+  EXPECT_TRUE(goesToTheBridge(kExtra));
+  ASSERT_TRUE(Bound(registry, {kExtra}, late).refused()) << "it was announced with one more";
+  EXPECT_TRUE(goesToTheBridge(kExtra));
+}
+
+TEST_F(AnnouncedBridge, GetsItsAccountsBackFromASessionThatAnotherOneDisplaced)
+{
+  Bound first(registry, {kOther, kExtra}, late);
+  ASSERT_FALSE(first.refused());
+  Bound second(registry, {kFourth, kOther}, late);
+  ASSERT_FALSE(second.refused());
+  EXPECT_TRUE(first.closed());
+  first.end();
+  EXPECT_TRUE(goesToTheBridge(kExtra));
+  registry.route(fillOf(kOther, 2));
+  EXPECT_EQ(second.observed(), 1) << "it speaks for this one now";
 }
 
 TEST_F(AnnouncedBridge, KeepsOthersOffItsOwnAccountWhileItIsAway)

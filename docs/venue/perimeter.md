@@ -328,13 +328,21 @@ shard that failed, numbers that could not be written, a client still connected
 when the last shard stopped. It is also what a start on a journal that was
 shortened, replaced or continued without the sidecar amounts to.
 
+A report counts as sent once it has been handed to a connection. If that
+connection breaks before the client has read it, a client that goes on with the
+next number sees the gap and asks for a resend; one that logs on with `141=Y`
+gives the report up.
+
 What a client did not receive from before a crash it has to find out another
 way: orders and position from the venue's snapshot (`AccountSnapshotRequest`,
 the control API), not from the FIX session.
 
 The other protocols have no Logon to restart the numbers with. After a crash
 their streams begin above every number the previous run can have given, so a
-client that asks to continue from an old one gets `SnapshotRequired`.
+client that asks to continue from an old one gets `SnapshotRequired`. The new
+beginning follows the clock. `<journal>.fixsessions.start` keeps it from one
+start to the next, so that a clock set back in between does not give the same
+numbers again: leave that file beside the journal, also while the venue runs.
 
 ## Liveness and cancel-on-disconnect
 

@@ -963,14 +963,15 @@ class SequencedShard
     cuts.insert(cuts.end(), taken.lower_bound(chosen), taken.end());
 
     Journal::LoadReport newest;
-    const size_t end = readableHistory(cuts, newest);
+    bool missing = false;
+    const size_t end = readableHistory(cuts, newest, missing);
     const std::string current = historyFile(cuts[end - 1]);
 
     // Continue appending where the recovered history ends. The files are put in
     // order before the engine sees a record, so a start() that fails here can
     // be called again.
     journal_.reopen(current, Journal::OpenMode::Append);
-    historyDropped_ = end < cuts.size() || newest.tail == Journal::Tail::Corrupt;
+    historyDropped_ = missing || end < cuts.size() || newest.tail == Journal::Tail::Corrupt;
     if (historyDropped_)
     {
       setAsideDamage(cuts, end, newest);
@@ -1005,11 +1006,13 @@ class SequencedShard
     return cut == kBeforeCheckpoints ? journalPath_ : segmentPath(journalPath_, cut);
   }
 
-  // How many of these files make up a history without a hole, and what the last
-  // of those holds. A file is read here and again when it is replayed, except the
+  // How many of these files make up a history without a hole, what the last of
+  // those holds and whether it is one that should be there and is `missing`.
+  // A file is read here and again when it is replayed, except the
   // last one: nothing may be applied before all of them are known to be good,
   // and holding every file's records at once costs more than a second read.
-  size_t readableHistory(const std::vector<int64_t>& cuts, Journal::LoadReport& newest) const
+  size_t readableHistory(const std::vector<int64_t>& cuts, Journal::LoadReport& newest,
+                         bool& missing) const
   {
     for (size_t i = 0; i < cuts.size(); ++i)
     {
@@ -1017,7 +1020,7 @@ class SequencedShard
       newest = Journal::loadReported(file);
       const bool last = i + 1 == cuts.size();
       // A snapshot and nothing else is a venue restored from it.
-      const bool missing = cuts.size() > 1 && !std::filesystem::exists(file);
+      missing = cuts.size() > 1 && !std::filesystem::exists(file);
       if (!missing && (newest.tail == Journal::Tail::Intact ||
                        (last && newest.tail == Journal::Tail::Torn)))
       {

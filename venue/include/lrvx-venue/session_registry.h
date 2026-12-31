@@ -438,18 +438,13 @@ class SessionRegistry
     std::vector<std::shared_ptr<SessionWriter>> displaced;
     {
       std::lock_guard<std::mutex> lk(m_);
-      if (auto a = alias_.find(identity); a != alias_.end())
-      {
-        if (connected(a->second))
-        {
-          return nullptr;
-        }
-        alias_.erase(a);
-      }
-      if (!leaveOnly(identity, accounts))
+      const auto spokenFor = alias_.find(identity);
+      if ((spokenFor != alias_.end() && connected(spokenFor->second)) ||
+          !leaveOnly(identity, accounts))
       {
         return nullptr;
       }
+      alias_.erase(identity);
       Binding b{ownStream(identity), identity, {}};
       for (const uint64_t a : accounts)
       {
@@ -515,11 +510,14 @@ class SessionRegistry
     bound_.erase(it);
     {
       std::lock_guard<std::mutex> slk(b.stream->m);
-      if (b.stream->writer != writer)
+      if (b.stream->writer == writer)
+      {
+        release(*b.stream);
+      }
+      else if (b.stream->writer)
       {
         return;  // displaced: the accounts belong to the newer connection
       }
-      release(*b.stream);
     }
     // The borrowed accounts stay with the stream: what happens to them is kept
     // there until the session is back, unless one of them opens a session of its
@@ -531,7 +529,10 @@ class SessionRegistry
         restoreAlias(a);
       }
     }
-    restoreAlias(b.identity);
+    if (!alias_.contains(b.identity))  // or a session that speaks for it displaced this one
+    {
+      restoreAlias(b.identity);
+    }
   }
 
   // Route one outbound event to the account(s) it belongs to. Called from the
@@ -686,21 +687,18 @@ class SessionRegistry
     }
     countResend();
     Frames frames;
-    for (Logged& logged : s.log)
+    for (const Logged& logged : s.log)
     {
-      if (logged.seq >= fromSeq)
+      std::vector<uint8_t> frame;
+      if (logged.seq >= fromSeq &&
+          encodeInto(s, logged.event, logged.text, logged.seq, logged.tsNs, frame))
       {
-        std::vector<uint8_t> frame;
-        if (encodeInto(s, logged.event, logged.text, logged.seq, logged.tsNs, frame))
-        {
-          frames.push_back(std::move(frame));
-          logged.sent = true;
-        }
+        frames.push_back(std::move(frame));
       }
     }
-    if (!frames.empty())
+    if (!frames.empty() && s.writer->enqueueReplay(std::move(frames)))
     {
-      s.writer->enqueueReplay(std::move(frames));
+      markSent(s, fromSeq, s.lastSeq);
     }
     return ResendResult::Served;
   }
@@ -817,10 +815,7 @@ class SessionRegistry
                         {
                           return false;
                         }
-                        for (Logged& l : s.log)
-                        {
-                          l.sent = l.sent || (l.seq >= fromSeq && l.seq <= toSeq);
-                        }
+                        markSent(s, fromSeq, toSeq);
                         return true; });
   }
 
@@ -1105,11 +1100,13 @@ class SessionRegistry
       return entry.second == identity &&
              std::find(accounts.begin(), accounts.end(), entry.first) == accounts.end();
     };
+    // order: whether there is one at all, not which
     if (std::any_of(declared_.begin(), declared_.end(), foreign) ||
         (connected(identity) && std::any_of(alias_.begin(), alias_.end(), foreign)))
     {
       return false;
     }
+    // order: each entry is judged on its own
     std::erase_if(alias_, foreign);
     return true;
   }
@@ -1158,11 +1155,17 @@ class SessionRegistry
     {
       return false;
     }
+    markSent(s, after + 1, s.lastSeq);
+    return true;
+  }
+
+  // s.m held.
+  static void markSent(AccountStream& s, uint64_t from, uint64_t to)
+  {
     for (Logged& l : s.log)
     {
-      l.sent = l.sent || l.seq > after;
+      l.sent = l.sent || (l.seq >= from && l.seq <= to);
     }
-    return true;
   }
 
   static std::vector<Logged> slice(const AccountStream& s, uint64_t from, uint64_t to)

@@ -172,6 +172,9 @@ TEST_P(ShardHooks, AStartKnowsWhetherItGaveUpHistory)
   // Without the newest snapshot both segments are replayed.
   FileSet fromTheEarlier = whole;
   fromTheEarlier.erase(JournalDir::snapshotName(second));
+  FileSet damagedSnapshot = whole;
+  std::string& snapshot = damagedSnapshot.at(JournalDir::snapshotName(second));
+  snapshot = flipped(snapshot, Journal::kHeaderSize + 4);
 
   const auto gaveUp = [&](FileSet files, const std::string& name, const std::string& bytes)
   {
@@ -203,6 +206,7 @@ TEST_P(ShardHooks, AStartKnowsWhetherItGaveUpHistory)
   EXPECT_EQ(gaveUp(fromTheEarlier, earlier, flipped(earlierBytes, inTheFirstRecord)), yes);
   EXPECT_EQ(gaveUp(fromTheEarlier, earlier, earlierBytes.substr(0, earlierBytes.size() - 3)), yes);
   EXPECT_EQ(gaveUp(fromTheEarlier, earlier, ""), yes) << "the segment is missing";
+  EXPECT_EQ(gaveUp(damagedSnapshot, live, ""), yes) << "the segment the snapshot began is missing";
 }
 
 TEST_P(ShardHooks, RecoveryIsOverAndNothingIsServedYetWhenItIsReported)

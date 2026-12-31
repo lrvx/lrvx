@@ -103,6 +103,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -256,7 +257,9 @@ class FixSessionHost
 // names the last record of every journal it goes with, and is not used with any
 // other. Without usable numbers a FIX session begins anew (see the file
 // comment) and the other streams number above everything the previous run can
-// have given (SessionRegistry::startAfter).
+// have given (SessionRegistry::startAfter). Where they begin follows the clock,
+// and `<base>.fixsessions.start` keeps it for the next start: a clock that was
+// set back would give the same numbers again.
 //
 // Several shards behind one host and registry share one sidecar: the numbers
 // are applied when the last of them has recovered and written when the last one
@@ -264,10 +267,13 @@ class FixSessionHost
 class FixSessionSidecar
 {
  public:
-  static constexpr uint32_t kMagic = 0x32584946;  // "FIX2"
+  static constexpr uint32_t kMagic = 0x32584946;       // "FIX2"
+  static constexpr uint32_t kStartMagic = 0x31545253;  // "SRT1"
+  // More reports than one account gets between two starts.
+  static constexpr uint64_t kNumbersOfARun = 1'000'000'000;
 
   FixSessionSidecar(const std::string& journalBase, FixSessionHost& host, SessionRegistry& registry)
-      : path_(pathFor(journalBase)), host_(host), registry_(registry)
+      : path_(pathFor(journalBase)), startPath_(path_ + ".start"), host_(host), registry_(registry)
   {
   }
 
@@ -324,16 +330,32 @@ class FixSessionSidecar
       restored_ = unusable_.empty();
     }
     file_.clear();
+    if (restored_)
+    {
+      return;
+    }
     int64_t newest = 0;
     for (const Mark& m : recovered_)
     {
       newest = std::max(newest, m[1]);
     }
-    if (restored_ || (newest == 0 && unusable_.empty() && !historyDropped_))
+    const std::optional<uint64_t> previous = readStart();
+    const bool first = newest == 0 && unusable_.empty() && !historyDropped_ && !previous;
+    const uint64_t start = first ? 0
+                                 : std::max(static_cast<uint64_t>(std::max(wallClockNs(), newest)) / 1000,
+                                            previous.value_or(0) + kNumbersOfARun);
+    if (!writeStart(start))
     {
-      return;  // continued, or a venue that starts for the first time
+      std::fprintf(stderr,
+                   "lrvx-venue: WARN %s cannot be written: if the clock is set back, a later run "
+                   "may give the report numbers of this one again\n",
+                   startPath_.c_str());
     }
-    registry_.startAfter(static_cast<uint64_t>(std::max(wallClockNs(), newest)) / 1000);
+    if (first)
+    {
+      return;
+    }
+    registry_.startAfter(start);
     std::fprintf(stderr,
                  "lrvx-venue: WARN session numbers start anew, %s: a FIX client has to log on "
                  "with ResetSeqNumFlag (141=Y)\n",
@@ -369,10 +391,7 @@ class FixSessionSidecar
     {
       return;
     }
-    {
-      std::ifstream in(path_, std::ios::binary);
-      file_.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    }
+    file_ = read(path_);
     // Synced, or a power failure brings back numbers this run has moved past.
     if (!std::filesystem::remove(path_, ec) || !fileio::syncDirectory(directory()))
     {
@@ -389,20 +408,14 @@ class FixSessionSidecar
   // starts, the host's numbers, the registry's numbers, [crc32 of all before it].
   std::string apply()
   {
-    uint32_t crc = 0;
     uint32_t magic = 0;
     uint32_t shards = 0;
-    if (file_.size() < sizeof magic + sizeof shards + sizeof crc)
+    size_t left = intactBody(file_);
+    if (left < sizeof magic + sizeof shards)
     {
       return "it is damaged";
     }
-    size_t left = file_.size() - sizeof crc;
     const uint8_t* p = file_.data();
-    std::memcpy(&crc, p + left, sizeof crc);
-    if (lrvx::util::Crc32::compute(p, left) != crc)
-    {
-      return "it is damaged";
-    }
     const auto skip = [&](size_t n)
     {
       p += n;
@@ -444,10 +457,78 @@ class FixSessionSidecar
     registry_.serializeStarts(body);
     host_.serialize(body);
     registry_.serializeSeqs(body);
+    if (!save(path_, std::move(body)))
+    {
+      return false;
+    }
+    // A name lost here is a file that is not there: the next start does without.
+    (void)fileio::syncDirectory(directory());
+    return true;
+  }
+
+  // Where the numbers of the run before began, 0 when the file does not tell;
+  // nothing when there is no file. Body: [magic][u64 start][crc32].
+  std::optional<uint64_t> readStart() const
+  {
+    std::error_code ec;
+    if (!std::filesystem::exists(startPath_, ec) && !ec)
+    {
+      return std::nullopt;
+    }
+    const std::vector<uint8_t> file = read(startPath_);
+    uint32_t magic = 0;
+    uint64_t start = 0;
+    if (intactBody(file) != sizeof magic + sizeof start)
+    {
+      return 0;
+    }
+    std::memcpy(&magic, file.data(), sizeof magic);
+    std::memcpy(&start, file.data() + sizeof magic, sizeof start);
+    return magic == kStartMagic ? start : 0;
+  }
+
+  bool writeStart(uint64_t start) const
+  {
+    std::vector<uint8_t> body;
+    const uint32_t magic = kStartMagic;
+    SessionRegistry::appendBytes(body, &magic, sizeof magic);
+    SessionRegistry::appendBytes(body, &start, sizeof start);
+    return save(startPath_, std::move(body)) && fileio::syncDirectory(directory());
+  }
+
+  // Empty when it cannot be read.
+  static std::vector<uint8_t> read(const std::string& path)
+  {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    std::vector<uint8_t> file(ec ? 0 : static_cast<size_t>(size));
+    std::ifstream in(path, std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(file.data()), static_cast<std::streamsize>(file.size())))
+    {
+      file.clear();
+    }
+    return file;
+  }
+
+  // How much of a file save() wrote comes before its CRC32; 0 when it is damaged.
+  static size_t intactBody(const std::vector<uint8_t>& file)
+  {
+    uint32_t crc = 0;
+    if (file.size() < sizeof crc)
+    {
+      return 0;
+    }
+    const size_t body = file.size() - sizeof crc;
+    std::memcpy(&crc, file.data() + body, sizeof crc);
+    return lrvx::util::Crc32::compute(file.data(), body) == crc ? body : 0;
+  }
+
+  // `body` and its CRC32, whole or not at all. The caller syncs the directory.
+  static bool save(const std::string& path, std::vector<uint8_t> body)
+  {
     const uint32_t crc = lrvx::util::Crc32::compute(body.data(), body.size());
     SessionRegistry::appendBytes(body, &crc, sizeof crc);
-
-    const std::string tmp = path_ + ".tmp";
+    const std::string tmp = path + ".tmp";
     const fileio::Fd fd = fileio::openForWrite(tmp, fileio::OpenMode::Truncate);
     if (fd == fileio::kInvalidFd)
     {
@@ -458,15 +539,13 @@ class FixSessionSidecar
     std::error_code ec;
     if (written)
     {
-      std::filesystem::rename(tmp, path_, ec);
+      std::filesystem::rename(tmp, path, ec);
     }
     if (!written || ec)
     {
       std::filesystem::remove(tmp, ec);
       return false;
     }
-    // A name lost here is a file that is not there: the next start does without.
-    (void)fileio::syncDirectory(directory());
     return true;
   }
 
@@ -477,6 +556,7 @@ class FixSessionSidecar
   }
 
   const std::string path_;
+  const std::string startPath_;
   FixSessionHost& host_;
   SessionRegistry& registry_;
   mutable std::mutex m_;  // the shards of one venue may start on different threads
