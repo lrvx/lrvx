@@ -172,6 +172,45 @@ void MatchingEngine<Book>::cancelAllForAccount(uint64_t account, CancelReason re
                            ro->cumQty);
     }
   }
+  // The stops go too. One left behind fires later and trades for an account
+  // that was told it has nothing working -- after a liquidation it opens a
+  // position again.
+  for (OrderId id : stops_.idsOf(account))
+  {
+    cancelPendingStop(id, reason);
+  }
+}
+
+// Take a conditional order out before it triggers, whatever the reason, and
+// tell its owner. False if no such order is waiting.
+//
+// A waiting stop holds no reservation and has filled nothing, so its whole
+// quantity is what the cancel leaves. The owner comes from the stop book: only
+// orders that rest are in the publications index.
+template <class Book>
+bool MatchingEngine<Book>::cancelPendingStop(OrderId id, CancelReason reason)
+{
+  // Read before cancel() erases the entry.
+  const uint64_t acct = stops_.accountOf(id);
+  const uint64_t clOrd = stops_.clientOrderIdOf(id);
+  const Quantity qty = stops_.quantityOf(id);
+  if (!stops_.cancel(id))
+  {
+    return false;
+  }
+  dropStopRecords(id);
+  pub_.publishCanceled(id, reason, acct, clOrd, qty, Quantity{});
+  return true;
+}
+
+// What the engine keeps about a conditional order outside the stop book. An
+// order id is free again once its stop is gone, so a deadline or an OCO
+// membership left behind would act on whatever order takes the id next.
+template <class Book>
+void MatchingEngine<Book>::dropStopRecords(OrderId id)
+{
+  expiry_.erase(id);
+  oco_.unlink(id);
 }
 
 template <class Book>

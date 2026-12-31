@@ -144,6 +144,26 @@ void MatchingEngine<Book>::processTriggers()
   };
   while (auto agg = nextStop())
   {
+    // On to the next stop: the trades may have moved the last-price reference.
+    const auto next = [&]
+    {
+      if (!pub_.tracked(agg->id))
+      {
+        // It came to nothing or traded in full. What is held out of it by last
+        // look carries its own deadline and is still a member of its group.
+        expiry_.erase(agg->id);
+        if (!hasHoldsFor(agg->id))
+        {
+          oco_.unlink(agg->id);
+        }
+      }
+      ref = triggerReference();
+      if (ref)
+      {
+        stops_.updateTrailing(*ref);
+      }
+      return ref.has_value();
+    };
     sink_(OrderTriggered{agg->id, cfg_.id, *ref, agg->accountId});
     // Perp risk gates: a triggered stop re-enters matching HERE, not through
     // onNew, so it must run the same reduce-only cap + position-limit checks --
@@ -153,12 +173,10 @@ void MatchingEngine<Book>::processTriggers()
     if (const RejectReason r = perpRiskGate(*agg); r != RejectReason::None)
     {
       sink_(OrderRejected{agg->id, cfg_.id, r, agg->accountId, agg->clientOrderId});
-      ref = triggerReference();
-      if (!ref)
+      if (!next())
       {
         break;
       }
-      stops_.updateTrailing(*ref);
       continue;
     }
     // Reserve buying power now that the stop is a live aggressor -- else an
@@ -167,12 +185,10 @@ void MatchingEngine<Book>::processTriggers()
     if (!reserveFunds(*agg))
     {
       sink_(OrderRejected{agg->id, cfg_.id, RejectReason::InsufficientFunds, agg->accountId, agg->clientOrderId});
-      ref = triggerReference();
-      if (!ref)
+      if (!next())
       {
         break;
       }
-      stops_.updateTrailing(*ref);
       continue;
     }
     const MatchOutcome out =
@@ -195,7 +211,11 @@ void MatchingEngine<Book>::processTriggers()
       // branch: a later report on this order must not start its cumQty over
       // at 0.
       rro.cumQty = out.filled;
-      if (const RejectReason why = restOnBook(agg->side, rro); why != RejectReason::None)
+      // The open-order cap is about what rests, so it holds back the residual
+      // and not the stop: that has traded what it could already.
+      if (const RejectReason why = atOpenOrderCap(agg->accountId) ? RejectReason::TooManyOpenOrders
+                                                                  : restOnBook(agg->side, rro);
+          why != RejectReason::None)
       {
         // Same rule as the submit path: a residual the book refused is a
         // reject when the triggered order printed nothing, and a cancel once
@@ -226,12 +246,10 @@ void MatchingEngine<Book>::processTriggers()
       sink_(OrderCanceled{agg->id, cfg_.id, out.residualCancelReason, agg->accountId,
                           agg->clientOrderId, out.leaves, out.filled});
     }
-    ref = triggerReference();  // trades may have moved the last-price reference
-    if (!ref)
+    if (!next())
     {
       break;
     }
-    stops_.updateTrailing(*ref);
   }
 }
 
@@ -596,12 +614,6 @@ void MatchingEngine<Book>::onCancel(const CancelOrder& c)
   // settle through the unchecked-debit path, breaking conservation.
   rejectHoldsFor(c.id);
   const uint64_t restingAcct = ownerOf(c.id);
-  const uint64_t stopAcct = stops_.accountOf(c.id);
-  const uint64_t stopClOrd = stops_.clientOrderIdOf(c.id);
-  // Captured before stops_.cancel() below erases the entry: a pending
-  // stop never partially fills, so its full submitted quantity IS its
-  // LeavesQty on this cancel.
-  const Quantity stopQty = stops_.quantityOf(c.id);
   if (auto ro = book_.cancel(c.id))
   {
     releaseReservation(c.id);
@@ -609,17 +621,7 @@ void MatchingEngine<Book>::onCancel(const CancelOrder& c)
     sink_(OrderCanceled{c.id, c.symbol, CancelReason::UserRequested, restingAcct,
                         ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
-  else if (stops_.cancel(c.id))
-  {
-    // A pending stop holds no reservation, but it does hold an OCO
-    // membership: leaving it behind means a later trigger of the sibling
-    // looks for an order that no longer exists.
-    oco_.unlink(c.id);
-    forgetOrder(c.id);
-    sink_(OrderCanceled{c.id, c.symbol, CancelReason::UserRequested, stopAcct, stopClOrd, stopQty,
-                        Quantity{}});
-  }
-  else
+  else if (!cancelPendingStop(c.id, CancelReason::UserRequested))
   {
     sink_(CancelRejected{c.id, c.symbol, RejectReason::UnknownOrder, c.accountId, false});
   }

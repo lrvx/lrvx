@@ -212,7 +212,7 @@ struct ModifyOrder  // cancel/replace
   uint64_t accountId{0};
 };
 
-struct MassCancel  // cancel every resting order of an account (MM cancel-all)
+struct MassCancel  // cancel every order of an account, waiting stops included (MM cancel-all)
 {
   uint64_t accountId{};
   SymbolId symbol{};

@@ -465,7 +465,8 @@ profile does not allow.
   number have two groups. A leg that leaves the venue by any other door --
   refused at admission, refused by the matcher, canceled as an unfilled
   residual, expired, pulled -- leaves the group with it, so a later reuse of its
-  order id is never cancelled in its name.
+  order id is never cancelled in its name. The same goes for the deadline of a
+  GTD order.
 - **Reduce-only.** Perp orders that may only reduce a position, re-capped on
   submit, trigger, modify -- and re-measured at fill time against the position
   as it is then (see [Risk](risk.md)). The cap counts what the account already
@@ -795,6 +796,18 @@ collar on its trigger price (and, for a stop-limit or take-profit-limit, on
 its limit price) and refused with the same reasons, so a client that rounds an
 off-grid limit and resends it can treat an off-grid stop the same way.
 
+It is also held to `maxOrderQty` and `maxOrderNotional` when it is sent
+(`OrderTooLarge`), and not again when it fires: a stop refused while it waits
+can be sent again at a size that fits, one refused as it fires protects
+nothing. The notional is taken at the limit price, so a stop that fires a market
+order has none.
+
+`maxOpenOrders` counts resting orders. A stop that is waiting is not one of
+them. When it fires it trades first, and only what is left has to fit under the
+cap. If the account is at the cap, the rest does not enter the book: the stop
+ends in `OrderRejected{TooManyOpenOrders}` when it traded nothing and in
+`OrderCanceled{BookRefused}` when it traded a part.
+
 `maxOrderNotional` is measured at the symbol's own `priceScale`/`qtyScale`,
 the same arithmetic reservations, margin and fees use, so the gate means the
 same thing on every instrument. Reading the two raws under the compile-time
@@ -816,8 +829,8 @@ Before the first trade there is no reference price, so no band exists yet.
 - **Last look.** `lastLookWindowNs`: the maker holds a fill and answers with
   `LastLookDecision`. See the full lifecycle below.
 - **MMP.** `setMmp(account, qtyLimit, windowNs)`: if an account is filled
-  faster than its limit inside the window, its book is pulled and
-  `MmpTriggered` fires.
+  faster than its limit inside the window, everything it has working is
+  pulled, waiting stops included, and `MmpTriggered` fires.
 - **Mass quote.** `Quote` replaces both sides of a two-sided quote, by id: the
   engine cancels `bidId` and `askId` and re-posts them at the new prices, so a
   maker keeps one pair of ids and reuses it. It is checked before anything is
@@ -1046,7 +1059,8 @@ the order the command names.
   every order.
 
 `MassCancel` needs no such check: it selects by account rather than by id, so
-it can only ever reach the caller's own orders.
+it can only ever reach the caller's own orders. It takes all of them, the
+resting ones and the conditional ones that have not fired.
 
 ### Auctions and halts
 
@@ -1084,7 +1098,7 @@ flowchart TD
     DEDUP -->|yes| REJ[Reject]
     DEDUP -->|no| COND{conditional?}
 
-    COND -->|yes| VC[validateConditional<br/>tick / band / lot on the trigger]
+    COND -->|yes| VC[validateConditional<br/>tick / band / lot on the trigger,<br/>size limits]
     VC -->|fails| REJ
     VC -->|ok| PARK[park in the stop book]
 

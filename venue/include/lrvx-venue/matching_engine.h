@@ -283,6 +283,7 @@ class MatchingEngine
   RejectReason instrumentStateRefusal() const;
   RejectReason validateConditional(const NewOrder& o) const;
   RejectReason sizeLimitRefusal(const NewOrder& o) const;
+  bool atOpenOrderCap(uint64_t account) const;
   RejectReason priceRefusal(Price p) const;
   RejectReason validate(const NewOrder& o) const;
   RejectReason validateTerms(const NewOrder& o) const;
@@ -357,6 +358,8 @@ class MatchingEngine
   void forgetOrder(OrderId id);
   void releaseReservationPro(OrderId id, int64_t fromQtyRaw, int64_t toQtyRaw);
   void cancelAllForAccount(uint64_t account, CancelReason reason = CancelReason::UserRequested);
+  bool cancelPendingStop(OrderId id, CancelReason reason);
+  void dropStopRecords(OrderId id);
   void onMassCancel(const MassCancel& mc);
 
   // ---- two-sided market-maker quote (replace prior bid/ask) ----

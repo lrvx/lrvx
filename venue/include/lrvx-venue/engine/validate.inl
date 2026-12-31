@@ -95,7 +95,10 @@ RejectReason MatchingEngine<Book>::sizeLimitRefusal(const NewOrder& o) const
   {
     return RejectReason::OrderTooLarge;  // the account's fat-finger size
   }
-  if (acctLimits != nullptr && o.type == OrderType::LIMIT && !acctLimits->maxOrderNotional.isZero() &&
+  // A market order names no price, so it has no notional to measure -- nor
+  // does a stop that becomes one.
+  const bool priced = o.type == OrderType::LIMIT || isLimitStop(o.type);
+  if (acctLimits != nullptr && priced && !acctLimits->maxOrderNotional.isZero() &&
       static_cast<Amount>(acctLimits->maxOrderNotional.raw()) <
           notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
   {
@@ -107,13 +110,27 @@ RejectReason MatchingEngine<Book>::sizeLimitRefusal(const NewOrder& o) const
   // a number that is off by (1e8/priceScale) * (1e8/qtyScale) -- coarser
   // scales turn the fat-finger check off, finer ones reject everything.
   // Bit-identical to the old expression at the default 1e8/1e8.
-  if (o.type == OrderType::LIMIT && !cfg_.maxOrderNotional.isZero() &&
+  if (priced && !cfg_.maxOrderNotional.isZero() &&
       static_cast<Amount>(cfg_.maxOrderNotional.raw()) <
           notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
   {
     return RejectReason::OrderTooLarge;  // fat-finger notional
   }
   return RejectReason::None;
+}
+
+// The tighter of the symbol's and the account's cap on live resting orders, an
+// ingress DoS and risk gate. Once at the cap the account must cancel before it
+// can add more.
+template <class Book>
+bool MatchingEngine<Book>::atOpenOrderCap(uint64_t account) const
+{
+  uint32_t cap = cfg_.maxOpenOrders;
+  if (const auto* al = credit_.accountLimits(account); al != nullptr && al->maxOpenOrders > 0)
+  {
+    cap = cap == 0 ? al->maxOpenOrders : std::min(cap, al->maxOpenOrders);
+  }
+  return cap > 0 && pub_.accountOrderCount(account) >= cap;
 }
 
 // Whether an order may work at this price: the tick, the collar and the book's
@@ -523,24 +540,20 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
       return;
     }
+    // Asked here and not when it fires: a stop refused while it waits can be
+    // sent again at a size that fits, one refused as it fires protects nothing.
+    if (const RejectReason r = sizeLimitRefusal(o); r != RejectReason::None)
+    {
+      sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
+      return;
+    }
     committed = onStop(o);  // parked in the stop book -> committed (keep OCO link)
     return;
   }
-  // The tighter of the symbol's and the account's open-order cap.
-  uint32_t openCap = cfg_.maxOpenOrders;
-  if (const auto* al = credit_.accountLimits(o.accountId); al != nullptr && al->maxOpenOrders > 0)
+  if (atOpenOrderCap(o.accountId))
   {
-    openCap = openCap == 0 ? al->maxOpenOrders : (al->maxOpenOrders < openCap ? al->maxOpenOrders : openCap);
-  }
-  if (openCap > 0)
-  {
-    // Ingress DoS / risk gate: cap live resting orders per account. Once at
-    // the cap the account must cancel before adding more.
-    if (pub_.accountOrderCount(o.accountId) >= openCap)
-    {
-      sink_(OrderRejected{o.id, o.symbol, RejectReason::TooManyOpenOrders, o.accountId, o.clientOrderId});
-      return;
-    }
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::TooManyOpenOrders, o.accountId, o.clientOrderId});
+    return;
   }
   // Perp risk gate (reduce-only cap + position-limit check). The single
   // source of truth shared with the triggered-stop and modify paths -- see

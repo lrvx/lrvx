@@ -48,9 +48,11 @@ reproduces every mark-driven liquidation and funding payment exactly.
 
 ## Liquidation waterfall
 
-1. **Cancel the account's resting orders.** Their initial margin is the
-   account's own collateral; freeing it first means a total-equity-solvent
+1. **Cancel the account's orders.** The initial margin of the resting ones is
+   the account's own collateral; freeing it first means a total-equity-solvent
    account covers its own shortfall before the insurance fund pays anything.
+   Stops that have not fired go too, or one could open a position again in the
+   account that was just closed out.
 2. **Force-close at the mark** through the clearing pool.
 3. **Insurance fund** (the venue account) absorbs a negative-equity deficit.
 4. **ADL** claws the remainder from the most profitable opposite-side

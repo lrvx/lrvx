@@ -142,15 +142,7 @@ void MatchingEngine<Book>::cancelEntireBook(CancelReason reason)
   }
   for (OrderId id : stops_.ids())
   {
-    const uint64_t acct = stops_.accountOf(id);
-    const uint64_t clOrd = stops_.clientOrderIdOf(id);
-    // Captured before stops_.cancel() below erases the entry.
-    const Quantity stopQty = stops_.quantityOf(id);
-    if (stops_.cancel(id))
-    {
-      releaseReservation(id);
-      sink_(OrderCanceled{id, cfg_.id, reason, acct, clOrd, stopQty, Quantity{}});
-    }
+    cancelPendingStop(id, reason);
   }
 }
 

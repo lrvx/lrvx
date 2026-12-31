@@ -35,10 +35,7 @@ void MatchingEngine<Book>::expireOrders()
   {
     expiry_.erase(id);
     rejectHoldsFor(id);  // expiry removes the order: resolve holds first
-    const uint64_t stopClOrd = stops_.clientOrderIdOf(id);
-    // Captured before stops_.cancel() below erases the entry: see
-    // onCancel's identical reasoning.
-    const Quantity stopQty = stops_.quantityOf(id);
+
     if (auto ro = book_.cancel(id))  // still resting -> expire it
     {
       const uint64_t acct = ownerOf(id);
@@ -47,12 +44,9 @@ void MatchingEngine<Book>::expireOrders()
       sink_(OrderCanceled{id, cfg_.id, CancelReason::Expired, acct, ro->clientOrderId,
                           ro->leaves + ro->hidden, ro->cumQty});
     }
-    else if (stops_.cancel(id))  // never triggered -> expire the conditional
+    else
     {
-      const uint64_t acct = ownerOf(id);
-      oco_.unlink(id);
-      forgetOrder(id);
-      sink_(OrderCanceled{id, cfg_.id, CancelReason::Expired, acct, stopClOrd, stopQty, Quantity{}});
+      cancelPendingStop(id, CancelReason::Expired);  // never triggered -> expire the conditional
     }
   }
 }
@@ -198,10 +192,6 @@ void MatchingEngine<Book>::cancelOcoSibling(OrderId id)
 {
   rejectHoldsFor(id);  // the sibling leaves for good: resolve its holds first
   const uint64_t restingAcct = ownerOf(id);
-  const uint64_t stopAcct = stops_.accountOf(id);
-  const uint64_t stopClOrd = stops_.clientOrderIdOf(id);
-  // Captured before stops_.cancel() below erases the entry.
-  const Quantity stopQty = stops_.quantityOf(id);
   if (auto ro = book_.cancel(id))
   {
     releaseReservation(id);
@@ -209,10 +199,9 @@ void MatchingEngine<Book>::cancelOcoSibling(OrderId id)
     sink_(OrderCanceled{id, cfg_.id, CancelReason::OcoTriggered, restingAcct, ro->clientOrderId,
                         ro->leaves + ro->hidden, ro->cumQty});
   }
-  else if (stops_.cancel(id))
+  else
   {
-    sink_(OrderCanceled{id, cfg_.id, CancelReason::OcoTriggered, stopAcct, stopClOrd, stopQty,
-                        Quantity{}});
+    cancelPendingStop(id, CancelReason::OcoTriggered);
   }
 }
 

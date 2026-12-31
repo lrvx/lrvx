@@ -317,15 +317,15 @@ MUTATIONS: list[Mutation] = [
         why="the pre-commit price gate is gone, so an unrepresentable price is discovered only "
             "after the order has matched -- it prints, and then it is canceled, not rejected",
         file=VALIDATE,
-        old="""    // The book's own band, which the collar above knows nothing about: the
-    // collar is optional config, the ladder's geometry is not. Asked here,
-    // before the order is committed to matching, so a price the book cannot
-    // represent is refused while refusing still costs nothing -- by the time
-    // addResting sees it the order may already have printed.
-    if (!book_.canRest(o.price))
-    {
-      return RejectReason::InvalidPrice;
-    }
+        old="""  // The book's own band, which the collar above knows nothing about: the
+  // collar is optional config, the ladder's geometry is not. Asked here,
+  // before the order is committed to matching, so a price the book cannot
+  // represent is refused while refusing still costs nothing -- by the time
+  // addResting sees it the order may already have printed.
+  if (!book_.canRest(p))
+  {
+    return RejectReason::InvalidPrice;
+  }
 """,
         new="",
     ),
@@ -334,23 +334,19 @@ MUTATIONS: list[Mutation] = [
         why="an amend to a price the book has no level for is no longer refused up front: it "
             "lifts the order off the book and then cannot put it back",
         file=ORDERS,
-        old="""  // The book's own band, for the same reason submit asks: an amend to a price
-  // the book has no level for would take the order off the book and then fail
-  // to put it back. Refused here, the original order is still resting.
-  if (!book_.canRest(newPrice))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidPrice, acct, true});
-    return;
-  }
-""",
-        new="",
+        old="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None)""",
+        new="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None && book_.canRest(newPrice))""",
     ),
     # ---- the engine's re-entry paths --------------------------------------
     Mutation(
         name="triggered-stop-ignores-the-refusal",
         why="a triggered stop's residual is acked as working whatever the book answered",
         file=ORDERS,
-        old="""      if (const RejectReason why = restOnBook(agg->side, rro); why != RejectReason::None)
+        old="""      if (const RejectReason why = atOpenOrderCap(agg->accountId) ? RejectReason::TooManyOpenOrders
+                                                                  : restOnBook(agg->side, rro);
+          why != RejectReason::None)
       {
         // Same rule as the submit path: a residual the book refused is a
         // reject when the triggered order printed nothing, and a cancel once
@@ -383,19 +379,18 @@ MUTATIONS: list[Mutation] = [
         why="an amend that the book will not take back sends OrderModified for an order that "
             "is on no book: the amend already lifted it off",
         file=ORDERS,
-        old="""    if (restOnBook(side, mro) != RejectReason::None)
+        old="""    if (restOnBook(re.side, ro) != RejectReason::None)
     {
       // The amend already lifted the order off the book, so there is no
       // original left to keep: the order is gone and its owner is told so,
       // rather than being sent an OrderModified about an order on no book.
-      releaseReservationExceptHeld(m.id);
-      forgetOrder(m.id);
-      sink_(OrderCanceled{m.id, m.symbol, CancelReason::BookRefused, acct, curClientOrderId,
-                          out.leaves, curCumQty + out.filled});
-      processTriggers();
+      releaseReservationExceptHeld(re.id);
+      forgetOrder(re.id);
+      sink_(OrderCanceled{re.id, re.symbol, CancelReason::BookRefused, re.accountId,
+                          re.clientOrderId, out.leaves, filled});
       return;
     }""",
-        new="    (void)restOnBook(side, mro);",
+        new="    (void)restOnBook(re.side, ro);",
     ),
     Mutation(
         name="peg-putback-ignores-the-refusal",
@@ -524,32 +519,25 @@ MUTATIONS: list[Mutation] = [
         edits=[
             Edit(
                 file=ORDERS,
-                old="""  // The book's own band, for the same reason submit asks: an amend to a price
-  // the book has no level for would take the order off the book and then fail
-  // to put it back. Refused here, the original order is still resting.
-  if (!book_.canRest(newPrice))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidPrice, acct, true});
-    return;
-  }
-""",
-                new="",
+                old="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None)""",
+                new="""  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None && book_.canRest(newPrice))""",
             ),
             Edit(
                 file=ORDERS,
-                old="""    if (restOnBook(side, mro) != RejectReason::None)
+                old="""    if (restOnBook(re.side, ro) != RejectReason::None)
     {
       // The amend already lifted the order off the book, so there is no
       // original left to keep: the order is gone and its owner is told so,
       // rather than being sent an OrderModified about an order on no book.
-      releaseReservationExceptHeld(m.id);
-      forgetOrder(m.id);
-      sink_(OrderCanceled{m.id, m.symbol, CancelReason::BookRefused, acct, curClientOrderId,
-                          out.leaves, curCumQty + out.filled});
-      processTriggers();
+      releaseReservationExceptHeld(re.id);
+      forgetOrder(re.id);
+      sink_(OrderCanceled{re.id, re.symbol, CancelReason::BookRefused, re.accountId,
+                          re.clientOrderId, out.leaves, filled});
       return;
     }""",
-                new="    (void)restOnBook(side, mro);",
+                new="    (void)restOnBook(re.side, ro);",
             ),
         ],
     ),
