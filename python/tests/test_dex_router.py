@@ -122,6 +122,38 @@ def test_arb_profit_is_the_maximum():
         assert profit_at(a.size.wei + dx) <= a.profit.wei
 
 
+def test_arb_searches_past_a_v3_pools_current_balances():
+    # Little liquidity at the current price (2000 to 2001 USDC), a lot from 2001 to 2100:
+    # the best size is far above balances() of the v3 pool, which the search used to cap at.
+    def tick(price):
+        import math
+        return int(math.sqrt(price * 1e6 / 1e18) * 2 ** 96)
+
+    thin, deep = 10 ** 12, 10 ** 17
+    cheap = dex.UniswapV3(WETH, USDC, tick(2000), thin, fee="0.05%",
+                          ticks=[(tick(2001), deep - thin), (tick(2100), -deep)])
+    dear = dex.UniswapV2(WETH, USDC, reserves=("5000 WETH", "10_500_000 USDC"), fee="0.30%")
+    a = dex.arb(cheap, dear)
+    assert a.size.wei == 70_100_242_106, f"arb size {a.size.human} USDC, want 70100.242106"
+    assert a.profit.wei == 1_587_470_190, f"arb profit {a.profit.human} USDC, want 1587.47019"
+
+
+def test_arb_searches_past_a_v3_range_with_no_liquidity_at_the_price():
+    # Same pools, but no liquidity at the current price: the swap passes the empty range
+    # for free and continues at the next tick, so the profit is almost the same.
+    def tick(price):
+        import math
+        return int(math.sqrt(price * 1e6 / 1e18) * 2 ** 96)
+
+    deep = 10 ** 17
+    cheap = dex.UniswapV3(WETH, USDC, tick(2000), 0, fee="0.05%",
+                          ticks=[(tick(2001), deep), (tick(2100), -deep)])
+    dear = dex.UniswapV2(WETH, USDC, reserves=("5000 WETH", "10_500_000 USDC"), fee="0.30%")
+    a = dex.arb(cheap, dear)
+    assert a.size.wei == 70_099_580_993, f"arb size {a.size.human} USDC, want 70099.580993"
+    assert a.profit.wei == 1_587_469_834, f"arb profit {a.profit.human} USDC, want 1587.469834"
+
+
 def _fake_rpc(table):
     """An RPC double: table maps (method) -> result, or (method, key) for eth_call data."""
     def rpc(method, params):
@@ -337,6 +369,8 @@ if __name__ == "__main__":
                test_router_tie_keeps_the_order_of_the_pools,
                test_arb_interior_optimum_matches_clone_execution,
                test_arb_profit_is_the_maximum,
+               test_arb_searches_past_a_v3_pools_current_balances,
+               test_arb_searches_past_a_v3_range_with_no_liquidity_at_the_price,
                test_from_evm_pool_v2_and_v3,
                test_tape_from_evm_logs,
                test_tape_from_evm_logs_of_a_v3_pool,

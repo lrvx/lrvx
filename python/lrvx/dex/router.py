@@ -19,6 +19,9 @@ from typing import List, Optional, Sequence, Tuple
 
 from . import Amount, Pool, Quote, Token, _DEX_CTX
 
+# Largest input (in wei) that arb tries; far above any real pool depth.
+_MAX_SIZE_WEI = 1 << 128
+
 
 def _comparable(quotes: Sequence[Tuple[Pool, Quote]]) -> List[int]:
     """The output of each quote as an integer in one common unit.
@@ -124,11 +127,26 @@ def arb(pool_a: Pool, pool_b: Pool) -> Arb:
             return 0
         return sell._c.amount_out(si0, si1, t0_out) - x
 
-    # Upper bound: the buy pool's whole token1 reserve is past any profitable size.
-    hi = int(buy._c.balances()[bi1])
-    if hi <= 0:
+    # The profit rises to one maximum and falls, but a v3 pool's balances() only covers
+    # the liquidity at the current price, so the size can be far above it. Find the
+    # bracket by doubling instead: sizes that round to a loss do not stop the scan (only
+    # a fall past twice the best size found so far does), and a size the curve cannot
+    # price ends it. The maximum lies between half of the best and twice the best.
+    best_x, best_p = 0, 0
+    x = 1
+    while x <= _MAX_SIZE_WEI:
+        try:
+            p = profit_wei(x)
+        except ValueError:
+            break
+        if p > best_p:
+            best_x, best_p = x, p
+        elif best_x and x > 2 * best_x:
+            break
+        x *= 2
+    if best_p <= 0:
         return Arb(Amount(t1, 0), Amount(t1, 0), None)
-    lo = 0
+    lo, hi = best_x // 2, 2 * best_x
     while hi - lo > 2:
         m1 = lo + (hi - lo) // 3
         m2 = hi - (hi - lo) // 3
