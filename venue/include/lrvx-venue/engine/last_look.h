@@ -15,6 +15,7 @@
 #include "lrvx-venue/messages.h"
 
 #include "lrvx/book/resting_order.h"
+#include "lrvx/util/memory/id_map.h"
 
 #include <algorithm>
 #include <atomic>
@@ -186,22 +187,22 @@ class LastLook
 
   // Any open hold naming this order as maker or taker? An id under a live
   // hold is still live even when the order is fully out of the book.
-  bool referencesOrder(OrderId id) const { return !legs_.empty() && legs_.contains(id); }
+  bool referencesOrder(OrderId id) const { return legs_.contains(id); }
 
   // How much of this order's quantity is sitting in open holds -- the slice
   // whose reservation must survive a cancel of the rest.
   Quantity heldQtyFor(OrderId id) const
   {
-    const auto it = legs_.find(id);
-    return it == legs_.end() ? Quantity{} : it->second.asMaker + it->second.asTaker;
+    const Leg* const leg = legs_.find(id);
+    return leg == nullptr ? Quantity{} : leg->asMaker + leg->asTaker;
   }
 
   // The part of heldQtyFor that was taken off this order while it rested --
   // what the book has already counted as filled (see Held).
   Quantity heldAsMaker(OrderId id) const
   {
-    const auto it = legs_.find(id);
-    return it == legs_.end() ? Quantity{} : it->second.asMaker;
+    const Leg* const leg = legs_.find(id);
+    return leg == nullptr ? Quantity{} : leg->asMaker;
   }
 
   // Per-maker last-look conduct.
@@ -243,12 +244,11 @@ class LastLook
   OrderExecuted onFill(const OrderExecuted& x)
   {
     OrderExecuted r = x;
-    if (const auto it = legs_.find(x.id); it != legs_.end())
+    if (const Leg* const leg = legs_.find(x.id); leg != nullptr)
     {
-      const Leg leg = it->second;
-      r.leavesQty = x.leavesQty + leg.asMaker + leg.asTaker;
+      r.leavesQty = x.leavesQty + leg->asMaker + leg->asTaker;
       r.complete = false;
-      r.cumQty = x.cumQty - leg.asMaker;
+      r.cumQty = x.cumQty - leg->asMaker;
       setConfirmed(x.id, r.cumQty);
     }
     return r;
@@ -532,7 +532,13 @@ class LastLook
   void copyHoldsFrom(const LastLook& other)
   {
     held_ = other.held_;
-    legs_ = other.legs_;
+    legs_.clear();
+    // order: not observable -- sums
+    for (const auto& [hid, h] : held_)
+    {
+      (void)hid;
+      addLegs(h);
+    }
     seq_ = other.seq_;
     open_.store(held_.size(), std::memory_order_relaxed);
   }
@@ -642,21 +648,21 @@ class LastLook
 
   void removeLegs(const Held& h)
   {
-    if (auto maker = legs_.find(h.maker); --maker->second.holds == 0)
+    if (Leg& maker = *legs_.find(h.maker); --maker.holds == 0)
     {
-      legs_.erase(maker);
+      legs_.erase(h.maker);
     }
     else
     {
-      maker->second.asMaker -= h.qty;
+      maker.asMaker -= h.qty;
     }
-    if (auto taker = legs_.find(h.taker); --taker->second.holds == 0)
+    if (Leg& taker = *legs_.find(h.taker); --taker.holds == 0)
     {
-      legs_.erase(taker);
+      legs_.erase(h.taker);
     }
     else
     {
-      taker->second.asTaker -= h.qty;
+      taker.asTaker -= h.qty;
     }
   }
 
@@ -979,7 +985,7 @@ class LastLook
 
   std::unordered_map<uint64_t, Held> held_;
 
-  std::unordered_map<OrderId, Leg> legs_;
+  IdMap<Leg> legs_;
 
   uint64_t seq_{0};
 
