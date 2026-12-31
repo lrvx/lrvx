@@ -446,6 +446,68 @@ TEST(VenueDamagedHistory, ASnapshotOnItsOwnIsEnough)
   }
 }
 
+// Where one generation is kept, a snapshot and its segment are all there is, so
+// the snapshot alone is also what the loss of the segment leaves.
+TEST(VenueDamagedHistory, ASnapshotOnItsOwnIsNotEnoughWhereOneGenerationIsKept)
+{
+  JournalDir dir("damage_alone_one");
+  const ThreeFiles run(dir);
+  const FileSet whole{{run.firstSnap, run.files.at(run.firstSnap)},
+                      {run.first, run.files.at(run.first)}};
+  const FileSet alone{{run.firstSnap, run.files.at(run.firstSnap)}};
+  FileSet besideAnEmptyJournal = alone;
+  besideAnEmptyJournal["shard"] = "";
+  const auto startOn = [&](int generations, bool allowed, std::string& err, uint64_t& state)
+  {
+    CheckpointConfig keep;
+    keep.retainGenerations = generations;
+    ShardOn<> shard(dir, Sync::Off, false, keep);
+    shard->allowDamagedHistory(allowed);
+    if (!allowed)
+    {
+      err = startError<JournalDamageError>(shard);
+      return !err.empty();
+    }
+    const bool started = startsWith(shard, err);
+    state = shard.state();
+    shard->stop();
+    return started;
+  };
+  for (const int generations : {1, 0})
+  {
+    for (const FileSet& files : {alone, besideAnEmptyJournal})
+    {
+      SCOPED_TRACE(std::to_string(generations) + " kept, files " + std::to_string(files.size()));
+      dir.put(files);
+      std::string err;
+      uint64_t state = 0;
+      ASSERT_TRUE(startOn(generations, false, err, state));
+      EXPECT_NE(err.find(run.first + "' is missing"), std::string::npos) << err;
+      EXPECT_NE(err.find("allowDamagedHistory(true)"), std::string::npos) << err;
+
+      ASSERT_TRUE(startOn(generations, true, err, state));
+      EXPECT_TRUE(aLineHas(err, {"WARN", run.first, "is missing"})) << err;
+      EXPECT_EQ(state, stateAfter(run.base));
+    }
+    // It was for one start: the segment is there again.
+    CheckpointConfig keep;
+    keep.retainGenerations = generations;
+    ShardOn<> again(dir, Sync::Off, false, keep);
+    std::string err;
+    ASSERT_TRUE(startsWith(again, err));
+    EXPECT_FALSE(aLineHas(err, {"WARN"})) << err;
+    EXPECT_EQ(again.state(), stateAfter(run.base));
+  }
+  dir.put(whole);
+  CheckpointConfig keepOne;
+  keepOne.retainGenerations = 1;
+  ShardOn<> sound(dir, Sync::Off, false, keepOne);
+  std::string err;
+  ASSERT_TRUE(startsWith(sound, err));
+  EXPECT_FALSE(aLineHas(err, {"WARN"})) << err;
+  EXPECT_EQ(sound.state(), stateAfter(joined(run.base, run.one)));
+}
+
 TEST(VenueDamagedHistory, ARefusedStartCanBeRepeatedOnTheRestoredFile)
 {
   JournalDir dir("damage_repeat");

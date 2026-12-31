@@ -1008,11 +1008,12 @@ class SequencedShard
 
   // A snapshot and nothing else is a venue raised from a copy of it: there is
   // no sign of a command behind it. The pre-checkpoint journal is empty when
-  // this constructor made it.
+  // this constructor made it. Where one generation is kept, a venue that lost
+  // its only segment leaves the same files, so there it is taken for that.
   bool isOnItsOwn(const Generations& g) const
   {
     std::error_code ec;
-    return g.segments.empty() && g.snapshots.size() == 1 &&
+    return checkpointCfg_.retainGenerations > 1 && g.segments.empty() && g.snapshots.size() == 1 &&
            std::filesystem::file_size(journalPath_, ec) == 0;
   }
 

@@ -289,7 +289,9 @@ What that means per file:
   segment that is missing although its snapshot is there. The message names the
   file, the record and the byte, and no file is changed. A snapshot on its own
   is a state to start from: no other snapshot, no segment and nothing in the
-  pre-checkpoint journal.
+  pre-checkpoint journal. With `retainGenerations` at 1 it is not: a venue that
+  lost its only segment leaves the same files, so starting from a copy of a
+  snapshot takes `allowDamagedHistory(true)` there.
 
 ### Starting on a damaged journal
 
