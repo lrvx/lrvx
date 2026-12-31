@@ -131,13 +131,17 @@ inline std::optional<uint64_t> sizeOf(Fd fd)
   return static_cast<uint64_t>(st.st_size);
 }
 
-// Cuts the file to `size`. A descriptor opened in Append writes at the new end.
+// Cuts the file to `size`, and the next write goes on from there: a descriptor
+// opened in Truncate keeps its offset past the cut otherwise, and the write
+// leaves a hole.
 inline bool truncateTo(Fd fd, uint64_t size)
 {
 #if defined(_WIN32)
-  return ::_chsize_s(fd, static_cast<__int64>(size)) == 0;
+  return ::_chsize_s(fd, static_cast<__int64>(size)) == 0 &&
+         ::_lseeki64(fd, static_cast<__int64>(size), SEEK_SET) >= 0;
 #else
-  return ::ftruncate(fd, static_cast<off_t>(size)) == 0;
+  return ::ftruncate(fd, static_cast<off_t>(size)) == 0 &&
+         ::lseek(fd, static_cast<off_t>(size), SEEK_SET) >= 0;
 #endif
 }
 
@@ -159,19 +163,7 @@ inline bool truncateTo(Fd fd, uint64_t size)
 inline bool reserveFirstBlock(Fd fd)
 {
   const char zero = 0;
-  if (!writeAll(fd, &zero, 1))
-  {
-    return false;
-  }
-  if (!truncateTo(fd, 0))
-  {
-    return false;
-  }
-#if defined(_WIN32)
-  return ::_lseek(fd, 0, SEEK_SET) == 0;
-#else
-  return ::lseek(fd, 0, SEEK_SET) == 0;
-#endif
+  return writeAll(fd, &zero, 1) && truncateTo(fd, 0);
 }
 
 // Makes a rename into `dir` durable.

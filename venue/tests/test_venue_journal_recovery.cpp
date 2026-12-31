@@ -91,6 +91,9 @@ TEST(VenueJournalRead, AFileOfZeroesIsAnEmptyTornOne)
 // record's length into there are bytes behind it.
 TEST(VenueJournalRead, OneOtherByteAmongTheZeroesIsDamage)
 {
+  // Within the first 18 bytes it can be the beginning of a record that the
+  // crash cut short: an empty body between the header and the checksum.
+  constexpr size_t kEmptyRecord = 18;
   JournalDir dir("odd_byte");
   const std::string intact = recordBytes(dir, order(1), 10) + recordBytes(dir, timeTick(), 20);
   for (size_t at = 0; at < 600; ++at)
@@ -99,12 +102,37 @@ TEST(VenueJournalRead, OneOtherByteAmongTheZeroesIsDamage)
     tail[at] = 1;
     dir.write("log", intact + tail);
     const Journal::LoadReport r = Journal::loadReported(dir.path("log"));
-    ASSERT_EQ(r.tail, Tail::Corrupt) << "byte " << at;
+    ASSERT_EQ(r.tail, at < kEmptyRecord ? Tail::Torn : Tail::Corrupt) << "byte " << at;
     ASSERT_EQ(r.stopOffset, intact.size()) << "byte " << at;
     ASSERT_EQ(r.records.size(), 2u) << "byte " << at;
 
     dir.write("log", tail);
     ASSERT_THROW(Journal::loadReported(dir.path("log")), JournalFormatError) << "byte " << at;
+  }
+}
+
+// A length reaching past the end of the file is how a cut record looks, and
+// what follows a cut record is thrown away.
+TEST(VenueJournalRead, ALengthThatRottedNearTheEndIsDamage)
+{
+  JournalDir dir("odd_length");
+  const std::string first = recordBytes(dir, order(1), 10);
+  const std::string last = recordBytes(dir, timeTick(), 30);
+  for (const InboundCommand& cmd : {ladder(1000), order(2), timeTick()})
+  {
+    const std::string good = recordBytes(dir, cmd, 20);
+    for (size_t bit = 0; bit < 32; ++bit)
+    {
+      SCOPED_TRACE("tag " + std::to_string(good[9]) + ", bit " + std::to_string(bit));
+      std::string bad = good;
+      char& byte = bad[10 + bit / 8];
+      byte = static_cast<char>(byte ^ (1 << (bit % 8)));
+      dir.write("log", first + bad + last);
+      const Journal::LoadReport r = Journal::loadReported(dir.path("log"));
+      ASSERT_EQ(r.tail, Tail::Corrupt);
+      ASSERT_EQ(r.stopOffset, first.size());
+      ASSERT_EQ(r.records.size(), 1u);
+    }
   }
 }
 

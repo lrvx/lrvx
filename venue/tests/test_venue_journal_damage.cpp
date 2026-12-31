@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <set>
 #include <stdexcept>
@@ -147,12 +149,8 @@ void expectRefusedSomehow(const JournalDir& dir)
   ASSERT_EQ(dir.files(), before) << "a refused start changed the files";
 }
 
-bool isLengthByte(size_t at) { return at >= 10 && at < Journal::kHeaderSize; }
-
 }  // namespace
 
-// The length bytes are left alone: a longer length can reach past the end of
-// the file, which reads as a record cut short.
 TEST(VenueDamagedHistory, AnyDamagedByteInsideTheOnlyFileStopsTheStart)
 {
   JournalDir dir("damage_base");
@@ -172,10 +170,6 @@ TEST(VenueDamagedHistory, AnyDamagedByteInsideTheOnlyFileStopsTheStart)
     const uint64_t from = offsetOf(all, record);
     for (size_t at = 0; at < recordSize(all[record].second); ++at)
     {
-      if (isLengthByte(at))
-      {
-        continue;
-      }
       SCOPED_TRACE("record " + std::to_string(record) + ", byte " + std::to_string(at));
       dir.write("shard", flipped(good, from + at));
       ASSERT_NO_FATAL_FAILURE(expectRefused(dir, "shard", record, from));
@@ -310,6 +304,80 @@ TEST(VenueDamagedHistory, ASnapshotWithoutItsSegmentIsEnough)
   ASSERT_NO_FATAL_FAILURE(
       expectGoesOnFrom(dir, Sync::Off, joined(run.base, run.one), run.second, 0, err));
   EXPECT_EQ(dir.read(run.first), files[run.first]);
+}
+
+TEST(VenueDamagedHistory, ARefusedStartCanBeRepeatedOnTheRestoredFile)
+{
+  JournalDir dir("damage_repeat");
+  const ThreeFiles run(dir);
+  dir.put(run.files);
+  dir.write(run.second, flipped(run.files.at(run.second), offsetOf(run.two, 1) + 20));
+  uint64_t state = 0;
+  {
+    ShardOn<> shard(dir);
+    ASSERT_THROW(shard->start(), JournalDamageError);
+    ASSERT_THROW(shard->start(), JournalDamageError);
+    dir.write(run.second, run.files.at(run.second));
+    shard->start();
+    ASSERT_TRUE(shard->ready());
+    ASSERT_EQ(shard.state(), stateAfter(joined(joined(run.base, run.one), run.two)));
+    ASSERT_TRUE(shard.send(order(31)));
+    state = shard.state();
+    shard->stop();
+  }
+  ShardOn<> again(dir);
+  again->start();
+  EXPECT_EQ(again.state(), state);
+}
+
+// All that is left is a snapshot that does not validate. The shard makes the
+// file it was named for on the way in, and that empty file is not a history
+// that began and had nothing in it yet -- not at the second try either.
+TEST(VenueDamagedHistory, AnEmptyJournalDoesNotStandInForALostOne)
+{
+  JournalDir dir("damage_lost");
+  const ThreeFiles run(dir);
+  FileSet files = run.without({"shard", run.first, run.second, run.secondSnap});
+  files[run.firstSnap] = flipped(files[run.firstSnap], files[run.firstSnap].size() / 2);
+  dir.put(files);
+  for (int attempt = 0; attempt < 2; ++attempt)
+  {
+    ShardOn<> shard(dir);
+    EXPECT_THROW(shard->start(), std::runtime_error) << "attempt " << attempt;
+    EXPECT_FALSE(shard->ready());
+  }
+}
+
+TEST(VenueDamagedHistory, AFileTheSystemDoesNotHandOverIsLeftAlone)
+{
+  namespace fs = std::filesystem;
+  JournalDir dir("damage_unreadable");
+  const ThreeFiles run(dir);
+  for (const std::string& name : {run.second, run.secondSnap})
+  {
+    SCOPED_TRACE(name);
+    dir.put(run.files);
+    fs::permissions(dir.path(name), fs::perms::owner_write);
+    if (std::ifstream(dir.path(name)).good())
+    {
+      GTEST_SKIP() << "this user can read every file";
+    }
+    {
+      ShardOn<> shard(dir);
+      if (name == run.second)
+      {
+        EXPECT_NE(startError<std::runtime_error>(shard).find(name), std::string::npos);
+        EXPECT_FALSE(shard->ready());
+      }
+      else  // the generation before it has the same history
+      {
+        shard->start();
+        EXPECT_EQ(shard.state(), stateAfter(joined(joined(run.base, run.one), run.two)));
+      }
+    }
+    fs::permissions(dir.path(name), fs::perms::owner_read | fs::perms::owner_write);
+    EXPECT_EQ(dir.files(), run.files);
+  }
 }
 
 // ---- going on from the history before the damage -----------------------------

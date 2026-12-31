@@ -174,7 +174,7 @@ INSTANTIATE_TEST_SUITE_P(EveryMode, VenueBlockedAutomaticCheckpoint, everySync()
 
 // Nobody asked for this one by name: the segment grew past its limit. The
 // reason it was wanted is still there, so the next sweep asks again.
-TEST_P(VenueBlockedAutomaticCheckpoint, IsAskedForAgainByTheNextSweep)
+TEST_P(VenueBlockedAutomaticCheckpoint, IsAskedForAgainAfterAsManyRecordsMore)
 {
   withTimeLimit(
       [sync = GetParam()]
@@ -195,11 +195,19 @@ TEST_P(VenueBlockedAutomaticCheckpoint, IsAskedForAgainByTheNextSweep)
         std::filesystem::remove_all(blocked);
         ASSERT_FALSE(shard->failed());
         ASSERT_EQ(shard->checkpointPublishFailures(), 1u);
-        ASSERT_TRUE(shard.send(order(4)));
 
-        ASSERT_TRUE(shard->sweepOnce()) << "the segment is still past its limit";
+        // Not by the next sweep: a full disk would pause matching for a
+        // snapshot at every one.
+        OrderId id = 4;
+        for (; shard->journaled() < shard->effectiveMaxSegmentRecords(); ++id)
+        {
+          ASSERT_FALSE(shard->sweepOnce()) << "order " << id;
+          ASSERT_TRUE(shard.send(order(id)));
+        }
+        ASSERT_EQ(id, 7u);
+        ASSERT_TRUE(shard->sweepOnce());
         shard->flush();
-        ASSERT_TRUE(shard.send(order(5)));
+        ASSERT_TRUE(shard.send(order(id)));
         shard->stop();
         ASSERT_EQ(shard->checkpointsTaken(), 1u);
         ShardOn<> again(dir, sync);

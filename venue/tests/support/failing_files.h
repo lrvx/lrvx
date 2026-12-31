@@ -22,6 +22,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -68,6 +69,10 @@ class FileSizeCap
   {
     setrlimit(RLIMIT_FSIZE, &old_);
     std::signal(SIGXFSZ, oldHandler_);
+    // Redirected to a file past the limit, they were refused too, and a stream
+    // that has failed once drops what is printed later.
+    std::clearerr(stdout);
+    std::clearerr(stderr);
   }
   FileSizeCap(const FileSizeCap&) = delete;
   FileSizeCap& operator=(const FileSizeCap&) = delete;

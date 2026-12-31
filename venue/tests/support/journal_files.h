@@ -17,7 +17,7 @@
 #include "lrvx-venue/matching_book.h"
 #include "lrvx-venue/matching_engine.h"
 #include "lrvx-venue/sequenced_shard.h"
-#include "support/tmp_path.h"
+#include "tmp_path.h"
 
 #include <gtest/gtest.h>
 

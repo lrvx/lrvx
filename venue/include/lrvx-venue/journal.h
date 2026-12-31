@@ -696,7 +696,11 @@ class Journal
     }
     in.seekg(0, std::ios::end);
     const std::streamoff endPos = in.tellg();
-    const uint64_t fileSize = endPos > 0 ? static_cast<uint64_t>(endPos) : 0;
+    if (endPos < 0)
+    {
+      throwUnreadable(path, 0);
+    }
+    const uint64_t fileSize = static_cast<uint64_t>(endPos);
     report.fileSize = fileSize;
     in.seekg(0, std::ios::beg);
     // What a record that cannot be read says about the file, `end` being the
@@ -768,7 +772,19 @@ class Journal
           throw JournalFormatError(versionMismatchMessage(path, 0, stamp));
         }
         const uint32_t expect = expectedBodySize(frame[9]);
-        if (stamp == kRecordStamp && expect != 0 && bodySizeAccepted(frame[9], len, expect))
+        bool ours = stamp == kRecordStamp && expect != 0 && bodySizeAccepted(frame[9], len, expect);
+        // One flipped bit turns the length of a ladder into that of a deeper
+        // one. Its level count is a second witness, once the file has it.
+        if (ours && frame[9] == kQuoteLadderWireTag && left >= kHeaderSize + kQuoteLadderHeadSize)
+        {
+          frame.resize(kHeaderSize + kQuoteLadderHeadSize);
+          if (!in.read(reinterpret_cast<char*>(frame.data() + kHeaderSize), kQuoteLadderHeadSize))
+          {
+            throwUnreadable(path, off);
+          }
+          ours = quoteLadderLengthAgrees(frame.data() + kHeaderSize, len);
+        }
+        if (ours)
         {
           report.tail = Tail::Torn;
           break;
