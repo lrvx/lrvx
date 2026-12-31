@@ -2091,8 +2091,9 @@ def test_params_without_a_distance_get_that_of_the_strategy(name, kind):
 
 
 @pytest.mark.parametrize("given", [
-    NOTHING, {}, {"timeInForce": "good_til_cancelled"}, {"trailingAmount": ""}, {"trailing": True},
-    {"stopPrice": 95.0}, {"trigger_price": 95.0}], ids=str)
+    pytest.param(NOTHING, id="nothing"), {}, {"timeInForce": "good_til_cancelled"},
+    {"trailingAmount": ""}, {"trailing": True}, {"stopPrice": 95.0}, {"trigger_price": 95.0}],
+    ids=str)
 def test_a_trailing_stop_of_deribit_is_no_market_order(given):
     async def script():
         async with Session("deribit", "swap") as session:

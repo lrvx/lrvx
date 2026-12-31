@@ -2154,7 +2154,8 @@ def test_a_lost_market_stop_may_be_shown_with_the_price_it_went_out_with(
     ("htx", TAKE, None, "stopLossTakeProfit"), ("htx", TAKE_LIMIT, None, "stopLossTakeProfit"),
     ("htx", STOP, {"takeProfitPrice": 110.0}, "stopLossTakeProfit"),
     ("htx", STOP, {"triggerPrice": 90.0}, "trigger"),
-    ("htx", trail("percent"), {"callbackRate": 1.0, **FROM}, "trailing"),
+    pytest.param("htx", trail("percent"), {"callbackRate": 1.0, **FROM}, "trailing",
+                 id="htx-trailing stop-trailing"),
     ("hashkey", STOP, None, "trigger"), ("hashkey", STOP_LIMIT, None, "trigger")], ids=str)
 @pytest.mark.parametrize("cancel", ["cancel", "cancel all"])
 def test_the_exchange_is_told_where_to_look_for_the_order(exchange_id, what, params, flag, cancel):
