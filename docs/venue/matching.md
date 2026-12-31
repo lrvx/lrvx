@@ -434,11 +434,15 @@ profile does not allow.
   bid == ask and nobody could trade out of it. The reason is its own rather
   than `TickSizeViolation`: no price the client could send would help, because
   what is missing belongs to the instrument.
-- **OCO.** `ocoGroup`; a fill on one leg cancels its siblings. A leg that
-  leaves the venue by any other door -- refused at admission, refused by the
-  matcher, canceled as an unfilled residual, expired, pulled -- leaves the
-  group with it, so a later reuse of its order id is never cancelled in its
-  name.
+- **OCO.** `ocoGroup`; a fill on one leg cancels its siblings. The cancels
+  come as soon as the order that traded has finished matching, ahead of any stop
+  the new price sets off, so a price that runs through two stops of one group
+  fires one of them. Only a single order that trades through two resting legs
+  fills both. A group belongs to the account: two accounts that chose the same
+  number have two groups. A leg that leaves the venue by any other door --
+  refused at admission, refused by the matcher, canceled as an unfilled
+  residual, expired, pulled -- leaves the group with it, so a later reuse of its
+  order id is never cancelled in its name.
 - **Reduce-only.** Perp orders that may only reduce a position, re-capped on
   submit, trigger, modify -- and re-measured at fill time against the position
   as it is then (see [Risk](risk.md)). The cap counts what the account already

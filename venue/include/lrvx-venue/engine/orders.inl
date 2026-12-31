@@ -135,7 +135,14 @@ void MatchingEngine<Book>::processTriggers()
     return;
   }
   stops_.updateTrailing(*ref);
-  while (auto agg = stops_.popTriggered(*ref))
+  // The groups decided so far lose their other legs first: a stop whose sibling
+  // has filled is canceled, however far the price has gone through it.
+  const auto nextStop = [&]
+  {
+    processOco();
+    return stops_.popTriggered(*ref);
+  };
+  while (auto agg = nextStop())
   {
     sink_(OrderTriggered{agg->id, cfg_.id, *ref, agg->accountId});
     // Perp risk gates: a triggered stop re-enters matching HERE, not through
