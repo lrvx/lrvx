@@ -23,7 +23,9 @@
 
 #include <atomic>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -404,6 +406,34 @@ inline std::string flipped(std::string bytes, size_t at)
 {
   bytes[at] = static_cast<char>(bytes[at] ^ 0x5A);
   return bytes;
+}
+
+// The record with a checksum that covers whatever was done to it.
+inline std::string resigned(std::string record)
+{
+  const size_t covered = record.size() - sizeof(uint32_t);
+  const uint32_t crc =
+      util::Crc32::compute(reinterpret_cast<const uint8_t*>(record.data()), covered);
+  record.replace(covered, sizeof(crc), reinterpret_cast<const char*>(&crc), sizeof(crc));
+  return record;
+}
+
+// Two records that verify and have a length their command cannot have: a body
+// with one byte more, and a ladder of three rungs that says it has four.
+inline std::string oneByteLonger(std::string record)
+{
+  uint32_t len = 0;
+  std::memcpy(&len, record.data() + 10, sizeof(len));
+  ++len;
+  record.replace(10, sizeof(len), reinterpret_cast<const char*>(&len), sizeof(len));
+  record.insert(record.size() - sizeof(uint32_t), 1, '\0');
+  return resigned(std::move(record));
+}
+inline std::string miscountedLadder(const JournalDir& dir, OrderId idBase, int64_t ts)
+{
+  std::string record = recordBytes(dir, ladder(idBase), ts);
+  record[Journal::kHeaderSize + offsetof(QuoteLadder, levels)] = 4;
+  return resigned(std::move(record));
 }
 
 // Whether some one line of `text` has all of `words` and, once the paths are

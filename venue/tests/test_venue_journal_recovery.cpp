@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace lrvx;
@@ -132,6 +133,184 @@ TEST(VenueJournalRead, ALengthThatRottedNearTheEndIsDamage)
       ASSERT_EQ(r.tail, Tail::Corrupt);
       ASSERT_EQ(r.stopOffset, first.size());
       ASSERT_EQ(r.records.size(), 1u);
+    }
+  }
+}
+
+TEST(VenueJournalRead, AByteFarBehindTheRecordsIsDamageToo)
+{
+  JournalDir dir("far_byte");
+  const std::string intact = recordBytes(dir, order(1), 10);
+  for (const size_t n : {70'000u, 1u << 20})
+  {
+    dir.write("log", intact + zeroes(n) + "x");
+    const Journal::LoadReport r = Journal::loadReported(dir.path("log"));
+    EXPECT_EQ(r.tail, Tail::Corrupt) << n << " zero bytes before it";
+    EXPECT_EQ(r.stopOffset, intact.size());
+  }
+}
+
+// A cut record is one this build could have been writing. Anything else that
+// ends early was not cut there by a crash.
+TEST(VenueJournalRead, AShortRecordWithAHeaderNobodyWritesIsDamage)
+{
+  JournalDir dir("short_odd");
+  const std::string first = recordBytes(dir, order(1), 10);
+  const std::string cut = recordBytes(dir, order(2), 20).substr(0, 60);
+  std::string version = cut;
+  version[8] = static_cast<char>(version[8] ^ 1);
+  std::string tag = cut;
+  tag[9] = static_cast<char>(0xFE);
+  std::string emptyBody = tag.substr(0, Journal::kHeaderSize);
+  emptyBody.replace(10, 4, zeroes(4));
+  ASSERT_EQ(Journal::expectedBodySizeForTag(0xFE), 0u);
+  const std::vector<std::pair<const char*, std::string>> tails{
+      {"another version", version},
+      {"unknown command", tag},
+      {"unknown command, header only", emptyBody},
+      {"unknown command, zeroes behind it", tag.substr(0, Journal::kHeaderSize) + zeroes(20)},
+  };
+  for (const auto& [what, tail] : tails)
+  {
+    SCOPED_TRACE(what);
+    dir.write("log", first + tail);
+    const Journal::LoadReport r = Journal::loadReported(dir.path("log"));
+    EXPECT_EQ(r.tail, Tail::Corrupt);
+    EXPECT_EQ(r.stopOffset, first.size());
+    EXPECT_EQ(r.records.size(), 1u);
+    EXPECT_FALSE(r.firstRecordBad) << "the first record is sound";
+  }
+}
+
+namespace
+{
+
+// The file reads as nothing because its first record is bad: loadReported says
+// so, and loadTimed, which has no way to, throws.
+void expectFirstRecordBad(const JournalDir& dir, const std::string& bytes, Tail tail)
+{
+  dir.write("log", bytes);
+  Journal::LoadReport r;
+  ASSERT_NO_THROW(r = Journal::loadReported(dir.path("log")));
+  ASSERT_TRUE(r.records.empty());
+  ASSERT_TRUE(r.firstRecordBad);
+  ASSERT_EQ(r.tail, tail);
+  ASSERT_EQ(r.stopOffset, 0u);
+  ASSERT_EQ(r.fileSize, bytes.size());
+  ASSERT_THROW(Journal::loadTimed(dir.path("log")), JournalFormatError);
+}
+
+}  // namespace
+
+TEST(VenueJournalRead, ABadFirstRecordIsSaidWithWhatFollowsIt)
+{
+  JournalDir dir("first_bad");
+  const std::string next = recordBytes(dir, order(2), 20);
+  for (const Kind& kind : recordKinds())
+  {
+    const std::string good = recordBytes(dir, kind.cmd, 10);
+    std::vector<std::pair<std::string, std::string>> bad{
+        {"no checksum", good.substr(0, good.size() - 4) + zeroes(4)},
+        {"second half missing", good.substr(0, good.size() / 2) + zeroes(good.size() - good.size() / 2)},
+    };
+    for (size_t at = 0; at < good.size(); ++at)
+    {
+      if (at < 8 || at == 9 || at >= Journal::kHeaderSize)  // all but the version and the length
+      {
+        bad.emplace_back("byte " + std::to_string(at), flipped(good, at));
+      }
+    }
+    for (const auto& [what, record] : bad)
+    {
+      SCOPED_TRACE(std::string(kind.name) + ", " + what);
+      ASSERT_NO_FATAL_FAILURE(expectFirstRecordBad(dir, record, Tail::Torn));
+      ASSERT_NO_FATAL_FAILURE(expectFirstRecordBad(dir, record + zeroes(300), Tail::Torn));
+      ASSERT_NO_FATAL_FAILURE(expectFirstRecordBad(dir, record + next, Tail::Corrupt));
+    }
+  }
+}
+
+// With its length wrong there is no telling where the first record ends, only
+// that it is bad.
+TEST(VenueJournalRead, AFirstRecordWithARottedLengthIsNotAnEmptyHistory)
+{
+  JournalDir dir("first_length");
+  const std::string next = recordBytes(dir, order(2), 20);
+  for (const Kind& kind : recordKinds())
+  {
+    const std::string good = recordBytes(dir, kind.cmd, 10);
+    for (size_t bit = 0; bit < 32; ++bit)
+    {
+      SCOPED_TRACE(std::string(kind.name) + ", bit " + std::to_string(bit));
+      std::string bad = good;
+      char& byte = bad[10 + bit / 8];
+      byte = static_cast<char>(byte ^ (1 << (bit % 8)));
+      ASSERT_NO_FATAL_FAILURE(expectFirstRecordBad(dir, bad + next, Tail::Corrupt));
+    }
+  }
+}
+
+TEST(VenueJournalRead, AFileCutInsideItsFirstRecordIsAnEmptyHistory)
+{
+  JournalDir dir("first_cut");
+  for (const Kind& kind : recordKinds())
+  {
+    const std::string good = recordBytes(dir, kind.cmd, 10);
+    for (size_t n = 0; n < good.size(); ++n)
+    {
+      SCOPED_TRACE(std::string(kind.name) + " cut to " + std::to_string(n) + " bytes");
+      for (const std::string& bytes : {good.substr(0, n), zeroes(n)})
+      {
+        dir.write("log", bytes);
+        const Journal::LoadReport r = Journal::loadReported(dir.path("log"));
+        ASSERT_EQ(r.tail, n == 0 ? Tail::Intact : Tail::Torn);
+        ASSERT_FALSE(r.firstRecordBad);
+        ASSERT_TRUE(r.records.empty());
+        ASSERT_TRUE(Journal::loadTimed(dir.path("log")).empty());
+      }
+    }
+  }
+}
+
+TEST(VenueJournalRead, ABadFirstRecordOfAnotherVersionIsRefusedByBothReaders)
+{
+  JournalDir dir("first_foreign");
+  std::string foreign = recordBytes(dir, order(1), 10);
+  foreign[8] = static_cast<char>(foreign[8] ^ 1);
+  for (const std::string& bytes : {foreign, foreign + zeroes(300), foreign.substr(0, 60),
+                                   foreign + recordBytes(dir, order(2), 20)})
+  {
+    SCOPED_TRACE(std::to_string(bytes.size()) + " bytes");
+    dir.write("log", bytes);
+    EXPECT_THROW(Journal::loadReported(dir.path("log")), JournalFormatError);
+    EXPECT_THROW(Journal::loadTimed(dir.path("log")), JournalFormatError);
+  }
+}
+
+// Such a record is all there, so no crash cut it short.
+TEST(VenueJournalRead, ALengthItsCommandCannotHaveIsDamageAtTheEndToo)
+{
+  JournalDir dir("odd_body");
+  const std::string first = recordBytes(dir, order(1), 10);
+  std::vector<std::pair<std::string, std::string>> odd{
+      {"miscounted ladder", miscountedLadder(dir, 7000, 20)}};
+  for (const Kind& kind : recordKinds())
+  {
+    odd.emplace_back(std::string(kind.name) + ", one byte longer",
+                     oneByteLonger(recordBytes(dir, kind.cmd, 20)));
+  }
+  for (const auto& [what, record] : odd)
+  {
+    for (const std::string& behind : {std::string{}, zeroes(300), first})
+    {
+      SCOPED_TRACE(what + ", " + std::to_string(behind.size()) + " bytes behind it");
+      dir.write("log", first + record + behind);
+      const Journal::LoadReport r = Journal::loadReported(dir.path("log"));
+      ASSERT_EQ(r.tail, Tail::Corrupt);
+      ASSERT_EQ(r.stopOffset, first.size());
+      ASSERT_EQ(r.records.size(), 1u);
+      ASSERT_FALSE(r.firstRecordBad);
+      ASSERT_NO_FATAL_FAILURE(expectFirstRecordBad(dir, record + behind, Tail::Corrupt));
     }
   }
 }
@@ -328,5 +507,31 @@ TEST_P(VenueTornTail, AFileWithOnlyATornRecordIsEmptied)
   {
     SCOPED_TRACE(std::to_string(n) + " zero bytes");
     ASSERT_NO_FATAL_FAILURE(expectTailDropped(dir, run, zeroes(n)));
+  }
+}
+
+// The length of the first record reached the disk and its data did not, or not
+// all of it.
+TEST_P(VenueTornTail, AWholeFirstRecordWithAWrongChecksumIsDropped)
+{
+  JournalDir dir("torn_first_crc");
+  for (const Kind& kind : recordKinds())
+  {
+    const Run run = runEndingIn(dir, kind.cmd, true);
+    const std::string& record = run.bytes;
+    ASSERT_EQ(record.size(), recordSize(kind.cmd));
+    const size_t half = record.size() / 2;
+    const std::vector<std::pair<const char*, std::string>> tails{
+        {"no checksum", record.substr(0, record.size() - 4) + zeroes(4)},
+        {"second half missing", record.substr(0, half) + zeroes(record.size() - half)},
+        {"last byte missing", record.substr(0, record.size() - 1)},
+        {"last byte wrong", flipped(record, record.size() - 1)},
+        {"no checksum, zeroes behind", record.substr(0, record.size() - 4) + zeroes(400)},
+    };
+    for (const auto& [what, tail] : tails)
+    {
+      SCOPED_TRACE(std::string(kind.name) + ", " + what);
+      ASSERT_NO_FATAL_FAILURE(expectTailDropped(dir, run, tail));
+    }
   }
 }

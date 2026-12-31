@@ -8,7 +8,7 @@
  *
  * A checkpoint that cannot be made: the next segment cannot be opened, the
  * snapshot cannot be made durable, the hook throws. It costs a checkpoint, not
- * the shard and not a command.
+ * the shard and not a command. Only the segment it leaves has to be durable.
  */
 
 #include "support/failing_files.h"
@@ -201,7 +201,7 @@ TEST_P(VenueBlockedAutomaticCheckpoint, IsAskedForAgainAfterAsManyRecordsMore)
         OrderId id = 4;
         for (; shard->journaled() < shard->effectiveMaxSegmentRecords(); ++id)
         {
-          ASSERT_FALSE(shard->sweepOnce()) << "order " << id;
+          EXPECT_FALSE(shard->sweepOnce()) << "order " << id;
           ASSERT_TRUE(shard.send(order(id)));
         }
         ASSERT_EQ(id, 7u);
@@ -214,6 +214,70 @@ TEST_P(VenueBlockedAutomaticCheckpoint, IsAskedForAgainAfterAsManyRecordsMore)
         again->start();
         EXPECT_EQ(again.state(), shard.state());
         EXPECT_GT(again->recoveredFromSnapshotRecords(), 0u);
+      });
+}
+
+// The segment that could not be left holds three orders and a tick, and the
+// next attempt is three orders away.
+TEST_P(VenueBlockedAutomaticCheckpoint, IsAskedForAgainAfterAsManyBytesMore)
+{
+  withTimeLimit(
+      [sync = GetParam()]
+      {
+        JournalDir dir("blocked_bytes");
+        CheckpointConfig every3 = keepEverything();
+        every3.maxSegmentBytes = 3 * recordSize(order(1));
+        ShardOn<> shard(dir, sync, false, every3);
+        shard->start();
+        for (OrderId id = 1; id <= 3; ++id)
+        {
+          ASSERT_TRUE(shard.send(order(id)));
+        }
+        const std::string blocked = dir.path(JournalDir::segmentName(dir.nextTs()));
+        std::filesystem::create_directory(blocked);
+        ASSERT_TRUE(shard->sweepOnce());
+        shard->flush();
+        std::filesystem::remove_all(blocked);
+        ASSERT_EQ(shard->checkpointPublishFailures(), 1u);
+        for (OrderId id = 4; id <= 6; ++id)
+        {
+          EXPECT_FALSE(shard->sweepOnce()) << "order " << id;
+          ASSERT_TRUE(shard.send(order(id)));
+        }
+        EXPECT_TRUE(shard->sweepOnce());
+        shard->stop();
+        EXPECT_EQ(shard->checkpointsTaken(), 1u);
+      });
+}
+
+// The threshold a failure moved belongs to the segment it happened in.
+TEST_P(VenueBlockedAutomaticCheckpoint, OnceMadeStartsTheNextSegmentOnAWholeThreshold)
+{
+  withTimeLimit(
+      [sync = GetParam()]
+      {
+        JournalDir dir("blocked_threshold");
+        CheckpointConfig every3 = keepEverything();
+        every3.maxSegmentRecords = 3;
+        every3.maxSegmentBytes = 1000;
+        ShardOn<> shard(dir, sync, false, every3);
+        shard->start();
+        for (OrderId id = 1; id <= 3; ++id)
+        {
+          ASSERT_TRUE(shard.send(order(id)));
+        }
+        const std::string blocked = dir.path(JournalDir::segmentName(dir.nextTs()));
+        std::filesystem::create_directory(blocked);
+        ASSERT_TRUE(shard->sweepOnce());
+        shard->flush();
+        std::filesystem::remove_all(blocked);
+        ASSERT_EQ(shard->checkpointPublishFailures(), 1u);
+        ASSERT_GT(shard->effectiveMaxSegmentRecords(), 3u);
+        ASSERT_GT(shard->effectiveMaxSegmentBytes(), 1000u);
+        ASSERT_TRUE(shard->checkpointNow());
+        EXPECT_EQ(shard->effectiveMaxSegmentRecords(), 3u);
+        EXPECT_EQ(shard->effectiveMaxSegmentBytes(), 1000u);
+        shard->stop();
       });
 }
 
@@ -294,6 +358,89 @@ TEST(VenueCheckpoint, WhoseSnapshotCannotBeSyncedIsNotPublished)
       });
 }
 
+// Something else has the snapshot's name, so the file that was written cannot
+// take it.
+TEST(VenueCheckpoint, WhoseSnapshotCannotBeRenamedIsNotCounted)
+{
+  withTimeLimit(
+      []
+      {
+        JournalDir dir("snapshot_name");
+        ShardOn<> shard(dir);
+        shard->start();
+        ASSERT_TRUE(shard.send(order(1)));
+        const std::string snapshot = JournalDir::snapshotName(dir.nextTs());
+        std::filesystem::create_directories(dir.path(snapshot) + "/not empty");
+        const CapturedStderr err;
+        const bool made = shard->checkpointNow();
+        const std::string said = CapturedStderr::take();
+        EXPECT_FALSE(made);
+        EXPECT_EQ(shard->checkpointsTaken(), 0u);
+        EXPECT_EQ(shard->checkpointPublishFailures(), 1u);
+        EXPECT_TRUE(aLineHas(said, {"WARN", snapshot})) << said;
+        EXPECT_FALSE(std::filesystem::exists(dir.path(snapshot + ".tmp"))) << "it is left behind";
+        EXPECT_FALSE(shard->failed());
+        std::filesystem::remove_all(dir.path(snapshot));
+
+        ASSERT_TRUE(shard.send(order(2)));
+        const std::string segment = JournalDir::segmentName(dir.nextTs());
+        ASSERT_TRUE(shard->checkpointNow());
+        EXPECT_EQ(shard->checkpointsTaken(), 1u);
+        shard->stop();
+        ASSERT_NO_FATAL_FAILURE(expectRestartsSoundly(dir, Sync::Off, segment, shard));
+      });
+}
+
+// The state is copied on the shard's own thread, and whatever comes out of
+// that must not end it.
+TEST(VenueCheckpoint, WhoseCopyOfTheStateThrowsLeavesTheShardOnItsSegment)
+{
+  const std::function<void()> throws[] = {[]
+                                          { throw std::runtime_error("no memory for the copy"); },
+                                          []
+                                          { throw 7; }};
+  for (const auto& thrown : throws)
+  {
+    for (const bool ownThreads : {false, true})
+    {
+      withTimeLimit(
+          [thrown, ownThreads]
+          {
+            SCOPED_TRACE(ownThreads ? "own threads" : "stepped");
+            JournalDir dir("copy_throws");
+            CheckpointLane lane;
+            auto hooks = std::make_shared<Hooks>();
+            ShardOn<HookedBook> shard(dir, Sync::Off, ownThreads, keepEverything(),
+                                      HookedBook{hooks});
+            shard->setCheckpointLane(&lane);
+            shard->start();
+            ASSERT_TRUE(shard.send(order(1)));
+            hooks->onWalk = thrown;
+            const CapturedStderr err;
+            const bool made = shard->checkpointNow();
+            const std::string said = CapturedStderr::take();
+            hooks->onWalk = nullptr;
+            EXPECT_FALSE(made);
+            EXPECT_EQ(shard->checkpointPublishFailures(), 1u);
+            EXPECT_TRUE(aLineHas(said, {"WARN"})) << said;
+            EXPECT_FALSE(shard->failed());
+            EXPECT_FALSE(lane.busy());
+            EXPECT_EQ(dir.files().size(), 1u);
+
+            ASSERT_TRUE(shard.send(order(2)));
+            const std::string segment = JournalDir::segmentName(dir.nextTs());
+            ASSERT_TRUE(shard->checkpointNow());
+            shard->stop();
+            ASSERT_NO_FATAL_FAILURE(expectRestartsSoundly(dir, Sync::Off, segment, shard));
+          });
+      if (HasFatalFailure())
+      {
+        return;
+      }
+    }
+  }
+}
+
 TEST(VenueCheckpoint, StandsWhenItsHookThrows)
 {
   const std::function<void()> throws[] = {[]
@@ -344,10 +491,10 @@ TEST(VenueCheckpoint, StandsWhenItsHookThrows)
   }
 }
 
-// Whether the shard goes on or fails when the segment it is leaving cannot be
-// synced is its own choice. What it accepted before that is not to be lost, and
-// nobody is to be left waiting.
-TEST(VenueCheckpoint, WithTheOldSegmentUnsyncableLosesNothing)
+// The records of the segment it is leaving are perhaps not on the disk, and a
+// new segment behind them would be a history with a hole. The shard stops
+// where it is.
+TEST(VenueCheckpoint, WithTheOldSegmentUnsyncableStopsTheShard)
 {
   LRVX_SKIP_WITHOUT_POSIX_FILES();
   for (const Sync sync : {Sync::Off, Sync::Group, Sync::Full})
@@ -364,13 +511,15 @@ TEST(VenueCheckpoint, WithTheOldSegmentUnsyncableLosesNothing)
           ASSERT_TRUE(shard.send(order(1)));
           ASSERT_TRUE(shard.send(order(2)));
           UnsyncableFile bad(dir.path("shard"));
-          (void)shard->checkpointNow();
+          EXPECT_FALSE(shard->checkpointNow());
           bad.giveBack();
-          shard->stop();
+          EXPECT_TRUE(shard->failed());
+          EXPECT_EQ(shard->submit(order(3)), ShardOn<>::Shard::kSubmitRejected);
+          EXPECT_EQ(shard->checkpointsTaken(), 0u);
+          EXPECT_EQ(dir.files().size(), 1u) << "a segment or a snapshot was made";
           EXPECT_FALSE(lane.busy());
-          ShardOn<> again(dir, sync);
-          again->start();
-          ASSERT_NO_FATAL_FAILURE(expectHasAllReportedBy(again, shard));
+          shard->stop();
+          ASSERT_NO_FATAL_FAILURE(expectRestartsSoundly(dir, sync, "shard", shard, 3));
         });
   }
 }

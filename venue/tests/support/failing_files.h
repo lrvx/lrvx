@@ -127,6 +127,17 @@ inline int descriptorOf(const std::string& path)
   return -1;
 }
 
+// How many descriptors this process has open.
+inline int openDescriptors()
+{
+  int n = 0;
+  for (int fd = 0; fd < 1024; ++fd)
+  {
+    n += ::fcntl(fd, F_GETFD) >= 0 ? 1 : 0;
+  }
+  return n;
+}
+
 // Puts a pipe where a file was open: writes go through, to nowhere, and fsync
 // and ftruncate fail. giveBack() puts the file back.
 class UnsyncableFile

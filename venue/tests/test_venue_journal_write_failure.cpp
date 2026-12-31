@@ -11,19 +11,26 @@
  * reported, and a shard that has failed takes no checkpoint.
  */
 
+#include "lrvx/util/file_io.h"
 #include "support/failing_files.h"
 #include "support/journal_files.h"
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
+
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 using namespace lrvx;
 using namespace lrvx::venue;
@@ -162,7 +169,8 @@ void loseTheFile(int) { ::dup2(gOtherFd, gJournalFd); }
 #endif
 
 // Part of the record is in the file and cannot be taken out. Whatever was
-// written behind it would never be read, so nothing is.
+// written behind it would never be read, so nothing is. Another file is not
+// affected.
 TEST(VenueJournalRefused, WriteThatCannotBeUndoneIsTheLastOne)
 {
   LRVX_SKIP_WITHOUT_POSIX_FILES();
@@ -203,8 +211,90 @@ TEST(VenueJournalRefused, WriteThatCannotBeUndoneIsTheLastOne)
       EXPECT_THROW(j.append(order(3), ts), std::runtime_error);
     }
     EXPECT_EQ(dir.read("log"), stuck);
+    ASSERT_NO_THROW(j.reopen(dir.path("next"), OpenMode::Truncate));
+    EXPECT_NO_THROW(j.append(order(4), 6));
+    EXPECT_EQ(dir.commandsIn("next").size(), 1u);
   }
 #endif
+}
+
+// The pipe is full, so the write waits, and every signal ends the wait with
+// nothing written.
+TEST(VenueJournalRefused, WriteIsNotOneThatASignalInterrupts)
+{
+  LRVX_SKIP_WITHOUT_POSIX_FILES();
+#ifndef _WIN32
+  int ends[2] = {-1, -1};
+  ASSERT_EQ(::pipe(ends), 0);
+  struct sigaction handled
+  {
+  };
+  struct sigaction old
+  {
+  };
+  handled.sa_handler = [](int) {};  // and no SA_RESTART
+  ASSERT_EQ(::sigaction(SIGUSR1, &handled, &old), 0);
+  ::fcntl(ends[1], F_SETFL, O_NONBLOCK);
+  const std::string page(4096, 'x');
+  while (::write(ends[1], page.data(), page.size()) > 0)
+  {
+  }
+  while (::write(ends[1], page.data(), 1) > 0)
+  {
+  }
+  ::fcntl(ends[1], F_SETFL, 0);
+
+  std::atomic<bool> through{false};
+  bool written = false;
+  std::thread writer(
+      [&]
+      {
+        written = fileio::writeAll(ends[1], "abc", 3);
+        through = true;
+      });
+  for (int i = 0; i < 20 && !through; ++i)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ::pthread_kill(writer.native_handle(), SIGUSR1);
+  }
+  ::fcntl(ends[0], F_SETFL, O_NONBLOCK);
+  std::string read;
+  std::vector<char> chunk(65536);
+  for (bool last = false; !last;)
+  {
+    last = through;  // asked before the read, so nothing written is missed
+    for (ssize_t n = 1; n > 0;)
+    {
+      n = ::read(ends[0], chunk.data(), chunk.size());
+      read.append(chunk.data(), n > 0 ? static_cast<size_t>(n) : 0);
+    }
+    std::this_thread::yield();
+  }
+  writer.join();
+  ::sigaction(SIGUSR1, &old, nullptr);
+  ::close(ends[0]);
+  ::close(ends[1]);
+  EXPECT_TRUE(written) << "a signal was taken for a refusal";
+  EXPECT_EQ(read.substr(read.find_last_of('x') + 1), "abc");
+#endif
+}
+
+// A pipe cannot be cut.
+TEST(VenueJournalRefused, CutIsReported)
+{
+  LRVX_SKIP_WITHOUT_POSIX_FILES();
+  JournalDir dir("refused_cut");
+  Journal j(dir.path("log"));
+  j.append(order(1), 1);
+  const uint64_t one = j.bytes();
+  j.append(order(2), 2);
+  {
+    const UnsyncableFile bad(dir.path("log"));
+    EXPECT_THROW(j.cutTo(one), std::runtime_error);
+  }
+  EXPECT_EQ(dir.commandsIn("log").size(), 2u);
+  ASSERT_NO_THROW(j.cutTo(one));
+  EXPECT_EQ(dir.commandsIn("log").size(), 1u);
 }
 
 TEST(VenueJournalUnsynced, RecordIsARefusedOne)
@@ -273,6 +363,7 @@ TEST(VenueJournalReopen, ThatFailsLeavesTheJournalOnItsFile)
     EXPECT_EQ(j.count(), 3u) << "the counters are the file's, and the file is the same";
     EXPECT_EQ(j.bytes(), dir.read("log").size());
 #ifndef _WIN32
+    const int open = openDescriptors();
     bool threw = false;
     {
       const FileSizeCap full(0);
@@ -287,6 +378,7 @@ TEST(VenueJournalReopen, ThatFailsLeavesTheJournalOnItsFile)
     }
     EXPECT_TRUE(threw);
     EXPECT_FALSE(std::filesystem::exists(dir.path("next"))) << "half a file was left";
+    EXPECT_EQ(openDescriptors(), open) << "and so was its descriptor";
 #endif
     ASSERT_NO_THROW(j.append(order(4), 4));
     ASSERT_NO_THROW(j.reopen(dir.path("next"), OpenMode::Truncate));
@@ -296,6 +388,22 @@ TEST(VenueJournalReopen, ThatFailsLeavesTheJournalOnItsFile)
     EXPECT_EQ(old.tail, Tail::Intact);
     EXPECT_EQ(old.records.size(), 4u);
     EXPECT_EQ(dir.commandsIn("next").size(), 1u);
+  }
+}
+
+// Nobody can sync the old file once the journal has left it.
+TEST(VenueJournalReopen, IsRefusedWhileTheOldFileCannotBeSynced)
+{
+  LRVX_SKIP_WITHOUT_POSIX_FILES();
+  for (const Sync sync : {Sync::Off, Sync::Group, Sync::Full})
+  {
+    SCOPED_TRACE(nameOf(sync));
+    JournalDir dir("reopen_unsynced");
+    Journal j(dir.path("log"), sync);
+    j.append(order(1), 1);
+    const UnsyncableFile bad(dir.path("log"));
+    EXPECT_THROW(j.reopen(dir.path("next"), OpenMode::Truncate), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(dir.path("next")));
   }
 }
 

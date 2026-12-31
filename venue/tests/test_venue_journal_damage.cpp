@@ -13,6 +13,7 @@
  */
 
 #include "lrvx-venue/journal_window.h"
+#include "support/failing_files.h"
 #include "support/journal_files.h"
 
 #include <gtest/gtest.h>
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -137,16 +139,47 @@ void expectRefused(const JournalDir& dir, const std::string& file, uint64_t reco
   ASSERT_EQ(dir.files(), before) << "a refused start changed the files";
 }
 
-// The start is refused, whatever the reason named, and touches nothing.
-void expectRefusedSomehow(const JournalDir& dir)
+// The same for a file that is not there, `later` being the segments behind it.
+void expectRefusedWithout(const JournalDir& dir, const std::string& file, size_t later)
 {
   const FileSet before = dir.files();
   {
     ShardOn<> shard(dir);
-    EXPECT_THROW(shard->start(), std::runtime_error);
+    const CapturedStderr err;
+    std::string why = startError<JournalDamageError>(shard);
+    std::replace(why.begin(), why.end(), '\n', ' ');
     EXPECT_FALSE(shard->ready());
+    ASSERT_TRUE(aLineHas(why, {file, "is missing", "allowDamagedHistory"}, {}, {})) << why;
+    ASSERT_EQ(aLineHas(why, {"later segment"}, {later}, {dir.base()}), later > 0) << why;
   }
   ASSERT_EQ(dir.files(), before) << "a refused start changed the files";
+}
+
+// Nothing is left to start from. Asked again, and asked to go on without what
+// is damaged, the shard says the same and touches nothing.
+void expectNothingToStartFrom(const JournalDir& dir)
+{
+  const FileSet before = dir.files();
+  for (const bool allow : {false, true, false})
+  {
+    SCOPED_TRACE(allow ? "allowed" : "not allowed");
+    {
+      ShardOn<> shard(dir);
+      shard->allowDamagedHistory(allow);
+      const CapturedStderr err;
+      const std::string why = startError<std::runtime_error>(shard);
+      ASSERT_NE(why.find("pre-checkpoint journal"), std::string::npos) << why;
+      ASSERT_NE(why.find("is gone"), std::string::npos) << why;
+      ASSERT_FALSE(shard->ready());
+    }
+    FileSet after = dir.files();
+    // Without any segment the shard makes the file it was named for.
+    if (before.count("shard") == 0 && after.count("shard") != 0 && after["shard"].empty())
+    {
+      after.erase("shard");
+    }
+    ASSERT_EQ(after, before);
+  }
 }
 
 }  // namespace
@@ -256,14 +289,112 @@ TEST(VenueDamagedHistory, AFileWhoseFirstRecordIsDamagedStopsTheStart)
 {
   JournalDir dir("damage_first");
   const ThreeFiles run(dir);
-  FileSet files = run.files;
-  files[run.second] = flipped(files[run.second], Journal::kHeaderSize + 3);
-  dir.put(files);
-  ASSERT_NO_FATAL_FAILURE(expectRefusedSomehow(dir));
-  files = run.without({run.firstSnap, run.secondSnap});
-  files["shard"] = flipped(files["shard"], Journal::kHeaderSize + 3);
-  dir.put(files);
-  ASSERT_NO_FATAL_FAILURE(expectRefusedSomehow(dir));
+  FileSet newVenue{{"shard", run.files.at("shard")}};
+  struct Case
+  {
+    const char* what;
+    FileSet files;
+    std::string file;
+    TimedCommands history;  // what there is without the file
+  };
+  const std::vector<Case> cases{
+      {"segment behind its snapshot", run.files, run.second, joined(run.base, run.one)},
+      {"the only file", newVenue, "shard", {}},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.what);
+    FileSet files = c.files;
+    const std::string bad = flipped(files[c.file], Journal::kHeaderSize + 3);
+    files[c.file] = bad;
+    dir.put(files);
+    ASSERT_NO_FATAL_FAILURE(expectRefused(dir, c.file, 0, 0));
+    std::string err;
+    ASSERT_NO_FATAL_FAILURE(expectGoesOnFrom(dir, Sync::Off, c.history, c.file, 0, err, true));
+    EXPECT_EQ(dir.read(c.file + ".damaged"), bad) << "the damaged file is not kept whole";
+  }
+}
+
+// It verifies, so it is what was written, and no crash cut it short.
+TEST(VenueDamagedHistory, ALastRecordOfAnImpossibleLengthIsNotCutOff)
+{
+  JournalDir dir("damage_length");
+  const ThreeFiles run(dir);
+  const FileSet newVenue{{"shard", run.files.at("shard")}};
+  for (const std::string& bad : {miscountedLadder(dir, 7000, dir.nextTs()),
+                                 oneByteLonger(recordBytes(dir, order(77), dir.nextTs()))})
+  {
+    SCOPED_TRACE(std::to_string(bad.size()) + " bytes");
+    FileSet files = run.files;
+    files[run.second] += bad;
+    dir.put(files);
+    ASSERT_NO_FATAL_FAILURE(
+        expectRefused(dir, run.second, run.two.size(), run.files.at(run.second).size()));
+    files = newVenue;
+    files["shard"] += bad;
+    dir.put(files);
+    ASSERT_NO_FATAL_FAILURE(
+        expectRefused(dir, "shard", run.base.size(), run.files.at("shard").size()));
+  }
+}
+
+// A checkpoint makes the segment before the snapshot, so a snapshot of which
+// there is no segment has lost it.
+TEST(VenueDamagedHistory, AMissingSegmentStopsTheStart)
+{
+  JournalDir dir("damage_missing");
+  const ThreeFiles run(dir);
+  FileSet badSecond = run.files;
+  badSecond[run.secondSnap] = flipped(badSecond[run.secondSnap], 40);
+  FileSet badBoth = badSecond;
+  badBoth[run.firstSnap] = flipped(badBoth[run.firstSnap], 40);
+  const auto lacking = [](FileSet files, const std::string& name)
+  {
+    files.erase(name);
+    return files;
+  };
+  struct Case
+  {
+    const char* what;
+    FileSet files;
+    std::string missing;
+    TimedCommands history;           // up to where it is missing
+    std::vector<std::string> later;  // the files after it
+  };
+  const TimedCommands two = joined(run.base, run.one);
+  const std::vector<Case> cases{
+      {"of the snapshot in use", run.without({run.first, run.secondSnap}), run.first, run.base, {run.second}},
+      {"of the snapshot in use, the later snapshot damaged", lacking(badSecond, run.first), run.first, run.base, {run.second, run.secondSnap}},
+      {"of a damaged later snapshot", lacking(badSecond, run.second), run.second, two, {}},
+      {"no snapshot valid", lacking(badBoth, run.first), run.first, run.base, {run.second, run.secondSnap}},
+      {"no snapshot valid, the last segment", lacking(badBoth, run.second), run.second, two, {}},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.what);
+    dir.put(c.files);
+    ASSERT_NO_FATAL_FAILURE(expectRefusedWithout(dir, c.missing, c.later.empty() ? 0 : 1));
+
+    std::string err;
+    {
+      ShardOn<> shard(dir);
+      shard->allowDamagedHistory(true);
+      ASSERT_TRUE(startsWith(shard, err));
+      EXPECT_EQ(shard.state(), stateAfter(c.history));
+      shard->stop();
+    }
+    EXPECT_TRUE(aLineHas(err, {"WARN", c.missing, "is missing"})) << err;
+    FileSet expected = c.files;
+    expected[c.missing] = "";  // made anew, for what comes next
+    for (const std::string& name : c.later)
+    {
+      EXPECT_TRUE(aLineHas(err, {"WARN", name + ".damaged"})) << err;
+      expected[name + ".damaged"] = c.files.at(name);
+      expected.erase(name);
+    }
+    ASSERT_EQ(dir.files(), expected);
+    ASSERT_NO_FATAL_FAILURE(expectGoesOnFrom(dir, Sync::Off, c.history, c.missing, 0, err));
+  }
 }
 
 TEST(VenueDamagedHistory, DamageBehindAValidSnapshotIsNotInTheWay)
@@ -345,6 +476,76 @@ TEST(VenueDamagedHistory, AnEmptyJournalDoesNotStandInForALostOne)
     ShardOn<> shard(dir);
     EXPECT_THROW(shard->start(), std::runtime_error) << "attempt " << attempt;
     EXPECT_FALSE(shard->ready());
+  }
+}
+
+// What is left of the first file has not one record in it. The history began
+// there, so what comes later cannot stand for it.
+TEST(VenueDamagedHistory, AFirstFileWithoutARecordIsALostOne)
+{
+  JournalDir dir("damage_stub");
+  const ThreeFiles run(dir);
+  const std::string base = run.files.at("shard");
+  const size_t record = recordSize(run.base.front().second);
+  FileSet snapshotOnly{{run.firstSnap, flipped(run.files.at(run.firstSnap), 40)}};
+  FileSet segmentsOnly = run.without({"shard", run.firstSnap, run.secondSnap});
+  FileSet both = run.without({"shard"});
+  both[run.firstSnap] = snapshotOnly[run.firstSnap];
+  both[run.secondSnap] = flipped(both[run.secondSnap], 40);
+
+  std::vector<std::pair<std::string, std::string>> stubs{
+      {"empty", ""},
+      {"first record without its checksum", base.substr(0, record - 4) + zeroes(4)},
+      {"first record damaged, whole ones behind", flipped(base, Journal::kHeaderSize + 3)},
+      {"zeroes", zeroes(1)},
+      {"a page of zeroes", zeroes(4096)},
+  };
+  for (size_t n = 1; n < record; ++n)
+  {
+    stubs.emplace_back("cut to " + std::to_string(n) + " bytes", base.substr(0, n));
+  }
+  for (const auto& [with, rest] : {std::pair<const char*, FileSet>{"a bad snapshot", snapshotOnly},
+                                   {"segments", segmentsOnly},
+                                   {"both", both}})
+  {
+    SCOPED_TRACE(with);
+    dir.put(rest);
+    ASSERT_NO_FATAL_FAILURE(expectNothingToStartFrom(dir));
+    for (const auto& [what, bytes] : stubs)
+    {
+      SCOPED_TRACE(what);
+      FileSet files = rest;
+      files["shard"] = bytes;
+      dir.put(files);
+      ASSERT_NO_FATAL_FAILURE(expectNothingToStartFrom(dir));
+    }
+  }
+}
+
+// The files can be an older copy the second time, so nothing of the first
+// attempt may be left in the engine.
+TEST(VenueDamagedHistory, ARefusedStartAppliesNothing)
+{
+  JournalDir dir("damage_applied");
+  const ThreeFiles run(dir);
+  const std::string bad = flipped(run.files.at(run.second), offsetOf(run.two, 1) + 20);
+  FileSet behindSnapshot = run.without({"shard", run.first, run.firstSnap});
+  behindSnapshot[run.second] = bad;
+  FileSet fromTheStart = run.without({run.firstSnap, run.secondSnap});
+  fromTheStart[run.second] = bad;
+  for (const auto& [what, files] : {std::pair<const char*, FileSet>{"snapshot", behindSnapshot},
+                                    {"whole files before the damage", fromTheStart}})
+  {
+    SCOPED_TRACE(what);
+    dir.put(files);
+    ShardOn<> shard(dir);
+    ASSERT_NE(startError<JournalDamageError>(shard), "");
+    // The segment stays, empty: the shard has it open, and Windows does not
+    // delete a file that is.
+    dir.put({{"shard", run.files.at("shard")}, {run.second, ""}});
+    shard->start();
+    EXPECT_EQ(shard.state(), stateAfter(run.base));
+    EXPECT_EQ(shard->recoveredCommands(), run.base.size());
   }
 }
 
@@ -482,6 +683,46 @@ TEST(VenueAllowDamagedHistory, FilesAfterTheDamageArePutAside)
   }
 }
 
+// The damage is cut out last. With a later segment still in its place and the
+// damage gone, the next start would replay a history with a hole.
+TEST(VenueAllowDamagedHistory, ALaterFileThatCannotBeRenamedLeavesTheDamageInPlace)
+{
+  LRVX_SKIP_WITHOUT_POSIX_FILES();
+  JournalDir dir("allow_rename");
+  const ThreeFiles run(dir);
+  // ".damaged" makes the segment's name longer than a name can be, and not the
+  // first file's.
+  constexpr size_t kLongestName = 255;
+  const std::string suffix = run.second.substr(std::string("shard").size());
+  const std::string base(kLongestName - suffix.size() - std::string(".damaged").size() + 1, 'b');
+  const FileSet files{{base, flipped(run.files.at("shard"), offsetOf(run.base, 2) + 20)},
+                      {base + run.first.substr(5), run.files.at(run.first)},
+                      {base + suffix, run.files.at(run.second)}};
+  dir.put(files);
+  if (dir.files() != files)
+  {
+    GTEST_SKIP() << "no names of " << kLongestName << " bytes here";
+  }
+  using Shard = ShardOn<>::Shard;
+  for (const bool allow : {true, false, true})
+  {
+    SCOPED_TRACE(allow ? "allowed" : "not allowed");
+    const auto shard = std::make_unique<Shard>(journalConfig(), dir.path(base), MatchingBook{},
+                                               Sync::Off, dir.clock(), 0, keepEverything());
+    shard->allowDamagedHistory(allow);
+    if (allow)
+    {
+      EXPECT_THROW(shard->start(), std::runtime_error);
+    }
+    else
+    {
+      EXPECT_THROW(shard->start(), JournalDamageError);
+    }
+    EXPECT_FALSE(shard->ready());
+    ASSERT_EQ(dir.files(), files);
+  }
+}
+
 TEST(VenueAllowDamagedHistory, EarlierDamagedFilesAreNotOverwritten)
 {
   JournalDir dir("allow_taken");
@@ -591,19 +832,15 @@ TEST(VenueAllowDamagedHistory, DoesNotCutAFileInAnotherFormat)
 {
   JournalDir dir("allow_foreign");
   const ThreeFiles run(dir);
-  const auto resigned = [](std::string record, size_t at, uint8_t value)
+  const auto with = [](std::string record, size_t at, uint8_t value)
   {
     record[at] = static_cast<char>(value);
-    const size_t covered = record.size() - sizeof(uint32_t);
-    const uint32_t crc =
-        util::Crc32::compute(reinterpret_cast<const uint8_t*>(record.data()), covered);
-    record.replace(covered, sizeof(crc), reinterpret_cast<const char*>(&crc), sizeof(crc));
-    return record;
+    return resigned(record);
   };
   const std::string record = recordBytes(dir, order(77), dir.nextTs());
   const std::vector<std::pair<const char*, std::string>> foreign{
-      {"another version", resigned(record, 8, kVersionedMark | (kRecordVersion - 2))},
-      {"unknown command", resigned(record, 9, 0xFE)},
+      {"another version", with(record, 8, kVersionedMark | (kRecordVersion - 2))},
+      {"unknown command", with(record, 9, 0xFE)},
   };
   ASSERT_EQ(Journal::expectedBodySizeForTag(0xFE), 0u);
   for (const auto& [what, bytes] : foreign)
@@ -707,6 +944,8 @@ TEST(VenueWindowOnDamagedFiles, OnlyTheLastSegmentMayBeCutShort)
   dir.write(run.second, run.files.at(run.second).substr(0, secondAt));
   const WindowResult shorter = windowOf(dir, run.firstSnap, names);
   ASSERT_EQ(shorter.recordsReplayed + 1, whole.recordsReplayed);
+  EXPECT_EQ(whole.tornTail, "");
+  EXPECT_EQ(shorter.tornTail, "") << "it ends on a whole record";
 
   for (size_t n = 1; n < recordSize(run.one.back().second); ++n)
   {
@@ -733,6 +972,8 @@ TEST(VenueWindowOnDamagedFiles, OnlyTheLastSegmentMayBeCutShort)
     ASSERT_NO_THROW(got = windowOf(dir, run.firstSnap, names));
     EXPECT_EQ(got.recordsReplayed, shorter.recordsReplayed);
     EXPECT_EQ(got.streamDigest, shorter.streamDigest);
+    EXPECT_TRUE(aLineHas(got.tornTail, {run.second}, {4, secondAt, tail.size()}, {dir.base()}))
+        << "not said where the last segment ends: " << got.tornTail;
     ASSERT_EQ(dir.read(run.second), bytes) << "a reader changed the file";
   }
 }
@@ -753,5 +994,36 @@ TEST(VenueWindowOnDamagedFiles, ASnapshotWithoutItsLastRecordIsAnError)
       dir.write(run.firstSnap, good.substr(0, offsetOf(records, n) + more));
       EXPECT_THROW(windowOf(dir, run.firstSnap, {run.first, run.second}), JournalDamageError);
     }
+  }
+}
+
+// An empty answer for a mistyped name would read as "nothing happened".
+TEST(VenueWindowOnDamagedFiles, AFileThatIsNotThereIsAnError)
+{
+  JournalDir dir("window_missing");
+  const ThreeFiles run(dir);
+  struct Case
+  {
+    std::string snapshot;
+    std::vector<std::string> segments;
+  };
+  const std::vector<Case> cases{{"nothing", {run.first, run.second}},
+                                {"nothing", {}},
+                                {run.firstSnap, {"nothing", run.second}},
+                                {run.firstSnap, {run.first, "nothing"}},
+                                {"", {"nothing"}}};
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE("snapshot '" + c.snapshot + "', segments " + std::to_string(c.segments.size()));
+    std::string why;
+    try
+    {
+      windowOf(dir, c.snapshot, c.segments);
+    }
+    catch (const std::runtime_error& e)
+    {
+      why = e.what();
+    }
+    EXPECT_TRUE(aLineHas(why, {dir.path("nothing"), "does not exist"})) << why;
   }
 }
