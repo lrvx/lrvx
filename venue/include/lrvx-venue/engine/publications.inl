@@ -272,10 +272,8 @@ void MatchingEngine<Book>::cancelSession(uint32_t session)
 {
   // The holds first, all of them, as cancelAllForAccount does: a refused hold
   // puts back what the pass below has to cancel.
-  for (OrderId id : sessions_.ordersOf(session))
-  {
-    rejectHoldsFor(id);
-  }
+  lastLook_.rejectForOrders(lastLookHost_, [&](OrderId id)
+                            { return sessions_.belongs(id, session); });
   for (OrderId id : sessions_.ordersOf(session))
   {
     if (auto ro = book_.cancel(id))

@@ -506,6 +506,22 @@ class LastLook
     rejectAllOf(host, due);
   }
 
+  // The same for the orders `among` says yes to.
+  template <LastLookHost Host, class Among>
+  void rejectForOrders(Host& host, const Among& among)
+  {
+    std::vector<uint64_t> due;
+    // order: the due holds are id-sorted below, before any is resolved
+    for (const auto& [hid, h] : held_)
+    {
+      if (among(h.maker) || among(h.taker))
+      {
+        due.push_back(hid);
+      }
+    }
+    rejectAllOf(host, due);
+  }
+
   template <LastLookHost Host>
   void rejectAll(Host& host)
   {

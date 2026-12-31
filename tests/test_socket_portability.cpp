@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -266,6 +267,51 @@ TEST(Socket, PollWriteWaitsUntilThePeerMakesRoom)
   closeSocket(accepted);
   closeSocket(client);
   closeSocket(server);
+}
+
+// A server does this to a connection whose client says nothing more and reads
+// nothing: the thread that writes to it has to come back.
+TEST(Socket, ShutdownFreesABlockedSendAlsoAfterThePeerClosedItsHalf)
+{
+  for (const bool peerHasClosedItsHalf : {false, true})
+  {
+    SCOPED_TRACE(peerHasClosedItsHalf);
+    Handle server = kInvalid;
+    const uint16_t port = listenLoopback(server);
+    Handle client = connectLoopback(port);
+    Handle accepted = acceptWithin(server, 2000);
+    ASSERT_TRUE(valid(accepted));
+    ASSERT_TRUE(suppressSigPipe(accepted));
+
+    std::promise<void> ended;
+    std::thread writer([&]
+                       {
+                         const std::string chunk(65536, 'x');
+                         while (sendNoSignal(accepted, chunk.data(), chunk.size()) > 0)
+                         {
+                         }
+                         ended.set_value(); });
+    std::future<void> end = ended.get_future();
+    EXPECT_EQ(end.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout);
+
+    if (peerHasClosedItsHalf)
+    {
+#if defined(_WIN32)
+      ASSERT_EQ(::shutdown(client, SD_SEND), 0);
+#else
+      ASSERT_EQ(::shutdown(client, SHUT_WR), 0);
+#endif
+      char byte = 0;
+      ASSERT_EQ(receive(accepted, &byte, 1), 0);  // the news has arrived
+    }
+    shutdownBoth(accepted);
+    EXPECT_EQ(end.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    closeSocket(client);  // frees the writer if the shutdown has not
+    writer.join();
+    closeSocket(accepted);
+    closeSocket(server);
+  }
 }
 
 TEST(Socket, AddressParsingAcceptsWhatItShouldAndRefusesWhatItShouldNot)

@@ -174,7 +174,8 @@ inline void closeSocket(Handle h) noexcept
 #endif
 }
 
-// Both directions. The constant differs; the meaning does not.
+// Both directions, whatever the peer has closed already: a call that waits in
+// send() or recv() on this socket returns.
 inline void shutdownBoth(Handle h) noexcept
 {
   if (!valid(h))
@@ -184,7 +185,12 @@ inline void shutdownBoth(Handle h) noexcept
 #if defined(_WIN32)
   ::shutdown(h, SD_BOTH);
 #else
-  ::shutdown(h, SHUT_RDWR);
+  // macOS refuses the pair as a whole when the peer has closed its half, and a
+  // blocked send() would stay where it is.
+  if (::shutdown(h, SHUT_RDWR) != 0)
+  {
+    ::shutdown(h, SHUT_WR);
+  }
 #endif
 }
 

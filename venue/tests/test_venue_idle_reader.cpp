@@ -57,7 +57,8 @@ TEST(VenueIdleReader, AClientThatOnlySendsIsDisconnected)
                           return venue.tape.size() >= 4; },
                         IDLE + AT_ONCE));
     EXPECT_GE(Clock::now() - from, IDLE - Millis(100)) << "it had the whole timeout to read";
-    EXPECT_EQ(venue.counters.slowConsumerDisconnects.load(), 0u);
+    EXPECT_EQ(venue.counters.slowConsumerDisconnects.load(), 1u);
+    EXPECT_EQ(venue.counters.idleDisconnects.load(), 0u) << "it was never silent";
     EXPECT_TRUE(venue.tape.has("end of A on 1"));
     EXPECT_TRUE(venue.tape.has("end of A on 3")); });
 }

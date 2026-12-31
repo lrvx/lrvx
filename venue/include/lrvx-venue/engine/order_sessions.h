@@ -63,6 +63,13 @@ class OrderSessions
 
   bool empty() const noexcept { return byOrder_.empty(); }
 
+  // Whether the end of `session` takes this order down.
+  bool belongs(OrderId id, uint32_t session) const
+  {
+    const uint32_t own = of(id);
+    return own != 0 && (session == kEverySession || own == session);
+  }
+
   // Ascending: their cancels are published in this order.
   std::vector<OrderId> ordersOf(uint32_t session) const
   {
