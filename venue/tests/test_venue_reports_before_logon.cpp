@@ -1031,7 +1031,55 @@ TEST_F(ConnectionsOfOneClient, AnIntervalTheVenueCannotKeepIsReplaced)
   }
 }
 
+TEST_F(ConnectionsOfOneClient, AConnectionHasSoMuchTimeForItsLogon)
+{
+  const int64_t limit = FixSessionConfig{}.logonTimeoutNs;
+  End silent(*this);
+  EXPECT_TRUE(silent.fix.onTick(limit - 1));
+  EXPECT_FALSE(silent.fix.onTick(limit));
+  EXPECT_EQ(silent.end().size(), 0u);
+}
+
 // ---- a client whose messages were lost on the way ----
+
+// A message that arrived damaged has not arrived: the next one shows the gap.
+TEST_F(ConnectionsOfOneClient, ADamagedMessageIsNotRead)
+{
+  End end(*this);
+  EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  const FixFields order{{11, "5"}, {55, "1"}, {54, "1"}, {40, "2"}, {44, "99"}, {38, "1"}};
+  const std::string whole = fromClient("D", 2, order);
+  std::string damaged = whole;
+  const size_t price = damaged.find(
+      "\x01"
+      "44=99");
+  ASSERT_NE(price, std::string::npos);
+  damaged[price + 4] = '8';
+  EXPECT_EQ(end.receives(damaged), Verdict::Handled);
+  EXPECT_EQ(registry.lastSeq(kAccount), 1u) << "it was answered";
+  EXPECT_EQ(end.receives(fromClient("0", 3)), Verdict::Handled);
+  EXPECT_EQ(end.receives(whole), Verdict::App);
+  const std::vector<FixMessage> got = end.end();
+  ASSERT_EQ(got.size(), 2u) << ::testing::PrintToString(got);
+  EXPECT_EQ(got[1].type(), "2");
+  EXPECT_EQ(got[1][7], "2");
+}
+
+// Nothing can be said about a message without a usable number, a repeated one
+// (43=Y) included, so the session ends and says why.
+TEST_F(ConnectionsOfOneClient, AMessageWithoutANumberEndsTheSession)
+{
+  for (const FixFields& fields : {FixFields{}, FixFields{{43, "Y"}}})
+  {
+    End end(*this);
+    EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+    EXPECT_EQ(end.receives(fromClient("0", 0, fields)), Verdict::Disconnect);
+    const std::vector<FixMessage> got = end.end();
+    ASSERT_EQ(got.size(), 2u) << ::testing::PrintToString(got);
+    EXPECT_EQ(got[1].type(), "5");
+    EXPECT_NE(got[1][58].find("(34)"), std::string::npos) << got[1][58];
+  }
+}
 
 TEST_F(ConnectionsOfOneClient, ATestRequestBehindAGapIsAnswered)
 {
