@@ -87,9 +87,25 @@ LadderBook book(LadderBook::Config{
   excluded from the level total and from the allocation, the remaining firm
   participants split the aggressor exactly as they otherwise would, and
   `Matcher::skippedLastLookProRata()` (surfaced as
-  `MatchingEngine::skippedLastLookProRata()`) counts the event. A level whose
-  firm size is zero stops the sweep, so the aggressor residual follows its
+  `MatchingEngine::skippedLastLookProRata()`) counts the event. A level that
+  holds only such makers stops the sweep, so the aggressor residual follows its
   TIF instead of a fabricated fill.
+
+Fill-time risk limits (a position cap, reduce-only; see [Risk](risk.md)) shape a
+pro-rata split like this:
+
+- An order takes part with the size its limit leaves it. Orders of one account
+  share that account's limit in queue order, because every fill of theirs moves
+  the same position. An order left with nothing is out of the split and counted
+  in `MatchingEngine::skippedRiskProRata()`.
+- The aggressor's own limit bounds what it takes from the other accounts of the
+  level together. Its own resting orders get the same fraction of their size as
+  the others: a trade with oneself moves no position.
+- A level with nothing left but orders their limits block has them canceled,
+  each with its reason, and the sweep goes on to the next price. Price-time does
+  the same with such an order when it reaches one.
+- An aggressor its own limit stops has its remainder canceled with that reason.
+  It does not rest across the orders it was not allowed to trade with.
 
 The rule is **instrument configuration**: `SymbolConfig::matchPolicy` carries
 it, and `SequencedShard`, `SymbolRouter` and the offline `replayWindow` all
@@ -140,9 +156,14 @@ reserve behind it. Measuring the peak alone would call a large iceberg the
 smaller leg and cancel the whole thing against an aggressor a fraction of its
 size.
 
+A decremented order keeps its place in the queue, and its owner gets an
+`OrderModified` with `priorityKept` set and the size the order now shows.
+
 STP interacts with `FOK`: an all-or-none order cannot count liquidity it would
 never be allowed to trade with, so the precheck excludes same-scope resting
-size.
+size -- and, in every mode but `CancelOldest`, whatever the sweep would reach
+only after meeting it (see
+[below](#fill-or-kill-and-the-depth-that-cannot-fill-it)).
 
 A mass quote carries the mode too, and both of its legs inherit it -- so a
 maker that quotes rather than sending individual orders is not left without the
@@ -193,7 +214,9 @@ stalling is free; with `true`, it costs the maker the trade.
 STP also interacts with **last look**: the maker it pulls may have a hold open,
 so the hold is resolved (rejected, liquidity restored) before the order is
 removed -- the same order every engine-side cancel path follows. Removing first
-would release the collateral the hold still had to settle from.
+would release the collateral the hold still had to settle from. The auction does
+so for either order of a pair, whether it is to be canceled or reduced, and then
+reads the pair again: the hold has returned its quantity to the book.
 
 ### Live risk limits
 
@@ -488,6 +511,12 @@ book cannot fill one, and the plan below subtracts it before answering:
 
 - same-STP-scope makers, which the sweep cancels or decrements instead of
   trading;
+- depth behind the first such maker, unless the mode is `CancelOldest`: the
+  order is canceled there, or reduced by what that maker holds, so nothing
+  further on can complete it. Behind it is also the hidden reserve of the
+  icebergs queued ahead of it, which goes to the tail of the level each time a
+  peak is taken, and under pro-rata the whole level it rests on, because
+  self-trades are settled before the level is split;
 - last-look makers, which are non-firm (see the last-look section below);
 - depth a fill-time risk limit will not let trade. This one is measured maker
   by maker in sweep order, because each prospective print moves the position
@@ -512,7 +541,9 @@ sweep -- a liquidation, a funding settlement, a close on another instrument.
 
 The plan walks only as far as the order's own quantity. Depth past that point
 is depth the sweep never reaches, and counting simulated position moves that
-will not happen is how an order that fills perfectly well gets refused.
+will not happen is how an order that fills perfectly well gets refused. Under
+pro-rata it walks to the end of the level that covers the order, since every
+order of that level takes a part of it.
 
 The other way to close the gap was to refuse any `FOK` whose crossing range
 holds a risk-limited maker at all. On a randomised perp workload (200,000
@@ -883,6 +914,10 @@ with `LastLookDecision{heldId, accept}`.
     the matching residual reason. The restored taker rests **passively** -- it
     does not re-aggress, so the book may be transiently crossed against the
     rejecting maker until new flow arrives.
+  - A hold refused while its taker is still matching gives the quantity back to
+    that sweep. Self-trade prevention does this when the sweep meets a resting
+    order of its own that has an open hold with it. The quantity trades on, and
+    what the sweep leaves rests or is canceled once, at its end.
   - An order whose remainder the venue canceled while the hold was open
     (self-trade prevention, a position limit, a book with no room) does not come
     back, whatever its TIF. Its owner has been told it is gone, so the quantity
@@ -890,9 +925,15 @@ with `LastLookDecision{heldId, accept}`.
     (`ImmediateOrCancelResidual`). An accepted hold still trades.
   - `FillRejected{heldId, takerId, makerId, price, qty, clientOrderId,
     cumQty}` reports what did not happen; `clientOrderId` is the taker's own,
-    same rule as `FillHeld`, and `cumQty` is the same value `FillHeld`
-    reported when this hold opened -- a reject settles no trade, so it does
-    not move.
+    same rule as `FillHeld`, and `cumQty` is what the taker has traded so far.
+    That is the value `FillHeld` reported, plus any fill the order had while the
+    hold was open; the reject itself settles no trade and adds nothing.
+- **Reports while a hold is open.** A held quantity has not traded and is still
+  outstanding, on both sides. Every report about an order with an open hold
+  says so: `leavesQty` of `OrderExecuted` includes what is held, `cumQty` does
+  not, and `complete` stays false until nothing of the order rests or is held.
+  `snapshotAccount` counts a resting order the same way. `displayLeaves` is what
+  the book shows, without the held quantity.
 - **Timeout on a quiet symbol.** Hold expiry runs on every submit AND on
   `tick(nowNs)` (idempotent sweep). Under `SequencedShard`, pass
   `idleSweepIntervalNs > 0` to arm the idle sweeper: while holds are open it
@@ -992,6 +1033,10 @@ Sequenced through `AdminCmd`, so they survive replay:
 
 - `BeginPreOpen`: accumulate without matching (a crossed book is allowed).
 - `OpenContinuous`: uncross at the single volume-maximising price, then resume.
+  Self-trade prevention and the fill-time risk limits can take depth away
+  without printing it, and the orders left may still cross. They are cleared by
+  another pass at a price of their own, until nothing crosses, so continuous
+  trading never starts on a crossed book.
 - `ResumeAuction`: clear a halt into a re-opening auction.
 - `HaltAndCancelAll`: emergency halt that also pulls the resting book.
 - `Halt` / `Resume`.
@@ -1073,7 +1118,7 @@ leg goes through that path.
 | modify | yes | - | yes | yes | yes | yes | yes | - | yes |
 | quote (per leg) | yes, and once for the whole quote before the replace | yes | yes, and for both legs before the replace | yes | yes | yes | yes | - | yes |
 | peg reprice | - | - | yes | yes | yes | yes | yes | - | yes |
-| auction uncross | - | - | - | yes | - | - | yes | yes | - |
+| auction uncross | - | - | - | yes | - | - | yes | yes | yes |
 | hold accept | - | - | - | - | - | - | - | yes | yes |
 
 Self-trade prevention applies under both matching policies and in the auction,
