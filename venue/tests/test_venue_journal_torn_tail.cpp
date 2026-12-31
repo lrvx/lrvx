@@ -747,6 +747,20 @@ TEST(VenueJournalTornTail, AHeaderLengthPastTheLargestBodyIsNotBelieved)
   std::remove(after.c_str());
 }
 
+// A file grown ahead of its writes ends in zeros, and such a length can name a
+// place among them. The bytes right behind the header say that something was
+// written there, so nothing is cut off as if it had never been finished.
+TEST(VenueJournalTornTail, AHeaderLengthThatEndsAmongZerosIsNotATornTail)
+{
+  const std::string path = goodJournal("venue_len_bound_zeros");
+  appendOversizedHeader(path, /*filler=*/64);
+  std::filesystem::resize_file(path, std::filesystem::file_size(path) + (4u << 20));
+  EXPECT_EQ(Journal::loadTimed(path).size(), kGood);
+  expectCorruptReport<Journal>(path, kGood, kGood * kRecordSize);
+
+  std::remove(path.c_str());
+}
+
 // ---------------------------------------------------------------------------
 // (9) One record is a prefix too.
 //
