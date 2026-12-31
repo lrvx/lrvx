@@ -3847,11 +3847,11 @@ TEST(HyperliquidUserStream, AFillThatCannotBeRepresentedIsReportedLost)
 // fill under their cloid may be of either.
 struct UnheardModify : Harness
 {
-  explicit UnheardModify(std::chrono::milliseconds fillOwnerWait)
+  explicit UnheardModify(std::chrono::milliseconds fillOwnerWait,
+                         HyperliquidUserStreamConfig c = resumeConfig())
       : Harness(
             [&]
             {
-              HyperliquidUserStreamConfig c = resumeConfig();
               c.fillOwnerWait = fillOwnerWait;
               return c;
             }())
@@ -4018,6 +4018,95 @@ TEST(HyperliquidUserStream, TheWaitOfAFillThatFoundItsOrderEndsNoOther)
         return h.filled(403) == qty("0.05");
       }));
   EXPECT_GE(std::chrono::steady_clock::now() - fedAt, 300ms);
+}
+
+// The end of one fill's wait passes on none that came later.
+TEST(HyperliquidUserStream, AFillStillWaitsWhenTheWaitOfTheOneBeforeItEnds)
+{
+  UnheardModify h(300ms);
+  Order other = h.registerOrder(403, kCloidB, std::nullopt);
+  other.id = 404;
+  ASSERT_TRUE(h.ledger->beginReplace(kCloidB, 403, other));
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidA)}));
+  std::this_thread::sleep_for(150ms);
+  Fill second = h.fill(kT2, kTid2, kOidB);
+  second.cloid = kCloidB;
+  const auto fedAt = std::chrono::steady_clock::now();
+  h.feed(liveFrame({second}));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.filled(403) == qty("0.05");
+      }));
+  EXPECT_GE(std::chrono::steady_clock::now() - fedAt, 300ms);
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+}
+
+// The waits do not add up: each counts from when its own fill came.
+TEST(HyperliquidUserStream, FillsThatWaitOneAfterAnotherWaitNoLongerThanOne)
+{
+  UnheardModify h(400ms);
+  h.goLive();
+  const auto fedAt = std::chrono::steady_clock::now();
+  for (int i = 0; i < 8; ++i)
+  {
+    Fill f = h.fill(kT1 + i, kTid1 + 100 + i, kOidB);
+    f.sz = "0.01";
+    h.feed(liveFrame({f}));
+    std::this_thread::sleep_for(20ms);
+  }
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.filled(401) == qty("0.08");
+      }));
+  EXPECT_LT(std::chrono::steady_clock::now() - fedAt, 2500ms);
+}
+
+// The end of a wait that finds the queue full is made up for like any fills
+// that were dropped: they are fetched, and later ones are passed on again.
+TEST(HyperliquidUserStream, FillsGoOnWhenTheQueueHadNoRoomForTheEndOfAWait)
+{
+  UnheardModify h(50ms, boundedConfig(2, 50ms));
+  Gate inGap;
+  Gate afterFill;
+  h.rec.foreignHook = [&inGap](const hl::UserFill&)
+  {
+    inGap.pass();
+  };
+  h.rec.clearinghouseHook = [&afterFill]
+  {
+    afterFill.pass();
+  };
+  ASSERT_TRUE(h.stream->start());
+  h.ws->handleOpen();
+  ASSERT_TRUE(h.transport->waitFor(1));
+  // This thread runs the queue, so the messages below do not wait for it.
+  std::thread runner(
+      [&h]
+      {
+        h.transport->answer(0, fillArray({foreign(kT0, kTid0), foreign(kT1, kTid1)}));
+      });
+  EXPECT_TRUE(inGap.waitEntered());
+  h.feed(liveFrame({UnheardModify::fill(kT2, kTid2, kOidB)}));
+  h.feed(kClearinghouseFrame);
+  inGap.release();
+  EXPECT_TRUE(afterFill.waitEntered());
+  h.feed(kFundingFrame);
+  h.feed(kFundingFrame);
+  std::this_thread::sleep_for(500ms);
+  afterFill.release();
+  runner.join();
+  EXPECT_EQ(h.rec.overflows(), (std::vector<size_t>{1}));
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  ASSERT_TRUE(h.transport->waitFor(2)) << "the fills after the wait were not fetched";
+  expectFillsByTime(*h.transport, 1, kT2);
+  h.feed(liveFrame({foreign(kT3, kTid3)}));
+  h.transport->answer(1, fillArray({UnheardModify::fill(kT2, kTid2, kOidB)}));
+  EXPECT_FALSE(h.stream->catchingUp());
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  EXPECT_EQ(h.rec.foreignTids(), (std::vector<uint64_t>{kTid1, kTid3}));
 }
 
 // The frames of a time without a connection are not sent again, so a fill does

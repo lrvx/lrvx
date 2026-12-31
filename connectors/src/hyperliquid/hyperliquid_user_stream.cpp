@@ -131,9 +131,17 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   enum class Input : uint8_t
   {
     kOther,
-    // A userFills message or an answer of userFillsByTime: dropping one
-    // leaves fills to fetch again.
+    // A userFills message, an answer of userFillsByTime or the end of a wait
+    // for a fill's order: dropping one leaves fills to fetch again.
     kFills,
+  };
+
+  using Clock = std::chrono::steady_clock;
+
+  struct Unpassed
+  {
+    hl::UserFill fill;
+    Clock::time_point came;
   };
 
   void post(uint64_t inputSession, Input kind, std::function<void()> task)
@@ -259,7 +267,6 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     gap.refetch = false;
     gap.held.clear();
     unpassed.clear();
-    awaited.reset();
     gap.snapshotOldest.reset();
     gap.snapshotMark.reset();
     lossFrom.reset();
@@ -537,7 +544,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   void openGap(std::optional<int64_t> snapshotOldest)
   {
     // The frames of the time the gap covers are not sent again.
-    passUnpassed(true);
+    passUnpassed(Clock::time_point::max());
     if (halted())
     {
       return;
@@ -569,9 +576,12 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     {
       haveWatermark = true;
     }
-    unpassed.insert(unpassed.end(), std::make_move_iterator(fills.begin()),
-                    std::make_move_iterator(fills.end()));
-    passUnpassed(setsWatermark);
+    const Clock::time_point now = Clock::now();
+    for (hl::UserFill& f : fills)
+    {
+      unpassed.push_back({std::move(f), now});
+    }
+    passUnpassed(setsWatermark ? now : Clock::time_point::min());
   }
 
   // An order modified before its oid was heard leaves two that a new oid may be
@@ -581,63 +591,65 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     return f.cloid && !ledger->findByOid(f.oid) && ledger->possibleOwners(*f.cloid, f.oid) > 1;
   }
 
-  void passUnpassed(bool overdue)
+  // Fills that came by `overdue` wait for their order no longer.
+  void passUnpassed(Clock::time_point overdue)
   {
     while (!unpassed.empty() && !halted())
     {
-      const hl::UserFill f = unpassed.front();
-      if (!overdue && awaitsOwner(f))
+      const Unpassed next = unpassed.front();
+      if (next.came > overdue && awaitsOwner(next.fill))
       {
-        if (awaited == f.tid || awaitOwner(f))
+        if (awaitOwner(next))
         {
           return;
         }
-        overdue = true;
+        overdue = Clock::time_point::max();
       }
       unpassed.pop_front();
-      awaited.reset();
-      passFill(f);
+      passFill(next.fill);
     }
   }
 
-  // Returns false when no thread could be started to end the wait on.
-  bool awaitOwner(const hl::UserFill& f)
+  // Sets the timer for the end of the wait, the same end however often it is set.
+  // Returns false when no thread could be started for it.
+  bool awaitOwner(const Unpassed& next)
   {
-    const std::string noTimer =
-        schedule(config.fillOwnerWait,
-                 [weak = weak_from_this(), s = runningSession, tid = f.tid]
-                 {
-                   const std::shared_ptr<Impl> self = weak.lock();
-                   if (!self)
-                   {
-                     return;
-                   }
-                   self->post(s, Input::kOther,
-                              [raw = self.get(), tid]
-                              {
-                                if (raw->unpassed.empty() || raw->unpassed.front().tid != tid)
-                                {
-                                  return;
-                                }
-                                if (raw->awaitsOwner(raw->unpassed.front()))
-                                {
-                                  raw->logWarn(
-                                      "hyperliquid user stream: nothing told in time which order "
-                                      "fill " +
-                                      std::to_string(tid) +
-                                      " is of; it goes to the earliest of its cloid without an "
-                                      "oid");
-                                }
-                                raw->passUnpassed(true);
-                              });
-                 });
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+        next.came + config.fillOwnerWait - Clock::now());
+    const std::string noTimer = schedule(
+        std::max(left, std::chrono::milliseconds{0}),
+        [weak = weak_from_this(), s = runningSession, tid = next.fill.tid, came = next.came]
+        {
+          const std::shared_ptr<Impl> self = weak.lock();
+          if (!self)
+          {
+            return;
+          }
+          self->post(s, Input::kFills,
+                     [raw = self.get(), tid, came]
+                     {
+                       if (raw->unpassed.empty() || raw->unpassed.front().fill.tid != tid)
+                       {
+                         return;
+                       }
+                       if (raw->awaitsOwner(raw->unpassed.front().fill))
+                       {
+                         raw->logWarn(
+                             "hyperliquid user stream: nothing told in time which order "
+                             "fill " +
+                             std::to_string(tid) +
+                             " is of; it goes to the earliest of its cloid without an "
+                             "oid");
+                       }
+                       raw->passUnpassed(came);
+                     });
+        });
     if (!noTimer.empty())
     {
       logWarn("hyperliquid user stream: no thread to wait for the order of a fill on (" + noTimer +
               "); passing it on at once");
       return false;
     }
-    awaited = f.tid;
     return true;
   }
 
@@ -743,7 +755,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     std::mutex mutex;
     std::condition_variable cv;
     bool quit{false};
-    std::optional<std::chrono::steady_clock::time_point> due;
+    std::optional<Clock::time_point> due;
     std::function<void()> task;
     std::thread thread;
   };
@@ -759,7 +771,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
       {
         return {};
       }
-      timer->due = std::chrono::steady_clock::now() + delay;
+      timer->due = Clock::now() + delay;
       timer->task = std::move(task);
       if (!timer->thread.joinable())
       {
@@ -793,7 +805,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
         t.cv.wait(lock);
         continue;
       }
-      if (std::chrono::steady_clock::now() < *t.due)
+      if (Clock::now() < *t.due)
       {
         t.cv.wait_until(lock, *t.due);
         continue;
@@ -1261,7 +1273,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
         bindFrameOid(*u->order.cloid, u->order.oid, u->statusTimestamp);
       }
     }
-    passUnpassed(false);
+    passUnpassed(Clock::time_point::min());
     auto endsInFrame = [&](uint64_t oid)
     {
       return std::find(endedInFrame.begin(), endedInFrame.end(), oid) != endedInFrame.end();
@@ -1674,9 +1686,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   } gap;
   // Live fills not passed on yet: the first does not tell whose it is, and the
   // others follow it in order. The watermark is before them.
-  std::deque<hl::UserFill> unpassed;
-  // The trade id of the fill the timer was last set for.
-  std::optional<uint64_t> awaited;
+  std::deque<Unpassed> unpassed;
   std::optional<int64_t> lossFrom;
   std::string lossReason;
 };
