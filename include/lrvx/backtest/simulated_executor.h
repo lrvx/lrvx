@@ -865,6 +865,8 @@ class SimulatedExecutor : public IOrderExecutor
   // The first two of those places.
   const Order* findWorkingOrder(OrderId orderId);
   const PendingSubmission* findInFlight(OrderId orderId) const;
+  // The replacement on its way that is the first to give an order this id.
+  const PendingReplace* findComing(OrderId orderId) const;
 
   // Acks in the order the venue sent them, and what is due at the same event.
   LRVX_FORCE_INLINE void settle(int64_t atNs)
@@ -1187,8 +1189,13 @@ class SimulatedExecutor : public IOrderExecutor
     OrderId orderId;
     int64_t ackAtNs;
     uint64_t seq;
-    // Sent without latency about a submission that is `forNextEvent`.
+    // Sent without latency about a submission or a replacement that is
+    // `forNextEvent`.
     bool forNextEvent{false};
+    // The `seq` of the replacement that has yet to bring the order, or 0.
+    uint64_t comesWith{0};
+
+    bool isAbout(OrderId id) const { return orderId == id && comesWith == 0; }
   };
   // Deques: the ack that is due is at or near the front.
   std::deque<PendingCancel> _pendingCancels;

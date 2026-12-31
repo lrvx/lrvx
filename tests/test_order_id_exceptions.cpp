@@ -909,6 +909,8 @@ struct Ledger
   // Taken, but no event has told of the order yet. Exact between two steps;
   // within one, some of these ids can be free again.
   std::set<OrderId> waiting;
+  // The replacements that are on their way, by the serial each one brings.
+  std::map<uint64_t, OrderId> coming;
   // Filled in this step: answers to late requests can follow.
   std::set<OrderId> filled;
   std::set<OrderId> refusedAfterFill;
@@ -961,7 +963,19 @@ struct Ledger
           }
         }
         break;
+      case OrderEventStatus::PENDING_CANCEL:
+        // Of an order that is there, or of the one a replacement brings.
+        if (!coming.contains(serial))
+        {
+          expectHeld();
+          break;
+        }
+        EXPECT_EQ(coming.at(serial), id);
+        EXPECT_TRUE(disturbed || !live.contains(id));
+        EXPECT_TRUE(lives[serial].mayBeCancelled);
+        break;
       case OrderEventStatus::REPLACE_REJECTED:
+        coming.erase(ev.newOrder.clientOrderId);
         if (ev.rejectReason == "late_replace_after_fill")
         {
           lateAnswer();
@@ -976,6 +990,7 @@ struct Ledger
         expectHeld();
         const OrderId newId = ev.newOrder.id;
         const uint64_t newSerial = ev.newOrder.clientOrderId;
+        coming.erase(newSerial);
         EXPECT_TRUE(disturbed || newId == id || !live.contains(newId));
         if (live.erase(id) > 0)
         {
@@ -1156,6 +1171,13 @@ struct RandomDesk : Simulator
     {
       ledger.lives[held->clientOrderId].mayBeCancelled = true;
     }
+    else
+    {
+      for (const auto& [serial, newId] : ledger.coming)
+      {
+        ledger.lives[serial].mayBeCancelled |= newId == id;
+      }
+    }
   }
 
   Order anyOrder(OrderId id)
@@ -1245,7 +1267,9 @@ struct RandomDesk : Simulator
         Order o = *old;
         o.id = pick(3) == 0 ? id : anyId();
         o.quantity = Quantity::fromDouble(1.0 + pick(4));
-        exec.replaceOrder(id, tagged(o));
+        o = tagged(o);
+        ledger.coming.emplace(o.clientOrderId, o.id);
+        exec.replaceOrder(id, o);
       }
     }
     else if (kind < 17)

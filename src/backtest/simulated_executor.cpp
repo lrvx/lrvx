@@ -779,6 +779,13 @@ bool SimulatedExecutor::mustWait(BufferedAction action, OrderId orderId, size_t 
       return true;
     }
   }
+  const auto bringsOrder = [&](const PendingReplace* accepted)
+  { return accepted->newOrder.id == orderId; };
+  if (action != BufferedAction::SUBMIT && !isTaken(orderId) &&
+      std::ranges::any_of(_acceptedReplaces, bringsOrder))
+  {
+    return true;
+  }
   const auto cancelsLive = [&]
   {
     return action == BufferedAction::CANCEL && findLiveOrder(orderId) != nullptr;
@@ -1474,6 +1481,7 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
   {
     live = &inFlight->order;
   }
+  const PendingReplace* coming = live == nullptr ? findComing(orderId) : nullptr;
   if (counted && _hasRateLimit &&
       !_rateLimit.tryConsume(RateLimitPolicy::ActionKind::Cancel,
                              _clock.nowNs().raw()))
@@ -1482,33 +1490,62 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
     {
       emitEvent(OrderEventStatus::REJECTED_RATE_LIMIT, *live);
     }
+    else if (coming != nullptr)
+    {
+      emitRefused(OrderEventStatus::REJECTED_RATE_LIMIT, coming->newOrder, "");
+    }
     return;
   }
-  if (live == nullptr)
+  if (live == nullptr && coming == nullptr)
   {
     return;
   }
 
   const int64_t ackNs = sampleAck(_cancelAckDist);
-  if (ackNs <= 0 && inFlight == nullptr)
+  if (ackNs <= 0 && inFlight == nullptr && coming == nullptr)
   {
     finishOrder(*live, OrderEventStatus::CANCELED);
     return;
   }
   // The order stays where it is until the ack, so it can still fill in the
   // race window. The cancel of an order on its way to the venue reaches it
-  // after the order does.
-  int64_t ackAtNs = _clock.nowNs().raw() + ackNs;
+  // after the order does, and so does that of an order a replacement brings.
+  PendingCancel cancel{.orderId = orderId, .ackAtNs = _clock.nowNs().raw() + ackNs};
+  const auto follow = [&](const auto& first)
+  {
+    cancel.ackAtNs = std::max(cancel.ackAtNs, first.ackAtNs);
+    cancel.forNextEvent = ackNs <= 0 && first.forNextEvent;
+  };
   if (inFlight != nullptr)
   {
-    ackAtNs = std::max(ackAtNs, inFlight->ackAtNs);
+    follow(*inFlight);
   }
-  _pendingCancels.push_back({.orderId = orderId,
-                             .ackAtNs = ackAtNs,
-                             .seq = ++_requestSeq,
-                             .forNextEvent = ackNs <= 0 && inFlight->forNextEvent});
-  _firstDueNs = std::min(_firstDueNs, ackAtNs);
-  emitEvent(OrderEventStatus::PENDING_CANCEL, *live);
+  if (coming != nullptr)
+  {
+    follow(*coming);
+    cancel.comesWith = coming->seq;
+  }
+  cancel.seq = ++_requestSeq;
+  _pendingCancels.push_back(cancel);
+  _firstDueNs = std::min(_firstDueNs, cancel.ackAtNs);
+  if (live != nullptr)
+  {
+    emitEvent(OrderEventStatus::PENDING_CANCEL, *live);
+    return;
+  }
+  if (_callback)
+  {
+    // The id is not taken until the replacement is there.
+    OrderEvent ev;
+    ev.status = OrderEventStatus::PENDING_CANCEL;
+    ev.order = coming->newOrder;
+    ev.exchangeTsNs = _clock.nowNs();
+    if (const HeldId* replaced = _heldIds.find(coming->orderId))
+    {
+      ev.timestamps = replaced->timestamps;
+    }
+    tell(ev);
+  }
 }
 
 void SimulatedExecutor::cancelAllOrders(SymbolId symbol)
@@ -1826,6 +1863,14 @@ void SimulatedExecutor::applyReplace(PendingReplace& replace, bool acknowledged)
     {
       return;
     }
+    // What waited for the order it brings is about that order from here on.
+    for (PendingCancel& cancel : _pendingCancels)
+    {
+      if (cancel.comesWith == replace.seq)
+      {
+        cancel.comesWith = 0;
+      }
+    }
   }
 
   const Order old = *live;
@@ -1979,7 +2024,7 @@ bool SimulatedExecutor::awaitsBar(OrderId orderId) const
 void SimulatedExecutor::dropRequestsAbout(OrderId orderId)
 {
   std::erase_if(_pendingCancels, [&](const PendingCancel& cancel)
-                { return cancel.orderId == orderId; });
+                { return cancel.isAbout(orderId); });
   std::erase_if(_pendingReplaces, [&](const PendingReplace& replace)
                 { return replace.orderId == orderId; });
 }
@@ -2006,7 +2051,10 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to)
   { id = id == from ? to : id; };
   for (PendingCancel& cancel : _pendingCancels)
   {
-    rename(cancel.orderId);
+    if (cancel.isAbout(from))
+    {
+      cancel.orderId = to;
+    }
   }
   for (PendingReplace& replace : _pendingReplaces)
   {
@@ -2156,6 +2204,20 @@ const SimulatedExecutor::PendingSubmission* SimulatedExecutor::findInFlight(Orde
   return nullptr;
 }
 
+const SimulatedExecutor::PendingReplace* SimulatedExecutor::findComing(OrderId orderId) const
+{
+  const PendingReplace* first = nullptr;
+  for (const PendingReplace& replace : _pendingReplaces)
+  {
+    if (replace.newOrder.id == orderId && replace.orderId != orderId &&
+        (first == nullptr || replace.ackAtNs < first->ackAtNs))
+    {
+      first = &replace;
+    }
+  }
+  return first;
+}
+
 void SimulatedExecutor::carryOutDue(int64_t untilNs)
 {
   deliverAcks(untilNs);
@@ -2303,13 +2365,28 @@ int64_t SimulatedExecutor::listDue(int64_t untilNs, bool beforeEvent,
                                 { return earlier.orderId == ack.orderId &&
                                          place(earlier) < place(ack) && waitsForBook(earlier); }));
   };
-  for (const PendingCancel& cancel : _pendingCancels)
-  {
-    list(cancel, isDue(cancel) && !waitsBehind(cancel));
-  }
   for (const PendingReplace& replace : _pendingReplaces)
   {
     list(replace, isDue(replace) && !waitsForBook(replace) && !waitsBehind(replace));
+  }
+  // And none overtakes the replacement that brings its order.
+  const auto isStillComing = [&](const PendingCancel& cancel)
+  {
+    if (cancel.comesWith == 0)
+    {
+      return false;
+    }
+    const auto coming = std::ranges::lower_bound(_pendingReplaces, cancel.comesWith, {},
+                                                 &PendingReplace::seq);
+    if (coming != _pendingReplaces.end() && coming->seq == cancel.comesWith)
+    {
+      return !std::ranges::contains(due, place(*coming));
+    }
+    return std::ranges::contains(_acceptedReplaces, cancel.comesWith, &PendingReplace::seq);
+  };
+  for (const PendingCancel& cancel : _pendingCancels)
+  {
+    list(cancel, isDue(cancel) && !waitsBehind(cancel) && !isStillComing(cancel));
   }
   return restDueNs;
 }
@@ -2355,7 +2432,8 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
     }
     else if (const auto cancel = take(_pendingCancels))
     {
-      if (const Order* live = findLiveOrder(cancel->orderId))
+      // One whose order did not come has nothing to cancel.
+      if (const Order* live = cancel->comesWith == 0 ? findLiveOrder(cancel->orderId) : nullptr)
       {
         finishOrder(*live, OrderEventStatus::CANCELED);
       }
@@ -4373,7 +4451,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
   detach(filled.id);
   std::vector<PendingCancel> lateCancels;
   std::erase_if(_pendingCancels, [&](const PendingCancel& cancel)
-                { return cancel.orderId == filled.id && (lateCancels.push_back(cancel), true); });
+                { return cancel.isAbout(filled.id) && (lateCancels.push_back(cancel), true); });
   std::vector<PendingReplace> lateReplaces;
   std::erase_if(_pendingReplaces, [&](const PendingReplace& replace)
                 { return replace.orderId == filled.id && (lateReplaces.push_back(replace), true); });

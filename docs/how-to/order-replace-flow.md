@@ -60,6 +60,13 @@ once and the outcome after the order's own ACCEPTED. The same holds for a
 request sent from the callback of the order's SUBMITTED, ACCEPTED or
 TRIGGERED event.
 
+The order a replacement brings under a new id can be cancelled by that id
+as soon as the replacement is sent. PENDING_CANCEL names the new id at
+once, and the cancel takes effect after REPLACED. If the replacement is
+refused, its REPLACE_REJECTED answers the cancel as well, and the
+original order works on. If the original ends in the meantime, the cancel
+is dropped with the replacement.
+
 Acks of all kinds, submit, cancel and replace, arrive in the order of
 their deadlines, and in the order of the requests when the deadlines are
 equal.
