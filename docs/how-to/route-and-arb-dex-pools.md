@@ -67,6 +67,24 @@ Pass the tokens in the pool's on-chain order: `token0()`, then `token1()`. They 
 decimals, and a wrong order gives an absurd price, not an error. `spot_price` is token1 per
 token0, so both pools above are priced in WETH per USDC.
 
+For v3, `from_evm_pool` reads the price and the liquidity at that price, not the ticks. The
+pool you get has that liquidity at every price. It quotes a swap correctly while the swap
+stays between the two initialized ticks around the price. Beyond them the liquidity on chain
+is different, often much lower, and the quote is then better than what the pool pays. For
+larger swaps read the initialized ticks as well (`liquidityNet` from the pool's `ticks()`)
+and pass them to `UniswapV3`:
+
+```python
+# (sqrt(1.0001 ** tick) * 2 ** 96, liquidityNet) of ticks 202220 and 202430
+ticks = [(1948998690519230386569575487476125, 2322627226782266378),
+         (1969569958391030488157807573945566, -2322627226782266378)]
+with_ticks = dex.UniswapV3(usdc, weth, pool.sqrt_price, pool.liquidity,
+                           fee="0.05%", ticks=ticks)
+
+pool.quote("2000000 USDC").out         # 1199.298504904092913028 WETH
+with_ticks.quote("2000000 USDC").out   # 1103.723231793456950185 WETH
+```
+
 `tape_from_evm_logs` turns the v2 swap logs of a block range into a tape. The replay starts
 from the reserves of the pool you pass, and `from_evm_pool` reads the latest block. For a
 past range, read the pool one block before the range:
