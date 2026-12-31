@@ -43,6 +43,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lrvx
@@ -457,7 +458,8 @@ class BacktestRunner : public ISignalHandler
   // else. This is `onRecord` with the two fields changed: same id, symbol,
   // side and type, so the executor still finds it under the id the strategy
   // holds.
-  Order modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord) const;
+  Order modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord);
+  std::optional<SymbolId> symbolOfSent(OrderId id);
   // `order` as the gates' rule for the Modify `sig` reads it.
   OrderAtWork atWork(const Order& order, const Signal& sig) const;
   bool passesPreTradeGate(const Order& order, const Signal& signal);
@@ -559,6 +561,9 @@ class BacktestRunner : public ISignalHandler
   std::unordered_map<OrderId, Order> _customOrders;
   // The symbol of every order this run sent, by id: a Modify carries none,
   // and one that names a finished order has no live order to read it from.
+  // Few runs have such a Modify, so an order only goes to the end of the list,
+  // and symbolOfSent() moves the list into the map when it is asked.
+  std::vector<std::pair<OrderId, SymbolId>> _sentOrders;
   std::unordered_map<OrderId, SymbolId> _orderSymbols;
   // Optional externally owned SimulatedExecutor (VenueStack::executor()).
   // When non-null it receives market data and owns the run's fills.

@@ -24,6 +24,7 @@
 #include "lrvx/execution/composite_order_logic.h"
 #include "lrvx/execution/events/order_event.h"
 #include "lrvx/util/base/move_only_function.h"
+#include "lrvx/util/memory/id_map.h"
 #include "lrvx/util/performance/force_inline.h"
 
 #include <array>
@@ -1119,7 +1120,7 @@ class SimulatedExecutor : public IOrderExecutor
     // Same, and is a new one after a replacement that starts over at the venue.
     uint64_t since{0};
   };
-  std::unordered_map<OrderId, HeldId> _heldIds;
+  IdMap<HeldId> _heldIds;
   uint64_t _idSerial{0};
 
   OrderTimestamps& timestampsFor(OrderId id);
@@ -1131,7 +1132,13 @@ class SimulatedExecutor : public IOrderExecutor
   bool takeId(OrderId id)
   {
     ++_idSerial;
-    return _heldIds.try_emplace(id, HeldId{.order = _idSerial, .since = _idSerial}).second;
+    const auto [held, isNew] = _heldIds.insert(id);
+    if (isNew)
+    {
+      held->order = _idSerial;
+      held->since = _idSerial;
+    }
+    return isNew;
   }
   // What was noted about the order with this id is not about it any more.
   void renewId(OrderId id) { _heldIds[id].since = ++_idSerial; }

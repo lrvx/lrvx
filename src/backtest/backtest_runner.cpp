@@ -336,6 +336,7 @@ void BacktestRunner::resetRunState()
   }
   _nextOrderId = kRunnerOrderIdBase + 1;
   _customOrders.clear();
+  _sentOrders.clear();
   _orderSymbols.clear();
   _eventCount = 0;
   _tradeCount = 0;
@@ -2089,7 +2090,7 @@ void BacktestRunner::onSignal(const Signal& signal)
       {
         return;
       }
-      _orderSymbols[order.id] = order.symbol;
+      _sentOrders.emplace_back(order.id, order.symbol);
       // A market order never rests, so there is nothing of it to modify.
       if (_customExecutor != nullptr && order.type != OrderType::MARKET)
       {
@@ -2193,8 +2194,8 @@ void BacktestRunner::onSignal(const Signal& signal)
       {
         return;
       }
-      _orderSymbols[order1.id] = order1.symbol;
-      _orderSymbols[order2.id] = order2.symbol;
+      _sentOrders.emplace_back(order1.id, order1.symbol);
+      _sentOrders.emplace_back(order2.id, order2.symbol);
       if (_customExecutor != nullptr)
       {
         _customOrders[order1.id] = order1;
@@ -2237,7 +2238,18 @@ OrderAtWork BacktestRunner::atWork(const Order& order, const Signal& sig) const
           .reduceOnly = order.flags.reduceOnly != 0};
 }
 
-Order BacktestRunner::modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord) const
+std::optional<SymbolId> BacktestRunner::symbolOfSent(OrderId id)
+{
+  for (const auto& [sent, symbol] : _sentOrders)
+  {
+    _orderSymbols[sent] = symbol;
+  }
+  _sentOrders.clear();
+  const auto it = _orderSymbols.find(id);
+  return it == _orderSymbols.end() ? std::nullopt : std::optional{it->second};
+}
+
+Order BacktestRunner::modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord)
 {
   // An id nobody holds still goes to the executor under that id, so a custom
   // executor sees the request and the built-in one finds nothing to replace.
@@ -2246,10 +2258,7 @@ Order BacktestRunner::modifiedOrder(const Signal& sig, const std::optional<Order
   // symbol still routes the executor's refusal back to the strategy.
   if (order.symbol == SymbolId{})
   {
-    if (const auto it = _orderSymbols.find(sig.orderId); it != _orderSymbols.end())
-    {
-      order.symbol = it->second;
-    }
+    order.symbol = symbolOfSent(sig.orderId).value_or(SymbolId{});
   }
   applyModify(order, sig.newPrice, sig.newQuantity);
   return order;

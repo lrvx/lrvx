@@ -53,13 +53,14 @@ opts in by overriding.
 
 `refreshPosition()` runs on every trade, every book update and every bar,
 while the symbol lock is held. It used to ask `getPosition()` and
-`getAverageEntryPrice()` separately, and on both shipped trackers each of
-those takes the tracker's mutex — the one the execution thread also wants —
-and walks the symbol's lot deque: two acquisitions and two traversals per
-market-data tick, for a pair of values that come from the same state under the
-same lock. `positionSnapshot()` is that one question, and both trackers answer
-it under a single acquisition (`PositionTracker` in a single pass over the
-lots).
+`getAverageEntryPrice()` separately, and on `PositionTracker` each of those
+takes the tracker's mutex — the one the execution thread also wants — and walks
+the symbol's lot deque: two acquisitions and two traversals per market-data
+tick, for a pair of values that come from the same state under the same lock.
+`positionSnapshot()` is that one question. `PositionTracker` answers it under a
+single acquisition, in a single pass over the lots. `MultiModePositionTracker`
+does so for the first call after a fill, and answers from the finished pair,
+without the mutex, until the next one.
 
 Its default deliberately returns the position with **no** cost basis rather
 than calling the two getters, which would put the second acquisition straight

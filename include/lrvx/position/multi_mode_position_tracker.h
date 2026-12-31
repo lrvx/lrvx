@@ -16,6 +16,7 @@
 #include "lrvx/position/position_group.h"
 #include "lrvx/position/position_reconciler.h"
 #include "lrvx/position/position_tracker.h"
+#include "lrvx/position/published_positions.h"
 #include "lrvx/strategy/symbol_state_map.h"
 #include "lrvx/util/base/move_only_function.h"
 
@@ -146,6 +147,11 @@ class MultiModePositionTracker : public IPositionManager
         _groups = std::make_unique<PositionGroupTracker>();
         break;
     }
+    // groups() changes positions without this class knowing.
+    if (_mode != PositionAggregationMode::GROUPED)
+    {
+      _published = std::make_unique<PublishedPositions>();
+    }
   }
 
   void start() override {}
@@ -211,6 +217,10 @@ class MultiModePositionTracker : public IPositionManager
 
   Quantity getPosition(SymbolId symbol) const override
   {
+    if (const auto published = readPublished(symbol))
+    {
+      return published->position;
+    }
     std::lock_guard<std::mutex> lock(_mutex);
     return getPositionUnlocked(symbol);
   }
@@ -220,19 +230,28 @@ class MultiModePositionTracker : public IPositionManager
   // blended by quantity the same way the net position is.
   std::optional<Price> getAverageEntryPrice(SymbolId symbol) const override
   {
-    std::lock_guard<std::mutex> lock(_mutex);
-    return blendedEntry(snapshotUnlocked(symbol));
+    return positionSnapshot(symbol).avgEntryPrice;
   }
 
-  // The net position and that entry price under one acquisition of the
-  // mutex, which is what a market-data tick asks for. lrvx::PositionSnapshot,
+  // The net position and that entry price of one moment, which is what a
+  // market-data tick asks for. The first call after a fill works them out,
+  // the calls up to the next fill take no lock. lrvx::PositionSnapshot,
   // not the per-side PositionSnapshot nested above: that one is this
   // tracker's own long/short breakdown and predates the interface.
   lrvx::PositionSnapshot positionSnapshot(SymbolId symbol) const override
   {
+    if (const auto published = readPublished(symbol))
+    {
+      return *published;
+    }
     std::lock_guard<std::mutex> lock(_mutex);
-    const auto snap = snapshotUnlocked(symbol);
-    return lrvx::PositionSnapshot{getPositionUnlocked(symbol), blendedEntry(snap)};
+    const lrvx::PositionSnapshot snap{getPositionUnlocked(symbol),
+                                      blendedEntry(snapshotUnlocked(symbol))};
+    if (_published)
+    {
+      _published->publish(symbol, snap);
+    }
+    return snap;
   }
 
   Quantity getLongPosition(SymbolId symbol) const
@@ -342,6 +361,10 @@ class MultiModePositionTracker : public IPositionManager
   void reset()
   {
     std::lock_guard<std::mutex> lock(_mutex);
+    if (_published)
+    {
+      _published->expireAll();
+    }
     switch (_mode)
     {
       case PositionAggregationMode::NET:
@@ -566,8 +589,17 @@ class MultiModePositionTracker : public IPositionManager
     return Quantity{};
   }
 
+  std::optional<lrvx::PositionSnapshot> readPublished(SymbolId symbol) const
+  {
+    return _published ? _published->read(symbol) : std::nullopt;
+  }
+
   void applyFillInternal(const Order& order, Quantity fillQty, const PrecomputedFill& pc)
   {
+    if (_published)
+    {
+      _published->expire(order.symbol);
+    }
     bool changed = false;
     switch (_mode)
     {
@@ -871,6 +903,8 @@ class MultiModePositionTracker : public IPositionManager
   std::unique_ptr<SymbolStateMap<CachedPositionState>> _netStates;
   std::unique_ptr<SymbolStateMap<PerSidePositionState>> _perSideStates;
   std::unique_ptr<PositionGroupTracker> _groups;
+
+  std::unique_ptr<PublishedPositions> _published;  // null in GROUPED mode
   std::unordered_map<uint16_t, GroupId> _tagToGroup;
 };
 
