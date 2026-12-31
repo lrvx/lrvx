@@ -438,7 +438,10 @@ Versions 23 and 24 were the pair before a round of corrections to matching and
 reporting. A journal is a list of commands, and this build gives other fills
 and other reports for some of them, so an older file replayed here could end in
 balances and positions that differ from what its clients were told. It is
-refused instead.
+refused instead. Cancel and amend commands carry how the order is named (by its
+number or by the client's current name) and the name a replace brings; a
+checkpoint carries the current name of every renamed order. A journal written
+before this change is refused by its version.
 
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a
