@@ -684,5 +684,60 @@ class DrawdownCapitalBaseTests(unittest.TestCase):
         self.assertLessEqual(agg.snapshot().drawdown_pct, 1.0)
 
 
+class RuleValueTests(unittest.TestCase):
+    """Every comparison with NaN is false, so a rule set to NaN is refused."""
+
+    VALID = {"max_drawdown_pct": 0.2, "max_daily_loss": 1_000.0,
+             "max_gross_exposure": 50_000.0, "max_concentration_pct": 0.6}
+
+    def breaches(self, rule: str, value) -> list:
+        # The book has a drawdown of 0.1, a loss of 1000, a gross exposure of
+        # 4000 and 0.75 of it in one strategy.
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(**{rule: value}), initial_equity=10_000)
+        agg.update("s", realized_pnl=-1_000, gross_exposure=3_000)
+        agg.update("other", gross_exposure=1_000)
+        return [(b.rule, b.limit) for b in agg.snapshot().breaches]
+
+    def test_nan_is_refused_by_the_name_of_the_rule(self) -> None:
+        for rule in self.VALID:
+            for others in ({}, self.VALID):
+                rules = pr.RiskRules(**{**others, rule: float("nan")})
+                # Without capital a drawdown rule is refused too, but NaN is
+                # named first.
+                for equity in (100_000, 0):
+                    with self.subTest(rule=rule, others=others, equity=equity):
+                        with self.assertRaises(ValueError) as caught:
+                            pr.PortfolioRiskAggregator(
+                                rules=rules, initial_equity=equity)
+                        self.assertIn(rule, str(caught.exception))
+                        self.assertIn("nan", str(caught.exception))
+                        self.assertNotIn("initial_equity", str(caught.exception))
+
+    def test_unset_and_infinite_rules_are_never_exceeded(self) -> None:
+        for rule in self.VALID:
+            for value in (None, float("inf")):
+                with self.subTest(rule=rule, value=value):
+                    self.assertEqual(self.breaches(rule, value), [])
+
+    def test_zero_and_negative_rules_are_taken(self) -> None:
+        for rule in self.VALID:
+            for value in (0.0, -0.0, -0.05):
+                with self.subTest(rule=rule, value=value):
+                    self.assertEqual(self.breaches(rule, value), [(rule, value)])
+
+    def test_minus_infinity_rules_are_taken(self) -> None:
+        for rule in self.VALID:
+            with self.subTest(rule=rule):
+                # The loss is compared with the absolute value of its cap.
+                expected = 0 if rule == "max_daily_loss" else 1
+                self.assertEqual(len(self.breaches(rule, float("-inf"))), expected)
+
+    def test_negative_daily_loss_caps_the_loss_at_its_absolute_value(self) -> None:
+        self.assertEqual(self.breaches("max_daily_loss", -1_000), [])
+        self.assertEqual(self.breaches("max_daily_loss", -999),
+                         [("max_daily_loss", -999)])
+
+
 if __name__ == "__main__":
     unittest.main()

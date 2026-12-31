@@ -23,6 +23,25 @@ PortfolioRiskAggregator::PortfolioRiskAggregator(RiskRules rules,
       _initial_equity(initial_equity),
       _peak_equity(initial_equity)
 {
+  // No comparison with NaN is true, so a limit of NaN would never fire.
+  const struct
+  {
+    const char* rule;
+    const std::optional<double>& cap;
+  } caps[] = {
+      {"max_drawdown_pct", _rules.max_drawdown_pct},
+      {"max_daily_loss", _rules.max_daily_loss},
+      {"max_gross_exposure", _rules.max_gross_exposure},
+      {"max_concentration_pct", _rules.max_concentration_pct},
+  };
+  for (const auto& c : caps)
+  {
+    if (c.cap && std::isnan(*c.cap))
+    {
+      throw std::invalid_argument("portfolio risk: " + std::string(c.rule) +
+                                  " is nan; leave the rule unset for no limit");
+    }
+  }
   if (_rules.max_drawdown_pct.has_value() && !(initial_equity > 0.0))
   {
     throw std::invalid_argument(

@@ -93,6 +93,8 @@ C++ also has `markActionDispatched(action)`. It marks exactly the action you pas
 | `max_concentration_pct` | basket gross notional as a fraction of equity | zero |
 | `max_leg_qty` | per-leg quantity cap | zero |
 
+A limit of NaN or a negative `max_concentration_pct` raises `ValueError`, and the limits set before stay in force. In C++ `setRiskLimits` throws `std::invalid_argument` for `maxConcentrationPct`; the other two are `Quantity` there, and `Quantity::fromDouble` turns a NaN into zero, which is no limit.
+
 `precheck_submission(equity, market_ref_prices)` runs the configured limits against the current legs and returns a breach record. The strategy guards on `breach.denied` before it submits any leg. The group does not submit legs: emit each order and record its id.
 
 `market_ref_prices` has one price per leg, in the order the legs were added, limit legs included. A market leg counts at its price in the list. A limit leg counts at its own limit price and its entry is not read: for a limit leg followed by a market leg, pass `[0.0, 3_000.0]`.

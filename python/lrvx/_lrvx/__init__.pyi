@@ -2264,7 +2264,9 @@ class OrderGroup:
     def set_pair_latency_budget_ns(self, budget_ns: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def set_risk_limits(self, max_gross_notional: typing.SupportsFloat | typing.SupportsIndex = 0.0, max_concentration_pct: typing.SupportsFloat | typing.SupportsIndex = 0.0, max_leg_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
-        ...
+        """
+        Limits that precheck_submission applies; zero is no limit. A NaN in any of them or a negative max_concentration_pct raises ValueError and leaves the limits as they were.
+        """
     def state(self) -> OrderGroupState:
         ...
 class OrderGroupPolicy:

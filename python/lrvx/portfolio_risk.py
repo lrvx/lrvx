@@ -152,7 +152,8 @@ class PortfolioRiskAggregator:
     against. A ``max_drawdown_pct`` rule without a positive
     ``initial_equity`` raises ``ValueError``: left at the default of
     zero the rule did nothing at all, reporting a drawdown of 0.0000
-    against a 500,000 loss while every order went through.
+    against a 500,000 loss while every order went through. A rule set
+    to NaN raises ``ValueError`` too: it would never fire.
     """
 
     def __init__(

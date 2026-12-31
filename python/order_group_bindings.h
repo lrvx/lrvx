@@ -16,6 +16,7 @@
 #include "lrvx/execution/order_group.h"
 
 #include <cmath>
+#include <string>
 
 namespace py = pybind11;
 
@@ -141,11 +142,19 @@ inline void bindOrderGroup(py::module_& m)
            "recommended.")
       .def("set_risk_limits", [](PyOrderGroup& g, double max_gross_notional, double max_concentration_pct, double max_leg_qty)
            {
+            // Quantity turns a NaN into zero, and zero is no limit.
+            if (std::isnan(max_gross_notional) || std::isnan(max_leg_qty)){
+              throw py::value_error(std::string(std::isnan(max_gross_notional) ? "maxGrossNotional" : "maxLegQty") +
+                                    " is nan; it has to be zero (no limit) or a number");
+}
             lrvx::GroupRiskLimits limits;
             limits.maxGrossNotional = lrvx::Quantity::fromDouble(max_gross_notional);
             limits.maxConcentrationPct = max_concentration_pct;
             limits.maxLegQty = lrvx::Quantity::fromDouble(max_leg_qty);
-            g.setRiskLimits(limits); }, py::arg("max_gross_notional") = 0.0, py::arg("max_concentration_pct") = 0.0, py::arg("max_leg_qty") = 0.0)
+            g.setRiskLimits(limits); }, py::arg("max_gross_notional") = 0.0, py::arg("max_concentration_pct") = 0.0, py::arg("max_leg_qty") = 0.0,
+           "Limits that precheck_submission applies; zero is no limit. A NaN in any of them "
+           "or a negative max_concentration_pct raises ValueError and leaves the limits as "
+           "they were.")
       .def("precheck_submission", [](const PyOrderGroup& g, double equity, const std::vector<double>& market_ref_prices)
            {
             std::vector<lrvx::Price> prices;

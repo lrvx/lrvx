@@ -49,7 +49,7 @@ yet is the usual way to get one.
 | `max_gross_exposure` | Sum of `gross_exposure` across all strategies exceeds this cap. |
 | `max_concentration_pct` | Any single strategy holds more than this share of total gross exposure. Only fires when two or more strategies actually carry gross exposure. A registered row sitting at zero does not count, so one of a pair flattening out does not turn the other into "100% of gross". The largest of N shares is never below 1/N, so with two active strategies any cap under 0.50 trips at once. The rule is checked at every update, also while the strategies are still opening their positions one after another: a cap of 0.40 trips when the second one opens, even if four equal positions were planned. |
 
-Each rule is independent. Setting any to `None` disables that rule. A breach on any rule trips the kill switch and fires the optional `on_breach` callback once.
+Each rule is independent. Setting any to `None` disables that rule. A rule set to NaN is refused when the aggregator is built, with `ValueError` in Python and `std::invalid_argument` in C++: it would never trip. A breach on any rule trips the kill switch and fires the optional `on_breach` callback once.
 
 ### `max_drawdown_pct` needs a capital base
 

@@ -77,7 +77,8 @@ class PortfolioRiskAggregator
   // and every order went through. Once any profit landed, the peak became
   // that profit alone and a pullback from +1000 to +500 read as a 50%
   // drawdown on an account deep in the red. Asking for a drawdown cap without
-  // a positive initial equity now throws std::invalid_argument.
+  // a positive initial equity now throws std::invalid_argument, and so does a
+  // rule set to NaN.
   explicit PortfolioRiskAggregator(RiskRules rules = {},
                                    double initial_equity = 0.0);
 

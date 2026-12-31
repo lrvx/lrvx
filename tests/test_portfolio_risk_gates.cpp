@@ -27,6 +27,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using namespace lrvx::risk;
 
@@ -700,4 +701,117 @@ TEST(PortfolioRiskSellAgainstGross, AReportedNetIsReadInsteadOfTheGross)
                    share ? 0.80 : 10'000.0);
     }
   }
+}
+
+// Every comparison with NaN is false, so a rule set to NaN would never fire.
+namespace
+{
+
+struct NamedRule
+{
+  const char* name;
+  std::optional<double> RiskRules::*member;
+};
+
+const NamedRule kRules[] = {
+    {"max_drawdown_pct", &RiskRules::max_drawdown_pct},
+    {"max_daily_loss", &RiskRules::max_daily_loss},
+    {"max_gross_exposure", &RiskRules::max_gross_exposure},
+    {"max_concentration_pct", &RiskRules::max_concentration_pct},
+};
+
+// The book has a drawdown of 0.1, a loss of 1000, a gross exposure of 4000 and
+// 0.75 of it in one strategy.
+std::vector<Breach> breachesWithOneRule(const NamedRule& rule, std::optional<double> value)
+{
+  RiskRules rules;
+  rules.*rule.member = value;
+  PortfolioRiskAggregator agg(rules, 10'000.0);
+  StrategyAccount losing = gross(3'000.0);
+  losing.realized_pnl = -1'000.0;
+  agg.update("s", losing, field_mask::REALIZED_PNL | field_mask::GROSS_EXPOSURE);
+  agg.update("other", gross(1'000.0), field_mask::GROSS_EXPOSURE);
+  return agg.snapshot().active_breaches;
+}
+
+}  // namespace
+
+TEST(PortfolioRiskRules, ANanRuleIsRefusedByName)
+{
+  RiskRules valid;
+  valid.max_drawdown_pct = 0.2;
+  valid.max_daily_loss = 1'000.0;
+  valid.max_gross_exposure = 50'000.0;
+  valid.max_concentration_pct = 0.6;
+
+  for (const auto& rule : kRules)
+  {
+    for (RiskRules rules : {RiskRules{}, valid})
+    {
+      rules.*rule.member = std::numeric_limits<double>::quiet_NaN();
+      // Without capital a drawdown rule is refused too, but NaN is named first.
+      for (const double equity : {100'000.0, 0.0})
+      {
+        SCOPED_TRACE(std::string(rule.name) + ", equity " + std::to_string(equity));
+        try
+        {
+          PortfolioRiskAggregator agg(rules, equity);
+          ADD_FAILURE() << "accepted";
+        }
+        catch (const std::invalid_argument& e)
+        {
+          const std::string what = e.what();
+          EXPECT_NE(what.find(rule.name), std::string::npos) << what;
+          EXPECT_NE(what.find("nan"), std::string::npos) << what;
+          EXPECT_EQ(what.find("initial_equity"), std::string::npos) << what;
+        }
+      }
+    }
+  }
+}
+
+TEST(PortfolioRiskRules, AnUnsetOrInfiniteRuleIsNeverExceeded)
+{
+  for (const auto& rule : kRules)
+  {
+    SCOPED_TRACE(rule.name);
+    EXPECT_TRUE(breachesWithOneRule(rule, std::nullopt).empty());
+    EXPECT_TRUE(breachesWithOneRule(rule, std::numeric_limits<double>::infinity()).empty());
+  }
+}
+
+TEST(PortfolioRiskRules, AZeroOrNegativeRuleIsTaken)
+{
+  for (const auto& rule : kRules)
+  {
+    for (const double value : {0.0, -0.0, -0.05})
+    {
+      SCOPED_TRACE(std::string(rule.name) + " = " + std::to_string(value));
+      const auto breaches = breachesWithOneRule(rule, value);
+      ASSERT_EQ(breaches.size(), 1u);
+      EXPECT_EQ(breaches.front().rule, rule.name);
+      EXPECT_EQ(breaches.front().limit, value);
+    }
+  }
+}
+
+TEST(PortfolioRiskRules, AMinusInfinityRuleIsTaken)
+{
+  for (const auto& rule : kRules)
+  {
+    SCOPED_TRACE(rule.name);
+    // The loss is compared with the absolute value of its cap.
+    const bool exceeded = std::string(rule.name) != "max_daily_loss";
+    EXPECT_EQ(breachesWithOneRule(rule, -std::numeric_limits<double>::infinity()).size(),
+              exceeded ? 1u : 0u);
+  }
+}
+
+TEST(PortfolioRiskRules, ANegativeDailyLossCapsTheLossAtItsAbsoluteValue)
+{
+  const NamedRule dailyLoss{"max_daily_loss", &RiskRules::max_daily_loss};
+  EXPECT_TRUE(breachesWithOneRule(dailyLoss, -1'000.0).empty());
+  const auto breaches = breachesWithOneRule(dailyLoss, -999.0);
+  ASSERT_EQ(breaches.size(), 1u);
+  EXPECT_EQ(breaches.front().limit, -999.0);
 }

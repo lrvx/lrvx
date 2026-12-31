@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -136,8 +137,19 @@ class OrderGroup
   OrderGroupPolicy policy() const noexcept { return _policy; }
 
   // Risk limits applied across the basket. Zeroed by default — call
-  // setRiskLimits to enable any of the three caps.
-  void setRiskLimits(const GroupRiskLimits& limits) noexcept { _limits = limits; }
+  // setRiskLimits to enable any of the three caps. A maxConcentrationPct
+  // that is negative or NaN throws std::invalid_argument and leaves the
+  // limits as they were.
+  void setRiskLimits(const GroupRiskLimits& limits)
+  {
+    if (!(limits.maxConcentrationPct >= 0))
+    {
+      throw std::invalid_argument("maxConcentrationPct is " +
+                                  std::to_string(limits.maxConcentrationPct) +
+                                  "; it has to be zero (no limit) or a positive number");
+    }
+    _limits = limits;
+  }
   const GroupRiskLimits& riskLimits() const noexcept { return _limits; }
 
   // OneSided pair latency budget. After the leader leg submits, the

@@ -259,6 +259,51 @@ def test_precheck_needs_nothing_for_the_leg_cap_or_without_limits_or_legs() -> N
     _assert_allowed(_basket("", **everything).precheck_submission(NAN, [NAN]))
 
 
+# A limit leg of 1000 at an equity of 10000 exceeds each of these.
+TIGHT_LIMITS = {
+    "maxGrossNotional": {"max_gross_notional": 999.0},
+    "maxConcentrationPct": {"max_concentration_pct": 0.09},
+    "maxLegQty": {"max_leg_qty": 0.5},
+}
+
+
+@pytest.mark.parametrize("others", [
+    {}, {"max_gross_notional": 500_000.0, "max_concentration_pct": 0.5, "max_leg_qty": 100.0},
+], ids=["alone", "next to valid limits"])
+@pytest.mark.parametrize("name, bad, rule", [
+    ("max_gross_notional", NAN, "maxGrossNotional"),
+    ("max_concentration_pct", NAN, "maxConcentrationPct"),
+    ("max_concentration_pct", -0.5, "maxConcentrationPct"),
+    ("max_concentration_pct", -1e-12, "maxConcentrationPct"),
+    ("max_concentration_pct", -INF, "maxConcentrationPct"),
+    ("max_leg_qty", NAN, "maxLegQty"),
+])
+def test_refused_risk_limits_leave_the_earlier_ones_in_force(name, bad, rule, others) -> None:
+    for exceeded, earlier in TIGHT_LIMITS.items():
+        g = _basket("L", **earlier)
+        with pytest.raises(ValueError, match=rule):
+            g.set_risk_limits(**{**others, name: bad})
+        assert g.precheck_submission(equity=10_000.0)["rule"] == exceeded
+
+
+@pytest.mark.parametrize("name", ["max_gross_notional", "max_concentration_pct", "max_leg_qty"])
+def test_zero_and_infinite_risk_limits_are_never_exceeded(name) -> None:
+    g = _basket("LM", max_gross_notional=999.0, max_concentration_pct=0.09, max_leg_qty=0.5)
+    for zero in (0.0, -0.0):
+        g.set_risk_limits(**{name: zero})
+        _assert_allowed(g.precheck_submission())
+    g.set_risk_limits(**{name: INF})
+    _assert_allowed(g.precheck_submission(1.0, [0.0, 2_000.0]))
+
+
+@pytest.mark.parametrize("name, rule", [
+    ("max_gross_notional", "maxGrossNotional"), ("max_leg_qty", "maxLegQty")])
+def test_negative_gross_and_leg_limits_deny_every_basket(name, rule) -> None:
+    for limit in (-1.0, -INF):
+        breach = _basket("L", **{name: limit}).precheck_submission(equity=1e6)
+        assert (breach["denied"], breach["rule"]) == (True, rule)
+
+
 def test_auto_dispatch_one_sided_cancels_remaining_legs() -> None:
     class FakeStrat:
         def __init__(self) -> None:

@@ -16,6 +16,7 @@
 #include <initializer_list>
 #include <limits>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -405,4 +406,63 @@ TEST(OrderGroupPrecheck, AMissingPriceAnswersBeforeAMissingEquity)
     expectNoPrice(g.precheckSubmission(equity, prices({5.0, 5.0, 5.0, 0.0})), {3});
     expectNoEquity(g.precheckSubmission(equity, prices({5.0, 5.0, 5.0, 5.0})));
   }
+}
+
+// A limit leg of 1000 at an equity of 10000 exceeds each of the earlier limits.
+TEST(OrderGroupRiskLimits, ARefusedConcentrationLeavesTheEarlierLimitsInForce)
+{
+  const NamedLimits earlier[] = {{"maxGrossNotional", grossLimit(999.0)},
+                                 {"maxConcentrationPct", shareLimit(0.09)},
+                                 {"maxLegQty", legQtyLimit(0.5)}};
+  const struct
+  {
+    double value;
+    const char* text;
+  } refused[] = {{kNan, "nan"}, {-0.5, "-0.5"}, {-1e-12, "-0.0"}, {-kInf, "-inf"}};
+
+  for (const auto& [rule, limits] : earlier)
+  {
+    for (const auto& [value, text] : refused)
+    {
+      SCOPED_TRACE(std::string(rule) + ", then " + text);
+      OrderGroup g = basket("L", limits);
+      GroupRiskLimits next = grossLimit(500'000.0);
+      next.maxConcentrationPct = value;
+      next.maxLegQty = Quantity::fromDouble(100.0);
+      try
+      {
+        g.setRiskLimits(next);
+        ADD_FAILURE() << "accepted";
+      }
+      catch (const std::invalid_argument& e)
+      {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("maxConcentrationPct"), std::string::npos) << what;
+        EXPECT_NE(what.find(text), std::string::npos) << what;
+      }
+
+      EXPECT_EQ(g.riskLimits().maxGrossNotional, limits.maxGrossNotional);
+      EXPECT_EQ(g.riskLimits().maxConcentrationPct, limits.maxConcentrationPct);
+      EXPECT_EQ(g.riskLimits().maxLegQty, limits.maxLegQty);
+      expectDenied(g.precheckSubmission(10'000.0), rule);
+    }
+  }
+}
+
+TEST(OrderGroupRiskLimits, AZeroConcentrationIsNoLimit)
+{
+  for (const double zero : {0.0, -0.0})
+  {
+    OrderGroup g = basket("LM", shareLimit(0.09));
+    g.setRiskLimits(shareLimit(zero));
+    expectAllowed(g.precheckSubmission());
+  }
+}
+
+TEST(OrderGroupRiskLimits, AnInfiniteConcentrationIsNeverExceeded)
+{
+  OrderGroup g = basket("L", shareLimit(0.09));
+  g.setRiskLimits(shareLimit(kInf));
+  EXPECT_EQ(g.riskLimits().maxConcentrationPct, kInf);
+  expectAllowed(g.precheckSubmission(1.0));
 }
