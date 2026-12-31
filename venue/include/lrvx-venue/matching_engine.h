@@ -350,6 +350,7 @@ class MatchingEngine
   // so it is K Quotes by construction rather than by resemblance.
   void onQuoteLadder(const QuoteLadder& l);
   void applyQuote(const Quote& q, bool clOrdIdChecked);
+  RejectReason quoteRefusal(const std::array<NewOrder, 2>& legs, uint8_t n);
 
   // ---- market-maker protection: pull all quotes on a fill-rate breach ----
   void onTradeObserved(const Trade& t);

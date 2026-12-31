@@ -767,14 +767,24 @@ Before the first trade there is no reference price, so no band exists yet.
 - **MMP.** `setMmp(account, qtyLimit, windowNs)`: if an account is filled
   faster than its limit inside the window, its book is pulled and
   `MmpTriggered` fires.
-- **Mass quote.** `Quote` replaces both sides of a two-sided quote atomically,
-  by id: the engine cancels `bidId` and `askId` and re-posts them at the new
-  prices, so a maker keeps one pair of ids and reuses it. Atomically also
-  against the instrument's state: the quote asks whether the instrument admits
-  order entry at all BEFORE it pulls anything, so a quote sent into a halted or
-  closed instrument is refused whole and leaves the maker's existing quote
-  resting. Reading that gate only per leg, on the way in, pulled the old quote
-  and then refused both replacements. Both legs inherit the
+- **Mass quote.** `Quote` replaces both sides of a two-sided quote, by id: the
+  engine cancels `bidId` and `askId` and re-posts them at the new prices, so a
+  maker keeps one pair of ids and reuses it. It is checked before anything is
+  pulled, and what is refused there is refused whole, in one `OrderRejected`
+  under `bidId`: the maker's existing quote stays on the book, with its open
+  last-look holds.
+
+  | the refusal | what happens |
+  |---|---|
+  | the instrument is halted, closed or delisted; the account may not send such an order; a price off tick, outside the band or outside the volatility band; a size off lot or outside its limits; an id that is not free | the whole quote is refused, the old one stays |
+  | a post-only leg would cross; the position, the collateral or the external risk owner does not cover a leg; the account is at its open-order cap | that leg is refused, the old quote is gone and the other leg rests |
+
+  The first row is a fault of the quote itself, on either leg. The second
+  depends on the moment, and refusing the whole quote for it would leave a maker
+  with prices it no longer wants: one at its position limit goes on moving the
+  side that reduces it, and one whose post-only leg met the market does not keep
+  its old prices in it. A price outside the volatility band also pauses the
+  instrument, as it does on a single order. Both legs inherit the
   quote's `stp`, `lastLook`, `postOnly`, `reduceOnly`, `tif`,
   `visibleQuantity` and `expiryNs`, so a quote has every control a single
   order has. `postOnly` is the one a quote needs most: a maker repricing into a
@@ -790,7 +800,9 @@ Before the first trade there is no reference price, so no band exists yet.
   ladder carries -- and the engine runs the quote path once per rung, in
   order, so the legs, the ids, the events and their sequence are what the 8
   separate quotes would have produced. `engine::QuoteLadderLegs` is that
-  reading; there is no second matching path.
+  reading; there is no second matching path. A refusal is per rung too: a rung
+  that is refused whole keeps its old two orders, and the other rungs are
+  replaced.
 
   The rungs past `levels` are quotes with no size on either side, which is how
   a ladder that got SHORTER takes down the levels it stopped naming. That is
@@ -1029,7 +1041,9 @@ flowchart TD
 
     QUOTE[Quote] --> QST{instrument<br/>trading?}
     QST -->|halted, closed,<br/>delisted| REJ
-    QST -->|yes| HOLDS2[resolve open holds] --> LEGS[each leg through NewOrder]
+    QST -->|yes| QVAL[both legs: rights, id,<br/>tick, lot, band, LULD]
+    QVAL -->|either fails| REJ
+    QVAL -->|ok| HOLDS2[resolve open holds] --> LEGS[each leg through NewOrder]
     LEGS --> DEDUP
 
     PEG[reference moves] --> HOLDS3[resolve open holds] --> FUND4[reserveFunds<br/>at the new price] --> BOOK[re-enter book]
@@ -1052,7 +1066,7 @@ leg goes through that path.
 | conditional (parked) | yes | - | yes | yes | yes | yes | - | - | - |
 | stop trigger | yes | - | yes | yes | yes | yes | yes | - | - |
 | modify | yes | - | yes | yes | yes | yes | yes | - | yes |
-| quote (per leg) | yes, and once for the whole quote before the replace | yes | yes | yes | yes | yes | yes | - | yes |
+| quote (per leg) | yes, and once for the whole quote before the replace | yes | yes, and for both legs before the replace | yes | yes | yes | yes | - | yes |
 | peg reprice | - | - | yes | yes | yes | yes | yes | - | yes |
 | auction uncross | - | - | - | yes | - | - | yes | yes | - |
 | hold accept | - | - | - | - | - | - | - | yes | yes |
