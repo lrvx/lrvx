@@ -18,12 +18,12 @@ refuse them. The rolling `vwap` window is checked the same way.
 
 | Indicator | Smallest value |
 |---|---|
-| `EMA`, `SMA`, `RMA`, `RSI`, `DEMA`, `TEMA`, `ATR`, `ADX`, `CCI`, `ParkinsonVol`, `RogersSatchellVol`, `Bollinger` | `period` 1 |
+| `EMA`, `SMA`, `RMA`, `RSI`, `DEMA`, `TEMA`, `WMA`, `ATR`, `ADX`, `CCI`, `ParkinsonVol`, `RogersSatchellVol`, `Bollinger` | `period` 1 |
 | `KAMA` | `period`, `fast`, `slow` 1 |
 | `Slope` | `length` 1 |
 | `MACD` | `fast`, `slow`, `signal` 1 |
 | `Stochastic` | `k_period`, `d_period` 1 |
-| `RollingZScore`, `Correlation`, `CHOP` | `period` 2 |
+| `HMA`, `RollingZScore`, `Correlation`, `CHOP` | `period` 2 |
 | `ShannonEntropy` | `period` 2, `bins` 2 |
 | `AutoCorrelation` | `window` 2, `lag` 1 |
 | `Skewness` | `period` 3 |

@@ -29,6 +29,7 @@
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/ema.h"
+#include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/macd.h"
@@ -42,6 +43,7 @@
 #include "lrvx/indicator/slope.h"
 #include "lrvx/indicator/sma.h"
 #include "lrvx/indicator/stochastic.h"
+#include "lrvx/indicator/wma.h"
 
 #include <gtest/gtest.h>
 
@@ -310,6 +312,10 @@ TEST(IndicatorStreamingCost, NoAllocationPerUpdate)
                     { return DEMA(20); });
   checkNoAllocation("TEMA", []
                     { return TEMA(20); });
+  checkNoAllocation("WMA", []
+                    { return WMA(20); });
+  checkNoAllocation("HMA", []
+                    { return HMA(20); });
   checkNoAllocation("Slope", []
                     { return Slope(20); });
   checkNoAllocation("Skewness", []

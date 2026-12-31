@@ -1,6 +1,6 @@
 # NLevelOrderBook
 
-`NLevelOrderBook` is a fixed-depth limit order book. Uses tick-based indexing and no heap allocations during updates.
+`NLevelOrderBook` is a limit order book indexed by tick. It holds every level of the feed; the ones near the best price are in flat arrays inside the object.
 
 ```cpp
 template <size_t MaxLevels = 8192>
@@ -51,12 +51,14 @@ public:
 | Input       | Consumes `BookUpdateEvent` messages, supports both `SNAPSHOT` and `DELTA`. `TOP_OF_BOOK` frames are ignored: they carry the touch, not the book. |
 | Resolution  | Tick-based price quantization via `_tickSize`.                             |
 | Depth Query | Provides `bestBid`, `bestAsk`, and `Quantity` at arbitrary price levels.   |
-| Storage     | Preallocated arrays for bids and asks indexed by tick-level offset.        |
+| Storage     | An array per side, indexed by tick, for the levels near the best price; a hash table per side for the rest. |
 
 ## Internal Behavior
 
 1. **Price Indexing**
-   Prices are mapped to array indices using `price / tickSize`, enabling constant-time access.
+   A price becomes a number of ticks, counted so that a better price has a higher
+   one. This number modulo the size of the array is the slot of the level, so
+   access is constant-time and a window that moves does not move the levels in it.
    A quote that does not sit on a tick is snapped away from the mid: an ask rounds
    up to the next tick, a bid down to the previous one, so a stored ask is never
    below the quoted ask and a stored bid never above the quoted bid. A price
@@ -65,31 +67,27 @@ public:
    at. See [Tick snapping](#tick-snapping).
 
 2. **Snapshot Handling**
-   A `SNAPSHOT` clears all state and resets index bounds before applying levels.
+   A `SNAPSHOT` clears both sides and writes its levels.
 
-2b. **Window Tracking on Deltas**
-   The array covers `MaxLevels` consecutive ticks, centred on the market, so the
-   headroom in either direction is half the level count. A `DELTA` that adds a
-   level past the edge re-anchors the window and carries the existing levels
-   across, as long as they all still fit alongside the new one; when they do not,
-   the out-of-window level is dropped and the book is left alone, so one stray
-   quote cannot evict live depth. Removals never re-anchor. See
+3. **Window**
+   The array of a side covers consecutive ticks, `MaxLevels` rounded up to a power
+   of two, and follows the best price. A level outside it is kept in a hash table
+   and comes back when the window reaches it. No update is left out, however far
+   its price is. See
    [The order book's tick window](../../../explanation/order-book-tick-window.md).
 
-3. **Bounds Tracking**
-   Maintains `_minBid`, `_maxBid`, `_minAsk`, `_maxAsk` for efficient best-level scans.
+4. **Best Bid/Ask**
+   The best tick of each side is kept, so `bestBid` and `bestAsk` do not search.
+   When a best level is removed, the next one is found by walking down the array.
 
-4. **Cached Best Bid/Ask**
-   Tracks `_bestBidIdx` and `_bestAskIdx` for O(1) best price queries without
-   scanning; an index outside `[0, MAX_LEVELS)` is what "this side is empty"
-   means, and the tick of the best quote is derived from it. See
-   [Negative prices](#negative-prices).
-
-5. **No Dynamic Allocation**
-   Uses `std::array` of fixed size; fully cache-friendly and allocation-free after construction.
+5. **Memory**
+   A feed whose depth fits the window takes nothing from the heap. For a deeper
+   one the book takes a wider window, up to 32768 ticks, and a table for the
+   levels beyond it. It takes memory when a side has more far levels than room for
+   them, at least twice as much each time, and keeps it until it is destroyed.
 
 6. **Cache-Aligned Storage**
-   Bids and asks arrays are 64-byte aligned for optimal cache performance.
+   The arrays in the object are 64-byte aligned.
 
 ## Market State Helpers
 
@@ -106,9 +104,9 @@ std::optional<Price> mid() const;
 | `mid`       | Returns midpoint price, or `nullopt` if either side is empty.    |
 
 `mid()` is `tickSize * (bidTick + askTick) / 2` with one division at the end, so
-it agrees exactly with `SymbolContext::mid()` and with the Python and C surfaces
-that read it. An odd sum of tick indices truncates by at most half a raw unit,
-since `Price` is an integer underneath.
+it agrees exactly with `SymbolContext::mid()` and with the Python binding, which
+reads it. An odd sum of tick indices truncates by at most half a raw unit, since
+`Price` is an integer underneath.
 
 ## Negative prices
 
@@ -164,7 +162,7 @@ auto asks = book.getAskLevels(10);
 book.dump(std::cout, 20, /*pricePrec=*/2, /*qtyPrec=*/4, /*ansi=*/true);
 ```
 
-Output includes tick size, base index, spread, and mid price in header.
+Output includes tick size, the first tick of the bid window and of the ask window (`baseIndex`), spread, and mid price in header.
 
 ## Tick size
 
@@ -198,8 +196,7 @@ sub-cent quote) is the ordinary case for this, not the corner.
 
 ## Notes
 
-* Extremely fast and deterministic — suitable for backtests and production.
+* The same feed gives the same answers whatever `MaxLevels` is; it only decides what is fast.
 * Off-tick prices are accepted and snapped conservatively, see above; feeding
   tick-aligned prices still avoids the loss of precision entirely.
-* Offers predictable latency across workloads, assuming sparse updates.
 * Uses `math::FastDiv64` for optimized tick division.

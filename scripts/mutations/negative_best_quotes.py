@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Mutation harness for the negative-best-quote fix (bestBid/bestAsk deriving
-the tick from the ladder index instead of reading a cached tick and testing
-its sign).
+"""Mutation harness for the best quotes of the order book at any price (an empty
+side is told by its levels and not by the sign of a tick; the window that
+follows the price keeps every level).
 
 A test that passes proves nothing on its own; what it has to do is fail when
 the code it covers is wrong. This script breaks the fix one piece at a time,
@@ -19,8 +19,9 @@ swept across the other binaries that can actually observe the mutated file
 rebuilding it recompiles nothing, so running it again would not be a real
 check, only a repeat of the control run):
 
-    test_nlevel_order_book, test_nlevel_order_book_window,
-    test_nlevel_order_book_model, test_nlevel_tick_rounding
+    test_nlevel_order_book, test_nlevel_order_book_parts,
+    test_nlevel_order_book_window, test_nlevel_order_book_model,
+    test_nlevel_tick_rounding, test_hot_path_allocation
 
 Every run is honest about the build: the mutated file's hash is printed
 before and after, the primary target's own object files are deleted so
@@ -37,7 +38,7 @@ Usage:
 
     python3 scripts/mutations/negative_best_quotes.py            # everything
     python3 scripts/mutations/negative_best_quotes.py --list
-    python3 scripts/mutations/negative_best_quotes.py --only bestbid-index-wrong-side
+    python3 scripts/mutations/negative_best_quotes.py --only bestbid-reads-the-ask-side
 
 The build directory is expected to be configured already:
 
@@ -71,9 +72,11 @@ NLEVEL_NEG = "test_nlevel_order_book_negative_prices"
 # The sweep: the other binaries that test nlevel_order_book.h.
 BOOK_SWEEP = [
     "test_nlevel_order_book",
+    "test_nlevel_order_book_parts",
     "test_nlevel_order_book_window",
     "test_nlevel_order_book_model",
     "test_nlevel_tick_rounding",
+    "test_hot_path_allocation",
 ]
 
 
@@ -97,349 +100,240 @@ MUTATIONS: list[Mutation] = [
     # nlevel_order_book.h
     # ========================================================================
     Mutation(
-        name="bestbid-index-wrong-side",
-        why="bestBidIndex()'s cached-cursor check reads _bestAskIdx instead of "
-            "_bestBidIdx, so on a book with both sides cached bestBid() reports "
-            "the ask's tick as the bid",
+        name="bestbid-reads-the-ask-side",
+        why="bestBid() reports the best price of the asks",
         file=BOOK,
-        old="""  inline std::optional<size_t> bestBidIndex() const
-  {
-    if (_bestBidIdx < MAX_LEVELS)
-    {
-      return _bestBidIdx;
-    }""",
-        new="""  inline std::optional<size_t> bestBidIndex() const
-  {
-    if (_bestAskIdx < MAX_LEVELS)
-    {
-      return _bestAskIdx;
-    }""",
+        old="    return bidPrice(_bids.best());",
+        new="    return askPrice(_asks.best());",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.BestQuotesReportTheStoredNegativeLevels",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="bestask-index-wrong-side",
-        why="bestAskIndex()'s cached-cursor check reads _bestBidIdx instead of "
-            "_bestAskIdx, the mirror of the mutation above",
+        name="bestask-reads-the-bid-side",
+        why="bestAsk() reports the best price of the bids, the mirror of the mutation "
+            "above",
         file=BOOK,
-        old="""  inline std::optional<size_t> bestAskIndex() const
-  {
-    if (_bestAskIdx < MAX_LEVELS)
-    {
-      return _bestAskIdx;
-    }""",
-        new="""  inline std::optional<size_t> bestAskIndex() const
-  {
-    if (_bestBidIdx < MAX_LEVELS)
-    {
-      return _bestBidIdx;
-    }""",
+        old="    return askPrice(_asks.best());",
+        new="    return bidPrice(_bids.best());",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.BestQuotesReportTheStoredNegativeLevels",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="bestbid-cache-bound-off-by-one",
-        why="the cached-cursor check becomes _bestBidIdx <= MAX_LEVELS, which is "
-            "true even for the MAX_LEVELS empty sentinel itself, so an empty "
-            "book (or one just cleared) reports a phantom bid at baseIndex+MAX_LEVELS",
+        name="bestbid-of-an-empty-side",
+        why="bestBid() does not ask whether the side has a level, so an empty book has a "
+            "phantom bid",
         file=BOOK,
-        old="    if (_bestBidIdx < MAX_LEVELS)\n    {\n      return _bestBidIdx;\n    }",
-        new="    if (_bestBidIdx <= MAX_LEVELS)\n    {\n      return _bestBidIdx;\n    }",
+        old="    if (_bids.empty()) [[unlikely]]",
+        new="    if (false)",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.AnEmptySideStillReportsNoQuote",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="bestask-cache-bound-off-by-one",
-        why="the ask side of the mutation above: _bestAskIdx <= MAX_LEVELS treats "
-            "the empty sentinel as a valid cached index",
+        name="bestask-of-an-empty-side",
+        why="the ask side of the mutation above",
         file=BOOK,
-        old="    if (_bestAskIdx < MAX_LEVELS)\n    {\n      return _bestAskIdx;\n    }",
-        new="    if (_bestAskIdx <= MAX_LEVELS)\n    {\n      return _bestAskIdx;\n    }",
+        old="    if (_asks.empty()) [[unlikely]]",
+        new="    if (false)",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.AnEmptySideStillReportsNoQuote",
         sweep=BOOK_SWEEP,
-    ),
-    Mutation(
-        name="bestbid-lazy-scan-skipped",
-        why="bestBidIndex()'s linear-scan fallback (the lazy rebuild of the "
-            "cached cursor) is short-circuited to nullopt, as if the rebuild "
-            "were skipped entirely",
-        file=BOOK,
-        old="""    if (_minBid >= MAX_LEVELS)
-    {
-      return std::nullopt;
-    }
-
-    for (size_t i = normalizeUpperBound(_maxBid) + 1; i-- > _minBid;)
-    {
-      if (!_bids[i].isZero())
-      {
-        return i;
-      }
-
-      if (i == 0)
-      {
-        break;
-      }
-    }
-    return std::nullopt;
-  }""",
-        new="""    if (_minBid >= MAX_LEVELS)
-    {
-      return std::nullopt;
-    }
-
-    return std::nullopt;
-  }""",
-        primary=NLEVEL_NEG,
-        sweep=BOOK_SWEEP,
-        equivalent_reason=(
-            "unreachable, so no test can kill it. The scan runs only when "
-            "_bestBidIdx is empty while _minBid still points into the ladder, "
-            "and every writer of _bestBidIdx moves _minBid with it: clear() "
-            "and the snapshot reset empty both at once; reanchorWithData "
-            "rebuilds both in one pass over the ladder; and in the delta loop "
-            "prevNonZeroBid returns MAX_LEVELS only when every slot down to "
-            "_minBid is zero, which -- _minBid being the lowest non-zero bid "
-            "-- means the level just zeroed was _minBid itself, and the next "
-            "statement clears _minBid to MAX_LEVELS. A scratch probe counting "
-            "the precondition directly over 640,000 randomized snapshot/delta/"
-            "clear operations, across four ladder sizes and tick sizes, never "
-            "hit it once."
-        ),
     ),
     Mutation(
         name="mid-uses-bid-twice",
-        why="mid() reads bestBidTick() for both sides -- the ask side vanishes "
-            "from the average entirely",
+        why="mid() reads the best bid for both sides -- the ask side vanishes from the "
+            "average entirely",
         file=BOOK,
-        old="""    const auto bidTick = bestBidTick();
-    const auto askTick = bestAskTick();
-    if (!bidTick || !askTick)""",
-        new="""    const auto bidTick = bestBidTick();
-    const auto askTick = bestBidTick();
-    if (!bidTick || !askTick)""",
+        old="    const int64_t ask = askPrice(_asks.best()).raw();",
+        new="    const int64_t ask = bidPrice(_bids.best()).raw();",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.MidAndSpreadAreReportedAtNegativePrices",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
         name="spread-sign-flipped",
-        why="spread() computes bid-minus-ask instead of ask-minus-bid, so an "
-            "ordinary (non-crossed) book reports a negative spread",
+        why="spread() computes bid-minus-ask instead of ask-minus-bid, so an ordinary "
+            "(non-crossed) book reports a negative spread",
         file=BOOK,
-        old="    return Price::fromRaw(_tickSize.raw() * (*ask - *bid));",
-        new="    return Price::fromRaw(_tickSize.raw() * (*bid - *ask));",
+        old="    return askPrice(_asks.best()) - bidPrice(_bids.best());",
+        new="    return bidPrice(_bids.best()) - askPrice(_asks.best());",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.MidAndSpreadAreReportedAtNegativePrices",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
         name="iscrossed-strict-inequality",
-        why="isCrossed() uses > instead of >=, so a book touching exactly "
-            "(bid tick == ask tick) reports clean instead of crossed",
+        why="isCrossed() uses > instead of >=, so a book touching exactly (bid tick == "
+            "ask tick) reports clean instead of crossed",
         file=BOOK,
-        old="    return *bid >= *ask;",
-        new="    return *bid > *ask;",
+        old="bidPrice(_bids.best()) >= askPrice(_asks.best());",
+        new="bidPrice(_bids.best()) > askPrice(_asks.best());",
         primary=NLEVEL_NEG,
-        gtest_filter="NLevelOrderBookNegativePrices.ACrossedNegativeBookIsReportedCrossed",
+        gtest_filter="NLevelOrderBookNegativePrices.ALockedBookIsReportedCrossed",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="besttick-baseindex-offbyone",
-        why="bestBidTick() adds one extra tick past the index -- an off-by-one "
-            "on the _baseIndex + index arithmetic",
+        name="bid-price-one-tick-off",
+        why="the price of a bid is one tick above the tick it is stored at",
         file=BOOK,
-        old="""  std::optional<int64_t> bestBidTick() const
-  {
-    const auto i = bestBidIndex();
-    if (!i)
-    {
-      return std::nullopt;
-    }
-    return _baseIndex + static_cast<int64_t>(*i);
-  }""",
-        new="""  std::optional<int64_t> bestBidTick() const
-  {
-    const auto i = bestBidIndex();
-    if (!i)
-    {
-      return std::nullopt;
-    }
-    return _baseIndex + static_cast<int64_t>(*i) + 1;
-  }""",
+        old="    return Bid ? key - _zero : _zero - 1 - key;",
+        new="    return Bid ? key - _zero + 1 : _zero - 1 - key;",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.BestQuotesReportTheStoredNegativeLevels",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="besttick-sign-reintroduced",
-        why="the exact bug this task fixes, reintroduced by hand: bestBidTick() "
-            "tests the resulting tick's sign and reports no quote for a "
-            "negative one, even though the ladder index says there is a bid there",
+        name="bestbid-tests-the-sign",
+        why="bestBid() takes a negative tick for an absent quote, although the side has a "
+            "level there",
         file=BOOK,
-        old="""  std::optional<int64_t> bestBidTick() const
-  {
-    const auto i = bestBidIndex();
-    if (!i)
-    {
-      return std::nullopt;
-    }
-    return _baseIndex + static_cast<int64_t>(*i);
-  }""",
-        new="""  std::optional<int64_t> bestBidTick() const
-  {
-    const auto i = bestBidIndex();
-    if (!i)
-    {
-      return std::nullopt;
-    }
-    const int64_t tick = _baseIndex + static_cast<int64_t>(*i);
-    if (tick < 0)
-    {
-      return std::nullopt;
-    }
-    return tick;
-  }""",
+        old="    if (_bids.empty()) [[unlikely]]",
+        new="    if (_bids.empty() || bidPrice(_bids.best()).raw() < 0)",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.NegativeBidIsNotTheSameAsAnAbsentBid",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="bestasktick-wrong-side",
-        why="bestAskTick() calls bestBidIndex() instead of bestAskIndex()",
+        name="clear-keeps-the-bids",
+        why="clear() empties one side only",
         file=BOOK,
-        old="""  std::optional<int64_t> bestAskTick() const
-  {
-    const auto i = bestAskIndex();
-    if (!i)
-    {
-      return std::nullopt;
-    }
-    return _baseIndex + static_cast<int64_t>(*i);
-  }""",
-        new="""  std::optional<int64_t> bestAskTick() const
-  {
-    const auto i = bestBidIndex();
-    if (!i)
-    {
-      return std::nullopt;
-    }
-    return _baseIndex + static_cast<int64_t>(*i);
-  }""",
-        primary=NLEVEL_NEG,
-        gtest_filter="NLevelOrderBookNegativePrices.BestQuotesReportTheStoredNegativeLevels",
-        sweep=BOOK_SWEEP,
-    ),
-    Mutation(
-        name="bestbid-reads-asktick",
-        why="bestBid() calls bestAskTick() instead of bestBidTick()",
-        file=BOOK,
-        old="""  inline std::optional<Price> bestBid() const override
-  {
-    const auto t = bestBidTick();""",
-        new="""  inline std::optional<Price> bestBid() const override
-  {
-    const auto t = bestAskTick();""",
-        primary=NLEVEL_NEG,
-        gtest_filter="NLevelOrderBookNegativePrices.NegativeBidIsNotTheSameAsAnAbsentBid",
-        sweep=BOOK_SWEEP,
-    ),
-    Mutation(
-        name="bestask-reads-bidtick",
-        why="bestAsk() calls bestBidTick() instead of bestAskTick()",
-        file=BOOK,
-        old="""  inline std::optional<Price> bestAsk() const override
-  {
-    const auto t = bestAskTick();""",
-        new="""  inline std::optional<Price> bestAsk() const override
-  {
-    const auto t = bestBidTick();""",
-        primary=NLEVEL_NEG,
-        gtest_filter="NLevelOrderBookNegativePrices.NegativeAskIsNotTheSameAsAnAbsentAsk",
-        sweep=BOOK_SWEEP,
-    ),
-    Mutation(
-        name="clear-doesnt-reset-bestidx",
-        why="clear() stops resetting _bestBidIdx/_bestAskIdx to the empty "
-            "sentinel, so a stale cached index survives a clear() and the next "
-            "bestBid()/bestAsk() trusts it without checking the (now zeroed) level",
-        file=BOOK,
-        old="""    _minBid = _minAsk = MAX_LEVELS;
-    _maxBid = _maxAsk = 0;
-    _baseIndex = 0;
-    _bestBidIdx = _bestAskIdx = MAX_LEVELS;
-  }""",
-        new="""    _minBid = _minAsk = MAX_LEVELS;
-    _maxBid = _maxAsk = 0;
-    _baseIndex = 0;
-  }""",
+        old="""    _bids.clear();
+    _asks.clear();""",
+        new="    _asks.clear();",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.AnEmptySideStillReportsNoQuote",
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="snapshot-bid-index-update-wrong-direction",
-        why="applyBookUpdate's bid write site advances _bestBidIdx toward the "
-            "LOWEST index instead of the highest (i < _bestBidIdx instead of "
-            "i > _bestBidIdx), so the cursor tracks the worst bid, not the best",
+        name="best-is-the-last-level-written",
+        why="the best level of a side becomes the last one that an update writes in the "
+            "window, not the highest",
         file=BOOK,
-        old="        if (_bestBidIdx >= MAX_LEVELS || i > _bestBidIdx)\n"
-            "        {\n          _bestBidIdx = i;\n        }",
-        new="        if (_bestBidIdx >= MAX_LEVELS || i < _bestBidIdx)\n"
-            "        {\n          _bestBidIdx = i;\n        }",
+        old="      best = std::max(best, std::max(key, key2));",
+        new="      best = key2;",
         primary=NLEVEL_NEG,
         gtest_filter="NLevelOrderBookNegativePrices.PositiveQuotesAreUnchanged",
-        occurrence=1,
-        expected_occurrences=2,
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="reanchor-rebuild-bid-wrong-direction",
-        why="the same wrong-direction bug, in reanchorWithData's from-scratch "
-            "rebuild of _bestBidIdx after the window moves -- the delta-feed "
-            "path a market walking through zero takes",
+        name="window-returns-to-any-far-level",
+        why="a window without levels goes to the last level of the table instead of the "
+            "best one, so the next best price is wrong once the touch is gone",
         file=BOOK,
-        old="        if (_bestBidIdx >= MAX_LEVELS || i > _bestBidIdx)\n"
-            "        {\n          _bestBidIdx = i;\n        }",
-        new="        if (_bestBidIdx >= MAX_LEVELS || i < _bestBidIdx)\n"
-            "        {\n          _bestBidIdx = i;\n        }",
+        old="{ best = std::max(best, level.key); });",
+        new="{ best = level.key; });",
         primary=NLEVEL_NEG,
-        gtest_filter="NLevelOrderBookNegativePrices.AMarketWalkingBelowZeroKeepsItsBestQuotes",
-        occurrence=2,
-        expected_occurrences=2,
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="snapshot-ask-index-update-wrong-direction",
-        why="applyBookUpdate's ask write site advances _bestAskIdx toward the "
-            "HIGHEST index instead of the lowest",
+        name="raise-drops-levels",
+        why="the window rises over levels that the table has no room for, and they are lost",
         file=BOOK,
-        old="        if (_bestAskIdx >= MAX_LEVELS || i < _bestAskIdx)\n"
-            "        {\n          _bestAskIdx = i;\n        }",
-        new="        if (_bestAskIdx >= MAX_LEVELS || i > _bestAskIdx)\n"
-            "        {\n          _bestAskIdx = i;\n        }",
+        old="if (held != 0 && !_far.hasRoomFor(static_cast<size_t>(held)))",
+        new="if (false)",
         primary=NLEVEL_NEG,
-        gtest_filter="NLevelOrderBookNegativePrices.PositiveQuotesAreUnchanged",
-        occurrence=1,
-        expected_occurrences=2,
         sweep=BOOK_SWEEP,
     ),
     Mutation(
-        name="reanchor-rebuild-ask-wrong-direction",
-        why="the ask side of the reanchor rebuild mutation above",
+        name="full-group-gets-a-free-place",
+        why="a removal from a full group of the table frees its place, and a search for a "
+            "level that went past the group ends there",
         file=BOOK,
-        old="        if (_bestAskIdx >= MAX_LEVELS || i < _bestAskIdx)\n"
-            "        {\n          _bestAskIdx = i;\n        }",
-        new="        if (_bestAskIdx >= MAX_LEVELS || i > _bestAskIdx)\n"
-            "        {\n          _bestAskIdx = i;\n        }",
+        old="const bool takes = isLevel || freeIn(tags) == 0;",
+        new="const bool takes = isLevel;",
         primary=NLEVEL_NEG,
-        gtest_filter="NLevelOrderBookNegativePrices.AMarketWalkingBelowZeroKeepsItsBestQuotes",
-        occurrence=2,
-        expected_occurrences=2,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="same-tag-is-the-same-level",
+        why="a place of the table whose tag matches is taken for the level without a look "
+            "at its key, so a level is written over another",
+        file=BOOK,
+        old="if ((free == 0) | ((same != 0 ? there : key) != key)) [[unlikely]]",
+        new="if (free == 0) [[unlikely]]",
+        primary=NLEVEL_NEG,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="dead-places-are-not-counted",
+        why="places of removed levels do not count for the room in the table, which then "
+            "fills up until a search in it has no end",
+        file=BOOK,
+        old="    _dead += static_cast<size_t>(takes && !isLevel) - static_cast<size_t>(place.isTaken && !wasLevel);\n",
+        new="",
+        primary=NLEVEL_NEG,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="freed-places-hide-levels",
+        why="the dead places of a full group are freed and the levels that went past it stay "
+            "where they are, behind a group where a search ends",
+        file=BOOK,
+        old="if (!isLevel || topOf(level.key, _shift) >> kTagShare != group)",
+        new="if (!isLevel)",
+        primary=NLEVEL_NEG,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="second-level-of-a-pair-is-not-marked",
+        why="a block that has only the second level of a pair looks empty, and a search for "
+            "the best price passes it",
+        file=BOOK,
+        old="      mark[at2 >> kBlockShift] = 1;\n",
+        new="",
+        primary=NLEVEL_NEG,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="block-with-both-ends-loses-its-mark",
+        why="a window that starts inside a block has its highest and lowest keys in one "
+            "block; the highest are empty and the mark goes, with levels still at the lowest",
+        file=BOOK,
+        old="marked = blockOf(key) + static_cast<int64_t>(kBlock - 1) > last();",
+        new="marked = 0;",
+        primary=NLEVEL_NEG,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="quick-keys-at-any-price",
+        why="the quick way from a price to its key is used where it is not exact",
+        file=BOOK,
+        old="return key < _limit || _tick == 1;",
+        new="return true;",
+        primary=NLEVEL_NEG,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="lowered-window-leaves-far-levels",
+        why="the window steps down over levels that stay in the table, where a reader "
+            "does not look for a price of the window",
+        file=BOOK,
+        old="      lowerTo(std::max(_base, kMinKey + step()) - step());",
+        new="      _base = std::max(_base, kMinKey + step()) - step();",
+        primary=NLEVEL_NEG,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="level-at-the-far-end-takes-memory",
+        why="a level that needs the whole window counts as far, and a book that fits its "
+            "window takes memory",
+        file=BOOK,
+        old="if (base <= key)",
+        new="if (base < key)",
+        primary=NLEVEL_NEG,
+        sweep=BOOK_SWEEP,
+    ),
+    Mutation(
+        name="moved-from-side-keeps-its-width",
+        why="a side can be moved from: it gives its slots away and keeps the width it had",
+        file=BOOK,
+        old="BookLadder& operator=(const BookLadder&) = default;",
+        new="""BookLadder& operator=(const BookLadder&) = default;
+  BookLadder(BookLadder&&) = default;
+  BookLadder& operator=(BookLadder&&) = default;""",
+        primary=NLEVEL_NEG,
         sweep=BOOK_SWEEP,
     ),
 ]

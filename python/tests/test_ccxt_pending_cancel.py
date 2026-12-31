@@ -258,7 +258,7 @@ def test_a_fill_reported_before_the_answer_drops_the_cancel():
 
 def test_an_answer_without_an_id_reports_the_cancel_it_cannot_send():
     """The order may be on the book with nothing to cancel it by, so the
-    strategy hears that the cancel was not sent, as on main."""
+    strategy hears that the cancel was not sent."""
     fake = SlowExchange(answer_without_id=True)
 
     async def script(strategy, broker):
@@ -268,8 +268,9 @@ def test_an_answer_without_an_id_reports_the_cancel_it_cannot_send():
 
     broker, errors = _run(fake, script)
     assert _cancels(fake) == []
-    assert len(errors) == 1, errors
-    assert "no ccxt order id tracked" in errors[0][1]
+    assert len(errors) == 2, errors
+    assert "without an order id" in errors[0][1]
+    assert "no ccxt order id tracked" in errors[1][1]
     assert broker._pending_placements == {}
 
 

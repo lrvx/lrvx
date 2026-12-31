@@ -9,6 +9,7 @@
 #include "lrvx/indicator/cvd.h"
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/ema.h"
+#include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/indicator_pipeline.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/kurtosis.h"
@@ -25,6 +26,7 @@
 #include "lrvx/indicator/sma.h"
 #include "lrvx/indicator/stochastic.h"
 #include "lrvx/indicator/vwap.h"
+#include "lrvx/indicator/wma.h"
 
 #include "lrvx/error/lrvx_error.h"
 
@@ -1345,6 +1347,51 @@ TEST(TEMA, HasOutput)
     }
   }
   EXPECT_TRUE(found);
+}
+
+TEST(WMA, WeighsTheNewestMost)
+{
+  const std::vector<double> x = {1, 2, 4, 8, 16, 32, 64};
+  const auto out = WMA(3).compute(x);
+  ASSERT_EQ(out.size(), x.size());
+  EXPECT_TRUE(std::isnan(out[0]));
+  EXPECT_TRUE(std::isnan(out[1]));
+  for (size_t i = 2; i < x.size(); ++i)
+  {
+    EXPECT_DOUBLE_EQ(out[i], (x[i - 2] + 2 * x[i - 1] + 3 * x[i]) / 6);
+  }
+}
+
+TEST(HMA, MatchesThreeWmas)
+{
+  const std::vector<double> x = {1, 2, 4, 8, 16, 32, 64};
+  const auto out = HMA(4).compute(x);
+  const auto half = WMA(2).compute(x);
+  const auto full = WMA(4).compute(x);
+  ASSERT_EQ(out.size(), x.size());
+  for (size_t i = 0; i < 4; ++i)
+  {
+    EXPECT_TRUE(std::isnan(out[i]));
+  }
+  for (size_t i = 4; i < x.size(); ++i)
+  {
+    const double before = 2 * half[i - 1] - full[i - 1];
+    const double now = 2 * half[i] - full[i];
+    EXPECT_DOUBLE_EQ(out[i], (before + 2 * now) / 3);
+  }
+}
+
+TEST(WMA, PeriodsWithoutAWindowGiveNaN)
+{
+  const std::vector<double> x = {1, 2, 3};
+  for (const auto& out : {WMA(0).compute(x), HMA(0).compute(x), HMA(1).compute(x)})
+  {
+    ASSERT_EQ(out.size(), x.size());
+    for (double v : out)
+    {
+      EXPECT_TRUE(std::isnan(v));
+    }
+  }
 }
 
 TEST(Stochastic, KAndD)

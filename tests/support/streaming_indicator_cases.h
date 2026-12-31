@@ -13,6 +13,7 @@
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/ema.h"
+#include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/macd.h"
@@ -26,6 +27,7 @@
 #include "lrvx/indicator/slope.h"
 #include "lrvx/indicator/sma.h"
 #include "lrvx/indicator/stochastic.h"
+#include "lrvx/indicator/wma.h"
 // Optional until the rows exist, so the cases below fail at run time (a case
 // with no registry row) instead of every binding test failing to compile.
 #if __has_include("lrvx/indicator/highest.h")
@@ -65,6 +67,8 @@ inline const std::map<std::string, std::vector<double>> kCases = {
     {"kama", {10, 2, 30}},
     {"dema", {10}},
     {"tema", {10}},
+    {"wma", {10}},
+    {"hma", {10}},
     {"slope", {12}},
     {"skewness", {20}},
     {"kurtosis", {20}},

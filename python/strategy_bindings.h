@@ -17,6 +17,7 @@
 #include "handler_call.h"
 #include "hook_bindings.h"
 #include "last_error.h"
+#include "latency_bindings.h"
 #include "lrvx/backtest/backtest_config.h"
 #include "lrvx/backtest/backtest_result.h"
 #include "lrvx/backtest/backtest_runner.h"
@@ -4024,6 +4025,7 @@ inline void bindStrategy(py::module_& m)
                          "or None");
                    }
                    fill.latency = latency.cast<std::shared_ptr<lrvx::LatencyModel>>();
+                   lrvx::requirePythonLatencyOverrides(fill.latency);
                  }
                  return std::make_unique<PyBacktestRunner>(reg, fee_rate, initial_capital,
                                                            std::move(fill), latency);

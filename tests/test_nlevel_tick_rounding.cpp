@@ -147,18 +147,16 @@ TEST_F(TickRoundingTest, EveryOffsetInsideATickSnapsAwayFromTheQuote)
   }
 }
 
-// The snapshot path sizes its tick window from the same snap the write loop
-// below it uses. Feeding that scan the wrong side moves each bound by one
-// tick, which is invisible until the window is tight: here the quotes span
-// exactly MAX_LEVELS ticks, so the window has no slack at all and a bound that
-// is off by one puts the ask one tick past the end of the book.
-TEST_F(TickRoundingTest, SnapshotWindowIsSizedFromTheSideAwareSnap)
+// Quotes between ticks that span exactly MAX_LEVELS ticks once each has snapped
+// to its own side. Whatever place the book takes from a price before it writes
+// the level has to come from the same snap, or it is one tick off here, where a
+// window of that size has no slack.
+TEST_F(TickRoundingTest, QuotesAsWideApartAsTheWindowSnapEachToItsSide)
 {
   NLevelOrderBook<512> book{Price::fromDouble(1.0)};
 
   // floor(100.5) = 100 and ceil(610.5) = 611: 512 ticks inclusive, exactly the
-  // level count, so the window anchors at 100 and the ask sits on its last
-  // slot.
+  // level count.
   auto update = makeSnapshot({{Price::fromDouble(100.5), Quantity::fromDouble(1.0)}},
                              {{Price::fromDouble(610.5), Quantity::fromDouble(2.0)}});
   book.applyBookUpdate(*update);
@@ -166,7 +164,7 @@ TEST_F(TickRoundingTest, SnapshotWindowIsSizedFromTheSideAwareSnap)
   auto bid = book.bestBid();
   auto ask = book.bestAsk();
   ASSERT_TRUE(bid.has_value());
-  ASSERT_TRUE(ask.has_value()) << "the ask fell outside a window sized the wrong way";
+  ASSERT_TRUE(ask.has_value()) << "the ask was not stored";
   EXPECT_EQ(bid->raw(), Price::fromDouble(100.0).raw());
   EXPECT_EQ(ask->raw(), Price::fromDouble(611.0).raw());
   EXPECT_EQ(book.bidAtPrice(Price::fromDouble(100.5)).raw(), Quantity::fromDouble(1.0).raw());
@@ -199,34 +197,28 @@ TEST_F(TickRoundingTest, PriceQueriesSnapTheSameWayTheWriteDid)
   EXPECT_EQ(book.askAtPrice(Price::fromDouble(101.0)).raw(), Quantity::fromDouble(4.0).raw());
 }
 
-// The delta path has its own scan, and it decides whether the window has to
-// move before the level is written. A level whose conservative snap lands one
-// tick past the end of the window needs that move; a scan that snaps the other
-// way concludes the level already fits, the window stays where it is, and the
-// write silently drops it.
-TEST_F(TickRoundingTest, DeltaReanchorsOnTheSideAwareSnap)
+// A delta that brings a level between ticks 511 and 512, the last slot of a
+// window that begins at zero and the first tick past it. The level belongs to
+// 512 whichever of the two the book looks at to find its place.
+TEST_F(TickRoundingTest, ADeltaBetweenTheLastSlotAndTheNextTickSnapsToItsSide)
 {
   NLevelOrderBook<512> book{Price::fromDouble(1.0)};
 
-  // Bids only, near enough to the middle of the fresh window that the snapshot
-  // leaves the anchor at tick zero: the window is ticks 0..511.
   auto snapshot = makeSnapshot({{Price::fromDouble(300.0), Quantity::fromDouble(1.0)}}, {});
   book.applyBookUpdate(*snapshot);
   ASSERT_TRUE(book.bestBid().has_value());
   ASSERT_FALSE(book.bestAsk().has_value());
 
-  // ceil(511.5) = 512, one past the last slot; floor(511.5) = 511, the last
-  // slot. The book has to re-anchor for this one.
   auto delta = makeDelta({}, {{Price::fromDouble(511.5), Quantity::fromDouble(2.0)}});
   book.applyBookUpdate(*delta);
 
   auto ask = book.bestAsk();
-  ASSERT_TRUE(ask.has_value()) << "the delta level was dropped instead of re-anchored";
+  ASSERT_TRUE(ask.has_value()) << "the delta level was not stored";
   EXPECT_EQ(ask->raw(), Price::fromDouble(512.0).raw());
   EXPECT_EQ(book.askAtPrice(Price::fromDouble(511.5)).raw(), Quantity::fromDouble(2.0).raw());
 
   auto bid = book.bestBid();
-  ASSERT_TRUE(bid.has_value()) << "the re-anchor lost the side that was already there";
+  ASSERT_TRUE(bid.has_value()) << "the side that was already there is lost";
   EXPECT_EQ(bid->raw(), Price::fromDouble(300.0).raw());
 }
 
@@ -309,30 +301,40 @@ TEST_F(TickRoundingTest, EveryOffsetInsideATickSnapsAwayFromTheQuoteBelowZero)
 }
 
 // Where the window happens to sit is not part of the snap: the tick a quote
-// belongs to is a property of the price and the tick size, and the anchor is
-// subtracted afterwards. Pinned with the anchor above the quote, the one
-// arrangement the cases above never produce.
-TEST_F(TickRoundingTest, SnapIsIndependentOfWhereTheWindowIsAnchored)
+// belongs to is a property of the price and the tick size. Pinned with one level
+// in the reach of a window around the touch and two far outside it.
+TEST_F(TickRoundingTest, SnapIsIndependentOfTheDistanceToTheTouch)
 {
   NLevelOrderBook<512> book{Price::fromDouble(1.0)};
 
-  // Far enough up that the snapshot re-anchors instead of keeping the fresh
-  // window: the anchor lands at tick 744, well above the quote added next.
   auto snapshot = makeSnapshot({{Price::fromDouble(1000.0), Quantity::fromDouble(1.0)}},
                                {{Price::fromDouble(1001.0), Quantity::fromDouble(1.0)}});
   book.applyBookUpdate(*snapshot);
 
-  auto delta = makeDelta({{Price::fromDouble(800.6), Quantity::fromDouble(2.0)}}, {});
+  auto delta = makeDelta({{Price::fromDouble(800.6), Quantity::fromDouble(2.0)},
+                          {Price::fromDouble(100.6), Quantity::fromDouble(3.0)}},
+                         {{Price::fromDouble(9000.4), Quantity::fromDouble(4.0)}});
   book.applyBookUpdate(*delta);
 
   // 800.6 is nearest to tick 801 and floors to 800; the level is at 800.
   EXPECT_EQ(book.bidAtPrice(Price::fromDouble(800.6)).raw(), Quantity::fromDouble(2.0).raw());
   EXPECT_EQ(book.bidAtPrice(Price::fromDouble(801.0)).raw(), 0);
 
-  const auto levels = book.getBidLevels(2);
-  ASSERT_EQ(levels.size(), 2u);
-  EXPECT_EQ(levels[0].price.raw(), Price::fromDouble(1000.0).raw());
-  EXPECT_EQ(levels[1].price.raw(), Price::fromDouble(800.0).raw());
+  // 100.6 floors to 100, and an ask at 9000.4 is at 9001.
+  EXPECT_EQ(book.bidAtPrice(Price::fromDouble(100.6)).raw(), Quantity::fromDouble(3.0).raw());
+  EXPECT_EQ(book.bidAtPrice(Price::fromDouble(101.0)).raw(), 0);
+  EXPECT_EQ(book.askAtPrice(Price::fromDouble(9000.4)).raw(), Quantity::fromDouble(4.0).raw());
+  EXPECT_EQ(book.askAtPrice(Price::fromDouble(9000.0)).raw(), 0);
+
+  const auto bids = book.getBidLevels(4);
+  ASSERT_EQ(bids.size(), 3u);
+  EXPECT_EQ(bids[0].price.raw(), Price::fromDouble(1000.0).raw());
+  EXPECT_EQ(bids[1].price.raw(), Price::fromDouble(800.0).raw());
+  EXPECT_EQ(bids[2].price.raw(), Price::fromDouble(100.0).raw());
+  const auto asks = book.getAskLevels(4);
+  ASSERT_EQ(asks.size(), 2u);
+  EXPECT_EQ(asks[0].price.raw(), Price::fromDouble(1001.0).raw());
+  EXPECT_EQ(asks[1].price.raw(), Price::fromDouble(9001.0).raw());
 }
 
 // Control: prices that already sit on a tick are unchanged by any rounding

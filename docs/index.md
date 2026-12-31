@@ -97,7 +97,7 @@ Pick your language:
 | Feature | Description |
 |---------|-------------|
 | Lock-free event delivery | Disruptor-style ring buffers, busy-spin consumers |
-| Zero-allocation hot path | Pre-allocated pools, no heap allocation in market data callbacks |
+| Zero-allocation hot path | Pre-allocated pools, no heap allocation in market data callbacks, except while an order book deeper than [its window](explanation/order-book-tick-window.md) grows |
 | CPU affinity support | Pin threads to isolated cores |
 | Multi-exchange trading | [CEX coordination](reference/api/cex/composite_book_matrix.md) with aggregation and smart routing |
 | Native connectors | [Bybit / Bitget / Hyperliquid / Polymarket](explanation/connectors.md) under `connectors/`, opt-in via `-DLRVX_BUILD_CONNECTORS=ON` |

@@ -266,7 +266,9 @@ export async function parseLrvxDirectory(
       const segFile = files.find((f) => f.name === segMeta.name);
       if (!segFile) continue;
       const buf = await segFile.arrayBuffer();
-      all.push(...parseSegment(buf));
+      // Not push(...events): spreading a large segment passes every event
+      // as one argument and overflows the call stack.
+      for (const e of parseSegment(buf)) all.push(e);
     }
   } else {
     for (const f of candidates) {
@@ -274,7 +276,7 @@ export async function parseLrvxDirectory(
       const view = new DataView(buf);
       if (buf.byteLength < 4) continue;
       if (view.getUint32(0, true) !== MAGIC_SEGMENT) continue;
-      all.push(...parseSegment(buf));
+      for (const e of parseSegment(buf)) all.push(e);
     }
     if (all.length === 0) {
       throw new Error('no usable segment found — drop the .lrvx directory');
