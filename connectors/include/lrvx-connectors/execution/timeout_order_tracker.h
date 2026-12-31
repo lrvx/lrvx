@@ -14,11 +14,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
-#include <unordered_map>
 
 namespace lrvx
 {
@@ -64,9 +67,16 @@ class TimeoutOrderTracker
   TimeoutOrderTracker(const TimeoutOrderTracker&) = delete;
   TimeoutOrderTracker& operator=(const TimeoutOrderTracker&) = delete;
 
-  void trackSubmit(OrderId orderId);
-  void trackCancel(OrderId orderId);
-  void trackReplace(OrderId orderId);
+  // One request waiting for its answer. An order can have several at a time: a
+  // cancel can be on its way before the submit is answered.
+  using Wait = uint64_t;
+
+  Wait trackSubmit(OrderId orderId);
+  Wait trackCancel(OrderId orderId);
+  Wait trackReplace(OrderId orderId);
+  // The answer to that request came.
+  void clear(Wait wait);
+  // The order is over: ends all of its waits.
   void clearPending(OrderId orderId);
   bool hasPending(OrderId orderId) const;
   size_t pendingCount() const;
@@ -84,11 +94,12 @@ class TimeoutOrderTracker
 
   struct PendingOp
   {
-    OrderId orderId;
-    OpType opType;
-    std::chrono::steady_clock::time_point startTime;
+    OrderId orderId{};
+    OpType type{OpType::SUBMIT};
+    std::chrono::steady_clock::time_point sentAt;
   };
 
+  Wait track(OrderId orderId, OpType opType);
   void checkTimeouts();
   int getTimeoutMs(OpType opType) const;
   static std::string_view opTypeToString(OpType opType);
@@ -96,7 +107,8 @@ class TimeoutOrderTracker
   OrderTimeoutConfig _config;
 
   mutable std::mutex _mutex;
-  std::unordered_map<OrderId, PendingOp> _pending;
+  std::map<Wait, PendingOp> _pending;
+  Wait _lastWait{0};
 
   std::atomic<bool> _running{false};
   std::thread _checkerThread;

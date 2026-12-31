@@ -171,7 +171,7 @@ MUTATIONS: list[Mutation] = [
         file=WATERMARK,
         old="""    if (entry.completed)
     {
-      return;
+      return false;
     }
 """,
         new="",
@@ -197,17 +197,15 @@ MUTATIONS: list[Mutation] = [
              "increment, so the execution topic's priced report of that execution computes a "
              "zero increment and the held quantity is lost instead of published later"),
         file=BYBIT_CONN,
-        old="""          ev.fillQty = Quantity{};
-          ev.publishNs = nowMonoNanos();
-          _orderBus->publish(std::move(ev));
+        old="""          ev.status = OrderEventStatus::ACCEPTED;
+          publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
           continue;
         }
 
         // cumExecQty is cumulative,""",
-        new="""          ev.fillQty = Quantity{};
-          ev.publishNs = nowMonoNanos();
+        new="""          ev.status = OrderEventStatus::ACCEPTED;
           (void)_reportedFill.advance(ev.order.id, ev.order.filledQuantity);
-          _orderBus->publish(std::move(ev));
+          publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
           continue;
         }
 
@@ -242,8 +240,8 @@ MUTATIONS: list[Mutation] = [
              "a malformed frame books the position at price zero instead of holding the "
              "increment for a well-formed one"),
         file=BYBIT_CONN,
-        old="""        if (isTrade && priceOpt->raw() <= 0)""",
-        new="""        if (false)""",
+        old="""          if (priceOpt->raw() <= 0)""",
+        new="""          if (false)""",
         target=UNPRICED,
         test="UnpricedFill.BybitExecutionTopicHoldsAFillWithNoExecPrice",
     ),
@@ -284,20 +282,18 @@ MUTATIONS: list[Mutation] = [
              "channel to report an execution is measured against zero and publishes it again"),
         file=WATERMARK,
         old="""    entry.cumulative = cumulative;
-    return Quantity::fromRaw(increment);""",
-        new="""    return Quantity::fromRaw(increment);""",
+""",
+        new="",
         target=WM,
         test="FillWatermark.*",
     ),
     Mutation(
         name="bybit-second-topic-publishes-anyway",
-        why=("applyFillWatermark stops suppressing a fill that added no quantity, so both "
+        why=("the execution topic stops suppressing a fill that added no quantity, so both "
              "private topics publish the same execution"),
         file=BYBIT_CONN,
-        old="""  const bool isFill =
-      (ev.status == OrderEventStatus::PARTIALLY_FILLED || ev.status == OrderEventStatus::FILLED);
-  return !isFill || !ev.fillQty.isZero();""",
-        new="""  return true;""",
+        old="""          if (ev.fillQty.isZero() && !endsHere)""",
+        new="""          if (false)""",
         target=BY,
         test="BybitFillContract.OrderAndExecutionFramesForOneFillDispatchOneFill",
     ),
@@ -306,8 +302,9 @@ MUTATIONS: list[Mutation] = [
         why=("the watermark still de-duplicates, but the event carries the order's cumulative "
              "filled quantity as fillQty instead of the increment"),
         file=BYBIT_CONN,
-        old="""  ev.fillQty = _reportedFill.advance(ev.order.id, cumulative);""",
-        new="""  ev.fillQty = _reportedFill.advance(ev.order.id, cumulative).isZero() ? Quantity{} : cumulative;""",
+        old="""          ev.fillQty = _reportedFill.advance(ev.order.id, traded, ev.fillPrice);""",
+        new="""          ev.fillQty =
+              _reportedFill.advance(ev.order.id, traded, ev.fillPrice).isZero() ? Quantity{} : traded;""",
         target=BY,
         test="BybitFillContract.OrderAndExecutionFramesForOneFillDispatchOneFill",
     ),
@@ -319,7 +316,7 @@ MUTATIONS: list[Mutation] = [
         old="""    auto& entry = _entries[id];
     if (entry.completed)
     {
-      return;
+      return false;
     }
     entry.completed = true;
     _completed.push_back(id);""",
@@ -658,42 +655,22 @@ MUTATIONS: list[Mutation] = [
     # ---- adversarial -------------------------------------------------------
     Mutation(
         name="adv-bybit-watermark-keyed-by-symbol",
-        why=("the per-order watermark becomes a per-symbol watermark: two orders live on one "
-             "symbol share a cumulative total, so one order's fill cancels the other's"),
+        why=("the order topic keeps its watermark per symbol instead of per order: two orders "
+             "live on one symbol share a cumulative total, so one order's fill cancels the other's"),
         file=BYBIT_CONN,
-        old="""  ev.fillQty = _reportedFill.advance(ev.order.id, cumulative);
-
-  const bool terminal =
-      (ev.status == OrderEventStatus::FILLED || ev.status == OrderEventStatus::CANCELED ||
-       ev.status == OrderEventStatus::REJECTED || ev.status == OrderEventStatus::EXPIRED);
-  if (terminal)
-  {
-    _reportedFill.complete(ev.order.id);
-  }""",
-        new="""  ev.fillQty = _reportedFill.advance(static_cast<OrderId>(ev.order.symbol), cumulative);
-
-  const bool terminal =
-      (ev.status == OrderEventStatus::FILLED || ev.status == OrderEventStatus::CANCELED ||
-       ev.status == OrderEventStatus::REJECTED || ev.status == OrderEventStatus::EXPIRED);
-  if (terminal)
-  {
-    _reportedFill.complete(static_cast<OrderId>(ev.order.symbol));
-  }""",
+        old="""_reportedFill.advanceToAverage(ev.order.id, ev.order.filledQuantity, ev.fillPrice);""",
+        new="""_reportedFill.advanceToAverage(static_cast<OrderId>(ev.order.symbol),
+                                             ev.order.filledQuantity, ev.fillPrice);""",
         target=BY,
         test=None,
     ),
     Mutation(
         name="adv-bybit-execution-cumulative-ignored",
-        why=("the execution topic stops using orderQty - leavesQty and always treats execQty as "
-             "an increment, so a replayed execution frame is booked twice"),
+        why=("the execution topic counts an execution again each time the venue repeats it, so a "
+             "replayed execution frame is booked twice"),
         file=BYBIT_CONN,
-        old="""        const Quantity cumulative =
-            haveCumulative
-                ? ev.order.filledQuantity
-                : Quantity::fromRaw(_reportedFill.reported(ev.order.id).raw() + qtyOpt->raw());""",
-        new="""        (void)haveCumulative;
-        const Quantity cumulative =
-            Quantity::fromRaw(_reportedFill.reported(ev.order.id).raw() + qtyOpt->raw());""",
+        old="""_reportedFill.addExecution(ev.order.id, execId, *qtyOpt);""",
+        new="""_reportedFill.addExecution(ev.order.id, {}, *qtyOpt);""",
         target=BY,
         test=None,
     ),

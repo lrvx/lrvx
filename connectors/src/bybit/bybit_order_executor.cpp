@@ -10,21 +10,34 @@
 #include "lrvx-connectors/bybit/bybit_order_executor.h"
 #include "lrvx-connectors/bybit/authenticated_rest_client.h"
 #include "lrvx-connectors/execution/order_tif.h"
+#include "lrvx-connectors/execution/request_outcome.h"
 #include "lrvx-connectors/execution/venue_price.h"
 
 #include <lrvx/common.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/events/order_event.h>
+#include <lrvx/execution/order_price_rule.h>
 #include <lrvx/execution/order_tracker.h>
 #include <lrvx/log/log.h>
 
 #include <simdjson.h>
 
+#include <algorithm>
+#include <array>
+#include <charconv>
+
 namespace lrvx
 {
 
 template <typename Policies>
-BybitOrderExecutorT<Policies>::~BybitOrderExecutorT() = default;
+BybitOrderExecutorT<Policies>::~BybitOrderExecutorT()
+{
+  // The search and the rate limiter send through the client, so they stop
+  // before the answers still on their way are cut off.
+  _sent.stop();
+  _policies.rateLimit.stop();
+  _lifeline->close();
+}
 
 namespace
 {
@@ -71,20 +84,20 @@ bool isConditionalOrder(OrderType type)
          type == OrderType::TAKE_PROFIT_MARKET || type == OrderType::TAKE_PROFIT_LIMIT;
 }
 
+// Codes that say neither yes nor no: a server error or timeout, after which the
+// order may be working.
+bool isOutcomeUnknown(int64_t retCode)
+{
+  constexpr std::array<int64_t, 7> kCodes{10000, 10016, 170001, 170007, 170032, 170146, 170234};
+  return std::find(kCodes.begin(), kCodes.end(), retCode) != kCodes.end();
+}
+
 // Bybit v5 answers {"retCode":0,...} on success and a non-zero retCode with a
 // retMsg on refusal. A body that is not that shape (a gateway's HTML page, a
-// truncated answer) is reported as a refusal too: the order's fate is then
-// unknown, and saying nothing was the one answer known to be wrong.
-struct BybitAck
+// truncated answer) says nothing about the order.
+VenueAck readBybitAck(std::string_view response)
 {
-  bool ok{false};
-  std::string reason;
-  std::string orderId;
-};
-
-BybitAck readBybitAck(std::string_view response)
-{
-  BybitAck out;
+  VenueAck out;
   simdjson::dom::parser parser;
   simdjson::padded_string padded(response);
   auto parsed = parser.parse(padded);
@@ -100,21 +113,97 @@ BybitAck readBybitAck(std::string_view response)
     out.reason = "response has no retCode: " + std::string(response.substr(0, 200));
     return out;
   }
-  if (retCode.value_unsafe() != 0)
+  const int64_t code = retCode.value_unsafe();
+  out.code = std::to_string(code);
+  if (code != 0)
   {
     std::string_view msg;
     (void)doc["retMsg"].get_string().get(msg);
-    out.reason =
-        "retCode=" + std::to_string(retCode.value_unsafe()) + " retMsg=" + std::string(msg);
+    out.reason = "retCode=" + out.code + " retMsg=" + std::string(msg);
+    out.outcome = isOutcomeUnknown(code) ? RequestOutcome::Unknown : RequestOutcome::Refused;
     return out;
   }
-  out.ok = true;
+  out.outcome = RequestOutcome::Accepted;
   std::string_view id;
   if (!doc["result"]["orderId"].get_string().get(id))
   {
     out.orderId = std::string(id);
   }
   return out;
+}
+
+// Reads what order/realtime and order/history say about one orderLinkId.
+OrderLookup readBybitLookup(std::string_view response, OrderId id)
+{
+  OrderLookup out;
+  const VenueAck ack = readBybitAck(response);
+  if (ack.code == "110001" || ack.code == "170213")
+  {
+    out.outcome = OrderLookup::Outcome::Absent;
+    return out;
+  }
+  if (!ack.accepted())
+  {
+    out.reason = ack.reason;
+    return out;
+  }
+  simdjson::dom::parser parser;
+  simdjson::padded_string padded(response);
+  simdjson::dom::array list;
+  if (parser.parse(padded)["result"]["list"].get_array().get(list))
+  {
+    out.reason = "response has no result.list: " + std::string(response.substr(0, 200));
+    return out;
+  }
+  if (list.size() == 0)
+  {
+    out.outcome = OrderLookup::Outcome::Absent;
+    return out;
+  }
+  const std::string linkId = std::to_string(id);
+  for (auto entry : list)
+  {
+    std::string_view text;
+    if (entry["orderLinkId"].get_string().get(text) || text != linkId)
+    {
+      continue;
+    }
+    int64_t createdMs = 0;
+    if (!entry["createdTime"].get_string().get(text))
+    {
+      std::from_chars(text.data(), text.data() + text.size(), createdMs);
+    }
+    // The id may have been used before; the newest order is the one sent now.
+    if (out.outcome != OrderLookup::Outcome::Found || createdMs > out.createdMs)
+    {
+      out.outcome = OrderLookup::Outcome::Found;
+      out.createdMs = createdMs;
+      out.exchangeOrderId.clear();
+      if (!entry["orderId"].get_string().get(text))
+      {
+        out.exchangeOrderId = std::string(text);
+      }
+    }
+  }
+  if (out.outcome != OrderLookup::Outcome::Found)
+  {
+    out.reason = "the venue answered with other orders";
+  }
+  return out;
+}
+
+// Names the order by the venue's id, or by the id it was sent with while the
+// venue's is not known.
+void appendOrderRef(std::string& body, OrderId id, const OrderState& state)
+{
+  if (!state.exchangeOrderId.empty())
+  {
+    body.append("\"orderId\":\"").append(state.exchangeOrderId).append("\"");
+    return;
+  }
+  body.append("\"orderLinkId\":\"")
+      .append(state.clientOrderId.empty() ? std::to_string(id) : state.clientOrderId)
+      .append("\"");
 }
 
 }  // namespace
@@ -289,56 +378,93 @@ void BybitOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
            << (order.side == Side::BUY ? "Buy" : "Sell") << " qty=" << order.quantity.toDouble()
            << " price=" << order.price.toDouble() << " category=" << Bybit::toString(info->type));
 
-  _policies.timeout.trackSubmit(order.id);
+  std::string query;
+  query.append("category=").append(Bybit::toString(info->type));
+  query.append("&symbol=").append(info->symbol);
+  query.append("&orderLinkId=").append(std::to_string(order.id));
+  // realtime keeps the open orders and the latest closed ones, history the rest.
+  const auto sent =
+      _sent.open(order, {{"/v5/order/realtime", query}, {"/v5/order/history", query}});
+  if (!sent)
+  {
+    return;
+  }
+  const auto wait = _policies.timeout.trackSubmit(order.id);
 
-  _client->post(
-      "/v5/order/create", body,
-      [this, order](std::string_view response)
+  const PostCall call;
+  _client->post("/v5/order/create", body,
+                guarded(_lifeline,
+                        [this, sent, wait](std::string_view response)
+                        {
+                          onSubmitAnswer(sent, wait, readBybitAck(response));
+                        }),
+                guarded(_lifeline,
+                        [this, sent, wait, call](std::string_view error)
+                        {
+                          onSubmitAnswer(sent, wait, readSendError(error, call, readBybitAck));
+                        }));
+  call.returned();
+}
+
+template <typename Policies>
+void BybitOrderExecutorT<Policies>::onSubmitAnswer(const std::shared_ptr<SentOrder>& sent,
+                                                   TimeoutOrderTracker::Wait wait,
+                                                   const VenueAck& ack)
+{
+  if (ack.accepted())
+  {
+    LRVX_LOG("[BybitOrderExecutor] Order submitted. id=" << sent->order.id
+                                                         << " → exchangeOrderId=" << ack.orderId);
+  }
+  _policies.timeout.clear(wait);
+  _sent.settle(sent, ack);
+}
+
+template <typename Policies>
+void BybitOrderExecutorT<Policies>::lookUp(const SentOrder& sent, const LookupRequest& request,
+                                           std::function<void(OrderLookup)> onAnswer)
+{
+  const OrderId id = sent.order.id;
+  _policies.rateLimit.gate(
+      id,
+      [this, id, request, onAnswer]
       {
-        const BybitAck ack = readBybitAck(response);
-        if (!ack.ok)
+        const auto read = [id](std::string_view body)
         {
-          // clearPending() runs AFTER the retCode check now: on the old
-          // ordering, a rejected submit disarmed the timeout watchdog in
-          // the same line that discovered the rejection, so the one
-          // safety net meant to catch a hung exchange never had a chance
-          // to fire on a hung-then-erroring one either.
-          publishRejection(order, "Order submission failed: " + ack.reason);
-          _policies.timeout.clearPending(order.id);
-          return;
-        }
-
-        const std::string& orderId = ack.orderId;
-
-        LRVX_LOG("[BybitOrderExecutor] Order submitted. id=" << order.id
-                                                             << " → exchangeOrderId=" << orderId);
-
-        _orderTracker->onSubmitted(order, orderId);
-        _policies.timeout.clearPending(order.id);
+          return readBybitLookup(body, id);
+        };
+        _client->get(request.path, request.query,
+                     guarded(_lifeline,
+                             [read, onAnswer](std::string_view body)
+                             {
+                               onAnswer(read(body));
+                             }),
+                     guarded(_lifeline,
+                             [read, onAnswer](std::string_view error)
+                             {
+                               onAnswer(readLookupError(error, read));
+                             }));
       },
-      [this, order](std::string_view error)
+      [onAnswer]
       {
-        publishRejection(order, std::string("Transport error: ") + std::string(error));
-        _policies.timeout.clearPending(order.id);
+        OrderLookup refused;
+        refused.reason = "client-side rate limit";
+        onAnswer(refused);
       });
 }
 
 template <typename Policies>
 void BybitOrderExecutorT<Policies>::cancelOrder(OrderId orderId)
 {
-  auto state = _orderTracker->get(orderId);
-  if (!state)
+  // Read before the rate-limit gate so that a refused cancel is reported
+  // against the order it was trying to cancel. An unknown order goes through
+  // the gate as well: its submit may still be waiting there.
+  Order target;
+  target.id = orderId;
+  if (const auto state = _orderTracker->get(orderId))
   {
-    LRVX_LOG_ERROR("[BybitOrderExecutor] Cannot cancel, unknown orderId=" << orderId);
-    return;
+    target = state->localOrder;
   }
-
-  // Resolved before the rate-limit gate (rather than after, as submit/
-  // replace do) so a refused cancel can still be reported against the order
-  // it was trying to cancel: a silently dropped cancel is worse than a
-  // silently dropped submit, since the tracker keeps reporting the order
-  // active with no hint that the cancel never left the process.
-  Order target = state->localOrder;
   _policies.rateLimit.gate(
       orderId,
       [this, orderId]
@@ -354,10 +480,12 @@ void BybitOrderExecutorT<Policies>::cancelOrder(OrderId orderId)
 template <typename Policies>
 void BybitOrderExecutorT<Policies>::sendCancelOrder(OrderId orderId)
 {
-  auto state = _orderTracker->get(orderId);
+  const auto state = _orderTracker->get(orderId);
   if (!state)
   {
-    LRVX_LOG_ERROR("[BybitOrderExecutor] Cannot cancel, unknown orderId=" << orderId);
+    Order unknown;
+    unknown.id = orderId;
+    publishCancelRejected(unknown, kRejectUnknownOrder);
     return;
   }
 
@@ -369,52 +497,51 @@ void BybitOrderExecutorT<Policies>::sendCancelOrder(OrderId orderId)
     return;
   }
 
-  const std::string& exchangeOrderId = state->exchangeOrderId;
-
   std::string body;
   body.reserve(128);
   body.append("{\"category\":\"").append(Bybit::toString(info->type)).append("\",");
   body.append("\"symbol\":\"").append(info->symbol).append("\",");
-  body.append("\"orderId\":\"").append(exchangeOrderId).append("\"}");
+  appendOrderRef(body, orderId, *state);
+  body.append("}");
 
   LRVX_LOG_INFO("[BybitOrderExecutor] Cancelling order: localId=" << orderId << " exchangeId="
-                                                                  << exchangeOrderId);
+                                                                  << state->exchangeOrderId);
 
-  _policies.timeout.trackCancel(orderId);
+  const auto wait = _policies.timeout.trackCancel(orderId);
 
   _client->post(
       "/v5/order/cancel", body,
-      [this, orderId, target](std::string_view response)
-      {
-        _policies.timeout.clearPending(orderId);
-
-        const BybitAck ack = readBybitAck(response);
-        if (!ack.ok)
-        {
-          publishCancelRejected(target, ack.reason);
-          return;
-        }
-        LRVX_LOG_INFO("[BybitOrderExecutor] Cancel successful: orderId=" << orderId);
-        _orderTracker->onCanceled(orderId);
-      },
-      [this, orderId, target](std::string_view err)
-      {
-        _policies.timeout.clearPending(orderId);
-        publishCancelRejected(target, "transport error: " + std::string(err));
-      });
+      guarded(_lifeline,
+              [this, orderId, target, wait](std::string_view response)
+              {
+                const VenueAck ack = readBybitAck(response);
+                if (!ack.accepted())
+                {
+                  _policies.timeout.clear(wait);
+                  publishCancelRejected(target, ack.reason);
+                  return;
+                }
+                _policies.timeout.clearPending(orderId);
+                LRVX_LOG_INFO("[BybitOrderExecutor] Cancel successful: orderId=" << orderId);
+                _orderTracker->onCanceled(orderId);
+              }),
+      guarded(_lifeline,
+              [this, target, wait](std::string_view err)
+              {
+                _policies.timeout.clear(wait);
+                publishCancelRejected(target, "transport error: " + std::string(err));
+              }));
 }
 
 template <typename Policies>
 void BybitOrderExecutorT<Policies>::replaceOrder(OrderId oldOrderId, const Order& newOrder)
 {
-  auto state = _orderTracker->get(oldOrderId);
-  if (!state)
+  Order target = newOrder;
+  target.id = oldOrderId;
+  if (const auto state = _orderTracker->get(oldOrderId))
   {
-    LRVX_LOG_ERROR("[BybitOrderExecutor] Cannot replace, unknown orderId=" << oldOrderId);
-    return;
+    target = state->localOrder;
   }
-
-  Order target = state->localOrder;
   _policies.rateLimit.gate(
       oldOrderId,
       [this, oldOrderId, newOrder]
@@ -430,13 +557,27 @@ void BybitOrderExecutorT<Policies>::replaceOrder(OrderId oldOrderId, const Order
 template <typename Policies>
 void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const Order& newOrder)
 {
-  auto state = _orderTracker->get(oldOrderId);
+  const auto state = _orderTracker->get(oldOrderId);
   if (!state)
   {
-    LRVX_LOG_ERROR("[BybitOrderExecutor] Cannot replace, unknown orderId=" << oldOrderId);
+    Order unknown = newOrder;
+    unknown.id = oldOrderId;
+    publishReplaceRejected(unknown, newOrder, kRejectUnknownOrder);
     return;
   }
   const Order target = state->localOrder;
+  // The order goes on under another id, and the venue would amend it there.
+  if (state->status == OrderEventStatus::REPLACED)
+  {
+    publishReplaceRejected(target, newOrder, kRejectUnknownOrder);
+    return;
+  }
+  // A strategy's modify keeps the id of its order.
+  if (newOrder.id != oldOrderId && _orderTracker->isIdTaken(newOrder.id))
+  {
+    publishReplaceRejected(target, newOrder, kRejectDuplicateOrderId);
+    return;
+  }
 
   // The amended order lives on the original's symbol; a replacement built
   // from a price and a size alone (what a strategy's modify sends) carries
@@ -458,8 +599,6 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
     return;
   }
 
-  const std::string& exchangeOrderId = state->exchangeOrderId;
-
   std::string qty = newOrder.quantity.toString();
   std::string price = venue_price::wireDecimal(newOrder.price);
 
@@ -467,50 +606,41 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
   body.reserve(128 + qty.size() + price.size());
   body.append("{\"category\":\"").append(Bybit::toString(info->type)).append("\",");
   body.append("\"symbol\":\"").append(info->symbol).append("\",");
-  body.append("\"orderId\":\"").append(exchangeOrderId).append("\",");
-  body.append("\"qty\":\"").append(qty).append("\",");
+  appendOrderRef(body, oldOrderId, *state);
+  body.append(",\"qty\":\"").append(qty).append("\",");
   body.append("\"price\":\"").append(price).append("\"}");
 
   LRVX_LOG_INFO("[BybitOrderExecutor] Replacing order: localId="
-                << oldOrderId << " exchangeId=" << exchangeOrderId << " newQty=" << qty
+                << oldOrderId << " exchangeId=" << state->exchangeOrderId << " newQty=" << qty
                 << " newPrice=" << price);
 
-  _policies.timeout.trackReplace(oldOrderId);
+  const auto wait = _policies.timeout.trackReplace(oldOrderId);
 
   _client->post(
       "/v5/order/amend", body,
-      [this, oldOrderId, newOrder, exchangeOrderId, target](std::string_view response)
-      {
-        _policies.timeout.clearPending(oldOrderId);
+      guarded(_lifeline,
+              [this, oldOrderId, newOrder, target, wait,
+               clientId = state->clientOrderId](std::string_view response)
+              {
+                _policies.timeout.clear(wait);
 
-        const BybitAck ack = readBybitAck(response);
-        if (!ack.ok)
-        {
-          publishReplaceRejected(target, newOrder, ack.reason);
-          return;
-        }
+                const VenueAck ack = readBybitAck(response);
+                if (!ack.accepted())
+                {
+                  publishReplaceRejected(target, newOrder, ack.reason);
+                  return;
+                }
 
-        // The amend response carries the (unchanged) exchange order id in
-        // result.orderId; onReplaced() used to be called with a literal ""
-        // here instead of reading it, so the tracker's new record had no
-        // exchange id at all -- a subsequent cancelOrder() built
-        // {"orderId":""}, the venue rejected it, and that rejection was
-        // itself swallowed, leaving the order live on the
-        // exchange and locally stuck "active" forever.
-        std::string_view newExchangeId = exchangeOrderId;
-        if (!ack.orderId.empty())
-        {
-          newExchangeId = ack.orderId;
-        }
-
-        LRVX_LOG_INFO("[BybitOrderExecutor] Replace successful: orderId=" << oldOrderId);
-        _orderTracker->onReplaced(oldOrderId, newOrder, newExchangeId);
-      },
-      [this, oldOrderId, newOrder, target](std::string_view err)
-      {
-        _policies.timeout.clearPending(oldOrderId);
-        publishReplaceRejected(target, newOrder, "transport error: " + std::string(err));
-      });
+                LRVX_LOG_INFO("[BybitOrderExecutor] Replace successful: orderId=" << oldOrderId);
+                // The amended order keeps both of its ids at the venue.
+                _orderTracker->onAmended(oldOrderId, newOrder, ack.orderId, clientId);
+              }),
+      guarded(_lifeline,
+              [this, newOrder, target, wait](std::string_view err)
+              {
+                _policies.timeout.clear(wait);
+                publishReplaceRejected(target, newOrder, "transport error: " + std::string(err));
+              }));
 }
 
 // Explicit instantiations

@@ -338,15 +338,15 @@ TEST(FailureEventsBybit, AmendOffTheLotIsRefusedLocally)
   EXPECT_EQ(r.transport.bodies.size(), 1u) << "the amend must not be sent";
 }
 
-// A body the venue (or a proxy in front of it) did not shape as v5 used to
-// throw inside the response callback; the transport swallowed the exception
-// and the order was left with no event at all.
-TEST(FailureEventsBybit, UnparseableSubmitAnswerIsARejection)
+// A body the venue (or a proxy in front of it) did not shape as v5 does not say
+// whether the order was taken.
+TEST(FailureEventsBybit, UnparseableSubmitAnswerLeavesTheOrderOpen)
 {
   BybitRig r;
   r.transport.replies.push_back("<html>502 Bad Gateway</html>");
   r.ex->submitOrder(limitBuy(1, r.sym, 60000.1));
-  expectOne(r.drain(), OrderEventStatus::REJECTED, 1, "unparseable response");
+  EXPECT_TRUE(r.drain().empty());
+  EXPECT_TRUE(r.tracker.isActive(1));
 }
 
 // ------------------------------------------------------------------ Bitget
@@ -463,12 +463,13 @@ TEST(FailureEventsBitget, PositionStopModifyTransportError)
   expectOne(r.drain(), OrderEventStatus::REPLACE_REJECTED, 7, "Operation timed out");
 }
 
-TEST(FailureEventsBitget, UnparseableSubmitAnswerIsARejection)
+TEST(FailureEventsBitget, UnparseableSubmitAnswerLeavesTheOrderOpen)
 {
   BitgetRig r;
   r.transport.replies.push_back("<html>502 Bad Gateway</html>");
   r.ex->submitOrder(limitBuy(1, r.sym, 60000.1));
-  expectOne(r.drain(), OrderEventStatus::REJECTED, 1, "unparseable response");
+  EXPECT_TRUE(r.drain().empty());
+  EXPECT_TRUE(r.tracker.isActive(1));
 }
 
 // ------------------------------------------------------------------ Hyperliquid
