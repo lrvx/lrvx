@@ -216,7 +216,8 @@ void MatchingEngine<Book>::cancelAllForAccount(uint64_t account, CancelReason re
 // quantity is what the cancel leaves. The owner comes from the stop book: only
 // orders that rest are in the publications index.
 template <class Book>
-bool MatchingEngine<Book>::cancelPendingStop(OrderId id, CancelReason reason)
+bool MatchingEngine<Book>::cancelPendingStop(OrderId id, CancelReason reason,
+                                             uint64_t requestClientOrderId)
 {
   // Read before cancel() erases the entry.
   const uint64_t acct = stops_.accountOf(id);
@@ -227,7 +228,7 @@ bool MatchingEngine<Book>::cancelPendingStop(OrderId id, CancelReason reason)
     return false;
   }
   dropRecords(id);
-  pub_.publishCanceled(id, reason, acct, clOrd, qty, Quantity{});
+  pub_.publishCanceled(id, reason, acct, clOrd, qty, Quantity{}, requestClientOrderId);
   return true;
 }
 

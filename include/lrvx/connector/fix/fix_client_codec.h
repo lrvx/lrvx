@@ -34,6 +34,7 @@
 #include "lrvx/connector/fix/fix_wire.h"
 #include "lrvx/util/decimal_wire.h"
 
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
@@ -114,10 +115,16 @@ struct ExecutionReport
 {
   uint64_t orderId{};  // 37
   // 11. A venue that follows FIX 4.4 sends it on every report that describes
-  // an order, and this one does; 0 means the counterparty omitted it, which a
-  // reconciler should treat as "match on 37 instead", not as "the client id is
-  // zero".
+  // an order, and this one does; 0 means there is none, or one that is not a
+  // number, so not a name of ours (see hasName). It never means "the client id
+  // is zero".
   uint64_t clOrdId{};
+  // 41. The order, on a report that answers a request with a name of its own:
+  // 11 is then the name of the request. 0 = absent, and 11 is the order.
+  uint64_t origClOrdId{};
+  // 11 or 41 is there, a number or not. Without either a reconciler can only
+  // match on 37; with one that is not a number the order is not ours.
+  bool hasName{false};
   SymbolId symbol{};    // 55
   bool hasSide{false};  // 54 is optional on a venue exec report
   Side side{Side::BUY};
@@ -479,6 +486,8 @@ class ClientCodec
     ExecutionReport e;
     e.orderId = u64(f, 37);
     e.clOrdId = u64(f, 11);
+    e.origClOrdId = u64(f, 41);
+    e.hasName = !str(f, 11).empty() || !str(f, 41).empty();
     e.symbol = static_cast<SymbolId>(u64(f, 55));
     const std::string side = str(f, 54);
     if (side == "1" || side == "2")
@@ -506,10 +515,19 @@ class ClientCodec
     return it != f.end() ? it->second : std::string{};
   }
 
+  // An identifier. Zero unless all of it is a number this client can hold: the
+  // digits an alphanumeric one begins with may be another order.
   static uint64_t u64(Fields& f, int tag)
   {
     const auto it = f.find(tag);
-    return it != f.end() ? std::strtoull(it->second.c_str(), nullptr, 10) : 0;
+    if (it == f.end())
+    {
+      return 0;
+    }
+    const char* end = it->second.data() + it->second.size();
+    uint64_t v = 0;
+    const auto [ptr, ec] = std::from_chars(it->second.data(), end, v);
+    return ec == std::errc{} && ptr == end ? v : 0;
   }
 
   static int i32(Fields& f, int tag)

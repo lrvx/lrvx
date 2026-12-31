@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <variant>
 
@@ -56,13 +57,31 @@ class FixRoutableExecutor : public IRoutableExecutor
     {
       return;
     }
+    std::lock_guard<std::mutex> lk(m_);
+    const std::optional<OrderId> id = orderOf(*e);
+    if (!id)
+    {
+      return;
+    }
     // OrdStatus (39) says whether the order is over: a venue may report its last
     // fill as ExecType=F, the same as every fill before it. New orders, partial
     // fills, replaces and last-look holds stay live.
     if (e->execType == ExecType::Fill || e->execType == ExecType::Canceled ||
         e->execType == ExecType::Rejected || isFinal(e->ordStatus))
     {
-      forget(e->clOrdId != 0 ? e->clOrdId : e->orderId);
+      drop(*id);
+      return;
+    }
+    Live& l = live_.at(*id);
+    if (e->orderId != 0)
+    {
+      call(venueIds_, l.venueId, e->orderId, *id);
+    }
+    // Only a replace that was taken renames. One that is still pending may be
+    // refused, and the order then keeps the name it has.
+    if (e->execType == ExecType::Replaced && e->clOrdId != 0)
+    {
+      call(names_, l.name, e->clOrdId, *id);
     }
   }
 
@@ -79,7 +98,8 @@ class FixRoutableExecutor : public IRoutableExecutor
     o.accountId = accountId_;
     {
       std::lock_guard<std::mutex> lk(m_);
-      live_[orderId] = Live{symbol, side, quantity};
+      drop(orderId);
+      live_[orderId] = Live{symbol, side, quantity, orderId};
     }
     if (!initiator_.submit(o, clock_()))
     {
@@ -103,8 +123,8 @@ class FixRoutableExecutor : public IRoutableExecutor
       l = it->second;
     }
     CancelRequest c;
-    c.origClOrdId = orderId;
-    c.clOrdId = orderId;
+    c.origClOrdId = l.name;
+    c.clOrdId = l.name;
     c.symbol = l.symbol;
     c.side = l.side;
     c.quantity = l.quantity;
@@ -130,8 +150,8 @@ class FixRoutableExecutor : public IRoutableExecutor
       l = it->second;
     }
     CancelReplaceRequest r;
-    r.origClOrdId = orderId;
-    r.clOrdId = orderId;
+    r.origClOrdId = l.name;
+    r.clOrdId = l.name;
     r.symbol = l.symbol;
     r.side = l.side;
     r.price = Price::fromRaw(priceRaw);
@@ -162,7 +182,62 @@ class FixRoutableExecutor : public IRoutableExecutor
     SymbolId symbol{};
     Side side{Side::BUY};
     Quantity quantity{};
+    uint64_t name{};     // the ClOrdID (11) it goes by, its OrderId until a replace renames it
+    uint64_t venueId{};  // OrderID (37), 0 until a report tells it
   };
+  using Ids = std::unordered_map<uint64_t, OrderId>;
+
+  // The working order a report is about. 41 comes first: where it is present 11
+  // may be the name of a request. 37 is for a report under a name that no
+  // report has explained yet, as a fill of a replace that has not been answered.
+  std::optional<OrderId> orderOf(const ExecutionReport& e) const
+  {
+    for (const uint64_t name : {e.origClOrdId, e.clOrdId})
+    {
+      if (name == 0)
+      {
+        continue;
+      }
+      if (live_.contains(name))
+      {
+        return name;
+      }
+      if (const auto it = names_.find(name); it != names_.end())
+      {
+        return it->second;
+      }
+    }
+    if (const auto it = venueIds_.find(e.orderId); it != venueIds_.end())
+    {
+      return it->second;
+    }
+    // With no name at all, 37 is taken for the number the order was sent under.
+    if (!e.hasName && e.clOrdId == 0 && e.origClOrdId == 0 && live_.contains(e.orderId))
+    {
+      return e.orderId;
+    }
+    return std::nullopt;
+  }
+
+  // From now on `id` is found under `next` instead of `current`.
+  static void call(Ids& ids, uint64_t& current, uint64_t next, OrderId id)
+  {
+    if (current == next)
+    {
+      return;
+    }
+    uncall(ids, current, id);
+    ids[next] = id;
+    current = next;
+  }
+
+  static void uncall(Ids& ids, uint64_t name, OrderId id)
+  {
+    if (const auto it = ids.find(name); it != ids.end() && it->second == id)
+    {
+      ids.erase(it);
+    }
+  }
 
   static bool isFinal(const std::string& ordStatus)
   {
@@ -172,7 +247,18 @@ class FixRoutableExecutor : public IRoutableExecutor
   void forget(OrderId id)
   {
     std::lock_guard<std::mutex> lk(m_);
-    live_.erase(id);
+    drop(id);
+  }
+
+  // Under m_.
+  void drop(OrderId id)
+  {
+    if (const auto it = live_.find(id); it != live_.end())
+    {
+      uncall(names_, it->second.name, id);
+      uncall(venueIds_, it->second.venueId, id);
+      live_.erase(it);
+    }
   }
 
   static int64_t wallClockNs()
@@ -190,6 +276,8 @@ class FixRoutableExecutor : public IRoutableExecutor
   std::mutex changes_;
   std::mutex m_;
   std::unordered_map<OrderId, Live> live_;
+  Ids names_;     // the renamed orders of live_, by the name they go by
+  Ids venueIds_;  // the orders of live_ that a report has given an OrderID (37)
 };
 
 }  // namespace lrvx::fix

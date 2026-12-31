@@ -1090,7 +1090,9 @@ the order the command names.
 - `accountId == 0` is the "unbound / trusted transport" sentinel
   `GatewaySession` already documents. An in-process embedder, a replay driver
   and the single-tenant configuration all act as `0` and keep full control of
-  every order.
+  every order. Over FIX that includes finding an order by the name its owner
+  gave it in a replace -- see
+  [The name of an order after a replace](fix-quoting.md#the-name-of-an-order-after-a-replace).
 
 `MassCancel` needs no such check: it selects by account rather than by id, so
 it can only ever reach the caller's own orders. It takes all of them, the

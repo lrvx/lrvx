@@ -310,18 +310,55 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
 // other order's, usually another account's. What no order of the account is
 // called is the number itself, so an order also answers to the ClOrdID it was
 // entered under after it has been given another.
+//
+// A request that carries no account acts on the orders of every account, so
+// after the orders of account 0 itself it means whichever order anyone calls
+// this. nullopt when that is more than one: taking either could cancel an order
+// the client did not mean, and naming the account in the request settles it.
 template <class Book>
-OrderId MatchingEngine<Book>::orderNamed(OrderId id, OrderRef idIs, uint64_t account) const
+std::optional<OrderId> MatchingEngine<Book>::orderNamed(OrderId id, OrderRef idIs,
+                                                        uint64_t account) const
 {
-  const OrderId* named = idIs == OrderRef::ClientName ? names_.find(account, id) : nullptr;
-  return named != nullptr ? *named : id;
+  if (idIs != OrderRef::ClientName)
+  {
+    return id;
+  }
+  if (const OrderId* named = names_.find(account, id))
+  {
+    return *named;
+  }
+  if (account != 0 || names_.empty())
+  {
+    return id;
+  }
+  const std::optional<uint64_t> numbered = liveOwner(id);
+  if (numbered == uint64_t{0})
+  {
+    return id;
+  }
+  std::optional<OrderId> found;
+  if (numbered)
+  {
+    found = id;
+  }
+  bool several = false;
+  names_.forEachCalled(id, [&](OrderId named)
+                       {
+                         several = several || (found && *found != named);
+                         found = named; });
+  if (several)
+  {
+    return std::nullopt;
+  }
+  return found.value_or(id);
 }
 
 template <class Book>
 void MatchingEngine<Book>::onModify(ModifyOrder m)
 {
   const uint64_t calledAs = m.idIs == OrderRef::ClientName ? m.id : 0;
-  m.id = orderNamed(m.id, m.idIs, m.accountId);
+  const std::optional<OrderId> meant = orderNamed(m.id, m.idIs, m.accountId);
+  m.id = meant.value_or(m.id);
   const auto refuseAs = [&](RejectReason r, uint64_t account)
   {
     sink_(CancelRejected{m.id, m.symbol, r, account, true, m.newClientOrderId, calledAs});
@@ -335,6 +372,11 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   {
     credit_.countAdmissionReject();
     refuseAs(RejectReason::AmendNotPermitted, m.accountId);
+    return;
+  }
+  if (!meant)
+  {
+    refuseAs(RejectReason::DuplicateClientOrderId, m.accountId);
     return;
   }
   // Ownership BEFORE any side effect: rejecting the order's holds is itself a
@@ -440,7 +482,7 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // A request that calls itself what it calls the order brings no name.
   const bool renames = m.newClientOrderId != 0 && m.newClientOrderId != calledAs &&
                        m.newClientOrderId != was->clientOrderId;
-  if (renames && nameTaken(acct, m.newClientOrderId))
+  if (renames && nameTaken(acct, m.newClientOrderId, m.accountId))
   {
     refuse(RejectReason::DuplicateClientOrderId);
     return;
@@ -509,8 +551,11 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
     book_.cancel(m.id);
     releaseReservation(m.id);
     forgetOrder(m.id);
-    sink_(OrderCanceled{m.id, m.symbol, CancelReason::UserRequested, acct, re.clientOrderId, left,
-                        curCumQty});
+    // To the client this is a cancel it asked for, so it is reported as one: the
+    // order did not live to be called anything new.
+    sink_(OrderCanceled{m.id, m.symbol, CancelReason::UserRequested, acct,
+                        renames ? nameBefore : re.clientOrderId, left, curCumQty,
+                        acct == m.accountId && m.newClientOrderId != calledAs ? m.newClientOrderId : 0});
     return;
   }
 
@@ -663,9 +708,12 @@ template <class Book>
 void MatchingEngine<Book>::onCancel(CancelOrder c)
 {
   const uint64_t calledAs = c.idIs == OrderRef::ClientName ? c.id : 0;
-  c.id = orderNamed(c.id, c.idIs, c.accountId);
+  const std::optional<OrderId> meant = orderNamed(c.id, c.idIs, c.accountId);
+  c.id = meant.value_or(c.id);
+  // A request that calls itself what it calls the order brings no name.
+  const uint64_t request = c.clientOrderId != calledAs ? c.clientOrderId : 0;
   const auto refuse = [&](RejectReason r)
-  { sink_(CancelRejected{c.id, c.symbol, r, c.accountId, false, 0, calledAs}); };
+  { sink_(CancelRejected{c.id, c.symbol, r, c.accountId, false, request, calledAs}); };
   if (c.symbol != cfg_.id)
   {
     refuse(RejectReason::UnknownSymbol);
@@ -675,6 +723,11 @@ void MatchingEngine<Book>::onCancel(CancelOrder c)
   {
     credit_.countAdmissionReject();
     refuse(RejectReason::CancelNotPermitted);
+    return;
+  }
+  if (!meant)
+  {
+    refuse(RejectReason::DuplicateClientOrderId);
     return;
   }
   if (ownershipRefused(c.id, c.accountId))
@@ -689,15 +742,21 @@ void MatchingEngine<Book>::onCancel(CancelOrder c)
   // this, releaseReservation would strip the held slice and the accept would
   // settle through the unchecked-debit path, breaking conservation.
   rejectHoldsFor(c.id);
+  // The report goes to the owner of the order. The name of a request somebody
+  // else sent would mean nothing there, or another of the owner's orders.
+  const auto requestTo = [&](uint64_t owner)
+  { return owner == c.accountId ? request : 0; };
   const uint64_t restingAcct = ownerOf(c.id);
   if (auto ro = book_.cancel(c.id))
   {
     releaseReservation(c.id);
     forgetOrder(c.id);
     sink_(OrderCanceled{c.id, c.symbol, CancelReason::UserRequested, restingAcct,
-                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty,
+                        requestTo(restingAcct)});
   }
-  else if (!cancelPendingStop(c.id, CancelReason::UserRequested))
+  else if (!cancelPendingStop(c.id, CancelReason::UserRequested,
+                              requestTo(stops_.accountOf(c.id))))
   {
     refuse(RejectReason::UnknownOrder);
   }
@@ -728,16 +787,24 @@ bool MatchingEngine<Book>::ownershipRefused(OrderId id, uint64_t actor) const
   {
     return false;
   }
+  const std::optional<uint64_t> owner = liveOwner(id);
+  return owner && *owner != actor;
+}
+
+// Account of the order the venue numbers `id`, wherever it waits: on the book,
+// as a stop, or held whole by last look. nullopt when there is no such order.
+template <class Book>
+std::optional<uint64_t> MatchingEngine<Book>::liveOwner(OrderId id) const
+{
   if (const uint64_t* owner = pub_.trackedOwner(id))
   {
-    return *owner != actor;
+    return *owner;
   }
   if (stops_.contains(id))
   {
-    return stops_.accountOf(id) != actor;
+    return stops_.accountOf(id);
   }
-  const std::optional<uint64_t> held = heldTakerAccount(id);
-  return held && *held != actor;
+  return heldTakerAccount(id);
 }
 
 }  // namespace lrvx::venue

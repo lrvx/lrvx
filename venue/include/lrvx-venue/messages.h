@@ -196,6 +196,9 @@ struct CancelOrder
   uint64_t accountId{0};
   OrderRef idIs{OrderRef::VenueId};
   uint8_t pad1_[7]{};  // explicit alignment padding, tail
+  // What the client calls this request (FIX 11), 0 when it gave no name. It
+  // comes back on the answer and never becomes a name of the order.
+  uint64_t clientOrderId{0};
 };
 
 // What the quantity of an amend counts. FIX names the whole order, executed
@@ -1254,6 +1257,9 @@ struct OrderCanceled
   // from "the remainder was silently canceled" -- this is the fix.
   Quantity leavesQty{};
   Quantity cumQty{};
+  // What its owner called the request this cancel answers (FIX 11). 0 = nobody
+  // asked under a name: the venue took the order off, or someone else did.
+  uint64_t requestClientOrderId{0};
 };
 
 struct OrderModified
@@ -1518,9 +1524,9 @@ struct CancelRejected
   RejectReason reason{};
   uint64_t account{0};
   bool wasReplace{false};  // false = cancel request, true = cancel/replace
-  // The clientOrderId the refused amend would have given the order (FIX 11),
-  // and the name the request used for the order (FIX 41). 0 = the request
-  // carried none and named the order by `id`.
+  // The clientOrderId of the refused request (FIX 11), which for an amend is the
+  // one it would have given the order, and the name the request used for the
+  // order (FIX 41). 0 = the request carried none and named the order by `id`.
   uint64_t clientOrderId{0};
   uint64_t origClientOrderId{0};
 };

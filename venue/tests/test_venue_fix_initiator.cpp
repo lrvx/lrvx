@@ -31,6 +31,8 @@
  *    live connection: each side asks above its own hole and both get theirs;
  *  - an order whose submit() answered false: the venue never has it;
  *  - a fill on its way while we log out, and the status of the last fill;
+ *  - an order of the executor that is replaced and cancelled under other
+ *    numbers: the executor has it until the venue has not;
  *  - sessionDown(): the five reasons a session is not up (Connecting,
  *    Refused, LogonRejected, Lost, HeartbeatMissed) each reproduced by its
  *    own scenario, distinct from loggedOn() and from each other.
@@ -42,6 +44,7 @@
 #include "lrvx-venue/session_registry.h"
 #include "lrvx-venue/tcp_gateway.h"
 #include "lrvx/connector/fix/fix_client_codec.h"
+#include "lrvx/connector/fix/fix_executor.h"
 #include "lrvx/connector/fix/fix_initiator.h"
 #include "lrvx/connector/fix/fix_tcp_client.h"
 #include "support/tmp_path.h"
@@ -54,6 +57,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1522,4 +1526,151 @@ TEST(FixInitiatorAgainstVenue, TheLastFillCarriesTheFinalStatus)
 
   c.tcp.close();
   gw->stop();
+}
+
+namespace
+{
+// Order 1, sent through the executor, over a session the initiator also uses.
+struct ExecutorAtVenue
+{
+  Venue v;
+  std::unique_ptr<TcpGateway> gw{v.gateway(1)};
+  Client c;
+  fix::FixRoutableExecutor exec{c.initiator};
+  uint64_t lastProbe{1000};
+
+  ExecutorAtVenue()
+  {
+    c.initiator.setReportHandler(
+        [this](const fix::InboundReport& r)
+        {
+          c.reports.push_back(r);
+          exec.onReport(r);
+        });
+    EXPECT_TRUE(c.logon(gw->start(0, v.handler())));
+    EXPECT_TRUE(exec.submit(SYM, Side::SELL, px(100), qty(5), 1));
+  }
+
+  ~ExecutorAtVenue()
+  {
+    c.tcp.close();
+    gw->stop();
+  }
+
+  // The working orders of the executor once every report so far has come: the
+  // venue answers in turn, so the answer to an order sent now is the last one.
+  size_t working()
+  {
+    const uint64_t probe = ++lastProbe;
+    EXPECT_TRUE(c.initiator.submit(order(probe, Side::SELL, "140", "1"), wallNs()));
+    EXPECT_TRUE(c.pump(
+        [&]
+        {
+          const auto taken = reported(c, fix::ExecType::New);
+          return !taken.empty() && taken.back() == probe;
+        }));
+    return exec.liveOrderCount();
+  }
+
+  // 39 of every report about order 1, by the venue's number.
+  std::string statuses() const
+  {
+    std::string out;
+    for (const auto& r : c.reports)
+    {
+      if (const auto* e = std::get_if<fix::ExecutionReport>(&r); e != nullptr && e->orderId == 1)
+      {
+        out += e->ordStatus;
+      }
+    }
+    return out;
+  }
+};
+
+using Step = std::function<void(ExecutorAtVenue&)>;
+
+Step replaceAs(uint64_t orig, uint64_t id, const char* price, const char* quantity)
+{
+  return [=](ExecutorAtVenue& a)
+  {
+    const fix::NewOrderRequest to = order(id, Side::SELL, price, quantity);
+    fix::CancelReplaceRequest r;
+    r.origClOrdId = orig;
+    r.clOrdId = id;
+    r.symbol = SYM;
+    r.side = Side::SELL;
+    r.price = to.price;
+    r.quantity = to.quantity;
+    EXPECT_TRUE(a.c.initiator.replace(r, wallNs()));
+  };
+}
+
+Step cancelAs(uint64_t orig, uint64_t id)
+{
+  return [=](ExecutorAtVenue& a)
+  {
+    fix::CancelRequest r;
+    r.origClOrdId = orig;
+    r.clOrdId = id;
+    r.symbol = SYM;
+    r.side = Side::SELL;
+    EXPECT_TRUE(a.c.initiator.cancel(r, wallNs()));
+  };
+}
+
+Step buy(uint64_t id, const char* price, const char* quantity)
+{
+  return [=](ExecutorAtVenue& a)
+  { submitAs(a.v, 2, order(id, Side::BUY, price, quantity)); };
+}
+}  // namespace
+
+TEST(FixInitiatorAgainstVenue, TheExecutorHasAnOrderUntilItEndsWhateverItIsCalled)
+{
+  struct Case
+  {
+    const char* name;
+    std::vector<Step> steps;  // the last one ends the order
+    const char* statuses;
+  };
+  const Step asTwo = replaceAs(1, 2, "101", "5");
+  const Step execReplace = [](ExecutorAtVenue& a)
+  { EXPECT_TRUE(a.exec.replace(1, px(102).raw(), qty(4).raw())); };
+  const Step execCancel = [](ExecutorAtVenue& a)
+  { EXPECT_TRUE(a.exec.cancel(1)); };
+  const Case cases[] = {
+      {"never replaced, a cancel with a number of its own", {cancelAs(1, 900)}, "04"},
+      {"a cancel with a number of its own", {asTwo, cancelAs(2, 900)}, "054"},
+      {"a cancel by the first number", {asTwo, cancelAs(1, 900)}, "054"},
+      {"a cancel through the executor", {asTwo, execCancel}, "054"},
+      {"a replace and a cancel through the executor", {asTwo, execReplace, execCancel}, "0554"},
+      {"replaced twice", {asTwo, replaceAs(2, 3, "102", "5"), cancelAs(3, 900)}, "0554"},
+      {"fills", {asTwo, buy(77, "101", "2"), buy(78, "101", "3")}, "0512"},
+      {"a first replace that fills whole at once", {buy(77, "99", "5"), replaceAs(1, 2, "99", "5")}, "025"},
+      {"a second replace that fills whole at once",
+       {asTwo, buy(77, "99", "5"), replaceAs(2, 3, "99", "5")},
+       "0525"},
+      {"a replace that fills in part at once",
+       {buy(77, "99", "2"), replaceAs(1, 2, "99", "5"), buy(78, "99", "3")},
+       "0152"},
+      {"a first replace to no more than is filled",
+       {buy(77, "100", "2"), replaceAs(1, 2, "100", "2")},
+       "014"},
+      {"a second replace to no more than is filled",
+       {asTwo, buy(77, "101", "2"), replaceAs(2, 3, "101", "1")},
+       "0514"},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    ExecutorAtVenue a;
+    EXPECT_EQ(a.working(), 1u);
+    for (size_t i = 0; i < c.steps.size(); ++i)
+    {
+      SCOPED_TRACE("step " + std::to_string(i + 1));
+      c.steps[i](a);
+      EXPECT_EQ(a.working(), i + 1 < c.steps.size() ? 1u : 0u);
+    }
+    EXPECT_EQ(a.statuses(), c.statuses);
+  }
 }

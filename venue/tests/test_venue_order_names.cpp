@@ -61,6 +61,8 @@ constexpr uint64_t C = 1002;
 constexpr uint64_t D = 1003;
 
 constexpr uint64_t NO_NAME = 0;
+// What every cancel of a desk calls itself, which names no order.
+constexpr uint64_t REQUEST = 900000;
 constexpr double SAME_PRICE = 0;
 
 Price px(double v) { return Price::fromDouble(v); }
@@ -208,6 +210,14 @@ std::string canceled(const Order& o, double leaves, double cum,
                      CancelReason why = CancelReason::UserRequested)
 {
   return report(toString(why), o, NO_NAME,
+                {{151, num(leaves)}, {14, num(cum)}});
+}
+// The cancel its owner asked for: 11 names the request and 41 the order.
+std::string canceledAs(uint64_t request, const Order& o, double leaves,
+                       double cum)
+{
+  return report(toString(CancelReason::UserRequested),
+                {o.id, request, o.account}, o.name,
                 {{151, num(leaves)}, {14, num(cum)}});
 }
 std::string rejected(const Order& o, RejectReason why, double cum = 0)
@@ -413,11 +423,10 @@ struct Desk
     return fix(replaceRequest(orig, name == NO_NAME ? "" : std::to_string(name),
                               price, whole, account));
   }
-  // The request has a name of its own, which is not the order's.
   Reports cancel(uint64_t orig, uint64_t account = OWNER)
   {
     return fix(message({{35, "F"},
-                        {11, "900000"},
+                        {11, std::to_string(REQUEST)},
                         {41, std::to_string(orig)},
                         {55, "1"},
                         {1, std::to_string(account)},
@@ -565,7 +574,7 @@ TYPED_TEST(VenueOrderNames, ACutInPlaceGivesTheOrderItsNewName)
   EXPECT_EQ(d.queue(), (std::vector<OrderId>{A, 2}));
   EXPECT_EQ(d.enter(3, Side::BUY, 100, 2, TAKER),
             (Reports{traded({A, B}, 2, 4, 2), traded({3, 3, TAKER}, 2, 0, 2)}));
-  EXPECT_EQ(d.cancel(B), (Reports{canceled({A, B}, 4, 2)}));
+  EXPECT_EQ(d.cancel(B), (Reports{canceledAs(REQUEST, {A, B}, 4, 2)}));
   EXPECT_EQ(d.queue(), (std::vector<OrderId>{2}));
 }
 
@@ -582,7 +591,7 @@ TYPED_TEST(VenueOrderNames, AReentryGivesTheOrderItsNewName)
     EXPECT_EQ(d.enter(3, Side::BUY, price, 2, TAKER),
               (Reports{traded({A, B}, 2, whole - 2, 2),
                        traded({3, 3, TAKER}, 2, 0, 2)}));
-    EXPECT_EQ(d.cancel(B), (Reports{canceled({A, B}, whole - 2, 2)}));
+    EXPECT_EQ(d.cancel(B), (Reports{canceledAs(REQUEST, {A, B}, whole - 2, 2)}));
     EXPECT_EQ(d.open(), 0);
   }
 }
@@ -597,7 +606,7 @@ TYPED_TEST(VenueOrderNames, AReplaceDuringAnAuctionGivesTheOrderItsNewName)
   d.enter(2, Side::BUY, 99, 4, OTHER);
   EXPECT_EQ(d.admin(AdminAction::OpenContinuous),
             (Reports{traded({2, 2, OTHER}, 4, 0, 4), traded({A, C}, 4, 5, 4)}));
-  EXPECT_EQ(d.cancel(C), (Reports{canceled({A, C}, 5, 4)}));
+  EXPECT_EQ(d.cancel(C), (Reports{canceledAs(REQUEST, {A, C}, 5, 4)}));
 }
 
 TYPED_TEST(VenueOrderNames, TheTradesOfAReplaceAreReportedUnderTheNewName)
@@ -610,7 +619,7 @@ TYPED_TEST(VenueOrderNames, TheTradesOfAReplaceAreReportedUnderTheNewName)
                      replaced({A, B}, A, 6, 99, 4)}));
   // The order has executed 4 of 10 and is asked to be 8 in all.
   EXPECT_EQ(d.replace(B, C, 99, 8), (Reports{replaced({A, C}, B, 4, 99, 4)}));
-  EXPECT_EQ(d.cancel(C), (Reports{canceled({A, C}, 4, 4)}));
+  EXPECT_EQ(d.cancel(C), (Reports{canceledAs(REQUEST, {A, C}, 4, 4)}));
 }
 
 // The hold is answered before the replace is accepted, so what is said about it
@@ -630,7 +639,7 @@ TYPED_TEST(VenueOrderNames,
                        replaced({A, A}, NO_NAME, 10, 100), unheld({A, A}, 4),
                        replaced({A, B}, A, 9, price)}));
     EXPECT_EQ(d.holds(), 0u);
-    EXPECT_EQ(d.cancel(B), (Reports{canceled({A, B}, 9, 0)}));
+    EXPECT_EQ(d.cancel(B), (Reports{canceledAs(REQUEST, {A, B}, 9, 0)}));
   }
 }
 
@@ -680,15 +689,15 @@ TYPED_TEST(VenueOrderNames,
     EXPECT_EQ(d.replace(B, D, price, 7),
               (Reports{noReplace({B, D}, B, RejectReason::UnknownOrder)}));
     EXPECT_EQ(d.cancel(B),
-              (Reports{noCancel({B, B}, B, RejectReason::UnknownOrder)}));
+              (Reports{noCancel({B, REQUEST}, B, RejectReason::UnknownOrder)}));
     EXPECT_EQ(d.engine.stateHash(), state);
 
     // The previous name is the one the order had, not the one it was asked by.
     EXPECT_EQ(d.replace(A, D, price, 7),
               (Reports{replaced({A, D}, C, 7, price)}));
     EXPECT_EQ(d.cancel(C),
-              (Reports{noCancel({C, C}, C, RejectReason::UnknownOrder)}));
-    EXPECT_EQ(d.cancel(A), (Reports{canceled({A, D}, 7, 0)}));
+              (Reports{noCancel({C, REQUEST}, C, RejectReason::UnknownOrder)}));
+    EXPECT_EQ(d.cancel(A), (Reports{canceledAs(REQUEST, {A, D}, 7, 0)}));
     EXPECT_EQ(d.open(), 0);
   }
 }
@@ -733,14 +742,14 @@ TYPED_TEST(VenueOrderNames, AnOrderThatIsHeldWholeAnswersToItsNames)
         all.push_back(replaced({A, C}, B, 7, 99));
         EXPECT_EQ(d.replace(orig, C, 99, 7), all);
         EXPECT_EQ(d.cancel(B),
-                  (Reports{noCancel({B, B}, B, RejectReason::UnknownOrder)}));
-        EXPECT_EQ(d.cancel(C), (Reports{canceled({A, C}, 7, 0)}));
+                  (Reports{noCancel({B, REQUEST}, B, RejectReason::UnknownOrder)}));
+        EXPECT_EQ(d.cancel(C), (Reports{canceledAs(REQUEST, {A, C}, 7, 0)}));
       }
       {
         Desk<TypeParam> d;
         ASSERT_NO_FATAL_FAILURE(holdWhole(d));
         Reports all = back;
-        all.push_back(canceled({A, B}, 10, 0));
+        all.push_back(canceledAs(REQUEST, {A, B}, 10, 0));
         EXPECT_EQ(d.cancel(orig), all);
         EXPECT_EQ(d.open(), 0);
       }
@@ -828,7 +837,7 @@ TYPED_TEST(VenueOrderNames, APeggedOrderKeepsItsNameWhenTheVenueMovesIt)
   EXPECT_EQ(d.enter(3, Side::BUY, 96, 10, OTHER),
             (Reports{accepted({3, 3, OTHER}, 10, 96),
                      replaced({A, B}, NO_NAME, 8, 96)}));
-  EXPECT_EQ(d.cancel(B), (Reports{canceled({A, B}, 8, 0)}));
+  EXPECT_EQ(d.cancel(B), (Reports{canceledAs(REQUEST, {A, B}, 8, 0)}));
 }
 
 // ---- a name is used once ----------------------------------------------------
@@ -965,7 +974,7 @@ TYPED_TEST(VenueOrderNames, ANameAnotherAccountUsesIsFree)
     use(d, OTHER);
     d.enter(A, Side::SELL, 100, 10);
     EXPECT_EQ(d.replace(A, N, 100, 9), (Reports{replaced({A, N}, A, 9, 100)}));
-    EXPECT_EQ(d.cancel(N), (Reports{canceled({A, N}, 9, 0)}));
+    EXPECT_EQ(d.cancel(N), (Reports{canceledAs(REQUEST, {A, N}, 9, 0)}));
   }
 }
 
@@ -1044,8 +1053,8 @@ TYPED_TEST(VenueOrderNames, PastTheWindowANameIsFreeUnlessALiveOrderGoesByIt)
   // B is given up here, and its time ran out long ago.
   EXPECT_EQ(d.replace(B, C, 100, 8), (Reports{replaced({A, C}, B, 8, 100)}));
   EXPECT_EQ(d.replace(60, B, 110, 9), (Reports{replaced({60, B}, 60, 9, 110)}));
-  EXPECT_EQ(d.cancel(B), (Reports{canceled({60, B}, 9, 0)}));
-  EXPECT_EQ(d.cancel(C), (Reports{canceled({A, C}, 8, 0)}));
+  EXPECT_EQ(d.cancel(B), (Reports{canceledAs(REQUEST, {60, B}, 9, 0)}));
+  EXPECT_EQ(d.cancel(C), (Reports{canceledAs(REQUEST, {A, C}, 8, 0)}));
   // Both were used within the window.
   for (const uint64_t name : {B, C})
   {
@@ -1262,7 +1271,7 @@ TYPED_TEST(VenueOrderNames, AReplaceWithoutANewNameLeavesTheOrderTheOneItHas)
                 (Reports{replaced({A, B}, NO_NAME, 7, price)}));
       EXPECT_EQ(d.replace(A, repeats ? B : NO_NAME, price, 6),
                 (Reports{replaced({A, B}, NO_NAME, 6, price)}));
-      EXPECT_EQ(d.cancel(B), (Reports{canceled({A, B}, 6, 0)}));
+      EXPECT_EQ(d.cancel(B), (Reports{canceledAs(REQUEST, {A, B}, 6, 0)}));
     }
   }
 }
@@ -1310,7 +1319,7 @@ TYPED_TEST(VenueOrderNames, ARefusalRepeatsTheNamesOfTheRequest)
   EXPECT_EQ(d.replace(77, C, 100, 9),
             (Reports{noReplace({77, C}, 77, RejectReason::UnknownOrder)}));
   EXPECT_EQ(d.cancel(77),
-            (Reports{noCancel({77, 77}, 77, RejectReason::UnknownOrder)}));
+            (Reports{noCancel({77, REQUEST}, 77, RejectReason::UnknownOrder)}));
   EXPECT_EQ(d.engine.stateHash(), state);
 
   SetAdmissionProfile p;
@@ -1325,7 +1334,7 @@ TYPED_TEST(VenueOrderNames, ARefusalRepeatsTheNamesOfTheRequest)
         (Reports{noReplace({A, C}, orig, RejectReason::AmendNotPermitted)}));
     EXPECT_EQ(
         d.cancel(orig),
-        (Reports{noCancel({A, orig}, orig, RejectReason::CancelNotPermitted)}));
+        (Reports{noCancel({A, REQUEST}, orig, RejectReason::CancelNotPermitted)}));
   }
   EXPECT_EQ(d.open(), 9);
 }
@@ -1360,9 +1369,9 @@ TYPED_TEST(VenueOrderNames, MyNameMayBeTheIdOfYourOrder)
   EXPECT_EQ(d.replace(50, 51, 106, 9, OTHER),
             (Reports{replaced({50, 51, OTHER}, 50, 9, 106)}));
   // Both are called 51 now.
-  EXPECT_EQ(d.cancel(51), (Reports{canceled({A, 51}, 7, 0)}));
+  EXPECT_EQ(d.cancel(51), (Reports{canceledAs(REQUEST, {A, 51}, 7, 0)}));
   EXPECT_EQ(d.open(50), 9);
-  EXPECT_EQ(d.cancel(51, OTHER), (Reports{canceled({50, 51, OTHER}, 9, 0)}));
+  EXPECT_EQ(d.cancel(51, OTHER), (Reports{canceledAs(REQUEST, {50, 51, OTHER}, 9, 0)}));
 }
 
 TYPED_TEST(VenueOrderNames, YourNameMayBeTheIdOfMyOrder)
@@ -1377,7 +1386,7 @@ TYPED_TEST(VenueOrderNames, YourNameMayBeTheIdOfMyOrder)
             (Reports{replaced({50, 60, OTHER}, A, 8, 105)}));
   EXPECT_EQ(d.open(), 10);
   EXPECT_EQ(d.replace(A, B, 100, 9), (Reports{replaced({A, B}, A, 9, 100)}));
-  EXPECT_EQ(d.cancel(A), (Reports{canceled({A, B}, 9, 0)}));
+  EXPECT_EQ(d.cancel(A), (Reports{canceledAs(REQUEST, {A, B}, 9, 0)}));
   EXPECT_EQ(d.open(50), 8);
 }
 
@@ -1394,7 +1403,7 @@ TYPED_TEST(VenueOrderNames, ANameTheVenueGivesBelongsToTheOwnerOfTheOrder)
   EXPECT_EQ(rename(50),
             (Reports{noReplace({A, 50}, A, RejectReason::DuplicateClientOrderId)}));
   EXPECT_EQ(rename(B), (Reports{replaced({A, B}, A, 9, 100)}));
-  EXPECT_EQ(d.cancel(B), (Reports{canceled({A, B}, 9, 0)}));
+  EXPECT_EQ(d.cancel(B), (Reports{canceledAs(REQUEST, {A, B}, 9, 0)}));
   EXPECT_EQ(d.enter(B, Side::SELL, 100, 1),
             (Reports{rejected({B, B}, RejectReason::DuplicateClientOrderId)}));
 }
@@ -1411,12 +1420,12 @@ TYPED_TEST(VenueOrderNames, AStrangerDoesNotReachMyOrderByAnyOfItsNames)
       d.replace(B, 70, 100, 5, OTHER),
       (Reports{noReplace({B, 70, OTHER}, B, RejectReason::UnknownOrder)}));
   EXPECT_EQ(d.cancel(B, OTHER),
-            (Reports{noCancel({B, B, OTHER}, B, RejectReason::UnknownOrder)}));
+            (Reports{noCancel({B, REQUEST, OTHER}, B, RejectReason::UnknownOrder)}));
   EXPECT_EQ(
       d.replace(A, 70, 100, 5, OTHER),
       (Reports{noReplace({A, 70, OTHER}, A, RejectReason::NotOrderOwner)}));
   EXPECT_EQ(d.cancel(A, OTHER),
-            (Reports{noCancel({A, A, OTHER}, A, RejectReason::NotOrderOwner)}));
+            (Reports{noCancel({A, REQUEST, OTHER}, A, RejectReason::NotOrderOwner)}));
   EXPECT_EQ(d.engine.stateHash(), state);
   EXPECT_EQ(d.open(), 6);
 }
@@ -1450,7 +1459,7 @@ TYPED_TEST(VenueOrderNames, AStrangerDoesNotReachATakerThatIsHeldWhole)
                     (Reports{noReplace({A, 70, TAKER}, A,
                                        RejectReason::NotOrderOwner)}));
           EXPECT_EQ(d.cancel(A, TAKER),
-                    (Reports{noCancel({A, A, TAKER}, A,
+                    (Reports{noCancel({A, REQUEST, TAKER}, A,
                                       RejectReason::NotOrderOwner)}));
           EXPECT_EQ(d.holds(), 1u);
           EXPECT_EQ(d.engine.stateHash(), state);
@@ -1569,13 +1578,13 @@ TYPED_TEST(VenueOrderNames, ARestartKeepsTheNamesOfRestingOrders)
         EXPECT_EQ(d.replace(B, C, 100, 8),
                   (Reports{replaced({A, C}, B, 8, 100)}));
         EXPECT_EQ(d.cancel(B),
-                  (Reports{noCancel({B, B}, B, RejectReason::UnknownOrder)}));
+                  (Reports{noCancel({B, REQUEST}, B, RejectReason::UnknownOrder)}));
         EXPECT_EQ(d.replace(B, C, 102, 8, OTHER),
                   (Reports{replaced({3, C, OTHER}, B, 8, 102)}));
         EXPECT_EQ(d.replace(A, D, 101, 7),
                   (Reports{replaced({A, D}, C, 7, 101)}));
-        EXPECT_EQ(d.cancel(D), (Reports{canceled({A, D}, 7, 0)}));
-        EXPECT_EQ(d.cancel(C, OTHER), (Reports{canceled({3, C, OTHER}, 8, 0)}));
+        EXPECT_EQ(d.cancel(D), (Reports{canceledAs(REQUEST, {A, D}, 7, 0)}));
+        EXPECT_EQ(d.cancel(C, OTHER), (Reports{canceledAs(REQUEST, {3, C, OTHER}, 8, 0)}));
       });
 }
 
@@ -1647,7 +1656,7 @@ void replaceAfterARestart(const HeldWhole<Book>& order)
       Reports all = order.back;
       all.push_back(replaced({A, C}, B, 8, 99));
       EXPECT_EQ(d.replace(orig, C, 99, 8), all);
-      EXPECT_EQ(d.cancel(C), (Reports{canceled({A, C}, 8, 0)})); });
+      EXPECT_EQ(d.cancel(C), (Reports{canceledAs(REQUEST, {A, C}, 8, 0)})); });
     afterARestart<Book>("a refused replace", order, [&](Desk<Book>& d)
                         {
       const uint64_t state = d.engine.stateHash();
@@ -1668,7 +1677,7 @@ void endAfterARestart(const HeldWhole<Book>& order)
     afterARestart<Book>("a cancel", order, [&](Desk<Book>& d)
                         {
       Reports all = order.back;
-      all.push_back(canceled({A, B}, 10, 0));
+      all.push_back(canceledAs(REQUEST, {A, B}, 10, 0));
       EXPECT_EQ(d.cancel(orig), all);
       EXPECT_EQ(d.open(), 0); });
   }
@@ -1676,12 +1685,12 @@ void endAfterARestart(const HeldWhole<Book>& order)
                       {
     EXPECT_EQ(d.decide(false), order.back);
     EXPECT_EQ(d.replace(B, C, 99, 8), (Reports{replaced({A, C}, B, 8, 99)}));
-    EXPECT_EQ(d.cancel(C), (Reports{canceled({A, C}, 8, 0)})); });
+    EXPECT_EQ(d.cancel(C), (Reports{canceledAs(REQUEST, {A, C}, 8, 0)})); });
   afterARestart<Book>("the fill taken", order, [&](Desk<Book>& d)
                       {
     EXPECT_EQ(d.decide(true), order.fills);
     EXPECT_EQ(d.cancel(B),
-              (Reports{noCancel({B, B}, B, RejectReason::UnknownOrder)}));
+              (Reports{noCancel({B, REQUEST}, B, RejectReason::UnknownOrder)}));
     EXPECT_EQ(
         d.enter(B, Side::SELL, 99, 1),
         (Reports{rejected({B, B}, RejectReason::DuplicateClientOrderId)})); });
@@ -1721,7 +1730,7 @@ TYPED_TEST(VenueOrderNames, ARestartKeepsTheNameOfAnOrderThatIsHeldInPart)
             (Reports{replaced({A, B}, NO_NAME, 10, 99),
                      accepted({2, 2, OTHER}, 4, 99), unheld({2, 2, OTHER}, 4),
                      replaced({A, C}, B, 8, 99)}));
-        EXPECT_EQ(d.cancel(C), (Reports{canceled({A, C}, 8, 0)}));
+        EXPECT_EQ(d.cancel(C), (Reports{canceledAs(REQUEST, {A, C}, 8, 0)}));
       });
 }
 
@@ -1853,7 +1862,7 @@ std::vector<Ending<Book>> endings()
          d.replace(A, B, 101, 10);
          return d.cancel(B);
        },
-       {canceled(order, 10, 0)}},
+       {canceledAs(REQUEST, order, 10, 0)}},
       {"filled as it rested",
        cfg(),
        [](Venue& d)
@@ -2046,7 +2055,7 @@ std::vector<Ending<Book>> endings()
          d.enter(3, Side::BUY, 100, 4, TAKER);
          return d.replace(A, B, 100, 4);
        },
-       {canceled(order, 6, 4)}},
+       {canceledAs(B, {A, A}, 6, 4)}},
       {"held whole by the replace and then filled",
        cfg(),
        [](Venue& d)
@@ -2104,7 +2113,7 @@ TYPED_TEST(VenueOrderNames, AnEndedOrdersNameFindsNothingAndStaysUsed)
     EXPECT_EQ(d.replace(B, C, 110, 5),
               (Reports{noReplace({B, C}, B, RejectReason::UnknownOrder)}));
     EXPECT_EQ(d.cancel(B),
-              (Reports{noCancel({B, B}, B, RejectReason::UnknownOrder)}));
+              (Reports{noCancel({B, REQUEST}, B, RejectReason::UnknownOrder)}));
     EXPECT_EQ(d.replace(A, C, 110, 5),
               (Reports{noReplace({A, C}, A, RejectReason::UnknownOrder)}));
     EXPECT_EQ(d.engine.stateHash(), state);
@@ -2113,7 +2122,7 @@ TYPED_TEST(VenueOrderNames, AnEndedOrdersNameFindsNothingAndStaysUsed)
     EXPECT_EQ(d.send(limit(A, Side::SELL, 110, 5, OWNER)),
               (Reports{accepted({A, NO_NAME}, 5, 110)}));
     EXPECT_EQ(d.cancel(B),
-              (Reports{noCancel({B, B}, B, RejectReason::UnknownOrder)}));
+              (Reports{noCancel({B, REQUEST}, B, RejectReason::UnknownOrder)}));
     EXPECT_EQ(
         d.replace(A, B, 110, 4),
         (Reports{noReplace({A, B}, A, RejectReason::DuplicateClientOrderId)}));

@@ -376,6 +376,13 @@ class FixCodec
         return refuse("OrigClOrdID", 41, "required, and must be a decimal integer below 2^64");
       }
       c.idIs = OrderRef::ClientName;
+      // ClOrdID (11) is what the client calls this request. The answer carries
+      // it back and nothing else depends on it, so a request without a usable
+      // one is still carried out: refusing would leave the order working.
+      if (!u64(11, c.clientOrderId))
+      {
+        c.clientOrderId = 0;
+      }
       if (has(55) && !sym(55, c.symbol))
       {
         return refuse("Symbol", 55, "must be a decimal integer below 2^32");
@@ -713,7 +720,7 @@ class FixCodec
     if (const auto* cr = std::get_if<CancelRejected>(&ev))
     {
       // OrigClOrdID (41) is the order being acted on, called what the request
-      // called it. ClOrdID (11) is the replace that was refused; a request that
+      // called it. ClOrdID (11) is the request that was refused; one that
       // brought no name of its own is answered under the order's.
       const uint64_t orig = cr->origClientOrderId != 0 ? cr->origClientOrderId : cr->id;
       add(35, "9");
@@ -726,7 +733,9 @@ class FixCodec
       const bool unknown = cr->reason == RejectReason::UnknownOrder;
       add(39, unknown ? "8" : "0");
       add(434, cr->wasReplace ? "2" : "1");  // CxlRejResponseTo
-      add(102, unknown ? "1" : "99");        // CxlRejReason: Unknown order / Other
+      // CxlRejReason: Unknown order / Duplicate ClOrdID received / Other
+      const bool duplicate = cr->reason == RejectReason::DuplicateClientOrderId;
+      add(102, unknown ? "1" : (duplicate ? "6" : "99"));
       add(58, text.empty() ? std::string(toString(cr->reason)) : std::string(text));
       return frame(b);
     }
@@ -800,7 +809,18 @@ class FixCodec
     else if (const auto* c = std::get_if<OrderCanceled>(&ev))
     {
       add(37, std::to_string(c->id));
-      clOrd(c->clientOrderId);
+      // An answer to a cancel request names the request in ClOrdID (11) and the
+      // order in OrigClOrdID (41). An order nobody asked to cancel is named in
+      // 11, as on every other report.
+      if (c->requestClientOrderId != 0)
+      {
+        add(11, std::to_string(c->requestClientOrderId));
+        add(41, std::to_string(c->clientOrderId != 0 ? c->clientOrderId : c->id));
+      }
+      else
+      {
+        clOrd(c->clientOrderId);
+      }
       add(150, "4");  // Canceled
       add(39, "4");
       // The residual this cancel actually killed, and what the order
