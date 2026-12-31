@@ -476,7 +476,7 @@ profile does not allow.
 ### What a modify preserves
 
 `ModifyOrder` at the same price, shrinking, reduces in place and keeps time
-priority. Any other amend re-enters the order at the tail of its level, and it
+priority; an iceberg gives up its hidden reserve before it shows less. Any other amend re-enters the order at the tail of its level, and it
 re-enters carrying everything the original was admitted with: self-trade
 prevention, reduce-only, post-only, last look and the iceberg peak. Two of those cost
 real money when they go missing. A post-only order that re-enters as a plain
@@ -506,7 +506,8 @@ the auction collects.
 
 Taking size away at the same price is a cancel of the difference, so nothing
 that changed since the order was accepted holds it up: not a halt, not a
-tighter limit, not a new tick or collar the order's own price no longer fits.
+tighter limit or position cap, not a new tick or collar the order's own price no
+longer fits.
 It may not leave the whole order, executed part included, below `minQty`.
 
 An amend is decided before anything is touched. Ownership, the instrument's
@@ -806,7 +807,14 @@ order has none.
 them. When it fires it trades first, and only what is left has to fit under the
 cap. If the account is at the cap, the rest does not enter the book: the stop
 ends in `OrderRejected{TooManyOpenOrders}` when it traded nothing and in
-`OrderCanceled{BookRefused}` when it traded a part.
+`OrderCanceled{BookRefused}` when it traded a part. A part in a last-look hold
+counts like a traded one: the order ends in `OrderCanceled`, and the money for
+that part stays reserved until the maker answers.
+
+An order whose whole quantity went into last-look holds on its way in is not
+resting either. If its maker refuses and the account has reached the cap by
+then, the quantity does not enter the book and the order ends in
+`OrderCanceled{BookRefused}`.
 
 `maxOrderNotional` is measured at the symbol's own `priceScale`/`qtyScale`,
 the same arithmetic reservations, margin and fees use, so the gate means the

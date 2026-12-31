@@ -225,7 +225,10 @@ void MatchingEngine<Book>::cleanupOrderIfDone(OrderId id)
     return;
   }
   releaseReservation(id);
-  forgetOrder(id);
+  // Not forgetOrder(): an order that was held whole on its way in has not been
+  // tracked, and what was noted about it then is dropped here or never.
+  pub_.forget(id);
+  dropRecords(id);
 }
 
 template <class Book>

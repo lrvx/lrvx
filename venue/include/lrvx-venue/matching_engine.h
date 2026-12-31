@@ -284,6 +284,7 @@ class MatchingEngine
   RejectReason validateConditional(const NewOrder& o) const;
   RejectReason sizeLimitRefusal(const NewOrder& o) const;
   bool atOpenOrderCap(uint64_t account) const;
+  bool idInUse(OrderId id) const;
   RejectReason priceRefusal(Price p) const;
   RejectReason validate(const NewOrder& o) const;
   RejectReason validateTerms(const NewOrder& o) const;
@@ -297,6 +298,17 @@ class MatchingEngine
   // (LadderBook) refuses an out-of-band price and an exhausted pool; the
   // reference book never refuses.
   RejectReason restOnBook(Side side, const RestingOrder& ro);
+  // An iceberg shows its peak and hides the rest. It keeps the peak when what is
+  // left fits inside it: an amend can make the order larger again.
+  static void showPeak(RestingOrder& ro, Quantity peak)
+  {
+    ro.peak = peak;
+    if (peak < ro.leaves)
+    {
+      ro.hidden = ro.leaves - peak;
+      ro.leaves = peak;
+    }
+  }
   int64_t restingReduceOnlyRaw(uint64_t account, Side side, OrderId exclude) const;
 
   int64_t legFillLimit(uint64_t account, Side side, bool reduceOnly, int64_t want,
@@ -359,7 +371,7 @@ class MatchingEngine
   void releaseReservationPro(OrderId id, int64_t fromQtyRaw, int64_t toQtyRaw);
   void cancelAllForAccount(uint64_t account, CancelReason reason = CancelReason::UserRequested);
   bool cancelPendingStop(OrderId id, CancelReason reason);
-  void dropStopRecords(OrderId id);
+  void dropRecords(OrderId id);
   void onMassCancel(const MassCancel& mc);
 
   // ---- two-sided market-maker quote (replace prior bid/ask) ----

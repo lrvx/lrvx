@@ -69,7 +69,7 @@ bool MatchingEngine<Book>::onStop(const NewOrder& o)
     sink_(OrderRejected{o.id, o.symbol, RejectReason::InvalidPrice, o.accountId, o.clientOrderId});
     return false;
   }
-  if (book_.contains(o.id) || stops_.contains(o.id))
+  if (idInUse(o.id))
   {
     sink_(OrderRejected{o.id, o.symbol, RejectReason::DuplicateOrderId, o.accountId, o.clientOrderId});
     return false;
@@ -219,8 +219,9 @@ void MatchingEngine<Book>::processTriggers()
       {
         // Same rule as the submit path: a residual the book refused is a
         // reject when the triggered order printed nothing, and a cancel once
-        // it has, because a reject cannot follow its own executions.
-        if (out.filled.isZero())
+        // it has, because a reject cannot follow its own executions. Nor can
+        // it come before one a maker is still deciding on.
+        if (out.filled.isZero() && !hasHoldsFor(agg->id))
         {
           releaseReservation(agg->id);
           sink_(OrderRejected{agg->id, cfg_.id, why, agg->accountId, agg->clientOrderId});
@@ -228,6 +229,7 @@ void MatchingEngine<Book>::processTriggers()
         else
         {
           releaseReservationExceptHeld(agg->id);
+          lastLook_.endTaker(agg->id);
           sink_(OrderCanceled{agg->id, cfg_.id, CancelReason::BookRefused, agg->accountId,
                               agg->clientOrderId, out.leaves, out.filled});
         }
@@ -354,25 +356,18 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
     refuse(r);
     return;
   }
-  // The price even when the amend names none: the instrument can have been
-  // retuned since the order was admitted, and size is not added at a price a
-  // new order could not have.
-  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
-      r != RejectReason::None)
-  {
-    refuse(r);
-    return;
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    refuse(RejectReason::LotSizeViolation);
-    return;
-  }
+  // From here on in the order validate() asks, so that an amend which breaks
+  // two rules is told about the same one as a new order.
   // The minimum is about the whole order, so what is left of a partly filled
   // one may be repriced however little it is.
   if (newLeaves.raw() > 0 && newLeaves < was->remaining && was->filled + newLeaves < cfg_.minQty)
   {
     refuse(RejectReason::InvalidQuantity);
+    return;
+  }
+  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
+  {
+    refuse(RejectReason::LotSizeViolation);
     return;
   }
 
@@ -391,6 +386,15 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   NewOrder sized = re;
   (void)perpRiskGate(sized);
   if (const RejectReason r = shrinks ? RejectReason::None : sizeLimitRefusal(sized);
+      r != RejectReason::None)
+  {
+    refuse(r);
+    return;
+  }
+  // The price even when the amend names none: the instrument can have been
+  // retuned since the order was admitted, and size is not added at a price a
+  // new order could not have.
+  if (const RejectReason r = shrinks ? RejectReason::None : priceRefusal(newPrice);
       r != RejectReason::None)
   {
     refuse(r);
@@ -455,19 +459,15 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
     return;
   }
 
-  // Same price and shrinking: reduce in place, keeping time priority. Release
-  // the reservation for the freed quantity (proportional -- works for spot
-  // quote/base and perp IM alike) so the trader regains that buying power.
-  // Iceberg orders are excluded: their `leaves` is only the displayed peak,
-  // not the full remaining (hidden reserve lives in `hidden`), so neither
-  // the proportional release (denominator would be the peak, not the total)
-  // nor book_.reduce (leaves the hidden reserve resting) is correct here.
-  // They fall through to the re-enter path, which releases the full old
-  // reservation and re-reserves at the new quantity.
-  if (shrinks && cur->hidden.isZero())
+  // Only shrinking: reduce in place, keeping time priority. It is not a new
+  // order, so nothing that is asked of one can take it off the book. An iceberg
+  // gives up its reserve before what it shows. The reservation for the freed
+  // quantity is released (proportional -- works for spot quote/base and perp IM
+  // alike) so the trader regains that buying power.
+  if (shrinks)
   {
-    const int64_t before = cur->leaves.raw();
-    book_.reduce(m.id, newLeaves);
+    const int64_t before = cur->leaves.raw() + cur->hidden.raw();
+    book_.reduceTotal(m.id, newLeaves);
     releaseReservationPro(m.id, before, newLeaves.raw());
     sink_(OrderModified{m.id, m.symbol, newPrice, newLeaves, true, acct, re.clientOrderId, curCumQty});
     return;
@@ -499,8 +499,8 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   }
   if (tradingStatus() != TradingStatus::Trading)
   {
-    // An auction accumulates without matching, and a halted or closed book
-    // still lets an order shrink. The order goes back at its new terms.
+    // An auction accumulates without matching: the order goes back at its new
+    // terms.
     MatchOutcome rests;
     rests.leaves = re.quantity;
     rests.residualRests = true;
@@ -563,11 +563,9 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
     ro.postOnly = re.postOnly;
     ro.cumQty = filled;
     ro.lastLook = re.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (re.visibleQuantity.raw() > 0 && re.visibleQuantity < out.leaves)
+    if (re.visibleQuantity.raw() > 0)
     {
-      ro.peak = re.visibleQuantity;
-      ro.leaves = re.visibleQuantity;
-      ro.hidden = out.leaves - re.visibleQuantity;
+      showPeak(ro, re.visibleQuantity);
     }
     if (restOnBook(re.side, ro) != RejectReason::None)
     {

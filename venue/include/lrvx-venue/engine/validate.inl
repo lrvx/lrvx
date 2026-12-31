@@ -241,18 +241,17 @@ RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
   {
     return r;
   }
-  if (book_.contains(o.id) || stops_.contains(o.id))
-  {
-    return RejectReason::DuplicateOrderId;
-  }
-  // An id referenced by an active last-look hold is still live even when its
-  // order is (fully held) out of the book: a reject will restore quantity
-  // under that id, so a reused id would merge two unrelated orders.
-  if (hasHoldsFor(o.id))
-  {
-    return RejectReason::DuplicateOrderId;
-  }
-  return RejectReason::None;
+  return idInUse(o.id) ? RejectReason::DuplicateOrderId : RejectReason::None;
+}
+
+// Whether some order still answers to this id. One referenced by an active
+// last-look hold does even when it is (fully held) out of the book: a reject
+// will restore quantity under that id, so a reused id would merge two unrelated
+// orders.
+template <class Book>
+bool MatchingEngine<Book>::idInUse(OrderId id) const
+{
+  return book_.contains(id) || stops_.contains(id) || hasHoldsFor(id);
 }
 
 // The one place every resting path goes through. addResting decides on the
@@ -486,7 +485,11 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     sink_(OrderRejected{o.id, o.symbol, RejectReason::DuplicateClientOrderId, o.accountId, o.clientOrderId});
     return;
   }
-  if (o.ocoGroup > 0)
+  // An id that is still in use is refused further down, and the group it
+  // belongs to is the live order's: neither the link nor the cleanup below may
+  // touch it.
+  const bool grouped = o.ocoGroup > 0 && !idInUse(o.id);
+  if (grouped)
   {
     oco_.link(o.id, o.accountId, o.ocoGroup);  // link before matching so a taker fill triggers OCO too
   }
@@ -513,7 +516,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
         self->oco_.unlink(id);
       }
     }
-  } ocoCleanup{this, o.id, o.ocoGroup > 0, &committed};
+  } ocoCleanup{this, o.id, grouped, &committed};
   // POST_ONLY is spelled two ways -- a time in force and a flag -- and the
   // matcher reads only the flag. Every wire decoder sets the flag, so this
   // normalization exists for the in-process caller that chose the other
@@ -603,9 +606,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;
     if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < o.quantity)
     {
-      ro.peak = o.visibleQuantity;
-      ro.leaves = o.visibleQuantity;
-      ro.hidden = o.quantity - o.visibleQuantity;
+      showPeak(ro, o.visibleQuantity);
     }
     // An auction accumulates without matching, so nothing has printed and a
     // book that will not take the order can still refuse it outright: the
@@ -675,11 +676,9 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // RestingOrder now so a later report (cancel, exec, modify) on this
     // order carries the real running total instead of starting over at 0.
     ro.cumQty = out.filled;
-    if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < out.leaves)
+    if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < o.quantity)
     {
-      ro.peak = o.visibleQuantity;    // iceberg: show a peak, hide the rest
-      ro.leaves = o.visibleQuantity;  // displayed
-      ro.hidden = out.leaves - o.visibleQuantity;
+      showPeak(ro, o.visibleQuantity);
     }
     if (const RejectReason why = restOnBook(o.side, ro); why != RejectReason::None)
     {
@@ -687,8 +686,10 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       // on whether this order printed on the way in: with nothing filled it is
       // an ordinary reject, but after a trade a reject would contradict the
       // executions already on the wire, so the residual is canceled the way an
-      // IOC residual is. Either way the order is on no book and is not tracked.
-      if (out.filled.isZero())
+      // IOC residual is. A quantity last look holds can still become such an
+      // execution, and settles from the order's reservation, so it counts as
+      // one here. Either way the order is on no book and is not tracked.
+      if (out.filled.isZero() && !hasHoldsFor(o.id))
       {
         committed = false;
         releaseReservation(o.id);
@@ -697,6 +698,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       else
       {
         releaseReservationExceptHeld(o.id);
+        lastLook_.endTaker(o.id);
         sink_(OrderCanceled{o.id, o.symbol, CancelReason::BookRefused, o.accountId,
                             o.clientOrderId, out.leaves, out.filled});
       }

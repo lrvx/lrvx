@@ -131,10 +131,18 @@ void MatchingEngine<Book>::forgetOrder(OrderId id)
 {
   // The component drops the tracking and says whether the id was tracked at
   // all; the STP mode and the rest of the per-order state are the engine's.
-  if (!pub_.forget(id))
+  if (pub_.forget(id))
   {
-    return;
+    dropRecords(id);
   }
+}
+
+// What the engine keeps about an order outside the book and the index above.
+// An order id is free again once its order is gone, so a deadline or an OCO
+// membership left behind would act on whatever order takes the id next.
+template <class Book>
+void MatchingEngine<Book>::dropRecords(OrderId id)
+{
   expiry_.erase(id);
   oco_.unlink(id);
   pegs_.erase(id);
@@ -198,19 +206,9 @@ bool MatchingEngine<Book>::cancelPendingStop(OrderId id, CancelReason reason)
   {
     return false;
   }
-  dropStopRecords(id);
+  dropRecords(id);
   pub_.publishCanceled(id, reason, acct, clOrd, qty, Quantity{});
   return true;
-}
-
-// What the engine keeps about a conditional order outside the stop book. An
-// order id is free again once its stop is gone, so a deadline or an OCO
-// membership left behind would act on whatever order takes the id next.
-template <class Book>
-void MatchingEngine<Book>::dropStopRecords(OrderId id)
-{
-  expiry_.erase(id);
-  oco_.unlink(id);
 }
 
 template <class Book>
