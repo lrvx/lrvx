@@ -275,6 +275,7 @@ class WsGateway
         if (const auto u = sessionCfg_(p, n))
         {
           session.setCancelOnDisconnect(u->cancelOnDisconnect);
+          end.configured();
           return true;
         }
       }

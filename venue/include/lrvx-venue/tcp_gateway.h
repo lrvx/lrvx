@@ -312,6 +312,7 @@ class TcpGateway
           // Session-config verb: applied in place, fire-and-forget (the
           // effect -- a disconnect sweeping or keeping orders -- is the ack).
           session.setCancelOnDisconnect(u->cancelOnDisconnect);
+          end.configured();
           continue;
         }
       }

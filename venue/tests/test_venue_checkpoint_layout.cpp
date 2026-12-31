@@ -97,7 +97,8 @@ constexpr const char* kCommandName[] = {"NewOrder",
                                         "SetRiskLimits",
                                         "AdjustPosition",
                                         "QuoteLadder",
-                                        "SetAccountRiskLimits"};
+                                        "SetAccountRiskLimits",
+                                        "ReleaseSession"};
 
 static_assert(std::size(kCommandName) == std::variant_size_v<InboundCommand>,
               "a new InboundCommand alternative needs its name here, or a record of it would be "

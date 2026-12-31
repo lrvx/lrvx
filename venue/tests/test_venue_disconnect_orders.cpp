@@ -122,6 +122,22 @@ TEST(VenueSessionNumbers, AClientCannotNameAConnectionInItsMassCancel)
   }
 }
 
+// Or one client could make the orders of another outlive its connection.
+TEST(VenueSessionNumbers, AClientCannotLetGoOfTheOrdersOfAConnection)
+{
+  for (const uint32_t onTheWire : {0u, 77u, kEverySession})
+  {
+    GatewaySession s = sessionWith(from<ReleaseSession>(onTheWire));
+    for (const bool on : {true, false})
+    {
+      s.setCancelOnDisconnect(on);
+      const auto cmd = handled(s);
+      ASSERT_TRUE(cmd.has_value());
+      EXPECT_EQ(std::get<ReleaseSession>(*cmd).session, 0u);
+    }
+  }
+}
+
 TEST(VenueSessionNumbers, EveryConnectionHasItsOwn)
 {
   constexpr int kThreads = 4;
@@ -450,7 +466,7 @@ class VenueDisconnectSbe : public ::testing::Test
 };
 TYPED_TEST_SUITE(VenueDisconnectSbe, EveryTransport, TransportName);
 
-TYPED_TEST(VenueDisconnectSbe, AnOrderIsCancelledIfItWasSentWhileTheSettingWasOn)
+TYPED_TEST(VenueDisconnectSbe, OrdersSentSinceTheSettingWasLastTurnedOnAreCancelled)
 {
   Perimeter venue;
   const int port = venue.openSbe<TypeParam>({ACCOUNT}, {.cancelOnDisconnect = false});
@@ -462,15 +478,43 @@ TYPED_TEST(VenueDisconnectSbe, AnOrderIsCancelledIfItWasSentWhileTheSettingWasOn
   client.peer.cancelOnDisconnect(false);
   client.order(3);
   client.peer.cancelOnDisconnect(true);
-  ASSERT_TRUE(heard(venue, 3));
+  client.order(4);
+  client.peer.cancelOnDisconnect(true);
+  ASSERT_TRUE(heard(venue, 5));
   client.close();
   EXPECT_TRUE(isOver(venue));
   venue.stop();
-  EXPECT_EQ(venue.tape.lines(), (Lines{"-: order 1 on 1", "A: order 2 on 1", "-: order 3 on 1",
-                                       "end of A on 1"}));
+  EXPECT_EQ(venue.tape.lines(), (Lines{"-: order 1 on 1", "A: order 2 on 1", "A lets go on 1",
+                                       "-: order 3 on 1", "A: order 4 on 1", "end of A on 1"}));
   EXPECT_TRUE(venue.rests(1));
-  EXPECT_FALSE(venue.rests(2));
+  EXPECT_TRUE(venue.rests(2)) << "the client turned the setting off after it";
   EXPECT_TRUE(venue.rests(3));
+  EXPECT_FALSE(venue.rests(4));
+}
+
+// It lets go when it is told to and not when it ends, or a venue that crashed
+// in between would cancel them.
+TYPED_TEST(VenueDisconnectSbe, TurnedOffTheConnectionLetsGoOnEveryInstrumentAtOnce)
+{
+  Perimeter venue;
+  const int port = venue.openSbe<TypeParam>({ACCOUNT}, CANCELS);
+  SbeOver<TypeParam> client;
+  ASSERT_TRUE(client.enter(port));
+  client.order(1, 9);
+  client.order(2, 3);
+  client.order(3, 9);
+  client.peer.cancelOnDisconnect(false);
+  ASSERT_TRUE(heard(venue, 5));
+  client.peer.cancelOnDisconnect(false);
+  client.order(4, 9);
+  ASSERT_TRUE(heard(venue, 6));
+  const Lines before = venue.tape.lines();
+  EXPECT_EQ(before, (Lines{"A: order 1 on 9", "A: order 2 on 3", "A: order 3 on 9",
+                           "A lets go on 3", "A lets go on 9", "-: order 4 on 9"}));
+  client.close();
+  EXPECT_TRUE(isOver(venue));
+  venue.stop();
+  EXPECT_EQ(venue.tape.lines(), before);
 }
 
 TYPED_TEST(VenueDisconnectSbe, WithTheSettingOffAtTheEndNothingIsCancelled)
@@ -482,11 +526,11 @@ TYPED_TEST(VenueDisconnectSbe, WithTheSettingOffAtTheEndNothingIsCancelled)
   client.order(1);
   client.peer.cancelOnDisconnect(false);
   client.order(2);
-  ASSERT_TRUE(heard(venue, 2));
+  ASSERT_TRUE(heard(venue, 3));
   client.close();
   EXPECT_TRUE(isOver(venue));
   venue.stop();
-  EXPECT_EQ(venue.tape.lines(), (Lines{"A: order 1 on 1", "-: order 2 on 1"}));
+  EXPECT_EQ(venue.tape.lines(), (Lines{"A: order 1 on 1", "A lets go on 1", "-: order 2 on 1"}));
   EXPECT_TRUE(venue.rests(1));
 }
 

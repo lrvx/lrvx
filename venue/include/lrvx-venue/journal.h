@@ -105,10 +105,11 @@ static_assert(std::is_trivially_copyable_v<SetRiskLimits>, "SetRiskLimits must b
 static_assert(std::is_trivially_copyable_v<AdjustPosition>, "AdjustPosition must be blittable");
 static_assert(std::is_trivially_copyable_v<SetAccountRiskLimits>,
               "SetAccountRiskLimits must be blittable");
+static_assert(std::is_trivially_copyable_v<ReleaseSession>, "ReleaseSession must be blittable");
 static_assert(std::is_trivially_copyable_v<QuoteLadderLevel>,
               "QuoteLadderLevel must be blittable");
 static_assert(std::is_trivially_copyable_v<QuoteLadder>, "QuoteLadder must be blittable");
-static_assert(std::variant_size_v<InboundCommand> == 37,
+static_assert(std::variant_size_v<InboundCommand> == 38,
               "new InboundCommand alternative: extend expectedBodySize/appendDecoded and the "
               "blittable asserts above");
 
@@ -193,6 +194,8 @@ static_assert(std::has_unique_object_representations_v<SetRiskLimits>,
               "SetRiskLimits carries padding");
 static_assert(std::has_unique_object_representations_v<SetAccountRiskLimits>,
               "SetAccountRiskLimits carries padding");
+static_assert(std::has_unique_object_representations_v<ReleaseSession>,
+              "ReleaseSession carries padding");
 static_assert(std::has_unique_object_representations_v<AdjustPosition>,
               "AdjustPosition carries padding");
 static_assert(std::has_unique_object_representations_v<QuoteLadderLevel>,
@@ -293,7 +296,8 @@ static_assert(sizeof(QuoteLadder) ==
 // Bodies did change as well: CancelOrder, ModifyOrder and RestoreOrder carry how
 // an order is named, and RestoreHeld carries whether the taker is tracked and,
 // for an order held whole, its deadline and its OCO group. The two totals of
-// RestoreHeld are now the ones confirmed when the snapshot was written.
+// RestoreHeld are now the ones confirmed when the snapshot was written. There is
+// one new body, ReleaseSession (tag 37).
 #if LRVX_SCALE_CHECKS
 inline constexpr uint8_t kRecordVersion = 26;
 #else
@@ -361,12 +365,12 @@ consteval uint64_t bodyLayoutFingerprint()
 // that did not add up during recovery. Now it stops the build here, next to
 // the version it invalidates.
 #if LRVX_SCALE_CHECKS
-static_assert(bodyLayoutFingerprint() == 0xf2c8e16e1ab5093bULL,
+static_assert(bodyLayoutFingerprint() == 0x01e8ddbae0500236ULL,
               "a journaled command struct changed size, so the on-disk layout is no longer the "
               "one kRecordVersion promises. Bump kRecordVersion, update this fingerprint, and "
               "record the change in docs/venue/runtime.md");
 #else
-static_assert(bodyLayoutFingerprint() == 0xf9c699547fdd75dbULL,
+static_assert(bodyLayoutFingerprint() == 0xec6aa7a4c6141216ULL,
               "a journaled command struct changed size, so the on-disk layout is no longer the "
               "one kRecordVersion promises. Bump kRecordVersion, update this fingerprint, and "
               "record the change in docs/venue/runtime.md");
@@ -1088,6 +1092,8 @@ class Journal
         return sizeof(AdjustPosition);
       case 36:
         return sizeof(SetAccountRiskLimits);
+      case 37:
+        return sizeof(ReleaseSession);
       case 35:
         // The MAXIMUM, not the only length: a ladder record is as long as the
         // rungs it names (bodySizeAccepted below). Every caller that wants
@@ -1235,6 +1241,9 @@ class Journal
         break;
       case 36:
         v.emplace_back(ts, fromBody<SetAccountRiskLimits>(body));
+        break;
+      case 37:
+        v.emplace_back(ts, fromBody<ReleaseSession>(body));
         break;
     }
   }

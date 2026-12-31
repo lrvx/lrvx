@@ -141,7 +141,12 @@ void MatchingEngine<Book>::processTriggers()
   const auto nextStop = [&]
   {
     processOco();
-    return stops_.popTriggered(*ref);
+    auto stop = stops_.popTriggered(*ref);
+    if (stop)
+    {
+      stop->session = sessionOf(stop->id);  // the connection may have let go of it
+    }
+    return stop;
   };
   while (auto agg = nextStop())
   {

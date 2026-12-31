@@ -149,11 +149,11 @@ constexpr bool inRange(TriggerRef r) noexcept
 
 // An order can be tied to the connection that placed it: `session` on NewOrder,
 // Quote and QuoteLadder. The engine keeps the number for as long as the order
-// lives, and a MassCancel that names it takes down that connection's orders and
-// no others. The gateways number the connections and fill it in where
-// cancel-on-disconnect is on. Numbers are not unique across restarts, so a
-// recovered venue first cancels what still carries one (SequencedShard::start),
-// with this value: every session.
+// lives, or until a ReleaseSession names it, and a MassCancel that names it
+// takes down that connection's orders and no others. The gateways number the
+// connections and fill it in where cancel-on-disconnect is on. Numbers are not
+// unique across restarts, so a recovered venue first cancels what still carries
+// one (SequencedShard::start), with this value: every session.
 inline constexpr uint32_t kEverySession = UINT32_MAX;
 
 struct NewOrder
@@ -247,6 +247,14 @@ struct ModifyOrder  // cancel/replace
 struct MassCancel
 {
   uint64_t accountId{};
+  SymbolId symbol{};
+  uint32_t session{0};
+};
+
+// A connection turned cancel-on-disconnect off: the orders it has on this
+// instrument stay when it ends. They are tied to no connection from here on.
+struct ReleaseSession
+{
   SymbolId symbol{};
   uint32_t session{0};
 };
@@ -1049,7 +1057,7 @@ using InboundCommand =
                  RestorePosition, RestoreMmpCfg, RestoreClOrdIds, SnapshotEnd, RestoreReservation,
                  RestoreBalance, RestoreMmpFills, SetStpGroup, SetFundingSchedule, RestoreFunding,
                  ForceClosePosition, RestoreOrderStp, SetAdmissionProfile, SetRiskLimits,
-                 AdjustPosition, QuoteLadder, SetAccountRiskLimits>;
+                 AdjustPosition, QuoteLadder, SetAccountRiskLimits, ReleaseSession>;
 
 // The wire tag of each alternative, by its position in the variant.
 //
@@ -1101,6 +1109,7 @@ inline constexpr uint8_t kWireTag[] = {
     34,  // AdjustPosition
     35,  // QuoteLadder
     36,  // SetAccountRiskLimits
+    37,  // ReleaseSession
 };
 static_assert(std::size(kWireTag) == std::variant_size_v<InboundCommand>,
               "every alternative needs a wire tag, and only alternatives have one");
@@ -1146,7 +1155,7 @@ inline bool isSnapshotRecord(const InboundCommand& c) noexcept
   // A snapshot-only record this predicate does not recognise is treated as
   // live traffic: accepted from a client, journaled into the live stream, and
   // replayed as a command.
-  static_assert(std::variant_size_v<InboundCommand> == 37,
+  static_assert(std::variant_size_v<InboundCommand> == 38,
                 "new InboundCommand alternative: if it is snapshot-only, add its tag to "
                 "kSnapshotOnlyTags -- otherwise it is treated as live traffic a client may send");
   const uint8_t tag = wireTagOf(c);

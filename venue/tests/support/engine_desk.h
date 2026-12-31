@@ -351,6 +351,14 @@ class Desk
     engine.submit(c, now_);
     return lines();
   }
+  // The same at a time of its own, which goes on from there.
+  Lines sendAt(int64_t ns, const InboundCommand& c)
+  {
+    now_ = ns;
+    return send(c);
+  }
+  // Every command so far, the deposits of the start included.
+  const Timed& sent() const { return sent_; }
   Lines admin(AdminAction a) { return send(AdminCmd{kDeskSymbol, a, {}}); }
 
   // Time passes and nothing else happens.

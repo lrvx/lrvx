@@ -369,7 +369,9 @@ class GatewaySession
   // default seeded into each new session; this flag is what the connection
   // actually honours, and what its client can change on the wire (FIX Logon tag
   // 20003, SBE SetSessionConfig). An order is tied to the session by the flag
-  // at the moment it is sent, and cancelled by the flag at the disconnect.
+  // at the moment it is sent. The end of the connection cancels what is tied to
+  // it, and turning the flag off unties everything sent until then (see
+  // DisconnectCanceller).
   void setCancelOnDisconnect(bool on) noexcept { cancelOnDisconnect_ = on; }
   bool cancelOnDisconnect() const noexcept { return cancelOnDisconnect_; }
   // Bind this session to an authenticated account (e.g. after logon resolves
@@ -572,7 +574,8 @@ class GatewaySession
           {
             m.session = id;
           }
-          else if constexpr (std::is_same_v<Cmd, MassCancel>)
+          else if constexpr (std::is_same_v<Cmd, MassCancel> ||
+                             std::is_same_v<Cmd, ReleaseSession>)
           {
             m.session = 0;
           }

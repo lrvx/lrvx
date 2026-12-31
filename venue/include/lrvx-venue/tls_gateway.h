@@ -558,6 +558,7 @@ class TlsGateway
         if (const auto u = sessionCfg_(frame.data(), frame.size()))
         {
           session.setCancelOnDisconnect(u->cancelOnDisconnect);
+          end.configured();
           continue;
         }
       }

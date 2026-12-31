@@ -64,6 +64,9 @@ class ConnectionEnd
   // Every command, before it goes to the handler.
   void placing(const InboundCommand& cmd) { cod_.track(cmd); }
 
+  // Every frame that may have changed cancel-on-disconnect, once it is handled.
+  void configured() { cod_.releaseIfOff(handler_); }
+
  private:
   DisconnectCanceller cod_;
   const DisconnectCanceller::Handler& handler_;

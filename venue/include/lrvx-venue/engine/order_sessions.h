@@ -50,6 +50,14 @@ class OrderSessions
     }
   }
 
+  // Its orders are tied to none from here on.
+  void release(uint32_t session)
+  {
+    // order: not observable -- each tie is judged on its own
+    std::erase_if(byOrder_, [session](const auto& tie)
+                  { return tie.second == session; });
+  }
+
   // 0 = none.
   uint32_t of(OrderId id) const
   {

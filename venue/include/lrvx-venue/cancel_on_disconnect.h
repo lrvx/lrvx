@@ -26,8 +26,12 @@ namespace lrvx::venue
 //
 // Which orders are left is the engine's to say: they carry the number of the
 // session that placed them, through every fill, replace and hold, and one
-// MassCancel naming that session ends them all. What is kept here is only the
-// instruments the session has placed on, since an engine serves one of them.
+// MassCancel naming that session ends them all. A client that turns
+// cancel-on-disconnect off keeps what it has sent: a ReleaseSession takes the
+// number off those orders at once. So the end of the connection, a restart and
+// a crash all cancel the same orders, the ones that carry a number. What is
+// kept here is only the instruments where the session has such orders, since an
+// engine serves one of them.
 //
 // Belongs to the connection's reader thread.
 class DisconnectCanceller
@@ -60,20 +64,33 @@ class DisconnectCanceller
         cmd);
   }
 
-  // The connection is over: one MassCancel per instrument, when the session
-  // has cancel-on-disconnect on. A handler that throws for one of them is
-  // reported and does not keep the others from being sent.
-  void flush(const Handler& handler) noexcept
+  // To be called once the client may have changed the setting.
+  void releaseIfOff(const Handler& handler) noexcept
   {
     if (!session_.cancelOnDisconnect())
     {
-      return;
+      settle(handler);
     }
-    for (const SymbolId symbol : symbols_)
+  }
+
+  // The connection is over.
+  void flush(const Handler& handler) noexcept { settle(handler); }
+
+ private:
+  // One command per instrument: the session's orders go, or with the setting
+  // off they are no longer its own. A handler that throws for one of them is
+  // reported and does not keep the others from being sent, and that instrument
+  // is tried again the next time.
+  void settle(const Handler& handler) noexcept
+  {
+    for (auto it = symbols_.begin(); it != symbols_.end();)
     {
+      const SymbolId symbol = *it;
       try
       {
-        handler(InboundCommand{MassCancel{session_.account(), symbol, session_.sessionId()}}, [](const uint8_t*, size_t) {}, 0);
+        handler(session_.cancelOnDisconnect() ? InboundCommand{MassCancel{session_.account(), symbol, session_.sessionId()}} : InboundCommand{ReleaseSession{symbol, session_.sessionId()}}, [](const uint8_t*, size_t) {}, 0);
+        it = symbols_.erase(it);
+        continue;
       }
       catch (const std::exception& e)
       {
@@ -83,16 +100,15 @@ class DisconnectCanceller
       {
         reportFailure(symbol, "unknown exception");
       }
+      ++it;
     }
   }
 
- private:
   void reportFailure(SymbolId symbol, const char* what) const noexcept
   {
-    std::fprintf(stderr,
-                 "lrvx-venue: ERROR session %s ended and its orders on symbol %u could not be "
-                 "cancelled: %s\n",
-                 session_.name().c_str(), static_cast<unsigned>(symbol), what);
+    std::fprintf(stderr, "lrvx-venue: ERROR the orders of session %s on symbol %u could not be %s: %s\n",
+                 session_.name().c_str(), static_cast<unsigned>(symbol),
+                 session_.cancelOnDisconnect() ? "cancelled at its end" : "released from it", what);
   }
 
   const GatewaySession& session_;

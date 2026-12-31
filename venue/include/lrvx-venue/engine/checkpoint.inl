@@ -364,7 +364,9 @@ void MatchingEngine<Book>::writeBookAndStops(Journal& out, int64_t ts) const
 
   for (const auto& [o, trig] : sortedStops())
   {
-    out.append(InboundCommand{RestoreStop{o, trig}}, ts);
+    RestoreStop r{o, trig};
+    r.order.session = sessions_.of(o.id);
+    out.append(InboundCommand{r}, ts);
   }
 }
 

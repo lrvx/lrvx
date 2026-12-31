@@ -360,6 +360,23 @@ Pulled pulledBy(const InboundCommand& c)
   return m == nullptr ? Pulled{} : Pulled{m->symbol, m->accountId, m->session};
 }
 
+struct LetGo
+{
+  SymbolId symbol;
+  uint32_t session;
+  bool operator==(const LetGo&) const = default;
+};
+void PrintTo(const LetGo& l, std::ostream* os)
+{
+  *os << "symbol " << l.symbol << " session " << l.session;
+}
+
+LetGo letGoBy(const InboundCommand& c)
+{
+  const auto* r = std::get_if<ReleaseSession>(&c);
+  return r == nullptr ? LetGo{} : LetGo{r->symbol, r->session};
+}
+
 TEST(VenueDisconnectCanceller, AFailureOnOneInstrumentDoesNotKeepTheOthers)
 {
   for (const bool known : {true, false})
@@ -400,6 +417,73 @@ TEST(VenueDisconnectCanceller, AnInstrumentWithoutOrdersOfTheConnectionIsLeftAlo
   cod.track(orderOn(SECOND, session.sessionId()));
   cod.flush(handler);
   EXPECT_EQ(pulled, (std::vector<Pulled>{{SECOND, ACCOUNT, session.sessionId()}}));
+}
+
+TEST(VenueDisconnectCanceller, TurnedOffItLetsGoOfTheOrdersOnce)
+{
+  GatewaySession session = sessionOf(true);
+  const uint32_t id = session.sessionId();
+  DisconnectCanceller cod(session);
+  std::vector<LetGo> letGo;
+  const DisconnectCanceller::Handler handler = [&](const InboundCommand& c, const auto&, int64_t)
+  { letGo.push_back(letGoBy(c)); };
+
+  cod.track(orderOn(SECOND, id));
+  cod.track(orderOn(FIRST, id));
+  cod.track(orderOn(SECOND, id));
+  cod.releaseIfOff(handler);
+  EXPECT_EQ(letGo, std::vector<LetGo>{}) << "it is still on";
+
+  session.setCancelOnDisconnect(false);
+  cod.releaseIfOff(handler);
+  EXPECT_EQ(letGo, (std::vector<LetGo>{{FIRST, id}, {SECOND, id}}));
+  cod.releaseIfOff(handler);
+  cod.flush(handler);
+  session.setCancelOnDisconnect(true);
+  cod.flush(handler);
+  EXPECT_EQ(letGo.size(), 2u) << "it has no orders any more";
+}
+
+TEST(VenueDisconnectCanceller, AfterItIsTurnedOnAgainOnlyInstrumentsUsedSinceAreNamed)
+{
+  GatewaySession session = sessionOf(true);
+  DisconnectCanceller cod(session);
+  cod.track(orderOn(FIRST, session.sessionId()));
+  cod.track(orderOn(SECOND, session.sessionId()));
+  session.setCancelOnDisconnect(false);
+  cod.releaseIfOff([](const InboundCommand&, const auto&, int64_t) {});
+  session.setCancelOnDisconnect(true);
+  cod.track(orderOn(SECOND, session.sessionId()));
+  std::vector<Pulled> pulled;
+  cod.flush([&](const InboundCommand& c, const auto&, int64_t)
+            { pulled.push_back(pulledBy(c)); });
+  EXPECT_EQ(pulled, (std::vector<Pulled>{{SECOND, ACCOUNT, session.sessionId()}}));
+}
+
+TEST(VenueDisconnectCanceller, WhatCouldNotBeLetGoOfIsTriedAgainAtTheEnd)
+{
+  GatewaySession session = sessionOf(true);
+  const uint32_t id = session.sessionId();
+  DisconnectCanceller cod(session);
+  cod.track(orderOn(FIRST, id));
+  cod.track(orderOn(SECOND, id));
+  session.setCancelOnDisconnect(false);
+  bool fails = true;
+  std::vector<LetGo> letGo;
+  const DisconnectCanceller::Handler handler = [&](const InboundCommand& c, const auto&, int64_t)
+  {
+    letGo.push_back(letGoBy(c));
+    if (fails && letGo.back().symbol == FIRST)
+    {
+      throw std::runtime_error("the shard is busy");
+    }
+  };
+  cod.releaseIfOff(handler);
+  EXPECT_EQ(letGo, (std::vector<LetGo>{{FIRST, id}, {SECOND, id}}));
+  fails = false;
+  letGo.clear();
+  cod.flush(handler);
+  EXPECT_EQ(letGo, (std::vector<LetGo>{{FIRST, id}}));
 }
 
 // ---- the engine's table --------------------------------------------------------------------

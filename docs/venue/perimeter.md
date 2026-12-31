@@ -209,9 +209,10 @@ monotonic `seq`:
 - **Session config on the wire (SBE `SetSessionConfig{codEnabled}`)**:
   per-session cancel-on-disconnect negotiation, handled at the gateway via
   `setSessionConfigVerb(makeSbeSessionConfigVerb())`. Fire-and-forget by
-  design: the update takes effect immediately and has no reply frame -- its
-  effect is observable (a later disconnect sweeps or keeps the session's
-  orders). The FIX equivalent is Logon tag 20003 (below).
+  design: the update takes effect immediately and has no reply frame. On is for
+  what the session sends afterwards; off also keeps what it has sent
+  ([below](#liveness-and-cancel-on-disconnect)). The FIX equivalent is Logon
+  tag 20003.
 - **FIX** -- a full session layer (`fix_session.h`: `FixSessionHost` +
   `FixConnection`, wired via `setFixSession` on `TcpGateway`, `TlsGateway`
   and `WsGateway`; requires delivery mode). The `FixConnection` is
@@ -372,10 +373,16 @@ numbers again: leave that file beside the journal, also while the venue runs.
   handler gets one `MassCancel` with that number for each instrument the
   session traded, and the engine cancels what still carries it: resting orders,
   stops, quotes, and trades held for last look. Orders of another connection of
-  the same account stay. So do the ones sent while COD was off. If COD is off
-  when the connection ends, nothing is cancelled.
+  the same account stay. So do the ones sent while COD was off.
   This does not ask what the account may do or whether the instrument trades: a
   halted instrument and a quotes-only maker are swept as well.
+- **Turning COD off** keeps everything the session has sent so far. The handler
+  gets one `ReleaseSession` with the session's number for each instrument with
+  such orders, and the engine takes the number off them. They stay when the
+  connection ends, also if COD is turned on again: that is for what is sent
+  afterwards. The number on the order is all that counts, so the end of a
+  connection, a restart and a crash cancel the same orders. A handler that
+  passes on only the commands it knows has to pass this one too.
 - **After a crash** every connection is gone, so a shard that recovers orders
   with a session's number cancels them as it starts, before it takes any other
   command. A clean stop ends the connections first and leaves no such orders.

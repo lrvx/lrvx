@@ -10,6 +10,7 @@
  * as it lives, whatever happens to it, and a MassCancel can name the connection
  * instead of the account.
  */
+#include "lrvx-venue/symbol_router.h"
 #include "support/counterexample.h"
 #include "support/engine_desk.h"
 
@@ -52,6 +53,11 @@ constexpr Side SELL = Side::SELL;
 MassCancel endOf(uint32_t session, uint64_t account = 0, SymbolId symbol = kDeskSymbol)
 {
   return MassCancel{account, symbol, session};
+}
+
+ReleaseSession lettingGo(uint32_t session, SymbolId symbol = kDeskSymbol)
+{
+  return ReleaseSession{symbol, session};
 }
 
 NewOrder expiring(NewOrder o, int64_t at)
@@ -1817,6 +1823,152 @@ TYPED_TEST(VenueOrderSessions, TheEndOfAConnectionWithoutAnInstrumentIsForAnyOne
   }
 }
 
+// ---- a connection lets go of its orders --------------------------------------
+
+InboundCommand ofNobody(InboundCommand c)
+{
+  std::visit(
+      [](auto& command)
+      {
+        if constexpr (requires { command.session; })
+        {
+          command.session = NOBODY;
+        }
+      },
+      c);
+  return c;
+}
+
+// MINE lets go after any one of the commands of `run`. What it had placed by
+// then is from there on as if no connection had placed it: beside this venue
+// runs one where none had, and the two answer alike and are in the same state
+// to the end. What is placed later is MINE's in both.
+template <class Book>
+void expectLettingGoToUndoTheTie(const SymbolConfig& config,
+                                 const std::function<void(Desk<Book>&, uint32_t)>& run)
+{
+  Desk<Book> whole(config);
+  const size_t first = whole.sent().size();
+  run(whole, MINE);
+  const auto& commands = whole.sent();
+  for (size_t at = first; at <= commands.size(); ++at)
+  {
+    for (const bool restarts : {false, true})
+    {
+      SCOPED_TRACE("after " + std::to_string(at - first) + " commands" +
+                   (restarts ? ", and the venue starts again" : ""));
+      auto mine = std::make_unique<Desk<Book>>(config);
+      Desk<Book> nobodys(config);
+      for (size_t i = first; i < at; ++i)
+      {
+        const auto& [ns, c] = commands[i];
+        EXPECT_EQ(mine->sendAt(ns, c), nobodys.sendAt(ns, ofNobody(c)));
+      }
+      EXPECT_EQ(mine->send(lettingGo(MINE)), Lines{});
+      EXPECT_EQ(nobodys.send(lettingGo(MINE)), Lines{});
+      EXPECT_FALSE(mine->engine.hasSessionOrders());
+      ASSERT_EQ(mine->engine.stateHash(), nobodys.engine.stateHash());
+      if (restarts)
+      {
+        mine = mine->restored();
+      }
+      for (size_t i = at; i < commands.size(); ++i)
+      {
+        const auto& [ns, c] = commands[i];
+        EXPECT_EQ(mine->sendAt(ns, c), nobodys.sendAt(ns, c));
+        ASSERT_EQ(mine->engine.stateHash(), nobodys.engine.stateHash())
+            << i - first + 1 << " commands in";
+      }
+      EXPECT_EQ(mine->send(endOf(MINE)), nobodys.send(endOf(MINE)));
+      EXPECT_FALSE(mine->engine.hasSessionOrders());
+    }
+  }
+}
+
+TYPED_TEST(VenueOrderSessions, OrdersLetGoOfAreOfNoConnectionWhereverTheyAre)
+{
+  for (const auto& [how, ends, config, run] : stories<TypeParam>())
+  {
+    SCOPED_TRACE(how);
+    expectLettingGoToUndoTheTie<TypeParam>(config, run);
+  }
+}
+
+TYPED_TEST(VenueOrderSessions, OrdersLetGoOfEndAsThoseOfNoConnectionDo)
+{
+  for (const auto& [how, config, begin, end] : endings<TypeParam>())
+  {
+    SCOPED_TRACE(how);
+    expectLettingGoToUndoTheTie<TypeParam>(config, [&](Desk<TypeParam>& d, uint32_t s)
+                                           {
+      begin(d, s);
+      if (end)
+      {
+        end(d);
+      } });
+  }
+}
+
+TYPED_TEST(VenueOrderSessions, LettingGoLeavesOtherConnectionsAlone)
+{
+  Desk<TypeParam> d;
+  placeOrdersOfAllKinds(d);
+  EXPECT_EQ(d.send(lettingGo(MINE)), Lines{});
+  EXPECT_EQ(sessionsOf(d, {5, 10, 15, 20, 25, 30, 35, 40, 45}),
+            (Sessions{NOBODY, NOBODY, ANOTHER, NOBODY, NOBODY, NOBODY, NOBODY, NOBODY, ANOTHER}));
+  EXPECT_EQ(d.send(endOf(MINE)), Lines{});
+  EXPECT_EQ(d.send(endOf(kEverySession)), (Lines{canceled(15, OWNER, 5), canceled(45, OTHER, 2)}));
+  EXPECT_EQ(d.alive(), (Ids{5, 10, 20, 25, 30, 35, 40}));
+}
+
+TYPED_TEST(VenueOrderSessions, NothingIsLetGoOfOnAnotherInstrumentOrByAnotherConnection)
+{
+  Desk<TypeParam> d;
+  placeOrdersOfAllKinds(d);
+  const uint64_t state = d.engine.stateHash();
+  for (const ReleaseSession& r :
+       {lettingGo(MINE, kDeskSymbol + 1), lettingGo(MINE + 7), lettingGo(NOBODY)})
+  {
+    EXPECT_EQ(d.send(r), Lines{});
+    EXPECT_EQ(d.engine.stateHash(), state);
+  }
+  EXPECT_EQ(d.send(endOf(MINE)), theEndOfMine());
+}
+
+TYPED_TEST(VenueOrderSessions, AnOrderPlacedAfterLettingGoGoesWithItsConnection)
+{
+  Desk<TypeParam> d;
+  d.send(limitOrder(1, SELL, 101, 5, OWNER, MINE));
+  d.send(lettingGo(MINE));
+  d.send(limitOrder(2, SELL, 102, 5, OWNER, MINE));
+  for (const auto& venue : {d.restored(), d.replayed()})
+  {
+    EXPECT_EQ(venue->engine.stateHash(), d.engine.stateHash());
+    EXPECT_EQ(venue->send(endOf(MINE)), Lines{canceled(2, OWNER, 5)});
+    EXPECT_EQ(venue->alive(), Ids{1});
+  }
+}
+
+TEST(VenueOrderSessionsOfManyInstruments, LettingGoReachesTheInstrumentItNames)
+{
+  constexpr SymbolId THERE = kDeskSymbol + 1;
+  SymbolRouter<MatchingBook> router(2);
+  const EventSink unheard = [](const OutboundEvent&) {};
+  SymbolConfig config = deskConfig();
+  const auto& here = router.addSymbol(config, unheard);
+  config.id = THERE;
+  const auto& there = router.addSymbol(config, unheard);
+  for (const SymbolId symbol : {kDeskSymbol, THERE})
+  {
+    NewOrder o = limitOrder(ID, SELL, 101, 5, OWNER, MINE);
+    o.symbol = symbol;
+    router.submit(o);
+  }
+  router.submit(lettingGo(MINE, THERE));
+  EXPECT_EQ(here.sessionOf(ID), MINE);
+  EXPECT_EQ(there.sessionOf(ID), NOBODY);
+}
+
 // ---- a mass cancel by account is what it was --------------------------------
 
 TYPED_TEST(VenueOrderSessions, AMassCancelByAccountDoesNotAskForTheConnection)
@@ -2134,6 +2286,10 @@ std::vector<InboundCommand> anyCommands(uint64_t seed, size_t count)
       now += ms * 1'000'000;
       all.push_back(TimeTick{ms});
     }
+    else if (what < 90)
+    {
+      all.push_back(lettingGo(MINE + upTo(3)));
+    }
     else if (what < 95)
     {
       all.push_back(endOf(oneIn(8) ? kEverySession : MINE + upTo(3), oneIn(2) ? 0 : account));
@@ -2255,6 +2411,13 @@ std::optional<std::string> firstMistake(const std::vector<InboundCommand>& comma
     for (const auto& [id, session] : placed)
     {
       placedBy[id] = session;
+    }
+    if (const auto* release = std::get_if<ReleaseSession>(&c))
+    {
+      for (auto& [id, session] : placedBy)
+      {
+        session = session == release->session ? NOBODY : session;
+      }
     }
     std::map<OrderId, uint32_t> gone;
     for (auto at = placedBy.begin(); at != placedBy.end();)

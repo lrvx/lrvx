@@ -11,6 +11,7 @@
  *   A: order 1 on 3      -: order 2 on 3      A: quotes on 3
  *   cancel 1 on 3        replace 1 on 3       all of account 7 on 3
  *   end of A on 3        end of every connection on 3
+ *   A lets go on 3
  *
  * A letter is a connection. They are given out as the connections turn up on
  * the tape; a dash is none.
@@ -97,6 +98,10 @@ class CommandTape
       return (m->session == 0 ? "all of account " + std::to_string(m->accountId)
                               : "end of " + name(m->session)) +
              on(m->symbol);
+    }
+    if (const auto* r = std::get_if<ReleaseSession>(&cmd))
+    {
+      return name(r->session) + " lets go" + on(r->symbol);
     }
     return "command " + std::to_string(cmd.index());
   }

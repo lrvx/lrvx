@@ -93,7 +93,11 @@ using HowItRuns = std::tuple<bool /*stopped cleanly*/, bool /*own threads*/, Jou
 class RestartWithOrdersOfConnections : public ::testing::TestWithParam<HowItRuns>
 {
  protected:
-  VenueRun started() { return VenueRun(dir, std::get<2>(GetParam()), std::get<1>(GetParam())); }
+  VenueRun started() { return startedOn(dir); }
+  VenueRun startedOn(const JournalDir& files)
+  {
+    return VenueRun(files, std::get<2>(GetParam()), std::get<1>(GetParam()));
+  }
 
   // Runs the shard until these have been applied, and ends it.
   void past(std::initializer_list<InboundCommand> commands)
@@ -311,6 +315,100 @@ TEST_P(RestartWithOrdersOfConnections, AVenueThatHasNeverRunWritesNothing)
   EXPECT_EQ(first.told(), Lines{});
   end(first);
   EXPECT_EQ(journaled(dir), Lines{});
+}
+
+// The client turned cancel-on-disconnect off: what it had sent stays, whether
+// its connection ends, the venue stops or it crashes.
+TEST_P(RestartWithOrdersOfConnections, OrdersTheirConnectionLetGoOfStay)
+{
+  past({limitOrder(1, Side::BUY, 99, 2, ANNA, FIRST), limitOrder(2, Side::BUY, 98, 3, BORIS, SECOND),
+        stopOrder(3, OrderType::STOP_LIMIT, Side::SELL, 90, 89, 1, ANNA, FIRST),
+        quoteOf(11, 12, 95, 1, 105, 1, ANNA, FIRST), ReleaseSession{kDeskSymbol, FIRST}});
+
+  VenueRun after = started();
+  EXPECT_EQ(after.told(), Lines{canceled(2, BORIS, 3)});
+  EXPECT_TRUE(after.shard.rests(1));
+  EXPECT_TRUE(after.shard.rests(11));
+  EXPECT_TRUE(after.shard.rests(12));
+  after.submit(cancelOf(3, ANNA));
+  EXPECT_EQ(after.told(), Lines{canceled(3, ANNA, 1)});
+}
+
+TEST_P(RestartWithOrdersOfConnections, WhenAllAreLetGoOfNothingIsWritten)
+{
+  past({limitOrder(1, Side::BUY, 99, 2, ANNA, FIRST),
+        stopOrder(3, OrderType::STOP_LIMIT, Side::SELL, 90, 89, 1, ANNA, FIRST),
+        ReleaseSession{kDeskSymbol, FIRST}});
+  const FileSet files = dir.files();
+
+  VenueRun after = started();
+  EXPECT_EQ(after.told(), Lines{});
+  EXPECT_TRUE(after.shard.rests(1));
+  end(after);
+  EXPECT_EQ(dir.files(), files);
+}
+
+TEST_P(RestartWithOrdersOfConnections, ACheckpointKnowsWhichWereLetGoOf)
+{
+  for (const bool letGoFirst : {true, false})
+  {
+    SCOPED_TRACE(letGoFirst ? "let go, then a checkpoint" : "a checkpoint, then let go");
+    const JournalDir files{"disconnect_checkpoint"};
+    {
+      VenueRun before = startedOn(files);
+      before.submit(limitOrder(1, Side::BUY, 99, 2, ANNA, FIRST));
+      before.submit(stopOrder(3, OrderType::STOP_LIMIT, Side::SELL, 90, 89, 1, ANNA, FIRST));
+      before.submit(limitOrder(4, Side::BUY, 98, 3, BORIS, SECOND));
+      if (letGoFirst)
+      {
+        before.submit(ReleaseSession{kDeskSymbol, FIRST});
+      }
+      ASSERT_TRUE(before.shard->checkpointNow());
+      if (!letGoFirst)
+      {
+        before.submit(ReleaseSession{kDeskSymbol, FIRST});
+      }
+      before.told();
+      end(before);
+    }
+    VenueRun after = startedOn(files);
+    EXPECT_EQ(after.told(), Lines{canceled(4, BORIS, 3)});
+    EXPECT_TRUE(after.shard.rests(1));
+    after.submit(cancelOf(3, ANNA));
+    EXPECT_EQ(after.told(), Lines{canceled(3, ANNA, 1)});
+  }
+}
+
+// On, off and on again, with an order sent each time. The end of the
+// connection and a restart must not differ in what they take.
+TEST_P(RestartWithOrdersOfConnections, ARestartTakesWhatTheEndOfTheConnectionWould)
+{
+  const auto send = [](VenueRun& r)
+  {
+    r.submit(limitOrder(1, Side::BUY, 99, 2, ANNA, FIRST));
+    r.submit(ReleaseSession{kDeskSymbol, FIRST});
+    r.submit(limitOrder(2, Side::BUY, 98, 3, ANNA, 0));
+    r.submit(limitOrder(3, Side::BUY, 97, 4, ANNA, FIRST));
+    r.told();
+  };
+  {
+    VenueRun before = started();
+    send(before);
+    end(before);
+  }
+  VenueRun after = started();
+  const Lines byRestart = after.told();
+  EXPECT_EQ(byRestart, Lines{canceled(3, ANNA, 4)});
+  EXPECT_TRUE(after.shard.rests(1));
+  EXPECT_TRUE(after.shard.rests(2));
+
+  const JournalDir other{"disconnect_no_restart"};
+  VenueRun straight = startedOn(other);
+  send(straight);
+  straight.submit(MassCancel{ANNA, kDeskSymbol, FIRST});
+  EXPECT_EQ(straight.told(), byRestart);
+  EXPECT_TRUE(straight.shard.rests(1));
+  EXPECT_TRUE(straight.shard.rests(2));
 }
 
 // The numbers of connections begin anew with every start.

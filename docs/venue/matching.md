@@ -614,9 +614,9 @@ venue.submit(InboundCommand{order}, tsNs);
 ```
 
 Every state-mutating input is an `InboundCommand`: `NewOrder`, `CancelOrder`,
-`ModifyOrder`, `MassCancel`, `Quote`, `QuoteLadder`, `LastLookDecision`,
-`SetMark`, `ApplyFunding`, `AdminCmd`, `TimeTick` (idle time sweep). That is
-what makes deterministic replay possible; see
+`ModifyOrder`, `MassCancel`, `ReleaseSession`, `Quote`, `QuoteLadder`,
+`LastLookDecision`, `SetMark`, `ApplyFunding`, `AdminCmd`, `TimeTick` (idle time
+sweep). That is what makes deterministic replay possible; see
 [Runtime and recovery](runtime.md).
 
 ### Where the code lives
