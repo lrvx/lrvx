@@ -1160,6 +1160,10 @@ struct OrderRejected
   // unexercised today. No leavesQty field: a rejected order is never left
   // resting, so it is always 0 by construction, not merely by observation.
   Quantity cumQty{};
+  // An amend re-entered an order that was working and the order was refused there:
+  // it is off the book, and whoever follows the book drops it. False for an order
+  // that was never taken; its id may be that of another one, which still works.
+  bool wasReplace{false};
 };
 
 struct Trade
@@ -1227,7 +1231,7 @@ struct OrderModified
   OrderId id{};
   SymbolId symbol{};
   Price price{};
-  Quantity leavesQty{};
+  Quantity leavesQty{};      // the whole remaining (peak + hidden + held), for the owner
   bool priorityKept{false};  // false = re-entered at the tail (lost time priority)
   uint64_t account{0};       // owner (appended: delivery routing)
   // The identifier the submitter gave the order (0 = none). A submitter
@@ -1240,6 +1244,9 @@ struct OrderModified
   // (price/qty change) so an order that filled before being amended does
   // not report cumQty resetting to 0.
   Quantity cumQty{};
+  // Displayed remaining, for the PUBLIC market-data feed: the peak of an iceberg,
+  // and of any other order all that rests (see OrderExecuted::displayLeaves).
+  Quantity displayLeaves{};
 };
 
 struct OrderTriggered  // a stop / take-profit activated and was injected into matching

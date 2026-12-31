@@ -310,8 +310,8 @@ void leavesNothingCrossed(const std::function<Book()>& mk, const char* label)
   }
 }
 
-// Prevention trims an iceberg by its whole size and reports the part others
-// see.
+// Prevention trims an iceberg by its whole size and reports what it has left
+// and the part others see.
 template <class Book>
 void reportsTheVisiblePart(const std::function<Book()>& mk, const char* label)
 {
@@ -339,15 +339,18 @@ void reportsTheVisiblePart(const std::function<Book()>& mk, const char* label)
     eng.openContinuous();
 
     Quantity reported{};
+    Quantity remaining{};
     for (const auto& e : cap.ev)
     {
       if (const auto* x = std::get_if<OrderModified>(&e); x && x->id == 1)
       {
-        reported = x->leavesQty;
+        reported = x->displayLeaves;
+        remaining = x->leavesQty;
         CHECK(reported <= iceberg.visibleQuantity);
       }
     }
     CHECK(reported == qty(c.shown));
+    CHECK(remaining == qty(10 - c.sold));
     CHECK(cap.trades() == 0);
     const RestingOrder* left = eng.book().find(1);
     CHECK(left != nullptr);

@@ -111,9 +111,9 @@ void MatchingEngine<Book>::decrementForStp(OrderId id, Quantity by)
   const Quantity trimmedTo = Quantity::fromRaw(toRaw);
   book_.reduceTotal(id, trimmedTo);
   releaseReservationPro(id, fromRaw, toRaw);
-  sink_(OrderModified{id, cfg_.id, before.price,
-                      trimmedTo < before.leaves ? trimmedTo : before.leaves, true,
-                      before.accountId, before.clientOrderId, before.cumQty});
+  sink_(OrderModified{id, cfg_.id, before.price, trimmedTo, true, before.accountId,
+                      before.clientOrderId, before.cumQty,
+                      trimmedTo < before.leaves ? trimmedTo : before.leaves});
 }
 
 // Every path that puts an order on the book comes through here, and the STP

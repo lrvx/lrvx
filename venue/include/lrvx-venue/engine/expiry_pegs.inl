@@ -162,8 +162,8 @@ void MatchingEngine<Book>::repeg()
     }
     // nr is a copy of the canceled resting order (*ro), so nr.cumQty is
     // already its real running total -- a reprice never trades.
-    sink_(OrderModified{id, cfg_.id, Price::fromRaw(target), nr.leaves, false, nr.accountId,
-                        nr.clientOrderId, nr.cumQty});
+    sink_(OrderModified{id, cfg_.id, Price::fromRaw(target), nr.leaves + nr.hidden, false, nr.accountId,
+                        nr.clientOrderId, nr.cumQty, nr.leaves});
   }
 }
 

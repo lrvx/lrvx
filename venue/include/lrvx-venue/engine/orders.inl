@@ -474,7 +474,8 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
     const int64_t before = cur->leaves.raw() + cur->hidden.raw();
     book_.reduceTotal(m.id, newLeaves);
     releaseReservationPro(m.id, before, newLeaves.raw());
-    sink_(OrderModified{m.id, m.symbol, newPrice, newLeaves, true, acct, re.clientOrderId, curCumQty});
+    sink_(OrderModified{m.id, m.symbol, newPrice, newLeaves, true, acct, re.clientOrderId, curCumQty,
+                        book_.find(m.id)->leaves});
     return;
   }
 
@@ -492,14 +493,14 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   if (const RejectReason r = perpRiskGate(re); r != RejectReason::None)
   {
     forgetOrder(m.id);  // order was already canceled above -> stays gone
-    sink_(OrderRejected{m.id, m.symbol, r, acct, re.clientOrderId, curCumQty});
+    sink_(OrderRejected{m.id, m.symbol, r, acct, re.clientOrderId, curCumQty, true});
     return;
   }
   if (!reserveFunds(re))  // cannot fund the modified order -> reject; order is gone
   {
     forgetOrder(m.id);
     sink_(OrderRejected{m.id, m.symbol, RejectReason::InsufficientFunds, acct, re.clientOrderId,
-                        curCumQty});
+                        curCumQty, true});
     return;
   }
   if (tradingStatus() != TradingStatus::Trading)
@@ -542,7 +543,8 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
   {
     releaseReservation(re.id);
     forgetOrder(re.id);
-    sink_(OrderRejected{re.id, re.symbol, out.reject, re.accountId, re.clientOrderId, filledBefore});
+    sink_(OrderRejected{re.id, re.symbol, out.reject, re.accountId, re.clientOrderId, filledBefore,
+                        true});
     return;
   }
   // out.filled is only what this re-cross filled; filledBefore is what the
@@ -560,6 +562,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
                         out.leaves, filled});
     return;
   }
+  Quantity shown{};  // nothing, unless a part of it stands in the book
   if (out.residualRests)
   {
     RestingOrder ro{re.id, re.accountId, re.price, out.leaves, re.side};
@@ -572,6 +575,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
     {
       showPeak(ro, re.visibleQuantity);
     }
+    shown = ro.leaves;
     if (restOnBook(re.side, ro) != RejectReason::None)
     {
       // The amend already lifted the order off the book, so there is no
@@ -586,8 +590,10 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
     }
     trackResting(re.id, re.accountId, re.stp);
   }
-  sink_(OrderModified{re.id, re.symbol, re.price, out.leaves, false, re.accountId, re.clientOrderId,
-                      filled});
+  // What the re-cross left in a last-look hold has not traded and is still the
+  // owner's, like on every other report (engine::LastLook::onFill).
+  sink_(OrderModified{re.id, re.symbol, re.price, out.leaves + lastLook_.heldQtyFor(re.id), false,
+                      re.accountId, re.clientOrderId, filled, shown});
 }
 
 template <class Book>

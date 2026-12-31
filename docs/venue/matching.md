@@ -157,7 +157,8 @@ smaller leg and cancel the whole thing against an aggressor a fraction of its
 size.
 
 A decremented order keeps its place in the queue, and its owner gets an
-`OrderModified` with `priorityKept` set and the size the order now shows.
+`OrderModified` with `priorityKept` set, what is left of the order in
+`leavesQty` and what it now shows in `displayLeaves`.
 
 STP interacts with `FOK`: an all-or-none order cannot count liquidity it would
 never be allowed to trade with, so the precheck excludes same-scope resting
@@ -972,8 +973,9 @@ with `LastLookDecision{heldId, accept}`.
     hold was open; the reject itself settles no trade and adds nothing.
 - **Reports while a hold is open.** A held quantity has not traded and is still
   outstanding, on both sides. Every report about an order with an open hold
-  says so: `leavesQty` of `OrderExecuted` includes what is held, `cumQty` does
-  not, and `complete` stays false until nothing of the order rests or is held.
+  says so: `leavesQty` of `OrderExecuted`, and of the `OrderModified` that
+  answers an amend, includes what is held, `cumQty` does not, and `complete`
+  stays false until nothing of the order rests or is held.
   `snapshotAccount` counts a resting order the same way. `displayLeaves` is what
   the book shows, without the held quantity.
 - **Timeout on a quiet symbol.** Hold expiry runs on every submit AND on

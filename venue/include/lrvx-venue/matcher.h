@@ -729,8 +729,9 @@ class Matcher
           // reported: the owner and the public book both carry its size. What
           // is copied out here `m` may no longer say after the reduce.
           const Quantity trimmedTo = restTotal - dec;
-          const OrderModified trimmed{m.id, order.symbol, m.price, qmin(m.leaves, trimmedTo),
-                                      true, m.accountId, m.clientOrderId, m.cumQty};
+          const OrderModified trimmed{m.id, order.symbol, m.price, trimmedTo, true,
+                                      m.accountId, m.clientOrderId, m.cumQty,
+                                      qmin(m.leaves, trimmedTo)};
           book.reduceTotal(trimmed.id, trimmedTo);
           if (onRestingReduced_)
           {

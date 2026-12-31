@@ -891,8 +891,8 @@ class LastLook
                                    ro->clientOrderId, ro->leaves, h.makerCumQtyAtHold});
         return;
       }
-      host.publish(OrderModified{h.maker, symbol, ro->price, ro->leaves, false, h.makerAccount,
-                                 ro->clientOrderId, h.makerCumQtyAtHold});
+      host.publish(OrderModified{h.maker, symbol, ro->price, ro->leaves + ro->hidden, false,
+                                 h.makerAccount, ro->clientOrderId, h.makerCumQtyAtHold, ro->leaves});
     }
     else
     {
@@ -917,7 +917,7 @@ class LastLook
       // Still tracked in orderAccount_/byAccount_: a fully-held maker is never
       // forgotten while its hold is open (see create()).
       host.publish(OrderModified{h.maker, symbol, h.price, h.qty, false, h.makerAccount,
-                                 h.makerClientOrderId, h.makerCumQtyAtHold});
+                                 h.makerClientOrderId, h.makerCumQtyAtHold, h.qty});
     }
   }
 
@@ -942,8 +942,8 @@ class LastLook
                                      ro->clientOrderId, ro->leaves, h.takerCumQtyAtHold});
           return;
         }
-        host.publish(OrderModified{h.taker, symbol, ro->price, ro->leaves, false, h.takerAccount,
-                                   ro->clientOrderId, h.takerCumQtyAtHold});
+        host.publish(OrderModified{h.taker, symbol, ro->price, ro->leaves + ro->hidden, false,
+                                   h.takerAccount, ro->clientOrderId, h.takerCumQtyAtHold, ro->leaves});
       }
       else
       {

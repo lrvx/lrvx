@@ -71,6 +71,10 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
       // reject, hashes exactly as it did before cumQty existed.
       h = mix(h, static_cast<uint64_t>(x->cumQty.raw()));
     }
+    if (x->wasReplace)
+    {
+      h = mix(h, 0xC19U);  // only when an amend took the order off the book
+    }
   }
   else if (const auto* x = std::get_if<CancelRejected>(&e))
   {
@@ -165,6 +169,11 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
     {
       // 0 whenever the order has never filled -- most reprices/resizes.
       h = mix(h, static_cast<uint64_t>(x->cumQty.raw()));
+    }
+    if (x->displayLeaves != x->leavesQty)
+    {
+      h = mix(h, 0xC20U);  // only for an order that hides a part
+      h = mix(h, static_cast<uint64_t>(x->displayLeaves.raw()));
     }
   }
   else if (const auto* x = std::get_if<OrderTriggered>(&e))
