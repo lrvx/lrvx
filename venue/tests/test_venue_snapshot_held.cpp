@@ -632,6 +632,25 @@ TYPED_TEST(SnapshotHeld, ManyHeldOrdersComeInAscendingOrder)
   EXPECT_EQ(linesOf(v, OWNER), takers);
 }
 
+// Every order is on the book and in a hold, and is still one line of 3. The list
+// is long enough for a sort that moves equal ids past each other.
+TYPED_TEST(SnapshotHeld, ManyOrdersPartlyOnTheBookAreListedOnceEach)
+{
+  constexpr OrderId kOrders = 100;
+  Desk<TypeParam> v;
+  Lines makers;
+  for (OrderId i = 0; i < kOrders; ++i)
+  {
+    const double price = 100 - 0.01 * static_cast<double>(i);  // the best offer so far
+    v.send(lastLookOrder(1000 + i, MAKER, Side::SELL, price, 3));
+    v.send(iocOrder(2000 + i, OTHER, Side::BUY, price, 1));
+    makers.push_back(sell(1000 + i, price, 3));
+  }
+  ASSERT_EQ(v.engine.openHolds(), kOrders);
+  ASSERT_TRUE(v.rests(1000));
+  EXPECT_EQ(linesOf(v, MAKER), makers);
+}
+
 TYPED_TEST(SnapshotHeld, AVenueLoadedWithHoldsOpenGivesTheSameAnswer)
 {
   Twins<TypeParam> v;

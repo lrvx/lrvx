@@ -531,6 +531,20 @@ TYPED_TEST(HeldSnapshot, TheHoldEndsTheSameWayInBothVenues)
 
 // ---- the record itself -------------------------------------------------------------------
 
+template <class Book>
+std::vector<RestoreHeld> holdRecordsOf(const MatchingEngine<Book>& engine)
+{
+  std::vector<RestoreHeld> held;
+  for (const auto& [ts, record] : snapshotOf(engine).records)
+  {
+    if (const RestoreHeld* h = std::get_if<RestoreHeld>(&record))
+    {
+      held.push_back(*h);
+    }
+  }
+  return held;
+}
+
 // What is on the book has a record of its own; the hold's record speaks only for
 // the orders that are not.
 TYPED_TEST(HeldSnapshot, AHoldRecordNamesTheTermsOfAnOrderOffTheBook)
@@ -544,20 +558,56 @@ TYPED_TEST(HeldSnapshot, AHoldRecordNamesTheTermsOfAnOrderOffTheBook)
     Twins<TypeParam> v;
     openHolds(v, scene, Terms{DUE, GROUP, STPMode::CancelNewest});
     ASSERT_FALSE(this->HasFatalFailure());
-    std::vector<RestoreHeld> held;
-    for (const auto& [ts, record] : snapshotOf(v.live.engine).records)
-    {
-      if (const RestoreHeld* h = std::get_if<RestoreHeld>(&record))
-      {
-        held.push_back(*h);
-      }
-    }
+    const std::vector<RestoreHeld> held = holdRecordsOf(v.live.engine);
     ASSERT_EQ(held.size(), 1u);
     const bool maker = held[0].maker == SUBJECT;
     EXPECT_EQ(maker, way == Way::Maker || way == Way::PartlyMaker);
     EXPECT_TRUE(maker ? held[0].makerTracked : held[0].takerTracked);
     EXPECT_EQ((maker ? held[0].makerDueNs : held[0].takerDueNs).raw(), scene.whole ? DUE : 0);
     EXPECT_EQ(maker ? held[0].makerOcoGroup : held[0].takerOcoGroup, scene.whole ? GROUP : 0);
+  }
+}
+
+// An amend may give an order a new client id, on the book or off it.
+TYPED_TEST(HeldSnapshot, AHoldRecordSaysWhichOrderWasRenamed)
+{
+  for (const Way way : {Way::Maker, Way::AmendedTaker, Way::PartlyMaker, Way::PartlyTaker})
+  {
+    for (const bool renamed : {false, true})
+    {
+      const bool maker = way == Way::Maker || way == Way::PartlyMaker;
+      const bool whole = way == Way::Maker || way == Way::AmendedTaker;
+      SCOPED_TRACE(std::string(maker ? "a maker" : "an aggressor") +
+                   (whole ? " held whole" : " partly on the book") +
+                   (renamed ? ", renamed" : ", not renamed"));
+      Twins<TypeParam> v;
+      const double quantity = whole ? 2 : 3;
+      const double held = whole ? 2 : 1;
+      InboundCommand amend = amendOf(SUBJECT, OWNER, 100, quantity);
+      std::get<ModifyOrder>(amend).newClientOrderId = renamed ? 500 : 0;
+      if (maker)
+      {
+        v.send(with(lastLookOrder(SUBJECT, OWNER, Side::BUY, 99, quantity), {}));
+        v.send(amend);
+        v.send(iocOrder(40, OTHER, Side::SELL, 100, held));
+      }
+      else
+      {
+        v.send(with(limitOrder(SUBJECT, OWNER, Side::BUY, 99, quantity), {}));
+        v.send(lastLookOrder(QUOTE_A, MAKER, Side::SELL, 100, held));
+        v.send(amend);
+      }
+      ASSERT_EQ(v.live.holdsOf(SUBJECT).size(), 1u);
+      ASSERT_EQ(v.live.heldWhole(SUBJECT), whole);
+
+      const std::vector<RestoreHeld> records = holdRecordsOf(v.live.engine);
+      ASSERT_EQ(records.size(), 1u);
+      EXPECT_EQ(static_cast<bool>(maker ? records[0].makerRenamed : records[0].takerRenamed),
+                renamed);
+      EXPECT_FALSE(maker ? records[0].takerRenamed : records[0].makerRenamed)
+          << "the other order of the hold";
+      EXPECT_TRUE(v.split());
+    }
   }
 }
 
