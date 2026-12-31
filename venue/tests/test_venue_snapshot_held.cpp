@@ -16,6 +16,7 @@
 #include "support/session_venue.h"
 #include "support/venue_desk.h"
 
+#include "lrvx-venue/session_registry.h"
 #include "lrvx-venue/symbol_router.h"
 
 #include <gtest/gtest.h>

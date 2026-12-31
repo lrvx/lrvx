@@ -7,9 +7,9 @@ by a Windows CI job eight minutes into a run -- and answered one header at a
 time, because the compiler stops at the first one.
 
 This walks what each engine test actually includes, follows the chain through
-lrvx and lrvx-venue headers, and reports every POSIX include that is not
-inside a platform conditional. It answers the same question in about a
-second, and it answers all of it at once.
+lrvx and lrvx-venue headers and the helpers in venue/tests/support, and
+reports every POSIX include that is not inside a platform conditional. It
+answers the same question in about a second, and it answers all of it at once.
 
 A POSIX include under `#ifdef __linux__` (or any platform test) is fine: the
 point is not to forbid POSIX, it is to forbid reaching for it unconditionally
@@ -21,10 +21,10 @@ import subprocess
 import sys
 
 ROOTS = ["include", "venue/include"]
-INCLUDE = re.compile(r'#include\s+[<"]((?:lrvx|lrvx-venue)/[^">]+)[>"]')
+INCLUDE = re.compile(r'#include\s+[<"]([^">]+)[>"]')
 POSIX = re.compile(
     r"#include\s+<(unistd|sys/socket|netinet/in|netinet/tcp|arpa/inet|poll|sys/wait|"
-    r"fcntl|sys/mman|sys/time|netdb|termios|dirent)\.h>"
+    r"fcntl|sys/mman|sys/time|sys/resource|netdb|termios|dirent|pthread)\.h>"
 )
 GUARD_OPEN = re.compile(r"^\s*#\s*(if|ifdef|ifndef)\b")
 GUARD_END = re.compile(r"^\s*#\s*endif\b")
@@ -40,8 +40,10 @@ PERIMETER = {
 }
 
 
-def resolve(inc):
-    for root in ROOTS:
+def resolve(inc, beside):
+    """The file an include names, or None for a header of the system. `beside`
+    is the folder of the file that includes it."""
+    for root in [beside, *ROOTS]:
         path = os.path.join(root, inc)
         if os.path.isfile(path):
             return path
@@ -76,7 +78,7 @@ def walk(path, seen, chain):
     except OSError:
         return found
     for m in INCLUDE.finditer(text):
-        target = resolve(m.group(1))
+        target = resolve(m.group(1), os.path.dirname(path))
         if target:
             found += walk(target, seen, chain + [os.path.basename(path)])
     return found
