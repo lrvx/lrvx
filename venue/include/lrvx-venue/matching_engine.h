@@ -283,6 +283,7 @@ class MatchingEngine
   RejectReason instrumentStateRefusal() const;
   RejectReason validateConditional(const NewOrder& o) const;
   RejectReason validate(const NewOrder& o) const;
+  RejectReason validateTerms(const NewOrder& o) const;
   RejectReason admissionGate(const NewOrder& o) const;
   bool admissionDenies(uint64_t account, uint8_t bit) const;
   RejectReason perpRiskGate(NewOrder& o);

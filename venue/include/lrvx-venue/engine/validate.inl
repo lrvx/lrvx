@@ -77,8 +77,9 @@ RejectReason MatchingEngine<Book>::instrumentStateRefusal() const
   return RejectReason::None;
 }
 
+// Everything validate() asks except whether the id is free.
 template <class Book>
-RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
+RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
 {
   if (o.symbol != cfg_.id)
   {
@@ -187,6 +188,16 @@ RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
     {
       return RejectReason::InvalidPrice;
     }
+  }
+  return RejectReason::None;
+}
+
+template <class Book>
+RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
+{
+  if (const RejectReason r = validateTerms(o); r != RejectReason::None)
+  {
+    return r;
   }
   if (book_.contains(o.id) || stops_.contains(o.id))
   {

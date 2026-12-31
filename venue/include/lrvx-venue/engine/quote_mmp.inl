@@ -98,23 +98,29 @@ RejectReason MatchingEngine<Book>::quoteRefusal(const std::array<NewOrder, 2>& l
   const bool banded = !session_.auction() && luldBand(luldLo, luldHi);
   for (uint8_t i = 0; i < n; ++i)
   {
-    if (const RejectReason r = admissionGate(legs[i]); r != RejectReason::None)
+    const NewOrder& leg = legs[i];
+    if (const RejectReason r = admissionGate(leg); r != RejectReason::None)
     {
       credit_.countAdmissionReject();
       return r;
     }
-    NewOrder leg = legs[i];
-    if (perpRiskGate(leg) != RejectReason::None || leg.quantity != legs[i].quantity)
+    if (cfg_.linearPerp)
     {
-      continue;  // refused or cut to size by the position
+      NewOrder cut = leg;
+      if (perpRiskGate(cut) != RejectReason::None || cut.quantity != leg.quantity)
+      {
+        continue;  // refused or cut to size by the position
+      }
     }
-    // The id is taken, by the order this leg replaces. A stop is not one: a
-    // quote does not replace it.
-    if (const RejectReason r = validate(leg);
-        r != RejectReason::None &&
-        (r != RejectReason::DuplicateOrderId || stops_.contains(leg.id)))
+    if (const RejectReason r = validateTerms(leg); r != RejectReason::None)
     {
       return r;
+    }
+    // Under an id that is not free is the order this leg replaces. A stop is
+    // not one: a quote does not replace it.
+    if (stops_.contains(leg.id))
+    {
+      return RejectReason::DuplicateOrderId;
     }
     if (banded && (leg.side == Side::BUY ? luldHi < leg.price.raw() : leg.price.raw() < luldLo))
     {
