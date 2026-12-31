@@ -23,6 +23,7 @@
 #include "lrvx/execution/abstract_executor.h"
 #include "lrvx/execution/composite_order_logic.h"
 #include "lrvx/execution/events/order_event.h"
+#include "lrvx/util/base/move_only_function.h"
 
 #include <array>
 #include <deque>
@@ -138,6 +139,11 @@ class SimulatedExecutor : public IOrderExecutor
   // distribution = remaining × priorityMultiplier.
   void setOrderPriorityMultiplier(OrderId id, double multiplier);
   void setQueuePositionMinChangeFraction(double fraction);
+  // A request with latency is carried out by the first market event at or
+  // after the time it is due. When that is a book update from after that time,
+  // the request goes first and meets the book that stood until then. A book
+  // stands until the next one, a bar or an outage that takes the venue down.
+  // When none stands, the request meets the new one.
   void setSubmitAckLatency(int64_t latencyNs, int64_t jitterNs);
   void setCancelAckLatency(int64_t latencyNs, int64_t jitterNs);
   void setReplaceAckLatency(int64_t latencyNs, int64_t jitterNs);
@@ -358,9 +364,11 @@ class SimulatedExecutor : public IOrderExecutor
   // limits, reduce-only, the sampled wire and ack latency -- but is never
   // matched inside the call: it waits in the pending-submission queue for the
   // first market event (onTrade / onBookUpdate / onTopOfBook) at or after
-  // now + latency, and is matched against the state that event leaves. With
-  // zero latency that is the very next event, so the market state the bar was
-  // built from can never fill it. Counted like the bar-callback window.
+  // now + latency. With zero latency that is the very next event, and the
+  // order is matched against the state that event leaves, so the market state
+  // the bar was built from can never fill it. With latency it meets the market
+  // as any delayed order does (setSubmitAckLatency). Counted like the
+  // bar-callback window.
   void beginNextEventWindow() noexcept { ++_nextEventDepth; }
   void endNextEventWindow() noexcept
   {
@@ -454,6 +462,8 @@ class SimulatedExecutor : public IOrderExecutor
     bool hasAsk{false};
     bool hasTrade{false};
     TouchSource touch{TouchSource::NONE};
+    // When the last book came.
+    int64_t bookNs{0};
     // The end of the last bar, and of the last one walked in full.
     std::optional<int64_t> lastBarNs;
     std::optional<int64_t> walkedToNs;
@@ -531,12 +541,16 @@ class SimulatedExecutor : public IOrderExecutor
     bool untriggered{false};
     // Fills of the original since the replace was asked for.
     Quantity filledSince{};
+    // Sent without latency about a submission that is `forNextEvent`.
+    bool forNextEvent{false};
   };
   struct PendingSubmission
   {
     int64_t ackAtNs;
     uint64_t seq;
     Order order;
+    // Sent without latency inside a next-event window.
+    bool forNextEvent{false};
   };
   enum class BufferedAction : uint8_t
   {
@@ -561,9 +575,46 @@ class SimulatedExecutor : public IOrderExecutor
   DepthLadder* findLadder(SymbolId symbol);
   // One price for both sides, with no size: what a bar or a trade tells.
   static void setTouch(MarketState& state, Price price, TouchSource source);
-  // `wholeDepth`: the update lists the book, not the touch alone.
+  // The levels are the caller's own. A callback may write over them, unless the
+  // caller holds them out of its reach, so keep() makes a copy.
+  struct ArrivingBook
+  {
+    SymbolId symbol;
+    std::span<const BookLevel> bids;
+    std::span<const BookLevel> asks;
+    // The update lists the book, not the touch alone.
+    bool wholeDepth;
+    bool outOfReach{false};
+    std::vector<BookLevel> kept{};
+
+    void keep()
+    {
+      if (!outOfReach && kept.empty())
+      {
+        const size_t bidCount = bids.size();
+        kept.reserve(bidCount + asks.size());
+        kept.insert(kept.end(), bids.begin(), bids.end());
+        kept.insert(kept.end(), asks.begin(), asks.end());
+        bids = std::span<const BookLevel>(kept).first(bidCount);
+        asks = std::span<const BookLevel>(kept).subspan(bidCount);
+      }
+    }
+  };
+  // `outOfReach`: see ArrivingBook.
   void applyBook(SymbolId symbol, std::span<const BookLevel> bids,
-                 std::span<const BookLevel> asks, bool wholeDepth);
+                 std::span<const BookLevel> asks, bool wholeDepth, bool outOfReach = false);
+  // Behind the records that wait and the requests due before it.
+  void applyInTurn(ArrivingBook book, int64_t now);
+  // A market event is processed as of `atNs`, the time it came: a callback may
+  // have moved the clock since. A book takes the place of the one before, which
+  // runs no callback, and then the orders meet what is there.
+  void layBook(SymbolId symbol, std::span<const BookLevel> bids, std::span<const BookLevel> asks,
+               bool wholeDepth, int64_t atNs);
+  void meetBook(SymbolId symbol, int64_t atNs);
+  // Applies a print or a bar, behind the records that wait.
+  template <typename Apply>
+  void applyInTurn(bool (VenueAvailability::*gate)(int64_t), Apply apply);
+  void applyTrade(SymbolId symbol, Price price, Quantity qty, bool isBuy, int64_t atNs);
   // The levels from the best to the deepest, sorted into `scratch` if they
   // come in another order.
   static std::span<const BookLevel> bestFirst(std::span<const BookLevel> levels, Side side,
@@ -664,7 +715,7 @@ class SimulatedExecutor : public IOrderExecutor
   int64_t exposedRaw(const Order& order) const;
   // Shows the next slice of an iceberg whose visible one is filled, once the
   // refresh latency has passed.
-  void maybeRefreshIceberg(const Order& order);
+  void maybeRefreshIceberg(const Order& order, int64_t now);
 
   // Market position tracking. Recomputes MarketPosition of the resting limit
   // orders after a book or trade event of `symbol` and emits
@@ -674,11 +725,13 @@ class SimulatedExecutor : public IOrderExecutor
   int32_t computeDistanceToBestTicks(const Order& order,
                                      const MarketState& state) const;
 
+  // Brings the simulator up to a request that is being made. False when a
+  // callback has started a new run, which the request is not a part of.
+  bool prepareRequest();
   // A request is held while the venue does not take it, while an order it names
   // is between books (its own event is being delivered), and while an earlier
   // held request names the same order. Requests about different orders do not
   // wait for each other.
-  void prepareRequest();
   bool heldBack(BufferedAction action, OrderId orderId);
   // Whether a request about `orderId` has to wait, given the first `before`
   // held requests.
@@ -778,11 +831,50 @@ class SimulatedExecutor : public IOrderExecutor
   void finishOrder(Order order, OrderEventStatus status);
   // The order wherever it is: in a book, waiting on its trigger, or on its way.
   const Order* findLiveOrder(OrderId orderId);
+  // The first two of those places.
+  const Order* findWorkingOrder(OrderId orderId);
   const PendingSubmission* findInFlight(OrderId orderId) const;
 
   // Acks in the order the venue sent them, and what is due at the same event.
-  void settle();
-  void deliverAcks(int64_t untilNs);
+  void settle(int64_t atNs)
+  {
+    if (atNs >= _firstDueNs || atNs >= _firstExpiryNs || !_outageBuffer.empty() ||
+        !_iceberg.empty())
+    {
+      settleWaiting(atNs);
+    }
+  }
+  void settleWaiting(int64_t atNs);
+  // Requests and expiries. False when a callback has started a new run.
+  bool carryOutDue(int64_t untilNs);
+  // `beforeEvent`: the event at hand is not in the market state yet, so what
+  // is `forNextEvent` is passed over, and so are the requests about an order
+  // that is.
+  void deliverAcks(int64_t untilNs, bool beforeEvent = false);
+  // Adds the due time and `seq` of each request that deliverAcks has to carry
+  // out to `due`, in no order. Returns the first due time of the others.
+  // An order or a new price that is due after its symbol lost the book waits for
+  // the next one, and so do the later requests about that order.
+  int64_t listDue(int64_t untilNs, bool beforeEvent,
+                  std::vector<std::pair<int64_t, uint64_t>>& due);
+  // When an outage took the book `symbol` has, max() if none did.
+  int64_t bookLostAt(SymbolId symbol)
+  {
+    return _bookLosses.empty() ? std::numeric_limits<int64_t>::max() : lossOfBook(symbol);
+  }
+  int64_t lossOfBook(SymbolId symbol);
+  // It is due after that, and no other book has come since.
+  bool waitsForBook(const PendingSubmission& submission)
+  {
+    return !submission.forNextEvent && submission.ackAtNs > bookLostAt(submission.order.symbol);
+  }
+  bool waitsForBook(const PendingReplace& replace)
+  {
+    return !replace.forNextEvent && replace.ackAtNs > bookLostAt(replace.newOrder.symbol);
+  }
+  // A request due by then meets the book `symbol` has now, and not the one
+  // that comes at `nextNs`.
+  int64_t standsUntil(SymbolId symbol, int64_t nextNs);
   bool expireOrders(int64_t untilNs);
   void noteExpiry(const Order& order);
   int64_t sampleAck(LatencyDistribution& distribution);
@@ -801,19 +893,24 @@ class SimulatedExecutor : public IOrderExecutor
   // open needs the state in place before the held orders are released, so that
   // they are matched at the open and not at the previous bar's close.
   void setBarMarketState(SymbolId symbol, Price price);
-  void stepBarPrice(SymbolId symbol, Price price);
-  // A bar that ends now is about to be walked.
-  void noteBar(SymbolId symbol);
+  void stepBarPrice(SymbolId symbol, Price price, int64_t atNs);
+  void walkBar(SymbolId symbol, Price open, Price high, Price low, Price close,
+               std::optional<UnixNanos> openedAt, int64_t endNs);
+  // A bar that ends at `endNs` is about to be walked.
+  void noteBar(SymbolId symbol, int64_t endNs);
   // Submits the held orders of `symbol` whose sending time `due` accepts.
   template <typename Due>
   void releaseHeldOrdersIf(SymbolId symbol, const Due& due);
   // Applies what the venue did since the last look: the policy of every outage
   // that took it down in between. `marketEvent`: a feed event is being
-  // delivered, as opposed to a request being made.
-  void followVenue(bool marketEvent);
+  // delivered, as opposed to a request being made. `arriving`: the book that
+  // event brings, kept before a callback can run. False when one has started a
+  // new run.
+  bool followVenue(bool marketEvent, int64_t now, ArrivingBook* arriving = nullptr);
   void applyOutagePolicy(const VenueAvailability::Outage& outage, int64_t untilNs, bool begins);
-  // Whether the venue lets this feed through now.
-  bool feedAllowed(bool (VenueAvailability::*gate)(int64_t));
+  // Whether the venue lets an event of this feed through.
+  bool feedAllowed(bool (VenueAvailability::*gate)(int64_t), int64_t now,
+                   ArrivingBook* arriving = nullptr);
 
   // reduce_only enforcement: simulator-side net position per symbol,
   // updated in executeFill. A reduce-only submit that would open or
@@ -856,7 +953,7 @@ class SimulatedExecutor : public IOrderExecutor
   bool closesTheRun(OrderId id) const { return _runClosing != 0 && id == _runClosing; }
   // Takes the place of stepBarPrice for the four prices of a bar when it is
   // set: a liquidation is due on the way between them.
-  std::function<void(SymbolId, Price)> _walkBar;
+  std::function<void(SymbolId, Price, int64_t)> _walkBar;
   // The limit orders that trade before the price is at `target`, nearest first.
   std::vector<Order> limitsBefore(SymbolId symbol, Price from, Price target) const;
   // What the venue does with the orders of an account it liquidates: all of
@@ -875,6 +972,53 @@ class SimulatedExecutor : public IOrderExecutor
   std::unordered_map<SymbolId, DepthLadder> _ladders;
   // On one side of a symbol in the order they trade.
   std::vector<Leftover> _leftovers;
+  // An outage took the venue down: the books from before `beforeNs` are lost,
+  // and only what was due by `metUntilNs` still meets them.
+  struct BookLoss
+  {
+    int64_t beforeNs;
+    int64_t metUntilNs;
+  };
+  std::vector<BookLoss> _bookLosses;  // by time
+  // When the last of those outages began.
+  int64_t _wentDownNs{std::numeric_limits<int64_t>::min()};
+  // A book update that found requests due before it, and behind it what their
+  // callbacks feed, in the order it comes. Whoever takes one takes them all, so
+  // after a callback either the same one is in front or none is left. Each one
+  // lives in the call that brought it, which takes them before it returns.
+  struct WaitingRecord
+  {
+    int64_t atNs;
+    // The feed it came by, null once the venue has let it through.
+    bool (VenueAvailability::*gate)(int64_t);
+    // Null for a print or a bar, which does `apply`.
+    ArrivingBook* book{nullptr};
+    MoveOnlyFunction<void(int64_t)> apply{};
+    WaitingRecord* next{nullptr};
+  };
+  struct WaitingRecords
+  {
+    WaitingRecord* first{nullptr};
+    WaitingRecord* last{nullptr};
+
+    bool empty() const { return first == nullptr; }
+    void add(WaitingRecord& record)
+    {
+      (first == nullptr ? first : last->next) = &record;
+      last = &record;
+    }
+    void dropFirst() { first = first->next; }
+  };
+  WaitingRecords _waitingRecords;
+  // The levels of the one taken last, kept for their memory.
+  std::vector<BookLevel> _spareLevels;
+  void takeWaitingRecords();
+  // The record taken last is a bar, and those behind it wait for its close.
+  // Means nothing while none waits.
+  bool _walksBar{false};
+  // They come ahead of a request made after the first of them came. False when
+  // a callback has started a new run meanwhile.
+  bool catchUp();
 
   // Orders submitted while a bar-callback window was open, in arrival order,
   // waiting for a bar of their symbol. `createdAt` is when they were sent.
@@ -991,6 +1135,8 @@ class SimulatedExecutor : public IOrderExecutor
     OrderId orderId;
     int64_t ackAtNs;
     uint64_t seq;
+    // Sent without latency about a submission that is `forNextEvent`.
+    bool forNextEvent{false};
   };
   // Deques: the ack that is due is at or near the front.
   std::deque<PendingCancel> _pendingCancels;
@@ -1010,6 +1156,12 @@ class SimulatedExecutor : public IOrderExecutor
 
   std::deque<PendingSubmission> _pendingSubmissions;
   LatencyDistribution _submitAckDist;
+
+  // No request on its way is due before this. It can be behind: deliverAcks()
+  // moves it on.
+  int64_t _firstDueNs{std::numeric_limits<int64_t>::max()};
+  // What deliverAcks() lists the due requests in, kept for its memory.
+  std::vector<std::pair<int64_t, uint64_t>> _spareDue;
 
   RateLimitPolicy _rateLimit;
   // The policy exactly as setRateLimitPolicy() installed it. reset() restores
@@ -1079,6 +1231,7 @@ class SimulatedExecutor : public IOrderExecutor
     std::vector<const Order*>& _orders;
   };
   bool _marketSeen{false};
+  uint64_t _resets{0};
   // Up to when followVenue has looked. Starts at the first market event, or
   // where the venue was attached if that came later.
   std::optional<int64_t> _venueSeenNs;

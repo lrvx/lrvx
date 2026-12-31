@@ -4140,10 +4140,12 @@ inline void bindStrategy(py::module_& m)
            "Bar n reaches on_bar when the first trade stamped at or after its "
            "end arrives, before that trade reaches the executor; an order sent "
            "from on_bar is submitted at the bar's end and can first match "
-           "against that trade (with a submit latency L: the first record at or "
-           "after end + L). Working stops and limits fill on the prints inside "
-           "the next bars, a stop never better than its trigger. on_trade and "
-           "on_book_update do not fire. One symbol per run, as run_tape_bars. "
+           "against that trade. With a submit latency L it is due at end + L: "
+           "it meets the book that stands then, or on a tape without books the "
+           "first trade from then on. Working stops and limits fill on the "
+           "prints inside the next bars, a stop never better than its trigger. "
+           "on_trade and on_book_update do not fire. One symbol per run, as "
+           "run_tape_bars. "
            "Stats shape as run_tape, including skipped_option_quotes and "
            "skipped_pool_states.")
       .def("run_tapes", &PyBacktestRunner::run_tapes, py::arg("paths"),

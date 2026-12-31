@@ -368,10 +368,11 @@ class BacktestRunner : public ISignalHandler
   /// came first). An order sent from it is submitted then, with its sampled
   /// latency, and is never matched inside the call: with no latency its first
   /// possible match is that trade, the first one stamped at or after the end
-  /// of bar n; with latency L, the first market record at or after
-  /// submit time + L. Orders, stops and take-profits already working are
-  /// triggered and filled by the trades inside the bars, by tick-replay rules
-  /// (a conditional never fills better than its trigger).
+  /// of bar n. With latency L it is due at submit time + L: it meets the book
+  /// that stands then, or on a tape without books the first trade from then on.
+  /// Orders, stops and take-profits already working are triggered and filled by
+  /// the trades inside the bars, by tick-replay rules (a conditional never
+  /// fills better than its trigger).
   ///
   /// One symbol per run, as runTapeBars(): with `symbol` set only its records
   /// are read; without it a trade or book record of a second symbol stops the
@@ -504,7 +505,7 @@ class BacktestRunner : public ISignalHandler
   void closeMoment(std::span<const BarEvent> bars);
   // Takes the price of a bar to the next of its four, with a stop where the
   // account goes under water.
-  void walkTo(SymbolId symbol, Price target);
+  void walkTo(SymbolId symbol, Price target, int64_t atNs);
   void settleInsideBar(SymbolId symbol);
   // Where on the way the account goes under water: the last price before it and
   // the price itself, or the limit order that has to trade first.

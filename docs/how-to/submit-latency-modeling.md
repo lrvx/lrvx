@@ -65,6 +65,8 @@ A `SimulatedExecutor` you drive yourself takes them through
 - The order does not participate in queue matching or fills before
   `ACCEPTED`. Trades arriving during the ack window do not consume
   it.
+- An order due before a book record meets the book that record replaces.
+  See [When an order arrives](../explanation/replay.md#when-an-order-arrives).
 - The order can be cancelled and replaced during the ack window. The
   request takes effect after `ACCEPTED`.
 - Conditional orders (stop / TP / trailing) follow the same async
