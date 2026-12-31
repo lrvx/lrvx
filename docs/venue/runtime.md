@@ -277,7 +277,7 @@ existed be named as version 0 rather than misread.
 A scale-checked build (`LRVX_SCALE_CHECKS`, the default without `NDEBUG`) is a
 different format under this rule, not a debugging variant of the same one. It
 widens `Decimal`, so `sizeof(Price)` goes 8 to 16 and every body holding a price
-or a quantity moves its fields. Those layouts carry version 18 and version 17
+or a quantity moves its fields. Those layouts carry version 26 and version 25
 respectively, so a journal from a debug venue is refused by name in a release
 one rather than read at the wrong offsets.
 
@@ -378,6 +378,12 @@ a recovered engine rebuilt every id with a rotation moment of 0 and
 silently disabled checkpoint recovery altogether. A file written by a build
 without the field carries no rotation moment to restore, so it is refused
 rather than read as though every window had just been created.
+
+Versions 23 and 24 were the pair before a round of corrections to matching and
+reporting. A journal is a list of commands, and this build gives other fills
+and other reports for some of them, so an older file replayed here could end in
+balances and positions that differ from what its clients were told. It is
+refused instead.
 
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a

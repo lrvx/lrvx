@@ -278,10 +278,13 @@ static_assert(sizeof(QuoteLadder) ==
 // at SnapshotEnd. Every other journaled body is unchanged and still
 // fixed-length; only RestoreClOrdIds' sizeof moved. Pair moves by two, same
 // reasoning as 19/20 -> 21/22.
+// 23/24 -> 25/26: the same commands give other fills and other reports than
+// the previous build gave for them (docs/venue/runtime.md says which), so the
+// pair moves for the reason it did at 9/10, whether or not a body changed size.
 #if LRVX_SCALE_CHECKS
-inline constexpr uint8_t kRecordVersion = 24;
+inline constexpr uint8_t kRecordVersion = 26;
 #else
-inline constexpr uint8_t kRecordVersion = 23;
+inline constexpr uint8_t kRecordVersion = 25;
 #endif
 
 // Bit 7 of the stamp byte marks a versioned record; bits 0-6 carry the version.
