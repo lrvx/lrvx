@@ -1444,7 +1444,27 @@ class PyRunner
     _hosts[index]->replace_strategy(new_strat);
   }
 
-  void start() { _live ? _live->start() : _sync->start(); }
+  void start()
+  {
+    try
+    {
+      if (_live)
+      {
+        // stop() of another thread may leave it to this call to end the
+        // threads, which take the GIL for their last callbacks.
+        const py::gil_scoped_release nogil;
+        _live->start();
+      }
+      else
+      {
+        _sync->start();
+      }
+    }
+    catch (const std::logic_error& e)
+    {
+      throw LrvxError("E_VAL_002", std::string("Runner.start: ") + e.what());
+    }
+  }
 
   void stop()
   {
@@ -3827,12 +3847,16 @@ inline void bindStrategy(py::module_& m)
            "and after stop() only the object changes and neither is called. LrvxError E_VAL_002 "
            "when the new strategy has other symbols than the old one, or while another thread is "
            "replacing the same strategy.")
-      .def("start", &PyRunner::start)
+      .def("start", &PyRunner::start,
+           "Start the runner. Does nothing while it runs. LrvxError E_VAL_002 from the moment "
+           "stop() is called until it has returned, also in on_stop.")
       .def("stop", &PyRunner::stop,
            "Stop the runner: wait for the callbacks in progress, then call on_stop, each "
            "strategy's last callback unless another thread goes on reporting order events. A "
            "callback must not wait for on_stop. A threaded runner may drop the market data still "
-           "queued; stop the feed and call drain() first to have it delivered.")
+           "queued; stop the feed and call drain() first to have it delivered. Returns at once "
+           "while start() or another stop() is in progress; that start() stops the runner before "
+           "it returns.")
       .def("set_pnl_tracker", &PyRunner::set_pnl_tracker, py::arg("tracker"),
            py::keep_alive<1, 2>())
       .def("set_storage_sink", &PyRunner::set_storage_sink, py::arg("sink"),

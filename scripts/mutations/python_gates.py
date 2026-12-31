@@ -186,8 +186,8 @@ MUTATIONS: list[Mutation] = [
         why="invokeUnderGil no longer propagates guardCallback's completion flag -- it always "
             "reports success even when the callable raised",
         file=HOOKS,
-        old="  return guardCallback(fn, source, loc);",
-        new="  guardCallback(fn, source, loc);\n  return true;",
+        old="  return guardCallback(fn, source);",
+        new="  guardCallback(fn, source);\n  return true;",
         equivalent_reason="every call site (all 52 in python/*.h) invokes invokeUnderGil / "
             "guardCallback as a bare statement and never reads the returned bool -- the "
             "correctness of every gate and callback rests on the `result`/`fired` variable "
@@ -202,8 +202,8 @@ MUTATIONS: list[Mutation] = [
         why="the py::error_already_set catch in guardCallback reports an empty string instead "
             "of e.what(), so the description never actually describes anything",
         file=GUARD,
-        old="detail::reportCallbackError(label, e.what());",
-        new='detail::reportCallbackError(label, "");',
+        old="detail::reportCallbackError(source, e.what());",
+        new='detail::reportCallbackError(source, "");',
         occurrence=1,
         expected_occurrences=2,
     ),
@@ -394,18 +394,18 @@ MUTATIONS: list[Mutation] = [
         edits=[
             Edit(
                 file=GUARD,
-                old="#include <exception>\n#include <source_location>\n#include <string>",
+                old="#include <exception>\n#include <string>",
                 new="#include <exception>\n#include <set>\n"
-                    "#include <source_location>\n#include <string>",
+                    "#include <string>",
             ),
             Edit(
                 file=GUARD,
                 old="""  const std::string text =
-      std::string("lrvx: ") + (source ? source : "a Python callback") + " raised: " + what;
+      std::string("lrvx: ") + source + " raised: " + what;
 
   if (g_reportingCallbackError)""",
                 new="""  const std::string text =
-      std::string("lrvx: ") + (source ? source : "a Python callback") + " raised: " + what;
+      std::string("lrvx: ") + source + " raised: " + what;
 
   // BUG: a source that has already reported once never reports again,
   // even on a later, distinct raise.

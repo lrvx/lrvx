@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "lrvx/log/abstract_logger.h"
 #include "lrvx/replay/recording_metadata.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
 
@@ -18,6 +19,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace lrvx::replay
 {
@@ -106,6 +110,8 @@ class BinaryLogRecorderHook
   std::unique_ptr<detail::DirectoryMetadata> _directory;  // while not recording
   std::atomic<bool> _recording{false};
   RecorderStats _stats;  // of the runs that are over
+  // What the call in progress has to log once it has let go of _mutex.
+  std::vector<std::pair<LogLevel, std::string>> _unlogged;
 };
 
 }  // namespace lrvx::replay

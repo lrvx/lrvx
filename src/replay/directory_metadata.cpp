@@ -10,7 +10,6 @@
 #include "directory_metadata.h"
 
 #include "lrvx/error/lrvx_error.h"
-#include "lrvx/log/log.h"
 #include "metadata_join.h"
 #include "staged_file.h"
 
@@ -262,7 +261,7 @@ void DirectoryMetadata::addSymbol(RecordingMetadata& recording, const SymbolInfo
 }
 
 std::string DirectoryMetadata::save(const RecordingMetadata& recording, const Names& own,
-                                    bool closed)
+                                    bool closed, std::string& warning)
 {
   const bool known = _others_unnamed;
   std::string why;
@@ -273,12 +272,10 @@ std::string DirectoryMetadata::save(const RecordingMetadata& recording, const Na
     const std::lock_guard lock(one_at_a_time);
     why = write(recording, own, closed);
   }
-  // Not under the lock of the whole process: a logger can have one of its own.
   if (_others_unnamed && !known)
   {
-    LRVX_LOG_WARN("There are segments of other recordings in "
-                  << _dir.string() << " and no metadata.json: the one written now names the "
-                                      "symbols of this recording only");
+    warning = "There are segments of other recordings in " + _dir.string() +
+              " and no metadata.json: the one written now names the symbols of this recording only";
   }
   return why;
 }

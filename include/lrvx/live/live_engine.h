@@ -25,6 +25,10 @@ namespace lrvx
 /// on a bus and return, unless the bus is full; each strategy reads trades,
 /// books, bars and order events from four buses, on a thread per bus. Its
 /// callbacks may therefore run at the same time.
+///
+/// stop() ends those threads first, so a strategy's stop() is its last
+/// callback unless order events are still being reported. Order events
+/// reported by then are delivered; market data still queued is not.
 class LiveEngine final : public LiveHost
 {
  public:
@@ -35,17 +39,10 @@ class LiveEngine final : public LiveHost
   ~LiveEngine();
 
   /// `onSignal` sees the signals of this strategy that passed the gates, on
-  /// the thread that emitted them; may be empty. A strategy is added before
-  /// start(): throws std::logic_error afterwards, and once the buses have no
-  /// room for another.
+  /// the thread that emitted them; may be empty. Before start() or after
+  /// stop(): throws std::logic_error in between, and once the buses have no
+  /// room for another strategy.
   void addStrategy(IStrategy& strategy, SignalPath::Observer onSignal = {});
-
-  /// An exception from a strategy's start() leaves the engine running, with
-  /// that strategy and those after it not started: call stop().
-  void start();
-  /// Order events already reported are delivered; market data still queued is
-  /// not.
-  void stop();
 
   /// What is published while the engine is not running reaches no strategy.
   void publishTrade(const TradeEvent& event);
@@ -71,6 +68,9 @@ class LiveEngine final : public LiveHost
   void drain() const;
 
  private:
+  void startFeed() override;
+  void stopFeed() override;
+
   struct Buses;
   std::unique_ptr<Buses> _buses;
 };

@@ -48,7 +48,9 @@ class DirectoryMetadata
 
   // Writes the file. The counts and the end of the recording are in it once
   // that is `closed`. Returns why it could not be written, empty when it was.
-  std::string save(const RecordingMetadata& recording, const Names& own, bool closed);
+  // `warning` is set to what the caller has to log about it, if anything.
+  std::string save(const RecordingMetadata& recording, const Names& own, bool closed,
+                   std::string& warning);
 
  private:
   Names otherSegments(const Names& own) const;

@@ -335,6 +335,45 @@ TEST(LiveEngine, StartsTheExecutorTheRecorderAndTheStrategiesAndStopsThemInRever
       << "the buses stop, and deliver what was reported, before any part does";
 }
 
+// The stop() of another thread returns while the first is still in the
+// strategy's.
+TEST(LiveEngine, ASecondStartOrStopInARowChangesNothing)
+{
+  HeldCall stopping;
+  LiveEngine engine;
+  Journal journal;
+  HookedStrategy strategy(1);
+  strategy.whenStarted = [&]
+  { journal.add("strategy start"); };
+  strategy.whenStopped = [&]
+  {
+    journal.add("strategy stop");
+    if (journal.count("strategy stop") == 1)
+    {
+      stopping.hold();
+    }
+  };
+  engine.addStrategy(strategy);
+
+  engine.stop();
+  EXPECT_EQ(journal.lines(), Lines{});
+  engine.start();
+  engine.start();
+  EXPECT_EQ(journal.lines(), Lines{"strategy start"});
+  std::thread first([&]
+                    { engine.stop(); });
+  stopping.waitUntilEntered();
+  engine.stop();
+  stopping.release();
+  first.join();
+  engine.stop();
+  EXPECT_EQ(journal.lines(), (Lines{"strategy start", "strategy stop"}));
+  engine.start();
+  engine.stop();
+  EXPECT_EQ(journal.lines(),
+            (Lines{"strategy start", "strategy stop", "strategy start", "strategy stop"}));
+}
+
 // The executor starts first of the parts, and what it publishes from its
 // start() is already read.
 TEST(LiveEngine, TheBusesRunBeforeThePartsStart)
@@ -644,15 +683,14 @@ TEST(LiveEngine, PartsReplacedWhileAStopWaitsForACallbackAreEachStartedAndStoppe
             (Lines{"executor start", "recorder start", "recorder stop", "executor stop"}));
 }
 
-// The first stop delivers the order event, which waits for the trades ahead of
-// it. The second one finds the order events taken care of and ends the trade
-// bus, with most of those trades still on it.
-TEST(LiveEngine, AnOrderEventDoesNotWaitForTradesThatASecondStopDropped)
+// The first stop waits for the callback in progress. The second one returns at
+// once and ends no bus: the trades ahead of the order event still arrive.
+TEST(LiveEngine, AStopDuringAnotherOneDropsNoTradeAheadOfAnOrderEvent)
 {
   constexpr size_t kQueued = config::DEFAULT_EVENTBUS_CAPACITY;
   HeldCall firstTrade;
   std::atomic<size_t> trades{0};
-  std::atomic<int> orderEvents{0};
+  std::vector<size_t> tradesBeforeOrderEvent;
   HookedStrategy strategy(1);
   strategy.whenTrade = [&](const TradeEvent&)
   {
@@ -662,7 +700,7 @@ TEST(LiveEngine, AnOrderEventDoesNotWaitForTradesThatASecondStopDropped)
     }
   };
   strategy.whenOrder = [&](const OrderEvent&)
-  { ++orderEvents; };
+  { tradesBeforeOrderEvent.push_back(trades.load()); };
   LiveEngine engine;
   engine.addStrategy(strategy);
   engine.start();
@@ -676,14 +714,48 @@ TEST(LiveEngine, AnOrderEventDoesNotWaitForTradesThatASecondStopDropped)
   auto firstStop = beginStop(engine);
   auto secondStop = std::async(std::launch::async, [&]
                                { engine.stop(); });
-  // The bus is full, so this returns once the bus has stopped.
-  engine.publishTrade(tradeAt(kSymbol, 100.0));
+  expectReturns(secondStop);
+  EXPECT_EQ(trades.load(), 1u);
   firstTrade.release();
   expectReturns(firstStop);
-  expectReturns(secondStop);
 
-  EXPECT_EQ(orderEvents.load(), 1);
-  EXPECT_LT(trades.load(), kQueued);
+  EXPECT_EQ(tradesBeforeOrderEvent, std::vector<size_t>{kQueued});
+}
+
+// The stop waits for the callback in progress, so the consumer threads of its
+// run are still there: a start then would share the buses with them.
+TEST(LiveEngine, AStartWhileAStopWaitsForACallbackIsRefusedAndTheNextRunDeliversAll)
+{
+  constexpr size_t kTrades = 10;
+  HeldCall firstTrade;
+  std::atomic<size_t> trades{0};
+  HookedStrategy strategy(1);
+  strategy.whenTrade = [&](const TradeEvent&)
+  {
+    if (++trades == 1)
+    {
+      firstTrade.hold();
+    }
+  };
+  LiveEngine engine;
+  engine.addStrategy(strategy);
+  engine.start();
+  engine.publishTrade(tradeAt(kSymbol, 100.0));
+  firstTrade.waitUntilEntered();
+
+  auto stop = beginStop(engine);
+  EXPECT_THROW(engine.start(), std::logic_error);
+  firstTrade.release();
+  expectReturns(stop);
+
+  engine.start();
+  for (size_t i = 0; i < kTrades; ++i)
+  {
+    engine.publishTrade(tradeAt(kSymbol, 100.0));
+  }
+  engine.drain();
+  EXPECT_EQ(trades.load(), 1 + kTrades);
+  engine.stop();
 }
 
 TEST(LiveEngine, AnOrderEventIsHandledOnTheReportingThreadWhileTheEngineDoesNotRun)

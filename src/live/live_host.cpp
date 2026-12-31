@@ -32,6 +32,10 @@ std::string withId(const IStrategy& strategy)
 
 void LiveHost::attach(IStrategy& strategy, SignalPath::Observer onSignal)
 {
+  if (_state != RunState::STOPPED)
+  {
+    throw std::logic_error("a strategy is added before start() or after stop()");
+  }
   if (strategy.id() == kRunnerOrderIdSubscriber)
   {
     throw std::invalid_argument(
@@ -86,6 +90,76 @@ std::shared_ptr<MultiModePositionTracker> LiveHost::positionsOf(const IStrategy&
   return it == _positions.end() || it->second.strategy != &strategy ? nullptr : it->second.tracker;
 }
 
+void LiveHost::start()
+{
+  RunState state = RunState::STOPPED;
+  if (!_state.compare_exchange_strong(state, RunState::STARTING))
+  {
+    if (state == RunState::STARTING || state == RunState::RUNNING)
+    {
+      return;
+    }
+    throw std::logic_error("start() is called once stop() has returned, not while it is in progress");
+  }
+  try
+  {
+    startFeed();
+    startParts();
+  }
+  catch (...)
+  {
+    started();
+    throw;
+  }
+  started();
+}
+
+void LiveHost::stop()
+{
+  RunState state = _state.load();
+  do
+  {
+    if (state != RunState::STARTING && state != RunState::RUNNING)
+    {
+      return;
+    }
+  } while (!_state.compare_exchange_weak(state, state == RunState::RUNNING
+                                                    ? RunState::STOPPING
+                                                    : RunState::STARTING_TO_STOP));
+  if (state == RunState::RUNNING)
+  {
+    endRun();
+  }
+}
+
+void LiveHost::started()
+{
+  RunState state = RunState::STARTING;
+  if (!_state.compare_exchange_strong(state, RunState::RUNNING))
+  {
+    endRun();
+  }
+}
+
+void LiveHost::endRun()
+{
+  // Also when a strategy throws: the host can be started again.
+  struct Stopped
+  {
+    std::atomic<RunState>& state;
+    ~Stopped() { state = RunState::STOPPED; }
+  } const stopped{_state};
+
+  stopFeed();
+  for (IStrategy* strategy : _strategies)
+  {
+    strategy->stop();
+  }
+  stopSubsystems();
+}
+
+// An order a strategy emits from its start() or stop() finds the executor
+// running.
 void LiveHost::startParts()
 {
   _signals.startExecutor();
@@ -94,15 +168,6 @@ void LiveHost::startParts()
   {
     strategy->start();
   }
-}
-
-void LiveHost::stopParts()
-{
-  for (IStrategy* strategy : _strategies)
-  {
-    strategy->stop();
-  }
-  stopSubsystems();
 }
 
 void LiveHost::stopSubsystems()
