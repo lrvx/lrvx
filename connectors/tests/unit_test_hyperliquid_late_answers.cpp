@@ -841,6 +841,76 @@ TEST(HyperliquidLateFill, AFillAfterAConfirmedCancelIsCounted)
   EXPECT_EQ(h.tracker.getStatus(1), S::CANCELED);
 }
 
+// The stream has no tracker, and the order is canceled and filled in part before
+// its own answer comes: the answer, or the question asked for a lost one, brings
+// the tracker the oid and the fill.
+TEST(HyperliquidLateFill, TheAnswerToAnEndedOrderBringsTheTrackerItsFills)
+{
+  for (const bool lost : {false, true})
+  {
+    SCOPED_TRACE(lost);
+    Harness h;
+    h.openStream(false);
+    if (lost)
+    {
+      h.exchangeTransport->queue("order", "!HTTP 502: bad gateway");
+    }
+    h.exchangeTransport->hold = true;
+    h.exchangeTransport->holdType = "order";
+    const std::string cloid = h.rest(h.limit(1));
+    h.infoTransport->reply("orderStatus", orderStatusAnswer(1000, cloid, "canceled"));
+    h.executor->cancelOrder(1);
+    ASSERT_EQ(h.tracker.getStatus(1), S::CANCELED);
+    h.feed(liveFrame({Fill{
+        .time = kT1, .tid = kTid1, .oid = 1000, .sz = "0.2", .px = "60000.0", .cloid = cloid}}));
+    ASSERT_EQ(h.tracker.get(1)->filled, Quantity{});
+    h.exchangeTransport->deliver("order");
+    ASSERT_TRUE(waitUntil(
+        [&]
+        {
+          return h.tracker.get(1)->exchangeOrderId == "1000";
+        }));
+    EXPECT_TRUE(waitUntil(
+        [&]
+        {
+          return h.tracker.get(1)->filled == qty("0.2");
+        }));
+    EXPECT_EQ(h.tracker.getStatus(1), S::CANCELED);
+  }
+}
+
+// The same of a replacement, whose oid is read from the open orders.
+TEST(HyperliquidLateFill, TheOidOfAnEndedReplacementBringsTheTrackerItsFills)
+{
+  Harness h;
+  h.openStream(false);
+  h.infoTransport->setHold(true);
+  const std::string cloid = h.rest(h.limit(1));
+  h.executor->replaceOrder(1, h.limit(2, 59000.0));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.infoTransport->heldCount() > 0;
+      }));
+  h.executor->cancelOrder(2);
+  ASSERT_EQ(h.tracker.getStatus(2), S::CANCELED);
+  h.feed(liveFrame({Fill{
+      .time = kT1, .tid = kTid1, .oid = 1500, .sz = "0.2", .px = "59000.0", .cloid = cloid}}));
+  ASSERT_EQ(h.tracker.get(2)->filled, Quantity{});
+  h.infoTransport->deliver();
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.tracker.get(2)->exchangeOrderId == "1500";
+      }));
+  EXPECT_TRUE(waitUntil(
+      [&]
+      {
+        return h.tracker.get(2)->filled == qty("0.2");
+      }));
+  EXPECT_EQ(h.tracker.getStatus(2), S::CANCELED);
+}
+
 // Two modifies of a partly filled order. An order is FILLED when its own fills
 // reach its own size, whatever its predecessors filled.
 TEST(HyperliquidLateFill, EachOrderOfTwoModifiesFillsAgainstItsOwnSize)

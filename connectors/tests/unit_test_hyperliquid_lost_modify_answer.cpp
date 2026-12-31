@@ -795,6 +795,32 @@ TEST(HyperliquidLostModifyAnswer, AModifyTheVenueToldNothingOfFailsWithTheEndOfI
   }
 }
 
+// The order was canceled by its oid before the modify was sent, and that is
+// heard last: the cancel's answer is an end like any other.
+TEST(HyperliquidLostModifyAnswer, AModifyTheVenueToldNothingOfFailsWithTheCancelOfItsOrder)
+{
+  Harness h(shortQueryOptions(3));
+  h.rest(h.limit(1));
+  sayOfOldOrder(h, "null");
+  sayOfCloid(h, "null");
+  sayOpenOrders(h, "null");
+  h.exchangeTransport->hold = true;
+  h.executor->cancelOrder(1);
+  h.loseModify(1, h.limit(2, 59000.0));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return loggedError(h, "did not tell what became of it");
+      }));
+  expectUndecided(h);
+  h.exchangeTransport->deliver("cancel");
+  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACE_REJECTED));
+  EXPECT_EQ(h.eventsFor(1).back().newOrder.id, 2u);
+  EXPECT_EQ(h.eventsFor(1).back().rejectReason, HyperliquidOrderLedger::kFailedReplace);
+  EXPECT_EQ(h.tracker.getStatus(1), OrderEventStatus::CANCELED);
+  EXPECT_FALSE(h.ledger->knows(2));
+}
+
 TEST(HyperliquidLostModifyAnswer, WithNoAccountToAskForTheModifyFailsWithTheEndOfItsOrder)
 {
   HyperliquidExecutorOptions options = queryOptions();

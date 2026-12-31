@@ -3937,6 +3937,63 @@ TEST(HyperliquidUserStream, AFillWhoseOrderNothingTellsIsPassedOnAfterTheWait)
   EXPECT_EQ(h.filled(401), qty("0.05"));
 }
 
+// Later fills do not start the wait over.
+TEST(HyperliquidUserStream, AFillDoesNotWaitLongerWhileOthersKeepComing)
+{
+  UnheardModify h(300ms);
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB)}));
+  for (int i = 0; i < 100 && h.filled(401) == Quantity{}; ++i)
+  {
+    h.feed(liveFrame({foreign(kT2 + i, kTid2 + 100 + i)}));
+    std::this_thread::sleep_for(20ms);
+  }
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+}
+
+// The guess at the end of the wait is for that fill alone: the oid stays free
+// for the order the venue names with it.
+TEST(HyperliquidUserStream, AFillPassedOnAfterTheWaitDoesNotGiveItsOrderTheOid)
+{
+  UnheardModify h(50ms);
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB)}));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.filled(401) == qty("0.05");
+      }));
+  EXPECT_FALSE(h.ledger->findByOid(kOidB).has_value());
+  h.feed(orderUpdateFrame(kOidA, kCloidA, "open"));
+  h.feed(liveFrame({h.fill(kT2, kTid2, kOidB)}));
+  EXPECT_EQ(h.ledger->oidOf(401), kOidA);
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  EXPECT_EQ(h.filled(402), qty("0.05"));
+}
+
+// With no answer to start from, the first live fill sets the watermark and is
+// passed on at once, whoever's it is.
+TEST(HyperliquidUserStream, TheFillThatSetsTheWatermarkDoesNotWaitForItsOrder)
+{
+  HyperliquidUserStreamConfig c = baseConfig();
+  c.fillOwnerWait = 1h;
+  Harness h(c);
+  Order replacement = h.registerOrder(401, kCloidA, std::nullopt);
+  replacement.id = 402;
+  ASSERT_TRUE(h.ledger->beginReplace(kCloidA, 401, replacement));
+  ASSERT_TRUE(h.stream->start());
+  h.ws->handleOpen();
+  for (size_t i = 0; i < 3; ++i)
+  {
+    ASSERT_TRUE(h.transport->waitFor(i + 1));
+    h.transport->fail(i, "HTTP 500: null");
+  }
+  ASSERT_FALSE(h.stream->catchingUp());
+  h.feed(liveFrame({UnheardModify::fill(kT1, kTid1, kOidB)}));
+  EXPECT_EQ(h.tracker.get(401)->filled, qty("0.05"));
+  expectWatermark(h.stream->watermark(), kT1, {kTid1});
+}
+
 // Each fill has its own wait: one that found its order does not end the wait of
 // the next.
 TEST(HyperliquidUserStream, TheWaitOfAFillThatFoundItsOrderEndsNoOther)
@@ -4008,6 +4065,29 @@ TEST(HyperliquidUserStream, AWaitingFillIsFetchedAgainAfterAStop)
       }));
   EXPECT_EQ(h.filled(401), qty("0.05"));
   expectWatermark(h.stream->watermark(), kT1, {kTid1});
+}
+
+// The same fill heard live after a restart waits again, and no longer than that.
+TEST(HyperliquidUserStream, AFillThatWaitedBeforeAStopIsPassedOnAfterItsNextWait)
+{
+  UnheardModify h(300ms);
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB)}));
+  h.stream->stop();
+  ASSERT_TRUE(h.stream->start());
+  ASSERT_TRUE(h.transport->waitFor(2));
+  h.transport->answer(1, fillArray({foreign(kT0, kTid0)}));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return !h.stream->catchingUp();
+      }));
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB)}));
+  EXPECT_TRUE(waitUntil(
+      [&]
+      {
+        return h.filled(401) == qty("0.05");
+      }));
 }
 
 // The end of an order fails its modify only once nothing more is asked of it.
