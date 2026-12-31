@@ -310,6 +310,55 @@ void leavesNothingCrossed(const std::function<Book()>& mk, const char* label)
   }
 }
 
+// Prevention trims an iceberg by its whole size and reports the part others
+// see.
+template <class Book>
+void reportsTheVisiblePart(const std::function<Book()>& mk, const char* label)
+{
+  g_label = label;
+  std::printf("== auction trims an iceberg: %s ==\n", label);
+  struct Case
+  {
+    double sold;
+    double shown;
+  };
+  for (const Case c : {Case{3, 2}, Case{9, 1}})
+  {
+    Cap cap;
+    MatchingEngine<Book> eng(cfg(), cap.sink(), mk());
+    eng.beginPreOpen();
+    NewOrder iceberg = limit(1, Side::BUY, 100, 10);
+    iceberg.visibleQuantity = qty(2);
+    iceberg.stp = STPMode::Decrement;
+    eng.submit(InboundCommand{iceberg}, 0);
+    NewOrder own = limit(2, Side::SELL, 100, c.sold);
+    own.accountId = iceberg.accountId;
+    own.stp = STPMode::Decrement;
+    eng.submit(InboundCommand{own}, 0);
+    cap.ev.clear();
+    eng.openContinuous();
+
+    Quantity reported{};
+    for (const auto& e : cap.ev)
+    {
+      if (const auto* x = std::get_if<OrderModified>(&e); x && x->id == 1)
+      {
+        reported = x->leavesQty;
+        CHECK(reported <= iceberg.visibleQuantity);
+      }
+    }
+    CHECK(reported == qty(c.shown));
+    CHECK(cap.trades() == 0);
+    const RestingOrder* left = eng.book().find(1);
+    CHECK(left != nullptr);
+    if (left != nullptr)
+    {
+      CHECK(left->leaves == qty(c.shown));
+      CHECK(left->leaves + left->hidden == qty(10 - c.sold));
+    }
+  }
+}
+
 // The uncross of a book where last-look holds are still open: they are answered
 // before prevention removes or trims the order they hold.
 template <class Book>
@@ -380,6 +429,16 @@ TEST(Auction, LeavesNothingCrossed)
                                      { return MatchingBook{}; }, "map-reference");
   leavesNothingCrossed<LadderBook>([]
                                    { return LadderBook{lc()}; }, "ladder-o1");
+  EXPECT_EQ(g_failures, 0);
+}
+
+TEST(Auction, ReportsTheVisiblePart)
+{
+  g_failures = 0;
+  reportsTheVisiblePart<MatchingBook>([]
+                                      { return MatchingBook{}; }, "map-reference");
+  reportsTheVisiblePart<LadderBook>([]
+                                    { return LadderBook{lc()}; }, "ladder-o1");
   EXPECT_EQ(g_failures, 0);
 }
 

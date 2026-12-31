@@ -349,6 +349,48 @@ TYPED_TEST(PositionLimitSweep, ALevelWithItsOwnOrderIsSharedUpToTheLimit)
   EXPECT_EQ(gone[0].leavesQty, qty(13 - 3.9));
 }
 
+// A limit on one maker leaves the orders of the aggressor itself their full
+// size in the split: printing against them moves no position.
+TYPED_TEST(PositionLimitSweep, ALimitedMakerDoesNotShrinkTheAggressorsOwnOrders)
+{
+  Venue<TypeParam> v(MatchPolicy::ProRata);
+  v.cap(2, 5);
+  v.eng.submit(limit(1, Side::SELL, 100, 5, 2));
+  v.eng.submit(limit(2, Side::SELL, 100, 5, 2));
+  v.eng.submit(limit(3, Side::SELL, 100, 10, OWN));
+  v.eng.submit(limit(4, Side::SELL, 100, 10, OWN));
+  v.eng.submit(limit(9, Side::BUY, 100, 10, OWN));
+
+  EXPECT_EQ(v.taken(1), qty(2));
+  EXPECT_EQ(v.taken(2), qty(0));
+  EXPECT_EQ(v.taken(3), qty(4));
+  EXPECT_EQ(v.taken(4), qty(4));
+}
+
+// What the rounding of the split leaves goes in queue order, and the first in
+// the queue does not get more of it than the aggressor may still buy.
+TYPED_TEST(PositionLimitSweep, TheRoundingOfASplitStaysWithinTheLimit)
+{
+  const auto raw = [](int64_t r)
+  { return Quantity::fromRaw(r); };
+  Venue<TypeParam> v(MatchPolicy::ProRata);
+  SetAccountRiskLimits c;
+  c.symbol = SYM;
+  c.account = OWN;
+  c.fields = AccountRiskMaxPosition;
+  c.maxPositionQty = raw(5);
+  v.eng.submit(InboundCommand{c}, 0);
+  v.eng.submit(limit(1, Side::SELL, 100, raw(10), 2));
+  v.eng.submit(limit(2, Side::SELL, 100, raw(5), OWN));
+  v.eng.submit(limit(3, Side::SELL, 100, raw(5), OWN));
+  v.eng.submit(limit(9, Side::BUY, 100, raw(10), OWN));
+
+  EXPECT_EQ(v.held(OWN), raw(5));
+  EXPECT_EQ(v.taken(1), raw(5));
+  EXPECT_EQ(v.taken(2), raw(3));
+  EXPECT_EQ(v.taken(3), raw(2));
+}
+
 // An auction prints the account against itself like a sweep does.
 TYPED_TEST(PositionLimitSweep, AnAuctionDoesNotCutItEither)
 {

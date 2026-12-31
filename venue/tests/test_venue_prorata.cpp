@@ -206,6 +206,28 @@ void run(const std::function<Book()>& mk, const char* label)
     CHECK(m.skippedLastLookProRata() >= 1);
     CHECK(book.find(1)->leaves == qty(5));
   }
+  {  // defensive: with every firm order of the level at its position limit, the
+     // sweep takes those out and leaves the lastLook order, limited or not
+    Cap cap;
+    Matcher<Book> m(MatchPolicy::ProRata);
+    m.setFillLimitHook([](const RestingOrder&, const NewOrder&, Quantity want)
+                       {
+      FillLimit none;
+      none.takerQty = want;
+      return none; });
+    Book book = mk();
+    RestingOrder ll{1, 1, px(100), qty(5), Side::SELL};
+    ll.lastLook = true;
+    (void)book.addResting(Side::SELL, ll);
+    (void)book.addResting(Side::SELL, RestingOrder{2, 1, px(100), qty(2), Side::SELL});
+    uint64_t seq = 0;
+    const MatchOutcome out = m.cross(limit(9, Side::BUY, 100, 4, 2), book, [&]
+                                     { return ++seq; }, cap.sink());
+    CHECK(cap.trades() == 0);
+    CHECK(out.residualRests);
+    CHECK(book.find(2) == nullptr);
+    CHECK(book.find(1) != nullptr);
+  }
   {  // Self-trade prevention binds under pro-rata exactly as it does under
      // price-time. The allocation is a different way of choosing who fills,
      // not a different set of participants: an account must never be on both
