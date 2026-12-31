@@ -235,50 +235,37 @@ class Matcher
     return sweep(order, book, nextTradeId, sink, priorCumQty);
   }
 
-  // The highest price a market order sent into this book now can trade at: that
-  // of the last level a purchase gets to, or of the first one a sale meets. Zero
-  // when nothing here can trade with it.
+  // The highest price an order sent into this book now can trade at: that of the
+  // last level a purchase gets to, or of the first one a sale meets. Zero when
+  // nothing here can trade with it.
   Price highestPrice(const NewOrder& order, const Book& book) const
   {
     static thread_local PositionDeltas deltas;
+    static thread_local std::vector<const RestingOrder*> icebergs;  // of the level
     deltas.clear();
+    icebergs.clear();
     Price highest{};
     int64_t left = order.quantity.raw();
-    std::optional<Price> last;  // the level an order of its own ends the sweep at
-    book.walkAgainst(order.side, [&](const RestingOrder& m)
-                     {
-      if (last && m.price != *last)
+    // Takes what m shows, or, once the level had its turn, what it hides. False
+    // when the sweep gets no further.
+    const auto trade = [&](const RestingOrder& m, bool hidden)
+    {
+      const Quantity want = hidden ? m.hidden : m.leaves;
+      int64_t takes = want.raw();
+      if (!onFillLimitDry_)
       {
-        return false;
+        takes += m.hidden.raw();
       }
-      const Quantity total = m.leaves + m.hidden;
-      if (order.stp != STPMode::None && stpScope(m.accountId) == stpScope(order.accountId))
+      else
       {
-        if (order.stp == STPMode::CancelOldest)
-        {
-          return true;
-        }
-        // With a hold open the order first goes to the tail of its level, the
-        // held part with it, and the rest of the level trades before it.
-        const Quantity held = onRestingHeld_ ? onRestingHeld_(m.id) : Quantity{};
-        const bool ends = order.stp != STPMode::Decrement;
-        if (!ends)
-        {
-          left -= total.raw() + held.raw();
-        }
-        if (!held.isZero() && (ends || left <= 0))
-        {
-          last = m.price;
-        }
-        return last.has_value() || (!ends && left > 0);
-      }
-      int64_t takes = total.raw();
-      if (onFillLimitDry_)
-      {
-        const FillLimit lim = onFillLimitDry_(m, order, total, deltas);
+        const FillLimit lim = onFillLimitDry_(m, order, want, deltas);
         if (lim.qty.raw() <= 0)
         {
           return !lim.takerBlocked;
+        }
+        if (!hidden && !m.hidden.isZero())
+        {
+          icebergs.push_back(&m);
         }
         if (m.lastLook && onLastLook_)
         {
@@ -295,7 +282,58 @@ class Matcher
       }
       highest = std::max(highest, m.price);
       left -= takes;
-      return left > 0 && order.side == Side::BUY; });
+      return left > 0 && order.side == Side::BUY;
+    };
+    // Peaks take turns with the rest of the level, so a reduce-only iceberg gets
+    // only the position the other orders of its account leave it.
+    const auto tradeHidden = [&]
+    {
+      for (const bool reduceOnly : {false, true})
+      {
+        for (const RestingOrder* m : icebergs)
+        {
+          if (m->reduceOnly == reduceOnly && !trade(*m, true))
+          {
+            return false;
+          }
+        }
+      }
+      icebergs.clear();
+      return true;
+    };
+    std::optional<Price> last;  // the level an order of its own ends the sweep at
+    book.walkAgainst(order.side, [&](const RestingOrder& m)
+                     {
+      if ((last && m.price != *last) ||
+          !detail::crosses(order.side, order.price, order.type, m.price))
+      {
+        return false;
+      }
+      if (!icebergs.empty() && icebergs.front()->price != m.price && !tradeHidden())
+      {
+        return false;
+      }
+      if (order.stp != STPMode::None && stpScope(m.accountId) == stpScope(order.accountId))
+      {
+        if (order.stp == STPMode::CancelOldest)
+        {
+          return true;
+        }
+        // With a hold open the order first goes to the tail of its level, the
+        // held part with it, and the rest of the level trades before it.
+        const Quantity held = onRestingHeld_ ? onRestingHeld_(m.id) : Quantity{};
+        const bool ends = order.stp != STPMode::Decrement;
+        if (!ends)
+        {
+          left -= (m.leaves + m.hidden + held).raw();
+        }
+        if (!held.isZero() && (ends || left <= 0))
+        {
+          last = m.price;
+        }
+        return last.has_value() || (!ends && left > 0);
+      }
+      return trade(m, false); });
     return highest;
   }
 

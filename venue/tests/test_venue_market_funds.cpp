@@ -124,6 +124,7 @@ struct Venue
   MatchingEngine<Book> engine;
   Amount paidIn[2]{};
   uint64_t held{0};
+  uint64_t holder{0};  // whose decision it waits for
   int64_t now{0};
 
   explicit Venue(const SymbolConfig& c = spot(), MatchPolicy policy = MatchPolicy::PriceTimeFifo)
@@ -141,6 +142,7 @@ struct Venue
     if (const auto* h = std::get_if<FillHeld>(&e))
     {
       held = h->heldId;
+      holder = h->makerAccount;
     }
   }
 
@@ -690,6 +692,127 @@ TYPED_TEST(VenueMarketFunds, AReduceOnlyMakerCountsForWhatItCanTrade)
   }
 }
 
+// An iceberg shows one at a time, and the rest of the level trades in between.
+// Account 1 is long 10 and offers 15 at 104. When the iceberg is the reduce-only
+// one, the plain 5 leave it 5 of the position, and the order goes on to 108. When
+// it is the plain one, the reduce-only 5 come before most of it.
+TYPED_TEST(VenueMarketFunds, AnIcebergSharesThePositionWithItsLevel)
+{
+  for (const bool icebergReduces : {true, false})
+  {
+    for (const bool icebergFirst : {true, false})
+    {
+      for (const double shortBy : {0.0, 0.01})
+      {
+        SCOPED_TRACE(std::string(icebergReduces ? "reduce-only" : "plain") + " iceberg " +
+                     (icebergFirst ? "first" : "second") + " short by " + std::to_string(shortBy));
+        Venue<TypeParam> v(perp());
+        for (const uint64_t a : {1, 2, 3})
+        {
+          v.pay(a, 1000);
+        }
+        v.pay(BUYER, (icebergReduces ? 162 : 156) - shortBy);
+        v.all(limit(1, BUY, 100, 10, 1), limit(2, SELL, 100, 10, 2));
+        NewOrder iceberg = limit(3, SELL, 104, 10, 1);
+        iceberg.visibleQuantity = qty(1);
+        iceberg.reduceOnly = icebergReduces;
+        NewOrder whole = limit(4, SELL, 104, 5, 1);
+        whole.reduceOnly = !icebergReduces;
+        v.all(icebergFirst ? iceberg : whole, icebergFirst ? whole : iceberg);
+        v.all(limit(5, SELL, 108, 7, 3), bands(97, 103), market(BUY, 15));
+        if (shortBy > 0)
+        {
+          EXPECT_EQ(v.refused(), RejectReason::InsufficientFunds);
+          EXPECT_EQ(v.bought(), 0);
+          continue;
+        }
+        EXPECT_EQ(v.bought(), 15);
+        EXPECT_EQ(v.engine.positionQty(1), icebergReduces ? 0 : -qty(5).raw());
+        EXPECT_EQ(v.reserved(), icebergReduces ? 162 : 156);
+      }
+    }
+  }
+}
+
+// Nothing else at 104 is of account 1, so its reduce-only iceberg sells all 10.
+TYPED_TEST(VenueMarketFunds, AnIcebergThatReducesCountsInFull)
+{
+  Venue<TypeParam> v(perp());
+  for (const uint64_t a : {1, 2, 3})
+  {
+    v.pay(a, 1000);
+  }
+  v.pay(BUYER, 104);
+  v.all(limit(1, BUY, 100, 10, 1), limit(2, SELL, 100, 10, 2));
+  NewOrder iceberg = limit(3, SELL, 104, 10, 1);
+  iceberg.visibleQuantity = qty(1);
+  iceberg.reduceOnly = true;
+  v.all(iceberg, limit(5, SELL, 108, 7, 3), bands(97, 103), market(BUY, 10));
+  EXPECT_EQ(v.bought(), 10);
+  EXPECT_EQ(v.reserved(), 104);
+}
+
+// Account 1 is long 10 and has two icebergs of 10 at 104, a plain and a
+// reduce-only one. They take turns: 5 of each close the long, and then only the
+// plain one goes on, so 4 of 19 are bought at 108.
+TYPED_TEST(VenueMarketFunds, TwoIcebergsShareThePosition)
+{
+  for (const bool plainFirst : {true, false})
+  {
+    for (const double shortBy : {0.0, 0.01})
+    {
+      SCOPED_TRACE(std::string(plainFirst ? "plain first" : "reduce-only first") + (shortBy > 0 ? ", short" : ""));
+      Venue<TypeParam> v(perp());
+      for (const uint64_t a : {1, 2, 3})
+      {
+        v.pay(a, 1000);
+      }
+      v.pay(BUYER, 19 * 10.8 - shortBy);
+      v.all(limit(1, BUY, 100, 10, 1), limit(2, SELL, 100, 10, 2));
+      NewOrder plain = limit(3, SELL, 104, 10, 1);
+      plain.visibleQuantity = qty(1);
+      NewOrder reduces = limit(4, SELL, 104, 10, 1);
+      reduces.visibleQuantity = qty(1);
+      reduces.reduceOnly = true;
+      v.all(plainFirst ? plain : reduces, plainFirst ? reduces : plain, limit(5, SELL, 108, 7, 3),
+            bands(97, 103), market(BUY, 19));
+      EXPECT_EQ(v.refused(), shortBy > 0 ? std::optional(RejectReason::InsufficientFunds) : std::nullopt);
+      EXPECT_EQ(v.bought(), shortBy > 0 ? 0 : 19);
+      EXPECT_EQ(v.engine.positionQty(3), shortBy > 0 ? 0 : -qty(4).raw());
+    }
+  }
+}
+
+// Account 1 is long 10 and offers 15 at 104: two reduce-only icebergs of 5 and a
+// plain 5. The first iceberg asks about each fill, and has two of 1 held when the
+// others have closed the long. It is pulled then, the held 2 come back, and 5 of 15
+// are bought at 108.
+TYPED_TEST(VenueMarketFunds, WhatAPulledIcebergHeldIsBoughtFurtherOn)
+{
+  for (const double shortBy : {0.0, 0.01})
+  {
+    SCOPED_TRACE(shortBy);
+    Venue<TypeParam> v(perp());
+    for (const uint64_t a : {1, 2, 3})
+    {
+      v.pay(a, 1000);
+    }
+    v.pay(BUYER, 162 - shortBy);
+    v.all(limit(1, BUY, 100, 10, 1), limit(2, SELL, 100, 10, 2));
+    NewOrder asks = limit(3, SELL, 104, 5, 1);
+    asks.visibleQuantity = qty(1);
+    asks.reduceOnly = true;
+    asks.lastLook = true;
+    NewOrder firm = limit(4, SELL, 104, 5, 1);
+    firm.visibleQuantity = qty(3);
+    firm.reduceOnly = true;
+    v.all(asks, firm, limit(6, SELL, 104, 5, 1), limit(5, SELL, 108, 7, 3), bands(97, 103), market(BUY, 15));
+    EXPECT_EQ(v.refused(), shortBy > 0 ? std::optional(RejectReason::InsufficientFunds) : std::nullopt);
+    EXPECT_EQ(v.bought(), shortBy > 0 ? 0 : 15);
+    EXPECT_EQ(v.engine.positionQty(3), shortBy > 0 ? 0 : -qty(5).raw());
+  }
+}
+
 // The account's position shrank after its reduce-only orders came to rest, so
 // they no longer trade in full, or at all.
 TYPED_TEST(VenueMarketFunds, AMakerWhosePositionShrankCountsForWhatIsLeftOfIt)
@@ -955,7 +1078,7 @@ InboundCommand anything(Venue<Book>& v, Dice& pick, OrderId id)
   const int what = pick(1, 16);
   if (v.held != 0 && what == 1)
   {
-    return LastLookDecision{std::exchange(v.held, 0), SYM, pick(1, 3) != 1, {}, 0};
+    return LastLookDecision{std::exchange(v.held, 0), SYM, pick(1, 3) != 1, {}, v.holder};
   }
   NewOrder o = limit(id, pick(0, 1) == 0 ? BUY : SELL, 100 + pick(-10, 10), pick(1, 8),
                      static_cast<uint64_t>(pick(1, ACCOUNTS)));
@@ -1131,6 +1254,63 @@ TYPED_TEST(VenueMarketFunds, ThePurchaseNeedsTheWorstPriceItGetsAndNoMore)
   }
   EXPECT_GT(traded, 2000u);
   EXPECT_GT(above, 1000u);
+}
+
+// Long accounts that offer their position more than once, plain and reduce-only,
+// whole and as icebergs.
+TYPED_TEST(VenueMarketFunds, ThePurchaseIsFundedPastOrdersThatShareAPosition)
+{
+  size_t beyond = 0;
+  for (const MatchPolicy policy : {MatchPolicy::PriceTimeFifo, MatchPolicy::ProRata})
+  {
+    for (uint32_t seed = 1; seed <= 2000 && !this->HasFailure(); ++seed)
+    {
+      SCOPED_TRACE((policy == MatchPolicy::ProRata ? "pro-rata, seed " : "seed ") + std::to_string(seed));
+      const auto run = [&](Amount funds)
+      {
+        Dice pick{std::mt19937(seed)};
+        auto v = std::make_unique<Venue<TypeParam>>(perp(), policy);
+        OrderId id = 1;
+        for (const uint64_t a : {1, 2, 3, 4})
+        {
+          v->pay(a, 100'000);
+        }
+        for (const uint64_t a : {1, 2})
+        {
+          const int position = pick(1, 10);
+          v->all(limit(id, BUY, 100, position, a), limit(id + 1, SELL, 100, position, 4));
+          id += 2;
+        }
+        for (int n = pick(2, 6); n > 0; --n)
+        {
+          NewOrder o = limit(id++, SELL, pick(104, 106), pick(1, 8), static_cast<uint64_t>(pick(1, 2)));
+          o.visibleQuantity = pick(0, 1) == 0 ? qty(pick(1, 3)) : Quantity{};
+          o.reduceOnly = pick(0, 1) == 0;
+          v->send(o);
+        }
+        v->all(limit(id, SELL, 108, 40, 3), bands(97, 103));
+        const NewOrder o = market(BUY, pick(1, 30));
+        v->send(Deposit{BUYER, QUOTE, {}, static_cast<int64_t>(funds), SYM});
+        v->send(o);
+        return std::pair{std::move(v), o.quantity};
+      };
+      const auto [rich, bought] = run(money(1'000'000));
+      ASSERT_EQ(rich->refused(), std::nullopt);
+      Price worst = px(103);
+      for (const auto& e : rich->events)
+      {
+        if (const auto* t = std::get_if<Trade>(&e))
+        {
+          worst = std::max(worst, t->price);
+        }
+      }
+      beyond += worst == px(108);
+      const Amount needs = money(worst.toDouble() * bought.toDouble()) / 10;
+      EXPECT_EQ(run(needs - money(0.01)).first->refused(), RejectReason::InsufficientFunds)
+          << bought.toDouble() << " at " << worst.toDouble();
+    }
+  }
+  EXPECT_GT(beyond, 500u);
 }
 
 }  // namespace
