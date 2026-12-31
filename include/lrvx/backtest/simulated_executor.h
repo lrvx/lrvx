@@ -600,12 +600,16 @@ class SimulatedExecutor : public IOrderExecutor
       }
     }
   };
+  // `outOfReach`: see ArrivingBook.
+  void applyBook(SymbolId symbol, std::span<const BookLevel> bids,
+                 std::span<const BookLevel> asks, bool wholeDepth, bool outOfReach = false);
+  // Behind the records that wait and the requests due before it.
+  void applyInTurn(ArrivingBook book, int64_t now);
   // A market event is processed as of `atNs`, the time it came: a callback may
-  // have moved the clock since.
-  void applyBook(ArrivingBook book);
-  // The two halves of it: the book takes the place of the one before, which
-  // runs no callback, and the orders meet what is there.
-  void layBook(const ArrivingBook& book, int64_t atNs);
+  // have moved the clock since. A book takes the place of the one before, which
+  // runs no callback, and then the orders meet what is there.
+  void layBook(SymbolId symbol, std::span<const BookLevel> bids, std::span<const BookLevel> asks,
+               bool wholeDepth, int64_t atNs);
   void meetBook(SymbolId symbol, int64_t atNs);
   // Applies a print or a bar, behind the records that wait.
   template <typename Apply>

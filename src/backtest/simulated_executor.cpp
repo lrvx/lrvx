@@ -2151,7 +2151,7 @@ void SimulatedExecutor::takeWaitingRecords()
       }
       if (!_waitingRecords.empty())
       {
-        layBook(*first.book, atNs);
+        layBook(symbol, first.book->bids, first.book->asks, first.book->wholeDepth, atNs);
         _waitingRecords.dropFirst();
       }
       meetBook(symbol, atNs);
@@ -2166,7 +2166,8 @@ void SimulatedExecutor::takeWaitingRecords()
       if (record.book != nullptr &&
           (record.gate == nullptr || !_venue || ((*_venue).*record.gate)(record.atNs)))
       {
-        layBook(*record.book, record.atNs);
+        layBook(record.book->symbol, record.book->bids, record.book->asks,
+                record.book->wholeDepth, record.atNs);
       }
     }
     throw;
@@ -2885,18 +2886,37 @@ bool SimulatedExecutor::feedAllowed(bool (VenueAvailability::*gate)(int64_t), in
 void SimulatedExecutor::onBookUpdate(SymbolId symbol, const std::pmr::vector<BookLevel>& bids,
                                      const std::pmr::vector<BookLevel>& asks)
 {
-  applyBook({.symbol = symbol, .bids = bids, .asks = asks, .wholeDepth = true});
+  applyBook(symbol, bids, asks, /*wholeDepth=*/true);
 }
 
 void SimulatedExecutor::onTopOfBook(SymbolId symbol, const std::pmr::vector<BookLevel>& bids,
                                     const std::pmr::vector<BookLevel>& asks)
 {
-  applyBook({.symbol = symbol, .bids = bids, .asks = asks, .wholeDepth = false});
+  applyBook(symbol, bids, asks, /*wholeDepth=*/false);
 }
 
-void SimulatedExecutor::applyBook(ArrivingBook book)
+void SimulatedExecutor::applyBook(SymbolId symbol, std::span<const BookLevel> bids,
+                                  std::span<const BookLevel> asks, bool wholeDepth,
+                                  bool outOfReach)
 {
   const int64_t now = _clock.nowNs().raw();
+  if (_venue != nullptr || !_waitingRecords.empty() || now > _firstDueNs)
+  {
+    applyInTurn({.symbol = symbol,
+                 .bids = bids,
+                 .asks = asks,
+                 .wholeDepth = wholeDepth,
+                 .outOfReach = outOfReach},
+                now);
+    return;
+  }
+  _marketSeen = true;
+  layBook(symbol, bids, asks, wholeDepth, now);
+  meetBook(symbol, now);
+}
+
+void SimulatedExecutor::applyInTurn(ArrivingBook book, int64_t now)
+{
   bool (VenueAvailability::*gate)(int64_t) = &VenueAvailability::bookUpdatesAllowed;
   if (_waitingRecords.empty())
   {
@@ -2906,7 +2926,7 @@ void SimulatedExecutor::applyBook(ArrivingBook book)
     }
     if (now <= _firstDueNs)
     {
-      layBook(book, now);
+      layBook(book.symbol, book.bids, book.asks, book.wholeDepth, now);
       meetBook(book.symbol, now);
       return;
     }
@@ -2943,11 +2963,11 @@ void SimulatedExecutor::applyInTurn(bool (VenueAvailability::*gate)(int64_t), Ap
   }
 }
 
-void SimulatedExecutor::layBook(const ArrivingBook& book, int64_t atNs)
+void SimulatedExecutor::layBook(SymbolId symbol, std::span<const BookLevel> bids,
+                                std::span<const BookLevel> asks, bool wholeDepth, int64_t atNs)
 {
-  const SymbolId symbol = book.symbol;
-  std::span<const BookLevel> bids = bestFirst(book.bids, Side::BUY, _sortedBids);
-  std::span<const BookLevel> asks = bestFirst(book.asks, Side::SELL, _sortedAsks);
+  bids = bestFirst(bids, Side::BUY, _sortedBids);
+  asks = bestFirst(asks, Side::SELL, _sortedAsks);
 
   MarketState& state = getMarketState(symbol);
   state.touch = TouchSource::BOOK;
@@ -2966,7 +2986,7 @@ void SimulatedExecutor::layBook(const ArrivingBook& book, int64_t atNs)
   }
 
   DepthLadder& ladder = _ladders[symbol];
-  if (book.wholeDepth)
+  if (wholeDepth)
   {
     showDepth(ladder.bids, bids, Side::BUY);
     showDepth(ladder.asks, asks, Side::SELL);
