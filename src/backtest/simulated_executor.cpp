@@ -246,10 +246,7 @@ void SimulatedExecutor::emitRejected(const Order& order, const char* reason)
   ev.timestamps = timestampsFor(order.id);
   ev.timestamps.rejectedAtNs = ev.exchangeTsNs;
   dropId(ev.order.id);
-  if (_callback)
-  {
-    _callback(ev);
-  }
+  tell(ev);
 }
 
 void SimulatedExecutor::emitRefused(OrderEventStatus status, const Order& order,
@@ -266,7 +263,7 @@ void SimulatedExecutor::emitRefused(OrderEventStatus status, const Order& order,
   ev.order.createdAt = fromUnixNs(ev.exchangeTsNs);
   ev.rejectReason = reason;
   ev.timestamps.rejectedAtNs = ev.exchangeTsNs;
-  _callback(ev);
+  tell(ev);
 }
 
 void SimulatedExecutor::emitReplacement(OrderEventStatus status, const Order& old,
@@ -283,7 +280,7 @@ void SimulatedExecutor::emitReplacement(OrderEventStatus status, const Order& ol
   ev.exchangeTsNs = _clock.nowNs();
   ev.timestamps =
       timestampsFor(status == OrderEventStatus::REPLACED ? newOrder.id : old.id);
-  _callback(ev);
+  tell(ev);
 }
 
 void SimulatedExecutor::emitReplaceRejected(const Order& order, const Order& newOrder,
@@ -303,7 +300,7 @@ void SimulatedExecutor::emitReplaceRejected(const Order& order, const Order& new
   {
     ev.timestamps = known->second.timestamps;
   }
-  _callback(ev);
+  tell(ev);
 }
 
 void SimulatedExecutor::setOrderEventCallback(OrderEventCallback cb)
@@ -361,7 +358,9 @@ void SimulatedExecutor::reset()
   _venueSeenNs.reset();
   _venueFollowed = false;
   _marketSeen = false;
-  ++_resets;
+  ++_run;
+  _inTurn = false;
+  _betweenBooks.clear();
   if (_venue)
   {
     _venue->resetObservation();
@@ -678,7 +677,8 @@ int64_t SimulatedExecutor::applySlippage(int64_t priceRaw, Side side, SymbolId s
 
 void SimulatedExecutor::submitOrder(const Order& order)
 {
-  submit(order, /*holdsId=*/false);
+  inRun([&]
+        { submit(order, /*holdsId=*/false); });
 }
 
 void SimulatedExecutor::submit(Order order, bool holdsId)
@@ -714,9 +714,9 @@ void SimulatedExecutor::submit(Order order, bool holdsId)
       }
       order = *after;
     }
-    else if (!prepareRequest())
+    else
     {
-      return;
+      prepareRequest();
     }
   }
   order.createdAt = fromUnixNs(_clock.nowNs());
@@ -746,14 +746,11 @@ bool SimulatedExecutor::goesOn(OrderId id) const
          std::ranges::none_of(_outageBuffer, endsIt);
 }
 
-bool SimulatedExecutor::prepareRequest()
+void SimulatedExecutor::prepareRequest()
 {
-  const uint64_t resetsBefore = _resets;
-  if (catchUp() && followVenue(/*marketEvent=*/false, _clock.nowNs().raw()))
-  {
-    releaseHeldRequests();
-  }
-  return _resets == resetsBefore;
+  catchUp();
+  followVenue(/*marketEvent=*/false, _clock.nowNs().raw());
+  releaseHeldRequests();
 }
 
 bool SimulatedExecutor::heldBack(BufferedAction action, OrderId orderId)
@@ -833,7 +830,7 @@ void SimulatedExecutor::releaseHeldRequests()
   {
     return;
   }
-  const InTurn turn{_inTurn};
+  const InTurn turn{*this};
   size_t i = 0;
   while (i < _outageBuffer.size())
   {
@@ -1287,10 +1284,18 @@ const char* SimulatedExecutor::preventSelfTrade(Order& order)
 
 void SimulatedExecutor::cancelOrder(OrderId orderId)
 {
-  if (!catchUp() || cancelUnsent(orderId) || !prepareRequest())
+  inRun([&]
+        { requestCancel(orderId); });
+}
+
+void SimulatedExecutor::requestCancel(OrderId orderId)
+{
+  catchUp();
+  if (cancelUnsent(orderId))
   {
     return;
   }
+  prepareRequest();
   if (heldBack(BufferedAction::CANCEL, orderId))
   {
     _outageBuffer.push_back({.action = BufferedAction::CANCEL, .oldOrderId = orderId});
@@ -1507,10 +1512,13 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
 
 void SimulatedExecutor::cancelAllOrders(SymbolId symbol)
 {
-  if (!prepareRequest())
-  {
-    return;
-  }
+  inRun([&]
+        { requestCancelAll(symbol); });
+}
+
+void SimulatedExecutor::requestCancelAll(SymbolId symbol)
+{
+  prepareRequest();
 
   // Orders the venue has not seen yet are part of "all orders" as far
   // as the strategy is concerned -- it submitted them and never got them back.
@@ -1626,7 +1634,14 @@ void SimulatedExecutor::sendCancelAll(const std::vector<OrderId>& orderIds,
 
 void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
 {
-  if (!prepareRequest() || refusesReplacement(oldOrderId, newOrder))
+  inRun([&]
+        { requestReplace(oldOrderId, newOrder); });
+}
+
+void SimulatedExecutor::requestReplace(OrderId oldOrderId, const Order& newOrder)
+{
+  prepareRequest();
+  if (refusesReplacement(oldOrderId, newOrder))
   {
     return;
   }
@@ -2043,6 +2058,7 @@ void SimulatedExecutor::finishOrders(std::span<const Order> orders, OrderEventSt
     dropRequestsAbout(order.id);
   }
   size_t told = 0;
+  const uint64_t run = _run;
   try
   {
     while (told < orders.size())
@@ -2056,9 +2072,12 @@ void SimulatedExecutor::finishOrders(std::span<const Order> orders, OrderEventSt
   }
   catch (...)
   {
-    for (const Order& untold : orders.subspan(told))
+    if (run == _run)
     {
-      dropId(untold.id);
+      for (const Order& untold : orders.subspan(told))
+      {
+        dropId(untold.id);
+      }
     }
     throw;
   }
@@ -2130,35 +2149,24 @@ const SimulatedExecutor::PendingSubmission* SimulatedExecutor::findInFlight(Orde
   return nullptr;
 }
 
-bool SimulatedExecutor::carryOutDue(int64_t untilNs)
+void SimulatedExecutor::carryOutDue(int64_t untilNs)
 {
-  const uint64_t resetsBefore = _resets;
   deliverAcks(untilNs);
-  if (_resets == resetsBefore)
-  {
-    expireOrders(untilNs);
-  }
-  return _resets == resetsBefore;
+  expireOrders(untilNs);
 }
 
 void SimulatedExecutor::settleWaiting(int64_t atNs)
 {
-  // The clock is behind `atNs` once a callback has started a new run.
-  const auto now = [&]
-  { return std::min(atNs, _clock.nowNs().raw()); };
-  if (!carryOutDue(now()))
-  {
-    return;
-  }
+  carryOutDue(atNs);
   if (!_outageBuffer.empty())
   {
     releaseHeldRequests();
-    expireOrders(now());
+    expireOrders(atNs);
   }
   if (!_iceberg.empty())
   {
-    std::ranges::for_each(_pending_orders, [&, nowNs = now()](const Order& order)
-                          { maybeRefreshIceberg(order, nowNs); });
+    std::ranges::for_each(_pending_orders, [&](const Order& order)
+                          { maybeRefreshIceberg(order, atNs); });
   }
 }
 
@@ -2181,7 +2189,6 @@ int64_t SimulatedExecutor::standsUntil(SymbolId symbol, int64_t nextNs)
 
 void SimulatedExecutor::takeWaitingRecords()
 {
-  const uint64_t resetsBefore = _resets;
   try
   {
     while (!_waitingRecords.empty())
@@ -2215,10 +2222,6 @@ void SimulatedExecutor::takeWaitingRecords()
       {
         releaseHeldRequests();
       }
-      if (_resets != resetsBefore)
-      {
-        return;
-      }
       if (!_waitingRecords.empty())
       {
         layBook(symbol, first.book->bids, first.book->asks, first.book->wholeDepth, atNs);
@@ -2229,10 +2232,11 @@ void SimulatedExecutor::takeWaitingRecords()
   }
   catch (...)
   {
-    // The books have come all the same, unless the venue hid them.
-    for (; !_waitingRecords.empty(); _waitingRecords.dropFirst())
+    // The books have come all the same, unless the venue hid them. The records
+    // go with the calls this unwinds, so none may stay in the list.
+    for (WaitingRecords left = std::exchange(_waitingRecords, {}); !left.empty(); left.dropFirst())
     {
-      const WaitingRecord& record = *_waitingRecords.first;
+      const WaitingRecord& record = *left.first;
       if (record.book != nullptr &&
           (record.gate == nullptr || !_venue || ((*_venue).*record.gate)(record.atNs)))
       {
@@ -2244,15 +2248,13 @@ void SimulatedExecutor::takeWaitingRecords()
   }
 }
 
-bool SimulatedExecutor::catchUp()
+void SimulatedExecutor::catchUp()
 {
-  const uint64_t resetsBefore = _resets;
   if (!_waitingRecords.empty() && !_walksBar &&
       _waitingRecords.first->atNs < _clock.nowNs().raw())
   {
     takeWaitingRecords();
   }
-  return _resets == resetsBefore;
 }
 
 int64_t SimulatedExecutor::listDue(int64_t untilNs, bool beforeEvent,
@@ -2311,8 +2313,7 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
   {
     return;
   }
-  const InTurn turn{_inTurn};
-  const uint64_t resetsBefore = _resets;
+  const InTurn turn{*this};
   const uint64_t seqBefore = _requestSeq;
   // A callback may get here again, and needs a list of its own.
   std::vector<std::pair<int64_t, uint64_t>> due = std::exchange(_spareDue, {});
@@ -2322,10 +2323,6 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
   // A request made by a callback on the way meets the next event.
   for (const auto& [ackAtNs, seq] : due)
   {
-    if (_resets != resetsBefore)
-    {
-      return;
-    }
     // An order that ran out before the venue saw the request is gone by then,
     // and so is the request.
     expireOrders(ackAtNs - 1);
@@ -2426,12 +2423,13 @@ int64_t SimulatedExecutor::sampleOrderLatency()
 
 void SimulatedExecutor::submitOCO(const OCOParams& params)
 {
-  const Order first = params.order1;
-  const Order second = params.order2;
-  if (!catchUp())
-  {
-    return;
-  }
+  inRun([&]
+        { submitPair(params.order1, params.order2); });
+}
+
+void SimulatedExecutor::submitPair(Order first, Order second)
+{
+  catchUp();
   if (first.id == second.id || !isFree(first.id) || !isFree(second.id))
   {
     emitRefused(OrderEventStatus::REJECTED, first, kRejectDuplicateOrderId);
@@ -2469,10 +2467,13 @@ constexpr std::array kBracketLegs{&BracketStatus::entryOrderId, &BracketStatus::
 
 void SimulatedExecutor::submitBracket(const BracketOrder& bracket)
 {
-  if (!catchUp())
-  {
-    return;
-  }
+  inRun([&]
+        { openBracket(bracket); });
+}
+
+void SimulatedExecutor::openBracket(const BracketOrder& bracket)
+{
+  catchUp();
   BracketStatus status;
   status.bracketId = bracket.bracketId;
   status.entryOrderId = bracket.bracketId * 3 + 0;
@@ -2518,10 +2519,13 @@ void SimulatedExecutor::submitBracket(const BracketOrder& bracket)
 
 void SimulatedExecutor::cancelBracket(uint64_t bracketId)
 {
-  if (!catchUp())
-  {
-    return;
-  }
+  inRun([&]
+        { closeBracket(bracketId); });
+}
+
+void SimulatedExecutor::closeBracket(uint64_t bracketId)
+{
+  catchUp();
   const auto active = _activeBrackets.find(bracketId);
   if (active == _activeBrackets.end())
   {
@@ -2534,7 +2538,7 @@ void SimulatedExecutor::cancelBracket(uint64_t bracketId)
     const OrderId id = ended.*leg;
     if (isLeg(id, {.bracketId = bracketId, .serial = serial, .leg = leg}) && orderAsRequested(id))
     {
-      cancelOrder(id);
+      requestCancel(id);
     }
   }
 }
@@ -2795,6 +2799,7 @@ void SimulatedExecutor::setVenueAvailability(VenueAvailability* availability)
 void SimulatedExecutor::setVenueAvailability(std::shared_ptr<VenueAvailability> availability)
 {
   _venue = std::move(availability);
+  ++_schedule;
   _venueFollowed = false;
   _venueSeenNs.reset();
   if (_marketSeen)
@@ -2803,11 +2808,11 @@ void SimulatedExecutor::setVenueAvailability(std::shared_ptr<VenueAvailability> 
   }
 }
 
-bool SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook* arriving)
+void SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook* arriving)
 {
   if (!_venue)
   {
-    return true;
+    return;
   }
   if (marketEvent)
   {
@@ -2819,13 +2824,17 @@ bool SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook*
     // the outages up to then are not looked at.
     if (!marketEvent)
     {
-      return true;
+      return;
     }
     _venueSeenNs = now;
   }
+  // A callback can attach another schedule or take this one off. The other one
+  // is followed from its start.
+  const uint64_t schedule = _schedule;
+  const auto isReplaced = [&]
+  { return _schedule != schedule; };
   // Requests that wait go out after all of this.
-  const InTurn turn{_inTurn};
-  const uint64_t resetsBefore = _resets;
+  const InTurn turn{*this};
   const auto loseBooks = [&](int64_t atNs, bool begins)
   {
     if (!_bookLosses.empty() && _bookLosses.back().beforeNs >= atNs)
@@ -2862,8 +2871,12 @@ bool SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook*
   {
     keepLevels();
     applyActive(*_venueSeenNs, /*begins=*/true);
+    if (isReplaced())
+    {
+      return followVenue(marketEvent, now, arriving);
+    }
   }
-  if (_resets == resetsBefore && now > *_venueSeenNs)
+  if (now > *_venueSeenNs)
   {
     const auto transitions = _venue->transitions(*_venueSeenNs, now);
     _venueSeenNs = now;
@@ -2878,9 +2891,10 @@ bool SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook*
       {
         _wentDownNs = change.atNs;
         loseBooks(change.atNs, /*begins=*/true);
-        if (!carryOutDue(change.atNs))
+        carryOutDue(change.atNs);
+        if (isReplaced())
         {
-          return false;
+          return followVenue(marketEvent, now, arriving);
         }
       }
       else
@@ -2888,17 +2902,17 @@ bool SimulatedExecutor::followVenue(bool marketEvent, int64_t now, ArrivingBook*
         loseBooks(change.atNs, /*begins=*/false);
       }
       applyOutagePolicy(change.outage, std::min(now, change.outage.endNs), change.starts);
-      if (_resets != resetsBefore)
+      if (isReplaced())
       {
-        return false;
+        return followVenue(marketEvent, now, arriving);
       }
     }
   }
-  if (_resets == resetsBefore)
+  applyActive(now, /*begins=*/false);
+  if (isReplaced())
   {
-    applyActive(now, /*begins=*/false);
+    followVenue(marketEvent, now, arriving);
   }
-  return _resets == resetsBefore;
 }
 
 void SimulatedExecutor::applyOutagePolicy(const VenueAvailability::Outage& outage,
@@ -2938,11 +2952,8 @@ bool SimulatedExecutor::feedAllowed(bool (VenueAvailability::*gate)(int64_t), in
   {
     return true;
   }
-  if (!followVenue(/*marketEvent=*/true, now, arriving))
-  {
-    return false;
-  }
-  if (((*_venue).*gate)(now))
+  followVenue(/*marketEvent=*/true, now, arriving);
+  if (!_venue || ((*_venue).*gate)(now))
   {
     return true;
   }
@@ -2970,20 +2981,22 @@ void SimulatedExecutor::applyBook(SymbolId symbol, std::span<const BookLevel> bi
                                   std::span<const BookLevel> asks, bool wholeDepth,
                                   bool outOfReach)
 {
-  const int64_t now = _clock.nowNs().raw();
-  if (_venue != nullptr || !_waitingRecords.empty() || now > _firstDueNs)
-  {
-    applyInTurn({.symbol = symbol,
-                 .bids = bids,
-                 .asks = asks,
-                 .wholeDepth = wholeDepth,
-                 .outOfReach = outOfReach},
-                now);
-    return;
-  }
-  _marketSeen = true;
-  layBook(symbol, bids, asks, wholeDepth, now);
-  meetBook(symbol, now);
+  inRun([&]
+        {
+          const int64_t now = _clock.nowNs().raw();
+          if (_venue != nullptr || !_waitingRecords.empty() || now > _firstDueNs)
+          {
+            applyInTurn({.symbol = symbol,
+                         .bids = bids,
+                         .asks = asks,
+                         .wholeDepth = wholeDepth,
+                         .outOfReach = outOfReach},
+                        now);
+            return;
+          }
+          _marketSeen = true;
+          layBook(symbol, bids, asks, wholeDepth, now);
+          meetBook(symbol, now); });
 }
 
 void SimulatedExecutor::applyInTurn(ArrivingBook book, int64_t now)
@@ -3022,16 +3035,18 @@ template <typename Apply>
 void SimulatedExecutor::applyInTurn(bool (VenueAvailability::*gate)(int64_t), Apply apply)
 {
   const int64_t now = _clock.nowNs().raw();
-  if (!_waitingRecords.empty())
-  {
-    WaitingRecord record{.atNs = now, .gate = gate, .apply = std::move(apply)};
-    _waitingRecords.add(record);
-    takeWaitingRecords();
-  }
-  else if (feedAllowed(gate, now))
-  {
-    apply(now);
-  }
+  inRun([&]
+        {
+          if (!_waitingRecords.empty())
+          {
+            WaitingRecord record{.atNs = now, .gate = gate, .apply = std::move(apply)};
+            _waitingRecords.add(record);
+            takeWaitingRecords();
+          }
+          else if (feedAllowed(gate, now))
+          {
+            apply(now);
+          } });
 }
 
 void SimulatedExecutor::layBook(SymbolId symbol, std::span<const BookLevel> bids,
@@ -3334,8 +3349,9 @@ void SimulatedExecutor::noteBar(SymbolId symbol, int64_t endNs)
 
 void SimulatedExecutor::releaseHeldOrders(SymbolId symbol)
 {
-  releaseHeldOrdersIf(symbol, [](int64_t)
-                      { return true; });
+  inRun([&]
+        { releaseHeldOrdersIf(symbol, [](int64_t)
+                              { return true; }); });
 }
 
 template <typename Due>
@@ -4233,6 +4249,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
   // off this snapshot, which is complete because the order is fully mutated
   // above.
   const Order filled = order;
+  const uint64_t run = _run;
   const std::optional<BracketRole> role = noteBracketFill(filled.id, fillQty);
 
   if (ev.status == OrderEventStatus::PARTIALLY_FILLED)
@@ -4248,20 +4265,17 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
     }
     const auto report = [&]
     {
-      if (_callback)
+      try
       {
-        try
+        tell(ev);
+      }
+      catch (...)
+      {
+        if (role)
         {
-          _callback(ev);
+          abandonBracketFill(*role);
         }
-        catch (...)
-        {
-          if (role)
-          {
-            abandonBracketFill(*role);
-          }
-          throw;
-        }
+        throw;
       }
       if (role)
       {
@@ -4297,10 +4311,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
     {
       freeId(filled.id);
     }
-    if (_callback)
-    {
-      _callback(event);
-    }
+    tell(event);
   };
   try
   {
@@ -4329,7 +4340,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
   }
   catch (...)
   {
-    if (eventsLeft > 0)
+    if (eventsLeft > 0 && run == _run)
     {
       freeId(filled.id);
     }
@@ -4394,14 +4405,14 @@ void SimulatedExecutor::emitEvent(OrderEventStatus status, const Order& order)
       status == OrderEventStatus::TRIGGERED)
   {
     inHand(ev.order, [&]
-           { _callback(ev); });
+           { tell(ev); });
     return;
   }
   if (last)
   {
     freeId(order.id);
   }
-  _callback(ev);
+  tell(ev);
 }
 
 void SimulatedExecutor::maybeEmitQueuePositionChanges()
@@ -4439,12 +4450,12 @@ void SimulatedExecutor::deliverPositions(std::vector<OrderEvent> events)
     // An event before this one may have changed the order, taken it off the
     // book, or given its id to another one.
     const Order* resting = findPendingOrder(ev.order.id, place);
-    if (_callback && resting != nullptr && isSameOrder(ev.order.id, seen))
+    if (resting != nullptr && isSameOrder(ev.order.id, seen))
     {
       ev.order = *resting;
       ev.exchangeTsNs = _clock.nowNs();
       ev.timestamps = timestampsFor(ev.order.id);
-      _callback(ev);
+      tell(ev);
     }
   }
   events.clear();
@@ -4553,7 +4564,7 @@ void SimulatedExecutor::emitTrailingUpdate(const Order& order, Price newTrigger)
     ev.order = order;
     ev.newTrailingPrice = newTrigger;
     ev.exchangeTsNs = _clock.nowNs();
-    _callback(ev);
+    tell(ev);
   }
 }
 

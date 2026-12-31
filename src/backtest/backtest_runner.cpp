@@ -1804,11 +1804,13 @@ void BacktestRunner::walkTo(SymbolId symbol, Price target, int64_t atNs)
     const auto& legs = _account->_positions;
     return legs.empty() || (legs.size() == 1 && legs.front().symbol == symbol);
   };
+  const uint64_t run = sim()._run;
   const auto check = [&]
   {
     if (alone())
     {
       closeRecord(symbol);
+      sim().leaveIfOver(run);
     }
   };
   const auto step = [&](Price price)
