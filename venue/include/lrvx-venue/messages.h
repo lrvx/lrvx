@@ -761,10 +761,9 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   SeqNanos takerExpiryNs{};
   bool makerReduceOnly{false};
   bool takerReduceOnly{false};
-  // Whether the maker is in the engine's live-order tracking maps. Normally
-  // true (a held maker stays tracked even fully off the book), but an
-  // STP-cancel can legally remove a maker while its hold stays open -- the
-  // write side records the live truth instead of re-deriving it.
+  // Whether the maker is in the engine's live-order tracking maps. A held maker
+  // stays there even fully off the book, and whatever removes an order resolves
+  // its holds first, so this is true for every hold the engine opens.
   bool makerTracked{true};
   // The same for the taker. One that never rested is not tracked; one held whole
   // after an amend is.

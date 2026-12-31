@@ -1209,9 +1209,11 @@ TYPED_TEST(VenuePegs, AnOrderCanceledForLackOfMoneyLeavesNothingBehind)
   peg.ocoGroup = 7;
   peg.tif = TimeInForce::GTD;
   peg.expiryNs = SeqNanos::fromRaw(DUE);
+  peg.visibleQuantity = qty(0.5);
   desk.send(peg);
-  ASSERT_TRUE(canceledFor(desk.send(amendOf(ANCHOR, MARKET_MAKER, 100.2, 5)), PEG,
-                          CancelReason::UserRequested));
+  const Events gone = desk.send(amendOf(ANCHOR, MARKET_MAKER, 100.2, 5));
+  ASSERT_TRUE(canceledFor(gone, PEG, CancelReason::UserRequested)) << describe(gone);
+  EXPECT_EQ(of<OrderCanceled>(gone, PEG)[0].leavesQty, qty(2)) << "the hidden part is canceled too";
 
   // The place among the open orders is free, and so is the id. The order that
   // takes them has neither the group nor the deadline of the one before.
@@ -1267,6 +1269,54 @@ TYPED_TEST(VenuePegs, AnOrderThatDoesNotMoveDoesNotKeepTheOthers)
     ASSERT_EQ(of<OrderModified>(e, NEXT).size(), 1u) << describe(e);
     EXPECT_EQ(desk.find(NEXT)->price, px(99));
   }
+}
+
+// The band may be wider than the ladder, so a reference can lead an order to a
+// price that has no level.
+TEST(VenuePegsLadder, AnOrderLedOffTheLadderIsCanceledAndLeavesNothingBehind)
+{
+  constexpr int64_t DUE = 500;
+  constexpr OrderId NEXT = PEG + 1;
+  Desk<LadderBook> desk;
+  desk.send(SetBands{kSymbol, {}, px(80), px(120)});
+  desk.send(limitOrder(ANCHOR, MARKET_MAKER, Side::BUY, 99, 5));
+  desk.send(limitOrder(OPPOSITE, MARKET_MAKER, Side::SELL, 104, 5));
+  NewOrder sibling = limitOrder(SIBLING, OWNER, Side::BUY, 98, 1);
+  sibling.ocoGroup = 7;
+  desk.send(sibling);
+  const Amount reserved = desk.ledger.reserved(OWNER, kBase);
+  NewOrder peg = peggedOrder(PEG, OWNER, Side::SELL, PegRef::Ask, 5, 3);
+  peg.visibleQuantity = qty(1);
+  peg.ocoGroup = 7;
+  peg.tif = TimeInForce::GTD;
+  peg.expiryNs = SeqNanos::fromRaw(DUE);
+  desk.send(peg);
+  desk.send(peggedOrder(NEXT, RIVAL, Side::SELL, PegRef::Ask, 3, 1));
+  ASSERT_EQ(desk.find(PEG)->price, px(109));
+  ASSERT_EQ(desk.find(NEXT)->price, px(107));
+  const size_t orders = desk.engine.restingOrderCount();
+
+  const Events e = desk.send(amendOf(OPPOSITE, MARKET_MAKER, 106, 5));
+  ASSERT_TRUE(canceledFor(e, PEG, CancelReason::BookRefused)) << describe(e);
+  EXPECT_EQ(of<OrderCanceled>(e, PEG)[0].leavesQty, qty(3));
+  EXPECT_EQ(of<OrderCanceled>(e, PEG)[0].account, OWNER);
+  EXPECT_TRUE(of<OrderModified>(e, PEG).empty());
+  EXPECT_EQ(desk.ledger.reserved(OWNER, kBase), reserved);
+  EXPECT_EQ(desk.engine.restingOrderCount(), orders - 1);
+
+  // The next one still gets its turn, and it is not the last time it does.
+  EXPECT_EQ(desk.find(NEXT)->price, px(109));
+  EXPECT_TRUE(about(desk.send(amendOf(OPPOSITE, MARKET_MAKER, 104, 5)), PEG).empty());
+  EXPECT_EQ(desk.find(NEXT)->price, px(107));
+
+  // Another order under the same number has neither the group nor the deadline.
+  desk.send(limitOrder(PEG, OWNER, Side::SELL, 108, 1));
+  ASSERT_TRUE(desk.rests(PEG));
+  ASSERT_EQ(all<Trade>(desk.send(iocOrder(40, OTHER, Side::SELL, 98, 6))).size(), 2u);
+  ASSERT_FALSE(desk.rests(SIBLING));
+  EXPECT_TRUE(desk.rests(PEG)) << "the group is not its own";
+  desk.sendAt(DUE, clockTick());
+  EXPECT_TRUE(desk.rests(PEG)) << "the deadline is not its own";
 }
 
 // ---- what still ends a hold -------------------------------------------------------
