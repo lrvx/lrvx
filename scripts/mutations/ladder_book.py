@@ -59,6 +59,7 @@ METRICS = "venue/include/lrvx-venue/metrics.h"
 CONTRACT = "test_venue_ladder_book_contract"
 INDEX = "test_venue_ladder_book_index"
 REASONS = "test_venue_reject_reasons"  # pre-existing, not part of this task
+LAST_LOOK = "test_venue_engine_last_look"  # a book refuses there on request
 BOTH = [CONTRACT, INDEX]
 
 
@@ -418,12 +419,12 @@ MUTATIONS: list[Mutation] = [
         file=LASTLOOK,
         old="""      if (!host.reinsertTail(ro->side, *ro))
       {
-        host.releaseHeldLeg(h.maker, h.qty);
-        host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   ro->clientOrderId, ro->leaves, h.makerCumQtyAtHold});
+        cancelRefused(host, h.maker, symbol, h.makerAccount, ro->clientOrderId,
+                      ro->leaves + ro->hidden, h.makerCumQtyAtHold);
         return;
       }""",
         new="      (void)host.reinsertTail(ro->side, *ro);",
+        targets=[LAST_LOOK],
     ),
     Mutation(
         name="last-look-taker-restore-ignores-the-refusal",
@@ -435,10 +436,8 @@ MUTATIONS: list[Mutation] = [
           // Nothing of this taker rests, so there is no accept to send: it
           // ends the way its TIF would have ended it, with its held buying
           // power released.
-          host.releaseHeldLeg(h.taker, h.qty);
-          endTaker(h.taker);
-          host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     h.takerClientOrderId, h.qty, h.takerCumQtyAtHold});
+          cancelRefused(host, h.taker, symbol, h.takerAccount, h.takerClientOrderId, h.qty,
+                        h.takerCumQtyAtHold);
           return;
         }""",
         new="        (void)host.reinsertTail(h.takerSide, rebuilt);",
@@ -476,9 +475,8 @@ MUTATIONS: list[Mutation] = [
         // the book and its node with it: the pool can have filled up while the
         // hold was open. Nothing to modify, so the owner is told the order is
         // gone.
-        host.releaseHeldLeg(h.maker, h.qty);
-        host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   h.makerClientOrderId, h.qty, h.makerCumQtyAtHold});
+        cancelRefused(host, h.maker, symbol, h.makerAccount, h.makerClientOrderId, h.qty,
+                      h.makerCumQtyAtHold);
         return;
       }""",
         new="      (void)host.reinsertTail(makerSide, rebuilt);",
@@ -490,13 +488,12 @@ MUTATIONS: list[Mutation] = [
         file=LASTLOOK,
         old="""        if (!host.reinsertTail(ro->side, *ro))
         {
-          host.releaseHeldLeg(h.taker, h.qty);
-          endTaker(h.taker);
-          host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     ro->clientOrderId, ro->leaves, h.takerCumQtyAtHold});
+          cancelRefused(host, h.taker, symbol, h.takerAccount, ro->clientOrderId,
+                        ro->leaves + ro->hidden, h.takerCumQtyAtHold);
           return;
         }""",
         new="        (void)host.reinsertTail(ro->side, *ro);",
+        targets=[LAST_LOOK],
     ),
     Mutation(
         name="amend-asks-neither-gate",

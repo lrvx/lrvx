@@ -166,6 +166,12 @@ concept LastLookHost =
       // A refused taker residual rests again under its own id: re-register
       // its per-account tracking and, for a GTD order, its deadline.
       h.adoptRestingTaker(held);
+      // Whether the order is in the engine's index of live orders. A maker is,
+      // for as long as any of it is held.
+      { ch.isLive(id) } -> std::same_as<bool>;
+      // The order is over, with holds on it still open: free the buying power
+      // behind everything but those holds, and drop its tracking.
+      h.endOrder(id);
     };
 
 // Holds, their decisions and their outcomes -- the whole last-look section of
@@ -932,6 +938,20 @@ class LastLook
     }
   }
 
+  // The book would not take back what a refused hold returned, so the order is
+  // over and its owner is told. Its other holds stay open, on whichever side it
+  // is held: an accept still trades, and what a refusal gives back is canceled
+  // here as well.
+  template <LastLookHost Host>
+  void cancelRefused(Host& host, OrderId id, SymbolId symbol, uint64_t account,
+                     uint64_t clientOrderId, Quantity leaves, Quantity cumQty)
+  {
+    endTaker(id);
+    host.endOrder(id);
+    host.publish(OrderCanceled{id, symbol, CancelReason::BookRefused, account, clientOrderId,
+                               leaves, cumQty});
+  }
+
   // Return a rejected hold's qty to the maker: back onto its price level at the
   // tail (as-if re-entered). If the hold consumed the whole displayed size the
   // order left the book -- rebuild it from the hold record.
@@ -948,13 +968,18 @@ class LastLook
       ro->cumQty -= h.qty;
       if (!host.reinsertTail(ro->side, *ro))
       {
-        host.releaseHeldLeg(h.maker, h.qty);
-        host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   ro->clientOrderId, ro->leaves, h.makerCumQtyAtHold});
+        cancelRefused(host, h.maker, symbol, h.makerAccount, ro->clientOrderId,
+                      ro->leaves + ro->hidden, h.makerCumQtyAtHold);
         return;
       }
       host.publish(OrderModified{h.maker, symbol, ro->price, ro->leaves + ro->hidden, false,
                                  h.makerAccount, ro->clientOrderId, h.makerCumQtyAtHold, ro->leaves});
+    }
+    else if (!host.isLive(h.maker))
+    {
+      // The book refused an earlier hold's quantity and the order ended there.
+      cancelRefused(host, h.maker, symbol, h.makerAccount, h.makerClientOrderId, h.qty,
+                    h.makerCumQtyAtHold);
     }
     else
     {
@@ -971,9 +996,8 @@ class LastLook
         // the book and its node with it: the pool can have filled up while the
         // hold was open. Nothing to modify, so the owner is told the order is
         // gone.
-        host.releaseHeldLeg(h.maker, h.qty);
-        host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   h.makerClientOrderId, h.qty, h.makerCumQtyAtHold});
+        cancelRefused(host, h.maker, symbol, h.makerAccount, h.makerClientOrderId, h.qty,
+                      h.makerCumQtyAtHold);
         return;
       }
       // Still tracked in orderAccount_/byAccount_: a fully-held maker is never
@@ -998,10 +1022,8 @@ class LastLook
         // held quantity was never counted there.
         if (!host.reinsertTail(ro->side, *ro))
         {
-          host.releaseHeldLeg(h.taker, h.qty);
-          endTaker(h.taker);
-          host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     ro->clientOrderId, ro->leaves, h.takerCumQtyAtHold});
+          cancelRefused(host, h.taker, symbol, h.takerAccount, ro->clientOrderId,
+                        ro->leaves + ro->hidden, h.takerCumQtyAtHold);
           return;
         }
         host.publish(OrderModified{h.taker, symbol, ro->price, ro->leaves + ro->hidden, false,
@@ -1026,10 +1048,8 @@ class LastLook
           // Nothing of this taker rests, so there is no accept to send: it
           // ends the way its TIF would have ended it, with its held buying
           // power released.
-          host.releaseHeldLeg(h.taker, h.qty);
-          endTaker(h.taker);
-          host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     h.takerClientOrderId, h.qty, h.takerCumQtyAtHold});
+          cancelRefused(host, h.taker, symbol, h.takerAccount, h.takerClientOrderId, h.qty,
+                        h.takerCumQtyAtHold);
           return;
         }
         host.adoptRestingTaker(h);

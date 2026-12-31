@@ -987,6 +987,12 @@ with `LastLookDecision{heldId, accept}`.
     of the refused hold is canceled too, with a second `OrderCanceled`
     (`MarketResidual` for a market order, `ImmediateOrCancelResidual` for any
     other). An accepted hold still trades.
+  - A book with no room for the quantity a refused hold returns ends the order,
+    maker or taker: `OrderCanceled` with `BookRefused`, whose `leavesQty` is what
+    rested, hidden quantity included, plus what came back. The order's other
+    holds stay open. An accept still trades; the quantity of a refusal is
+    canceled as well, even if the book has room again by then. A maker's part is
+    reported as `BookRefused`, a taker's as `ImmediateOrCancelResidual`.
   - `FillRejected{heldId, takerId, makerId, price, qty, clientOrderId,
     cumQty}` reports what did not happen; `clientOrderId` is the taker's own,
     same rule as `FillHeld`, and `cumQty` is what the taker has traded so far.

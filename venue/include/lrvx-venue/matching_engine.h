@@ -521,6 +521,8 @@ class MatchingEngine
     void rememberStp(OrderId id, STPMode stp);
     void rememberSession(OrderId id, uint32_t session);
     void adoptRestingTaker(const Held& h);
+    bool isLive(OrderId id) const;
+    void endOrder(OrderId id);
 
    private:
     MatchingEngine& e_;

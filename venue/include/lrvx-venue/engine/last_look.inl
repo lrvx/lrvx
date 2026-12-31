@@ -135,6 +135,19 @@ void MatchingEngine<Book>::LastLookHost::adoptRestingTaker(const Held& h)
   }
 }
 
+template <class Book>
+bool MatchingEngine<Book>::LastLookHost::isLive(OrderId id) const
+{
+  return e_.pub_.tracked(id);
+}
+
+template <class Book>
+void MatchingEngine<Book>::LastLookHost::endOrder(OrderId id)
+{
+  e_.releaseReservationExceptHeld(id);
+  e_.forgetOrder(id);
+}
+
 // ---- what only the engine can answer ------------------------------------
 
 // Where the market is, for judging a held fill: the mid of the book when both
