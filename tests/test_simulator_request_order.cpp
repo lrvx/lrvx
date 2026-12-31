@@ -2287,6 +2287,96 @@ TEST(SimulatorRequestOrder, AReplacementAnOutageHoldsBehindAnotherReachesItsOrde
   }
 }
 
+// The outage is over at 200, but nothing went out since, so a request made at
+// 210 still stands behind the ones made before it.
+TEST(SimulatorRequestOrder, TheFirstRequestAfterAnOutageStandsBehindTheHeldOnes)
+{
+  using Request = std::function<void(Simulator&, const OrderKind&)>;
+  struct Case
+  {
+    const char* name;
+    Request held;
+    Request request;
+    Trail expected;
+  };
+  const std::vector<Case> cases{
+      {"a cancel behind a replacement", [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(2)); },
+       [](Simulator& s, const OrderKind&)
+       { s.exec.cancelOrder(1); },
+       {"REPLACED 1->2", "CANCELED 2"}},
+      {"a replacement behind a replacement", [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(2)); },
+       [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(3)); },
+       {"REPLACED 1->2", "REPLACED 2->3"}},
+      {"an event that cancels what the replacement brings", [](Simulator& s, const OrderKind& kind)
+       {
+         s.on("SUBMITTED 5", [&s]
+              { s.exec.cancelOrder(2); });
+         s.exec.submitOrder(kind.make(5)); },
+       [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(2)); },
+       {"SUBMITTED 5", "ACCEPTED 5", "REPLACED 1->2", "CANCELED 2"}},
+      {"an event that replaces what the replacement brings", [](Simulator& s, const OrderKind& kind)
+       {
+         s.on("SUBMITTED 5", [&s, kind]
+              { s.exec.replaceOrder(2, kind.make(3)); });
+         s.exec.submitOrder(kind.make(5)); },
+       [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(2)); },
+       {"SUBMITTED 5", "ACCEPTED 5", "REPLACED 1->2", "REPLACED 2->3"}},
+      {"a submit from an event after a cancel of all orders", [](Simulator& s, const OrderKind& kind)
+       {
+         s.on("SUBMITTED 5", [&s, kind]
+              { s.exec.submitOrder(kind.make(6)); });
+         s.exec.submitOrder(kind.make(5)); },
+       [](Simulator& s, const OrderKind&)
+       { s.exec.cancelAllOrders(SYM); },
+       {"SUBMITTED 5", "ACCEPTED 5", "CANCELED 1", "CANCELED 5", "SUBMITTED 6", "ACCEPTED 6"}},
+  };
+  for (const auto& c : cases)
+  {
+    for (const auto& kind : workingOrderKinds())
+    {
+      for (const int64_t madeNs : {190, 210})
+      {
+        SCOPED_TRACE(std::string(c.name) + ", " + kind.name + ", made at " +
+                     std::to_string(madeNs));
+        Simulator sim;
+        takeDown(sim, OutageType::Total);
+        sim.book(100.0, 101.0);
+        sim.exec.submitOrder(kind.make(1));
+        sim.take();
+        c.held(sim.at(110), kind);
+        c.request(sim.at(madeNs), kind);
+        sim.at(220).book(100.0, 101.0);
+        sim.at(230).book(100.0, 101.0);
+        EXPECT_EQ(without(sim.take(), kInFlight), c.expected);
+      }
+    }
+  }
+}
+
+// What the held one trades when it goes out was not known yet when the
+// replacement was asked for.
+TEST(SimulatorRequestOrder, AFillOfAHeldRequestCountsAgainstTheReplacementMadeAfterTheOutage)
+{
+  for (const int64_t madeNs : {190, 210})
+  {
+    SCOPED_TRACE("made at " + std::to_string(madeNs));
+    Simulator sim;
+    takeDown(sim, OutageType::SubmitOnlyDown);
+    sim.book(95.0, 101.0, 5.0, 2.0);
+    sim.exec.submitOrder(limit(1, Side::BUY, 10.0, 95.0));
+    sim.at(110).exec.replaceOrder(1, limit(1, Side::BUY, 10.0, 101.0));
+    sim.at(madeNs).exec.replaceOrder(1, limit(2, Side::BUY, 6.0, 93.0));
+    sim.at(220).book(95.0, 101.0, 5.0, 2.0);
+    EXPECT_DOUBLE_EQ(sim.filled(1), 2.0);
+    EXPECT_DOUBLE_EQ(sim.left(2), 4.0);
+  }
+}
+
 // Order 1 becomes 2 while the outage holds an order that takes the id it had.
 TEST(SimulatorRequestOrder, ARequestAboutAnIdReachesTheOrderThatTookItLast)
 {
@@ -2377,12 +2467,13 @@ TEST(SimulatorRequestOrder, CancelAllReachesTheOrderThatChangesItsIdAndTheOneTha
       sim.at(90).exec.replaceOrder(1, kind.make(2));
       sim.at(110).exec.submitOrder(kind.make(1));
       sim.exec.cancelAllOrders(SYM);
-      sim.take();
       sim.at(150).book(100.0, 101.0);
       sim.at(200).book(100.0, 101.0);
       const Trail trail = sim.take();
-      EXPECT_EQ(countOf(trail, "CANCELED 1"), 1u);
-      EXPECT_EQ(countOf(trail, "CANCELED 2"), 1u);
+      // While only submits are refused the first order is cancelled at once.
+      const bool isRenamed = type == OutageType::Total;
+      EXPECT_EQ(countOf(trail, "CANCELED 1"), isRenamed ? 1u : 2u);
+      EXPECT_EQ(countOf(trail, "CANCELED 2"), isRenamed ? 1u : 0u);
       EXPECT_FALSE(sim.listed(1));
       EXPECT_FALSE(sim.listed(2));
     }

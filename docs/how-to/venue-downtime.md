@@ -51,6 +51,12 @@ run starts and however often it asks.
 - A request about an order waits behind an earlier one about the same
   order. What a strategy sends from a callback of a request being sent
   on goes behind the ones still waiting.
+- A cancel or a replace that waited is about the order that had the id,
+  or was asked to take it, when the strategy made the request. If that
+  order has another id by then, the request follows it. If it has ended,
+  the request does nothing, also when a later order has the id. When the
+  one that was to take the id is refused it, the request is about the
+  order that had the id before.
 - A `cancel_all` that waited takes the orders that existed when it was
   made, not the ones submitted after it.
 - An outage that fell between two events of the market still happened:

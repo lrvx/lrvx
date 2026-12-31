@@ -20,9 +20,13 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <functional>
+#include <limits>
+#include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -4013,4 +4017,360 @@ TEST(BracketCancelInFlight, ARandomCancelNeverTurnsThePositionOver)
     }
     raced += random.raced; });
   EXPECT_GT(raced, 2500u);
+}
+
+// The same market, and a strategy that replaces every leg at random moments:
+// under its id or under a new one, naming the order by an id that a replace
+// still has to bring, with cancels of the leg and of the bracket on the way and
+// outages in between, from the events too.
+
+namespace
+{
+struct RandomReplaces : RandomCancels
+{
+  static constexpr int kReplacedBrackets = 250;
+  static constexpr int64_t kNever = std::numeric_limits<int64_t>::max();
+
+  struct Leg
+  {
+    // The id the leg has now, and every id asked for it.
+    OrderId id{0};
+    std::vector<OrderId> ids{};
+    // When the first cancel of the leg has reached the venue.
+    int64_t endsBy{kNever};
+    bool isSent{false};
+  };
+
+  struct Seen
+  {
+    // Fills of an exit under an id of its replace, and with a cancel on its way.
+    size_t soldRenamed{0};
+    size_t soldLate{0};
+    // Legs that ended by a cancel of an id a replace had still to bring.
+    size_t endedAhead{0};
+    // Cancels of a bracket with a replace of one of its legs on its way.
+    size_t closedAhead{0};
+    size_t duringOutage{0};
+  };
+
+  Desk& desk;
+  Seen& total;
+  std::array<Leg, 3> legs{};
+  std::map<OrderId, int64_t> arrivesBy{};
+  std::map<OrderId, int64_t> cancelledAhead{};
+  std::set<OrderId> ended{};
+  OrderId nextId{1000};
+  int64_t replaceLatency{0};
+  int64_t cancelLatency{0};
+  int64_t submitLatency{0};
+  int64_t outageFrom{kNever};
+  int acts{0};
+  bool inEvent{false};
+
+  RandomReplaces(Desk& sim, Seen& counts, unsigned seed)
+      : RandomCancels(seed), desk(sim), total(counts)
+  {
+    desk.exec.setVenueAvailability(&desk.venue);
+  }
+
+  Leg& legOf(OrderId id)
+  {
+    return *std::ranges::find_if(legs, [&](const Leg& leg)
+                                 { return std::ranges::contains(leg.ids, id); });
+  }
+  bool isEntry(const Leg& leg) const { return &leg == &legs[0]; }
+  bool isLive(OrderId id) const { return desk.exec.orderAsRequested(id).has_value(); }
+
+  void count()
+  {
+    const auto& fills = desk.exec.fills();
+    for (; seen < fills.size(); ++seen)
+    {
+      const Leg& leg = legOf(fills[seen].orderId);
+      (isEntry(leg) ? bought : sold) += fills[seen].quantity.raw();
+      if (!isEntry(leg))
+      {
+        total.soldRenamed += fills[seen].orderId != leg.ids.front();
+        total.soldLate += leg.endsBy != kNever;
+      }
+    }
+  }
+
+  void drawLatencies()
+  {
+    constexpr int64_t kEach[] = {0, 15, 45, 90, 200};
+    submitLatency = kEach[pick(0, 2)];
+    replaceLatency = kEach[pick(0, 4)];
+    cancelLatency = kEach[pick(0, 4)];
+    desk.exec.setSubmitAckLatency(submitLatency, 0);
+    desk.exec.setReplaceAckLatency(replaceLatency, 0);
+    desk.exec.setCancelAckLatency(cancelLatency, 0);
+  }
+
+  // One of the ids of the leg, the newest more often than not.
+  OrderId pickId(const Leg& leg)
+  {
+    const int last = static_cast<int>(leg.ids.size()) - 1;
+    return leg.ids[static_cast<size_t>(pick(0, 2) == 0 ? pick(0, last) : last)];
+  }
+
+  void replace(Leg& leg)
+  {
+    const OrderId oldId = pickId(leg);
+    const int64_t openQuarters = (bought - sold) / Quantity::fromDouble(0.25).raw();
+    if (!isEntry(leg) && openQuarters == 0)
+    {
+      return;
+    }
+    const BracketLeg& asked = isEntry(leg)       ? desk.bracket.entry
+                              : &leg == &legs[1] ? desk.bracket.takeProfit
+                                                 : desk.bracket.stop;
+    const double qty = 0.25 * pick(1, isEntry(leg) ? 40 : static_cast<int>(openQuarters));
+    const bool renames = pick(0, 3) != 0;
+    Order next = makeOrder(renames ? nextId++ : oldId, asked.type, asked.side, qty);
+    const auto moved = [&](Price p)
+    { return p.isZero() ? p : p + Price::fromDouble(0.5 * pick(-4, 4)); };
+    next.price = moved(asked.price);
+    next.triggerPrice = moved(asked.triggerPrice);
+    if (renames)
+    {
+      leg.ids.push_back(next.id);
+      arrivesBy[next.id] = std::max(now + replaceLatency, arrivesBy[oldId]);
+    }
+    desk.exec.replaceOrder(oldId, next);
+  }
+
+  // What an event asks for can wait for the next event of the market.
+  int64_t reachesBy(OrderId id)
+  {
+    return std::max({now + cancelLatency, arrivesBy[id], now + (inEvent ? 1 : 0)});
+  }
+
+  void cancelLeg(Leg& leg)
+  {
+    const OrderId id = pickId(leg);
+    if (isLive(id))
+    {
+      leg.endsBy = std::min(leg.endsBy, reachesBy(id));
+    }
+    else if (id > leg.id)
+    {
+      cancelledAhead.try_emplace(id, reachesBy(id));
+    }
+    desk.exec.cancelOrder(id);
+  }
+
+  void cancelBracket()
+  {
+    // The second cancel of a bracket sends nothing.
+    const bool isFirst = desk.state() != "canceled";
+    for (Leg& leg : legs)
+    {
+      if (isFirst && isLive(leg.id))
+      {
+        total.closedAhead += leg.endsBy == kNever && leg.ids.back() > leg.id;
+        leg.endsBy = std::min(leg.endsBy, reachesBy(leg.id));
+      }
+    }
+    desk.cancel();
+  }
+
+  void act()
+  {
+    count();
+    const int what = pick(0, 19);
+    Leg& leg = legs[static_cast<size_t>(pick(0, 2))];
+    if (what < 14)
+    {
+      replace(leg);
+    }
+    else if (what < 18)
+    {
+      cancelLeg(leg);
+    }
+    else if (what == 18)
+    {
+      cancelBracket();
+    }
+  }
+
+  void onEvent(const OrderEvent& ev)
+  {
+    const OrderId id = ev.order.id;
+    count();
+    switch (ev.status)
+    {
+      case Status::SUBMITTED:
+      {
+        Leg& leg = legOf(id);
+        leg.isSent = true;
+        arrivesBy[id] = now + submitLatency;
+        if (leg.endsBy != kNever)
+        {
+          leg.endsBy = std::max(leg.endsBy, arrivesBy[id]);
+        }
+        break;
+      }
+      case Status::PARTIALLY_FILLED:
+      case Status::FILLED:
+        EXPECT_FALSE(ended.contains(id)) << "order " << id << " trades after its end";
+        break;
+      case Status::CANCELED:
+        ended.insert(id);
+        break;
+      case Status::REPLACED:
+      {
+        Leg& leg = legOf(id);
+        EXPECT_EQ(leg.id, id);
+        leg.id = ev.newOrder.id;
+        if (const auto cancel = cancelledAhead.find(leg.id); cancel != cancelledAhead.end())
+        {
+          ++total.endedAhead;
+          leg.endsBy = std::min(leg.endsBy, cancel->second);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    if (acts > 0 && pick(0, 3) == 0)
+    {
+      --acts;
+      const bool wasInEvent = std::exchange(inEvent, true);
+      act();
+      inEvent = wasInEvent;
+    }
+  }
+
+  void check()
+  {
+    count();
+    ASSERT_LE(sold, bought);
+    const BracketStatus status = desk.exec.bracketStatus(BRACKET);
+    const std::array<OrderId, 3> told{status.entryOrderId, status.tpOrderId, status.stopOrderId};
+    for (size_t i = 0; i < legs.size(); ++i)
+    {
+      const Leg& leg = legs[i];
+      const bool isOver = leg.endsBy <= now && now < outageFrom;
+      for (const OrderId id : leg.ids)
+      {
+        const std::optional<Order> live = desk.exec.orderAsRequested(id);
+        if (!live)
+        {
+          continue;
+        }
+        ASSERT_FALSE(isOver) << "order " << id << " outlives its cancel";
+        ASSERT_EQ(id, leg.id);
+        if (!isEntry(leg))
+        {
+          ASSERT_EQ(id, told[i]);
+          // One that an outage holds is cut, or dropped, when it goes out.
+          if (leg.isSent)
+          {
+            ASSERT_LE(live->quantity.raw() - live->filledQuantity.raw(), bought - sold)
+                << "exit " << id;
+          }
+        }
+      }
+    }
+  }
+
+  // Time for every request to arrive, with the strategy silent.
+  void settle()
+  {
+    acts = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+      desk.at(now += 300).step(100.0);
+      quiet(desk);
+      ASSERT_NO_FATAL_FAILURE(check());
+    }
+  }
+
+  void drawOutage()
+  {
+    outageFrom = kNever;
+    if (pick(0, 1) == 0)
+    {
+      return;
+    }
+    constexpr OutageType kTypes[] = {OutageType::SubmitOnlyDown, OutageType::CancelOnlyDown,
+                                     OutageType::Total};
+    outageFrom = now + pick(1, 300);
+    desk.venue.scheduleOutageEx(outageFrom, pick(50, 200), kTypes[pick(0, 2)],
+                                pick(0, 4) == 0 ? OnOutage::CANCEL_ALL : OnOutage::HOLD);
+  }
+
+  void oneBracket()
+  {
+    draw(desk);
+    quiet(desk);
+    at = 100.0;
+    bought = 0;
+    sold = 0;
+    seen = desk.exec.fills().size();
+    arrivesBy.clear();
+    cancelledAhead.clear();
+    ended.clear();
+    for (size_t i = 0; i < legs.size(); ++i)
+    {
+      legs[i] = Leg{.id = ENTRY + i, .ids = {ENTRY + i}};
+    }
+    drawLatencies();
+    drawOutage();
+    desk.strategy = [this](const OrderEvent& ev)
+    { onEvent(ev); };
+    acts = 0;
+    desk.exec.submitBracket(desk.bracket);
+    ASSERT_EQ(firstOf(desk.take()), "SUBMITTED 9");
+
+    for (int i = 0; i < 50; ++i)
+    {
+      desk.at(now += 10);
+      acts = 4;
+      if (pick(0, 3) == 0)
+      {
+        drawLatencies();
+        act();
+        total.duringOutage += now >= outageFrom;
+      }
+      marketEvent(desk);
+      ASSERT_NO_FATAL_FAILURE(check());
+    }
+    ASSERT_NO_FATAL_FAILURE(settle());
+    outageFrom = kNever;
+    ASSERT_NO_FATAL_FAILURE(check());
+    cancelBracket();
+    ASSERT_NO_FATAL_FAILURE(settle());
+    for (const Leg& leg : legs)
+    {
+      for (const OrderId id : leg.ids)
+      {
+        ASSERT_FALSE(desk.listed(id)) << "order " << id;
+      }
+    }
+    desk.events.clear();
+  }
+};
+}  // namespace
+
+TEST(BracketCancelInFlight, ARandomReplaceNeverTurnsThePositionOverNorOutlivesItsCancel)
+{
+  RandomReplaces::Seen total;
+  inBothModes(kEveryModel, [&](Desk& desk, ArmMode mode)
+              {
+    RandomReplaces random(desk, total, static_cast<unsigned>(desk.model) * 7 +
+                                           static_cast<unsigned>(desk.side) * 3 +
+                                           static_cast<unsigned>(mode));
+    desk.exec.setBracketChildArmMode(mode);
+    for (int i = 0; i < RandomReplaces::kReplacedBrackets; ++i) {
+      SCOPED_TRACE("bracket " + std::to_string(i));
+      ASSERT_NO_FATAL_FAILURE(random.oneBracket());
+      ASSERT_FALSE(testing::Test::HasFailure());
+    } });
+  EXPECT_GT(total.soldRenamed, 1000u);
+  EXPECT_GT(total.soldLate, 500u);
+  EXPECT_GT(total.endedAhead, 500u);
+  EXPECT_GT(total.closedAhead, 1000u);
+  EXPECT_GT(total.duringOutage, 20000u);
 }
