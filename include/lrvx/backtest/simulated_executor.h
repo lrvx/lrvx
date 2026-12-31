@@ -265,7 +265,10 @@ class SimulatedExecutor : public IOrderExecutor
   // simulator manages the state machine: what one child trades comes
   // off the other (REPLACED with what is left), and the child that
   // closes the position cancels the other; cancelling the bracket
-  // cancels every still-live leg, and does nothing once it has ended.
+  // cancels every still-live leg, and does nothing once it has ended or
+  // is being cancelled.
+  // The cancel is a request to the venue: until it arrives the exits
+  // go on coming off each other, but nothing is armed or grown any more.
   // The leg ids follow from the bracket id: entry_id = bracketId * 3 + 0,
   // tp_id = bracketId * 3 + 1, stop_id = bracketId * 3 + 2. All three are
   // taken from the submit on, and a bracket one of whose ids belongs to a
@@ -702,6 +705,11 @@ class SimulatedExecutor : public IOrderExecutor
   // out, so `order` must not be used afterwards when it named a resting one.
   void executeFill(Order& order, Price price, Quantity qty, bool isMaker = false);
   void emitEvent(OrderEventStatus status, const Order& order);
+  // An event of an order that is in no book. What the callback does to the
+  // position can make `order` smaller, see fitExit().
+  void emitInHand(OrderEventStatus status, Order& order);
+  // The event with its time, which is also noted for the order.
+  OrderEvent eventOf(OrderEventStatus status, const Order& order);
   // The end of an order that had its id. It is no leg of a pair or a bracket
   // any more when the event goes out.
   void emitRejected(const Order& order, const char* reason);
@@ -807,8 +815,8 @@ class SimulatedExecutor : public IOrderExecutor
   void sendReplace(OrderId oldOrderId, const Order& newOrder, Quantity filledSince,
                    std::optional<int64_t> sentOnBarNs);
   // `ackAtNs`: when the venue took the order; empty when it is now.
-  void finishSubmission(const Order& order, std::optional<int64_t> ackAtNs);
-  void applyReplace(const PendingReplace& replace, bool acknowledged);
+  void finishSubmission(Order& order, std::optional<int64_t> ackAtNs);
+  void applyReplace(PendingReplace& replace, bool acknowledged);
 
   enum class Arrival : uint8_t
   {
@@ -1168,9 +1176,9 @@ class SimulatedExecutor : public IOrderExecutor
   }
   // Same, and the order counts as known meanwhile.
   template <typename Work>
-  decltype(auto) inHand(const Order& order, Work&& work)
+  decltype(auto) inHand(Order& order, Work&& work)
   {
-    const BetweenBooks between{_betweenBooks, order};
+    const Listed between{_betweenBooks, order};
     return orGiveUp(order.id, work);
   }
 
@@ -1266,30 +1274,35 @@ class SimulatedExecutor : public IOrderExecutor
   // reported cancelled when its turn comes.
   std::vector<OrderId> _endedLegs;
   void countFillForRequests(OrderId orderId, Quantity fill);
+  // Calls `work(newOrder, filledSince)` for each replace of the order that is
+  // not applied yet, the ones that name the id an earlier one brings included.
+  template <typename Work>
+  void forEachReplaceOf(OrderId orderId, Work&& work);
   // Orders whose turn has not come, see whileUnsent(). Empty: the order has ended.
   std::vector<std::optional<Order>*> _unsent;
   // Orders in no book while their own event is delivered: SUBMITTED and
   // ACCEPTED come before an order rests, TRIGGERED between trigger and fill.
-  std::vector<const Order*> _betweenBooks;
-  struct BetweenBooks
+  std::vector<Order*> _betweenBooks;
+  // Replaces whose REPLACE_ACCEPTED is being delivered.
+  std::vector<PendingReplace*> _acceptedReplaces;
+  template <typename T>
+  class Listed
   {
-    BetweenBooks(std::vector<const Order*>& orders, const Order& order) : _orders(orders)
-    {
-      _orders.push_back(&order);
-    }
-    ~BetweenBooks()
+   public:
+    Listed(std::vector<T*>& list, T& item) : _list(list) { _list.push_back(&item); }
+    ~Listed()
     {
       // reset() may have emptied the list.
-      if (!_orders.empty())
+      if (!_list.empty())
       {
-        _orders.pop_back();
+        _list.pop_back();
       }
     }
-    BetweenBooks(const BetweenBooks&) = delete;
-    BetweenBooks& operator=(const BetweenBooks&) = delete;
+    Listed(const Listed&) = delete;
+    Listed& operator=(const Listed&) = delete;
 
    private:
-    std::vector<const Order*>& _orders;
+    std::vector<T*>& _list;
   };
   bool _marketSeen{false};
   // The number of the run: reset() starts the next one, and a callback can call
@@ -1348,15 +1361,27 @@ class SimulatedExecutor : public IOrderExecutor
   // Each leg for as long as it has its id, also after the bracket is over.
   std::unordered_map<OrderId, BracketRole> _legToBracket;
   // A bracket whose legs can still trade. `openRaw`: what the entry has bought
-  // and the exits have not sold yet. `entryFills`: fills of the entry that are
-  // being reported and have no exits yet.
+  // and the exits have not sold yet. `fillsTold`: fills of the legs that are
+  // being reported and have not been followed yet, `tpFillsTold` and
+  // `stopFillsTold` those of one exit. `cancelled`: a cancel of the armed
+  // bracket is on its way to the legs.
   struct ActiveBracket
   {
     BracketOrder order;
     uint64_t serial{0};
     int64_t enteredRaw{0};
     int64_t openRaw{0};
-    int entryFills{0};
+    int fillsTold{0};
+    int tpFillsTold{0};
+    int stopFillsTold{0};
+    bool cancelled{false};
+
+    void countTold(OrderId BracketStatus::*leg, int fills)
+    {
+      fillsTold += fills;
+      tpFillsTold += leg == &BracketStatus::tpOrderId ? fills : 0;
+      stopFillsTold += leg == &BracketStatus::stopOrderId ? fills : 0;
+    }
   };
   std::unordered_map<uint64_t, ActiveBracket> _activeBrackets;
   ActiveBracket* activeBracket(const BracketRole& role);
@@ -1368,16 +1393,21 @@ class SimulatedExecutor : public IOrderExecutor
   void followBracketFill(const BracketRole& role, const Order& filled);
   // Instead of followBracketFill(), after an exception out of the callback.
   void abandonBracketFill(const BracketRole& role);
-  // Ends a bracket whose entry is over and left nothing for the exits to do.
-  void endIfNeverArmed(const BracketRole& role);
+  // Ends a bracket whose entry is over and left nothing for the exits to do,
+  // and a cancelled one that has no legs any more.
+  void endIfOver(const BracketRole& role);
   void armBracket(const BracketRole& role);
   BracketStatus endBracket(uint64_t bracketId, BracketState state);
-  // The leg ends without being filled. An entry takes its bracket with it when
-  // there are no exits to place.
+  // The leg ends without being filled, which can be the end of its bracket.
   void leaveBracket(OrderId orderId);
-  // Grows an exit by what the entry has just bought and cuts it to what is
-  // still open. The venue does it by itself: no request, no ack, no token.
+  // Grows an exit by what the entry has just bought, unless the bracket is
+  // cancelled, and cuts it to what is still open. The venue does it by itself:
+  // no request, no ack, no token.
   void fitExit(const BracketRole& exit, int64_t boughtRaw);
+  // An exit that meets the market while a fill of another leg is being reported
+  // is cut to what is still open here, since fitExit() comes after the
+  // callback. False: nothing is open.
+  LRVX_NO_INLINE bool cutToBracket(Order& order);
 
   // Native iceberg state. Keyed by parent OrderId. `hiddenRaw` is
   // the remaining hidden quantity that has not yet been exposed to
