@@ -1222,6 +1222,124 @@ TEST(ReplaceFromBarCallback, AWaitingOrderChangedFromAnOrderEventStillWaits)
   EXPECT_EQ(m.take(), (Trail{"FILLED 1 2@150 taker"}));
 }
 
+// The change waits for the next bar once its REPLACED has been told, and the
+// callback of that event can do anything to the order.
+TEST(ReplaceFromBarCallback, TheCallbackOfAChangeMayEndOrChangeTheOrderAgain)
+{
+  struct Case
+  {
+    const char* name;
+    std::function<void(Market&)> action;
+    Trail inTheCallback;
+    Trail atTheOpen;
+  };
+  const std::vector<Case> cases = {
+      {"cancel", [](Market& m)
+       { m.exec.cancelOrder(9); },
+       {"REPLACED 1->9", "CANCELED 9"},
+       {}},
+      {"cancel all", [](Market& m)
+       { m.exec.cancelAllOrders(A); },
+       {"REPLACED 1->9", "CANCELED 9"},
+       {}},
+      {"another id", [](Market& m)
+       { m.exec.replaceOrder(9, m.order(7, 2.0, 170.0)); },
+       {"REPLACED 1->9", "REPLACED 9->7"},
+       {"FILLED 7 2@150 taker"}},
+      {"the first id again", [](Market& m)
+       { m.exec.replaceOrder(9, m.order(1, 2.0, 170.0)); },
+       {"REPLACED 1->9", "REPLACED 9->1"},
+       {"FILLED 1 2@150 taker"}},
+      {"a new order under its id", [](Market& m)
+       { m.exec.submitOrder(m.order(9, 2.0, 170.0)); },
+       {"REPLACED 1->9", "REJECTED 9 duplicate_order_id"},
+       {"FILLED 9 1@150 taker"}},
+      {"reset", [](Market& m)
+       { m.exec.reset(); },
+       {"REPLACED 1->9"},
+       {}},
+      // The new run is in no bar callback, so its order goes out at once.
+      {"reset and a new order under its id", [](Market& m)
+       { m.exec.reset(); m.exec.submitOrder(m.order(9, 2.0, 170.0)); },
+       {"REPLACED 1->9", "SUBMITTED 9", "ACCEPTED 9"},
+       {"FILLED 9 2@170 maker"}},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    Market m;
+    m.upToTheCallback(m.order(1, 1.0, 60.0));
+    m.on("REPLACED 1->9", [&]
+         { c.action(m); });
+    m.changeInTheCallback(1, m.order(9, 1.0, 160.0));
+    EXPECT_EQ(m.take(), c.inTheCallback);
+    m.bar(3, 4, kGapUp);
+    EXPECT_EQ(m.take(), c.atTheOpen);
+    m.bar(4, 5, kGapUp);
+    EXPECT_EQ(m.take(), Trail{});
+  }
+}
+
+// Order 3 is the first out at the open. New and changed orders are still to go
+// when the callback of its fill does something to one of them.
+TEST(ReplaceFromBarCallback, TheCallbackOfAFillAtTheOpenMayEndOrChangeWhatStillWaits)
+{
+  struct Case
+  {
+    const char* name;
+    std::function<void(Market&)> action;
+    Trail rest;
+  };
+  const std::vector<Case> cases = {
+      {"nothing", [](Market&) {}, {"FILLED 1 1@150 taker", "FILLED 4 1@150 taker", "FILLED 2 1@150 taker"}},
+      {"cancel the new one", [](Market& m)
+       { m.exec.cancelOrder(4); },
+       {"CANCELED 4", "FILLED 1 1@150 taker", "FILLED 2 1@150 taker"}},
+      {"another id for the new one", [](Market& m)
+       { m.exec.replaceOrder(4, market(8, Side::BUY, 2.0)); },
+       {"REPLACED 4->8", "FILLED 1 1@150 taker", "FILLED 8 2@150 taker", "FILLED 2 1@150 taker"}},
+      {"cancel a changed one", [](Market& m)
+       { m.exec.cancelOrder(1); },
+       {"CANCELED 1", "FILLED 4 1@150 taker", "FILLED 2 1@150 taker"}},
+      // Asked for anew, so after the others.
+      {"another id for a changed one", [](Market& m)
+       { m.exec.replaceOrder(1, m.order(8, 2.0, 170.0)); },
+       {"REPLACED 1->8", "FILLED 4 1@150 taker", "FILLED 2 1@150 taker", "FILLED 8 2@150 taker"}},
+      {"cancel all", [](Market& m)
+       { m.exec.cancelAllOrders(A); },
+       {"CANCELED 4", "CANCELED 1", "CANCELED 2"}},
+      {"reset", [](Market& m)
+       { m.exec.reset(); },
+       {}},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    Market m;
+    m.bar(0, 1, flat(100.0));
+    m.exec.submitOrder(m.order(1, 1.0, 60.0));
+    m.exec.submitOrder(m.order(2, 1.0, 61.0));
+    m.take();
+    m.inBarCallback(
+        [&]
+        {
+          m.exec.submitOrder(market(3, Side::BUY, 1.0));
+          m.exec.replaceOrder(1, m.order(1, 1.0, 160.0));
+          m.exec.submitOrder(market(4, Side::BUY, 1.0));
+          m.exec.replaceOrder(2, m.order(2, 1.0, 160.0));
+        });
+    m.take();
+    m.on("FILLED 3 1@150 taker", [&]
+         { c.action(m); });
+    m.bar(1, 2, flat(150.0));
+    Trail expected = c.rest;
+    expected.insert(expected.begin(), "FILLED 3 1@150 taker");
+    EXPECT_EQ(without(m.take(), {"SUBMITTED", "ACCEPTED"}), expected);
+    m.bar(2, 3, flat(150.0));
+    EXPECT_EQ(m.take(), Trail{});
+  }
+}
+
 // ===== Runs over bars =====
 
 namespace

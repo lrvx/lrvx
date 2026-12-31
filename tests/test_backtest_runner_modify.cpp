@@ -10,17 +10,24 @@
 // A Modify signal carries only the order id and the new price and quantity.
 // The runner has to turn it into a replacement that is still the same order:
 // same id, same symbol, same side and type. These tests pin that on the
-// built-in executor and on a binding-supplied one.
+// built-in executor and on a binding-supplied one. Of an order that is gone only
+// the symbol is left to be named.
 
 #include "lrvx/backtest/backtest_runner.h"
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/abstract_execution_listener.h"
 #include "lrvx/execution/abstract_executor.h"
+#include "lrvx/risk/abstract_risk_manager.h"
 #include "lrvx/strategy/strategy.h"
+#include "support/partial_executor.h"
 
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -348,4 +355,299 @@ TEST(BacktestRunnerOrderIds, TheSecondLegOfAnOcoDoesNotTakeAnIdOfStrategyZero)
   runner.runBars({makeBar(sym, 0, 100.5, 99.5)});
   ASSERT_EQ(exec.ocos.size(), 4u);
   EXPECT_EQ(exec.ocos[2].order2.id, kRunnerOrderIdBase + 1) << "another run, the same ids";
+}
+
+namespace
+{
+
+constexpr SymbolId kNoSymbol{};
+const Price kPrice = Price::fromDouble(90.0);
+const Quantity kOne = Quantity::fromDouble(1.0);
+
+// A runner that is handed signals directly, on the built-in executor or on one
+// of the host's, and the symbol under which a Modify reaches that executor.
+class ModifyBench : public IOrderExecutionListener
+{
+ public:
+  explicit ModifyBench(bool hostExecutor) : IOrderExecutionListener(78), _hostExecutor(hostExecutor)
+  {
+    if (hostExecutor)
+    {
+      runner.setExecutor(&_executor);
+    }
+    runner.addExecutionListener(this);
+  }
+
+  BacktestRunner runner;
+
+  void sendAndCancel(const Signal& signal)
+  {
+    runner.onSignal(signal);
+    runner.onSignal(Signal::cancel(signal.orderId));
+  }
+
+  // The id of the second order, which the runner gives out.
+  OrderId sendOcoAndCancel(SymbolId symbol, OrderId id)
+  {
+    runner.onSignal(Signal::oco(symbol, Side::BUY, kPrice, Price::fromDouble(80.0), kOne, id));
+    const OrderId second = _hostExecutor ? _executor.ocos.back().order2.id : _lastAccepted;
+    runner.onSignal(Signal::cancel(id));
+    runner.onSignal(Signal::cancel(second));
+    return second;
+  }
+
+  // The id of the order sent last.
+  OrderId lastSent() const
+  {
+    // "submit 7"
+    return _hostExecutor ? std::stoull(_executor.asked.back().substr(7)) : _lastAccepted;
+  }
+
+  // Nothing when the Modify did not reach the executor.
+  std::optional<SymbolId> symbolOfModify(OrderId id)
+  {
+    _replaced.reset();
+    _executor.replacements.clear();
+    runner.onSignal(Signal::modify(id, Price::fromDouble(91.0), Quantity::fromDouble(2.0)));
+    if (!_executor.replacements.empty())
+    {
+      return _executor.replacements.back().symbol;
+    }
+    return _replaced;
+  }
+
+  void onOrderAccepted(const Order& order) override { _lastAccepted = order.id; }
+  void onOrderReplaced(const Order&, const Order& order) override { _replaced = order.symbol; }
+  void onOrderReplaceRejected(const Order&, const Order& order, const std::string&) override
+  {
+    _replaced = order.symbol;
+  }
+
+ private:
+  bool _hostExecutor;
+  test_support::PartialExecutor _executor{
+      {ExecutorCall::Cancel, ExecutorCall::CancelAll, ExecutorCall::Replace, ExecutorCall::SubmitOco}};
+  OrderId _lastAccepted{};
+  std::optional<SymbolId> _replaced;
+};
+
+class ModifyOfAnOrderThatIsGone : public ::testing::TestWithParam<bool>
+{
+ protected:
+  ModifyBench bench{GetParam()};
+};
+
+class RefusingRisk : public IRiskManager
+{
+ public:
+  bool allow(const Order&) const override { return false; }
+};
+
+// Has the order cancelled while it is asked about its replacement.
+class CancellingRisk : public IRiskManager
+{
+ public:
+  explicit CancellingRisk(BacktestRunner& runner) : _runner(runner) {}
+  bool allow(const Order& order) const override
+  {
+    _runner.onSignal(Signal::cancel(order.id));
+    return true;
+  }
+
+ private:
+  BacktestRunner& _runner;
+};
+
+// Cancels every order once it is accepted, and sends a Modify of it once it is
+// cancelled. Keeps the ids and symbols under which the Modify is refused.
+class ModifiesWhatIsCanceled : public IOrderExecutionListener
+{
+ public:
+  explicit ModifiesWhatIsCanceled(BacktestRunner& runner)
+      : IOrderExecutionListener(79), _runner(runner)
+  {
+  }
+
+  std::vector<std::pair<OrderId, SymbolId>> named;
+
+  void onOrderAccepted(const Order& order) override
+  {
+    _runner.onSignal(Signal::cancel(order.id));
+  }
+  void onOrderCanceled(const Order& order) override
+  {
+    _runner.onSignal(Signal::modify(order.id, Price::fromDouble(91.0), kOne));
+  }
+  void onOrderReplaceRejected(const Order&, const Order& order, const std::string&) override
+  {
+    named.emplace_back(order.id, order.symbol);
+  }
+
+ private:
+  BacktestRunner& _runner;
+};
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(BothExecutors, ModifyOfAnOrderThatIsGone, ::testing::Bool(),
+                         [](const auto& test)
+                         { return test.param ? "TheHosts" : "BuiltIn"; });
+
+TEST_P(ModifyOfAnOrderThatIsGone, NamesTheSymbolTheOrderWasSentWith)
+{
+  bench.sendAndCancel(Signal::limitBuy(5, kPrice, kOne, 1));
+  bench.sendAndCancel(Signal::stopMarket(6, Side::SELL, kPrice, kOne, 2));
+  const OrderId second = bench.sendOcoAndCancel(7, 3);
+  bench.runner.onSignal(Signal::marketBuy(300, kOne, 4));
+  for (int time = 0; time < 2; ++time)
+  {
+    EXPECT_EQ(bench.symbolOfModify(3), SymbolId{7});
+    EXPECT_EQ(bench.symbolOfModify(second), SymbolId{7}) << "the second order of the OCO";
+    EXPECT_EQ(bench.symbolOfModify(1), SymbolId{5});
+    EXPECT_EQ(bench.symbolOfModify(4), SymbolId{300});
+    EXPECT_EQ(bench.symbolOfModify(2), SymbolId{6});
+    EXPECT_EQ(bench.symbolOfModify(99), kNoSymbol) << "never sent";
+  }
+  // Orders sent after a Modify, and the ones from before it.
+  bench.sendAndCancel(Signal::limitSell(8, kPrice, kOne, 5));
+  EXPECT_EQ(bench.symbolOfModify(1), SymbolId{5});
+  EXPECT_EQ(bench.symbolOfModify(5), SymbolId{8});
+  EXPECT_EQ(bench.symbolOfModify(second), SymbolId{7});
+}
+
+TEST_P(ModifyOfAnOrderThatIsGone, NamesTheLastSymbolOfAnIdSentTwice)
+{
+  bench.sendAndCancel(Signal::limitBuy(5, kPrice, kOne, 1));
+  bench.sendAndCancel(Signal::limitBuy(6, kPrice, kOne, 1));
+  EXPECT_EQ(bench.symbolOfModify(1), SymbolId{6});
+  bench.sendAndCancel(Signal::limitBuy(7, kPrice, kOne, 1));
+  EXPECT_EQ(bench.symbolOfModify(1), SymbolId{7});
+  EXPECT_EQ(bench.symbolOfModify(1), SymbolId{7});
+}
+
+TEST_P(ModifyOfAnOrderThatIsGone, KnowsNothingOfTheRunBefore)
+{
+  bench.sendAndCancel(Signal::limitBuy(5, kPrice, kOne, 1));
+  ASSERT_EQ(bench.symbolOfModify(1), SymbolId{5});
+  bench.sendAndCancel(Signal::limitBuy(6, kPrice, kOne, 2));
+
+  bench.runner.runBars({});
+
+  EXPECT_EQ(bench.symbolOfModify(1), kNoSymbol) << "a Modify had asked for it";
+  EXPECT_EQ(bench.symbolOfModify(2), kNoSymbol) << "no Modify had come after it";
+  bench.sendAndCancel(Signal::limitBuy(8, kPrice, kOne, 1));
+  EXPECT_EQ(bench.symbolOfModify(1), SymbolId{8});
+}
+
+TEST_P(ModifyOfAnOrderThatIsGone, NamesNoSymbolWhenAGateHeldTheOrderBack)
+{
+  RefusingRisk refusing;
+  bench.runner.setRiskManager(&refusing);
+  bench.runner.onSignal(Signal::limitBuy(5, kPrice, kOne, 1));
+  bench.runner.onSignal(Signal::oco(6, Side::BUY, kPrice, Price::fromDouble(80.0), kOne, 2));
+  bench.runner.setRiskManager(nullptr);
+  EXPECT_EQ(bench.symbolOfModify(1), kNoSymbol);
+  EXPECT_EQ(bench.symbolOfModify(2), kNoSymbol);
+}
+
+TEST_P(ModifyOfAnOrderThatIsGone, NamesItsSymbolWhenAGateHadItCancelled)
+{
+  CancellingRisk risk{bench.runner};
+  bench.runner.onSignal(Signal::limitBuy(5, kPrice, kOne, 1));
+  bench.runner.setRiskManager(&risk);
+  EXPECT_EQ(bench.symbolOfModify(1), SymbolId{5});
+}
+
+TEST_P(ModifyOfAnOrderThatIsGone, NamesTheSymbolOfAnOrderTheRunnerGaveItsId)
+{
+  bench.runner.onSignal(Signal::limitBuy(5, kPrice, kOne, 1));
+  bench.runner.onSignal(Signal::limitBuy(6, kPrice, kOne, 0));
+  const OrderId given = bench.lastSent();
+  ASSERT_NE(given, OrderId{0});
+  bench.runner.onSignal(Signal::cancel(given));
+  EXPECT_EQ(bench.symbolOfModify(given), SymbolId{6});
+  EXPECT_EQ(bench.symbolOfModify(0), kNoSymbol) << "no order has this id";
+}
+
+TEST_P(ModifyOfAnOrderThatIsGone, NamesTheSymbolHoweverManyOrdersCameAfterIt)
+{
+  constexpr OrderId kOrders = 20'000;
+  for (OrderId id = 1; id <= kOrders; ++id)
+  {
+    bench.sendAndCancel(Signal::limitBuy(static_cast<SymbolId>(1 + id % 7), kPrice, kOne, id));
+  }
+  for (const OrderId id : {OrderId{1}, OrderId{2}, kOrders / 2, kOrders})
+  {
+    EXPECT_EQ(bench.symbolOfModify(id), static_cast<SymbolId>(1 + id % 7)) << "id " << id;
+  }
+}
+
+// The callback of the last event of an order asks for the Modify, and that event
+// comes before the signal that sent the order is done.
+TEST(BacktestRunnerModify, NamesTheSymbolOfAnOrderThatEndsWhileItIsSent)
+{
+  BacktestRunner runner;
+  ModifiesWhatIsCanceled strategy{runner};
+  runner.addExecutionListener(&strategy);
+  runner.onSignal(Signal::limitBuy(5, kPrice, kOne, 1));
+  runner.onSignal(Signal::oco(6, Side::BUY, kPrice, Price::fromDouble(80.0), kOne, 2));
+  ASSERT_EQ(strategy.named.size(), 3u);
+  EXPECT_EQ(strategy.named[0], (std::pair{OrderId{1}, SymbolId{5}}));
+  EXPECT_EQ(strategy.named[1].second, SymbolId{6});
+  EXPECT_EQ(strategy.named[2].second, SymbolId{6});
+}
+
+// Few ids, so they are sent again and again, some while the last order under
+// the id is still there.
+TEST(BacktestRunnerModify, TheSymbolIsRightWhateverWasSentBefore)
+{
+  for (uint64_t seed = 1; seed <= 10; ++seed)
+  {
+    std::mt19937_64 rng(seed);
+    test_support::PartialExecutor executor{{ExecutorCall::Cancel, ExecutorCall::CancelAll,
+                                            ExecutorCall::Replace, ExecutorCall::SubmitOco}};
+    BacktestRunner runner;
+    runner.setExecutor(&executor);
+    std::map<OrderId, SymbolId> sent;
+    std::map<OrderId, SymbolId> working;  // a market order never is
+    std::vector<OrderId> ids{1, 2, 3, 4, 5, 6, 7, 8};
+    for (int step = 0; step < 2000; ++step)
+    {
+      const OrderId id = ids[rng() % ids.size()];
+      const auto symbol = static_cast<SymbolId>(1 + rng() % 300);
+      switch (rng() % 6)
+      {
+        case 0:
+          runner.onSignal(Signal::limitBuy(symbol, kPrice, kOne, id));
+          sent[id] = working[id] = symbol;
+          break;
+        case 1:
+          runner.onSignal(Signal::marketSell(symbol, kOne, id));
+          sent[id] = symbol;
+          break;
+        case 2:
+        {
+          runner.onSignal(Signal::oco(symbol, Side::SELL, kPrice, kPrice, kOne, id));
+          const OrderId second = executor.ocos.back().order2.id;
+          sent[id] = sent[second] = working[id] = working[second] = symbol;
+          ids[rng() % ids.size()] = second;
+          break;
+        }
+        case 3:
+          runner.onSignal(Signal::cancel(id));
+          working.erase(id);
+          break;
+        default:
+        {
+          runner.onSignal(Signal::modify(id, Price::fromDouble(91.0), kOne));
+          const SymbolId expected = working.contains(id) ? working[id]
+                                    : sent.contains(id)  ? sent[id]
+                                                         : kNoSymbol;
+          ASSERT_EQ(executor.replacements.back().symbol, expected)
+              << "id " << id << ", seed " << seed << ", step " << step;
+          break;
+        }
+      }
+    }
+  }
 }
