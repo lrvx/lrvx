@@ -9,14 +9,15 @@
 
 #include "lrvx/run/trace_recorder.h"
 
+#include "../replay/staged_file.h"
 #include "lrvx/log/log.h"
 #include "lrvx/replay/binary_format_v1.h"
+#include "trace_files.h"
 
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -30,21 +31,6 @@ int64_t nowNs()
 {
   using namespace std::chrono;
   return duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
-}
-
-const char* recordKindName(RecordKind k)
-{
-  switch (k)
-  {
-    case RecordKind::Signal:
-      return "signals";
-    case RecordKind::OrderEvent:
-      return "orders";
-    case RecordKind::Fill:
-      return "fills";
-    default:
-      return "unknown";
-  }
 }
 
 void appendPadding(std::vector<uint8_t>& buf, size_t aligned_size)
@@ -99,17 +85,56 @@ std::string jsonEscape(std::string_view s)
 TraceRecorder::TraceRecorder(const std::string& path, TraceRecorderOptions options)
     : _root(path), _options(std::move(options))
 {
-  std::filesystem::create_directories(_root);
+  namespace fs = std::filesystem;
+  fs::create_directories(_root);
+  const auto prepare = [&](const char* name)
+  {
+    const auto file = fs::path(_root) / name;
+    const auto status = fs::symlink_status(file);
+    if (!fs::exists(status))
+    {
+      return;
+    }
+    if (!_options.overwrite)
+    {
+      throw std::runtime_error("trace recorder: trace already exists in " + _root +
+                               ". Choose a new directory or set overwrite=true.");
+    }
+    if (!fs::is_regular_file(status) && !fs::is_symlink(status))
+    {
+      throw std::runtime_error("trace recorder: cannot replace " + file.string());
+    }
+    fs::remove(file);
+  };
+  prepare("manifest.json");
+  for (const auto kind : detail::kSegmentKinds)
+  {
+    prepare(detail::segmentName(kind));
+  }
   if (_options.run_started_ns == 0)
   {
     _options.run_started_ns = nowNs();
   }
+  writeManifest();
 }
 
 void TraceRecorder::addTapeRef(TapeRef ref)
 {
   const std::scoped_lock lock(_mutex);
+  if (_closed)
+  {
+    throw std::runtime_error("trace recorder: addTapeRef after close");
+  }
   _options.tape_refs.push_back(std::move(ref));
+  try
+  {
+    writeManifest();
+  }
+  catch (...)
+  {
+    _options.tape_refs.pop_back();
+    throw;
+  }
 }
 
 void TraceRecorder::setRunEndedNs(int64_t ns)
@@ -149,12 +174,11 @@ TraceRecorder::SegmentWriter& TraceRecorder::openSegment(RecordKind kind)
   }
   if (*slot)
   {
+    requireWritten(**slot);
     return **slot;
   }
   auto seg = std::make_unique<SegmentWriter>();
-  std::ostringstream oss;
-  oss << recordKindName(kind) << "-000000.bin";
-  seg->filename = oss.str();
+  seg->filename = detail::segmentName(kind);
   std::filesystem::path full = std::filesystem::path(_root) / seg->filename;
   seg->stream.open(full, std::ios::binary | std::ios::trunc);
   if (!seg->stream)
@@ -169,6 +193,17 @@ TraceRecorder::SegmentWriter& TraceRecorder::openSegment(RecordKind kind)
   seg->stream.write(reinterpret_cast<const char*>(&placeholder), sizeof(placeholder));
   seg->size_bytes = sizeof(placeholder);
   *slot = std::move(seg);
+  try
+  {
+    writeManifest();
+  }
+  catch (...)
+  {
+    // The first record was lost. Report it on later writes and at close
+    // even if there is room for the manifest again by then.
+    (*slot)->lost_records = true;
+    throw;
+  }
   return **slot;
 }
 
@@ -211,6 +246,10 @@ void TraceRecorder::writeFrameBlob(SegmentWriter& seg, FrameType type,
   fh.flags = 0;
   seg.stream.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
   seg.stream.write(reinterpret_cast<const char*>(payload), size);
+  if (_options.flush_every != 0 && (seg.event_count + 1) % _options.flush_every == 0)
+  {
+    seg.stream.flush();
+  }
   seg.lost_records = seg.lost_records || !seg.stream;
   requireWritten(seg);
   seg.addRecord(sizeof(fh) + size, ts);
@@ -387,7 +426,12 @@ void TraceRecorder::finalizeSegment(SegmentWriter& seg)
 void TraceRecorder::writeManifest()
 {
   std::filesystem::path manifest_path = std::filesystem::path(_root) / "manifest.json";
-  std::ofstream out(manifest_path, std::ios::trunc);
+  lrvx::replay::detail::StagedFile file(manifest_path);
+  if (!file.isStaged())
+  {
+    throw std::runtime_error("trace recorder: cannot write manifest " + manifest_path.string());
+  }
+  std::ofstream out(file.path(), std::ios::trunc);
   if (!out)
   {
     throw std::runtime_error("trace recorder: cannot write manifest " + manifest_path.string());
@@ -441,7 +485,8 @@ void TraceRecorder::writeManifest()
   }
   out << "]\n}\n";
   out.close();
-  if (!out)
+  lrvx::replay::detail::StagedFile* const files[] = {&file};
+  if (!out || lrvx::replay::detail::placeAll(files))
   {
     throw std::runtime_error("trace recorder: cannot write manifest " + manifest_path.string());
   }

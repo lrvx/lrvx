@@ -1327,7 +1327,7 @@ TEST(SignalPath, ATraceThatCannotBeWrittenIsReportedOnce)
   for (const size_t reported : {4u, 5u})
   {
     path.setTraceRecorder(nullptr);
-    sameAddress.emplace((directory / "third").string(), run::TraceRecorderOptions{});
+    sameAddress.emplace((directory / "third").string(), run::TraceRecorderOptions{.overwrite = true});
     sameAddress->close();
     path.setTraceRecorder(std::shared_ptr<run::TraceRecorder>(std::shared_ptr<void>{}, &*sameAddress));
     sendThree();

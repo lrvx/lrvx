@@ -34,6 +34,8 @@ my-run.lrvxrun/
 
 `manifest.json` is the index. It carries strategy identity, the list of consumed tapes with content hashes, the run's wall-clock window, and per-segment metadata. Segments are independently parseable; the manifest is an index, not a requirement.
 
+The recorder writes the manifest when it creates the run, opens a new segment, adds a tape reference and closes the run. Each update uses a temporary file in the same directory and renames it into place. Counts, sizes and times are final only after close. If the manifest is absent, the reader looks for the three names above and leaves the strategy id and hash empty. A directory with none of the four files is an error.
+
 Per-type segment files mean a tool that only cares about, say, fills can read just the fills segment without paying for signal decoding.
 
 A directory named `*.floxrun`, the name traces recorded under FLOX carry, holds the same format. `TraceReader` opens a trace by directory path whatever its suffix, `lrvx tape view` accepts `.floxrun` alongside `.lrvxrun`, and bundle validation reads `expected.floxrun/` when a bundle has no `expected.lrvxrun/`.
@@ -51,6 +53,8 @@ The frame-header magic, CRC algorithm, and compressed-block header (when used) a
 
 A segment is a `RunSegmentHeader` followed by a stream of frames. Frames carry one record per the segment's record type. Compression is supported via the same `CompressedBlock` shape as `.lrvx`.
 
+A writer leaves the header's `event_count` at zero until it closes the segment. With a zero count, the reader reads complete frames through the end of the file, ignoring a partial final frame. A file shorter than the segment header has no records. A complete frame still has to pass its CRC and record checks. A nonzero count still requires every declared frame to be present.
+
 ### `RunSegmentHeader` (64 bytes, 8-byte aligned)
 
 | Offset | Size | Field | Notes |
@@ -62,7 +66,7 @@ A segment is a `RunSegmentHeader` followed by a stream of frames. Frames carry o
 | 8  | 8 | `created_ns` | Wall-clock nanoseconds when the segment was opened. |
 | 16 | 8 | `first_event_ns` | Earliest `run_ts_ns` in segment. |
 | 24 | 8 | `last_event_ns` | Latest `run_ts_ns` in segment. |
-| 32 | 4 | `event_count` | Total events written. |
+| 32 | 4 | `event_count` | Total events written. Zero marks an unfinished segment. |
 | 36 | 4 | `_pad0` | Zero. |
 | 40 | 8 | `index_offset` | Byte offset of the index trailer; `0` if absent. |
 | 48 | 1 | `compression` | `0` none, `1` LZ4. |
