@@ -161,6 +161,15 @@ class LadderBook
     return n < 0 ? nullptr : &nodes_[static_cast<size_t>(n)].order;
   }
 
+  // Give a resting order another clientOrderId. See MatchingBook::rename.
+  void rename(OrderId id, uint64_t clientOrderId) noexcept
+  {
+    if (const int32_t n = findSlot(id); n >= 0)
+    {
+      nodes_[static_cast<size_t>(n)].order.clientOrderId = clientOrderId;
+    }
+  }
+
   // In-place leaves reduction (keeps FIFO position). Caller guarantees
   // newLeaves <= current and > 0.
   bool reduce(OrderId id, Quantity newLeaves) noexcept

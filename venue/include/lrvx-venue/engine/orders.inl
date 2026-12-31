@@ -265,8 +265,8 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
   std::optional<OpenOrder> open;
   if (ro != nullptr)
   {
-    open = OpenOrder{ro->accountId, ro->side, ro->price,
-                     ro->leaves + ro->hidden, ro->cumQty, ro->reduceOnly};
+    open = OpenOrder{ro->accountId, ro->side, ro->price, ro->leaves + ro->hidden,
+                     ro->cumQty, ro->reduceOnly, ro->clientOrderId};
   }
   lastLook_.forEach(
       [&](const auto& h)
@@ -288,7 +288,8 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
                              maker ? h.price : h.takerPrice,
                              Quantity{},
                              filled,
-                             maker ? h.makerReduceOnly : h.takerReduceOnly};
+                             maker ? h.makerReduceOnly : h.takerReduceOnly,
+                             maker ? h.makerClientOrderId : h.takerClientOrderId};
           }
           else if (filled < open->filled)
           {
@@ -304,25 +305,43 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
   return open;
 }
 
+// The order a request means. A name an amend gave comes before the venue's own
+// number: the account chose it for this order, while an equal number is some
+// other order's, usually another account's. What no order of the account is
+// called is the number itself, so an order also answers to the ClOrdID it was
+// entered under after it has been given another.
 template <class Book>
-void MatchingEngine<Book>::onModify(const ModifyOrder& m)
+OrderId MatchingEngine<Book>::orderNamed(OrderId id, OrderRef idIs, uint64_t account) const
 {
+  const OrderId* named = idIs == OrderRef::ClientName ? names_.find(account, id) : nullptr;
+  return named != nullptr ? *named : id;
+}
+
+template <class Book>
+void MatchingEngine<Book>::onModify(ModifyOrder m)
+{
+  const uint64_t calledAs = m.idIs == OrderRef::ClientName ? m.id : 0;
+  m.id = orderNamed(m.id, m.idIs, m.accountId);
+  const auto refuseAs = [&](RejectReason r, uint64_t account)
+  {
+    sink_(CancelRejected{m.id, m.symbol, r, account, true, m.newClientOrderId, calledAs});
+  };
   if (m.symbol != cfg_.id)
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownSymbol, m.accountId, true});
+    refuseAs(RejectReason::UnknownSymbol, m.accountId);
     return;
   }
   if (admissionDenies(m.accountId, AdmissionDeny::DenyAmend))
   {
     credit_.countAdmissionReject();
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::AmendNotPermitted, m.accountId, true});
+    refuseAs(RejectReason::AmendNotPermitted, m.accountId);
     return;
   }
   // Ownership BEFORE any side effect: rejecting the order's holds is itself a
   // change to the owner's position, so a stranger must not get that far.
   if (ownershipRefused(m.id, m.accountId))
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::NotOrderOwner, m.accountId, true});
+    refuseAs(RejectReason::NotOrderOwner, m.accountId);
     return;
   }
   // The amend is DECIDED before anything is touched. Rejecting the order's
@@ -333,12 +352,12 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   const std::optional<OpenOrder> was = openOrder(m.id);
   if (!was)
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
+    refuseAs(RejectReason::UnknownOrder, m.accountId);
     return;
   }
   const uint64_t acct = was->accountId;
   const auto refuse = [&](RejectReason r)
-  { sink_(CancelRejected{m.id, m.symbol, r, acct, true}); };
+  { refuseAs(r, acct); };
   if (m.newQty.raw() <= 0)
   {
     refuse(RejectReason::InvalidQuantity);
@@ -406,6 +425,17 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
     return;
   }
 
+  // Before the band below, which halts the instrument: an amend sent twice is
+  // refused for its name and must not do that.
+  // A request that calls itself what it calls the order brings no name.
+  const bool renames = m.newClientOrderId != 0 && m.newClientOrderId != calledAs &&
+                       m.newClientOrderId != was->clientOrderId;
+  if (renames && nameTaken(acct, m.newClientOrderId))
+  {
+    refuse(RejectReason::DuplicateClientOrderId);
+    return;
+  }
+
   const bool trading = tradingStatus() == TradingStatus::Trading;
   int64_t luldLo = 0, luldHi = 0;
   const bool luldOn = trading && luldBand(luldLo, luldHi);
@@ -425,7 +455,7 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   const RestingOrder* cur = book_.find(m.id);
   if (cur == nullptr)  // the book had no room for the slice the hold gave back
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
+    refuseAs(RejectReason::UnknownOrder, m.accountId);
     return;
   }
 
@@ -435,10 +465,20 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   // earlier life, so this is added back onto every report the re-enter path
   // emits below.
   const Quantity curCumQty = cur->cumQty;
-  // An amend keeps the identifier the submitter gave the original order: the
-  // order is the same order, and the submitter is still reconciling against
-  // the name it chose.
+  // An amend that brings no name keeps the one the submitter gave the order:
+  // the order is the same order, and the submitter is still reconciling against
+  // the name it chose. One that brings a name takes it here, before anything is
+  // reported or matched: from now on the order goes by it, and if it does not
+  // live through the amend, forgetOrder() has it to forget.
   re.clientOrderId = cur->clientOrderId;
+  uint64_t nameBefore = 0;
+  if (renames)
+  {
+    nameBefore = cur->clientOrderId;
+    re.clientOrderId = m.newClientOrderId;
+    (void)clOrdIds_.duplicate(acct, m.newClientOrderId, now_.raw(), cfg_.clOrdIdWindowNs);
+    names_.rename(m.id, acct, m.newClientOrderId);
+  }
   // A modify re-enters matching as a fresh aggressor, so it must carry every
   // control the original order was admitted with. Rebuilding the order from
   // its price and size alone would silently drop them. post-only is the one
@@ -474,8 +514,12 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
     const int64_t before = cur->leaves.raw() + cur->hidden.raw();
     book_.reduceTotal(m.id, newLeaves);
     releaseReservationPro(m.id, before, newLeaves.raw());
+    if (renames)
+    {
+      book_.rename(m.id, re.clientOrderId);
+    }
     sink_(OrderModified{m.id, m.symbol, newPrice, newLeaves, true, acct, re.clientOrderId, curCumQty,
-                        book_.find(m.id)->leaves});
+                        book_.find(m.id)->leaves, nameBefore});
     return;
   }
 
@@ -510,14 +554,14 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
     MatchOutcome rests;
     rests.leaves = re.quantity;
     rests.residualRests = true;
-    finishAmend(re, curCumQty, rests);
+    finishAmend(re, curCumQty, nameBefore, rests);
     return;
   }
   const MatchOutcome out =
       matcher_.cross(re, book_, [this]()
                      { return ++tradeSeq_; }, emit_, curCumQty);
   stampFreshHolds();
-  finishAmend(re, curCumQty, out);
+  finishAmend(re, curCumQty, nameBefore, out);
   if (out.reject != RejectReason::None)
   {
     return;
@@ -537,7 +581,8 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
 // frozen and keeps its slot in the per-account open-order cap -- a phantom the
 // owner cannot cancel, because cancel answers UnknownOrder.
 template <class Book>
-void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore, const MatchOutcome& out)
+void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore, uint64_t nameBefore,
+                                       const MatchOutcome& out)
 {
   if (out.reject != RejectReason::None)
   {
@@ -593,26 +638,30 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
   // What the re-cross left in a last-look hold has not traded and is still the
   // owner's, like on every other report (engine::LastLook::onFill).
   sink_(OrderModified{re.id, re.symbol, re.price, out.leaves + lastLook_.heldQtyFor(re.id), false,
-                      re.accountId, re.clientOrderId, filled, shown});
+                      re.accountId, re.clientOrderId, filled, shown, nameBefore});
 }
 
 template <class Book>
-void MatchingEngine<Book>::onCancel(const CancelOrder& c)
+void MatchingEngine<Book>::onCancel(CancelOrder c)
 {
+  const uint64_t calledAs = c.idIs == OrderRef::ClientName ? c.id : 0;
+  c.id = orderNamed(c.id, c.idIs, c.accountId);
+  const auto refuse = [&](RejectReason r)
+  { sink_(CancelRejected{c.id, c.symbol, r, c.accountId, false, 0, calledAs}); };
   if (c.symbol != cfg_.id)
   {
-    sink_(CancelRejected{c.id, c.symbol, RejectReason::UnknownSymbol, c.accountId, false});
+    refuse(RejectReason::UnknownSymbol);
     return;
   }
   if (admissionDenies(c.accountId, AdmissionDeny::DenyCancel))
   {
     credit_.countAdmissionReject();
-    sink_(CancelRejected{c.id, c.symbol, RejectReason::CancelNotPermitted, c.accountId, false});
+    refuse(RejectReason::CancelNotPermitted);
     return;
   }
   if (ownershipRefused(c.id, c.accountId))
   {
-    sink_(CancelRejected{c.id, c.symbol, RejectReason::NotOrderOwner, c.accountId, false});
+    refuse(RejectReason::NotOrderOwner);
     return;
   }
   // Cancel-while-held: deterministically resolve (reject) the order's holds
@@ -632,7 +681,7 @@ void MatchingEngine<Book>::onCancel(const CancelOrder& c)
   }
   else if (!cancelPendingStop(c.id, CancelReason::UserRequested))
   {
-    sink_(CancelRejected{c.id, c.symbol, RejectReason::UnknownOrder, c.accountId, false});
+    refuse(RejectReason::UnknownOrder);
   }
 }
 

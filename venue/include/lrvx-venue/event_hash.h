@@ -84,6 +84,12 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
     h = mix(h, static_cast<uint64_t>(x->reason));
     h = mix(h, x->account);
     h = mix(h, x->wasReplace ? 1U : 0U);
+    // Only when the request named the order by a clientOrderId or brought one.
+    if (x->clientOrderId != 0 || x->origClientOrderId != 0)
+    {
+      h = mix(h, x->clientOrderId);
+      h = mix(h, x->origClientOrderId);
+    }
   }
   else if (const auto* x = std::get_if<Trade>(&e))
   {
@@ -174,6 +180,11 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
     {
       h = mix(h, 0xC20U);  // only for an order that hides a part
       h = mix(h, static_cast<uint64_t>(x->displayLeaves.raw()));
+    }
+    if (x->origClientOrderId != 0)
+    {
+      h = mix(h, 0xC21U);  // only when the amend changed the name
+      h = mix(h, x->origClientOrderId);
     }
   }
   else if (const auto* x = std::get_if<OrderTriggered>(&e))

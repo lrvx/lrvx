@@ -615,8 +615,8 @@ class LastLook
   // One RestoreHeld per open hold, id order -- the same traversal the hash
   // folds. `tracked` as above: the recorded live truth, so recovery does not
   // have to re-derive it.
-  template <class Tracked>
-  void writeSnapshot(Journal& out, int64_t ts, Tracked&& tracked) const
+  template <class Tracked, class Renamed>
+  void writeSnapshot(Journal& out, int64_t ts, Tracked&& tracked, Renamed&& renamed) const
   {
     for (uint64_t hid : sortedIds())
     {
@@ -627,6 +627,8 @@ class LastLook
       r.makerCumQtyAtHold = x.makerCumQtyAtHold;
       r.takerCumQtyAtHold = x.takerCumQtyAtHold;
       r.makerTracked = tracked(x.maker);
+      r.makerRenamed = renamed(x.maker);
+      r.takerRenamed = renamed(x.taker);
       r.refAtHoldRaw = x.refAtHoldRaw;
       out.append(InboundCommand{r}, ts);
     }

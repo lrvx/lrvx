@@ -179,12 +179,23 @@ struct NewOrder
   int64_t pegOffsetRaw{0};     // signed price offset from the peg reference (raw ticks)
 };
 
+// What the id of a cancel or an amend is. The zero is the venue's own number.
+// FIX names an order by the ClOrdID of the last request accepted on it
+// (OrigClOrdID, tag 41); the number it was entered under works there as well.
+enum class OrderRef : uint8_t
+{
+  VenueId = 0,
+  ClientName = 1,
+};
+
 struct CancelOrder
 {
   OrderId id{};
   SymbolId symbol{};
   uint8_t pad0_[4]{};  // explicit alignment padding
   uint64_t accountId{0};
+  OrderRef idIs{OrderRef::VenueId};
+  uint8_t pad1_[7]{};  // explicit alignment padding, tail
 };
 
 // What the quantity of an amend counts. FIX names the whole order, executed
@@ -210,6 +221,11 @@ struct ModifyOrder  // cancel/replace
   // there is no way to change it without a fresh order.
   Quantity newQty{};
   uint64_t accountId{0};
+  // The clientOrderId the order goes by once the amend is accepted. 0 keeps the
+  // one it has, which is what every protocol but FIX does.
+  uint64_t newClientOrderId{0};
+  OrderRef idIs{OrderRef::VenueId};
+  uint8_t pad1_[7]{};  // explicit alignment padding, tail
 };
 
 struct MassCancel  // cancel every order of an account, waiting stops included (MM cancel-all)
@@ -709,7 +725,8 @@ struct RestoreOrder  // one resting book order, applied straight to the TAIL of 
   bool lastLook{false};
   bool reduceOnly{false};
   bool postOnly{false};  // may never take, including after an amend
-  uint8_t pad1_[5]{};    // explicit alignment padding
+  bool renamed{false};   // an amend gave it the clientOrderId below (engine/order_names.h)
+  uint8_t pad1_[4]{};    // explicit alignment padding
   // The identifier the submitter gave the order. The resting record carries
   // it now (see RestingOrder), so this is the real value and not a placeholder
   // -- a restored order reports under the same name its submitter chose.
@@ -777,7 +794,11 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   // STP-cancel can legally remove a maker while its hold stays open -- the
   // write side records the live truth instead of re-deriving it.
   bool makerTracked{true};
-  uint8_t pad2_[5]{};  // explicit alignment padding
+  // Whether an amend gave the leg the clientOrderId below: a leg held out of
+  // the book whole has no RestoreOrder to say so.
+  bool makerRenamed{false};
+  bool takerRenamed{false};
+  uint8_t pad2_[3]{};  // explicit alignment padding
   // Reference when the hold was taken; the move that last look is about is
   // measured from here. Appended -- the record grows, and this module has not
   // shipped.
@@ -1247,6 +1268,9 @@ struct OrderModified
   // Displayed remaining, for the PUBLIC market-data feed: the peak of an iceberg,
   // and of any other order all that rests (see OrderExecuted::displayLeaves).
   Quantity displayLeaves{};
+  // The clientOrderId the order went by until this amend, when the amend
+  // changed it (FIX 41). 0 = the name is the one it had.
+  uint64_t origClientOrderId{0};
 };
 
 struct OrderTriggered  // a stop / take-profit activated and was injected into matching
@@ -1485,6 +1509,11 @@ struct CancelRejected
   RejectReason reason{};
   uint64_t account{0};
   bool wasReplace{false};  // false = cancel request, true = cancel/replace
+  // The clientOrderId the refused amend would have given the order (FIX 11),
+  // and the name the request used for the order (FIX 41). 0 = the request
+  // carried none and named the order by `id`.
+  uint64_t clientOrderId{0};
+  uint64_t origClientOrderId{0};
 };
 
 // A position was corrected by hand. Carries what it became, not only what

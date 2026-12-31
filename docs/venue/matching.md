@@ -496,6 +496,16 @@ that one, because `OrderQty` (38) counts executed quantity in FIX -- see
 bigger than what it has already executed has nothing left to work and is
 cancelled (`OrderCanceled`, `UserRequested`).
 
+`newClientOrderId` gives the order another name, and 0 leaves the one it has.
+From the moment the amend is accepted every report about the order carries the
+new name; its `OrderModified` carries the previous one too, in
+`origClientOrderId`. The name has to be free by the rule a new order's is (see
+[Client order id dedup](#client-order-id-dedup)), otherwise the amend is refused
+with `DuplicateClientOrderId` and the order keeps its name. The FIX gateway
+sends the `ClOrdID` of the replace here -- see
+[FIX quoting](fix-quoting.md#the-name-of-an-order-after-a-replace). The binary
+protocol and JSON do not rename.
+
 An amend that reprices the order or adds to it asks for what a new order asks
 for, and gets the same answer. It is refused while the instrument is halted,
 closed, paused or delisted; when the new price is off the tick, outside the
@@ -673,6 +683,7 @@ sink.
 | `engine::QuoteLadderLegs` | `engine/quote.h` | rung `i` of a ladder as the `Quote` it is: the ids from the ladder's id block, the rung's prices and sizes, and every flag the ladder carries | `onQuoteLadder`: the dedup slot the ladder consumes once, and the loop that walks the quote path per rung |
 | `engine::Integrity` | `engine/integrity.h` | the two refusals that must never happen -- a snapshot record in live traffic, a trade that could not settle -- counted and reported | the two published counters as delegates |
 | `ClOrdIdWindow` | `engine/clordid_window.h` | the per-account clientOrderId dedup index in two rotating generations, and the verdict on a resend | `clOrdIdDuplicate`, one line; the reject the verdict causes |
+| `OrderNames` | `engine/order_names.h` | the live orders an amend has renamed, and which order an account means by such a name | `orderNamed` and `nameTaken`: the venue's own number and the dedup window |
 | `StpState` | `engine/stp.h` | self-trade-prevention modes of resting orders, the scope two accounts are compared in, the verdict on a self-matching auction pair | `runAuction` executing that verdict: decrement or cancel |
 | `ExpiryBook` | `engine/expiry.h` | GTD deadlines, and which orders are due at a given sequencer time | `expireOrders`: the book, the stop book, the holds, the events |
 | `PegBook` | `engine/pegs.h` | peg specs, the order a reprice pass walks them in, the target price for a given market | `repeg`: cancel, re-price, re-reserve, re-add, report |
@@ -729,7 +740,8 @@ So the four checkpoint functions are calls and little else. `stateHash` and
 `writeSnapshot` are a list in file order -- `clearing_.hashFunding`,
 `credit_.hashAdmission`, `stp_.hashInto`, `pegs_.hashInto`,
 `lastLook_.hashInto`, `mmp_.hashInto`, `clOrdIds_.hashInto`, and their
-`write*` twins. `applySnapshotRecord` is a branch per record that hands it to
+`write*` twins. `names_.hashInto` is the one without a twin: a snapshot marks
+the renamed orders in their own records. `applySnapshotRecord` is a branch per record that hands it to
 whoever keeps that state (`applyComponentRestore` holds the ones that need
 nothing from the engine but a single check). `cloneForSnapshot` is one copy
 per component. Two facts a component cannot answer arrive as arguments rather
@@ -1030,7 +1042,8 @@ account** at the engine: a `NewOrder` whose `clientOrderId` was already seen by
 that account rejects with `DuplicateClientOrderId` and leaves the book
 untouched -- whether the original is still resting, filled, or canceled. That
 is what makes a client resend after an ambiguous disconnect safe.
-`clientOrderId == 0` means "not set" and is never deduplicated. Every report
+`clientOrderId == 0` means "not set" and is never deduplicated. A name an amend
+gives an order uses up the same index, so it can be given once. Every report
 about an order carries it back, including the cancels the venue decides on its
 own -- self-trade prevention in any of its modes, and a resting order pulled
 at fill time by a perp risk limit -- because those are usually the only word

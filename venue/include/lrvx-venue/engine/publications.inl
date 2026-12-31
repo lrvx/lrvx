@@ -135,11 +135,29 @@ void MatchingEngine<Book>::forgetOrder(OrderId id)
   {
     dropRecords(id);
   }
+  else
+  {
+    // A taker that last look holds whole is not tracked after a restore, and
+    // it can have been renamed.
+    forgetName(id);
+  }
+}
+
+// While a part of the order is held its owner can still call that part off, by
+// the name the order goes by. cleanupOrderIfDone() comes back for the name.
+template <class Book>
+void MatchingEngine<Book>::forgetName(OrderId id)
+{
+  if (names_.renamed(id) && !hasHoldsFor(id))
+  {
+    names_.forget(id);
+  }
 }
 
 // What the engine keeps about an order outside the book and the index above.
-// An order id is free again once its order is gone, so a deadline or an OCO
-// membership left behind would act on whatever order takes the id next.
+// An order id is free again once its order is gone, so a deadline, an OCO
+// membership or a name left behind would act on whatever order takes the id
+// next.
 template <class Book>
 void MatchingEngine<Book>::dropRecords(OrderId id)
 {
@@ -147,6 +165,7 @@ void MatchingEngine<Book>::dropRecords(OrderId id)
   oco_.unlink(id);
   pegs_.erase(id);
   stp_.forget(id);
+  forgetName(id);
 }
 
 // Free the reservation covering the quantity an order just lost. Any path

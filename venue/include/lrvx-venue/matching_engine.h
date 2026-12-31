@@ -17,6 +17,7 @@
 #include "lrvx-venue/engine/last_look.h"
 #include "lrvx-venue/engine/mmp.h"
 #include "lrvx-venue/engine/oco.h"
+#include "lrvx-venue/engine/order_names.h"
 #include "lrvx-venue/engine/pegs.h"
 #include "lrvx-venue/engine/publications.h"
 #include "lrvx-venue/engine/quote.h"
@@ -324,6 +325,7 @@ class MatchingEngine
                           int64_t makerPosDeltaRaw = 0, int64_t takerPosDeltaRaw = 0) const;
 
   bool clOrdIdDuplicate(uint64_t account, uint64_t clOrdId);
+  bool nameTaken(uint64_t account, uint64_t name);
   void onNew(NewOrder o, bool clOrdIdChecked = false);
   bool luldBand(int64_t& loRaw, int64_t& hiRaw) const;
   static bool beyondLuld(Side side, Price p, int64_t loRaw, int64_t hiRaw);
@@ -353,11 +355,14 @@ class MatchingEngine
     Quantity remaining{};
     Quantity filled{};
     bool reduceOnly{false};
+    uint64_t clientOrderId{0};
   };
   std::optional<OpenOrder> openOrder(OrderId id) const;
-  void onModify(const ModifyOrder& m);
-  void finishAmend(const NewOrder& re, Quantity filledBefore, const MatchOutcome& out);
-  void onCancel(const CancelOrder& c);
+  OrderId orderNamed(OrderId id, OrderRef idIs, uint64_t account) const;
+  void onModify(ModifyOrder m);
+  void finishAmend(const NewOrder& re, Quantity filledBefore, uint64_t nameBefore,
+                   const MatchOutcome& out);
+  void onCancel(CancelOrder c);
   bool ownershipRefused(OrderId id, uint64_t actor) const;
 
   // ---- per-account resting-order tracking (mass-cancel / MMP) ----
@@ -373,6 +378,7 @@ class MatchingEngine
   void cancelAllForAccount(uint64_t account, CancelReason reason = CancelReason::UserRequested);
   bool cancelPendingStop(OrderId id, CancelReason reason);
   void dropRecords(OrderId id);
+  void forgetName(OrderId id);
   void onMassCancel(const MassCancel& mc);
 
   // ---- two-sided market-maker quote (replace prior bid/ask) ----
@@ -594,6 +600,9 @@ class MatchingEngine
   // clientOrderId dedup index, per account, in two rotating generations (see
   // engine/clordid_window.h). Rebuilt naturally by journal replay.
   ClOrdIdWindow clOrdIds_;
+
+  // Live orders an amend has renamed (see engine/order_names.h).
+  OrderNames names_;
 
   // The two refusals that are not supposed to happen: snapshot-only records
   // seen on the live submit path, and trades left unsettled rather than

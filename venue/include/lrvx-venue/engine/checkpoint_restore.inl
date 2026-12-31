@@ -256,6 +256,10 @@ bool MatchingEngine<Book>::applyRestoreOrder(const RestoreOrder& r)
     return false;
   }
   trackResting(r.id, r.accountId, STPMode::None);  // set by the RestoreOrderStp that follows
+  if (r.renamed)
+  {
+    names_.rename(r.id, r.accountId, r.clientOrderId);
+  }
   if (static_cast<bool>(r.expiryNs))
   {
     expiry_.set(r.id, r.expiryNs);
@@ -331,6 +335,14 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
   if (r.makerTracked)
   {
     trackResting(h.maker, h.makerAccount, stpOf(h.maker));
+  }
+  if (r.makerRenamed)
+  {
+    names_.rename(h.maker, h.makerAccount, h.makerClientOrderId);
+  }
+  if (r.takerRenamed)
+  {
+    names_.rename(h.taker, h.takerAccount, h.takerClientOrderId);
   }
   return true;
 }

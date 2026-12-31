@@ -65,6 +65,15 @@ class MatchingBook
     return it == index_.end() ? nullptr : &*it->second.pos;
   }
 
+  // Give a resting order another clientOrderId, keeping FIFO position.
+  void rename(OrderId id, uint64_t clientOrderId)
+  {
+    if (auto it = index_.find(id); it != index_.end())
+    {
+      it->second.pos->clientOrderId = clientOrderId;
+    }
+  }
+
   // In-place leaves reduction (keeps FIFO position). Caller guarantees
   // newLeaves <= current and > 0.
   bool reduce(OrderId id, Quantity newLeaves)

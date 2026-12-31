@@ -442,7 +442,23 @@ FillLimit MatchingEngine<Book>::pairFillLimit(uint64_t makerAcct, Side makerSide
 template <class Book>
 bool MatchingEngine<Book>::clOrdIdDuplicate(uint64_t account, uint64_t clOrdId)
 {
-  return clOrdIds_.duplicate(account, clOrdId, now_.raw(), cfg_.clOrdIdWindowNs);
+  // A name an order still goes by outlives the window.
+  return names_.find(account, clOrdId) != nullptr ||
+         clOrdIds_.duplicate(account, clOrdId, now_.raw(), cfg_.clOrdIdWindowNs);
+}
+
+// Whether an amend of `account` may not give its order this name. As for a new
+// order, plus the ids of the account's own live orders: a request names an
+// order by either, so one number must not mean two of them.
+template <class Book>
+bool MatchingEngine<Book>::nameTaken(uint64_t account, uint64_t name)
+{
+  const uint64_t* owner = pub_.trackedOwner(name);
+  return names_.find(account, name) != nullptr ||
+         clOrdIds_.used(account, name, now_.raw(), cfg_.clOrdIdWindowNs) ||
+         (owner != nullptr && *owner == account) ||
+         (stops_.contains(name) && stops_.accountOf(name) == account) ||
+         heldTakerAccount(name) == account;
 }
 
 // `clOrdIdChecked` is true only for the two calls onQuote makes on behalf
