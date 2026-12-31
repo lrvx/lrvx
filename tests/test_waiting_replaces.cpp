@@ -133,17 +133,10 @@ TEST(WaitingReplaces, WhatTheOrderTradesCountsForEveryReplaceOfAChain)
     sim.at(120).print(100.0, 6.0);
     EXPECT_EQ(sim.take(), (Trail{"PARTIALLY_FILLED 10 6@100 maker"}));
 
-    // Sent together with a latency, the second reaches the venue before the
-    // first has made an order 1004 there.
-    const bool refused = !how.firstOnItsWay && how.latency > 0;
-    EXPECT_EQ(passTheOutage(sim),
-              refused ? (Trail{"REPLACE_REJECTED 1004 unknown_order", "REPLACED 10->1004"})
-                      : (Trail{"REPLACED 10->1004", "REPLACED 1004->1005"}));
-    const OrderId last = refused ? FIRST : SECOND;
-    EXPECT_EQ(sim.left(last), 4.0);
+    EXPECT_EQ(passTheOutage(sim), (Trail{"REPLACED 10->1004", "REPLACED 1004->1005"}));
+    EXPECT_EQ(sim.left(SECOND), 4.0);
     sim.at(300).print(97.0, 50.0);
-    EXPECT_EQ(sim.take(), (Trail{"FILLED " + std::to_string(last) + " 4@" +
-                                 (refused ? "98" : "97") + " maker"}));
+    EXPECT_EQ(sim.take(), (Trail{"FILLED 1005 4@97 maker"}));
     EXPECT_EQ(soldBy(sim, {ORDER, FIRST, SECOND}), 10.0); });
 }
 

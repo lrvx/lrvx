@@ -283,6 +283,25 @@ void SimulatedExecutor::emitReplacement(OrderEventStatus status, const Order& ol
   tell(ev);
 }
 
+void SimulatedExecutor::emitAhead(OrderEventStatus status, const PendingReplace& coming,
+                                  const Order& newOrder)
+{
+  if (!_callback)
+  {
+    return;
+  }
+  OrderEvent ev;
+  ev.status = status;
+  ev.order = coming.newOrder;
+  ev.newOrder = newOrder;
+  ev.exchangeTsNs = _clock.nowNs();
+  if (const HeldId* origin = _heldIds.find(originOf(coming)))
+  {
+    ev.timestamps = origin->timestamps;
+  }
+  tell(ev);
+}
+
 void SimulatedExecutor::emitReplaceRejected(const Order& order, const Order& newOrder,
                                             const char* reason)
 {
@@ -1528,24 +1547,12 @@ void SimulatedExecutor::sendCancel(OrderId orderId, bool counted)
   cancel.seq = ++_requestSeq;
   _pendingCancels.push_back(cancel);
   _firstDueNs = std::min(_firstDueNs, cancel.ackAtNs);
-  if (live != nullptr)
+  if (coming != nullptr)
   {
-    emitEvent(OrderEventStatus::PENDING_CANCEL, *live);
+    emitAhead(OrderEventStatus::PENDING_CANCEL, *coming);
     return;
   }
-  if (_callback)
-  {
-    // The id is not taken until the replacement is there.
-    OrderEvent ev;
-    ev.status = OrderEventStatus::PENDING_CANCEL;
-    ev.order = coming->newOrder;
-    ev.exchangeTsNs = _clock.nowNs();
-    if (const HeldId* replaced = _heldIds.find(coming->orderId))
-    {
-      ev.timestamps = replaced->timestamps;
-    }
-    tell(ev);
-  }
+  emitEvent(OrderEventStatus::PENDING_CANCEL, *live);
 }
 
 void SimulatedExecutor::cancelAllOrders(SymbolId symbol)
@@ -1758,13 +1765,19 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
                                     Quantity filledSince, std::optional<int64_t> sentOnBarNs)
 {
   // The order rests in the book, still waits on its trigger, or is on its way
-  // to the venue. Anything else -- an id never seen, an order already filled
-  // or cancelled -- is refused, so the caller hears that nothing changed.
+  // to the venue, by itself or with a replacement. Anything else -- an id never
+  // seen, an order already filled or cancelled -- is refused, so the caller
+  // hears that nothing changed.
   const PendingSubmission* inFlight = findInFlight(oldOrderId);
   const Order* live = findWorkingOrder(oldOrderId);
   if (live == nullptr && inFlight != nullptr)
   {
     live = &inFlight->order;
+  }
+  const PendingReplace* coming = live == nullptr ? findComing(oldOrderId) : nullptr;
+  if (coming != nullptr)
+  {
+    live = &coming->newOrder;
   }
   if (live == nullptr)
   {
@@ -1772,7 +1785,9 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
     return;
   }
   const bool untriggered =
-      findPendingOrder(oldOrderId) == nullptr && isConditionalOrder(live->type);
+      coming != nullptr
+          ? coming->bringsUntriggered
+          : findPendingOrder(oldOrderId) == nullptr && isConditionalOrder(live->type);
   // A stop stays a stop: its trigger bookkeeping follows its type.
   if (untriggered && newOrder.type != live->type)
   {
@@ -1784,20 +1799,28 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
       !_rateLimit.tryConsume(RateLimitPolicy::ActionKind::Replace,
                              _clock.nowNs().raw()))
   {
+    if (coming != nullptr)
+    {
+      emitRefused(OrderEventStatus::REJECTED_RATE_LIMIT, *live, "");
+      return;
+    }
     emitEvent(OrderEventStatus::REJECTED_RATE_LIMIT, *live);
     return;
   }
 
+  const bool becomesConditional =
+      isConditionalOrder(newOrder.type) && newOrder.type != live->type;
   PendingReplace replace{.orderId = oldOrderId,
                          .newOrder = newOrder,
                          .untriggered = untriggered,
+                         .bringsUntriggered = untriggered || becomesConditional,
                          .filledSince = filledSince,
                          .sentOnBarNs = sentOnBarNs};
   const int64_t ackNs = sampleAck(_replaceAckDist);
   // Inside a next-event window the change of an order in the book waits like a
   // submit does. One that waits on its trigger meets no price before that event.
   const bool waitsForEvent = _nextEventDepth > 0 && !untriggered;
-  if (ackNs <= 0 && inFlight == nullptr && !waitsForEvent)
+  if (ackNs <= 0 && inFlight == nullptr && coming == nullptr && !waitsForEvent)
   {
     applyReplace(replace, /*acknowledged=*/false);
     return;
@@ -1806,14 +1829,28 @@ void SimulatedExecutor::sendReplace(OrderId oldOrderId, const Order& newOrder,
   // in the race window.
   replace.ackAtNs = _clock.nowNs().raw() + ackNs;
   replace.forNextEvent = ackNs <= 0 && waitsForEvent;
+  const auto follow = [&](const auto& first)
+  {
+    replace.ackAtNs = std::max(replace.ackAtNs, first.ackAtNs);
+    replace.forNextEvent = ackNs <= 0 && first.forNextEvent;
+  };
   if (inFlight != nullptr)
   {
-    replace.ackAtNs = std::max(replace.ackAtNs, inFlight->ackAtNs);
-    replace.forNextEvent = ackNs <= 0 && inFlight->forNextEvent;
+    follow(*inFlight);
+  }
+  if (coming != nullptr)
+  {
+    follow(*coming);
+    replace.comesWith = coming->seq;
   }
   replace.seq = ++_requestSeq;
   _pendingReplaces.push_back(replace);
   _firstDueNs = std::min(_firstDueNs, replace.ackAtNs);
+  if (coming != nullptr)
+  {
+    emitAhead(OrderEventStatus::REPLACE_SUBMITTED, *coming, newOrder);
+    return;
+  }
   emitReplacement(OrderEventStatus::REPLACE_SUBMITTED, *live, newOrder);
 }
 
@@ -1864,13 +1901,18 @@ void SimulatedExecutor::applyReplace(PendingReplace& replace, bool acknowledged)
       return;
     }
     // What waited for the order it brings is about that order from here on.
-    for (PendingCancel& cancel : _pendingCancels)
+    const auto settle = [&](auto& requests)
     {
-      if (cancel.comesWith == replace.seq)
+      for (auto& request : requests)
       {
-        cancel.comesWith = 0;
+        if (request.comesWith == replace.seq)
+        {
+          request.comesWith = 0;
+        }
       }
-    }
+    };
+    settle(_pendingCancels);
+    settle(_pendingReplaces);
   }
 
   const Order old = *live;
@@ -2023,10 +2065,10 @@ bool SimulatedExecutor::awaitsBar(OrderId orderId) const
 
 void SimulatedExecutor::dropRequestsAbout(OrderId orderId)
 {
-  std::erase_if(_pendingCancels, [&](const PendingCancel& cancel)
-                { return cancel.isAbout(orderId); });
-  std::erase_if(_pendingReplaces, [&](const PendingReplace& replace)
-                { return replace.orderId == orderId; });
+  const auto isAboutIt = [&](const auto& request)
+  { return request.isAbout(orderId); };
+  std::erase_if(_pendingCancels, isAboutIt);
+  std::erase_if(_pendingReplaces, isAboutIt);
 }
 
 void SimulatedExecutor::renameOrder(OrderId from, OrderId to)
@@ -2049,17 +2091,18 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to)
   _queueTracker.renameOrder(from, to);
   const auto rename = [&](OrderId& id)
   { id = id == from ? to : id; };
-  for (PendingCancel& cancel : _pendingCancels)
+  const auto renameIn = [&](auto& requests)
   {
-    if (cancel.isAbout(from))
+    for (auto& request : requests)
     {
-      cancel.orderId = to;
+      if (request.isAbout(from))
+      {
+        request.orderId = to;
+      }
     }
-  }
-  for (PendingReplace& replace : _pendingReplaces)
-  {
-    rename(replace.orderId);
-  }
+  };
+  renameIn(_pendingCancels);
+  renameIn(_pendingReplaces);
   for (BufferedRequest& held : _outageBuffer)
   {
     rename(held.oldOrderId);
@@ -2206,6 +2249,14 @@ const SimulatedExecutor::PendingSubmission* SimulatedExecutor::findInFlight(Orde
 
 const SimulatedExecutor::PendingReplace* SimulatedExecutor::findComing(OrderId orderId) const
 {
+  // The one accepted last is applied first.
+  for (const PendingReplace* accepted : _acceptedReplaces | std::views::reverse)
+  {
+    if (accepted->newOrder.id == orderId && accepted->orderId != orderId)
+    {
+      return accepted;
+    }
+  }
   const PendingReplace* first = nullptr;
   for (const PendingReplace& replace : _pendingReplaces)
   {
@@ -2216,6 +2267,41 @@ const SimulatedExecutor::PendingReplace* SimulatedExecutor::findComing(OrderId o
     }
   }
   return first;
+}
+
+const SimulatedExecutor::PendingReplace* SimulatedExecutor::findReplace(uint64_t seq) const
+{
+  const auto pending = std::ranges::lower_bound(_pendingReplaces, seq, {}, &PendingReplace::seq);
+  if (pending != _pendingReplaces.end() && pending->seq == seq)
+  {
+    return &*pending;
+  }
+  const auto accepted = std::ranges::find(_acceptedReplaces, seq, &PendingReplace::seq);
+  return accepted != _acceptedReplaces.end() ? *accepted : nullptr;
+}
+
+OrderId SimulatedExecutor::originOf(const PendingReplace& replace) const
+{
+  const PendingReplace* first = &replace;
+  while (first != nullptr && first->comesWith != 0)
+  {
+    first = findReplace(first->comesWith);
+  }
+  return first != nullptr ? first->orderId : 0;
+}
+
+OrderId SimulatedExecutor::originOf(OrderId orderId, size_t before) const
+{
+  for (size_t i = before; i > 0 && !isTaken(orderId); --i)
+  {
+    const BufferedRequest& held = _outageBuffer[i - 1];
+    if (held.action == BufferedAction::REPLACE && held.order.id == orderId)
+    {
+      orderId = held.oldOrderId;
+    }
+  }
+  const PendingReplace* coming = isTaken(orderId) ? nullptr : findComing(orderId);
+  return coming != nullptr ? originOf(*coming) : orderId;
 }
 
 void SimulatedExecutor::carryOutDue(int64_t untilNs)
@@ -2362,28 +2448,24 @@ int64_t SimulatedExecutor::listDue(int64_t untilNs, bool beforeEvent,
     return (inFlight != nullptr && submissionWaits(*inFlight)) ||
            (!_bookLosses.empty() &&
             std::ranges::any_of(_pendingReplaces, [&](const PendingReplace& earlier)
-                                { return earlier.orderId == ack.orderId &&
+                                { return earlier.isAbout(ack.orderId) &&
                                          place(earlier) < place(ack) && waitsForBook(earlier); }));
   };
-  for (const PendingReplace& replace : _pendingReplaces)
-  {
-    list(replace, isDue(replace) && !waitsForBook(replace) && !waitsBehind(replace));
-  }
   // And none overtakes the replacement that brings its order.
-  const auto isStillComing = [&](const PendingCancel& cancel)
+  const auto isStillComing = [&](const auto& ack)
   {
-    if (cancel.comesWith == 0)
+    if (ack.comesWith == 0)
     {
       return false;
     }
-    const auto coming = std::ranges::lower_bound(_pendingReplaces, cancel.comesWith, {},
-                                                 &PendingReplace::seq);
-    if (coming != _pendingReplaces.end() && coming->seq == cancel.comesWith)
-    {
-      return !std::ranges::contains(due, place(*coming));
-    }
-    return std::ranges::contains(_acceptedReplaces, cancel.comesWith, &PendingReplace::seq);
+    const PendingReplace* coming = findReplace(ack.comesWith);
+    return coming != nullptr && !std::ranges::contains(due, place(*coming));
   };
+  for (const PendingReplace& replace : _pendingReplaces)
+  {
+    list(replace, isDue(replace) && !waitsForBook(replace) && !waitsBehind(replace) &&
+                      !isStillComing(replace));
+  }
   for (const PendingCancel& cancel : _pendingCancels)
   {
     list(cancel, isDue(cancel) && !waitsBehind(cancel) && !isStillComing(cancel));
@@ -2440,6 +2522,12 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
     }
     else if (auto replace = take(_pendingReplaces))
     {
+      if (replace->comesWith != 0)
+      {
+        emitReplaceRejected(underId(replace->orderId, replace->newOrder), replace->newOrder,
+                            kRejectUnknownOrder);
+        continue;
+      }
       replace->ackAtNs = arrivedNs(*replace, replace->newOrder.symbol);
       applyReplace(*replace, /*acknowledged=*/true);
     }
@@ -2820,39 +2908,26 @@ void SimulatedExecutor::abandonBracketFill(const BracketRole& role)
   }
 }
 
-template <typename Work>
-void SimulatedExecutor::forEachReplaceOf(OrderId orderId, Work&& work)
+void SimulatedExecutor::forEachReplaceOf(OrderId orderId, const auto& work)
 {
-  std::vector<OrderId> brought;
-  const auto visit = [&](Order& newOrder, Quantity& filledSince)
+  const auto visit = [&](PendingReplace& replace)
   {
-    work(newOrder, filledSince);
-    // Only a held replace can name an id that no order has yet.
-    if (!_outageBuffer.empty() && !isTaken(newOrder.id))
+    if (originOf(replace) == orderId)
     {
-      brought.push_back(newOrder.id);
+      work(replace.newOrder, replace.filledSince);
     }
   };
-  for (PendingReplace& pending : _pendingReplaces)
-  {
-    if (pending.orderId == orderId)
-    {
-      visit(pending.newOrder, pending.filledSince);
-    }
-  }
+  std::ranges::for_each(_pendingReplaces, visit);
   for (PendingReplace* accepted : _acceptedReplaces)
   {
-    if (accepted->orderId == orderId)
-    {
-      visit(accepted->newOrder, accepted->filledSince);
-    }
+    visit(*accepted);
   }
-  for (BufferedRequest& held : _outageBuffer)
+  for (size_t i = 0; i < _outageBuffer.size(); ++i)
   {
-    if (held.action == BufferedAction::REPLACE &&
-        (held.oldOrderId == orderId || std::ranges::contains(brought, held.oldOrderId)))
+    BufferedRequest& held = _outageBuffer[i];
+    if (held.action == BufferedAction::REPLACE && originOf(held.oldOrderId, i) == orderId)
     {
-      visit(held.order, held.filledSince);
+      work(held.order, held.filledSince);
     }
   }
 }
@@ -3776,7 +3851,7 @@ std::optional<Order> SimulatedExecutor::orderAsRequested(OrderId orderId) const
   std::pair<int64_t, uint64_t> lastAck{std::numeric_limits<int64_t>::min(), 0};
   for (const PendingReplace& pending : _pendingReplaces)
   {
-    if (pending.orderId == orderId && pending.newOrder.id == orderId &&
+    if (pending.isAbout(orderId) && pending.newOrder.id == orderId &&
         std::pair{pending.ackAtNs, pending.seq} >= lastAck)
     {
       lastAck = {pending.ackAtNs, pending.seq};
@@ -4454,7 +4529,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
                 { return cancel.isAbout(filled.id) && (lateCancels.push_back(cancel), true); });
   std::vector<PendingReplace> lateReplaces;
   std::erase_if(_pendingReplaces, [&](const PendingReplace& replace)
-                { return replace.orderId == filled.id && (lateReplaces.push_back(replace), true); });
+                { return replace.isAbout(filled.id) && (lateReplaces.push_back(replace), true); });
   const std::optional<uint64_t> pair = _compositeLogic.leavePair(filled.id);
   size_t eventsLeft = 1 + lateCancels.size() + lateReplaces.size();
   const auto send = [&](const OrderEvent& event)

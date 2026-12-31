@@ -20,8 +20,9 @@ If the original order fills before the ack arrives:
 
 A replace is also refused, with or without an ack delay, when:
 
-- it names no live order -- an id never sent, or an order already
-  filled or cancelled: reject_reason "unknown_order"
+- it names no live order -- an id never sent, an order already filled or
+  cancelled, or one whose replacement did not come into force:
+  reject_reason "unknown_order"
 - its price or trigger is off the symbol's tick: "price_off_tick" /
   "trigger_off_tick"
 - its quantity is off the symbol's declared lot: "quantity_off_lot"
@@ -60,12 +61,16 @@ once and the outcome after the order's own ACCEPTED. The same holds for a
 request sent from the callback of the order's SUBMITTED, ACCEPTED or
 TRIGGERED event.
 
-The order a replacement brings under a new id can be cancelled by that id
-as soon as the replacement is sent. PENDING_CANCEL names the new id at
-once, and the cancel takes effect after REPLACED. If the replacement is
-refused, its REPLACE_REJECTED answers the cancel as well, and the
-original order works on. If the original ends in the meantime, the cancel
-is dropped with the replacement.
+The order a replacement brings under a new id can be cancelled and
+replaced by that id as soon as the replacement is sent. PENDING_CANCEL
+or REPLACE_SUBMITTED names the new id at once, and the request takes
+effect after REPLACED. What fills in the meantime counts against every
+replacement on its way.
+
+If the first replacement does not come into force, because it is refused
+or the original has ended, a second one that names its id gets
+REPLACE_REJECTED with reason "unknown_order" when its own ack is due. A
+cancel gets no event of its own. An original that has not ended works on.
 
 Acks of all kinds, submit, cancel and replace, arrive in the order of
 their deadlines, and in the order of the requests when the deadlines are

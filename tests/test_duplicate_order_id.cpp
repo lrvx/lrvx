@@ -1854,9 +1854,9 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
     std::map<OrderId, std::deque<int>> waiting;
     std::map<OrderId, int> cancelled;
     int allCancelled = 0;
-    // The replacements on their way to another id, by the clientOrderId of
-    // each, and the ones whose id a cancel named meanwhile.
-    std::map<uint64_t, OrderId> coming;
+    // The replacements on their way, by the clientOrderId of each, and the ones
+    // whose id a cancel named while no order had it.
+    std::map<uint64_t, Order> coming;
     std::set<uint64_t> mayEnd;
     std::set<uint64_t> mustEnd;
     uint64_t replacements = 0;
@@ -1865,7 +1865,7 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
     int budget = 0;
     int cancelAlls = 0;
 
-    const auto act = [&]
+    const auto act = [&](bool inEvent)
     {
       OrderId id = 1 + pick(static_cast<int>(kIds));
       const OrderId other = 1 + pick(static_cast<int>(kIds));
@@ -1879,15 +1879,18 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
       }
       else if (action < 8)
       {
-        if (const std::optional<Order> old = sim.exec.orderAsRequested(id))
+        std::optional<Order> old = sim.exec.orderAsRequested(id);
+        if (!old && !coming.empty() && pick(2) == 0)
+        {
+          old = coming.rbegin()->second;
+          id = old->id;
+        }
+        if (old)
         {
           Order next = limit(pick(2) == 0 ? id : other, old->side, 1.0 + pick(4),
                              old->side == Side::BUY ? 96.0 + pick(5) : 101.0 + pick(5));
           next.clientOrderId = ++replacements;
-          if (next.id != id)
-          {
-            coming.emplace(next.clientOrderId, next.id);
-          }
+          coming.emplace(next.clientOrderId, next);
           sim.exec.replaceOrder(id, next);
         }
       }
@@ -1895,27 +1898,30 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
       {
         if (!coming.empty() && pick(2) == 0)
         {
-          id = coming.rbegin()->second;
+          id = coming.rbegin()->second.id;
         }
-        if (const auto it = live.find(id); it != live.end())
+        std::vector<uint64_t> named;
+        for (const auto& [replacement, order] : coming)
+        {
+          if (order.id == id)
+          {
+            named.push_back(replacement);
+          }
+        }
+        const auto it = live.find(id);
+        if (it != live.end())
         {
           asked.insert(it->second);
         }
-        else
+        // A cancel from inside an event may go out after the order that had the
+        // id has ended.
+        if (it == live.end() || inEvent)
         {
-          std::vector<uint64_t> named;
-          for (const auto& [replacement, newId] : coming)
-          {
-            if (newId == id)
-            {
-              named.push_back(replacement);
-            }
-          }
           mayEnd.insert(named.begin(), named.end());
-          if (named.size() == 1 && waiting[id].empty())
-          {
-            mustEnd.insert(named.front());
-          }
+        }
+        if (it == live.end() && named.size() == 1 && waiting[id].empty())
+        {
+          mustEnd.insert(named.front());
         }
         cancelled[id] = ++requests;
         sim.exec.cancelOrder(id);
@@ -2003,7 +2009,7 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
       {
         --budget;
         askedInEvents += cancelAlls > 0;
-        act();
+        act(/*inEvent=*/true);
       }
     };
 
@@ -2032,7 +2038,7 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
         sim.book(100.0, 101.0);
       }
       check();
-      act();
+      act(/*inEvent=*/false);
     }
     budget = 0;
     now = std::max(now, upAgain) + kSettled;
@@ -2047,5 +2053,5 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
   }
   EXPECT_GT(askedInEvents, 1000u);
   EXPECT_GT(movedWhileAsked, 100u);
-  EXPECT_GT(cancelledAhead, 200u);
+  EXPECT_GT(cancelledAhead, 100u);
 }

@@ -3075,13 +3075,6 @@ struct Waiting
   bool firstOnItsWay;
   bool cancels;
   int64_t latency;
-
-  // Sent together after the outage, the second reaches the venue before the
-  // first has made an order 1004 there, and is refused.
-  bool secondIsRefused() const { return chained && !firstOnItsWay && latency > 0; }
-  OrderId last() const { return secondIsRefused() ? FIRST : SECOND; }
-  // The price of the last one, where it rests alone.
-  double lastPrice() const { return secondIsRefused() ? 87.75 : 87.5; }
 };
 
 void forEveryWait(const std::function<void(Desk&, const Waiting&)>& test)
@@ -3133,17 +3126,15 @@ void replaceTwice(Desk& desk, OrderId exit, const Waiting& how, double qty = 10.
 void lowBook(Desk& desk) { desk.levels({{87.0, 50.0}}, {{101.0, 50.0}, {120.0, 50.0}}); }
 
 // Market data for the outage to end and the replaces to arrive.
-void passTheOutage(Desk& desk, OrderId exit, const Waiting& how)
+void passTheOutage(Desk& desk, OrderId exit)
 {
   for (const int64_t ns : {155, 200, 230, 260})
   {
     lowBook(desk.at(ns));
   }
   const Trail trail = without(desk.take(), {"REPLACE_SUBMITTED", "REPLACE_ACCEPTED"});
-  const std::string first = "REPLACED " + std::to_string(exit) + "->1004";
-  EXPECT_EQ(trail, how.secondIsRefused() ? (Trail{"REPLACE_REJECTED 1004 unknown_order", first})
-                                         : (Trail{first, "REPLACED 1004->1005"}));
-  EXPECT_EQ(desk.listed(FIRST), how.secondIsRefused());
+  EXPECT_EQ(trail, (Trail{"REPLACED " + std::to_string(exit) + "->1004", "REPLACED 1004->1005"}));
+  EXPECT_FALSE(desk.listed(FIRST));
 }
 }  // namespace
 
@@ -3165,14 +3156,12 @@ TEST(BracketExitReplacesInOutage, EveryOneIsCutByWhatEitherExitSells)
                      "PARTIALLY_FILLED 11 3@89 taker"}));
     EXPECT_EQ(desk.position(), 3.0);
 
-    passTheOutage(desk, TARGET, how);
-    EXPECT_EQ(desk.leftOf(how.last()), 3.0);
+    passTheOutage(desk, TARGET);
+    EXPECT_EQ(desk.leftOf(SECOND), 3.0);
     EXPECT_EQ(desk.leftOf(STOP), 3.0);
-    desk.at(270).lift(how.lastPrice(), 50.0);
+    desk.at(270).lift(87.5, 50.0);
     EXPECT_EQ(without(desk.take(), {"REJECTED"}),
-              (Trail{"FILLED " + std::to_string(how.last()) + " 3@" +
-                         (how.secondIsRefused() ? "87.75" : "87.5") + " maker",
-                     "CANCELED 11"}));
+              (Trail{"FILLED 1005 3@87.5 maker", "CANCELED 11"}));
     expectOverAndPlain(desk, "tp_filled", 0.0); });
 }
 
@@ -3195,11 +3184,11 @@ TEST(BracketExitReplacesInOutage, EveryOneFollowsEachExitOnItsOwn)
         EXPECT_EQ(desk.filled(seller), 4.0);
         desk.take();
 
-        passTheOutage(desk, replaced, how);
-        EXPECT_EQ(desk.leftOf(how.last()), 6.0);
+        passTheOutage(desk, replaced);
+        EXPECT_EQ(desk.leftOf(SECOND), 6.0);
         EXPECT_EQ(desk.leftOf(other), 6.0);
-        desk.at(270).lift(how.lastPrice(), 50.0);
-        EXPECT_EQ(desk.filled(how.last()), 6.0);
+        desk.at(270).lift(87.5, 50.0);
+        EXPECT_EQ(desk.filled(SECOND), 6.0);
         EXPECT_EQ(desk.take().back(), "CANCELED " + std::to_string(other));
         expectOverAndPlain(desk, endOf(replaced), 0.0); });
     }
@@ -3297,12 +3286,12 @@ TEST(BracketExitReplacesInOutage, EveryOneGrowsByWhatTheEntryBuys)
 
       // The bracket that is cancelled does not grow.
       const double size = how.cancels ? 4.0 : 7.0;
-      passTheOutage(desk, replaced, how);
-      EXPECT_EQ(desk.leftOf(how.last()), size);
+      passTheOutage(desk, replaced);
+      EXPECT_EQ(desk.leftOf(SECOND), size);
       EXPECT_EQ(desk.leftOf(other), size);
-      desk.at(270).lift(how.lastPrice(), 50.0);
+      desk.at(270).lift(87.5, 50.0);
       // The price is below the entry too, which buys its last 3.
-      EXPECT_EQ(desk.filled(how.last()), size);
+      EXPECT_EQ(desk.filled(SECOND), size);
       EXPECT_EQ(desk.position(), 10.0 - size); });
   }
 }
@@ -3693,8 +3682,8 @@ TEST(BracketExitSize, ASmallerExitGrowsByWhatWasBoughtAndNoMore)
       desk.at(120).buyInPart(3.0);
       EXPECT_EQ(desk.position(), 7.0);
       desk.take();
-      passTheOutage(desk, smaller, how);
-      EXPECT_EQ(desk.leftOf(how.last()), how.cancels ? 1.0 : 4.0); });
+      passTheOutage(desk, smaller);
+      EXPECT_EQ(desk.leftOf(SECOND), how.cancels ? 1.0 : 4.0); });
   }
 }
 

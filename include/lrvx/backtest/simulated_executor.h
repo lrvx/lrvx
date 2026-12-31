@@ -548,13 +548,19 @@ class SimulatedExecutor : public IOrderExecutor
     Order newOrder;
     // The order was still waiting on its trigger when the replace was sent.
     bool untriggered{false};
+    // The order it brings waits on a trigger.
+    bool bringsUntriggered{false};
     // Fills of the original since the replace was asked for.
     Quantity filledSince{};
     // Sent without latency inside a next-event window, or about a submission
-    // that is `forNextEvent`.
+    // or a replacement that is `forNextEvent`.
     bool forNextEvent{false};
+    // The `seq` of the replacement that has yet to bring the order, or 0.
+    uint64_t comesWith{0};
     // When it was sent, for one from a bar callback.
     std::optional<int64_t> sentOnBarNs{};
+
+    bool isAbout(OrderId id) const { return orderId == id && comesWith == 0; }
   };
   struct PendingSubmission
   {
@@ -718,6 +724,8 @@ class SimulatedExecutor : public IOrderExecutor
   // A refused replace: `order` is the order it named, left as it was.
   void emitReplaceRejected(const Order& order, const Order& newOrder, const char* reason);
   void emitReplacement(OrderEventStatus status, const Order& old, const Order& newOrder);
+  // About the order `coming` brings. Its id is not taken until it is there.
+  void emitAhead(OrderEventStatus status, const PendingReplace& coming, const Order& newOrder = {});
   void emitTrailingUpdate(const Order& order, Price newTrigger);
 
   // Emit QUEUE_POSITION_UPDATED for every resting order whose
@@ -867,6 +875,14 @@ class SimulatedExecutor : public IOrderExecutor
   const PendingSubmission* findInFlight(OrderId orderId) const;
   // The replacement on its way that is the first to give an order this id.
   const PendingReplace* findComing(OrderId orderId) const;
+  // One that is not applied yet, by its number.
+  const PendingReplace* findReplace(uint64_t seq) const;
+  // The order there is now that a replacement on its way is going to change,
+  // maybe after others. 0 when one of those did not come.
+  OrderId originOf(const PendingReplace& replace) const;
+  // The same for a held request that names `orderId` and has `before` others in
+  // front of it.
+  OrderId originOf(OrderId orderId, size_t before) const;
 
   // Acks in the order the venue sent them, and what is due at the same event.
   LRVX_FORCE_INLINE void settle(int64_t atNs)
@@ -1283,8 +1299,7 @@ class SimulatedExecutor : public IOrderExecutor
   void countFillForRequests(OrderId orderId, Quantity fill);
   // Calls `work(newOrder, filledSince)` for each replace of the order that is
   // not applied yet, the ones that name the id an earlier one brings included.
-  template <typename Work>
-  void forEachReplaceOf(OrderId orderId, Work&& work);
+  void forEachReplaceOf(OrderId orderId, const auto& work);
   // Orders whose turn has not come, see whileUnsent(). Empty: the order has ended.
   std::vector<std::optional<Order>*> _unsent;
   // Orders in no book while their own event is delivered: SUBMITTED and
