@@ -50,6 +50,11 @@ TOGETHER = ("binanceus", "bitfinex", "bitmex", "coinbase", "deribit", "hyperliqu
             "krakenfutures", "kucoinfutures", "phemex")
 
 
+def exchanges_with(symbol):
+    """dYdX has no spot."""
+    return [name for name in APART + TOGETHER if (name, symbol) != ("dydx", SPOT)]
+
+
 # KuCoin does not say of a stop on spot whether it keeps its id when it fires, nor
 # whether the order it sends if it does not has its client order id.
 kucoin_spot = pytest.mark.parametrize("speech", [
@@ -199,7 +204,7 @@ def test_a_stop_that_waits_is_accepted_once(symbol, type_):
             wrong[x.exchange_id] = heard
 
     wrong = {}
-    for exchange_id in APART + TOGETHER:
+    for exchange_id in exchanges_with(symbol):
         play(script, exchange_id, symbol)
     assert not wrong, f"{len(wrong)} exchanges (events, errors): {wrong}"
 
@@ -226,7 +231,7 @@ def test_a_stop_is_accepted_by_the_answer_to_its_placement(symbol, type_):
             wrong[x.exchange_id] = heard
 
     wrong = {}
-    for exchange_id in APART + TOGETHER:
+    for exchange_id in exchanges_with(symbol):
         x = ConditionalExchange(exchange_id, symbol)
         x.symbol = symbol
         if flag(x) or exchange_id in TOGETHER:

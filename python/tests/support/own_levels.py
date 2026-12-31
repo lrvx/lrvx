@@ -458,6 +458,8 @@ OWN_LEVELS = [
                                 (("triggerPrice", "takeProfitPrice"), ("stop limit",), NONE))),
     Own("bullish", BOTH, EITHER, words("triggerPrice", price=limit_or_level), ("stop market",),
         ours=("stop limit",)),
+    Own("bullish", BOTH, EITHER, words("triggerPrice", type="STOP_LIMIT"),
+        ("stop market", "take market", "take limit"), ours=("stop limit",)),
     Own("dydx", SWAP, EITHER, words("triggerPrice"), ("stop limit",)),
     Own("dydx", SWAP, EITHER, words("triggerPrice", "takeProfitPrice"), ("stop limit",)),
     Own("dydx", SWAP, BESIDE, words("stopLossPrice"), NONE, ours=STOPS),

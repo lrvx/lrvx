@@ -20,9 +20,9 @@ from support.fake_ccxt import (  # noqa: E402
     ConditionalExchange, ExchangeError, NetworkError, OrderNotFound, can_be_asked, flag_of,
     has_stream_apart)
 from test_ccxt_conditional_orders import (  # noqa: E402
-    APART, NAMES_THE_STOP, ORDERS, OTHER_SWAP, SENT, SPOT, STOP, STOP_MARKET, SWAP, TOGETHER,
-    Story, book_alike, cancels, fires_and_is_filled, flag, is_filled, kucoin_spot, long_with,
-    on, play, tell_that_a_stop_of_kucoin_fired, tell_that_it_fired)
+    NAMES_THE_STOP, ORDERS, OTHER_SWAP, SENT, SPOT, STOP, STOP_MARKET, SWAP, Story, book_alike,
+    cancels, exchanges_with, fires_and_is_filled, flag, is_filled, kucoin_spot, long_with, on,
+    play, tell_that_a_stop_of_kucoin_fired, tell_that_it_fired)
 
 CANCELS = {"cancel": lambda s, order: s.cancel_order(order),
            "cancel all": lambda s, order: s.cancel_all_orders()}
@@ -58,7 +58,7 @@ def test_a_request_about_a_waiting_order_says_where_it_is(symbol, type_):
 
     for how, cancel in CANCELS.items():
         seen = {}
-        for exchange_id in APART + TOGETHER:
+        for exchange_id in exchanges_with(symbol):
             play(script, exchange_id, symbol)
         wrong = {key: pair for key, pair in seen.items() if pair[0] != pair[1]}
         assert not wrong, f"{how}: {len(wrong)} of {len(seen)} (seen, wanted): {wrong}"
@@ -84,7 +84,7 @@ def test_the_stream_of_conditional_orders_is_opened_with_the_first_of_them(symbo
         s.news()
 
     seen = {}
-    for exchange_id in APART + TOGETHER:
+    for exchange_id in exchanges_with(symbol):
         play(script, exchange_id, symbol)
     wrong = {key: pair for key, pair in seen.items() if pair[0] != pair[1]}
     assert not wrong, f"{len(wrong)} of {len(seen)} (seen, wanted): {wrong}"
