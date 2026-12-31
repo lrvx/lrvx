@@ -86,8 +86,14 @@ class OrderTracker
   /// counts towards the new size, an empty `exchangeId` means that the order
   /// keeps the one it has, and an order that was over by then stays so under the
   /// new id. FILLED by the count of onFilled() alone is not over: the new size
-  /// can leave something to fill. When the new id is taken the order goes on
-  /// under the old one.
+  /// can leave something to fill. An amend does not make an order FILLED either:
+  /// when the new size is what the order has filled, the venue says that it is
+  /// over. When the new id is taken the order goes on under the old one.
+  ///
+  /// Two amends of one order can be on their way at once. When the answer to the
+  /// first has given it another id, the second is about the entry that has the
+  /// order now: with `newOrder.id == oldId` that entry gets the new values and
+  /// keeps its id. False when `oldId` was replaced and no entry has the order.
   bool onAmended(OrderId oldId, const Order& newOrder, std::string_view exchangeId, std::string_view clientOrderId = "");
 
   /// For a venue that places a new order: a request to put `newId` in the place
@@ -180,8 +186,13 @@ class OrderTracker
     std::unordered_map<std::string, Entry> reports;
   };
 
-  bool replace(OrderId oldId, const Order& newOrder, std::string_view exchangeOrderId,
+  bool replace(OrderId oldId, Order newOrder, std::string_view exchangeOrderId,
                std::string_view clientOrderId, bool inPlace);
+
+  /// Caller holds _mutex. The id of the entry that an amend sent for `id` is
+  /// about: the one that has the order by now, or else `id`; nullopt when `id`
+  /// was replaced and no entry has the order.
+  std::optional<OrderId> findAmendedLocked(OrderId id, std::string_view exchangeOrderId) const;
 
   /// Caller holds _mutex. The order an event of the venue is about: an entry, or
   /// a report on an order that is replacing one.

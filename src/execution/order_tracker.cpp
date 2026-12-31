@@ -11,14 +11,9 @@ namespace lrvx
 namespace
 {
 
-OrderEventStatus openStatus(Quantity filled, Quantity quantity)
+OrderEventStatus openStatus(Quantity filled)
 {
-  if (filled.isZero())
-  {
-    return OrderEventStatus::SUBMITTED;
-  }
-  return filled.raw() >= quantity.raw() ? OrderEventStatus::FILLED
-                                        : OrderEventStatus::PARTIALLY_FILLED;
+  return filled.isZero() ? OrderEventStatus::SUBMITTED : OrderEventStatus::PARTIALLY_FILLED;
 }
 
 bool isEnd(OrderEventStatus status)
@@ -317,10 +312,9 @@ bool OrderTracker::onAmended(OrderId oldId, const Order& newOrder, std::string_v
   return replace(oldId, newOrder, exchangeId, clientOrderId, true);
 }
 
-bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_view exchangeOrderId,
+bool OrderTracker::replace(OrderId oldId, Order newOrder, std::string_view exchangeOrderId,
                            std::string_view clientOrderId, bool inPlace)
 {
-  const bool keepsId = newOrder.id == oldId;
   std::string exchangeId(exchangeOrderId);
   // What is known of the order at the venue that the new entry stands for.
   std::optional<Entry> known;
@@ -331,7 +325,20 @@ bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_vie
   {
     known = endPendingReplaceLocked(newOrder.id, exchangeOrderId);
   }
+  else
+  {
+    const auto current = findAmendedLocked(oldId, exchangeOrderId);
+    if (!current)
+    {
+      lock.unlock();
+      LRVX_LOG_WARN("[OrderTracker] Amend of replaced orderId=" << oldId << ", ignoring it.");
+      return false;
+    }
+    newOrder.id = newOrder.id == oldId ? *current : newOrder.id;
+    oldId = *current;
+  }
 
+  const bool keepsId = newOrder.id == oldId;
   const auto holder = _orders.find(newOrder.id);
   const bool isTaken =
       !keepsId && holder != _orders.end() && holder->second.status != OrderEventStatus::REJECTED;
@@ -392,7 +399,8 @@ bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_vie
   const bool isOver = known && (known->isEndedByVenue ||
                                 (inPlace && (known->status == OrderEventStatus::CANCELED ||
                                              known->status == OrderEventStatus::EXPIRED)));
-  state.status = isOver ? known->status : openStatus(state.filled, newOrder.quantity);
+  // Full by the count is not over: a later amend can have made the order bigger.
+  state.status = isOver ? known->status : openStatus(state.filled);
   state.lastUpdate = now();
   if (inserted || !keepsId)
   {
@@ -400,6 +408,27 @@ bool OrderTracker::replace(OrderId oldId, const Order& newOrder, std::string_vie
   }
   indexExchangeIdLocked(state.exchangeOrderId, newOrder.id);
   return true;
+}
+
+std::optional<OrderId> OrderTracker::findAmendedLocked(OrderId id,
+                                                       std::string_view exchangeOrderId) const
+{
+  const auto entry = _orders.find(id);
+  if (exchangeOrderId.empty() && entry != _orders.end())
+  {
+    exchangeOrderId = entry->second.exchangeOrderId;
+  }
+  const auto holder = _byExchangeOrderId.find(exchangeOrderId);
+  if (holder != _byExchangeOrderId.end() &&
+      _orders.at(holder->second).status != OrderEventStatus::REPLACED)
+  {
+    return holder->second;
+  }
+  if (entry != _orders.end() && entry->second.status == OrderEventStatus::REPLACED)
+  {
+    return std::nullopt;
+  }
+  return id;
 }
 
 void OrderTracker::onPendingReplace(OrderId newId)

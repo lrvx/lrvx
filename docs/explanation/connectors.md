@@ -56,6 +56,7 @@ A rejected order publishes `OrderEventStatus::REJECTED` on the venue's `OrderExe
 
 - An order whose answer was lost and that has already filled or ended when the executor asks the venue about it stays open in the tracker. The executor takes only the venue's order id from that answer; the fills and the end come from the private stream alone. If the stream was down at the time, check the order at the venue.
 - A replace whose answer is lost (a timeout, a reset connection) is published as `REPLACE_REJECTED`, although the venue may have applied it. Check the order at the venue before replacing it again.
+- Two replaces of one order that are on their way at the same time are recorded in the order their answers come. `CurlTransport` sends one request at a time, so by default that is the order in which the venue carried them out. With `CurlDispatchConfig::senderThreads` above 1, or a transport of your own that sends in parallel, it may not be, and the tracker then keeps the wrong one: on Bybit the older size, on Bitget the venue's id of an order that is already cancelled. In that case wait for the answer to a replace before sending the next one.
 - A quantity is sent with six decimals. An instrument with a finer size step gets a rounded quantity.
 - The `closePosition` order flag is ignored.
 
@@ -97,7 +98,7 @@ A request the venue refuses, or that never reaches it (a transport error, an ans
 
 - a submit, or a Bitget position TP/SL: `REJECTED`. A submit whose answer was lost after the request left is not refused, because the venue may hold the order: see [An order whose answer was lost](#an-order-whose-answer-was-lost) for Bybit and Bitget, and the Hyperliquid executor below;
 - a cancel: `REJECTED` on the order the cancel targeted, reason `cancel rejected: <text>` — the simulator's convention for a cancel it cannot carry out; the tracker keeps the order live, because it still is. On Bybit and Bitget a cancel of an id the tracker does not have is refused without being sent, reason `cancel rejected: unknown_order`;
-- a replace (Bybit amend, Bitget modify and position TP/SL modify, Hyperliquid modify): `REPLACE_REJECTED` with the order that stays live as `order` and the refused replacement as `newOrder`. On Bybit and Bitget the reason is `unknown_order` when the tracker does not have the old id.
+- a replace (Bybit amend, Bitget modify and position TP/SL modify, Hyperliquid modify): `REPLACE_REJECTED` with the order that stays live as `order` and the refused replacement as `newOrder`. On Bybit and Bitget the reason is `unknown_order` when the tracker does not have the old id, and on Bybit also when the order has got another id since: the venue would amend it under that one.
 
 Hyperliquid answers HTTP 200 whatever happens, and a cancel or modify can carry `"status":"ok"` with a per-order `{"error":...}`; that is a refusal too. Two paths carry no order to report against and stay log lines: a stand-alone `setLeverage` (Hyperliquid's takes a result callback) and a Hyperliquid `placePosTpsl` given neither trigger.
 

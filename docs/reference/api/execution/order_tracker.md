@@ -72,7 +72,7 @@ public:
 | `onExpired(id)` | `bool` | Mark as expired. Returns `false` if order not found or terminal. |
 | `onRejected(id, reason, enteredBy)` | `bool` | Mark as rejected. Returns `false` if already terminal, or if the entry was created after `enteredBy` (see [Late answers](#late-answers)). |
 | `onReplaced(oldId, newOrder, ...)` | `bool` | The venue put a new order in the place of the old one. Marks old as REPLACED (terminal), inserts new with nothing filled. Returns `false` if the tracker is full of live orders or the new id is taken. See [Replacing an order](#replacing-an-order). |
-| `onAmended(oldId, newOrder, ...)` | `bool` | The same for a venue that changes the order itself. What was filled before counts towards the new size, and an empty `exchangeId` keeps the venue's id. An order that was over before the answer to the amend came stays so under the new id. An order that is `FILLED` only by the count of `onFilled()` is not over: a larger size opens it again. If the new id is taken, the order goes on under the old one. |
+| `onAmended(oldId, newOrder, ...)` | `bool` | The same for a venue that changes the order itself. What was filled before counts towards the new size, and an empty `exchangeId` keeps the venue's id. An order that was over before the answer to the amend came stays so under the new id. An order that is `FILLED` only by the count of `onFilled()` is not over: an amend opens it again. If the new id is taken, the order goes on under the old one. |
 | `onPendingReplace(newId)` | `void` | A request to put a new order in the place of another is about to be sent. See [Events before the answer](#events-before-the-answer). |
 | `onReplaceRejected(newId)` | `void` | That request replaced nothing. |
 | `onVenueEvent(ev, exchangeId, clientId)` | `void` | What the private stream of the venue says of an order. See [Events of the private stream](#events-of-the-private-stream). |
@@ -123,6 +123,10 @@ The two methods differ in what the venue does. Order 1 has size 1 and 0.3 of it 
 | Exchange order id | new | the same |
 
 The new order can keep the local id, as `Strategy::emitModify` does: `onReplaced(1, order1, ...)`. There is one entry then. It stays live under the same id and keeps `createdAt`.
+
+Two amends of one order can be on their way at once, and both name it by the id it had. Order 1 is amended to order 2 of size 4, and before the answer also to size 5 under its own id. `onAmended(1, order2, ...)` leaves order 2 open and order 1 `REPLACED`. `onAmended(1, order1, ...)` is then about order 2: it gets size 5 and stays the only open entry. The entry is found by the exchange order id. If no entry has it, the call returns `false` and changes nothing.
+
+`onAmended()` never makes an order `FILLED`, even when the filled quantity reaches the new size: a later amend can have made the order bigger already. The venue says when the order is filled, and `onVenueEvent()` records it.
 
 ## Events of the private stream
 

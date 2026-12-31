@@ -566,6 +566,12 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
     return;
   }
   const Order target = state->localOrder;
+  // The order goes on under another id, and the venue would amend it there.
+  if (state->status == OrderEventStatus::REPLACED)
+  {
+    publishReplaceRejected(target, newOrder, kRejectUnknownOrder);
+    return;
+  }
   // A strategy's modify keeps the id of its order.
   if (newOrder.id != oldOrderId && _orderTracker->isIdTaken(newOrder.id))
   {

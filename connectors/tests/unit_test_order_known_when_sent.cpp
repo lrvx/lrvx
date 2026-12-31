@@ -535,6 +535,81 @@ TYPED_TEST(ReplaceKnownWhenSent, TheReplacementHoldsTheIdsTheVenueKnowsItBy)
   }
 }
 
+// The order is known under its new id, and an amend sent for the old one would
+// change it there.
+TEST(ReplaceKnownWhenSentBybit, AReplacedOrderIsNotReplacedAgain)
+{
+  for (const OrderId newId : {OrderId{1}, OrderId{2}, OrderId{3}})
+  {
+    SCOPED_TRACE("new id " + std::to_string(newId));
+    Rig<BybitRoute> r;
+    r.submit(1);
+    r.ex->replaceOrder(1, orderOf(r, 2, 60000.2, 0.02));
+    ASSERT_TRUE(r.tracker.isActive(2));
+    const auto first = r.tracker.get(1);
+    const auto second = r.tracker.get(2);
+    const std::size_t sent = r.venue.count();
+
+    r.ex->replaceOrder(1, orderOf(r, newId, 60000.3, 0.03));
+
+    expectOnly(r.drain(), OrderEventStatus::REPLACE_REJECTED, 1, "unknown_order");
+    EXPECT_EQ(r.venue.count(), sent);
+    expectSameEntry(r.tracker.get(1), first);
+    expectSameEntry(r.tracker.get(2), second);
+    EXPECT_FALSE(r.tracker.exists(3));
+
+    r.ex->replaceOrder(2, orderOf(r, 3, 60000.3, 0.03));
+    EXPECT_EQ(r.venue.count(), sent + 1);
+    EXPECT_TRUE(r.tracker.isActive(3));
+  }
+}
+
+// The answer to a cancel says that the request was taken, not that the order is
+// gone, so the venue decides.
+TEST(ReplaceKnownWhenSentBybit, AReplaceAfterACancelIsSent)
+{
+  Rig<BybitRoute> r;
+  r.submit(1);
+  r.ex->cancelOrder(1);
+  ASSERT_EQ(r.tracker.getStatus(1), OrderEventStatus::CANCELED);
+  const std::size_t sent = r.venue.count();
+
+  r.ex->replaceOrder(1, orderOf(r, 2, 60000.2, 0.02));
+
+  EXPECT_EQ(r.venue.count(), sent + 1);
+}
+
+// Both amends are sent before the first is answered, and the venue takes both.
+// It has one order, and the values of the second amend.
+TEST(ReplaceKnownWhenSentBybit, TwoReplacesOnTheirWayLeaveOneOrder)
+{
+  for (const OrderId firstId : {OrderId{2}, OrderId{1}})
+  {
+    SCOPED_TRACE("first id " + std::to_string(firstId));
+    Rig<BybitRoute> r;
+    r.answerPath(BybitRoute::kReplacePath, held());
+    r.submit(1);
+    r.ex->replaceOrder(1, orderOf(r, firstId, 60000.2, 0.02));
+    r.ex->replaceOrder(1, orderOf(r, 3 - firstId, 60000.3, 0.03));
+
+    ASSERT_TRUE(r.venue.answerHeld(answer(BybitRoute::accepted("EX-1"))));
+    ASSERT_TRUE(r.venue.answerHeld(answer(BybitRoute::accepted("EX-1"))));
+
+    EXPECT_EQ(r.tracker.getStatus(1), OrderEventStatus::REPLACED);
+    ASSERT_TRUE(r.tracker.isActive(2));
+    EXPECT_EQ(r.tracker.activeOrderCount(), 1u);
+    EXPECT_EQ(r.tracker.get(2)->localOrder.price, Price::fromDouble(60000.3));
+    EXPECT_EQ(r.tracker.get(2)->localOrder.quantity, Quantity::fromDouble(0.03));
+    EXPECT_EQ(r.tracker.findLocalIdByExchangeOrderId("EX-1"), std::make_optional<OrderId>(2));
+    expectNothingRefused(r);
+
+    r.ex->cancelOrder(2);
+    ASSERT_EQ(r.cancels().size(), 1u);
+    EXPECT_EQ(r.cancels()[0].field("orderId"), "EX-1");
+    EXPECT_EQ(r.tracker.activeOrderCount(), 0u);
+  }
+}
+
 // The amend answer carries no order id: the client id the venue still knows is
 // the one of the first order.
 TEST(ReplaceKnownWhenSentBybit, AReplacementWithoutAVenueIdIsCancelledByTheFirstClientId)

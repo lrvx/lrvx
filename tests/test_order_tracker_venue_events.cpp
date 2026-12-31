@@ -367,21 +367,20 @@ TEST(OrderTrackerVenueEvents, ARejectedOrderStaysAsItIs)
   }
 }
 
-// FILLED can be the count of this process: after onFilled(), or after an amend
-// to what the order has filled.
+// FILLED can be the count of onFilled(), against a size that the venue has
+// changed since.
 TEST(OrderTrackerVenueEvents, AnOrderFullByTheCountIsStillOpenToTheVenue)
 {
   OrderTracker tracker;
-  ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 2.0), "ex-1"));
-  tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 1), "ex-1", 1);
-  ASSERT_TRUE(tracker.onAmended(1, makeOrder(1, 1.0), ""));
+  ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 1.0), "ex-1"));
+  ASSERT_TRUE(tracker.onFilled(1, qty(1)));
   expectOrder(tracker, 1, Status::FILLED, 1, "ex-1");
 
   // The same fill once more is no news.
   tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 1), "ex-1", 1);
   expectOrder(tracker, 1, Status::FILLED, 1, "ex-1");
 
-  // The venue has not made the change, and the order goes on.
+  // The venue has a bigger order than the one here, and it goes on.
   tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 1.5), "ex-1", 1);
   expectOrder(tracker, 1, Status::PARTIALLY_FILLED, 1.5, "ex-1");
   tracker.onVenueEvent(said(Status::FILLED, 2), "ex-1", 1);

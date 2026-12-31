@@ -518,8 +518,9 @@ TEST(OrderTrackerAmendedTest, TheStatusFollowsTheNewSize)
       {0.0, 0.5, OrderEventStatus::SUBMITTED},
       {0.3, 2.0, OrderEventStatus::PARTIALLY_FILLED},
       {0.3, 0.4, OrderEventStatus::PARTIALLY_FILLED},
-      {0.3, 0.3, OrderEventStatus::FILLED},
-      {0.3, 0.2, OrderEventStatus::FILLED},
+      // A later amend can have made it bigger, so the venue says when it is full.
+      {0.3, 0.3, OrderEventStatus::PARTIALLY_FILLED},
+      {0.3, 0.2, OrderEventStatus::PARTIALLY_FILLED},
       // It was full, and the amend gives it more to do.
       {1.0, 2.0, OrderEventStatus::PARTIALLY_FILLED},
   };
@@ -539,7 +540,7 @@ TEST(OrderTrackerAmendedTest, TheStatusFollowsTheNewSize)
       EXPECT_TRUE(tracker.onAmended(1, makeOrder(newId, 100.0, c.newSize), "", "c-1"));
 
       expectEntry(tracker, newId, {c.status, 100.0, c.newSize, c.filled, "ex-1", "c-1"});
-      EXPECT_EQ(tracker.isActive(newId), c.status != OrderEventStatus::FILLED);
+      EXPECT_TRUE(tracker.isActive(newId));
     }
   }
 }
@@ -585,6 +586,248 @@ TEST(OrderTrackerAmendedTest, AnOrderThatHasEndedStaysEnded)
       }
     }
   }
+}
+
+// Two amends are sent while the order has the id 1: one gives it the id 2, the
+// other keeps the 1. The venue has one order, whichever answer comes first.
+TEST(OrderTrackerAmendedTest, TwoAmendsOnTheirWayLeaveOneOrder)
+{
+  for (const char* named : {"", "ex-1"})
+  {
+    for (const OrderId first : {OrderId{2}, OrderId{1}})
+    {
+      SCOPED_TRACE("venue id '" + std::string(named) + "', first id " + std::to_string(first));
+      OrderTracker tracker;
+      ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 100.0, 1.0), "ex-1", "c-1"));
+      ASSERT_TRUE(tracker.onFilled(1, Quantity::fromDouble(0.3)));
+
+      EXPECT_TRUE(tracker.onAmended(1, makeOrder(first, 101.0, 2.0), named, "c-1"));
+      ASSERT_TRUE(tracker.onFilled(first, Quantity::fromDouble(0.2)));
+      const auto before = tracker.get(first);
+      waitPast(before->lastUpdate);
+      EXPECT_TRUE(tracker.onAmended(1, makeOrder(3 - first, 102.0, 3.0), named, "c-1"));
+
+      expectEntry(tracker, 2,
+                  {OrderEventStatus::PARTIALLY_FILLED, 102.0, 3.0, 0.5, "ex-1", "c-1"});
+      EXPECT_EQ(tracker.getStatus(1), OrderEventStatus::REPLACED);
+      EXPECT_EQ(tracker.activeOrderCount(), 1u);
+      EXPECT_EQ(tracker.totalOrderCount(), 2u);
+      EXPECT_EQ(holderOf(tracker, "ex-1"), std::make_optional<OrderId>(2));
+      if (first == 2)
+      {
+        EXPECT_EQ(tracker.get(2)->createdAt, before->createdAt);
+        EXPECT_GT(tracker.get(2)->lastUpdate, before->lastUpdate);
+      }
+
+      // The venue names the order by the client id it was placed with.
+      OrderEvent filled;
+      filled.status = OrderEventStatus::FILLED;
+      filled.order = makeOrder(1, 102.0, 3.0);
+      filled.order.filledQuantity = Quantity::fromDouble(3.0);
+      tracker.onVenueEvent(filled, "ex-1", OrderId{1});
+      expectEntry(tracker, 2, {OrderEventStatus::FILLED, 102.0, 3.0, 3.0, "ex-1", "c-1"});
+      EXPECT_EQ(tracker.getStatus(1), OrderEventStatus::REPLACED);
+      EXPECT_EQ(tracker.activeOrderCount(), 0u);
+    }
+  }
+}
+
+// The venue made the order 6 and then 7 and has filled 6 of it. The answers come
+// the other way round.
+TEST(OrderTrackerAmendedTest, AnOlderSizeDoesNotCloseTheOrder)
+{
+  for (const OrderId second : {OrderId{1}, OrderId{2}})
+  {
+    SCOPED_TRACE("second id " + std::to_string(second));
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 100.0, 5.0), "ex-1", "c-1"));
+    OrderEvent part;
+    part.status = OrderEventStatus::PARTIALLY_FILLED;
+    part.order = makeOrder(1, 100.0, 7.0);
+    part.order.filledQuantity = Quantity::fromDouble(6.0);
+    tracker.onVenueEvent(part, "ex-1", OrderId{1});
+
+    EXPECT_TRUE(tracker.onAmended(1, makeOrder(second, 100.0, 7.0), "ex-1", "c-1"));
+    EXPECT_TRUE(tracker.onAmended(1, makeOrder(1, 100.0, 6.0), "ex-1", "c-1"));
+
+    EXPECT_EQ(tracker.getStatus(second), OrderEventStatus::PARTIALLY_FILLED);
+    EXPECT_EQ(tracker.activeOrderCount(), 1u);
+
+    OrderEvent filled = part;
+    filled.status = OrderEventStatus::FILLED;
+    filled.order.filledQuantity = Quantity::fromDouble(7.0);
+    tracker.onVenueEvent(filled, "ex-1", OrderId{1});
+    EXPECT_EQ(tracker.getStatus(second), OrderEventStatus::FILLED);
+    EXPECT_EQ(tracker.get(second)->filled, Quantity::fromDouble(7.0));
+    EXPECT_EQ(tracker.activeOrderCount(), 0u);
+  }
+}
+
+// Both amends give the order a new id. It goes by the one whose answer is last.
+TEST(OrderTrackerAmendedTest, TwoNewIdsLeaveOneOrder)
+{
+  for (const OrderId first : {OrderId{2}, OrderId{3}})
+  {
+    SCOPED_TRACE("first id " + std::to_string(first));
+    const OrderId last = 5 - first;
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 100.0, 1.0), "ex-1", "c-1"));
+
+    EXPECT_TRUE(tracker.onAmended(1, makeOrder(first, 101.0, 2.0), "ex-1", "c-1"));
+    ASSERT_TRUE(tracker.onFilled(first, Quantity::fromDouble(0.4)));
+    EXPECT_TRUE(tracker.onAmended(1, makeOrder(last, 102.0, 3.0), "ex-1", "c-1"));
+
+    expectEntry(tracker, last,
+                {OrderEventStatus::PARTIALLY_FILLED, 102.0, 3.0, 0.4, "ex-1", "c-1"});
+    EXPECT_EQ(tracker.getStatus(1), OrderEventStatus::REPLACED);
+    EXPECT_EQ(tracker.getStatus(first), OrderEventStatus::REPLACED);
+    EXPECT_EQ(tracker.activeOrderCount(), 1u);
+    EXPECT_EQ(holderOf(tracker, "ex-1"), std::make_optional<OrderId>(last));
+  }
+}
+
+// The answer to the submit has not come, so only the amends name the order.
+TEST(OrderTrackerAmendedTest, TheAnswerToTheAmendNamesAnOrderThatHadNoVenueId)
+{
+  for (const OrderId second : {OrderId{1}, OrderId{3}})
+  {
+    SCOPED_TRACE("second id " + std::to_string(second));
+    const OrderId live = second == 1 ? 2 : 3;
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 100.0, 1.0), "", "c-1"));
+    ASSERT_TRUE(tracker.onAmended(1, makeOrder(2, 101.0, 2.0), "ex-1", "c-1"));
+
+    EXPECT_TRUE(tracker.onAmended(1, makeOrder(second, 102.0, 3.0), "ex-1", "c-1"));
+
+    expectEntry(tracker, live, {OrderEventStatus::SUBMITTED, 102.0, 3.0, 0.0, "ex-1", "c-1"});
+    EXPECT_EQ(tracker.getStatus(1), OrderEventStatus::REPLACED);
+    EXPECT_EQ(tracker.activeOrderCount(), 1u);
+  }
+}
+
+TEST(OrderTrackerAmendedTest, AnAmendOfAReplacedOrderIsAboutTheEntryThatHasItNow)
+{
+  using Before = std::function<void(OrderTracker&)>;
+  struct Case
+  {
+    std::string name;
+    Before before;
+    OrderId newId;
+    OrderId live;
+  };
+  const Before nothing = [](OrderTracker&) {
+  };
+  const Case cases[] = {
+      {"its own id", nothing, 1, 2},
+      {"the id it has now", nothing, 2, 2},
+      {"a third id", nothing, 3, 3},
+      {"its own id, replaced twice",
+       [](OrderTracker& t)
+       {
+         ASSERT_TRUE(t.onAmended(2, makeOrder(3), "ex-1", "c-1"));
+       },
+       1, 3},
+      {"its own id, the entry is gone",
+       [](OrderTracker& t)
+       {
+         t.pruneTerminal();
+         ASSERT_FALSE(t.exists(1));
+       },
+       1, 2},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 100.0, 1.0), "ex-1", "c-1"));
+    ASSERT_TRUE(tracker.onFilled(1, Quantity::fromDouble(0.3)));
+    ASSERT_TRUE(tracker.onAmended(1, makeOrder(2, 101.0, 2.0), "ex-1", "c-1"));
+    c.before(tracker);
+
+    EXPECT_TRUE(tracker.onAmended(1, makeOrder(c.newId, 102.0, 3.0), "ex-1", "c-1"));
+
+    expectEntry(tracker, c.live,
+                {OrderEventStatus::PARTIALLY_FILLED, 102.0, 3.0, 0.3, "ex-1", "c-1"});
+    EXPECT_EQ(tracker.activeOrderCount(), 1u);
+    EXPECT_EQ(holderOf(tracker, "ex-1"), std::make_optional<OrderId>(c.live));
+    for (OrderId id = 1; id < c.live; ++id)
+    {
+      EXPECT_FALSE(tracker.isActive(id)) << id;
+    }
+  }
+}
+
+// The answer to the second amend comes when the order is over.
+TEST(OrderTrackerAmendedTest, AnAmendOfAReplacedOrderDoesNotReopenTheOneThatHasEnded)
+{
+  OrderTracker tracker;
+  ASSERT_TRUE(tracker.onSubmitted(makeOrder(1), "ex-1", "c-1"));
+  ASSERT_TRUE(tracker.onAmended(1, makeOrder(2, 101.0, 2.0), "", "c-1"));
+  ASSERT_TRUE(tracker.onCanceled(2));
+
+  EXPECT_TRUE(tracker.onAmended(1, makeOrder(1, 102.0, 3.0), "", "c-1"));
+
+  EXPECT_EQ(tracker.getStatus(1), OrderEventStatus::REPLACED);
+  expectEntry(tracker, 2, {OrderEventStatus::CANCELED, 102.0, 3.0, 0.0, "ex-1", "c-1"});
+  EXPECT_EQ(tracker.activeOrderCount(), 0u);
+}
+
+// The end came before both answers, so neither id was replaced.
+TEST(OrderTrackerAmendedTest, TwoAmendsOfAnOrderThatHasEndedChangeTheSameEntry)
+{
+  for (const OrderId second : {OrderId{1}, OrderId{2}})
+  {
+    SCOPED_TRACE("second id " + std::to_string(second));
+    OrderTracker tracker;
+    ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 100.0, 1.0), "ex-1", "c-1"));
+    ASSERT_TRUE(tracker.onCanceled(1));
+
+    EXPECT_TRUE(tracker.onAmended(1, makeOrder(2, 101.0, 2.0), "ex-1", "c-1"));
+    EXPECT_TRUE(tracker.onAmended(1, makeOrder(second, 102.0, 3.0), "ex-1", "c-1"));
+
+    expectEntry(tracker, 1, {OrderEventStatus::CANCELED, 100.0, 1.0, 0.0, "ex-1", "c-1"});
+    expectEntry(tracker, 2, {OrderEventStatus::CANCELED, 102.0, 3.0, 0.0, "ex-1", "c-1"});
+    EXPECT_EQ(tracker.activeOrderCount(), 0u);
+  }
+}
+
+// Another order of the venue took its place, and no entry has the first one.
+TEST(OrderTrackerAmendedTest, AReplacedOrderThatNoEntryHasIsNotReopened)
+{
+  for (const auto& [named, newId] : std::initializer_list<std::pair<const char*, OrderId>>{
+           {"", 1}, {"ex-1", 1}, {"ex-9", 1}, {"", 3}, {"ex-1", 3}, {"ex-9", 3}})
+  {
+    SCOPED_TRACE("venue id '" + std::string(named) + "', new id " + std::to_string(newId));
+    OrderTracker tracker;
+    OrderTracker expected;
+    for (OrderTracker* t : {&tracker, &expected})
+    {
+      ASSERT_TRUE(t->onSubmitted(makeOrder(1), "ex-1", "c-1"));
+      ASSERT_TRUE(t->onReplaced(1, makeOrder(2, 101.0, 2.0), "ex-2", "c-2"));
+    }
+
+    EXPECT_FALSE(tracker.onAmended(1, makeOrder(newId, 102.0, 3.0), named, "c-1"));
+
+    expectSameOrders(tracker, expected, 3);
+    for (const char* id : {"ex-1", "ex-2", "ex-9"})
+    {
+      EXPECT_EQ(holderOf(tracker, id), holderOf(expected, id)) << id;
+    }
+  }
+}
+
+// A venue that places a new order has two of them after two replaces.
+TEST(OrderTrackerReplacedTest, ASecondReplaceOfAnOrderHasAnEntryOfItsOwn)
+{
+  OrderTracker tracker;
+  ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 100.0, 1.0), "ex-1", "c-1"));
+  ASSERT_TRUE(tracker.onReplaced(1, makeOrder(2, 101.0, 2.0), "ex-2", "c-2"));
+
+  EXPECT_TRUE(tracker.onReplaced(1, makeOrder(1, 102.0, 3.0), "ex-3", "c-3"));
+
+  expectEntry(tracker, 1, {OrderEventStatus::SUBMITTED, 102.0, 3.0, 0.0, "ex-3", "c-3"});
+  expectEntry(tracker, 2, {OrderEventStatus::SUBMITTED, 101.0, 2.0, 0.0, "ex-2", "c-2"});
+  EXPECT_EQ(tracker.activeOrderCount(), 2u);
 }
 
 TEST(OrderTrackerAmendedTest, AnAmendOfAnUnknownOrderIsAReplacementOfOne)
