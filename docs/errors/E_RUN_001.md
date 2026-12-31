@@ -2,7 +2,6 @@
 code: E_RUN_001
 title: Backtest run before set_strategy()
 severity: error
-since: 0.5.7
 ---
 
 # E_RUN_001 — Backtest run before `set_strategy()`

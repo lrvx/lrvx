@@ -124,8 +124,8 @@ struct WhirlpoolFeeRateManager
 // the volatility-driven fee. Each step is bounded to the next tick-group boundary
 // so the fee is constant within it; the accumulator updates as groups are crossed.
 // The current tick and the swap timestamp come from the pool, the fee state from
-// the Oracle account. applySwap moves the current tick with the price, so the next
-// swap counts its tick groups from where the last one ended.
+// the Oracle account. A swap that is applied moves the current tick with the price, so
+// the next one counts its tick groups from where the last one ended.
 class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
 {
  public:
@@ -156,30 +156,25 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
   u256 amountOut(std::size_t i, std::size_t j, const u256& amountIn) const override
   {
     (void)j;
-    u256 sqrt = _sqrtP;
-    u256 L = _L;
-    AdaptiveFeeVariables v = _v;
-    bool crossedDown = _crossedDown;
-    return runAdaptive(i == 0, amountIn, sqrt, L, crossedDown, v);
+    return quote(Exact::In, i == 0, amountIn);
   }
 
   u256 applySwap(std::size_t i, std::size_t j, const u256& amountIn) override
   {
     (void)j;
-    u256 sqrt = _sqrtP;
-    u256 L = _L;
-    AdaptiveFeeVariables v = _v;
-    bool crossedDown = _crossedDown;
-    const u256 out = runAdaptive(i == 0, amountIn, sqrt, L, crossedDown, v);
-    _sqrtP = sqrt;
-    _L = L;
-    _crossedDown = crossedDown;
-    _v = v;
-    if (!amountIn.isZero() && _mgr.c.tickGroupSize != 0)
-    {
-      _tickGroup = groupAt(sqrt, crossedDown);
-    }
-    return out;
+    return apply(Exact::In, i == 0, amountIn);
+  }
+
+  u256 amountInForOutput(std::size_t i, std::size_t j, const u256& amountOut) const override
+  {
+    (void)j;
+    return quote(Exact::Out, i == 0, amountOut);
+  }
+
+  u256 applySwapForOutput(std::size_t i, std::size_t j, const u256& amountOut) override
+  {
+    (void)j;
+    return apply(Exact::Out, i == 0, amountOut);
   }
 
   std::unique_ptr<INTokenCurve> clone() const override
@@ -190,6 +185,40 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
  private:
   static constexpr int32_t kMinTick = -443636;
   static constexpr int32_t kMaxTick = 443636;
+
+  // Which side of the swap is given. The other one is the result.
+  enum class Exact
+  {
+    In,
+    Out,
+  };
+
+  u256 quote(Exact exact, bool aToB, const u256& amount) const
+  {
+    u256 sqrt = _sqrtP;
+    u256 L = _L;
+    AdaptiveFeeVariables v = _v;
+    bool crossedDown = _crossedDown;
+    return runAdaptive(exact, aToB, amount, sqrt, L, crossedDown, v);
+  }
+
+  u256 apply(Exact exact, bool aToB, const u256& amount)
+  {
+    u256 sqrt = _sqrtP;
+    u256 L = _L;
+    AdaptiveFeeVariables v = _v;
+    bool crossedDown = _crossedDown;
+    const u256 result = runAdaptive(exact, aToB, amount, sqrt, L, crossedDown, v);
+    _sqrtP = sqrt;
+    _L = L;
+    _crossedDown = crossedDown;
+    _v = v;
+    if (!amount.isZero() && _mgr.c.tickGroupSize != 0)
+    {
+      _tickGroup = groupAt(sqrt, crossedDown);
+    }
+    return result;
+  }
 
   u256 boundaryAt(int32_t tickGroupIndex, bool aToB) const
   {
@@ -223,10 +252,10 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     return lo;
   }
 
-  u256 runAdaptive(bool aToB, const u256& amountIn, u256& sqrt, u256& L, bool& crossedDown,
-                   AdaptiveFeeVariables& v) const
+  u256 runAdaptive(Exact exact, bool aToB, const u256& amount, u256& sqrt, u256& L,
+                   bool& crossedDown, AdaptiveFeeVariables& v) const
   {
-    if (amountIn.isZero())
+    if (amount.isZero())
     {
       return u256(0);
     }
@@ -234,8 +263,8 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     _mgr.updateReference(v, tgi, _timestamp);
 
     const bool adaptive = _mgr.c.adaptiveFeeControlFactor != 0 && _mgr.c.tickGroupSize != 0;
-    u256 rem = amountIn;
-    u256 out(0);
+    u256 rem = amount;
+    u256 result(0);
     const u256 limit = aToB ? _minSqrt + u256(1) : _maxSqrt - u256(1);
     for (int guard = 0; guard < 8192; ++guard)
     {
@@ -279,15 +308,26 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
       const uint32_t fee = _mgr.totalFeeRate(_fee, v);
 
       u256 amountInStep(0), amountOutStep(0), feeAmount(0);
-      const u256 sqrtNext =
-          computeStep(sqrt, target, L, rem, aToB, fee, amountInStep, amountOutStep, feeAmount);
-      rem = rem - (amountInStep + feeAmount);
-      out = out + amountOutStep;
+      u256 sqrtNext;
+      if (exact == Exact::In)
+      {
+        sqrtNext =
+            computeStep(sqrt, target, L, rem, aToB, fee, amountInStep, amountOutStep, feeAmount);
+        rem = rem - (amountInStep + feeAmount);
+        result = result + amountOutStep;
+      }
+      else
+      {
+        sqrtNext =
+            computeStepOut(sqrt, target, L, rem, aToB, fee, amountInStep, amountOutStep, feeAmount);
+        rem = rem - amountOutStep;
+        result = result + amountInStep + feeAmount;
+      }
 
       moveTo(sqrtNext, hasTick && sqrtNext == tickSqrt, net, aToB, sqrt, L, crossedDown);
       tgi += aToB ? -1 : 1;  // advance_tick_group, every step
     }
-    return out;
+    return result;
   }
 
   int32_t _tickGroup;  // of the current tick

@@ -23,6 +23,7 @@
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/ema.h"
+#include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/macd.h"
@@ -37,6 +38,7 @@
 #include "lrvx/indicator/slope.h"
 #include "lrvx/indicator/sma.h"
 #include "lrvx/indicator/stochastic.h"
+#include "lrvx/indicator/wma.h"
 
 #include <gtest/gtest.h>
 
@@ -176,6 +178,8 @@ TEST(StreamingParity, RMA) { checkSingleParity<RMA>("RMA", size_t{10}); }
 TEST(StreamingParity, RSI) { checkSingleParity<RSI>("RSI", size_t{14}); }
 TEST(StreamingParity, DEMA) { checkSingleParity<DEMA>("DEMA", size_t{10}); }
 TEST(StreamingParity, TEMA) { checkSingleParity<TEMA>("TEMA", size_t{10}); }
+TEST(StreamingParity, WMA) { checkSingleParity<WMA>("WMA", size_t{10}); }
+TEST(StreamingParity, HMA) { checkSingleParity<HMA>("HMA", size_t{10}); }
 TEST(StreamingParity, KAMA) { checkSingleParity<KAMA>("KAMA", size_t{10}, size_t{2}, size_t{30}); }
 TEST(StreamingParity, Slope) { checkSingleParity<Slope>("Slope", size_t{10}); }
 TEST(StreamingParity, Skewness) { checkSingleParity<Skewness>("Skewness", size_t{10}); }
@@ -365,7 +369,7 @@ TEST(StreamingParity, CoversEveryRegistryRow)
 {
   const std::vector<std::string> covered = {
       "EMA", "SMA", "RMA", "RSI", "KAMA",
-      "DEMA", "TEMA", "Slope", "Skewness", "Kurtosis", "ROC",
+      "DEMA", "TEMA", "WMA", "HMA", "Slope", "Skewness", "Kurtosis", "ROC",
       "RollingZScore", "ShannonEntropy", "AutoCorrelation",
       "ATR", "CCI", "CHOP", "Stochastic", "ParkinsonVol", "RogersSatchellVol",
       "Correlation", "MACD", "Bollinger", "Highest", "Lowest"};

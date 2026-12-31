@@ -21,7 +21,7 @@ During warmup, `update()` and `.value` return `None`. Check with `if result is n
 
 **Single value** — `update(value) -> float | None`:
 
-`SMA(period)`, `EMA(period)`, `RMA(period)`, `RSI(period)`, `DEMA(period)`, `TEMA(period)`, `KAMA(period, fast=2, slow=30)`, `Slope(length)`, `Skewness(period)`, `Kurtosis(period)`, `RollingZScore(period)`, `ShannonEntropy(period, bins=10)`, `AutoCorrelation(window, lag)`
+`SMA(period)`, `EMA(period)`, `RMA(period)`, `RSI(period)`, `DEMA(period)`, `TEMA(period)`, `WMA(period)`, `HMA(period)`, `KAMA(period, fast=2, slow=30)`, `Slope(length)`, `Skewness(period)`, `Kurtosis(period)`, `RollingZScore(period)`, `ShannonEntropy(period, bins=10)`, `AutoCorrelation(window, lag)`
 
 **Multi-output** — `update(value) -> float | None`, named properties instead of `.value`:
 
@@ -84,6 +84,22 @@ Triple EMA: `3*EMA - 3*EMA(EMA) + EMA(EMA(EMA))`. Further lag reduction.
 
 ```python
 result = lrvx.tema(closes, period=20)
+```
+
+### `wma(input, period) -> ndarray`
+
+Weighted Moving Average: the newest value has the weight `period`, the oldest the weight 1. The first `period - 1` values are NaN.
+
+```python
+result = lrvx.wma(closes, period=20)
+```
+
+### `hma(input, period) -> ndarray`
+
+Hull Moving Average: `WMA(2*WMA(x, period/2) - WMA(x, period), sqrt(period))`, with both lengths rounded down. The smallest `period` is 2. The first `period + sqrt(period) - 2` values are NaN.
+
+```python
+result = lrvx.hma(closes, period=20)
 ```
 
 ### `kama(input, period=10) -> ndarray`
@@ -408,6 +424,8 @@ for v in stream:
 | `KAMA` | `lrvx.KAMA(period, fast, slow)` | SingleInput |
 | `DEMA` | `lrvx.DEMA(period)` | SingleInput |
 | `TEMA` | `lrvx.TEMA(period)` | SingleInput |
+| `WMA` | `lrvx.WMA(period)` | SingleInput |
+| `HMA` | `lrvx.HMA(period)` | SingleInput |
 | `Slope` | `lrvx.Slope(length)` | SingleInput |
 | `Skewness` | `lrvx.Skewness(period)` | SingleInput |
 | `Kurtosis` | `lrvx.Kurtosis(period)` | SingleInput |

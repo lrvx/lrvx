@@ -38,12 +38,14 @@ from unittest import mock
 
 build_dir = os.path.join(os.path.dirname(__file__), "..", "..", "build", "python")
 sys.path.insert(0, os.path.abspath(build_dir))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import lrvx
 from lrvx.ccxt import (
     CcxtBroker, UnsupportedOrderType, _LRVX_ORDER_TYPE, _market_tick_size,
     _precision_digits, _precision_step,
 )
+from support.fake_ccxt import without_client_id
 
 
 # ── Fake exchange ─────────────────────────────────────────────────────
@@ -144,7 +146,7 @@ class FakeCcxtExchange:
     async def create_order(self, sym, type_, side, qty, price=None, *params):
         return self._record("create_order", (sym, type_, side, qty, price), self._params(params))
 
-    async def cancel_order(self, oid, sym=None):
+    async def cancel_order(self, oid, sym=None, params=None):
         self.calls.append(("cancel_order", (oid, sym), {}))
         return {"id": oid, "status": "canceled"}
 
@@ -506,14 +508,14 @@ class CcxtBrokerTests(unittest.TestCase):
             lambda s: s.trailing_stop("sell", 1.0, 1.0))
         self.assertEqual(errors, [])
         self.assertEqual([c[1][1] for c in orders], ["trailing_stop_market"])
-        self.assertEqual(orders[0][2]["params"], {"trailingDelta": 1.0})
+        self.assertEqual(without_client_id(orders[0][2]["params"]), {"trailingDelta": 1.0})
 
     def test_strategy_trailing_stop_percent_sends_the_callback_rate(self):
         orders, errors = self._route_from_strategy(
             lambda s: s.trailing_stop_percent("sell", 100, 1.0))
         self.assertEqual(errors, [])
         self.assertEqual([c[1][1] for c in orders], ["trailing_stop_market"])
-        self.assertEqual(orders[0][2]["params"], {"callbackRate": 1.0})
+        self.assertEqual(without_client_id(orders[0][2]["params"]), {"callbackRate": 1.0})
 
     def test_trailing_stop_with_neither_field_is_refused(self):
         calls, errs, _ = self._route(dict(
@@ -746,7 +748,7 @@ class CcxtBrokerTests(unittest.TestCase):
         creates = [c for c in fake.calls if c[0] == "create_order"]
         self.assertEqual(len(creates), 1, fake.calls)
         self.assertEqual(creates[0][1], ("BTC/USDT", "take_profit_market", "sell", 0.1, None))
-        self.assertEqual(creates[0][2]["params"], {"stopPrice": 120.0})
+        self.assertEqual(without_client_id(creates[0][2]["params"]), {"stopPrice": 120.0})
         self.assertEqual(events, [("ACCEPTED", "tp_market")])
 
     def test_strategy_take_profit_limit_reaches_exchange_and_is_accepted(self):
@@ -756,7 +758,7 @@ class CcxtBrokerTests(unittest.TestCase):
         creates = [c for c in fake.calls if c[0] == "create_order"]
         self.assertEqual(len(creates), 1, fake.calls)
         self.assertEqual(creates[0][1], ("BTC/USDT", "take_profit_limit", "sell", 0.1, 121.0))
-        self.assertEqual(creates[0][2]["params"], {"stopPrice": 120.0})
+        self.assertEqual(without_client_id(creates[0][2]["params"]), {"stopPrice": 120.0})
         self.assertEqual(events, [("ACCEPTED", "tp_limit")])
 
     def test_lrvx_order_type_values_are_engine_names(self):
@@ -824,7 +826,7 @@ class CcxtBrokerTests(unittest.TestCase):
                 super().__init__()
                 self._failed_once = False
 
-            async def cancel_order(self, oid, sym=None):
+            async def cancel_order(self, oid, sym=None, params=None):
                 self.calls.append(("cancel_order", (oid, sym), {}))
                 if not self._failed_once:
                     self._failed_once = True
@@ -878,7 +880,7 @@ class CcxtBrokerTests(unittest.TestCase):
 
     def test_modify_after_failed_cancel_preserves_side_and_type(self):
         class FailCancel(FakeCcxtExchange):
-            async def cancel_order(self, oid, sym=None):
+            async def cancel_order(self, oid, sym=None, params=None):
                 self.calls.append(("cancel_order", (oid, sym), {}))
                 raise TimeoutError("cancel timed out")
 
@@ -1646,10 +1648,11 @@ class OrderFlagTests(unittest.TestCase):
                     lambda s: (s.limit_buy(99.0, 0.5, tif=tif), s.limit_sell(101.0, 0.5, tif=tif)),
                     lambda s, ids: None)
                 self.assertEqual(errors, [])
-                given = {"params": params} if params else {}
-                self.assertEqual(fake.calls, [
-                    ("create_limit_buy_order", (SYM, 0.5, 99.0), given),
-                    ("create_limit_sell_order", (SYM, 0.5, 101.0), given)])
+                calls = [(method, args, without_client_id(given["params"]))
+                         for method, args, given in fake.calls]
+                self.assertEqual(calls, [
+                    ("create_limit_buy_order", (SYM, 0.5, 99.0), params),
+                    ("create_limit_sell_order", (SYM, 0.5, 101.0), params)])
 
     def test_a_derivative_with_a_margin_of_its_own_is_not_a_spot_market(self):
         # Only "spot" drops reduceOnly, whatever "margin" says.
@@ -1758,7 +1761,12 @@ class OrderFlagTests(unittest.TestCase):
         calls, errors = self._send(signals, broker_class=Returns, **where)
         self.assertEqual(errors, [])
         self.assertEqual(len(calls), len(signals))
-        return calls
+        if where["exchange_id"] != "bybit":
+            return calls
+        # Every placement has a clientOrderId there, and an edit has none.
+        return [(method, args, given if method == "edit_order" else
+                 {"params": without_client_id(given["params"], "bybit")})
+                for method, args, given in calls]
 
     def test_an_order_params_override_that_returns_none_adds_nothing(self):
         for name, has in self.EDITS:
@@ -1849,7 +1857,11 @@ class OrderFlagTests(unittest.TestCase):
                                           has={"editOrder": edit_order})
                     self.assertEqual(edit[1], ("1", SYM, "limit", "buy", 0.4, 98.0))
                     want = {name: True for name in names & repeated}
-                    self.assertEqual(edit[2], {"params": want} if want else {})
+                    if exchange_id == "htx" and market != "swap":
+                        # A new order, which has a clientOrderId there.
+                        self.assertEqual(without_client_id(edit[2]["params"], "htx"), want)
+                    else:
+                        self.assertEqual(edit[2], {"params": want} if want else {})
 
     def test_the_class_that_has_the_edit_says_whether_it_is_a_new_order(self):
         def ccxt_class(module, base, own_edit):

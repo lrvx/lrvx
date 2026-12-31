@@ -289,11 +289,8 @@ TEST(NLevelOrderBookNegativePrices, ALockedBookIsReportedCrossed)
   EXPECT_FALSE(oneTickApart.isCrossed());
 }
 
-// The delta path rebuilds the cached best cursor from scratch after it moves the
-// window (reanchorWithData), and that rebuild is driven by the level index, not
-// by the tick, so it finds the right level. Only the tick it writes down is then
-// misread. This walks a market from above zero to below it, which is the shape
-// the April 2020 WTI tape had, and pins that the quotes survive the move.
+// A market that walks from above zero to below it, which is the shape the April
+// 2020 WTI tape had. Its best quotes survive the move.
 TEST(NLevelOrderBookNegativePrices, AMarketWalkingBelowZeroKeepsItsBestQuotes)
 {
   NLevelOrderBook<64> book{Price::fromDouble(1.0)};
@@ -301,15 +298,14 @@ TEST(NLevelOrderBookNegativePrices, AMarketWalkingBelowZeroKeepsItsBestQuotes)
   ASSERT_TRUE(book.bestBid().has_value());
   EXPECT_EQ(book.bestBid()->raw(), Price::fromDouble(20.0).raw());
 
-  // New quotes far below zero: outside the window, so the book re-anchors.
+  // New quotes below zero, 50 ticks away in a window of 64.
   book.applyBookUpdate(delta().bid(-30.0, 1.0).ask(-29.0, 1.0).event());
 
   // Read the best quotes here, while both markets are still in the book. The
-  // re-anchor rebuilt the cached cursors by walking the whole ladder, and the
   // best bid of a book holding 20.0 and -30.0 is 20.0 -- the highest level, not
   // the lowest one, and not the level that happened to arrive last. Once the
   // stale side is pulled below, only one bid is left and the two answers
-  // coincide, so a rebuild running the wrong way would pass unnoticed.
+  // coincide.
   ASSERT_TRUE(book.bestBid().has_value()) << "the re-anchor emptied the bid side";
   ASSERT_TRUE(book.bestAsk().has_value()) << "the re-anchor emptied the ask side";
   EXPECT_EQ(book.bestBid()->raw(), Price::fromDouble(20.0).raw())
@@ -340,14 +336,10 @@ TEST(NLevelOrderBookNegativePrices, AMarketWalkingBelowZeroKeepsItsBestQuotes)
   EXPECT_EQ(book.spread()->raw(), Price::fromDouble(1.0).raw());
 }
 
-// Moving the window throws the cached best-quote cursors away and rebuilds them
-// by walking the whole ladder, so the rebuild has to pick the same level the
-// incremental path would: the highest bid, the lowest ask. With depth on both
-// sides at the moment the window moves, a rebuild running the wrong way down
-// the ladder picks the far side of the book -- and the market is then quoted at
-// a price behind the touch, which is exactly the read a strategy sizes against.
-// The re-anchor here is triggered by a quote far below zero, the move a market
-// walking through zero makes.
+// Wherever the window goes for a quote far below zero, the touch is the same: the
+// highest bid, the lowest ask. With depth on both sides at that moment, a best
+// quote looked for from the wrong end of the ladder is a price behind the touch,
+// which is exactly the read a strategy sizes against.
 TEST(NLevelOrderBookNegativePrices, ARebuiltBookStillQuotesItsTouch)
 {
   NLevelOrderBook<64> book{Price::fromDouble(1.0)};
@@ -356,8 +348,7 @@ TEST(NLevelOrderBookNegativePrices, ARebuiltBookStillQuotesItsTouch)
   ASSERT_EQ(book.getBidLevels(4).size(), 2u);
   ASSERT_EQ(book.getAskLevels(4).size(), 2u);
 
-  // Outside the window, so the book re-anchors and rebuilds both cursors while
-  // two levels are standing on each side.
+  // Two levels are standing on each side while the new one comes.
   book.applyBookUpdate(delta().bid(-30.0, 1.0).event());
 
   ASSERT_EQ(book.getBidLevels(4).size(), 3u) << "the re-anchor dropped a bid level";
@@ -377,18 +368,14 @@ TEST(NLevelOrderBookNegativePrices, ARebuiltBookStillQuotesItsTouch)
   EXPECT_EQ(book.spread()->raw(), Price::fromDouble(1.0).raw());
 }
 
-// A snapshot spanning the whole ladder anchors the window on its lowest tick
-// (reanchor(): a span of MAX_LEVELS or more sets _baseIndex to minIdx), so the
-// best bid lands on ladder index 0 and the best ask on the last slot. Those are
-// ordinary levels, but they are also the two indices an emptiness test can
-// confuse with an empty side: 0 is the falsy one, and the top slot sits one
-// short of the MAX_LEVELS marker that does mean "no side". Every other case in
-// this file quotes somewhere in the middle of the window.
+// A book exactly as wide as the window: one that holds it from end to end has a
+// quote in the first slot and one in the last. Those are ordinary levels, but
+// they are also the two slots an emptiness test can confuse with an empty side.
+// Every other case in this file quotes somewhere in the middle of the window.
 TEST(NLevelOrderBookNegativePrices, TheWindowsFloorAndTopSlotAreQuotesLikeAnyOther)
 {
   NLevelOrderBook<64> book{Price::fromDouble(1.0)};
-  // Ticks -100 and -37: a span of exactly 64 levels, so the window is anchored
-  // at -100 and the two quotes take its first and its last slot.
+  // Ticks -100 and -37: a span of exactly 64 levels.
   book.applyBookUpdate(snapshot().bid(-100.0, 3.0).ask(-37.0, 2.0).event());
 
   ASSERT_EQ(book.getBidLevels(4).size(), 1u) << "the bid on the window's floor was not stored";
@@ -409,19 +396,17 @@ TEST(NLevelOrderBookNegativePrices, TheWindowsFloorAndTopSlotAreQuotesLikeAnyOth
   EXPECT_EQ(book.mid()->raw(), Price::fromDouble(-68.5).raw());
   EXPECT_FALSE(book.isCrossed());
 
-  // That these two levels really are the first and the last slot is visible
-  // from outside the book: a quote one tick beyond either end does not fit in
-  // the window, and the window cannot follow it without evicting the live depth
-  // at the other end, so the level is dropped.
+  // A quote one tick beyond either end makes the book wider than the window. Both
+  // are kept, behind the touch of their side.
   book.applyBookUpdate(delta().bid(-101.0, 1.0).event());
-  ASSERT_EQ(book.getBidLevels(4).size(), 1u)
-      << "-101.0 fit in the window, so -100.0 was not sitting on its floor";
+  ASSERT_EQ(book.getBidLevels(4).size(), 2u) << "-101.0 was not stored beside -100.0";
   EXPECT_EQ(book.bestBid()->raw(), Price::fromDouble(-100.0).raw());
+  EXPECT_EQ(book.bidAtPrice(Price::fromDouble(-101.0)).raw(), Quantity::fromDouble(1.0).raw());
 
   book.applyBookUpdate(delta().ask(-36.0, 1.0).event());
-  ASSERT_EQ(book.getAskLevels(4).size(), 1u)
-      << "-36.0 fit in the window, so -37.0 was not sitting on its top slot";
+  ASSERT_EQ(book.getAskLevels(4).size(), 2u) << "-36.0 was not stored beside -37.0";
   EXPECT_EQ(book.bestAsk()->raw(), Price::fromDouble(-37.0).raw());
+  EXPECT_EQ(book.askAtPrice(Price::fromDouble(-36.0)).raw(), Quantity::fromDouble(1.0).raw());
 }
 
 // The reference says spread "Returns ask - bid spread"

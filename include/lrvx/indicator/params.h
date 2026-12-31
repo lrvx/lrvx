@@ -49,6 +49,8 @@ inline constexpr RowParamFloors kRowParamFloors[] = {
     {"kama", {{{"period", 1}, {"fast", 1}, {"slow", 1}}}, 3},
     {"dema", {{{"period", 1}}}, 1},
     {"tema", {{{"period", 1}}}, 1},
+    {"wma", {{{"period", 1}}}, 1},
+    {"hma", {{{"period", 2}}}, 1},
     {"slope", {{{"length", 1}}}, 1},
     {"skewness", {{{"period", 3}}}, 1},
     {"kurtosis", {{{"period", 4}}}, 1},

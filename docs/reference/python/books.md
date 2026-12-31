@@ -17,11 +17,11 @@ book = lrvx.OrderBook(tick_size=0.01)
 Prices are fixed-point with a scale of 1e8, so the smallest tick is `1e-8`.
 That is what the sub-cent pairs quote in, and it is handled like any other tick.
 
-The book covers 8192 consecutive ticks at a time, centred on the market, and
-re-anchors that window as a delta feed walks the price away from where the last
-snapshot put it. See
+The book holds every level of the feed, at any distance from the market. The
+8192 ticks nearest to the best price of a side are the fastest to reach, and
+that window follows the price. See
 [The order book's tick window](../../explanation/order-book-tick-window.md) for
-how far it reaches and when a level falls outside it.
+how it moves and what a level outside it costs.
 
 ### Methods
 

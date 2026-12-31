@@ -2,7 +2,6 @@
 code: E_RUN_003
 title: Invalid factory return value
 severity: error
-since: 0.5.7
 ---
 
 # E_RUN_003 — Invalid factory return value

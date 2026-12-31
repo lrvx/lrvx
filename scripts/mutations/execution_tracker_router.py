@@ -220,7 +220,9 @@ MUTATIONS: list[Mutation] = [
             old="""  auto& state = it->second;
   if (state.isTerminal())
   {
-    LRVX_LOG_WARN("[OrderTracker] onFilled for terminal order " << id << " (status=" << static_cast<int>(state.status) << ")");
+    const auto status = static_cast<int>(state.status);
+    lock.unlock();
+    LRVX_LOG_WARN("[OrderTracker] onFilled for terminal order " << id << " (status=" << status << ")");
     return false;
   }""",
             new="""  auto& state = it->second;
@@ -228,7 +230,9 @@ MUTATIONS: list[Mutation] = [
       state.status == OrderEventStatus::REJECTED ||
       state.status == OrderEventStatus::EXPIRED)
   {
-    LRVX_LOG_WARN("[OrderTracker] onFilled for terminal order " << id << " (status=" << static_cast<int>(state.status) << ")");
+    const auto status = static_cast<int>(state.status);
+    lock.unlock();
+    LRVX_LOG_WARN("[OrderTracker] onFilled for terminal order " << id << " (status=" << status << ")");
     return false;
   }""",
         )],
@@ -244,6 +248,7 @@ MUTATIONS: list[Mutation] = [
         edits=[Edit(
             old="""  if (!_orders.contains(order.id) && !makeRoomLocked())
   {
+    lock.unlock();
     LRVX_LOG_ERROR("[OrderTracker] Refusing orderId=" << order.id << ": tracker full at "
                                                       << _capacity << " live orders.");
     return false;
@@ -305,12 +310,14 @@ MUTATIONS: list[Mutation] = [
   // makeRoomLocked() invalidates oldIt.
   if (!_orders.contains(newOrder.id) && !makeRoomLocked())
   {
+    lock.unlock();
     LRVX_LOG_ERROR("[OrderTracker] Refusing replace into orderId=" << newOrder.id << ": tracker full at "
                                                                    << _capacity << " live orders.");
     return false;
   }""",
             new="""  if (!_orders.contains(newOrder.id) && !makeRoomLocked())
   {
+    lock.unlock();
     LRVX_LOG_ERROR("[OrderTracker] Refusing replace into orderId=" << newOrder.id << ": tracker full at "
                                                                    << _capacity << " live orders.");
     return false;

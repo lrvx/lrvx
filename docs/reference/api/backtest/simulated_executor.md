@@ -187,6 +187,20 @@ void applyLatencyProfile(const char* name);
 The scalar setters delegate to the distribution setters: zero jitter becomes `Constant`, non-zero
 becomes `Uniform` over `[base - jitter, base + jitter]`.
 
+A request on its way is carried out by the first market event at or after the time it is due, and its
+events carry the time of that event. When that is an `onBookUpdate` or `onTopOfBook` later than the
+due time, the request meets the book that stood until then, not the one the call brings. If there is
+no book yet, it meets the new one. A submit or a replace that is due after an outage took the venue
+down waits for the first book or bar of its symbol after the outage, if the symbol had a book
+before it. See [When an order arrives](../../../explanation/replay.md#when-an-order-arrives).
+
+An order event callback may feed the executor its next market event, which is in force when the call
+returns. If the callback comes from a request that met the standing book, the other requests due
+before the book update meet that book too, then the update takes its place, and then the event the
+callback feeds. An order that is half way goes on against the market it finds after its callback. If
+a callback throws, the update stands, but nothing is matched against it until the next event. The
+levels are read during the call, so the caller can reuse its buffers.
+
 ### Venue availability and rate limits
 
 ```cpp
@@ -524,6 +538,11 @@ a scope.
   `heldOrderCount()` reports how many are waiting.
 - Cancel and replace reach a held order where it waits, so an order submitted and pulled inside one
   callback cannot leak into the next bar.
+- An order in the book that is replaced while the window is open is replaced at once: REPLACED comes
+  inside the callback, and a cancel after it works at once. When the replacement goes to the book anew
+  (another price, a larger quantity), it meets no price before the bar that lets the held orders of its
+  symbol out. Held orders and replacements go out in the order they were sent. A smaller quantity at the
+  same price keeps its place in the queue, and an order that waits on its trigger is changed in place.
 - The hold is per symbol. An order for a symbol whose bar never comes back is never released.
 - Window depth is counted, so a re-entrant callback cannot close a window it did not open.
 
@@ -536,6 +555,9 @@ market state, ladder, net positions, queue positions, brackets, icebergs and in-
 keeps the configuration: slippage, queue model, latency distributions, rate limits, STP, the order
 event callback and the attached `VenueAvailability`. Seeded generators go back to their configured
 seeds, so a repeated run repeats. `BacktestRunner` calls it at the start of every run.
+
+An order event callback may call `reset()` and go on with the next run right away. The feed call or
+request that the callback came from ends there: nothing more of it reaches the new run.
 
 ## Order events
 

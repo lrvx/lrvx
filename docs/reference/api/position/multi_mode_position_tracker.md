@@ -35,6 +35,8 @@ Works in all modes. In NET mode, `openLong`/`openShort` both aggregate into the 
 
 In GROUPED mode the tag scopes the close. A close carrying a tag unwinds the positions in that tag's group, oldest first. A close with no tag, which is the default and what `Strategy::emitClosePosition` sends, unwinds every open position on the symbol, oldest first. An untagged close used to be a silent no-op: the position stayed open, its realized PnL was lost, and subscribers were still told the position had changed.
 
+An order that fills in parts builds one position. If that position has been closed before the next part arrives, the part opens a new position at its own price, in the group of the order's tag and the group last chosen with `assignToGroup()`.
+
 ## Snapshot
 
 Atomic read of all position fields in a single lock acquisition:
@@ -62,9 +64,12 @@ symbol is flat. In PER_SIDE mode a book that is long and short at once has no
 single entry price, so the two sides are blended by quantity the same way the
 net position is.
 
-`positionSnapshot()` returns the net position and that blended entry price
-under one acquisition of the mutex; it is what `Strategy::refreshPosition()`
-calls on every tick. Note the two snapshots are different things:
+`positionSnapshot()` returns the net position and that blended entry price of
+one moment; it is what `Strategy::refreshPosition()` calls on every tick. The
+first call after a fill takes the mutex and works them out, and the calls up to
+the next fill read the finished pair without the mutex. In GROUPED mode, and for
+symbol ids from 256 on, every call takes the mutex. Note the two snapshots are
+different things:
 `snapshot()` above is this tracker's own per-side breakdown, while
 `lrvx::PositionSnapshot` is the interface's `{position, avgEntryPrice}` pair.
 
@@ -114,7 +119,11 @@ tracker.reset();  // Clear all positions and PnL
 
 ## Thread Safety
 
-- All public methods are mutex-protected
+- All public methods are mutex-protected, except that `getPosition()`,
+  `getAverageEntryPrice()` and `positionSnapshot()` read the pair worked out
+  since the last fill, if there is one, without the mutex. They are safe to call
+  from any thread, also while fills are being processed
+- `onPositionChange()` takes no lock: set the callback before the first fill
 - `lockedGroups()` returns a proxy that holds the lock:
 
 ```cpp

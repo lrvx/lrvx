@@ -11,14 +11,17 @@ files. We assert that:
 """
 from __future__ import annotations
 
+import compileall
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
+from unittest import mock
 
 # Allow `python -m unittest python.tests.test_lrvx_new_cli` from repo root
 # whether or not the build artefact is on PYTHONPATH. The source package goes
@@ -29,6 +32,23 @@ PY_PKG = HERE.parent
 sys.path.append(str(PY_PKG))
 
 from lrvx import cli  # noqa: E402
+
+
+def _tree(root: Path) -> dict:
+    """Every path under ``root``: the bytes of a file, None for a folder."""
+    return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
+            for p in root.rglob("*")}
+
+
+def _find_ruff() -> list[str] | None:
+    for command in (["ruff"], [sys.executable, "-m", "ruff"]):
+        try:
+            probe = subprocess.run([*command, "--version"], capture_output=True)
+        except OSError:
+            continue
+        if probe.returncode == 0:
+            return command
+    return None
 
 
 class LrvxNewCliTests(unittest.TestCase):
@@ -150,6 +170,55 @@ class LrvxNewCliTests(unittest.TestCase):
         self.assertEqual(cli._slug("Hedge-Bot"), "hedge_bot")
         self.assertEqual(cli._slug("a strategy 2"), "a_strategy_2")
         self.assertEqual(cli._slug("___"), "project")
+
+    def test_new_copies_the_template_without_compiled_files(self) -> None:
+        templates = self.tmp / "installed"
+        shutil.copytree(cli._templates_root(), templates,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        names = cli._list_templates()
+        self.assertTrue(names)
+        for name in names:
+            (templates / name / ".assets").mkdir()
+            (templates / name / ".assets" / "logo.bin").write_bytes(b"\xff\x00\r\n")
+        shipped = {name: _tree(templates / name) for name in names}
+
+        # pip compiles every .py file it installs, templates included. The
+        # second call also puts .pyc files outside of __pycache__.
+        compileall.compile_dir(templates, quiet=1)
+        compileall.compile_dir(templates, quiet=1, legacy=True)
+
+        for name in names:
+            with self.subTest(template=name):
+                compiled = _tree(templates / name).keys() - shipped[name].keys()
+                self.assertTrue(any(p.endswith("__pycache__") for p in compiled))
+
+                project = f"New-{name}"
+                slug = project.lower().replace("-", "_")
+
+                def fill(text: str) -> str:
+                    return (text.replace("__PROJECT_NAME__", project)
+                                .replace("__PROJECT_SLUG__", slug)
+                                .replace("__PROJECT_PREFIX__", slug.upper())
+                                .replace("__PROJECT_ENV__", slug.upper() + "_DATA"))
+
+                # latin-1 maps every byte to one character and back.
+                expected = {
+                    fill(path): None if data is None
+                    else fill(data.decode("latin-1")).encode("latin-1")
+                    for path, data in shipped[name].items()}
+
+                with mock.patch.object(cli, "_templates_root",
+                                       return_value=templates):
+                    self.assertEqual(
+                        cli.main(["new", project, "--template", name]), 0)
+                created = _tree(self.tmp / project)
+                self.assertEqual(sorted(created.keys() - expected.keys()), [],
+                                 "not part of the template")
+                self.assertEqual(sorted(expected.keys() - created.keys()), [],
+                                 "missing from the project")
+                self.assertEqual(
+                    [p for p in sorted(expected) if created[p] != expected[p]],
+                    [], "content differs from the template")
 
     def test_templates_lists_live(self) -> None:
         names = cli._list_templates()
@@ -300,6 +369,31 @@ class LrvxNewCliTests(unittest.TestCase):
             z.update(price)
         self.assertTrue(z.ready)
         self.assertIsNotNone(z.value)
+
+    def test_indicator_library_passes_its_own_lint(self) -> None:
+        ruff = _find_ruff()
+        if ruff is None:
+            self.skipTest("needs ruff: pip install ruff")
+        # --config keeps out any ruff configuration from outside the project.
+        check = [*ruff, "check", "--no-cache", "--config", "pyproject.toml", "."]
+        # Import order can depend on whether the name sorts before or after "lrvx".
+        for name in ("alpha-indicators", "zeta-indicators"):
+            with self.subTest(project=name):
+                self.assertEqual(
+                    cli.main(["new", name, "--template", "indicator-library"]), 0)
+                proj = (self.tmp / name).resolve()
+
+                # ruff also succeeds when it is told to skip the files.
+                listed = subprocess.run([*check, "--show-files"], cwd=proj,
+                                        capture_output=True, text=True)
+                seen = {Path(line) for line in listed.stdout.splitlines()}
+                self.assertEqual(sorted(set(proj.rglob("*.py")) - seen), [],
+                                 "ruff does not check these files")
+
+                result = subprocess.run(check, cwd=proj,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0,
+                                 "\n" + result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

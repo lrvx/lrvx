@@ -12,11 +12,13 @@
 
 #include "lrvx/backtest/backtest_runner.h"
 #include "lrvx/engine/abstract_market_data_subscriber.h"
+#include "lrvx/engine/symbol_registry.h"
 #include "lrvx/execution/abstract_execution_listener.h"
 #include "lrvx/replay/abstract_event_reader.h"
 #include "lrvx/replay/delta_book.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
 #include "lrvx/strategy/abstract_strategy.h"
+#include "lrvx/strategy/strategy.h"
 
 #include "support/simulator_harness.h"
 
@@ -1531,4 +1533,168 @@ TEST(RunnerBookDeltas, TheReplayerTakesTheLastWordOnALevelNamedTwice)
   EXPECT_EQ(book.asks[0].price_raw, 101);
   EXPECT_EQ(book.asks[1].price_raw, 102);
   EXPECT_EQ(book.asks[1].qty_raw, 6);
+}
+
+// ===== The book of a strategy =====
+
+namespace
+{
+
+// The touch of the context's book, its depth, and the quantity of the level that
+// has been in the book the longest.
+struct ContextBook
+{
+  int64_t bidRaw{0};
+  int64_t askRaw{0};
+  size_t bids{0};
+  size_t asks{0};
+  int64_t oldestQtyRaw{0};
+
+  bool operator==(const ContextBook&) const = default;
+};
+
+void PrintTo(const ContextBook& book, std::ostream* os)
+{
+  *os << "bid " << book.bidRaw << ", ask " << book.askRaw << ", " << book.bids << " bids, "
+      << book.asks << " asks, oldest " << book.oldestQtyRaw;
+}
+
+class ContextBookLog : public Strategy
+{
+ public:
+  ContextBookLog(SymbolId symbol, const SymbolRegistry& registry, Price oldest)
+      : Strategy(1, symbol, registry), _oldest(oldest)
+  {
+  }
+
+  std::vector<ContextBook> seen;
+
+ protected:
+  void onSymbolBook(SymbolContext& ctx, const BookUpdateEvent&) override
+  {
+    seen.push_back({ctx.book.bestBid().value_or(Price{}).raw(),
+                    ctx.book.bestAsk().value_or(Price{}).raw(), ctx.book.getBidLevels(100000).size(),
+                    ctx.book.getAskLevels(100000).size(), ctx.book.bidAtPrice(_oldest).raw()});
+  }
+
+ private:
+  Price _oldest;
+};
+
+}  // namespace
+
+// 60 levels of a side, 20 ticks apart, are more than twice as wide as the window of
+// a context's book. The market walks away from them, jumps, comes back, and is sent
+// anew, and the strategy reads the book that the tape describes at every record.
+TEST(RunnerBookDeltas, TheBookOfAContextShowsTheTouchOfADeepTape)
+{
+  constexpr int64_t kTickRaw = 1000000;  // 0.01
+  constexpr int64_t kStart = 1000000;    // 10000.00
+  constexpr int64_t kStep = 20;
+  constexpr int64_t kLevels = 60;
+  constexpr int64_t kOldest = kStart - kStep * (kLevels - 1);
+
+  SymbolRegistry registry;
+  SymbolInfo info;
+  info.exchange = "test";
+  info.symbol = "DEEP";
+  info.type = InstrumentType::Spot;
+  info.tickSize = Price::fromRaw(kTickRaw);
+  const SymbolId symbol = registry.registerSymbol(info);
+
+  Tape tape;
+  std::map<int64_t, int64_t> bids;
+  std::map<int64_t, int64_t> asks;
+  std::vector<ContextBook> want;
+  // Each side of a record as ticks and quantities.
+  using Side = std::vector<std::pair<int64_t, int64_t>>;
+  const auto record = [&](replay::EventType type, const Side& bidLevels, const Side& askLevels)
+  {
+    if (type == replay::EventType::BookSnapshot)
+    {
+      bids.clear();
+      asks.clear();
+    }
+    const auto put = [&](std::map<int64_t, int64_t>& side, const Side& levels)
+    {
+      RawLevels raw;
+      for (const auto& [tick, qty] : levels)
+      {
+        raw.push_back({tick * kTickRaw, qty});
+        if (qty == 0)
+        {
+          side.erase(tick);
+        }
+        else
+        {
+          side[tick] = qty;
+        }
+      }
+      return raw;
+    };
+    RawLevels rawBids = put(bids, bidLevels);
+    RawLevels rawAsks = put(asks, askLevels);
+    tape.push_back(bookRecord(type, static_cast<int64_t>(tape.size()), symbol, std::move(rawBids),
+                              std::move(rawAsks)));
+    const auto oldest = bids.find(kOldest);
+    want.push_back({bids.rbegin()->first * kTickRaw, asks.begin()->first * kTickRaw, bids.size(),
+                    asks.size(), oldest == bids.end() ? 0 : oldest->second});
+  };
+  const auto snapshotAt = [&](int64_t bid)
+  {
+    Side bidLevels;
+    Side askLevels;
+    for (int64_t i = 0; i < kLevels; ++i)
+    {
+      bidLevels.push_back({bid - i * kStep, 100 + i});
+      askLevels.push_back({bid + 1 + i * kStep, 200 + i});
+    }
+    record(replay::EventType::BookSnapshot, bidLevels, askLevels);
+  };
+  // The asks that the market passes go, and it leaves its bids behind.
+  const auto moveTo = [&](int64_t bid)
+  {
+    Side bidLevels{{bid, 300}};
+    Side askLevels{{bid + 1, 400}};
+    for (const auto& [tick, qty] : bids)
+    {
+      if (tick > bid)
+      {
+        bidLevels.push_back({tick, 0});
+      }
+    }
+    for (const auto& [tick, qty] : asks)
+    {
+      if (tick <= bid)
+      {
+        askLevels.push_back({tick, 0});
+      }
+    }
+    record(replay::EventType::BookDelta, bidLevels, askLevels);
+  };
+
+  snapshotAt(kStart);
+  for (int64_t i = 1; i <= 100; ++i)
+  {
+    moveTo(kStart + 30 * i);
+  }
+  moveTo(kStart + 50000);
+  moveTo(kStart + 7);
+  snapshotAt(kStart + 90000);
+  for (int64_t i = 1; i <= 100; ++i)
+  {
+    moveTo(kStart + 90000 - 30 * i);
+  }
+
+  ContextBookLog strategy(symbol, registry, Price::fromRaw(kOldest * kTickRaw));
+  BacktestRunner runner;
+  runner.setStrategy(&strategy);
+  TapeReader reader(tape);
+  runner.run(reader);
+
+  ASSERT_EQ(strategy.seen.size(), want.size());
+  for (size_t i = 0; i < want.size(); ++i)
+  {
+    ASSERT_EQ(strategy.seen[i], want[i]) << "record " << i;
+  }
 }

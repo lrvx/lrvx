@@ -6,13 +6,11 @@ Run after ``pip install -e .[dev]`` in this project root::
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import lrvx
 
 from __PROJECT_SLUG__ import ZLEMA
-
 
 HERE = Path(__file__).resolve().parent
 SAMPLE_CSV = HERE.parent / "tests" / "data" / "btcusdt_sample.csv"

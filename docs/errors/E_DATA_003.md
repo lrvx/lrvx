@@ -2,7 +2,6 @@
 code: E_DATA_003
 title: Aggregator cannot run on partitioned workers
 severity: error
-since: 0.8.1
 ---
 
 # E_DATA_003 — Aggregator cannot run on partitioned workers

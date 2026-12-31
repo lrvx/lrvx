@@ -5027,42 +5027,49 @@ TEST_F(SegmentOpsOutput, AnExportWithALongName)
 #endif
 
 // ===========================================================================
-// a directory that is not there
+// a directory without a segment
 // ===========================================================================
 
-TEST_F(SegmentOpsOutput, ADirectoryThatIsNotThere)
+TEST_F(SegmentOpsOutput, ADirectoryThatIsNotThereOrHasNoSegments)
 {
-  const fs::path missing = _dir / "missing";
+  fs::create_directories(_dir / "no segments");
+  std::ofstream(_dir / "no segments" / "notes.txt") << "monday";
   const auto before = listing(_dir);
 
-  MergeResult merged;
-  ASSERT_NO_THROW(merged = SegmentOps::mergeDirectory(
-                      missing, MergeConfig{.output_dir = _dir / "out", .output_name = "all"}));
-  EXPECT_FALSE(merged.success);
-  EXPECT_THAT(merged.errors, ElementsAre("No input files specified"));
-  EXPECT_EQ(merged.events_written, 0u);
-  EXPECT_TRUE(untouched(before, _dir));
-
-  for (const auto& format : kAllFormats)
+  for (const fs::path& input : {_dir / "missing", _dir / "no segments"})
   {
-    SCOPED_TRACE(format.name);
-    ExportResult exported;
-    ASSERT_NO_THROW(exported = SegmentOps::exportDirectory(
-                        missing, exportTo(_dir / "out" / "tape", format.format)));
-    expectNothingExported(exported);
-    EXPECT_THAT(exported.errors, ElementsAre("No segment files found in directory"));
+    SCOPED_TRACE(input.filename().string());
+    MergeResult merged;
+    ASSERT_NO_THROW(merged = SegmentOps::mergeDirectory(
+                        input, MergeConfig{.output_dir = _dir / "out", .output_name = "all"}));
+    EXPECT_FALSE(merged.success);
+    EXPECT_THAT(merged.errors, ElementsAre("No input files specified"));
+    EXPECT_EQ(merged.events_written, 0u);
     EXPECT_TRUE(untouched(before, _dir));
-  }
 
-  for (const auto& mode : kModes)
-  {
-    SCOPED_TRACE(mode.name);
-    SplitResult split;
-    ASSERT_NO_THROW(split = SegmentOps::splitDirectory(missing, splitTo(_dir / "out", mode.mode)));
-    EXPECT_EQ(split.segments_created, 0u);
-    EXPECT_EQ(split.events_written, 0u);
-    EXPECT_TRUE(split.output_paths.empty());
-    EXPECT_TRUE(untouched(before, _dir));
+    for (const auto& format : kAllFormats)
+    {
+      SCOPED_TRACE(format.name);
+      ExportResult exported;
+      ASSERT_NO_THROW(exported = SegmentOps::exportDirectory(
+                          input, exportTo(_dir / "out" / "tape", format.format)));
+      expectNothingExported(exported);
+      EXPECT_THAT(exported.errors, ElementsAre("No segment files found in directory"));
+      EXPECT_TRUE(untouched(before, _dir));
+    }
+
+    for (const auto& mode : kModes)
+    {
+      SCOPED_TRACE(mode.name);
+      SplitResult split;
+      ASSERT_NO_THROW(split = SegmentOps::splitDirectory(input, splitTo(_dir / "out", mode.mode)));
+      EXPECT_FALSE(split.success);
+      EXPECT_THAT(split.errors, ElementsAre("No segment files found in directory"));
+      EXPECT_EQ(split.segments_created, 0u);
+      EXPECT_EQ(split.events_written, 0u);
+      EXPECT_TRUE(split.output_paths.empty());
+      EXPECT_TRUE(untouched(before, _dir));
+    }
   }
 }
 

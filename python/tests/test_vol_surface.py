@@ -211,12 +211,12 @@ def test_quotes_without_vol_or_time_are_skipped() -> None:
 def test_stamps_and_windows_at_the_ends_of_int64() -> None:
     first, last = -(2**63), 2**63 - 1
     # The two ends are 584.9 years apart.
-    old = [(first, 600.0, k, smile_vol(k, 0.6)) for k in STRIKES]
+    old = [(first, 600.0, k, smile_vol(k, 0.4)) for k in STRIKES]
     new = [(last, 1.0, k, smile_vol(k, 0.5)) for k in STRIKES]
     surface = lrvx.build_surface_as_of(old, last, window_ns=0)
     assert surface.slice_count() == 1
     left = 600.0 - 2**64 / YEAR
-    assert surface.implied_vol(0.0, left) == pytest.approx(smile_vol(0.0, 0.6), abs=1e-4)
+    assert surface.implied_vol(0.0, left) == pytest.approx(smile_vol(0.0, 0.4), abs=1e-5)
     surface = lrvx.build_surface_as_of(old + new, last, window_ns=last)
     assert surface.slice_count() == 1
     assert surface.implied_vol(0.0, 1.0) == pytest.approx(smile_vol(0.0, 0.5), abs=1e-4)

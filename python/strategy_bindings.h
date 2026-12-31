@@ -1444,7 +1444,27 @@ class PyRunner
     _hosts[index]->replace_strategy(new_strat);
   }
 
-  void start() { _live ? _live->start() : _sync->start(); }
+  void start()
+  {
+    try
+    {
+      if (_live)
+      {
+        // stop() of another thread may leave it to this call to end the
+        // threads, which take the GIL for their last callbacks.
+        const py::gil_scoped_release nogil;
+        _live->start();
+      }
+      else
+      {
+        _sync->start();
+      }
+    }
+    catch (const std::logic_error& e)
+    {
+      throw LrvxError("E_VAL_002", std::string("Runner.start: ") + e.what());
+    }
+  }
 
   void stop()
   {
@@ -3827,12 +3847,16 @@ inline void bindStrategy(py::module_& m)
            "and after stop() only the object changes and neither is called. LrvxError E_VAL_002 "
            "when the new strategy has other symbols than the old one, or while another thread is "
            "replacing the same strategy.")
-      .def("start", &PyRunner::start)
+      .def("start", &PyRunner::start,
+           "Start the runner. Does nothing while it runs. LrvxError E_VAL_002 from the moment "
+           "stop() is called until it has returned, also in on_stop.")
       .def("stop", &PyRunner::stop,
            "Stop the runner: wait for the callbacks in progress, then call on_stop, each "
            "strategy's last callback unless another thread goes on reporting order events. A "
            "callback must not wait for on_stop. A threaded runner may drop the market data still "
-           "queued; stop the feed and call drain() first to have it delivered.")
+           "queued; stop the feed and call drain() first to have it delivered. Returns at once "
+           "while start() or another stop() is in progress; that start() stops the runner before "
+           "it returns.")
       .def("set_pnl_tracker", &PyRunner::set_pnl_tracker, py::arg("tracker"),
            py::keep_alive<1, 2>())
       .def("set_storage_sink", &PyRunner::set_storage_sink, py::arg("sink"),
@@ -4116,10 +4140,12 @@ inline void bindStrategy(py::module_& m)
            "Bar n reaches on_bar when the first trade stamped at or after its "
            "end arrives, before that trade reaches the executor; an order sent "
            "from on_bar is submitted at the bar's end and can first match "
-           "against that trade (with a submit latency L: the first record at or "
-           "after end + L). Working stops and limits fill on the prints inside "
-           "the next bars, a stop never better than its trigger. on_trade and "
-           "on_book_update do not fire. One symbol per run, as run_tape_bars. "
+           "against that trade. With a submit latency L it is due at end + L: "
+           "it meets the book that stands then, or on a tape without books the "
+           "first trade from then on. Working stops and limits fill on the "
+           "prints inside the next bars, a stop never better than its trigger. "
+           "on_trade and on_book_update do not fire. One symbol per run, as "
+           "run_tape_bars. "
            "Stats shape as run_tape, including skipped_option_quotes and "
            "skipped_pool_states.")
       .def("run_tapes", &PyBacktestRunner::run_tapes, py::arg("paths"),

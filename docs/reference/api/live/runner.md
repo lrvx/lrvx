@@ -12,6 +12,7 @@ class Runner final : public LiveHost
 
   void addStrategy(IStrategy& strategy);
 
+  // From LiveHost.
   void start();
   void stop();
 
@@ -68,11 +69,28 @@ void run(const SymbolRegistry& registry, SymbolId btc)
 
 | Method | Description |
 |--------|-------------|
+| `start()`, `stop()` | Begin and end a run: see [below](#start-and-stop). |
 | `signals()` | The [`SignalPath`](signal_path.md): gates, executor, observers, trace recorder. |
 | `setMarketDataRecorder(recorder)` | Attaches an `IMarketDataRecorder`, or detaches it with `nullptr`. |
 | `seedPosition(strategy, symbol, position, avgEntry)` | The position the account already has when the host starts. Throws `std::invalid_argument` for a strategy that is not attached or already holds something of the symbol. |
 | `positionsOf(strategy)` | The strategy's own position tracker, `nullptr` for a strategy that is not attached. |
 | `orderClosed(orderId)` | The order is no longer at the venue: a later Modify of it is refused. |
+
+### start() and stop()
+
+`start()` starts the executor, then the recorder, then the strategies. `stop()` goes in reverse. A strategy can place an order from its `start()` and cancel its orders from its `stop()`: the executor is running both times.
+
+A second `start()` or `stop()` in a row changes nothing. The two may also meet, on two threads or because a callback calls one of them:
+
+| Called | While | What happens |
+|--------|-------|--------------|
+| `start()` | `stop()` is in progress | Throws `std::logic_error`. Call it once `stop()` has returned. |
+| `stop()` | another `stop()` is in progress | Returns at once. |
+| `stop()` | `start()` is in progress | Returns at once. That `start()` starts the remaining strategies, then stops the host before it returns. |
+
+`start()` does not wait for the `stop()` in progress: that one may be waiting for the callback `start()` was called from.
+
+An exception from a strategy's `start()` leaves the host running, with that strategy and those after it not started: call `stop()`.
 
 ### Order events
 
@@ -95,9 +113,8 @@ Sees every trade and book event the host is fed, on the thread that feeds it. `R
 
 ## Notes
 
-* `addStrategy()` throws `std::logic_error` between `start()` and `stop()`.
+* `addStrategy()` throws `std::logic_error` from the moment `start()` is called until `stop()` has returned.
 * The host does not own its strategies. They must live until it is stopped or destroyed, and must not emit or read a position once it is destroyed.
 * Two strategies with the same subscriber id would issue the same order ids: the second one is refused with `std::invalid_argument`.
-* `start()` starts the executor, then the recorder, then the strategies. `stop()` goes in reverse. A strategy can place an order from its `start()` and cancel its orders from its `stop()`: the executor is running both times.
 * A recorder or an executor attached while the host runs is started at once; the one it replaces is stopped. Attaching the one that is there already changes nothing.
 * A host destroyed without `stop()` stops the recorder and the executor, but not the strategies.

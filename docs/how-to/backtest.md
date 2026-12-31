@@ -282,7 +282,7 @@ The three ways to run a strategy over a tape, side by side:
 | The executor matches against | every trade and book record, a delta applied to the book before it | each bar's open, low, high, close | every trade and book record |
 | An order sent from the callback first trades at | the current market (the record just shown) | the next bar's open | the first trade stamped at or after the bar's end |
 | A stop triggered inside a bar fills at | the print that crossed it | the bar's low (high for a buy stop) | the print that crossed it |
-| Submit latency of L | moves the fill to the first record at or after now + L | moves the fill to a later bar's open | moves the fill to the first record at or after the bar's end + L |
+| Submit latency of L | moves the fill to now + L: the book that stands then, or the first trade from then on when the tape has no book | moves the fill to a later bar's open | moves the fill to the bar's end + L, by the same rule |
 | Use it for | strategies that react to prints or the book | fast sweeps of a bar strategy, and parity with bar data | a bar strategy whose fills should be the tape's |
 
 The rules of `run_tape_bars_on_ticks`, exactly:
@@ -296,9 +296,12 @@ The rules of `run_tape_bars_on_ticks`, exactly:
   path (rate limits, reduce-only, the sampled latency), and is not matched
   inside the call. With no latency it can first match against that trade: the
   first trade stamped at or after the end of bar n, a trade stamped exactly at
-  the end included. With a submit latency L it waits for the first record at
-  or after the bar's end + L: 5 ms of latency moves a fill by milliseconds,
-  not by a bar.
+  the end included. With a submit latency L it is due at the bar's end + L and
+  comes in with the first record from then on: 5 ms of latency moves a fill by
+  milliseconds, not by a bar.
+- `modify_order` of an order in the book follows the same rule: with no latency
+  the change is in force from the next record on, and until then the order
+  stands as it was. An order that waits on its trigger is changed at once.
 - Stops, take-profits, trailing stops and limits already working are matched
   by the trades inside the following bars, by `run_tape`'s rules. A
   conditional order never fills better than its trigger.

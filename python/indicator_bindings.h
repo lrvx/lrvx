@@ -28,6 +28,7 @@
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/highest.h"
+#include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/hurst.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/kurtosis.h"
@@ -47,6 +48,7 @@
 #include "lrvx/indicator/sma.h"
 #include "lrvx/indicator/stochastic.h"
 #include "lrvx/indicator/vwap.h"
+#include "lrvx/indicator/wma.h"
 
 namespace py = pybind11;
 
@@ -621,6 +623,32 @@ inline void bindIndicators(py::module_& m)
       py::arg("input"), py::arg("period"));
 
   m.def(
+      "wma", [](lrvx_py::Series<double, "input"> input, size_t period)
+      {
+        auto buf = input.request();
+        size_t n = buf.shape[0];
+        auto* ptr = static_cast<const double*>(buf.ptr);
+        std::vector<double> result;
+        { py::gil_scoped_release r; result = checkedIndicator<lrvx::indicator::WMA>("wma", period).compute(std::span<const double>(ptr, n)); }
+        py::array_t<double> out(n);
+        fillArray(out.mutable_data(), result.data(), n);
+        return out; },
+      py::arg("input"), py::arg("period"));
+
+  m.def(
+      "hma", [](lrvx_py::Series<double, "input"> input, size_t period)
+      {
+        auto buf = input.request();
+        size_t n = buf.shape[0];
+        auto* ptr = static_cast<const double*>(buf.ptr);
+        std::vector<double> result;
+        { py::gil_scoped_release r; result = checkedIndicator<lrvx::indicator::HMA>("hma", period).compute(std::span<const double>(ptr, n)); }
+        py::array_t<double> out(n);
+        fillArray(out.mutable_data(), result.data(), n);
+        return out; },
+      py::arg("input"), py::arg("period"));
+
+  m.def(
       "stochastic",
       [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close,
          size_t k_period, size_t d_period) -> py::dict
@@ -923,6 +951,12 @@ inline void bindIndicators(py::module_& m)
 
   bindSingleIndicator<lrvx::indicator::TEMA>(m, "TEMA")
       .def(checkedInit<lrvx::indicator::TEMA, size_t>("tema"), py::arg("period"));
+
+  bindSingleIndicator<lrvx::indicator::WMA>(m, "WMA")
+      .def(checkedInit<lrvx::indicator::WMA, size_t>("wma"), py::arg("period"));
+
+  bindSingleIndicator<lrvx::indicator::HMA>(m, "HMA")
+      .def(checkedInit<lrvx::indicator::HMA, size_t>("hma"), py::arg("period"));
 
   bindSingleIndicator<lrvx::indicator::KAMA>(m, "KAMA")
       .def(checkedInit<lrvx::indicator::KAMA, size_t, size_t, size_t>("kama"), py::arg("period"), py::arg("fast") = 2,

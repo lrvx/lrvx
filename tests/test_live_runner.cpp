@@ -368,6 +368,35 @@ TEST(Runner, DestroyedWhileItRunsItStopsTheRecorderAndTheExecutorButNoStrategy)
             (Lines{"executor start", "recorder start", "recorder stop", "executor stop"}));
 }
 
+// Also from inside the stop() of a strategy.
+TEST(Runner, ASecondStartOrStopInARowChangesNothing)
+{
+  Runner runner;
+  Journal journal;
+  HookedStrategy strategy(1);
+  strategy.whenStarted = [&]
+  { journal.add("strategy start"); };
+  strategy.whenStopped = [&]
+  {
+    journal.add("strategy stop");
+    runner.stop();
+  };
+  runner.addStrategy(strategy);
+
+  runner.stop();
+  EXPECT_EQ(journal.lines(), Lines{});
+  runner.start();
+  runner.start();
+  EXPECT_EQ(journal.lines(), Lines{"strategy start"});
+  runner.stop();
+  runner.stop();
+  EXPECT_EQ(journal.lines(), (Lines{"strategy start", "strategy stop"}));
+  runner.start();
+  runner.stop();
+  EXPECT_EQ(journal.lines(),
+            (Lines{"strategy start", "strategy stop", "strategy start", "strategy stop"}));
+}
+
 // The executor runs for longer than the strategies: an order placed in start()
 // and one sent from stop() both find it running.
 TEST(Runner, StartsTheExecutorTheRecorderAndTheStrategiesAndStopsThemInReverse)

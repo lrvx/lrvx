@@ -2,7 +2,6 @@
 code: E_LEN_002
 title: Empty input array
 severity: error
-since: 0.5.7
 ---
 
 # E_LEN_002 — Empty input array

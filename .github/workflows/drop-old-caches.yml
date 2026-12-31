@@ -1,0 +1,37 @@
+name: Drop old caches
+
+# Deletes the compiler caches that a run on main has just replaced; the reason
+# is in scripts/ci_drop_old_caches.py. A workflow of its own, because deleting
+# needs `actions: write`, and the jobs that build have no use for that.
+#
+# workflow_run takes this file and the script from main, whatever branch the
+# finished run was on.
+on:
+  workflow_run:
+    # Every workflow that saves a compiler cache.
+    workflows: [Build and Test, Build matrix, macOS, Benchmarks (nightly)]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  drop:
+    # `branches` also lets through a pull request from the main of a fork. It
+    # saves no caches.
+    if: github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v5
+    - name: Delete the caches that a newer one has replaced
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 scripts/ci_drop_old_caches.py "$GITHUB_REPOSITORY"

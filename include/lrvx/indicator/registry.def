@@ -25,6 +25,8 @@ LRVX_INDICATOR(RSI,               rsi,                 SingleInput,  (size_t per
 LRVX_INDICATOR(KAMA,              kama,                SingleInput,  (size_t period, size_t fast, size_t slow))
 LRVX_INDICATOR(DEMA,              dema,                SingleInput,  (size_t period))
 LRVX_INDICATOR(TEMA,              tema,                SingleInput,  (size_t period))
+LRVX_INDICATOR(WMA,               wma,                 SingleInput,  (size_t period))
+LRVX_INDICATOR(HMA,               hma,                 SingleInput,  (size_t period))
 LRVX_INDICATOR(Slope,             slope,               SingleInput,  (size_t length))
 LRVX_INDICATOR(Skewness,          skewness,            SingleInput,  (size_t period))
 LRVX_INDICATOR(Kurtosis,          kurtosis,            SingleInput,  (size_t period))

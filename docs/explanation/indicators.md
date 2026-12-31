@@ -1,8 +1,8 @@
 # Indicators
 
-lrvx has 24 streaming indicator classes plus several batch-only functions, split across moving averages, oscillators, trend, volatility, volume, and statistics. Python and C++ share one implementation of each.
+lrvx has 26 streaming indicator classes plus several batch-only functions, split across moving averages, oscillators, trend, volatility, volume, and statistics. Python and C++ share one implementation of each.
 
-Most of them work in two modes: batch (pass an array, get an array back) and streaming (call `.update()` each tick, check `.ready` before reading `.value`). Several are batch-only — a free function but no indicator class or streaming mode: **ADX**, **OBV**, **VWAP**, **CVD**, plus the statistical **ADF** stationarity test and **Hurst/DFA** (`hurst_dfa`, `rolling_hurst`). The 22 streaming classes are the ones in `include/lrvx/indicator/registry.def`; `lrvx.list_indicators()` returns exactly that list at runtime.
+Most of them work in two modes: batch (pass an array, get an array back) and streaming (call `.update()` each tick, check `.ready` before reading `.value`). Several are batch-only — a free function but no indicator class or streaming mode: **ADX**, **OBV**, **VWAP**, **CVD**, plus the statistical **ADF** stationarity test and **Hurst/DFA** (`hurst_dfa`, `rolling_hurst`). The 26 streaming classes are the ones in `include/lrvx/indicator/registry.def`; `lrvx.list_indicators()` returns exactly that list at runtime.
 
 This page covers what each one actually measures and when you'd want it.
 
@@ -51,6 +51,26 @@ TEMA = 3 × EMA − 3 × EMA(EMA) + EMA(EMA(EMA))
 ```
 
 More lag reduction than DEMA. Warmup is `3 × period`. Very reactive — expect more false signals in choppy markets.
+
+### WMA
+
+Weighted mean over a sliding window. The newest bar has the weight `n`, the one before it `n − 1`, the oldest 1.
+
+```
+WMA(n) = (1 × x₁ + 2 × x₂ + ... + n × xₙ) / (n × (n + 1) / 2)
+```
+
+Follows the price more closely than SMA, and unlike EMA it forgets a bar completely once the bar leaves the window. A NaN or an infinite value gives NaN while it is in the window and leaves no trace after that. The first value comes after `period` bars.
+
+### HMA
+
+Hull Moving Average: a fast WMA, corrected by a slow one and smoothed again. `n/2` and `√n` are rounded down.
+
+```
+HMA(n) = WMA(2 × WMA(x, n/2) − WMA(x, n), √n)
+```
+
+Much less lag than a WMA of the same period, and smooth. The price for that is overshoot: after a sharp turn HMA can go past the price itself. The first value comes after `period + √period − 1` bars, and a NaN in the input takes as many bars to pass. The smallest period is 2.
 
 ### KAMA
 

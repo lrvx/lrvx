@@ -2,7 +2,6 @@
 code: E_TIME_001
 title: Invalid interval
 severity: error
-since: 0.5.7
 ---
 
 # E_TIME_001 — Invalid interval

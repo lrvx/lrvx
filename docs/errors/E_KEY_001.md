@@ -2,7 +2,6 @@
 code: E_KEY_001
 title: Required key missing
 severity: error
-since: 0.5.7
 ---
 
 # E_KEY_001 — Required key missing

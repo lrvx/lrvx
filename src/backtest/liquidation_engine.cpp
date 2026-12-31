@@ -668,15 +668,23 @@ void LiquidationEngine::walkRunAccount(LiquidationOutcome& out, std::vector<Defi
     if (_executor != nullptr && _executor->_runClosing == 0 && account.positionCount() != 0 &&
         sinks())
     {
-      _executor->cancelEveryOrder();
+      _executor->inRun([&]
+                       { _executor->cancelEveryOrder(); });
     }
   };
+  // A callback may have started the next run, which this account is not part of.
+  const auto isOver = [&, run = _executor != nullptr ? _executor->_run : 0]
+  { return _executor != nullptr && _executor->_run != run; };
   followRunOrder(out);
   cancelItsOrders();
   // A strategy can open a position again each time it hears of a close. No more
   // orders go out in one call than there were legs; the next mark goes on.
   for (size_t turns = account.positionCount();; --turns)
   {
+    if (isOver())
+    {
+      return;
+    }
     if (!sinks())
     {
       _closedLegs.erase(&account);
@@ -699,6 +707,10 @@ void LiquidationEngine::walkRunAccount(LiquidationOutcome& out, std::vector<Defi
     _executor->_runClosing = order.id;
     _runOrderTraded = false;
     _executor->submitOrder(order);
+    if (isOver())
+    {
+      return;
+    }
     followRunOrder(out);
     cancelItsOrders();
   }
@@ -953,7 +965,8 @@ void LiquidationEngine::dropStrayOrders()
   for (const OrderId id : strays)
   {
     // Canceled first: until it is forgotten its events tell whose it is.
-    _executor->cancelLinked({&id, 1});
+    _executor->inRun([&]
+                     { _executor->cancelLinked({&id, 1}); });
     if (id != _executor->_runClosing)
     {
       _executor->_liquidationFills.erase(id);

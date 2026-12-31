@@ -10,13 +10,22 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <optional>
 #include <random>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "lrvx/execution/multi_execution_listener.h"
 #include "lrvx/position/multi_mode_position_tracker.h"
 #include "lrvx/position/position_group.h"
 #include "lrvx/position/position_reconciler.h"
+#include "lrvx/position/published_positions.h"
 
 using namespace lrvx;
 
@@ -647,6 +656,41 @@ TEST(PositionGroupTrackerTest, PruneCleanupGroupRefs)
   // After prune, only p1 should remain in group
   EXPECT_EQ(group->positionIds.size(), 1);
   EXPECT_EQ(group->positionIds[0], p1);
+}
+
+// An order can have a closed position and an open one. Dropping the closed one
+// must not lose the way from the order to the other.
+TEST(PositionGroupTrackerTest, PruneKeepsTheOpenPositionOfTheSameOrder)
+{
+  PositionGroupTracker gt;
+  const GroupId gid = gt.createGroup();
+
+  std::vector<PositionId> closed;
+  for (int i = 0; i < 3; ++i)
+  {
+    const PositionId pid = gt.openPosition(1, 100, Side::BUY, Price::fromDouble(100.0),
+                                           Quantity::fromDouble(1.0));
+    gt.assignToGroup(pid, gid);
+    gt.closePosition(pid, Price::fromDouble(110.0));
+    closed.push_back(pid);
+  }
+  const PositionId open = gt.openPosition(1, 100, Side::BUY, Price::fromDouble(105.0),
+                                          Quantity::fromDouble(2.0));
+  gt.assignToGroup(open, gid);
+
+  gt.pruneClosedPositions();
+
+  for (const PositionId pid : closed)
+  {
+    EXPECT_EQ(gt.getPosition(pid), nullptr);
+  }
+  ASSERT_NE(gt.getPositionByOrder(1), nullptr);
+  EXPECT_EQ(gt.getPositionByOrder(1)->positionId, open);
+  EXPECT_EQ(gt.getGroup(gid)->positionIds, std::vector<PositionId>{open});
+
+  gt.closePosition(open, Price::fromDouble(110.0));
+  gt.pruneClosedPositions();
+  EXPECT_EQ(gt.getPositionByOrder(1), nullptr);
 }
 
 TEST(PositionGroupTrackerTest, MultipleSymbolNetPosition)
@@ -1405,6 +1449,556 @@ TEST(GroupedCloseTest, NoCallbackWhenTheFillChangesNothing)
   EXPECT_EQ(calls, 1);
 }
 
+// A position is told in several places, each worked out on its own. All of
+// them have to give one size and one entry price. A short has a negative
+// quantity, and a flat book an entry of zero.
+static void expectGroupedPosition(const MultiModePositionTracker& tracker, SymbolId symbol,
+                                  double quantity, double entry, size_t positions)
+{
+  const double longQty = std::max(quantity, 0.0);
+  const double shortQty = std::max(-quantity, 0.0);
+  EXPECT_DOUBLE_EQ(tracker.getPosition(symbol).toDouble(), quantity);
+
+  const auto snap = tracker.snapshot(symbol);
+  EXPECT_DOUBLE_EQ(snap.longQty.toDouble(), longQty);
+  EXPECT_DOUBLE_EQ(snap.shortQty.toDouble(), shortQty);
+  EXPECT_DOUBLE_EQ(snap.longAvgEntry.toDouble(), longQty > 0.0 ? entry : 0.0);
+  EXPECT_DOUBLE_EQ(snap.shortAvgEntry.toDouble(), shortQty > 0.0 ? entry : 0.0);
+
+  const std::optional<Price> average = tracker.getAverageEntryPrice(symbol);
+  EXPECT_EQ(average.has_value(), quantity != 0.0);
+  EXPECT_DOUBLE_EQ(average.value_or(Price{}).toDouble(), entry);
+
+  const PositionSnapshot pair = tracker.positionSnapshot(symbol);
+  EXPECT_DOUBLE_EQ(pair.position.toDouble(), quantity);
+  EXPECT_EQ(pair.avgEntryPrice.has_value(), quantity != 0.0);
+  EXPECT_DOUBLE_EQ(pair.avgEntryPrice.value_or(Price{}).toDouble(), entry);
+
+  EXPECT_EQ(tracker.groups().openPositionCount(symbol), positions);
+}
+
+struct LaterPartCase
+{
+  Side side;
+  uint16_t orderTag;
+  uint16_t closeTag;
+};
+
+// Order 1 is filled in parts, and reduce-only orders close what it has opened
+// before it is done. NET gets the same fills.
+class GroupedLaterPartTest : public ::testing::TestWithParam<LaterPartCase>
+{
+ protected:
+  static constexpr SymbolId kSymbol = 100;
+
+  void fillPart(double qty, double price)
+  {
+    const auto& [side, orderTag, closeTag] = GetParam();
+    apply(makeOrder(1, kSymbol, side, 100.0, 100.0, false, false, orderTag), qty, price);
+  }
+
+  void close(double qty, double price)
+  {
+    const auto& [side, orderTag, closeTag] = GetParam();
+    const Side opposite = side == Side::BUY ? Side::SELL : Side::BUY;
+    apply(makeOrder(_nextCloseId++, kSymbol, opposite, price, qty, true, false, closeTag), qty,
+          price);
+  }
+
+  // Quantity and profit as a buying order has them, a selling one has the opposite.
+  double sign() const { return GetParam().side == Side::BUY ? 1.0 : -1.0; }
+
+  void expectPosition(double qty, double entry, size_t positions = 1) const
+  {
+    expectGroupedPosition(tracker, kSymbol, sign() * qty, entry, positions);
+  }
+
+  void expectFlatWithProfit(double profit) const
+  {
+    expectGroupedPosition(tracker, kSymbol, 0.0, 0.0, 0);
+    EXPECT_DOUBLE_EQ(tracker.getRealizedPnl(kSymbol).toDouble(), sign() * profit);
+    EXPECT_EQ(tracker.getRealizedPnl(kSymbol).raw(), net.getRealizedPnl(kSymbol).raw());
+  }
+
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  MultiModePositionTracker net{2, PositionAggregationMode::NET};
+
+ private:
+  void apply(const Order& order, double qty, double price)
+  {
+    for (MultiModePositionTracker* each : {&tracker, &net})
+    {
+      each->onOrderPartiallyFilled(order, Quantity::fromDouble(qty), Price::fromDouble(price));
+    }
+  }
+
+  OrderId _nextCloseId{1000};
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    BothSidesAndTags, GroupedLaterPartTest,
+    ::testing::Values(LaterPartCase{Side::BUY, 0, 0}, LaterPartCase{Side::BUY, 7, 0},
+                      LaterPartCase{Side::BUY, 7, 7}, LaterPartCase{Side::SELL, 0, 0},
+                      LaterPartCase{Side::SELL, 7, 0}, LaterPartCase{Side::SELL, 7, 7}),
+    [](const ::testing::TestParamInfo<LaterPartCase>& info)
+    {
+      const LaterPartCase& given = info.param;
+      return std::string(given.side == Side::BUY ? "Buy" : "Sell") +
+             (given.orderTag == 0 ? "Untagged" : "Tagged") +
+             (given.closeTag == 0 ? "ClosedByUntagged" : "ClosedByTagged");
+    });
+
+// The closed part has nothing to do with what the new one was bought for.
+TEST_P(GroupedLaterPartTest, OpensAPositionAtItsOwnPrice)
+{
+  fillPart(5.0, 100.0);
+  close(5.0, 120.0);
+  expectPosition(0.0, 0.0, 0);
+
+  fillPart(5.0, 110.0);
+  expectPosition(5.0, 110.0);
+
+  fillPart(5.0, 130.0);
+  expectPosition(10.0, 120.0);
+}
+
+TEST_P(GroupedLaterPartTest, ClosesWithTheProfitOfNet)
+{
+  fillPart(5.0, 100.0);
+  close(5.0, 120.0);
+  fillPart(5.0, 110.0);
+
+  close(3.0, 140.0);
+  expectPosition(2.0, 110.0);
+  close(2.0, 90.0);
+  expectFlatWithProfit(100.0 + 90.0 - 40.0);
+}
+
+TEST_P(GroupedLaterPartTest, OpensAPositionAfterTheLastOfSeveralCloses)
+{
+  fillPart(6.0, 100.0);
+  close(1.0, 101.0);
+  close(2.0, 102.0);
+  close(3.0, 103.0);
+  expectFlatWithProfit(1.0 + 4.0 + 9.0);
+
+  fillPart(5.0, 110.0);
+  expectPosition(5.0, 110.0);
+  close(5.0, 115.0);
+  expectFlatWithProfit(14.0 + 25.0);
+}
+
+TEST_P(GroupedLaterPartTest, OpensAPositionAfterEveryClose)
+{
+  double profit = 0.0;
+  for (int cycle = 0; cycle < 6; ++cycle)
+  {
+    SCOPED_TRACE("cycle " + std::to_string(cycle));
+    const double price = 100.0 + 10.0 * cycle;
+    fillPart(2.0, price);
+    expectPosition(2.0, price);
+    fillPart(2.0, price + 4.0);
+    expectPosition(4.0, price + 2.0);
+    close(1.0, price + 5.0);
+    close(3.0, price + 1.0 + cycle);
+    profit += 3.0 + 3.0 * (cycle - 1.0);
+    expectFlatWithProfit(profit);
+  }
+}
+
+TEST_P(GroupedLaterPartTest, LeavesTheClosedPositionAsItWas)
+{
+  fillPart(5.0, 100.0);
+  auto& groups = tracker.groups();
+  const PositionId first = groups.getPositionByOrder(1)->positionId;
+  const auto expectFirstClosed = [&]
+  {
+    const IndividualPosition* pos = groups.getPosition(first);
+    ASSERT_NE(pos, nullptr);
+    EXPECT_TRUE(pos->closed);
+    EXPECT_EQ(pos->quantity.raw(), 0);
+    EXPECT_DOUBLE_EQ(pos->entryPrice.toDouble(), 100.0);
+    EXPECT_DOUBLE_EQ(pos->realizedPnl.toDouble(), sign() * 100.0);
+  };
+
+  close(5.0, 120.0);
+  expectFirstClosed();
+  fillPart(5.0, 110.0);
+  expectFirstClosed();
+
+  const IndividualPosition* second = groups.getPositionByOrder(1);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(second->positionId, first);
+  EXPECT_EQ(second->originOrderId, 1u);
+  EXPECT_EQ(second->side, GetParam().side);
+  EXPECT_FALSE(second->closed);
+  EXPECT_DOUBLE_EQ(second->quantity.toDouble(), 5.0);
+  EXPECT_DOUBLE_EQ(second->realizedPnl.toDouble(), 0.0);
+
+  close(5.0, 140.0);
+  expectFirstClosed();
+  EXPECT_TRUE(second->closed);
+  EXPECT_DOUBLE_EQ(second->realizedPnl.toDouble(), sign() * 150.0);
+}
+
+// Pruning drops the closed position of the order, not the way from the order
+// to the open one.
+TEST_P(GroupedLaterPartTest, IsStillToppedUpAfterAPrune)
+{
+  fillPart(5.0, 100.0);
+  auto& groups = tracker.groups();
+  const PositionId first = groups.getPositionByOrder(1)->positionId;
+  close(5.0, 120.0);
+  fillPart(5.0, 110.0);
+
+  groups.pruneClosedPositions();
+  EXPECT_EQ(groups.getPosition(first), nullptr);
+  const IndividualPosition* open = groups.getPositionByOrder(1);
+  ASSERT_NE(open, nullptr);
+  EXPECT_FALSE(open->closed);
+  const PositionId second = open->positionId;
+
+  fillPart(5.0, 130.0);
+  expectPosition(10.0, 120.0);
+  ASSERT_NE(groups.getPositionByOrder(1), nullptr);
+  EXPECT_EQ(groups.getPositionByOrder(1)->positionId, second);
+
+  close(10.0, 125.0);
+  expectFlatWithProfit(100.0 + 50.0);
+}
+
+TEST_P(GroupedLaterPartTest, IsToldToSubscribersOnce)
+{
+  std::vector<std::array<double, 3>> heard;
+  tracker.onPositionChange(
+      [&](SymbolId, const MultiModePositionTracker::PositionSnapshot& snap)
+      {
+        const Price entry = GetParam().side == Side::BUY ? snap.longAvgEntry : snap.shortAvgEntry;
+        heard.push_back({sign() * snap.netQty().toDouble(), entry.toDouble(),
+                         sign() * snap.realizedPnl.toDouble()});
+      });
+
+  fillPart(5.0, 100.0);
+  close(5.0, 120.0);
+  fillPart(5.0, 110.0);
+  fillPart(5.0, 130.0);
+
+  const std::vector<std::array<double, 3>> expected{
+      {5.0, 100.0, 0.0}, {0.0, 0.0, 100.0}, {5.0, 110.0, 100.0}, {10.0, 120.0, 100.0}};
+  EXPECT_EQ(heard, expected);
+}
+
+// Only a closed position is left alone. What remains of an open one is still
+// the position of the order.
+TEST_P(GroupedLaterPartTest, TopsUpAPositionClosedOnlyInPart)
+{
+  fillPart(6.0, 100.0);
+  const PositionId first = tracker.groups().getPositionByOrder(1)->positionId;
+  close(4.0, 120.0);
+
+  fillPart(2.0, 110.0);
+  expectPosition(4.0, 105.0);
+  EXPECT_EQ(tracker.groups().getPositionByOrder(1)->positionId, first);
+
+  close(4.0, 115.0);
+  expectFlatWithProfit(80.0 + 40.0);
+}
+
+// Orders 1 and 2 have different tags, so what order 1 opens after its first
+// part is closed must be out of reach of order 2's tag.
+TEST(GroupedCloseTest, ALaterPartIsInTheGroupOfItsTag)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order tagged = makeOrder(1, 100, Side::BUY, 100.0, 10.0, false, false, 7);
+
+  tracker.onOrderPartiallyFilled(tagged, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+  tracker.onOrderFilled(makeOrder(2, 100, Side::BUY, 100.0, 3.0, false, false, 9));
+  const auto& groups = tracker.groups();
+  const GroupId group = groups.getPositionByOrder(1)->groupId;
+  const GroupId other = groups.getPositionByOrder(2)->groupId;
+  tracker.onOrderFilled(makeOrder(3, 100, Side::SELL, 120.0, 5.0, true, false, 7));
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 0.0);
+
+  tracker.onOrderPartiallyFilled(tagged, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+  EXPECT_EQ(groups.getPositionByOrder(1)->groupId, group);
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 5.0);
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(other).toDouble(), 3.0);
+  EXPECT_DOUBLE_EQ(groups.groupUnrealizedPnl(group, Price::fromDouble(130.0)).toDouble(), 100.0);
+
+  // Wants more than its group holds.
+  tracker.onOrderFilled(makeOrder(4, 100, Side::SELL, 130.0, 8.0, true, false, 9));
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(other).toDouble(), 0.0);
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 5.0);
+  expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+
+  tracker.onOrderFilled(makeOrder(5, 100, Side::SELL, 140.0, 8.0, true, false, 7));
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 0.0);
+  EXPECT_DOUBLE_EQ(groups.groupRealizedPnl(group).toDouble(), 100.0 + 150.0);
+  EXPECT_DOUBLE_EQ(groups.groupRealizedPnl(other).toDouble(), 90.0);
+  expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+}
+
+// Nothing on the order says which group the user has put its position into.
+TEST(GroupedCloseTest, ALaterPartIsInTheGroupTheUserChose)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 20.0);
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+
+  GroupId parent{};
+  GroupId group{};
+  {
+    auto groups = tracker.lockedGroups();
+    parent = groups->createGroup();
+    group = groups->createGroup(parent);
+    ASSERT_TRUE(groups->assignToGroup(groups->getPositionByOrder(1)->positionId, group));
+  }
+
+  const auto& groups = tracker.groups();
+  // The second time round the group comes from a position nobody has assigned.
+  for (OrderId close = 2; close < 4; ++close)
+  {
+    SCOPED_TRACE("close " + std::to_string(close));
+    tracker.onOrderFilled(makeOrder(close, 100, Side::SELL, 120.0, 5.0, true));
+    EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 0.0);
+
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(2.0), Price::fromDouble(110.0));
+    EXPECT_EQ(groups.getPositionByOrder(1)->groupId, group);
+    EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 2.0);
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(3.0), Price::fromDouble(110.0));
+    EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 5.0);
+    EXPECT_DOUBLE_EQ(groups.groupNetPosition(parent).toDouble(), 5.0);
+    expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+  }
+
+  tracker.onOrderFilled(makeOrder(4, 100, Side::SELL, 120.0, 5.0, true));
+  EXPECT_DOUBLE_EQ(groups.groupRealizedPnl(group).toDouble(), 100.0 + 50.0 + 50.0);
+}
+
+// A position put in a group by hand stays in the group of its tag, so that a
+// close with the tag still finds it.
+TEST(GroupedCloseTest, ALaterPartIsInTheChosenGroupAndInThatOfItsTag)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0, false, false, 7);
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+
+  GroupId group{};
+  {
+    auto groups = tracker.lockedGroups();
+    group = groups->createGroup();
+    ASSERT_TRUE(groups->assignToGroup(groups->getPositionByOrder(1)->positionId, group));
+  }
+  tracker.onOrderFilled(makeOrder(2, 100, Side::SELL, 120.0, 5.0, true, false, 7));
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+
+  EXPECT_DOUBLE_EQ(tracker.groups().groupNetPosition(group).toDouble(), 5.0);
+  tracker.onOrderFilled(makeOrder(3, 100, Side::SELL, 120.0, 5.0, true, false, 7));
+  EXPECT_DOUBLE_EQ(tracker.groups().groupRealizedPnl(group).toDouble(), 100.0 + 50.0);
+  expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+}
+
+TEST(GroupedCloseTest, ALaterPartHasTheContractMultiplierOfThePosition)
+{
+  for (const uint16_t tag : {0, 7})
+  {
+    SCOPED_TRACE("tag " + std::to_string(tag));
+    MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+    const Order order = makeOrder(1, 100, Side::SELL, 100.0, 20.0, false, false, tag);
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+    tracker.groups().getPositionByOrder(1)->contractMultiplier = 50.0;
+
+    double expected = 0.0;
+    for (OrderId close = 2; close < 5; ++close)
+    {
+      SCOPED_TRACE("close " + std::to_string(close));
+      tracker.onOrderFilled(makeOrder(close, 100, Side::BUY, 98.0, 5.0, true));
+      expected += 5.0 * 2.0 * 50.0;
+      EXPECT_DOUBLE_EQ(tracker.getRealizedPnl(100).toDouble(), expected);
+
+      tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+      EXPECT_DOUBLE_EQ(tracker.groups().getPositionByOrder(1)->contractMultiplier, 50.0);
+    }
+  }
+}
+
+// A close takes the oldest position first. The later part has just arrived,
+// though its order is the oldest one.
+TEST(GroupedCloseTest, ALaterPartIsClosedAfterThePositionsOpenedBeforeIt)
+{
+  for (const uint16_t tag : {0, 7})
+  {
+    SCOPED_TRACE("tag " + std::to_string(tag));
+    MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+    const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0, false, false, tag);
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+    tracker.onOrderFilled(makeOrder(2, 100, Side::BUY, 104.0, 5.0, false, false, tag));
+    tracker.onOrderFilled(makeOrder(3, 100, Side::SELL, 120.0, 5.0, true, false, tag));
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+    expectGroupedPosition(tracker, 100, 10.0, 107.0, 2);
+
+    tracker.onOrderFilled(makeOrder(4, 100, Side::SELL, 120.0, 5.0, true, false, tag));
+    EXPECT_TRUE(tracker.groups().getPositionByOrder(2)->closed);
+    expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+    EXPECT_DOUBLE_EQ(tracker.getRealizedPnl(100).toDouble(), 100.0 + 80.0);
+
+    tracker.onOrderFilled(makeOrder(5, 100, Side::SELL, 120.0, 5.0, true, false, tag));
+    expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+    EXPECT_DOUBLE_EQ(tracker.getRealizedPnl(100).toDouble(), 100.0 + 80.0 + 50.0);
+  }
+}
+
+// The closed position is gone by the time the later part comes, and the tag on
+// the order is all there is to find the group by.
+TEST(GroupedCloseTest, ALaterPartFindsItsTagGroupAfterAPrune)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0, false, false, 7);
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+  const GroupId group = tracker.groups().getPositionByOrder(1)->groupId;
+  tracker.onOrderFilled(makeOrder(2, 100, Side::SELL, 120.0, 5.0, true));
+  tracker.groups().pruneClosedPositions();
+
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+  expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+  EXPECT_DOUBLE_EQ(tracker.groups().groupNetPosition(group).toDouble(), 5.0);
+}
+
+// Empty is not closed: a first part of nothing has already opened the position
+// that the next part goes into.
+TEST(GroupedCloseTest, APartAfterAPartOfNothingLeavesOnePosition)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0);
+  tracker.onOrderPartiallyFilled(order, Quantity{}, Price::fromDouble(100.0));
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+  expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+}
+
+TEST(GroupedCloseTest, ALaterPartOfNothingOpensNoPosition)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0);
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+  tracker.onOrderFilled(makeOrder(2, 100, Side::SELL, 120.0, 5.0, true));
+
+  int calls = 0;
+  tracker.onPositionChange([&](SymbolId, const MultiModePositionTracker::PositionSnapshot&)
+                           { ++calls; });
+  tracker.onOrderPartiallyFilled(order, Quantity{}, Price::fromDouble(110.0));
+  EXPECT_EQ(calls, 0);
+  expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+}
+
+TEST(GroupedCloseTest, AFirstPartOfNothingOpensNoPosition)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0);
+  int calls = 0;
+  tracker.onPositionChange([&](SymbolId, const MultiModePositionTracker::PositionSnapshot&)
+                           { ++calls; });
+  tracker.onOrderPartiallyFilled(order, Quantity{}, Price::fromDouble(100.0));
+  EXPECT_EQ(calls, 0);
+  expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+  EXPECT_EQ(calls, 1);
+  expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+}
+
+// GROUPED blends the parts of an order and NET keeps them apart, so a close
+// may realize more in one and leave more unrealized in the other. The sum is
+// the same money. A blended price is rounded to 1e-8, hence the tolerance.
+TEST(GroupedCloseTest, OrdersFilledInPartsBetweenClosesEarnWhatNetSays)
+{
+  constexpr SymbolId symbol = 100;
+  const Price mark = Price::fromDouble(100.0);
+  int partsOnAFlatBook = 0;
+  int partsBesideOtherPositions = 0;
+
+  for (uint64_t seed = 1; seed <= 20; ++seed)
+  {
+    std::mt19937_64 rng(seed);
+    const auto upTo = [&rng](int64_t most)
+    { return 1 + static_cast<int64_t>(rng() % static_cast<uint64_t>(most)); };
+    MultiModePositionTracker grouped{1, PositionAggregationMode::GROUPED, CostBasisMethod::FIFO};
+    MultiModePositionTracker net{2, PositionAggregationMode::NET, CostBasisMethod::FIFO};
+
+    struct WorkingOrder
+    {
+      Order order;
+      int64_t left;  // in thousandths, like every quantity here
+    };
+    std::vector<WorkingOrder> working;
+    Side side = Side::BUY;
+    OrderId nextId = 1;
+    constexpr int64_t kThousandth = Quantity::Scale / 1000;
+
+    for (int step = 0; step < 300; ++step)
+    {
+      SCOPED_TRACE("seed " + std::to_string(seed) + ", step " + std::to_string(step));
+      const int64_t held = std::abs(net.getPosition(symbol).raw()) / kThousandth;
+      const Price price = Price::fromRaw((9000 + upTo(2000)) * (Price::Scale / 100));
+      const auto fill = [&](const Order& order, int64_t thousandths)
+      {
+        const Quantity qty = Quantity::fromRaw(thousandths * kThousandth);
+        grouped.onOrderPartiallyFilled(order, qty, price);
+        net.onOrderPartiallyFilled(order, qty, price);
+      };
+
+      if (held == 0 && rng() % 8 == 0)
+      {
+        working.clear();
+        side = side == Side::BUY ? Side::SELL : Side::BUY;
+      }
+
+      if (held != 0 && rng() % 5 < 2)
+      {
+        const Side opposite = side == Side::BUY ? Side::SELL : Side::BUY;
+        fill(makeOrder(nextId++, symbol, opposite, 100.0, 1.0, true),
+             rng() % 2 == 0 ? held : upTo(held));
+      }
+      else
+      {
+        if (working.empty() || (working.size() < 4 && rng() % 4 == 0))
+        {
+          working.push_back({makeOrder(nextId++, symbol, side, 100.0, 40.0), 40'000});
+        }
+        const size_t index = rng() % working.size();
+        WorkingOrder& chosen = working[index];
+        const auto* before = grouped.groups().getPositionByOrder(chosen.order.id);
+        if (chosen.left != 40'000 && (before == nullptr || before->closed))
+        {
+          ++(held == 0 ? partsOnAFlatBook : partsBesideOtherPositions);
+        }
+        const int64_t part = std::min(chosen.left, upTo(8'000));
+        fill(chosen.order, part);
+        chosen.left -= part;
+        if (chosen.left == 0)
+        {
+          working.erase(working.begin() + static_cast<std::ptrdiff_t>(index));
+        }
+      }
+      if (rng() % 25 == 0)
+      {
+        grouped.groups().pruneClosedPositions();
+      }
+
+      const auto groupedSnap = grouped.snapshot(symbol);
+      const auto netSnap = net.snapshot(symbol);
+      EXPECT_EQ(grouped.getPosition(symbol).raw(), net.getPosition(symbol).raw());
+      EXPECT_EQ(groupedSnap.longQty.raw(), netSnap.longQty.raw());
+      EXPECT_EQ(groupedSnap.shortQty.raw(), netSnap.shortQty.raw());
+      EXPECT_NEAR(groupedSnap.realizedPnl.toDouble() + groupedSnap.unrealizedPnl(mark).toDouble(),
+                  netSnap.realizedPnl.toDouble() + netSnap.unrealizedPnl(mark).toDouble(), 1e-4);
+      ASSERT_FALSE(HasFailure());
+    }
+  }
+
+  EXPECT_GT(partsOnAFlatBook, 200);
+  EXPECT_GT(partsBesideOtherPositions, 200);
+}
+
 // Closing an already-closed position used to book the PnL again and push the
 // net further negative every time: three closes of a 10-unit long read back
 // as -20 units and 600 realized.
@@ -1432,4 +2026,616 @@ TEST(PositionGroupCloseTest, ClosingTwiceIsANoOp)
   gt.partialClose(pid, Quantity::fromDouble(10.0), Price::fromDouble(120.0));
   EXPECT_DOUBLE_EQ(gt.netPosition(100).toDouble(), 0.0);
   EXPECT_NEAR(gt.realizedPnl(100).toDouble(), 200.0, 0.01);
+}
+
+// ---------------------------------------------------------------------------
+// The position and the entry price between fills.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// 256 and 512 are past the symbols whose answer is kept. They must not be
+// taken for symbol 0 either.
+constexpr std::array<SymbolId, 4> kAskedSymbols{0, 255, 256, 512};
+
+enum class Change
+{
+  Filled,
+  PartiallyFilled,
+  FilledAtPrice,
+  PartiallyFilledAtPrice,
+  OpenLong,
+  CloseLong,
+  OpenShort,
+  CloseShort,
+  Canceled,
+  Reset,
+};
+
+struct Step
+{
+  Change change{};
+  Order order{};
+  Quantity fillQty{};
+  Price fillPrice{};
+};
+
+void apply(MultiModePositionTracker& tracker, const Step& step)
+{
+  const Order& order = step.order;
+  switch (step.change)
+  {
+    case Change::Filled:
+      tracker.onOrderFilled(order);
+      break;
+    case Change::PartiallyFilled:
+      tracker.onOrderPartiallyFilled(order, step.fillQty);
+      break;
+    case Change::FilledAtPrice:
+      tracker.onOrderFilled(order, step.fillQty, step.fillPrice);
+      break;
+    case Change::PartiallyFilledAtPrice:
+      tracker.onOrderPartiallyFilled(order, step.fillQty, step.fillPrice);
+      break;
+    case Change::OpenLong:
+      tracker.openLong(order.symbol, order.price, order.quantity, order.orderTag);
+      break;
+    case Change::CloseLong:
+      tracker.closeLong(order.symbol, order.price, order.quantity, order.orderTag);
+      break;
+    case Change::OpenShort:
+      tracker.openShort(order.symbol, order.price, order.quantity, order.orderTag);
+      break;
+    case Change::CloseShort:
+      tracker.closeShort(order.symbol, order.price, order.quantity, order.orderTag);
+      break;
+    case Change::Canceled:
+      tracker.onOrderCanceled(order);
+      break;
+    case Change::Reset:
+      tracker.reset();
+      break;
+  }
+}
+
+// Now and then the quantity is the whole position, which a fill on the other
+// side closes, or more than it, which turns the position around.
+Step randomStep(std::mt19937_64& rng, OrderId id, const MultiModePositionTracker& tracker)
+{
+  Step step;
+  step.change = rng() % 40 == 0 ? Change::Reset : static_cast<Change>(rng() % 9);
+  Order& order = step.order;
+  order.id = rng() % 4 == 0 ? 1 + rng() % id : id;
+  order.symbol = kAskedSymbols[rng() % kAskedSymbols.size()];
+  order.side = rng() % 2 == 0 ? Side::BUY : Side::SELL;
+  order.price = Price::fromRaw(static_cast<int64_t>(9'000'000'000 + rng() % 2'000'000'000));
+  order.quantity = Quantity::fromRaw(static_cast<int64_t>(rng() % 500'000'000));
+  order.flags.reduceOnly = rng() % 4 == 0 ? 1 : 0;
+  order.flags.closePosition = rng() % 8 == 0 ? 1 : 0;
+  order.orderTag = static_cast<uint16_t>(rng() % 3);
+  const int64_t held = tracker.snapshot(order.symbol).netQty().raw();
+  if (held != 0 && rng() % 3 == 0)
+  {
+    order.side = held > 0 ? Side::SELL : Side::BUY;
+    order.quantity = Quantity::fromRaw((held > 0 ? held : -held) + (rng() % 2 == 0 ? 0 : 70'000'000));
+  }
+  step.fillQty = rng() % 2 == 0 ? order.quantity : Quantity::fromRaw(order.quantity.raw() / 3);
+  step.fillPrice = Price::fromRaw(order.price.raw() + 12'345'678);
+  return step;
+}
+
+std::optional<int64_t> rawOf(const std::optional<Price>& price)
+{
+  return price ? std::optional{price->raw()} : std::nullopt;
+}
+
+// Every question twice, in a random order, against the answers of a tracker
+// that has not been asked anything yet.
+void expectAnswersOfAFreshOne(const MultiModePositionTracker& tracker,
+                              const MultiModePositionTracker& fresh, SymbolId symbol,
+                              std::mt19937_64& rng)
+{
+  const PositionSnapshot expected = fresh.positionSnapshot(symbol);
+  std::array<int, 6> questions{0, 0, 1, 1, 2, 2};
+  std::shuffle(questions.begin(), questions.end(), rng);
+  for (const int question : questions)
+  {
+    if (question == 0)
+    {
+      EXPECT_EQ(tracker.getPosition(symbol).raw(), expected.position.raw());
+    }
+    else if (question == 1)
+    {
+      EXPECT_EQ(rawOf(tracker.getAverageEntryPrice(symbol)), rawOf(expected.avgEntryPrice));
+    }
+    else
+    {
+      const PositionSnapshot snap = tracker.positionSnapshot(symbol);
+      EXPECT_EQ(snap.position.raw(), expected.position.raw());
+      EXPECT_EQ(rawOf(snap.avgEntryPrice), rawOf(expected.avgEntryPrice));
+    }
+  }
+}
+
+void expectTwice(const MultiModePositionTracker& tracker, SymbolId symbol, double position,
+                 std::optional<double> entry)
+{
+  const std::optional<int64_t> entryRaw =
+      entry ? std::optional{Price::fromDouble(*entry).raw()} : std::nullopt;
+  for (int time = 0; time < 2; ++time)
+  {
+    const PositionSnapshot snap = tracker.positionSnapshot(symbol);
+    EXPECT_EQ(snap.position.raw(), Quantity::fromDouble(position).raw());
+    EXPECT_EQ(rawOf(snap.avgEntryPrice), entryRaw);
+    EXPECT_EQ(tracker.getPosition(symbol).raw(), snap.position.raw());
+    EXPECT_EQ(rawOf(tracker.getAverageEntryPrice(symbol)), entryRaw);
+  }
+}
+
+struct Accounting
+{
+  PositionAggregationMode mode;
+  CostBasisMethod costBasis;
+};
+
+class PositionBetweenFills : public ::testing::TestWithParam<Accounting>
+{
+};
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(
+    EveryAccounting, PositionBetweenFills,
+    ::testing::Values(Accounting{PositionAggregationMode::NET, CostBasisMethod::FIFO},
+                      Accounting{PositionAggregationMode::NET, CostBasisMethod::LIFO},
+                      Accounting{PositionAggregationMode::NET, CostBasisMethod::AVERAGE},
+                      Accounting{PositionAggregationMode::PER_SIDE, CostBasisMethod::FIFO},
+                      Accounting{PositionAggregationMode::PER_SIDE, CostBasisMethod::LIFO},
+                      Accounting{PositionAggregationMode::PER_SIDE, CostBasisMethod::AVERAGE},
+                      Accounting{PositionAggregationMode::GROUPED, CostBasisMethod::FIFO}));
+
+TEST_P(PositionBetweenFills, IsWhatAFreshTrackerWithTheSameFillsAnswers)
+{
+  const auto [mode, costBasis] = GetParam();
+  for (uint64_t seed = 1; seed <= 6; ++seed)
+  {
+    std::mt19937_64 rng(seed);
+    MultiModePositionTracker tracker{1, mode, costBasis};
+    std::vector<Step> steps;
+    for (int step = 0; step < 80; ++step)
+    {
+      SCOPED_TRACE("seed " + std::to_string(seed) + ", step " + std::to_string(step));
+      // Sometimes several changes come before the next question.
+      const uint64_t changes = rng() % 4 == 0 ? 3 : 1;
+      for (uint64_t i = 0; i < changes; ++i)
+      {
+        steps.push_back(randomStep(rng, steps.size() + 1, tracker));
+        apply(tracker, steps.back());
+      }
+      for (const SymbolId symbol : kAskedSymbols)
+      {
+        SCOPED_TRACE("symbol " + std::to_string(symbol));
+        MultiModePositionTracker fresh{1, mode, costBasis};
+        for (const Step& earlier : steps)
+        {
+          apply(fresh, earlier);
+        }
+        expectAnswersOfAFreshOne(tracker, fresh, symbol, rng);
+      }
+      ASSERT_FALSE(HasFailure());
+    }
+  }
+}
+
+TEST(PositionBetweenFillsTest, FollowsAnOpenAPartialCloseAFlipAndAReset)
+{
+  for (const SymbolId symbol : kAskedSymbols)
+  {
+    SCOPED_TRACE("symbol " + std::to_string(symbol));
+    MultiModePositionTracker tracker{1};
+    const auto expect = [&](double position, std::optional<double> entry)
+    { expectTwice(tracker, symbol, position, entry); };
+    expect(0.0, std::nullopt);
+    tracker.onOrderFilled(makeOrder(1, symbol, Side::BUY, 100.0, 1.0));
+    expect(1.0, 100.0);
+    tracker.onOrderPartiallyFilled(makeOrder(2, symbol, Side::BUY, 200.0, 3.0),
+                                   Quantity::fromDouble(1.0));
+    expect(2.0, 150.0);
+    tracker.onOrderFilled(makeOrder(3, symbol, Side::SELL, 300.0, 1.0));
+    expect(1.0, 200.0);
+    tracker.onOrderFilled(makeOrder(4, symbol, Side::SELL, 50.0, 4.0));
+    expect(-3.0, 50.0);
+    tracker.onOrderFilled(makeOrder(5, symbol, Side::BUY, 60.0, 3.0));
+    expect(0.0, std::nullopt);
+    tracker.openShort(symbol, Price::fromDouble(70.0), Quantity::fromDouble(2.0));
+    expect(-2.0, 70.0);
+    tracker.reset();
+    expect(0.0, std::nullopt);
+  }
+}
+
+TEST(PositionBetweenFillsTest, AnEntryPriceOfZeroIsAPrice)
+{
+  for (const PositionAggregationMode mode :
+       {PositionAggregationMode::NET, PositionAggregationMode::PER_SIDE})
+  {
+    for (const SymbolId symbol : kAskedSymbols)
+    {
+      SCOPED_TRACE("symbol " + std::to_string(symbol));
+      MultiModePositionTracker tracker{1, mode};
+      tracker.openLong(symbol, Price{}, Quantity::fromDouble(2.0));
+      expectTwice(tracker, symbol, 2.0, 0.0);
+      tracker.closeLong(symbol, Price::fromDouble(5.0), Quantity::fromDouble(2.0));
+      expectTwice(tracker, symbol, 0.0, std::nullopt);
+    }
+  }
+}
+
+TEST(PositionBetweenFillsTest, ALongAndAShortOfOneSizeStillHaveAnEntryPrice)
+{
+  for (const PositionAggregationMode mode :
+       {PositionAggregationMode::PER_SIDE, PositionAggregationMode::GROUPED})
+  {
+    for (const SymbolId symbol : kAskedSymbols)
+    {
+      SCOPED_TRACE("symbol " + std::to_string(symbol));
+      MultiModePositionTracker tracker{1, mode};
+      tracker.openLong(symbol, Price::fromDouble(100.0), Quantity::fromDouble(1.0));
+      expectTwice(tracker, symbol, 1.0, 100.0);
+      tracker.openShort(symbol, Price::fromDouble(200.0), Quantity::fromDouble(1.0));
+      expectTwice(tracker, symbol, 0.0, 150.0);
+    }
+  }
+}
+
+// The average is worked out again from rounded numbers, so it can move though
+// the quantity does not.
+TEST(PositionBetweenFillsTest, AFillOfNothingCountsAsAFill)
+{
+  for (const PositionAggregationMode mode :
+       {PositionAggregationMode::NET, PositionAggregationMode::PER_SIDE})
+  {
+    for (const SymbolId symbol : kAskedSymbols)
+    {
+      SCOPED_TRACE("symbol " + std::to_string(symbol));
+      MultiModePositionTracker tracker{1, mode, CostBasisMethod::AVERAGE};
+      MultiModePositionTracker fresh{1, mode, CostBasisMethod::AVERAGE};
+      const Price price = Price::fromRaw(10'000'000'004);
+      for (const int64_t quantity : {30'000'000, 0})
+      {
+        tracker.openLong(symbol, price, Quantity::fromRaw(quantity));
+        fresh.openLong(symbol, price, Quantity::fromRaw(quantity));
+        if (quantity != 0)
+        {
+          tracker.positionSnapshot(symbol);
+        }
+      }
+      EXPECT_EQ(rawOf(tracker.getAverageEntryPrice(symbol)),
+                rawOf(fresh.getAverageEntryPrice(symbol)));
+      EXPECT_EQ(tracker.getPosition(symbol).raw(), 30'000'000);
+    }
+  }
+}
+
+// groups() hands out the positions themselves, and the tracker is not told
+// what is done to them.
+TEST(PositionBetweenFillsTest, GroupedFollowsWhatIsDoneThroughTheGroups)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  constexpr SymbolId symbol = 7;
+  const auto expect = [&](double position, std::optional<double> entry)
+  { expectTwice(tracker, symbol, position, entry); };
+  expect(0.0, std::nullopt);
+  const PositionId first = tracker.groups().openPosition(1, symbol, Side::BUY, Price::fromDouble(100.0),
+                                                         Quantity::fromDouble(2.0));
+  expect(2.0, 100.0);
+  const PositionId second = tracker.lockedGroups()->openPosition(
+      2, symbol, Side::BUY, Price::fromDouble(200.0), Quantity::fromDouble(2.0));
+  expect(4.0, 150.0);
+  tracker.groups().getPosition(second)->entryPrice = Price::fromDouble(300.0);
+  expect(4.0, 200.0);
+  tracker.lockedGroups()->partialClose(first, Quantity::fromDouble(1.0), Price::fromDouble(110.0));
+  expect(3.0, 700.0 / 3.0);
+  tracker.groups().closePosition(second, Price::fromDouble(110.0));
+  expect(1.0, 100.0);
+  tracker.lockedGroups()->closePosition(first, Price::fromDouble(110.0));
+  expect(0.0, std::nullopt);
+}
+
+namespace
+{
+
+// Positions of one, two, three ... units, long and short by turns. The entry
+// price names the size, so every pair a reader gets shows whether its two
+// halves belong together and how old it is.
+struct NumberedPosition
+{
+  static Quantity quantity(int64_t number) { return Quantity::fromDouble(static_cast<double>(number)); }
+  static Price price(int64_t number) { return Price::fromDouble(1000.0 + static_cast<double>(number)); }
+  static PositionSnapshot snapshot(int64_t number)
+  {
+    return {number % 2 == 1 ? quantity(number) : Quantity{} - quantity(number), price(number)};
+  }
+
+  // The number of a pair, 0 for a flat one, -1 for one that never was.
+  static int64_t numberOf(const PositionSnapshot& snap)
+  {
+    if (!snap.avgEntryPrice)
+    {
+      return snap.position.isZero() ? 0 : -1;
+    }
+    const int64_t units = (snap.position.isZero() ? int64_t{0} : snap.position.raw() / Quantity::fromDouble(1.0).raw());
+    const int64_t number = units < 0 ? -units : units;
+    const PositionSnapshot whole = snapshot(number);
+    return number > 0 && whole.position == snap.position && whole.avgEntryPrice == snap.avgEntryPrice
+               ? number
+               : -1;
+  }
+};
+
+constexpr int kReaders = 3;
+
+// One thread takes the positions through their numbers and says after each that
+// it is there. The others ask, and look at what they are told: a pair that never
+// was, one from before the number they had heard of, one that is not there yet.
+// A flat position has no number, so it is only looked at as a pair.
+template <typename MoveTo, typename Ask>
+void expectNoTornAndNoStaleAnswers(int64_t numbers, MoveTo moveTo, Ask ask)
+{
+  std::atomic<int64_t> reached{0};
+  std::atomic<int> started{0};
+  std::atomic<int64_t> answers{0};
+  std::array<std::atomic<int64_t>, 3> wrong{};  // torn, too old, too new
+  std::vector<std::thread> readers;
+  for (int reader = 0; reader < kReaders; ++reader)
+  {
+    readers.emplace_back(
+        [&]
+        {
+          started.fetch_add(1);
+          int64_t seen = 0;
+          while (reached.load(std::memory_order_relaxed) < numbers)
+          {
+            const int64_t heardOf = reached.load(std::memory_order_acquire);
+            const std::optional<PositionSnapshot> snap = ask();
+            const int64_t latest = reached.load(std::memory_order_acquire) + 1;
+            if (!snap)
+            {
+              continue;
+            }
+            answers.fetch_add(1, std::memory_order_relaxed);
+            const int64_t number = NumberedPosition::numberOf(*snap);
+            wrong[0].fetch_add(number < 0 ? 1 : 0, std::memory_order_relaxed);
+            if (number > 0)
+            {
+              wrong[1].fetch_add(number < std::max(heardOf, seen) ? 1 : 0, std::memory_order_relaxed);
+              wrong[2].fetch_add(number > latest ? 1 : 0, std::memory_order_relaxed);
+              seen = number;
+            }
+          }
+        });
+  }
+  while (started.load() < kReaders)
+  {
+    std::this_thread::yield();
+  }
+  for (int64_t number = 1; number <= numbers; ++number)
+  {
+    moveTo(number);
+    reached.store(number, std::memory_order_release);
+    if (number % 64 == 0)
+    {
+      // Lets the readers in between on a machine with few processors.
+      const int64_t before = answers.load(std::memory_order_relaxed);
+      for (int i = 0; i < 1000 && answers.load(std::memory_order_relaxed) == before; ++i)
+      {
+        std::this_thread::yield();
+      }
+    }
+  }
+  for (std::thread& reader : readers)
+  {
+    reader.join();
+  }
+  EXPECT_EQ(wrong[0].load(), 0) << "a position with the entry price of another";
+  EXPECT_EQ(wrong[1].load(), 0) << "older than what the reader knew of";
+  EXPECT_EQ(wrong[2].load(), 0) << "not there yet";
+  EXPECT_GT(answers.load(), 0);
+}
+
+}  // namespace
+
+TEST(PositionReadersTest, APairIsOfOneMomentAndNotOlderThanAFillTheReaderKnowsOf)
+{
+  for (const SymbolId symbol : {SymbolId{3}, SymbolId{255}, SymbolId{256}})
+  {
+    SCOPED_TRACE("symbol " + std::to_string(symbol));
+    MultiModePositionTracker tracker{1};
+    expectNoTornAndNoStaleAnswers(
+        10'000,
+        [&](int64_t number)
+        {
+          // Closes the last one and opens the next one.
+          Order order{};
+          order.symbol = symbol;
+          order.side = number % 2 == 1 ? Side::BUY : Side::SELL;
+          order.price = NumberedPosition::price(number);
+          order.quantity = NumberedPosition::quantity(2 * number - 1);
+          tracker.onOrderFilled(order);
+        },
+        [&]
+        { return std::optional{tracker.positionSnapshot(symbol)}; });
+    EXPECT_EQ(NumberedPosition::numberOf(tracker.positionSnapshot(symbol)), 10'000);
+  }
+}
+
+TEST(PositionReadersTest, TheSameWhenTheOldPositionIsClosedByAFillOfItsOwn)
+{
+  constexpr SymbolId symbol = 3;
+  MultiModePositionTracker tracker{1, PositionAggregationMode::PER_SIDE};
+  expectNoTornAndNoStaleAnswers(
+      10'000,
+      [&](int64_t number)
+      {
+        const Price price = NumberedPosition::price(number);
+        const Quantity quantity = NumberedPosition::quantity(number);
+        const Quantity last = NumberedPosition::quantity(number - 1);
+        if (number % 2 == 1)
+        {
+          tracker.closeShort(symbol, price, last);
+          tracker.openLong(symbol, price, quantity);
+        }
+        else
+        {
+          tracker.closeLong(symbol, price, last);
+          tracker.openShort(symbol, price, quantity);
+        }
+      },
+      [&]
+      { return std::optional{tracker.positionSnapshot(symbol)}; });
+}
+
+// The callback tells another thread of the fill and gives it time to ask before
+// the fill is over.
+TEST(PositionReadersTest, WhoHearsOfAFillFromTheCallbackGetsThePositionAfterIt)
+{
+  constexpr SymbolId symbol = 3;
+  constexpr int64_t kFills = 50;
+  MultiModePositionTracker tracker{1};
+  std::atomic<int64_t> told{0};
+  std::atomic<int64_t> asked{0};
+  std::array<int64_t, kFills + 1> answers{};
+  tracker.onPositionChange(
+      [&](SymbolId, const MultiModePositionTracker::PositionSnapshot&)
+      {
+        const int64_t number = told.load() + 1;
+        told.store(number);
+        for (int i = 0; i < 1000 && asked.load() < number; ++i)
+        {
+          std::this_thread::yield();
+        }
+      });
+  std::thread reader(
+      [&]
+      {
+        for (int64_t number = 1; number <= kFills; ++number)
+        {
+          while (told.load() < number)
+          {
+            std::this_thread::yield();
+          }
+          answers[static_cast<size_t>(number)] = tracker.getPosition(symbol).raw();
+          asked.store(number);
+        }
+      });
+  for (int64_t number = 1; number <= kFills; ++number)
+  {
+    tracker.positionSnapshot(symbol);
+    tracker.openLong(symbol, Price::fromDouble(100.0), Quantity::fromRaw(1));
+    while (asked.load() < number)
+    {
+      std::this_thread::yield();
+    }
+  }
+  reader.join();
+  for (int64_t number = 1; number <= kFills; ++number)
+  {
+    EXPECT_EQ(answers[static_cast<size_t>(number)], number);
+  }
+}
+
+// The readers ask all the time, also while the tracker is being reset.
+TEST(PositionReadersTest, NothingIsLeftOfAPositionAfterAReset)
+{
+  constexpr SymbolId symbol = 0;
+  for (const PositionAggregationMode mode :
+       {PositionAggregationMode::NET, PositionAggregationMode::PER_SIDE})
+  {
+    MultiModePositionTracker tracker{1, mode};
+    std::atomic<bool> done{false};
+    std::atomic<int> started{0};
+    std::vector<std::thread> readers;
+    for (int reader = 0; reader < kReaders; ++reader)
+    {
+      readers.emplace_back(
+          [&]
+          {
+            started.fetch_add(1);
+            while (!done.load(std::memory_order_relaxed))
+            {
+              tracker.positionSnapshot(symbol);
+            }
+          });
+    }
+    while (started.load() < kReaders)
+    {
+      std::this_thread::yield();
+    }
+    int left = 0;
+    for (int round = 0; round < 20'000; ++round)
+    {
+      tracker.openLong(symbol, Price::fromDouble(100.0), Quantity::fromDouble(1.0));
+      tracker.positionSnapshot(symbol);
+      tracker.reset();
+      const PositionSnapshot snap = tracker.positionSnapshot(symbol);
+      left += snap.position.isZero() && !snap.avgEntryPrice ? 0 : 1;
+    }
+    done.store(true);
+    for (std::thread& reader : readers)
+    {
+      reader.join();
+    }
+    EXPECT_EQ(left, 0);
+  }
+}
+
+// The kept answers by themselves: with nothing else to do between two of them,
+// a reader is in the middle of one much more often.
+TEST(PublishedPositionsTest, AReaderGetsAWholePairOrNothing)
+{
+  constexpr SymbolId symbol = 255;
+  PublishedPositions published;
+  expectNoTornAndNoStaleAnswers(
+      200'000,
+      [&](int64_t number)
+      {
+        published.expire(symbol);
+        published.publish(symbol, NumberedPosition::snapshot(number));
+      },
+      [&]
+      { return published.read(symbol); });
+}
+
+TEST(PublishedPositionsTest, AnAnswerLastsUntilItExpires)
+{
+  PublishedPositions published;
+  const PositionSnapshot one = NumberedPosition::snapshot(1);
+  EXPECT_FALSE(published.read(5).has_value());
+  published.expire(5);
+  published.publish(5, one);
+  published.publish(5, one);
+  ASSERT_TRUE(published.read(5).has_value());
+  EXPECT_EQ(NumberedPosition::numberOf(*published.read(5)), 1);
+  EXPECT_FALSE(published.read(4).has_value());
+
+  published.expire(4);
+  EXPECT_TRUE(published.read(5).has_value());
+  published.expire(5);
+  EXPECT_FALSE(published.read(5).has_value());
+  published.expire(5);
+  EXPECT_FALSE(published.read(5).has_value());
+
+  published.publish(5, PositionSnapshot{});
+  ASSERT_TRUE(published.read(5).has_value());
+  EXPECT_EQ(NumberedPosition::numberOf(*published.read(5)), 0);
+
+  published.publish(255, one);
+  published.expireAll();
+  EXPECT_FALSE(published.read(5).has_value());
+  EXPECT_FALSE(published.read(255).has_value());
+
+  published.publish(256, one);
+  EXPECT_FALSE(published.read(256).has_value()) << "no room for this symbol";
+  EXPECT_FALSE(published.read(0).has_value());
 }

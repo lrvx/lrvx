@@ -95,7 +95,8 @@ class CancelWatcher(lrvx.Strategy):
   finalization runs on the next simulator tick (book update, trade,
   or bar) after the sampled deadline has passed. If no ticks occur,
   the cancel sits in the pending queue. A trade that arrives at or after
-  the deadline does not fill the order: the ack comes first.
+  the deadline, or a book after it, does not fill the order: the ack comes
+  first.
 - Acks arrive in the order of their deadlines, cancels, submits and
   replaces alike.
 - An order whose submit is not acknowledged yet can be cancelled:

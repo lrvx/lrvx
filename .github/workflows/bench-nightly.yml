@@ -55,9 +55,9 @@ jobs:
       uses: actions/cache/restore@v5
       with:
         path: ${{ env.CCACHE_DIR }}
-        key: ccache-${{ runner.os }}-gcc14-bench-nightly-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
+        key: ccache-${{ runner.os }}-bench-nightly-gcc14-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
         restore-keys: |
-          ccache-${{ runner.os }}-gcc14-bench-nightly-
+          ccache-${{ runner.os }}-bench-nightly-gcc14-
 
     - name: Build and Install GoogleTest
       run: |
@@ -160,9 +160,9 @@ jobs:
       uses: actions/cache/restore@v5
       with:
         path: ${{ env.CCACHE_DIR }}
-        key: ccache-${{ runner.os }}-clang18-bench-nightly-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
+        key: ccache-${{ runner.os }}-bench-nightly-clang18-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
         restore-keys: |
-          ccache-${{ runner.os }}-clang18-bench-nightly-
+          ccache-${{ runner.os }}-bench-nightly-clang18-
 
     - name: Build and Install GoogleTest
       run: |

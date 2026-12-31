@@ -2,7 +2,6 @@
 code: E_ADF_004
 title: ADF — singular / degenerate regression
 severity: error
-since: 0.5.7
 ---
 
 # E_ADF_004 — ADF: singular / degenerate regression

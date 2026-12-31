@@ -2724,6 +2724,31 @@ TEST(BacktestRunAccount, TheOrdersOfTheStrategyKeepTheirLatency)
   EXPECT_EQ(rig.fills, (Trail{"2: 1 buy 2@50000", "3: close sell 2@45200", "4: 2 buy 0.1@45100"}));
 }
 
+TEST(BacktestRunAccount, AnOrderThatIsDueBeforeTheBookOfACrashTradesBeforeIt)
+{
+  // Sent at second 3 and due at 3.5. The crash is at 4, and until then the bid
+  // is 49990 and the ask is 50000.
+  const auto quote = [](double second, double bid, double ask)
+  { return book(second, {{bid, 10}}, {{ask, 10}}); };
+  const Tape crash{quote(1, 49990, 50000), quote(2, 49990, 50000), quote(3, 49990, 50000),
+                   quote(4, 45190, 45210), quote(5, 45180, 45200)};
+
+  Rig getsOut;
+  getsOut.stack.executor().setLatencyModel(std::make_shared<ConstantLatency>(0, kSec / 2, 0));
+  getsOut.at(1, buys(2));
+  getsOut.at(3, sells(2));
+  getsOut.run(crash);
+  EXPECT_EQ(getsOut.fills, (Trail{"2: 1 buy 2@50000", "4: 2 sell 2@49990"}));
+  EXPECT_EQ(getsOut.stats.liquidations, 0u);
+
+  Rig getsIn;
+  getsIn.stack.executor().setLatencyModel(std::make_shared<ConstantLatency>(0, kSec / 2, 0));
+  getsIn.at(3, buys(2));
+  getsIn.run(crash);
+  EXPECT_EQ(getsIn.fills, (Trail{"4: 1 buy 2@50000", "4: close sell 2@45190"}));
+  EXPECT_EQ(getsIn.stats.liquidations, 1u);
+}
+
 TEST(BacktestRunAccount, AnOutageOfSubmitsDoesNotHoldAClosingOrder)
 {
   Rig onTrades;
@@ -5110,6 +5135,90 @@ TEST(BacktestRunAccount, ARunThatTheStrategyEndedLeavesNothingToTheNextOne)
       EXPECT_EQ(reportOf(another), clean);
     }
   }
+}
+
+// Resets the executor the first time the strategy hears of the cancel before
+// the closing, or of the closing itself, and sends the emptied one an order.
+void resetsAt(Rig& rig, OrderEventStatus where)
+{
+  const auto startAgain = [&rig, isReset = std::make_shared<bool>(false)]
+  {
+    if (!std::exchange(*isReset, true))
+    {
+      rig.orders.push_back("reset");
+      rig.stack.executor().reset();
+      rig.bot.limitBuy(20000, 0.1);
+    }
+  };
+  rig.bot.onUpdate = [=](const OrderEvent& ev)
+  {
+    if (ev.status == where)
+    {
+      startAgain();
+    }
+  };
+  rig.onFill = [=](Bot&, const std::string& order)
+  {
+    if (where == OrderEventStatus::FILLED && order == "close")
+    {
+      startAgain();
+    }
+  };
+}
+
+TEST(BacktestRunAccount, AResetInACallbackEndsTheClosing)
+{
+  // The other position keeps the account under water after the first closing.
+  const auto ordersWhenReset = [](OrderEventStatus where)
+  {
+    Rig rig;
+    rig.at(1, [](Bot& b)
+           {
+             b.buy(1, A);
+             b.buy(10, B);
+             b.limitBuy(30000, 0.1, A); });
+    resetsAt(rig, where);
+    const Tape tape{trade(0.5, 1000, B), trade(1, 50000), trade(2, 39000), trade(3, 39000)};
+    TapeReader reader(tape);
+    rig.runner.run(reader);
+    // The next record closes the account anew.
+    std::erase_if(rig.orders, [](const std::string& line)
+                  { return line.starts_with("3:"); });
+    return rig.orders;
+  };
+
+  EXPECT_EQ(ordersWhenReset(OrderEventStatus::CANCELED),
+            (Trail{"1: FILLED 1", "1: FILLED 2", "2: CANCELED 3", "reset"}));
+  EXPECT_EQ(ordersWhenReset(OrderEventStatus::FILLED),
+            (Trail{"1: FILLED 1", "1: FILLED 2", "2: CANCELED 3", "2: FILLED close", "reset"}));
+}
+
+TEST(BacktestRunAccount, AResetInACallbackEndsTheWalkOfTheBar)
+{
+  Rig rig;
+  rig.at(1, buys(2));
+  resetsAt(rig, OrderEventStatus::FILLED);
+
+  // The bar goes on below the order that the strategy sent after the reset.
+  rig.runner.runBars({bar(0, 1, flat(50000)), bar(1, 2, {50000, 50000, 19000, 44000})});
+
+  EXPECT_EQ(rig.orders, (Trail{"2: FILLED 1", "2: FILLED close", "reset"}));
+  EXPECT_EQ(rig.legs(), "flat");
+}
+
+TEST(BacktestRunAccount, AResetWhenTheEngineIsUsedByHandStaysInside)
+{
+  Tape tape = withoutBidsUntil4();
+  tape.resize(3);
+  Rig rig;
+  rig.at(1, buys(2));
+  rig.funding({{1.5, kRateThatSinks}});
+  rig.run(tape);
+  resetsAt(rig, OrderEventStatus::CANCELED);
+
+  EXPECT_NO_THROW(rig.stack.liquidation().onMark(A, 50000.0));
+
+  EXPECT_EQ(rig.orders, (Trail{"1: FILLED 1", "3: CANCELED close", "reset"}));
 }
 
 TEST(BacktestRunAccount, ARefusedRunLeavesNothingToTheNextOne)

@@ -153,5 +153,11 @@ class ReplaceWatcher(lrvx.Strategy):
   REPLACE_REJECTED "unknown_order" on that order's symbol. One that names
   an id the run never sent belongs to no symbol: execution listeners see
   the refusal, strategy callbacks do not.
+- A Modify sent from on_bar in a run on bars is in force at once, and a
+  cancel after it works at once. An order in the book that goes to the
+  back of the queue, or that would cross, meets no price before the next
+  bar of its symbol: from that open on it does what a new order sent
+  from the same on_bar does. In a run on bars filled by ticks the Modify
+  of an order in the book is taken at the next market event.
 - The clock source is the engine's simulated clock; live runs
   follow whichever clock the connector attached.

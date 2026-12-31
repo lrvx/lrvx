@@ -105,6 +105,8 @@ static bool writeReplayEvent(BinaryLogWriter& writer, const ReplayEvent& event)
 namespace
 {
 
+constexpr const char* kNoSegmentsInDirectory = "No segment files found in directory";
+
 std::string cannotOpenInput(const std::filesystem::path& p)
 {
   return "Cannot open input file: " + p.string();
@@ -790,6 +792,11 @@ SplitResult SegmentOps::splitAll(const std::vector<std::filesystem::path>& input
                              std::to_string(config.time_interval_ns) + " ns");
     return refused;
   }
+  if (input_paths.empty())
+  {
+    refused.errors.push_back(kNoSegmentsInDirectory);
+    return refused;
+  }
 
   // All inputs are read before any part is in place: a part may carry the name
   // of an input that comes later.
@@ -1069,7 +1076,7 @@ ExportResult SegmentOps::exportDirectory(const std::filesystem::path& input_dir,
   auto paths = collectSegmentPaths(input_dir);
   if (paths.empty())
   {
-    result.errors.push_back("No segment files found in directory");
+    result.errors.push_back(kNoSegmentsInDirectory);
     return result;
   }
 

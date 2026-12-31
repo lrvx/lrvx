@@ -116,10 +116,13 @@ Rounded referenceDivision(int64_t n, uint64_t d)
 {
   const uint64_t magnitude = n < 0 ? 0 - static_cast<uint64_t>(n) : static_cast<uint64_t>(n);
   const uint64_t rem = magnitude % d;
-  const int64_t toZero = static_cast<int64_t>(magnitude / d);
-  const int64_t fromZero = toZero + (rem != 0 ? 1 : 0);
-  const int64_t nearest = rem >= d - rem ? fromZero : toZero;
-  return n < 0 ? Rounded{-fromZero, -toZero, -nearest} : Rounded{toZero, fromZero, nearest};
+  const uint64_t toZero = magnitude / d;
+  const uint64_t fromZero = toZero + (rem != 0 ? 1 : 0);
+  const uint64_t nearest = rem >= d - rem ? fromZero : toZero;
+  const auto withSign = [n](uint64_t q)
+  { return static_cast<int64_t>(n < 0 ? 0 - q : q); };
+  return n < 0 ? Rounded{withSign(fromZero), withSign(toZero), withSign(nearest)}
+               : Rounded{withSign(toZero), withSign(fromZero), withSign(nearest)};
 }
 
 void expectSignedMatches(int64_t n, uint64_t d)
@@ -383,8 +386,6 @@ TEST(FastDiv64, SignedDivisionAroundMultiplesMatchesReference)
   }
 }
 
-// INT64_MIN over 1 is left out: the functions negate the quotient, and 2^63
-// does not fit an int64_t.
 TEST(FastDiv64, SignedDivisionAtTheEndsOfInt64)
 {
   for (uint64_t d : edgeDivisors())
@@ -392,10 +393,7 @@ TEST(FastDiv64, SignedDivisionAtTheEndsOfInt64)
     for (int64_t step = 0; step < 4; ++step)
     {
       ASSERT_NO_FATAL_FAILURE(expectSignedMatches(INT64_MAX - step, d));
-      if (d != 1 || step != 0)
-      {
-        ASSERT_NO_FATAL_FAILURE(expectSignedMatches(INT64_MIN + step, d));
-      }
+      ASSERT_NO_FATAL_FAILURE(expectSignedMatches(INT64_MIN + step, d));
     }
   }
 

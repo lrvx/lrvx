@@ -34,7 +34,6 @@
 #include <pybind11/pybind11.h>
 
 #include <exception>
-#include <source_location>
 #include <string>
 
 #include "lrvx/log/log.h"
@@ -68,7 +67,7 @@ struct ReportingScope
 inline void reportCallbackError(const char* source, const std::string& what)
 {
   const std::string text =
-      std::string("lrvx: ") + (source ? source : "a Python callback") + " raised: " + what;
+      std::string("lrvx: ") + source + " raised: " + what;
 
   if (g_reportingCallbackError)
   {
@@ -105,13 +104,11 @@ inline void reportCallbackError(const char* source, const std::string& what)
 
 // Run a Python callable so that nothing unwinds past this frame.
 // Returns true when it completed. `source` names the callback in the
-// report; left empty it is taken from the enclosing function. The GIL
-// must be held.
+// report, as it is written in Python: "RiskManager.allow". The GIL must
+// be held.
 template <typename Fn>
-inline bool guardCallback(Fn&& fn, const char* source = nullptr,
-                          const std::source_location loc = std::source_location::current())
+inline bool guardCallback(Fn&& fn, const char* source)
 {
-  const char* label = source ? source : loc.function_name();
   try
   {
     fn();
@@ -122,15 +119,15 @@ inline bool guardCallback(Fn&& fn, const char* source = nullptr,
     // pybind11 has already taken the error off the thread state and put
     // it in `e`, which is why the PyErr_Print() this replaced printed
     // nothing at all. what() formats type, message and traceback.
-    detail::reportCallbackError(label, e.what());
+    detail::reportCallbackError(source, e.what());
   }
   catch (const std::exception& e)
   {
-    detail::reportCallbackError(label, e.what());
+    detail::reportCallbackError(source, e.what());
   }
   catch (...)
   {
-    detail::reportCallbackError(label, "unknown C++ exception");
+    detail::reportCallbackError(source, "unknown C++ exception");
   }
   return false;
 }

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lrvx.ccxt import CcxtBroker  # noqa: E402
 from lrvx.rl_env import ActionDecoder, ObservationBuilder, make_rl_policy  # noqa: E402
-from support.fake_ccxt import FakeOrderExchange  # noqa: E402
+from support.fake_ccxt import FakeOrderExchange, without_client_id  # noqa: E402
 
 TICK = 0.01
 GTC, IOC, POST_ONLY = 0.0, 1.0, 2.0
@@ -82,7 +82,7 @@ class Exchange(FakeOrderExchange):
     async def create_limit_sell_order(self, sym, qty, price, *params):
         return await self._trade(params, sym, "limit", "sell", qty, price)
 
-    async def cancel_order(self, oid, sym=None):
+    async def cancel_order(self, oid, sym=None, params=None):
         if self.orders[oid]["status"] != "open":
             raise RuntimeError(f"order {oid} is not open")
         await super().cancel_order(oid, sym)
@@ -180,13 +180,13 @@ class PolicyOverCcxtTests(unittest.TestCase):
     def test_the_time_in_force_of_the_model_reaches_the_exchange(self) -> None:
         async def script(desk, exchange):
             await desk.trade([1.0, -5.0, IOC])
-            self.assertEqual(exchange.params[-1][2], {"timeInForce": "IOC"})
+            self.assertEqual(without_client_id(exchange.params[-1][2]), {"timeInForce": "IOC"})
             self.assertEqual((exchange.open_orders, exchange.position), ([], 0.0))
             # It ended without a fill, so the policy may try again.
             await desk.trade([1.0, 5.0, IOC])
             self.assertAlmostEqual(exchange.position, 1.0)
             await desk.trade([0.0, 5.0, POST_ONLY])
-            self.assertEqual(exchange.params[-1][2], {"postOnly": True})
+            self.assertEqual(without_client_id(exchange.params[-1][2]), {"postOnly": True})
 
         self.in_every_order(script)
 

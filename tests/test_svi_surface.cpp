@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -219,8 +220,28 @@ enum class Limit
 {
   None,
   ZeroVariance,  // the minimum of the smile is zero and the points pull it lower
-  Rho            // rho is at the end of its range and the points pull it further
+  Rho,           // rho is at the end of its range and the points pull it further
+  Slope,         // the steeper wing has a slope of 2 and the points pull it higher
+  SlopeOfBothWings,
+  SlopeAndZeroVariance,
+  SlopeAndRho
 };
+
+bool holdsTheMinimum(Limit limit)
+{
+  return limit == Limit::ZeroVariance || limit == Limit::SlopeAndZeroVariance;
+}
+
+bool holdsRho(Limit limit)
+{
+  return limit == Limit::Rho || limit == Limit::SlopeAndRho;
+}
+
+bool holdsTheSlope(Limit limit)
+{
+  return limit == Limit::Slope || limit == Limit::SlopeOfBothWings ||
+         limit == Limit::SlopeAndZeroVariance || limit == Limit::SlopeAndRho;
+}
 
 // Variances around a smile with errors that no change of its parameters makes
 // smaller: they are orthogonal to the derivatives of the smile, and at a limit
@@ -242,7 +263,7 @@ std::vector<double> variancesAround(const SVIParams& p, const std::vector<double
     slopes[2][i] = p.b * p.sigma / r;
     slopes[3][i] = p.b * z;
     slopes[4][i] = 1.0;
-    if (limit == Limit::ZeroVariance)
+    if (holdsTheMinimum(limit))
     {
       // a follows the others so that the minimum stays at zero.
       slopes[0][i] -= p.sigma * q;
@@ -250,20 +271,49 @@ std::vector<double> variancesAround(const SVIParams& p, const std::vector<double
       slopes[3][i] += p.b * p.sigma * p.rho / q;
     }
   }
-  std::vector<double> outwards;
-  if (limit == Limit::ZeroVariance)
+  // The changes that would take the smile past each of its limits.
+  std::vector<std::vector<double>> outwards;
+  if (holdsTheMinimum(limit))
   {
-    outwards.assign(n, -1.0);
+    outwards.emplace_back(n, -1.0);
     slopes.pop_back();
   }
-  else if (limit == Limit::Rho)
+  if (limit == Limit::SlopeOfBothWings)
   {
-    outwards = slopes[3];
-    for (double& v : outwards)
+    for (const double side : {1.0, -1.0})
+    {
+      std::vector<double>& steeper = outwards.emplace_back(n);
+      for (size_t i = 0; i < n; ++i)
+      {
+        steeper[i] = p.b * slopes[0][i] + side * slopes[3][i];
+      }
+    }
+  }
+  else if (holdsTheSlope(limit))
+  {
+    // b follows rho so that the slope stays at 2.
+    const double byRho = std::copysign(p.b, p.rho) / (1.0 + std::fabs(p.rho));
+    for (size_t i = 0; i < n; ++i)
+    {
+      slopes[3][i] -= byRho * slopes[0][i];
+    }
+    outwards.push_back(slopes[0]);
+  }
+  if (holdsRho(limit))
+  {
+    std::vector<double>& further = outwards.emplace_back(slopes[3]);
+    for (double& v : further)
     {
       v *= p.rho;
     }
+  }
+  if (holdsRho(limit) || limit == Limit::SlopeOfBothWings)
+  {
     slopes.erase(slopes.begin() + 3);
+  }
+  if (holdsTheSlope(limit))
+  {
+    slopes.erase(slopes.begin());
   }
 
   auto dot = [&](const std::vector<double>& l, const std::vector<double>& r)
@@ -275,14 +325,8 @@ std::vector<double> variancesAround(const SVIParams& p, const std::vector<double
     }
     return sum;
   };
-  std::vector<double> e(n);
-  for (double& v : e)
-  {
-    v = random.real(-1.0, 1.0);
-  }
   std::vector<std::vector<double>> basis;
-  slopes.push_back(e);
-  for (std::vector<double>& s : slopes)
+  auto makeOrthogonal = [&](std::vector<double>& s)
   {
     for (int pass = 0; pass < 2; ++pass)
     {
@@ -300,10 +344,26 @@ std::vector<double> variancesAround(const SVIParams& p, const std::vector<double
     {
       v /= length;
     }
+  };
+  for (std::vector<double>& s : slopes)
+  {
+    makeOrthogonal(s);
     basis.push_back(s);
   }
-  e = basis.back();
-  const double sign = !outwards.empty() && dot(e, outwards) < 0.0 ? -1.0 : 1.0;
+  std::vector<double> e(n);
+  double sign = 0.0;
+  while (sign == 0.0)
+  {
+    for (double& v : e)
+    {
+      v = random.real(-1.0, 1.0);
+    }
+    makeOrthogonal(e);
+    const auto pulls = std::count_if(outwards.begin(), outwards.end(), [&](const auto& outward)
+                                     { return dot(e, outward) >= 0.0; });
+    sign = pulls == std::ssize(outwards) ? 1.0 : pulls == 0 ? -1.0
+                                                            : 0.0;
+  }
 
   double top = 0.0;
   for (const double kk : k)
@@ -326,9 +386,23 @@ std::vector<double> variancesAround(const SVIParams& p, const std::vector<double
   return w;
 }
 
+// Where the smile is lowest.
+double lowestStrike(const SVIParams& p)
+{
+  return p.m - p.sigma * p.rho / std::sqrt(1.0 - p.rho * p.rho);
+}
+
+enum class Strikes
+{
+  AroundTheMinimum,
+  BelowTheMinimum,  // as when only puts are quoted
+  AboveTheMinimum
+};
+
 // The search can still stop in another hollow of the error, so a slice in a
 // thousand is let off, but not one that is worse by a per cent.
-void expectNoBetterSmile(Limit limit, uint64_t seed, int slices)
+void expectNoBetterSmile(Limit limit, uint64_t seed, int slices,
+                         Strikes strikes = Strikes::AroundTheMinimum)
 {
   Random random(seed);
   int missed = 0;
@@ -340,15 +414,37 @@ void expectNoBetterSmile(Limit limit, uint64_t seed, int slices)
     best.rho = random.real(-0.7, 0.7);
     best.m = random.real(-0.5, 0.5) * sd;
     best.sigma = random.real(0.2, 1.0) * sd;
-    if (limit == Limit::Rho)
+    if (holdsRho(limit))
     {
       best.rho = random.integer(0, 1) == 0 ? 1.0 - 1e-9 : 1e-9 - 1.0;
     }
-    const double lowest = limit == Limit::ZeroVariance ? 0.0 : random.real(0.2, 1.0) * sd * sd;
+    else if (limit == Limit::SlopeOfBothWings)
+    {
+      best.rho = 0.0;
+    }
+    if (holdsTheSlope(limit))
+    {
+      best.b = 2.0 / (1.0 + std::fabs(best.rho));
+    }
+    const double level = holdsTheSlope(limit) ? sd : sd * sd;
+    const double lowest = holdsTheMinimum(limit) ? 0.0 : random.real(0.2, 1.0) * level;
     best.a = lowest - best.b * best.sigma * std::sqrt(1.0 - best.rho * best.rho);
-    const auto k = unevenStrikes(random, best.m - random.real(1.0, 2.5) * sd,
-                                 best.m + random.real(1.0, 2.5) * sd, random.integer(8, 25));
-    const auto w = variancesAround(best, k, limit, random.real(0.001, 0.05), random);
+    double lo = best.m - random.real(1.0, 2.5) * sd;
+    double hi = best.m + random.real(1.0, 2.5) * sd;
+    if (strikes == Strikes::BelowTheMinimum)
+    {
+      hi = lowestStrike(best) - random.real(0.0, 1.0) * sd;
+      lo = hi - random.real(1.0, 3.0) * sd;
+    }
+    else if (strikes == Strikes::AboveTheMinimum)
+    {
+      lo = lowestStrike(best) + random.real(0.0, 1.0) * sd;
+      hi = lo + random.real(1.0, 3.0) * sd;
+    }
+    const auto k = unevenStrikes(random, lo, hi, random.integer(8, 25));
+    const double noise = strikes == Strikes::AroundTheMinimum ? random.real(0.001, 0.05)
+                                                              : std::pow(10.0, random.real(-7.0, -1.5));
+    const auto w = variancesAround(best, k, limit, noise, random);
     const SVIParams fit = calibrateSVI(k, w);
     const double expected = rmsError(best, k, w);
     missed += rmsError(fit, k, w) > expected * 1.0001 + 1e-9 ? 1 : 0;
@@ -358,6 +454,126 @@ void expectNoBetterSmile(Limit limit, uint64_t seed, int slices)
     EXPECT_GE(fit.minTotalVariance(), -1e-12 * (std::fabs(fit.a) + fit.b * fit.sigma));
   }
   EXPECT_LE(missed, slices / 1000) << "of " << slices;
+}
+
+std::string inFull(const SVIParams& p, const std::vector<double>& k)
+{
+  std::ostringstream out;
+  out.precision(17);
+  out << "a=" << p.a << " b=" << p.b << " rho=" << p.rho << " m=" << p.m << " sigma=" << p.sigma
+      << ", " << k.size() << " strikes";
+  for (const double kk : k)
+  {
+    out << ' ' << kk;
+  }
+  return out.str();
+}
+
+std::vector<double> variancesOf(const SVIParams& p, const std::vector<double>& k)
+{
+  std::vector<double> w;
+  for (const double kk : k)
+  {
+    w.push_back(p.totalVariance(kk));
+  }
+  return w;
+}
+
+double distanceBetween(const std::vector<double>& l, const std::vector<double>& r)
+{
+  double sum = 0.0;
+  for (size_t i = 0; i < l.size(); ++i)
+  {
+    sum += (l[i] - r[i]) * (l[i] - r[i]);
+  }
+  return std::sqrt(sum);
+}
+
+struct OneSidedSmile
+{
+  SVIParams truth;
+  std::vector<double> k;
+  double past;  // half a range of strikes past the last one
+};
+
+// Strikes from lo to hi, or from -lo to -hi on the mirrored smile. Each one
+// between the ends is up to `uneven` of a step away from its even place.
+OneSidedSmile quotedOnOneSide(SVIParams truth, double lo, double hi, int64_t n, double uneven,
+                              bool calls, Random& random)
+{
+  OneSidedSmile smile{truth, {}, hi + 0.5 * (hi - lo)};
+  for (int64_t i = 0; i < n; ++i)
+  {
+    const double shift = i > 0 && i < n - 1 ? random.real(-uneven, uneven) : 0.0;
+    smile.k.push_back(lo + (hi - lo) * (static_cast<double>(i) + shift) / static_cast<double>(n - 1));
+  }
+  if (calls)
+  {
+    smile.truth.rho = -truth.rho;
+    smile.truth.m = -truth.m;
+    smile.past = -smile.past;
+    for (double& kk : smile.k)
+    {
+      kk = -kk;
+    }
+  }
+  return smile;
+}
+
+void expectReproducedPastTheStrikes(const OneSidedSmile& smile)
+{
+  const auto w = variancesOf(smile.truth, smile.k);
+  const SVIParams fit = calibrateSVI(smile.k, w);
+  EXPECT_LT(rmsError(fit, smile.k, w), 1e-7) << inFull(smile.truth, smile.k);
+  EXPECT_NEAR(fit.impliedVol(smile.past, 1.0) / smile.truth.impliedVol(smile.past, 1.0), 1.0, 0.01)
+      << inFull(smile.truth, smile.k);
+}
+
+// Six distances of the minimum past the last strike, in ranges of strikes, by
+// twelve numbers of strikes, even and uneven. An error at the strikes grows at
+// most twenty million times on the way to the strike past them, so the rounding
+// of the variances alone moves the vol there by less than a millionth of the per
+// cent that is allowed.
+void expectOneSidedSmilesReproduced(bool calls, double shortest, double longest, uint64_t seed,
+                                    int smiles)
+{
+  constexpr std::array kPast{0.02, 0.1, 0.3, 0.45, 0.7, 1.0};
+  Random random(seed);
+  for (int i = 0; i < smiles; ++i)
+  {
+    const double sd = shortest * std::pow(longest / shortest, random.real(0.0, 1.0));
+    SVIParams truth{0.0, random.real(0.05, 0.4) * sd, random.real(-0.8, 0.5),
+                    random.real(-0.5, 0.5) * sd, std::pow(10.0, random.real(-1.0, 0.0)) * sd};
+    truth.a = random.real(0.2, 1.0) * sd * sd - truth.minTotalVariance();
+    const double range = random.real(0.5, 3.0) * sd;
+    const double hi = lowestStrike(truth) - kPast[static_cast<size_t>(i % 6)] * range;
+    expectReproducedPastTheStrikes(quotedOnOneSide(truth, hi - range, hi, 5 + i / 6 % 12,
+                                                   i / 72 % 2 == 0 ? 0.0 : 0.3, calls, random));
+  }
+}
+
+struct NoisySmile
+{
+  OneSidedSmile smile;
+  std::vector<double> w;
+};
+
+// Vols of a smile, each off by up to `noise` of itself.
+NoisySmile noisySmile(double sd, double range, Strikes strikes, double noise, Random& random)
+{
+  SVIParams truth{0.0, random.real(0.05, 0.4) * sd, random.real(-0.8, 0.5), random.real(-0.5, 0.5) * sd,
+                  std::pow(10.0, random.real(-1.0, 0.0)) * sd};
+  truth.a = random.real(0.2, 1.0) * sd * sd - truth.minTotalVariance();
+  const double past = strikes == Strikes::AroundTheMinimum ? random.real(-0.8, -0.2) : random.real(0.0, 1.0);
+  const double hi = lowestStrike(truth) - past * range;
+  NoisySmile quoted{quotedOnOneSide(truth, hi - range, hi, random.integer(5, 16), 0.3,
+                                    strikes == Strikes::AboveTheMinimum, random),
+                    {}};
+  for (const double v : variancesOf(quoted.smile.truth, quoted.smile.k))
+  {
+    quoted.w.push_back(v * std::pow(1.0 + noise * random.real(-1.0, 1.0), 2));
+  }
+  return quoted;
 }
 }  // namespace
 
@@ -757,11 +973,13 @@ TEST(SVISurfaceTest, FitScalesWithTheInput)
   std::vector<double> k, w;
   sampleSlice(SVIParams{0.04, 0.10, -0.30, 0.05, 0.20}, k, w);
   const SVIParams unit = calibrateSVI(k, w);
-  // Powers of two scale without rounding.
+  // Powers of two scale without rounding. 16 times the slope of this smile would be
+  // past the limit of 2.
   for (const double kScale : {1.0 / 1024.0, 1.0, 8.0})
   {
-    for (const double wScale : {1.0 / 1048576.0, 1.0, 16.0})
+    for (const double slopeScale : {1.0 / 1048576.0, 1.0, 8.0})
     {
+      const double wScale = slopeScale * kScale;
       std::vector<double> ks = k;
       std::vector<double> ws = w;
       for (size_t i = 0; i < k.size(); ++i)
@@ -1384,7 +1602,7 @@ TEST(SVISurfaceTest, FitDoesNotDependOnWhereTheStrikesLie)
   {
     for (const double half : {0.02, 0.1, 0.5})
     {
-      SVIParams truth{0.0, 0.05 / half, -0.3, centre + 0.1 * half, 0.6 * half};
+      SVIParams truth{0.0, 0.03 / half, -0.3, centre + 0.1 * half, 0.6 * half};
       truth.a = 0.04 - truth.b * truth.sigma * std::sqrt(1.0 - truth.rho * truth.rho);
       EXPECT_LT(worstVolError(truth, centre - half, centre + half, 11, 0.25), 1e-4)
           << "strikes " << centre << " +- " << half;
@@ -1675,6 +1893,18 @@ TEST(SVISurfaceTest, FitKeepsRhoInsideItsRange)
   }
 }
 
+// A corner between two strikes can need a slope of a hundred million, and the fit
+// allows 2. Variances this many times smaller have the same smiles and the same
+// relative errors, with slopes below 2.
+double errorFarFromTheLimitOfTheSlope(const std::vector<double>& k, std::vector<double> w)
+{
+  for (double& v : w)
+  {
+    v *= 0x1p-30;
+  }
+  return rmsError(calibrateSVI(k, w), k, w);
+}
+
 // Noisy vols whose error has several minima, with the lowest error known from a
 // search over a fine grid and from many starts over all five parameters.
 TEST(SVISurfaceTest, FitFindsTheLowestOfSeveralHollows)
@@ -1708,7 +1938,7 @@ TEST(SVISurfaceTest, FitFindsTheLowestOfSeveralHollows)
        0.00084906}};
   for (const Case& c : cases)
   {
-    EXPECT_LE(rmsError(calibrateSVI(c.k, c.w), c.k, c.w), c.best * 1.001) << "strikes from " << c.k[0];
+    EXPECT_LE(errorFarFromTheLimitOfTheSlope(c.k, c.w), c.best * 1.001) << "strikes from " << c.k[0];
   }
 }
 
@@ -1735,7 +1965,7 @@ TEST(SVISurfaceTest, FitFindsTheBestRhoBeyondThoseThatGiveAFlatSmile)
        0.0083705}};
   for (const Case& c : cases)
   {
-    EXPECT_LE(rmsError(calibrateSVI(c.k, c.w), c.k, c.w), c.best * 1.001) << "strikes from " << c.k[0];
+    EXPECT_LE(errorFarFromTheLimitOfTheSlope(c.k, c.w), c.best * 1.001) << "strikes from " << c.k[0];
   }
 }
 
@@ -1759,5 +1989,345 @@ TEST(SVISurfaceTest, FitReproducesASmileOutsideTheStrikesToo)
     EXPECT_LT(rmsError(fit, k, w), 1e-7) << "m=" << c.truth.m;
     const double outside = c.hi + 0.5 * (c.hi - c.lo);
     EXPECT_NEAR(fit.impliedVol(outside, 1.0) / c.truth.impliedVol(outside, 1.0), 1.0, 0.01) << "m=" << c.truth.m;
+  }
+}
+
+TEST(SVISurfaceTest, FitOfPutsAloneReproducesTheSmilePastTheLastStrike)
+{
+  expectOneSidedSmilesReproduced(false, 0.02, 0.8, 21, 2016);
+}
+
+TEST(SVISurfaceTest, FitOfCallsAloneReproducesTheSmilePastTheLastStrike)
+{
+  expectOneSidedSmilesReproduced(true, 0.02, 0.8, 21, 2016);
+}
+
+// Strikes and variances hundreds of times smaller than those of a year.
+TEST(SVISurfaceTest, FitOfOneSidedQuotesReproducesTheSmileOfAShortExpiry)
+{
+  expectOneSidedSmilesReproduced(false, 1e-4, 4e-3, 23, 1008);
+  expectOneSidedSmilesReproduced(true, 1e-4, 4e-3, 23, 1008);
+}
+
+TEST(SVISurfaceTest, FitFollowsTheSmileAsItsMinimumLeavesTheStrikes)
+{
+  constexpr std::array kPast{-0.5, -0.1, -1e-3, -1e-6, -1e-9, 0.0, 1e-9, 1e-6, 1e-3, 0.1, 0.5};
+  Random random(24);
+  for (int i = 0; i < 40; ++i)
+  {
+    const double rho = random.real(-0.8, 0.5);
+    SVIParams truth{0.0, random.real(0.05, 0.4), rho, 0.0, random.real(0.2, 1.0)};
+    truth.a = random.real(0.2, 1.0) - truth.minTotalVariance();
+    const double range = random.real(1.0, 3.0);
+    const int64_t n = random.integer(5, 16);
+    for (const double past : kPast)
+    {
+      const double hi = lowestStrike(truth) - past * range;
+      const auto smile = quotedOnOneSide(truth, hi - range, hi, n, 0.0, i % 2 == 1, random);
+      const SVIParams fit = calibrateSVI(smile.k, variancesOf(smile.truth, smile.k));
+      EXPECT_NEAR(fit.impliedVol(smile.past, 1.0) / smile.truth.impliedVol(smile.past, 1.0), 1.0, 1e-5)
+          << "minimum " << past << " past the strikes, " << inFull(smile.truth, smile.k);
+    }
+  }
+}
+
+// The distance from the quotes to the nearest smile cannot change by more than
+// the quotes do.
+TEST(SVISurfaceTest, TheErrorOfTheFitChangesNoMoreThanTheQuotes)
+{
+  Random random(25);
+  for (int i = 0; i < 40; ++i)
+  {
+    SVIParams truth{0.0, random.real(0.05, 0.4), random.real(-0.8, 0.5), 0.0, random.real(0.2, 1.0)};
+    truth.a = random.real(0.2, 1.0) - truth.minTotalVariance();
+    const double range = random.real(1.0, 3.0);
+    const double hi = lowestStrike(truth) + 0.3 * range;
+    const auto quoted = quotedOnOneSide(truth, hi - range, hi, random.integer(6, 16), 0.3, i % 2 == 1, random);
+    std::vector<double> noise;
+    for (size_t j = 0; j < quoted.k.size(); ++j)
+    {
+      noise.push_back(random.real(-0.01, 0.01));
+    }
+    std::vector<double> before;
+    double errorBefore = 0.0;
+    // The minimum goes from inside the strikes to 0.7 of their range past them.
+    for (int step = 0; step <= 50; ++step)
+    {
+      SVIParams moved = quoted.truth;
+      moved.m += (i % 2 == 1 ? -0.02 : 0.02) * step * range;
+      auto w = variancesOf(moved, quoted.k);
+      for (size_t j = 0; j < w.size(); ++j)
+      {
+        w[j] += noise[j];
+      }
+      const SVIParams fit = calibrateSVI(quoted.k, w);
+      const double error = distanceBetween(variancesOf(fit, quoted.k), w);
+      if (step > 0)
+      {
+        EXPECT_LE(std::fabs(error - errorBefore), distanceBetween(w, before) + 1e-6)
+            << "smile " << i << " step " << step << ", " << inFull(moved, quoted.k);
+      }
+      before = w;
+      errorBefore = error;
+    }
+  }
+}
+
+// A minimum of zero is allowed, so the smile that gave the points is the
+// least-squares one. Near a minimum of zero the vol is the root of a variance
+// that is all rounding, so the variances are compared, in units of the last one.
+TEST(SVISurfaceTest, FitOfOneSidedQuotesFindsAMinimumOfZero)
+{
+  constexpr std::array kPast{0.05, 0.2, 0.5, 1.0};
+  Random random(26);
+  for (int i = 0; i < 1000; ++i)
+  {
+    const double sd = random.real(0.02, 0.8);
+    SVIParams truth{0.0, random.real(0.05, 0.4) * sd, random.real(-0.8, 0.5),
+                    random.real(-0.5, 0.5) * sd, random.real(0.2, 1.0) * sd};
+    truth.a = -truth.minTotalVariance();
+    const double range = random.real(0.5, 3.0) * sd;
+    const double hi = lowestStrike(truth) - kPast[static_cast<size_t>(i % 4)] * range;
+    const auto smile = quotedOnOneSide(truth, hi - range, hi, random.integer(5, 16), 0.3,
+                                       i / 4 % 2 == 1, random);
+    const auto w = variancesOf(smile.truth, smile.k);
+    const SVIParams fit = calibrateSVI(smile.k, w);
+    EXPECT_LT(rmsError(fit, smile.k, w), 1e-7) << inFull(smile.truth, smile.k);
+    EXPECT_NEAR(fit.totalVariance(smile.past) / w.back(), smile.truth.totalVariance(smile.past) / w.back(), 0.01)
+        << inFull(smile.truth, smile.k);
+    EXPECT_NEAR(fit.minTotalVariance() / w.back(), 0.0, 0.01) << inFull(smile.truth, smile.k);
+  }
+}
+
+// Nothing is at its limit here, so the smile that gave the points is again the
+// least-squares one. The closer rho is to 1, the sharper the bend and the less
+// the strikes say about it once it is between two of them: the minimum stays
+// nearer to the strikes.
+TEST(SVISurfaceTest, FitOfOneSidedQuotesFindsARhoNearItsLimit)
+{
+  struct Case
+  {
+    double rho;
+    double farthest;  // minimum past the last strike, in ranges of strikes
+  };
+  constexpr std::array kCases{Case{-0.99, 1.2}, Case{0.99, 1.2}, Case{-0.999, 0.6}, Case{0.999, 0.6}};
+  Random random(27);
+  for (int i = 0; i < 2048; ++i)
+  {
+    const auto [rho, farthest] = kCases[static_cast<size_t>(i % 4)];
+    const double sd = random.real(0.02, 0.8);
+    // The minimum lies sigma * rho / sqrt(1 - rho^2) away from m.
+    SVIParams truth{0.0, random.real(0.05, 0.4) * sd, rho, random.real(-0.5, 0.5) * sd,
+                    random.real(1.0, 2.0) * std::sqrt(1.0 - rho * rho) * sd};
+    truth.a = random.real(0.2, 1.0) * sd * sd - truth.minTotalVariance();
+    const double range = random.real(1.0, 1.8) * sd;
+    const double hi = lowestStrike(truth) - 0.25 * (1 + i / 4 % 4) * farthest * range;
+    expectReproducedPastTheStrikes(quotedOnOneSide(truth, hi - range, hi, random.integer(5, 16), 0.3,
+                                                   i / 16 % 2 == 1, random));
+  }
+}
+
+TEST(SVISurfaceTest, FitOfNoisyOneSidedVolsIsTheLeastSquaresSmile)
+{
+  expectNoBetterSmile(Limit::None, 28, 1000, Strikes::BelowTheMinimum);
+  expectNoBetterSmile(Limit::None, 29, 1000, Strikes::AboveTheMinimum);
+}
+
+TEST(SVISurfaceTest, FitOfNoisyOneSidedVolsIsTheLeastSquaresSmileWithItsMinimumAtZero)
+{
+  expectNoBetterSmile(Limit::ZeroVariance, 30, 1000, Strikes::BelowTheMinimum);
+  expectNoBetterSmile(Limit::ZeroVariance, 31, 1000, Strikes::AboveTheMinimum);
+}
+
+// Quotes rounded to five to seven digits, with the lowest error known from many
+// starts of Levenberg-Marquardt over all five parameters.
+TEST(SVISurfaceTest, FitOfRoundedOneSidedQuotesIsTheLeastSquaresSmile)
+{
+  struct Case
+  {
+    std::vector<double> k, w;
+    double best;
+  };
+  const std::vector<Case> cases{
+      {{-0.323, -0.273, -0.256, -0.205, -0.167},
+       {0.0069169, 0.0061627, 0.0059076, 0.0051488, 0.004594},
+       9.0215e-09},
+      {{-4.123, -3.816, -3.251, -2.739, -2.342, -1.98},
+       {0.542155, 0.512801, 0.458864, 0.410135, 0.372511, 0.338408},
+       1.92302e-07},
+      {{-0.644, -0.579, -0.468, -0.392, -0.319},
+       {0.0355015, 0.0333712, 0.0297738, 0.0273568, 0.0250947},
+       4.90549e-08},
+      {{-4.123, -3.816, -3.251, -2.739, -2.342, -1.98},
+       {0.5421549, 0.5128005, 0.4588638, 0.4101346, 0.372511, 0.3384085},
+       3.81152e-08},
+      {{-1.069, -0.96, -0.811, -0.706, -0.601, -0.492, -0.333},
+       {0.08707759, 0.08432746, 0.08057007, 0.07792425, 0.07528097, 0.07254123, 0.06855962},
+       1.18749e-08},
+      {{-0.346, -0.297, -0.262, -0.228, -0.184, -0.158, -0.114},
+       {0.05227566, 0.04818533, 0.04526536, 0.04243072, 0.03876644, 0.03660438, 0.03295442},
+       2.23203e-08},
+      {{-2.288, -1.948, -1.657, -1.383, -1.14, -0.822},
+       {0.1921017, 0.1737669, 0.1580786, 0.1433125, 0.1302249, 0.1131198},
+       4.76171e-08}};
+  for (const Case& c : cases)
+  {
+    std::vector<double> calls;
+    for (const double kk : c.k)
+    {
+      calls.push_back(-kk);
+    }
+    EXPECT_LE(rmsError(calibrateSVI(c.k, c.w), c.k, c.w), c.best * 1.01 + 1e-9) << "puts from " << c.k[0];
+    EXPECT_LE(rmsError(calibrateSVI(calls, c.w), calls, c.w), c.best * 1.01 + 1e-9) << "calls from " << calls[0];
+  }
+}
+
+// Total variance cannot rise faster than twice the log-moneyness without
+// arbitrage, so no wing of a fit does, whatever the points are.
+TEST(SVISurfaceTest, NoWingOfTheFitIsSteeperThanTwo)
+{
+  auto expectWithinTheLimits = [](const std::vector<double>& k, const std::vector<double>& w)
+  {
+    const SVIParams fit = calibrateSVI(k, w);
+    EXPECT_LE(fit.b * (1.0 + std::fabs(fit.rho)), 2.0 * (1.0 + 1e-12)) << inFull(fit, k);
+    EXPECT_GE(fit.b, 0.0) << inFull(fit, k);
+    EXPECT_LT(std::fabs(fit.rho), 1.0) << inFull(fit, k);
+    EXPECT_GT(fit.sigma, 0.0) << inFull(fit, k);
+    EXPECT_GE(fit.minTotalVariance(), -1e-12 * (std::fabs(fit.a) + fit.b * fit.sigma)) << inFull(fit, k);
+  };
+
+  Random random(33);
+  // An expiry of a day and one of five years, strikes close together and far apart.
+  for (const double sd : {0.03, 1.3})
+  {
+    for (const double range : {0.03, 2.0})
+    {
+      for (int i = 0; i < 900; ++i)
+      {
+        const double noise = std::pow(10.0, random.real(-4.0, -1.0));
+        const auto quoted = noisySmile(sd, range, static_cast<Strikes>(i % 3), noise, random);
+        expectWithinTheLimits(quoted.smile.k, quoted.w);
+      }
+    }
+  }
+
+  const std::vector<std::pair<std::string, std::function<double(double)>>> shapes{
+      {"line", [](double z)
+       { return z; }},
+      {"corner", [](double z)
+       { return std::fabs(z - 0.4); }},
+      {"parabola", [](double z)
+       { return z * z; }},
+      {"step", [](double z)
+       { return z < 0.5 ? 0.0 : 1.0; }},
+      {"line with noise", [&](double z)
+       { return z + random.real(0.0, 0.2); }},
+      {"noise", [&](double)
+       { return random.real(0.0, 1.0); }}};
+  for (const double slope : {1.9, 2.1, 3.0, 10.0, 1000.0, 1e6})
+  {
+    for (const double range : {1e-6, 1e-3, 1.0, 100.0})
+    {
+      for (const auto& [name, shape] : shapes)
+      {
+        for (const int n : {5, 9, 20})
+        {
+          for (const double level : {0.0, 0.3})
+          {
+            SCOPED_TRACE(name + " with a slope of " + std::to_string(slope));
+            std::vector<double> k, mirrored, w;
+            for (int i = 0; i < n; ++i)
+            {
+              const double z = static_cast<double>(i) / (n - 1);
+              k.push_back(range * (z - 0.5));
+              mirrored.push_back(-k.back());
+              w.push_back(slope * range * (level + shape(z)));
+            }
+            expectWithinTheLimits(k, w);
+            expectWithinTheLimits(mirrored, w);
+          }
+        }
+      }
+    }
+  }
+}
+
+// From the last strike to half a range past it the variance rises by less than
+// the range, three times sd at most, and the true one stays above a fifth of
+// sd * sd: that is 15 / 0.02 times it, or 28 times the vol, for the lowest sd.
+TEST(SVISurfaceTest, NoiseNeverMakesTheVolPastTheStrikesHuge)
+{
+  Random random(34);
+  for (const double noise : {0.001, 0.005})
+  {
+    for (int i = 0; i < 1500; ++i)
+    {
+      const double sd = 0.02 * std::pow(40.0, random.real(0.0, 1.0));
+      const auto quoted = noisySmile(sd, random.real(0.5, 3.0) * sd, static_cast<Strikes>(i % 3), noise, random);
+      const SVIParams& truth = quoted.smile.truth;
+      const auto& k = quoted.smile.k;
+      const SVIParams fit = calibrateSVI(k, quoted.w);
+      for (const double past : {1.5 * k.front() - 0.5 * k.back(), 1.5 * k.back() - 0.5 * k.front()})
+      {
+        EXPECT_LT(fit.impliedVol(past, 1.0) / truth.impliedVol(past, 1.0), 30.0)
+            << "noise " << noise << " at " << past << ", " << inFull(truth, k);
+      }
+    }
+  }
+}
+
+TEST(SVISurfaceTest, FitOfSteepVolsIsTheLeastSquaresSmileWithASlopeOfTwo)
+{
+  for (const Strikes strikes :
+       {Strikes::AroundTheMinimum, Strikes::BelowTheMinimum, Strikes::AboveTheMinimum})
+  {
+    expectNoBetterSmile(Limit::Slope, 40, 1000, strikes);
+    expectNoBetterSmile(Limit::SlopeAndZeroVariance, 38, 1000, strikes);
+  }
+  expectNoBetterSmile(Limit::SlopeOfBothWings, 37, 1000);
+}
+
+TEST(SVISurfaceTest, FitOfSteepVolsIsTheLeastSquaresSmileWithRhoAtItsLimitToo)
+{
+  expectNoBetterSmile(Limit::SlopeAndRho, 39, 1000);
+}
+
+TEST(SVISurfaceTest, FitReproducesASmileWithASlopeOfTwo)
+{
+  Random random(41);
+  for (int i = 0; i < 1200; ++i)
+  {
+    const double sd = i % 2 == 0 ? 0.01 : 0.7;
+    for (const double slope : {1.99, 1.995, 2.0})
+    {
+      const double rho = i % 4 < 2 ? -0.9 : random.real(-0.9, 0.9);
+      SVIParams truth{0.0, slope / (1.0 + std::fabs(rho)), rho, random.real(-0.5, 0.5) * sd,
+                      random.real(0.2, 1.0) * sd};
+      truth.a = random.real(0.2, 1.0) * sd - truth.minTotalVariance();
+      const double range = random.real(1.5, 3.0) * sd;
+      const double hi = lowestStrike(truth) + (i % 3 == 0 ? -0.1 : 0.4) * range;
+      expectReproducedPastTheStrikes(quotedOnOneSide(truth, hi - range, hi, random.integer(5, 16), 0.3,
+                                                     i / 4 % 2 == 1, random));
+    }
+  }
+}
+
+TEST(SVISurfaceTest, FitOfASteeperSmileStopsAtASlopeOfTwo)
+{
+  Random random(42);
+  for (int i = 0; i < 1000; ++i)
+  {
+    const double sd = i % 2 == 0 ? 0.01 : 0.7;
+    const double rho = random.real(-0.9, 0.9);
+    SVIParams truth{0.0, 2.5 / (1.0 + std::fabs(rho)), rho, random.real(-0.5, 0.5) * sd,
+                    random.real(0.2, 1.0) * sd};
+    truth.a = random.real(0.2, 1.0) * sd - truth.minTotalVariance();
+    const double range = random.real(3.0, 5.0) * sd;
+    const double hi = lowestStrike(truth) + random.real(0.3, 0.7) * range;
+    const auto smile = quotedOnOneSide(truth, hi - range, hi, random.integer(7, 16), 0.3, false, random);
+    const auto w = variancesOf(truth, smile.k);
+    const SVIParams fit = calibrateSVI(smile.k, w);
+    EXPECT_NEAR(fit.b * (1.0 + std::fabs(fit.rho)), 2.0, 1e-9) << inFull(truth, smile.k);
+    EXPECT_GT(rmsError(fit, smile.k, w), 1e-4) << inFull(truth, smile.k);
   }
 }

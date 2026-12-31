@@ -95,6 +95,14 @@ How many streams that takes depends on the exchange:
 | `bitget` with a unified account (`options["uta"]`) | one for the account | `watch_orders(None, None, None, {"type": "spot"})` |
 | any other | one for the account | `watch_orders()` |
 
+Before the first stop, take-profit or trailing order the broker opens one stream more on the exchanges
+that tell of such orders apart: `blofin`, `gate`, `gateeu`, `kucoin`, `kucoinfutures`, `modetrade`,
+`myokx`, `okx`, `okxus`, `woo`, `woofipro`, and `bitget` on contracts without a unified account. The
+call is the one of the table with `{"trigger": True}` added. The broker takes only its own orders from
+that stream. On `bitget` and `blofin` it opens together with the stream of ordinary orders, because
+nothing else there tells of a stop that has triggered. If a stop may be the first order that your
+strategy sends, name `"orders"` in `streams`, so that both are open before it.
+
 Each stream is retried on its own: when one fails the others keep running. `on_error` hears of any of
 them as `"orders"`.
 
@@ -117,6 +125,7 @@ arguments, so one strategy class runs in all three:
 | `open`, the first time the order is seen | `ACCEPTED` | `on_order_update(ctx, event)` |
 | `filled` grew and the order still works | `PARTIALLY_FILLED` | `on_fill(ctx, event)` |
 | `filled` grew and the order is `closed` or has nothing remaining | `FILLED` | `on_fill(ctx, event)` |
+| a stop, take-profit or trailing order has triggered | `TRIGGERED` | `on_order_update(ctx, event)` |
 | `canceled`, `expired`, `rejected` | `CANCELED`, `EXPIRED`, `REJECTED` | `on_order_update(ctx, event)` |
 
 `event` is a `lrvx.OrderEventData`. `event.order_id` is the id the emit returned, `event.side` and
@@ -129,7 +138,8 @@ produces an event. An order the broker did not place carries `order_id` 0 and go
 subscribed to its symbol; each of the broker's own goes to the strategy that emitted it. The stream
 can be faster than the answer that names a new order. An update for an order the broker does not
 know yet waits for the placements and modifies of its symbol that are under way, and then reaches the
-strategy with the right `order_id`. While a modify is under way the end of its order waits too, since
+strategy with the right `order_id`. It does not wait for a placement when its `clientOrderId` shows
+that it is another order. While a modify is under way the end of its order waits too, since
 the edit itself may have ended it. A fill that leaves the order open reaches the strategy at once.
 
 The broker used to call `strategy.on_order_update(ccxt_sym, status, filled, avg)`. That is not the
@@ -141,7 +151,7 @@ receives exactly that call (`ccxt_sym`, ccxt's `status`, cumulative `filled`, `a
 update on the orders stream and every answer to a question about an order (see below), and
 `add_strategy` warns with a `DeprecationWarning`. Its `on_order_update` is not called with
 `(ctx, event)`; its `on_fill` is called like any other strategy's. Move to the two-argument form to
-receive `ACCEPTED` / `CANCELED` / `EXPIRED` / `REJECTED` as events.
+receive `ACCEPTED` / `TRIGGERED` / `CANCELED` / `EXPIRED` / `REJECTED` as events.
 
 The broker keeps, for every order it placed that is still open, the exchange's
 order id and what was placed, so that a later `cancel_order` or `modify_order`
@@ -180,10 +190,65 @@ subclasses, such as `InsufficientFunds` or `InvalidOrder`) or by the broker
 before sending (bad quantity, bad price, unsupported order type), `on_error` is
 called, the strategy receives `REJECTED` in `on_order_update` with the error
 text as `reject_reason`, and `Runner.order_closed` is called for the order.
-When a placement fails with an unknown outcome (`ccxt.NetworkError`, including
-timeouts), `on_error` is called and no `REJECTED` event is emitted because the
-order may be live on the exchange. This applies to placements only: a failed
-cancel or modify calls `on_error` and is not reported as the end of the order.
+This applies to placements only: a failed cancel or modify calls `on_error` and
+is not reported as the end of the order.
+
+When a placement fails with an unknown outcome, the order may be live on the
+exchange: the connection dropped or timed out (`ccxt.NetworkError`), or the
+answer came without an order id. The broker does not send the order again. It
+reports the error through `on_error` and looks for the order, on the orders stream
+and in the exchange's lists of open and finished orders of the symbol. It asks for
+the lists 1, 3, 7, 15 and 30 seconds after the failure; `placement_search_delays`
+sets the pauses between the requests. The first request that fails is reported
+through `on_error`, and the next one goes out at its time. Meanwhile the strategy
+can cancel the order: `cancel_order` and `cancel_all_orders` are remembered and
+sent once the order is found. `modify_order` goes to `on_error`. The search ends
+in one of three ways:
+
+- The order is found. The strategy hears `ACCEPTED` and the fills with the id
+  that the emit returned, as if the exchange had answered the placement.
+- The exchange has shown both its open and its finished orders, and the order is
+  not there. The strategy hears `REJECTED`, with the first error in
+  `reject_reason`, and `Runner.order_closed` is called.
+- The exchange cannot list its finished orders, the last request for the lists
+  failed or did not show all the orders since the placement, or several orders
+  look like this one, among them those that the lists have shown and no longer
+  do. `on_error` says that the outcome is still unknown and that the position may
+  differ from the account's, and names the orders that may be it. No `REJECTED`
+  is sent. If a cancel was remembered, `on_error` says that it was not sent.
+  Check the account.
+
+A stop that your `order_params` sends as `stopLossPrice` or `takeProfitPrice` may
+be in a list that the broker does not know. Except on Binance and OKX, the search
+for one that is not found ends the third way.
+
+The broker recognises its order by the `clientOrderId` that it sends with every
+placement on these exchanges:
+
+| Exchange | `clientOrderId` |
+|----------|-----------------|
+| `binance`, `binancecoinm`, `binanceus`, `binanceusdm`, `bitget`, `bybit`, `bybiteu`, `bybitid`, `coinbase`, `kraken`, `krakenfutures`, `kucoin`, `kucoinfutures`, `phemex`, `whitebit` | `lx` and 16 hex digits |
+| `okx`, `okxus`, `myokx` | the same, except on stops, take-profits and trailing orders |
+| `gate`, `gateeu` | `t-lx` and 16 hex digits, except on stops, take-profits and trailing orders |
+| `htx` | `lx` and 16 hex digits, on spot only |
+| `hyperliquid` | `0x` and 32 hex digits |
+
+An update that names the order this way reaches the strategy with the right
+`order_id` even after the search has ended, also after `REJECTED`. The orders
+streams of Kraken and Kraken Futures leave the id out, so there only the lists
+tell the broker about its order.
+
+Elsewhere the broker takes the order that has the symbol, side and quantity of the
+placement, the price of a limit order and the trigger price of a stop or a
+take-profit, was created no earlier than 10 seconds before it was sent, and is not
+one the broker knows. An equal order that you place by hand at that moment can be
+taken for the lost one. An order that differs only in its kind, say a limit order
+where a market order or a stop was lost, is not taken, but it may still be the lost
+one under another name, so the search ends the third way. The search for a trailing
+order that the exchange has ends so too: ccxt does not say how far an order trails.
+While the search runs, updates for orders that may be the lost one wait for it. To
+use an id of your own, return `clientOrderId` from
+[`order_params`](#subclassing-per-exchange).
 
 A modify that fails can still end the order where the edit is a cancel and a new
 order. If the cancel worked and the new order was refused, nothing is left on the
@@ -196,6 +261,55 @@ timed out, check the open orders on the exchange.
 An exchange may report a fill after it has answered a cancel. The strategy then
 receives it in `on_fill` as `PARTIALLY_FILLED` after `CANCELED`, and the
 position includes it.
+
+### Stops, take-profits and trailing orders
+
+On most exchanges a stop that triggers places an ordinary order with an id of its own, and that is
+the order that fills. The strategy sees one order all along, with the id that `stop_market(...)`
+returned:
+
+1. `ACCEPTED` when the exchange has taken the stop;
+2. `TRIGGERED` when it has triggered. This is not the end of the order, and the position has not
+   changed yet;
+3. `PARTIALLY_FILLED` and `FILLED` in `on_fill` with the price of the ordinary order, or `CANCELED`,
+   `EXPIRED` or `REJECTED` when that order ended without a fill, or could not be placed.
+
+`cancel_order` and `cancel_all_orders` cancel the stop before it has triggered, and the ordinary order
+after. A cancel that comes before the id of the ordinary order is known is remembered and sent once it
+is. If the exchange answers that there is no such stop, the broker asks whether it has triggered, and
+cancels what it has placed. An answer that does not confirm the cancel goes to `on_error`, and the
+order stays tracked.
+
+How the broker learns which ordinary order a stop has placed depends on the exchange:
+
+| Exchange | The ordinary order is known by |
+|----------|--------------------------------|
+| `binance`, `binancecoinm`, `binanceusdm` on contracts, `gate`, `gateeu`, `myokx`, `okx`, `okxus`, `modetrade`, `woo`, `woofipro` | the id that the exchange names |
+| `bybit`, `bybiteu`, `bybitid`, `kucoinfutures`, `kucoin` on contracts | the id of the stop, which it keeps |
+| `kucoin` on spot, whose documentation does not say whether the id stays | the id of the stop, or else as in the next row |
+| `bitget`, `blofin`, `deepcoin`, `htx`, `mexc`, `weex`, `xt` and others | the `clientOrderId` if it is that of the stop, or else the symbol, side, quantity and limit price |
+
+In the last row an order counts as the one a stop has placed only if that stop has triggered and no
+other pair of a stop and an order fits by then. A stop-market places a market order, so a limit order is
+never taken for that one, and the order of a stop-limit has its limit price. When two equal stops
+trigger together, the broker cannot tell their orders apart: `on_error` names them, their fills carry
+`order_id` 0, and the position of the strategy may differ from the account's. Give the stops of one
+symbol different quantities there. An equal order that you place by hand at that moment may be taken for
+the one of the stop. If the exchange names the right one later, the broker goes on with that, and
+`on_error` says so when it has already reported a fill or the end of the wrong one.
+
+While a stop is open, an order the broker does not know, like the one the stop would place, waits
+until the exchange has said whether the stop has triggered: the broker calls `fetch_order` for the stop
+at once. If the stop is still open by the answer, and the exchange is one that does not name the order a
+stop has placed (`htx`, `xt`, `kucoin` on spot), the broker asks once more `orders_check_delay` seconds
+later, since the answer may be older than the update. Where `fetch_order` finds no open stop (`bitget`,
+`blofin`, `deepcoin`, `derive`, `mexc`, `weex`, and any exchange without `fetch_order`), such an order
+waits `orders_check_delay` seconds for word on the stream. There a stop that triggers while the stream
+is down is not heard of either: it stays `ACCEPTED`, and its fill may reach the strategy with `order_id`
+0. Check the account after an outage.
+
+If the order that a stop has placed is not found 30 seconds after `TRIGGERED`, `on_error` says so
+once. The stop stays tracked.
 
 `trades` and `book` yield a snapshot per call. `bbo` yields a touch-only
 frame: it lands in the strategy's touch fields without replacing the depth
@@ -220,6 +334,7 @@ When a strategy emits a signal (via `self.market_buy(...)` etc.), the broker's s
 | `TRAILING_STOP` with `trailing_offset > 0` (`trailing_stop`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"trailingDelta": offset})` |
 | `CLOSE_POSITION`            | `create_order(sym, "market", side, qty, None, {"reduceOnly": True})`              |
 | `CANCEL`                    | `cancel_order(ccxt_id, ccxt_sym)` using the id and symbol tracked from the original signal |
+| `CANCEL` of a stop, take-profit or trailing order that has not triggered | the same with `{"trigger": True}` or `{"trailing": True}`, on the exchanges that keep such orders apart |
 | `CANCEL_ALL`                | `cancel_order` for every tracked id on the symbol                                 |
 | `MODIFY`                    | `edit_order(ccxt_id, ccxt_sym, type, side, new_qty, new_price)` with the symbol, side and type the order was placed with |
 
@@ -232,9 +347,11 @@ What the strategy asked of the order goes into the `params` of the same call:
 | `limit_buy(..., tif="fok")`, `limit_sell(..., tif="fok")` | `{"timeInForce": "FOK"}`                          |
 | `limit_buy(..., tif="post_only")`, `limit_sell(..., tif="post_only")` | `{"postOnly": True}`                  |
 
+On the exchanges listed [above](#order-updates-and-fills) every placement also carries a `clientOrderId`.
+
 A reduce-only order can shrink a position and never opens one the other way, so `close_position()` is safe to send while a stop on the same position may be filling. Spot exchanges refuse the parameter, and there the account cannot sell more than it holds. On a margin market where borrowing can turn a sale into a short, add the parameter your exchange uses in `order_params` (see [below](#subclassing-per-exchange)). An exchange refuses a post-only order that would trade at once: the strategy hears `REJECTED`, or `CANCELED` when the exchange accepts the order first.
 
-A `CANCEL` or `MODIFY` signal names an order id and nothing else, so the broker keeps the symbol, side and ccxt type of every order it places and sends those. The new price of a modify is the limit price; for a stop-market, take-profit-market or trailing order, which has none, it is the trigger and goes out as `edit_order(ccxt_id, ccxt_sym, type, side, new_qty, None, {"stopPrice": new_price})`. A stop-limit or take-profit-limit keeps its trigger: `{"stopPrice": <the original trigger>}` rides along with the new limit price. When the exchange answers an edit with a new order id, later cancels and modifies use it. An order stays post-only and reduce-only when it is modified: on exchanges where an edit sends the whole order again, the broker repeats the flags; on those that amend the order in place it leaves them out, since the order keeps them. Where ccxt edits by a cancel and a new order, the new one goes out with everything `order_params` returns for the new price and size, so a trailing stop keeps its distance too. The strategy keeps the same order id and hears nothing of the cancel. The edit that ccxt has for Bitget spot, Bitstamp and Foxbit replaces the order and has no field for post-only: there, cancel the order and place a new one; the broker logs a warning if you modify it. On Nado an edit of a partly filled order places nothing: the documentation of the exchange says that the new order is not placed when the old one was partly filled. `on_error` is called then, and the strategy hears `CANCELED`. A modify for an id the broker did not place, for one already cancelled, or for one whose placement has no answer yet, goes to `on_error`.
+A `CANCEL` or `MODIFY` signal names an order id and nothing else, so the broker keeps the symbol, side and ccxt type of every order it places and sends those. The new price of a modify is the limit price; for a stop-market, take-profit-market or trailing order, which has none, it is the trigger and goes out as `edit_order(ccxt_id, ccxt_sym, type, side, new_qty, None, {"stopPrice": new_price})`. A stop-limit or take-profit-limit keeps its trigger: `{"stopPrice": <the original trigger>}` rides along with the new limit price. A stop-limit or take-profit-limit that has triggered is modified as the limit order it has placed. The modify of a stop that has not triggered is sent like that of an ordinary order, and Binance futures, Gate and OKX do not take it: `on_error` is called and the stop stays as it was. Cancel it and place a new one there. When the exchange answers an edit with a new order id, later cancels and modifies use it. An order stays post-only and reduce-only when it is modified: on exchanges where an edit sends the whole order again, the broker repeats the flags; on those that amend the order in place it leaves them out, since the order keeps them. Where ccxt edits by a cancel and a new order, the new one goes out with everything `order_params` returns for the new price and size, so a trailing stop keeps its distance too. The strategy keeps the same order id and hears nothing of the cancel. The edit that ccxt has for Bitget spot, Bitstamp and Foxbit replaces the order and has no field for post-only: there, cancel the order and place a new one; the broker logs a warning if you modify it. On Nado an edit of a partly filled order places nothing: the documentation of the exchange says that the new order is not placed when the old one was partly filled. `on_error` is called then, and the strategy hears `CANCELED`. A modify for an id the broker did not place, for one already cancelled, or for one whose placement has no answer yet, goes to `on_error`.
 
 The broker sends one modify of an order at a time. If you call `modify_order` while an earlier modify or cancel of the same order has no answer yet, the new one waits for that answer. If several wait, only the last one is sent, so the order ends up at the price you asked for last. `cancel_order` never waits. It goes out at once, drops a modify that waits, and also cancels the order that a running modify puts in the place of the old one.
 
@@ -263,6 +380,9 @@ broker = CcxtBroker(
     retry_max_delay=60.0,       # cap
     retry_multiplier=2.0,       # delay *= multiplier on each consecutive fail
     orders_check_delay=5.0,     # from subscribing to orders to checking them
+    # pauses before each request for the orders of a symbol, when a placement
+    # failed and the order may be live
+    placement_search_delays=(1.0, 2.0, 4.0, 8.0, 15.0),
 )
 ```
 
@@ -281,7 +401,19 @@ class BybitBroker(CcxtBroker):
         return params
 ```
 
-To change the call itself, override the `_place_*` method of the order type and hand the exchange's answer to `self._track_order(sym, sig, res)`. The broker learns the exchange's order id there; without it the strategy cannot cancel or modify the order, and the broker logs a warning.
+An order gets the broker's `clientOrderId` unless the returned `params` already have one, as `clientOrderId` or under the exchange's own name for it (`newClientOrderId`, `orderLinkId`, ...). Return a new one on every call: the order that takes the place of a modified one needs its own. Follow the exchange's rules for its form, or the exchange refuses the order:
+
+```python
+import uuid
+
+class NamedOrders(CcxtBroker):
+    def order_params(self, ccxt_sym, sig):
+        params = super().order_params(ccxt_sym, sig)
+        params["clientOrderId"] = "my" + uuid.uuid4().hex[:16]
+        return params
+```
+
+To change the call itself, override the `_place_*` method of the order type, take the `params` from `self._params_of(sym, sig)`, which adds the `clientOrderId`, and hand the exchange's answer to `self._track_order(sym, sig, res)`. The broker learns the exchange's order id there; without it the strategy cannot cancel or modify the order, and the broker logs a warning.
 
 ## Recording market data
 

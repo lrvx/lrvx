@@ -43,6 +43,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lrvx
@@ -368,10 +369,11 @@ class BacktestRunner : public ISignalHandler
   /// came first). An order sent from it is submitted then, with its sampled
   /// latency, and is never matched inside the call: with no latency its first
   /// possible match is that trade, the first one stamped at or after the end
-  /// of bar n; with latency L, the first market record at or after
-  /// submit time + L. Orders, stops and take-profits already working are
-  /// triggered and filled by the trades inside the bars, by tick-replay rules
-  /// (a conditional never fills better than its trigger).
+  /// of bar n. With latency L it is due at submit time + L: it meets the book
+  /// that stands then, or on a tape without books the first trade from then on.
+  /// Orders, stops and take-profits already working are triggered and filled by
+  /// the trades inside the bars, by tick-replay rules (a conditional never
+  /// fills better than its trigger).
   ///
   /// One symbol per run, as runTapeBars(): with `symbol` set only its records
   /// are read; without it a trade or book record of a second symbol stops the
@@ -456,7 +458,8 @@ class BacktestRunner : public ISignalHandler
   // else. This is `onRecord` with the two fields changed: same id, symbol,
   // side and type, so the executor still finds it under the id the strategy
   // holds.
-  Order modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord) const;
+  Order modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord);
+  std::optional<SymbolId> symbolOfSent(OrderId id);
   // `order` as the gates' rule for the Modify `sig` reads it.
   OrderAtWork atWork(const Order& order, const Signal& sig) const;
   bool passesPreTradeGate(const Order& order, const Signal& signal);
@@ -504,7 +507,7 @@ class BacktestRunner : public ISignalHandler
   void closeMoment(std::span<const BarEvent> bars);
   // Takes the price of a bar to the next of its four, with a stop where the
   // account goes under water.
-  void walkTo(SymbolId symbol, Price target);
+  void walkTo(SymbolId symbol, Price target, int64_t atNs);
   void settleInsideBar(SymbolId symbol);
   // Where on the way the account goes under water: the last price before it and
   // the price itself, or the limit order that has to trade first.
@@ -558,6 +561,9 @@ class BacktestRunner : public ISignalHandler
   std::unordered_map<OrderId, Order> _customOrders;
   // The symbol of every order this run sent, by id: a Modify carries none,
   // and one that names a finished order has no live order to read it from.
+  // Few runs have such a Modify, so an order only goes to the end of the list,
+  // and symbolOfSent() moves the list into the map when it is asked.
+  std::vector<std::pair<OrderId, SymbolId>> _sentOrders;
   std::unordered_map<OrderId, SymbolId> _orderSymbols;
   // Optional externally owned SimulatedExecutor (VenueStack::executor()).
   // When non-null it receives market data and owns the run's fills.

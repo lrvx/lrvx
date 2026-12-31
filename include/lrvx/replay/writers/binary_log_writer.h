@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "lrvx/log/abstract_logger.h"
 #include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/replay/recording_metadata.h"
 
@@ -19,6 +20,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lrvx::replay
@@ -158,6 +160,8 @@ class BinaryLogWriter
   void setHasBookTops(bool v);
 
  private:
+  friend class BinaryLogRecorderHook;
+
   void takeFrom(BinaryLogWriter& other) noexcept;
   bool ensureOpen();
   bool openSegment();
@@ -232,6 +236,10 @@ class BinaryLogWriter
 
   bool _failed{false};
   std::string _failure;
+  // What the call in progress has to log once it has let go of _mutex.
+  std::vector<std::pair<LogLevel, std::string>> _unlogged;
+  // Where that goes when an owner logs it, one that calls under its own mutex.
+  std::vector<std::pair<LogLevel, std::string>>* _owner_unlogged{nullptr};
 
   std::optional<RecordingMetadata> _metadata;
   bool _metadata_pending{true};                   // the next event has to write metadata.json

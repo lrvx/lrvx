@@ -336,6 +336,7 @@ void BacktestRunner::resetRunState()
   }
   _nextOrderId = kRunnerOrderIdBase + 1;
   _customOrders.clear();
+  _sentOrders.clear();
   _orderSymbols.clear();
   _eventCount = 0;
   _tradeCount = 0;
@@ -1030,12 +1031,14 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
     {
       case BookUpdateType::TOP_OF_BOOK:
         markMiddle(book_ev.update.bids, book_ev.update.asks);
-        sim().onTopOfBook(symbol, book_ev.update.bids, book_ev.update.asks);
+        sim().applyBook(symbol, book_ev.update.bids, book_ev.update.asks, /*wholeDepth=*/false,
+                        /*outOfReach=*/true);
         break;
       case BookUpdateType::SNAPSHOT:
         _books.update(/*type=*/0, symbol, event.bids, event.asks);
         markMiddle(book_ev.update.bids, book_ev.update.asks);
-        sim().onBookUpdate(symbol, book_ev.update.bids, book_ev.update.asks);
+        sim().applyBook(symbol, book_ev.update.bids, book_ev.update.asks, /*wholeDepth=*/true,
+                        /*outOfReach=*/true);
         break;
       case BookUpdateType::DELTA:
         if (const auto& book = _books.update(/*type=*/1, symbol, event.bids, event.asks);
@@ -1046,7 +1049,7 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
           copyLevels(book.bids, bids);
           copyLevels(book.asks, asks);
           markMiddle(bids, asks);
-          sim().onBookUpdate(symbol, bids, asks);
+          sim().applyBook(symbol, bids, asks, /*wholeDepth=*/true, /*outOfReach=*/true);
         }
         break;
     }
@@ -1399,8 +1402,8 @@ void BacktestRunner::enterAccount()
     _engineExecutor = _liquidation->executor();
     _liquidation->setExecutor(&sim());
   }
-  sim()._walkBar = [this](SymbolId symbol, Price price)
-  { walkTo(symbol, price); };
+  sim()._walkBar = [this](SymbolId symbol, Price price, int64_t atNs)
+  { walkTo(symbol, price, atNs); };
   _accountRunning = true;
 }
 
@@ -1793,7 +1796,7 @@ void BacktestRunner::settleInsideBar(SymbolId symbol)
   }
 }
 
-void BacktestRunner::walkTo(SymbolId symbol, Price target)
+void BacktestRunner::walkTo(SymbolId symbol, Price target, int64_t atNs)
 {
   // On the way the marks of the other symbols are not known, so an account that
   // holds one of them is looked at when all bars of the moment are walked.
@@ -1802,17 +1805,19 @@ void BacktestRunner::walkTo(SymbolId symbol, Price target)
     const auto& legs = _account->_positions;
     return legs.empty() || (legs.size() == 1 && legs.front().symbol == symbol);
   };
+  const uint64_t run = sim()._run;
   const auto check = [&]
   {
     if (alone())
     {
       closeRecord(symbol);
+      sim().leaveIfOver(run);
     }
   };
   const auto step = [&](Price price)
   {
     setAccountMark(symbol, price);
-    sim().stepBarPrice(symbol, price);
+    sim().stepBarPrice(symbol, price, atNs);
     _walkedTo = price;
     check();
   };
@@ -2085,7 +2090,7 @@ void BacktestRunner::onSignal(const Signal& signal)
       {
         return;
       }
-      _orderSymbols[order.id] = order.symbol;
+      _sentOrders.emplace_back(order.id, order.symbol);
       // A market order never rests, so there is nothing of it to modify.
       if (_customExecutor != nullptr && order.type != OrderType::MARKET)
       {
@@ -2189,8 +2194,8 @@ void BacktestRunner::onSignal(const Signal& signal)
       {
         return;
       }
-      _orderSymbols[order1.id] = order1.symbol;
-      _orderSymbols[order2.id] = order2.symbol;
+      _sentOrders.emplace_back(order1.id, order1.symbol);
+      _sentOrders.emplace_back(order2.id, order2.symbol);
       if (_customExecutor != nullptr)
       {
         _customOrders[order1.id] = order1;
@@ -2233,7 +2238,18 @@ OrderAtWork BacktestRunner::atWork(const Order& order, const Signal& sig) const
           .reduceOnly = order.flags.reduceOnly != 0};
 }
 
-Order BacktestRunner::modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord) const
+std::optional<SymbolId> BacktestRunner::symbolOfSent(OrderId id)
+{
+  for (const auto& [sent, symbol] : _sentOrders)
+  {
+    _orderSymbols[sent] = symbol;
+  }
+  _sentOrders.clear();
+  const auto it = _orderSymbols.find(id);
+  return it == _orderSymbols.end() ? std::nullopt : std::optional{it->second};
+}
+
+Order BacktestRunner::modifiedOrder(const Signal& sig, const std::optional<Order>& onRecord)
 {
   // An id nobody holds still goes to the executor under that id, so a custom
   // executor sees the request and the built-in one finds nothing to replace.
@@ -2242,10 +2258,7 @@ Order BacktestRunner::modifiedOrder(const Signal& sig, const std::optional<Order
   // symbol still routes the executor's refusal back to the strategy.
   if (order.symbol == SymbolId{})
   {
-    if (const auto it = _orderSymbols.find(sig.orderId); it != _orderSymbols.end())
-    {
-      order.symbol = it->second;
-    }
+    order.symbol = symbolOfSent(sig.orderId).value_or(SymbolId{});
   }
   applyModify(order, sig.newPrice, sig.newQuantity);
   return order;

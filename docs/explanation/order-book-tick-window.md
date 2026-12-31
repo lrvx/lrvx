@@ -1,78 +1,96 @@
 # The order book's tick window
 
-`NLevelOrderBook` is a flat array indexed by tick. That is what makes a level
-lookup a single load instead of a tree walk, and it is also the source of the
-one constraint you have to design around: the array is finite, so at any moment
-the book can only represent a bounded range of prices. This page describes where
-that range sits, when it moves, and what happens to a price outside it.
+`NLevelOrderBook` holds every level that the feed has sent and not removed, at
+any distance from the market. What it does not do is treat them all alike: the
+levels near the best price are in a flat array indexed by tick, and the rest are
+beside it in a hash table. This page describes where that array sits, when it
+moves and grows, and what a level outside it costs.
 
 ## The window
 
-A book of `MaxLevels` levels with tick size `t` covers `MaxLevels` consecutive
-ticks starting at a base index. Multiply out and the price range is
-`MaxLevels * t` wide:
+Each side of the book has a window: a run of consecutive ticks with one slot
+each. A level inside it is a single load, with no tree walk and no search.
+`MaxLevels` ticks, rounded up to a power of two, are stored in the book object
+itself. Multiply by the tick to get the width in price:
 
-| Levels | Tick | Window width | Room either side of the market |
-| ------ | ---- | ------------ | ------------------------------ |
-| 512    | 0.01 | $5.12        | $2.56                          |
-| 512    | 0.1  | $51.20       | $25.60                         |
-| 8192   | 0.01 | $81.92       | $40.96                         |
-| 512    | 0.001 (0..1 prediction market) | 0.512 | 0.256 |
+| Levels | Tick | Width of the window of one side |
+| ------ | ---- | ------------------------------- |
+| 512    | 0.01 | $5.12                           |
+| 512    | 0.1  | $51.20                          |
+| 8192   | 0.01 | $81.92                          |
+| 512    | 0.001 (0..1 prediction market) | 0.512 |
 
-The right-hand column is the one that matters. The book centres its window on
-the market, so the usable headroom in either direction is half the level count,
-not all of it. `SymbolContext` gives each symbol a `NLevelOrderBook<512>`, which
-is where the first two rows come from.
+`SymbolContext` gives each symbol a `NLevelOrderBook<512>`, and the Python
+`OrderBook` is a `NLevelOrderBook<8192>`.
+
+The two windows are independent. Bids and asks do not share ticks, so a wide
+spread takes no depth from either side.
 
 ## When the window moves
 
-A `SNAPSHOT` re-anchors unconditionally: the book measures the tick range of the
-levels in the snapshot, centres the window on it, and refills from scratch.
+The window follows the best price of its side. A snapshot places the best price
+at three quarters of the window: a quarter is room for a better price, the rest
+is depth. A side without levels below its window leaves it there for as long as
+it holds the prices that arrive. With levels below, the window keeps the best
+price between its half and three quarters:
 
-A `DELTA` carries only what changed, so the book has to decide for itself. It
-re-anchors when the delta adds a level outside the current window and everything
-that stays in the book after the delta still fits alongside it. Both conditions,
-not either. The new window is centred on the union of the two ranges, and the
-existing levels are carried across rather than dropped.
+- when the price rises, the window moves up, and the levels that fall out at the
+  bottom go to the table;
+- when it sinks, the window moves down and takes back the levels it reaches.
 
-When the two do not fit together, the out-of-window level is discarded and the
-book is left alone. This is deliberate. A venue that emits one stale quote, a
-placeholder price, or a fat finger thousands of ticks from the market should not
-be able to evict live depth; losing one bad level is cheaper than losing the
-book.
+It moves by a sixteenth of its width and by 128 ticks at most, so no single
+update pays for a long move, and a price that goes back and forth across one tick
+does not move it each time. A price that jumps further than the window reaches
+moves it at once.
 
-A delta can also remove everything the book holds. If it quotes each side it
-emptied again, the window follows the new levels. If it does not, the window
-follows only when the new levels fit in one window together with the removed
-ones; otherwise it stays, because a lone far-off quote does not say where the
-market is.
+None of this changes what the book answers. `best_bid`, `bidAtPrice`,
+`getBidLevels`, `consumeBids` and the rest read both parts, so a book of 16
+levels and a book of 8192 give the same answers to the same feed.
 
-A removal never re-anchors. A delta that zeroes a price outside the window is
-naming a level the book cannot be holding, so there is nothing to do.
+## Far levels
 
-A delta that arrives before any snapshot anchors the book on its own levels, when
-they fit in one window. When they do not, the ones outside the window are
-discarded as above, and the next delta gets the same chance.
+Venues send more than the neighbourhood of the market. The BTC book of Binance
+spot has a tick of 0.01, opens with 5000 levels a side that reach about $1000
+from the market, and more than half of the levels it updates are over 512 ticks
+from the best price. They matter as soon as the market gets there, and the venue
+does not send them again.
 
-## Why this matters on a live feed
+They cost a search in the table, a few nanoseconds more than a slot. When there
+are more than a few of them, the side takes a wider window from the heap, up to
+32768 ticks, and the levels beyond it stay in the table. A snapshot chooses the
+width by its own depth before it writes a level.
 
-Bybit and Bitget send a snapshot on connect and after a sequence gap, and
-nothing in between. Hyperliquid sends a snapshot with every update, so it never
-depends on any of this. On the first kind of feed, a book that only re-anchored
-on snapshots would follow the market until it reached the edge of its window and
-then stop: additions past the edge would be dropped while removals kept being
-applied, so one side would empty out, then the other, and neither would come
-back until the connection dropped and the feed re-sent a snapshot. On a
-512-level book at a 0.1 tick, that is about $25 of BTC movement to lose one side
-and about $30 to lose both.
+So a book takes memory from the heap only when a side is deeper than it has room
+for, at least twice as much every time, and keeps it until it is destroyed. A
+feed whose depth fits in `MaxLevels` ticks takes none. At 512 the two sides of
+that Binance book take about 1 MB, 200 levels a side of Bybit perpetuals none.
+The system hands out this memory page by page at the first write, so the first
+snapshot of a deep feed is slower than the ones after it.
+
+`getBidLevels` and `consumeBids` that go past the window sort a copy of the far
+levels first. Requests that end inside the window never touch the table.
+
+## Feeds with a fixed depth
+
+The book does not cut the depth of a subscription. Kraken, for one, sends the
+levels of the depth that was asked for, and no removal when a better level pushes
+the last one out of it: the reader of the feed has to remove that level.
+Otherwise it stays in the book, behind the depth that the venue keeps up to date.
+
+## A quote that is not the market
+
+The book repeats what the venue said. A bid far above every other bid is the
+best bid until the venue removes it, and an update does not leave it out because
+it looks wrong. A strategy that has to live with fat fingers checks for them
+where it knows the instrument: `isCrossed()`, the spread, or the quantity at the
+touch.
 
 ## Sizing the book
 
-Pick `MaxLevels` so that half of it, in ticks, comfortably exceeds the distance
-the market moves between snapshots on your feed. Re-anchoring costs a shift of
-both ladders, so a larger window is not free, but it happens once per window's
-worth of drift rather than once per update. The default of 8192 is generous for
-most instruments; `SymbolContext`'s 512 is tuned for many symbols at once.
+Pick `MaxLevels` for speed and memory, not for correctness. The window should
+hold the part of the depth that changes most often, usually a few hundred ticks.
+A larger one makes the object larger, 16 bytes a tick for both sides, and every
+symbol of a strategy has a book of its own.
 
 ## Tick size
 

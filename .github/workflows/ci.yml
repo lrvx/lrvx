@@ -248,7 +248,7 @@ jobs:
       # here test_fit_scipy_matches_or_beats_grid_rmse always skips while
       # its mirror (missing-dependency error message) always passes, so the
       # suite summary reads clean either way.
-      run: python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy scipy "pybind11-stubgen<3" mypy pyright pytest
+      run: python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy scipy "pybind11-stubgen<3" mypy pyright pytest ruff
 
     - name: Build and Install GoogleTest
       run: |
@@ -926,8 +926,10 @@ jobs:
     needs: [format-check]
     if: needs.format-check.outputs.cpp != 'false'
     runs-on: windows-latest
-    # Observed: ~7 min.
-    timeout-minutes: 25
+    # Observed: 10 to 15 min warm. After a change to a header that most files
+    # include the build alone takes 18, and a rerun is no faster: the cache is
+    # saved on main only.
+    timeout-minutes: 40
 
     env:
       # The VC++ telemetry uploader touches freshly linked binaries and
