@@ -287,8 +287,9 @@ What that means per file:
   `JournalDamageError`. That is a record that does not verify and has whole
   bytes behind it, a segment cut short although a later one exists, or a
   segment that is missing although its snapshot is there. The message names the
-  file, the record and the byte, and no file is changed. A snapshot on its own,
-  with no segment in the directory, is a state to start from.
+  file, the record and the byte, and no file is changed. A snapshot on its own
+  is a state to start from: no other snapshot, no segment and nothing in the
+  pre-checkpoint journal.
 
 ### Starting on a damaged journal
 

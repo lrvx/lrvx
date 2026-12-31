@@ -964,7 +964,7 @@ class SequencedShard
 
     Journal::LoadReport newest;
     bool missing = false;
-    const size_t end = readableHistory(cuts, newest, missing);
+    const size_t end = readableHistory(cuts, chosen >= 0 && isOnItsOwn(g), newest, missing);
     const std::string current = historyFile(cuts[end - 1]);
 
     // Continue appending where the recovered history ends. The files are put in
@@ -1006,21 +1006,31 @@ class SequencedShard
     return cut == kBeforeCheckpoints ? journalPath_ : segmentPath(journalPath_, cut);
   }
 
+  // A snapshot and nothing else is a venue raised from a copy of it: there is
+  // no sign of a command behind it. The pre-checkpoint journal is empty when
+  // this constructor made it.
+  bool isOnItsOwn(const Generations& g) const
+  {
+    std::error_code ec;
+    return g.segments.empty() && g.snapshots.size() == 1 &&
+           std::filesystem::file_size(journalPath_, ec) == 0;
+  }
+
   // How many of these files make up a history without a hole, what the last of
   // those holds and whether it is one that should be there and is `missing`.
+  // Behind a snapshot on its own there may be no file.
   // A file is read here and again when it is replayed, except the
   // last one: nothing may be applied before all of them are known to be good,
   // and holding every file's records at once costs more than a second read.
-  size_t readableHistory(const std::vector<int64_t>& cuts, Journal::LoadReport& newest,
-                         bool& missing) const
+  size_t readableHistory(const std::vector<int64_t>& cuts, bool snapshotOnItsOwn,
+                         Journal::LoadReport& newest, bool& missing) const
   {
     for (size_t i = 0; i < cuts.size(); ++i)
     {
       const std::string file = historyFile(cuts[i]);
       newest = Journal::loadReported(file);
       const bool last = i + 1 == cuts.size();
-      // A snapshot and nothing else is a venue restored from it.
-      missing = cuts.size() > 1 && !std::filesystem::exists(file);
+      missing = !snapshotOnItsOwn && !std::filesystem::exists(file);
       if (!missing && (newest.tail == Journal::Tail::Intact ||
                        (last && newest.tail == Journal::Tail::Torn)))
       {

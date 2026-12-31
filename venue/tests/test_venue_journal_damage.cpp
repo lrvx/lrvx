@@ -362,7 +362,13 @@ TEST(VenueDamagedHistory, AMissingSegmentStopsTheStart)
     std::vector<std::string> later;  // the files after it
   };
   const TimedCommands two = joined(run.base, run.one);
+  FileSet snapshots = run.without({run.first, run.second});
+  snapshots["shard"] = "";
   const std::vector<Case> cases{
+      {"of the newest snapshot", run.without({run.second}), run.second, two, {}},
+      {"of the newest snapshot, the older files pruned", run.without({"shard", run.firstSnap, run.second}), run.second, two, {}},
+      {"of the newest snapshot, only the older one left", snapshots, run.second, two, {}},
+      {"of the only snapshot", run.without({run.first, run.second, run.secondSnap}), run.first, run.base, {}},
       {"of the snapshot in use", run.without({run.first, run.secondSnap}), run.first, run.base, {run.second}},
       {"of the snapshot in use, the later snapshot damaged", lacking(badSecond, run.first), run.first, run.base, {run.second, run.secondSnap}},
       {"of a damaged later snapshot", lacking(badSecond, run.second), run.second, two, {}},
@@ -422,19 +428,22 @@ TEST(VenueDamagedHistory, DamageBehindAValidSnapshotIsNotInTheWay)
   }
 }
 
-// The state is in the snapshot and its segment was never made; the segment
-// before it is older than the snapshot, and damaged.
-TEST(VenueDamagedHistory, ASnapshotWithoutItsSegmentIsEnough)
+// Nothing says that there were commands after the snapshot: a venue is raised
+// from a copy of it this way.
+TEST(VenueDamagedHistory, ASnapshotOnItsOwnIsEnough)
 {
-  JournalDir dir("damage_noseg");
+  JournalDir dir("damage_alone");
   const ThreeFiles run(dir);
-  FileSet files = run.without({run.second});
-  files[run.first] = flipped(files[run.first], offsetOf(run.one, 2) + 20);
-  dir.put(files);
-  std::string err;
-  ASSERT_NO_FATAL_FAILURE(
-      expectGoesOnFrom(dir, Sync::Off, joined(run.base, run.one), run.second, 0, err));
-  EXPECT_EQ(dir.read(run.first), files[run.first]);
+  const FileSet alone{{run.firstSnap, run.files.at(run.firstSnap)}};
+  FileSet besideAnEmptyJournal = alone;
+  besideAnEmptyJournal["shard"] = "";
+  for (const FileSet& files : {alone, besideAnEmptyJournal})
+  {
+    dir.put(files);
+    std::string err;
+    ASSERT_NO_FATAL_FAILURE(expectGoesOnFrom(dir, Sync::Off, run.base, run.first, 0, err));
+    EXPECT_FALSE(aLineHas(err, {"WARN"})) << err;
+  }
 }
 
 TEST(VenueDamagedHistory, ARefusedStartCanBeRepeatedOnTheRestoredFile)
