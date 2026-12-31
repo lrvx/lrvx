@@ -1,5 +1,6 @@
 import sys
 import types
+from decimal import Decimal
 
 
 class Frame(list):
@@ -37,6 +38,13 @@ def lp_underperforms():
     assert pos.value() < pos.hodl_value() and pos.impermanent_loss() < 0
 
 
+def v3_position_is_the_printed_one():
+    assert round(v3.spot_price, 2) == Decimal("1832.52")
+    assert round(pos.value(), 2) == Decimal("94146.56")
+    assert round(pos.hodl_value(), 2) == Decimal("96017.39")
+    assert round(pos.impermanent_loss(), 4) == Decimal("-0.0195")
+
+
 def checkpoint_did_not_match():
     assert bt.attrs["drift_count"] == 1
 
@@ -46,5 +54,7 @@ AFTER = {
     "tape = dex.Tape.from_evm_logs(pool, swap_logs)   # swap_logs from your RPC provider":
         log_is_a_swap,
     'pool.swap("200 WETH")            # price drops': lp_underperforms,
+    'v3 = dex.UniswapV3.from_price(weth, usdc, 2000, 10**18, fee="0.05%")':
+        v3_position_is_the_printed_one,
     'tape.checkpoint(2, "999 WETH", "2_000_000 USDC")': checkpoint_did_not_match,
 }
