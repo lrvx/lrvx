@@ -690,6 +690,128 @@ TYPED_TEST(VenueMarketFunds, AReduceOnlyMakerCountsForWhatItCanTrade)
   }
 }
 
+// The account's position shrank after its reduce-only orders came to rest, so
+// they no longer trade in full, or at all.
+TYPED_TEST(VenueMarketFunds, AMakerWhosePositionShrankCountsForWhatIsLeftOfIt)
+{
+  // Account 1 is long 5 and offers 3 at 104 and 2 at 105; it then sells some.
+  // What the first order closes the second cannot.
+  struct Case
+  {
+    double sold;
+    double wants;
+    double needs;
+  };
+  for (const auto& [sold, wants, needs] :
+       {Case{0, 5, 52.5}, Case{2, 5, 54}, Case{3, 5, 54}, Case{5, 5, 54}, Case{3, 3, 32.4}})
+  {
+    for (const double shortBy : {0.0, 0.01})
+    {
+      SCOPED_TRACE(std::to_string(sold) + " sold, " + std::to_string(wants) + " wanted" +
+                   (shortBy > 0 ? ", short" : ""));
+      Venue<TypeParam> v(perp());
+      for (const uint64_t account : {1, 2, 3})
+      {
+        v.pay(account, 1000);
+      }
+      v.pay(BUYER, needs - shortBy);
+      v.all(limit(1, BUY, 100, 5, 1), limit(2, SELL, 100, 5, 2));
+      NewOrder first = limit(3, SELL, 104, 3, 1);
+      first.reduceOnly = true;
+      NewOrder second = limit(4, SELL, 105, 2, 1);
+      second.reduceOnly = true;
+      v.all(first, second);
+      if (sold > 0)
+      {
+        v.all(limit(5, BUY, 100, sold, 2), limit(6, SELL, 100, sold, 1));
+        ASSERT_EQ(v.bought(), sold);
+      }
+      v.all(limit(7, SELL, 108, 7, 3), bands(97, 103), market(BUY, wants));
+      EXPECT_EQ(v.refused().has_value(), shortBy > 0);
+      EXPECT_EQ(v.bought(), shortBy > 0 ? 0 : wants);
+      EXPECT_EQ(v.reserved(), shortBy > 0 ? 0 : needs);
+    }
+  }
+}
+
+// The account's own cap ends the purchase, and nothing past it is paid for. A
+// held fill moves no position, so it uses up none of the cap.
+TYPED_TEST(VenueMarketFunds, APurchaseCountsUpToThePositionItsAccountMayHold)
+{
+  for (const bool lastLook : {false, true})
+  {
+    for (const double shortBy : {0.0, 0.01})
+    {
+      SCOPED_TRACE(std::string{lastLook ? "held" : "traded"} + (shortBy > 0 ? " short" : ""));
+      Venue<TypeParam> v(perp());
+      v.pay(1, 1000);
+      v.pay(2, 1000);
+      const double needs = lastLook ? 54 : 52;
+      v.pay(BUYER, needs - shortBy);
+      SetAccountRiskLimits cap;
+      cap.account = BUYER;
+      cap.fields = AccountRiskMaxPosition;
+      cap.symbol = SYM;
+      cap.maxPositionQty = qty(3);
+      NewOrder first = limit(1, SELL, 104, 3, 1);
+      first.lastLook = lastLook;
+      v.all(cap, first, limit(2, SELL, 108, 7, 2), bands(97, 103), market(BUY, 5));
+      EXPECT_EQ(v.refused().has_value(), shortBy > 0);
+      EXPECT_EQ(v.bought(), shortBy > 0 ? 0 : lastLook ? 2
+                                                       : 3);
+    }
+  }
+}
+
+// The account's second order at 104 closes the position its iceberg is there to
+// reduce. The iceberg is pulled between two peaks, what it held comes back, and
+// the purchase goes on to 108.
+TYPED_TEST(VenueMarketFunds, AnIcebergPulledBetweenPeaksGivesTheHeldPartBack)
+{
+  for (const double shortBy : {0.0, 0.01})
+  {
+    SCOPED_TRACE(shortBy);
+    Venue<TypeParam> v(perp());
+    for (const uint64_t account : {1, 2, 3})
+    {
+      v.pay(account, 1000);
+    }
+    v.pay(BUYER, 64.8 - shortBy);
+    v.all(limit(1, BUY, 100, 9, 1), limit(2, SELL, 100, 9, 2));
+    NewOrder iceberg = limit(3, SELL, 104, 6, 1);
+    iceberg.visibleQuantity = qty(2);
+    iceberg.lastLook = true;
+    iceberg.reduceOnly = true;
+    NewOrder plain = limit(4, SELL, 104, 3, 1);
+    plain.reduceOnly = true;
+    v.all(iceberg, plain);
+    v.all(limit(5, BUY, 100, 6, 2), limit(6, SELL, 100, 6, 1));
+    ASSERT_EQ(v.bought(), 6);
+    v.all(limit(7, SELL, 108, 7, 3), bands(97, 103), market(BUY, 6));
+    EXPECT_EQ(v.refused().has_value(), shortBy > 0);
+    EXPECT_EQ(v.bought(), shortBy > 0 ? 0 : 6);
+    EXPECT_EQ(v.reserved(), shortBy > 0 ? 0 : 64.8);
+  }
+}
+
+// A sale looks past an order of its own to the best bid of another.
+TYPED_TEST(VenueMarketFunds, ASaleCountsAtTheBidAfterItsOwn)
+{
+  for (const double shortBy : {0.0, 0.01})
+  {
+    SCOPED_TRACE(shortBy);
+    Venue<TypeParam> v(perp());
+    v.pay(1, 1000);
+    v.pay(BUYER, 10.5 + 52 - shortBy);
+    v.all(limit(1, BUY, 104, 7, 1), limit(2, BUY, 105, 1, BUYER), bands(97, 103));
+    NewOrder o = market(SELL, 5);
+    o.stp = STPMode::CancelOldest;
+    v.send(o);
+    EXPECT_EQ(v.refused().has_value(), shortBy > 0);
+    EXPECT_EQ(v.bought(), shortBy > 0 ? 0 : 5);
+  }
+}
+
 // ---- auctions --------------------------------------------------------------
 
 // The level a market order waits at in an auction is the highest it pays there.
@@ -758,6 +880,53 @@ TYPED_TEST(VenueMarketFunds, AnOwnOrderWithAHeldFillLetsItsLevelTradeFirst)
       EXPECT_EQ(v.reserved(), 0);
       v.expectSound();
     }
+  }
+}
+
+// The held part is taken off the purchase as well: 5 less 3 are bought at 105.
+TYPED_TEST(VenueMarketFunds, WhatAnOwnOrderHasHeldIsTakenOffWithIt)
+{
+  Venue<TypeParam> v;
+  v.pay(2, 1000);
+  NewOrder own = limit(1, SELL, 104, 3, BUYER);
+  own.lastLook = true;
+  v.sellers({own, ask(3, 105, 2), ask(4, 120, 5)});
+  v.send(limit(5, BUY, 104, 1, 2));
+  ASSERT_NE(v.held, 0u);
+  v.pay(BUYER, 5 * 105);
+  NewOrder o = market(BUY, 5);
+  o.stp = STPMode::Decrement;
+  v.send(o);
+  EXPECT_EQ(v.refused(), std::nullopt);
+  EXPECT_EQ(v.bought(), 2);
+  EXPECT_EQ(v.free(), 5 * 105 - 2 * 105);
+  EXPECT_EQ(v.reserved(), 0);
+  v.expectSound();
+}
+
+// The own order's fill was held as it came in, not while it rested.
+TYPED_TEST(VenueMarketFunds, AnOwnOrderHeldOnItsWayInLetsItsLevelTradeFirstToo)
+{
+  for (const double shortBy : {0.0, 0.01})
+  {
+    SCOPED_TRACE(shortBy);
+    Venue<TypeParam> v;
+    v.pay(2, 1000);
+    NewOrder bid = limit(1, BUY, 104, 1, 2);
+    bid.lastLook = true;
+    v.send(bid);
+    v.sellers({limit(3, SELL, 104, 3, BUYER)});
+    ASSERT_NE(v.held, 0u);
+    v.sellers({ask(4, 104, 5)});
+    v.pay(BUYER, 4 * 104 - shortBy);
+    NewOrder o = market(BUY, 4);
+    o.stp = STPMode::CancelNewest;
+    v.send(o);
+    EXPECT_EQ(v.refused().has_value(), shortBy > 0);
+    EXPECT_EQ(v.bought(), shortBy > 0 ? 0 : 4);
+    EXPECT_EQ(v.free(), shortBy > 0 ? 4 * 104 - shortBy : 0);
+    EXPECT_EQ(v.reserved(), 0);
+    v.expectSound();
   }
 }
 
