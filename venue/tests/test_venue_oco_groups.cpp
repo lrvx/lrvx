@@ -10,14 +10,18 @@
 // One cancels the other: which legs a fill takes out, and when.
 // test_venue_oco_commit_boundary.cpp is about how a leg leaves its group.
 
+#include "lrvx-venue/journal.h"
 #include "lrvx-venue/matching_book.h"
 #include "lrvx-venue/matching_engine.h"
 #include "lrvx/book/ladder_book.h"
+
+#include "support/tmp_path.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -33,6 +37,7 @@ constexpr SymbolId SYM = 1;
 constexpr uint64_t MAKER = 1;
 constexpr uint64_t TAKER = 2;
 constexpr uint64_t OWNER = 7;
+constexpr uint64_t STRANGER = 8;
 
 Price px(double v) { return Price::fromDouble(v); }
 Quantity qty(double v) { return Quantity::fromDouble(v); }
@@ -198,6 +203,66 @@ TYPED_TEST(OcoGroups, StopsOfDifferentGroupsAllFire)
   EXPECT_EQ(this->traded(10), 1.0);
   EXPECT_EQ(this->traded(11), 1.0);
   EXPECT_EQ(this->traded(12), 1.0);
+}
+
+// A group is named by its owner, and two owners can pick the same number.
+TYPED_TEST(OcoGroups, AFillLeavesTheSameGroupOfAnotherAccountAlone)
+{
+  this->send(limit(10, Side::SELL, 102, 1, OWNER, 5));
+  this->send(limit(11, Side::SELL, 104, 1, OWNER, 5));
+  this->send(limit(20, Side::SELL, 103, 1, STRANGER, 5));
+  this->send(stopAt(21, Side::BUY, 110, STRANGER, 5));
+
+  this->send(limit(1, Side::BUY, 102, 1, TAKER));
+  EXPECT_TRUE(this->lost(11));
+  EXPECT_FALSE(this->lost(20));
+  EXPECT_FALSE(this->lost(21));
+  EXPECT_TRUE(this->eng.book().contains(20));
+  EXPECT_EQ(this->eng.snapshotAccount(STRANGER).pendingStops.size(), 1U);
+
+  // The stranger's own group still works.
+  this->send(limit(2, Side::BUY, 103, 1, TAKER));
+  EXPECT_TRUE(this->lost(21));
+}
+
+// The same after a restart: the snapshot says whose group each leg is in.
+TYPED_TEST(OcoGroups, ARestoredGroupStillBelongsToItsAccount)
+{
+  this->send(limit(10, Side::SELL, 102, 1, OWNER, 5));
+  this->send(limit(11, Side::SELL, 104, 1, OWNER, 5));
+  this->send(limit(20, Side::SELL, 103, 1, STRANGER, 5));
+  this->send(stopAt(21, Side::BUY, 110, STRANGER, 5));
+  const std::string path = lrvx::venue::test::tmpPath("oco_groups") + ".snap";
+  {
+    Journal out(path, Journal::Sync::Off, Journal::OpenMode::Truncate);
+    this->eng.writeSnapshot(out);
+    out.flush();
+  }
+
+  std::vector<OutboundEvent> tape;
+  MatchingEngine<TypeParam> restored(config(), [&tape](const OutboundEvent& e)
+                                     { tape.push_back(e); }, makeBook<TypeParam>());
+  for (auto& [ts, cmd] : Journal::loadTimed(path))
+  {
+    restored.applySnapshotRecord(cmd, ts);
+  }
+  ASSERT_EQ(restored.stateHash(), this->eng.stateHash());
+  const auto canceled = [&tape]
+  {
+    std::vector<OrderId> ids;
+    for (const auto& e : tape)
+    {
+      if (const auto* c = std::get_if<OrderCanceled>(&e))
+      {
+        ids.push_back(c->id);
+      }
+    }
+    return ids;
+  };
+  restored.submit(InboundCommand{limit(1, Side::BUY, 102, 1, TAKER)}, 100);
+  EXPECT_EQ(canceled(), std::vector<OrderId>{11});
+  restored.submit(InboundCommand{limit(2, Side::BUY, 103, 1, TAKER)}, 101);
+  EXPECT_EQ(canceled(), (std::vector<OrderId>{11, 21}));
 }
 
 }  // namespace
