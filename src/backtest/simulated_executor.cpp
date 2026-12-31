@@ -348,7 +348,7 @@ void SimulatedExecutor::reset()
   _leftovers.clear();
   _marketStatesFlat.fill(MarketState{});
   _marketStatesOverflow.clear();
-  _waitingRecords.clear();
+  _waitingRecords = {};
   _bookLosses.clear();
   _wentDownNs = std::numeric_limits<int64_t>::min();
   _pendingCancels.clear();
@@ -2092,12 +2092,8 @@ void SimulatedExecutor::settleWaiting(int64_t atNs)
   }
 }
 
-int64_t SimulatedExecutor::bookLostAt(SymbolId symbol)
+int64_t SimulatedExecutor::lossOfBook(SymbolId symbol)
 {
-  if (_bookLosses.empty())
-  {
-    return std::numeric_limits<int64_t>::max();
-  }
   const MarketState& state = getMarketState(symbol);
   const auto loss =
       std::ranges::upper_bound(_bookLosses, state.bookNs, {}, &BookLoss::beforeNs);
@@ -2121,7 +2117,7 @@ void SimulatedExecutor::takeWaitingRecords()
     while (!_waitingRecords.empty())
     {
       _walksBar = false;
-      WaitingRecord& first = _waitingRecords.front();
+      WaitingRecord& first = *_waitingRecords.first;
       const int64_t atNs = first.atNs;
       const bool allowed = first.gate == nullptr || feedAllowed(first.gate, atNs);
       if (_waitingRecords.empty())
@@ -2130,15 +2126,14 @@ void SimulatedExecutor::takeWaitingRecords()
       }
       if (!allowed)
       {
-        _waitingRecords.pop_front();
+        _waitingRecords.dropFirst();
         continue;
       }
       first.gate = nullptr;
-      if (!first.book)
+      if (first.book == nullptr)
       {
-        MoveOnlyFunction<void(int64_t)> apply = std::move(first.apply);
-        _waitingRecords.pop_front();
-        apply(atNs);
+        _waitingRecords.dropFirst();
+        first.apply(atNs);
         continue;
       }
       const SymbolId symbol = first.book->symbol;
@@ -2157,8 +2152,7 @@ void SimulatedExecutor::takeWaitingRecords()
       if (!_waitingRecords.empty())
       {
         layBook(*first.book, atNs);
-        _spareLevels = std::move(first.book->kept);
-        _waitingRecords.pop_front();
+        _waitingRecords.dropFirst();
       }
       meetBook(symbol, atNs);
     }
@@ -2166,9 +2160,11 @@ void SimulatedExecutor::takeWaitingRecords()
   catch (...)
   {
     // The books have come all the same, unless the venue hid them.
-    for (const WaitingRecord& record : std::exchange(_waitingRecords, {}))
+    for (; !_waitingRecords.empty(); _waitingRecords.dropFirst())
     {
-      if (record.book && (record.gate == nullptr || !_venue || ((*_venue).*record.gate)(record.atNs)))
+      const WaitingRecord& record = *_waitingRecords.first;
+      if (record.book != nullptr &&
+          (record.gate == nullptr || !_venue || ((*_venue).*record.gate)(record.atNs)))
       {
         layBook(*record.book, record.atNs);
       }
@@ -2181,18 +2177,30 @@ bool SimulatedExecutor::catchUp()
 {
   const uint64_t resetsBefore = _resets;
   if (!_waitingRecords.empty() && !_walksBar &&
-      _waitingRecords.front().atNs < _clock.nowNs().raw())
+      _waitingRecords.first->atNs < _clock.nowNs().raw())
   {
     takeWaitingRecords();
   }
   return _resets == resetsBefore;
 }
 
-template <typename Look>
-void SimulatedExecutor::lookAtRequests(int64_t untilNs, bool beforeEvent, Look look)
+int64_t SimulatedExecutor::listDue(int64_t untilNs, bool beforeEvent,
+                                   std::vector<std::pair<int64_t, uint64_t>>& due)
 {
+  int64_t restDueNs = std::numeric_limits<int64_t>::max();
   const auto place = [](const auto& ack)
   { return std::pair{ack.ackAtNs, ack.seq}; };
+  const auto list = [&](const auto& ack, bool isDue)
+  {
+    if (isDue)
+    {
+      due.push_back(place(ack));
+    }
+    else
+    {
+      restDueNs = std::min(restDueNs, ack.ackAtNs);
+    }
+  };
   const auto isDue = [&](const auto& ack)
   { return ack.ackAtNs <= untilNs && !(beforeEvent && ack.forNextEvent); };
   const auto submissionWaits = [&](const PendingSubmission& submission)
@@ -2203,10 +2211,7 @@ void SimulatedExecutor::lookAtRequests(int64_t untilNs, bool beforeEvent, Look l
     const bool reached = submission.ackAtNs <= untilNs;
     const bool waits = reached && submissionWaits(submission);
     anySubmissionWaits = anySubmissionWaits || waits;
-    if (!look(place(submission), reached && !waits))
-    {
-      return;
-    }
+    list(submission, reached && !waits);
   }
   // A request does not overtake an earlier one about the same order.
   const auto waitsBehind = [&](const auto& ack)
@@ -2220,33 +2225,13 @@ void SimulatedExecutor::lookAtRequests(int64_t untilNs, bool beforeEvent, Look l
   };
   for (const PendingCancel& cancel : _pendingCancels)
   {
-    if (!look(place(cancel), isDue(cancel) && !waitsBehind(cancel)))
-    {
-      return;
-    }
+    list(cancel, isDue(cancel) && !waitsBehind(cancel));
   }
   for (const PendingReplace& replace : _pendingReplaces)
   {
-    if (!look(place(replace), isDue(replace) && !waitsForBook(replace) && !waitsBehind(replace)))
-    {
-      return;
-    }
+    list(replace, isDue(replace) && !waitsForBook(replace) && !waitsBehind(replace));
   }
-}
-
-bool SimulatedExecutor::anyDueBefore(const ArrivingBook& book, int64_t atNs)
-{
-  bool found = false;
-  if (atNs > _firstDueNs)
-  {
-    lookAtRequests(standsUntil(book.symbol, atNs), /*beforeEvent=*/true,
-                   [&](const auto&, bool due)
-                   {
-                     found = due;
-                     return !due;
-                   });
-  }
-  return found;
+  return restDueNs;
 }
 
 void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
@@ -2261,20 +2246,7 @@ void SimulatedExecutor::deliverAcks(int64_t untilNs, bool beforeEvent)
   // A callback may get here again, and needs a list of its own.
   std::vector<std::pair<int64_t, uint64_t>> due = std::exchange(_spareDue, {});
   due.clear();
-  int64_t restDueNs = std::numeric_limits<int64_t>::max();
-  lookAtRequests(untilNs, beforeEvent,
-                 [&](const auto& place, bool isDue)
-                 {
-                   if (isDue)
-                   {
-                     due.push_back(place);
-                   }
-                   else
-                   {
-                     restDueNs = std::min(restDueNs, place.first);
-                   }
-                   return true;
-                 });
+  const int64_t restDueNs = listDue(untilNs, beforeEvent, due);
   std::ranges::sort(due);
   // A request made by a callback on the way meets the next event.
   for (const auto& [ackAtNs, seq] : due)
@@ -2932,7 +2904,7 @@ void SimulatedExecutor::applyBook(ArrivingBook book)
     {
       return;
     }
-    if (!anyDueBefore(book, now))
+    if (now <= _firstDueNs)
     {
       layBook(book, now);
       meetBook(book.symbol, now);
@@ -2940,14 +2912,19 @@ void SimulatedExecutor::applyBook(ArrivingBook book)
     }
     gate = nullptr;
   }
-  if (book.kept.empty())
+  if (!book.outOfReach && book.kept.empty())
   {
     book.kept = std::exchange(_spareLevels, {});
     book.kept.clear();
     book.keep();
   }
-  _waitingRecords.push_back({now, gate, std::move(book), {}});
+  WaitingRecord record{.atNs = now, .gate = gate, .book = &book};
+  _waitingRecords.add(record);
   takeWaitingRecords();
+  if (!book.outOfReach)
+  {
+    _spareLevels = std::move(book.kept);
+  }
 }
 
 template <typename Apply>
@@ -2956,7 +2933,8 @@ void SimulatedExecutor::applyInTurn(bool (VenueAvailability::*gate)(int64_t), Ap
   const int64_t now = _clock.nowNs().raw();
   if (!_waitingRecords.empty())
   {
-    _waitingRecords.push_back({now, gate, std::nullopt, std::move(apply)});
+    WaitingRecord record{.atNs = now, .gate = gate, .apply = std::move(apply)};
+    _waitingRecords.add(record);
     takeWaitingRecords();
   }
   else if (feedAllowed(gate, now))

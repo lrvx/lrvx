@@ -845,16 +845,18 @@ class SimulatedExecutor : public IOrderExecutor
   // is `forNextEvent` is passed over, and so are the requests about an order
   // that is.
   void deliverAcks(int64_t untilNs, bool beforeEvent = false);
-  // Calls `look` with the due time and `seq` of each request, and whether
-  // deliverAcks would carry it out, until it returns false.
+  // Adds the due time and `seq` of each request that deliverAcks has to carry
+  // out to `due`, in no order. Returns the first due time of the others.
   // An order or a new price that is due after its symbol lost the book waits for
   // the next one, and so do the later requests about that order.
-  template <typename Look>
-  void lookAtRequests(int64_t untilNs, bool beforeEvent, Look look);
-  // Whether a request on its way still meets the book before `book`.
-  bool anyDueBefore(const ArrivingBook& book, int64_t atNs);
+  int64_t listDue(int64_t untilNs, bool beforeEvent,
+                  std::vector<std::pair<int64_t, uint64_t>>& due);
   // When an outage took the book `symbol` has, max() if none did.
-  int64_t bookLostAt(SymbolId symbol);
+  int64_t bookLostAt(SymbolId symbol)
+  {
+    return _bookLosses.empty() ? std::numeric_limits<int64_t>::max() : lossOfBook(symbol);
+  }
+  int64_t lossOfBook(SymbolId symbol);
   // It is due after that, and no other book has come since.
   bool waitsForBook(const PendingSubmission& submission)
   {
@@ -976,17 +978,32 @@ class SimulatedExecutor : public IOrderExecutor
   int64_t _wentDownNs{std::numeric_limits<int64_t>::min()};
   // A book update that found requests due before it, and behind it what their
   // callbacks feed, in the order it comes. Whoever takes one takes them all, so
-  // after a callback either the same one is in front or none is left.
+  // after a callback either the same one is in front or none is left. Each one
+  // lives in the call that brought it, which takes them before it returns.
   struct WaitingRecord
   {
     int64_t atNs;
     // The feed it came by, null once the venue has let it through.
     bool (VenueAvailability::*gate)(int64_t);
-    std::optional<ArrivingBook> book;
-    // What a print or a bar does.
-    MoveOnlyFunction<void(int64_t)> apply;
+    // Null for a print or a bar, which does `apply`.
+    ArrivingBook* book{nullptr};
+    MoveOnlyFunction<void(int64_t)> apply{};
+    WaitingRecord* next{nullptr};
   };
-  std::deque<WaitingRecord> _waitingRecords;
+  struct WaitingRecords
+  {
+    WaitingRecord* first{nullptr};
+    WaitingRecord* last{nullptr};
+
+    bool empty() const { return first == nullptr; }
+    void add(WaitingRecord& record)
+    {
+      (first == nullptr ? first : last->next) = &record;
+      last = &record;
+    }
+    void dropFirst() { first = first->next; }
+  };
+  WaitingRecords _waitingRecords;
   // The levels of the one taken last, kept for their memory.
   std::vector<BookLevel> _spareLevels;
   void takeWaitingRecords();
