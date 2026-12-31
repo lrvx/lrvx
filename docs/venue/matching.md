@@ -922,7 +922,8 @@ with `LastLookDecision{heldId, accept}`.
     (self-trade prevention, a position limit, a book with no room) does not come
     back, whatever its TIF. Its owner has been told it is gone, so the quantity
     of the refused hold is canceled too, with a second `OrderCanceled`
-    (`ImmediateOrCancelResidual`). An accepted hold still trades.
+    (`MarketResidual` for a market order, `ImmediateOrCancelResidual` for any
+    other). An accepted hold still trades.
   - `FillRejected{heldId, takerId, makerId, price, qty, clientOrderId,
     cumQty}` reports what did not happen; `clientOrderId` is the taker's own,
     same rule as `FillHeld`, and `cumQty` is what the taker has traded so far.
