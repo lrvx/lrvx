@@ -517,6 +517,25 @@ TEST(ConnectionQueue, AWriteThatFailsShutsTheConnectionDown)
   EXPECT_FALSE(writer.enqueue({0}));
 }
 
+// Whoever hears "yes" counts the report as sent.
+TEST(ConnectionQueue, NothingIsTakenAfterStop)
+{
+  std::atomic<int> written{0};
+  SessionWriter writer(
+      [&](const uint8_t*, size_t)
+      {
+        written.fetch_add(1);
+        return true;
+      },
+      [] {}, DeliveryConfig{});
+  EXPECT_TRUE(writer.enqueue({0}));
+  writer.stop();
+  EXPECT_EQ(written.load(), 1);
+  EXPECT_FALSE(writer.enqueue({0}));
+  EXPECT_FALSE(writer.enqueueReplay({{0}}));
+  EXPECT_EQ(written.load(), 1);
+}
+
 // After stop() the descriptor is closed and can be somebody else's at once.
 TEST(ConnectionQueue, StopWaitsForAShutdownThatIsUnderWay)
 {

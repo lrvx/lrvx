@@ -734,6 +734,25 @@ TEST_F(SessionNumbersFile, ABeginningThatCannotBeReadIsNoFirstRun)
   }
 }
 
+// Sixteen whole bytes of something else: the number in them is nobody's.
+TEST_F(SessionNumbersFile, ABeginningWithAnotherSignatureIsNotUsed)
+{
+  crashAfter(dir, 1, 5);
+  std::string body = dir.read(kStart);
+  constexpr uint64_t kForeign = 9'000'000'000'000'000;
+  const size_t signature = body.size() - sizeof kForeign - sizeof(uint32_t);
+  body.resize(signature);
+  body[0] = static_cast<char>(body[0] ^ 1);
+  body.append(reinterpret_cast<const char*>(&kForeign), sizeof kForeign);
+  const uint32_t crc = lrvx::util::Crc32::compute(body.data(), body.size());
+  body.append(reinterpret_cast<const char*>(&crc), sizeof crc);
+
+  dir.put({{"shard", ""}, {kStart, body}});
+  const uint64_t first = crashAfter(dir, 1, 5).first;
+  EXPECT_GT(first, 1'000'000u) << "the file says that there was a run";
+  EXPECT_LT(first, kForeign);
+}
+
 // The numbers that went on after a clean stop count from the same beginning.
 TEST_F(SessionNumbersFile, ACleanStopKeepsTheBeginning)
 {
@@ -773,6 +792,29 @@ TEST_F(SessionNumbersFile, ABeginningThatCannotBeKeptIsAWarning)
   EXPECT_TRUE(venue.shard().ready());
   EXPECT_GT(venue.registry.lastSeq(kAccount), 1'000'000u);
   EXPECT_FALSE(std::filesystem::exists(dir.path(kStart) + ".tmp"));
+}
+
+TEST_F(SessionNumbersFile, ABeginningWhoseNameMayNotLastIsAWarning)
+{
+  LRVX_SKIP_WITHOUT_POSIX_FILES();
+  std::atomic<bool> refused{false};
+  const SyncWatch watch(
+      [&](int fd)
+      {
+        struct stat st
+        {
+        };
+        ::fstat(fd, &st);
+        return !S_ISDIR(st.st_mode) || !std::filesystem::exists(dir.path(kStart)) ||
+               refused.exchange(true);
+      });
+  ShardVenue<> venue(dir);
+  CapturedStderr captured;
+  venue.start();
+  const std::string err = captured.take();
+  EXPECT_TRUE(refused.load()) << "the directory is not synced once the file is there";
+  EXPECT_TRUE(aLineHas(err, {"WARN", kStart})) << "stderr: " << err;
+  EXPECT_TRUE(venue.shard().ready());
 }
 
 // ---- the file belongs to one stop ----

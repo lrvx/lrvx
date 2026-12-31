@@ -433,6 +433,30 @@ TEST_F(AnnouncedBridge, GetsItsAccountsBackFromASessionThatAnotherOneDisplaced)
   EXPECT_EQ(second.observed(), 1) << "it speaks for this one now";
 }
 
+TEST_F(AnnouncedBridge, TakesNothingFromASessionThatHasConnectedAgain)
+{
+  Bound first(registry, {kOther, kExtra}, late);
+  ASSERT_FALSE(first.refused());
+  Bound second(registry, {kOther, kExtra}, late);
+  ASSERT_FALSE(second.refused());
+  EXPECT_TRUE(first.closed());
+  first.end();
+  EXPECT_FALSE(goesToTheBridge(kExtra));
+  EXPECT_EQ(second.observed(), 1);
+}
+
+TEST_F(AnnouncedBridge, TakesNoAccountWhoseOwnSessionAnotherOneDisplaced)
+{
+  Bound own(registry, {kExtra}, late);
+  ASSERT_FALSE(own.refused());
+  Bound other(registry, {kOther, kExtra}, late);
+  ASSERT_FALSE(other.refused());
+  EXPECT_TRUE(own.closed());
+  own.end();
+  EXPECT_FALSE(goesToTheBridge(kExtra));
+  EXPECT_EQ(other.observed(), 1);
+}
+
 TEST_F(AnnouncedBridge, KeepsOthersOffItsOwnAccountWhileItIsAway)
 {
   Bound alone(registry, {kBridge}, late);
