@@ -1271,11 +1271,18 @@ def test_the_answer_to_a_placement_is_heard_of_before_what_came_after_the_placem
     play(script, exchange_class=AnswersAsBooked)
 
 
+@pytest.mark.parametrize("searching", [False, True], ids=["search over", "search on"])
 @pytest.mark.parametrize("bare", [False, True])
-def test_an_order_that_a_second_placement_finds_is_heard_of_with_the_id_of_that_one(bare):
+def test_an_order_that_a_second_placement_finds_is_heard_of_with_the_id_of_that_one(
+        bare, searching):
     """The answer to the first is lost, and the exchange answers the second,
-    with the same client order id, with the order it has."""
+    with the same client order id, with the order it has. The broker looks for the
+    first one: what is told of the order until then waits for the end of that."""
     class Repeats(HeldExchange):
+        async def fetch_open_orders(self, *args):
+            await self._hold("list")
+            return []
+
         async def _placed(self, order):
             if order["id"] == "100":
                 raise RequestTimeout("the placement")
@@ -1284,16 +1291,30 @@ def test_an_order_that_a_second_placement_finds_is_heard_of_with_the_id_of_that_
 
     async def script(desk):
         x = desk.exchange
-        desk.strategy.limit_buy(99.0, 1.0)
+        if searching:
+            x.hold.add("list")
+
+        def is_unknown(problem):
+            return f"not known whether order {lost} was placed" in problem
+
+        lost = desk.strategy.limit_buy(99.0, 1.0)
         await desk.settle()
-        assert desk.problems() == ["RequestTimeout: the placement"]
+        error, *unknown = desk.problems()
+        assert error == "RequestTimeout: the placement"
+        assert [is_unknown(p) for p in unknown] == [True] * (not searching)
         x.fill("100", 0.4, 99.0)
         await desk.settle()
-        assert desk.news() == [(0, "PARTIALLY_FILLED", 0.4, 99.0)]
+        heard = (0, "PARTIALLY_FILLED", 0.4, 99.0)
+        assert desk.news() == [heard] * (not searching)
 
         oid = desk.strategy.limit_buy(99.0, 1.0)
         await desk.settle()
-        assert desk.news() == []
+        assert desk.news() == [(oid, *heard[1:])] * searching
+        if searching:
+            x.release("list")
+            await desk.settle()
+            [unknown] = desk.problems()
+            assert is_unknown(unknown)
         x.fill("100", 0.1, 98.5)
         await desk.settle()
         assert desk.news() == [(oid, "PARTIALLY_FILLED", 0.1, 98.5)]
@@ -1302,7 +1323,7 @@ def test_an_order_that_a_second_placement_finds_is_heard_of_with_the_id_of_that_
         await desk.settle()
         assert desk.news() == [(oid, "CANCELED", 0.0, 0.0)]
 
-    play(script, exchange_class=Repeats)
+    play(script, exchange_class=Repeats, placement_search_delays=(0.0,))
 
 
 @pytest.mark.parametrize("bare", [False, True])
@@ -1397,6 +1418,7 @@ class Unanswered(HeldExchange):
     error = RequestTimeout("the placement")
 
     async def _placed(self, order):
+        self.orders[order["id"]]["timestamp"] = int(time.time() * 1000)
         await self._hold("create")
         raise self.error
 
@@ -1407,6 +1429,7 @@ class Refused(Unanswered):
 
 @pytest.mark.parametrize("exchange_class", [Unanswered, Refused])
 def test_updates_do_not_wait_for_a_placement_that_failed(exchange_class):
+    """Where only the answer is lost they are found to be those of the order."""
     async def script(desk):
         x = desk.exchange
         x.hold.add("create")
@@ -1418,13 +1441,14 @@ def test_updates_do_not_wait_for_a_placement_that_failed(exchange_class):
         x.release("create")
         await desk.settle()
         refused = [(oid, "REJECTED", 0.0, 0.0)] if exchange_class is Refused else []
-        assert desk.news() == [*refused, (0, "PARTIALLY_FILLED", 0.4, 101.0)]
+        whose = 0 if refused else oid
+        assert desk.news() == [*refused, (whose, "PARTIALLY_FILLED", 0.4, 101.0)]
         assert len(desk.problems()) == 1
         x.fill("100", 0.6, 101.0)
         await desk.settle()
-        assert desk.news() == [(0, "FILLED", 0.6, 101.0)]
+        assert desk.news() == [(whose, "FILLED", 0.6, 101.0)]
 
-    play(script, exchange_class=exchange_class)
+    play(script, exchange_class=exchange_class, placement_search_delays=(0.0,))
 
 
 def test_updates_do_not_wait_for_a_placement_that_never_names_its_order():
