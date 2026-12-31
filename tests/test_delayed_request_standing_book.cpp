@@ -2851,6 +2851,33 @@ TEST(DelayedRequestStandingBook, ABookFedWhileTheRecordMovesAQueueComesAfterIt)
       });
 }
 
+// The fill of what was due feeds one book and the fill by the record another.
+// Nothing is due by then, and the second still comes after the first.
+TEST(DelayedRequestStandingBook, ABookFedWhileAnotherWaitsComesAfterItAlthoughNothingIsDue)
+{
+  onEveryBookFeed(
+      [](DelayedSimulator& sim, Feed feed)
+      {
+        sim.stand();
+        sim.rest(limit(2, Side::BUY, 1.0, 100.0));
+        std::vector<std::string> found;
+        sim.strategy = [&](const OrderEvent& ev)
+        {
+          if (ev.status != OrderEventStatus::FILLED)
+          {
+            return;
+          }
+          found.push_back(sim.touch());
+          ev.order.id == 1 ? sim.quote(feed, 96.0, 97.0) : sim.quote(feed, 94.0, 95.0);
+          found.push_back(sim.touch());
+        };
+        sim.send(market(1, Side::BUY, 1.0));
+        sim.fall(feed);
+        EXPECT_EQ(found, (std::vector<std::string>{"99/101", "98/99.5", "94/95", "94/95"}));
+        EXPECT_EQ(sim.touch(), "94/95");
+      });
+}
+
 // The feed of books is out by then, the venue goes on with the requests.
 TEST(DelayedRequestStandingBook, ABookThatIsHiddenWhenACallbackFeedsItDoesNotOvertakeTheRecord)
 {
