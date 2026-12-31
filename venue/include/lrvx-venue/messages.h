@@ -1169,9 +1169,9 @@ struct OrderExecuted  // per-order execution report on a fill
   OrderId id{};
   SymbolId symbol{};
   Quantity lastQty{};
-  Quantity leavesQty{};
+  Quantity leavesQty{};   // still outstanding, open last-look holds included
   bool aggressor{false};  // true = taker leg
-  bool complete{false};   // fully filled
+  bool complete{false};   // fully filled: nothing rests and nothing is held
   Price lastPx{};         // price of this fill (for the exec report / client reconciliation)
   // Displayed remaining after this fill, for the PUBLIC market-data feed. For a
   // non-iceberg this equals leavesQty; for an iceberg it is only the visible peak
@@ -1184,10 +1184,9 @@ struct OrderExecuted  // per-order execution report on a fill
   // assigned, so every report about an order carries it.
   uint64_t clientOrderId{0};
   // FIX 14 (CumQty) -- appended field, wire codecs place it last. The
-  // total filled over this leg's whole life, AS OF this fill (inclusive): a
-  // maker's running RestingOrder::cumQty after this fill, or a taker's
-  // running total across its own crossing sweep (which may include prior
-  // fills from before a modify re-entered matching).
+  // total filled over this leg's whole life, AS OF this fill (inclusive),
+  // fills from before a modify re-entered matching included. A quantity in an
+  // open last-look hold has not traded and is not part of it.
   Quantity cumQty{};
 };
 
@@ -1298,10 +1297,10 @@ struct FillRejected  // last-look: the held fill was rejected (or timed out)
   // reject is the report that never gets a second chance, so this is where a
   // client that named its own order needs the name back most.
   uint64_t clientOrderId{0};
-  // FIX 14 (CumQty) -- appended field, wire codecs place it last. Same
-  // value FillHeld reported when this hold opened (Held::takerCumQtyAtHold):
-  // the taker's confirmed fill total as of hold creation, not touched by
-  // this rejection since nothing here traded.
+  // FIX 14 (CumQty) -- appended field, wire codecs place it last. The
+  // taker's confirmed fill total (Held::takerCumQtyAtHold): what FillHeld
+  // reported plus any fill since, not touched by this rejection since nothing
+  // here traded.
   Quantity cumQty{};
 };
 

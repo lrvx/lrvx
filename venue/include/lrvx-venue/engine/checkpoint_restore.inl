@@ -262,7 +262,7 @@ bool MatchingEngine<Book>::applyRestoreOrder(const RestoreOrder& r)
   }
   if (r.ocoGroup > 0)
   {
-    oco_.link(r.id, r.ocoGroup);
+    oco_.link(r.id, r.accountId, r.ocoGroup);
   }
   // Buying power is NOT re-derived here: the order's exact reservation
   // arrives as its own RestoreReservation record (live amounts are
@@ -280,7 +280,7 @@ bool MatchingEngine<Book>::applyRestoreStop(const RestoreStop& r)
   }
   if (r.order.ocoGroup > 0)
   {
-    oco_.link(r.order.id, r.order.ocoGroup);  // a parked stop keeps its OCO link
+    oco_.link(r.order.id, r.order.accountId, r.order.ocoGroup);  // a parked stop keeps its OCO link
   }
   // No processTriggers: a restore is not a market event; an in-the-money
   // stop at write time would already have fired live.

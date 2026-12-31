@@ -77,8 +77,9 @@ RejectReason MatchingEngine<Book>::instrumentStateRefusal() const
   return RejectReason::None;
 }
 
+// Everything validate() asks except whether the id is free.
 template <class Book>
-RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
+RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
 {
   if (o.symbol != cfg_.id)
   {
@@ -188,6 +189,16 @@ RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
       return RejectReason::InvalidPrice;
     }
   }
+  return RejectReason::None;
+}
+
+template <class Book>
+RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
+{
+  if (const RejectReason r = validateTerms(o); r != RejectReason::None)
+  {
+    return r;
+  }
   if (book_.contains(o.id) || stops_.contains(o.id))
   {
     return RejectReason::DuplicateOrderId;
@@ -202,23 +213,12 @@ RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
   return RejectReason::None;
 }
 
-// The book's last node and its band, asked in the one place every resting
-// path goes through. full() is the book's own answer about the node pool and
-// is consulted first: it decides without touching anything, and it is what
-// the book's own comment always said the engine should ask.
+// The one place every resting path goes through. addResting decides on the
+// price first, so a book that is both full and out of band answers for the
+// thing the owner can act on.
 template <class Book>
 RejectReason MatchingEngine<Book>::restOnBook(Side side, const RestingOrder& ro)
 {
-  // Price first, so a book that is both full and out of band answers for the
-  // thing the owner can act on.
-  if (!book_.canRest(ro.price))
-  {
-    return RejectReason::InvalidPrice;
-  }
-  if (book_.full())
-  {
-    return RejectReason::BookCapacityExceeded;
-  }
   switch (book_.addResting(side, ro))
   {
     case BookAddResult::Accepted:
@@ -446,7 +446,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   if (o.ocoGroup > 0)
   {
-    oco_.link(o.id, o.ocoGroup);  // link before matching so a taker fill triggers OCO too
+    oco_.link(o.id, o.accountId, o.ocoGroup);  // link before matching so a taker fill triggers OCO too
   }
   // Any early exit before the order commits (parks as a stop, or passes every
   // gate and reaches matching/resting) must unlink it from its OCO group --
@@ -697,6 +697,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
     oco_.unlink(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});
   }

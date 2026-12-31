@@ -103,8 +103,10 @@ MUTATIONS: list[Mutation] = [
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
     oco_.unlink(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         new="""    releaseReservationExceptHeld(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         target=OCO_TEST,
         test="OcoCommitBoundary.AResidualCancelLeavesNoDeadIdInTheGroup",
@@ -198,14 +200,14 @@ MUTATIONS: list[Mutation] = [
         old="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
             const uint64_t blockedClOrd = m->clientOrderId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId))
+            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
             sink(OrderCanceled{blockedId, order.symbol, lim.reason, blockedAcct, blockedClOrd,""",
         new="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId))
+            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
@@ -521,11 +523,10 @@ MUTATIONS: list[Mutation] = [
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
   }
-  rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds""",
-        new="""  rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds""",
+  // What the quote asks for""",
+        new="""  // What the quote asks for""",
         target=ATOM_TEST,
-        test="RejectAtomicity.AQuoteIntoAHaltedInstrumentLeavesBothLegsResting:"
-             "RejectAtomicity.AQuoteIntoAClosedInstrumentLeavesBothLegsResting",
+        test="RejectAtomicity.AReduceOnlyQuoteIntoAHaltedInstrumentLeavesTheOldOneResting",
     ),
     Mutation(
         name="quote-instrument-state-checked-after-cancels",
@@ -534,6 +535,19 @@ MUTATIONS: list[Mutation] = [
         old="""  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
+    return;
+  }
+  // What the quote asks for, read off it once: the bid leg, then the ask
+  // leg, each carrying every field the quote carried (engine::QuoteLegs).
+  std::array<NewOrder, 2> legs;
+  const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
+  {
+    sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
+    if (r == RejectReason::LuldBreach)
+    {
+      tripLuldHalt();  // as a single order out of the band does
+    }
     return;
   }
   rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds
@@ -554,7 +568,20 @@ MUTATIONS: list[Mutation] = [
     sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
                         ro->leaves + ro->hidden, ro->cumQty});
   }""",
-        new="""  rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds
+        new="""  // What the quote asks for, read off it once: the bid leg, then the ask
+  // leg, each carrying every field the quote carried (engine::QuoteLegs).
+  std::array<NewOrder, 2> legs;
+  const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
+  {
+    sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
+    if (r == RejectReason::LuldBreach)
+    {
+      tripLuldHalt();  // as a single order out of the band does
+    }
+    return;
+  }
+  rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds
   rejectHoldsFor(q.askId);
   if (auto ro = book_.cancel(q.bidId))
   {
@@ -578,8 +605,57 @@ MUTATIONS: list[Mutation] = [
     return;
   }""",
         target=ATOM_TEST,
-        test="RejectAtomicity.AQuoteIntoAHaltedInstrumentLeavesBothLegsResting:"
-             "RejectAtomicity.AQuoteIntoAClosedInstrumentLeavesBothLegsResting",
+        test="RejectAtomicity.AReduceOnlyQuoteIntoAHaltedInstrumentLeavesTheOldOneResting",
+    ),
+
+    # ---- applyQuote: the quote's own faults ---------------------------------
+    Mutation(
+        name="quote-refusal-not-consulted",
+        why="applyQuote pulls the old quote without asking whether the new one can be taken",
+        file=QUOTE,
+        old="""  if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)""",
+        new="""  if (const RejectReason r = RejectReason::None; r != RejectReason::None)""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AQuoteTheInstrumentDoesNotTakeLeavesTheOldOneResting",
+    ),
+    Mutation(
+        name="quote-refusal-reads-the-bid-only",
+        why="the ask leg's own faults are left for onNew, which runs after the old quote is gone",
+        file=QUOTE,
+        old="""  const bool banded = !session_.auction() && luldBand(luldLo, luldHi);
+  for (uint8_t i = 0; i < n; ++i)""",
+        new="""  const bool banded = !session_.auction() && luldBand(luldLo, luldHi);
+  for (uint8_t i = 0; i < n && i < 1; ++i)""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AQuoteTheInstrumentDoesNotTakeLeavesTheOldOneResting",
+    ),
+    Mutation(
+        name="quote-refusal-counts-the-position",
+        why=("a side the position does not cover refuses the whole quote, so a maker at its limit "
+             "cannot reprice the other side"),
+        file=QUOTE,
+        old="""      continue;  // refused or cut to size by the position""",
+        new="""      return RejectReason::PositionLimitExceeded;""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.ASideThePositionDoesNotCoverLeavesTheOtherQuoted",
+    ),
+    Mutation(
+        name="quote-refusal-takes-the-id-of-a-stop",
+        why="an id a stop holds passes for the order the leg replaces",
+        file=QUOTE,
+        old="    if (stops_.contains(leg.id))\n",
+        new="    if (false)\n",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AQuoteUnderTheIdOfAStopLeavesTheOldOneResting",
+    ),
+    Mutation(
+        name="quote-refusal-does-not-pause-the-instrument",
+        why="a quote outside the volatility band is refused and trading goes on",
+        file=QUOTE,
+        old="""      tripLuldHalt();  // as a single order out of the band does""",
+        new="",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AQuoteOutsideTheVolatilityBandPausesAndLeavesTheOldOneResting",
     ),
 
     # ---- validate(): instrument-state gate dropped for NewOrder ------------
@@ -831,12 +907,14 @@ MUTATIONS: list[Mutation] = [
              "has not been decided yet"),
         file=VALIDATE,
         old="""    oco_.unlink(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
         new="""    if (out.filled.raw() == 0)
     {
       oco_.unlink(o.id);
     }
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
         target=OCO_TEST,

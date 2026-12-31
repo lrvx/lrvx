@@ -272,68 +272,30 @@ MUTATIONS: list[Mutation] = [
         why="canRest stops checking the bottom of the ladder, so the gate the engine asks "
             "before it commits an order to matching passes a price with no level",
         file=BOOK,
-        old="""    const int32_t lvl = levelOf(p);
-    return lvl >= 0 && lvl < numLevels_;""",
-        new="""    const int32_t lvl = levelOf(p);
-    return lvl < numLevels_;""",
+        old="    return levelOf(p) >= 0;",
+        new="    return levelOf(p) >= 0 || p.raw() < base_;",
     ),
     Mutation(
         name="level-of-truncates-toward-zero",
-        why="the original bug: the window (base - tick, base) divides out to 0, so a price "
-            "under the ladder is filed on the base level and quoted at the level's price",
+        why="a price between two levels is filed on the one nearer the base, and a price just "
+            "under the ladder on the base level, and both are quoted at the level's price",
         file=BOOK,
-        old="    const int64_t l = floorDiv(p.raw() - base_, tick_);",
-        new="    const int64_t l = (p.raw() - base_) / tick_;",
-        occurrence=1,
-        expected_occurrences=2,
+        old="    if (above < 0 || l >= numLevels_ || above % tick_ != 0)",
+        new="    if (l < 0 || l >= numLevels_)",
     ),
     Mutation(
-        name="clamp-level-truncates-toward-zero",
-        why="the same truncation on the taker's side: a limit under the base clamps to level 0 "
+        name="reach-of-truncates-toward-zero",
+        why="the same truncation on the taker's side: a limit under the base reaches level 0 "
             "and sweeps the depth resting above it",
         file=BOOK,
-        old="    const int64_t l = floorDiv(p.raw() - base_, tick_);",
-        new="    const int64_t l = (p.raw() - base_) / tick_;",
-        occurrence=2,
-        expected_occurrences=2,
+        old="takerSide == Side::BUY ? floorDiv(above, tick_) : -floorDiv(-above, tick_);",
+        new="above / tick_;",
     ),
     # ---- the one door onto the book ---------------------------------------
-    Mutation(
-        name="rest-on-book-skips-full",
-        why="the last-node gate the book's own comment always asked for is not consulted",
-        file=VALIDATE,
-        old="""  if (book_.full())
-  {
-    return RejectReason::BookCapacityExceeded;
-  }
-""",
-        new="",
-    ),
     Mutation(
         name="rest-on-book-reasons-swapped",
         why="an out-of-band price answers BookCapacityExceeded and an exhausted pool answers "
             "InvalidPrice: the client is told to change the one thing that is not wrong",
-        file=VALIDATE,
-        old="""  if (!book_.canRest(ro.price))
-  {
-    return RejectReason::InvalidPrice;
-  }
-  if (book_.full())
-  {
-    return RejectReason::BookCapacityExceeded;
-  }""",
-        new="""  if (!book_.canRest(ro.price))
-  {
-    return RejectReason::BookCapacityExceeded;
-  }
-  if (book_.full())
-  {
-    return RejectReason::InvalidPrice;
-  }""",
-    ),
-    Mutation(
-        name="rest-on-book-switch-reasons-swapped",
-        why="the same swap one level down, on the answers addResting itself gives",
         file=VALIDATE,
         old="""    case BookAddResult::PriceOutOfBand:
       // The client's price, and nothing the venue can do about it -- the same
@@ -477,7 +439,7 @@ MUTATIONS: list[Mutation] = [
       {
         host.releaseHeldLeg(h.maker, h.qty);
         host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   ro->clientOrderId, ro->leaves, ro->cumQty});
+                                   ro->clientOrderId, ro->leaves, h.makerCumQtyAtHold});
         return;
       }""",
         new="      (void)host.reinsertTail(ro->side, *ro);",
@@ -493,8 +455,9 @@ MUTATIONS: list[Mutation] = [
           // ends the way its TIF would have ended it, with its held buying
           // power released.
           host.releaseHeldLeg(h.taker, h.qty);
+          endTaker(h.taker);
           host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     h.takerClientOrderId, h.qty, rebuilt.cumQty});
+                                     h.takerClientOrderId, h.qty, h.takerCumQtyAtHold});
           return;
         }""",
         new="        (void)host.reinsertTail(h.takerSide, rebuilt);",
@@ -534,7 +497,7 @@ MUTATIONS: list[Mutation] = [
         // gone.
         host.releaseHeldLeg(h.maker, h.qty);
         host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   h.makerClientOrderId, h.qty, rebuilt.cumQty});
+                                   h.makerClientOrderId, h.qty, h.makerCumQtyAtHold});
         return;
       }""",
         new="      (void)host.reinsertTail(makerSide, rebuilt);",
@@ -547,8 +510,9 @@ MUTATIONS: list[Mutation] = [
         old="""        if (!host.reinsertTail(ro->side, *ro))
         {
           host.releaseHeldLeg(h.taker, h.qty);
+          endTaker(h.taker);
           host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     ro->clientOrderId, ro->leaves, ro->cumQty});
+                                     ro->clientOrderId, ro->leaves, h.takerCumQtyAtHold});
           return;
         }""",
         new="        (void)host.reinsertTail(ro->side, *ro);",

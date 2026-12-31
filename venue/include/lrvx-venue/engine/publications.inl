@@ -98,18 +98,22 @@ void MatchingEngine<Book>::decrementForStp(OrderId id, Quantity by)
   {
     return;
   }
-  const uint64_t acct = r->accountId;
+  const RestingOrder before = *r;
   // Displayed peak plus hidden reserve: the auction decrement measures what
   // the order holds, exactly as the continuous one does.
-  const int64_t fromRaw = r->leaves.raw() + r->hidden.raw();
+  const int64_t fromRaw = before.leaves.raw() + before.hidden.raw();
   const int64_t toRaw = fromRaw - by.raw();
   if (toRaw <= 0)
   {
-    cancelForStp(id, acct);
+    cancelForStp(id, before.accountId);
     return;
   }
-  book_.reduceTotal(id, Quantity::fromRaw(toRaw));
+  const Quantity trimmedTo = Quantity::fromRaw(toRaw);
+  book_.reduceTotal(id, trimmedTo);
   releaseReservationPro(id, fromRaw, toRaw);
+  sink_(OrderModified{id, cfg_.id, before.price,
+                      trimmedTo < before.leaves ? trimmedTo : before.leaves, true,
+                      before.accountId, before.clientOrderId, before.cumQty});
 }
 
 // Every path that puts an order on the book comes through here, and the STP

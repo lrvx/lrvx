@@ -135,7 +135,14 @@ void MatchingEngine<Book>::processTriggers()
     return;
   }
   stops_.updateTrailing(*ref);
-  while (auto agg = stops_.popTriggered(*ref))
+  // The groups decided so far lose their other legs first: a stop whose sibling
+  // has filled is canceled, however far the price has gone through it.
+  const auto nextStop = [&]
+  {
+    processOco();
+    return stops_.popTriggered(*ref);
+  };
+  while (auto agg = nextStop())
   {
     sink_(OrderTriggered{agg->id, cfg_.id, *ref, agg->accountId});
     // Perp risk gates: a triggered stop re-enters matching HERE, not through
@@ -215,6 +222,7 @@ void MatchingEngine<Book>::processTriggers()
     else if (out.residualCanceled)
     {
       releaseReservationExceptHeld(agg->id);  // held slices stay reserved
+      lastLook_.endTaker(agg->id);
       sink_(OrderCanceled{agg->id, cfg_.id, out.residualCancelReason, agg->accountId,
                           agg->clientOrderId, out.leaves, out.filled});
     }
@@ -453,6 +461,7 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
     // the order's real running total.
     releaseReservationExceptHeld(m.id);
     forgetOrder(m.id);
+    lastLook_.endTaker(m.id);
     sink_(OrderCanceled{m.id, m.symbol, out.residualCancelReason, acct, curClientOrderId,
                         out.leaves, curCumQty + out.filled});
     processTriggers();

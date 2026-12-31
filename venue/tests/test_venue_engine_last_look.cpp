@@ -102,6 +102,36 @@ class FakeBook
     return true;
   }
 
+  void addFilled(OrderId id, Quantity q)
+  {
+    for (auto& o : resting)
+    {
+      if (o.id == id)
+      {
+        o.cumQty += q;
+      }
+    }
+  }
+
+  // What the matcher does to a maker once its hold is open: the quantity
+  // leaves the book and is counted there as filled.
+  void reserve(OrderId id, Quantity q)
+  {
+    for (auto it = resting.begin(); it != resting.end(); ++it)
+    {
+      if (it->id == id)
+      {
+        it->cumQty += q;
+        it->leaves -= q;
+        if (it->leaves.isZero())
+        {
+          resting.erase(it);
+        }
+        return;
+      }
+    }
+  }
+
   void publish(const OutboundEvent& e) { events.push_back(e); }
   void publishTracked(const OutboundEvent& e)
   {
@@ -157,6 +187,20 @@ class FakeBook
       }
     }
     return n;
+  }
+
+  template <class T>
+  std::vector<T> all() const
+  {
+    std::vector<T> out;
+    for (const auto& e : events)
+    {
+      if (const auto* x = std::get_if<T>(&e))
+      {
+        out.push_back(*x);
+      }
+    }
+    return out;
   }
 
   template <class T>
@@ -527,6 +571,186 @@ TEST(VenueEngineLastLook, RejectRoutesTheTakerByItsTimeInForce)
     const OrderCanceled* c = b.first<OrderCanceled>();
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->reason, CancelReason::ImmediateOrCancelResidual);
+  }
+}
+
+// Two takers hold one maker, 2 and 3 out of its 10. Whatever the two answers
+// are and whichever comes first, every report on the maker states what it has
+// traded and what is still outstanding, and the order ends up whole.
+TEST(VenueEngineLastLook, TwoHoldsOnOneMakerReportOneRunningTotal)
+{
+  for (const bool firstIsTwo : {true, false})
+  {
+    for (const bool acceptTwo : {true, false})
+    {
+      for (const bool acceptThree : {true, false})
+      {
+        FakeBook b;
+        LastLook ll;
+        b.resting.push_back(maker(10, Side::SELL, 100.0, 10.0, 1));
+        ll.create(b, *b.at(10), qty(2.0), ioc(taker(20, Side::BUY, 100.0, 2.0, 2)), ns(0));
+        b.reserve(10, qty(2.0));
+        ll.create(b, *b.at(10), qty(3.0), ioc(taker(21, Side::BUY, 100.0, 3.0, 3)), ns(0));
+        b.reserve(10, qty(3.0));
+        EXPECT_EQ(ll.heldAsMaker(10).raw(), qty(5.0).raw());
+        EXPECT_EQ(ll.at(2).makerCumQtyAtHold.raw(), 0);
+
+        const auto two = LastLookDecision{1, SYM, acceptTwo, {}, 1};
+        const auto three = LastLookDecision{2, SYM, acceptThree, {}, 1};
+        ll.onDecision(b, firstIsTwo ? two : three);
+        ll.onDecision(b, firstIsTwo ? three : two);
+
+        Quantity traded{};
+        for (const auto& e : b.events)
+        {
+          if (const auto* t = std::get_if<Trade>(&e))
+          {
+            traded += t->quantity;
+          }
+          if (const auto* x = std::get_if<OrderExecuted>(&e); x != nullptr && x->id == 10)
+          {
+            EXPECT_EQ(x->cumQty.raw(), traded.raw());
+            EXPECT_EQ((x->cumQty + x->leavesQty).raw(), qty(10.0).raw());
+            EXPECT_FALSE(x->complete);
+          }
+          if (const auto* m = std::get_if<OrderModified>(&e); m != nullptr && m->id == 10)
+          {
+            EXPECT_EQ(m->cumQty.raw(), traded.raw());
+          }
+        }
+        EXPECT_EQ(traded.raw(), qty((acceptTwo ? 2.0 : 0.0) + (acceptThree ? 3.0 : 0.0)).raw());
+        ASSERT_NE(b.at(10), nullptr);
+        EXPECT_EQ(b.at(10)->cumQty.raw(), traded.raw());
+        EXPECT_EQ((b.at(10)->leaves + traded).raw(), qty(10.0).raw());
+        EXPECT_TRUE(ll.heldAsMaker(10).isZero());
+        EXPECT_FALSE(ll.referencesOrder(10));
+      }
+    }
+  }
+}
+
+// Held whole by two takers, the maker is off the book until a refusal puts it
+// back, and comes back with the other hold still counted as filled.
+TEST(VenueEngineLastLook, AMakerRebuiltUnderAnOpenHoldKeepsTheBooksCount)
+{
+  FakeBook b;
+  LastLook ll;
+  b.resting.push_back(maker(10, Side::SELL, 100.0, 5.0, 1));
+  ll.create(b, *b.at(10), qty(2.0), ioc(taker(20, Side::BUY, 100.0, 2.0, 2)), ns(0));
+  b.reserve(10, qty(2.0));
+  ll.create(b, *b.at(10), qty(3.0), ioc(taker(21, Side::BUY, 100.0, 3.0, 3)), ns(0));
+  b.reserve(10, qty(3.0));
+  ASSERT_EQ(b.at(10), nullptr);
+
+  ll.onDecision(b, LastLookDecision{1, SYM, false, {}, 1});
+  ASSERT_NE(b.at(10), nullptr);
+  EXPECT_EQ(b.at(10)->leaves.raw(), qty(2.0).raw());
+  EXPECT_EQ(b.at(10)->cumQty.raw(), qty(3.0).raw());
+  EXPECT_EQ(b.first<OrderModified>()->cumQty.raw(), 0);
+
+  ll.onDecision(b, LastLookDecision{2, SYM, true, {}, 1});
+  const auto fills = b.all<OrderExecuted>();
+  ASSERT_EQ(fills.size(), 2U);
+  EXPECT_EQ(fills[0].id, 10U);
+  EXPECT_EQ(fills[0].cumQty.raw(), qty(3.0).raw());
+  EXPECT_EQ(fills[0].leavesQty.raw(), qty(2.0).raw());
+  EXPECT_FALSE(fills[0].complete);
+}
+
+// The taker's half of the same rule. Its remainder rests while two makers
+// think, and that remainder learns of the fills its holds turn into.
+TEST(VenueEngineLastLook, ATakersRestingRemainderCountsTheAcceptedHolds)
+{
+  FakeBook b;
+  LastLook ll;
+  b.resting.push_back(maker(10, Side::SELL, 100.0, 2.0, 1));
+  b.resting.push_back(maker(11, Side::SELL, 100.0, 3.0, 3));
+  const NewOrder t = taker(20, Side::BUY, 100.0, 10.0, 2);
+  // One unit traded directly before the first hold.
+  ll.create(b, *b.at(10), qty(2.0), t, ns(0), qty(1.0));
+  b.reserve(10, qty(2.0));
+  ll.create(b, *b.at(11), qty(3.0), t, ns(0), qty(1.0));
+  b.reserve(11, qty(3.0));
+  RestingOrder rest{20, 2, px(100.0), qty(4.0), Side::BUY};
+  rest.cumQty = qty(1.0);
+  b.resting.push_back(rest);
+
+  ll.onDecision(b, LastLookDecision{1, SYM, true, {}, 1});
+  EXPECT_EQ(b.at(20)->cumQty.raw(), qty(3.0).raw());
+  EXPECT_EQ(b.at(20)->leaves.raw(), qty(4.0).raw());
+  const OrderExecuted* x = takerExecuted(b);
+  ASSERT_NE(x, nullptr);
+  EXPECT_EQ(x->cumQty.raw(), qty(3.0).raw());
+  EXPECT_EQ(x->leavesQty.raw(), qty(7.0).raw());
+  EXPECT_FALSE(x->complete);
+
+  ll.onDecision(b, LastLookDecision{2, SYM, false, {}, 3});
+  const auto refused = b.all<FillRejected>();
+  ASSERT_EQ(refused.size(), 1U);
+  EXPECT_EQ(refused[0].cumQty.raw(), qty(3.0).raw());
+  EXPECT_EQ(b.at(20)->cumQty.raw(), qty(3.0).raw());
+  EXPECT_EQ(b.at(20)->leaves.raw(), qty(7.0).raw());
+}
+
+// A fill that printed outside the holds is reported with the held quantity as
+// outstanding, and moves the total the holds will report from.
+TEST(VenueEngineLastLook, AFillBesideAnOpenHoldIsReportedWithTheHeldQuantity)
+{
+  FakeBook b;
+  LastLook ll;
+  b.resting.push_back(maker(10, Side::SELL, 100.0, 5.0, 1));
+  ll.create(b, *b.at(10), qty(2.0), ioc(taker(20, Side::BUY, 100.0, 2.0, 2)), ns(0));
+  b.reserve(10, qty(2.0));
+
+  // The book fills the other 3 and says the order is done: cumQty 5, nothing
+  // left.
+  OrderExecuted x;
+  x.id = 10;
+  x.symbol = SYM;
+  x.lastQty = qty(3.0);
+  x.complete = true;
+  x.cumQty = qty(5.0);
+  const OrderExecuted seen = ll.onFill(x);
+  EXPECT_EQ(seen.lastQty.raw(), qty(3.0).raw());
+  EXPECT_EQ(seen.cumQty.raw(), qty(3.0).raw());
+  EXPECT_EQ(seen.leavesQty.raw(), qty(2.0).raw());
+  EXPECT_FALSE(seen.complete);
+  EXPECT_TRUE(seen.displayLeaves.isZero());  // nothing of it is shown
+  EXPECT_EQ(ll.at(1).makerCumQtyAtHold.raw(), qty(3.0).raw());
+
+  // An order no hold names is passed through as it is.
+  x.id = 30;
+  const OrderExecuted other = ll.onFill(x);
+  EXPECT_TRUE(other.complete);
+  EXPECT_EQ(other.cumQty.raw(), qty(5.0).raw());
+}
+
+// The per-order sums are derived, so a restored set and a clone must answer
+// the same questions the original does.
+TEST(VenueEngineLastLook, RestoredHoldsAnswerForTheirOrders)
+{
+  FakeBook b;
+  LastLook ll;
+  b.resting.push_back(maker(10, Side::SELL, 100.0, 5.0, 1));
+  ll.create(b, *b.at(10), qty(2.0), taker(20, Side::BUY, 100.0, 2.0, 2), ns(0));
+  b.reserve(10, qty(2.0));
+  ll.create(b, *b.at(10), qty(1.0), taker(20, Side::BUY, 100.0, 2.0, 2), ns(0));
+
+  LastLook restored;
+  LastLook clone;
+  clone.copyHoldsFrom(ll);
+  for (const uint64_t id : ll.sortedIds())
+  {
+    restored.insertRestored(ll.at(id));
+  }
+  for (const LastLook* l : {&restored, &clone})
+  {
+    EXPECT_TRUE(l->referencesOrder(10));
+    EXPECT_TRUE(l->referencesOrder(20));
+    EXPECT_EQ(l->heldQtyFor(10).raw(), qty(3.0).raw());
+    EXPECT_EQ(l->heldQtyFor(20).raw(), qty(3.0).raw());
+    EXPECT_EQ(l->heldAsMaker(10).raw(), qty(3.0).raw());
+    EXPECT_TRUE(l->heldAsMaker(20).isZero());
   }
 }
 

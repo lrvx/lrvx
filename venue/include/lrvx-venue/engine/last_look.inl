@@ -52,6 +52,12 @@ bool MatchingEngine<Book>::LastLookHost::reinsertTail(Side side, const RestingOr
 }
 
 template <class Book>
+void MatchingEngine<Book>::LastLookHost::addFilled(OrderId id, Quantity qty)
+{
+  e_.book_.addFilled(id, qty);
+}
+
+template <class Book>
 void MatchingEngine<Book>::LastLookHost::publish(const OutboundEvent& ev)
 {
   e_.sink_(ev);
@@ -60,7 +66,7 @@ void MatchingEngine<Book>::LastLookHost::publish(const OutboundEvent& ev)
 template <class Book>
 void MatchingEngine<Book>::LastLookHost::publishTracked(const OutboundEvent& ev)
 {
-  e_.emit_(ev);
+  e_.publishTracked(ev);
 }
 
 template <class Book>
@@ -282,6 +288,20 @@ template <class Book>
 void MatchingEngine<Book>::rejectHoldsFor(OrderId id)
 {
   lastLook_.rejectFor(lastLookHost_, id);
+}
+
+// rejectHoldsFor, answering whether there was anything to reject: a refused
+// hold returns quantity to the book, so a caller standing on a level has to
+// read it again. `sweep` is the matching pass the caller is in, if any.
+template <class Book>
+bool MatchingEngine<Book>::resolveHoldsFor(OrderId id, engine::LastLook::Sweep* sweep)
+{
+  if (!hasHoldsFor(id))
+  {
+    return false;
+  }
+  lastLook_.rejectFor(lastLookHost_, id, sweep);
+  return true;
 }
 
 template <class Book>

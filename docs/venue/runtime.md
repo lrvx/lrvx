@@ -438,10 +438,19 @@ Versions 23 and 24 were the pair before a round of corrections to matching and
 reporting. A journal is a list of commands, and this build gives other fills
 and other reports for some of them, so an older file replayed here could end in
 balances and positions that differ from what its clients were told. It is
-refused instead. Cancel and amend commands carry how the order is named (by its
-number or by the client's current name) and the name a replace brings; a
-checkpoint carries the current name of every renamed order. A journal written
-before this change is refused by its version.
+refused instead. What trades differently: an auction that repeats until no
+prices cross, a pro-rata level under a position limit, a fill-or-kill order
+that would meet one of its owner's own, a one-cancels-other group (it belongs
+to one account, and a price that runs through two of its stops fires one), a
+hold refused while its aggressor is still matching or after that aggressor was
+canceled, a price between two levels of the ladder book, and a quote with a
+fault in one leg. What is reported differently: an order trimmed by
+self-trade prevention, and an order with open last-look holds.
+
+The records of this version carry more than those of the last one. Cancel and
+amend commands carry how the order is named (by its number or by the client's
+current name) and the name a replace brings; a checkpoint carries the current
+name of every renamed order.
 
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a
@@ -845,8 +854,8 @@ Time enters through `IClock`, so the same code runs on simulated and real time:
 - **`ResendBuffer`** keeps per-session outbound events for gap-fill, and
   `GapDetector` tells a client when it missed a sequence.
 - **`snapshotAccount`** returns an account's open orders (with the true
-  remaining quantity, hidden reserve included: the owner sees its whole order,
-  unlike the public feed), pending stops, and position, so a reconnecting
-  client can reconcile in one shot.
+  remaining quantity, hidden reserve and open last-look holds included: the
+  owner sees its whole order, unlike the public feed), pending stops, and
+  position, so a reconnecting client can reconcile in one shot.
 - **Cancel-on-disconnect** optionally pulls a session's resting orders when the
   connection drops.
