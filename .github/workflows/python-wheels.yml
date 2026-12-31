@@ -114,9 +114,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
-    # cibuildwheel builds cp310-cp315 across three OSes; manylinux in
-    # particular runs under emulation-adjacent container overhead.
-    timeout-minutes: 60
+    # cibuildwheel builds cp310-cp315 one after another. Windows is the slowest,
+    # about 47 minutes.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 
