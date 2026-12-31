@@ -15,13 +15,14 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 
 import lrvx.ccxt  # noqa: E402
+import test_ccxt_unknown_placement as placement  # noqa: E402
 from support.fake_ccxt import (  # noqa: E402
     ConditionalExchange, ExchangeError, NetworkError, OrderNotFound, can_be_asked, flag_of,
     has_stream_apart)
 from test_ccxt_conditional_orders import (  # noqa: E402
-    APART, NAMES_THE_STOP, ORDERS, OTHER_SWAP, SENT, SPOT, STOP, STOP_MARKET, SWAP, TOGETHER,
-    Story, book_alike, cancels, fires_and_is_filled, flag, is_filled, kucoin_spot, long_with,
-    on, play, tell_that_a_stop_of_kucoin_fired, tell_that_it_fired)
+    NAMES_THE_STOP, ORDERS, OTHER_SWAP, SENT, SPOT, STOP, STOP_MARKET, SWAP, Story, book_alike,
+    cancels, exchanges_with, fires_and_is_filled, flag, is_filled, kucoin_spot, long_with, on,
+    play, tell_that_a_stop_of_kucoin_fired, tell_that_it_fired)
 
 CANCELS = {"cancel": lambda s, order: s.cancel_order(order),
            "cancel all": lambda s, order: s.cancel_all_orders()}
@@ -57,7 +58,7 @@ def test_a_request_about_a_waiting_order_says_where_it_is(symbol, type_):
 
     for how, cancel in CANCELS.items():
         seen = {}
-        for exchange_id in APART + TOGETHER:
+        for exchange_id in exchanges_with(symbol):
             play(script, exchange_id, symbol)
         wrong = {key: pair for key, pair in seen.items() if pair[0] != pair[1]}
         assert not wrong, f"{how}: {len(wrong)} of {len(seen)} (seen, wanted): {wrong}"
@@ -83,7 +84,7 @@ def test_the_stream_of_conditional_orders_is_opened_with_the_first_of_them(symbo
         s.news()
 
     seen = {}
-    for exchange_id in APART + TOGETHER:
+    for exchange_id in exchanges_with(symbol):
         play(script, exchange_id, symbol)
     wrong = {key: pair for key, pair in seen.items() if pair[0] != pair[1]}
     assert not wrong, f"{len(wrong)} of {len(seen)} (seen, wanted): {wrong}"
@@ -527,13 +528,21 @@ def test_a_question_looks_among_the_usual_orders_as_well(exchange_id, symbol):
     play(script, exchange_id, symbol)
 
 
-@on("binance", "okx")
-def test_a_stop_limit_is_modified_as_a_limit_order_once_it_has_fired(exchange_id):
+def broker_for(exchange_id):
+    """Binance has no edit of a waiting order on contracts, so the broker refuses
+    to modify one that it has placed by its own request."""
+    return placement.OwnStops if exchange_id == "binance" else placement.OwnRequests
+
+
+@pytest.mark.parametrize("exchange_id, type_, params", [
+    ("binance", "stop_limit", {"stopPrice": 95.0}),
+    ("okx", "conditional", {"stopLossPrice": 95.0, "newSlOrdPx": 93.0})])
+def test_a_stop_limit_is_modified_as_a_limit_order_once_it_has_fired(exchange_id, type_, params):
     async def script(s, x):
         stop = await long_with(s, x, ORDERS["stop_limit"])
         await s.act(lambda st: st.modify_order(stop, 93.0, 1.0))
-        assert x.asked() == [("edit", STOP, {"stopPrice": 95.0})]
-        assert x.sent("edit") == [(STOP, SWAP, "stop_limit", "sell", 1.0, 93.0)]
+        assert x.asked() == [("edit", STOP, params)]
+        assert x.sent("edit") == [(STOP, SWAP, type_, "sell", 1.0, 93.0)]
         story = Story(x)
         story.fill(0.4, 93.0)
         await story.happen(s)
@@ -546,7 +555,7 @@ def test_a_stop_limit_is_modified_as_a_limit_order_once_it_has_fired(exchange_id
         await s.quiet()
         is_filled(s, x, stop, cost=0.4 * 93 + 0.6 * 92)
 
-    play(script, exchange_id)
+    play(script, exchange_id, broker_class=broker_for(exchange_id))
 
 
 # ── cancels that do not go as they should ────────────────────────────
@@ -1036,12 +1045,12 @@ def test_an_edit_that_places_a_new_order_places_one_of_the_same_kind(fired):
         if fired:
             assert (number, type_, params) == (SENT, "limit", {})
         else:
-            assert (number, type_, params) == (STOP, "stop_limit", {"stopPrice": 95.0})
+            assert (number, type_, params) == (STOP, "limit", {"stopLossPrice": 95.0})
 
-    play(script, "binance", has={"editOrder": "emulated"})
+    play(script, "binance" if fired else "aster", has={"editOrder": "emulated"})
 
 
-@on("blofin", "htx")
+@on("blofin", "deepcoin")
 def test_the_order_of_a_stop_has_the_size_the_stop_was_given_last(exchange_id):
     async def script(s, x):
         stop = await long_with(s, x)
@@ -1055,7 +1064,7 @@ def test_the_order_of_a_stop_has_the_size_the_stop_was_given_last(exchange_id):
         story.fill(0.5, 95.0)
         return story.finish()
 
-    play(script, exchange_id)
+    play(script, exchange_id, broker_class=placement.OwnStops)
 
 
 @on("binance", "bitget")
@@ -1071,7 +1080,7 @@ def test_a_stop_keeps_its_name_when_it_is_modified(exchange_id):
         assert s.news()[-1] == (stop, "FILLED", 1.0, 94.4) and s.closed == [stop]
         assert x.asked() == []
 
-    play(script, exchange_id)
+    play(script, exchange_id, broker_class=broker_for(exchange_id))
 
 
 @pytest.mark.parametrize("exchange_id, symbol", [
@@ -1132,7 +1141,7 @@ def test_a_stop_in_the_place_of_another_has_a_name_of_its_own(exchange_id):
         assert s.news()[-1] == (stop, "FILLED", 1.0, 94.4) and s.closed == [stop]
         assert x.asked() == []
 
-    play(script, exchange_id, has={"editOrder": "emulated"})
+    play(script, exchange_id, has={"editOrder": "emulated"}, broker_class=placement.OwnStops)
 
 
 @on("binance", "gate", "bitget", "blofin")
@@ -1147,7 +1156,7 @@ def test_a_stop_in_the_place_of_another_is_a_stop(exchange_id):
         await fires_and_is_filled(x, "102").happen(s)
         is_filled(s, x, stop)
 
-    play(script, exchange_id)
+    play(script, exchange_id, broker_class=broker_for(exchange_id))
 
 
 @each_cancel
@@ -1167,7 +1176,7 @@ def test_a_stop_in_the_place_of_another_is_cancelled_as_a_stop(exchange_id, canc
         assert cancels(x) == [("102", flag(x))], "the first of them says nothing about it"
         assert s.news() == [(stop, "CANCELED")]
 
-    play(script, exchange_id)
+    play(script, exchange_id, broker_class=broker_for(exchange_id))
 
 
 @each_cancel
@@ -1225,7 +1234,7 @@ def test_a_new_stop_may_be_told_of_before_the_edit_is_answered(exchange_id):
         assert s.news() == [(stop, "CANCELED")] and s.closed == [stop]
         assert x.asked("cancel", "fetch") == []
 
-    play(script, exchange_id)
+    play(script, exchange_id, broker_class=broker_for(exchange_id))
 
 
 def test_a_new_stop_does_not_wait_once_the_edit_is_answered():

@@ -113,6 +113,7 @@ nav:
           - Submit a multi-leg order group: how-to/multi-leg-order-group.md
           - Wait for multiple feeds with staleness budget: how-to/multi-feed-clock.md
           - Connect to CCXT exchange: how-to/ccxt-adapter.md
+          - Stops on each CCXT exchange: how-to/ccxt-stops.md
           - Measure per-hop latency: how-to/latency-contour.md
           - From alpha to ONNX inference: how-to/alpha-to-onnx.md
           - Prepare a colo host (memory profile): how-to/colo-host-memory.md

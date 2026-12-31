@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import lrvx  # noqa: E402
 from lrvx.ccxt import CcxtBroker  # noqa: E402
 from lrvx.paper import PaperBroker  # noqa: E402
-from support.fake_ccxt import FakeOrderExchange, without_client_id  # noqa: E402
+from support.fake_ccxt import FakeOrderExchange, kind_of, without_client_id  # noqa: E402
 
 T0 = 1_788_220_800_000_000_000
 
@@ -815,7 +815,7 @@ class _SwapAccount(FakeOrderExchange):
         self.net = 0.0
 
     def _create(self, params, sym, type_, side, qty, price):
-        if type_ == "market":
+        if type_ == "market" and not kind_of(type_, params[0] if params else {}):
             sign = 1.0 if side == "buy" else -1.0
             if params and params[0].get("reduceOnly"):
                 qty = min(qty, -sign * self.net)
