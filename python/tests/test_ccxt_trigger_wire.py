@@ -1059,7 +1059,8 @@ def dydx(o):
     return [("GET broadcast_tx_sync", {
         "tx.conditionType": 2 if o.take else 1, "tx.side": o.side(1, 2),
         "tx.conditionalOrderTriggerSubticks": o.level * 1e5,
-        "tx.subticks": o.price * 1e5 if o.price else lambda got: worst(int(got) / 1e5),
+        "tx.subticks": o.price * 1e5 if o.price else lambda got: (
+            got is not None and worst(int(got) / 1e5)),
         "tx.timeInForce": o.type(1, 0), "tx.reduceOnly": o.closes})]
 
 
@@ -1823,12 +1824,14 @@ def test_a_limit_order_of_okx_keeps_its_account_mode_and_its_level(name):
 
 
 # The exchange takes the request of these for another order: that of a take-profit for
-# a stop, and the size of a buy for money. Nothing in the request shows it.
+# a stop, that of a market order for a limit one, and the size of a buy for money.
+# Nothing in the request shows it.
 MEANS_ANOTHER = {
     **dict.fromkeys([("alpaca", "spot"), ("bitfinex", "spot"), ("bitfinex", "swap"),
                      ("hashkey", "swap")], is_take),
     **dict.fromkeys([("poloniex", "spot"), ("whitebit", "spot")],
                     lambda o: o.take or is_market_buy(o)),
+    **dict.fromkeys([("bullish", "spot"), ("bullish", "swap")], lambda o: o.take or not o.limit),
 }
 HERE = [case for case in own_levels.CASES if hasattr(pro, case[0].exchange)
         and ((case[0].exchange, case[1]) in VENUES or case[0].exchange not in ROWS[case[1]])]
@@ -1869,8 +1872,7 @@ def test_a_level_in_the_words_of_the_user_is_refused_only_where_it_goes_wrong(
                     right = row and before and not differences(before[0], forms)
                     if right and not MEANS_ANOTHER.get((name, kind), never)(o):
                         wrong.append(f"{o}: was right and is refused: {before}")
-                elif [(to, fields_of(body)) for to, body in came[1]] != [
-                        (to, fields_of(body)) for to, body in before]:
+                elif not same_fields(came[1], before):
                     wrong.append(f"{o}: {came[1]} was sent, it was {before}; errors: {came[3]}")
 
     play(script())
@@ -2140,11 +2142,6 @@ def bitfinex_words(o):
 
 
 ONLY_THERE = [
-    ("cryptocom", "spot", lambda o: {"ref_price": str(o.level)}, False),
-    ("cryptocom", "swap", lambda o: {"ref_price": o.level}, False),
-    ("bitvavo", "spot", lambda o: {
-        "triggerAmount": str(o.level), "triggerType": "price", "triggerReference": "lastTrade",
-        "orderType": "takeProfit" if o.take else "stopLoss"}, False),
     ("coincheck", "spot", lambda o: {"stop_loss_rate": o.level}, False),
     ("kraken", "spot", lambda o: {"ordertype": "stop-loss", "price": str(o.level)}, False),
     ("kraken", "spot", lambda o: {"ordertype": "trailing-stop", "price": "+5%"}, True),
@@ -2160,7 +2157,7 @@ ONLY_THERE = [
      False),
     ("deribit", "swap", lambda o: {"trigger_offset": 5.0}, False),
     ("deribit", "swap", lambda o: {"trigger_offset": 5.0}, True),
-    ("hollaex", "spot", lambda o: {"stop": o.level}, False),
+    ("hollaex", "spot", lambda o: {"type": o.type("market", "limit"), "stop": o.level}, False),
     ("interactivebrokers", "spot", lambda o: {"orderType": "STP LMT", "auxPrice": o.level}, False),
     ("interactivebrokers", "spot", lambda o: {"orderType": "STP", "price": o.level}, False),
     ("xt", "swap", lambda o: {o.named("stopLoss", "stopLoss", "takeProfit", "takeProfit"):
@@ -2266,15 +2263,13 @@ EVERY_WORD = [
     ("bitmex", {"pegOffsetValue": "5"},
      {"pegPriceType": "TrailingStopPeg", "triggerDirection": "above"}, False),
     ("bitso", {"stop": level}, {}, False),
-    ("bitvavo", {"triggerAmount": level}, {"orderType": "stopLoss"}, False),
     ("coinbase", {"order_configuration": lambda o: order_configuration(o)["order_configuration"]},
      {}, False),
     ("coincheck", {"stop_loss_rate": level}, {}, False),
-    ("cryptocom", {"ref_price": level}, {}, False),
     ("deribit", {"trigger_offset": 5.0}, {}, False),
     ("exmo", {"type": "trailing_stop_sell", "distance": 5},
      {"marginMode": "isolated", "leverage": 2}, False),
-    ("hollaex", {"stop": level}, {}, False),
+    ("hollaex", {"type": "market", "stop": level}, {}, False),
     ("interactivebrokers", {"orderType": "STP LMT", "auxPrice": level}, {}, False),
     ("interactivebrokers", {"orderType": "STP", "price": level}, {}, False),
     ("kraken", {"ordertype": "stop-loss", "price": level}, {}, False),
@@ -2309,6 +2304,8 @@ def test_a_word_of_the_lists(name, kind, words, others, trails):
         # A word that says nothing by itself, the type of an order or a price of something
         # else: the level of the strategy stays.
         for word in words if len(words) > 1 else ():
+            if word == _ccxt_triggers._OTHER_STOP_PRICE.get(name):
+                continue
             given = {word: value(order(False, False, False)) if callable(value := words[word])
                      else value}
             wrong.extend(await the_same_as_added(given, trails)(name, kind))
@@ -2360,6 +2357,34 @@ def test_a_word_of_the_lists(name, kind, words, others, trails):
     report(wrong)
     # There is no trailing stop on the spot market of BingX.
     assert compared or (name, kind) == ("bingx", "spot")
+
+
+@pytest.mark.parametrize("name, word, others", [
+    ("bitvavo", "triggerAmount", lambda o: {}),
+    ("bitvavo", "triggerAmount", lambda o: {
+        "triggerType": "price", "triggerReference": "lastTrade", "orderType": o.named(
+            "stopLoss", "stopLossLimit", "takeProfit", "takeProfitLimit")}),
+    ("hollaex", "stop", lambda o: {}), ("hollaex", "stop", lambda o: {"type": ""})],
+    ids=["bitvavo", "bitvavo-with-its-type", "hollaex", "hollaex-with-an-empty-type"])
+def test_another_name_of_the_stop_price_is_one(name, word, others):
+    row, wrong = ROWS["spot"][name], []
+
+    async def script():
+        async with Session(name, "spot") as session:
+            for o in orders():
+                # The level of the strategy, and one of the user that is further away.
+                for level in (o.level, o.level + o.way(1.0, -1.0)):
+                    session.broker.given = {**others(o), word: str(level)}
+                    wrong.extend(wrong_with(
+                        f"{o} at {level}", await session.place(o),
+                        [] if refused(row, o) else [row.place(replace(o, level=level))]))
+
+    play(script())
+    report(wrong)
+
+
+def test_every_other_name_of_the_stop_price_is_tried():
+    assert _ccxt_triggers._OTHER_STOP_PRICE == {"bitvavo": "triggerAmount", "hollaex": "stop"}
 
 
 @pytest.mark.parametrize("name, kind, half", [

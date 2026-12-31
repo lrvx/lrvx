@@ -79,6 +79,10 @@ def level(o):
     return o.level
 
 
+def limit_or_level(o):
+    return o.limit or o.level
+
+
 def another(o):
     return o.level + 1.0
 
@@ -137,6 +141,10 @@ def of_take(value):
 
 def price_type(o):
     return "MARKET" if o.type_ == "market" else None
+
+
+def ib_type(o):
+    return "STOP_LIMIT" if o.type_ == "limit" else "STP"
 
 
 def gate_trigger(o):
@@ -417,6 +425,43 @@ OWN_LEVELS = [
     Own("poloniex", SPOT, ALONE, words("stopLossPrice"), NONE),
     Own("poloniex", SPOT, BESIDE, words("stopLossPrice"), ("stop market sell", "stop limit")),
     Own("poloniex", SWAP, EITHER, words("triggerPrice"), ALL),
+    # A stop and a take-profit are told apart by the limit price, and there is none in a
+    # market order. ccxt looks for the level in stopPrice first, in ref_price last.
+    *(Own("cryptocom", BOTH, EITHER, words(*names),
+          ("stop market buy", "stop limit", "take market sell"))
+      for names in (("triggerPrice",), ("ref_price",), ("triggerPrice", "stopLossPrice"),
+                    ("ref_price", "takeProfitPrice"))),
+    Own("cryptocom", BOTH, BESIDE, words("stopLossPrice"), ("take market sell",), ours=STOPS),
+    Own("cryptocom", BOTH, BESIDE, words("takeProfitPrice"), ("stop market buy", "stop limit"),
+        ours=TAKES),
+    *(Own("cryptocom", BOTH, beside, params, ("stop market buy", *LIMITS, "take market sell"))
+      for beside, params in ((BESIDE, words("triggerPrice", stopPrice=100.0)),
+                             (ALONE, words("ref_price", triggerPrice=100.0)))),
+    # stopLossPrice makes a limit order that waits for a rise, takeProfitPrice one that waits
+    # for a fall. Of triggerPrice ccxt itself asks which of the two it is.
+    Own("grvt", SWAP, EITHER, words("stopLossPrice"), ("stop limit buy", "take limit sell")),
+    Own("grvt", SWAP, EITHER, words("takeProfitPrice"), ("stop limit sell", "take limit buy")),
+    Own("grvt", SWAP, EITHER, words(*CLOSING), ("stop limit buy", "take limit sell")),
+    Own("grvt", SWAP, EITHER, words("triggerPrice"), ALL),
+    # triggerPrice makes a stop limit order of any other.
+    Own("interactivebrokers", BOTH, EITHER, words("triggerPrice"), ("stop limit",)),
+    Own("interactivebrokers", BOTH, EITHER, words("triggerPrice", price=limit_or_level), STOPS),
+    Own("interactivebrokers", BOTH, EITHER, words("triggerPrice", orderType=ib_type), ALL,
+        ours=("stop limit",)),
+    Own("interactivebrokers", BOTH, BESIDE, attached(*CLOSING), ("stop limit",)),
+    Own("interactivebrokers", BOTH, ALONE, attached(*CLOSING), NONE),
+    Own("interactivebrokers", BOTH, ALONE, attached(*CLOSING, orderType=ib_type), ALL),
+    *(Own("interactivebrokers", BOTH, ALONE, words("stopLossPrice", **{distance: 5.0}), ALL)
+      for distance in ("trailingAmount", "trailingPercent")),
+    *(Own("bullish", BOTH, EITHER, words(*names), goes, ours=ours)
+      for names, goes, ours in ((("triggerPrice",), NONE, ("stop limit",)),
+                                (("triggerPrice", "takeProfitPrice"), ("stop limit",), NONE))),
+    Own("bullish", BOTH, EITHER, words("triggerPrice", price=limit_or_level), ("stop market",),
+        ours=("stop limit",)),
+    Own("dydx", SWAP, EITHER, words("triggerPrice"), ("stop limit",)),
+    Own("dydx", SWAP, EITHER, words("triggerPrice", "takeProfitPrice"), ("stop limit",)),
+    Own("dydx", SWAP, BESIDE, words("stopLossPrice"), NONE, ours=STOPS),
+    Own("dydx", SWAP, BESIDE, words("takeProfitPrice"), ("stop limit",), ours=TAKES),
 ]
 
 # One for each kind of market and for each of with and without stopPrice.

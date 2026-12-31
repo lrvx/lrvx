@@ -562,7 +562,8 @@ def _why_not(market: Market, form: Form, order: Trigger,
 # exchange itself, such as triggerPx, stop_price or activationPrice.
 _UNIFIED_TRIGGERS = ("triggerPrice", "stopLossPrice", "takeProfitPrice")
 _NATIVE_TRIGGER = re.compile(
-    r"^(new)?(trigger|stop|activat|tp|sl|algo|cond).*(price|px)(rp|ep)?$", re.IGNORECASE)
+    r"^((new)?(trigger|stop|activat|tp|sl|algo|cond).*(price|px)(rp|ep)?|refprice)$",
+    re.IGNORECASE)
 _NOT_A_TRIGGER = re.compile(r"limit|ord", re.IGNORECASE)
 
 
@@ -606,18 +607,19 @@ _OTHER_LEVELS: dict[str, _Words] = {
     "bitfinex": (("type", "price"), ("type", "price_oco_stop")),
     "bitmex": (("pegOffsetValue",),),
     "bitso": (("stop",),),
-    "bitvavo": (("triggerAmount",),),
     "coinbase": (("order_configuration",),),
     "coincheck": (("stop_loss_rate",),),
-    "cryptocom": (("ref_price",),),
     "deribit": (("trigger_offset",),),
     "exmo": (("type", "distance"),),
-    "hollaex": (("stop",),),
+    "hollaex": (("type", "stop"),),
     "interactivebrokers": (("orderType", "auxPrice"), ("orderType", "price")),
     "kraken": (("ordertype", "price"),),
     "phemex": (("pegPriceType", "pegOffsetValueRp"), ("pegPriceType", "pegOffsetValueEp")),
     "xt": (("stopLoss",), ("takeProfit",)),
 }
+# Another name of stopPrice for ccxt. It does not turn the type of the broker into one
+# that the exchange has, so an order with nothing else gets the request of the table.
+_OTHER_STOP_PRICE = {"bitvavo": "triggerAmount", "hollaex": "stop"}
 # These are one in a trailing stop only, or have to be told from a price there.
 _OTHER_DISTANCES: dict[str, _Words] = {
     "bingx": (("price",),),
@@ -669,10 +671,12 @@ def _is_a_stop_at_a_price(market: Market, params: Mapping[str, Any]) -> bool:
                                    if name != unread and "activ" not in name.lower()})
 
 
-def _drop_empty(params: dict[str, Any], other: _Words) -> None:
+def _drop_empty(market: Market, params: dict[str, Any], distances: _Words = ()) -> None:
     """Leave out the prices and the distances that say nothing. An order does
     not wait for a price of zero either: ccxt or the exchange would take it for
     one without a condition."""
+    other = (*_OTHER_LEVELS.get(market.exchange_id, ()), *distances,
+             (_OTHER_STOP_PRICE.get(market.exchange_id, ""),))
     for name in [name for name, value in params.items()
                  if (_is_empty(value) or _number(value) == 0 and not _MAY_BE_ZERO.search(name))
                  and (name in ("stopPrice", *_UNIFIED_TRIGGERS) or _is_native_price(name)
@@ -981,17 +985,75 @@ def _misread_by_poloniex(market: Market, order: Trigger,
     return None if _has(params, "amount") else _no_market_buy(order, params)
 
 
+def _misread_by_cryptocom(market: Market, order: Trigger,
+                          params: Mapping[str, Any]) -> Optional[str]:
+    level = next((_number(params[name]) for name in ("stopPrice", "triggerPrice", "ref_price")
+                  if _has(params, name)), None)
+    if level is None:
+        return None
+    # ccxt tells the two apart by the limit price, which a market order does not have.
+    below = order.price is not None and order.price < level
+    if (below == (order.side == "buy")) == order.take_profit:
+        return None
+    return _NOT_A_TAKE_PROFIT if order.take_profit else _NOT_A_STOP
+
+
+def _misread_by_grvt(market: Market, order: Trigger,
+                     params: Mapping[str, Any]) -> Optional[str]:
+    # Of the two words the first is an order that waits for a rise, the second for a fall.
+    rise = _has(params, "stopLossPrice")
+    if not rise and not _has(params, "takeProfitPrice"):
+        return None
+    if rise != order.rising:
+        return _NOT_A_TAKE_PROFIT if order.take_profit else _NOT_A_STOP
+    return _LIMIT_FOR_MARKET if order.price is None else None
+
+
+def _misread_by_interactive_brokers(market: Market, order: Trigger,
+                                    params: Mapping[str, Any]) -> Optional[str]:
+    if _has(params, "orderType", "trailingAmount", "trailingPercent"):
+        return None
+    if not _has(params, "stopPrice", "triggerPrice"):
+        return _LEVEL_IS_NOT_READ
+    if order.take_profit:
+        return _NOT_A_TAKE_PROFIT
+    return _LIMIT_FOR_MARKET if order.price is None and not _has(params, "price") else None
+
+
+def _misread_by_dydx(market: Market, order: Trigger,
+                     params: Mapping[str, Any]) -> Optional[str]:
+    if not _has(params, "stopPrice", "triggerPrice"):
+        return None
+    if order.take_profit:
+        return _NOT_A_TAKE_PROFIT
+    return _LIMIT_FOR_MARKET if order.price is None else None
+
+
+def _misread_by_bullish(market: Market, order: Trigger,
+                        params: Mapping[str, Any]) -> Optional[str]:
+    if not _has(params, "triggerPrice") or _has(params, "type"):
+        return None
+    if order.take_profit:
+        return _NOT_A_TAKE_PROFIT
+    return _LIMIT_FOR_MARKET if order.price is None and not _has(params, "price") else None
+
+
 _MISREADINGS: dict[str, Misreading] = {
     "alpaca": _misread_by_alpaca,
     "bitfinex": _misread_by_bitfinex,
     "bitstamp": _misread_by_bitstamp,
+    "bullish": _misread_by_bullish,
     "coinbase": _misread_by_coinbase,
     "coinbaseinternational": _misread_by_coinbase_international,
     "coincheck": _misread_by_coincheck,
+    "cryptocom": _misread_by_cryptocom,
     "deribit": _misread_by_deribit,
+    "dydx": _misread_by_dydx,
     "gate": _misread_by_gate,
+    "grvt": _misread_by_grvt,
     "hashkey": _misread_by_hashkey,
     "hyperliquid": _misread_by_hyperliquid,
+    "interactivebrokers": _misread_by_interactive_brokers,
     "krakenfutures": _misread_by_kraken_futures,
     "lighter": _misread_by_lighter,
     "luno": _misread_by_luno,
@@ -1069,9 +1131,10 @@ def placement(market: Market, order: Trigger, params: dict[str, Any]) -> Optiona
     make another order of it. Where they name no condition, ``params`` get the
     level of ``order``, as from the broker itself.
     """
-    _drop_empty(params, _OTHER_LEVELS.get(market.exchange_id, ()))
+    _drop_empty(market, params)
     if not _names_a_level(market, params):
-        params["stopPrice"] = order.trigger_price
+        params["stopPrice"] = params.pop(_OTHER_STOP_PRICE.get(market.exchange_id, ""),
+                                         order.trigger_price)
     given = {name: value for name, value in params.items() if name != "stopPrice"}
     own = [name for name in _UNIFIED_TRIGGERS if name in given]
     if any(_is_native_trigger(name, value) for name, value in params.items()):
@@ -1220,8 +1283,7 @@ def trailing(market: Market, side: str, quantity: Any, distance: Mapping[str, fl
     the broker itself says of it, ``quantity`` the size as the exchange takes
     it. None as in ``placement``, and ``params`` with neither a distance nor a
     price of a stop get this one in the same way."""
-    _drop_empty(params, (*_OTHER_LEVELS.get(market.exchange_id, ()),
-                         *_OTHER_DISTANCES.get(market.exchange_id, ())))
+    _drop_empty(market, params, _OTHER_DISTANCES.get(market.exchange_id, ()))
     if not _names_a_distance(market, params):
         if _is_a_stop_at_a_price(market, params):
             return None

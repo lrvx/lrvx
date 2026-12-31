@@ -237,9 +237,10 @@ asked for a take-profit, or does not read the name at all. The broker refuses su
 sent, whether the trigger has a name of the exchange or one of ccxt (`triggerPrice`, `stopLossPrice`,
 `takeProfitPrice`). The error says what would have gone out and what to do instead. It does so on
 
-- `alpaca`, `bitfinex`, `bithumb`, `bitstamp`, `coinbase`, `coinbaseinternational`, `coincheck`,
-  `deribit`, `hyperliquid`, `krakenfutures`, `lbank`, `lighter`, `luno`, `mudrex`, `onetrading`, `p2b`,
-  `pacifica`, `paradex` and `whitebit`;
+- `alpaca`, `bitfinex`, `bithumb`, `bitstamp`, `bullish`, `coinbase`, `coinbaseinternational`,
+  `coincheck`, `cryptocom`, `deribit`, `dydx`, `grvt`, `hyperliquid`, `interactivebrokers`,
+  `krakenfutures`, `lbank`, `lighter`, `luno`, `mudrex`, `onetrading`, `p2b`, `pacifica`, `paradex` and
+  `whitebit`;
 - contracts of `gate`, `hashkey`, `toobit`, `weex` and `xt`;
 - `poloniex` on spot.
 
