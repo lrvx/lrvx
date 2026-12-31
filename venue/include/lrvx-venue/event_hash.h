@@ -157,6 +157,11 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
       // digest unchanged.
       h = mix(h, static_cast<uint64_t>(x->cumQty.raw()));
     }
+    if (x->requestClientOrderId != 0)
+    {
+      h = mix(h, 0xC22U);  // only for a cancel its owner asked for under a name
+      h = mix(h, x->requestClientOrderId);
+    }
   }
   else if (const auto* x = std::get_if<OrderModified>(&e))
   {

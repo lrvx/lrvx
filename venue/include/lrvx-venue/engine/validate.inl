@@ -449,16 +449,26 @@ bool MatchingEngine<Book>::clOrdIdDuplicate(uint64_t account, uint64_t clOrdId)
 
 // Whether an amend of `account` may not give its order this name. As for a new
 // order, plus the ids of the account's own live orders: a request names an
-// order by either, so one number must not mean two of them.
+// order by either, so one number must not mean two of them. An `actor` that
+// speaks for no account names the orders of all of them, so for it the name has
+// to be free in every account.
 template <class Book>
-bool MatchingEngine<Book>::nameTaken(uint64_t account, uint64_t name)
+bool MatchingEngine<Book>::nameTaken(uint64_t account, uint64_t name, uint64_t actor)
 {
-  const uint64_t* owner = pub_.trackedOwner(name);
-  return names_.find(account, name) != nullptr ||
-         clOrdIds_.used(account, name, now_.raw(), cfg_.clOrdIdWindowNs) ||
-         (owner != nullptr && *owner == account) ||
-         (stops_.contains(name) && stops_.accountOf(name) == account) ||
-         heldTakerAccount(name) == account;
+  if (names_.find(account, name) != nullptr ||
+      clOrdIds_.used(account, name, now_.raw(), cfg_.clOrdIdWindowNs))
+  {
+    return true;
+  }
+  const std::optional<uint64_t> numbered = liveOwner(name);
+  if (actor != 0)
+  {
+    return numbered == account;
+  }
+  bool named = false;
+  names_.forEachCalled(name, [&](OrderId)
+                       { named = true; });
+  return numbered.has_value() || named;
 }
 
 // `clOrdIdChecked` is true only for the two calls onQuote makes on behalf

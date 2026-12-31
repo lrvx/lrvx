@@ -45,6 +45,10 @@ and nothing else.
 value that *is* present has to parse. On `i` and `Z` both are required, for
 the reason the id block section below gives.
 
+`ClOrdID` (11) on `F` is the one exception: it names only the request. A cancel
+that leaves it out, or sends one that does not parse, is still carried out, and
+the answer names the order in 11. Refusing it would leave the order working.
+
 ### OrderQty (38) on a replace
 
 On `G`, `OrderQty` (38) is the size of the whole order, what it has already
@@ -68,6 +72,19 @@ order by it in 41.
 | `8` for the replace | the new name | the previous one |
 | `8` after that | the new name | -- |
 | `9` refusing the replace | the name the replace brought | the name it gave for the order |
+| `8` for a cancel the client asked for | the name of the request | the name of the order |
+| `9` refusing the cancel | the name of the request | the name it gave for the order |
+| `8` for an order the venue took off | the name of the order | -- |
+
+A cancel asked for with `F` is reported this way, and so is an order ended by a
+`G` whose `OrderQty` is no more than it has filled. An operator, a lost
+connection, a mass cancel, an OCO sibling and an expired `TimeInForce` all take
+an order off without a request for it, so their reports have no 41. Neither has
+the report of a cancel whose `F` had the same number in 11 and 41, or no usable
+11. The name of a request never becomes a name of the order.
+
+A client that read 11 on the report of its cancel as the order has to read 41
+there: 11 is now the request.
 
 `OrderID` (37) stays what it was. The name the order was entered under keeps
 working in 41 as well.
@@ -77,6 +94,19 @@ is refused (`9`), and the order stays as it was. A replace changes the order and
 leaves its name alone when it brings no name, repeats the one the order has now,
 or has the same number in 11 and 41.
 Names belong to the account, so two accounts may use the same number.
+
+A session bound to no account sees the orders of all of them. It finds an order
+by the name any account gave it, its own orders first. When that is more than
+one order, the request is refused with `DuplicateClientOrderId` and nothing is
+touched: put the owner in `Account` (1), or name the order by its `OrderID`,
+where no other order goes by that number. Such a session cannot give an order a
+name that already finds a working order of any account. The report of a cancel
+goes to the owner of the order, so it carries the name of the request only when
+the request came from the owner's account.
+
+A `9` that refuses a request over a name, taken or shared, has 6 (Duplicate
+ClOrdID) in `CxlRejReason` (102). An order the venue does not know has 1, and
+any other refusal 99. `Text` (58) names the reason.
 
 The names survive a restart: they are part of the engine's state, not of the
 FIX session.

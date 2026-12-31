@@ -329,7 +329,7 @@ class MatchingEngine
                           int64_t makerPosDeltaRaw = 0, int64_t takerPosDeltaRaw = 0) const;
 
   bool clOrdIdDuplicate(uint64_t account, uint64_t clOrdId);
-  bool nameTaken(uint64_t account, uint64_t name);
+  bool nameTaken(uint64_t account, uint64_t name, uint64_t actor);
   void onNew(NewOrder o, bool clOrdIdChecked = false);
   bool luldBand(int64_t& loRaw, int64_t& hiRaw) const;
   static bool beyondLuld(Side side, Price p, int64_t loRaw, int64_t hiRaw);
@@ -362,11 +362,12 @@ class MatchingEngine
     uint64_t clientOrderId{0};
   };
   std::optional<OpenOrder> openOrder(OrderId id) const;
-  OrderId orderNamed(OrderId id, OrderRef idIs, uint64_t account) const;
+  std::optional<OrderId> orderNamed(OrderId id, OrderRef idIs, uint64_t account) const;
   void onModify(ModifyOrder m);
   void finishAmend(const NewOrder& re, Quantity filledBefore, uint64_t nameBefore,
                    const MatchOutcome& out);
   void onCancel(CancelOrder c);
+  std::optional<uint64_t> liveOwner(OrderId id) const;
   bool ownershipRefused(OrderId id, uint64_t actor) const;
 
   // ---- per-account resting-order tracking (mass-cancel / MMP) ----
@@ -380,7 +381,7 @@ class MatchingEngine
   void forgetOrder(OrderId id);
   void releaseReservationPro(OrderId id, int64_t fromQtyRaw, int64_t toQtyRaw);
   void cancelAllForAccount(uint64_t account, CancelReason reason = CancelReason::UserRequested);
-  bool cancelPendingStop(OrderId id, CancelReason reason);
+  bool cancelPendingStop(OrderId id, CancelReason reason, uint64_t requestClientOrderId = 0);
   void dropRecords(OrderId id);
   void forgetName(OrderId id);
   void onMassCancel(const MassCancel& mc);

@@ -237,6 +237,15 @@ A client that dropped them would read a hold as a plain working order and would
 never learn how it resolved. See [Matching](matching.md) for what the venue
 means by the two.
 
+`ExecutionReport` carries both names of the report: `clOrdId` (11) and
+`origClOrdId` (41). When 41 is there, it is the order, and 11 is the request the
+report answers: a replace, or a cancel sent under a `clOrdId` of its own. When
+41 is zero, 11 is the order.
+
+An identifier that is not a number in full, such as `78-DESK`, reads as zero:
+this client names its orders by number, so the order is not its own. `hasName`
+tells such a report from one that carries neither 11 nor 41.
+
 `OrderCancelReject (35=9)` decodes as its own type rather than as an execution
 report, because that is what it is: an execution report describes the state of
 an order, and a refused cancel changed no order state.
@@ -261,6 +270,10 @@ The router's `cancel()` carries only an `OrderId`, while FIX wants the symbol
 and side of the order being cancelled, so the executor remembers the few bytes
 of each working order and drops the entry on the terminal report. Feed inbound
 reports to `onReport()` for that to stay accurate.
+
+An order replaced through the initiator under a new `clOrdId` stays the same
+order to the executor. It keeps the `OrderId` it was submitted with, and the
+executor's own requests name it by its current `ClOrdID`.
 
 `submit()`, `cancel()` and `replace()` return what the initiator returned. With
 the primary session down, `route()` above sends the order through the backup, and

@@ -74,6 +74,23 @@ class OrderNames
     return it == own->second.end() ? nullptr : &it->second;
   }
 
+  bool empty() const noexcept { return byOrder_.empty(); }
+
+  // Every order some account calls `name`. For a request that speaks for no
+  // account of its own; it asks each account that has a renamed order.
+  template <class Fn>
+  void forEachCalled(uint64_t name, Fn&& fn) const
+  {
+    // order: not observable -- the callers ask whether there is one order, and which
+    for (const auto& [account, names] : byAccount_)
+    {
+      if (const auto it = names.find(name); it != names.end())
+      {
+        fn(it->second);
+      }
+    }
+  }
+
   bool renamed(OrderId id) const noexcept
   {
     return !byOrder_.empty() && byOrder_.count(id) != 0;
