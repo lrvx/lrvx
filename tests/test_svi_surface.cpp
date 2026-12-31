@@ -973,8 +973,8 @@ TEST(SVISurfaceTest, FitScalesWithTheInput)
   std::vector<double> k, w;
   sampleSlice(SVIParams{0.04, 0.10, -0.30, 0.05, 0.20}, k, w);
   const SVIParams unit = calibrateSVI(k, w);
-  // Powers of two scale without rounding. Steeper than 8 times the smile above, the
-  // slope would be at its limit.
+  // Powers of two scale without rounding. 16 times the slope of this smile would be
+  // past the limit of 2.
   for (const double kScale : {1.0 / 1024.0, 1.0, 8.0})
   {
     for (const double slopeScale : {1.0 / 1048576.0, 1.0, 8.0})
@@ -2197,7 +2197,7 @@ TEST(SVISurfaceTest, NoWingOfTheFitIsSteeperThanTwo)
   };
 
   Random random(33);
-  // Of a day and of five years, on few strikes and on many.
+  // An expiry of a day and one of five years, strikes close together and far apart.
   for (const double sd : {0.03, 1.3})
   {
     for (const double range : {0.03, 2.0})
