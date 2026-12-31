@@ -284,6 +284,20 @@ void MatchingEngine<Book>::rejectHoldsFor(OrderId id)
   lastLook_.rejectFor(lastLookHost_, id);
 }
 
+// rejectHoldsFor, answering whether there was anything to reject: a refused
+// hold returns quantity to the book, so a caller standing on a level has to
+// read it again.
+template <class Book>
+bool MatchingEngine<Book>::resolveHoldsFor(OrderId id)
+{
+  if (!hasHoldsFor(id))
+  {
+    return false;
+  }
+  rejectHoldsFor(id);
+  return true;
+}
+
 template <class Book>
 void MatchingEngine<Book>::rejectHoldsForAccount(uint64_t account)
 {

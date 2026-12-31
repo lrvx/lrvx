@@ -114,14 +114,7 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
     // with the window at 0 no hold can exist.
     matcher_.setRestingHoldHook(
         [this](OrderId resting)
-        {
-          if (!hasHoldsFor(resting))
-          {
-            return false;
-          }
-          rejectHoldsFor(resting);
-          return true;  // liquidity may have been restored: the caller re-peeks
-        });
+        { return resolveHoldsFor(resting); });
   }
 
   // An STP decrement trims a resting order in place. Freeing the reservation

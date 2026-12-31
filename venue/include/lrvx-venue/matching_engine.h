@@ -220,6 +220,7 @@ class MatchingEngine
   void resumeWithAuction();
   void openContinuous();
   void runAuction();
+  bool uncrossPass();
 
   // ---- checkpoint (journal-format snapshot) ----
   // engine/checkpoint.inl
@@ -468,6 +469,7 @@ class MatchingEngine
   int64_t referenceRaw() const;
   bool holdStillAllowed(const Held& h) const;
   void rejectHoldsFor(OrderId id);
+  bool resolveHoldsFor(OrderId id);
   void rejectHoldsForAccount(uint64_t account);
   void rejectAllHolds();
   void onLastLookDecision(const LastLookDecision& d);

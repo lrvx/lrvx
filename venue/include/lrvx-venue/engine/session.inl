@@ -270,17 +270,35 @@ void MatchingEngine<Book>::openContinuous()
 }
 
 // Explicit uncross without changing session mode (closing auction, etc.).
+//
+// One pass clears the book at the price it computed from the depth it saw.
+// Self-trade prevention and the fill-time risk limits then take some of that
+// depth away without printing it, so the orders left behind can still cross,
+// at a price the pass was not run at. Another pass prices what is left. Every
+// pass over a crossed book prints, pulls or trims at least one order, which is
+// what ends the loop.
 template <class Book>
 void MatchingEngine<Book>::runAuction()
 {
+  while (uncrossPass())
+  {
+  }
+}
+
+// False once nothing crosses: there was no price to clear at.
+template <class Book>
+bool MatchingEngine<Book>::uncrossPass()
+{
+  const auto topBid = book_.bestBid();
+  const auto topAsk = book_.bestAsk();
+  if (!topBid || !topAsk || *topBid < *topAsk)
+  {
+    return false;
+  }
   std::vector<std::pair<Price, Quantity>> bids;
   std::vector<std::pair<Price, Quantity>> asks;
   book_.levels(Side::BUY, bids);
   book_.levels(Side::SELL, asks);
-  if (bids.empty() || asks.empty())
-  {
-    return;
-  }
   // Candidate prices = every distinct order price. Pick the one maximizing
   // executable volume; tie-break on smallest demand/supply imbalance.
   std::vector<Price> cands;
@@ -341,7 +359,7 @@ void MatchingEngine<Book>::runAuction()
   }
   if (!have)
   {
-    return;
+    return false;
   }
 
   // Uncross at bestP: repeatedly match best bid vs best ask, all at bestP.
@@ -373,8 +391,7 @@ void MatchingEngine<Book>::runAuction()
     // is carrying it out against the book.
     if (stpScope(bAcct) == stpScope(aAcct))
     {
-      const StpState::AuctionVerdict v =
-          StpState::auctionVerdict(stpOf(bidId), stpOf(askId));
+      StpState::AuctionVerdict v = StpState::auctionVerdict(stpOf(bidId), stpOf(askId));
       if (v.engaged)
       {
         // A verdict that engages has to name what to do about the pair, and
@@ -393,8 +410,16 @@ void MatchingEngine<Book>::runAuction()
         // carries, so the owner sees it on its own stream.
         if (!v.decrement && !v.cancelBid && !v.cancelAsk)
         {
-          cancelForStp(bidId, bAcct);
-          cancelForStp(askId, aAcct);
+          v.cancelBid = true;
+          v.cancelAsk = true;
+        }
+        // Open last-look holds go first, as on every path that removes or
+        // reshapes an order. A hold returns its quantity to the book, so the
+        // pair is read again.
+        const bool bidHeld = (v.decrement || v.cancelBid) && resolveHoldsFor(bidId);
+        const bool askHeld = (v.decrement || v.cancelAsk) && resolveHoldsFor(askId);
+        if (bidHeld || askHeld)
+        {
           continue;
         }
         if (v.decrement)
@@ -430,6 +455,10 @@ void MatchingEngine<Book>::runAuction()
         // Nothing this pair may trade: pull the blocked leg so the uncross
         // moves on to the next order at this price (and terminates).
         const OrderId blocked = lim.makerBlocked ? askId : bidId;
+        if (resolveHoldsFor(blocked))
+        {
+          continue;  // its holds returned quantity to the book: read the pair again
+        }
         const uint64_t blockedAcct = lim.makerBlocked ? aAcct : bAcct;
         const uint64_t blockedClOrd = lim.makerBlocked ? aClOrd : bClOrd;
         const Quantity blockedLeaves = lim.makerBlocked ? aLeavesTotal : bLeavesTotal;
@@ -463,6 +492,7 @@ void MatchingEngine<Book>::runAuction()
     emit_(OrderExecuted{askId, cfg_.id, fill, al, false, al.isZero(), P, aDisp, aAcct, aClOrd,
                         aCumAfter});
   }
+  return true;
 }
 
 }  // namespace lrvx::venue
