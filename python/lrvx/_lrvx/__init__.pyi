@@ -186,7 +186,7 @@ class AmmCurve:
     def constant_product(reserve0: int, reserve1: int, fee_num: typing.SupportsInt | typing.SupportsIndex = 997, fee_den: typing.SupportsInt | typing.SupportsIndex = 1000) -> AmmCurve:
         ...
     @staticmethod
-    def raydium_cp(reserve0: int, reserve1: int, trade_fee_rate: typing.SupportsInt | typing.SupportsIndex, creator_fee_rate: typing.SupportsInt | typing.SupportsIndex = 0, creator_fee_on_input: bool = True) -> AmmCurve:
+    def raydium_cp(reserve0: int, reserve1: int, trade_fee_rate: typing.SupportsInt | typing.SupportsIndex, creator_fee_rate: typing.SupportsInt | typing.SupportsIndex = 0, creator_fee_on_input: bool = True, protocol_fee_rate: typing.SupportsInt | typing.SupportsIndex = 120000, fund_fee_rate: typing.SupportsInt | typing.SupportsIndex = 40000) -> AmmCurve:
         ...
     @staticmethod
     def uniswap_v3(sqrt_price_x96: int, liquidity: int, fee_pips: typing.SupportsInt | typing.SupportsIndex, ticks: list = []) -> AmmCurve:

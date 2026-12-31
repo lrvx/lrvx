@@ -102,6 +102,28 @@ TEST(SolanaCpIngestTest, ParsedSwapsRoundTripAsATape)
   EXPECT_FALSE(replay.curve()->balances()[0] == net0);
 }
 
+// A swap followed by a checkpoint at the reserves the program has after it
+// replays without drift: the input reserve keeps the liquidity providers' share
+// of the fee (issue 1057). The numbers are worked out by hand, not by the curve.
+TEST(SolanaCpIngestTest, ACheckpointAtTheProgramsReservesIsNotDrift)
+{
+  const u256 start = D("1000000000000");
+  std::vector<uint8_t> tape;
+  PoolStateWriter w(tape);
+  w.descriptorRaydiumCp(kTradeFeeRate, 0, true, 6, 6);
+  w.checkpoint(0, start, start);
+  w.swap(1, true, D("10000000000"));
+  // fee 25000000, protocol 3000000, fund 1000000; out = floor(9975e6 * 1e12 / (1e12 + 9975e6)).
+  w.checkpoint(2, D("1009996000000"), D("990123517909"));
+
+  RaydiumCpCurve seed(start, start, kTradeFeeRate, 0, true);
+  AmmDexConnector conn("raydium-cp", SymbolId{1}, seed, 0, 1, 6, 6, 1, D("1000000"));
+  conn.setCallbacks([](const BookUpdateEvent&) {}, [](const TradeEvent&) {});
+  PoolStateReplay replay(conn);
+  replay.run(tape);
+  EXPECT_EQ(replay.driftCount(), 0u);
+}
+
 // The RaydiumCp descriptor builds a RaydiumCpCurve, not a plain ConstantProductCurve:
 // a mismatched closing checkpoint (the Uniswap-style 997/1000 result) is caught as
 // drift, confirming the tape replays the venue's own fee math.
