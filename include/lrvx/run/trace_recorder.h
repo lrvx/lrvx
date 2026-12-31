@@ -36,6 +36,10 @@ struct TraceRecorderOptions
   std::string strategy_hash;
   int64_t run_started_ns{0};
   std::vector<TapeRef> tape_refs;
+  // Remove only the previous trace's manifest and three known segment files.
+  bool overwrite{false};
+  // Per segment. Zero leaves flushing to the stream and close().
+  uint32_t flush_every{1};
 };
 
 struct SignalView

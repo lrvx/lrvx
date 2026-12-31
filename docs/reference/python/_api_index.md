@@ -2282,7 +2282,7 @@ Simulated time source shared by a VenueStack. Monotonic: advance_to()
 
 **Constructor**
 
-- `TraceRecorder(path: str, strategy_id: str = '', strategy_hash: str = '', run_started_ns: typing.SupportsInt | typing.SupportsIndex = 0, tape_refs: collections.abc.Sequence[TapeRef] = []) -> None`
+- `TraceRecorder(path: str, strategy_id: str = '', strategy_hash: str = '', run_started_ns: typing.SupportsInt | typing.SupportsIndex = 0, tape_refs: collections.abc.Sequence[TapeRef] = [], overwrite: bool = False, flush_every: typing.SupportsInt | typing.SupportsIndex = 1) -> None`
 
 **Members**
 

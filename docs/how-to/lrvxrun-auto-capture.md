@@ -65,13 +65,17 @@ import time
 
 import lrvx
 
-rec = lrvx.TraceRecorder(path="./run.lrvxrun", strategy_id="trend",
+started = time.time_ns()
+trace_path = f"./trend-{started}.lrvxrun"
+rec = lrvx.TraceRecorder(path=trace_path, strategy_id="trend",
                          strategy_hash="sha256:abc",
-                         run_started_ns=time.time_ns())
+                         run_started_ns=started)
 runner = lrvx.Runner(registry, on_signal=lambda sig: None)
 runner.attach_trace_recorder(rec)
 runner.set_trace_feed_ts_ns(trade.exchange_ts_ns)  # call once per tape event
 ```
+
+The start time gives a restarted strategy its own folder. Leave `overwrite=False` to protect earlier traces. Setting it to `True` removes the previous manifest and segments. The default `flush_every=1` flushes each record, so a stopped process leaves a readable trace. Larger values batch writes per segment and zero uses ordinary stream buffering. Both can lose buffered records on abrupt exit. See [keeping a run across restarts](lrvxrun.md#keeping-a-run-across-restarts).
 
 Pass `None` to detach. A threaded runner (`threaded=True`) records the same way: its strategies write from their own threads, and the recorder takes one record at a time. A record that cannot be written, on a full disk for example, is reported in the engine log at error level, once for a recorder, and the order goes on. `rec.close()` raises `RuntimeError` when the trace is not complete; see [when the disk is full](lrvxrun.md#when-the-disk-is-full) for what is left of it.
 
