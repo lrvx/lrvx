@@ -131,9 +131,17 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   enum class Input : uint8_t
   {
     kOther,
-    // A userFills message or an answer of userFillsByTime: dropping one
-    // leaves fills to fetch again.
+    // A userFills message, an answer of userFillsByTime or the end of a wait
+    // for a fill's order: dropping one leaves fills to fetch again.
     kFills,
+  };
+
+  using Clock = std::chrono::steady_clock;
+
+  struct Unpassed
+  {
+    hl::UserFill fill;
+    Clock::time_point came;
   };
 
   void post(uint64_t inputSession, Input kind, std::function<void()> task)
@@ -258,6 +266,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     gap.awaitingConnection = false;
     gap.refetch = false;
     gap.held.clear();
+    unpassed.clear();
     gap.snapshotOldest.reset();
     gap.snapshotMark.reset();
     lossFrom.reset();
@@ -534,6 +543,12 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   // Closes the gap from the watermark; fills already held stay held.
   void openGap(std::optional<int64_t> snapshotOldest)
   {
+    // The frames of the time the gap covers are not sent again.
+    passUnpassed(Clock::time_point::max());
+    if (halted())
+    {
+      return;
+    }
     ++gap.generation;
     gap.active = true;
     gap.initial = false;
@@ -554,13 +569,88 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
                       std::make_move_iterator(fills.end()));
       return;
     }
-    if (!haveWatermark && !fills.empty())
+    // The first request failed: live fills are all new, and the first one
+    // passed on sets the watermark. It does not wait.
+    const bool setsWatermark = !haveWatermark && !fills.empty();
+    if (setsWatermark)
     {
-      // The first request failed: live fills are all new, and the first one
-      // passed on sets the watermark.
       haveWatermark = true;
     }
-    passAll(fills);
+    const Clock::time_point now = Clock::now();
+    for (hl::UserFill& f : fills)
+    {
+      unpassed.push_back({std::move(f), now});
+    }
+    passUnpassed(setsWatermark ? now : Clock::time_point::min());
+  }
+
+  // An order modified before its oid was heard leaves two that a new oid may be
+  // of, and a fill does not tell which. The frame that does comes right after.
+  bool awaitsOwner(const hl::UserFill& f) const
+  {
+    return f.cloid && !ledger->findByOid(f.oid) && ledger->possibleOwners(*f.cloid, f.oid) > 1;
+  }
+
+  // Fills that came by `overdue` wait for their order no longer.
+  void passUnpassed(Clock::time_point overdue)
+  {
+    while (!unpassed.empty() && !halted())
+    {
+      const Unpassed next = unpassed.front();
+      if (next.came > overdue && awaitsOwner(next.fill))
+      {
+        if (awaitOwner(next))
+        {
+          return;
+        }
+        overdue = Clock::time_point::max();
+      }
+      unpassed.pop_front();
+      passFill(next.fill);
+    }
+  }
+
+  // Sets the timer for the end of the wait, the same end however often it is set.
+  // Returns false when no thread could be started for it.
+  bool awaitOwner(const Unpassed& next)
+  {
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+        next.came + config.fillOwnerWait - Clock::now());
+    const std::string noTimer = schedule(
+        std::max(left, std::chrono::milliseconds{0}),
+        [weak = weak_from_this(), s = runningSession, tid = next.fill.tid, came = next.came]
+        {
+          const std::shared_ptr<Impl> self = weak.lock();
+          if (!self)
+          {
+            return;
+          }
+          self->post(s, Input::kFills,
+                     [raw = self.get(), tid, came]
+                     {
+                       if (raw->unpassed.empty() || raw->unpassed.front().fill.tid != tid)
+                       {
+                         return;
+                       }
+                       if (raw->awaitsOwner(raw->unpassed.front().fill))
+                       {
+                         raw->logWarn(
+                             "hyperliquid user stream: nothing told in time which order "
+                             "fill " +
+                             std::to_string(tid) +
+                             " is of; it goes to the earliest of its cloid without an "
+                             "oid");
+                       }
+                       raw->passUnpassed(came);
+                     });
+        });
+    if (!noTimer.empty())
+    {
+      logWarn("hyperliquid user stream: no thread to wait for the order of a fill on (" + noTimer +
+              "); passing it on at once");
+      return false;
+    }
+    return true;
   }
 
   // Without a watermark: the account's most recent fills set it. Fills
@@ -655,16 +745,17 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     }
   }
 
-  // Retry timer: one thread, started at the first delayed retry, that runs
-  // the one pending retry when it is due. The thread holds the timer, not
-  // the stream, so the stream can go while it waits.
+  // Timer: one thread, started at the first delay, that runs the one pending
+  // task when it is due. One is enough: a retry is pending only while a gap is
+  // open, and a fill waits for its order only while none is. The thread holds
+  // the timer, not the stream, so the stream can go while it waits.
 
   struct Timer
   {
     std::mutex mutex;
     std::condition_variable cv;
     bool quit{false};
-    std::optional<std::chrono::steady_clock::time_point> due;
+    std::optional<Clock::time_point> due;
     std::function<void()> task;
     std::thread thread;
   };
@@ -680,13 +771,13 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
       {
         return {};
       }
-      timer->due = std::chrono::steady_clock::now() + delay;
+      timer->due = Clock::now() + delay;
       timer->task = std::move(task);
       if (!timer->thread.joinable())
       {
         try
         {
-          timer->thread = makeThread("hl-user-retry",
+          timer->thread = makeThread("hl-user-timer",
                                      [t = timer]
                                      {
                                        runTimer(*t);
@@ -714,7 +805,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
         t.cv.wait(lock);
         continue;
       }
-      if (std::chrono::steady_clock::now() < *t.due)
+      if (Clock::now() < *t.due)
       {
         t.cv.wait_until(lock, *t.due);
         continue;
@@ -1076,39 +1167,49 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
 
   void dispatchFill(const hl::UserFill& f)
   {
-    const std::optional<Order> order = ledger->find(f.cloid.value_or(std::string{}), f.oid);
-    if (!order)
+    const std::string cloid = f.cloid.value_or(std::string{});
+    // A fill can come before any frame or answer names its oid.
+    if (!ledger->findByOid(f.oid) && ledger->possibleOwners(cloid, f.oid) == 1)
+    {
+      bindFrameOid(cloid, f.oid, f.time);
+    }
+    const std::optional<Held> held = hold(
+        [&]
+        {
+          return ledger->find(cloid, f.oid);
+        });
+    if (!held)
     {
       call(handlers.onForeignFill, f);
       return;
     }
+    const Order& order = held->order;
     const std::optional<Quantity> sz = f.sz.quantity();
     const std::optional<Price> px = f.px.price();
     if (!sz || !px)
     {
       const std::string reason =
-          "fill " + std::to_string(f.tid) + " of order " + std::to_string(order->id) +
+          "fill " + std::to_string(f.tid) + " of order " + std::to_string(order.id) +
           " has a size or price the fixed point cannot hold: " + f.sz.text() + " @ " + f.px.text();
       logError("hyperliquid user stream: " + reason);
       fillsLost(f.time, f.time, reason);
       return;
     }
-    const HyperliquidOrderLedger::Turn turn = takeTurn(order->id);
     const std::optional<HyperliquidOrderLedger::Increment> inc =
-        ledger->onStreamFill(order->id, f.tid, *sz, *px);
+        ledger->onStreamFill(order.id, f.tid, *sz, *px);
     if (!inc)
     {
       return;
     }
-    if (tracker && inc->tracked)
+    if (tracker)
     {
-      tracker->onFilled(order->id, inc->qty);
+      ledger->trackFills(*tracker, order.id);
     }
-    ensureSubmitted(*order, f.time);
-    const bool filled = inc->complete && ledger->claimStatus(order->id, OrderEventStatus::FILLED);
+    ensureSubmitted(order, f.time);
+    const bool filled = inc->complete && ledger->claimStatus(order.id, OrderEventStatus::FILLED);
     OrderEvent ev;
     ev.status = filled ? OrderEventStatus::FILLED : OrderEventStatus::PARTIALLY_FILLED;
-    ev.order = *order;
+    ev.order = order;
     ev.order.filledQuantity = inc->cumulative;
     ev.fillQty = inc->qty;
     ev.fillPrice = inc->price;
@@ -1145,29 +1246,34 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
 
   void onOrderUpdates(const std::vector<hl::WsOrderUpdate>& updates)
   {
-    // The updates that report an end bind their oids first. A modify's frame
-    // reports the new order open and the old one canceled under the same
-    // cloid; with the old oid bound before the new one, the new oid is the
-    // replacement's even when the old order had none bound yet.
+    // The updates that report an end bind their oids first, the older oid
+    // before the newer. A modify's frame reports the new order, open or ended
+    // at once, and the old one canceled under the same cloid; with the old oid
+    // bound before the new one, the new oid is the replacement's even when the
+    // old order had none bound yet.
     std::vector<uint64_t> endedInFrame;
-    for (const bool ends : {true, false})
+    std::vector<const hl::WsOrderUpdate*> bindOrder;
+    for (const auto& u : updates)
     {
-      for (const auto& u : updates)
+      bindOrder.push_back(&u);
+      if (isEndStatus(u.status))
       {
-        if (isEndStatus(u.status) != ends)
-        {
-          continue;
-        }
-        if (ends)
-        {
-          endedInFrame.push_back(u.order.oid);
-        }
-        if (u.order.cloid)
-        {
-          bindFrameOid(*u.order.cloid, u.order.oid, u.statusTimestamp);
-        }
+        endedInFrame.push_back(u.order.oid);
       }
     }
+    std::ranges::stable_sort(bindOrder, {},
+                             [](const hl::WsOrderUpdate* u)
+                             {
+                               return std::pair{!isEndStatus(u->status), u->order.oid};
+                             });
+    for (const hl::WsOrderUpdate* u : bindOrder)
+    {
+      if (u->order.cloid)
+      {
+        bindFrameOid(*u->order.cloid, u->order.oid, u->statusTimestamp);
+      }
+    }
+    passUnpassed(Clock::time_point::min());
     auto endsInFrame = [&](uint64_t oid)
     {
       return std::find(endedInFrame.begin(), endedInFrame.end(), oid) != endedInFrame.end();
@@ -1179,57 +1285,60 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
       {
         return;
       }
-      const std::optional<Order> order =
-          ledger->find(u.order.cloid.value_or(std::string{}), u.order.oid);
-      if (!order || wasReplaced(order->id))
+      const std::optional<Held> held = hold(
+          [&]
+          {
+            return ledger->find(u.order.cloid.value_or(std::string{}), u.order.oid);
+          });
+      if (!held || wasReplaced(held->order.id))
       {
         continue;
       }
-      const HyperliquidOrderLedger::Turn turn = takeTurn(order->id);
+      const Order& order = held->order;
       const std::string& status = u.status;
       if (status == "open")
       {
-        if (isTriggerType(order->type) || endsInFrame(u.order.oid) || trackerSaysEnded(order->id))
+        if (isTriggerType(order.type) || endsInFrame(u.order.oid) || trackerSaysEnded(order.id))
         {
           continue;
         }
         // SUBMITTED is claimed before ACCEPTED: once ACCEPTED is claimed the
         // ledger refuses SUBMITTED.
-        ensureSubmitted(*order, u.statusTimestamp);
-        if (!ledger->claimStatus(order->id, OrderEventStatus::ACCEPTED))
+        ensureSubmitted(order, u.statusTimestamp);
+        if (!ledger->claimStatus(order.id, OrderEventStatus::ACCEPTED))
         {
           continue;
         }
-        publishStatus(*order, OrderEventStatus::ACCEPTED, {}, u.statusTimestamp);
+        publishStatus(order, OrderEventStatus::ACCEPTED, {}, u.statusTimestamp);
       }
       else if (status == "triggered")
       {
-        if (endsInFrame(u.order.oid) || trackerSaysEnded(order->id))
+        if (endsInFrame(u.order.oid) || trackerSaysEnded(order.id))
         {
           continue;
         }
-        ensureSubmitted(*order, u.statusTimestamp);
-        if (!ledger->claimStatus(order->id, OrderEventStatus::TRIGGERED))
+        ensureSubmitted(order, u.statusTimestamp);
+        if (!ledger->claimStatus(order.id, OrderEventStatus::TRIGGERED))
         {
           continue;
         }
-        publishStatus(*order, OrderEventStatus::TRIGGERED, {}, u.statusTimestamp);
+        publishStatus(order, OrderEventStatus::TRIGGERED, {}, u.statusTimestamp);
       }
       else if (isCancelStatus(status))
       {
-        terminate(*order, OrderEventStatus::CANCELED, status, u.statusTimestamp);
+        terminate(order, OrderEventStatus::CANCELED, status, u.statusTimestamp);
       }
       else if (isRejectStatus(status))
       {
-        terminate(*order, OrderEventStatus::REJECTED, status, u.statusTimestamp);
+        terminate(order, OrderEventStatus::REJECTED, status, u.statusTimestamp);
       }
       else if (status == "filled")
       {
-        ledger->complete(order->id);
+        complete(order, u.statusTimestamp);
       }
       else
       {
-        logInfo("hyperliquid user stream: order " + std::to_string(order->id) +
+        logInfo("hyperliquid user stream: order " + std::to_string(order.id) +
                 " entered an unhandled status " + status);
       }
     }
@@ -1241,17 +1350,31 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   // it publishes it, and takeReplace returns nothing here.
   void bindFrameOid(const std::string& cloid, uint64_t oid, int64_t statusMs)
   {
-    const std::optional<Order> named = ledger->findByCloid(cloid);
+    const std::optional<Held> named = hold(
+        [&]
+        {
+          return ledger->findByCloid(cloid);
+        });
     if (!named)
     {
       return;
     }
-    const HyperliquidOrderLedger::Turn turn = takeTurn(named->id);
+    const OrderId namedId = named->order.id;
     ledger->bindOid(cloid, oid);
-    std::optional<HyperliquidOrderLedger::Replace> replace = ledger->takeReplace(named->id);
+    // The oid can be an earlier order's under the cloid, replaced before its
+    // oid was heard.
+    if (const auto owner = ledger->findByOid(oid); tracker && owner && tracker->exists(owner->id))
+    {
+      ledger->trackOid(*tracker, owner->id, oid);
+    }
+    std::optional<HyperliquidOrderLedger::Replace> replace = ledger->takeReplace(namedId);
     if (!replace)
     {
       return;
+    }
+    if (tracker)
+    {
+      ledger->trackReplacement(*tracker, namedId, replace->newOrder);
     }
     if (replace->submitted)
     {
@@ -1287,8 +1410,29 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
         tracker->onRejected(order.id, reason);
       }
     }
-    ledger->complete(order.id);
+    complete(order, statusMs);
     publishStatus(order, status, reason, statusMs);
+  }
+
+  // The end of an order whose modify was left open says that it failed.
+  void complete(const Order& order, int64_t statusMs)
+  {
+    ledger->complete(order.id);
+    std::optional<HyperliquidOrderLedger::Replace> failed = ledger->takeFailedReplace(order.id);
+    if (!failed)
+    {
+      return;
+    }
+    OrderEvent ev;
+    ev.status = OrderEventStatus::REPLACE_REJECTED;
+    ev.order = std::move(failed->order);
+    ev.newOrder = std::move(failed->newOrder);
+    ev.rejectReason = HyperliquidOrderLedger::kFailedReplace;
+    if (statusMs > 0)
+    {
+      ev.exchangeTsNs = msToUnixNs(statusMs);
+    }
+    publish(std::move(ev));
   }
 
   // The executor claims and publishes the same order's events on its own
@@ -1303,6 +1447,33 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
               "events go out without it and may reach the bus out of order");
     }
     return turn;
+  }
+
+  // An order with its turn held.
+  struct Held
+  {
+    Order order;
+    HyperliquidOrderLedger::Turn turn;
+  };
+
+  // The order `look` finds in the ledger. While its turn was waited for, a
+  // modify can have handed the cloid on, or the order's end have freed its id:
+  // so it is looked up again under the turn.
+  template <typename Look>
+  std::optional<Held> hold(Look look)
+  {
+    std::optional<Order> order = look();
+    while (order)
+    {
+      HyperliquidOrderLedger::Turn turn = takeTurn(order->id);
+      std::optional<Order> now = look();
+      if (now && now->id == order->id)
+      {
+        return Held{*now, std::move(turn)};
+      }
+      order = std::move(now);
+    }
+    return std::nullopt;
   }
 
   // The stream can hear of an order before the executor has its answer, so
@@ -1348,11 +1519,14 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
         {
           return;
         }
-        if (const std::optional<Order> order = ledger->findByOid(c.oid);
-            order && !wasReplaced(order->id))
+        const std::optional<Held> held = hold(
+            [&]
+            {
+              return ledger->findByOid(c.oid);
+            });
+        if (held && !wasReplaced(held->order.id))
         {
-          const HyperliquidOrderLedger::Turn turn = takeTurn(order->id);
-          terminate(*order, OrderEventStatus::CANCELED, "nonUserCancel", 0);
+          terminate(held->order, OrderEventStatus::CANCELED, "nonUserCancel", 0);
         }
       }
     }
@@ -1510,6 +1684,9 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     std::optional<int64_t> snapshotOldest;
     std::vector<hl::UserFill> held;
   } gap;
+  // Live fills not passed on yet: the first does not tell whose it is, and the
+  // others follow it in order. The watermark is before them.
+  std::deque<Unpassed> unpassed;
   std::optional<int64_t> lossFrom;
   std::string lossReason;
 };
