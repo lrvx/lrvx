@@ -1175,9 +1175,9 @@ struct OrderAccepted  // order accepted / working
   SymbolId symbol{};
   Side side{};
   Price price{};
-  Quantity leavesQty{};      // full working quantity (for the owner's ack)
+  Quantity leavesQty{};      // the whole remaining (peak + hidden + held), for the owner's ack
   bool restingOnBook{true};  // false = working but not on the visible book (pending stop)
-  Quantity displayQty{};     // publicly visible size (== leavesQty unless iceberg; 0 = use leavesQty)
+  Quantity displayQty{};     // publicly visible size: what rests, an iceberg's peak (0 = use leavesQty)
   uint64_t account{0};       // owner (appended: delivery routing)
   // The identifier the submitter gave the order (0 = none). A submitter
   // reconciles reports against the identifier it chose, not the one the venue

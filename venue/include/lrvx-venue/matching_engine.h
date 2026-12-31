@@ -430,7 +430,7 @@ class MatchingEngine
   void emitBalance(uint64_t account, AssetId asset, BalanceReason reason);
   void releaseReservation(OrderId id);
   bool hasHoldsFor(OrderId id) const;
-  std::optional<uint64_t> heldTakerAccount(OrderId id) const;
+  std::optional<uint64_t> heldAccount(OrderId id) const;
   void releaseReservationExceptHeld(OrderId id);
   void cleanupOrderIfDone(OrderId id);
   void settleTrade(const Trade& t);

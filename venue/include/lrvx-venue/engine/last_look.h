@@ -1004,7 +1004,7 @@ class LastLook
                       ro->leaves + ro->hidden, h.makerCumQtyAtHold);
         return;
       }
-      host.publish(OrderModified{h.maker, symbol, ro->price, ro->leaves + ro->hidden, false,
+      host.publish(OrderModified{h.maker, symbol, ro->price, outstanding(&*ro, h.maker), false,
                                  h.makerAccount, ro->clientOrderId, h.makerCumQtyAtHold, ro->leaves});
     }
     else if (!host.isLive(h.maker))
@@ -1037,7 +1037,7 @@ class LastLook
       }
       // Still tracked in orderAccount_/byAccount_: a fully-held maker is never
       // forgotten while its hold is open (see create()).
-      host.publish(OrderModified{h.maker, symbol, h.price, rebuilt.leaves + rebuilt.hidden, false,
+      host.publish(OrderModified{h.maker, symbol, h.price, outstanding(&rebuilt, h.maker), false,
                                  h.makerAccount, h.makerClientOrderId, h.makerCumQtyAtHold,
                                  rebuilt.leaves});
     }
@@ -1062,7 +1062,7 @@ class LastLook
                         ro->leaves + ro->hidden, h.takerCumQtyAtHold);
           return;
         }
-        host.publish(OrderModified{h.taker, symbol, ro->price, ro->leaves + ro->hidden, false,
+        host.publish(OrderModified{h.taker, symbol, ro->price, outstanding(&*ro, h.taker), false,
                                    h.takerAccount, ro->clientOrderId, h.takerCumQtyAtHold, ro->leaves});
       }
       else
@@ -1091,9 +1091,9 @@ class LastLook
           return;
         }
         host.adoptRestingTaker(h);
-        host.publish(OrderAccepted{h.taker, symbol, h.takerSide, h.takerPrice, h.qty, true,
-                                   rebuilt.leaves, h.takerAccount, h.takerClientOrderId,
-                                   h.takerCumQtyAtHold});
+        host.publish(OrderAccepted{h.taker, symbol, h.takerSide, h.takerPrice,
+                                   outstanding(&rebuilt, h.taker), true, rebuilt.leaves,
+                                   h.takerAccount, h.takerClientOrderId, h.takerCumQtyAtHold});
       }
       return;
     }

@@ -882,9 +882,15 @@ class EventModel
       }
       else if (const auto* m = std::get_if<OrderModified>(&events[i]))
       {
+        // An amend first takes back what is held, which is reported at the old
+        // price.
+        if (amended_ == m->id && inRefusal(events, i))
+        {
+          continue;
+        }
         Order& o = orders_.at(m->id);
         o.line.price = m->price;
-        if (amended_ == m->id && !inRefusal(events, i))
+        if (amended_ == m->id)
         {
           o.line.leaves = m->leavesQty - o.held;
           amended_.reset();

@@ -102,7 +102,12 @@ MUTATIONS: list[Mutation] = [
     // for it: this is its only chance to leave the group. Whether it filled
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
-    oco_.unlink(o.id);
+    // Unless its only fill is still to be decided: an accept is that print, so
+    // the order stays in the group until its last hold is resolved.
+    if (!out.filled.isZero() || !hasHoldsFor(o.id))
+    {
+      oco_.unlink(o.id);
+    }
     // Its connection was noted when a part of it was held, and the hold can be
     // over already. (A residual the book refused has no such hold: one that is
     // over leaves the place of its maker free.)
@@ -697,7 +702,10 @@ MUTATIONS: list[Mutation] = [
              "that id's last-look holds on the way through -- a hold belonging to a print that "
              "has not been decided yet"),
         file=VALIDATE,
-        old="""    oco_.unlink(o.id);
+        old="""    if (!out.filled.isZero() || !hasHoldsFor(o.id))
+    {
+      oco_.unlink(o.id);
+    }
     // Its connection was noted when a part of it was held, and the hold can be
     // over already. (A residual the book refused has no such hold: one that is
     // over leaves the place of its maker free.)

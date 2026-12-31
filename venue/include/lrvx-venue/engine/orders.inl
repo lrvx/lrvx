@@ -240,7 +240,8 @@ void MatchingEngine<Book>::processTriggers()
       else
       {
         trackResting(agg->id, agg->accountId, agg->stp, agg->session);
-        sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
+        sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
+                            out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                             agg->accountId, agg->clientOrderId, out.filled});
       }
     }
@@ -260,7 +261,8 @@ void MatchingEngine<Book>::processTriggers()
 
 // The book's own record leaves out what open last-look holds took from it, and
 // counts a held slice of a resting maker as executed until the maker answers.
-// Nothing if the order neither rests nor would rest again if its hold is refused.
+// Nothing if the order neither rests nor would rest again if its hold is refused:
+// a taker by its own terms, a maker unless it ended while it was held.
 template <class Book>
 std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::openOrder(OrderId id) const
 {
@@ -271,11 +273,19 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
     open = OpenOrder{ro->accountId, ro->side, ro->price, ro->leaves + ro->hidden,
                      ro->cumQty, ro->reduceOnly, ro->clientOrderId};
   }
+  if (!hasHoldsFor(id))
+  {
+    return open;
+  }
   lastLook_.forEach(
       [&](const auto& h)
       {
         const bool maker = h.maker == id;
-        if (!maker && (h.taker != id || (ro == nullptr && !h.takerCanRest())))
+        if (!maker && h.taker != id)
+        {
+          return;
+        }
+        if (ro == nullptr && !(maker ? pub_.tracked(id) : h.takerCanRest()))
         {
           return;
         }
@@ -808,7 +818,7 @@ std::optional<uint64_t> MatchingEngine<Book>::liveOwner(OrderId id) const
   {
     return stops_.accountOf(id);
   }
-  return heldTakerAccount(id);
+  return heldAccount(id);
 }
 
 }  // namespace lrvx::venue

@@ -71,11 +71,11 @@ struct Refusing : Base
 };
 
 template <class Book>
-Book makeBook()
+Book makeBook(int32_t room)
 {
   if constexpr (std::is_base_of_v<LadderBook, Book>)
   {
-    return Book{LadderBook::Config{0, px(0.01).raw(), 16000, ROOM}};
+    return Book{LadderBook::Config{0, px(0.01).raw(), 16000, room}};
   }
   else
   {
@@ -90,9 +90,10 @@ struct Venue
   Ledger ledger;
   MatchingEngine<Book> eng;
 
-  Venue()
+  // `room` is how many orders the ladder book has place for.
+  explicit Venue(int32_t room = ROOM)
       : eng(config(), [this](const OutboundEvent& e)
-            { ev.push_back(e); }, makeBook<Book>())
+            { ev.push_back(e); }, makeBook<Book>(room))
   {
     for (uint64_t a = OWNER; a <= STRANGER; ++a)
     {
@@ -125,6 +126,17 @@ struct Venue
     c.symbol = SYM;
     c.accountId = account;
     eng.submit(InboundCommand{c}, 1);
+  }
+
+  void amend(Price price, Quantity quantity)
+  {
+    ModifyOrder m;
+    m.id = ORDER;
+    m.symbol = SYM;
+    m.newPrice = price;
+    m.newQty = quantity;
+    m.accountId = OWNER;
+    eng.submit(InboundCommand{m}, 1);
   }
 
   template <class T>
@@ -317,6 +329,104 @@ TYPED_TEST(LastLookOrderEnd, NeitherSideBringsBackWhatTheOtherEnded)
     expectCanceled(v, made ? 4 : 6, 0,
                    made ? CancelReason::ImmediateOrCancelResidual : CancelReason::BookRefused);
     EXPECT_EQ(v.margin(OWNER), Amount{});
+  }
+}
+
+// What is still held of an order that ended is its owner's: it can still trade.
+TYPED_TEST(LastLookOrderEnd, NobodyElseCanCallOffWhatIsStillHeld)
+{
+  Venue<TypeParam> v;
+  const std::vector<uint64_t> holds = heldWhole(v);
+  ASSERT_EQ(holds.size(), 3U);
+  v.refuse(true);
+  v.answer(holds[0], false);
+  v.refuse(false);
+  const auto open = v.eng.snapshotAccount(OWNER).openOrders;
+  ASSERT_EQ(open.size(), 1U);
+  EXPECT_EQ(open[0].leaves, qty(8));
+
+  const auto refused = [&]
+  {
+    const CancelRejected* r = v.ev.empty() ? nullptr : std::get_if<CancelRejected>(&v.ev.back());
+    return r == nullptr ? RejectReason::None : r->reason;
+  };
+  v.cancel(ORDER, STRANGER);
+  EXPECT_EQ(refused(), RejectReason::NotOrderOwner);
+  EXPECT_EQ(v.eng.openHolds(), 2U);
+
+  v.amend(px(100), qty(9));
+  EXPECT_EQ(refused(), RejectReason::UnknownOrder);
+  EXPECT_EQ(v.eng.openHolds(), 2U);
+}
+
+// Whichever way it ended, an accept of what is still held is its fill: the other
+// order of its group goes. A refusal is not one.
+TYPED_TEST(LastLookOrderEnd, WhatIsStillHeldDecidesItsGroup)
+{
+  enum class End
+  {
+    MakerRefused,
+    TakerRefused,
+    Immediate,
+    AmendRefused,
+    AmendMeetsItsOwner
+  };
+  for (const End end : {End::MakerRefused, End::TakerRefused, End::Immediate, End::AmendRefused,
+                        End::AmendMeetsItsOwner})
+  {
+    for (const bool accept : {false, true})
+    {
+      SCOPED_TRACE(std::to_string(static_cast<int>(end)) + (accept ? " accepted" : " refused"));
+      Venue<TypeParam> v(16);
+      const uint64_t maker = end == End::MakerRefused ? OWNER : OTHER;
+      NewOrder order = limit(ORDER, Side::SELL, 100, 10, OWNER);
+      order.ocoGroup = 7;
+      NewOrder sibling = limit(ORDER + 1, Side::SELL, 105, 1, OWNER);
+      sibling.ocoGroup = 7;
+      v.eng.submit(sibling);
+      if (end == End::MakerRefused)
+      {
+        v.eng.submit(firm(order));
+      }
+      for (const OrderId id : {1, 2})
+      {
+        const NewOrder other = limit(id, Side::BUY, 100, 4, OTHER);
+        v.eng.submit(end == End::MakerRefused ? ioc(other) : firm(other));
+      }
+      if (end == End::TakerRefused || end == End::Immediate)
+      {
+        v.eng.submit(end == End::Immediate ? ioc(order) : order);
+      }
+      if (end == End::AmendRefused || end == End::AmendMeetsItsOwner)
+      {
+        if (end == End::AmendMeetsItsOwner)
+        {
+          v.eng.submit(limit(4, Side::BUY, 100, 1, OWNER));
+          order.stp = STPMode::CancelNewest;
+        }
+        order.price = px(102);
+        v.eng.submit(order);
+        v.refuse(end == End::AmendRefused);
+        v.amend(px(100), qty(10));
+        v.refuse(false);
+        ASSERT_FALSE(v.eng.book().contains(ORDER));
+      }
+      const std::vector<uint64_t> holds = v.holds();
+      ASSERT_EQ(holds.size(), 2U);
+      v.refuse(end == End::MakerRefused || end == End::TakerRefused);
+      v.answer(holds[0], false, maker);
+      v.refuse(false);
+      ASSERT_FALSE(v.eng.book().contains(ORDER));
+      ASSERT_TRUE(v.eng.book().contains(ORDER + 1));
+
+      v.answer(holds[1], accept, maker);
+      EXPECT_EQ(v.eng.book().contains(ORDER + 1), !accept);
+
+      // Nothing is left of the order, so its id is any order's.
+      v.eng.submit(limit(ORDER, Side::SELL, 104, 1, STRANGER));
+      v.eng.submit(ioc(limit(3, Side::BUY, 105, 1, OTHER)));
+      EXPECT_EQ(v.eng.book().contains(ORDER + 1), !accept);
+    }
   }
 }
 

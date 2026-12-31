@@ -470,7 +470,8 @@ profile does not allow.
   refused at admission, refused by the matcher, canceled as an unfilled
   residual, expired, pulled -- leaves the group with it, so a later reuse of its
   order id is never cancelled in its name. The same goes for the deadline of a
-  GTD order.
+  GTD order. A leg that ends while a part of it is in a last-look hold leaves
+  when the hold is resolved, because an accept is still a fill of the group.
 - **Reduce-only.** Perp orders that may only reduce a position, re-capped on
   submit, trigger, modify -- and re-measured at fill time against the position
   as it is then (see [Risk](risk.md)). The cap counts what the account already
@@ -995,9 +996,10 @@ with `LastLookDecision{heldId, accept}`.
   - A book with no room for the quantity a refused hold returns ends the order,
     maker or taker: `OrderCanceled` with `BookRefused`, whose `leavesQty` is what
     rested, hidden quantity included, plus what came back. The order's other
-    holds stay open. An accept still trades; the quantity of a refusal is
-    canceled as well, even if the book has room again by then. A maker's part is
-    reported as `BookRefused`, a taker's as `ImmediateOrCancelResidual`.
+    holds stay open. An accept still trades, and decides the order's OCO group
+    like any other fill. The quantity of a refusal is canceled as well, even if
+    the book has room again by then. A maker's part is reported as
+    `BookRefused`, a taker's as `ImmediateOrCancelResidual`.
   - `FillRejected{heldId, takerId, makerId, price, qty, clientOrderId,
     cumQty}` reports what did not happen; `clientOrderId` is the taker's own,
     same rule as `FillHeld`, and `cumQty` is what the taker has traded so far.
@@ -1005,13 +1007,13 @@ with `LastLookDecision{heldId, accept}`.
     hold was open; the reject itself settles no trade and adds nothing.
 - **Reports while a hold is open.** A held quantity has not traded and is still
   outstanding, on both sides. Every report about an order with an open hold
-  says so: `leavesQty` of `OrderExecuted`, and of the `OrderModified` that
-  answers an amend, includes what is held, `cumQty` does not, and `complete`
-  stays false until nothing of the order rests or is held.
+  says so: `leavesQty` of `OrderAccepted`, `OrderExecuted` and `OrderModified`
+  includes what is held, `cumQty` does not, and `complete` stays false until
+  nothing of the order rests or is held.
   `snapshotAccount` counts the same way, and it lists an order whose whole size is
   held: that order is off the book but still open, an IOC or market taker
-  included (a market order has price zero there). `displayLeaves` is what the
-  book shows, without the held quantity.
+  included (a market order has price zero there). `displayQty` and
+  `displayLeaves` are what the book shows, without the held quantity.
 - **Timeout on a quiet symbol.** Hold expiry runs on every submit AND on
   `tick(nowNs)` (idempotent sweep). Under `SequencedShard`, pass
   `idleSweepIntervalNs > 0` to arm the idle sweeper: while holds are open it

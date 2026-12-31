@@ -148,7 +148,13 @@ void MatchingEngine<Book>::forgetOrder(OrderId id)
   // all; the STP mode and the rest of the per-order state are the engine's.
   if (pub_.forget(id))
   {
-    dropRecords(id);
+    // An order can end while last look holds a part of it. An accept of that
+    // part is still a trade of the order and decides its OCO group, so
+    // cleanupOrderIfDone() drops the records with the last hold.
+    if (!hasHoldsFor(id))
+    {
+      dropRecords(id);
+    }
   }
   else
   {

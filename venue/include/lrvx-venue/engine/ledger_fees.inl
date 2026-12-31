@@ -225,10 +225,10 @@ bool MatchingEngine<Book>::hasHoldsFor(OrderId id) const
   return lastLook_.referencesOrder(id);
 }
 
-// Account of an order that last look holds as the taker. One held whole on its
-// way in is on no other list of the engine.
+// Account of an order that last look holds. One held whole on its way in is on
+// no other list of the engine, and nor is one that ended while it was held.
 template <class Book>
-std::optional<uint64_t> MatchingEngine<Book>::heldTakerAccount(OrderId id) const
+std::optional<uint64_t> MatchingEngine<Book>::heldAccount(OrderId id) const
 {
   std::optional<uint64_t> account;
   if (hasHoldsFor(id))
@@ -236,9 +236,9 @@ std::optional<uint64_t> MatchingEngine<Book>::heldTakerAccount(OrderId id) const
     lastLook_.forEach(
         [&](const auto& h)
         {
-          if (h.taker == id)
+          if (h.taker == id || h.maker == id)
           {
-            account = h.takerAccount;
+            account = h.taker == id ? h.takerAccount : h.makerAccount;
           }
         });
   }

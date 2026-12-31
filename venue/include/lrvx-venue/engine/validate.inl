@@ -747,8 +747,9 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       // Public feed shows only the displayed peak (ro.leaves); the hidden
       // iceberg reserve (out.leaves - ro.leaves) is not leaked. Non-iceberg:
       // they match.
-      sink_(OrderAccepted{o.id, o.symbol, o.side, o.price, out.leaves, true, ro.leaves,
-                          o.accountId, o.clientOrderId, out.filled});
+      sink_(OrderAccepted{o.id, o.symbol, o.side, o.price,
+                          out.leaves + lastLook_.heldQtyFor(o.id), true, ro.leaves, o.accountId,
+                          o.clientOrderId, out.filled});
     }
   }
   else if (out.residualCanceled)
@@ -762,7 +763,12 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // for it: this is its only chance to leave the group. Whether it filled
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
-    oco_.unlink(o.id);
+    // Unless its only fill is still to be decided: an accept is that print, so
+    // the order stays in the group until its last hold is resolved.
+    if (!out.filled.isZero() || !hasHoldsFor(o.id))
+    {
+      oco_.unlink(o.id);
+    }
     // Its connection was noted when a part of it was held, and the hold can be
     // over already. (A residual the book refused has no such hold: one that is
     // over leaves the place of its maker free.)
