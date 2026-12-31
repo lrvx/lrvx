@@ -210,7 +210,7 @@ cost of a step depends only on the indicator's parameters. Recursive
 indicators (SMA's running sum, EMA, RMA, RSI, DEMA, TEMA, Slope, ATR, MACD)
 step in O(1). Indicators that recompute their window each step to keep the
 exact numerics of a two-pass computation (Skewness, Kurtosis, RollingZScore,
-Correlation, AutoCorrelation, ShannonEntropy, KAMA, CCI, CHOP, Bollinger,
+Correlation, AutoCorrelation, ShannonEntropy, WMA, HMA, KAMA, CCI, CHOP, Bollinger,
 Stochastic, ParkinsonVol, RogersSatchellVol) step in O(period). Memory is a
 ring buffer of at most the last `period` inputs, allocated when the indicator
 is constructed.

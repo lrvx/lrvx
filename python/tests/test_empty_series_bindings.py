@@ -62,6 +62,8 @@ class SingleInputIndicatorTests(EmptySeriesMixin):
         ("RSI", lambda: lrvx.RSI(14)),
         ("DEMA", lambda: lrvx.DEMA(5)),
         ("TEMA", lambda: lrvx.TEMA(5)),
+        ("WMA", lambda: lrvx.WMA(5)),
+        ("HMA", lambda: lrvx.HMA(5)),
         ("KAMA", lambda: lrvx.KAMA(10)),
         ("Slope", lambda: lrvx.Slope(3)),
         ("Skewness", lambda: lrvx.Skewness(5)),
@@ -114,6 +116,8 @@ class ModuleLevelIndicatorTests(EmptySeriesMixin):
         self.assertEmptyDoubleArray(lrvx.chop(e, e, e, 14), "chop")
         self.assertEmptyDoubleArray(lrvx.dema(e, 5), "dema")
         self.assertEmptyDoubleArray(lrvx.tema(e, 5), "tema")
+        self.assertEmptyDoubleArray(lrvx.wma(e, 5), "wma")
+        self.assertEmptyDoubleArray(lrvx.hma(e, 5), "hma")
         self.assertEmptyDoubleArray(lrvx.cci(e, e, e, 20), "cci")
         self.assertEmptyDoubleArray(lrvx.vwap(e, e), "vwap")
         self.assertEmptyDoubleArray(lrvx.cvd(e, e, e, e, e), "cvd")
