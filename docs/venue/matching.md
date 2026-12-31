@@ -874,15 +874,16 @@ Before the first trade there is no reference price, so no band exists yet.
   | the instrument is halted, closed or delisted; the account may not send such an order; a price off tick, outside the band or outside the volatility band; a size off lot or outside its limits; an id that is not free | the whole quote is refused, the old one stays |
   | a post-only leg would cross; the position, the collateral or the external risk owner does not cover a leg; the account is at its open-order cap | that leg is refused, the old quote is gone and the other leg rests |
 
-  The first row is a fault of the quote itself, on either leg. The second
-  depends on the moment, and refusing the whole quote for it would leave a maker
-  with prices it no longer wants: one at its position limit goes on moving the
-  side that reduces it, and one whose post-only leg met the market does not keep
-  its old prices in it. A price outside the volatility band also pauses the
-  instrument, as it does on a single order. Both legs inherit the
-  quote's `stp`, `lastLook`, `postOnly`, `reduceOnly`, `tif`,
-  `visibleQuantity` and `expiryNs`, so a quote has every control a single
-  order has. `postOnly` is the one a quote needs most: a maker repricing into a
+  The first row is a fault of the quote itself, on either leg. A reduce-only leg
+  is cut to what is left to close, so when it is larger than that, its own size
+  is not checked and the rest of it is. The second row depends on the moment,
+  and refusing the whole quote for it would leave a maker with prices it no
+  longer wants: one at its position limit goes on moving the side that reduces
+  it, and one whose post-only leg met the market does not keep its old prices in
+  it. A price outside the volatility band also pauses the instrument, as it does
+  on a single order. Both legs inherit the quote's `stp`, `lastLook`,
+  `postOnly`, `reduceOnly`, `tif`, `visibleQuantity` and `expiryNs`, so a quote
+  has every control a single order has. `postOnly` is the one a quote needs most: a maker repricing into a
   market that has already moved crosses the book with its near leg and pays to
   take the liquidity it meant to provide. Without these fields a maker had to
   choose between the primitive built for two-sided quoting and the controls

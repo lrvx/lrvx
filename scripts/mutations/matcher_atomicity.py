@@ -404,10 +404,32 @@ MUTATIONS: list[Mutation] = [
         why=("a side the position does not cover refuses the whole quote, so a maker at its limit "
              "cannot reprice the other side"),
         file=QUOTE,
-        old="""      continue;  // refused or cut to size by the position""",
-        new="""      return RejectReason::PositionLimitExceeded;""",
+        old="""      (void)perpRiskGate(sized);""",
+        new="""      if (const RejectReason r = perpRiskGate(sized); r != RejectReason::None)
+      {
+        return r;
+      }""",
         target=ATOM_TEST,
         test="RejectAtomicity.ASideThePositionDoesNotCoverLeavesTheOtherQuoted",
+    ),
+    Mutation(
+        name="quote-refusal-does-not-read-a-side-the-position-cut",
+        why=("a reduce-only side larger than the position is not checked at all, so its fault is "
+             "found by onNew, after the old quote is gone"),
+        file=QUOTE,
+        old="""cut ? priceRefusal(leg.price) : validateTerms(leg);""",
+        new="""cut ? RejectReason::None : validateTerms(leg);""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AReduceOnlySideThePositionCutsIsRefusedWholeForItsOtherFaults",
+    ),
+    Mutation(
+        name="quote-refusal-reads-the-size-the-position-cut",
+        why="a reduce-only side that asks to close more than the venue takes in one order is refused",
+        file=QUOTE,
+        old="""      cut = sized.quantity != leg.quantity;""",
+        new="""""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AReduceOnlySideLargerThanAnOrderMayBeClosesThePosition",
     ),
     Mutation(
         name="quote-refusal-takes-the-id-of-a-stop",
