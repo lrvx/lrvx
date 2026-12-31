@@ -655,6 +655,7 @@ struct HarnessT
   std::unique_ptr<HyperliquidUserStream> stream;
   std::atomic<size_t> foreignFills{0};
 
+  // A ledger given in the options is the harness's own.
   explicit HarnessT(HyperliquidExecutorOptions options = queryOptions(),
                     std::string exchangeUrl = kApiUrl, std::string infoUrl = kApiUrl,
                     bool mainnet = true, size_t trackerCapacity = config::ORDER_TRACKER_CAPACITY)
@@ -662,6 +663,10 @@ struct HarnessT
   {
     btc = addSymbol("BTC");
 
+    if (options.ledger)
+    {
+      ledger = options.ledger;
+    }
     options.ledger = ledger;
     auto exchange =
         std::make_shared<hl::ExchangeClient>(exchangeTransport, exchangeUrl, signer, mainnet);

@@ -2670,6 +2670,7 @@ TEST(HyperliquidOrderLedger, ACancelConfirmedWhileAReplaceIsPendingEndsTheOrderT
     ledger.trackReplacement(tracker, 1001, replacement);
     EXPECT_EQ(tracker.getStatus(1001), OrderEventStatus::REPLACED);
     EXPECT_EQ(tracker.getStatus(1002), OrderEventStatus::CANCELED);
+    EXPECT_FALSE(ledger.beginReplace(cloidOf(1), 1001, makeOrder(1003, "1"))) << "it has ended";
     EXPECT_FALSE(ledger.beginReplace(cloidOf(1), 1002, makeOrder(1003, "1"))) << "it has ended";
   }
 }
@@ -3191,6 +3192,25 @@ TEST(HyperliquidOrderLedger, AReplacementWithNoOidYetGoesToTheTrackerUnderItsClo
   EXPECT_EQ(tracker.get(1002)->clientOrderId, cloidOf(1));
   EXPECT_EQ(tracker.get(1002)->exchangeOrderId, "");
   EXPECT_EQ(tracker.get(1002)->filled, Quantity{});
+  EXPECT_EQ(tracker.getStatus(1002), OrderEventStatus::SUBMITTED);
+}
+
+// The stream has entered the replacement and heard its end before the answer to
+// the modify comes.
+TEST(HyperliquidOrderLedger, AReplacementAlreadyRejectedInTheTrackerStaysSo)
+{
+  const Order old = makeOrder(1001, "1", Side::BUY, "100");
+  const Order replacement = makeOrder(1002, "1", Side::BUY, "101");
+  HyperliquidOrderLedger ledger;
+  OrderTracker tracker;
+  ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
+  ASSERT_TRUE(tracker.onSubmitted(old, "501", cloidOf(1)));
+  ASSERT_TRUE(ledger.replaceOrder(cloidOf(1), replacement));
+  ledger.trackReplacement(tracker, 1001, replacement);
+  ASSERT_TRUE(tracker.onRejected(1002, "badAloPxRejected"));
+
+  ledger.trackReplacement(tracker, 1001, replacement);
+  EXPECT_EQ(tracker.getStatus(1002), OrderEventStatus::REJECTED);
 }
 
 TEST(HyperliquidOrderLedger, AReplacementTheLedgerDoesNotKnowStaysOutOfTheTracker)

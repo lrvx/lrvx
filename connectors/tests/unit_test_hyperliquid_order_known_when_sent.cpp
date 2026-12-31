@@ -841,6 +841,52 @@ TEST(HyperliquidUnknownOrder, AReplaceOfAnUnknownIdIsRefusedOnThatIdUnsent)
   expectOid(h, 78, "1000");
 }
 
+struct TimedOut
+{
+  std::mutex m;
+  std::vector<std::pair<OrderId, std::string>> seen;
+
+  bool has(OrderId id, const std::string& op)
+  {
+    std::lock_guard lk(m);
+    return std::ranges::find(seen, std::pair{id, op}) != seen.end();
+  }
+};
+
+HyperliquidExecutorOptions reportTimeouts(const std::shared_ptr<TimedOut>& out)
+{
+  HyperliquidExecutorOptions o = noQueries();
+  OrderTimeoutConfig& timeout = o.timeout.emplace();
+  timeout.submitTimeoutMs = 500;
+  timeout.checkIntervalMs = 5;
+  timeout.policy = TimeoutPolicy::CALLBACK;
+  timeout.onTimeout = [out](OrderId id, std::string_view op)
+  {
+    std::lock_guard lk(out->m);
+    out->seen.emplace_back(id, std::string{op});
+  };
+  return o;
+}
+
+// The answer to the order never comes, but the venue confirmed its cancel.
+TEST(HyperliquidUnknownOrder, ACanceledOrderIsNoLongerWaitedFor)
+{
+  const auto timedOut = std::make_shared<TimedOut>();
+  HarnessT<HyperliquidOrderExecutorWithTimeout> h(reportTimeouts(timedOut));
+  h.exchangeTransport->hold = true;
+  h.exchangeTransport->holdType = "order";
+  h.executor->submitOrder(h.limit(1));
+  h.executor->cancelOrder(1);
+  ASSERT_EQ(h.tracker.getStatus(1), OrderEventStatus::CANCELED);
+  h.executor->submitOrder(h.limit(2));  // times out after order 1 would have
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return timedOut->has(2, "submit");
+      }));
+  EXPECT_FALSE(timedOut->has(1, "submit"));
+}
+
 // ----------------------------------------------- waiting for the rate limit
 
 struct WaitingHarness : HarnessT<HyperliquidOrderExecutorWithRateLimit>

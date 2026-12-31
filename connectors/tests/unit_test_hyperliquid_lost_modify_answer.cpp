@@ -332,6 +332,20 @@ TEST(HyperliquidLostModifyAnswer, AReplacementAmongTheOpenOrdersIsLiveUnderItsOi
   EXPECT_EQ(h.tracker.getStatus(2), OrderEventStatus::CANCELED);
 }
 
+// The open orders lag behind for good, and the replacement has ended.
+TEST(HyperliquidLostModifyAnswer, AnOldOrderListedOpenDoesNotHideAReplacementThatEnded)
+{
+  Harness h(shortQueryOptions(3));
+  const std::string cloid = h.rest(h.limit(1));
+  sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, "canceled"));
+  sayOpenOrders(h, "[" + openOrder(kOldOid, cloid, "60000.0") + "]");
+  sayOfCloid(h, orderStatusAnswer(kNewOid, cloid, "canceled", "0.5", "59000.0"));
+  h.loseModify(1, h.limit(2, 59000.0));
+  ASSERT_TRUE(h.waitStatus(2, OrderEventStatus::CANCELED));
+  EXPECT_EQ(statusesOf(h, 1), kReplaced);
+  EXPECT_EQ(h.tracker.getStatus(2), OrderEventStatus::CANCELED);
+}
+
 // "canceled" is one of the statuses the venue ends an order by itself with.
 TEST(HyperliquidLostModifyAnswer, AnyCancelOfTheOldOrderLeadsToTheReplacement)
 {
@@ -437,15 +451,19 @@ TEST(HyperliquidLostModifyAnswer, AReplacementThatFilledEndsAsAnyLostOrderThatFi
 // carried out yet.
 TEST(HyperliquidLostModifyAnswer, AnOldOrderOpenAtFirstAndReplacedLaterIsReplaced)
 {
-  Harness h;
-  const std::string cloid = h.rest(h.limit(1));
-  sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, "open"));
-  sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, "open"));
-  sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, "canceled"));
-  sayOpenOrders(h, "[" + openOrder(kNewOid, cloid) + "]");
-  h.loseModify(1, h.limit(2, 59000.0));
-  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
-  expectReplacedBy2(h, cloid);
+  for (const char* atFirst : {"open", "triggered"})
+  {
+    SCOPED_TRACE(atFirst);
+    Harness h;
+    const std::string cloid = h.rest(h.limit(1));
+    sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, atFirst));
+    sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, atFirst));
+    sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, "canceled"));
+    sayOpenOrders(h, "[" + openOrder(kNewOid, cloid) + "]");
+    h.loseModify(1, h.limit(2, 59000.0));
+    ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
+    expectReplacedBy2(h, cloid);
+  }
 }
 
 // The old order reads canceled a moment before the replacement shows up.
@@ -668,6 +686,29 @@ TEST(HyperliquidLostModifyAnswer, WithNoAccountToAskForTheModifyWaitsForTheStrea
 
   h.feedModify(cloid, kNewOid, kOldOid);
   ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
+  expectReplacedBy2(h, cloid);
+}
+
+// The stream has no tracker and reports the replacement while every question
+// fails: the executor still puts the replacement in the tracker.
+TEST(HyperliquidLostModifyAnswer, AReplaceOnlyTheStreamKnewOfReachesTheTracker)
+{
+  Harness h(shortQueryOptions(3));
+  h.openStream(false);
+  const std::string cloid = h.rest(h.limit(1));
+  sayOfOldOrder(h, "!HTTP 503: unavailable");
+  sayOpenOrders(h, "[]");
+  h.infoTransport->setHold(true);
+  h.loseModify(1, h.limit(2, 59000.0));
+  h.feedModify(cloid, kNewOid, kOldOid);
+  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
+  EXPECT_FALSE(h.tracker.exists(2));
+  h.infoTransport->deliver();
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.tracker.isActive(2);
+      }));
   expectReplacedBy2(h, cloid);
 }
 
