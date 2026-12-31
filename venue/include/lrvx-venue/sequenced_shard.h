@@ -960,7 +960,10 @@ class SequencedShard
     // is lost, not unwritten.
     std::set<int64_t> taken(g.segments.begin(), g.segments.end());
     taken.insert(g.snapshots.begin(), g.snapshots.end());
-    cuts.insert(cuts.end(), taken.lower_bound(chosen), taken.end());
+    for (auto cut = taken.lower_bound(chosen); cut != taken.end(); ++cut)
+    {
+      cuts.push_back(*cut);
+    }
 
     Journal::LoadReport newest;
     bool missing = false;
