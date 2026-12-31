@@ -12663,7 +12663,7 @@ orders = book.export_snapshot()
 
 #### `build_from_snapshot(orders)`
 
-Rebuild the book from a snapshot.
+Rebuild the book from a snapshot. The book holds up to 8192 orders: a longer list raises `ValueError` and leaves the book as it is.
 
 ```python
 book.build_from_snapshot([
