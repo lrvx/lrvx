@@ -867,16 +867,9 @@ class Strategy : public IStrategy
         ++_depth;
         return;
       }
-      BusyBackoff backoff(BackoffMode::ADAPTIVE);
-      for (;;)
+      if (_held.exchange(true, std::memory_order_acquire)) [[unlikely]]
       {
-        bool expected = false;
-        if (_held.compare_exchange_weak(expected, true, std::memory_order_acquire,
-                                        std::memory_order_relaxed))
-        {
-          break;
-        }
-        backoff.pause();
+        wait();
       }
       _owner.store(me, std::memory_order_relaxed);
       _depth = 1;
@@ -912,6 +905,16 @@ class Strategy : public IStrategy
     }
 
    private:
+    LRVX_NO_INLINE void wait()
+    {
+      BusyBackoff backoff(BackoffMode::ADAPTIVE);
+      do
+      {
+        backoff.pause();
+      } while (_held.load(std::memory_order_relaxed) ||
+               _held.exchange(true, std::memory_order_acquire));
+    }
+
     // A non-lock-free atomic here would take a lock inside the fast path
     // that exists to avoid one, so fail the build rather than get slower
     // in silence.
