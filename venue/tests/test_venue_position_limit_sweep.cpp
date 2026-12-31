@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <random>
 #include <vector>
@@ -365,6 +366,102 @@ TYPED_TEST(PositionLimitSweep, ALimitedMakerDoesNotShrinkTheAggressorsOwnOrders)
   EXPECT_EQ(v.taken(2), qty(0));
   EXPECT_EQ(v.taken(3), qty(4));
   EXPECT_EQ(v.taken(4), qty(4));
+}
+
+// The limit of one account takes its own size out of the split and nothing
+// else: the orders of an account that has none keep their full size.
+TYPED_TEST(PositionLimitSweep, ALimitedMakerDoesNotShrinkAnotherAccountsSecondOrder)
+{
+  Venue<TypeParam> v(MatchPolicy::ProRata);
+  v.cap(3, 2);
+  v.eng.submit(limit(1, Side::SELL, 100, 5, 3));
+  v.eng.submit(limit(2, Side::SELL, 100, 20, 2));
+  v.eng.submit(limit(3, Side::SELL, 100, 20, 2));
+  v.eng.submit(limit(9, Side::BUY, 100, 21, OWN));
+
+  EXPECT_EQ(v.taken(1), qty(1));
+  EXPECT_EQ(v.taken(2), qty(10));
+  EXPECT_EQ(v.taken(3), qty(10));
+}
+
+// How a level is split is a matter of the level: an order for more of it gets
+// the same share of every maker, whether or not it could take a limited one
+// past its limit by itself.
+TYPED_TEST(PositionLimitSweep, TheSplitUnderALimitDoesNotDependOnTheSizeOfTheAggressor)
+{
+  for (const double size : {0.9, 4.5, 6.3, 7.2, 8.1, 9.0})
+  {
+    SCOPED_TRACE(size);
+    Venue<TypeParam> v(MatchPolicy::ProRata);
+    v.cap(2, 7);
+    v.eng.submit(limit(1, Side::SELL, 100, 1, 2));
+    v.eng.submit(limit(2, Side::SELL, 100, 7, 2));
+    v.eng.submit(limit(3, Side::SELL, 100, 2, 3));
+    v.eng.submit(limit(9, Side::BUY, 100, size, OWN));
+
+    EXPECT_EQ(v.taken(1), qty(size * 1 / 9));
+    EXPECT_EQ(v.taken(2), qty(size * 6 / 9));
+    EXPECT_EQ(v.taken(3), qty(size * 2 / 9));
+  }
+}
+
+// Random levels against the rule itself: an order takes part with its displayed
+// size, or with what its account's limit leaves after the orders before it, and
+// every part gives the same fraction. A quantity the rounding leaves is less than
+// one unit an order.
+TYPED_TEST(PositionLimitSweep, ALevelUnderLimitsIsSplitByWhatEachOrderMayTrade)
+{
+  int shared = 0;
+  for (uint64_t seed = 1; seed <= 600; ++seed)
+  {
+    SCOPED_TRACE(::testing::Message() << "seed " << seed);
+    std::mt19937_64 rng(seed);
+    const auto pick = [&](int64_t lo, int64_t hi)
+    { return static_cast<int64_t>(rng() % static_cast<uint64_t>(hi - lo + 1)) + lo; };
+    Venue<TypeParam> v(MatchPolicy::ProRata);
+    std::map<uint64_t, int64_t> room;
+    for (uint64_t a = 1; a <= 3; ++a)
+    {
+      room[a] = std::numeric_limits<int64_t>::max();
+      if (pick(0, 1) != 0)
+      {
+        const auto most = static_cast<double>(pick(1, 40));
+        v.cap(a, most);
+        room[a] = qty(most).raw();
+      }
+    }
+    const int64_t makers = pick(2, 8);
+    std::vector<int64_t> part;
+    int64_t of = 0;
+    for (int64_t i = 0; i < makers; ++i)
+    {
+      const auto account = static_cast<uint64_t>(pick(1, 3));
+      const auto size = static_cast<double>(pick(1, 20));
+      v.eng.submit(limit(static_cast<OrderId>(i + 1), Side::SELL, 100, size, account));
+      part.push_back(std::min(qty(size).raw(), room[account]));
+      shared += part.back() < qty(size).raw();
+      room[account] -= part.back();
+      of += part.back();
+    }
+    const int64_t want = std::min(of, qty(static_cast<double>(pick(1, 60))).raw());
+    v.eng.submit(limit(99, Side::BUY, 100, Quantity::fromRaw(want).toDouble(), 4));
+
+    for (int64_t i = 0; i < makers; ++i)
+    {
+      const auto share = static_cast<int64_t>(static_cast<long double>(want) *
+                                              static_cast<long double>(part[static_cast<size_t>(i)]) /
+                                              static_cast<long double>(of));
+      EXPECT_NEAR(static_cast<double>(v.taken(static_cast<OrderId>(i + 1)).raw()),
+                  static_cast<double>(share), static_cast<double>(makers))
+          << "order " << i + 1;
+    }
+    EXPECT_EQ(v.held(4).raw(), want);
+    if (::testing::Test::HasFailure())
+    {
+      return;
+    }
+  }
+  EXPECT_GT(shared, 200);
 }
 
 // What the rounding of the split leaves goes in queue order, and the first in
