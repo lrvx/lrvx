@@ -201,7 +201,7 @@ class SegmentValidator
                                   ProgressCallback& progress);
   bool validateEventsCompressed(std::FILE* file, SegmentValidationResult& result,
                                 ProgressCallback& progress);
-  bool validateIndex(std::FILE* file, SegmentValidationResult& result);
+  bool validateIndex(std::FILE* file, SegmentValidationResult& result, uint64_t file_size);
 
   void addIssue(SegmentValidationResult& result, IssueType type, IssueSeverity severity,
                 const std::string& message, uint64_t offset = 0, uint64_t eventIndex = 0,

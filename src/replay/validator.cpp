@@ -98,7 +98,7 @@ SegmentValidationResult SegmentValidator::validate(const std::filesystem::path& 
   // Validate index
   if (_config.verify_index && result.has_index)
   {
-    validateIndex(file, result);
+    validateIndex(file, result, file_size);
   }
 
   std::fclose(file);
@@ -173,7 +173,8 @@ bool SegmentValidator::validateHeader(std::FILE* file, SegmentValidationResult& 
   result.reported_last_ts = header.last_event_ns;
   result.is_compressed = header.isCompressed();
   result.compression_type = header.compressionType();
-  result.has_index = header.hasIndex();
+  // A zero offset with the flag set is a broken index, not an absent one.
+  result.has_index = (header.flags & SegmentFlags::HasIndex) != 0;
 
   return true;
 }
@@ -566,7 +567,7 @@ bool SegmentValidator::validateEventsCompressed(std::FILE* file, SegmentValidati
   return true;
 }
 
-bool SegmentValidator::validateIndex(std::FILE* file, SegmentValidationResult& result)
+bool SegmentValidator::validateIndex(std::FILE* file, SegmentValidationResult& result, uint64_t file_size)
 {
   // Seek to index position
   std::fseek(file, 0, SEEK_SET);
@@ -576,16 +577,11 @@ bool SegmentValidator::validateIndex(std::FILE* file, SegmentValidationResult& r
     return false;
   }
 
-  if (!header.hasIndex())
-  {
-    return true;
-  }
-
-  std::fseek(file, static_cast<long>(header.index_offset), SEEK_SET);
-
-  // Read index header
   SegmentIndexHeader idx_header;
-  if (std::fread(&idx_header, sizeof(idx_header), 1, file) != 1)
+  if (header.index_offset < sizeof(header) || header.index_offset > file_size ||
+      file_size - header.index_offset < sizeof(idx_header) ||
+      std::fseek(file, static_cast<long>(header.index_offset), SEEK_SET) != 0 ||
+      std::fread(&idx_header, sizeof(idx_header), 1, file) != 1)
   {
     addIssue(result, IssueType::IndexOutOfBounds, IssueSeverity::Warning,
              "Cannot read index header");
@@ -600,7 +596,12 @@ bool SegmentValidator::validateIndex(std::FILE* file, SegmentValidationResult& r
 
   result.index_entry_count = idx_header.entry_count;
 
-  // Read and verify index entries
+  // A bad offset can point into an event. Bound the count before allocating.
+  if (idx_header.entry_count > (file_size - header.index_offset - sizeof(idx_header)) / sizeof(IndexEntry))
+  {
+    addIssue(result, IssueType::IndexOutOfBounds, IssueSeverity::Warning, "Truncated index entries");
+    return false;
+  }
   std::vector<IndexEntry> entries(idx_header.entry_count);
   if (std::fread(entries.data(), sizeof(IndexEntry), idx_header.entry_count, file) !=
       idx_header.entry_count)
@@ -918,7 +919,7 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
 {
   // Always with every check on: a validator with one switched off misses damage
   // or has no numbers, and the header would be written from that.
-  const auto validation = SegmentValidator().validate(segment_path);
+  auto validation = SegmentValidator().validate(segment_path);
 
   RepairResult result;
   result.path = segment_path;
@@ -938,11 +939,23 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
     }
   }
 
+  // A wrong index offset can cut the scan short. Only use the count and
+  // times from a scan that reaches the boundary found by the builder.
+  if (_config.rebuild_index && validation.has_index && !validation.index_valid)
+  {
+    if (!rebuildIndex(segment_path, result))
+    {
+      return result;
+    }
+    validation = SegmentValidator().validate(segment_path);
+  }
+
   // With a damaged frame the scan may count fewer events than the header, or read
   // a wrong time from the frame itself. The header is the better witness then: a
   // smaller count or a wrong time range would hide good events.
-  const bool keepHeader = hasFrameDamage(validation) &&
-                          validation.actual_event_count <= validation.reported_event_count;
+  const bool brokenIndex = validation.has_index && !validation.index_valid;
+  const bool keepHeader = brokenIndex || (hasFrameDamage(validation) &&
+                                          validation.actual_event_count <= validation.reported_event_count);
 
   // Fix header timestamps if needed
   if (_config.fix_header_timestamps && !keepHeader && validation.actual_first_ts > 0)
@@ -961,17 +974,9 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
     fixEventCount(segment_path, validation, result);
   }
 
-  const bool headerWritten = result.errors.empty();
-
-  // Rebuild index if needed
-  if (_config.rebuild_index && validation.has_index && !validation.index_valid)
-  {
-    rebuildIndex(segment_path, result);
-  }
-
   // What the file is now decides, not that every step went through: the repair
   // does not touch frames, so a damaged one is still there.
-  if (headerWritten)
+  if (result.errors.empty())
   {
     const auto after = SegmentValidator().validate(segment_path);
     for (const auto& issue : after.issues)

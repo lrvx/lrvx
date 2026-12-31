@@ -28,6 +28,29 @@ namespace
 constexpr uint32_t kMaxFrameBytes = 10u * 1024u * 1024u;
 constexpr uint32_t kMaxBlockBytes = 100u * 1024u * 1024u;
 
+// A broken index header is replaceable only at a boundary corroborated by
+// both fields in the segment header. Even a dense index has at most one
+// entry per frame (or one per nonempty compressed block).
+bool declaredEnd(const SegmentHeader& header, uint64_t pos, uint32_t count, uint64_t remaining, uint64_t max_entries)
+{
+  return (header.flags & SegmentFlags::HasIndex) && pos == header.index_offset &&
+         count == header.event_count &&
+         remaining <= sizeof(SegmentIndexHeader) + max_entries * sizeof(IndexEntry);
+}
+
+// Called at a frame or block boundary only. The index magic is too large
+// for a frame size and distinct from the compressed block magic.
+bool startsIndex(std::FILE* file, const SegmentHeader& header, uint64_t pos, uint32_t word)
+{
+  if (!(header.flags & SegmentFlags::HasIndex) || word != kIndexMagic)
+  {
+    return false;
+  }
+  SegmentIndexHeader index{};
+  return std::fseek(file, static_cast<long>(pos), SEEK_SET) == 0 &&
+         std::fread(&index, sizeof(index), 1, file) == 1 && index.isValid();
+}
+
 struct CompressedScan
 {
   std::vector<IndexEntry> entries;
@@ -40,10 +63,9 @@ struct CompressedScan
 // Walks the blocks of a compressed segment between its header and `data_end`
 // and indexes each one the way BinaryLogWriter::flushBlock does: one entry per
 // block, at the block header's offset, holding the smallest exchange_ts_ns in
-// the block (frameTimestamp of each frame, 0 for a payload shorter than its
-// record). Returns an error message, or an empty string.
+// the block. Returns an error message, or an empty string.
 std::string scanCompressedSegment(std::FILE* file, const SegmentHeader& header,
-                                  uint64_t data_end, bool verify_crc, CompressedScan& out)
+                                  uint64_t& data_end, bool verify_crc, CompressedScan& out)
 {
   std::vector<std::byte> packed;
   std::vector<std::byte> block;
@@ -51,14 +73,22 @@ std::string scanCompressedSegment(std::FILE* file, const SegmentHeader& header,
   while (pos < data_end)
   {
     CompressedBlockHeader bh{};
-    if (data_end - pos < sizeof(bh) || std::fseek(file, static_cast<long>(pos), SEEK_SET) != 0 ||
-        std::fread(&bh, sizeof(bh), 1, file) != 1)
+    const bool complete = data_end - pos >= sizeof(bh);
+    if (complete && (std::fseek(file, static_cast<long>(pos), SEEK_SET) != 0 ||
+                     std::fread(&bh, sizeof(bh), 1, file) != 1))
     {
-      return "Truncated block header at offset " + std::to_string(pos);
+      return "Failed to read block header at offset " + std::to_string(pos);
     }
-    if (!bh.isValid())
+    if (!complete || !bh.isValid())
     {
-      return "Invalid block magic at offset " + std::to_string(pos);
+      if (declaredEnd(header, pos, out.event_count, data_end - pos, out.entries.size()) ||
+          (complete && startsIndex(file, header, pos, bh.magic)))
+      {
+        data_end = pos;
+        break;
+      }
+      return (complete ? "Invalid block magic at offset " : "Truncated block header at offset ") +
+             std::to_string(pos);
     }
     if (bh.compressed_size > kMaxBlockBytes || bh.original_size > kMaxBlockBytes ||
         bh.compressed_size > data_end - pos - sizeof(bh))
@@ -96,8 +126,11 @@ std::string scanCompressedSegment(std::FILE* file, const SegmentHeader& header,
       {
         return "CRC mismatch in block at offset " + std::to_string(pos);
       }
-      int64_t ts = 0;  // stays 0 for a payload shorter than its record
-      frameTimestamp(frame.type, block.data() + off, frame.size, ts);
+      int64_t ts = 0;
+      if (!frameTimestamp(frame.type, block.data() + off, frame.size, ts))
+      {
+        return "Frame too short for its record in block at offset " + std::to_string(pos);
+      }
       off += frame.size;
 
       block_min = std::min(block_min, ts);
@@ -107,6 +140,10 @@ std::string scanCompressedSegment(std::FILE* file, const SegmentHeader& header,
       }
       out.last_ts = ts;
       ++out.event_count;
+    }
+    if (off != block.size())
+    {
+      return "Block at offset " + std::to_string(pos) + " contains uncounted data";
     }
     if (bh.event_count > 0)
     {
@@ -142,18 +179,15 @@ IndexBuildResult IndexBuilder::buildForSegment(const std::filesystem::path& segm
     return result;
   }
 
-  // Determine where to stop reading (either at existing index or end of file)
-  uint64_t data_end = header.hasIndex() ? header.index_offset : 0;
-  if (data_end == 0)
+  // Walk to the physical end unless the scan encounters an index.
+  const long size = std::fseek(file, 0, SEEK_END) == 0 ? std::ftell(file) : -1;
+  if (size < static_cast<long>(sizeof(header)) || std::fseek(file, sizeof(header), SEEK_SET) != 0)
   {
-    std::fseek(file, 0, SEEK_END);
-    data_end = static_cast<uint64_t>(std::ftell(file));
-    std::fseek(file, sizeof(SegmentHeader), SEEK_SET);
+    result.error = "Cannot determine segment size";
+    std::fclose(file);
+    return result;
   }
-  else
-  {
-    std::fseek(file, sizeof(SegmentHeader), SEEK_SET);
-  }
+  uint64_t data_end = static_cast<uint64_t>(size);
 
   // Scan events and build index
   std::vector<IndexEntry> index_entries;
@@ -184,22 +218,28 @@ IndexBuildResult IndexBuilder::buildForSegment(const std::filesystem::path& segm
     // was killed) from the first non-zero and last event in stored order.
     first_ts = header.first_event_ns != 0 ? header.first_event_ns : scan.first_ts;
     last_ts = header.last_event_ns != 0 ? header.last_event_ns : scan.last_ts;
-    std::fseek(file, static_cast<long>(data_end), SEEK_SET);
   }
 
-  while (!header.isCompressed() && static_cast<uint64_t>(std::ftell(file)) < data_end)
+  uint64_t frame_offset = sizeof(header);
+  while (!header.isCompressed() && frame_offset < data_end)
   {
-    uint64_t frame_offset = static_cast<uint64_t>(std::ftell(file));
-
-    FrameHeader frame;
-    if (std::fread(&frame, sizeof(frame), 1, file) != 1)
+    FrameHeader frame{};
+    const bool complete = data_end - frame_offset >= sizeof(frame);
+    if (complete && std::fread(&frame, sizeof(frame), 1, file) != 1)
     {
-      break;  // EOF
+      result.error = "Failed to read frame header at offset " + std::to_string(frame_offset);
+      std::fclose(file);
+      return result;
     }
-
-    if (frame.size > 10 * 1024 * 1024)
+    const bool fallback = declaredEnd(header, frame_offset, event_count, data_end - frame_offset, event_count);
+    if (!complete || (fallback && frame.size == 0) || frame.size > kMaxFrameBytes || frame.size > data_end - frame_offset - sizeof(frame))
     {
-      result.error = "Frame size too large at offset " + std::to_string(frame_offset);
+      if (fallback || (complete && startsIndex(file, header, frame_offset, frame.size)))
+      {
+        data_end = frame_offset;
+        break;
+      }
+      result.error = "Invalid frame size at offset " + std::to_string(frame_offset);
       std::fclose(file);
       return result;
     }
@@ -212,22 +252,37 @@ IndexBuildResult IndexBuilder::buildForSegment(const std::filesystem::path& segm
       return result;
     }
 
-    // Verify CRC if enabled
-    if (_config.verify_crc)
+    // A real frame can follow even if both counters are stale. A damaged
+    // index may also start with a small number that looks like a length.
+    if (_config.verify_crc || fallback)
     {
       uint32_t computed_crc = Crc32::compute(payload_buffer);
       if (computed_crc != frame.crc32)
       {
+        // A plausible frame with a bad checksum is not enough evidence to
+        // discard it. Check the index layout when only its magic was lost.
+        SegmentIndexHeader index{};
+        if (fallback && std::fseek(file, static_cast<long>(frame_offset), SEEK_SET) == 0 &&
+            std::fread(&index, sizeof(index), 1, file) == 1 && index.version == kIndexVersion &&
+            data_end - frame_offset == sizeof(index) + uint64_t{index.entry_count} * sizeof(IndexEntry))
+        {
+          data_end = frame_offset;
+          break;
+        }
         result.error = "CRC mismatch at offset " + std::to_string(frame_offset);
         std::fclose(file);
         return result;
       }
     }
 
-    // Read the way the reader parses the frame, whatever its record type;
-    // stays 0 for a payload shorter than its record.
+    // A zeroed index can look like empty frames with valid checksums.
     int64_t event_ts = 0;
-    frameTimestamp(frame.type, payload_buffer.data(), frame.size, event_ts);
+    if (!frameTimestamp(frame.type, payload_buffer.data(), frame.size, event_ts))
+    {
+      result.error = "Frame too short for its record at offset " + std::to_string(frame_offset);
+      std::fclose(file);
+      return result;
+    }
 
     if (first_ts == 0)
     {
@@ -244,6 +299,7 @@ IndexBuildResult IndexBuilder::buildForSegment(const std::filesystem::path& segm
 
     ++event_count;
     ++events_since_last_entry;
+    frame_offset += sizeof(frame) + frame.size;
   }
 
   std::fclose(file);
@@ -273,7 +329,12 @@ IndexBuildResult IndexBuilder::buildForSegment(const std::filesystem::path& segm
   }
 
   // Seek to data end (where index will start)
-  std::fseek(file, static_cast<long>(data_end), SEEK_SET);
+  if (std::fseek(file, static_cast<long>(data_end), SEEK_SET) != 0)
+  {
+    result.error = "Failed to seek to index position";
+    std::fclose(file);
+    return result;
+  }
 
   // Write index header
   SegmentIndexHeader idx_header{};
