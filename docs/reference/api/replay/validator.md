@@ -238,16 +238,19 @@ public:
 every `index_interval` frames; on a compressed one it is one entry per block
 holding the block's smallest `exchange_ts_ns`, as the writer stores it, so a
 rebuilt index matches the writer's byte for byte when the interval is the
-writer's. The header's `first_event_ns` / `last_event_ns` keep what the writer
-recorded (on a compressed segment, arrival order); a header left at zero is
-filled from the first non-zero and last events in stored order. A block that
-cannot be decoded fails the rebuild and leaves the segment as it was.
+writer's. On a compressed segment the builder keeps the writer's nonzero
+`first_event_ns` and `last_event_ns` in arrival order. It fills zero fields
+from the first nonzero and last events in stored order. After rebuilding the
+index, repair scans the segment again. With `fix_header_timestamps` enabled,
+it corrects the header using the times from this full scan.
 
 When the index flag is set, repair and `IndexBuilder::buildForSegment` walk the frames
 or compressed blocks until they find a valid index header or reach the end of the file.
 If the index header is damaged, the walk must reach `index_offset` exactly and the
-number of events there must match `event_count`. If the walk fails before an index
-boundary can be established, the rebuild reports an error and leaves the file unchanged.
+number of events there must match `event_count`. A frame too short for its record
+stops the walk even if its checksum matches, including inside a compressed block.
+If the walk fails before an index boundary can be established, the rebuild reports
+an error and leaves the file unchanged.
 
 `success` is true only when the file passes a full validation after the repair. Otherwise `errors`
 says what is still wrong. The repair fixes the header and the index, not the frames, so a file with

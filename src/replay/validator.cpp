@@ -919,7 +919,7 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
 {
   // Always with every check on: a validator with one switched off misses damage
   // or has no numbers, and the header would be written from that.
-  const auto validation = SegmentValidator().validate(segment_path);
+  auto validation = SegmentValidator().validate(segment_path);
 
   RepairResult result;
   result.path = segment_path;
@@ -939,11 +939,20 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
     }
   }
 
+  // A wrong index offset can cut the scan short. Only use the count and
+  // times from a scan that reaches the boundary found by the builder.
+  if (_config.rebuild_index && validation.has_index && !validation.index_valid)
+  {
+    if (!rebuildIndex(segment_path, result))
+    {
+      return result;
+    }
+    validation = SegmentValidator().validate(segment_path);
+  }
+
   // With a damaged frame the scan may count fewer events than the header, or read
   // a wrong time from the frame itself. The header is the better witness then: a
   // smaller count or a wrong time range would hide good events.
-  // If the index offset is wrong, validation may have seen only a prefix.
-  // Leave the header untouched until the builder finds the event boundary.
   const bool brokenIndex = validation.has_index && !validation.index_valid;
   const bool keepHeader = brokenIndex || (hasFrameDamage(validation) &&
                                           validation.actual_event_count <= validation.reported_event_count);
@@ -965,17 +974,9 @@ RepairResult SegmentRepairer::repair(const std::filesystem::path& segment_path)
     fixEventCount(segment_path, validation, result);
   }
 
-  const bool headerWritten = result.errors.empty();
-
-  // Rebuild index if needed
-  if (_config.rebuild_index && brokenIndex)
-  {
-    rebuildIndex(segment_path, result);
-  }
-
   // What the file is now decides, not that every step went through: the repair
   // does not touch frames, so a damaged one is still there.
-  if (headerWritten)
+  if (result.errors.empty())
   {
     const auto after = SegmentValidator().validate(segment_path);
     for (const auto& issue : after.issues)

@@ -63,8 +63,7 @@ struct CompressedScan
 // Walks the blocks of a compressed segment between its header and `data_end`
 // and indexes each one the way BinaryLogWriter::flushBlock does: one entry per
 // block, at the block header's offset, holding the smallest exchange_ts_ns in
-// the block (frameTimestamp of each frame, 0 for a payload shorter than its
-// record). Returns an error message, or an empty string.
+// the block. Returns an error message, or an empty string.
 std::string scanCompressedSegment(std::FILE* file, const SegmentHeader& header,
                                   uint64_t& data_end, bool verify_crc, CompressedScan& out)
 {
@@ -127,8 +126,11 @@ std::string scanCompressedSegment(std::FILE* file, const SegmentHeader& header,
       {
         return "CRC mismatch in block at offset " + std::to_string(pos);
       }
-      int64_t ts = 0;  // stays 0 for a payload shorter than its record
-      frameTimestamp(frame.type, block.data() + off, frame.size, ts);
+      int64_t ts = 0;
+      if (!frameTimestamp(frame.type, block.data() + off, frame.size, ts))
+      {
+        return "Frame too short for its record in block at offset " + std::to_string(pos);
+      }
       off += frame.size;
 
       block_min = std::min(block_min, ts);
@@ -273,10 +275,14 @@ IndexBuildResult IndexBuilder::buildForSegment(const std::filesystem::path& segm
       }
     }
 
-    // Read the way the reader parses the frame, whatever its record type;
-    // stays 0 for a payload shorter than its record.
+    // A zeroed index can look like empty frames with valid checksums.
     int64_t event_ts = 0;
-    frameTimestamp(frame.type, payload_buffer.data(), frame.size, event_ts);
+    if (!frameTimestamp(frame.type, payload_buffer.data(), frame.size, event_ts))
+    {
+      result.error = "Frame too short for its record at offset " + std::to_string(frame_offset);
+      std::fclose(file);
+      return result;
+    }
 
     if (first_ts == 0)
     {

@@ -11,6 +11,7 @@
 // SegmentRepairer calls a repair a success only when the file is valid after it.
 
 #include "lrvx/replay/binary_format_v1.h"
+#include "lrvx/replay/ops/compression.h"
 #include "lrvx/replay/ops/index_builder.h"
 #include "lrvx/replay/ops/validator.h"
 #include "lrvx/replay/readers/binary_log_reader.h"
@@ -18,9 +19,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -176,6 +180,19 @@ class ValidatorOptions : public ::testing::TestWithParam<CompressionType>
     EXPECT_EQ(header().event_count, kEvents);
     EXPECT_EQ(header().first_event_ns, kBase);
     EXPECT_EQ(header().last_event_ns, kBase + (kEvents - 1) * kStep);
+  }
+
+  void expectRebuildToFailWithoutWriting() const
+  {
+    const auto before = contents();
+    const auto repaired = SegmentRepairer({.backup_before_repair = false}).repair(_file);
+    EXPECT_FALSE(repaired.success);
+    EXPECT_FALSE(repaired.errors.empty());
+    EXPECT_TRUE(contents() == before);
+    const auto built = IndexBuilder().buildForSegment(_file);
+    EXPECT_FALSE(built.success);
+    EXPECT_FALSE(built.error.empty());
+    EXPECT_TRUE(contents() == before);
   }
 
   std::filesystem::path _dir;
@@ -346,15 +363,67 @@ TEST_P(ValidatorOptions, UncertainBoundaryLeavesAllBytesUntouched)
   const uint64_t first = sizeof(SegmentHeader);
   overwrite(offsetof(SegmentHeader, index_offset), first);
   damageTheMiddle();
-  const auto before = contents();
-  const auto repaired = SegmentRepairer({.backup_before_repair = false}).repair(_file);
-  EXPECT_FALSE(repaired.success);
-  EXPECT_FALSE(repaired.errors.empty());
-  EXPECT_EQ(contents(), before);
-  const auto built = IndexBuilder().buildForSegment(_file);
-  EXPECT_FALSE(built.success);
-  EXPECT_FALSE(built.error.empty());
-  EXPECT_EQ(contents(), before);
+  expectRebuildToFailWithoutWriting();
+}
+
+TEST_P(ValidatorOptionsBlocks, RepairUsesTheWholeSegmentForTimesAfterRebuildingTheIndex)
+{
+  const auto original = contents();
+  const auto end = header().index_offset;
+  for (const auto offset : {end, halfway()})
+  {
+    SCOPED_TRACE(offset);
+    std::ofstream(_file, std::ios::binary) << original;
+    breakTheIndex();
+    overwrite(offsetof(SegmentHeader, index_offset), offset);
+    overwrite(offsetof(SegmentHeader, last_event_ns), kBase + 9 * kStep);
+    ASSERT_TRUE(SegmentRepairer().repair(_file).success);
+    expectTheOriginalHeader();
+    EXPECT_EQ(header().index_offset, end);
+    EXPECT_EQ(eventsReadByTime(), kEvents);
+    EXPECT_TRUE(SegmentValidator().validate(_file).valid);
+    const auto start = sizeof(SegmentHeader);
+    EXPECT_EQ(contents().substr(start, end - start), original.substr(start, end - start));
+  }
+}
+
+TEST_P(ValidatorOptionsPlain, AZeroedIndexIsNotEightEmptyEvents)
+{
+  const auto end = header().index_offset;
+  auto damaged = contents();
+  std::fill(damaged.begin() + end, damaged.end(), '\0');
+  std::ofstream(_file, std::ios::binary) << damaged;
+  overwrite(offsetof(SegmentHeader, event_count), kEvents - 1);
+  expectRebuildToFailWithoutWriting();
+
+  std::ofstream(_file, std::ios::binary) << damaged;
+  overwrite(offsetof(SegmentHeader, index_offset), halfway());
+  expectRebuildToFailWithoutWriting();
+}
+
+TEST_P(ValidatorOptions, AValidChecksumCannotMakeAShortPayloadATrade)
+{
+  // Replace the index with a frame containing only the timestamp.
+  std::array<std::byte, sizeof(FrameHeader) + sizeof(int64_t)> bytes{};
+  FrameHeader frame{.size = sizeof(int64_t), .type = static_cast<uint8_t>(EventType::Trade)};
+  frame.crc32 = Crc32::compute(bytes.data() + sizeof(frame), frame.size);
+  std::memcpy(bytes.data(), &frame, sizeof(frame));
+  const auto packed = Compressor::compress(GetParam(), bytes);
+  ASSERT_FALSE(packed.empty());
+  std::filesystem::resize_file(_file, header().index_offset);
+  std::ofstream out(_file, std::ios::binary | std::ios::app);
+  if (GetParam() == CompressionType::LZ4)
+  {
+    CompressedBlockHeader block{.compressed_size = static_cast<uint32_t>(packed.size()),
+                                .original_size = sizeof(bytes),
+                                .event_count = 1};
+    out.write(reinterpret_cast<const char*>(&block), sizeof(block));
+  }
+  out.write(reinterpret_cast<const char*>(packed.data()), packed.size());
+  out.close();
+  ASSERT_TRUE(out.good());
+  overwrite(offsetof(SegmentHeader, index_offset), halfway());
+  expectRebuildToFailWithoutWriting();
 }
 
 TEST_P(ValidatorOptions, DamagedDataIsNotAnIndexEvenWithStaleCounters)
