@@ -218,12 +218,13 @@ monotonic `seq`:
     WS tooling) and accepts inbound FIX in Text or Binary frames alike.
     FIX liveness (Heartbeat/TestRequest death) replaces the WS Ping probe on
     these connections.
-  - **Logon (35=A)**: HeartBtInt (108) adoption; ResetSeqNumFlag (141=Y)
-    resets both sequence directions to 1. Reports the client has already been
-    sent are dropped with the old numbers. The ones it has not been sent, a
-    fill while it was away for instance, follow the Logon reply as new messages
-    2, 3, and so on; if there were more of them than the log keeps, number 2
-    stays unused and the client sees a gap.
+  - **Logon (35=A)**: HeartBtInt (108) adoption, except that 0 leaves the
+    venue's own interval: the reply names the one in force. ResetSeqNumFlag
+    (141=Y) resets both sequence directions to 1. Reports the client has
+    already been sent are dropped with the old numbers. The ones it has not
+    been sent, a fill while it was away for instance, follow the Logon reply as
+    new messages 2, 3, and so on; if there were more of them than the log keeps,
+    number 2 stays unused and the client sees a gap.
     Without 141, the client's `34` is checked against the expected inbound
     seq: above -> the venue's own `ResendRequest (35=2)` after the Logon
     reply; below -> Logout (35=5) with the reason in `58`, disconnect.

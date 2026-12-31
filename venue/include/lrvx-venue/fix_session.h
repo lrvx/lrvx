@@ -814,10 +814,11 @@ class FixConnection
   {
     if (f.count(108) != 0)
     {
-      const long hb = std::atol(f[108].c_str());
+      const int64_t hb =
+          std::min<int64_t>(std::strtoll(f[108].c_str(), nullptr, 10), INT32_MAX);
       if (hb > 0)
       {
-        hbNs_ = static_cast<int64_t>(hb) * 1'000'000'000LL;
+        hbNs_ = hb * 1'000'000'000LL;
       }
     }
     const uint64_t seq = u64(f, 34);

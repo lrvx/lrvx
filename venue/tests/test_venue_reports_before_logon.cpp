@@ -1007,6 +1007,101 @@ TEST_F(ConnectionsOfOneClient, AHeartbeatIsDueOneIntervalAfterTheAnswerToTheLogo
   EXPECT_EQ(end.end().back().type(), "0");
 }
 
+// The reply names the interval that is in force.
+TEST_F(ConnectionsOfOneClient, AnIntervalTheVenueCannotKeepIsReplaced)
+{
+  constexpr int64_t kSecond = 1'000'000'000;
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"0", "30"},
+      {"-5", "30"},
+      {"soon", "30"},
+      {"9223372037", "2147483647"},  // the first whose nanoseconds do not fit
+      {"99999999999999999999", "2147483647"}};
+  for (const auto& [asked, given] : cases)
+  {
+    SCOPED_TRACE("108=" + asked);
+    End end(*this);
+    EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}, {108, asked}}), kSecond),
+              Verdict::Handled);
+    EXPECT_TRUE(end.fix.onTick(2 * kSecond));
+    const std::vector<FixMessage> got = end.end();
+    ASSERT_EQ(got.size(), 1u) << ::testing::PrintToString(got);
+    expectReply(got[0], 1);
+    EXPECT_EQ(got[0][108], given);
+  }
+}
+
+// ---- a client whose messages were lost on the way ----
+
+TEST_F(ConnectionsOfOneClient, ATestRequestBehindAGapIsAnswered)
+{
+  End end(*this);
+  EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  EXPECT_EQ(end.receives(fromClient("1", 3, {{112, "are you there"}})), Verdict::Handled);
+  const std::vector<FixMessage> got = end.end();
+  ASSERT_EQ(got.size(), 3u) << ::testing::PrintToString(got);
+  EXPECT_EQ(got[1].type(), "2");
+  EXPECT_EQ(got[1][7], "2");
+  EXPECT_EQ(got[2].type(), "0");
+  EXPECT_EQ(got[2][112], "are you there");
+}
+
+// What is missing may be an order: a GapFill that comes after it says nothing
+// about it.
+TEST_F(ConnectionsOfOneClient, AGapFillBehindAGapSkipsNothing)
+{
+  End end(*this);
+  EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  EXPECT_EQ(end.receives(fromClient("4", 3, {{123, "Y"}, {36, "9"}})), Verdict::Handled);
+  EXPECT_EQ(end.receives(fromClient(
+                "D", 2, {{11, "5"}, {55, "1"}, {54, "1"}, {40, "2"}, {44, "99"}, {38, "1"}})),
+            Verdict::App);
+  const std::vector<FixMessage> got = end.end();
+  ASSERT_EQ(got.size(), 2u) << ::testing::PrintToString(got);
+  EXPECT_EQ(got[1].type(), "2");
+  EXPECT_EQ(got[1][7], "2");
+}
+
+TEST_F(ConnectionsOfOneClient, AnOpenGapIsAskedForOncePerInterval)
+{
+  constexpr int64_t kSecond = 1'000'000'000;
+  End end(*this);
+  EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}, {108, "10"}}), kSecond),
+            Verdict::Handled);
+  uint64_t number = 3;
+  const auto asksAt = [&](int64_t nowNs)
+  {
+    const uint64_t before = registry.lastSeq(kAccount);
+    EXPECT_EQ(end.receives(fromClient("0", number++), nowNs), Verdict::Handled);
+    return registry.lastSeq(kAccount) - before;
+  };
+  EXPECT_EQ(asksAt(2 * kSecond), 1u);
+  EXPECT_EQ(asksAt(2 * kSecond), 0u);
+  EXPECT_EQ(asksAt(12 * kSecond - 1), 0u);
+  EXPECT_EQ(asksAt(12 * kSecond), 1u);
+  EXPECT_EQ(asksAt(13 * kSecond), 0u);
+  const std::vector<FixMessage> got = end.end();
+  ASSERT_EQ(got.size(), 3u) << ::testing::PrintToString(got);
+  for (const FixMessage& m : {got[1], got[2]})
+  {
+    EXPECT_EQ(m.type(), "2");
+    EXPECT_EQ(m[7], "2");
+  }
+}
+
+// Both sides have lost something: neither waits for the other.
+TEST_F(ConnectionsOfOneClient, AResendRequestBehindAGapIsServed)
+{
+  End end(*this);
+  EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  EXPECT_EQ(end.receives(fromClient("2", 3, {{7, "1"}, {16, "1"}})), Verdict::Handled);
+  const std::vector<FixMessage> got = end.end();
+  ASSERT_EQ(got.size(), 3u) << ::testing::PrintToString(got);
+  EXPECT_EQ(got[1].type(), "2");
+  EXPECT_EQ(got[1][7], "2");
+  expectGapFill(got[2], 1, 2);
+}
+
 // ---- reports racing a Logon ----
 
 DeliveryConfig roomy()
