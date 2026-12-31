@@ -1172,7 +1172,7 @@ TEST(OrderIdLinksEvents, CancellingABracketFromTheFillOfAnExitAsksForTheOtherOnl
          { sim.exec.cancelBracket(1); });
   sim.at(2).trade(111.0, 1.0, Side::BUY);
   EXPECT_EQ(sim.take(), (Trail{"FILLED 4 1@110 maker", "PENDING_CANCEL 5",
-                               "REJECTED 4 late_cancel_after_fill"}));
+                               "REJECTED 4 late_cancel_after_fill", "CANCELED 5"}));
   EXPECT_EQ(spent(sim), 1u);
 }
 
@@ -1231,7 +1231,8 @@ TEST(OrderIdLinksEvents, ASubmitThatWaitsUnderAReservedIdIsNoOrder)
 }
 
 // Both exits are limit orders here. The target has filled and has an answer to
-// come when the other exit fills too and ends the bracket.
+// come when the other exit is moved to a price that trades at once: nothing is
+// left for it to sell, and its end is the end of the bracket.
 TEST(OrderIdLinksEvents, ASubmitUnderTheIdOfAnExitWithALateAnswerIsRefused)
 {
   Simulator sim;
@@ -1249,7 +1250,8 @@ TEST(OrderIdLinksEvents, ASubmitUnderTheIdOfAnExitWithALateAnswerIsRefused)
            sim.exec.submitOrder(limit(4, Side::BUY, 1.0, 90.0)); });
   sim.at(2).trade(110.5, 1.0, Side::BUY);
   EXPECT_EQ(without(sim.take(), {"REPLACED", "FILLED"}),
-            (Trail{"REJECTED 4 duplicate_order_id", "REJECTED 4 late_cancel_after_fill"}));
+            (Trail{"CANCELED 5", "REJECTED 4 duplicate_order_id",
+                   "REJECTED 4 late_cancel_after_fill"}));
   EXPECT_FALSE(sim.listed(4));
   EXPECT_FALSE(sim.listed(5));
 }
