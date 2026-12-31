@@ -147,6 +147,16 @@ params["rho"]  # skew of the fitted slice
 there are fewer than five points, and when a value is NaN or infinite or a variance
 is negative. The message has the two lengths or the index of the bad value.
 
+Read the smile where you have quotes. When all of them lie on one side of its lowest
+point, puts only for example, small errors in the quotes hardly change the fit at the
+strikes and can change it a lot past the last one. In C++,
+`isButterflyFree(params, kLo, kHi)` rejects most of the fits that go far off, when
+`kLo` and `kHi` are the ends of the range you read.
+
+The wings of the fit are never steeper than 2, `b * (1 + abs(rho)) <= 2`: total variance
+that grows faster than twice the log-moneyness allows arbitrage. Quotes that are steeper
+than that among themselves get the closest smile within the limit, so it can miss them.
+
 Stack slices into a surface and read an implied vol at any strike and expiry. The
 surface interpolates in total-variance space and can check itself for calendar
 arbitrage:
