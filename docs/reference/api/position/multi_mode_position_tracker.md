@@ -35,6 +35,8 @@ Works in all modes. In NET mode, `openLong`/`openShort` both aggregate into the 
 
 In GROUPED mode the tag scopes the close. A close carrying a tag unwinds the positions in that tag's group, oldest first. A close with no tag, which is the default and what `Strategy::emitClosePosition` sends, unwinds every open position on the symbol, oldest first. An untagged close used to be a silent no-op: the position stayed open, its realized PnL was lost, and subscribers were still told the position had changed.
 
+An order that fills in parts builds one position. If that position has been closed before the next part arrives, the part opens a new position at its own price, in the group of the order's tag and the group last chosen with `assignToGroup()`.
+
 ## Snapshot
 
 Atomic read of all position fields in a single lock acquisition:

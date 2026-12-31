@@ -424,7 +424,12 @@ class PositionGroupTracker
       if (it->second.closed)
       {
         pruned.insert(it->first);
-        _orderToPosition.erase(it->second.originOrderId);
+        // The order may have opened another position after this one closed.
+        if (auto of = _orderToPosition.find(it->second.originOrderId);
+            of != _orderToPosition.end() && of->second == it->first)
+        {
+          _orderToPosition.erase(of);
+        }
         it = _positions.erase(it);
       }
       else
