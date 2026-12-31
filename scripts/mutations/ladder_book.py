@@ -293,41 +293,9 @@ MUTATIONS: list[Mutation] = [
     ),
     # ---- the one door onto the book ---------------------------------------
     Mutation(
-        name="rest-on-book-skips-full",
-        why="the last-node gate the book's own comment always asked for is not consulted",
-        file=VALIDATE,
-        old="""  if (book_.full())
-  {
-    return RejectReason::BookCapacityExceeded;
-  }
-""",
-        new="",
-    ),
-    Mutation(
         name="rest-on-book-reasons-swapped",
         why="an out-of-band price answers BookCapacityExceeded and an exhausted pool answers "
             "InvalidPrice: the client is told to change the one thing that is not wrong",
-        file=VALIDATE,
-        old="""  if (!book_.canRest(ro.price))
-  {
-    return RejectReason::InvalidPrice;
-  }
-  if (book_.full())
-  {
-    return RejectReason::BookCapacityExceeded;
-  }""",
-        new="""  if (!book_.canRest(ro.price))
-  {
-    return RejectReason::BookCapacityExceeded;
-  }
-  if (book_.full())
-  {
-    return RejectReason::InvalidPrice;
-  }""",
-    ),
-    Mutation(
-        name="rest-on-book-switch-reasons-swapped",
-        why="the same swap one level down, on the answers addResting itself gives",
         file=VALIDATE,
         old="""    case BookAddResult::PriceOutOfBand:
       // The client's price, and nothing the venue can do about it -- the same

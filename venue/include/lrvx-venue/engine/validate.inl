@@ -213,23 +213,12 @@ RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
   return RejectReason::None;
 }
 
-// The book's last node and its band, asked in the one place every resting
-// path goes through. full() is the book's own answer about the node pool and
-// is consulted first: it decides without touching anything, and it is what
-// the book's own comment always said the engine should ask.
+// The one place every resting path goes through. addResting decides on the
+// price first, so a book that is both full and out of band answers for the
+// thing the owner can act on.
 template <class Book>
 RejectReason MatchingEngine<Book>::restOnBook(Side side, const RestingOrder& ro)
 {
-  // Price first, so a book that is both full and out of band answers for the
-  // thing the owner can act on.
-  if (!book_.canRest(ro.price))
-  {
-    return RejectReason::InvalidPrice;
-  }
-  if (book_.full())
-  {
-    return RejectReason::BookCapacityExceeded;
-  }
   switch (book_.addResting(side, ro))
   {
     case BookAddResult::Accepted:
