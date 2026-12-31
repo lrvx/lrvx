@@ -393,11 +393,11 @@ class CcxtBrokerTests(unittest.TestCase):
         self.assertEqual(updates, [("BTC/USDT", "filled", 0.5, 100.5)])
 
     # ── outbound order routing ───────────────────────────────────────
-    def _route(self, sig_kwargs, broker_kwargs=None):
+    def _route(self, sig_kwargs, broker_kwargs=None, exchange_id="binance"):
         """Drive a single signal through the broker; return fake.calls."""
         fake = FakeCcxtExchange()
         broker_kwargs = broker_kwargs or {}
-        broker = CcxtBroker("binance", exchange=fake, **broker_kwargs)
+        broker = CcxtBroker(exchange_id, exchange=fake, **broker_kwargs)
         errors = []
         broker.on_error = lambda ctx, exc: errors.append((ctx, type(exc).__name__, str(exc)))
 
@@ -445,43 +445,43 @@ class CcxtBrokerTests(unittest.TestCase):
             order_type="STOP_MARKET", side="sell",
             quantity=0.1, trigger_price=98.0))
         self.assertEqual(calls[0][0], "create_order")
-        self.assertEqual(calls[0][1][1], "stop_market")
-        self.assertEqual(calls[0][2]["params"], {"stopPrice": 98.0})
+        self.assertEqual(calls[0][1], ("BTC/USDT", "market", "sell", 0.1, None))
+        self.assertEqual(calls[0][2]["params"], {"stopLossPrice": 98.0})
 
     def test_stop_limit_routes(self):
         calls, _, _ = self._route(dict(
             order_type="STOP_LIMIT", side="sell",
             quantity=0.1, price=97.5, trigger_price=98.0))
-        self.assertEqual(calls[0][1][1], "stop_limit")
-        self.assertEqual(calls[0][1][4], 97.5)
-        self.assertEqual(calls[0][2]["params"], {"stopPrice": 98.0})
+        self.assertEqual(calls[0][1], ("BTC/USDT", "limit", "sell", 0.1, 97.5))
+        self.assertEqual(calls[0][2]["params"], {"stopLossPrice": 98.0})
 
     def test_take_profit_market_routes(self):
         calls, _, _ = self._route(dict(
             order_type="tp_market", side="sell",
             quantity=0.1, trigger_price=120.0))
-        self.assertEqual(calls[0][1][1], "take_profit_market")
+        self.assertEqual(calls[0][1], ("BTC/USDT", "market", "sell", 0.1, None))
+        self.assertEqual(calls[0][2]["params"], {"takeProfitPrice": 120.0})
 
     def test_take_profit_limit_routes(self):
         calls, _, _ = self._route(dict(
             order_type="tp_limit", side="sell",
             quantity=0.1, price=121.0, trigger_price=120.0))
-        self.assertEqual(calls[0][1][1], "take_profit_limit")
-        self.assertEqual(calls[0][1][4], 121.0)
+        self.assertEqual(calls[0][1], ("BTC/USDT", "limit", "sell", 0.1, 121.0))
+        self.assertEqual(calls[0][2]["params"], {"takeProfitPrice": 120.0})
 
     def test_trailing_stop_routes_with_offset(self):
         calls, _, _ = self._route(dict(
             order_type="TRAILING_STOP", side="sell",
-            quantity=0.1, trailing_offset=0.5))
-        self.assertEqual(calls[0][1][1], "trailing_stop_market")
-        self.assertEqual(calls[0][2]["params"], {"trailingDelta": 0.5})
+            quantity=0.1, trailing_offset=0.5), exchange_id="okx")
+        self.assertEqual(calls[0][1], ("BTC/USDT", "market", "sell", 0.1, None))
+        self.assertEqual(calls[0][2]["params"], {"trailingAmount": 0.5})
 
-    def _route_from_strategy(self, emit):
+    def _route_from_strategy(self, emit, exchange_id="binance"):
         """Lets a real strategy emit the signal, so that the fields are the
         ones the engine sends."""
         fake = FakeCcxtExchange()
         errors = []
-        broker = CcxtBroker("binance", exchange=fake,
+        broker = CcxtBroker(exchange_id, exchange=fake,
                             on_error=lambda ctx, e: errors.append(e))
 
         async def go():
@@ -505,17 +505,17 @@ class CcxtBrokerTests(unittest.TestCase):
 
     def test_strategy_trailing_stop_sends_the_offset(self):
         orders, errors = self._route_from_strategy(
-            lambda s: s.trailing_stop("sell", 1.0, 1.0))
+            lambda s: s.trailing_stop("sell", 1.0, 1.0), "okx")
         self.assertEqual(errors, [])
-        self.assertEqual([c[1][1] for c in orders], ["trailing_stop_market"])
-        self.assertEqual(without_client_id(orders[0][2]["params"]), {"trailingDelta": 1.0})
+        self.assertEqual([c[1][1] for c in orders], ["market"])
+        self.assertEqual(orders[0][2]["params"], {"trailingAmount": 1.0})
 
     def test_strategy_trailing_stop_percent_sends_the_callback_rate(self):
         orders, errors = self._route_from_strategy(
             lambda s: s.trailing_stop_percent("sell", 100, 1.0))
         self.assertEqual(errors, [])
-        self.assertEqual([c[1][1] for c in orders], ["trailing_stop_market"])
-        self.assertEqual(without_client_id(orders[0][2]["params"]), {"callbackRate": 1.0})
+        self.assertEqual([c[1][1] for c in orders], ["market"])
+        self.assertEqual(without_client_id(orders[0][2]["params"]), {"trailingPercent": 1.0})
 
     def test_trailing_stop_with_neither_field_is_refused(self):
         calls, errs, _ = self._route(dict(
@@ -632,7 +632,7 @@ class CcxtBrokerTests(unittest.TestCase):
         self.assertEqual(edit[1][4], 0.4)
         self.assertEqual(edit[1][5], 98.0)
 
-    def _strategy_orders(self, place, then):
+    def _strategy_orders(self, place, then, exchange_id="binance"):
         """Runs a real strategy: `place` sends its order, `then` acts on the id.
 
         The signals are the ones the strategy emits, not hand-built: a
@@ -640,7 +640,7 @@ class CcxtBrokerTests(unittest.TestCase):
         """
         fake = FakeCcxtExchange()
         errors = []
-        broker = CcxtBroker("binance", exchange=fake,
+        broker = CcxtBroker(exchange_id, exchange=fake,
                             on_error=lambda sym, e: errors.append((sym, e)))
 
         async def go():
@@ -666,36 +666,36 @@ class CcxtBrokerTests(unittest.TestCase):
 
     def test_strategy_modify_edits_the_order_it_names(self):
         cases = [
-            (lambda s: s.limit_sell(101.0, 0.5), "limit", "sell", 102.0),
-            (lambda s: s.limit_buy(99.0, 0.5), "limit", "buy", 98.0),
-            (lambda s: s.stop_limit("sell", 99.0, 98.9, 0.5), "stop_limit", "sell", 98.8),
+            ("limit", lambda s: s.limit_sell(101.0, 0.5), "sell", 102.0),
+            ("limit", lambda s: s.limit_buy(99.0, 0.5), "buy", 98.0),
+            ("stop_limit", lambda s: s.stop_limit("sell", 99.0, 98.9, 0.5), "sell", 98.8),
         ]
-        for place, type_, side, new_price in cases:
+        for type_, place, side, new_price in cases:
             with self.subTest(type=type_, side=side):
                 fake, errors = self._strategy_orders(
-                    place, lambda s, oid: s.modify_order(oid, new_price, 0.4))
+                    place, lambda s, oid: s.modify_order(oid, new_price, 0.4), "bybit")
                 self.assertEqual(errors, [])
                 edits = [c for c in fake.calls if c[0] == "edit_order"]
                 self.assertEqual(len(edits), 1, fake.calls)
                 oid, sym, edit_type, edit_side, qty, price = edits[0][1]
                 self.assertEqual(oid, "1")
                 self.assertEqual(sym, "BTC/USDT")
-                self.assertEqual(edit_type, type_)
+                self.assertEqual(edit_type, "limit")
                 self.assertEqual(edit_side, side)
                 self.assertEqual(qty, 0.4)
                 self.assertEqual(price, new_price)
-                want = {"params": {"stopPrice": 99.0}} if type_ == "stop_limit" else {}
+                want = {"params": {"triggerPrice": 99.0}} if type_ == "stop_limit" else {}
                 self.assertEqual(edits[0][2], want)
 
     def test_strategy_modify_moves_the_trigger_of_a_stop_market(self):
         fake, errors = self._strategy_orders(
             lambda s: s.stop_market("sell", 99.0, 0.5),
-            lambda s, oid: s.modify_order(oid, 99.5, 0.4))
+            lambda s, oid: s.modify_order(oid, 99.5, 0.4), "bybit")
         self.assertEqual(errors, [])
         edits = [c for c in fake.calls if c[0] == "edit_order"]
         self.assertEqual(len(edits), 1, fake.calls)
-        self.assertEqual(edits[0][1], ("1", "BTC/USDT", "stop_market", "sell", 0.4, None))
-        self.assertEqual(edits[0][2]["params"], {"stopPrice": 99.5})
+        self.assertEqual(edits[0][1], ("1", "BTC/USDT", "market", "sell", 0.4, None))
+        self.assertEqual(edits[0][2]["params"], {"triggerPrice": 99.5})
 
     def test_strategy_cancel_names_the_orders_symbol(self):
         fake, errors = self._strategy_orders(
@@ -747,8 +747,8 @@ class CcxtBrokerTests(unittest.TestCase):
         self.assertEqual(errors, [])
         creates = [c for c in fake.calls if c[0] == "create_order"]
         self.assertEqual(len(creates), 1, fake.calls)
-        self.assertEqual(creates[0][1], ("BTC/USDT", "take_profit_market", "sell", 0.1, None))
-        self.assertEqual(without_client_id(creates[0][2]["params"]), {"stopPrice": 120.0})
+        self.assertEqual(creates[0][1], ("BTC/USDT", "market", "sell", 0.1, None))
+        self.assertEqual(without_client_id(creates[0][2]["params"]), {"takeProfitPrice": 120.0})
         self.assertEqual(events, [("ACCEPTED", "tp_market")])
 
     def test_strategy_take_profit_limit_reaches_exchange_and_is_accepted(self):
@@ -757,8 +757,8 @@ class CcxtBrokerTests(unittest.TestCase):
         self.assertEqual(errors, [])
         creates = [c for c in fake.calls if c[0] == "create_order"]
         self.assertEqual(len(creates), 1, fake.calls)
-        self.assertEqual(creates[0][1], ("BTC/USDT", "take_profit_limit", "sell", 0.1, 121.0))
-        self.assertEqual(without_client_id(creates[0][2]["params"]), {"stopPrice": 120.0})
+        self.assertEqual(creates[0][1], ("BTC/USDT", "limit", "sell", 0.1, 121.0))
+        self.assertEqual(without_client_id(creates[0][2]["params"]), {"takeProfitPrice": 120.0})
         self.assertEqual(events, [("ACCEPTED", "tp_limit")])
 
     def test_lrvx_order_type_values_are_engine_names(self):
@@ -886,7 +886,7 @@ class CcxtBrokerTests(unittest.TestCase):
 
         fake = FailCancel()
         errors = []
-        broker = CcxtBroker("binance", exchange=fake,
+        broker = CcxtBroker("bybit", exchange=fake,
                             on_error=lambda sym, e: errors.append((sym, e)))
 
         async def go():
@@ -914,9 +914,9 @@ class CcxtBrokerTests(unittest.TestCase):
         edits = [c for c in fake.calls if c[0] == "edit_order"]
         self.assertEqual(len(edits), 1, fake.calls)
         self.assertEqual(
-            edits[0][1], ("1", "BTC/USDT", "stop_limit", "sell", 0.4, 98.8),
+            edits[0][1], ("1", "BTC/USDT", "limit", "sell", 0.4, 98.8),
         )
-        self.assertEqual(edits[0][2]["params"], {"stopPrice": 99.0})
+        self.assertEqual(edits[0][2]["params"], {"triggerPrice": 99.0})
 
     def test_a_terminal_order_update_is_passed_to_the_runner(self):
         """The orders stream is where the broker learns an order is finished;
@@ -1538,23 +1538,28 @@ MARKETS = {
     "unnamed": {},
 }
 
-# order_type: (signal fields, ccxt method, its arguments, params of its own)
+# order_type: (signal fields, ccxt method, its arguments, params of its own), as
+# Binance has them on contracts and OKX everywhere
 PLACEMENTS = {
     "market": ({}, "create_market_sell_order", (SYM, 0.5), {}),
     "limit": (dict(price=101.0), "create_limit_sell_order", (SYM, 0.5, 101.0), {}),
     "stop_market": (dict(trigger_price=98.0), "create_order",
-                    (SYM, "stop_market", "sell", 0.5, None), {"stopPrice": 98.0}),
+                    (SYM, "market", "sell", 0.5, None), {"stopLossPrice": 98.0}),
     "stop_limit": (dict(trigger_price=98.0, price=97.5), "create_order",
-                   (SYM, "stop_limit", "sell", 0.5, 97.5), {"stopPrice": 98.0}),
+                   (SYM, "limit", "sell", 0.5, 97.5), {"stopLossPrice": 98.0}),
     "tp_market": (dict(trigger_price=120.0), "create_order",
-                  (SYM, "take_profit_market", "sell", 0.5, None), {"stopPrice": 120.0}),
+                  (SYM, "market", "sell", 0.5, None), {"takeProfitPrice": 120.0}),
     "tp_limit": (dict(trigger_price=120.0, price=121.0), "create_order",
-                 (SYM, "take_profit_limit", "sell", 0.5, 121.0), {"stopPrice": 120.0}),
+                 (SYM, "limit", "sell", 0.5, 121.0), {"takeProfitPrice": 120.0}),
     "trailing_stop": (dict(trailing_bps=100), "create_order",
-                      (SYM, "trailing_stop_market", "sell", 0.5, None), {"callbackRate": 1.0}),
+                      (SYM, "market", "sell", 0.5, None), {"trailingPercent": 1.0}),
     "close_position": ({}, "create_order", (SYM, "market", "sell", 0.5, None),
                        {"reduceOnly": True}),
 }
+# What order_params() gives where the exchange has a name of its own for it.
+GENERIC = {"stop_market": {"stopPrice": 98.0}, "stop_limit": {"stopPrice": 98.0},
+           "tp_market": {"stopPrice": 120.0}, "tp_limit": {"stopPrice": 120.0},
+           "trailing_stop": {"callbackRate": 1.0}}
 
 # What each flag adds to the params on its own.
 TIMES_IN_FORCE = {"gtc": {}, "ioc": {"timeInForce": "IOC"}, "fok": {"timeInForce": "FOK"},
@@ -1604,6 +1609,8 @@ class OrderFlagTests(unittest.TestCase):
                         want = {**own, **tif_params, **flag_params}
                         if market in ("spot", "margin"):
                             want.pop("reduceOnly", None)
+                            if order_type.startswith(("stop", "tp")):
+                                want["tdMode"] = "cash"
                         # Only the calls that have a signature of their own go
                         # without the argument when there is nothing to say.
                         given = {"params": want} if want or method == "create_order" else {}
@@ -1611,7 +1618,7 @@ class OrderFlagTests(unittest.TestCase):
                         signals.append(dict(fields, order_type=order_type, side="sell",
                                             quantity=0.5, time_in_force=tif,
                                             **dict.fromkeys(flags, True)))
-            calls, errors = self._send(signals, market=market)
+            calls, errors = self._send(signals, market=market, exchange_id="okx")
             self.assertEqual(errors, [])
             self.assertEqual(len(calls), len(cases))
             for (name, want), got in zip(cases, calls):
@@ -1680,7 +1687,7 @@ class OrderFlagTests(unittest.TestCase):
         calls, errors = self._send([dict(order_type="trailing_stop", side="sell", quantity=0.5,
                                          trailing_bps=100, trailing_offset=5.0)])
         self.assertEqual(errors, [])
-        self.assertEqual(calls[0][2], {"params": {"callbackRate": 1.0}})
+        self.assertEqual(calls[0][2], {"params": {"trailingPercent": 1.0}})
 
     def test_a_time_in_force_nobody_knows_is_refused_and_an_empty_one_is_gtc(self):
         order = dict(order_type="limit", side="sell", quantity=0.5, price=101.0)
@@ -1701,7 +1708,11 @@ class OrderFlagTests(unittest.TestCase):
                 with self.subTest(order_type=order_type, act=method):
                     calls, errors = self._send([
                         dict(fields, order_type=order_type, side="sell", quantity=0.5, order_id=7),
-                        dict(act, order_id=7)])
+                        dict(act, order_id=7)], exchange_id="okx")
+                    if (order_type, method) == ("trailing_stop", "edit_order"):
+                        self.assertEqual(len(calls), 1)
+                        self.assertIn("cannot be modified", str(errors[0][1]))
+                        continue
                     self.assertEqual(errors, [])
                     self.assertEqual([(c[0], c[1][:2]) for c in calls[1:]], [(method, ("1", SYM))])
 
@@ -1724,7 +1735,7 @@ class OrderFlagTests(unittest.TestCase):
         self.assertEqual(calls, [
             (method, args, {"params": {**own, "tdMode": "cross"}})
             for _, method, args, own in PLACEMENTS.values()])
-        self.assertEqual(seen, [(SYM, order_type, own)
+        self.assertEqual(seen, [(SYM, order_type, GENERIC.get(order_type, own))
                                 for order_type, (_, _, _, own) in PLACEMENTS.items()])
 
     def test_an_order_params_override_has_the_last_word(self):
@@ -1746,8 +1757,8 @@ class OrderFlagTests(unittest.TestCase):
              ("bybit", {"editOrder": True}))
 
     def _place_and_modify_each(self, returned, **where):
-        """The calls for an order of every type and a modify of each, when
-        order_params returns `returned`."""
+        """The calls and the errors for an order of every type and a modify of
+        each, when order_params returns `returned`."""
         class Returns(CcxtBroker):
             def order_params(self, ccxt_sym, sig):
                 return returned
@@ -1759,21 +1770,22 @@ class OrderFlagTests(unittest.TestCase):
                         dict(order_type="modify", order_id=order_id, new_price=99.0,
                              new_quantity=0.4)]
         calls, errors = self._send(signals, broker_class=Returns, **where)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(calls), len(signals))
+        errors = [str(error) for _, error in errors]
         if where["exchange_id"] != "bybit":
-            return calls
+            return calls, errors
         # Every placement has a clientOrderId there, and an edit has none.
         return [(method, args, given if method == "edit_order" else
                  {"params": without_client_id(given["params"], "bybit")})
-                for method, args, given in calls]
+                for method, args, given in calls], errors
 
     def test_an_order_params_override_that_returns_none_adds_nothing(self):
         for name, has in self.EDITS:
             with self.subTest(exchange=name):
                 where = dict(exchange_id=name, has=has)
-                self.assertEqual(self._place_and_modify_each(None, **where),
-                                 self._place_and_modify_each({}, **where))
+                calls, errors = self._place_and_modify_each(None, **where)
+                self.assertEqual((calls, errors), self._place_and_modify_each({}, **where))
+                self.assertLessEqual({"create_limit_sell_order", "edit_order"},
+                                     {method for method, *_ in calls})
 
     def test_the_dict_an_order_params_override_returns_is_not_written_into(self):
         class WritesIntoParams(FakeCcxtExchange):
@@ -1787,12 +1799,17 @@ class OrderFlagTests(unittest.TestCase):
 
         for name, has in self.EDITS:
             with self.subTest(exchange=name):
-                always = {"tdMode": "cross"}
-                calls = self._place_and_modify_each(
+                # A trigger and a distance in words that ccxt does not know, so
+                # that every order goes out as it is.
+                trigger = ({"type": "EXCHANGE STOP", "price": "95"} if name == "bitfinex"
+                           else {"stop_price": 95.0})
+                own = {"tdMode": "cross", "trailing_delta": 5.0, **trigger}
+                always = dict(own)
+                calls, errors = self._place_and_modify_each(
                     always, exchange_id=name, has=has, exchange_class=WritesIntoParams)
-                self.assertEqual(always, {"tdMode": "cross"})
+                self.assertEqual((always, errors), (own, []))
                 self.assertEqual([c[2] for c in calls if c[0] != "edit_order"],
-                                 [{"params": {"tdMode": "cross"}}] * len(PLACEMENTS))
+                                 [{"params": own}] * len(PLACEMENTS))
                 self.assertNotIn("ofAnOrderBefore", str(calls))
 
     # ── flags of an edited order ─────────────────────────────────────
@@ -1959,18 +1976,21 @@ class OrderFlagTests(unittest.TestCase):
                     self.assertEqual(edit[2], {"params": params})
 
     def test_the_flags_of_a_trigger_order_go_beside_its_trigger(self):
-        cases = [(dict(order_type="stop_market", trigger_price=95.0), 96.0),
-                 (dict(order_type="tp_market", trigger_price=95.0), 96.0),
-                 (dict(order_type="stop_limit", trigger_price=95.0, price=94.0), 95.0),
-                 (dict(order_type="tp_limit", trigger_price=95.0, price=94.0), 95.0)]
-        for fields, trigger in cases:
-            for exchange_id, edit_order, flags in (
-                    ("htx", "emulated", {"reduceOnly": True}), ("binance", True, {})):
+        cases = [(dict(order_type="stop_market", trigger_price=95.0), "stopLossPrice", 96.0),
+                 (dict(order_type="tp_market", trigger_price=95.0), "takeProfitPrice", 96.0),
+                 (dict(order_type="stop_limit", trigger_price=95.0, price=94.0),
+                  "stopLossPrice", 95.0),
+                 (dict(order_type="tp_limit", trigger_price=95.0, price=94.0),
+                  "takeProfitPrice", 95.0)]
+        for fields, name, trigger in cases:
+            for exchange_id, edit_order, want in (
+                    ("aster", "emulated", {name: trigger, "reduceOnly": True}),
+                    ("bybit", True, {"triggerPrice": trigger})):
                 with self.subTest(order=fields["order_type"], exchange=exchange_id):
                     (edit,) = self._edits(dict(fields, side="sell", quantity=0.5, reduce_only=True),
                                           new_price=96.0, exchange_id=exchange_id,
                                           has={"editOrder": edit_order})
-                    self.assertEqual(edit[2], {"params": {"stopPrice": trigger, **flags}})
+                    self.assertEqual(edit[2], {"params": want})
 
     def test_every_edit_of_an_order_repeats_its_flags(self):
         edits = self._edits(dict(reduce_only=True, post_only=True), times=3,

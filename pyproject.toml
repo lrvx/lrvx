@@ -53,7 +53,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-ccxt = ["ccxt[pro]>=4.0"]
+ccxt = ["ccxt[pro]>=4.4.100"]
 mlflow = ["mlflow>=2.0"]
 
 [project.urls]
