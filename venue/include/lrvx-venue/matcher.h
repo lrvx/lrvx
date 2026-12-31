@@ -11,6 +11,7 @@
 #include "lrvx-venue/event_sink.h"
 #include "lrvx-venue/messages.h"
 #include "lrvx/book/resting_order.h"
+#include "lrvx/util/base/scale_check.h"
 
 #include <algorithm>
 #include <functional>
@@ -862,13 +863,23 @@ class Matcher
       // and counted, and pulled below once it is all the level has left. The
       // aggressor's own limit bounds what it takes from the level's other
       // accounts together, since each of those fills moves its position the same
-      // way; a print against an order of its own moves none. The limits are asked
-      // about all the aggressor still wants: asked about one participant's size
-      // they would answer with that size, and the smallest order on the level
-      // would become the bound.
+      // way; a print against an order of its own moves none. Every limit is asked
+      // about the whole level, or the whole order when that is more: no account
+      // has more to trade here, so an answer below the question is a limit, and
+      // not the size of one order, which its account's next one would be cut to.
       const auto own = [&](size_t i)
       { return level[i].accountId == order.accountId; };
       int64_t takerRoom = leaves.raw();
+      Quantity asked = leaves;
+      if (onFillLimit_)
+      {
+        int64_t displayed = 0;
+        for (const RestingOrder& m : level)
+        {
+          displayed += m.leaves.raw();
+        }
+        asked = Quantity::fromRaw(std::max(displayed, leaves.raw()));
+      }
       bool makerLimited = false;
       allocable.assign(level.size(), 0);
       makerRoom.assign(level.size(), 0);
@@ -895,7 +906,6 @@ class Matcher
         }
         else if (onFillLimit_)
         {
-          const Quantity asked = Quantity::fromRaw(std::max(sz, leaves.raw()));
           const FillLimit lim = onFillLimit_(level[i], order, asked);
           makerLimited = makerLimited || lim.makerQty < asked;
           makerRoom[i] = lim.makerQty.raw();
@@ -968,7 +978,7 @@ class Matcher
         {
           if (allocable[i] > 0 && takesPart(i))
           {
-            add(i, static_cast<int64_t>(static_cast<__int128>(give) * allocable[i] / of));
+            add(i, mulDivI64(give, allocable[i], of));
           }
         }
         for (size_t i = 0; i < level.size() && left > 0; ++i)
@@ -989,7 +999,7 @@ class Matcher
               { return !own(i); });
         if (totOwn > 0)
         {
-          share(static_cast<int64_t>(static_cast<__int128>(takerRoom) * totOwn / totOthers), totOwn,
+          share(mulDivI64(takerRoom, totOwn, totOthers), totOwn,
                 own);
         }
       }

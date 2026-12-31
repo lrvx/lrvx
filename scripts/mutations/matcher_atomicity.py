@@ -554,19 +554,17 @@ MUTATIONS: list[Mutation] = [
   rejectHoldsFor(q.askId);
   if (auto ro = book_.cancel(q.bidId))
   {
-    const uint64_t acct = ownerOf(q.bidId);
     releaseReservation(q.bidId);
     forgetOrder(q.bidId);
-    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
   if (auto ro = book_.cancel(q.askId))
   {
-    const uint64_t acct = ownerOf(q.askId);
     releaseReservation(q.askId);
     forgetOrder(q.askId);
-    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }""",
         new="""  // What the quote asks for, read off it once: the bid leg, then the ask
   // leg, each carrying every field the quote carried (engine::QuoteLegs).
@@ -585,19 +583,17 @@ MUTATIONS: list[Mutation] = [
   rejectHoldsFor(q.askId);
   if (auto ro = book_.cancel(q.bidId))
   {
-    const uint64_t acct = ownerOf(q.bidId);
     releaseReservation(q.bidId);
     forgetOrder(q.bidId);
-    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
   if (auto ro = book_.cancel(q.askId))
   {
-    const uint64_t acct = ownerOf(q.askId);
     releaseReservation(q.askId);
     forgetOrder(q.askId);
-    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
   if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
   {
