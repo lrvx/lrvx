@@ -474,6 +474,52 @@ TEST_F(SessionNumbersFile, AfterACleanStopALogonThatStartsFromOneHasToSaySo)
   EXPECT_EQ(venue.state(), past.state);
 }
 
+TEST_F(SessionNumbersFile, ARefusedLogonLeavesNoSessionBehind)
+{
+  const Past past = tradeAndStop(dir);
+  dir.put(withoutNumbers(past.files));  // as after a crash
+  for (int run = 0; run < 2; ++run)
+  {
+    SCOPED_TRACE("run " + std::to_string(run));
+    ShardVenue<> venue(dir);
+    CapturedStderr quiet;
+    venue.start();
+    EXPECT_EQ(venue.sidecar->restored(), run == 1);
+    ASSERT_NO_FATAL_FAILURE(expectOldNumbersRefused(venue, past.next));
+    venue.stop();
+    ASSERT_TRUE(hasNumbers(dir));
+  }
+}
+
+// The log is not kept, so the client has to see that something is missing: the
+// number behind the answer to its Logon is never used.
+TEST_F(SessionNumbersFile, ReportsNobodyCameForLeaveAGapInWhicheverRunTheClientReturns)
+{
+  {
+    ShardVenue<> venue(dir);
+    venue.start();
+    venue.submit(limit(1, Side::BUY, 99.0, 1.0, kAccount));
+    venue.stop();
+  }
+  for (int run = 0; run < 2; ++run)
+  {
+    ShardVenue<> venue(dir);
+    venue.start();
+    EXPECT_TRUE(venue.sidecar->restored());
+    venue.stop();
+  }
+  ShardVenue<> venue(dir);
+  venue.start();
+  ShardVenue<>::Peer client;
+  ASSERT_TRUE(client.connectTo(venue.port()));
+  client.logonWithReset();
+  expectReply(client.read(), 1);
+  client.order(2, Side::BUY, "99", "1");
+  const FixMessage accepted = client.read();
+  EXPECT_EQ(accepted.orderId(), 2u);
+  EXPECT_EQ(accepted.seq(), 3u);
+}
+
 // ---- after a crash ----
 
 // Every state the files go through in two runs, the second one after a clean
@@ -583,6 +629,39 @@ TEST_F(SessionNumbersFile, OldNumbersAreRefusedWhereverTheCrashFalls)
   EXPECT_GE(states.size(), 12u) << "commands are missing from the files";
 }
 
+// Protocols other than FIX get no refusal but numbers that are plainly not the
+// old ones.
+TEST_F(SessionNumbersFile, AJournalGivenUpFromTheFirstRecordIsNoNewVenue)
+{
+  uint64_t given = 0;
+  {
+    ShardVenue<> venue(dir);
+    venue.start();
+    EXPECT_EQ(venue.registry.lastSeq(kAccount), 0u) << "this one is new";
+    venue.submit(limit(1, Side::BUY, 99.0, 1.0, kAccount));
+    venue.submit(limit(2, Side::BUY, 99.0, 1.0, kAccount));
+    given = venue.registry.lastSeq(kAccount);
+    ASSERT_GE(given, 2u);
+  }
+  dir.write("shard", flipped(dir.read("shard"), Journal::kHeaderSize + 4));
+  ShardVenue<> venue(dir);
+  venue.shard().allowDamagedHistory(true);
+  CapturedStderr captured;
+  venue.start();
+  EXPECT_TRUE(aLineHas(captured.take(), {"WARN", "141=Y"}));
+  EXPECT_GT(venue.registry.lastSeq(kAccount), given + 1'000'000);
+}
+
+TEST_F(SessionNumbersFile, NumbersBeginBehindTheJournalWhenTheClockWasSetBack)
+{
+  const int64_t ahead = wallClockNs() + int64_t{3600} * 1'000'000'000;
+  dir.write("shard", recordBytes(dir, order(1), ahead));
+  ShardVenue<> venue(dir);
+  CapturedStderr quiet;
+  venue.start();
+  EXPECT_GE(venue.registry.lastSeq(kAccount), static_cast<uint64_t>(ahead) / 1000);
+}
+
 // ---- the file belongs to one stop ----
 
 TEST_F(SessionNumbersFile, AFileThatCannotBeDeletedIsNotUsed)
@@ -616,6 +695,23 @@ TEST_F(SessionNumbersFile, AFileThatCannotBeDeletedIsNotUsed)
     client.order(21, Side::BUY, "96", "1");
     client.read(1);
   }
+  expectNotUsed(dir, past.next);
+}
+
+// A power failure could bring it back when the run has moved past it.
+TEST_F(SessionNumbersFile, AFileWhoseDeletionMayNotLastIsNotUsed)
+{
+  LRVX_SKIP_WITHOUT_POSIX_FILES();
+  const Past past = tradeAndStop(dir);
+  const SyncWatch watch(
+      [&](int fd)
+      {
+        struct stat st
+        {
+        };
+        ::fstat(fd, &st);
+        return !S_ISDIR(st.st_mode) || hasNumbers(dir);
+      });
   expectNotUsed(dir, past.next);
 }
 
@@ -674,6 +770,20 @@ TEST_F(SessionNumbersFile, AFileOfTheOldFormatIsDeletedAndNotUsed)
   EXPECT_FALSE(venue.sidecar->restored());
   EXPECT_FALSE(hasNumbers(dir));
   expectOldNumbersRefused(venue, past.next);
+}
+
+// Whole and of this journal, only its first bytes name another format.
+TEST_F(SessionNumbersFile, AFileOfALaterFormatIsNotUsed)
+{
+  const Past past = tradeAndStop(dir);
+  std::string later = past.files.at(kNumbers);
+  later[3] = static_cast<char>(later[3] + 1);
+  const size_t covered = later.size() - sizeof(uint32_t);
+  const uint32_t crc =
+      util::Crc32::compute(reinterpret_cast<const uint8_t*>(later.data()), covered);
+  std::memcpy(later.data() + covered, &crc, sizeof crc);
+  dir.write(kNumbers, later);
+  expectNotUsed(dir, past.next);
 }
 
 TEST_F(SessionNumbersFile, AJournalThatLostRecordsDoesNotMatch)
@@ -856,6 +966,7 @@ void expectNoFile(JournalDir& dir, Trouble&& trouble, bool stderrWorks = true)
     }
   }
   EXPECT_FALSE(std::filesystem::is_regular_file(dir.path(kNumbers)));
+  EXPECT_FALSE(std::filesystem::exists(dir.path(kNumbers) + ".tmp"));
 
   ShardVenue<> venue(dir);
   CapturedStderr quiet;
@@ -1237,6 +1348,96 @@ TEST_F(NumbersOfSeveralShards, NoFileWhenOneShardHasFailed)
   }
 }
 
+TEST_F(NumbersOfSeveralShards, NoFileWhenAClientWasConnectedAtAnyOfTheStops)
+{
+  uint64_t next = 0;
+  {
+    Shards venue(dir, {1, 2});
+    venue.startShards();
+    venue.openGateways();
+    Shards::Peer client;
+    ASSERT_TRUE(client.connectTo(venue.port()));
+    client.logonWithReset();
+    expectReply(client.read(), 1);
+    next = client.next;
+    venue[1].stop();
+    venue.stopGateways();
+    CapturedStderr captured;
+    venue[2].stop();
+    EXPECT_TRUE(aLineHas(captured.take(), {"WARN", "connect"}));
+  }
+  EXPECT_FALSE(hasNumbers(dir));
+  Shards venue(dir, {1, 2});
+  venue.startShards();
+  EXPECT_FALSE(venue.sidecar.restored());
+  venue.openGateways();
+  expectOldNumbersRefused(venue, next);
+}
+
+TEST_F(NumbersOfSeveralShards, TheFileIsGoneOnceTheFirstShardServes)
+{
+  Past past;
+  {
+    Shards venue(dir, {1, 2});
+    past = tradeOn(venue, {1, 2});
+    venue.stop();
+  }
+  ASSERT_TRUE(hasNumbers(dir));
+  {
+    Shards venue(dir, {1, 2});
+    venue[2].start();
+    EXPECT_FALSE(hasNumbers(dir));
+  }  // a crash before the other one has started
+  Shards venue(dir, {1, 2});
+  CapturedStderr quiet;
+  venue.startShards();
+  EXPECT_FALSE(venue.sidecar.restored());
+  venue.openGateways();
+  expectOldNumbersRefused(venue, past.next);
+}
+
+TEST_F(NumbersOfSeveralShards, AShardIsNotFollowedAnyMoreOnceOneHasStarted)
+{
+  Shards venue(dir, {1, 2});
+  venue[1].start();
+  venue::SymbolConfig config = journalConfig();
+  config.id = 3;
+  Shards::Shard late(config, dir.path("part3"), HookedBook{}, Journal::Sync::Off, dir.clock());
+  EXPECT_THROW(venue.sidecar.follow(late), std::logic_error);
+}
+
+// What is left of the journals ends exactly where the numbers were written.
+TEST_F(NumbersOfSeveralShards, AreNotUsedWhenAnyShardGaveUpHistory)
+{
+  uint64_t next = 0;
+  {
+    Shards venue(dir, {1, 2});
+    next = tradeOn(venue, {1, 2}).next;
+    venue.stop();
+  }
+  const FileSet files = dir.files();
+  for (const SymbolId damaged : {SymbolId{1}, SymbolId{2}})
+  {
+    SCOPED_TRACE("shard " + std::to_string(damaged));
+    dir.put(files);
+    const std::string name = "part" + std::to_string(damaged);
+    const std::string more = recordBytes(dir, InboundCommand{TimeTick{damaged}}, dir.nextTs());
+    dir.write(name, files.at(name) + flipped(more, Journal::kHeaderSize + 1) + more);
+    Shards venue(dir, {1, 2});
+    venue[1].allowDamagedHistory(true);
+    venue[2].allowDamagedHistory(true);
+    CapturedStderr captured;
+    venue.startShards();
+    const std::string err = captured.take();
+    ASSERT_TRUE(venue[damaged].historyDropped()) << err;
+    EXPECT_FALSE(venue.sidecar.restored());
+    EXPECT_TRUE(aLineHas(err, {"WARN", ".fixsessions"})) << "stderr: " << err;
+    EXPECT_FALSE(hasNumbers(dir));
+    venue.openGateways();
+    ASSERT_NO_FATAL_FAILURE(expectOldNumbersRefused(venue, next));
+  }
+}
+
 TEST_F(NumbersOfSeveralShards, AShardMoreOrLessThanAtTheStopDoesNotMatch)
 {
   uint64_t next = 0;
@@ -1325,9 +1526,12 @@ TEST(SessionNumbersBytes, DependOnTheStateAloneNotOnTheOrderThingsWereAdded)
         client.read(1);
       }
     }
-    for (const SymbolId symbol : {SymbolId{1}, SymbolId{2}, SymbolId{3}})
+    // Every account has reports nobody has come for.
+    for (uint64_t account = 1; account <= accounts.size(); ++account)
     {
-      venue.rest(symbol, symbol);
+      EXPECT_TRUE(waitFor([&]
+                          { return !isConnected(venue.registry, account); }));
+      venue.rest(1 + account % 3, account, account);
     }
     venue.stop();
     EXPECT_TRUE(hasNumbers(dir));
@@ -1338,6 +1542,86 @@ TEST(SessionNumbersBytes, DependOnTheStateAloneNotOnTheOrderThingsWereAdded)
   ASSERT_EQ(withoutNumbers(one.second), withoutNumbers(other.second)) << "not the same state";
   EXPECT_FALSE(one.first.empty());
   EXPECT_EQ(one.first, other.first);
+}
+
+// ---- where the numbers of a stream begin ----
+
+namespace
+{
+
+// The number of the order each kept report is about, by its own number.
+std::vector<std::pair<uint64_t, OrderId>> keptIn(SessionRegistry& registry, uint64_t account)
+{
+  std::vector<std::pair<uint64_t, OrderId>> all;
+  for (const SessionRegistry::Logged& l : registry.logSlice(account, 0))
+  {
+    all.emplace_back(l.seq, std::get<OrderExecuted>(l.event).id);
+  }
+  return all;
+}
+using Kept = std::vector<std::pair<uint64_t, OrderId>>;
+
+std::shared_ptr<SessionWriter> connect(SessionRegistry& registry, uint64_t account)
+{
+  return registry.attach(account, sbeEncoder(), [](const uint8_t*, size_t)
+                         { return true; }, [] {});
+}
+
+}  // namespace
+
+TEST(StartOfTheNumbers, MovesWhatIsKeptAndAppliesToStreamsToCome)
+{
+  SessionRegistry registry;
+  registry.expect({1}, sbeEncoder());
+  registry.route(fillOf(1, 11));
+  registry.route(fillOf(1, 12));
+  registry.startAfter(1000);
+  EXPECT_EQ(registry.lastSeq(1), 1002u);
+  EXPECT_EQ(keptIn(registry, 1), (Kept{{1001, 11}, {1002, 12}}));
+  // The number it begins after replaces the first one, it is not added to it.
+  registry.startAfter(3000);
+  EXPECT_EQ(keptIn(registry, 1), (Kept{{3001, 11}, {3002, 12}}));
+
+  registry.expect({2}, sbeEncoder());
+  registry.route(fillOf(2, 21));
+  EXPECT_EQ(keptIn(registry, 2), (Kept{{3001, 21}}));
+  registry.startAfter(5000);
+  EXPECT_EQ(keptIn(registry, 2), (Kept{{5001, 21}}));
+}
+
+TEST(StartOfTheNumbers, DoesNotMoveUnderAConnection)
+{
+  SessionRegistry registry;
+  const auto writer = connect(registry, 1);
+  registry.route(fillOf(1, 11));
+  registry.startAfter(1000);
+  EXPECT_EQ(keptIn(registry, 1), (Kept{{1, 11}}));
+  registry.route(fillOf(1, 12));
+  EXPECT_EQ(registry.lastSeq(1), 2u);
+  registry.detach(writer);
+  writer->stop();
+}
+
+// A run that began anew stops cleanly: accounts it had no number for begin
+// behind the same one in the next run.
+TEST(StartOfTheNumbers, IsKeptForAccountsWithoutANumber)
+{
+  std::vector<uint8_t> starts;
+  std::vector<uint8_t> numbers;
+  {
+    SessionRegistry registry;
+    registry.startAfter(1000);
+    registry.expect({1}, sbeEncoder());
+    registry.route(fillOf(1, 11));
+    registry.serializeStarts(starts);
+    registry.serializeSeqs(numbers);
+  }
+  SessionRegistry registry;
+  ASSERT_EQ(registry.restoreStarts(starts.data(), starts.size()), starts.size());
+  ASSERT_EQ(registry.restoreSeqs(numbers.data(), numbers.size()), numbers.size());
+  EXPECT_EQ(registry.lastSeq(1), 1001u);
+  registry.expect({2}, sbeEncoder());
+  EXPECT_EQ(registry.lastSeq(2), 1000u);
 }
 
 // ---- what must not change ----

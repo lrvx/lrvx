@@ -145,6 +145,66 @@ TEST_P(ShardHooks, ACheckpointRightBeforeTheStopDoesNotHideTheLastRecord)
   EXPECT_EQ(second.recovered, first.stopped);
 }
 
+// The files that follow a journal ask for this in their hook.
+TEST_P(ShardHooks, AStartKnowsWhetherItGaveUpHistory)
+{
+  int64_t first = 0;
+  int64_t second = 0;
+  {
+    ShardOn<> shard(dir, kSync, ownThreads());
+    shard->start();
+    ASSERT_TRUE(shard.send(order(1)));
+    first = dir.nextTs();
+    ASSERT_TRUE(shard->checkpointNow());
+    ASSERT_TRUE(shard.send(order(2)));
+    ASSERT_TRUE(shard.send(order(3)));
+    second = dir.nextTs();
+    ASSERT_TRUE(shard->checkpointNow());
+    ASSERT_TRUE(shard.send(order(4)));
+    ASSERT_TRUE(shard.send(order(5)));
+    shard->stop();
+  }
+  const FileSet whole = dir.files();
+  const std::string earlier = JournalDir::segmentName(first);
+  const std::string live = JournalDir::segmentName(second);
+  ASSERT_EQ(whole.count(earlier), 1u);
+  ASSERT_EQ(whole.count(live), 1u);
+  // Without the newest snapshot both segments are replayed.
+  FileSet fromTheEarlier = whole;
+  fromTheEarlier.erase(JournalDir::snapshotName(second));
+
+  const auto gaveUp = [&](FileSet files, const std::string& name, const std::string& bytes)
+  {
+    files[name] = bytes;
+    if (bytes.empty())
+    {
+      files.erase(name);
+    }
+    dir.put(files);
+    ShardOn<> shard(dir, kSync, ownThreads());
+    shard->allowDamagedHistory(true);
+    std::vector<bool> told;
+    shard->onRecovered([&](int64_t)
+                       { told.push_back(shard->historyDropped()); });
+    CapturedStderr quiet;
+    shard->start();
+    return told;
+  };
+  const size_t inTheFirstRecord = Journal::kHeaderSize + 4;
+  const std::vector<bool> yes{true};
+  const std::vector<bool> no{false};
+  const std::string& liveBytes = whole.at(live);
+  const std::string& earlierBytes = whole.at(earlier);
+  EXPECT_EQ(gaveUp(whole, live, liveBytes), no);
+  EXPECT_EQ(gaveUp(fromTheEarlier, live, liveBytes), no);
+  EXPECT_EQ(gaveUp(whole, live, liveBytes.substr(0, liveBytes.size() - 3)), no)
+      << "the last write of a crash, which nobody was told about";
+  EXPECT_EQ(gaveUp(whole, live, flipped(liveBytes, inTheFirstRecord)), yes);
+  EXPECT_EQ(gaveUp(fromTheEarlier, earlier, flipped(earlierBytes, inTheFirstRecord)), yes);
+  EXPECT_EQ(gaveUp(fromTheEarlier, earlier, earlierBytes.substr(0, earlierBytes.size() - 3)), yes);
+  EXPECT_EQ(gaveUp(fromTheEarlier, earlier, ""), yes) << "the segment is missing";
+}
+
 TEST_P(ShardHooks, RecoveryIsOverAndNothingIsServedYetWhenItIsReported)
 {
   uint64_t state = 0;

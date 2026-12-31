@@ -22,10 +22,13 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -118,6 +121,23 @@ TYPED_TEST(ReportsBeforeLogon, AGatewayWithoutARegistryAnswersThroughItsResponde
   EXPECT_EQ(accounts, (std::vector<uint64_t>{kOther, kAccount}));
 }
 
+TYPED_TEST(ReportsBeforeLogon, WithoutAnEncoderForRefusalsTheyGoOutWithoutTheText)
+{
+  SessionRegistry registry;
+  typename TestFixture::Gateway gw(fixDecoder());
+  gw.setAccounts({kAccount});
+  int encoded = 0;
+  gw.setDelivery(&registry, [&, enc = fixEncoder()](const OutboundEvent& e, uint64_t seq,
+                                                    int64_t ts, std::vector<uint8_t>& out)
+                 { ++encoded; return enc(e, seq, ts, out); });
+  gw.setRejectEncoder({});
+  EXPECT_NO_THROW(registry.send(
+      kAccount, OutboundEvent{OrderRejected{3, kJournalSymbol, RejectReason::RateLimited, kAccount}},
+      "try again in 10 ms"));
+  EXPECT_EQ(encoded, 1);
+  EXPECT_EQ(registry.lastSeq(kAccount), 1u);
+}
+
 TYPED_TEST(ReportsBeforeLogon, AGatewayDoesNotAnnounceAccountZero)
 {
   SessionRegistry registry;
@@ -172,6 +192,60 @@ TEST(ExpectedAccounts, ALiveConnectionKeepsItsEncoder)
   EXPECT_EQ(announced, 0);
   registry.detach(kAccount, writer);
   writer->stop();
+}
+
+TEST(ExpectedAccounts, AnEncoderForRefusalsInPlaceIsNotReplaced)
+{
+  int live = 0;
+  int announced = 0;
+  int calls = 0;
+  const auto counting = [](int& n)
+  {
+    return [&n](const OutboundEvent&, std::string_view, uint64_t, int64_t, std::vector<uint8_t>& out)
+    {
+      ++n;
+      out.assign(1, 0);
+      return true;
+    };
+  };
+  SessionRegistry registry;
+  const auto writer = registry.attach(
+      kAccount, countingEncoder(calls), [](const uint8_t*, size_t)
+      { return true; }, [] {}, {}, counting(live));
+  registry.expect({kAccount}, countingEncoder(calls), counting(announced));
+  registry.send(kAccount, fillOf(kAccount, 1), "a refusal with text");
+  EXPECT_EQ(live, 1);
+  EXPECT_EQ(announced, 0);
+  EXPECT_EQ(calls, 0);
+  registry.detach(kAccount, writer);
+  writer->stop();
+}
+
+// The next connection may speak another protocol than the one before.
+TEST(ExpectedAccounts, AnEncoderForRefusalsLeavesWithItsConnection)
+{
+  int withText = 0;
+  int plain = 0;
+  const auto counting = [&](const OutboundEvent&, std::string_view, uint64_t, int64_t,
+                            std::vector<uint8_t>& out)
+  {
+    ++withText;
+    out.assign(1, 0);
+    return true;
+  };
+  const auto write = [](const uint8_t*, size_t)
+  { return true; };
+  SessionRegistry registry;
+  const auto first =
+      registry.attach(kAccount, countingEncoder(plain), write, [] {}, {}, counting);
+  registry.detach(kAccount, first);
+  first->stop();
+  const auto second = registry.attach(kAccount, countingEncoder(plain), write, [] {});
+  registry.send(kAccount, fillOf(kAccount, 1), "a refusal with text");
+  EXPECT_EQ(withText, 0);
+  EXPECT_EQ(plain, 1);
+  registry.detach(kAccount, second);
+  second->stop();
 }
 
 TEST(ExpectedAccounts, AnSbeClientRecoversWhatFiredBeforeItConnected)
@@ -330,6 +404,65 @@ TYPED_TEST(ReportsBeforeLogon, AResetSendsWhatTheClientSawMissingAndNeverAskedFo
   expectReply(client.read(), 1);
   expectNewFills(client.read(2), 2, {1, 2});
   expectNothingMore(client, 4);
+}
+
+TYPED_TEST(ReportsBeforeLogon, AReportThatFollowedALogonIsNotSentAgainAtTheNextReset)
+{
+  Perimeter venue;
+  const int port = venue.template openFix<TypeParam>({kAccount});
+  venue.fill(kAccount, 1, 3);
+  typename TestFixture::Peer client;
+  ASSERT_TRUE(client.connectTo(port));
+  client.logonWithReset();
+  expectReply(client.read(), 1);
+  expectNewFills(client.read(3), 2, {1, 2, 3});
+  ASSERT_NO_FATAL_FAILURE(disconnect(venue, client, kAccount));
+
+  client.next = 1;
+  ASSERT_TRUE(client.connectTo(port));
+  client.logonWithReset();
+  expectReply(client.read(), 1);
+  expectNothingMore(client, 2);
+}
+
+TYPED_TEST(ReportsBeforeLogon, AResetSendsWhatAResendOfAPartLeftOut)
+{
+  Perimeter venue;
+  const int port = venue.template openFix<TypeParam>({kAccount});
+  typename TestFixture::Peer client;
+  ASSERT_TRUE(client.connectTo(port));
+  client.logonWithReset();
+  client.read();
+  ASSERT_NO_FATAL_FAILURE(disconnect(venue, client, kAccount));
+
+  venue.fill(kAccount, 1, 4);
+  ASSERT_TRUE(client.connectTo(port));
+  client.logon();
+  expectReply(client.read(), 6);
+  client.resendRequest(3, 4);
+  expectRepeatedFills(client.read(2), 3, {2, 3});
+  expectNothingMore(client, 7);
+  ASSERT_NO_FATAL_FAILURE(disconnect(venue, client, kAccount));
+
+  client.next = 1;
+  ASSERT_TRUE(client.connectTo(port));
+  client.logonWithReset();
+  expectReply(client.read(), 1);
+  expectNewFills(client.read(2), 2, {1, 4});
+  expectNothingMore(client, 4);
+}
+
+// 141=Y with another number than 1: the client goes on from there.
+TYPED_TEST(ReportsBeforeLogon, AResetTakesTheNumberTheClientGivesIt)
+{
+  Perimeter venue;
+  const int port = venue.template openFix<TypeParam>({kAccount});
+  typename TestFixture::Peer client;
+  client.next = 50;
+  ASSERT_TRUE(client.connectTo(port));
+  client.logonWithReset();
+  expectReply(client.read(), 1);
+  expectNothingMore(client, 2);
 }
 
 TYPED_TEST(ReportsBeforeLogon, AFillBetweenACrashAndTheLogonReachesTheClient)
@@ -498,6 +631,28 @@ TYPED_TEST(ReportsBeforeLogon, ReportsTheLogCouldNotKeepLeaveAGapTheClientSees)
   expectNothingMore(client, 7);
 }
 
+TYPED_TEST(ReportsBeforeLogon, TheGapForLostReportsIsShownOnce)
+{
+  DeliveryConfig delivery;
+  delivery.resendLogCapacity = 4;
+  Perimeter venue(delivery);
+  const int port = venue.template openFix<TypeParam>({kAccount});
+  venue.fill(kAccount, 1, 6);
+  typename TestFixture::Peer client;
+  ASSERT_TRUE(client.connectTo(port));
+  client.logonWithReset();
+  expectReply(client.read(), 1);
+  expectNewFills(client.read(4), 3, {3, 4, 5, 6});
+  ASSERT_NO_FATAL_FAILURE(disconnect(venue, client, kAccount));
+
+  client.next = 1;
+  ASSERT_TRUE(client.connectTo(port));
+  client.logonWithReset();
+  expectReply(client.read(), 1);
+  venue.fill(kAccount, 7);
+  expectNewFills(client.read(1), 2, {7});
+}
+
 TYPED_TEST(ReportsBeforeLogon, ALogThatDroppedOnlyWhatWasSentLeavesNoGap)
 {
   DeliveryConfig delivery;
@@ -560,6 +715,283 @@ TYPED_TEST(ReportsBeforeLogon, NothingIsSentToAReturningClientBeforeItsLogonIsAn
   expectRepeatedFills(client.read(3), 2, {1, 2, 3});
   venue.fill(kAccount, 4);
   expectNewFills(client.read(1), 6, {4});
+}
+
+// ---- a connection that breaks or is replaced ----
+
+// A connection in front of its Logon, as a gateway makes it for FIX. A frame is
+// its number and the order it is about, 0 for the answer to the Logon.
+class Link
+{
+ public:
+  using Frame = std::pair<uint64_t, uint64_t>;
+
+  explicit Link(SessionRegistry& registry, bool held = true) : registry_(registry)
+  {
+    writer = registry_.attach(
+        kAccount,
+        [](const OutboundEvent& e, uint64_t seq, int64_t, std::vector<uint8_t>& out)
+        {
+          out = {static_cast<uint8_t>(seq), static_cast<uint8_t>(std::get<OrderExecuted>(e).id)};
+          return true;
+        },
+        [this](const uint8_t* p, size_t)
+        {
+          got_.emplace_back(p[0], p[1]);
+          return true;
+        },
+        [] {}, {}, {}, held);
+  }
+  ~Link() { end(); }
+
+  bool logOnWithReset()
+  {
+    return registry_.logOn(writer, true, [](uint64_t seq, int64_t)
+                           { return std::vector<uint8_t>{static_cast<uint8_t>(seq), 0}; });
+  }
+  // From here on it takes nothing; its gateway has not noticed yet.
+  void breaks() { writer->kill(); }
+
+  // Everything that was written to it, once it is over.
+  std::vector<Frame> end()
+  {
+    registry_.detach(writer);
+    writer->stop();
+    return got_;
+  }
+
+  std::shared_ptr<SessionWriter> writer;
+
+ private:
+  SessionRegistry& registry_;
+  std::vector<Frame> got_;
+};
+using Written = std::vector<Link::Frame>;
+
+class BrokenConnection : public ::testing::Test
+{
+ public:
+  void fill(OrderId first, OrderId last)
+  {
+    for (OrderId id = first; id <= last; ++id)
+    {
+      registry.route(fillOf(kAccount, id));
+    }
+  }
+  // What the next connection gets behind the answer to a Logon with reset.
+  Written afterTheNextLogon()
+  {
+    Link next(registry);
+    EXPECT_TRUE(next.logOnWithReset());
+    return next.end();
+  }
+
+  SessionRegistry registry{DeliveryConfig{.resendLogCapacity = 4}};
+};
+
+TEST_F(BrokenConnection, WhatItWasNoLongerSentGoesToTheNextOne)
+{
+  {
+    Link link(registry);
+    link.logOnWithReset();
+    link.breaks();
+    fill(1, 2);
+  }
+  EXPECT_EQ(afterTheNextLogon(), (Written{{1, 0}, {2, 1}, {3, 2}}));
+}
+
+TEST_F(BrokenConnection, ALogonItWasNotAnsweredLosesNoReport)
+{
+  {
+    Link link(registry);
+    fill(1, 2);
+    link.breaks();
+    link.logOnWithReset();
+  }
+  EXPECT_EQ(afterTheNextLogon(), (Written{{1, 0}, {2, 1}, {3, 2}}));
+}
+
+TEST_F(BrokenConnection, ALogonItWasNotAnsweredDoesNotHideThatReportsAreGone)
+{
+  {
+    Link link(registry);
+    fill(1, 6);
+    link.breaks();
+    link.logOnWithReset();
+  }
+  EXPECT_EQ(afterTheNextLogon(), (Written{{1, 0}, {3, 3}, {4, 4}, {5, 5}, {6, 6}}));
+}
+
+// Report 1 is gone before anybody was sent it. The ones that follow it out of
+// the log have been sent.
+TEST_F(BrokenConnection, AReportThatIsGoneIsNotForgottenOverLaterOnes)
+{
+  registry.expect({kAccount}, sbeEncoder());
+  fill(1, 5);
+  {
+    Link sbe(registry, /*held*/ false);
+    fill(6, 14);
+  }
+  EXPECT_EQ(afterTheNextLogon(), (Written{{1, 0}}));
+  EXPECT_EQ(registry.lastSeq(kAccount), 2u) << "the client does not see that something is missing";
+}
+
+TEST_F(BrokenConnection, AResendItWasNotSentLosesNoReport)
+{
+  {
+    Link link(registry);
+    fill(1, 2);
+    link.breaks();
+    EXPECT_FALSE(registry.replay(link.writer, 1, 0,
+                                 [](const std::vector<SessionRegistry::Logged>&, uint64_t)
+                                 { return Frames{{0, 0}}; }));
+  }
+  EXPECT_EQ(afterTheNextLogon(), (Written{{1, 0}, {2, 1}, {3, 2}}));
+}
+
+TEST_F(BrokenConnection, WhatAClientFetchedOverAnotherProtocolIsNotSentAgain)
+{
+  registry.expect({kAccount}, sbeEncoder());
+  fill(1, 3);
+  {
+    Link sbe(registry, /*held*/ false);
+    EXPECT_EQ(registry.resendFrom(kAccount, 2), SessionRegistry::ResendResult::Served);
+    EXPECT_EQ(sbe.end(), (Written{{2, 2}, {3, 3}}));
+  }
+  EXPECT_EQ(afterTheNextLogon(), (Written{{1, 0}, {2, 1}}));
+}
+
+std::string fromClient(const std::string& type, uint64_t number, const FixFields& fields = {})
+{
+  return FixCodec::encodeAdmin(type, number, "CLIENT", "VENUE",
+                               FixSession::sendingTime(wallClockNs()), fields);
+}
+
+// The venue still reads what an older connection sent when the newer one is
+// already there. The clock is the test's.
+class ConnectionsOfOneClient : public ::testing::Test
+{
+ public:
+  using Verdict = FixConnection::Verdict;
+
+  struct End
+  {
+    explicit End(ConnectionsOfOneClient& t)
+        : registry(t.registry),
+          writer(registry.attach(
+              kAccount, fixEncoder(),
+              [this](const uint8_t* p, size_t n)
+              {
+                FixMessage m;
+                m.fields = FixCodec::parseFields(std::string(p, p + n));
+                got.push_back(m);
+                return true;
+              },
+              [] {}, {}, {}, true)),
+          fix(t.host, registry, kAccount, writer, 0)
+    {
+    }
+    ~End() { end(); }
+    std::vector<FixMessage> end()
+    {
+      registry.detach(writer);
+      writer->stop();
+      return got;
+    }
+    Verdict receives(const std::string& message, int64_t nowNs = 0)
+    {
+      return fix.onFrame(message, nowNs);
+    }
+
+    SessionRegistry& registry;
+    std::vector<FixMessage> got;
+    std::shared_ptr<SessionWriter> writer;
+    FixConnection fix;
+  };
+
+  SessionRegistry registry;
+  FixSessionHost host;
+};
+
+TEST_F(ConnectionsOfOneClient, AReplacedOneCannotLogOnAnyMore)
+{
+  End older(*this);
+  End newer(*this);
+  EXPECT_EQ(newer.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  EXPECT_EQ(older.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Disconnect);
+  EXPECT_FALSE(older.fix.loggedOn());
+  EXPECT_EQ(newer.receives(fromClient("1", 2, {{112, "still here"}})), Verdict::Handled);
+  EXPECT_EQ(older.end().size(), 0u);
+  const std::vector<FixMessage> got = newer.end();
+  ASSERT_EQ(got.size(), 2u) << ::testing::PrintToString(got);
+  expectReply(got[0], 1);
+  EXPECT_EQ(got[1][112], "still here");
+}
+
+TEST_F(ConnectionsOfOneClient, AReplacedOneIsNotAnsweredThroughTheNewerOne)
+{
+  End older(*this);
+  EXPECT_EQ(older.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  End newer(*this);  // connected, not logged on
+  older.receives(fromClient("1", 2, {{112, "from the older"}}));
+  older.receives(fromClient("2", 3, {{7, "1"}, {16, "0"}}));
+  EXPECT_EQ(registry.lastSeq(kAccount), 1u);
+  EXPECT_EQ(newer.end().size(), 0u);
+}
+
+TEST_F(ConnectionsOfOneClient, WhatIsLeftInTheBuffersOfAReplacedOneIsNotTaken)
+{
+  End older(*this);
+  EXPECT_EQ(older.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  End newer(*this);
+  EXPECT_EQ(newer.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  const std::string order =
+      fromClient("D", 2, {{11, "5"}, {55, "1"}, {54, "1"}, {40, "2"}, {44, "99"}, {38, "1"}});
+  EXPECT_EQ(older.receives(order), Verdict::Disconnect);
+  EXPECT_EQ(newer.receives(order), Verdict::App) << "its number was used up";
+}
+
+TEST_F(ConnectionsOfOneClient, AGapItsLogonShowsIsAskedForAtOnce)
+{
+  {
+    End first(*this);
+    EXPECT_EQ(first.receives(fromClient("A", 1, {{141, "Y"}})), Verdict::Handled);
+  }
+  End second(*this);
+  EXPECT_EQ(second.receives(fromClient("A", 5)), Verdict::Handled);
+  const std::vector<FixMessage> got = second.end();
+  ASSERT_EQ(got.size(), 2u) << ::testing::PrintToString(got);
+  expectReply(got[0], 2);
+  EXPECT_EQ(got[1].type(), "2");
+  EXPECT_EQ(got[1][7], "2");
+  EXPECT_EQ(got[1][16], "0");
+}
+
+// The client that has read the answer relies on the setting.
+TEST_F(ConnectionsOfOneClient, CancelOnDisconnectIsInForceBeforeTheLogonIsAnswered)
+{
+  End end(*this);
+  std::vector<uint64_t> numberWhenSet;
+  end.fix.setCodListener([&](bool on)
+                         {
+                           EXPECT_TRUE(on);
+                           numberWhenSet.push_back(registry.lastSeq(kAccount)); });
+  EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}, {20003, "Y"}})), Verdict::Handled);
+  EXPECT_EQ(numberWhenSet, (std::vector<uint64_t>{0}));
+  expectReply(end.end().front(), 1);
+}
+
+TEST_F(ConnectionsOfOneClient, AHeartbeatIsDueOneIntervalAfterTheAnswerToTheLogon)
+{
+  constexpr int64_t kSecond = 1'000'000'000;
+  End end(*this);
+  EXPECT_EQ(end.receives(fromClient("A", 1, {{141, "Y"}, {108, "10"}}), 8 * kSecond),
+            Verdict::Handled);
+  EXPECT_TRUE(end.fix.onTick(17 * kSecond));
+  EXPECT_EQ(registry.lastSeq(kAccount), 1u);
+  EXPECT_TRUE(end.fix.onTick(18 * kSecond));
+  EXPECT_EQ(registry.lastSeq(kAccount), 2u);
+  EXPECT_EQ(end.end().back().type(), "0");
 }
 
 // ---- reports racing a Logon ----
@@ -685,6 +1117,58 @@ TYPED_TEST(ReportsBeforeLogon, ReportsRacingReconnectsGetOneNumberEach)
   EXPECT_EQ(orders, range(1, last.load()));
 }
 
+TEST(SessionMessages, GoOutInTheOrderOfTheirNumbersAmongReports)
+{
+  constexpr uint64_t kEach = 5000;
+  const auto bytesOf = [](uint64_t seq)
+  {
+    std::vector<uint8_t> out;
+    SessionRegistry::appendBytes(out, &seq, sizeof seq);
+    return out;
+  };
+  for (int round = 0; round < 10 && !::testing::Test::HasFailure(); ++round)
+  {
+    SessionRegistry registry(roomy());
+    std::vector<uint64_t> written;
+    const auto writer = registry.attach(
+        kAccount,
+        [&](const OutboundEvent&, uint64_t seq, int64_t, std::vector<uint8_t>& out)
+        {
+          out = bytesOf(seq);
+          return true;
+        },
+        [&](const uint8_t* p, size_t)
+        {
+          uint64_t seq = 0;
+          std::memcpy(&seq, p, sizeof seq);
+          written.push_back(seq);
+          return true;
+        },
+        [] {});
+    std::atomic<bool> under{false};
+    std::thread reports([&]
+                        {
+                          for (OrderId id = 1; id <= kEach; ++id)
+                          {
+                            registry.route(fillOf(kAccount, id));
+                            under.store(true);
+                          } });
+    while (!under.load())
+    {
+      std::this_thread::yield();
+    }
+    for (uint64_t i = 0; i < kEach; ++i)
+    {
+      EXPECT_TRUE(registry.sendSequencedRaw(writer, [&](uint64_t seq, int64_t)
+                                            { return bytesOf(seq); }));
+    }
+    reports.join();
+    registry.detach(writer);
+    writer->stop();
+    EXPECT_EQ(written, range(1, 2 * kEach)) << "round " << round;
+  }
+}
+
 // ---- which account an event belongs to ----
 
 template <class Event>
@@ -743,6 +1227,25 @@ void expectReachesItsAccounts()
   EXPECT_EQ(encoded[kOther], two ? 1 : 0);
   registry.detach(kAccount, writers[0]);
   registry.detach(kOther, writers[1]);
+}
+
+// Account 0 is what a trusted producer trades without one. Its connection gets
+// its answers directly.
+TEST(RoutedEvents, AnEventWithoutAnAccountIsNobodys)
+{
+  int encoded = 0;
+  int seen = 0;
+  SessionRegistry registry;
+  const auto writer = registry.attach(
+      0, countingEncoder(encoded), [](const uint8_t*, size_t)
+      { return true; }, [] {}, [&](const OutboundEvent&)
+      { ++seen; });
+  registry.route(fillOf(0, 1));
+  EXPECT_EQ(encoded, 0);
+  EXPECT_EQ(seen, 0);
+  EXPECT_EQ(registry.lastSeq(0), 0u);
+  registry.detach(writer);
+  writer->stop();
 }
 
 TEST(RoutedEvents, EveryEventThatNamesAnAccountReachesIt)

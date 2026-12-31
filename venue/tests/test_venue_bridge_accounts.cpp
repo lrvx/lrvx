@@ -352,6 +352,169 @@ TEST(BoundConnections, AttachOfAnAccountOfAConnectedBridgeReturnsNothing)
   }
 }
 
+// ---- which accounts were announced for whom ----
+
+constexpr uint64_t kOther = 3;  // logs on for itself and for accounts of the bridge
+
+class AnnouncedBridge : public ::testing::Test
+{
+ public:
+  AnnouncedBridge() { announce(kAll); }
+
+  void announce(const std::vector<uint64_t>& accounts)
+  {
+    registry.expect(accounts, sbeEncoder());
+  }
+
+  // Whether a report of `account` is numbered for the bridge.
+  bool goesToTheBridge(uint64_t account)
+  {
+    const uint64_t before = registry.lastSeq(kBridge);
+    registry.route(fillOf(account, 1));
+    return registry.lastSeq(kBridge) == before + 1;
+  }
+
+  Bound::Late late;
+  SessionRegistry registry;
+};
+
+TEST_F(AnnouncedBridge, GetsAnAccountBackWhenTheSessionOfThatAccountEnds)
+{
+  EXPECT_TRUE(goesToTheBridge(kExtra));
+  Bound own(registry, {kExtra}, late);
+  ASSERT_FALSE(own.refused());
+  EXPECT_FALSE(goesToTheBridge(kExtra));
+  EXPECT_EQ(own.observed(), 1);
+  own.end();
+  EXPECT_TRUE(goesToTheBridge(kExtra));
+  EXPECT_TRUE(goesToTheBridge(kThird));
+}
+
+TEST_F(AnnouncedBridge, GetsAnAccountBackWhenAnotherSessionThatSpokeForItEnds)
+{
+  Bound other(registry, {kOther, kExtra}, late);
+  ASSERT_FALSE(other.refused());
+  EXPECT_FALSE(goesToTheBridge(kExtra));
+  EXPECT_EQ(other.observed(), 1);
+  other.end();
+  EXPECT_TRUE(goesToTheBridge(kExtra));
+  EXPECT_FALSE(goesToTheBridge(kOther));
+}
+
+TEST_F(AnnouncedBridge, TakesNothingFromAnotherSessionWhenItEnds)
+{
+  Bound bridge(registry, kAll, late);
+  Bound other(registry, {kOther, kExtra}, late);
+  ASSERT_FALSE(other.refused());
+  bridge.end();
+  EXPECT_FALSE(goesToTheBridge(kExtra));
+  EXPECT_EQ(other.observed(), 1);
+}
+
+TEST_F(AnnouncedBridge, KeepsOthersOffItsOwnAccountWhileItIsAway)
+{
+  Bound alone(registry, {kBridge}, late);
+  EXPECT_TRUE(alone.refused()) << "it would get the reports of the other accounts";
+  Bound two(registry, {kBridge, kExtra}, late);
+  EXPECT_TRUE(two.refused());
+  Bound bridge(registry, kAll, late);
+  EXPECT_FALSE(bridge.refused());
+}
+
+TEST(BoundConnections, AnAnnouncementTakesNoAccountFromALiveConnection)
+{
+  Bound::Late late;
+  SessionRegistry registry;
+  Bound own(registry, {kExtra}, late);
+  Bound other(registry, {kOther, kThird}, late);
+  registry.expect(kAll, sbeEncoder());
+  registry.route(fillOf(kExtra, 1));
+  registry.route(fillOf(kThird, 2));
+  EXPECT_EQ(own.observed(), 1);
+  EXPECT_EQ(other.observed(), 1);
+  EXPECT_EQ(registry.lastSeq(kBridge), 0u);
+
+  own.end();
+  other.end();
+  registry.route(fillOf(kExtra, 3));
+  registry.route(fillOf(kThird, 4));
+  EXPECT_EQ(registry.lastSeq(kBridge), 2u) << "they are the bridge's once nobody else has them";
+}
+
+// Nothing was announced: the accounts of a bridge are known from its connection.
+TEST(BoundConnections, TheAccountOfABridgeIsFreeOnceTheBridgeHasGone)
+{
+  Bound::Late late;
+  SessionRegistry registry;
+  Bound bridge(registry, kAll, late);
+  EXPECT_TRUE(Bound(registry, {kBridge}, late).refused());
+  EXPECT_FALSE(bridge.closed());
+  bridge.end();
+  registry.route(fillOf(kExtra, 1));
+  EXPECT_EQ(registry.lastSeq(kBridge), 1u) << "it is kept for the bridge";
+
+  Bound alone(registry, {kBridge}, late);
+  ASSERT_FALSE(alone.refused());
+  registry.route(fillOf(kExtra, 2));
+  EXPECT_EQ(alone.observed(), 0) << "a report of an account it does not speak for";
+  registry.route(fillOf(kBridge, 3));
+  EXPECT_EQ(alone.observed(), 1);
+}
+
+// What the observer uses goes away with the connection.
+TEST(BoundConnections, ADetachWaitsForTheObserverThatIsAtWork)
+{
+  SessionRegistry registry;
+  std::atomic<bool> entered{false};
+  std::atomic<bool> leave{false};
+  std::atomic<bool> left{false};
+  const auto writer = registry.attach(
+      kExtra, fixEncoder(), [](const uint8_t*, size_t)
+      { return true; }, [] {}, [&](const OutboundEvent&)
+      {
+        entered.store(true);
+        EXPECT_TRUE(waitFor([&]
+                            { return leave.load(); }));
+        left.store(true); });
+  std::thread events([&]
+                     { registry.route(fillOf(kExtra, 1)); });
+  EXPECT_TRUE(waitFor([&]
+                      { return entered.load(); }));
+  std::thread connection([&]
+                         {
+                           registry.detach(writer);
+                           EXPECT_TRUE(left.load()); });
+  std::this_thread::sleep_for(Millis(50));
+  leave.store(true);
+  events.join();
+  connection.join();
+  writer->stop();
+}
+
+// Shutting a socket down can take its time, and the thread that publishes
+// reports must not wait for it.
+TEST(BoundConnections, ReportsGoOnWhileATakeoverShutsTheOlderConnectionDown)
+{
+  Bound::Late late;
+  SessionRegistry registry;
+  std::thread events;
+  std::atomic<bool> routed{false};
+  bool inTime = false;
+  Bound own(registry, {kExtra}, late, [&]
+            {
+              events = std::thread([&]
+                                   {
+                                     registry.route(fillOf(kThird, 1));
+                                     routed.store(true); });
+              inTime = waitFor([&]
+                               { return routed.load(); }, Millis(1000)); });
+  Bound bridge(registry, kAll, late);
+  ASSERT_TRUE(events.joinable()) << "the bridge closed nobody's session";
+  events.join();
+  EXPECT_TRUE(inTime);
+  EXPECT_EQ(bridge.observed(), 1);
+}
+
 // Connections of the bridge and of two of its accounts come and go in any
 // order, an older one may be detached long after a newer one took its place.
 // Each report is seen by the one connection that is in force, and by nothing

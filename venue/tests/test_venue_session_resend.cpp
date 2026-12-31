@@ -20,7 +20,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <set>
 #include <string>
@@ -167,6 +169,125 @@ TYPED_TEST(FixResend, LiveReportsComeBehindAReplayAndInOrder)
   EXPECT_EQ(slowConsumers(venue), 0u);
 }
 
+// A report that fires while the resend is being put together.
+TEST(Resend, AReportThatFiresMeanwhileComesBehindIt)
+{
+  SessionRegistry registry;
+  std::vector<uint8_t> written;  // one byte per frame, its number
+  const auto writer = registry.attach(
+      kAccount,
+      [](const OutboundEvent&, uint64_t seq, int64_t, std::vector<uint8_t>& out)
+      {
+        out.assign(1, static_cast<uint8_t>(seq));
+        return true;
+      },
+      [&](const uint8_t* p, size_t)
+      {
+        written.push_back(*p);
+        return true;
+      },
+      [] {});
+  registry.route(fillOf(kAccount, 1));
+  registry.route(fillOf(kAccount, 2));
+  EXPECT_TRUE(registry.replay(writer, 1, 0,
+                              [&](const std::vector<SessionRegistry::Logged>& events, uint64_t to)
+                              {
+                                EXPECT_EQ(events.size(), 2u);
+                                EXPECT_EQ(to, 2u);
+                                registry.route(fillOf(kAccount, 3));
+                                return Frames{{101}, {102}};
+                              }));
+  registry.route(fillOf(kAccount, 4));
+  registry.detach(writer);
+  writer->stop();
+  EXPECT_EQ(written, (std::vector<uint8_t>{1, 2, 101, 102, 3, 4}));
+}
+
+TYPED_TEST(FixResend, ARefusalIsRepeatedInTheWordsItWasFirstSentWith)
+{
+  Perimeter venue;
+  ASSERT_NO_FATAL_FAILURE(this->openWithHistory(venue, 0));
+  auto& client = this->client;
+  ASSERT_TRUE(client.connectTo(this->port));
+  client.logon();
+  EXPECT_EQ(client.read().seq(), 2u);
+  OrderRejected refusal;
+  refusal.id = 5;
+  refusal.symbol = kJournalSymbol;
+  refusal.reason = RejectReason::RateLimited;
+  refusal.account = kAccount;
+  venue.registry.send(kAccount, OutboundEvent{refusal}, "wait 250 ms");
+  EXPECT_EQ(client.read()[58], "wait 250 ms");
+  client.resendRequest(3);
+  const FixMessage again = client.read();
+  EXPECT_EQ(again.seq(), 3u);
+  EXPECT_TRUE(again.possDup());
+  EXPECT_EQ(again[58], "wait 250 ms");
+}
+
+TYPED_TEST(FixResend, ARepeatedReportSaysWhenItWasFirstSent)
+{
+  Perimeter venue;
+  ASSERT_NO_FATAL_FAILURE(this->openWithHistory(venue, 0));
+  auto& client = this->client;
+  ASSERT_TRUE(client.connectTo(this->port));
+  client.logon();
+  EXPECT_EQ(client.read().seq(), 2u);
+  venue.fill(kAccount, 1);
+  const FixMessage first = client.read();
+  std::this_thread::sleep_for(Millis(20));
+  client.resendRequest(3);
+  const FixMessage again = client.read();
+  EXPECT_EQ(again.seq(), 3u);
+  EXPECT_EQ(again[122], first[52]);
+  EXPECT_NE(again[52], first[52]);
+}
+
+TYPED_TEST(FixResend, ARequestFromZeroIsOneFromTheFirstNumber)
+{
+  Perimeter venue;
+  ASSERT_NO_FATAL_FAILURE(this->openWithHistory(venue, 3));
+  auto& client = this->client;
+  ASSERT_TRUE(client.connectTo(this->port));
+  client.logon();
+  EXPECT_EQ(client.read().seq(), 5u);
+  client.resendRequest(0);
+  expectGapFill(client.read(), 1, 2);
+  expectRepeatedFills(client.read(3), 2, {1, 2, 3});
+  expectGapFill(client.read(), 5, 6);
+}
+
+TYPED_TEST(FixResend, ARequestBeyondTheLastNumberIsAnsweredUpToTheLastNumber)
+{
+  Perimeter venue;
+  ASSERT_NO_FATAL_FAILURE(this->openWithHistory(venue, 3));
+  auto& client = this->client;
+  ASSERT_TRUE(client.connectTo(this->port));
+  client.logon();
+  EXPECT_EQ(client.read().seq(), 5u);
+  client.resendRequest(3, 1000);
+  expectRepeatedFills(client.read(2), 3, {2, 3});
+  expectGapFill(client.read(), 5, 6);
+  venue.fill(kAccount, 4);
+  expectNewFills(client.read(1), 6, {4});
+}
+
+TYPED_TEST(FixResend, ARequestForNothingHoldsNothingUp)
+{
+  Perimeter venue;
+  ASSERT_NO_FATAL_FAILURE(this->openWithHistory(venue, 0));
+  auto& client = this->client;
+  ASSERT_TRUE(client.connectTo(this->port));
+  client.logon();
+  EXPECT_EQ(client.read().seq(), 2u);
+  client.resendRequest(3);  // the number of the next message
+  client.resendRequest(2, 1);
+  client.resendRequest(1000);
+  expectNothingMore(client, 3);
+  venue.fill(kAccount, 1);
+  expectNewFills(client.read(1), 4, {1});
+}
+
 // The queue of a client that has a replay to read still takes as many live
 // reports as before.
 TYPED_TEST(FixResend, AReplayLeavesTheQueueToTheLiveReports)
@@ -299,6 +420,127 @@ TYPED_TEST(FixResend, LiveReportsAClientDoesNotReadEndTheConnection)
   EXPECT_EQ(slowConsumers(venue), 1u);
   EXPECT_TRUE(waitFor([&]
                       { return !isConnected(venue.registry, kAccount); }));
+}
+
+// ---- the queue of one connection ----
+
+// A connection whose peer reads nothing until it is told to: the first frame is
+// being written, whatever comes after it stays in the queue.
+class StalledPeer
+{
+ public:
+  explicit StalledPeer(const DeliveryConfig& delivery)
+      : writer(
+            [this](const uint8_t*, size_t)
+            {
+              writes.fetch_add(1);
+              reads_.wait();
+              return true;
+            },
+            [this]
+            { closed.fetch_add(1); }, delivery, &counters)
+  {
+    EXPECT_TRUE(writer.enqueue(frame()));
+    EXPECT_TRUE(waitFor([&]
+                        { return writes.load() == 1; }));
+  }
+  ~StalledPeer() { readAll(); }
+
+  static std::vector<uint8_t> frame() { return {0}; }
+
+  void readAll()
+  {
+    if (!reading_)
+    {
+      reading_ = true;
+      read_.set_value();
+    }
+    writer.stop();
+  }
+
+ private:
+  std::promise<void> read_;
+  std::shared_future<void> reads_{read_.get_future()};
+  bool reading_{false};
+
+ public:
+  std::atomic<int> writes{0};
+  std::atomic<int> closed{0};
+  GatewayCounters counters;
+  SessionWriter writer;
+};
+
+TEST(ConnectionQueue, TakesAsManyLiveFramesAsItsCapacityAndNoMore)
+{
+  DeliveryConfig delivery;
+  delivery.queueCapacity = 4;
+  StalledPeer peer(delivery);
+  for (int i = 0; i < 4; ++i)
+  {
+    EXPECT_TRUE(peer.writer.enqueue(StalledPeer::frame())) << "frame " << i;
+  }
+  EXPECT_FALSE(peer.writer.dead());
+  EXPECT_FALSE(peer.writer.enqueue(StalledPeer::frame()));
+  EXPECT_TRUE(peer.writer.dead());
+  EXPECT_FALSE(peer.writer.enqueue(StalledPeer::frame()));
+  EXPECT_FALSE(peer.writer.enqueueReplay({StalledPeer::frame()}));
+  EXPECT_EQ(peer.closed.load(), 1);
+  EXPECT_EQ(peer.counters.slowConsumerDisconnects.load(), 1u) << "one connection is counted once";
+  peer.readAll();
+  EXPECT_EQ(peer.writes.load(), 1) << "written to a connection that was given up";
+}
+
+TEST(ConnectionQueue, ReplaysMayFillTheReplayCapacityToTheLastFrame)
+{
+  DeliveryConfig delivery;
+  delivery.replayCapacity = 4;
+  StalledPeer peer(delivery);
+  const Frames two(2, StalledPeer::frame());
+  EXPECT_TRUE(peer.writer.enqueueReplay(two));
+  EXPECT_TRUE(peer.writer.enqueueReplay(two));
+  EXPECT_FALSE(peer.writer.dead());
+  EXPECT_FALSE(peer.writer.enqueueReplay({StalledPeer::frame()}));
+  EXPECT_TRUE(peer.writer.dead());
+}
+
+TEST(ConnectionQueue, AWriteThatFailsShutsTheConnectionDown)
+{
+  std::atomic<int> closed{0};
+  SessionWriter writer([](const uint8_t*, size_t)
+                       { return false; },
+                       [&]
+                       { closed.fetch_add(1); }, DeliveryConfig{});
+  EXPECT_TRUE(writer.enqueue({0}));
+  EXPECT_TRUE(waitFor([&]
+                      { return closed.load() == 1; }))
+      << "the reader of the connection is not told";
+  EXPECT_FALSE(writer.enqueue({0}));
+}
+
+// After stop() the descriptor is closed and can be somebody else's at once.
+TEST(ConnectionQueue, StopWaitsForAShutdownThatIsUnderWay)
+{
+  std::atomic<bool> stopped{false};
+  std::atomic<bool> stoppedTooSoon{false};
+  std::thread stopping;
+  std::unique_ptr<SessionWriter> writer;
+  writer = std::make_unique<SessionWriter>(
+      [](const uint8_t*, size_t)
+      { return true; },
+      [&]
+      {
+        stopping = std::thread([&]
+                               {
+                                 writer->stop();
+                                 stopped.store(true); });
+        stoppedTooSoon.store(waitFor([&]
+                                     { return stopped.load(); }, Millis(200)));
+      },
+      DeliveryConfig{});
+  writer->kill();
+  ASSERT_TRUE(stopping.joinable());
+  stopping.join();
+  EXPECT_FALSE(stoppedTooSoon.load());
 }
 
 // ---- the same over SBE ----
@@ -471,6 +713,28 @@ TEST_F(SbeSnapshot, AThousandOpenOrdersArriveWithTheDefaultQueue)
     EXPECT_EQ(end->lastSeq, venue.registry.lastSeq(kAccount));
   }
   EXPECT_EQ(slowConsumers(venue), 0u);
+}
+
+TEST_F(SbeSnapshot, StopOrdersThatWaitForTheirPriceArriveToo)
+{
+  const int port = venue.openSbe({kAccount});
+  venue.submit(limit(1, Side::BUY, 99, 1, kAccount));
+  InboundCommand stop = limit(2, Side::BUY, 0, 1, kAccount);
+  std::get<NewOrder>(stop).type = OrderType::STOP_MARKET;
+  std::get<NewOrder>(stop).triggerPrice = Price::fromDouble(105);
+  venue.submit(stop);
+  ASSERT_TRUE(client.connectTo(port));
+  client.snapshotRequest();
+  for (const uint64_t id : {1u, 2u})
+  {
+    const SbePeer::Frame f = client.read();
+    EXPECT_TRUE(f.is(Out::Accepted));
+    EXPECT_EQ(f.orderId(), id);
+  }
+  const SbePeer::Frame f = client.read();
+  const auto end = SbeOrderEntryCodec::decodeSnapshotEnd(f.bytes.data(), f.bytes.size());
+  ASSERT_TRUE(end.has_value());
+  EXPECT_EQ(end->openOrders, 2u);
 }
 
 TEST_F(SbeSnapshot, AskingAgainAndAgainWithoutReadingEndsTheConnection)
