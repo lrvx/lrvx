@@ -1,5 +1,5 @@
-// The one checkpoint behaviour that reaches the perimeter: the onCheckpoint
-// hook persisting the FIX session sidecar. It lives here rather than beside
+// The one checkpoint behaviour that reaches the perimeter: a checkpoint of a
+// shard a FIX session sidecar follows. It lives here rather than beside
 // the other checkpoint tests so that those nineteen -- crash recovery among
 // them -- keep running on a platform the perimeter does not reach.
 /*
@@ -332,14 +332,14 @@ InboundCommand randomCmd(Rng& rng, OrderId& nextId, int i, bool moneyFlow)
 // BalanceUpdate; recovery (snapshot Deposit records + journal tail) publishes
 // NOTHING outbound -- reconnecting clients reconcile via snapshots, not a
 // re-broadcast; a fresh post-recovery deposit emits exactly one again. The
-// onCheckpoint hook fires at the checkpoint boundary and the FIX session
-// sidecar written there restores into a fresh host + registry.
+// onCheckpoint hook fires at the checkpoint boundary, beside a FIX session
+// sidecar that follows the same shard and writes its numbers at the stop.
 TEST(VenueCheckpoint, BalanceUpdateRecoverySuppressionAndSidecarHook)
 {
   const std::string base = pidPath("checkpoint_balance") + ".bin";
-  const std::string sidecar = FixSessionSidecar::pathFor(base);
+  const std::string numbers = FixSessionSidecar::pathFor(base);
   cleanFiles(base);
-  std::remove(sidecar.c_str());
+  std::remove(numbers.c_str());
 
   const auto countBalance = [](const std::vector<OutboundEvent>& events)
   {
@@ -362,17 +362,17 @@ TEST(VenueCheckpoint, BalanceUpdateRecoverySuppressionAndSidecarHook)
   // FIX session state as the gateway harness would hold it at runtime.
   FixSessionHost host;
   SessionRegistry registry;
+  FixSessionSidecar sidecar(base, host, registry);
   {
     auto st = host.stateOf(7);
     std::lock_guard<std::mutex> lk(st->m);
     st->expectedIn = 42;
     st->established = true;
   }
+  sidecar.follow(*s1);
   int64_t hookTs = 0;
   s1->onCheckpoint([&](int64_t ts)
-                   {
-                     hookTs = ts;
-                     ASSERT_TRUE(FixSessionSidecar::write(sidecar, host, registry)); });
+                   { hookTs = ts; });
   s1->start();
 
   s1->submit(InboundCommand{Deposit{1, QUOTE, {}, quoteRaw(100), SYM}});
@@ -380,24 +380,15 @@ TEST(VenueCheckpoint, BalanceUpdateRecoverySuppressionAndSidecarHook)
   EXPECT_EQ(countBalance(sink1.events), 1u);  // the live deposit reported once
 
   ASSERT_TRUE(s1->checkpointNow());
-  EXPECT_GT(hookTs, 0);                                                   // the hook rode the checkpoint boundary
+  EXPECT_GT(hookTs, 0);  // the hook rode the checkpoint boundary
+  EXPECT_FALSE(std::filesystem::exists(numbers)) << "the numbers are for a clean stop, not here";
   s1->submit(InboundCommand{Withdraw{1, QUOTE, {}, quoteRaw(30), SYM}});  // journal-tail record
   s1->flush();
   EXPECT_EQ(countBalance(sink1.events), 2u);
   s1->stop();
   s1.reset();
 
-  // The sidecar restores into a fresh host + registry (restart semantics are
-  // pinned end-to-end in test_venue_fix_session).
-  FixSessionHost host2;
-  SessionRegistry registry2;
-  ASSERT_TRUE(FixSessionSidecar::load(sidecar, host2, registry2));
-  {
-    auto st = host2.stateOf(7);
-    std::lock_guard<std::mutex> lk(st->m);
-    EXPECT_EQ(st->expectedIn, 42u);
-    EXPECT_TRUE(st->established);
-  }
+  EXPECT_TRUE(std::filesystem::exists(numbers));
 
   // Recovery: snapshot RestoreBalance records AND the journal-tail Withdraw
   // replay into the engine without a single outbound event.
@@ -408,10 +399,24 @@ TEST(VenueCheckpoint, BalanceUpdateRecoverySuppressionAndSidecarHook)
                                                clockOf(t2));
   s2->engine().setLedger(&led2, VENUE_ACCT);
   s2->subscribeOutbound(&sink2);
+  FixSessionHost host2;
+  SessionRegistry registry2;
+  FixSessionSidecar sidecar2(base, host2, registry2);
+  sidecar2.follow(*s2);
   s2->start();
   EXPECT_GT(s2->recoveredCommands(), 0u);
   EXPECT_EQ(sink2.count, 0u);  // no re-broadcast of recovered history at all
   EXPECT_EQ(led2.available(1, QUOTE), led1.available(1, QUOTE));
+
+  // The numbers are in a fresh host and registry (what a restart means to a
+  // client is pinned in test_venue_session_restart).
+  EXPECT_TRUE(sidecar2.restored());
+  {
+    auto st = host2.stateOf(7);
+    std::lock_guard<std::mutex> lk(st->m);
+    EXPECT_EQ(st->expectedIn, 42u);
+    EXPECT_TRUE(st->established);
+  }
 
   // A fresh deposit after recovery reports exactly once, as live.
   s2->submit(InboundCommand{Deposit{1, QUOTE, {}, quoteRaw(5), SYM}});
@@ -419,7 +424,7 @@ TEST(VenueCheckpoint, BalanceUpdateRecoverySuppressionAndSidecarHook)
   EXPECT_EQ(countBalance(sink2.events), 1u);
   s2->stop();
   cleanFiles(base);
-  std::remove(sidecar.c_str());
+  std::remove(numbers.c_str());
 }
 
 // Exact balances: a moment the old Deposit-total encoding could not represent

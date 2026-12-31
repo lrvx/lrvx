@@ -79,6 +79,7 @@ class TcpGateway
       accounts_.push_back(0);
     }
     account_ = accounts_.front();
+    announce();
   }
 
   // Gateway-wide default for NEW sessions; each session carries its own flag
@@ -95,7 +96,11 @@ class TcpGateway
   // Encoder for a refusal that travels with text (see
   // SessionRegistry::RejectEncoder). Without one a rate-limit refusal still
   // reaches the client, just without the wait it has to observe.
-  void setRejectEncoder(SessionRegistry::RejectEncoder enc) { rejectEncoder_ = std::move(enc); }
+  void setRejectEncoder(SessionRegistry::RejectEncoder enc)
+  {
+    rejectEncoder_ = std::move(enc);
+    announce();
+  }
 
   // Delivery mode: register every connection in `registry` (keyed by the bound
   // account) and deliver exec reports through per-session bounded queues --
@@ -104,10 +109,14 @@ class TcpGateway
   // blocks on a client socket. `encoder` serializes an event with its
   // per-session seq. Without a registry the gateway stays in the embedded
   // per-frame-responder mode (no async delivery, rejects silent).
+  //
+  // Call this and setAccounts before the shard starts: what happens to an
+  // account from then until its client connects is kept for the client.
   void setDelivery(SessionRegistry* registry, SessionRegistry::Encoder encoder)
   {
     registry_ = registry;
     encoder_ = std::move(encoder);
+    announce();
   }
 
   // Session-layer verbs (SBE resend/snapshot; see session_verbs.h). Only
@@ -149,6 +158,16 @@ class TcpGateway
   int port() const noexcept { return acceptor_.port(); }
 
  private:
+  // Before the first connection the registry has to know whose events to keep
+  // and how they are written (SessionRegistry::expect).
+  void announce()
+  {
+    if (registry_ != nullptr && encoder_)
+    {
+      registry_->expect(accounts_, encoder_, rejectEncoder_);
+    }
+  }
+
   void connLoop(net::Handle fd)
   {
     GatewaySession session(accounts_, decoder_, rateLimit_.policy());
@@ -168,7 +187,12 @@ class TcpGateway
           { net::shutdownBoth(fd); },
           [&cod](const OutboundEvent& e)
           { cod.observe(e); },
-          rejectEncoder_);
+          rejectEncoder_, fixHost_ != nullptr);
+      if (writer == nullptr)
+      {
+        net::shutdownBoth(fd);  // another session speaks for this account
+        return;
+      }
     }
     // In delivery mode the responder feeds the same per-session queue as the
     // routed events, so a slow consumer can never stall the caller.
@@ -187,7 +211,7 @@ class TcpGateway
     std::unique_ptr<FixConnection> fix;
     if (fixMode)
     {
-      fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(),
+      fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(), writer,
                                             wallClockNs());
       // Logon tag 20003 (CancelOnDisconnect=Y/N) lands on this session.
       fix->setCodListener([&session, &cod](bool on)

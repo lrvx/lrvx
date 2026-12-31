@@ -210,6 +210,7 @@ class TlsGateway
       accounts_.push_back(0);
     }
     account_ = accounts_.front();
+    announce();
   }
 
   // Client rate limit for NEW sessions. A setting, not one venue's published
@@ -222,7 +223,11 @@ class TlsGateway
   // Encoder for a refusal that travels with text (see
   // SessionRegistry::RejectEncoder). Without one a rate-limit refusal still
   // reaches the client, just without the wait it has to observe.
-  void setRejectEncoder(SessionRegistry::RejectEncoder enc) { rejectEncoder_ = std::move(enc); }
+  void setRejectEncoder(SessionRegistry::RejectEncoder enc)
+  {
+    rejectEncoder_ = std::move(enc);
+    announce();
+  }
 
   // Delivery mode (see TcpGateway::setDelivery): register every connection in
   // `registry` and deliver exec reports through per-session bounded queues.
@@ -230,6 +235,7 @@ class TlsGateway
   {
     registry_ = registry;
     encoder_ = std::move(encoder);
+    announce();
   }
 
   // Session-layer verbs (SBE resend/snapshot; see session_verbs.h). Only
@@ -270,6 +276,16 @@ class TlsGateway
   int port() const noexcept { return acceptor_.port(); }
 
  private:
+  // Before the first connection the registry has to know whose events to keep
+  // and how they are written (SessionRegistry::expect).
+  void announce()
+  {
+    if (registry_ != nullptr && encoder_)
+    {
+      registry_->expect(accounts_, encoder_, rejectEncoder_);
+    }
+  }
+
   // Delivery mode polls SSL_read at this interval so the session writer can
   // take the SSL mutex between polls (and the shutdown sweep is noticed).
   static constexpr int64_t kPollMs = 20;
@@ -435,7 +451,14 @@ class TlsGateway
           { net::shutdownBoth(fd); },
           [&cod](const OutboundEvent& e)
           { cod.observe(e); },
-          rejectEncoder_);
+          rejectEncoder_, fixHost_ != nullptr);
+      if (writer == nullptr)
+      {
+        SSL_shutdown(ssl);  // another session speaks for this account
+        SSL_free(ssl);
+        net::shutdownBoth(fd);
+        return;
+      }
     }
     // In delivery mode the responder feeds the same per-session queue as the
     // routed events (single writer owns the SSL*'s write side).
@@ -453,7 +476,7 @@ class TlsGateway
     std::function<bool()> fixTick;
     if (fixMode)
     {
-      fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(),
+      fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(), writer,
                                             wallClockNs());
       fix->setCodListener([&session, &cod](bool on)
                           {

@@ -556,7 +556,7 @@ step):
    the engine state (`cloneForSnapshot`: deep copy of every container, ledger
    by value) and rotate the journal onto `<base>.journal.<ts>` (fsync the
    directory). The pause is O(clone), not O(serialize+fsync); the
-   `onCheckpoint` hook (sidecars) also runs here, at the boundary. A
+   `onCheckpoint` hook also runs here, at the boundary. A
    `fork()`-based copy-on-write snapshot was rejected deliberately: the
    process is multi-threaded, and `fork()` clones only the calling thread
    while a malloc-arena lock held elsewhere deadlocks the child on its first

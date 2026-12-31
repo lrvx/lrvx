@@ -58,6 +58,7 @@ class WsGateway
       accounts_.push_back(0);
     }
     account_ = accounts_.front();
+    announce();
   }
 
   void setCancelOnDisconnect(bool on) noexcept { cancelOnDisconnect_.store(on); }
@@ -72,7 +73,17 @@ class WsGateway
   // Encoder for a refusal that travels with text (see
   // SessionRegistry::RejectEncoder). Without one a rate-limit refusal still
   // reaches the client, just without the wait it has to observe.
-  void setRejectEncoder(SessionRegistry::RejectEncoder enc) { rejectEncoder_ = std::move(enc); }
+  void setRejectEncoder(SessionRegistry::RejectEncoder enc)
+  {
+    rejectEncoder_ = {};
+    if (enc)
+    {
+      rejectEncoder_ = [enc = std::move(enc)](const OutboundEvent& e, std::string_view text,
+                                              uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
+      { return enc(e, text, seq, tsNs, out) && textFrame(out); };
+    }
+    announce();
+  }
 
   // Delivery mode (see TcpGateway::setDelivery). The registry carries
   // fully-framed WebSocket bytes: the gateway wraps `encoder`'s payload in a
@@ -81,7 +92,14 @@ class WsGateway
   void setDelivery(SessionRegistry* registry, SessionRegistry::Encoder encoder)
   {
     registry_ = registry;
-    encoder_ = std::move(encoder);
+    encoder_ = {};
+    if (encoder)
+    {
+      encoder_ = [enc = std::move(encoder)](const OutboundEvent& e, uint64_t seq, int64_t tsNs,
+                                            std::vector<uint8_t>& out)
+      { return enc(e, seq, tsNs, out) && textFrame(out); };
+    }
+    announce();
   }
 
   void setCounters(GatewayCounters* counters) noexcept { counters_ = counters; }
@@ -121,6 +139,22 @@ class WsGateway
   int port() const noexcept { return acceptor_.port(); }
 
  private:
+  // Before the first connection the registry has to know whose events to keep
+  // and how they are written (SessionRegistry::expect).
+  void announce()
+  {
+    if (registry_ != nullptr && encoder_)
+    {
+      registry_->expect(accounts_, encoder_, rejectEncoder_);
+    }
+  }
+
+  static bool textFrame(std::vector<uint8_t>& payload)
+  {
+    payload = ws::buildFrame(ws::Opcode::Text, payload.data(), payload.size());
+    return true;
+  }
+
   void connLoop(net::Handle fd)
   {
     const int64_t idleMs = idleTimeoutMs_.load();
@@ -157,45 +191,20 @@ class WsGateway
     {
       // The registry logs/queues COMPLETE WebSocket frames so replay and live
       // delivery are byte-identical and only the writer thread touches the fd.
-      SessionRegistry::Encoder wsEncoder =
-          [enc = encoder_](const OutboundEvent& e, uint64_t seq, int64_t tsNs,
-                           std::vector<uint8_t>& out) -> bool
-      {
-        std::vector<uint8_t> payload;
-        if (!enc || !enc(e, seq, tsNs, payload))
-        {
-          return false;
-        }
-        out = ws::buildFrame(ws::Opcode::Text, payload.data(), payload.size());
-        return true;
-      };
-      // Same wrap for the text-carrying encoder: the registry stores complete
-      // WebSocket frames whichever of the two produced them.
-      SessionRegistry::RejectEncoder wsRejectEncoder;
-      if (rejectEncoder_)
-      {
-        wsRejectEncoder = [enc = rejectEncoder_](const OutboundEvent& e, std::string_view text,
-                                                 uint64_t seq, int64_t tsNs,
-                                                 std::vector<uint8_t>& out) -> bool
-        {
-          std::vector<uint8_t> payload;
-          if (!enc(e, text, seq, tsNs, payload))
-          {
-            return false;
-          }
-          out = ws::buildFrame(ws::Opcode::Text, payload.data(), payload.size());
-          return true;
-        };
-      }
       writer = registry_->attach(
-          session.accounts(), std::move(wsEncoder),
+          session.accounts(), encoder_,
           [fd](const uint8_t* p, size_t n)
           { return net::writeAll(fd, p, n); },
           [fd]
           { net::shutdownBoth(fd); },
           [&cod](const OutboundEvent& e)
           { cod.observe(e); },
-          std::move(wsRejectEncoder));
+          rejectEncoder_, fixHost_ != nullptr);
+      if (writer == nullptr)
+      {
+        net::shutdownBoth(fd);  // another session speaks for this account
+        return;
+      }
     }
     const Responder responder =
         (writer != nullptr)
@@ -229,7 +238,7 @@ class WsGateway
     std::unique_ptr<FixConnection> fix;
     if (fixMode)
     {
-      fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(),
+      fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(), writer,
                                             wallClockNs());
       fix->setWireWrap([](const uint8_t* p, size_t n)
                        { return ws::buildFrame(ws::Opcode::Text, p, n); });

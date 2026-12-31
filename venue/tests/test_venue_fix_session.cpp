@@ -22,8 +22,8 @@
  *    resting order;
  *  - venue restart: a Logon without 141=Y against lost session state answers
  *    Logout with a reason; 141=Y starts a fresh sequence space;
- *  - venue restart WITH the session sidecar (FixSessionSidecar): the sequence
- *    counters survive, a Logon without 141=Y continues the old space, trading
+ *  - a clean stop and start WITH the session sidecar (FixSessionSidecar): the
+ *    sequence counters survive, a Logon without 141=Y continues the old space, trading
  *    continues, and a resend into the pre-restart range answers GapFill;
  *  - unknown MsgType answers a session Reject (35=3) instead of silence;
  *  - Logon tag 20003 negotiates cancel-on-disconnect on the wire;
@@ -39,7 +39,7 @@
 #include "lrvx-venue/ws_gateway.h"
 #include "lrvx/util/transport.h"
 #include "lrvx/util/websocket.h"
-#include "support/tmp_path.h"
+#include "support/session_venue.h"
 
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
@@ -60,7 +60,6 @@
 
 using namespace lrvx;
 using namespace lrvx::venue;
-using lrvx::venue::test::tmpPath;
 
 namespace
 {
@@ -580,24 +579,20 @@ void test_restart_requires_reset()
   gw->stop();
 }
 
-// (7) Venue restart WITH the session sidecar: seq counters survive, a Logon
-// without 141=Y at the correct 34 continues the old sequence space, trading
-// continues, and a resend into the pre-restart range answers GapFill (the
-// event log is deliberately not persisted).
+// (7) Venue restart WITH the session sidecar: seq counters survive a clean
+// stop, a Logon without 141=Y at the correct 34 continues the old sequence
+// space, trading continues, and a resend into the pre-restart range answers
+// GapFill (the event log is deliberately not persisted).
 void test_restart_with_sidecar()
 {
   std::printf("test_restart_with_sidecar\n");
-  const std::string sidecar = tmpPath("venue_fix_sidecar", ".fixsessions");
-  std::remove(sidecar.c_str());
-
-  auto v1 = std::make_unique<Venue>();
+  const test::JournalDir dir("fix_sidecar");
   {
-    auto gw = v1->gateway(1);
-    const int port = gw->start(0, v1->handler());
-    CHECK(port > 0);
+    test::ShardVenue<> v1(dir);
+    v1.start();
 
     FixClient c;
-    CHECK(c.connectTo(port));
+    CHECK(c.connectTo(v1.port()));
     c.admin("A", {{108, "30"}});  // fresh session: seq 1, no reset needed
     Fields f;
     CHECK(c.readType("A", f));
@@ -606,21 +601,16 @@ void test_restart_with_sidecar()
     CHECK(c.readType("8", f));
     CHECK(u64f(f, 34) == 2);  // client has sent 1..2, venue has sent 1..2
     c.close();
-    gw->stop();
+    v1.stop();
   }
-  // The checkpoint boundary: sidecar written with the journal's discipline.
-  CHECK(FixSessionSidecar::write(sidecar, v1->fixHost, v1->registry));
-  v1.reset();  // the venue process dies
 
-  // "Restart": a fresh host + registry rebuilt from the sidecar.
-  Venue v2;
-  CHECK(FixSessionSidecar::load(sidecar, v2.fixHost, v2.registry));
-  auto gw = v2.gateway(1);
-  const int port = gw->start(0, v2.handler());
-  CHECK(port > 0);
+  // "Restart": a fresh host + registry on the files of the clean stop.
+  test::ShardVenue<> v2(dir);
+  v2.start();
+  CHECK(v2.sidecar->restored());
 
   FixClient c;
-  CHECK(c.connectTo(port));
+  CHECK(c.connectTo(v2.port()));
   c.seq = 3;                    // continuing the pre-restart sequence space
   c.admin("A", {{108, "30"}});  // NO 141=Y -- works against restored state
   Fields f;
@@ -641,8 +631,7 @@ void test_restart_with_sidecar()
   CHECK(v2.counters.resendServed.load() >= 1);
 
   c.close();
-  gw->stop();
-  std::remove(sidecar.c_str());
+  v2.stop();
 }
 
 // (8b) A refused cancel or cancel/replace is answered with OrderCancelReject

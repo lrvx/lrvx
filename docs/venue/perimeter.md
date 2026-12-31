@@ -117,17 +117,32 @@ engine sink -> registry.route(event) -> AccountStream (per account)
   writer -- N streams would interleave N sequence spaces on one connection,
   and an event naming two of the session's accounts (a trade between two of a
   bridge's own customers) would be encoded, sequenced and delivered twice.
-  The aliases are dropped on detach, so a borrowed account is free to open a
-  session of its own afterwards.
+  While the session is connected it is the only one: a connection that asks
+  for one of its extra accounts is closed. While it is away the reports of all
+  its accounts are kept in its stream for its return, and an extra account may
+  open a session of its own, with a stream of its own. When the session comes
+  back it takes the account over and the other connection is closed.
+  The stream itself is only read by a connection that has all of its accounts:
+  one for the first account alone would get the reports of the others, and is
+  closed.
 - The **matching thread never blocks on a client socket**: `route()` encodes
   and enqueues under the account-stream mutex; the write happens on the
   session's writer thread. A full queue is a slow consumer -- the connection
   is shut down, `GatewayCounters::slowConsumerDisconnects` is bumped, and the
-  client recovers the gap via `ResendRequest` after reconnecting.
+  client recovers the gap via `ResendRequest` after reconnecting. The frames of
+  a resend or a snapshot are counted apart from the live ones
+  (`DeliveryConfig::replayCapacity`): the client asked for them, and a whole
+  resend log is longer than the queue. One reply always fits; a client that
+  keeps asking and never reads runs into the limit.
 - Gateways enter this mode via `setDelivery(&registry, encoder)`; the
   connection loop attaches the bound account on connect and detaches on
   disconnect. Without a registry a gateway stays in the embedded per-frame
   responder mode.
+- **Configure the gateways before `shard.start()`.** `setDelivery` and
+  `setAccounts` tell the registry whose events to keep and how they are encoded
+  (`SessionRegistry::expect`). What happens to an account after that and before
+  its client connects is numbered and kept for the client; what happens before
+  it is not.
 - **Rejects are not silent, and they name the frame they refused**: a frame
   that fails decode or admission answers with a sequenced `OrderRejected`
   (reason `MalformedMessage` / `RateLimited` / `Unauthenticated`) on the
@@ -171,7 +186,9 @@ monotonic `seq`:
   seqs from the account's resend log (which survives disconnects: an event
   that fires while the account is offline is still sequenced and logged). A
   `fromSeq` older than the retained log answers `SnapshotRequired{lastSeq}`
-  -- an explicit signal, never a silent hole. `AccountSnapshotRequest`
+  -- an explicit signal, never a silent hole. So does one above the next
+  number: the client has it from an earlier run of the venue.
+  `AccountSnapshotRequest`
   replies with the account's open orders (a series of `Accepted` frames,
   `restingOnBook=0` for pending stops) terminated by
   `SnapshotEnd{position, lastSeq}`, built from
@@ -202,30 +219,24 @@ monotonic `seq`:
     FIX liveness (Heartbeat/TestRequest death) replaces the WS Ping probe on
     these connections.
   - **Logon (35=A)**: HeartBtInt (108) adoption; ResetSeqNumFlag (141=Y)
-    resets both sequence directions to 1 and clears the outbound stream.
+    resets both sequence directions to 1. Reports the client has already been
+    sent are dropped with the old numbers. The ones it has not been sent, a
+    fill while it was away for instance, follow the Logon reply as new messages
+    2, 3, and so on; if there were more of them than the log keeps, number 2
+    stays unused and the client sees a gap.
     Without 141, the client's `34` is checked against the expected inbound
     seq: above -> the venue's own `ResendRequest (35=2)` after the Logon
     reply; below -> Logout (35=5) with the reason in `58`, disconnect.
+    Nothing goes out on a connection before the answer to its Logon. A second
+    connection that logs on for the same account takes the session over, and
+    the first is closed.
   - **Custom tag 20003 (CancelOnDisconnect=Y/N) on the Logon**: wire
     negotiation of the session's cancel-on-disconnect, overriding the
     gateway default in either direction (sits next to the custom last-look
     tags 20001 heldId / 20002 makerId). Applied on any accepted Logon,
     before order flow exists.
-  - **Restart**: the sequence counters (per-account inbound `expectedIn` +
-    outbound `lastSeq`) can be persisted across a venue restart via the FIX
-    session sidecar (`FixSessionSidecar`, file `<journal base>.fixsessions`):
-    the gateway harness hooks `SequencedShard::onCheckpoint` and writes the
-    sidecar at every checkpoint boundary with the journal's durability
-    discipline (tmp -> fsync -> atomic rename, trailing CRC32; a torn or
-    corrupt sidecar loads as absent). With a restored sidecar, a Logon
-    without 141=Y that continues the pre-restart sequence space WORKS. The
-    EVENT LOG is deliberately not persisted: a ResendRequest that reaches
-    into the pre-restart range is answered with `SequenceReset-GapFill` --
-    the honest signal for history the venue no longer holds; full state
-    reconciliation is the snapshot path. Without a sidecar the old rule
-    stands: the first Logon after a restart MUST carry 141=Y or it is
-    answered with `Logout "session state lost (venue restart): Logon must
-    set ResetSeqNumFlag (141=Y)"`.
+  - **Restart**: after a clean stop of the venue the session continues, after a
+    crash it begins anew. See [below](#fix-sessions-across-a-restart).
   - **Liveness**: outbound Heartbeat every HeartBtInt on the gateway's
     `SO_RCVTIMEO` tick; no inbound traffic for 1.2 intervals -> TestRequest
     (35=1); no answer for another 1.2 intervals -> disconnect, and COD sweeps
@@ -276,6 +287,54 @@ monotonic `seq`:
 The old `ResendBuffer` (an event-level log reachable from no wire path) was
 removed; the client-side `GapDetector` stays in `resend_buffer.h` for the
 market-data path.
+
+### FIX sessions across a restart
+
+Every message takes a number, so the numbers a venue starts with have to match
+its journal to the message. If they are older, the venue asks the client to
+repeat what the journal has already executed, and the replace or the order runs
+a second time. `FixSessionSidecar` therefore keeps them only across a clean
+stop:
+
+```cpp
+FixSessionHost host;
+SessionRegistry registry;
+FixSessionSidecar sidecar(journalPath, host, registry);  // outlives the shard
+
+SequencedShard<> shard(cfg, journalPath);
+sidecar.follow(shard);  // before start(); once per shard, if there are several
+// ... gateways: setDelivery, setAccounts, setFixSession
+shard.start();  // the numbers of the previous run are read here
+// ...
+gateway.stop();  // gateways first
+shard.stop();    // and written here
+```
+
+The file is `<journal>.fixsessions`. It exists only while the venue is down: the
+start that reads it deletes it. It names the last record of every journal it
+goes with and carries a CRC32, and a file that does not match is not used.
+`sidecar.restored()` tells which of the two cases below it was, and the second
+one prints a warning.
+
+| | After a clean stop | After a crash |
+|---|---|---|
+| Client logs on with the next number, no `141=Y` | the session continues in both directions | `Logout`, `58=session state lost (venue restart): Logon must set ResetSeqNumFlag (141=Y)` |
+| Client logs on with `141=Y` | both directions begin at 1 | both directions begin at 1 |
+| Reports from before the restart | not kept: a resend that reaches into them is a `SequenceReset-GapFill` | not kept |
+| Reports since the start, before the Logon | a gap; the client asks for a resend and gets them | follow the Logon reply as 2, 3, and so on |
+
+A crash is every end other than a `stop()` that ran through: a killed process, a
+shard that failed, numbers that could not be written, a client still connected
+when the last shard stopped. It is also what a start on a journal that was
+shortened, replaced or continued without the sidecar amounts to.
+
+What a client did not receive from before a crash it has to find out another
+way: orders and position from the venue's snapshot (`AccountSnapshotRequest`,
+the control API), not from the FIX session.
+
+The other protocols have no Logon to restart the numbers with. After a crash
+their streams begin above every number the previous run can have given, so a
+client that asks to continue from an old one gets `SnapshotRequired`.
 
 ## Liveness and cancel-on-disconnect
 

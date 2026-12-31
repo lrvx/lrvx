@@ -245,12 +245,6 @@ class SequencedShard
     return outbound_.subscribe(l, required, waitMode_);
   }
 
-  // Checkpoint hook: runs on the consumer thread after each checkpoint
-  // generation is published (snapshot renamed in, journal rotated), with the
-  // boundary ts of the new generation. The gateway harness uses it to persist
-  // session-layer sidecars at the same durability point -- e.g. the FIX
-  // session sidecar (FixSessionSidecar::write to
-  // FixSessionSidecar::pathFor(journal base), i.e. `<base>.fixsessions`).
   // Who runs this shard's consumers.
   //
   // By default the shard owns three threads -- the matching consumer, the
@@ -391,11 +385,28 @@ class SequencedShard
     return effMaxBytes_.load(std::memory_order_relaxed);
   }
 
-  // Keep it fast: matching is paused for its duration. Set before start().
+  // Checkpoint hook: runs on the consumer thread at each checkpoint, after the
+  // journal has rotated, with the boundary ts of the new generation. Keep it
+  // fast: matching is paused for its duration. Set before start().
+  //
+  // Not for state that moves with every message, such as session numbers: the
+  // journal goes on after the checkpoint and what was saved here falls behind
+  // it. That is what the two hooks below are for.
   void onCheckpoint(std::function<void(int64_t boundaryTs)> hook)
   {
     checkpointHook_ = std::move(hook);
   }
+
+  // For what has to agree with the journal to the record (see
+  // FixSessionSidecar). onRecovered runs inside start(), after recovery and
+  // before a command is accepted or an event published. onStopped runs at the
+  // end of stop(), once, and only for a shard that has started and has not
+  // failed. `lastTs` is the timestamp of the last record, 0 for an empty
+  // journal; the value at a stop is the value at the start that follows it. An
+  // exception out of either is reported and otherwise ignored. Set before
+  // start().
+  void onRecovered(std::function<void(int64_t lastTs)> hook) { recoveredHook_ = std::move(hook); }
+  void onStopped(std::function<void(int64_t lastTs)> hook) { stoppedHook_ = std::move(hook); }
 
   // What start() does with a journal damaged in the middle: a record that does
   // not verify with more bytes behind it, or a segment cut short although a
@@ -408,6 +419,10 @@ class SequencedShard
   // Set before start(), for the one start an operator has decided on. The
   // record a crash cut short at the end of the journal needs no permission.
   void allowDamagedHistory(bool on) noexcept { allowDamagedHistory_ = on; }
+  // Whether start() has gone back that way: commands behind the damage may have
+  // been acknowledged, and are not part of the state.
+  bool historyDropped() const noexcept { return historyDropped_; }
+  SymbolId symbol() const noexcept { return symbol_; }
 
   void start()
   {
@@ -421,6 +436,7 @@ class SequencedShard
     // full: JournalFormatError, JournalDamageError, or std::runtime_error when
     // the files themselves are missing.
     recovered_ = recoverAll();
+    runHook(recoveredHook_, "recovery");
     outbound_.setOwnConsumerThreads(ownThreads_);
     ingress_.setOwnConsumerThreads(ownThreads_);
     outbound_.start();  // must be live before the matching thread publishes
@@ -540,6 +556,10 @@ class SequencedShard
       failed_.store(true, std::memory_order_release);
       std::fprintf(stderr, "lrvx-venue: ERROR shard for symbol %u stopped with an unsafe journal: %s\n",
                    static_cast<unsigned>(symbol_), e.what());
+    }
+    if (ready_ && !failed())
+    {
+      runHook(std::exchange(stoppedHook_, {}), "stop");
     }
   }
 
@@ -798,6 +818,9 @@ class SequencedShard
     MatchingEngine<Book>& engine() noexcept { return engine_; }
     const MatchingEngine<Book>& engine() const noexcept { return engine_; }
 
+    // Not while the consumer runs.
+    int64_t lastTs() const noexcept { return lastTs_; }
+
    private:
     // Every applied record, offered to the registry in the order the engine
     // saw it. apply() answers false for anything that is not configuration --
@@ -841,6 +864,28 @@ class SequencedShard
   };
 
   // ---- checkpoint machinery (consumer thread unless noted) ----
+
+  void runHook(const std::function<void(int64_t)>& hook, const char* when) const
+  {
+    if (!hook)
+    {
+      return;
+    }
+    try
+    {
+      hook(consumer_.lastTs());
+    }
+    catch (const std::exception& e)
+    {
+      std::fprintf(stderr, "lrvx-venue: WARN %s hook of the shard for symbol %u failed: %s\n", when,
+                   static_cast<unsigned>(symbol_), e.what());
+    }
+    catch (...)
+    {
+      std::fprintf(stderr, "lrvx-venue: WARN %s hook of the shard for symbol %u failed\n", when,
+                   static_cast<unsigned>(symbol_));
+    }
+  }
 
   static std::string initialJournalPath(const std::string& base, const Generations& g)
   {
@@ -925,7 +970,8 @@ class SequencedShard
     // order before the engine sees a record, so a start() that fails here can
     // be called again.
     journal_.reopen(current, Journal::OpenMode::Append);
-    if (end < cuts.size() || newest.tail == Journal::Tail::Corrupt)
+    historyDropped_ = end < cuts.size() || newest.tail == Journal::Tail::Corrupt;
+    if (historyDropped_)
     {
       setAsideDamage(cuts, end, newest);
     }
@@ -1503,12 +1549,15 @@ class SequencedShard
   std::atomic<uint64_t> effMaxRecords_{0};
   std::atomic<uint64_t> effMaxBytes_{0};
   std::function<void(int64_t)> checkpointHook_;
+  std::function<void(int64_t)> recoveredHook_;
+  std::function<void(int64_t)> stoppedHook_;
   std::atomic<uint64_t> checkpoints_{0};
   std::atomic<uint64_t> checkpointPublishFailures_{0};
   std::atomic<bool> failed_{false};
   std::atomic<int64_t> failedAtTs_{0};
   bool allowDamagedHistory_{false};  // before start() only
-  int64_t lastCheckpointTs_{0};      // consumer thread (and pre-start recovery) only
+  bool historyDropped_{false};
+  int64_t lastCheckpointTs_{0};  // consumer thread (and pre-start recovery) only
   // Background snapshot publish: at most one in flight (doCheckpoint waits for
   // the previous). Guarded by ckptMx_ against checkpointNow()/stop() readers.
   std::mutex ckptMx_;
