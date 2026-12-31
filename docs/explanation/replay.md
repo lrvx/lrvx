@@ -173,9 +173,9 @@ What the executor does with a record has a fixed order too, and results depend o
 
 | | A trade | A book |
 |---|---|---|
-| 1 | The last price is updated. If the symbol has no book, the touch is too | The new book replaces the old one, and what your orders had taken from it is back |
-| 2 | Requests that are due by now arrive: new orders, cancels, replaces, in the order they reach the venue. Orders past their time expire | Places in the queue are updated |
-| 3 | Resting limit orders fill if the trade went through their price, then those whose turn in the queue has come | Requests that are due by now arrive, and orders past their time expire |
+| 1 | The last price is updated. If the symbol has no book, the touch is too | Requests that were due before this record arrive and meet the book that stood until now |
+| 2 | Requests that are due by now arrive: new orders, cancels, replaces, in the order they reach the venue. Orders past their time expire | The new book replaces the old one, and what your orders had taken from it is back. Places in the queue are updated |
+| 3 | Resting limit orders fill if the trade went through their price, then those whose turn in the queue has come | Requests that are due at the time of this record arrive, and orders past their time expire |
 | 4 | Stops and take-profits that are triggered go off | Resting limit orders fill if the other side has reached their price |
 | 5 | Trailing stops follow the price | Stops and take-profits that are triggered go off |
 | then | `onTrade` | `onBookUpdate` |
@@ -184,24 +184,32 @@ Four consequences are easy to miss:
 
 - A cancel that is due at the time of a trade is in time: it takes the order away before the trade can fill it.
 - A trade that moves a trailing stop cannot trigger it. The next event can.
-- Which resting orders a trade fills is decided before the first fill is reported. An order you send from `onFill` is not among them, even if the trade went through its price too.
+- Which resting orders a trade fills is decided before the first fill is reported. An order you send from `onFill` is not among them, even if the trade went through its price too. It is matched when you send it, against the book; if the symbol has no book, against the price of that trade.
 - A limit order larger than the size shown takes that size and waits with the rest. The next book fills the rest only with the size it shows on top of the last one, not all of it ([limit orders](../reference/api/backtest/simulated_executor.md#limit-orders)).
 
 ### When an order arrives
 
 With no latency configured, an order is matched inside the call that sends it, against the state the strategy sees. A market order from `onTrade` or `onBookUpdate` fills against the current book, or at the price of the last trade when the tape has no book. That is optimistic: nobody trades on a price in the moment they see it.
 
-With a [latency model](../how-to/backtest-with-latency.md) the delay is drawn once, when the order is sent, and gives the time the order is due. The runner has no timers. Only records move the clock, so the order comes in with the first record at that time or later, of any symbol. What it meets depends on the kind of that record, because a book is replaced before requests arrive, and a trade leaves the book as it is.
+With a [latency model](../how-to/backtest-with-latency.md) the delay is drawn once, when the order is sent, and gives the time the order is due. The runner has no timers. Only records move the clock, so the order comes in with the first record at that time or later, of any symbol, and its events carry the time of that record. What it meets is the book of the time it was due: a book stands until the next one replaces it.
 
 Take a market order that is due at 5 ms, and a book that has asked 101 since 3 ms:
 
-| The first record after 5 ms | The order fills at |
+| The first record from 5 ms on | The order fills at |
 |---|---|
 | a trade at 9 ms | 101, from the book that stood at 5 ms |
 | a record of another symbol at 7 ms | 101, from the same book |
-| a book at 9 ms that asks 103 | 103, from the new book |
+| a book at 9 ms that asks 103 | 101, from the same book: the order comes in before it is replaced |
+| a book at exactly 5 ms that asks 103 | 103, from the new book |
 
-In the last row a real order would have paid 101. So the time between records is a limit on how fine a latency can be: on a tape that has nothing but a book snapshot every 100 ms, an order with 5 ms of latency trades up to 100 ms after it was sent. Trades and other symbols on the tape make the steps smaller. That also means that adding a symbol to a run can change the fills of another one.
+If earlier orders have already taken everything that side of the book shows, a market order pays the price of the last trade. When a trade brings the order in, that is the trade itself, not the last one from before 5 ms.
+
+Two things have no standing book to offer:
+
+- **A tape without books.** A trade is over the moment it is printed. The order meets the first trade at its time or later. If a record of another symbol comes in before that trade, the order comes in with it and takes the last price of its own symbol.
+- **An outage that takes the venue down.** The book from before the outage says nothing about the market after it. If its symbol had a book, an order due after the outage began waits for the first one after it, and so does a change of an order's price or size. A bar of the symbol will do as well, at its own price; a trade or a record of another symbol will not. If the tape ends without a book or a bar of the symbol, the order never comes in. A symbol that never had a book has nothing to wait for, and its orders come in as on any tape without books. A cancel needs no price and goes through with the first record, unless an earlier request about the same order is still waiting.
+
+The time between books is still a limit on how fine a latency can be: on a tape that has nothing but a book snapshot every 100 ms, orders with 5 ms and with 50 ms of latency meet the same book.
 
 ### Bars
 
@@ -282,15 +290,15 @@ The same tape with a single event 5 ms late, so that its one segment has no `Sor
 
 | Tape | Per event |
 |---|---|
-| trades only | 21 ns |
+| trades only | 20 ns |
 | a book of 10 levels a side | 120 ns |
-| a book of 50 levels a side | 220 ns |
-| a book of 200 levels a side | 580 ns |
-| a book of 1000 levels a side | 2400 ns |
+| a book of 50 levels a side | 210 ns |
+| a book of 200 levels a side | 560 ns |
+| a book of 1000 levels a side | 2000 ns |
 
 The tapes with a book hold book records only: a snapshot every 1000 records, and deltas of at most five levels a side in between.
 
-A trade costs about 10 ns on top of reading it. The cost of a book record grows with the depth of the book, however small the delta is, because the executor gets the whole book each time. If the strategy and its orders stay near the touch, a tape with fewer levels makes the run faster. Resting orders add up as well, since a trade is checked against each of them: 10 orders bring a trade to 63 ns, 100 orders to 390 ns.
+A trade costs about 8 ns on top of reading it. The cost of a book record grows with the depth of the book, however small the delta is, because the executor gets the whole book each time. If the strategy and its orders stay near the touch, a tape with fewer levels makes the run faster. Resting orders add up as well, since a trade is checked against each of them: 10 orders bring a trade to 70 ns, 100 orders to 420 ns.
 
 ## The choices behind it
 
@@ -299,7 +307,7 @@ A trade costs about 10 ns on top of reading it. The cost of a book record grows 
 | The backtest is a loop, not the live engine fed from a tape | The same result every time, and no cost for threads | It does not test your live wiring. `ReplayConnector` is for that |
 | Events go by exchange time, not by receive time | Tapes of different recorders fit together, and a slow recorder changes nothing | On two venues the strategy sees the far one earlier than it could live |
 | Tapes are merged when they are read | One recorder per venue, any combination later | A few nanoseconds per event, and an open file per tape |
-| Only records move the clock, there is no queue of timers | One order of events, the one on the tape | An order that arrives between two records waits for the next |
+| Only records move the clock, there is no queue of timers | One order of events, the one on the tape | An order that arrives between two records is reported at the time of the next |
 | The executor gets the whole book after each delta | Matching always sees a complete book | The cost of a record grows with the depth of the book |
 
 ## What replay leaves out

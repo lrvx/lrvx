@@ -96,6 +96,7 @@ Documentation is grouped below by Diátaxis category — pick the section matchi
 - [Explanation index](https://docs.lrvx.dev/explanation/): Conceptual background
 - [Architecture](https://docs.lrvx.dev/explanation/architecture/): How the engine is structured
 - [Integration flow](https://docs.lrvx.dev/explanation/integration-flow/): Data flow end-to-end
+- [How replay works](https://docs.lrvx.dev/explanation/replay/): One loop over a tape: the order of steps, the clock, when a delayed order arrives, what a run costs
 - [Bar types](https://docs.lrvx.dev/explanation/bar-types/): Time, tick, volume, dollar bars
 - [Indicators concept](https://docs.lrvx.dev/explanation/indicators/): How indicators participate in the graph
 - [Disruptor pattern](https://docs.lrvx.dev/explanation/disruptor/): Single-producer ringbuffer model

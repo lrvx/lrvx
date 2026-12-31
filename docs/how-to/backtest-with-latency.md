@@ -108,9 +108,9 @@ model is attached: a `ConstantLatency(0, 0, 0)` reproduces the instant
 baseline to the nanosecond.
 
 The market is free to move inside the window, which is the point: the order
-does not fill against the book the strategy saw. It comes in with the first
-record stamped at or after its arrival, and if that record is a book, it meets
-the new one: see
+does not fill against the book the strategy saw, but against the one that
+stands when it arrives. Its events carry the time of the first record stamped
+at or after the arrival: see
 [When an order arrives](../explanation/replay.md#when-an-order-arrives).
 
 A stochastic model keeps drawing from where it left off across a re-run; call
