@@ -103,8 +103,10 @@ MUTATIONS: list[Mutation] = [
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
     oco_.unlink(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         new="""    releaseReservationExceptHeld(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         target=OCO_TEST,
         test="OcoCommitBoundary.AResidualCancelLeavesNoDeadIdInTheGroup",
@@ -198,14 +200,14 @@ MUTATIONS: list[Mutation] = [
         old="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
             const uint64_t blockedClOrd = m->clientOrderId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId))
+            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
             sink(OrderCanceled{blockedId, order.symbol, lim.reason, blockedAcct, blockedClOrd,""",
         new="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId))
+            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
@@ -905,12 +907,14 @@ MUTATIONS: list[Mutation] = [
              "has not been decided yet"),
         file=VALIDATE,
         old="""    oco_.unlink(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
         new="""    if (out.filled.raw() == 0)
     {
       oco_.unlink(o.id);
     }
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
         target=OCO_TEST,
