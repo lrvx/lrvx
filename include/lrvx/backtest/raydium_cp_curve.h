@@ -85,8 +85,11 @@ class RaydiumCpCurve : public INTokenCurve
   u256 applySwap(std::size_t i, std::size_t j, const u256& amountIn) override
   {
     const Swap s = swap(i, j, amountIn);
-    _b[i] = _b[i] + s.reserveIn;  // input minus the fees set aside
-    _b[j] = _b[j] - s.poolOut;    // output reserve falls by the full swapped amount
+    if (!s.netIn.isZero())  // the input reserve keeps the LP share of the fee
+    {
+      _b[i] = _b[i] + (amountIn - setAside(amountIn - s.netIn));
+    }
+    _b[j] = _b[j] - s.poolOut;  // output reserve falls by the full swapped amount
     return s.userOut;
   }
 
@@ -98,9 +101,9 @@ class RaydiumCpCurve : public INTokenCurve
  private:
   struct Swap
   {
-    u256 reserveIn;  // input added to the input reserve: the LP share of the fee stays
-    u256 poolOut;    // amount the output reserve releases
-    u256 userOut;    // amount the user receives (poolOut minus any on-output creator fee)
+    u256 netIn;    // input net of the whole fee, what the price sees
+    u256 poolOut;  // amount the output reserve releases
+    u256 userOut;  // amount the user receives (poolOut minus any on-output creator fee)
   };
 
   Swap swap(std::size_t i, std::size_t j, const u256& amountIn) const
@@ -118,22 +121,6 @@ class RaydiumCpCurve : public INTokenCurve
     }
     const u256 netIn = amountIn - inputFee;
 
-    // The fee on the input is split as the program does (fees.rs): with the
-    // creator fee on the input, the creator's part first, the rest is the trade
-    // fee. The protocol and fund shares of the trade fee leave the reserve; the
-    // rest of it stays with the liquidity providers.
-    u256 creatorFee(0);
-    u256 tradeFee = inputFee;
-    if (_creatorFeeOnInput && _creatorFeeRate != 0)
-    {
-      creatorFee = mulDiv(inputFee, u256(_creatorFeeRate), u256(inputRate));
-      tradeFee = inputFee - creatorFee;
-    }
-    const u256 denom = u256::pow10(6);
-    const u256 protocolFee = mulDiv(tradeFee, u256(_protocolFeeRate), denom);
-    const u256 fundFee = mulDiv(tradeFee, u256(_fundFeeRate), denom);
-    const u256 reserveIn = amountIn - creatorFee - protocolFee - fundFee;
-
     // mulDiv carries the full 512-bit intermediate: netIn * _b[j] alone can
     // exceed 256 bits well before the vaults hit realistic sizes (u64
     // lamports), and a plain operator* would wrap mod 2^256 silently in a
@@ -145,7 +132,27 @@ class RaydiumCpCurve : public INTokenCurve
     {
       userOut = poolOut - ceilFee(poolOut, _creatorFeeRate);  // creator fee taken on output
     }
-    return {reserveIn, poolOut, userOut};
+    return {netIn, poolOut, userOut};
+  }
+
+  // The part of the input fee that leaves the input reserve. It is split as
+  // the program does (fees.rs): with the creator fee on the input, the
+  // creator's part first, the rest is the trade fee. The protocol and fund
+  // shares of the trade fee leave the reserve; the rest of it stays with the
+  // liquidity providers. Only applySwap needs this, so a quote does not pay
+  // for it.
+  u256 setAside(const u256& inputFee) const
+  {
+    u256 creatorFee(0);
+    u256 tradeFee = inputFee;
+    if (_creatorFeeOnInput && _creatorFeeRate != 0)
+    {
+      creatorFee = mulDiv(inputFee, u256(_creatorFeeRate), u256(_tradeFeeRate + _creatorFeeRate));
+      tradeFee = inputFee - creatorFee;
+    }
+    const u256 denom = u256::pow10(6);
+    return creatorFee + mulDiv(tradeFee, u256(_protocolFeeRate), denom) +
+           mulDiv(tradeFee, u256(_fundFeeRate), denom);
   }
 
   // ceil(amount * rate / 1e6), the program's ceil_div.
