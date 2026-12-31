@@ -334,7 +334,11 @@ class RaydiumCp(Pool):
     venue = "RaydiumCp"
 
     def __init__(self, token0: Token, token1: Token, reserves, trade_fee: Union[str, float] = "0.25%",
-                 creator_fee: Union[str, float] = "0%", creator_fee_on_input: bool = True):
+                 creator_fee: Union[str, float] = "0%", creator_fee_on_input: bool = True,
+                 protocol_fee: Union[str, float] = "12%", fund_fee: Union[str, float] = "4%"):
+        """``protocol_fee`` and ``fund_fee`` are the shares of the trade fee that the
+        pool sets aside, as in its AmmConfig; the rest of the trade fee stays in the
+        pool for the liquidity providers."""
         r0, r1 = (Amount.parse(r, {token0.symbol: token0, token1.symbol: token1})
                   for r in reserves)
         self._trade = _fee_pips("trade_fee", trade_fee)
@@ -342,14 +346,20 @@ class RaydiumCp(Pool):
         if creator_fee_on_input and self._trade + self._creator >= 1_000_000:
             raise ValueError(f"trade_fee {trade_fee!r} and creator_fee {creator_fee!r} are both "
                              "taken from the input, so their sum has to be below 100%")
+        self._protocol = _fee_pips("protocol_fee", protocol_fee)
+        self._fund = _fee_pips("fund_fee", fund_fee)
+        if self._protocol + self._fund > 1_000_000:
+            raise ValueError(f"protocol_fee {protocol_fee!r} and fund_fee {fund_fee!r} are both "
+                             "shares of the trade fee, so their sum can be at most 100%")
         self._creator_on_input = creator_fee_on_input
-        super().__init__(token0, token1,
-                         AmmCurve.raydium_cp(r0.wei, r1.wei, self._trade, self._creator,
-                                             creator_fee_on_input))
+        super().__init__(token0, token1, self._curve(r0.wei, r1.wei))
+
+    def _curve(self, r0_wei: int, r1_wei: int) -> AmmCurve:
+        return AmmCurve.raydium_cp(r0_wei, r1_wei, self._trade, self._creator,
+                                   self._creator_on_input, self._protocol, self._fund)
 
     def _with_reserves(self, r0_wei: int, r1_wei: int) -> "RaydiumCp":
-        return self._with_curve(AmmCurve.raydium_cp(r0_wei, r1_wei, self._trade, self._creator,
-                                                    self._creator_on_input))
+        return self._with_curve(self._curve(r0_wei, r1_wei))
 
     def _fee_wei(self, amount_in_wei: int) -> int:
         return -(-amount_in_wei * self._trade // 1_000_000)  # ceil-div, trade fee

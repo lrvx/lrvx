@@ -66,22 +66,86 @@ TEST(RaydiumCpCurveTest, TradeFeeDeductedCeil)
   EXPECT_FALSE(pool.amountOut(0, 1, in).isZero());
 }
 
-// applySwap moves the reserves the way the program's SwapResult does: the input
-// reserve grows by the input net of fees (the fee is set aside, not added to the
-// swappable reserve), and the output reserve falls by the swapped amount.
-TEST(RaydiumCpCurveTest, ApplySwapReservesNetOfFee)
+// applySwap moves the reserves the way the program does. Only the protocol and
+// fund shares of the trade fee leave the input reserve (12% and 4% by default,
+// floored); the rest of the fee belongs to the liquidity providers and stays.
+// The output reserve falls by the swapped amount.
+TEST(RaydiumCpCurveTest, ApplySwapKeepsTheLiquidityProvidersShareOfTheFee)
 {
   RaydiumCpCurve pool(U(1000000), U(1000000), 2500);
   EXPECT_EQ(pool.tokenCount(), 2u);
-  // fee = ceil(10000 * 2500 / 1e6) = ceil(25) = 25; net = 9975.
+  // fee = ceil(10000 * 2500 / 1e6) = 25; the price uses 10000 - 25 = 9975.
   const u256 net = U(9975);
   const u256 out = mulDiv(net, U(1000000), U(1000000) + net);
   auto clone = pool.clone();
   EXPECT_EQ(pool.amountOut(0, 1, U(10000)).toDec(), out.toDec());
   EXPECT_EQ(pool.applySwap(0, 1, U(10000)).toDec(), out.toDec());
-  EXPECT_EQ(pool.balances()[0].toDec(), U(1000000 + 9975).toDec());  // +net, not +10000
+  // protocol = floor(25 * 0.12) = 3, fund = floor(25 * 0.04) = 1.
+  EXPECT_EQ(pool.balances()[0].toDec(), "1009996");
   EXPECT_EQ(pool.balances()[1].toDec(), (U(1000000) - out).toDec());
   EXPECT_EQ(clone->balances()[0].toDec(), "1000000");  // clone untouched
+}
+
+// The example of issue 1057, checked against the numbers the program gives.
+TEST(RaydiumCpCurveTest, TheNextQuoteSeesTheFeeThatStayedInThePool)
+{
+  RaydiumCpCurve pool(u256::fromDec("1000000000000"), u256::fromDec("1000000000000"), 2500);
+  EXPECT_EQ(pool.applySwap(0, 1, u256::fromDec("10000000000")).toDec(), "9876482091");
+  EXPECT_EQ(pool.balances()[0].toDec(), "1009996000000");
+  EXPECT_EQ(pool.balances()[1].toDec(), "990123517909");
+  EXPECT_EQ(pool.amountOut(1, 0, u256::fromDec("10000000000")).toDec(), "10073717658");
+}
+
+// With the creator fee on the input, the program takes one ceil-div fee for the
+// two rates and gives the creator floor(fee * creator / (trade + creator)) of
+// it; the protocol and fund shares come out of the rest. For 12345 in at 0.25%
+// and 0.1%: fee = ceil(43.2075) = 44, creator = floor(12.57) = 12, trade = 32,
+// protocol = floor(3.84) = 3, fund = floor(1.28) = 1.
+TEST(RaydiumCpCurveTest, CreatorFeeOnInputLeavesTheReserve)
+{
+  RaydiumCpCurve pool(U(1000000), U(1000000), 2500, 1000, /*creatorFeeOnInput*/ true);
+  pool.applySwap(0, 1, U(12345));
+  EXPECT_EQ(pool.balances()[0].toDec(), std::to_string(1000000 + 12345 - 12 - 3 - 1));
+}
+
+// With the creator fee on the output, the input fee is the trade fee alone:
+// fee = ceil(30.8625) = 31, protocol = floor(3.72) = 3, fund = floor(1.24) = 1.
+TEST(RaydiumCpCurveTest, CreatorFeeOnOutputLeavesTheInputReserveAlone)
+{
+  RaydiumCpCurve pool(U(1000000), U(1000000), 2500, 1000, /*creatorFeeOnInput*/ false);
+  pool.applySwap(0, 1, U(12345));
+  EXPECT_EQ(pool.balances()[0].toDec(), std::to_string(1000000 + 12345 - 3 - 1));
+}
+
+// With no protocol and fund shares the whole fee stays in the pool.
+TEST(RaydiumCpCurveTest, ZeroSharesKeepTheWholeFee)
+{
+  RaydiumCpCurve pool(U(1000000), U(1000000), 2500, 0, true, /*protocol*/ 0, /*fund*/ 0);
+  EXPECT_EQ(pool.protocolFeeRate(), 0u);
+  EXPECT_EQ(pool.fundFeeRate(), 0u);
+  pool.applySwap(0, 1, U(10000));
+  EXPECT_EQ(pool.balances()[0].toDec(), "1010000");
+
+  RaydiumCpCurve byDefault(U(1000000), U(1000000), 2500);
+  EXPECT_EQ(byDefault.protocolFeeRate(), 120000u);
+  EXPECT_EQ(byDefault.fundFeeRate(), 40000u);
+}
+
+// The pool grows from the fees it keeps: after 100 swaps back and forth the
+// constant product is larger than at the start.
+TEST(RaydiumCpCurveTest, ThePoolGrowsFromTheFeesItKeeps)
+{
+  const u256 start = u256::fromDec("1000000000000");
+  RaydiumCpCurve pool(start, start, 2500);
+  u256 amount = u256::fromDec("10000000000");
+  for (int k = 0; k < 100; ++k)
+  {
+    const std::size_t i = k % 2;
+    amount = pool.applySwap(i, 1 - i, amount);
+  }
+  const u256 before = start * start;
+  const u256 after = pool.balances()[0] * pool.balances()[1];
+  EXPECT_TRUE(before < after) << before.toDec() << " " << after.toDec();
 }
 
 // Creator fee on input (the default): trade and creator rates are summed and
