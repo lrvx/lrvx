@@ -583,8 +583,10 @@ class SimulatedExecutor : public IOrderExecutor
     OrderId oldOrderId{0};
     // For a REPLACE: fills of the original since the request was made.
     Quantity filledSince{};
-    // For a CANCEL: the cancel-all it is a part of, 0 for one on its own.
+    // For a CANCEL: the cancel-all it is a part of, 0 for one on its own, and
+    // the order it is for if the venue has it already, see HeldId::order.
     uint64_t cancelAll{0};
+    uint64_t liveOrder{0};
     // For a SUBMIT: the order has its id already.
     bool holdsId{false};
     // For a REPLACE from a bar callback: when it was sent.

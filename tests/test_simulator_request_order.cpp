@@ -1990,6 +1990,68 @@ TEST(SimulatorRequestOrder, AReplacementAnOutageHoldsBehindAnotherReachesItsOrde
   }
 }
 
+// Order 1 becomes 2 while the outage holds an order that takes the id it had.
+TEST(SimulatorRequestOrder, ARequestAboutAnIdReachesTheOrderSubmittedUnderItLast)
+{
+  for (const OutageType type : {OutageType::Total, OutageType::SubmitOnlyDown})
+  {
+    for (const auto& kind : workingOrderKinds())
+    {
+      const auto held = [&](const std::function<void(Simulator&)>& request)
+      {
+        Simulator sim;
+        takeDown(sim, type);
+        sim.book(100.0, 101.0);
+        setLatencies(sim, 0, 0, 50);
+        sim.exec.submitOrder(kind.make(1));
+        sim.at(90).exec.replaceOrder(1, kind.make(2));
+        setLatencies(sim, 0, 0, 0);
+        sim.take();
+        sim.at(110).exec.submitOrder(kind.make(1));
+        request(sim);
+        sim.at(150).book(100.0, 101.0);
+        sim.at(200).book(100.0, 101.0);
+        sim.at(210).book(100.0, 101.0);
+        return without(sim.take(), kInFlight);
+      };
+      SCOPED_TRACE(std::string(kind.name) + ", outage " + std::to_string(static_cast<int>(type)));
+      EXPECT_EQ(held([](Simulator& sim)
+                     { sim.exec.cancelOrder(1); }),
+                (Trail{"REPLACED 1->2", "SUBMITTED 1", "ACCEPTED 1", "CANCELED 1"}));
+      EXPECT_EQ(held([&](Simulator& sim)
+                     { sim.exec.replaceOrder(1, kind.make(3)); }),
+                (Trail{"REPLACED 1->2", "SUBMITTED 1", "ACCEPTED 1", "REPLACED 1->3"}));
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, CancelAllReachesTheOrderThatChangesItsIdAndTheOneThatTakesIt)
+{
+  for (const OutageType type : {OutageType::Total, OutageType::SubmitOnlyDown})
+  {
+    for (const auto& kind : workingOrderKinds())
+    {
+      SCOPED_TRACE(std::string(kind.name) + ", outage " + std::to_string(static_cast<int>(type)));
+      Simulator sim;
+      takeDown(sim, type);
+      sim.book(100.0, 101.0);
+      setLatencies(sim, 0, 0, 50);
+      sim.exec.submitOrder(kind.make(1));
+      sim.at(90).exec.replaceOrder(1, kind.make(2));
+      sim.at(110).exec.submitOrder(kind.make(1));
+      sim.exec.cancelAllOrders(SYM);
+      sim.take();
+      sim.at(150).book(100.0, 101.0);
+      sim.at(200).book(100.0, 101.0);
+      const Trail trail = sim.take();
+      EXPECT_EQ(countOf(trail, "CANCELED 1"), 1u);
+      EXPECT_EQ(countOf(trail, "CANCELED 2"), 1u);
+      EXPECT_FALSE(sim.listed(1));
+      EXPECT_FALSE(sim.listed(2));
+    }
+  }
+}
+
 TEST(SimulatorRequestOrder, AReplacementOfTheNewIdDoesNotOvertakeOneThatWaitsForABook)
 {
   Simulator sim;

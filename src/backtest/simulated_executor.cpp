@@ -1586,34 +1586,44 @@ void SimulatedExecutor::requestCancelAll(SymbolId symbol)
   }
 
   std::vector<OrderId> ready;
-  std::vector<OrderId> waiting;
-  const auto collect = [&](const Order& order)
+  std::vector<BufferedRequest> waiting;
+  ++_requestSeq;
+  const auto collect = [&](const Order& order, uint64_t liveOrder)
   {
-    if (order.symbol == symbol)
+    if (order.symbol != symbol)
     {
-      (heldBack(BufferedAction::CANCEL, order.id) ? waiting : ready).push_back(order.id);
+      return;
     }
+    if (!heldBack(BufferedAction::CANCEL, order.id))
+    {
+      ready.push_back(order.id);
+      return;
+    }
+    waiting.push_back({.action = BufferedAction::CANCEL,
+                       .oldOrderId = order.id,
+                       .cancelAll = _requestSeq,
+                       .liveOrder = liveOrder});
   };
-  std::ranges::for_each(_pending_orders, collect);
-  std::ranges::for_each(_conditional_orders, collect);
-  std::ranges::for_each(_pendingSubmissions, collect, &PendingSubmission::order);
+  const auto collectLive = [&](const Order& order)
+  {
+    const HeldId* held = _heldIds.find(order.id);
+    collect(order, held != nullptr ? held->order : 0);
+  };
+  std::ranges::for_each(_pending_orders, collectLive);
+  std::ranges::for_each(_conditional_orders, collectLive);
+  std::ranges::for_each(_pendingSubmissions, collectLive, &PendingSubmission::order);
   for (const Order* order : _betweenBooks)
   {
-    collect(*order);
+    collectLive(*order);
   }
   for (const BufferedRequest& held : _outageBuffer)
   {
     if (held.action == BufferedAction::SUBMIT)
     {
-      collect(held.order);
+      collect(held.order, 0);
     }
   }
-  ++_requestSeq;
-  for (const OrderId id : waiting)
-  {
-    _outageBuffer.push_back(
-        {.action = BufferedAction::CANCEL, .oldOrderId = id, .cancelAll = _requestSeq});
-  }
+  std::ranges::move(waiting, std::back_inserter(_outageBuffer));
   sendCancelAll(ready, std::move(unsent));
 }
 
@@ -2103,9 +2113,16 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to)
   };
   renameIn(_pendingCancels);
   renameIn(_pendingReplaces);
+  // Behind a held request that gives `from` to another order, it names that one.
+  const uint64_t order = _heldIds.find(to)->order;
+  bool isGivenAway = false;
   for (BufferedRequest& held : _outageBuffer)
   {
-    rename(held.oldOrderId);
+    if (!isGivenAway || held.liveOrder == order)
+    {
+      rename(held.oldOrderId);
+    }
+    isGivenAway |= held.action != BufferedAction::CANCEL && held.order.id == from;
   }
   for (CancelTarget& target : _cancelTargets)
   {
