@@ -27,6 +27,10 @@
  *    across an initiator restart through the sidecar;
  *  - the last-look surface: 150=U with 20001/20002, and 150=H when the held
  *    fill does not stand.
+ *  - one message lost each way at the same time, across a reconnect and on a
+ *    live connection: each side asks above its own hole and both get theirs;
+ *  - an order whose submit() answered false: the venue never has it;
+ *  - a fill on its way while we log out, and the status of the last fill;
  *  - sessionDown(): the five reasons a session is not up (Connecting,
  *    Refused, LogonRejected, Lost, HeartbeatMissed) each reproduced by its
  *    own scenario, distinct from loggedOn() and from each other.
@@ -174,6 +178,7 @@ struct Client
   fix::FixTcpClient tcp;
   std::vector<fix::InboundReport> reports;
   int dropOutbound{0};  // swallow this many of the next outbound app messages
+  int failOutbound{0};  // refuse this many of the next orders, as a failed write does
   int dropInbound{0};   // withhold this many of the next inbound frames
   std::vector<std::string> sent;
 
@@ -182,6 +187,11 @@ struct Client
     initiator.setSend(
         [this](const std::string& m)
         {
+          if (failOutbound > 0 && lrvx::fix::parseFields(m)[35] == "D")
+          {
+            --failOutbound;
+            return false;
+          }
           sent.push_back(m);
           if (dropOutbound > 0 && lrvx::fix::parseFields(m)[35] == "D")
           {
@@ -1160,4 +1170,356 @@ TEST(FixInitiator, AgainstVenueAcceptor)
   test_session_down_reports_heartbeat_missed();
   std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   EXPECT_EQ(g_failures, 0);
+}
+
+namespace
+{
+// Numbers (11) of the reports of one kind, in the order they were delivered.
+std::vector<uint64_t> reported(const Client& c, fix::ExecType type)
+{
+  std::vector<uint64_t> ids;
+  for (const auto& r : c.reports)
+  {
+    if (const auto* e = std::get_if<fix::ExecutionReport>(&r); e != nullptr && e->execType == type)
+    {
+      ids.push_back(e->clOrdId);
+    }
+  }
+  return ids;
+}
+
+// An order of another account, straight into the engine.
+void submitAs(Venue& v, uint64_t account, const fix::NewOrderRequest& o)
+{
+  auto cmd = FixCodec::decode(fix::ClientCodec::encode(o));
+  ASSERT_TRUE(cmd.has_value());
+  auto* n = std::get_if<NewOrder>(&*cmd);
+  ASSERT_NE(n, nullptr);
+  n->accountId = account;
+  v.submit(*cmd);
+}
+
+// Reads frames past the session until one with this MsgType comes, and loses it.
+bool loseInbound(Client& c, const std::string& msgType)
+{
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline)
+  {
+    std::string msg;
+    const auto s = c.tcp.read(msg);
+    if (s == fix::FixTcpClient::Status::Closed)
+    {
+      return false;
+    }
+    if (s == fix::FixTcpClient::Status::Frame)
+    {
+      if (lrvx::fix::parseFields(msg)[35] == msgType)
+      {
+        return true;
+      }
+      c.initiator.onFrame(msg, wallNs());
+    }
+  }
+  return false;
+}
+
+// The connection broke: reconnect without 141=Y and carry on with the counters.
+bool reconnectContinuing(Client& c, int port)
+{
+  c.tcp.close();
+  c.initiator.disconnected("connection closed", wallNs());
+  c.initiator.restore(c.initiator.seqState());
+  return c.logon(port);
+}
+}  // namespace
+
+// One message lost each way by the same break. Both sides open the new session
+// with a hole and ask for a resend above it.
+TEST(FixInitiatorAgainstVenue, OneMessageLostEachWayHealsAfterAReconnect)
+{
+  Venue v;
+  auto gw = v.gateway(1);
+  const int port = gw->start(0, v.handler());
+  ASSERT_GT(port, 0);
+
+  Client c;
+  ASSERT_TRUE(c.logon(port));
+  ASSERT_TRUE(c.initiator.submit(order(1, Side::SELL, "100", "5"), wallNs()));
+  ASSERT_TRUE(c.pump([&c]
+                     { return c.execReports() >= 1; }));
+
+  c.dropOutbound = 1;
+  ASSERT_TRUE(c.initiator.submit(order(2, Side::SELL, "101", "5"), wallNs()));
+  submitAs(v, 2, order(77, Side::BUY, "100", "5"));  // fills order 1
+  ASSERT_TRUE(loseInbound(c, "8"));
+  ASSERT_EQ(c.execReports(), 1u);
+
+  const size_t from = c.sent.size();
+  ASSERT_TRUE(reconnectContinuing(c, port));
+  bool alive = true;
+  EXPECT_TRUE(c.pump(
+      [&c]
+      {
+        return !reported(c, fix::ExecType::Trade).empty() &&
+               reported(c, fix::ExecType::New).size() >= 2;
+      },
+      6000, &alive));
+  EXPECT_TRUE(alive);
+  EXPECT_EQ(reported(c, fix::ExecType::Trade), (std::vector<uint64_t>{1}));
+  EXPECT_EQ(reported(c, fix::ExecType::New), (std::vector<uint64_t>{1, 2}));
+
+  // Both holes were real: we asked for ours and answered theirs.
+  size_t asked = 0;
+  size_t replayed = 0;
+  for (size_t i = from; i < c.sent.size(); ++i)
+  {
+    auto f = lrvx::fix::parseFields(c.sent[i]);
+    asked += f[35] == "2" ? 1u : 0u;
+    replayed += f[35] == "D" && f[11] == "2" && f[43] == "Y" ? 1u : 0u;
+  }
+  EXPECT_EQ(asked, 1u);
+  EXPECT_GE(replayed, 1u);
+
+  // The session is whole in both directions.
+  ASSERT_TRUE(c.initiator.submit(order(3, Side::SELL, "102", "5"), wallNs()));
+  EXPECT_TRUE(c.pump([&c]
+                     { return reported(c, fix::ExecType::New).size() >= 3; },
+                     4000, &alive));
+  EXPECT_TRUE(alive);
+  EXPECT_TRUE(c.initiator.loggedOn());
+  EXPECT_EQ(reported(c, fix::ExecType::Trade), (std::vector<uint64_t>{1}));
+  EXPECT_EQ(reported(c, fix::ExecType::New), (std::vector<uint64_t>{1, 2, 3}));
+
+  c.tcp.close();
+  gw->stop();
+}
+
+// The same two losses with the connection still up.
+TEST(FixInitiatorAgainstVenue, OneMessageLostEachWayHealsOnALiveConnection)
+{
+  Venue v;
+  auto gw = v.gateway(1);
+  const int port = gw->start(0, v.handler());
+  ASSERT_GT(port, 0);
+
+  Client c;
+  ASSERT_TRUE(c.logon(port));
+  ASSERT_TRUE(c.initiator.submit(order(1, Side::SELL, "100", "5"), wallNs()));
+  ASSERT_TRUE(loseInbound(c, "8"));
+  c.dropOutbound = 1;
+  ASSERT_TRUE(c.initiator.submit(order(2, Side::SELL, "101", "5"), wallNs()));
+  // Above their hole: the request it earns is itself above ours.
+  ASSERT_TRUE(c.initiator.submit(order(3, Side::SELL, "102", "5"), wallNs()));
+
+  bool alive = true;
+  EXPECT_TRUE(c.pump([&c]
+                     { return reported(c, fix::ExecType::New).size() >= 3; },
+                     6000, &alive));
+  EXPECT_TRUE(alive);
+  EXPECT_EQ(reported(c, fix::ExecType::New), (std::vector<uint64_t>{1, 2, 3}));
+
+  ASSERT_TRUE(c.initiator.submit(order(4, Side::SELL, "103", "5"), wallNs()));
+  EXPECT_TRUE(c.pump([&c]
+                     { return reported(c, fix::ExecType::New).size() >= 4; },
+                     4000, &alive));
+  EXPECT_TRUE(alive);
+  EXPECT_EQ(reported(c, fix::ExecType::New), (std::vector<uint64_t>{1, 2, 3, 4}));
+
+  c.tcp.close();
+  gw->stop();
+}
+
+// The acceptor alone, against messages written by hand: a ResendRequest above
+// its hole is served at once and does not count as received.
+TEST(FixInitiatorAgainstVenue, AcceptorServesAResendRequestAboveItsHole)
+{
+  Venue v;
+  auto gw = v.gateway(1);
+  const int port = gw->start(0, v.handler());
+  ASSERT_GT(port, 0);
+
+  fix::FixTcpClient tcp;
+  ASSERT_TRUE(tcp.connect("127.0.0.1", static_cast<uint16_t>(port), 50));
+  const auto now52 = []
+  { return fix::sendingTime(wallNs()); };
+  const auto admin = [&](const char* type, uint64_t seq,
+                         const std::vector<std::pair<int, std::string>>& fields, bool possDup = false)
+  {
+    return tcp.send(fix::encodeAdmin(type, seq, "CLIENT", "VENUE", now52(), fields, possDup,
+                                     possDup ? now52() : std::string{}));
+  };
+  const auto newOrder = [&](uint64_t id, uint64_t seq, bool possDup = false)
+  {
+    return tcp.send(fix::ClientCodec::encodeSequenced(order(id, Side::SELL, "100", "5"), seq, "CLIENT",
+                                                      "VENUE", now52(), possDup,
+                                                      possDup ? now52() : std::string{}));
+  };
+  std::vector<fix::Fields> got;
+  const auto has = [&got](auto pred)
+  { return std::any_of(got.begin(), got.end(), pred); };
+  const auto readUntil = [&](auto pred)
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!has(pred) && std::chrono::steady_clock::now() < deadline)
+    {
+      std::string msg;
+      const auto s = tcp.read(msg);
+      if (s == fix::FixTcpClient::Status::Closed)
+      {
+        break;
+      }
+      if (s == fix::FixTcpClient::Status::Frame)
+      {
+        got.push_back(fix::parseFields(msg));
+      }
+    }
+    return has(pred);
+  };
+  const auto acceptedOrder = [](const char* id)
+  {
+    return [id](fix::Fields f)
+    { return f[35] == "8" && f[150] == "0" && f[11] == id && f[43] != "Y"; };
+  };
+  const auto replayOfFirst = [](fix::Fields f)
+  { return f[35] == "8" && f[11] == "1" && f[34] == "2" && f[43] == "Y" && f.count(122) != 0; };
+
+  ASSERT_TRUE(admin("A", 1, {{98, "0"}, {108, "30"}, {141, "Y"}}));
+  ASSERT_TRUE(newOrder(1, 2));
+  ASSERT_TRUE(readUntil(acceptedOrder("1")));
+
+  // Number 3 is missing; the request comes at 4.
+  got.clear();
+  ASSERT_TRUE(admin("2", 4, {{7, "2"}, {16, "2"}}));
+  EXPECT_TRUE(readUntil(replayOfFirst));
+  EXPECT_TRUE(readUntil([](fix::Fields f)
+                        { return f[35] == "2" && f[7] == "3"; }));
+
+  // Asked again, still above the hole: served again.
+  got.clear();
+  ASSERT_TRUE(admin("2", 5, {{7, "2"}, {16, "2"}}));
+  EXPECT_TRUE(readUntil(replayOfFirst));
+  // Its own request is not repeated inside one HeartBtInt.
+  EXPECT_FALSE(has([](fix::Fields f)
+                   { return f[35] == "2"; }));
+
+  // The acceptor still waits for 3: it takes the replay, a GapFill over the two
+  // requests, and then the next order.
+  got.clear();
+  ASSERT_TRUE(newOrder(2, 3, /*possDup*/ true));
+  EXPECT_TRUE(readUntil(acceptedOrder("2")));
+  ASSERT_TRUE(admin("4", 4, {{123, "Y"}, {36, "6"}}, /*possDup*/ true));
+  ASSERT_TRUE(newOrder(3, 6));
+  EXPECT_TRUE(readUntil(acceptedOrder("3")));
+
+  tcp.close();
+  gw->stop();
+}
+
+// submit() said false, so the venue never has the order: not when it asks for the
+// missing number, and not after a reconnect that continues the numbering.
+TEST(FixInitiatorAgainstVenue, AnOrderThatWasNotSentNeverReachesTheVenue)
+{
+  for (const bool reconnect : {false, true})
+  {
+    SCOPED_TRACE(reconnect ? "after a reconnect" : "on the same connection");
+    Venue v;
+    auto gw = v.gateway(1);
+    const int port = gw->start(0, v.handler());
+    ASSERT_GT(port, 0);
+
+    Client c;
+    ASSERT_TRUE(c.logon(port));
+    ASSERT_TRUE(c.initiator.submit(order(1, Side::SELL, "100", "5"), wallNs()));
+    ASSERT_TRUE(c.pump([&c]
+                       { return c.execReports() >= 1; }));
+    c.failOutbound = 1;
+    EXPECT_FALSE(c.initiator.submit(order(2, Side::SELL, "101", "5"), wallNs()));
+    EXPECT_TRUE(c.initiator.loggedOn());
+    if (reconnect)
+    {
+      ASSERT_TRUE(reconnectContinuing(c, port));
+    }
+    ASSERT_TRUE(c.initiator.submit(order(3, Side::SELL, "102", "5"), wallNs()));
+
+    bool alive = true;
+    EXPECT_TRUE(c.pump([&c]
+                       { return c.execReports() >= 2; },
+                       6000, &alive));
+    EXPECT_TRUE(alive);
+    EXPECT_EQ(reported(c, fix::ExecType::New), (std::vector<uint64_t>{1, 3}));
+
+    // So it is safe to send it again.
+    ASSERT_TRUE(c.initiator.submit(order(2, Side::SELL, "101", "5"), wallNs()));
+    EXPECT_TRUE(c.pump([&c]
+                       { return c.execReports() >= 3; },
+                       4000, &alive));
+    EXPECT_EQ(reported(c, fix::ExecType::New), (std::vector<uint64_t>{1, 3, 2}));
+
+    c.tcp.close();
+    gw->stop();
+  }
+}
+
+// A fill the venue sent before it read our Logout is delivered, and the venue's
+// answer leaves the reason and the text ours.
+TEST(FixInitiatorAgainstVenue, AFillOnItsWayDuringOurLogoutIsDelivered)
+{
+  Venue v;
+  auto gw = v.gateway(1);
+  const int port = gw->start(0, v.handler());
+  ASSERT_GT(port, 0);
+
+  Client c;
+  ASSERT_TRUE(c.logon(port));
+  ASSERT_TRUE(c.initiator.submit(order(1, Side::SELL, "100", "5"), wallNs()));
+  ASSERT_TRUE(c.pump([&c]
+                     { return c.execReports() >= 1; }));
+  submitAs(v, 2, order(77, Side::BUY, "100", "5"));
+  ASSERT_TRUE(c.initiator.logout("end of day", wallNs()));
+  EXPECT_FALSE(c.initiator.loggedOn());
+
+  bool alive = true;
+  c.pump([]
+         { return false; }, 5000, &alive);
+  EXPECT_FALSE(alive);
+  EXPECT_EQ(reported(c, fix::ExecType::Trade), (std::vector<uint64_t>{1}));
+  EXPECT_EQ(c.initiator.sessionDown().reason, fix::SessionDownReason::Lost);
+  EXPECT_EQ(c.initiator.sessionDown().text, "end of day");
+
+  c.tcp.close();
+  gw->stop();
+}
+
+// ExecType is Trade for every fill. Only 39 says which one was the last, and a
+// client that keeps its working orders goes by it.
+TEST(FixInitiatorAgainstVenue, TheLastFillCarriesTheFinalStatus)
+{
+  Venue v;
+  auto gw = v.gateway(1);
+  const int port = gw->start(0, v.handler());
+  ASSERT_GT(port, 0);
+
+  Client c;
+  ASSERT_TRUE(c.logon(port));
+  ASSERT_TRUE(c.initiator.submit(order(1, Side::SELL, "100", "5"), wallNs()));
+  ASSERT_TRUE(c.pump([&c]
+                     { return c.execReports() >= 1; }));
+
+  submitAs(v, 2, order(77, Side::BUY, "100", "2"));
+  submitAs(v, 2, order(78, Side::BUY, "100", "3"));
+  ASSERT_TRUE(c.pump([&c]
+                     { return reported(c, fix::ExecType::Trade).size() >= 2; }));
+  std::vector<std::string> statuses;
+  for (const auto& r : c.reports)
+  {
+    if (const auto* e = std::get_if<fix::ExecutionReport>(&r);
+        e != nullptr && e->execType == fix::ExecType::Trade)
+    {
+      statuses.push_back(e->ordStatus);
+    }
+  }
+  EXPECT_EQ(statuses, (std::vector<std::string>{"1", "2"}));
+
+  c.tcp.close();
+  gw->stop();
 }

@@ -160,6 +160,7 @@ class FixTcpSession
       const FixTcpClient::Status s = client_.read(msg);
       if (s == FixTcpClient::Status::Closed)
       {
+        initiator_.disconnected("connection closed", nowNs);
         return false;
       }
       if (s == FixTcpClient::Status::Idle)

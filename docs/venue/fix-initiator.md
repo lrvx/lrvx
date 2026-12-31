@@ -98,11 +98,40 @@ retained resend log. Set `cancelOnDisconnect` and the Logon also carries the
 custom tag 20003 the venue reads to negotiate cancel-on-disconnect per session.
 
 The `HeartBtInt` in the reply governs, not the one the Logon proposed. The
-acceptor is the end that will act on the interval.
+acceptor is the end that will act on the interval. A reply of 0 means a session
+without heartbeats: nothing is sent on a timer, and silence does not end it.
 
 Turn 141 off, and the Logon continues the sequence space the counterparty
 already believes in. That is what a reconnect wants, and what the sidecar below
 makes possible across a restart.
+
+## Sending
+
+`submit()`, `cancel()` and `replace()` return false when the message was not
+sent, and then it never will be: a write that failed is not kept for a replay.
+Its `34` stays used, and a counterparty that asks for that number gets a
+GapFill. So a false from `submit()` means there is no such order, also after a
+reconnect that continues the sequence space, and it is safe to send it again.
+
+There are three ways to get a false:
+
+- the session is not logged on;
+- the write failed;
+- the order type has no `OrdType (40)` value in FIX 4.4. Market, limit, iceberg,
+  stop and stop-limit orders have one. Take-profit and trailing orders do not,
+  and a stop is not a substitute: a take-profit to sell at 110 sent as a stop
+  sells at once when the market is at 100.
+
+`logout()` ends the sending side at once. Keep polling until the session is
+over: reports the counterparty sent before it read the Logout still reach the
+handler. The answer is waited for no longer than `logonTimeoutNs`.
+
+A transport of your own calls `disconnected()` when its connection closes, the
+way `FixTcpSession` does. Its write callback returns false only when it is sure
+that the counterparty will not get the message. When in doubt it returns true. A
+message that did not arrive after all is asked for and sent again as long as the
+sequence numbers continue. An order reported as not sent that did arrive becomes
+two once you send it again.
 
 ## Liveness
 
@@ -127,6 +156,10 @@ not logged, and history trimmed past `resendLogCapacity` -- collapse into
 
 Re-encoding rather than replaying bytes is forced: 43 and 122 change
 `BodyLength` and `CheckSum`, so a byte replay was never available here.
+
+The request is served even when it arrives above a hole of ours. When each side
+has lost a message, each asks the other first, and a request dropped for being
+out of sequence would leave both waiting.
 
 ### Our own gap
 
@@ -223,6 +256,11 @@ The router's `cancel()` carries only an `OrderId`, while FIX wants the symbol
 and side of the order being cancelled, so the executor remembers the few bytes
 of each working order and drops the entry on the terminal report. Feed inbound
 reports to `onReport()` for that to stay accurate.
+
+`submit()`, `cancel()` and `replace()` return what the initiator returned. With
+the primary session down, `route()` above sends the order through the backup, and
+answers `RoutingError::NotSent` when no session could take it. See
+[OrderRouter](../reference/api/cex/order_router.md).
 
 ## Transport and TLS
 

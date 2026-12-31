@@ -177,9 +177,15 @@ class ClientCodec
   // Each returns the framed message body from tag 35 onward, WITHOUT the
   // session header: encodeSequenced() below is the normal entry point and
   // injects 34/49/56/52. The bare form exists for the same reason the venue's
-  // does -- embedded and test callers that own their own framing.
+  // does -- embedded and test callers that own their own framing. Empty for an
+  // order type FIX 4.4 has no OrdType for: take-profit and trailing orders.
   static std::string encode(const NewOrderRequest& o)
   {
+    const char* ordType = ordTypeStr(o.type);
+    if (ordType == nullptr)
+    {
+      return {};
+    }
     std::string b;
     add(b, 35, "D");
     add(b, 11, std::to_string(o.clOrdId));
@@ -190,7 +196,7 @@ class ClientCodec
     add(b, 55, std::to_string(o.symbol));
     add(b, 54, o.side == Side::SELL ? "2" : "1");
     add(b, 38, qtyStr(o.quantity));
-    add(b, 40, ordTypeStr(o.type));
+    add(b, 40, ordType);
     if (o.type != OrderType::MARKET)
     {
       add(b, 44, pxStr(o.price));
@@ -244,6 +250,11 @@ class ClientCodec
 
   static std::string encode(const CancelReplaceRequest& r)
   {
+    const char* ordType = ordTypeStr(r.type);
+    if (ordType == nullptr)
+    {
+      return {};
+    }
     std::string b;
     add(b, 35, "G");
     add(b, 41, std::to_string(r.origClOrdId));
@@ -255,7 +266,7 @@ class ClientCodec
     add(b, 55, std::to_string(r.symbol));
     add(b, 54, r.side == Side::SELL ? "2" : "1");
     add(b, 38, qtyStr(r.quantity));
-    add(b, 40, ordTypeStr(r.type));
+    add(b, 40, ordType);
     if (r.type != OrderType::MARKET)
     {
       add(b, 44, pxStr(r.price));
@@ -419,10 +430,10 @@ class ClientCodec
     return s;
   }
 
-  // OrdType (40). The venue maps 1/2/3/4; the conditional types beyond
-  // STOP_LIMIT have no FIX 4.4 spelling a counterparty is guaranteed to read,
-  // so they go out as their nearest honest equivalent rather than as a value
-  // the far side would reject outright.
+  // OrdType (40). The venue maps 1/2/3/4. Null for the conditional types
+  // beyond STOP_LIMIT: no FIX 4.4 value means them to every counterparty, and
+  // the nearest one, a stop, fires on the other side of the market -- a
+  // take-profit to sell at 110 sent as a stop sells at once at 100.
   static const char* ordTypeStr(OrderType t)
   {
     switch (t)
@@ -430,12 +441,13 @@ class ClientCodec
       case OrderType::MARKET:
         return "1";
       case OrderType::STOP_MARKET:
-      case OrderType::TAKE_PROFIT_MARKET:
-      case OrderType::TRAILING_STOP:
         return "3";
       case OrderType::STOP_LIMIT:
-      case OrderType::TAKE_PROFIT_LIMIT:
         return "4";
+      case OrderType::TAKE_PROFIT_MARKET:
+      case OrderType::TAKE_PROFIT_LIMIT:
+      case OrderType::TRAILING_STOP:
+        return nullptr;
       case OrderType::LIMIT:
       case OrderType::ICEBERG:
       default:

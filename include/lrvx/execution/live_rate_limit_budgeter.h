@@ -24,10 +24,10 @@ namespace lrvx
 
 // EXPERIMENTAL / not yet wired into a production executor path. The enforcement
 // mechanism is real and tested, but no connector executor currently wraps
-// RateLimitedExecutor, a locally-rejected order emits no order event unless the
-// caller supplies an onReject callback (there is no listener chain on the
-// IRoutableExecutor decorator), and Replace is not charged (IRoutableExecutor
-// has only submit/cancel). Track completion before relying on it live.
+// RateLimitedExecutor, an action refused here emits no order event (there is no
+// listener chain on the IRoutableExecutor decorator, and onReject does not say
+// that the order is over), and Replace is not charged (IRoutableExecutor has only
+// submit/cancel). Track completion before relying on it live.
 //
 // Live-side rate-limit budgeter: venue quotas as a first-class resource
 // instead of a source of surprise rejects. Shares the quota core
@@ -189,10 +189,13 @@ class LiveRateLimitBudgeter
 
 // IRoutableExecutor decorator: place between the OrderRouter and a venue
 // executor to enforce the budget at the routing boundary. Rejected actions
-// invoke the callback and never reach the wire.
+// invoke the callback, return false and never reach this executor's venue.
 class RateLimitedExecutor : public IRoutableExecutor
 {
  public:
+  // This executor refused the action. It is not the end of the order: a router
+  // with FailoverToBest offers the same order to the other exchanges next. What
+  // became of the order is in the router's answer: Success, or NotSent.
   using RejectCallback = void (*)(OrderId, LiveRateLimitBudgeter::Decision, void* user);
   using ClockFn = int64_t (*)();
 
@@ -208,7 +211,7 @@ class RateLimitedExecutor : public IRoutableExecutor
   {
   }
 
-  void submit(SymbolId symbol, Side side, Price price, Quantity quantity,
+  bool submit(SymbolId symbol, Side side, Price price, Quantity quantity,
               OrderId orderId) override
   {
     const auto d = _budgeter->tryAcquire(_strategyId, LiveRateLimitBudgeter::Action::Submit,
@@ -216,12 +219,12 @@ class RateLimitedExecutor : public IRoutableExecutor
     if (d != LiveRateLimitBudgeter::Decision::ALLOW)
     {
       reject(orderId, d);
-      return;
+      return false;
     }
-    _inner->submit(symbol, side, price, quantity, orderId);
+    return _inner->submit(symbol, side, price, quantity, orderId);
   }
 
-  void cancel(OrderId orderId) override
+  bool cancel(OrderId orderId) override
   {
     const auto d = _budgeter->tryAcquire(_strategyId, LiveRateLimitBudgeter::Action::Cancel,
                                          _clock());
@@ -231,9 +234,9 @@ class RateLimitedExecutor : public IRoutableExecutor
       LRVX_LOG_ERROR("RateLimitedExecutor: cancel for order " << orderId
                                                               << " refused by budget");
       reject(orderId, d);
-      return;
+      return false;
     }
-    _inner->cancel(orderId);
+    return _inner->cancel(orderId);
   }
 
  private:

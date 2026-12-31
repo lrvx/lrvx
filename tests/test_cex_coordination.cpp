@@ -2222,7 +2222,7 @@ TEST(SplitOrderTrackerTest, TooManyChildren)
 class MockOrderExecutor : public IRoutableExecutor
 {
  public:
-  void submit(SymbolId symbol,
+  bool submit(SymbolId symbol,
               Side side,
               Price price,
               Quantity quantity,
@@ -2234,12 +2234,14 @@ class MockOrderExecutor : public IRoutableExecutor
     lastQty = quantity;
     lastOrderId = orderId;
     ++submitCount;
+    return true;
   }
 
-  void cancel(OrderId orderId) override
+  bool cancel(OrderId orderId) override
   {
     lastCancelId = orderId;
     ++cancelCount;
+    return true;
   }
 
   SymbolId lastSymbol{0};
@@ -2355,6 +2357,281 @@ TEST(OrderRouterTest, Cancel)
   EXPECT_EQ(err, RoutingError::Success);
   EXPECT_EQ(executor.cancelCount, 1);
   EXPECT_EQ(executor.lastCancelId, 12345);
+}
+
+// An executor that answers what the test tells it to, and writes its number into
+// a log shared by all of them, so the order of the attempts can be checked.
+class AnsweringExecutor : public IRoutableExecutor
+{
+ public:
+  bool submit(SymbolId symbol, Side side, Price price, Quantity quantity, OrderId orderId) override
+  {
+    lastSymbol = symbol;
+    lastSide = side;
+    lastPrice = price;
+    lastQty = quantity;
+    lastOrderId = orderId;
+    submits->push_back(id);
+    return answer;
+  }
+
+  bool cancel(OrderId orderId) override
+  {
+    lastOrderId = orderId;
+    cancels->push_back(id);
+    return answer;
+  }
+
+  ExchangeId id{InvalidExchangeId};
+  bool answer{true};
+  std::vector<ExchangeId>* submits{nullptr};
+  std::vector<ExchangeId>* cancels{nullptr};
+  SymbolId lastSymbol{0};
+  Side lastSide{Side::BUY};
+  Price lastPrice{};
+  Quantity lastQty{};
+  OrderId lastOrderId{0};
+};
+
+class OrderRouterNotSentTest : public ::testing::Test
+{
+ protected:
+  static constexpr ExchangeId kUntouched = 77;
+
+  void SetUp() override
+  {
+    for (ExchangeId ex = 0; ex < 4; ++ex)
+    {
+      executors[ex].id = ex;
+      executors[ex].submits = &submits;
+      executors[ex].cancels = &cancels;
+    }
+  }
+
+  // Executors on these exchanges, and `first` is the one the strategy picks.
+  void setUpRouter(const std::vector<ExchangeId>& registered, ExchangeId first)
+  {
+    for (ExchangeId ex : registered)
+    {
+      router.registerExecutor(ex, &executors[ex]);
+      clockSync.recordSample(ex, 0, 1000, ex == first ? 200 : 2000 + 100 * ex);
+    }
+    router.setClockSync(&clockSync);
+    router.setRoutingStrategy(RoutingStrategy::LowestLatency);
+  }
+
+  RoutingError route(ExchangeId* out)
+  {
+    return router.route(5, Side::SELL, Price::fromDouble(101.25), Quantity::fromDouble(3), 4242, out);
+  }
+
+  AnsweringExecutor executors[4];
+  std::vector<ExchangeId> submits;
+  std::vector<ExchangeId> cancels;
+  ExchangeClockSync<4> clockSync;
+  OrderRouter<4> router;
+};
+
+TEST_F(OrderRouterNotSentTest, RejectReportsNotSentAndAsksNobodyElse)
+{
+  setUpRouter({0, 1, 2, 3}, 2);
+  router.setFailoverPolicy(FailoverPolicy::Reject);
+  executors[2].answer = false;
+
+  ExchangeId out = kUntouched;
+  EXPECT_EQ(route(&out), RoutingError::NotSent);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{2}));
+
+  executors[2].answer = true;
+  EXPECT_EQ(route(&out), RoutingError::Success);
+  EXPECT_EQ(out, 2);
+}
+
+TEST_F(OrderRouterNotSentTest, RejectIsTheDefaultPolicy)
+{
+  setUpRouter({0, 1}, 0);
+  executors[0].answer = false;
+  EXPECT_EQ(route(nullptr), RoutingError::NotSent);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{0}));
+}
+
+TEST_F(OrderRouterNotSentTest, FailoverStopsAtTheFirstOneThatSends)
+{
+  setUpRouter({0, 1, 2, 3}, 2);
+  router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+  executors[2].answer = false;
+
+  // The next one takes it, with the order unchanged.
+  ExchangeId out = kUntouched;
+  EXPECT_EQ(route(&out), RoutingError::Success);
+  EXPECT_EQ(out, 0);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{2, 0}));
+  EXPECT_EQ(executors[0].lastSymbol, 5u);
+  EXPECT_EQ(executors[0].lastSide, Side::SELL);
+  EXPECT_EQ(executors[0].lastPrice.raw(), Price::fromDouble(101.25).raw());
+  EXPECT_EQ(executors[0].lastQty.raw(), Quantity::fromDouble(3).raw());
+  EXPECT_EQ(executors[0].lastOrderId, 4242u);
+
+  // Only the last one takes it.
+  submits.clear();
+  executors[0].answer = false;
+  executors[1].answer = false;
+  out = kUntouched;
+  EXPECT_EQ(route(&out), RoutingError::Success);
+  EXPECT_EQ(out, 3);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{2, 0, 1, 3}));
+
+  // The caller may not care where it went.
+  submits.clear();
+  EXPECT_EQ(route(nullptr), RoutingError::Success);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{2, 0, 1, 3}));
+
+  // The one the strategy picked takes it: nobody else is asked.
+  submits.clear();
+  executors[2].answer = true;
+  EXPECT_EQ(route(&out), RoutingError::Success);
+  EXPECT_EQ(out, 2);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{2}));
+}
+
+TEST_F(OrderRouterNotSentTest, FailoverAsksEachOnceWhenAllRefuse)
+{
+  for (ExchangeId first = 0; first < 4; ++first)
+  {
+    SCOPED_TRACE(static_cast<int>(first));
+    submits.clear();
+    OrderRouter<4> fresh;
+    ExchangeClockSync<4> latencies;
+    for (ExchangeId ex = 0; ex < 4; ++ex)
+    {
+      executors[ex].answer = false;
+      fresh.registerExecutor(ex, &executors[ex]);
+      latencies.recordSample(ex, 0, 1000, ex == first ? 200 : 2000);
+    }
+    fresh.setClockSync(&latencies);
+    fresh.setRoutingStrategy(RoutingStrategy::LowestLatency);
+    fresh.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+
+    ExchangeId out = kUntouched;
+    EXPECT_EQ(fresh.route(5, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(1), 1, &out),
+              RoutingError::NotSent);
+    EXPECT_EQ(out, kUntouched);
+    std::vector<ExchangeId> expected{first};
+    for (ExchangeId ex = 0; ex < 4; ++ex)
+    {
+      if (ex != first)
+      {
+        expected.push_back(ex);
+      }
+    }
+    EXPECT_EQ(submits, expected);
+    EXPECT_EQ(fresh.route(5, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(1), 1),
+              RoutingError::NotSent);
+  }
+}
+
+TEST_F(OrderRouterNotSentTest, FailoverAsksEachOnceUnderEveryStrategy)
+{
+  for (RoutingStrategy strategy : {RoutingStrategy::BestPrice, RoutingStrategy::LowestLatency,
+                                   RoutingStrategy::LargestSize, RoutingStrategy::RoundRobin})
+  {
+    SCOPED_TRACE(static_cast<int>(strategy));
+    OrderRouter<4> fresh;
+    for (ExchangeId ex = 0; ex < 4; ++ex)
+    {
+      executors[ex].answer = false;
+      fresh.registerExecutor(ex, &executors[ex]);
+    }
+    fresh.setRoutingStrategy(strategy);
+    fresh.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+    for (int attempt = 0; attempt < 5; ++attempt)
+    {
+      submits.clear();
+      ExchangeId out = kUntouched;
+      EXPECT_EQ(fresh.route(5, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(1), 1, &out),
+                RoutingError::NotSent);
+      EXPECT_EQ(out, kUntouched);
+      std::sort(submits.begin(), submits.end());
+      EXPECT_EQ(submits, (std::vector<ExchangeId>{0, 1, 2, 3}));
+    }
+  }
+}
+
+TEST_F(OrderRouterNotSentTest, FailoverSkipsDisabledExchangesAndEmptySlots)
+{
+  setUpRouter({0, 1, 3}, 3);  // nothing on 2
+  router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+  router.setEnabled(0, false);
+  executors[3].answer = false;
+
+  ExchangeId out = kUntouched;
+  EXPECT_EQ(route(&out), RoutingError::Success);
+  EXPECT_EQ(out, 1);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{3, 1}));
+
+  submits.clear();
+  executors[1].answer = false;
+  out = kUntouched;
+  EXPECT_EQ(route(&out), RoutingError::NotSent);
+  EXPECT_EQ(out, kUntouched);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{3, 1}));
+
+  // Enabled again, it takes its turn.
+  submits.clear();
+  router.setEnabled(0, true);
+  EXPECT_EQ(route(&out), RoutingError::Success);
+  EXPECT_EQ(out, 0);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{3, 0}));
+
+  // The fastest one is disabled: the rest are asked without it.
+  submits.clear();
+  router.setEnabled(3, false);
+  executors[0].answer = false;
+  executors[3].answer = true;
+  out = kUntouched;
+  EXPECT_EQ(route(&out), RoutingError::NotSent);
+  EXPECT_EQ(out, kUntouched);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{0, 1}));
+}
+
+TEST_F(OrderRouterNotSentTest, FailoverWithOneExchangeAsksItOnce)
+{
+  setUpRouter({1}, 1);
+  router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+  executors[1].answer = false;
+  ExchangeId out = kUntouched;
+  EXPECT_EQ(route(&out), RoutingError::NotSent);
+  EXPECT_EQ(out, kUntouched);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{1}));
+}
+
+TEST_F(OrderRouterNotSentTest, ExplicitRouteAndCancelNeverTryAnotherExchange)
+{
+  setUpRouter({0, 1, 2, 3}, 0);
+  executors[1].answer = false;
+  for (FailoverPolicy policy : {FailoverPolicy::Reject, FailoverPolicy::FailoverToBest})
+  {
+    SCOPED_TRACE(static_cast<int>(policy));
+    submits.clear();
+    cancels.clear();
+    router.setFailoverPolicy(policy);
+    EXPECT_EQ(router.routeTo(1, 5, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(1), 9),
+              RoutingError::NotSent);
+    EXPECT_EQ(submits, (std::vector<ExchangeId>{1}));
+    EXPECT_EQ(router.cancelOn(1, 9), RoutingError::NotSent);
+    EXPECT_EQ(cancels, (std::vector<ExchangeId>{1}));
+
+    EXPECT_EQ(router.routeTo(2, 5, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(1), 9),
+              RoutingError::Success);
+    EXPECT_EQ(router.cancelOn(2, 9), RoutingError::Success);
+    EXPECT_EQ(submits, (std::vector<ExchangeId>{1, 2}));
+    EXPECT_EQ(cancels, (std::vector<ExchangeId>{1, 2}));
+  }
+
+  // Not asked at all is a different answer from asked and refused.
+  router.setEnabled(1, false);
+  EXPECT_EQ(router.routeTo(1, 5, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(1), 9),
+            RoutingError::ExchangeDisabled);
 }
 
 // ============================================================================

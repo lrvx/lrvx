@@ -56,19 +56,17 @@ class FixRoutableExecutor : public IRoutableExecutor
     {
       return;
     }
-    switch (e->execType)
+    // OrdStatus (39) says whether the order is over: a venue may report its last
+    // fill as ExecType=F, the same as every fill before it. New orders, partial
+    // fills, replaces and last-look holds stay live.
+    if (e->execType == ExecType::Fill || e->execType == ExecType::Canceled ||
+        e->execType == ExecType::Rejected || isFinal(e->ordStatus))
     {
-      case ExecType::Fill:
-      case ExecType::Canceled:
-      case ExecType::Rejected:
-        forget(e->clOrdId != 0 ? e->clOrdId : e->orderId);
-        break;
-      default:
-        break;  // New, partial fills, replaces and last-look holds stay live
+      forget(e->clOrdId != 0 ? e->clOrdId : e->orderId);
     }
   }
 
-  void submit(SymbolId symbol, Side side, Price price, Quantity quantity,
+  bool submit(SymbolId symbol, Side side, Price price, Quantity quantity,
               OrderId orderId) override
   {
     NewOrderRequest o;
@@ -86,18 +84,21 @@ class FixRoutableExecutor : public IRoutableExecutor
     if (!initiator_.submit(o, clock_()))
     {
       forget(orderId);  // never sent: do not leave a phantom working order
+      return false;
     }
+    return true;
   }
 
-  void cancel(OrderId orderId) override
+  bool cancel(OrderId orderId) override
   {
+    std::lock_guard<std::mutex> inTurn(changes_);
     Live l{};
     {
       std::lock_guard<std::mutex> lk(m_);
       const auto it = live_.find(orderId);
       if (it == live_.end())
       {
-        return;  // nothing working under that id; a cancel would name no order
+        return false;  // nothing working under that id; a cancel would name no order
       }
       l = it->second;
     }
@@ -108,24 +109,25 @@ class FixRoutableExecutor : public IRoutableExecutor
     c.side = l.side;
     c.quantity = l.quantity;
     c.accountId = accountId_;
-    initiator_.cancel(c, clock_());
+    return initiator_.cancel(c, clock_());
   }
 
   // Amend in place: FIX 4.4 spells it OrderCancelReplaceRequest (35=G), and it
   // is a different message from a cancel followed by a new order -- the venue
-  // may keep queue position across it.
-  void replace(OrderId orderId, int64_t priceRaw, int64_t quantityRaw)
+  // may keep queue position across it. False = not sent, and the order stands
+  // as it was.
+  bool replace(OrderId orderId, int64_t priceRaw, int64_t quantityRaw)
   {
+    std::lock_guard<std::mutex> inTurn(changes_);
     Live l{};
     {
       std::lock_guard<std::mutex> lk(m_);
       const auto it = live_.find(orderId);
       if (it == live_.end())
       {
-        return;
+        return false;
       }
       l = it->second;
-      it->second.quantity = Quantity::fromRaw(quantityRaw);
     }
     CancelReplaceRequest r;
     r.origClOrdId = orderId;
@@ -135,7 +137,17 @@ class FixRoutableExecutor : public IRoutableExecutor
     r.price = Price::fromRaw(priceRaw);
     r.quantity = Quantity::fromRaw(quantityRaw);
     r.accountId = accountId_;
-    initiator_.replace(r, clock_());
+    if (!initiator_.replace(r, clock_()))
+    {
+      return false;
+    }
+    std::lock_guard<std::mutex> lk(m_);
+    const auto it = live_.find(orderId);
+    if (it != live_.end())
+    {
+      it->second.quantity = r.quantity;
+    }
+    return true;
   }
 
   size_t liveOrderCount()
@@ -151,6 +163,11 @@ class FixRoutableExecutor : public IRoutableExecutor
     Side side{Side::BUY};
     Quantity quantity{};
   };
+
+  static bool isFinal(const std::string& ordStatus)
+  {
+    return ordStatus == "2" || ordStatus == "4" || ordStatus == "8" || ordStatus == "C";
+  }
 
   void forget(OrderId id)
   {
@@ -168,6 +185,9 @@ class FixRoutableExecutor : public IRoutableExecutor
   FixInitiator& initiator_;
   uint64_t accountId_;
   ClockFn clock_{&FixRoutableExecutor::wallClockNs};
+  // Held while a cancel or a replace is sent, so the next one has the quantity
+  // that this one has left. Taken before m_.
+  std::mutex changes_;
   std::mutex m_;
   std::unordered_map<OrderId, Live> live_;
 };
