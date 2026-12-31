@@ -49,7 +49,7 @@ yet is the usual way to get one.
 | `max_gross_exposure` | Sum of `gross_exposure` across all strategies exceeds this cap. |
 | `max_concentration_pct` | Any single strategy holds more than this share of total gross exposure. Only fires when two or more strategies actually carry gross exposure. A registered row sitting at zero does not count, so one of a pair flattening out does not turn the other into "100% of gross". The largest of N shares is never below 1/N, so with two active strategies any cap under 0.50 trips at once. The rule is checked at every update, also while the strategies are still opening their positions one after another: a cap of 0.40 trips when the second one opens, even if four equal positions were planned. |
 
-Each rule is independent. Setting any to `None` disables that rule. A breach on any rule trips the kill switch and fires the optional `on_breach` callback once.
+Each rule is independent. Setting any to `None` disables that rule. A rule set to NaN is refused when the aggregator is built, with `ValueError` in Python and `std::invalid_argument` in C++: it would never trip. A breach on any rule trips the kill switch and fires the optional `on_breach` callback once.
 
 ### `max_drawdown_pct` needs a capital base
 
@@ -71,7 +71,7 @@ aggregator = PortfolioRiskAggregator(
 `check_order(strategy, notional, side)` inspects a candidate order against the current aggregate without mutating state. It returns either `None` (allowed) or a `Breach` describing why the order should be rejected. Use it from your `RiskManager` hook; it is cheap to call and thread-safe.
 
 An active kill switch refuses everything. Below that, the gate applies all four
-rules to any order that would grow the position, and lets risk-reducing orders
+rules to any order that does not reduce risk, and lets risk-reducing orders
 through untouched. The reason is in the returned `Breach`: log it there.
 `snapshot()` lists only the rules that the present totals break. It does not show
 an order that was refused because it would have gone over a cap, an
@@ -92,11 +92,16 @@ an order that was refused because it would have gone over a cap, an
 * `"buy"` and `"sell"` are read against the strategy's `net_exposure`. An order
   that shrinks `|net|` reduces risk.
 * If you have never reported a `net_exposure` for that strategy, its gross
-  exposure stands in: a `"sell"` against a non-zero gross counts as reducing.
+  exposure is read as a long position of that size. A `"sell"` below twice the
+  gross reduces risk: it closes the position, in part or whole, or turns it into
+  a smaller short. From twice the gross on it does not reduce risk, and it adds
+  only the part above twice the gross: with a gross of 9,000, a sell of 19,500
+  leaves a short of 10,500 and adds 1,500.
 
 Feed `net_exposure` through `update` if you want direction handled precisely.
 Without it the gate falls back to the gross heuristic above, which is right for
-a one-directional book and wrong for one that is long and short at once.
+a strategy that only holds long positions and wrong for one that is short, or
+long and short at once.
 
 ## Reading the aggregate
 

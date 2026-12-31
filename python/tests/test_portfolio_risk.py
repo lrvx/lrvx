@@ -512,6 +512,116 @@ class GateAgreesWithSnapshotTests(unittest.TestCase):
             agg.check_order(strategy="a", notional=100, side="buy"))
 
 
+class SellAgainstGrossTests(unittest.TestCase):
+    """A strategy that reports only gross exposure is read as long of that size.
+
+    A sell of N against a gross of G leaves ``|G - N|``: it reduces risk below
+    2G and adds N - 2G from there on.
+    """
+
+    def assertBreach(self, breach, rule: str, value: float, limit: float) -> None:
+        self.assertIsNotNone(breach)
+        self.assertEqual(breach.rule, rule)
+        self.assertAlmostEqual(breach.value, value)
+        self.assertAlmostEqual(breach.limit, limit)
+
+    def test_gross_cap_applies_to_what_the_sell_leaves(self) -> None:
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_gross_exposure=10_000))
+        agg.update("s", gross_exposure=9_000)
+        for notional in (4_000, 9_000, 17_999, 18_000, 18_500, 19_000, -19_000):
+            with self.subTest(notional=notional):
+                self.assertIsNone(
+                    agg.check_order(strategy="s", notional=notional, side="sell"))
+        for notional, value in ((19_500, 10_500), (-19_500, 10_500),
+                                (5_000_000, 4_991_000)):
+            with self.subTest(notional=notional):
+                self.assertBreach(
+                    agg.check_order(strategy="s", notional=notional, side="sell"),
+                    "max_gross_exposure", value, 10_000)
+
+    def test_small_position_may_turn_into_a_larger_short(self) -> None:
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_gross_exposure=10_000))
+        agg.update("s", gross_exposure=3_000)
+        self.assertIsNone(agg.check_order(strategy="s", notional=8_000, side="sell"))
+        # With 5500 held by another strategy 1500 are left.
+        agg.update("other", gross_exposure=5_500)
+        self.assertIsNone(agg.check_order(strategy="s", notional=7_500, side="sell"))
+        self.assertBreach(
+            agg.check_order(strategy="s", notional=8_000, side="sell"),
+            "max_gross_exposure", 10_500, 10_000)
+
+    def test_concentration_is_the_share_the_sell_leaves(self) -> None:
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_concentration_pct=0.60))
+        agg.update("s", gross_exposure=3_000)
+        self.assertIsNone(agg.check_order(strategy="s", notional=50_000, side="sell"))
+        agg.update("other", gross_exposure=4_000)
+        self.assertIsNone(agg.check_order(strategy="s", notional=9_000, side="sell"))
+        self.assertBreach(
+            agg.check_order(strategy="s", notional=12_000, side="sell"),
+            "max_concentration_pct", 9_000 / 13_000, 0.60)
+
+    def test_broken_daily_loss_stops_a_sell_from_twice_the_position(self) -> None:
+        agg = pr.PortfolioRiskAggregator(rules=pr.RiskRules(max_daily_loss=1_000))
+        agg.update("s", realized_pnl=-1_500, gross_exposure=9_000)
+        self.assertEqual(
+            agg.check_order(strategy="s", notional=9_000, side="sell").rule,
+            "kill_switch_active")
+        agg.reset_kill_switch()
+        self.assertIsNone(agg.check_order(strategy="s", notional=9_000, side="sell"))
+        self.assertIsNone(agg.check_order(strategy="s", notional=17_999, side="sell"))
+        for notional in (18_000, 50_000):
+            with self.subTest(notional=notional):
+                self.assertBreach(
+                    agg.check_order(strategy="s", notional=notional, side="sell"),
+                    "max_daily_loss", -1_500, -1_000)
+
+    def test_reported_net_exposure_is_read_instead_of_the_gross(self) -> None:
+        # None is an allowed order, a number the total of the gross rule.
+        table = (
+            (4_000, "sell", 7_999, None),
+            (4_000, "sell", 8_000, 12_000),
+            (4_000, "sell", 8_500, 12_500),
+            (-4_000, "sell", 7_000, 11_000),
+            (-4_000, "buy", 7_999, None),
+            (-4_000, "buy", 8_000, 12_000),
+            (0, "sell", 6_000, None),
+            (0, "sell", 7_000, 11_000),
+            (1_000, "sell", 1_999, None),
+            (1_000, "sell", 8_000, 12_000),
+        )
+        for net, side, notional, value in table:
+            with self.subTest(net=net, side=side, notional=notional):
+                agg = pr.PortfolioRiskAggregator(
+                    rules=pr.RiskRules(max_gross_exposure=10_000))
+                agg.update("s", gross_exposure=4_000, net_exposure=net)
+                breach = agg.check_order(strategy="s", notional=notional, side=side)
+                if value is None:
+                    self.assertIsNone(breach)
+                else:
+                    self.assertBreach(breach, "max_gross_exposure", value, 10_000)
+
+    def test_other_orders_do_not_depend_on_the_position(self) -> None:
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(max_gross_exposure=10_000))
+        agg.update("s", gross_exposure=9_000)
+        agg.update("flat", gross_exposure=0)
+        self.assertIsNone(
+            agg.check_order(strategy="s", notional=5_000_000, side="reduce"))
+        self.assertBreach(
+            agg.check_order(strategy="s", notional=18_000, side="buy"),
+            "max_gross_exposure", 27_000, 10_000)
+        for name in ("flat", "unknown"):
+            with self.subTest(strategy=name):
+                self.assertIsNone(
+                    agg.check_order(strategy=name, notional=1_000, side="sell"))
+                self.assertBreach(
+                    agg.check_order(strategy=name, notional=1_500, side="sell"),
+                    "max_gross_exposure", 10_500, 10_000)
+
+
 class NonFiniteUpdateTests(unittest.TestCase):
     """``update`` refuses NaN and infinite values (#724)."""
 
@@ -572,6 +682,61 @@ class DrawdownCapitalBaseTests(unittest.TestCase):
         agg.update("a", realized_pnl=1_000.0)
         agg.update("a", realized_pnl=-500_000.0)
         self.assertLessEqual(agg.snapshot().drawdown_pct, 1.0)
+
+
+class RuleValueTests(unittest.TestCase):
+    """Every comparison with NaN is false, so a rule set to NaN is refused."""
+
+    VALID = {"max_drawdown_pct": 0.2, "max_daily_loss": 1_000.0,
+             "max_gross_exposure": 50_000.0, "max_concentration_pct": 0.6}
+
+    def breaches(self, rule: str, value) -> list:
+        # The book has a drawdown of 0.1, a loss of 1000, a gross exposure of
+        # 4000 and 0.75 of it in one strategy.
+        agg = pr.PortfolioRiskAggregator(
+            rules=pr.RiskRules(**{rule: value}), initial_equity=10_000)
+        agg.update("s", realized_pnl=-1_000, gross_exposure=3_000)
+        agg.update("other", gross_exposure=1_000)
+        return [(b.rule, b.limit) for b in agg.snapshot().breaches]
+
+    def test_nan_is_refused_by_the_name_of_the_rule(self) -> None:
+        for rule in self.VALID:
+            for others in ({}, self.VALID):
+                rules = pr.RiskRules(**{**others, rule: float("nan")})
+                # Without capital a drawdown rule is refused too, but NaN is
+                # named first.
+                for equity in (100_000, 0):
+                    with self.subTest(rule=rule, others=others, equity=equity):
+                        with self.assertRaises(ValueError) as caught:
+                            pr.PortfolioRiskAggregator(
+                                rules=rules, initial_equity=equity)
+                        self.assertIn(rule, str(caught.exception))
+                        self.assertIn("nan", str(caught.exception))
+                        self.assertNotIn("initial_equity", str(caught.exception))
+
+    def test_unset_and_infinite_rules_are_never_exceeded(self) -> None:
+        for rule in self.VALID:
+            for value in (None, float("inf")):
+                with self.subTest(rule=rule, value=value):
+                    self.assertEqual(self.breaches(rule, value), [])
+
+    def test_zero_and_negative_rules_are_taken(self) -> None:
+        for rule in self.VALID:
+            for value in (0.0, -0.0, -0.05):
+                with self.subTest(rule=rule, value=value):
+                    self.assertEqual(self.breaches(rule, value), [(rule, value)])
+
+    def test_minus_infinity_rules_are_taken(self) -> None:
+        for rule in self.VALID:
+            with self.subTest(rule=rule):
+                # The loss is compared with the absolute value of its cap.
+                expected = 0 if rule == "max_daily_loss" else 1
+                self.assertEqual(len(self.breaches(rule, float("-inf"))), expected)
+
+    def test_negative_daily_loss_caps_the_loss_at_its_absolute_value(self) -> None:
+        self.assertEqual(self.breaches("max_daily_loss", -1_000), [])
+        self.assertEqual(self.breaches("max_daily_loss", -999),
+                         [("max_daily_loss", -999)])
 
 
 if __name__ == "__main__":

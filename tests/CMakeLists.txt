@@ -218,6 +218,7 @@ add_lrvx_test(test_multi_symbol_strategy)
 add_lrvx_test(test_strategy_symbol_contexts)
 
 add_lrvx_test(test_order_group_replace)
+add_lrvx_test(test_order_group_precheck)
 add_lrvx_test(test_order_group_unwind)
 add_lrvx_test(test_execution_algos)
 
