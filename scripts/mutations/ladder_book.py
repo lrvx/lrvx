@@ -398,23 +398,6 @@ MUTATIONS: list[Mutation] = [
         new="    (void)restOnBook(side, mro);",
     ),
     Mutation(
-        name="peg-putback-ignores-the-refusal",
-        why="a peg whose price did not move is put back without checking, and is silently lost "
-            "if the book refuses",
-        file=PEGS,
-        old="""      if (restOnBook(ro->side, *ro) != RejectReason::None)
-      {
-        releaseReservation(id);
-        forgetOrder(id);
-        pegs_.erase(id);
-        sink_(OrderCanceled{id, cfg_.id, CancelReason::BookRefused, ro->accountId,
-                            ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
-      }
-      continue;""",
-        new="""      (void)restOnBook(ro->side, *ro);
-      continue;""",
-    ),
-    Mutation(
         name="peg-reprice-ignores-the-refusal",
         why="a peg target computed from a touch that ran past the band is a price with no "
             "level; the reprice reports OrderModified for an order the book dropped",

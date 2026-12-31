@@ -244,12 +244,12 @@ MUTATIONS: list[Mutation] = [
         why="a file that simply ends inside a record of our own shape is refused when it "
             "recovers nothing: a segment rotated and then cut stops the shard from starting",
         file=JOURNAL,
-        old="""        if (stamp == kRecordStamp && expect != 0 && bodySizeAccepted(frame[9], len, expect))
+        old="""        if (ours)
         {
           report.tail = Tail::Torn;
           break;
         }""",
-        new="""        if (stamp == kRecordStamp && expect != 0 && bodySizeAccepted(frame[9], len, expect))
+        new="""        if (ours)
         {
           refuseIfNothingRead();
           report.tail = Tail::Torn;
@@ -599,11 +599,8 @@ MUTATIONS: list[Mutation] = [
         why="the byte written to allocate the first block is not truncated away, so every "
             "record in a fresh segment sits one byte off and the file reads as damage",
         file=FILEIO,
-        old="""  if (!truncateTo(fd, 0))
-  {
-    return false;
-  }""",
-        new="",
+        old="  return writeAll(fd, &zero, 1) && truncateTo(fd, 0);",
+        new="  return writeAll(fd, &zero, 1);",
         targets=PAUSE_TARGETS + [TORN, "test_venue_reliability"],
     ),
     Mutation(
