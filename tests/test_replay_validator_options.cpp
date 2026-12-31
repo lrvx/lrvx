@@ -11,6 +11,7 @@
 // SegmentRepairer calls a repair a success only when the file is valid after it.
 
 #include "lrvx/replay/binary_format_v1.h"
+#include "lrvx/replay/ops/index_builder.h"
 #include "lrvx/replay/ops/validator.h"
 #include "lrvx/replay/readers/binary_log_reader.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
@@ -21,6 +22,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
 
@@ -91,6 +94,32 @@ class ValidatorOptions : public ::testing::TestWithParam<CompressionType>
     std::fseek(f, at, SEEK_SET);
     ASSERT_EQ(std::fwrite(&value, sizeof(value), 1, f), 1u);
     std::fclose(f);
+  }
+
+  std::string contents() const
+  {
+    std::ifstream in(_file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  }
+
+  // The third block and the 501st plain frame both follow exactly 500 events.
+  uint64_t halfway() const
+  {
+    if (GetParam() == CompressionType::None)
+    {
+      return frameAt(500);
+    }
+    std::ifstream in(_file, std::ios::binary);
+    in.seekg(sizeof(SegmentHeader));
+    for (int i = 0; i < 2; ++i)
+    {
+      CompressedBlockHeader block{};
+      in.read(reinterpret_cast<char*>(&block), sizeof(block));
+      EXPECT_TRUE(block.isValid());
+      in.seekg(block.compressed_size, std::ios::cur);
+    }
+    EXPECT_TRUE(in.good());
+    return static_cast<uint64_t>(in.tellg());
   }
 
   // Makes the reader stop in the middle of the file.
@@ -249,6 +278,110 @@ TEST_P(ValidatorOptions, RepairCountsTheEventsBeforeTheDamageWhenTheHeaderHasNon
   EXPECT_FALSE(r.success);
   EXPECT_FALSE(r.errors.empty());
   EXPECT_EQ(header().event_count, readable);
+}
+
+TEST_P(ValidatorOptions, RebuildFindsTheIndexEvenWhenItsOffsetIsWrong)
+{
+  const auto original = contents();
+  const auto end = header().index_offset;
+  const uint64_t middle = halfway();
+  const uint64_t start = sizeof(SegmentHeader);
+  const uint64_t past = original.size() + 1;
+  for (uint64_t offset : {middle, middle + 1, start, start - 1, uint64_t{0}, past})
+  {
+    for (bool direct : {true, false})
+    {
+      SCOPED_TRACE(::testing::Message() << "offset=" << offset << " direct=" << direct);
+      std::ofstream(_file, std::ios::binary) << original;
+      overwrite(offsetof(SegmentHeader, index_offset), offset);
+      if (direct)
+      {
+        const auto built = IndexBuilder().buildForSegment(_file);
+        EXPECT_TRUE(built.success) << built.error;
+      }
+      else
+      {
+        EXPECT_TRUE(SegmentRepairer({.backup_before_repair = false}).repair(_file).success);
+      }
+      const auto after = SegmentValidator().validate(_file);
+      EXPECT_TRUE(after.valid);
+      EXPECT_EQ(after.actual_event_count, kEvents);
+      EXPECT_EQ(header().index_offset, end);
+      EXPECT_EQ(contents().substr(start, end - start), original.substr(start, end - start));
+    }
+  }
+}
+
+TEST_P(ValidatorOptions, DamagedIndexHeaderAtConfirmedOffsetCanBeReplaced)
+{
+  const auto end = header().index_offset;
+  SegmentIndexHeader damaged{};
+  damaged.magic = 0;
+  damaged.version = 0;
+  overwrite(static_cast<long>(end), damaged);
+  EXPECT_TRUE(SegmentRepairer().repair(_file).success);
+  EXPECT_EQ(header().index_offset, end);
+  EXPECT_EQ(eventsReadByTime(), kEvents);
+  EXPECT_TRUE(SegmentValidator().validate(_file).valid);
+}
+
+TEST_P(ValidatorOptions, RebuildHandlesMissingAndDamagedIndexData)
+{
+  const auto end = header().index_offset;
+  overwrite(static_cast<long>(end), uint32_t{1});
+  ASSERT_TRUE(IndexBuilder().buildForSegment(_file).success);
+  EXPECT_EQ(header().index_offset, end);
+  overwrite(static_cast<long>(end + offsetof(SegmentIndexHeader, entry_count)), uint32_t{10000});
+  EXPECT_TRUE(SegmentRepairer().repair(_file).success);
+  std::filesystem::resize_file(_file, end);
+  overwrite(offsetof(SegmentHeader, index_offset), halfway());
+  EXPECT_TRUE(SegmentRepairer().repair(_file).success);
+  EXPECT_EQ(header().index_offset, end);
+  EXPECT_EQ(eventsReadByTime(), kEvents);
+}
+
+TEST_P(ValidatorOptions, UncertainBoundaryLeavesAllBytesUntouched)
+{
+  // The wrong offset is on a boundary *before* the first damaged frame.
+  const uint64_t first = sizeof(SegmentHeader);
+  overwrite(offsetof(SegmentHeader, index_offset), first);
+  damageTheMiddle();
+  const auto before = contents();
+  const auto repaired = SegmentRepairer({.backup_before_repair = false}).repair(_file);
+  EXPECT_FALSE(repaired.success);
+  EXPECT_FALSE(repaired.errors.empty());
+  EXPECT_EQ(contents(), before);
+  const auto built = IndexBuilder().buildForSegment(_file);
+  EXPECT_FALSE(built.success);
+  EXPECT_FALSE(built.error.empty());
+  EXPECT_EQ(contents(), before);
+}
+
+TEST_P(ValidatorOptions, DamagedDataIsNotAnIndexEvenWithStaleCounters)
+{
+  const auto middle = halfway();
+  overwrite(offsetof(SegmentHeader, index_offset), middle);
+  overwrite(offsetof(SegmentHeader, event_count), kEvents / 2);
+  if (GetParam() == CompressionType::None)
+  {
+    overwrite(static_cast<long>(middle + offsetof(FrameHeader, crc32)), uint32_t{0});
+  }
+  else
+  {
+    overwrite(static_cast<long>(middle), uint32_t{0});
+  }
+  const auto before = contents();
+  EXPECT_FALSE(SegmentRepairer().repair(_file).success);
+  EXPECT_EQ(contents(), before);
+}
+
+TEST_P(ValidatorOptionsBlocks, AShortBlockCountMustNotHideAFrame)
+{
+  overwrite(offsetof(SegmentHeader, index_offset), halfway());
+  overwrite(sizeof(SegmentHeader) + offsetof(CompressedBlockHeader, event_count), uint16_t{249});
+  const auto before = contents();
+  EXPECT_FALSE(IndexBuilder().buildForSegment(_file).success);
+  EXPECT_EQ(contents(), before);
 }
 
 TEST_P(ValidatorOptions, RepairRebuildsABrokenIndex)
