@@ -130,14 +130,19 @@ inline std::string shortNumber(double value)
 inline constexpr double kMaxLogMoneyness = 1500.0;
 
 // The best smile for a given m and sigma. Raw SVI is linear in the other three
-// parameters, w = a + d * (x - m) + b * s with d = b * rho and
-// s = sqrt((x - m)^2 + sigma^2), so they come from a least-squares problem and
-// only m and sigma are left to search for.
+// parameters, so they come from a least-squares problem and only m and sigma are
+// left to search for.
+//
+// With the strikes on one side of m the root s = sqrt((x - m)^2 + sigma^2) is
+// almost a straight line, and all that tells sigma and rho apart is how far it
+// bends. That bend, h(x) = s(x) - s(0) - s'(0) * x, is lost when it comes from a
+// difference of roots, so it has a formula of its own. The smile is then
+// w = level + e * x + b * h with e = b * (rho + s'(0)) and s'(0) = -m / s(0).
 class SVISmileAt
 {
  public:
-  SVISmileAt(const std::vector<double>& x, const std::vector<double>& y)
-      : _x(x), _y(y), _s(x.size()), _n(static_cast<double>(x.size()))
+  SVISmileAt(const std::vector<double>& x, const std::vector<double>& y, double maxSlope)
+      : _x(x), _y(y), _maxSlope(maxSlope), _h(x.size()), _n(static_cast<double>(x.size()))
   {
     for (size_t i = 0; i < x.size(); ++i)
     {
@@ -154,97 +159,139 @@ class SVISmileAt
   // Returns the squared error of the best smile and writes its parameters.
   double operator()(double m, double sigma, SVIParams& best)
   {
-    // s - s(0), written so that a large sigma does not cancel the digits away.
     const double s0 = std::hypot(m, sigma);
-    _meanS = 0.0;
-    for (size_t i = 0; i < _x.size(); ++i)
+    const double sigma2 = sigma * sigma;
+    const double perS0 = 1.0 / s0;
+    const size_t n = _x.size();
+    for (size_t i = 0; i < n; ++i)
     {
-      const double z = _x[i] - m;
-      _s[i] = _x[i] * (_x[i] - 2.0 * m) / (std::sqrt(z * z + sigma * sigma) + s0);
-      _meanS += _s[i] / _n;
+      // h = (s * s0 - q) / s0, and (s * s0)^2 - q^2 = (sigma * x)^2.
+      const double x = _x[i];
+      const double z = x - m;
+      const double q = sigma2 - m * z;
+      const double ss0 = std::sqrt(z * z + sigma2) * s0;
+      const double bend = sigma2 * x * x / (ss0 + std::fabs(q));
+      _h[i] = (q > 0.0 ? bend : ss0 - q) * perS0;
     }
-    _ss = _sx = _sy = 0.0;
-    for (size_t i = 0; i < _x.size(); ++i)
+    _meanH = 0.0;
+    for (size_t i = 0; i < n; ++i)
     {
-      const double s = _s[i] - _meanS;
-      _ss += s * s;
-      _sx += s * (_x[i] - _meanX);
-      _sy += s * (_y[i] - _meanY);
+      _meanH += _h[i];
+    }
+    _meanH /= _n;
+    _hh = _hx = _hy = 0.0;
+    for (size_t i = 0; i < n; ++i)
+    {
+      const double h = _h[i] - _meanH;
+      _hh += h * h;
+      _hx += h * (_x[i] - _meanX);
+      _hy += h * (_y[i] - _meanY);
     }
     _m = m;
     _sigma = sigma;
     _s0 = s0;
 
-    const double det = _xx * _ss - _sx * _sx;
-    if (det > 1e-13 * _xx * _ss)
+    bool rhoIsOutside = false, isTooSteep = false;
+    const double det = _xx * _hh - _hx * _hx;
+    if (det > 1e-13 * _xx * _hh)
     {
-      const double b = (_xx * _sy - _sx * _xy) / det;
-      const double d = (_ss * _xy - _sx * _sy) / det;
-      if (b > 0.0 && std::fabs(d) <= kMaxRho * b)
+      const double b = (_xx * _hy - _hx * _xy) / det;
+      const double e = (_hh * _xy - _hx * _hy) / det;
+      const double rho = e / b + m / s0;
+      rhoIsOutside = !(b > 0.0 && std::fabs(rho) <= kMaxRho);
+      isTooSteep = !rhoIsOutside && b * (1.0 + std::fabs(rho)) > _maxSlope;
+      if (!rhoIsOutside && !isTooSteep)
       {
-        const double level = _meanY - d * _meanX - b * _meanS;  // at x = 0
-        const double a = level + d * m - b * s0;
-        if (a + b * sigma * std::sqrt(1.0 - (d / b) * (d / b)) >= 0.0)
+        const double level = _meanY - e * _meanX - b * _meanH;
+        const double a = level + b * (rho * m - s0);
+        if (a + b * sigma * std::sqrt((1.0 - rho) * (1.0 + rho)) >= 0.0)
         {
-          best = {a, b, d / b, m, sigma};
-          return error(level, d, b);
+          best = {a, b, rho, m, sigma};
+          return error(level, e, b);
         }
       }
     }
-    return atTheLimits(best);
+    return atTheLimits(rhoIsOutside, isTooSteep, best);
   }
 
  private:
   static constexpr double kMaxRho = 1.0 - 1e-9;
 
-  double error(double level, double d, double b) const
+  double error(double level, double e, double b) const
   {
     double sum = 0.0;
     for (size_t i = 0; i < _x.size(); ++i)
     {
-      const double r = level + d * _x[i] + b * _s[i] - _y[i];
+      const double r = level + e * _x[i] + b * _h[i] - _y[i];
       sum += r * r;
     }
     return sum;
   }
 
-  // The best smile with a given rho, b >= 0 and no variance below zero.
-  double withRho(double rho, SVIParams& p) const
+  // What held back the best smile with a given rho.
+  struct Held
   {
-    // y = level + b * u, u = rho * x + s. The lowest variance is
+    bool byVariance{false};
+    bool bySlope{false};
+  };
+
+  // The best smile with a given rho, b >= 0, no variance below zero and no wing
+  // steeper than the limit.
+  double withRho(double rho, SVIParams& p, Held& held) const
+  {
+    // y = level + b * u, u = slope * x + h. The lowest variance is
     // level + b * bottom.
-    const double uu = rho * rho * _xx + 2.0 * rho * _sx + _ss;
-    const double uy = rho * _xy + _sy;
-    const double meanU = rho * _meanX + _meanS;
-    const double bottom = rho * _m - _s0 + _sigma * std::sqrt(1.0 - rho * rho);
-    double b = uu > 0.0 ? std::max(0.0, uy / uu) : 0.0;
+    const double slope = rho - _m / _s0;
+    const double uu = slope * slope * _xx + 2.0 * slope * _hx + _hh;
+    const double uy = slope * _xy + _hy;
+    const double meanU = slope * _meanX + _meanH;
+    const double root = _sigma * std::sqrt((1.0 - rho) * (1.0 + rho));
+    const double bottom = rho * _m - _s0 + root;
+    const double maxB = _maxSlope / (1.0 + std::fabs(rho));
+    double b = uu > 0.0 ? std::clamp(uy / uu, 0.0, maxB) : 0.0;
     double level = _meanY - b * meanU;
     if (level + b * bottom < 0.0)
     {
       // Through zero at the lowest point: y = b * (u - bottom).
+      held.byVariance = true;
       const double v = meanU - bottom;
       const double vv = uu + _n * v * v;
-      b = vv > 0.0 ? std::max(0.0, (uy + _n * v * _meanY) / vv) : 0.0;
+      b = vv > 0.0 ? std::clamp((uy + _n * v * _meanY) / vv, 0.0, maxB) : 0.0;
       level = -b * bottom;
     }
+    held.bySlope |= b == maxB;
     // The rounding of the larger terms must not take the minimum below zero.
-    const double lowest = -b * _sigma * std::sqrt(1.0 - rho * rho);
-    p = {std::max(lowest, level + b * (rho * _m - _s0)), b, rho, _m, _sigma};
-    return error(level, b * rho, b);
+    p = {std::max(-b * root, level + b * (rho * _m - _s0)), b, rho, _m, _sigma};
+    return error(level, b * slope, b);
   }
 
-  // The problem is convex, so the error falls towards one rho from both sides.
-  // Where rho * _xy + _sy <= 0 the best b is zero and the error does not depend
+  // The rho of the best smile whose right (side = 1) or left (side = -1) wing is
+  // as steep as allowed. There b * rho = side * (_maxSlope - b), which leaves
+  // y - side * _maxSlope * x = level + b * (h - g * x).
+  double rhoOfTheSteepest(double side) const
+  {
+    const double g = side + _m / _s0;
+    const double uu = g * g * _xx - 2.0 * g * _hx + _hh;
+    const double uy = _hy - g * _xy - side * _maxSlope * (_hx - g * _xx);
+    return side * (uy > 0.0 ? std::clamp(_maxSlope * uu / uy - 1.0, 0.0, kMaxRho) : kMaxRho);
+  }
+
+  // The problem is convex. When the best smile of all is past the limits of rho or
+  // of the slope, the best one within them is at one of these limits, unless its
+  // variance falls below zero there. Otherwise the error falls towards one rho
+  // from both sides.
+  // Where slope * _xy + _hy <= 0 the best b is zero and the error does not depend
   // on rho; the search leaves that part out.
-  double atTheLimits(SVIParams& best) const
+  double atTheLimits(bool rhoIsOutside, bool isTooSteep, SVIParams& best) const
   {
     constexpr double kGolden = 0.6180339887498949;
     double lo = -kMaxRho, hi = kMaxRho;
-    double bestError = withRho(lo, best);
+    Held held{false, isTooSteep};
+    double bestError = withRho(lo, best, held);
     SVIParams p;
     auto at = [&](double rho)
     {
-      const double e = withRho(rho, p);
+      const double e = withRho(rho, p, held);
       if (e < bestError)
       {
         bestError = e;
@@ -253,9 +300,21 @@ class SVISmileAt
       return e;
     };
     at(hi);
+    if (rhoIsOutside || isTooSteep)
+    {
+      if (held.bySlope)
+      {
+        at(rhoOfTheSteepest(1.0));
+        at(rhoOfTheSteepest(-1.0));
+      }
+      if (!held.byVariance)
+      {
+        return bestError;
+      }
+    }
     if (_xy != 0.0)
     {
-      (_xy > 0.0 ? lo : hi) = std::clamp(-_sy / _xy, -kMaxRho, kMaxRho);
+      (_xy > 0.0 ? lo : hi) = std::clamp(_m / _s0 - _hy / _xy, -kMaxRho, kMaxRho);
     }
     double left = hi - kGolden * (hi - lo), right = lo + kGolden * (hi - lo);
     double leftError = at(left), rightError = at(right);
@@ -283,10 +342,11 @@ class SVISmileAt
 
   const std::vector<double>& _x;
   const std::vector<double>& _y;
-  std::vector<double> _s;
+  double _maxSlope;
+  std::vector<double> _h;
   double _n;
-  double _meanX{0.0}, _meanY{0.0}, _meanS{0.0};
-  double _xx{0.0}, _xy{0.0}, _ss{0.0}, _sx{0.0}, _sy{0.0};
+  double _meanX{0.0}, _meanY{0.0}, _meanH{0.0};
+  double _xx{0.0}, _xy{0.0}, _hh{0.0}, _hx{0.0}, _hy{0.0};
   double _m{0.0}, _sigma{1.0}, _s0{1.0};
 };
 
@@ -353,9 +413,9 @@ void descend(Error& error, std::array<double, 2> start, double startError, int m
 
 // The least-squares smile of points with x in [-1, 1] and y in [0, 1].
 inline SVIParams fitUnitSVI(const std::vector<double>& x, const std::vector<double>& y,
-                            int maxIter)
+                            double maxSlope, int maxIter)
 {
-  SVISmileAt smileAt(x, y);
+  SVISmileAt smileAt(x, y, maxSlope);
   SVIParams best;
   double bestError = std::numeric_limits<double>::infinity();
   auto error = [&](const std::array<double, 2>& p)
@@ -421,6 +481,10 @@ inline SVIParams fitUnitSVI(const std::vector<double>& x, const std::vector<doub
 // there are fewer than the 5 points that 5 parameters need, and when a value is
 // not finite, a variance is negative or a strike lies past the logarithm of any
 // two doubles.
+//
+// No wing of the result is steeper than 2: b * (1 + |rho|) <= 2. Total variance
+// that grows faster than 2 * |k| allows arbitrage (Lee's moment formula). Quotes
+// that are steeper themselves get the best smile within the limit.
 inline SVIParams calibrateSVI(const std::vector<double>& k, const std::vector<double>& w,
                               int maxIter = 2000)
 {
@@ -462,7 +526,7 @@ inline SVIParams calibrateSVI(const std::vector<double>& k, const std::vector<do
     y[i] = w[i] / wScale;
   }
 
-  SVIParams fit = detail::fitUnitSVI(x, y, maxIter);
+  SVIParams fit = detail::fitUnitSVI(x, y, 2.0 * kScale / wScale, maxIter);
   fit.a *= wScale;
   fit.b *= wScale / kScale;
   fit.m = kMid + fit.m * kScale;
