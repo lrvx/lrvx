@@ -734,6 +734,7 @@ class Credit
                                               takerReason, cfg, positionCapRaw(takerAccount, cfg));
     out.makerQty = Quantity::fromRaw(makerAllowed);
     out.takerQty = Quantity::fromRaw(takerAllowed);
+    out.takerReason = takerReason;
     // The maker is the leg reported as blocked when both are: it is the one the
     // matcher can act on (pull it from the book) without killing an aggressor
     // that may still trade elsewhere.
