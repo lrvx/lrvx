@@ -77,6 +77,78 @@ RejectReason MatchingEngine<Book>::instrumentStateRefusal() const
   return RejectReason::None;
 }
 
+// The most one order may be: quantity and notional, the symbol's limits and the
+// account's own. Everything that puts a quantity to work asks here -- a new
+// order and an amend that grows or reprices one.
+template <class Book>
+RejectReason MatchingEngine<Book>::sizeLimitRefusal(const NewOrder& o) const
+{
+  if (!cfg_.maxOrderQty.isZero() && cfg_.maxOrderQty < o.quantity)
+  {
+    return RejectReason::OrderTooLarge;  // fat-finger size
+  }
+  // The account's own caps, refused the same way the symbol's
+  // are: an owner of risk above the venue that tightened one account gets
+  // the refusal it asked for, and a replay gets it too.
+  const auto* acctLimits = credit_.accountLimits(o.accountId);
+  if (acctLimits != nullptr && !acctLimits->maxOrderQty.isZero() && acctLimits->maxOrderQty < o.quantity)
+  {
+    return RejectReason::OrderTooLarge;  // the account's fat-finger size
+  }
+  if (acctLimits != nullptr && o.type == OrderType::LIMIT && !acctLimits->maxOrderNotional.isZero() &&
+      static_cast<Amount>(acctLimits->maxOrderNotional.raw()) <
+          notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
+  {
+    return RejectReason::OrderTooLarge;  // the account's fat-finger notional
+  }
+  // Notional at the SYMBOL's scale, the same arithmetic reservations, margin
+  // and fees use. `quantity * price` reads both raws under the compile-time
+  // 1e8 scale instead, so on a symbol that declared its own the gate compares
+  // a number that is off by (1e8/priceScale) * (1e8/qtyScale) -- coarser
+  // scales turn the fat-finger check off, finer ones reject everything.
+  // Bit-identical to the old expression at the default 1e8/1e8.
+  if (o.type == OrderType::LIMIT && !cfg_.maxOrderNotional.isZero() &&
+      static_cast<Amount>(cfg_.maxOrderNotional.raw()) <
+          notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
+  {
+    return RejectReason::OrderTooLarge;  // fat-finger notional
+  }
+  return RejectReason::None;
+}
+
+// Whether an order may work at this price: the tick, the collar and the book's
+// own band. Shared by a new order and an amend.
+template <class Book>
+RejectReason MatchingEngine<Book>::priceRefusal(Price p) const
+{
+  if (p.raw() <= 0)
+  {
+    return RejectReason::InvalidPrice;
+  }
+  if (!cfg_.tickSize.isZero() && (p.raw() % cfg_.tickSize.raw()) != 0)
+  {
+    return RejectReason::TickSizeViolation;
+  }
+  if (!cfg_.minPrice.isZero() && p < cfg_.minPrice)
+  {
+    return RejectReason::InvalidPrice;
+  }
+  if (!cfg_.maxPrice.isZero() && cfg_.maxPrice < p)
+  {
+    return RejectReason::InvalidPrice;
+  }
+  // The book's own band, which the collar above knows nothing about: the
+  // collar is optional config, the ladder's geometry is not. Asked here,
+  // before the order is committed to matching, so a price the book cannot
+  // represent is refused while refusing still costs nothing -- by the time
+  // addResting sees it the order may already have printed.
+  if (!book_.canRest(p))
+  {
+    return RejectReason::InvalidPrice;
+  }
+  return RejectReason::None;
+}
+
 // Everything validate() asks except whether the id is free.
 template <class Book>
 RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
@@ -131,62 +203,15 @@ RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
   {
     return RejectReason::LotSizeViolation;
   }
-  if (!cfg_.maxOrderQty.isZero() && cfg_.maxOrderQty < o.quantity)
+  if (const RejectReason r = sizeLimitRefusal(o); r != RejectReason::None)
   {
-    return RejectReason::OrderTooLarge;  // fat-finger size
-  }
-  // The account's own caps, refused the same way the symbol's
-  // are: an owner of risk above the venue that tightened one account gets
-  // the refusal it asked for, and a replay gets it too.
-  const auto* acctLimits = credit_.accountLimits(o.accountId);
-  if (acctLimits != nullptr && !acctLimits->maxOrderQty.isZero() && acctLimits->maxOrderQty < o.quantity)
-  {
-    return RejectReason::OrderTooLarge;  // the account's fat-finger size
-  }
-  if (acctLimits != nullptr && o.type == OrderType::LIMIT && !acctLimits->maxOrderNotional.isZero() &&
-      static_cast<Amount>(acctLimits->maxOrderNotional.raw()) <
-          notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
-  {
-    return RejectReason::OrderTooLarge;  // the account's fat-finger notional
-  }
-  // Notional at the SYMBOL's scale, the same arithmetic reservations, margin
-  // and fees use. `quantity * price` reads both raws under the compile-time
-  // 1e8 scale instead, so on a symbol that declared its own the gate compares
-  // a number that is off by (1e8/priceScale) * (1e8/qtyScale) -- coarser
-  // scales turn the fat-finger check off, finer ones reject everything.
-  // Bit-identical to the old expression at the default 1e8/1e8.
-  if (o.type == OrderType::LIMIT && !cfg_.maxOrderNotional.isZero() &&
-      static_cast<Amount>(cfg_.maxOrderNotional.raw()) <
-          notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
-  {
-    return RejectReason::OrderTooLarge;  // fat-finger notional
+    return r;
   }
   if (o.type == OrderType::LIMIT)
   {
-    if (o.price.raw() <= 0)
+    if (const RejectReason r = priceRefusal(o.price); r != RejectReason::None)
     {
-      return RejectReason::InvalidPrice;
-    }
-    if (!cfg_.tickSize.isZero() && (o.price.raw() % cfg_.tickSize.raw()) != 0)
-    {
-      return RejectReason::TickSizeViolation;
-    }
-    if (!cfg_.minPrice.isZero() && o.price < cfg_.minPrice)
-    {
-      return RejectReason::InvalidPrice;
-    }
-    if (!cfg_.maxPrice.isZero() && cfg_.maxPrice < o.price)
-    {
-      return RejectReason::InvalidPrice;
-    }
-    // The book's own band, which the collar above knows nothing about: the
-    // collar is optional config, the ladder's geometry is not. Asked here,
-    // before the order is committed to matching, so a price the book cannot
-    // represent is refused while refusing still costs nothing -- by the time
-    // addResting sees it the order may already have printed.
-    if (!book_.canRest(o.price))
-    {
-      return RejectReason::InvalidPrice;
+      return r;
     }
   }
   return RejectReason::None;
@@ -602,19 +627,15 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   int64_t luldLo = 0, luldHi = 0;
   const bool luldOn = luldBand(luldLo, luldHi);
 
-  if (luldOn && o.type != OrderType::MARKET)
+  // A limit order priced outside the band is rejected pre-trade and trips the
+  // pause -- it never executes or rests out of band.
+  if (luldOn && o.type != OrderType::MARKET && beyondLuld(o.side, o.price, luldLo, luldHi))
   {
-    // A limit order priced outside the band is rejected pre-trade and trips the
-    // pause -- it never executes or rests out of band.
-    if ((o.side == Side::BUY && luldHi < o.price.raw()) ||
-        (o.side == Side::SELL && o.price.raw() < luldLo))
-    {
-      releaseReservation(o.id);
-      oco_.unlink(o.id);  // refused, so it never joined the group it was linked into
-      sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});
-      tripLuldHalt();
-      return;
-    }
+    releaseReservation(o.id);
+    oco_.unlink(o.id);  // refused, so it never joined the group it was linked into
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});
+    tripLuldHalt();
+    return;
   }
 
   const MatchOutcome out =
@@ -734,6 +755,13 @@ bool MatchingEngine<Book>::luldBand(int64_t& loRaw, int64_t& hiRaw) const
   loRaw = lastPrice_.raw() - band;
   hiRaw = lastPrice_.raw() + band;
   return true;
+}
+
+// Whether a limit at this price could trade beyond the band.
+template <class Book>
+bool MatchingEngine<Book>::beyondLuld(Side side, Price p, int64_t loRaw, int64_t hiRaw)
+{
+  return side == Side::BUY ? hiRaw < p.raw() : p.raw() < loRaw;
 }
 
 template <class Book>

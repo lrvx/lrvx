@@ -409,6 +409,7 @@ class FixCodec
         return refuse("OrderQty", 38, "required, and must be a plain decimal quantity");
       }
       m.newQty = Quantity::fromRaw(qtyRaw);
+      m.qtyMeans = AmendQty::WholeOrder;  // tag 38 counts what has already been executed
       if (has(1) && !u64(1, m.accountId))
       {
         return refuse("Account", 1, "must be a decimal integer below 2^64");

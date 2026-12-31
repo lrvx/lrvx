@@ -23,9 +23,9 @@ mass_cancel_named_orders               f6fb0ea5c09fdc32  fc19dd0073f69048  a0173
 stp_cancel_both_continuous             31b2911463963425  fc19dd0073f69048  6400f340e7a363b3
 stp_groups_and_admission               91e6d354e1df194a  fc19dd0073f69048  5ddd88dc78e8c435
 stp_group_auction_uncross              54ab0aada1b6482e  fc19dd0073f69048  00cf1f037614e2ef
-auction_preopen_continuous             1635abfa395e8cdc  fc19dd0073f69048  4652382e87700d70
+auction_preopen_continuous             8adf2343865218e5  fc19dd0073f69048  ebaa64cb756c85ac
 auction_uncross_residual_cancel        9f9c3fb182417705  fc19dd0073f69048  7fdd602cc22beef2
-session_status_transitions             3c4588d9a083a1d8  fc19dd0073f69048  06688ce438cd7d5c
+session_status_transitions             5785927eec928ec0  fc19dd0073f69048  0a0e613715f6b76f
 perp_funding_liquidation               9ca761e7b8855634  fc19dd0070df52c3  cfb0a2811d636cc8
 perp_adl_bankruptcy                    70417ac9a8a4a833  fc19dd0070f0868e  2b6a91d02fe103b0
 perp_adl_scripted                      17a056ea7a73878a  fc19dd0070f0868e  68471ffa3b5e1a5b

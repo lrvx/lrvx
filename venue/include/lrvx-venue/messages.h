@@ -187,16 +187,27 @@ struct CancelOrder
   uint64_t accountId{0};
 };
 
+// What the quantity of an amend counts. FIX names the whole order, executed
+// part included (OrderQty, tag 38); the other protocols name what is left.
+// Only the engine knows how much has been executed by the time the amend is
+// applied, so the message carries the meaning and the engine subtracts.
+enum class AmendQty : uint32_t
+{
+  Remaining = 0,
+  WholeOrder = 1,
+};
+
 struct ModifyOrder  // cancel/replace
 {
   OrderId id{};
   SymbolId symbol{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
-  Price newPrice{};    // raw 0 = keep current price
-  // New leaves target. On an iceberg this is the TOTAL remaining -- displayed
-  // peak plus hidden reserve -- which is the same number an execution report
-  // gives as that order's leavesQty. The peak itself is preserved across the
-  // amend; there is no way to change it without a fresh order.
+  AmendQty qtyMeans{AmendQty::Remaining};  // was padding: 0 in every older journal
+  Price newPrice{};                        // raw 0 = keep current price
+  // New leaves target, or the new size of the whole order (see qtyMeans). On
+  // an iceberg the leaves are the TOTAL remaining -- displayed peak plus
+  // hidden reserve -- which is the same number an execution report gives as
+  // that order's leavesQty. The peak itself is preserved across the amend;
+  // there is no way to change it without a fresh order.
   Quantity newQty{};
   uint64_t accountId{0};
 };

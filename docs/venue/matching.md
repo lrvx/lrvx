@@ -487,10 +487,31 @@ remaining, displayed peak plus hidden reserve -- the same number an execution
 report gives as that order's `leavesQty`. The peak itself is preserved; there
 is no way to change it without a fresh order.
 
-An amend is decided before anything is touched. Ownership, the new quantity,
-the lot, the tick and the band are all checked while the order is still exactly
-as it was, and only an amend that will be applied resolves the order's open
-last-look holds. A refused amend leaves the order resting, its holds open and
+`qtyMeans = AmendQty::WholeOrder` gives `newQty` its other meaning: the size of
+the whole order, what it has already executed included. The FIX gateway sends
+that one, because `OrderQty` (38) counts executed quantity in FIX -- see
+[FIX quoting](fix-quoting.md#orderqty-38-on-a-replace). An order asked to be no
+bigger than what it has already executed has nothing left to work and is
+cancelled (`OrderCanceled`, `UserRequested`).
+
+An amend that reprices the order or adds to it asks for what a new order asks
+for, and gets the same answer. It is refused while the instrument is halted,
+closed, paused or delisted; when the new price is off the tick, outside the
+collar or outside the LULD band (which also trips the pause, as a new order
+does); and when the size left to work is above `maxOrderQty`,
+`maxOrderNotional` or the account's own limits. During an auction the order is
+put back on the book at its new terms without matching, like every other order
+the auction collects.
+
+Taking size away at the same price is a cancel of the difference, so nothing
+that changed since the order was accepted holds it up: not a halt, not a
+tighter limit, not a new tick or collar the order's own price no longer fits.
+It may not leave the whole order, executed part included, below `minQty`.
+
+An amend is decided before anything is touched. Ownership, the instrument's
+state, the new quantity, the lot, the tick, the band and the size limits are
+all checked while the order is still exactly as it was, and only an amend that
+will be applied resolves the order's open last-look holds. A refused amend leaves the order resting, its holds open and
 its reservation intact -- the holds are the part that used to go: they were
 rejected before the price was ever looked at, so an off-tick amend killed them
 and then refused itself.
@@ -761,6 +782,10 @@ limits during volatility without a restart:
 | Price band (collar) | `minPrice`, `maxPrice` | -- |
 | Fat finger | `maxOrderQty`, `maxOrderNotional` | `setFatFinger` |
 | LULD volatility band | `luldBps`, `luldHaltNs` | `setLuldBps` |
+| Max resting orders per account | `maxOpenOrders` | `setMaxOpenOrders` |
+| Max position (perp) | `maxPositionQty` | `setPositionLimit` |
+| Margin requirement | `initialMarginBps`, `maintenanceMarginBps` | `setMarginBps` |
+| Halt | `halted` | `setHalted` |
 
 The reason names the rule that failed: a price off the tick grid is
 `TickSizeViolation`, a size off the lot is `LotSizeViolation`, a price outside
@@ -785,11 +810,6 @@ book and print outside the band; that breaching print stands, but it trips the
 same pause so subsequent trading halts (the exchange-style volatility
 interruption) -- a stop cascade that prints out of band trips it the same way.
 Before the first trade there is no reference price, so no band exists yet.
-
-| Max resting orders per account | `maxOpenOrders` | `setMaxOpenOrders` |
-| Max position (perp) | `maxPositionQty` | `setPositionLimit` |
-| Margin requirement | `initialMarginBps`, `maintenanceMarginBps` | `setMarginBps` |
-| Halt | `halted` | `setHalted` |
 
 ### Market-maker features
 
@@ -1087,7 +1107,10 @@ flowchart TD
     TRIG -->|yes| POP[pop triggered stops]
     POP --> PERP2[perpRiskGate] --> FUND2[reserveFunds] --> MATCH
 
-    MOD[ModifyOrder] --> VM[tick / band / lot] --> HOLDS[resolve open holds]
+    MOD[ModifyOrder] --> MST{instrument<br/>trading?}
+    MST -->|halted, closed,<br/>delisted| REJ
+    MST -->|yes| VM[tick / band / lot / size limits] --> HOLDS[resolve open holds]
+    MOD -->|only takes<br/>size away| VLOT[lot / minimum size] --> HOLDS
     HOLDS --> PERP3[perpRiskGate] --> FUND3[reserveFunds] --> MATCH
 
     QUOTE[Quote] --> QST{instrument<br/>trading?}

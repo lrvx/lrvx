@@ -45,6 +45,17 @@ and nothing else.
 value that *is* present has to parse. On `i` and `Z` both are required, for
 the reason the id block section below gives.
 
+### OrderQty (38) on a replace
+
+On `G`, `OrderQty` (38) is the size of the whole order, what it has already
+executed included, as FIX 4.4 defines it. An order for 100 that has filled 30
+and is replaced with `38=80` keeps 50 working and can buy 80 in all. Replaced
+with `38=30` or less it has nothing left to work, and the venue answers with a
+cancel.
+
+The other protocols state what should be left instead: `newQty` in the binary
+protocol and in JSON is the new remaining quantity.
+
 ### TimeInForce (59) and GTD
 
 `TimeInForce` used to map 3 and 4 and send everything else to GTC, including

@@ -90,6 +90,11 @@ price of `100.25` is printed as `100.25`, not as `100.250000` and not as
 `100.24999999`; the printing runs through `lrvx::decwire`, the same code the
 venue uses on its side.
 
+`FixRoutableExecutor::replace()` sends a cancel/replace (`35=G`). The quantity
+it takes goes out as `OrderQty` (38), which in FIX is the size of the whole
+order: count what has already been executed in it. To leave 50 working on an
+order that has filled 30, pass 80.
+
 ## Logon and the sequence space
 
 The outgoing Logon (`35=A`) carries `HeartBtInt` (108) and, by default,

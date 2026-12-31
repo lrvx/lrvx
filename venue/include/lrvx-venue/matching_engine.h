@@ -282,6 +282,8 @@ class MatchingEngine
   // engine/validate.inl
   RejectReason instrumentStateRefusal() const;
   RejectReason validateConditional(const NewOrder& o) const;
+  RejectReason sizeLimitRefusal(const NewOrder& o) const;
+  RejectReason priceRefusal(Price p) const;
   RejectReason validate(const NewOrder& o) const;
   RejectReason validateTerms(const NewOrder& o) const;
   RejectReason admissionGate(const NewOrder& o) const;
@@ -311,6 +313,7 @@ class MatchingEngine
   bool clOrdIdDuplicate(uint64_t account, uint64_t clOrdId);
   void onNew(NewOrder o, bool clOrdIdChecked = false);
   bool luldBand(int64_t& loRaw, int64_t& hiRaw) const;
+  static bool beyondLuld(Side side, Price p, int64_t loRaw, int64_t hiRaw);
   void tripLuldHalt();
 
   // ---- session ----
@@ -327,7 +330,19 @@ class MatchingEngine
   bool onStop(const NewOrder& o);
   std::optional<Price> triggerReference() const;
   void processTriggers();
+  // An order the way its owner counts it: everything still to be executed,
+  // held slices and hidden reserve included, and what has been executed.
+  struct OpenOrder
+  {
+    Side side{Side::BUY};
+    Price price{};
+    Quantity remaining{};
+    Quantity filled{};
+    bool reduceOnly{false};
+  };
+  std::optional<OpenOrder> openOrder(OrderId id) const;
   void onModify(const ModifyOrder& m);
+  void finishAmend(const NewOrder& re, Quantity filledBefore, const MatchOutcome& out);
   void onCancel(const CancelOrder& c);
   bool ownershipRefused(OrderId id, uint64_t actor) const;
 
