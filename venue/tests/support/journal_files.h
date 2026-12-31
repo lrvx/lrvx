@@ -284,9 +284,9 @@ class ShardOn
 
   explicit ShardOn(const JournalDir& dir, Journal::Sync sync = Journal::Sync::Off,
                    bool ownThreads = false, CheckpointConfig checkpoints = keepEverything(),
-                   Book book = Book{})
-      : shard_(std::make_unique<Shard>(journalConfig(), dir.base(), std::move(book), sync,
-                                       dir.clock(), 0, checkpoints))
+                   Book book = Book{}, const SymbolConfig& config = journalConfig())
+      : shard_(std::make_unique<Shard>(config, dir.base(), std::move(book), sync, dir.clock(), 0,
+                                       checkpoints))
   {
     shard_->setOwnThreads(ownThreads);
     shard_->subscribeOutbound(&reports);

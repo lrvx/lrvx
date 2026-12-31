@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include "command_tape.h"
 #include "journal_files.h"
 #include "session_peers.h"
 
@@ -52,21 +53,17 @@ struct OverTcp
 {
   using Gateway = TcpGateway;
   using Connection = TcpConnection;
-  static constexpr bool kReadsWhileItWrites = true;
 };
 struct OverWebSocket
 {
   using Gateway = WsGateway;
   using Connection = WsConnection;
-  static constexpr bool kReadsWhileItWrites = true;
 };
 #if defined(LRVX_VENUE_TLS)
 struct OverTls
 {
   using Gateway = TlsGateway;
   using Connection = TlsConnection;
-  // One lock for both directions: a write nobody reads holds up the reader.
-  static constexpr bool kReadsWhileItWrites = false;
 };
 using EveryTransport = ::testing::Types<OverTcp, OverWebSocket, OverTls>;
 #else
@@ -173,6 +170,31 @@ inline bool isConnected(SessionRegistry& registry, uint64_t account)
          SessionRegistry::ResendResult::NoSession;
 }
 
+// Reports of this number and up are long, so that a few of them are more than
+// the sockets of both sides hold (see Perimeter::flood).
+constexpr OrderId kLongReports = OrderId{1} << 60;
+
+inline SessionRegistry::Encoder withLongReports(SessionRegistry::Encoder encoder)
+{
+  return [encoder = std::move(encoder)](const OutboundEvent& e, uint64_t seq, int64_t tsNs,
+                                        std::vector<uint8_t>& out)
+  {
+    if (const auto* x = std::get_if<OrderExecuted>(&e); x != nullptr && x->id >= kLongReports)
+    {
+      out.assign(64 * 1024, 'x');
+      return true;
+    }
+    return encoder(e, seq, tsNs, out);
+  };
+}
+
+struct Endpoint
+{
+  bool cancelOnDisconnect{false};
+  Millis idleTimeout{30'000};
+  SessionRateLimit rateLimit{SessionRateLimit::off()};
+};
+
 class Perimeter
 {
  public:
@@ -187,29 +209,46 @@ class Perimeter
   // Opens an endpoint for a session that speaks for these accounts and returns
   // its port.
   template <class Transport = OverTcp>
-  int openFix(std::vector<uint64_t> accounts)
+  int openFix(std::vector<uint64_t> accounts, const Endpoint& how = {})
   {
     auto gw = std::make_shared<typename Transport::Gateway>(fixDecoder(), accounts.front());
     gw->setAccounts(std::move(accounts));
-    gw->setDelivery(&registry, fixEncoder());
+    gw->setDelivery(&registry, withLongReports(fixEncoder()));
     gw->setRejectEncoder(fixRejectEncoder());
     gw->setFixSession(&host);
-    return open(gw);
+    return open(gw, how);
   }
 
-  int openSbe(std::vector<uint64_t> accounts)
+  template <class Transport = OverTcp>
+  int openSbe(std::vector<uint64_t> accounts, const Endpoint& how = {},
+              GatewaySession::Decoder decoder = sbeDecoder())
   {
-    auto gw = std::make_shared<TcpGateway>(sbeDecoder(), accounts.front());
+    auto gw =
+        std::make_shared<typename Transport::Gateway>(std::move(decoder), accounts.front());
     gw->setAccounts(std::move(accounts));
-    gw->setDelivery(&registry, sbeEncoder());
-    gw->setSessionVerbs(makeSbeSessionVerbs(engine));
-    return open(gw);
+    gw->setDelivery(&registry, withLongReports(sbeEncoder()));
+    gw->setSessionConfigVerb(makeSbeSessionConfigVerb());
+    if constexpr (requires { gw->setSessionVerbs(makeSbeSessionVerbs(engine)); })
+    {
+      gw->setSessionVerbs(makeSbeSessionVerbs(engine));
+    }
+    return open(gw, how);
   }
 
   void submit(const InboundCommand& cmd)
   {
     std::lock_guard<std::mutex> lk(m_);
     engine.submit(cmd);
+  }
+  bool rests(OrderId id)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    return engine.book().find(id) != nullptr;
+  }
+  size_t openOrders(uint64_t account)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    return engine.snapshotAccount(account).openOrders.size();
   }
 
   void fill(uint64_t account, OrderId id) { registry.route(fillOf(account, id)); }
@@ -220,6 +259,11 @@ class Perimeter
       fill(account, id);
     }
   }
+
+  // Ten megabytes of reports. A client with a small receive buffer that does
+  // not read has the venue's writer blocked from here on, and reports waiting
+  // behind that write.
+  void flood(uint64_t account) { fill(account, kLongReports, kLongReports + 159); }
 
   void stop()
   {
@@ -234,15 +278,27 @@ class Perimeter
   SessionRegistry registry;
   FixSessionHost host;
   MatchingEngine<MatchingBook> engine;
+  CommandTape tape;  // of what came through the gateways
+  // Runs after a command from a gateway has reached the engine, still inside
+  // the gateway's handler. Set it before a client connects.
+  std::function<void(const InboundCommand&)> afterCommand;
 
  private:
   template <class Gateway>
-  int open(const std::shared_ptr<Gateway>& gw)
+  int open(const std::shared_ptr<Gateway>& gw, const Endpoint& how)
   {
     gw->setCounters(&counters);
-    gw->setRateLimit(SessionRateLimit::off());
+    gw->setRateLimit(how.rateLimit);
+    gw->setCancelOnDisconnect(how.cancelOnDisconnect);
+    gw->setIdleTimeout(how.idleTimeout);
     const int port = gw->start(0, [this](const InboundCommand& c, const auto&, int64_t)
-                               { submit(c); });
+                               {
+                                 submit(c);
+                                 tape.add(c);
+                                 if (afterCommand)
+                                 {
+                                   afterCommand(c);
+                                 } });
     EXPECT_GT(port, 0);
     closers_.push_back([gw]
                        { gw->stop(); });

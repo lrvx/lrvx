@@ -333,11 +333,8 @@ TYPED_TEST(FixResend, ReplaysUpToTheCapacityWaitForAClientThatIsSlow)
   {
     client.resendRequest(2, kFills + 1);
   }
-  if constexpr (TypeParam::kReadsWhileItWrites)
-  {
-    ASSERT_TRUE(waitFor([&]
-                        { return venue.counters.resendServed.load() == before + kRequests; }));
-  }
+  ASSERT_TRUE(waitFor([&]
+                      { return venue.counters.resendServed.load() == before + kRequests; }));
   for (int i = 0; i < kRequests && !this->HasFailure(); ++i)
   {
     expectWholeReplay(client.read(kFills), 1, kFills);
@@ -367,10 +364,6 @@ TYPED_TEST(FixResend, AClientThatReadsMayAskForAnySizeAgainAndAgain)
 
 TYPED_TEST(FixResend, AskingAgainAndAgainWithoutReadingEndsTheConnection)
 {
-  if (!TypeParam::kReadsWhileItWrites)
-  {
-    GTEST_SKIP() << "the venue does not read the next request before the replay is written";
-  }
   Perimeter venue;
   ASSERT_NO_FATAL_FAILURE(this->openWithHistory(venue, kKept));
   auto& client = this->client;

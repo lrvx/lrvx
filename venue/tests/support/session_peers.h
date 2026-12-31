@@ -151,6 +151,27 @@ class Connection
 
   virtual void close() { closeSocket(); }
 
+  // Ends the connection the way a crashed client does: the venue gets a reset,
+  // not an end of the stream.
+  void reset()
+  {
+    const linger now{1, 0};
+    ::setsockopt(fd_, SOL_SOCKET, SO_LINGER, &now, sizeof now);
+    close();
+  }
+
+  // Tells the venue that nothing more will come. What it still has to say can
+  // be read.
+  virtual bool endSending() { return ::shutdown(fd_, SHUT_WR) == 0; }
+
+  // Bytes that are not a message of this transport, so the venue has to give
+  // the connection up.
+  virtual bool sendGarbage()
+  {
+    const uint8_t length[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+    return sendAll(length, sizeof length);
+  }
+
  protected:
   virtual bool handshake() { return true; }
   virtual bool take(std::vector<uint8_t>& message) = 0;  // one message out of the bytes so far
@@ -266,6 +287,18 @@ class WsConnection : public Connection
     return sendAll(f.data(), f.size());
   }
 
+  bool endSending() override
+  {
+    const uint8_t close[6] = {0x88, 0x80, 0, 0, 0, 0};
+    return sendAll(close, sizeof close);
+  }
+
+  bool sendGarbage() override
+  {
+    const uint8_t continuationOfNothing[6] = {0x80, 0x80, 0, 0, 0, 0};
+    return sendAll(continuationOfNothing, sizeof continuationOfNothing);
+  }
+
  protected:
   bool handshake() override
   {
@@ -333,6 +366,14 @@ class TlsConnection : public Connection
   {
     release();
     closeSocket();
+  }
+
+  bool endSending() override { return ssl_ != nullptr && SSL_shutdown(ssl_) >= 0; }
+
+  bool sendGarbage() override
+  {
+    const uint8_t length[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+    return ssl_ != nullptr && tls::writeAll(ssl_, length, sizeof length);
   }
 
  protected:
@@ -423,6 +464,7 @@ class FixPeer
     return conn_.connectTo(port, receiveBuffer);
   }
   void close() { conn_.close(); }
+  Conn& connection() { return conn_; }
 
   bool admin(const std::string& type, const FixFields& fields = {})
   {
@@ -600,7 +642,8 @@ inline std::vector<uint64_t> range(uint64_t first, uint64_t last)
   return n;
 }
 
-class SbePeer
+template <class Conn>
+class SbePeerOver
 {
  public:
   using Out = SbeOrderEntryCodec::OutTmpl;
@@ -623,6 +666,7 @@ class SbePeer
     return conn_.connectTo(port, receiveBuffer);
   }
   void close() { conn_.close(); }
+  Conn& connection() { return conn_; }
 
   bool send(const InboundCommand& cmd)
   {
@@ -634,6 +678,12 @@ class SbePeer
   {
     std::vector<uint8_t> f;
     SbeOrderEntryCodec::encodeResendRequest(from, f);
+    return conn_.send(f.data(), f.size());
+  }
+  bool cancelOnDisconnect(bool on)
+  {
+    std::vector<uint8_t> f;
+    SbeOrderEntryCodec::encodeSetSessionConfig(on, f);
     return conn_.send(f.data(), f.size());
   }
   bool snapshotRequest()
@@ -679,7 +729,9 @@ class SbePeer
   }
 
  private:
-  TcpConnection conn_;
+  Conn conn_;
 };
+
+using SbePeer = SbePeerOver<TcpConnection>;
 
 }  // namespace lrvx::venue::test
