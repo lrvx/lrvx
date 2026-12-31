@@ -232,6 +232,9 @@ class MatchingEngine
   void openContinuous();
   void runAuction();
   bool uncrossPass();
+  Quantity fundAuctionSale(const RestingOrder& ask, uint64_t buyer, Price at, Quantity want,
+                           std::vector<OrderId>& unfunded);
+  void cancelInAuction(OrderId id, CancelReason reason);
   Price marketRestPrice(Side side, Price named) const;
   void quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out,
                     std::optional<OrderId> except = {}) const;
@@ -423,6 +426,7 @@ class MatchingEngine
   // decides anything.
   Amount imForRaw(int64_t qtyRaw, int64_t priceRaw) const;
   bool reserveFunds(const NewOrder& o);
+  void releaseAboveRestingPrice(OrderId id);
 
   // ---- journaled balance genesis ----
   void onDeposit(const Deposit& d);
@@ -445,7 +449,7 @@ class MatchingEngine
 
   // engine/clearing.inl
   static int64_t iabs64(int64_t v);
-  Amount consumeOrderIM(OrderId orderId, int64_t qtyRaw);
+  Amount consumeOrderIM(OrderId orderId, int64_t qtyRaw, int64_t priceRaw);
   void releaseOrderIM(OrderId orderId, int64_t qtyRaw, uint64_t acct);
   void onAdjustPosition(const AdjustPosition& a);
 

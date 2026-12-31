@@ -736,6 +736,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     else
     {
       trackResting(o.id, o.accountId, o.stp, o.session);
+      releaseAboveRestingPrice(o.id);
       if (o.tif == TimeInForce::GTD && static_cast<bool>(o.expiryNs))
       {
         expiry_.set(o.id, o.expiryNs);

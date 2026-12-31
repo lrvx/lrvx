@@ -272,14 +272,16 @@ class Credit
     return notional * cfg.initialMarginBps / 10000;
   }
 
-  // `highest` is the highest price a market order can trade at, zero when it has
-  // nothing to trade with. A caller that does not know it leaves the order to
-  // the top of the band, and with no band it is refused. The price a market
-  // order carries is not a limit: the match does not read it.
+  // `highest` is the highest price the order can trade at, zero when it has
+  // nothing to trade with. A caller that does not know it leaves a market order
+  // to the top of the band, and with no band it is refused; a limit order to its
+  // own price. The price a market order carries is not a limit: the match does
+  // not read it.
   bool reserveFunds(const NewOrder& o, const SymbolConfig& cfg, Ledger* ledger,
                     std::optional<Price> highest = std::nullopt)
   {
-    const Price bound = o.type == OrderType::LIMIT ? o.price : highest.value_or(cfg.maxPrice);
+    const Price bound = o.type == OrderType::LIMIT ? std::max(o.price, highest.value_or(o.price))
+                                                   : highest.value_or(cfg.maxPrice);
     // Permission first, funding second. An external risk owner answers a
     // question the engine cannot ("is this account good for it across every
     // instrument it holds?"), so it has to be asked whether or not this engine
@@ -302,6 +304,8 @@ class Credit
       //
       // An unpriced (market / triggered-stop) order is bounded from ABOVE on
       // BOTH sides: by the band's top, or by a print the band no longer covers.
+      // So is a limit sale: its price is the lowest it takes, and it trades at
+      // that of the bid it meets.
       // Nothing is delivered here: the exposure is notional, and notional --
       // hence initial margin -- grows with price whether the account is long or
       // short. Bounding a perp SELL at minPrice (which is the correct worst case
@@ -430,6 +434,23 @@ class Credit
       ledger->release(it->second.account, it->second.asset, rel);
       it->second.reservedRaw = keep;
     }
+  }
+
+  // An order that rests trades at its own price from then on: what it reserved
+  // for a better one it could meet on its way in is the account's again.
+  void lowerReservation(OrderId id, Quantity rests, Price price, const SymbolConfig& cfg,
+                        Ledger* ledger)
+  {
+    auto it = reserve_.find(id);
+    if (ledger == nullptr || it == reserve_.end() || it->second.limitPriceRaw <= price.raw())
+    {
+      return;
+    }
+    Reservation& r = it->second;
+    r.limitPriceRaw = price.raw();
+    const Amount keep = std::min(r.reservedRaw, backingFor(r, rests, cfg));
+    ledger->release(r.account, r.asset, r.reservedRaw - keep);
+    r.reservedRaw = keep;
   }
 
   // Free the reservation covering the quantity an order just lost. Any path

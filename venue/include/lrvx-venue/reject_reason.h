@@ -135,6 +135,10 @@ enum class CancelReason : uint8_t
   // fired and traded while its account was at its open-order cap. Appended --
   // the wire enum is append-only.
   BookRefused,
+  // an auction clears at a price above the one a perp sale reserved its margin
+  // at, and the account has nothing left to add for the rest of the order.
+  // Appended -- the wire enum is append-only.
+  InsufficientFunds,
 };
 
 const char* toString(RejectReason r) noexcept;

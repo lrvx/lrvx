@@ -33,6 +33,8 @@ venue.setLedger(&ledger, /*venue account*/ 999);
    ask reserves base. If the reservation fails the order is rejected; this is
    the pre-trade buying-power gate. A market order is counted at `maxPrice`, or
    at the worst price it is about to trade at when that is higher (see below).
+   A linear perp reserves margin on both sides, and a sell order that crosses
+   the book is counted at [the bid it meets](#margin-of-a-perp-sale).
 2. **A fill settles.** Base and quote change hands, the over-reservation (price
    improvement) is released, fees move to the venue account.
 3. **Every exit releases.** Cancel, IOC/FOK/MARKET residual, post-only
@@ -62,6 +64,32 @@ A stop is counted the same way when it triggers. A linear perp is margined at
 that price on both sides, and with no band it refuses market orders. In an
 auction a market buy is counted at the price it waits at, and one that names no
 price is refused when there is no band.
+
+### Margin of a perp sale
+
+The price of a buy is the most it pays. The price of a sell order is the least it
+takes: it trades at the bid it meets, and a short opened at a higher price needs
+more margin. So a sell order that crosses the book is counted, all of it, at the
+best bid it can trade with. The part that comes to rest trades at its own price
+from then on, and what was set aside above that comes back. With `initialMarginBps`
+at 1000:
+
+| Bids | Limit sell | Needs | Then set aside |
+|---|---|---|---|
+| 5 at 100 | 5 at 1 | 50 | 50 for the position |
+| 2 at 100, 3 at 90 | 8 at 50 | 80 | 50 for the position, 15 for the 3 that rest |
+| 5 at 100 | 5 at 101 | 50.5 | 50.5 for the order |
+
+An order that does not have it is refused with `InsufficientFunds`. While a part
+of the order is in a last-look hold the whole reservation stays, and the
+difference comes back when the last hold ends.
+
+A sale that waits for an auction has the margin of its own price, because nobody
+knows yet where the auction clears. The uncross takes the difference from the
+free balance as the order trades. If there is not enough, the order trades the
+lots that its reservation and the free balance pay for, and the rest is canceled
+with `InsufficientFunds`. A sale of 3 at 90 has 27 set aside; with 1 more on the
+account and a clearing price of 100 it sells 2.8.
 
 Two rules keep step 3 from turning into step 2's problem:
 

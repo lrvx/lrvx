@@ -620,7 +620,7 @@ TEST(VenueConditionalLifecycle, ProtectionTrippedByAFiringStopTakesWhatIsLeftOfI
   EXPECT_EQ(d.print(50), (Lines{"triggered 31/2 at 50",
                                 "canceled 31/2/1031 MarketResidual, leaves 1, filled 0"}));
   EXPECT_EQ(d.eng.positionQty(OWNER), qty(-2).raw());
-  EXPECT_EQ(d.reserved(), 2 * 9.3);
+  EXPECT_EQ(d.reserved(), 2 * 9.4);
 }
 
 // The protection acts once the command is through: a stop that the tripping trade

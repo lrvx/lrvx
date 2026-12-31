@@ -1146,7 +1146,7 @@ canceled with `MarketResidual`: it does not stay for continuous trading.
 
 Until the uncross the order rests on the book at the edge of the price band
 (`maxPrice` for a buy, `minPrice` for a sell). That is the price `OrderAccepted`
-reports, the price a buy is funded at, and the worst the order can trade at.
+reports, the price the order is funded at, and the worst it can trade at.
 Pegged orders and the last-look reference price look past it to the best limit
 order. An amend that names no price, or that same one, leaves it a market order;
 an amend to another price makes it a limit order. An amend that adds to it is
@@ -1158,6 +1158,12 @@ it carries, which is what a ledger reserved for it. One that carries none, or on
 below the first level of a `LadderBook` that starts at zero, is refused when a
 ledger has to fund it, and otherwise trades at whatever price the uncross clears
 at.
+
+A sell order of a linear perp can clear above the price it is funded at, and
+then needs more margin. The uncross takes it from the account's free balance. If
+that is short, the order trades what the money covers and the rest is canceled
+with `InsufficientFunds` (see
+[Margin of a perp sale](clearing.md#margin-of-a-perp-sale)).
 
 ## Order paths and the gates on them
 
@@ -1231,7 +1237,7 @@ leg goes through that path.
 | modify | yes | - | yes | yes | yes | yes | yes | - | yes |
 | quote (per leg) | yes, and once for the whole quote before the replace | yes | yes, and for both legs before the replace | yes | yes | yes | yes | - | yes |
 | peg reprice | - | - | yes | yes | yes | yes | yes | - | waits |
-| auction uncross | - | - | - | yes | - | - | yes | yes | yes |
+| auction uncross | - | - | - | yes | - | a perp sale above its price | yes | yes | yes |
 | hold accept | - | - | - | - | - | - | - | yes | yes |
 
 Self-trade prevention applies under both matching policies and in the auction,
@@ -1248,9 +1254,10 @@ before anything else happens on those paths -- see
 
 Two blanks in the table are intentional. A peg reprice does not re-check
 instrument state: it only runs on a submit, and that submit is rejected first
-when trading is stopped. The auction uncross does not re-validate prices or
-take collateral, because every order in the book passed both on admission and
-the uncross only picks the clearing price. Both cases are covered by tests.
+when trading is stopped. The auction uncross does not re-validate prices, because
+every order in the book passed that on admission and the uncross only picks the
+clearing price. For the same reason it takes no collateral, except for a perp sale
+that clears above its own price. These cases are covered by tests.
 
 `test_venue_gate_coverage.cpp` asserts these as properties rather than as a
 list: each admission path must ask the credit hook for the order it admits,

@@ -245,6 +245,7 @@ void MatchingEngine<Book>::processTriggers()
       else
       {
         trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+        releaseAboveRestingPrice(agg->id);
         sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
                             out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                             agg->accountId, agg->clientOrderId, out.filled});
@@ -716,6 +717,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
       return;
     }
     trackResting(re.id, re.accountId, re.stp, re.session);
+    releaseAboveRestingPrice(re.id);
   }
   // What the re-cross left in a last-look hold has not traded and is still the
   // owner's, like on every other report (engine::LastLook::onFill).
