@@ -313,10 +313,21 @@ journal from before the first checkpoint when no snapshot validates.
 `replayWindow()` and `venue_replay_window` refuse the same damage. A torn
 record at the end of the last segment is reported in `WindowResult::tornTail`.
 
-To move a venue across a format version, drain it and take a snapshot with the
-build that wrote the journal, or replay the old files with that build. Bit 7 of
-the stamp is always set, which is what lets a file written before versioning
-existed be named as version 0 rather than misread.
+### Moving a venue to a build with another format version
+
+Nothing carries the state across: the new build reads neither the journal nor
+the snapshots of the old one. `start()` on them throws, names both versions and
+changes no file, so the old build still starts there.
+
+1. With the old build, let the venue run empty: cancel the open orders, settle
+   the held fills, close the positions. Note the balances and stop it.
+2. Start the new build on a new journal path. Set the instruments up and enter
+   the balances as `Deposit` commands.
+3. Keep the old files and the old build together. That build is what replays
+   them, for a dispute or an audit.
+
+Bit 7 of the stamp is always set, which is what lets a file written before
+versioning existed be named as version 0 rather than misread.
 
 A scale-checked build (`LRVX_SCALE_CHECKS`, the default without `NDEBUG`) is a
 different format under this rule, not a debugging variant of the same one. It

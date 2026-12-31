@@ -863,12 +863,18 @@ class SequencedShard
                                             : scanGenerations(journalPath_);
     startGenerations_.reset();
     int64_t chosen = -1;
+    std::string unread;  // why the newest snapshot could not be read, if it could not
     for (auto it = g.snapshots.rbegin(); it != g.snapshots.rend(); ++it)
     {
-      if (validateSnapshot(snapshotPath(journalPath_, *it)))
+      std::string why;
+      if (validateSnapshot(snapshotPath(journalPath_, *it), why))
       {
         chosen = *it;
         break;
+      }
+      if (it == g.snapshots.rbegin())
+      {
+        unread = why;
       }
       std::fprintf(stderr, "lrvx-venue: WARN snapshot %s invalid, falling back a generation\n",
                    snapshotPath(journalPath_, *it).c_str());
@@ -894,7 +900,8 @@ class SequencedShard
         throw std::runtime_error(
             "lrvx-venue: no snapshot validates and the pre-checkpoint journal " + journalPath_ +
             " is gone, so history cannot be replayed in full. Refusing to start on a "
-            "truncated state -- restore a good snapshot generation from backup.");
+            "truncated state -- restore a good snapshot generation from backup." +
+            (unread.empty() ? "" : " The newest snapshot was refused: " + unread));
       }
       if (!g.snapshots.empty())
       {
@@ -1045,8 +1052,8 @@ class SequencedShard
   // record, which is written last), every Restore* invariant, and the state
   // hash at SnapshotEnd -- against a throwaway engine + ledger. The real
   // engine is touched only after the whole file verified, so a corrupt
-  // snapshot can never pollute it.
-  bool validateSnapshot(const std::string& path)
+  // snapshot can never pollute it. `why` is set when the file cannot be read.
+  bool validateSnapshot(const std::string& path, std::string& why)
   {
     std::vector<std::pair<int64_t, InboundCommand>> records;
     try
@@ -1060,6 +1067,7 @@ class SequencedShard
       // Falling back is already the designed answer to that; the reason is
       // printed so the fallback is not read as bit rot.
       std::fprintf(stderr, "lrvx-venue: WARN %s\n", e.what());
+      why = e.what();
       return false;
     }
     if (records.size() < 2 || !std::holds_alternative<SnapshotBegin>(records.front().second) ||
