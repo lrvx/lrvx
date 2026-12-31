@@ -12,9 +12,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -653,6 +656,41 @@ TEST(PositionGroupTrackerTest, PruneCleanupGroupRefs)
   // After prune, only p1 should remain in group
   EXPECT_EQ(group->positionIds.size(), 1);
   EXPECT_EQ(group->positionIds[0], p1);
+}
+
+// An order can have a closed position and an open one. Dropping the closed one
+// must not lose the way from the order to the other.
+TEST(PositionGroupTrackerTest, PruneKeepsTheOpenPositionOfTheSameOrder)
+{
+  PositionGroupTracker gt;
+  const GroupId gid = gt.createGroup();
+
+  std::vector<PositionId> closed;
+  for (int i = 0; i < 3; ++i)
+  {
+    const PositionId pid = gt.openPosition(1, 100, Side::BUY, Price::fromDouble(100.0),
+                                           Quantity::fromDouble(1.0));
+    gt.assignToGroup(pid, gid);
+    gt.closePosition(pid, Price::fromDouble(110.0));
+    closed.push_back(pid);
+  }
+  const PositionId open = gt.openPosition(1, 100, Side::BUY, Price::fromDouble(105.0),
+                                          Quantity::fromDouble(2.0));
+  gt.assignToGroup(open, gid);
+
+  gt.pruneClosedPositions();
+
+  for (const PositionId pid : closed)
+  {
+    EXPECT_EQ(gt.getPosition(pid), nullptr);
+  }
+  ASSERT_NE(gt.getPositionByOrder(1), nullptr);
+  EXPECT_EQ(gt.getPositionByOrder(1)->positionId, open);
+  EXPECT_EQ(gt.getGroup(gid)->positionIds, std::vector<PositionId>{open});
+
+  gt.closePosition(open, Price::fromDouble(110.0));
+  gt.pruneClosedPositions();
+  EXPECT_EQ(gt.getPositionByOrder(1), nullptr);
 }
 
 TEST(PositionGroupTrackerTest, MultipleSymbolNetPosition)
@@ -1409,6 +1447,556 @@ TEST(GroupedCloseTest, NoCallbackWhenTheFillChangesNothing)
 
   tracker.onOrderFilled(makeOrder(2, 100, Side::BUY, 100.0, 10.0));
   EXPECT_EQ(calls, 1);
+}
+
+// A position is told in several places, each worked out on its own. All of
+// them have to give one size and one entry price. A short has a negative
+// quantity, and a flat book an entry of zero.
+static void expectGroupedPosition(const MultiModePositionTracker& tracker, SymbolId symbol,
+                                  double quantity, double entry, size_t positions)
+{
+  const double longQty = std::max(quantity, 0.0);
+  const double shortQty = std::max(-quantity, 0.0);
+  EXPECT_DOUBLE_EQ(tracker.getPosition(symbol).toDouble(), quantity);
+
+  const auto snap = tracker.snapshot(symbol);
+  EXPECT_DOUBLE_EQ(snap.longQty.toDouble(), longQty);
+  EXPECT_DOUBLE_EQ(snap.shortQty.toDouble(), shortQty);
+  EXPECT_DOUBLE_EQ(snap.longAvgEntry.toDouble(), longQty > 0.0 ? entry : 0.0);
+  EXPECT_DOUBLE_EQ(snap.shortAvgEntry.toDouble(), shortQty > 0.0 ? entry : 0.0);
+
+  const std::optional<Price> average = tracker.getAverageEntryPrice(symbol);
+  EXPECT_EQ(average.has_value(), quantity != 0.0);
+  EXPECT_DOUBLE_EQ(average.value_or(Price{}).toDouble(), entry);
+
+  const PositionSnapshot pair = tracker.positionSnapshot(symbol);
+  EXPECT_DOUBLE_EQ(pair.position.toDouble(), quantity);
+  EXPECT_EQ(pair.avgEntryPrice.has_value(), quantity != 0.0);
+  EXPECT_DOUBLE_EQ(pair.avgEntryPrice.value_or(Price{}).toDouble(), entry);
+
+  EXPECT_EQ(tracker.groups().openPositionCount(symbol), positions);
+}
+
+struct LaterPartCase
+{
+  Side side;
+  uint16_t orderTag;
+  uint16_t closeTag;
+};
+
+// Order 1 is filled in parts, and reduce-only orders close what it has opened
+// before it is done. NET gets the same fills.
+class GroupedLaterPartTest : public ::testing::TestWithParam<LaterPartCase>
+{
+ protected:
+  static constexpr SymbolId kSymbol = 100;
+
+  void fillPart(double qty, double price)
+  {
+    const auto& [side, orderTag, closeTag] = GetParam();
+    apply(makeOrder(1, kSymbol, side, 100.0, 100.0, false, false, orderTag), qty, price);
+  }
+
+  void close(double qty, double price)
+  {
+    const auto& [side, orderTag, closeTag] = GetParam();
+    const Side opposite = side == Side::BUY ? Side::SELL : Side::BUY;
+    apply(makeOrder(_nextCloseId++, kSymbol, opposite, price, qty, true, false, closeTag), qty,
+          price);
+  }
+
+  // Quantity and profit as a buying order has them, a selling one has the opposite.
+  double sign() const { return GetParam().side == Side::BUY ? 1.0 : -1.0; }
+
+  void expectPosition(double qty, double entry, size_t positions = 1) const
+  {
+    expectGroupedPosition(tracker, kSymbol, sign() * qty, entry, positions);
+  }
+
+  void expectFlatWithProfit(double profit) const
+  {
+    expectGroupedPosition(tracker, kSymbol, 0.0, 0.0, 0);
+    EXPECT_DOUBLE_EQ(tracker.getRealizedPnl(kSymbol).toDouble(), sign() * profit);
+    EXPECT_EQ(tracker.getRealizedPnl(kSymbol).raw(), net.getRealizedPnl(kSymbol).raw());
+  }
+
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  MultiModePositionTracker net{2, PositionAggregationMode::NET};
+
+ private:
+  void apply(const Order& order, double qty, double price)
+  {
+    for (MultiModePositionTracker* each : {&tracker, &net})
+    {
+      each->onOrderPartiallyFilled(order, Quantity::fromDouble(qty), Price::fromDouble(price));
+    }
+  }
+
+  OrderId _nextCloseId{1000};
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    BothSidesAndTags, GroupedLaterPartTest,
+    ::testing::Values(LaterPartCase{Side::BUY, 0, 0}, LaterPartCase{Side::BUY, 7, 0},
+                      LaterPartCase{Side::BUY, 7, 7}, LaterPartCase{Side::SELL, 0, 0},
+                      LaterPartCase{Side::SELL, 7, 0}, LaterPartCase{Side::SELL, 7, 7}),
+    [](const ::testing::TestParamInfo<LaterPartCase>& info)
+    {
+      const LaterPartCase& given = info.param;
+      return std::string(given.side == Side::BUY ? "Buy" : "Sell") +
+             (given.orderTag == 0 ? "Untagged" : "Tagged") +
+             (given.closeTag == 0 ? "ClosedByUntagged" : "ClosedByTagged");
+    });
+
+// The closed part has nothing to do with what the new one was bought for.
+TEST_P(GroupedLaterPartTest, OpensAPositionAtItsOwnPrice)
+{
+  fillPart(5.0, 100.0);
+  close(5.0, 120.0);
+  expectPosition(0.0, 0.0, 0);
+
+  fillPart(5.0, 110.0);
+  expectPosition(5.0, 110.0);
+
+  fillPart(5.0, 130.0);
+  expectPosition(10.0, 120.0);
+}
+
+TEST_P(GroupedLaterPartTest, ClosesWithTheProfitOfNet)
+{
+  fillPart(5.0, 100.0);
+  close(5.0, 120.0);
+  fillPart(5.0, 110.0);
+
+  close(3.0, 140.0);
+  expectPosition(2.0, 110.0);
+  close(2.0, 90.0);
+  expectFlatWithProfit(100.0 + 90.0 - 40.0);
+}
+
+TEST_P(GroupedLaterPartTest, OpensAPositionAfterTheLastOfSeveralCloses)
+{
+  fillPart(6.0, 100.0);
+  close(1.0, 101.0);
+  close(2.0, 102.0);
+  close(3.0, 103.0);
+  expectFlatWithProfit(1.0 + 4.0 + 9.0);
+
+  fillPart(5.0, 110.0);
+  expectPosition(5.0, 110.0);
+  close(5.0, 115.0);
+  expectFlatWithProfit(14.0 + 25.0);
+}
+
+TEST_P(GroupedLaterPartTest, OpensAPositionAfterEveryClose)
+{
+  double profit = 0.0;
+  for (int cycle = 0; cycle < 6; ++cycle)
+  {
+    SCOPED_TRACE("cycle " + std::to_string(cycle));
+    const double price = 100.0 + 10.0 * cycle;
+    fillPart(2.0, price);
+    expectPosition(2.0, price);
+    fillPart(2.0, price + 4.0);
+    expectPosition(4.0, price + 2.0);
+    close(1.0, price + 5.0);
+    close(3.0, price + 1.0 + cycle);
+    profit += 3.0 + 3.0 * (cycle - 1.0);
+    expectFlatWithProfit(profit);
+  }
+}
+
+TEST_P(GroupedLaterPartTest, LeavesTheClosedPositionAsItWas)
+{
+  fillPart(5.0, 100.0);
+  auto& groups = tracker.groups();
+  const PositionId first = groups.getPositionByOrder(1)->positionId;
+  const auto expectFirstClosed = [&]
+  {
+    const IndividualPosition* pos = groups.getPosition(first);
+    ASSERT_NE(pos, nullptr);
+    EXPECT_TRUE(pos->closed);
+    EXPECT_EQ(pos->quantity.raw(), 0);
+    EXPECT_DOUBLE_EQ(pos->entryPrice.toDouble(), 100.0);
+    EXPECT_DOUBLE_EQ(pos->realizedPnl.toDouble(), sign() * 100.0);
+  };
+
+  close(5.0, 120.0);
+  expectFirstClosed();
+  fillPart(5.0, 110.0);
+  expectFirstClosed();
+
+  const IndividualPosition* second = groups.getPositionByOrder(1);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(second->positionId, first);
+  EXPECT_EQ(second->originOrderId, 1u);
+  EXPECT_EQ(second->side, GetParam().side);
+  EXPECT_FALSE(second->closed);
+  EXPECT_DOUBLE_EQ(second->quantity.toDouble(), 5.0);
+  EXPECT_DOUBLE_EQ(second->realizedPnl.toDouble(), 0.0);
+
+  close(5.0, 140.0);
+  expectFirstClosed();
+  EXPECT_TRUE(second->closed);
+  EXPECT_DOUBLE_EQ(second->realizedPnl.toDouble(), sign() * 150.0);
+}
+
+// Pruning drops the closed position of the order, not the way from the order
+// to the open one.
+TEST_P(GroupedLaterPartTest, IsStillToppedUpAfterAPrune)
+{
+  fillPart(5.0, 100.0);
+  auto& groups = tracker.groups();
+  const PositionId first = groups.getPositionByOrder(1)->positionId;
+  close(5.0, 120.0);
+  fillPart(5.0, 110.0);
+
+  groups.pruneClosedPositions();
+  EXPECT_EQ(groups.getPosition(first), nullptr);
+  const IndividualPosition* open = groups.getPositionByOrder(1);
+  ASSERT_NE(open, nullptr);
+  EXPECT_FALSE(open->closed);
+  const PositionId second = open->positionId;
+
+  fillPart(5.0, 130.0);
+  expectPosition(10.0, 120.0);
+  ASSERT_NE(groups.getPositionByOrder(1), nullptr);
+  EXPECT_EQ(groups.getPositionByOrder(1)->positionId, second);
+
+  close(10.0, 125.0);
+  expectFlatWithProfit(100.0 + 50.0);
+}
+
+TEST_P(GroupedLaterPartTest, IsToldToSubscribersOnce)
+{
+  std::vector<std::array<double, 3>> heard;
+  tracker.onPositionChange(
+      [&](SymbolId, const MultiModePositionTracker::PositionSnapshot& snap)
+      {
+        const Price entry = GetParam().side == Side::BUY ? snap.longAvgEntry : snap.shortAvgEntry;
+        heard.push_back({sign() * snap.netQty().toDouble(), entry.toDouble(),
+                         sign() * snap.realizedPnl.toDouble()});
+      });
+
+  fillPart(5.0, 100.0);
+  close(5.0, 120.0);
+  fillPart(5.0, 110.0);
+  fillPart(5.0, 130.0);
+
+  const std::vector<std::array<double, 3>> expected{
+      {5.0, 100.0, 0.0}, {0.0, 0.0, 100.0}, {5.0, 110.0, 100.0}, {10.0, 120.0, 100.0}};
+  EXPECT_EQ(heard, expected);
+}
+
+// Only a closed position is left alone. What remains of an open one is still
+// the position of the order.
+TEST_P(GroupedLaterPartTest, TopsUpAPositionClosedOnlyInPart)
+{
+  fillPart(6.0, 100.0);
+  const PositionId first = tracker.groups().getPositionByOrder(1)->positionId;
+  close(4.0, 120.0);
+
+  fillPart(2.0, 110.0);
+  expectPosition(4.0, 105.0);
+  EXPECT_EQ(tracker.groups().getPositionByOrder(1)->positionId, first);
+
+  close(4.0, 115.0);
+  expectFlatWithProfit(80.0 + 40.0);
+}
+
+// Orders 1 and 2 have different tags, so what order 1 opens after its first
+// part is closed must be out of reach of order 2's tag.
+TEST(GroupedCloseTest, ALaterPartIsInTheGroupOfItsTag)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order tagged = makeOrder(1, 100, Side::BUY, 100.0, 10.0, false, false, 7);
+
+  tracker.onOrderPartiallyFilled(tagged, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+  tracker.onOrderFilled(makeOrder(2, 100, Side::BUY, 100.0, 3.0, false, false, 9));
+  const auto& groups = tracker.groups();
+  const GroupId group = groups.getPositionByOrder(1)->groupId;
+  const GroupId other = groups.getPositionByOrder(2)->groupId;
+  tracker.onOrderFilled(makeOrder(3, 100, Side::SELL, 120.0, 5.0, true, false, 7));
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 0.0);
+
+  tracker.onOrderPartiallyFilled(tagged, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+  EXPECT_EQ(groups.getPositionByOrder(1)->groupId, group);
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 5.0);
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(other).toDouble(), 3.0);
+  EXPECT_DOUBLE_EQ(groups.groupUnrealizedPnl(group, Price::fromDouble(130.0)).toDouble(), 100.0);
+
+  // Wants more than its group holds.
+  tracker.onOrderFilled(makeOrder(4, 100, Side::SELL, 130.0, 8.0, true, false, 9));
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(other).toDouble(), 0.0);
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 5.0);
+  expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+
+  tracker.onOrderFilled(makeOrder(5, 100, Side::SELL, 140.0, 8.0, true, false, 7));
+  EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 0.0);
+  EXPECT_DOUBLE_EQ(groups.groupRealizedPnl(group).toDouble(), 100.0 + 150.0);
+  EXPECT_DOUBLE_EQ(groups.groupRealizedPnl(other).toDouble(), 90.0);
+  expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+}
+
+// Nothing on the order says which group the user has put its position into.
+TEST(GroupedCloseTest, ALaterPartIsInTheGroupTheUserChose)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 20.0);
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+
+  GroupId parent{};
+  GroupId group{};
+  {
+    auto groups = tracker.lockedGroups();
+    parent = groups->createGroup();
+    group = groups->createGroup(parent);
+    ASSERT_TRUE(groups->assignToGroup(groups->getPositionByOrder(1)->positionId, group));
+  }
+
+  const auto& groups = tracker.groups();
+  // The second time round the group comes from a position nobody has assigned.
+  for (OrderId close = 2; close < 4; ++close)
+  {
+    SCOPED_TRACE("close " + std::to_string(close));
+    tracker.onOrderFilled(makeOrder(close, 100, Side::SELL, 120.0, 5.0, true));
+    EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 0.0);
+
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(2.0), Price::fromDouble(110.0));
+    EXPECT_EQ(groups.getPositionByOrder(1)->groupId, group);
+    EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 2.0);
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(3.0), Price::fromDouble(110.0));
+    EXPECT_DOUBLE_EQ(groups.groupNetPosition(group).toDouble(), 5.0);
+    EXPECT_DOUBLE_EQ(groups.groupNetPosition(parent).toDouble(), 5.0);
+    expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+  }
+
+  tracker.onOrderFilled(makeOrder(4, 100, Side::SELL, 120.0, 5.0, true));
+  EXPECT_DOUBLE_EQ(groups.groupRealizedPnl(group).toDouble(), 100.0 + 50.0 + 50.0);
+}
+
+// A position put in a group by hand stays in the group of its tag, so that a
+// close with the tag still finds it.
+TEST(GroupedCloseTest, ALaterPartIsInTheChosenGroupAndInThatOfItsTag)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0, false, false, 7);
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+
+  GroupId group{};
+  {
+    auto groups = tracker.lockedGroups();
+    group = groups->createGroup();
+    ASSERT_TRUE(groups->assignToGroup(groups->getPositionByOrder(1)->positionId, group));
+  }
+  tracker.onOrderFilled(makeOrder(2, 100, Side::SELL, 120.0, 5.0, true, false, 7));
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+
+  EXPECT_DOUBLE_EQ(tracker.groups().groupNetPosition(group).toDouble(), 5.0);
+  tracker.onOrderFilled(makeOrder(3, 100, Side::SELL, 120.0, 5.0, true, false, 7));
+  EXPECT_DOUBLE_EQ(tracker.groups().groupRealizedPnl(group).toDouble(), 100.0 + 50.0);
+  expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+}
+
+TEST(GroupedCloseTest, ALaterPartHasTheContractMultiplierOfThePosition)
+{
+  for (const uint16_t tag : {0, 7})
+  {
+    SCOPED_TRACE("tag " + std::to_string(tag));
+    MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+    const Order order = makeOrder(1, 100, Side::SELL, 100.0, 20.0, false, false, tag);
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+    tracker.groups().getPositionByOrder(1)->contractMultiplier = 50.0;
+
+    double expected = 0.0;
+    for (OrderId close = 2; close < 5; ++close)
+    {
+      SCOPED_TRACE("close " + std::to_string(close));
+      tracker.onOrderFilled(makeOrder(close, 100, Side::BUY, 98.0, 5.0, true));
+      expected += 5.0 * 2.0 * 50.0;
+      EXPECT_DOUBLE_EQ(tracker.getRealizedPnl(100).toDouble(), expected);
+
+      tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+      EXPECT_DOUBLE_EQ(tracker.groups().getPositionByOrder(1)->contractMultiplier, 50.0);
+    }
+  }
+}
+
+// A close takes the oldest position first. The later part has just arrived,
+// though its order is the oldest one.
+TEST(GroupedCloseTest, ALaterPartIsClosedAfterThePositionsOpenedBeforeIt)
+{
+  for (const uint16_t tag : {0, 7})
+  {
+    SCOPED_TRACE("tag " + std::to_string(tag));
+    MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+    const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0, false, false, tag);
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+    tracker.onOrderFilled(makeOrder(2, 100, Side::BUY, 104.0, 5.0, false, false, tag));
+    tracker.onOrderFilled(makeOrder(3, 100, Side::SELL, 120.0, 5.0, true, false, tag));
+    tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+    expectGroupedPosition(tracker, 100, 10.0, 107.0, 2);
+
+    tracker.onOrderFilled(makeOrder(4, 100, Side::SELL, 120.0, 5.0, true, false, tag));
+    EXPECT_TRUE(tracker.groups().getPositionByOrder(2)->closed);
+    expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+    EXPECT_DOUBLE_EQ(tracker.getRealizedPnl(100).toDouble(), 100.0 + 80.0);
+
+    tracker.onOrderFilled(makeOrder(5, 100, Side::SELL, 120.0, 5.0, true, false, tag));
+    expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+    EXPECT_DOUBLE_EQ(tracker.getRealizedPnl(100).toDouble(), 100.0 + 80.0 + 50.0);
+  }
+}
+
+// The closed position is gone by the time the later part comes, and the tag on
+// the order is all there is to find the group by.
+TEST(GroupedCloseTest, ALaterPartFindsItsTagGroupAfterAPrune)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0, false, false, 7);
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+  const GroupId group = tracker.groups().getPositionByOrder(1)->groupId;
+  tracker.onOrderFilled(makeOrder(2, 100, Side::SELL, 120.0, 5.0, true));
+  tracker.groups().pruneClosedPositions();
+
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+  expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+  EXPECT_DOUBLE_EQ(tracker.groups().groupNetPosition(group).toDouble(), 5.0);
+}
+
+// Empty is not closed: a first part of nothing has already opened the position
+// that the next part goes into.
+TEST(GroupedCloseTest, APartAfterAPartOfNothingLeavesOnePosition)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0);
+  tracker.onOrderPartiallyFilled(order, Quantity{}, Price::fromDouble(100.0));
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+  expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+}
+
+TEST(GroupedCloseTest, ALaterPartOfNothingOpensNoPosition)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0);
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(100.0));
+  tracker.onOrderFilled(makeOrder(2, 100, Side::SELL, 120.0, 5.0, true));
+
+  int calls = 0;
+  tracker.onPositionChange([&](SymbolId, const MultiModePositionTracker::PositionSnapshot&)
+                           { ++calls; });
+  tracker.onOrderPartiallyFilled(order, Quantity{}, Price::fromDouble(110.0));
+  EXPECT_EQ(calls, 0);
+  expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+}
+
+TEST(GroupedCloseTest, AFirstPartOfNothingOpensNoPosition)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+  const Order order = makeOrder(1, 100, Side::BUY, 100.0, 10.0);
+  int calls = 0;
+  tracker.onPositionChange([&](SymbolId, const MultiModePositionTracker::PositionSnapshot&)
+                           { ++calls; });
+  tracker.onOrderPartiallyFilled(order, Quantity{}, Price::fromDouble(100.0));
+  EXPECT_EQ(calls, 0);
+  expectGroupedPosition(tracker, 100, 0.0, 0.0, 0);
+
+  tracker.onOrderPartiallyFilled(order, Quantity::fromDouble(5.0), Price::fromDouble(110.0));
+  EXPECT_EQ(calls, 1);
+  expectGroupedPosition(tracker, 100, 5.0, 110.0, 1);
+}
+
+// GROUPED blends the parts of an order and NET keeps them apart, so a close
+// may realize more in one and leave more unrealized in the other. The sum is
+// the same money. A blended price is rounded to 1e-8, hence the tolerance.
+TEST(GroupedCloseTest, OrdersFilledInPartsBetweenClosesEarnWhatNetSays)
+{
+  constexpr SymbolId symbol = 100;
+  const Price mark = Price::fromDouble(100.0);
+  int partsOnAFlatBook = 0;
+  int partsBesideOtherPositions = 0;
+
+  for (uint64_t seed = 1; seed <= 20; ++seed)
+  {
+    std::mt19937_64 rng(seed);
+    const auto upTo = [&rng](int64_t most)
+    { return 1 + static_cast<int64_t>(rng() % static_cast<uint64_t>(most)); };
+    MultiModePositionTracker grouped{1, PositionAggregationMode::GROUPED, CostBasisMethod::FIFO};
+    MultiModePositionTracker net{2, PositionAggregationMode::NET, CostBasisMethod::FIFO};
+
+    struct WorkingOrder
+    {
+      Order order;
+      int64_t left;  // in thousandths, like every quantity here
+    };
+    std::vector<WorkingOrder> working;
+    Side side = Side::BUY;
+    OrderId nextId = 1;
+    constexpr int64_t kThousandth = Quantity::Scale / 1000;
+
+    for (int step = 0; step < 300; ++step)
+    {
+      SCOPED_TRACE("seed " + std::to_string(seed) + ", step " + std::to_string(step));
+      const int64_t held = std::abs(net.getPosition(symbol).raw()) / kThousandth;
+      const Price price = Price::fromRaw((9000 + upTo(2000)) * (Price::Scale / 100));
+      const auto fill = [&](const Order& order, int64_t thousandths)
+      {
+        const Quantity qty = Quantity::fromRaw(thousandths * kThousandth);
+        grouped.onOrderPartiallyFilled(order, qty, price);
+        net.onOrderPartiallyFilled(order, qty, price);
+      };
+
+      if (held == 0 && rng() % 8 == 0)
+      {
+        working.clear();
+        side = side == Side::BUY ? Side::SELL : Side::BUY;
+      }
+
+      if (held != 0 && rng() % 5 < 2)
+      {
+        const Side opposite = side == Side::BUY ? Side::SELL : Side::BUY;
+        fill(makeOrder(nextId++, symbol, opposite, 100.0, 1.0, true),
+             rng() % 2 == 0 ? held : upTo(held));
+      }
+      else
+      {
+        if (working.empty() || (working.size() < 4 && rng() % 4 == 0))
+        {
+          working.push_back({makeOrder(nextId++, symbol, side, 100.0, 40.0), 40'000});
+        }
+        const size_t index = rng() % working.size();
+        WorkingOrder& chosen = working[index];
+        const auto* before = grouped.groups().getPositionByOrder(chosen.order.id);
+        if (chosen.left != 40'000 && (before == nullptr || before->closed))
+        {
+          ++(held == 0 ? partsOnAFlatBook : partsBesideOtherPositions);
+        }
+        const int64_t part = std::min(chosen.left, upTo(8'000));
+        fill(chosen.order, part);
+        chosen.left -= part;
+        if (chosen.left == 0)
+        {
+          working.erase(working.begin() + static_cast<std::ptrdiff_t>(index));
+        }
+      }
+      if (rng() % 25 == 0)
+      {
+        grouped.groups().pruneClosedPositions();
+      }
+
+      const auto groupedSnap = grouped.snapshot(symbol);
+      const auto netSnap = net.snapshot(symbol);
+      EXPECT_EQ(grouped.getPosition(symbol).raw(), net.getPosition(symbol).raw());
+      EXPECT_EQ(groupedSnap.longQty.raw(), netSnap.longQty.raw());
+      EXPECT_EQ(groupedSnap.shortQty.raw(), netSnap.shortQty.raw());
+      EXPECT_NEAR(groupedSnap.realizedPnl.toDouble() + groupedSnap.unrealizedPnl(mark).toDouble(),
+                  netSnap.realizedPnl.toDouble() + netSnap.unrealizedPnl(mark).toDouble(), 1e-4);
+      ASSERT_FALSE(HasFailure());
+    }
+  }
+
+  EXPECT_GT(partsOnAFlatBook, 200);
+  EXPECT_GT(partsBesideOtherPositions, 200);
 }
 
 // Closing an already-closed position used to book the PnL again and push the
