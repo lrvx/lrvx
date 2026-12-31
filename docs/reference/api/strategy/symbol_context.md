@@ -177,9 +177,11 @@ private:
 
 `SymbolContext` is designed for cache efficiency:
 
-- 8,448 bytes per symbol in a release build; the 512-level book dominates at
-  8,320 of them. A build with `LRVX_SCALE_CHECKS` on (any build without
-  `NDEBUG`) carries a scale field on every `Decimal` and doubles this to 16,704
+- 8,832 bytes per symbol in a release build; the 512-level book dominates at
+  8,704 of them, and takes more from the heap for a feed that is deeper than its
+  [window](../../../explanation/order-book-tick-window.md). A build with
+  `LRVX_SCALE_CHECKS` on (any build without `NDEBUG`) carries a scale field on
+  every `Decimal` and doubles this to 17,088
 - `Strategy` keeps each one in its own heap block and creates it for the
   symbols it uses: the subscribed ones in the constructor, any other on the
   first `ctx(symbol)`. A strategy on one symbol takes about 25 KB

@@ -109,5 +109,73 @@ class DeltaDriftTests(unittest.TestCase):
                                    msg=f"at step {step}")
 
 
+class WiderThanTheWindowTests(unittest.TestCase):
+    """The book of the binding keeps 8192 ticks around the touch at hand. These
+    books are several times as wide."""
+
+    TICK = 0.01
+
+    def _prices(self, ticks) -> np.ndarray:
+        return np.round(np.asarray(ticks, dtype=np.float64) * self.TICK, 8)
+
+    def _deep_book(self, best_first: bool = True):
+        # 300 levels of a side, 100 ticks apart: 30000 ticks of depth on each.
+        bid_ticks = 1_000_000 - 100 * np.arange(300)
+        ask_ticks = 1_000_001 + 100 * np.arange(300)
+        qty = np.arange(1.0, 301.0)
+        order = slice(None) if best_first else slice(None, None, -1)
+        book = lrvx.OrderBook(self.TICK)
+        book.apply_snapshot(self._prices(bid_ticks)[order], qty[order],
+                            self._prices(ask_ticks)[order], qty[order])
+        return book, bid_ticks, ask_ticks, qty
+
+    def test_a_deep_snapshot_shows_the_touch_and_every_level(self) -> None:
+        for best_first in (True, False):
+            with self.subTest(best_first=best_first):
+                book, bid_ticks, ask_ticks, qty = self._deep_book(best_first)
+                self.assertAlmostEqual(book.best_bid(), 10000.00, places=6)
+                self.assertAlmostEqual(book.best_ask(), 10000.01, places=6)
+                self.assertAlmostEqual(book.spread(), 0.01, places=6)
+                self.assertFalse(book.is_crossed())
+                for levels, ticks in ((book.get_bids(1000), bid_ticks),
+                                      (book.get_asks(1000), ask_ticks)):
+                    self.assertEqual(levels.shape, (300, 2))
+                    np.testing.assert_allclose(levels[:, 0], self._prices(ticks), atol=1e-6)
+                    np.testing.assert_allclose(levels[:, 1], qty)
+                self.assertAlmostEqual(book.bid_at_price(self._prices([bid_ticks[-1]])[0]), 300.0)
+                self.assertAlmostEqual(book.ask_at_price(self._prices([ask_ticks[-1]])[0]), 300.0)
+                filled, _ = book.consume_bids(1e6)
+                self.assertAlmostEqual(filled, float(qty.sum()), places=6)
+                filled, _ = book.consume_asks(1e6)
+                self.assertAlmostEqual(filled, float(qty.sum()), places=6)
+
+    def test_a_delta_feed_jumps_past_the_window_and_comes_back(self) -> None:
+        book, bid_ticks, ask_ticks, _ = self._deep_book()
+        none = _arr([])
+
+        # 20000 ticks up. The bids stay behind, the asks on the way are taken.
+        taken = ask_ticks[ask_ticks <= 1_020_000]
+        book.apply_delta(self._prices([1_020_000]), _arr([7.0]),
+                         self._prices([*taken, 1_020_001]),
+                         _arr([0.0] * len(taken) + [8.0]))
+        self.assertAlmostEqual(book.best_bid(), 10200.00, places=6)
+        self.assertAlmostEqual(book.best_ask(), 10200.01, places=6)
+        self.assertAlmostEqual(book.bid_at_price(10000.00), 1.0)
+        self.assertEqual(len(book.get_bids(1000)), 301)
+
+        # And back: the bids that nobody removed are the touch again.
+        book.apply_delta(self._prices([1_020_000]), _arr([0.0]), none, none)
+        self.assertAlmostEqual(book.best_bid(), 10000.00, places=6)
+        self.assertAlmostEqual(book.best_ask(), 10200.01, places=6)
+        self.assertAlmostEqual(book.spread(), 200.01, places=6)
+        self.assertEqual(len(book.get_bids(1000)), 300)
+
+        book.clear()
+        self.assertIsNone(book.best_bid())
+        self.assertIsNone(book.best_ask())
+        self.assertEqual(len(book.get_bids(1000)), 0)
+        self.assertAlmostEqual(book.bid_at_price(self._prices([bid_ticks[-1]])[0]), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
