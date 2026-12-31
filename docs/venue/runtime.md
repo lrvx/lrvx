@@ -468,6 +468,8 @@ What trades differently:
 - A quote with a fault in one leg is refused whole, and the old one stays.
 - An order that a refused hold gives back is what it was sent as: last look,
   post-only or an iceberg.
+- A forced close with a quantity closes that much. It used to close the whole
+  position.
 
 What is reported differently: an order trimmed by self-trade prevention, an
 amended order, and an order with open last-look holds.
