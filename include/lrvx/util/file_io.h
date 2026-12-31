@@ -12,8 +12,10 @@
 // work on POSIX and nothing on Windows, and the difference is written down
 // rather than hidden behind a name that suggests both do the same thing.
 
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #if defined(_WIN32)
@@ -23,6 +25,7 @@
 #include <sys/stat.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -96,6 +99,10 @@ inline bool writeAll(Fd fd, const void* data, size_t n)
 #else
     const auto w = ::write(fd, p + off, n - off);
 #endif
+    if (w < 0 && errno == EINTR)
+    {
+      continue;
+    }
     if (w <= 0)
     {
       return false;
@@ -103,6 +110,35 @@ inline bool writeAll(Fd fd, const void* data, size_t n)
     off += static_cast<size_t>(w);
   }
   return true;
+}
+
+// How long the file is, or nullopt when the system will not say.
+inline std::optional<uint64_t> sizeOf(Fd fd)
+{
+#if defined(_WIN32)
+  struct _stat64 st;
+  if (::_fstat64(fd, &st) != 0)
+  {
+    return std::nullopt;
+  }
+#else
+  struct stat st;
+  if (::fstat(fd, &st) != 0)
+  {
+    return std::nullopt;
+  }
+#endif
+  return static_cast<uint64_t>(st.st_size);
+}
+
+// Cuts the file to `size`. A descriptor opened in Append writes at the new end.
+inline bool truncateTo(Fd fd, uint64_t size)
+{
+#if defined(_WIN32)
+  return ::_chsize_s(fd, static_cast<__int64>(size)) == 0;
+#else
+  return ::ftruncate(fd, static_cast<off_t>(size)) == 0;
+#endif
 }
 
 // Gives a freshly created file its first block before anything is waiting on
@@ -127,17 +163,13 @@ inline bool reserveFirstBlock(Fd fd)
   {
     return false;
   }
-#if defined(_WIN32)
-  if (::_chsize_s(fd, 0) != 0)
+  if (!truncateTo(fd, 0))
   {
     return false;
   }
+#if defined(_WIN32)
   return ::_lseek(fd, 0, SEEK_SET) == 0;
 #else
-  if (::ftruncate(fd, 0) != 0)
-  {
-    return false;
-  }
   return ::lseek(fd, 0, SEEK_SET) == 0;
 #endif
 }

@@ -125,6 +125,13 @@ j.flush();
 for (const auto& [ts, cmd] : Journal::loadTimed(path)) engine.submit(cmd, ts);
 ```
 
+`append()`, `sync()` and `flush()` throw when the system refuses the write or
+the `fsync`. A record that could not be written whole is taken back out of the
+file, so the next one does not land behind a fragment nobody can read past.
+After a failed `fsync` the journal takes no more records: a second `fsync` can
+report success for data the system has already dropped. A shard whose journal
+throws stops applying (`failed()`), and restarting it is the way back.
+
 ### Durability
 
 | `Journal::Sync` | Barrier | Survives |
@@ -257,7 +264,9 @@ the byte offset of the first record that was not recovered. `Torn` means the
 last record's bytes are not all in the file -- the ordinary shape of a crash.
 `Corrupt` means whole bytes follow the record that failed, so the file was not
 cut short but rotted, and there is history behind the hole this build will not
-replay. `loadTimed` is `loadReported(path).records` and keeps throwing by name
+replay. Zeros up to the end of the file count as missing bytes, not as whole
+ones: after a power cut a file can have its new length and not yet its new
+data. `loadTimed` is `loadReported(path).records` and keeps throwing by name
 for a foreign version or an unknown tag.
 
 What that means per file:
@@ -267,7 +276,36 @@ What that means per file:
   history short by whatever that file held;
 - a snapshot in a foreign version is one more generation that does not
   validate: recovery logs the reason and falls back a generation, exactly as it
-  does for a torn one.
+  does for a torn one;
+- a torn record at the end of the newest segment is what a crash leaves.
+  `start()` replays everything ahead of it, cuts it off and says so in a WARN.
+  It has to go: a record appended behind it could never be read back;
+- damage anywhere else stops the shard from starting, with
+  `JournalDamageError`. That is a record that does not verify and has whole
+  bytes behind it, or a segment cut short although a later one exists. The
+  message names the file, the record and the byte, and no file is changed.
+
+### Starting on a damaged journal
+
+The commands behind the damage have to be taken for acknowledged, so the first
+choice is to restore the damaged file from a copy. When there is none, going
+back to the state just before the damage is an operator's decision, made for
+one start:
+
+```cpp
+shard.allowDamagedHistory(true);  // before start()
+shard.start();
+```
+
+`start()` then replays the history up to the damage and continues from there.
+The damaged file is kept whole as `<file>.damaged`, and every later segment is
+renamed the same way (`.damaged.1`, `.damaged.2` when the name is taken). None
+of the later segments is replayed: their commands were applied to a state that
+includes the lost ones. Each file set aside is named in a WARN. This does not
+open a journal in a foreign version.
+
+`replayWindow()` and `venue_replay_window` refuse the same damage. A torn
+record at the end of the last segment is reported in `WindowResult::tornTail`.
 
 To move a venue across a format version, drain it and take a snapshot with the
 build that wrote the journal, or replay the old files with that build. Bit 7 of
@@ -522,6 +560,13 @@ Recovery scans the directory: the newest snapshot that validates end-to-end
 corrupt file never pollutes the real one) plus every segment at or after it.
 An invalid snapshot falls back a generation with a WARN; with no valid
 snapshot at all, recovery replays the full retained history from scratch.
+All of those files are read and checked before the engine sees the first
+record, so a `start()` that throws has applied nothing and can be called again.
+
+A checkpoint that fails leaves the shard on the segment it was writing, or, once
+the journal has rotated, on the new segment with no snapshot of its own. Either
+way recovery replays from the generation before, and
+`checkpointPublishFailures()` counts it.
 
 Triggers: `SequencedShard::checkpointNow()` (surfaced as the control-plane
 `snapshotNow` verb -- deliberately NOT journaled, a snapshot must never be

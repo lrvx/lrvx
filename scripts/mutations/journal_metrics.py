@@ -168,8 +168,13 @@ MUTATIONS: list[Mutation] = [
         file=JOURNAL,
         old="""      if (lrvx::util::Crc32::compute(frame.data(), frame.size()) != crc)
       {
-        refuseIfNothingRead();
-        report.tail = damaged;
+        report.tail = tailAfter(off + need);
+        // A file of zeros is a segment whose data never arrived, not a file in
+        // another format.
+        if (report.tail != Tail::Torn || crc != 0 || !allZero(frame))
+        {
+          refuseIfNothingRead();
+        }
         break;
       }""",
         new="""      if (lrvx::util::Crc32::compute(frame.data(), frame.size()) != crc)
@@ -185,18 +190,8 @@ MUTATIONS: list[Mutation] = [
         why="the stop offset stays right and the tail reads Torn wherever the damage is, so "
             "rot in the middle of a segment is reported as an ordinary crash tail",
         file=JOURNAL,
-        old="""        refuseIfNothingRead();
-        report.tail = damaged;
-        break;
-      }
-
-      if (stamp != kRecordStamp)""",
-        new="""        refuseIfNothingRead();
-        report.tail = Tail::Torn;
-        break;
-      }
-
-      if (stamp != kRecordStamp)""",
+        old="""      return onlyZerosFrom(in, end) ? Tail::Torn : Tail::Corrupt;""",
+        new="""      return Tail::Torn;""",
         targets=JOURNAL_TARGETS,
         gtest_filter="VenueJournalTornTail.DamageInTheMiddleIsReportedAsCorruptionAtItsOffset",
     ),
@@ -206,14 +201,14 @@ MUTATIONS: list[Mutation] = [
         why="the offset names the record after the hole instead of the hole: an operator "
             "reading it skips exactly one record of history without being told",
         file=JOURNAL,
-        old="""        refuseIfNothingRead();
-        report.tail = damaged;
+        old="""          refuseIfNothingRead();
+        }
         break;
       }
 
       if (stamp != kRecordStamp)""",
-        new="""        refuseIfNothingRead();
-        report.tail = damaged;
+        new="""          refuseIfNothingRead();
+        }
         report.stopOffset = off + need;
         break;
       }
@@ -245,17 +240,17 @@ MUTATIONS: list[Mutation] = [
         why="a file that simply ends inside a record of our own shape is refused when it "
             "recovers nothing: a segment rotated and then cut stops the shard from starting",
         file=JOURNAL,
-        old="""      if (need > left)
-      {
-        report.tail = Tail::Torn;
-        break;
-      }""",
-        new="""      if (need > left)
-      {
-        refuseIfNothingRead();
-        report.tail = Tail::Torn;
-        break;
-      }""",
+        old="""        if (stamp == kRecordStamp && expect != 0 && bodySizeAccepted(frame[9], len, expect))
+        {
+          report.tail = Tail::Torn;
+          break;
+        }""",
+        new="""        if (stamp == kRecordStamp && expect != 0 && bodySizeAccepted(frame[9], len, expect))
+        {
+          refuseIfNothingRead();
+          report.tail = Tail::Torn;
+          break;
+        }""",
         targets=JOURNAL_TARGETS,
     ),
     Mutation(
@@ -536,38 +531,32 @@ MUTATIONS: list[Mutation] = [
     {
       waitCheckpointPublish();"""),
             Edit(file=SHARD,
-                 old="""    auto clone = consumer_.engine().cloneForSnapshot(Book{bookProto_});""",
+                 old="""    // Nothing here may escape: this is the consumer thread, and an exception""",
                  new="""    const auto pause0 = std::chrono::steady_clock::now();
-    auto clone = consumer_.engine().cloneForSnapshot(Book{bookProto_});"""),
+    // Nothing here may escape: this is the consumer thread, and an exception"""),
         ],
         targets=PAUSE_TARGETS,
         gtest_filter="VenueCheckpointPause.TheReportedPauseCoversAWaitForAHeldLane",
     ),
     Mutation(
-        name="the-pause-closes-before-the-spawn",
+        name="the-pause-closes-before-the-checkpoint-starts",
         group="pause",
-        why="the stamp is taken before the ckptMx_ acquire and the std::async spawn, which "
-            "run on the consumer thread with matching stopped -- tens of microseconds nobody "
-            "is charged for",
-        file=SHARD,
-        old="""    {
-      // Still the consumer thread, still not matching: the mutex and the
-      // thread the spawn creates are part of the stall, and a thread spawn is
-      // tens of microseconds -- the same order as the clone this gauge was
-      // built to report. The pause closes after the spawn returns.
-      std::lock_guard<std::mutex> lk(ckptMx_);
-      ckptPending_ = std::async(std::launch::async, std::move(publish)).share();
-    }
-    const int64_t pauseNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now() - pause0)
-                                .count();""",
-        new="""    const int64_t pauseNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        why="the stamp is taken before the clone, the rotation, the ckptMx_ acquire and the "
+            "std::async spawn, which all run on the consumer thread with matching stopped",
+        edits=[
+            Edit(file=SHARD,
+                 old="""    // Nothing here may escape: this is the consumer thread, and an exception""",
+                 new="""    const int64_t pauseNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now() - pause0)
                                 .count();
-    {
-      std::lock_guard<std::mutex> lk(ckptMx_);
-      ckptPending_ = std::async(std::launch::async, std::move(publish)).share();
-    }""",
+    // Nothing here may escape: this is the consumer thread, and an exception"""),
+            Edit(file=SHARD,
+                 old="""    const int64_t pauseNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - pause0)
+                                .count();
+    lastCheckpointPauseNs_""",
+                 new="""    lastCheckpointPauseNs_"""),
+        ],
         targets=PAUSE_TARGETS,
         gtest_filter="VenueCheckpointPause.TheReportedPauseCoversTheWholeConsumerStall",
     ),
@@ -597,13 +586,8 @@ MUTATIONS: list[Mutation] = [
             "instead of inside it: the allocation stall lands on the matching path, outside "
             "every gauge",
         file=JOURNAL,
-        old="""    if (mode == OpenMode::Truncate && !lrvx::fileio::reserveFirstBlock(fd))
-    {
-      lrvx::fileio::closeFd(fd);
-      throw std::runtime_error("Journal: cannot prepare '" + path + "' for writing");
-    }
-    return fd;""",
-        new="    return fd;",
+        old="    if (fresh && !lrvx::fileio::reserveFirstBlock(fd))",
+        new="    if (false)",
         targets=PAUSE_TARGETS + [TORN, "test_venue_reliability"],
     ),
     Mutation(
@@ -612,12 +596,11 @@ MUTATIONS: list[Mutation] = [
         why="the byte written to allocate the first block is not truncated away, so every "
             "record in a fresh segment sits one byte off and the file reads as damage",
         file=FILEIO,
-        old="""  if (::ftruncate(fd, 0) != 0)
+        old="""  if (!truncateTo(fd, 0))
   {
     return false;
-  }
-  return ::lseek(fd, 0, SEEK_SET) == 0;""",
-        new="  return ::lseek(fd, 0, SEEK_END) >= 0;",
+  }""",
+        new="",
         targets=PAUSE_TARGETS + [TORN, "test_venue_reliability"],
     ),
     Mutation(
