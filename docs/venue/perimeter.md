@@ -190,7 +190,8 @@ monotonic `seq`:
   number: the client has it from an earlier run of the venue.
   `AccountSnapshotRequest`
   replies with the account's open orders (a series of `Accepted` frames,
-  `restingOnBook=0` for pending stops) terminated by
+  `restingOnBook=0` for pending stops; an order that last look holds whole is
+  an open order) terminated by
   `SnapshotEnd{position, lastSeq}`, built from
   `MatchingEngine::snapshotAccount`. Snapshot frames are unsequenced (seq 0)
   and deliberately NOT in the resend log -- a resend replays what was

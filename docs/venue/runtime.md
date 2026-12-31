@@ -863,6 +863,7 @@ Time enters through `IClock`, so the same code runs on simulated and real time:
 - **`snapshotAccount`** returns an account's open orders (with the true
   remaining quantity, hidden reserve and open last-look holds included: the
   owner sees its whole order, unlike the public feed), pending stops, and
-  position, so a reconnecting client can reconcile in one shot.
+  position, so a reconnecting client can reconcile in one shot. An order that
+  last look holds whole is listed too, on either side of the hold.
 - **Cancel-on-disconnect** optionally pulls a session's resting orders when the
   connection drops.
