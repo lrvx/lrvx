@@ -400,7 +400,12 @@ explanation, and an unknown word answers `bad_reason` rather than being mapped
 to `manual`. Its `entry` is optional (absent keeps the average entry, and is
 NOT a zero entry), its `note` is truncated to `kAdjustNoteLen - 1`, and a
 request that moves neither size nor entry answers `no_adjustment_named`.
-`forceClosePosition` takes an optional `qty`; absent closes the whole position.
+`forceClosePosition` takes an optional `qty`. Absent, 0 or equal to the position
+closes the whole position. A smaller `qty` closes that much, leaves the account's
+resting orders in place and is not checked against the lot size. A larger one
+changes nothing: the api still answers `ok`, because it only forwards the
+command, and the engine publishes `OrderRejected` with `InvalidQuantity`. See
+[Risk](risk.md).
 
 Requests are read literally. A field nobody named is not a zero, so `setBand`
 needs both of its bounds and a paired risk limit needs both of its halves; a

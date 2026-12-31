@@ -31,16 +31,13 @@ class MarkFeedDriver
   // published; false if the feed was stale and liquidations were paused.
   bool onTick(int64_t nowNs, int64_t lastTradeRaw, int64_t impactMidRaw)
   {
-    if (!idx_.hasIndex(nowNs))
-    {
-      risk_.setLiquidationsPaused(true);  // feed outage -> freeze liquidations
-      paused_ = true;
-      return false;
-    }
+    // Feed outage -> freeze liquidations. Told on every tick, not on a change:
+    // a driver started in place of another lifts the pause that one left.
+    paused_ = !idx_.hasIndex(nowNs);
+    risk_.setFeedPaused(sym_, paused_);
     if (paused_)
     {
-      risk_.setLiquidationsPaused(false);  // feed recovered
-      paused_ = false;
+      return false;
     }
     mark_.setIndex(idx_.index(nowNs));
     if (impactMidRaw > 0)
