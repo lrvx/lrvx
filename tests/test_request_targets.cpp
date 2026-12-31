@@ -338,6 +338,50 @@ TEST(RequestTarget, ACancelOfAllInsideASubmitReachesTheNewOrder)
   }
 }
 
+// The venue has accepted the first replace: the second one is about what it
+// makes of the order, under either id.
+TEST(RequestTarget, AReplaceFromTheAcceptanceOfAnotherComesAfterIt)
+{
+  for (const OrderId named : {1, 2})
+  {
+    for (const int64_t latency : {0, 30})
+    {
+      SCOPED_TRACE(std::to_string(named) + ", latency " + std::to_string(latency));
+      Desk desk(OutageType::Total, 50);
+      desk.on("REPLACE_ACCEPTED 1->2", [&]
+              {
+                desk.exec.setReplaceAckLatency(latency, 0);
+                desk.replace(named, 3, 7.0); });
+      desk.at(10);
+      desk.replace(1, 2);
+      desk.at(60).book(90.0, 101.0);
+      desk.at(90).book(90.0, 101.0);
+      EXPECT_EQ(desk.outcome(), (Trail{"REPLACED 1->2", "REPLACED 2->3"}));
+      EXPECT_DOUBLE_EQ(desk.left(3), 7.0);
+    }
+  }
+}
+
+// The book makes the replace of 5 due inside the acceptance of the other one, and
+// it goes through first.
+TEST(RequestTarget, AReplaceComesAfterTheOneAcceptedLast)
+{
+  Desk desk(OutageType::Total, 50);
+  desk.on("REPLACE_ACCEPTED 1->2", [&]
+          { desk.book(90.0, 101.0); });
+  desk.on("REPLACE_ACCEPTED 5->2", [&]
+          {
+            desk.exec.setReplaceAckLatency(0, 0);
+            desk.replace(2, 3, 7.0); });
+  desk.at(10);
+  desk.replace(1, 2);
+  desk.replace(5, 2);
+  desk.at(60).book(90.0, 101.0);
+  EXPECT_EQ(without(desk.take(), kOnTheWay),
+            (Trail{"REPLACED 5->2", "REPLACE_REJECTED 1 duplicate_order_id", "REPLACED 2->3"}));
+  EXPECT_DOUBLE_EQ(desk.left(3), 7.0);
+}
+
 // Order 1 has the id 9 first and moves on, and then order 5 gets it.
 TEST(RequestTarget, ARequestIsAboutTheLastOrderThatAskedForTheId)
 {
@@ -518,6 +562,27 @@ TEST(RequestTarget, ACancelIsNotAboutTheOrderThatGetsTheIdFromAFilledOne)
   desk.sellAt95(10.0);
   EXPECT_EQ(desk.outcome(), (Trail{"FILLED 1 10@95 maker", "REPLACED 5->1"}));
   EXPECT_DOUBLE_EQ(desk.left(1), 10.0);
+}
+
+// Order 1 is gone, so what the venue has accepted for it holds nothing back. The
+// id stands for what the second replace was to bring.
+TEST(RequestTarget, AReplaceAboutAnEndedOrderDoesNotWaitForWhatWasAcceptedForIt)
+{
+  Desk desk(OutageType::Total, 50);
+  desk.on("REPLACE_ACCEPTED 1->2", [&]
+          { desk.cancel(1); });
+  desk.on("CANCELED 1", [&]
+          {
+            desk.take();
+            desk.replace(1, 3);
+            desk.cancel(5); });
+  desk.at(10);
+  desk.replace(1, 2);
+  desk.replace(2, 1);
+  desk.at(60).book(90.0, 101.0);
+  EXPECT_EQ(desk.take(),
+            (Trail{"REPLACE_SUBMITTED 1->3", "CANCELED 5", "REPLACE_REJECTED 2 unknown_order"}));
+  EXPECT_EQ(desk.outcome(), Trail{"REPLACE_REJECTED 1 unknown_order"});
 }
 
 // The two about order 7 wait for the end of its event, the others do not.

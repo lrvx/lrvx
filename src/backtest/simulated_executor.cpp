@@ -1015,7 +1015,8 @@ bool SimulatedExecutor::mustWait(BufferedAction action, const Target& of, size_t
   // The venue has accepted a replace, and this one comes after it.
   const auto comesNext = [&](const PendingReplace* accepted)
   {
-    return accepted->seq == of.comesWith;
+    return accepted->seq == of.comesWith ||
+           (action == BufferedAction::REPLACE && isThere(of) && accepted->orderId == of.id);
   };
   if (std::ranges::any_of(_betweenBooks, isIt) ||
       std::ranges::any_of(_acceptedReplaces, comesNext))

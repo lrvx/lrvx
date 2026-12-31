@@ -3808,7 +3808,7 @@ TEST(BracketLateReplace, DoesNotTouchTheExitsOfTheNextBracket)
   }
 }
 
-TEST(BracketLateReplace, IsAppliedToTheSameOrderReplacedAgainMeanwhile)
+TEST(BracketLateReplace, IsFollowedByTheOneMadeInTheEvent)
 {
   for (const OrderId replaced : {ENTRY, TARGET})
   {
@@ -3821,15 +3821,15 @@ TEST(BracketLateReplace, IsAppliedToTheSameOrderReplacedAgainMeanwhile)
         return replaced == ENTRY ? desk.order(ENTRY, qty, limitPrice)
                                  : desk.exitLimit(TARGET, qty, limitPrice);
       };
-      const double latePrice = replaced == ENTRY ? 97.0 : 108.0;
-      replaceAndAnswer(desk, asked(7.0, latePrice), [&] {
-        desk.exec.replaceOrder(replaced, asked(5.0, replaced == ENTRY ? 98.0 : 109.0));
+      const double lastPrice = replaced == ENTRY ? 98.0 : 109.0;
+      replaceAndAnswer(desk, asked(7.0, replaced == ENTRY ? 97.0 : 108.0), [&] {
+        desk.exec.replaceOrder(replaced, asked(5.0, lastPrice));
       });
       EXPECT_EQ(desk.take(),
                 (Trail{"REPLACE_ACCEPTED " + change, "REPLACED " + change, "REPLACED " + change}));
       ASSERT_NE(desk.exec.findOrder(replaced), nullptr);
-      EXPECT_EQ(desk.exec.findOrder(replaced)->price, desk.price(latePrice));
-      EXPECT_EQ(desk.leftOf(replaced), 7.0); });
+      EXPECT_EQ(desk.exec.findOrder(replaced)->price, desk.price(lastPrice));
+      EXPECT_EQ(desk.leftOf(replaced), 5.0); });
   }
 }
 

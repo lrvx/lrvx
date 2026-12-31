@@ -61,6 +61,10 @@ once and the outcome after the order's own ACCEPTED. The same holds for a
 request sent from the callback of the order's SUBMITTED, ACCEPTED or
 TRIGGERED event.
 
+A replacement sent from the callback of REPLACE_ACCEPTED comes after the
+accepted one, whichever of the two ids it names: REPLACED of the accepted
+one first, then its own.
+
 The order a replacement brings under a new id can be cancelled and
 replaced by that id as soon as the replacement is sent. PENDING_CANCEL
 or REPLACE_SUBMITTED names the new id at once, and the request takes
