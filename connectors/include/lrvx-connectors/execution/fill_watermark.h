@@ -13,7 +13,10 @@
 
 #include <cstddef>
 #include <deque>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace lrvx
 {
@@ -27,11 +30,12 @@ namespace lrvx
 // fillQty is what PositionTracker moves a position by -- and a delta published
 // twice moves it twice.
 //
-// Expressing every report as a cumulative total and publishing only what it
-// adds answers both at once: whichever channel reports an execution first
-// advances the watermark and publishes the increment, and anything that
-// repeats that execution (Bybit's other private topic, a snapshot re-pushed
-// after a private resubscribe) adds nothing and publishes nothing.
+// Expressing every report as a cumulative total (`addExecution` makes one of
+// single executions) and publishing only what it adds answers both at once:
+// whichever channel reports an execution first advances the watermark and
+// publishes the increment, and anything that repeats that execution (Bybit's
+// other private topic, a snapshot re-pushed after a private resubscribe) adds
+// nothing and publishes nothing.
 //
 // An entry deliberately outlives its order's terminal status, because the
 // duplicate of the last fill arrives after it; entries are evicted in
@@ -102,14 +106,39 @@ class FillWatermark
     return {advance(id, cumulative, price), price};
   }
 
+  // What the executions of the order add up to with this one, each counted once
+  // by the venue's id. It is never more than the order's true total, so it can
+  // go to `advance` next to totals from another channel. One without an id
+  // cannot be told from a repeat and always counts.
+  Quantity addExecution(OrderId id, std::string_view executionId, Quantity quantity)
+  {
+    auto& entry = _entries[id];
+    if (executionId.empty() || entry.executions.emplace(executionId).second)
+    {
+      entry.executed += quantity;
+    }
+    return entry.executed;
+  }
+
+  // The venue has ended the order as filled at this total, and what brings it
+  // there has yet to come.
+  void expectTotal(OrderId id, Quantity total) { _entries[id].expected = total; }
+
+  bool reachedExpectedTotal(OrderId id) const
+  {
+    auto it = _entries.find(id);
+    return it != _entries.end() && !it->second.expected.isZero() &&
+           it->second.cumulative >= it->second.expected;
+  }
+
   // Marks the order terminal, making its entry eligible for eviction. Safe to
-  // call more than once; only the first call queues the order.
-  void complete(OrderId id)
+  // call more than once; only the first call queues the order and returns true.
+  bool complete(OrderId id)
   {
     auto& entry = _entries[id];
     if (entry.completed)
     {
-      return;
+      return false;
     }
     entry.completed = true;
     _completed.push_back(id);
@@ -118,13 +147,17 @@ class FillWatermark
       _entries.erase(_completed.front());
       _completed.pop_front();
     }
+    return true;
   }
 
  private:
   struct Entry
   {
     Quantity cumulative{};
-    Volume notional{};  // of what was published with a price
+    Volume notional{};    // of what was published with a price
+    Quantity executed{};  // the sum of `executions`
+    Quantity expected{};
+    std::unordered_set<std::string> executions;
     bool completed{false};
   };
 

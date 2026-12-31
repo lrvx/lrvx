@@ -77,6 +77,23 @@ UnixNanos privateFrameTime(Value& d, std::string_view key)
   return field.get_int64().get(ms) ? UnixNanos{} : msToUnixNs(ms);
 }
 
+template <typename Value>
+std::optional<Quantity> optionalQty(Value& d, std::string_view key)
+{
+  std::string_view text;
+  return d[key].get_string().get(text) ? std::nullopt : util::parseQty(text);
+}
+
+// The one kind of order whose size can be in the quote currency.
+template <typename Value>
+bool isSpotMarketOrder(Value& d)
+{
+  std::string_view category;
+  std::string_view type;
+  return !d["category"].get_string().get(category) && category == "spot" &&
+         !d["orderType"].get_string().get(type) && type == "Market";
+}
+
 // orderStatus of the order topic. Nullopt for a status this connector does not
 // know, which says nothing about whether the order still works.
 std::optional<OrderEventStatus> orderStatusFrom(std::string_view status)
@@ -989,7 +1006,18 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           continue;
         }
         ev.order.price = *priceOpt;
-        ev.order.quantity = *qtyOpt;
+        // A spot market buy is given in the quote currency unless its marketUnit
+        // says otherwise, and the field can come back empty. Such a size is no
+        // quantity of the order; zero is "not known".
+        std::string_view marketUnit;
+        const bool hasUnit = d["marketUnit"].get_string().get(marketUnit) == simdjson::SUCCESS &&
+                             !marketUnit.empty();
+        const bool isInQuote = isSpotMarketOrder(d) &&
+                               (hasUnit ? marketUnit != "baseCoin" : ev.order.side == Side::BUY);
+        if (!isInQuote)
+        {
+          ev.order.quantity = *qtyOpt;
+        }
         ev.order.filledQuantity = Quantity::fromDouble(*filledOpt);
 
         ev.exchangeTsNs = privateFrameTime(d, "updatedTime");
@@ -1022,6 +1050,10 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             ev.order.filledQuantity.raw() > _reportedFill.reported(ev.order.id).raw();
         if (isFillStatus && advancesFill && !avgPriceReported)
         {
+          if (ev.status == OrderEventStatus::FILLED)
+          {
+            _reportedFill.expectTotal(ev.order.id, ev.order.filledQuantity);
+          }
           ev.status = OrderEventStatus::ACCEPTED;
           ev.publishNs = nowMonoNanos();
           _orderBus->publish(std::move(ev));
@@ -1038,7 +1070,10 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           if (isFillStatus)
           {
             ev.fillQty = fill.quantity;
-            ev.fillPrice = fill.price;
+            if (!fill.quantity.isZero())
+            {
+              ev.fillPrice = fill.price;
+            }
           }
           else
           {
@@ -1054,11 +1089,13 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             _orderBus->publish(std::move(last));
           }
         }
-        if (isEnd || ev.status == OrderEventStatus::FILLED)
-        {
-          _reportedFill.complete(ev.order.id);
-        }
-        if (isFillStatus && ev.fillQty.isZero())
+        // A Filled with nothing new in it is a repeat, unless nothing has said yet
+        // that the order is over: the executions cannot always tell, and an order
+        // amended down to what it has filled trades no more. It goes out with a
+        // fill of zero then.
+        const bool endsHere =
+            (isEnd || ev.status == OrderEventStatus::FILLED) && _reportedFill.complete(ev.order.id);
+        if (isFillStatus && ev.fillQty.isZero() && !endsHere)
         {
           continue;
         }
@@ -1119,80 +1156,62 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           }
         }
 
-        // orderQty/leavesQty are the documented Bybit V5 execution-topic
-        // fields for the order's real size and remaining size. execQty is this
-        // single fill's size, not the order's, and writing it into
-        // order.quantity/filledQuantity used to fabricate an order size equal
-        // to whatever fraction happened to fill. When the two are absent,
-        // order.quantity/filledQuantity are left unset (0) rather than
-        // silently wrong, same as any other unparseable-but-optional field
-        // here.
-        bool haveCumulative = false;
-        if (auto oq = d["orderQty"]; !oq.error())
-        {
-          if (auto orderQtyOpt = util::parseQty(oq.get_string().value()))
-          {
-            ev.order.quantity = *orderQtyOpt;
-            if (auto lq = d["leavesQty"]; !lq.error())
-            {
-              if (auto leavesOpt = util::parseQty(lq.get_string().value()))
-              {
-                ev.order.filledQuantity =
-                    (orderQtyOpt->raw() > leavesOpt->raw())
-                        ? Quantity::fromRaw(orderQtyOpt->raw() - leavesOpt->raw())
-                        : Quantity{};
-                haveCumulative = true;
-              }
-            }
-          }
-        }
-
         ev.exchangeTsNs = privateFrameTime(d, "execTime");
 
         const bool isTrade = (d["execType"].get_string().value() == "Trade");
-        const bool fullyFilled = isTrade && ev.order.filledQuantity.raw() > 0 &&
-                                 ev.order.filledQuantity.raw() >= ev.order.quantity.raw();
-        ev.status = !isTrade      ? OrderEventStatus::SUBMITTED
-                    : fullyFilled ? OrderEventStatus::FILLED
-                                  : OrderEventStatus::PARTIALLY_FILLED;
-
-        // Same rule as the order topic: a fill with no usable price is held,
-        // not published. execPrice is the execution topic's only price source
-        // and the venue always sends it, so a zero here is a malformed frame
-        // rather than "not priced yet" -- and there is no third channel to
-        // hold the increment for, so it stays held until a well-formed frame
-        // reports the same cumulative total.
-        if (isTrade && priceOpt->raw() <= 0)
+        ev.status = isTrade ? OrderEventStatus::PARTIALLY_FILLED : OrderEventStatus::SUBMITTED;
+        const auto orderQty = optionalQty(d, "orderQty");
+        if (orderQty && !isSpotMarketOrder(d))
         {
-          _logger->warn("[Bybit] Execution without a usable execPrice; not published as a fill");
-          ev.status = OrderEventStatus::ACCEPTED;
-          ev.fillQty = Quantity{};
-          ev.publishNs = nowMonoNanos();
-          _orderBus->publish(std::move(ev));
-          continue;
+          ev.order.quantity = *orderQty;
         }
 
-        // The watermark is cumulative, so an execution frame has to be
-        // expressed as a cumulative total too. orderQty - leavesQty is that
-        // total straight from the venue, and Bybit V5 sends both on every
-        // execution frame. The fallback below covers a frame that arrives
-        // without them: treating execQty as an increment on what has already
-        // been published keeps a repeat of that same frame from booking twice,
-        // but it cannot tell whether the order topic has already reported this
-        // execution, so cross-topic de-duplication is only as good as those two
-        // fields.
-        const Quantity cumulative =
-            haveCumulative
-                ? ev.order.filledQuantity
-                : Quantity::fromRaw(_reportedFill.reported(ev.order.id).raw() + qtyOpt->raw());
+        // What has traded is the sum of the executions, not orderQty - leavesQty:
+        // for a spot market order given in the quote currency those two are not
+        // in the unit of execQty (Bybit does not say which one they are in, and
+        // the topic has no marketUnit), and nothing says what leavesQty is for
+        // an order cancelled with a part unfilled. An execution that never came
+        // is made up for by the order topic. Where the two agree, the size is in
+        // base and nothing left means that the order is full.
         if (isTrade)
         {
-          ev.fillQty = _reportedFill.advance(ev.order.id, cumulative, ev.fillPrice);
-          if (fullyFilled)
+          std::string_view execId;
+          if (d["execId"].get_string().get(execId) != simdjson::SUCCESS)
           {
-            _reportedFill.complete(ev.order.id);
+            execId = {};
           }
-          if (ev.fillQty.isZero())
+          const Quantity traded = _reportedFill.addExecution(ev.order.id, execId, *qtyOpt);
+
+          // Same rule as the order topic: a fill with no usable price is held,
+          // not published. The venue always sends execPrice, so a zero is a
+          // malformed frame. It counts in the sum, so what is held goes out with
+          // the next execution that has a price.
+          if (priceOpt->raw() <= 0)
+          {
+            _logger->warn("[Bybit] Execution without a usable execPrice; not published as a fill");
+            ev.status = OrderEventStatus::ACCEPTED;
+            ev.fillQty = Quantity{};
+            ev.publishNs = nowMonoNanos();
+            _orderBus->publish(std::move(ev));
+            continue;
+          }
+
+          const auto leavesQty = optionalQty(d, "leavesQty");
+          const bool totalsAgree = orderQty && leavesQty && *orderQty - *leavesQty == traded;
+          if (totalsAgree)
+          {
+            ev.order.quantity = *orderQty;
+          }
+          ev.order.filledQuantity = traded;
+          ev.fillQty = _reportedFill.advance(ev.order.id, traded, ev.fillPrice);
+          const bool isFull = (totalsAgree && leavesQty->isZero()) ||
+                              _reportedFill.reachedExpectedTotal(ev.order.id);
+          if (isFull)
+          {
+            ev.status = OrderEventStatus::FILLED;
+          }
+          const bool endsHere = isFull && _reportedFill.complete(ev.order.id);
+          if (ev.fillQty.isZero() && !endsHere)
           {
             continue;
           }

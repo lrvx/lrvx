@@ -439,3 +439,38 @@ TEST(FillWatermark, RepeatedCompletionOfOneOrderTakesOneHistorySlot)
       << "and its late duplicate must still add nothing";
   EXPECT_EQ(watermark.reported(8).toDouble(), 1.0);
 }
+
+TEST(FillWatermark, OnlyTheFirstCompletionIsTheEnd)
+{
+  FillWatermark watermark;
+  EXPECT_TRUE(watermark.complete(7));
+  EXPECT_FALSE(watermark.complete(7));
+  EXPECT_TRUE(watermark.complete(8));
+}
+
+TEST(FillWatermark, ExecutionsAddUpAndEachCountsOnce)
+{
+  FillWatermark watermark;
+  EXPECT_EQ(watermark.addExecution(7, "a", qty(1.0)), qty(1.0));
+  EXPECT_EQ(watermark.addExecution(7, "b", qty(2.0)), qty(3.0));
+  EXPECT_EQ(watermark.addExecution(7, "a", qty(1.0)), qty(3.0));
+  EXPECT_EQ(watermark.addExecution(8, "a", qty(5.0)), qty(5.0)) << "another order's";
+  EXPECT_EQ(watermark.addExecution(7, "", qty(1.0)), qty(4.0));
+  EXPECT_EQ(watermark.addExecution(7, "", qty(1.0)), qty(5.0)) << "no id to know a repeat by";
+  EXPECT_TRUE(watermark.reported(7).isZero()) << "nothing was published";
+}
+
+TEST(FillWatermark, AnExpectedTotalIsReachedByWhatWasPublished)
+{
+  FillWatermark watermark;
+  EXPECT_FALSE(watermark.reachedExpectedTotal(7)) << "an unknown order";
+  watermark.advance(7, qty(1.0));
+  EXPECT_FALSE(watermark.reachedExpectedTotal(7)) << "no total was named";
+
+  watermark.expectTotal(7, qty(3.0));
+  EXPECT_FALSE(watermark.reachedExpectedTotal(7));
+  watermark.advance(7, qty(2.0));
+  EXPECT_FALSE(watermark.reachedExpectedTotal(7));
+  watermark.advance(7, qty(3.0));
+  EXPECT_TRUE(watermark.reachedExpectedTotal(7));
+}

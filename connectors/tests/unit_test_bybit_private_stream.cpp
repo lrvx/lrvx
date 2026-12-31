@@ -161,13 +161,16 @@ struct OrderRecord
   std::string qty = "1";
   std::optional<std::string> updatedTime = R"("1672364262457")";
   std::optional<std::string> rejectReason = R"("EC_NoError")";
+  std::string category = "linear";
+  std::string orderType = "Limit";
+  std::optional<std::string> marketUnit;
 };
 
 std::string json(const OrderRecord& r)
 {
   std::string s =
-      R"({"symbol":"BTCUSDT","orderId":"99887766","side":")" + r.side +
-      R"(","orderType":"Limit","cancelType":"UNKNOWN","price":"60000","qty":")" + r.qty +
+      R"({"symbol":"BTCUSDT","orderId":"99887766","side":")" + r.side + R"(","orderType":")" +
+      r.orderType + R"(","cancelType":"UNKNOWN","price":"60000","qty":")" + r.qty +
       R"(","timeInForce":"GTC","orderStatus":")" + r.status + R"(","orderLinkId":")" +
       r.orderLinkId + R"(","reduceOnly":false,"leavesQty":"","cumExecQty":")" + r.cumExecQty +
       R"(","avgPrice":")" + r.avgPrice + R"(","positionIdx":0,"createdTime":"1672364262444")";
@@ -179,7 +182,11 @@ std::string json(const OrderRecord& r)
   {
     s += R"(,"rejectReason":)" + *r.rejectReason;
   }
-  s += R"(,"triggerPrice":"","category":"linear"})";
+  if (r.marketUnit)
+  {
+    s += R"(,"marketUnit":")" + *r.marketUnit + R"(")";
+  }
+  s += R"(,"triggerPrice":"","category":")" + r.category + R"("})";
   return s;
 }
 
@@ -194,16 +201,19 @@ struct ExecRecord
   std::string orderLinkId = std::to_string(kOrderId);
   std::string side = "Buy";
   std::optional<std::string> execTime = R"("1746270400353")";
+  std::string category = "linear";
+  std::string orderType = "Limit";
 };
 
 std::string json(const ExecRecord& r)
 {
-  std::string s = R"({"category":"linear","symbol":"BTCUSDT","closedSize":"0","execId":")" +
-                  r.execId + R"(","execPrice":")" + r.execPrice + R"(","execQty":")" + r.execQty +
+  std::string s = R"({"category":")" + r.category +
+                  R"(","symbol":"BTCUSDT","closedSize":"0","execId":")" + r.execId +
+                  R"(","execPrice":")" + r.execPrice + R"(","execQty":")" + r.execQty +
                   R"(","execType":")" + r.execType + R"(","leavesQty":")" + r.leavesQty +
                   R"(","orderId":"99887766","orderLinkId":")" + r.orderLinkId +
-                  R"(","orderPrice":"60000","orderQty":")" + r.orderQty +
-                  R"(","orderType":"Limit","stopOrderType":"UNKNOWN","side":")" + r.side + R"(")";
+                  R"(","orderPrice":"60000","orderQty":")" + r.orderQty + R"(","orderType":")" +
+                  r.orderType + R"(","stopOrderType":"UNKNOWN","side":")" + r.side + R"(")";
   if (r.execTime)
   {
     s += R"(,"execTime":)" + *r.execTime;
@@ -342,8 +352,10 @@ TEST(BybitPrivateTime, EveryEventSaysWhenItCameAndWhenItWasPublished)
   f.send(frame(OrderRecord{.status = "PartiallyFilled", .cumExecQty = "0.1", .avgPrice = "0"}));
   f.send(frame(OrderRecord{.status = "PartiallyFilled", .cumExecQty = "0.1", .avgPrice = "60000"}));
   f.send(frame(ExecRecord{.execType = "AdlTrade"}));
-  f.send(frame(ExecRecord{.execQty = "0.1", .execPrice = "0", .leavesQty = "0.8"}));
-  f.send(frame(ExecRecord{.execQty = "0.1", .leavesQty = "0.8"}));
+  f.send(frame(ExecRecord{.execId = "E2", .execQty = "0.1", .execPrice = "0", .leavesQty = "0.8"}));
+  f.send(
+      frame("execution", {json(ExecRecord{.execId = "E1", .execQty = "0.1", .leavesQty = "0.9"}),
+                          json(ExecRecord{.execId = "E2", .execQty = "0.1", .leavesQty = "0.8"})}));
   f.send(frame(OrderRecord{.status = "Cancelled", .cumExecQty = "0.3", .avgPrice = "60000"}));
   const int64_t after = nowNsMonotonic();
 
@@ -1287,11 +1299,11 @@ TEST(BybitFillHistory, AFilledThatAddsNothingEndsTheOrderToo)
     over(id);
   }
   f.send(filled(1));
-  EXPECT_EQ(f.events().size(), kOthers) << "still remembered";
+  EXPECT_EQ(f.events().size(), 2 * kOthers) << "still remembered";
 
   over(kOthers + 1);
   f.send(filled(1));
-  EXPECT_EQ(f.events().size(), kOthers + 2) << "forgotten, so the repeat is a fill again";
+  EXPECT_EQ(f.events().size(), 2 * kOthers + 3) << "forgotten, so the repeat is a fill again";
 }
 
 // Only an order that is over may be forgotten: one that rests while thousands
@@ -1343,5 +1355,329 @@ TEST(BybitFillHistory, AnOrderThatStillWorksIsNeverForgotten)
     f.send(execution(id));
     f.send(order(id, "PartiallyFilled", "0.4", "60000"));
     EXPECT_EQ(f.events().size(), published) << "a repeat of a known fill";
+  }
+}
+
+// ----- A spot market order given in the quote currency -----
+
+// A buy for 1000 USDT that traded 0.016666 BTC at 60000. The venue gives the
+// size, and what is left of it, in USDT.
+namespace
+{
+
+OrderRecord quoteBuy(std::string status)
+{
+  return {.status = std::move(status),
+          .cumExecQty = "0.016666",
+          .avgPrice = "60000",
+          .qty = "1000",
+          .category = "spot",
+          .orderType = "Market",
+          .marketUnit = "quoteCoin"};
+}
+
+ExecRecord quoteBuyTrade(std::string execId, std::string execQty, std::string leavesQty)
+{
+  return {.execId = std::move(execId),
+          .execQty = std::move(execQty),
+          .leavesQty = std::move(leavesQty),
+          .orderQty = "1000",
+          .category = "spot",
+          .orderType = "Market"};
+}
+
+}  // namespace
+
+TEST(BybitQuoteSizedOrder, WhatTradedIsInTheBaseCurrencyInWhateverOrderTheTopicsCome)
+{
+  using enum OrderEventStatus;
+  struct Expected
+  {
+    OrderEventStatus status;
+    double fillQty;
+    double filled;
+  };
+  struct Case
+  {
+    const char* name;
+    std::vector<std::string> frames;
+    std::vector<Expected> events;
+  };
+  const std::string trade = frame(quoteBuyTrade("E1", "0.016666", "0"));
+  const std::string first = frame(quoteBuyTrade("E1", "0.01", "400"));
+  const std::string second = frame(quoteBuyTrade("E2", "0.006666", "0"));
+  const std::string filled = frame(quoteBuy("Filled"));
+  const std::string canceled = frame(quoteBuy("PartiallyFilledCanceled"));
+  const Case cases[] = {
+      {"one execution", {trade}, {{PARTIALLY_FILLED, 0.016666, 0.016666}}},
+      {"an execution, then Filled",
+       {trade, filled},
+       {{PARTIALLY_FILLED, 0.016666, 0.016666}, {FILLED, 0, 0.016666}}},
+      {"Filled, then the execution", {filled, trade}, {{FILLED, 0.016666, 0.016666}}},
+      {"two executions, then Filled",
+       {first, second, filled},
+       {{PARTIALLY_FILLED, 0.01, 0.01},
+        {PARTIALLY_FILLED, 0.006666, 0.016666},
+        {FILLED, 0, 0.016666}}},
+      {"Filled between two executions",
+       {first, filled, second},
+       {{PARTIALLY_FILLED, 0.01, 0.01}, {FILLED, 0.006666, 0.016666}}},
+      {"cancelled with 0.04 USDT left, then the execution",
+       {canceled, frame(quoteBuyTrade("E1", "0.016666", "0.04"))},
+       {{PARTIALLY_FILLED, 0.016666, 0.016666}, {CANCELED, 0, 0.016666}}},
+      {"the execution, then cancelled with 0.04 USDT left",
+       {frame(quoteBuyTrade("E1", "0.016666", "0.04")), canceled},
+       {{PARTIALLY_FILLED, 0.016666, 0.016666}, {CANCELED, 0, 0.016666}}},
+  };
+  for (const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    Fixture f;
+    for (const auto& one : c.frames)
+    {
+      f.send(one);
+    }
+
+    const auto events = f.events();
+    ASSERT_EQ(events.size(), c.events.size());
+    for (size_t i = 0; i < events.size(); ++i)
+    {
+      SCOPED_TRACE(i);
+      EXPECT_EQ(events[i].status, c.events[i].status);
+      EXPECT_EQ(events[i].fillQty, qty(c.events[i].fillQty));
+      EXPECT_EQ(events[i].order.filledQuantity, qty(c.events[i].filled));
+      EXPECT_EQ(events[i].order.quantity, Quantity{}) << "1000 is no quantity of BTC";
+      if (events[i].status != CANCELED)
+      {
+        EXPECT_EQ(events[i].fillPrice, px(60000));
+      }
+    }
+    EXPECT_EQ(f.position(), qty(0.016666));
+    EXPECT_EQ(f.entryPrice(), px(60000));
+  }
+}
+
+// marketUnit can come back empty or not at all, and a market buy is given in
+// the quote currency by default. A market sell is given in the base currency.
+TEST(BybitQuoteSizedOrder, TheSizeOfTheOrderIsReportedOnlyInTheBaseCurrency)
+{
+  struct Case
+  {
+    const char* name;
+    const char* category;
+    const char* orderType;
+    const char* side;
+    std::optional<std::string> marketUnit;
+    bool known;
+  };
+  const Case cases[] = {
+      {"buy, quoteCoin", "spot", "Market", "Buy", "quoteCoin", false},
+      {"buy, empty", "spot", "Market", "Buy", "", false},
+      {"buy, no field", "spot", "Market", "Buy", std::nullopt, false},
+      {"buy, baseCoin", "spot", "Market", "Buy", "baseCoin", true},
+      {"sell, quoteCoin", "spot", "Market", "Sell", "quoteCoin", false},
+      {"sell, empty", "spot", "Market", "Sell", "", true},
+      {"sell, no field", "spot", "Market", "Sell", std::nullopt, true},
+      {"sell, baseCoin", "spot", "Market", "Sell", "baseCoin", true},
+      {"a limit buy", "spot", "Limit", "Buy", "", true},
+      {"a limit buy with a unit", "spot", "Limit", "Buy", "quoteCoin", true},
+      {"a contract", "linear", "Market", "Buy", "", true},
+      {"a contract with a unit", "linear", "Market", "Buy", "quoteCoin", true},
+  };
+  for (const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    Fixture f;
+    f.send(frame(OrderRecord{.side = c.side,
+                             .qty = "1000",
+                             .category = c.category,
+                             .orderType = c.orderType,
+                             .marketUnit = c.marketUnit}));
+
+    const auto events = f.events();
+    ASSERT_GE(events.size(), 1u);
+    EXPECT_EQ(events.front().order.quantity, c.known ? qty(1000) : Quantity{});
+  }
+}
+
+// The engine's own market orders are sent in the base currency. The execution
+// topic does not name the unit, and the numbers of the record show it.
+TEST(BybitQuoteSizedOrder, ABaseSizedMarketOrderIsFilledByItsExecutions)
+{
+  for (const char* side : {"Buy", "Sell"})
+  {
+    SCOPED_TRACE(side);
+    Fixture f;
+    const auto trade = [&](const char* id, const char* execQty, const char* leaves)
+    {
+      return frame(ExecRecord{.execId = id,
+                              .execQty = execQty,
+                              .leavesQty = leaves,
+                              .orderQty = "0.5",
+                              .side = side,
+                              .category = "spot",
+                              .orderType = "Market"});
+    };
+    f.send(trade("E1", "0.2", "0.3"));
+    f.send(trade("E2", "0.3", "0"));
+    f.send(frame(OrderRecord{.status = "Filled",
+                             .cumExecQty = "0.5",
+                             .avgPrice = "60000",
+                             .side = side,
+                             .qty = "0.5",
+                             .category = "spot",
+                             .orderType = "Market",
+                             .marketUnit = "baseCoin"}));
+
+    const auto events = f.events();
+    ASSERT_EQ(events.size(), 2u);
+    expectFill(events[0], OrderEventStatus::PARTIALLY_FILLED, qty(0.2), px(60000));
+    expectFill(events[1], OrderEventStatus::FILLED, qty(0.3), px(60000));
+    for (const auto& ev : events)
+    {
+      EXPECT_EQ(ev.order.quantity, qty(0.5));
+    }
+    EXPECT_EQ(events[0].order.filledQuantity, qty(0.2));
+    EXPECT_EQ(events[1].order.filledQuantity, qty(0.5));
+  }
+}
+
+// ----- What the executions of an order add up to -----
+
+TEST(BybitExecutionSum, AnExecutionCountsOnceByItsId)
+{
+  Fixture f;
+  const std::string first = frame(ExecRecord{.execId = "E1", .execQty = "0.4", .leavesQty = ""});
+  f.send(first);
+  f.send(first);
+  f.send(frame(ExecRecord{.execId = "E2", .execQty = "0.4", .leavesQty = ""}));
+  f.send(first);
+
+  const auto events = f.events();
+  ASSERT_EQ(events.size(), 2u);
+  expectFill(events[0], OrderEventStatus::PARTIALLY_FILLED, qty(0.4), px(60000));
+  expectFill(events[1], OrderEventStatus::PARTIALLY_FILLED, qty(0.4), px(60000));
+  EXPECT_EQ(events[1].order.filledQuantity, qty(0.8));
+}
+
+TEST(BybitExecutionSum, WithoutTheTotalsAFillTheOrderTopicToldOfIsNotCountedAgain)
+{
+  Fixture f;
+  f.send(frame(OrderRecord{.status = "PartiallyFilled", .cumExecQty = "0.4", .avgPrice = "60000"}));
+  f.send(frame(ExecRecord{.execId = "E1", .execQty = "0.4", .leavesQty = "", .orderQty = ""}));
+  f.send(frame(ExecRecord{.execId = "E2", .execQty = "0.1", .leavesQty = "", .orderQty = ""}));
+
+  const auto events = f.events();
+  ASSERT_EQ(events.size(), 2u);
+  expectFill(events[1], OrderEventStatus::PARTIALLY_FILLED, qty(0.1), px(60000));
+  EXPECT_EQ(f.position(), qty(0.5));
+}
+
+// Nothing works any more, and yet 0.6 of the order has not traded.
+TEST(BybitExecutionSum, NothingLeftOfACancelledOrderDoesNotMakeItFull)
+{
+  Fixture f;
+  f.send(frame(ExecRecord{.execQty = "0.4", .leavesQty = "0"}));
+  f.send(frame(
+      OrderRecord{.status = "PartiallyFilledCanceled", .cumExecQty = "0.4", .avgPrice = "60000"}));
+
+  const auto events = f.events();
+  ASSERT_EQ(events.size(), 2u);
+  expectFill(events[0], OrderEventStatus::PARTIALLY_FILLED, qty(0.4), px(60000));
+  EXPECT_EQ(events[1].status, OrderEventStatus::CANCELED);
+  EXPECT_EQ(f.position(), qty(0.4));
+}
+
+// E1 never came. The order topic knows the total and the average, so the
+// missing part gets its own price.
+TEST(BybitExecutionSum, AnExecutionThatNeverCameIsMadeUpForByTheOrderTopic)
+{
+  Fixture f;
+  f.send(
+      frame(ExecRecord{.execId = "E2", .execQty = "0.6", .execPrice = "60000", .leavesQty = "0"}));
+  f.send(frame(OrderRecord{.status = "Filled", .cumExecQty = "1", .avgPrice = "60400"}));
+
+  const auto events = f.events();
+  ASSERT_EQ(events.size(), 2u);
+  expectFill(events[0], OrderEventStatus::PARTIALLY_FILLED, qty(0.6), px(60000));
+  EXPECT_EQ(events[0].order.quantity, qty(1)) << "the size of the order, whatever has come of it";
+  EXPECT_EQ(events[0].order.filledQuantity, qty(0.6));
+  expectFill(events[1], OrderEventStatus::FILLED, qty(0.4), px(61000));
+  EXPECT_EQ(f.position(), qty(1));
+}
+
+// Only the price of E1 was missing, not E1: the same execution again brings it.
+TEST(BybitExecutionSum, AnExecutionWithoutAPriceIsPublishedOnceItHasOne)
+{
+  Fixture f;
+  f.send(frame(ExecRecord{.execId = "E1", .execQty = "0.4", .execPrice = "0", .leavesQty = "0.6"}));
+  f.send(frame(ExecRecord{.execId = "E1", .execQty = "0.4", .leavesQty = "0.6"}));
+  f.send(frame(ExecRecord{.execId = "E2", .execQty = "0.6", .leavesQty = "0"}));
+
+  const auto events = f.events();
+  ASSERT_EQ(events.size(), 3u);
+  EXPECT_EQ(events[0].status, OrderEventStatus::ACCEPTED);
+  EXPECT_EQ(events[0].fillQty, Quantity{});
+  expectFill(events[1], OrderEventStatus::PARTIALLY_FILLED, qty(0.4), px(60000));
+  expectFill(events[2], OrderEventStatus::FILLED, qty(0.6), px(60000));
+  EXPECT_EQ(f.position(), qty(1));
+}
+
+// ----- The end of an order that brings no fill -----
+
+// 0.4 of 1 has traded and the order is amended down to 0.4: it trades no more,
+// and Filled is the only word about its end.
+TEST(BybitFilledWithoutAFill, EndsTheOrderOnce)
+{
+  Fixture f;
+  f.send(frame(ExecRecord{.execQty = "0.4", .leavesQty = "0.6"}));
+  const std::string filled = frame(
+      OrderRecord{.status = "Filled", .cumExecQty = "0.4", .avgPrice = "60000", .qty = "0.4"});
+  f.send(filled);
+  f.send(filled);
+
+  const auto events = f.events();
+  ASSERT_EQ(events.size(), 2u);
+  expectFill(events[0], OrderEventStatus::PARTIALLY_FILLED, qty(0.4), px(60000));
+  expectFill(events[1], OrderEventStatus::FILLED, Quantity{}, px(60000));
+  EXPECT_EQ(events[1].order.quantity, qty(0.4));
+  EXPECT_EQ(events[1].order.filledQuantity, qty(0.4));
+  EXPECT_EQ(f.position(), qty(0.4));
+  EXPECT_EQ(f.entryPrice(), px(60000));
+}
+
+// The venue has said Filled without a price, and the execution that brings the
+// price does not know that it is the last one.
+TEST(BybitFilledWithoutAFill, AnUnpricedFilledIsRememberedForTheExecution)
+{
+  auto unpriced = quoteBuy("Filled");
+  unpriced.avgPrice = "0";
+  const std::string first = frame(quoteBuyTrade("E1", "0.01", "400"));
+  const std::string second = frame(quoteBuyTrade("E2", "0.006666", "0"));
+  {
+    SCOPED_TRACE("before both executions");
+    Fixture f;
+    f.send(frame(unpriced));
+    f.send(first);
+    f.send(second);
+    f.send(second);
+
+    const auto events = f.events();
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_EQ(events[0].status, OrderEventStatus::ACCEPTED);
+    expectFill(events[1], OrderEventStatus::PARTIALLY_FILLED, qty(0.01), px(60000));
+    expectFill(events[2], OrderEventStatus::FILLED, qty(0.006666), px(60000));
+  }
+  {
+    SCOPED_TRACE("a partial fill without a price ends nothing");
+    unpriced.status = "PartiallyFilled";
+    Fixture f;
+    f.send(frame(unpriced));
+    f.send(first);
+    f.send(second);
+
+    const auto events = f.events();
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_EQ(events[2].status, OrderEventStatus::PARTIALLY_FILLED);
   }
 }
