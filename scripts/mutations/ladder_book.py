@@ -367,12 +367,12 @@ MUTATIONS: list[Mutation] = [
       }
       else
       {
-        trackResting(agg->id, agg->accountId, agg->stp);
+        trackResting(agg->id, agg->accountId, agg->stp, agg->session);
         sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
                             agg->accountId, agg->clientOrderId, out.filled});
       }""",
         new="""      (void)restOnBook(agg->side, rro);
-      trackResting(agg->id, agg->accountId, agg->stp);
+      trackResting(agg->id, agg->accountId, agg->stp, agg->session);
       sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
                           agg->accountId, agg->clientOrderId, out.filled});""",
     ),

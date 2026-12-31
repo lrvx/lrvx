@@ -103,9 +103,17 @@ MUTATIONS: list[Mutation] = [
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
     oco_.unlink(o.id);
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         new="""    releaseReservationExceptHeld(o.id);
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         target=OCO_TEST,
@@ -282,7 +290,8 @@ MUTATIONS: list[Mutation] = [
         name="quote-instrument-state-not-consulted",
         why="applyQuote no longer asks instrumentStateRefusal() at all before cancelling the two legs",
         file=QUOTE,
-        old="""  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+        old="""  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
@@ -296,7 +305,8 @@ MUTATIONS: list[Mutation] = [
         name="quote-instrument-state-checked-after-cancels",
         why="applyQuote still asks instrumentStateRefusal(), but after both legs are already cancelled -- too late to save them",
         file=QUOTE,
-        old="""  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+        old="""  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
@@ -590,12 +600,19 @@ MUTATIONS: list[Mutation] = [
   // whole book by design (SessionEffect::CancelBookAfter), so there is nothing
   // left for the quote to protect. It is refused here anyway, for the same
   // reason the other two are -- the legs would be refused below.
-  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+  //
+  // A quote that places nothing is a cancel, and a cancel is taken in every
+  // state: a maker must be able to leave a book it cannot trade in.
+  const bool places = q.bidQty.raw() > 0 || q.askQty.raw() > 0;
+  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
   }""",
-        new="""  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+        new="""  const bool places = q.bidQty.raw() > 0 || q.askQty.raw() > 0;
+  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
@@ -659,6 +676,10 @@ MUTATIONS: list[Mutation] = [
              "has not been decided yet"),
         file=VALIDATE,
         old="""    oco_.unlink(o.id);
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
@@ -666,6 +687,10 @@ MUTATIONS: list[Mutation] = [
     {
       oco_.unlink(o.id);
     }
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
