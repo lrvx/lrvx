@@ -255,7 +255,8 @@ bool MatchingEngine<Book>::applyRestoreOrder(const RestoreOrder& r)
   {
     return false;
   }
-  trackResting(r.id, r.accountId, STPMode::None);  // set by the RestoreOrderStp that follows
+  // The mode is set by the RestoreOrderStp that follows.
+  trackResting(r.id, r.accountId, STPMode::None, r.session);
   if (r.renamed)
   {
     names_.rename(r.id, r.accountId, r.clientOrderId);
@@ -293,6 +294,7 @@ bool MatchingEngine<Book>::applyRestoreStop(const RestoreStop& r)
   // No processTriggers: a restore is not a market event; an in-the-money
   // stop at write time would already have fired live.
   stops_.add(r.order, r.trigger, r.order.type == OrderType::TRAILING_STOP);
+  sessions_.tie(r.order.id, r.order.session);
   // The same registration the live admission path makes (onNew): a GTD
   // conditional that never reaches the expiry book never expires at all, so a
   // restore that only rebuilt the stop book left the recovered venue holding
@@ -331,9 +333,9 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
   // Reservations backing the legs arrive as RestoreReservation records --
   // nothing is re-derived here.
   if (!restoreHeldLeg(h.maker, h.makerAccount, h.makerClientOrderId,
-                      {r.makerTracked, r.makerRenamed, r.makerDueNs, r.makerOcoGroup}) ||
+                      {r.makerTracked, r.makerRenamed, r.makerSession, r.makerDueNs, r.makerOcoGroup}) ||
       !restoreHeldLeg(h.taker, h.takerAccount, h.takerClientOrderId,
-                      {r.takerTracked, r.takerRenamed, r.takerDueNs, r.takerOcoGroup}))
+                      {r.takerTracked, r.takerRenamed, r.takerSession, r.takerDueNs, r.takerOcoGroup}))
   {
     return false;
   }
@@ -354,9 +356,10 @@ bool MatchingEngine<Book>::restoreHeldLeg(OrderId id, uint64_t account, uint64_t
   {
     return heldLeg(id) == leg;
   }
+  sessions_.tie(id, leg.session);  // a taker that never rested goes with its connection too
   if (leg.tracked)
   {
-    trackResting(id, account, stpOf(id));
+    trackResting(id, account, stpOf(id), leg.session);
   }
   if (leg.renamed)
   {

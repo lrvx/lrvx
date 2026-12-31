@@ -74,6 +74,7 @@ uint64_t MatchingEngine<Book>::stateHash() const
     h = mix(h, hash_tags::kAuctionMarket);
     h = mix(h, id);
   }
+  h = sessions_.hashInto(h);
   h = hashBalances(h);
   return h;
 }
@@ -161,9 +162,9 @@ engine::HeldLeg MatchingEngine<Book>::heldLeg(OrderId id) const
 {
   if (book_.contains(id))
   {
-    return {pub_.tracked(id), names_.renamed(id)};
+    return {pub_.tracked(id), names_.renamed(id), sessions_.of(id)};
   }
-  return {pub_.tracked(id), names_.renamed(id), expiryOf(id), oco_.groupOf(id)};
+  return {pub_.tracked(id), names_.renamed(id), sessions_.of(id), expiryOf(id), oco_.groupOf(id)};
 }
 
 // ---- the remainder no component owns ------------------------------------
@@ -357,6 +358,7 @@ void MatchingEngine<Book>::writeBookAndStops(Journal& out, int64_t ts) const
         r.cumQty = o.cumQty;  // carries the real cumulative fill across a checkpoint restore
         r.renamed = names_.renamed(o.id);
         r.auctionMarket = auctionMarket_.contains(o.id);
+        r.session = sessions_.of(o.id);
         out.append(InboundCommand{r}, ts);
       });
 
@@ -410,6 +412,7 @@ typename MatchingEngine<Book>::SnapshotClone MatchingEngine<Book>::cloneForSnaps
   e.clOrdIds_ = clOrdIds_;
   e.names_ = names_;
   e.auctionMarket_ = auctionMarket_;
+  e.sessions_ = sessions_;
   e.clearing_.copyStateFrom(clearing_);
   e.session_.copyForSnapshotClone(session_);
   // order: not observable -- a keyed copy into the clone's own map; the

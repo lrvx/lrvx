@@ -156,6 +156,10 @@ class FakeBook
   {
     calls.push_back("stp:" + std::to_string(id));
   }
+  void rememberSession(OrderId id, uint32_t session)
+  {
+    calls.push_back("session:" + std::to_string(id) + ":" + std::to_string(session));
+  }
   void adoptRestingTaker(const Held& h)
   {
     calls.push_back("adopt:" + std::to_string(h.taker));

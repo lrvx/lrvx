@@ -688,6 +688,7 @@ sink.
 | `engine::Integrity` | `engine/integrity.h` | the two refusals that must never happen -- a snapshot record in live traffic, a trade that could not settle -- counted and reported | the two published counters as delegates |
 | `ClOrdIdWindow` | `engine/clordid_window.h` | the per-account clientOrderId dedup index in two rotating generations, and the verdict on a resend | `clOrdIdDuplicate`, one line; the reject the verdict causes |
 | `OrderNames` | `engine/order_names.h` | the live orders an amend has renamed, and which order an account means by such a name | `orderNamed` and `nameTaken`: the venue's own number and the dedup window |
+| `OrderSessions` | `engine/order_sessions.h` | the live orders tied to the connection that placed them, and which orders a connection has left | `cancelSession`: the holds, the book, the stops, the events |
 | `StpState` | `engine/stp.h` | self-trade-prevention modes of resting orders, the scope two accounts are compared in, the verdict on a self-matching auction pair | `runAuction` executing that verdict: decrement or cancel |
 | `ExpiryBook` | `engine/expiry.h` | GTD deadlines, and which orders are due at a given sequencer time | `expireOrders`: the book, the stop book, the holds, the events |
 | `PegBook` | `engine/pegs.h` | peg specs, the order a reprice pass walks them in, the target price for a given market | `repeg`: pass over an order that is held or already at its price; otherwise cancel, re-price, re-reserve, re-add, report |

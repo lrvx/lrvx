@@ -18,6 +18,7 @@
 #include "lrvx-venue/engine/mmp.h"
 #include "lrvx-venue/engine/oco.h"
 #include "lrvx-venue/engine/order_names.h"
+#include "lrvx-venue/engine/order_sessions.h"
 #include "lrvx-venue/engine/pegs.h"
 #include "lrvx-venue/engine/publications.h"
 #include "lrvx-venue/engine/quote.h"
@@ -386,14 +387,15 @@ class MatchingEngine
   uint64_t stpScope(uint64_t account) const;
   void cancelForStp(OrderId id, uint64_t account);
   void decrementForStp(OrderId id, Quantity by);
-  void trackResting(OrderId id, uint64_t account, STPMode stp);
+  void trackResting(OrderId id, uint64_t account, STPMode stp, uint32_t session);
   void forgetOrder(OrderId id);
   void releaseReservationPro(OrderId id, int64_t fromQtyRaw, int64_t toQtyRaw);
   void cancelAllForAccount(uint64_t account, CancelReason reason = CancelReason::UserRequested);
   bool cancelPendingStop(OrderId id, CancelReason reason, uint64_t requestClientOrderId = 0);
   void dropRecords(OrderId id);
-  void forgetName(OrderId id);
+  void forgetNameAndSession(OrderId id);
   void onMassCancel(const MassCancel& mc);
+  void cancelSession(uint32_t session);
 
   // ---- two-sided market-maker quote (replace prior bid/ask) ----
   // engine/quote_mmp.inl
@@ -517,6 +519,7 @@ class MatchingEngine
     void releaseHeldLeg(OrderId id, Quantity qty);
     void cleanupOrderIfDone(OrderId id);
     void rememberStp(OrderId id, STPMode stp);
+    void rememberSession(OrderId id, uint32_t session);
     void adoptRestingTaker(const Held& h);
 
    private:
@@ -626,6 +629,9 @@ class MatchingEngine
   // rest of it, but name no price: the uncross does not clear at theirs, and
   // whatever it leaves of them is canceled. Empty in continuous trading.
   std::set<OrderId> auctionMarket_;
+
+  // Live orders that go with their connection (see engine/order_sessions.h).
+  OrderSessions sessions_;
 
   // The two refusals that are not supposed to happen: snapshot-only records
   // seen on the live submit path, and trades left unsettled rather than

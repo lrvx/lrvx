@@ -641,7 +641,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       sink_(OrderRejected{o.id, o.symbol, why, o.accountId, o.clientOrderId});
       return;
     }
-    trackResting(o.id, o.accountId, o.stp);
+    trackResting(o.id, o.accountId, o.stp, o.session);
     if (market)
     {
       auctionMarket_.insert(o.id);
@@ -731,7 +731,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     }
     else
     {
-      trackResting(o.id, o.accountId, o.stp);
+      trackResting(o.id, o.accountId, o.stp, o.session);
       if (o.tif == TimeInForce::GTD && static_cast<bool>(o.expiryNs))
       {
         expiry_.set(o.id, o.expiryNs);
@@ -759,6 +759,10 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
     oco_.unlink(o.id);
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});

@@ -90,6 +90,7 @@ bool MatchingEngine<Book>::onStop(const NewOrder& o)
     initTrig = o.triggerPrice;
   }
   stops_.add(o, initTrig, trailing);
+  sessions_.tie(o.id, o.session);
   // GTD binds a conditional order as much as a resting one: a stop whose
   // deadline passes before it ever triggers has to expire, not wait forever
   // for a price that may never come.
@@ -150,11 +151,13 @@ void MatchingEngine<Book>::processTriggers()
       if (!pub_.tracked(agg->id))
       {
         // It came to nothing or traded in full. What is held out of it by last
-        // look carries its own deadline and is still a member of its group.
+        // look carries its own deadline and is still a member of its group and
+        // goes with its connection.
         expiry_.erase(agg->id);
         if (!hasHoldsFor(agg->id))
         {
           oco_.unlink(agg->id);
+          sessions_.forget(agg->id);
         }
       }
       ref = triggerReference();
@@ -236,7 +239,7 @@ void MatchingEngine<Book>::processTriggers()
       }
       else
       {
-        trackResting(agg->id, agg->accountId, agg->stp);
+        trackResting(agg->id, agg->accountId, agg->stp, agg->session);
         sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
                             agg->accountId, agg->clientOrderId, out.filled});
       }
@@ -539,6 +542,7 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // touch. The iceberg peak is the one that costs secrecy: without it the
   // whole remaining size re-rests as displayed.
   re.stp = stpOf(m.id);
+  re.session = sessionOf(m.id);
   re.postOnly = cur->postOnly;
   re.lastLook = cur->lastLook;
   re.visibleQuantity = cur->peak;
@@ -696,7 +700,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
                           re.clientOrderId, out.leaves, filled});
       return;
     }
-    trackResting(re.id, re.accountId, re.stp);
+    trackResting(re.id, re.accountId, re.stp, re.session);
   }
   // What the re-cross left in a last-look hold has not traded and is still the
   // owner's, like on every other report (engine::LastLook::onFill).

@@ -91,6 +91,7 @@ struct HeldLeg
 {
   bool tracked{false};
   bool renamed{false};  // an amend gave the order the clientOrderId of the hold
+  uint32_t session{0};  // the connection the order goes with, 0 = none
   SeqNanos dueNs{};
   uint64_t ocoGroup{0};
 
@@ -123,7 +124,7 @@ struct LastLookConfig
 template <class H>
 concept LastLookHost =
     requires(H& h, const H& ch, OrderId id, Side side, const RestingOrder& order,
-             const OutboundEvent& ev, const Held& held, Quantity q, STPMode stp) {
+             const OutboundEvent& ev, const Held& held, Quantity q, STPMode stp, uint32_t session) {
       // The maker as it rests now; null when the hold took its whole
       // displayed size and the order left the book.
       { ch.findResting(id) } -> std::same_as<const RestingOrder*>;
@@ -159,6 +160,9 @@ concept LastLookHost =
       // Remember an aggressor's STP mode: its residual may rest once the hold
       // resolves, and a resting order's mode is what an auction reads.
       h.rememberStp(id, stp);
+      // And the connection it goes with: the end of that connection calls off
+      // what is held of the order too.
+      h.rememberSession(id, session);
       // A refused taker residual rests again under its own id: re-register
       // its per-account tracking and, for a GTD order, its deadline.
       h.adoptRestingTaker(held);
@@ -310,6 +314,10 @@ class LastLook
     if (taker.stp != STPMode::None)
     {
       host.rememberStp(taker.id, taker.stp);
+    }
+    if (taker.session != 0)
+    {
+      host.rememberSession(taker.id, taker.session);
     }
     h.takerTif = taker.tif;
     h.takerType = taker.type;
@@ -567,9 +575,9 @@ class LastLook
   // HeldLeg, what this component cannot see: whether the order is still in the
   // engine's resting-order index (a held maker stays tracked even fully off the
   // book, see createHeld and RestoreHeld::makerTracked), its deadline and its
-  // OCO group. A new name is not folded here: OrderNames hashes its own table.
-  // Duck-typed like the Host, so the hold table stays free of the rest of the
-  // engine.
+  // OCO group. A new name and a session are not folded here: OrderNames and
+  // OrderSessions hash their own tables. Duck-typed like the Host, so the hold
+  // table stays free of the rest of the engine.
   template <class LegOf>
   uint64_t hashInto(uint64_t h, LegOf&& legOf) const
   {
@@ -659,6 +667,8 @@ class LastLook
       r.takerTracked = taker.tracked;
       r.makerRenamed = maker.renamed;
       r.takerRenamed = taker.renamed;
+      r.makerSession = maker.session;
+      r.takerSession = taker.session;
       r.makerDueNs = maker.dueNs;
       r.takerDueNs = taker.dueNs;
       r.makerOcoGroup = maker.ocoGroup;
