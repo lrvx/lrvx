@@ -762,6 +762,13 @@ jobs:
       shell: pwsh
       run: ./scripts/ci-msvc-env.ps1
 
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: Install what the Python module needs
+      run: python -m pip install "pybind11>=3.1.0,<3.2" numpy
+
     # Retried like the vcpkg installs below: choco's own community feed
     # has timed out mid-run here (504 from community.chocolatey.org),
     # same class of flaky network dependency as vcpkg.exe/portfile
@@ -885,8 +892,12 @@ jobs:
     # LRVX_LTO=OFF: with /GL + /LTCG each of the ~280 executables redoes the
     # whole-program step at link time, 15-18 min that sccache cannot cache.
     # windows-lto.yml runs the suite with it on, nightly and by label.
+    #
+    # The only build of the Python module on Windows before a release tag: the
+    # wheels are built after it, when the version number is already spent.
     - name: Configure
       run: |
+        $pybind11 = python -c "import pathlib, pybind11; print(pathlib.Path(pybind11.get_cmake_dir()).as_posix())"
         cmake -B build -G Ninja `
               -DCMAKE_BUILD_TYPE=Release `
               -DCMAKE_C_COMPILER_LAUNCHER=sccache `
@@ -898,7 +909,9 @@ jobs:
               -DLRVX_BUILD_BENCHMARKS=ON `
               -DLRVX_BUILD_DEMO=ON `
               -DLRVX_ENABLE_LZ4=ON `
-              -DLRVX_ENABLE_BACKTEST=ON
+              -DLRVX_ENABLE_BACKTEST=ON `
+              -DLRVX_BUILD_PYTHON=ON `
+              "-Dpybind11_DIR=$pybind11"
 
     - name: sccache zero stats
       run: sccache -z
@@ -924,6 +937,17 @@ jobs:
 
     - name: Run tests
       run: ctest --output-on-failure --test-dir build
+
+    # Loads the module, writes a tape and reads it back, and runs a strategy
+    # on it. The Python tests run in linux-gcc.
+    - name: Python module
+      env:
+        PYTHONPATH: ${{ github.workspace }}/build/python
+      run: |
+        foreach ($example in 'python_tape_roundtrip', 'python_run_tape_bars') {
+          python "docs/examples/$example.py"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+        }
 
     - name: Run demo
       run: .\build\demo\lrvx_demo.exe

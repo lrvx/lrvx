@@ -12,7 +12,7 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | `linux-clang` | Ubuntu 24.04 | Clang 18 + libc++ | Release | Clang with libc++ standard library |
 | `sanitizers` | Ubuntu 24.04 | GCC 14 | Debug | ASan, UBSan and TSan: memory errors, undefined behavior, data races |
 | `macos` | macOS latest | Apple Clang | Release | macOS compatibility, with UBSan (nightly, or by label) |
-| `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain, without link-time optimisation |
+| `windows-msvc` | Windows latest | MSVC | Release | Windows with MSVC toolchain, without link-time optimisation: the C++ tests, the demo, and the Python module with two examples from the docs |
 | `windows-lto` | Windows latest | MSVC | Release | The same with link-time optimisation, as in the released packages (nightly, or by label) |
 | `windows-clang-cl` | Windows latest | Clang-CL | Release | Windows with Clang frontend |
 | `connectors-build` | Ubuntu 24.04 | GCC 14 | Release | Native exchange connectors module |
