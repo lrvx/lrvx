@@ -2,7 +2,6 @@
 code: E_ADF_002
 title: ADF — input too short
 severity: error
-since: 0.5.7
 ---
 
 # E_ADF_002 — ADF: input too short

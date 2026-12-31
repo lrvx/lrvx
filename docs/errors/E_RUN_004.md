@@ -2,7 +2,6 @@
 code: E_RUN_004
 title: Order from another thread during a backtest
 severity: error
-since: 0.13.0
 ---
 
 # E_RUN_004 — Order from another thread during a backtest

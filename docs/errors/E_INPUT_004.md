@@ -2,7 +2,6 @@
 code: E_INPUT_004
 title: Two recordings cannot share a metadata.json
 severity: error
-since: 0.13.0
 ---
 
 # E_INPUT_004 — Two recordings cannot share a metadata.json

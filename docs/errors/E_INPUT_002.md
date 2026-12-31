@@ -2,7 +2,6 @@
 code: E_INPUT_002
 title: Cannot load tape metadata.json
 severity: error
-since: 0.6.0
 ---
 
 # E_INPUT_002 — Cannot load tape metadata.json

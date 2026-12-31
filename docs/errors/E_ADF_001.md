@@ -2,7 +2,6 @@
 code: E_ADF_001
 title: ADF — invalid regression mode
 severity: error
-since: 0.5.7
 ---
 
 # E_ADF_001 — ADF: invalid regression mode

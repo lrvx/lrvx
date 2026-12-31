@@ -2,7 +2,6 @@
 code: E_GRAPH_001
 title: Unknown indicator graph node
 severity: error
-since: 0.5.7
 ---
 
 # E_GRAPH_001 — Unknown indicator graph node

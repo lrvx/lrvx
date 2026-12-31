@@ -2,7 +2,6 @@
 code: E_GRAPH_002
 title: Circular dependency in indicator graph
 severity: error
-since: 0.5.7
 ---
 
 # E_GRAPH_002 — Circular dependency in indicator graph

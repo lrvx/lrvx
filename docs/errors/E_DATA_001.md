@@ -2,7 +2,6 @@
 code: E_DATA_001
 title: Bar data not found
 severity: error
-since: 0.5.7
 ---
 
 # E_DATA_001 — Bar data not found

@@ -2,7 +2,6 @@
 code: E_BACKTEST_001
 title: Bar type unsupported by writer
 severity: error
-since: 0.5.7
 ---
 
 # E_BACKTEST_001 — Bar type unsupported by writer

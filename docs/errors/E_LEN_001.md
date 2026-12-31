@@ -2,7 +2,6 @@
 code: E_LEN_001
 title: Array length mismatch
 severity: error
-since: 0.5.7
 ---
 
 # E_LEN_001 — Array length mismatch

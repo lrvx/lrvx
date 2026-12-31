@@ -2,7 +2,6 @@
 code: E_INPUT_001
 title: Unknown compression type
 severity: error
-since: 0.5.7
 ---
 
 # E_INPUT_001 — Unknown compression type
