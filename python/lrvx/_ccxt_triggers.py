@@ -603,7 +603,7 @@ def _has(params: Mapping[str, Any], *names: str) -> bool:
 # finds: any of these. Of two words the first says what the second is.
 _Words = tuple[tuple[str, ...], ...]
 _OTHER_LEVELS: dict[str, _Words] = {
-    "bitfinex": (("type", "price"),),
+    "bitfinex": (("type", "price"), ("price_oco_stop",)),
     "bitmex": (("pegOffsetValue",),),
     "bitso": (("stop",),),
     "bitvavo": (("triggerAmount",),),
@@ -611,10 +611,11 @@ _OTHER_LEVELS: dict[str, _Words] = {
     "coincheck": (("stop_loss_rate",),),
     "cryptocom": (("ref_price",),),
     "deribit": (("trigger_offset",),),
+    "exmo": (("distance",),),
     "hollaex": (("stop",),),
     "interactivebrokers": (("auxPrice",), ("orderType", "price")),
     "kraken": (("ordertype", "price"),),
-    "phemex": (("pegOffsetValueRp",),),
+    "phemex": (("pegOffsetValueRp",), ("pegOffsetValueEp",)),
     "xt": (("stopLoss",), ("takeProfit",)),
 }
 # These are one in a trailing stop only, or have to be told from a price there.

@@ -1238,7 +1238,8 @@ SWAP_TYPES = ["LIMIT", "MARKET", "STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PRO
 
 def market_of(exchange, kind):
     spot, option = kind == "spot", kind == "option"
-    inverse = exchange.id == "binancecoinm"
+    inverse = exchange.id == "binancecoinm" or kind == "inverse"
+    kind = "swap" if inverse else kind
     quote, settle = ("USD", "BTC") if inverse else ("USDT", "USDT")
     symbol = f"BTC/{quote}" + ("" if spot else f":{settle}") + ("-271231-100-C" if option else "")
     steps = {4: (0.01, 0.01), 2: (2, 2), 3: (5, 8)}[exchange.precisionMode]
@@ -2148,6 +2149,10 @@ ONLY_THERE = [
     ("kraken", "spot", lambda o: {"ordertype": "trailing-stop", "price": "+5%"}, True),
     ("bitfinex", "spot", bitfinex_words, False),
     ("bitfinex", "swap", bitfinex_words, False),
+    # A limit order, and a stop that is cancelled with it.
+    *(("bitfinex", kind, lambda o: {"type": "EXCHANGE LIMIT", "flags": 16384,
+                                    "price_oco_stop": str(o.level)}, False)
+      for kind in ("spot", "swap")),
     ("coinbase", "spot", order_configuration, False),
     ("coinbase", "spot", order_configuration, True),
     ("gate", "spot", lambda o: {"trigger": {"price": str(o.level), "rule": o.way(">=", "<=")}},
@@ -2163,6 +2168,13 @@ ONLY_THERE = [
     ("bingx", "swap", lambda o: {"price": 5.0}, True),
     *(("phemex", "swap", lambda o: {"ordType": "Stop", "pegPriceType": "TrailingStopPeg",
                                     "pegOffsetValueRp": "-5"}, trails) for trails in (False, True)),
+    # The contracts of Phemex that settle in the coin have names of their own.
+    *(("phemex", "inverse", lambda o: {"ordType": "Stop", "pegPriceType": "TrailingStopPeg",
+                                       "pegOffsetValueEp": -50000}, trails)
+      for trails in (False, True)),
+    *(("exmo", "spot", lambda o: {"marginMode": "isolated", "leverage": 2, "distance": 5,
+                                  "type": o.side("trailing_stop_buy", "trailing_stop_sell")},
+       trails) for trails in (False, True)),
     *(("bitmex", "swap", lambda o: {"pegOffsetValue": "5", "pegPriceType": "TrailingStopPeg",
                                     "triggerDirection": o.way("above", "below")}, trails)
       for trails in (False, True)),
@@ -2209,12 +2221,14 @@ def test_a_condition_in_the_words_of_the_user_stays_the_only_one(name, kind, wor
 
 @pytest.mark.parametrize("name, kind, empty", [
     ("bingx", "swap", {"price": "0"}), ("bitfinex", "spot", {"type": "", "price": 0}),
+    ("bitfinex", "spot", {"price_oco_stop": 0}), ("exmo", "spot", {"distance": 0}),
     ("bitvavo", "spot", {"triggerAmount": 0}), ("coinbase", "spot", {"order_configuration": None}),
     ("cryptocom", "swap", {"ref_price": 0}),
     ("deribit", "swap", {"trigger_offset": 0.0}), ("hollaex", "spot", {"stop": 0}),
     ("interactivebrokers", "spot", {"auxPrice": 0}),
     ("interactivebrokers", "spot", {"orderType": None, "price": "0"}),
     ("kraken", "spot", {"ordertype": "", "price": 0}), ("phemex", "swap", {"pegOffsetValueRp": "0"}),
+    ("phemex", "swap", {"pegOffsetValueEp": 0}),
     ("xt", "swap", {"stopLoss": 0, "takeProfit": "0"})], ids=str)
 def test_an_empty_condition_in_the_words_of_the_exchange_is_none(name, kind, empty):
     row, trail, wrong = ROWS[kind][name], TRAILS[kind].get(name, Trail()), []
