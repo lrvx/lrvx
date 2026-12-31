@@ -231,7 +231,7 @@ print(f"PnL: {stats.net_pnl:.2f}, Sharpe: {stats.sharpe_ratio:.4f}")
 | `load_ohlcv(data, symbol="")` | dict with `ts` (or `timestamp`) plus `open`, `high`, `low`, `close`, `volume` arrays |
 | `load_df(df, symbol="")` | pandas DataFrame; timestamp taken from `ts`/`timestamp`/`open_time`/`time`, else the index |
 
-Call any of them once per symbol. `resample(symbol, target, interval)` derives a coarser series from a loaded one. Read-back accessors: `symbols`, `bar_count(symbol="")`, `ts`, `open`, `high`, `low`, `close`, `volume`.
+Call any of them once per symbol. `resample(symbol, target, interval, label="start")` derives a coarser series from a loaded one; use `label="end"` when signals computed from it trade the source symbol, so that they do not fill before the interval ends. Read-back accessors: `symbols`, `bar_count(symbol="")`, `ts`, `open`, `high`, `low`, `close`, `volume`.
 
 ### Creating Signals
 
